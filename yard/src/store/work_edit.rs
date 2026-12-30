@@ -1,6 +1,6 @@
-//! Editing a channel (console-api.md, "Channels"): its name, scope and
-//! keeper, the event each change writes, and the rule that no two places
-//! show the same name. A channel's slug never changes.
+//! Editing a channel's name and scope (console-api.md, "Channels"), the
+//! event each change writes, and the rule that no two places show the same
+//! name. A channel's slug never changes.
 
 use rusqlite::params;
 use serde_json::{Map, Value, json};
@@ -10,38 +10,32 @@ use super::works::{GENERAL, Work, check_line};
 use super::{Store, StoreError};
 
 /// The event one change of a channel writes to `work_events`. Its payload is
-/// `{by}` and, for each field the change altered, `name`, `scope` or
-/// `keeper`: `{old, new}`. A keeper that is not there is `null`.
+/// `{by}` and, for each field the change altered, `name` or `scope`:
+/// `{old, new}`. Historical events may also name `keeper`.
 pub(crate) const WORK_EDITED: &str = "work.edited";
 
 /// The places that are no channel and show a name.
 const PLACES: [&str; 2] = ["General", "Inbox"];
 
-/// What to change of a channel. A `None` field stays as it is; a keeper of
-/// `Some(None)` removes the keeper.
+/// What to change of a channel. A `None` field stays as it is.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct WorkEdit {
     pub(crate) name: Option<String>,
     pub(crate) scope: Option<String>,
-    pub(crate) keeper: Option<Option<String>>,
 }
 
 /// What [`Store::edit_work`] left.
 #[derive(Debug, Clone)]
 pub(crate) struct Edited {
     pub(crate) work: Work,
-    /// The tickets in a channel this edit gave its first keeper: they stay.
+    /// Compatibility response: edits leave no tickets specially counted.
     pub(crate) staying: u32,
 }
 
 impl Edited {
     /// What the writer is told: how many tickets stay, when any do.
     pub(crate) fn text(&self) -> String {
-        match self.staying {
-            0 => format!("Channel {} saved", self.work.name),
-            1 => "1 ticket stays in this channel; new ones can't be added".to_string(),
-            n => format!("{n} tickets stay in this channel; new ones can't be added"),
-        }
+        format!("Channel {} saved", self.work.name)
     }
 }
 
@@ -85,11 +79,10 @@ impl Store {
     }
 
     /// Change the channel `slug`. The owner, or admin, changes any; a
-    /// configured role changes the name and scope of one it opened or keeps,
-    /// and never a keeper. Writes one [`WORK_EDITED`] event when anything
-    /// changed, and posts nothing. Fails, writing nothing, for any other
-    /// writer, on General, a slug no channel has, a bad name or scope, a
-    /// keeper that is no configured role, and a name another place shows.
+    /// configured role changes the name and scope of one it opened. Writes
+    /// one [`WORK_EDITED`] event when anything changed, and posts nothing.
+    /// Fails for another writer, General, a missing slug, invalid name or
+    /// scope, or a name another place shows.
     pub(crate) fn edit_work(
         &self,
         slug: &str,
@@ -99,12 +92,7 @@ impl Store {
         let owner = by == OWNER || by == super::ADMIN;
         if !owner && !self.is_role(by) {
             return Err(StoreError::Board(format!(
-                "{by} may not edit a channel: only the owner, or a role that opened or keeps it, may"
-            )));
-        }
-        if !owner && edit.keeper.is_some() {
-            return Err(StoreError::Board(format!(
-                "{by} may not change a keeper: only the owner may"
+                "{by} may not edit a channel: only the owner, or a role that opened it, may"
             )));
         }
         if slug == GENERAL {
@@ -116,28 +104,16 @@ impl Store {
         if let Some(scope) = &edit.scope {
             check_line("scope", scope)?;
         }
-        if let Some(Some(keeper)) = &edit.keeper
-            && !self.is_role(keeper)
-        {
-            return Err(StoreError::Board(format!(
-                "keeper {keeper} is not a configured role"
-            )));
-        }
         let tx = self.join()?;
         let old = self.work(slug)?;
-        if !owner && old.opened_by != by && old.keeper.as_deref() != Some(by) {
-            let keeper = old
-                .keeper
-                .as_ref()
-                .map_or_else(String::new, |keeper| format!(", its keeper {keeper}"));
+        if !owner && old.opened_by != by {
             return Err(StoreError::Board(format!(
-                "{by} may not edit {slug}: only the owner{keeper} or {}, who opened it, may",
+                "{by} may not edit {slug}: only the owner or {}, who opened it, may",
                 old.opened_by
             )));
         }
         let name = edit.name.as_deref().map_or(old.name.as_str(), str::trim);
         let scope = edit.scope.as_deref().map_or(old.scope.as_str(), str::trim);
-        let keeper = edit.keeper.clone().unwrap_or_else(|| old.keeper.clone());
         // A channel's own name in another case or spacing is its to keep.
         if fold(name) != fold(&old.name) {
             self.check_shown_name(name, Some(old.id))?;
@@ -149,14 +125,10 @@ impl Store {
         if scope != old.scope {
             changed.insert("scope".into(), json!({ "old": old.scope, "new": scope }));
         }
-        if keeper != old.keeper {
-            changed.insert("keeper".into(), json!({ "old": old.keeper, "new": keeper }));
-        }
-        let mut staying = 0;
         if !changed.is_empty() {
             self.conn.execute(
-                "UPDATE works SET name = ?2, scope = ?3, keeper = ?4 WHERE id = ?1",
-                params![old.id, name, scope, keeper],
+                "UPDATE works SET name = ?2, scope = ?3 WHERE id = ?1",
+                params![old.id, name, scope],
             )?;
             changed.insert("by".into(), by.into());
             self.conn.execute(
@@ -168,19 +140,12 @@ impl Store {
                     self.now().0
                 ],
             )?;
-            if old.keeper.is_none() && keeper.is_some() {
-                staying = self.conn.query_row(
-                    "SELECT COUNT(*) FROM tickets WHERE work = ?1",
-                    [old.id],
-                    |row| row.get(0),
-                )?;
-            }
         }
         let work = self.work(slug)?;
         if let Some(tx) = tx {
             tx.commit()?;
         }
-        Ok(Edited { work, staying })
+        Ok(Edited { work, staying: 0 })
     }
 
     /// Every channel change recorded, oldest first.
@@ -211,9 +176,9 @@ mod tests {
     use std::sync::{Arc, mpsc};
 
     use super::*;
-    use crate::ports::clock::fake::FakeClock;
     use crate::store::NewWork;
-    use crate::types::Timestamp;
+    use crate::values::clock::fake::FakeClock;
+    use crate::values::ids::Timestamp;
 
     fn new(slug: &str, name: &str) -> NewWork {
         NewWork {
@@ -259,7 +224,7 @@ mod tests {
         test: &str,
         second: impl FnOnce(&Store) -> Result<(), StoreError> + Send + 'static,
     ) {
-        let dir = crate::testing::TempDir::new("work-edit", test);
+        let dir = crate::store::testing::TempDir::new("work-edit", test);
         let path = dir.join("yard.db");
         let clock = Arc::new(FakeClock::new(Timestamp(1_000)));
         let store = Store::open(&path, clock.clone()).unwrap();

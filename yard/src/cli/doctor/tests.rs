@@ -713,6 +713,19 @@ fn a_key_credential_is_checked_by_asking_yardd() {
     let note = down.note.unwrap();
     assert!(note.contains("cannot check"), "{note}");
     assert!(note.contains("systemd loads the key"), "{note}");
+
+    for (result, expected) in [
+        (Ok(vec!["outside".to_string()]), "loaded"),
+        (Ok(vec![]), "not loaded; manual fallback available"),
+        (
+            Err("unavailable".to_string()),
+            "cannot check: yardd is not answering; manual fallback available",
+        ),
+    ] {
+        let check = outside_key_check(&|| result.clone());
+        assert_eq!(check.problem, None);
+        assert_eq!(check.note.as_deref(), Some(expected));
+    }
 }
 
 /// Each harness is listed with its program and the version it reports, and

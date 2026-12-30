@@ -3,13 +3,13 @@ use std::time::Duration;
 
 use serde_json::json;
 
-use crate::ports::clock::Clock;
-use crate::ports::clock::fake::FakeClock;
 use crate::store::alerts::{AlertKind, Raise};
 use crate::store::cards::Card;
 use crate::store::testing::{routing, store, ticket};
 use crate::store::{DecisionKind, Hold, NewPost, OWNER, Post, PostKind, Store};
-use crate::types::{TicketId, Timestamp};
+use crate::values::clock::Clock;
+use crate::values::clock::fake::FakeClock;
+use crate::values::ids::{TicketId, Timestamp};
 
 const HOUR: Duration = Duration::from_secs(3_600);
 const MINUTE: Duration = Duration::from_secs(60);
@@ -479,7 +479,7 @@ fn a_failing_taker_holds_the_day_alert_back() {
 
 #[test]
 fn the_clocks_survive_a_restart() {
-    let dir = crate::testing::TempDir::new("stale_parks", "restart");
+    let dir = crate::store::testing::TempDir::new("stale_parks", "restart");
     let path = dir.join("yard.db");
     let clock = Arc::new(FakeClock::new(Timestamp(1_000)));
     let open = || {

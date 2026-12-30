@@ -143,7 +143,7 @@
           "role": "flywheel"
         }
       ],
-      "picked_up_by_all": false,
+      "picked_up_by_all": true,
       "question": null,
       "quote": null,
       "reactions": [],
@@ -260,7 +260,62 @@
     "surveyor"
   ],
   "replies": 5,
+  "reply_goes_to": {
+    "lead": [
+      "flywheel"
+    ],
+    "waiting": []
+  },
   "resolution": "Flywheel resolved this",
+  "role_machines": [
+    {
+      "default_host": "lane-host",
+      "generation": 1,
+      "role": "flywheel",
+      "saved_override": "lane-host",
+      "selected_host": "lane-host",
+      "sessions": [
+        {
+          "activation": 8,
+          "machines": {
+            "account_label": "legacy shared account",
+            "actual_generation": 1,
+            "actual_host": "lane-host",
+            "blocking_reason": null,
+            "deliveries": [],
+            "delivery_state": null,
+            "generation": 1,
+            "last_seen": null,
+            "selected_host": "lane-host",
+            "state": "running"
+          }
+        },
+        {
+          "activation": 9,
+          "machines": {
+            "account_label": "legacy shared account",
+            "actual_generation": 1,
+            "actual_host": "lane-host",
+            "blocking_reason": null,
+            "deliveries": [],
+            "delivery_state": null,
+            "generation": 1,
+            "last_seen": null,
+            "selected_host": "lane-host",
+            "state": "running"
+          }
+        }
+      ]
+    },
+    {
+      "default_host": "lane-host",
+      "generation": 1,
+      "role": "surveyor",
+      "saved_override": "lane-host",
+      "selected_host": "lane-host",
+      "sessions": []
+    }
+  ],
   "root_edited": false,
   "root_files": [],
   "root_more": false,

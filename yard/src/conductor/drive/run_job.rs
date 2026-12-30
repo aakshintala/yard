@@ -22,7 +22,7 @@ impl Conductor<'_> {
     /// frame they would grow past the stack limit.
     #[inline(never)]
     pub(super) fn folded(&self, ticket: TicketId) -> Result<Box<Facts>, ConductorError> {
-        Ok(Box::new(Facts::fold(&self.events(ticket)?)))
+        Ok(Box::new(self.recorded_facts(ticket)?))
     }
 
     /// Which source a review may use for its ordered head, read from one history.
@@ -1224,7 +1224,7 @@ impl Conductor<'_> {
         if state != JobState::Failed {
             return Ok(None);
         }
-        let facts = Facts::fold(&self.events(spec.ticket)?);
+        let facts = self.recorded_facts(spec.ticket)?;
         // The limit is marked whether or not the job is retried.
         let limited = self.hit_limit(spec, job, result)?;
         let limits_retry = self.context_retry(spec.ticket, spec.kind)?.is_some();
@@ -1422,12 +1422,24 @@ impl Conductor<'_> {
         {
             return ended.into();
         }
-        eprintln!("yardd: {key}: {log}");
+        let on_machine = crate::service::check_machines::key_of(key).is_some();
+        match on_machine {
+            true => eprintln!("yardd: {key}: no pass; its check runs again on this host"),
+            false => eprintln!("yardd: {key}: {log}"),
+        }
         // Stopping it frees the job slot it held and what is left of its
         // checkout; a stop that fails leaves the slot to the host's next
         // registration.
         if let Err(stop) = self.jobs.stop(key) {
             eprintln!("yardd: stopping lost job {key}: {stop}");
+        }
+        if on_machine {
+            // The host is up: the check goes back to its queue at once.
+            let held = crate::values::port::HeldBy::BuildSlot {
+                cause: "full",
+                detail: "a check machine gave no pass, so the check runs on its host".into(),
+            };
+            return Halt::Wait(step, Wait::Held(Duration::from_secs(1), held));
         }
         Halt::Wait(step, Wait::HostDown(self.host.clone()))
     }

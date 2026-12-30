@@ -15,6 +15,7 @@ mod activation_test;
 pub mod actor;
 pub(crate) mod authz;
 pub(crate) mod backup_push;
+pub mod check_machines;
 pub mod console;
 mod daemon;
 pub(crate) mod dead_holds;
@@ -27,11 +28,13 @@ pub mod hosts;
 mod job_log;
 mod lines;
 mod live_lanes;
+mod outside;
 pub mod owner;
 pub(crate) mod pass;
 pub mod quick_check;
 pub(crate) mod reload;
 mod requests;
+mod role_hosts;
 pub(crate) mod roles_d;
 pub mod server;
 pub(crate) mod slot;
@@ -156,7 +159,7 @@ pub struct Shared {
     /// The dispatcher's wake signal: raised by what changes what a tick acts
     /// on, so the next tick need not wait out `tick_secs` (pipeline.md,
     /// "Tick cadence").
-    pub(crate) wake: dispatcher::Wake,
+    pub(crate) wake: Arc<dispatcher::Wake>,
     /// How long the dispatcher's tick has run and its step, for
     /// `yard status` to say when it is stuck.
     pub(crate) tick: dispatcher::TickProgress,
@@ -238,6 +241,9 @@ pub struct State {
     /// pause for one repo"). Independent of `paused`: each is lifted alone.
     #[serde(skip)]
     pub(crate) paused_repos: BTreeMap<String, crate::store::Pause>,
+    /// Repos configured for role access without factory work.
+    #[serde(skip)]
+    pub(crate) access_only_repos: BTreeSet<String>,
     /// Repos whose main is red: nothing new launches there and merges wait.
     pub red: BTreeSet<String>,
     /// What the release run of each repo with a `release_hold` reads
@@ -256,6 +262,9 @@ pub struct State {
     /// delays nor hastens it.
     #[serde(skip)]
     pub not_before: HashMap<TicketId, Duration>,
+    /// Only these retries may be brought forward by a free build slot.
+    #[serde(skip)]
+    pub(crate) build_slot_waits: BTreeSet<TicketId>,
     /// How many passes in a row over a ticket ended in an error, counted
     /// since the ticket's latest `unparked`, by its event seq.
     #[serde(skip)]
@@ -366,7 +375,7 @@ impl State {
     /// Whether launching is paused for `repo`'s tickets: the global pause,
     /// or the repo's own.
     pub(crate) fn launch_paused(&self, repo: &str) -> bool {
-        self.paused || self.paused_repos.contains_key(repo)
+        self.paused || self.paused_repos.contains_key(repo) || self.access_only_repos.contains(repo)
     }
 
     /// The repos paused on their own as `yard status` and `/api/system`
@@ -557,7 +566,7 @@ impl Shared {
             read_local_gauges: std::sync::atomic::AtomicBool::new(false),
             push: Arc::default(),
             drops: drops::Drops::default(),
-            wake: dispatcher::Wake::default(),
+            wake: Arc::new(dispatcher::Wake::default()),
             tick: dispatcher::TickProgress::default(),
             backups: dispatcher::BackupRuns::default(),
             issue_turns: Mutex::new(HashMap::new()),
@@ -705,6 +714,7 @@ impl Shared {
             .or_insert_with(|| {
                 let made = Arc::new(BuildSlots::new(self.first_cap));
                 made.set_host(host);
+                made.waking(self.wake.clone());
                 made.set_restoring(awaited);
                 if let Some(ledger) = ledger.as_ref() {
                     made.keep_in(host, ledger.clone());
@@ -1086,6 +1096,19 @@ pub trait Lanes: Send + Sync {
         _quota: &crate::ports::job_runner::QuotaView,
     ) -> Option<crate::ports::job_runner::Pick> {
         None
+    }
+
+    /// Give a queued message its durable store send ID. Remote role adapters
+    /// reconcile retries; other runners keep their existing send behaviour.
+    fn send_durable(
+        &self,
+        ticket: Option<TicketId>,
+        job: &crate::ports::job_runner::JobHandle,
+        delivery: i64,
+        text: &str,
+    ) -> Result<harness::Sent, PortError> {
+        let _ = delivery;
+        self.send(ticket, job, text)
     }
 
     /// Give the running job `job` of `ticket`, or the running activation

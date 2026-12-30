@@ -198,10 +198,21 @@ fn foot(c: &Channel, k: &Kit, device: &Device) -> El {
         .child(mac_box::view(parts, device, k).key("compose"))
 }
 
-pub(in crate::ui) fn conversation(c: &Channel, k: &Kit, device: &Device) -> super::super::conversation::Conversation {
+pub(in crate::ui) fn conversation(
+    c: &Channel,
+    k: &Kit,
+    device: &Device,
+) -> super::super::conversation::Conversation {
     super::super::conversation::Conversation::new(
-        col().w_full().grow(1.0).min_h(0.0)
-            .child(list(c, k, device)).children(unread::pill(c, k)),
-        row().w_full().justify_center().child(foot(c, k, device).max_w(CHAT)),
+        col()
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .child(list(c, k, device))
+            .children(unread::pill(c, k)),
+        row()
+            .w_full()
+            .justify_center()
+            .child(foot(c, k, device).max_w(CHAT)),
     )
 }

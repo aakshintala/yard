@@ -9,7 +9,7 @@ use rusqlite::{OptionalExtension, params};
 
 use super::parks::{open_stop, stop_reason};
 use super::{Store, StoreError};
-use crate::types::{IssueNumber, TicketId, Timestamp};
+use crate::values::ids::{IssueNumber, TicketId, Timestamp};
 
 /// A row of `issue_published`: title, body, labels and milestone.
 type PublishedRow = (

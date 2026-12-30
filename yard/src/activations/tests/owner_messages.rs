@@ -21,8 +21,11 @@ fn say(h: &Harness, sender: &str, reply_to: Option<i64>, body: &str) -> i64 {
         h.store.subscribe_topic(root, "surveyor").unwrap();
     }
     // Another role's reply names the role, to start it (t-1465).
+    // The owner's reply tags the role where it follows the thread, to start
+    // it (t-3019).
+    let owners = |root| sender == "owner" && h.store.is_subscribed(root, ROLE).unwrap();
     let tags = match reply_to {
-        Some(_) if sender == "surveyor" => vec![ROLE.to_string()],
+        Some(root) if sender == "surveyor" || owners(root) => vec![ROLE.to_string()],
         _ => Vec::new(),
     };
     h.store.new_post_tagged(&new, &tags).unwrap().id

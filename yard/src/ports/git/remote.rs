@@ -436,6 +436,14 @@ impl Git for RemoteGit {
         self.in_worktree(worktree, |worktree| GitCall::Tree { worktree, commit })
     }
 
+    fn saved_head(&self, worktree: &Worktree) -> Result<Option<CommitSha>, PortError> {
+        self.in_worktree(worktree, |worktree| GitCall::SavedHead { worktree })
+    }
+
+    fn main_head(&self, worktree: &Worktree) -> Result<Option<CommitSha>, PortError> {
+        self.in_worktree(worktree, |worktree| GitCall::MainHead { worktree })
+    }
+
     fn merge_base(
         &self,
         worktree: &Worktree,

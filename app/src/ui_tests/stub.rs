@@ -15,7 +15,7 @@ fn open_stub(rt: &mut Runtime<State>, name: &'static str) {
     rt.frame(1.0 / 60.0);
 }
 
-pub(crate) fn shown_stub(rt: &mut Runtime<State>) -> Option<String> {
+fn shown_stub(rt: &mut Runtime<State>) -> Option<String> {
     read(rt, |st| match st.top() {
         Screen::Stub(s) => Some(s.name.clone()),
         _ => None,

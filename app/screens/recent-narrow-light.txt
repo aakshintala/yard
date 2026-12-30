@@ -1,42 +1,50 @@
 recent-page "" 0 28 320 474 bg=#e0e0e0 ink=#202020
 back "" 16 30 44 44 bg=#e0e0e0 ink=#202020 label="Back"
 recent-title "Recent" 68 42 47 21 bg=#e0e0e0 ink=#202020
-- "All" 28 92 13 12 bg=#e0e0e0 ink=#202020
-- "Unread 4" 73 92 48 12 bg=#e0e0e0 ink=#202020
-- "Mark all read" 211 88 81 20 bg=#e0e0e0 ink=#202020
-recent-list "" 0 120 320 382 bg=#e0e0e0 ink=#202020
-mark-owner "" 16 132 36 36 bg=#e0e0e0 ink=#202020
-- "Y" 30 144 8 12 bg=#e0e0e0 ink=#202020
-- "You" 62 132 23 20 bg=#e0e0e0 ink=#202020
-- "in #design" 89 137 149 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 12:48" 242 137 62 12 bg=#e0e0e0 ink=#808080
-unread-latest-14 "Channel reply" 62 154 242 20 bg=#e0e0e0 ink=#606060
-- "Replying to: Channel reply" 62 176 242 12 bg=#e0e0e0 ink=#606060
-- "Flywheel" 78 213 56 20 bg=#e0e0e0 ink=#202020
-- "in General" 138 218 101 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 12:48" 242 218 62 12 bg=#e0e0e0 ink=#808080
-unread-latest-13 "General message" 78 235 226 20 bg=#e0e0e0 ink=#202020
-- "Replying to: General message" 78 257 226 12 bg=#e0e0e0 ink=#606060
-- "Flywheel" 62 294 55 20 bg=#e0e0e0 ink=#202020
-- "Direct" 121 299 117 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 12:48" 242 299 62 12 bg=#e0e0e0 ink=#808080
-- "Direct reply" 62 316 242 20 bg=#e0e0e0 ink=#606060
-- "Replying to: Direct reply" 62 338 242 12 bg=#e0e0e0 ink=#606060
-mark-owner "" 16 375 36 36 bg=#e0e0e0 ink=#202020
-- "Y" 30 387 8 12 bg=#e0e0e0 ink=#202020
-- "You" 62 375 23 20 bg=#e0e0e0 ink=#202020
-- "Direct" 89 380 149 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 12:48" 242 380 62 12 bg=#e0e0e0 ink=#808080
-- "Direct message" 62 397 242 20 bg=#e0e0e0 ink=#606060
+recent-mark-all-read "" 199 30 105 44 bg=#e0e0e0 ink=#202020 label="Mark all read"
+- "Mark all read" 211 42 81 20 bg=#e0e0e0 ink=#202020
+recent-filters "" 16 76 222 44 bg=#e0e0e0 ink=#202020
+recent-filter-all "" 16 76 37 44 bg=#202020 ink=#e0e0e0 label="All"
+- "All" 28 92 13 12 bg=#202020 ink=#e0e0e0
+recent-filter-unread "" 61 76 75 44 bg=#e0e0e0 ink=#202020 label="Unread 7"
+- "Unread" 73 92 38 12 bg=#e0e0e0 ink=#202020
+- "7" 118 92 6 12 bg=#e0e0e0 ink=#202020
+recent-filter-needs "" 144 76 94 44 bg=#e0e0e0 ink=#202020 label="Needs you 4"
+- "Needs you" 156 92 56 12 bg=#e0e0e0 ink=#202020
+- "4" 218 92 7 12 bg=#e0e0e0 ink=#806000
+recent-list "" 0 124 320 378 bg=#e0e0e0 ink=#202020
+mark-owner "" 16 136 36 36 bg=#e0e0e0 ink=#202020
+- "Y" 30 148 8 12 bg=#e0e0e0 ink=#202020
+- "You" 62 136 23 20 bg=#e0e0e0 ink=#202020
+- "in #design" 89 141 149 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 12:48" 242 141 62 12 bg=#e0e0e0 ink=#808080
+unread-latest-14 "Channel reply" 62 158 242 20 bg=#e0e0e0 ink=#606060
+- "Replying to: Channel reply" 62 180 242 12 bg=#e0e0e0 ink=#606060
+- "Flywheel" 62 217 56 20 bg=#e0e0e0 ink=#202020
+- "in General" 122 222 117 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 12:48" 242 222 62 12 bg=#e0e0e0 ink=#808080
+unread-latest-13 "General message" 62 239 242 20 bg=#e0e0e0 ink=#202020
+- "Replying to: General message" 62 261 242 12 bg=#e0e0e0 ink=#606060
+- "Flywheel" 62 298 55 20 bg=#e0e0e0 ink=#202020
+- "Direct" 121 303 117 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 12:48" 242 303 62 12 bg=#e0e0e0 ink=#808080
+- "Direct reply" 62 320 242 20 bg=#e0e0e0 ink=#606060
+- "Replying to: Direct reply" 62 342 242 12 bg=#e0e0e0 ink=#606060
+mark-owner "" 16 379 36 36 bg=#e0e0e0 ink=#202020
+- "Y" 30 391 8 12 bg=#e0e0e0 ink=#202020
+- "You" 62 379 23 20 bg=#e0e0e0 ink=#202020
+- "Direct" 89 384 149 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 12:48" 242 384 62 12 bg=#e0e0e0 ink=#808080
+- "Direct message" 62 401 242 20 bg=#e0e0e0 ink=#606060
 home-bar "" 0 502 320 66 bg=#e0e0e0 ink=#806000
-bar-home "" 16 510 58 44 bg=#e0e0e0 ink=#606060 label="Home"
-- "Home" 29 537 31 12 bg=#e0e0e0 ink=#606060
-bar-inbox "" 74 510 58 44 bg=#e0e0e0 ink=#806000 label="Inbox, 4 need you"
-- "4" 118 511 7 12 bg=#e0e0e0 ink=#806000
-- "Inbox" 88 537 29 12 bg=#e0e0e0 ink=#606060
-bar-recent "" 131 510 58 44 bg=#e0e0e0 ink=#2080e0 label="Recent"
-- "Recent" 142 537 36 12 bg=#e0e0e0 ink=#2080e0
-bar-tickets "" 189 510 58 44 bg=#e0e0e0 ink=#606060 label="Tickets"
-- "Tickets" 199 537 38 12 bg=#e0e0e0 ink=#606060
-bar-search "" 246 510 58 44 bg=#e0e0e0 ink=#606060 label="Search"
-- "Search" 257 537 37 12 bg=#e0e0e0 ink=#606060
+bar-home "" 16 510 72 44 bg=#e0e0e0 ink=#606060 label="Home"
+- "Home" 37 537 31 12 bg=#e0e0e0 ink=#606060
+bar-recent "" 88 510 72 44 bg=#e0e0e0 ink=#806000 label="Recent, 4 need you"
+bar-recent-icon "" 113 515 22 22 bg=#e0e0e0 ink=#2080e0
+bar-recent-count "" 135 509 16 16 bg=#e0e0e0 ink=#806000
+- "4" 139 511 7 12 bg=#e0e0e0 ink=#806000
+- "Recent" 106 537 36 12 bg=#e0e0e0 ink=#2080e0
+bar-tickets "" 160 510 72 44 bg=#e0e0e0 ink=#606060 label="Tickets"
+- "Tickets" 177 537 38 12 bg=#e0e0e0 ink=#606060
+bar-search "" 232 510 72 44 bg=#e0e0e0 ink=#606060 label="Search"
+- "Search" 250 537 37 12 bg=#e0e0e0 ink=#606060

@@ -17,13 +17,31 @@ macro_rules! fixture {
     };
 }
 
+// Each read's module is declared here as a plain item, not by the macro below: `cargo fmt`
+// does not follow a module that a macro declares, so its file would escape the format check.
+pub mod direct;
+pub mod inbox;
+pub mod nav;
+pub mod needs_you;
+pub mod push;
+pub mod recent;
+pub mod reports;
+pub mod roles;
+pub mod rounds;
+pub mod search;
+pub mod sessions;
+pub mod settings;
+pub mod shelf;
+pub mod system;
+pub mod thread;
+pub mod tickets;
+pub mod topics;
+
 /// The list of reads. Each `src/fixtures/<read>.rs` holds its fixtures and
 /// `pub fn serve(path: &str) -> Option<&'static str>`, the body the console gives for `path`.
-/// A new read adds one line here.
+/// A new read adds two lines: `pub mod <read>;` above, and `<read>,` here.
 macro_rules! reads {
     ($($read:ident),* $(,)?) => {
-        $(pub mod $read;)*
-
         const SERVES: &[fn(&str) -> Option<&'static str>] = &[$($read::serve),*];
     };
 }

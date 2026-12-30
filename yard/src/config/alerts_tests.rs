@@ -152,3 +152,94 @@ fn config_check_lists_unset_ci_stall_and_churn_per_repo() {
         ]
     );
 }
+
+#[test]
+fn opening_alert_follows_configured_and_unset_host_routes() {
+    for (roles, alerts, expected) in [
+        (
+            "[roles]\nstandup_chair = \"ops\"\n\n[roles.ops]\n\n[roles.pace]\n",
+            "[alerts]\nhost = [\"ops\", \"pace\"]\n",
+            vec!["ops", "pace"],
+        ),
+        (
+            "[roles.ops]\nchief = true\nactivations = false\n",
+            "",
+            vec!["ops"],
+        ),
+        ("[roles.ops]\n", "", vec!["ops"]),
+    ] {
+        let text = crate::config::testing::only("yard.db", "ops") + "\n" + roles + "\n" + alerts;
+        let config = crate::config::testing::parse(&text, std::path::Path::new("")).unwrap();
+        let store = crate::store::Store::in_memory(std::sync::Arc::new(
+            crate::ports::clock::fake::FakeClock::new(crate::types::Timestamp(1)),
+        ))
+        .unwrap()
+        .with_routing(config.park_routing());
+        assert!(
+            store
+                .serves_none_open("box", "Serves none of repo (no clone)")
+                .unwrap()
+        );
+        assert!(
+            !store
+                .serves_none_open("box", "Serves none of repo (no clone)")
+                .unwrap()
+        );
+        let posts = store.posts_since(crate::types::Timestamp(0)).unwrap();
+        let recipients: Vec<&str> = posts
+            .iter()
+            .filter(|p| p.kind == crate::store::PostKind::Alert)
+            .map(|p| p.addressee.as_str())
+            .collect();
+        assert_eq!(recipients, expected);
+    }
+}
+
+/// F-3468: a key's list reaches every role it names. A stop's alert goes
+/// to each role `[alerts] host` lists, once.
+#[test]
+fn a_stop_alerts_every_role_the_host_key_lists() {
+    let (mut store, _) = crate::store::testing::store();
+    let text = format!(
+        "{}\n[roles]\nstandup_chair = \"ops\"\n\n[roles.ops]\n\n[roles.pace]\n\n[alerts]\nhost = [\"ops\", \"pace\"]\n",
+        crate::config::testing::full("yard.db")
+    );
+    let routing = crate::config::testing::parse(&text, std::path::Path::new(""))
+        .unwrap()
+        .park_routing();
+    store.set_routing(routing).unwrap();
+    for n in 1..=2 {
+        store
+            .dispatch_failed("box", "fix", "m", crate::types::JobId(n), "error a", 2)
+            .unwrap();
+    }
+    let sent = |to: &str| -> Vec<String> {
+        store
+            .read_posts(&crate::store::PostFilter {
+                addressee: to,
+                after: 0,
+                kind: None,
+                open_questions: false,
+            })
+            .unwrap()
+            .into_iter()
+            .filter(|post| {
+                post.addressee == to
+                    && post.sender == "yardd"
+                    && post.kind == crate::store::PostKind::Alert
+            })
+            .map(|post| post.body)
+            .collect()
+    };
+    let [first] = sent("ops").try_into().unwrap();
+    let [copy] = sent("pace").try_into().unwrap();
+    assert!(
+        first.starts_with("Dispatch stopped: fix:m on box"),
+        "{first}"
+    );
+    assert_eq!(first, copy);
+    assert!(
+        sent("switchyard").is_empty(),
+        "the default role is not named"
+    );
+}

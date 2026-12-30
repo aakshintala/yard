@@ -4,13 +4,7 @@ Status: proposal, 2026-12-03.
 
 ## 1. The problem
 
-The dispatcher starts ready tickets in id order, and nothing can change that. Three things went wrong in the build-out because of it:
-
-- A fix for a test that failed other tickets' checks waited behind older feature tickets while the test parked one ticket three times.
-- A fix that unblocked several tickets waited behind tickets nobody was waiting for.
-- While main is red nothing starts and nothing merges in that repo, and that includes the ticket that would make main green. A person merges it by hand. Every lane of the repo then stands idle for as long as the fix takes, though only a merge onto a red main does harm.
-
-The repo yard is built to run orders its work by release: the tickets of the current milestone first, then the rest. Yard carries a ticket's milestone (move.md section 2) and does not read it when it picks what to start.
+The dispatcher orders work by priority and milestone, while letting a fix of red main start ahead of other tickets.
 
 ## 2. A ticket has a priority
 
@@ -26,7 +20,7 @@ Setting it:
 
 | Who | May set |
 |---|---|
-| The owner | Raises a level with a role, which sets it; the console sets none. A level recorded as the owner's is changed only by the owner: a role's change is refused, naming who set it |
+| The owner | Sets any level in the console; `urgent` needs a reason. A level recorded as the owner's is changed only by the owner: a role's change is refused, naming who set it |
 | Any role | Any level on any ticket, with `--why` required for `urgent` |
 | A lane | Nothing |
 
@@ -258,9 +252,11 @@ The call log keeps the wire status (304) and that response's allowance headers.
 The key is the token plus the full URL and query. Renewal or dropping a token
 also drops its answers; the token's 50-minute life is unchanged.
 
-The LRU holds at most 2 MiB of answer bodies, validators, keys and entry
+The LRU holds at most 16 MiB of answer bodies, validators, keys and entry
 accounting, small against yardd's memory limit; an oversized answer is not
-kept. Only 200s with ETags qualify. Writes, GraphQL, tokens, job logs and
+kept. The limit is 16 MiB because one repo's page of 100 runs is about 1.3 MB:
+at 2 MiB, two repos' run pages evicted each other every minute, so no answer
+survived to its next read. Only 200s with ETags qualify. Writes, GraphQL, tokens, job logs and
 artifacts are not conditional. Answers containing null `mergeable` are not
 kept: it is UNVERIFIED whether GitHub changes their ETag when its background
 calculation finishes. A 304 without a saved answer fails rather than exposing
@@ -474,7 +470,7 @@ A later milestone's tickets are not imported as `low`: the milestone key of sect
 
 ## 6. What the owner sees
 
-- The console sets no priority. A role sets it with `yard ticket priority`, after the owner raises it with the role, because the role may know why the ticket stands where it does.
+- The owner sets priority through the console's session write, under the same limits as a role; an owner-set level is changed only by the owner.
 - A ticket in the console's reads carries `priority`, `priority_effective`, `priority_by`, `priority_why`, `priority_from` (a ticket id or null) and `fixes_main`.
 - A Tickets row shows the "urgent" chip while its effective priority is `urgent` (console-api.md (The Tickets place)).
 
@@ -533,7 +529,7 @@ Two larger designs were weighed and left until the data asks for them:
 | Old amendment | Now in |
 |---|---|
 | Amendment 2026-12-09: a red release run holds merges | Section 4, A red release run holds merges; section 4, Waits at merge; Contract changes |
-| Amendment 2026-12-10: every bug leaves triage with a milestone, and the console sets no priority | Section 7; section 6; section 2 (the owner's row) |
+| Amendment 2026-12-10: every bug leaves triage with a milestone (the later console priority write replaces the original restriction) | Section 7; section 6; section 2 (the owner's row) |
 | Amendment 2026-12-10 (2): a started ticket goes before an unstarted one | Section 3, key 2 and the paragraphs after the list |
 | Amendment 2026-12-12 (main's known failing tests, inline in section 4) | Section 4, Main's known failing tests |
 | Amendment 2026-12-12: the fix of a red main goes first for a build slot and gets one review round | Section 4, The fix of a red main goes first for a build slot |

@@ -14,9 +14,9 @@ use serde_json::Value;
 
 use super::severity::{Marks, Severity};
 use super::{Decision, DecisionKind, EventRow, Held, NewTicket, Store, StoreError, parsed, text};
-use crate::types::{CommitSha, FindingId, JobId, ReviewId, TicketId};
+use crate::values::ids::{CommitSha, FindingId, JobId, ReviewId, TicketId};
 
-pub use crate::ticket_state::values::ReviewKind;
+pub use crate::values::ticket::ReviewKind;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -38,7 +38,7 @@ pub enum FindingState {
     Noted,
 }
 
-pub use crate::ticket_state::values::{Cause, Causes};
+pub use crate::values::ticket::{Cause, Causes};
 
 /// The event a deferred finding appends to its ticket's record.
 pub const FINDING_DEFERRED: &str = "finding.deferred";
@@ -196,7 +196,7 @@ impl Store {
         let Some(now) = super::supersede::review_of(name, payload) else {
             return Ok(());
         };
-        let rows = self.events(ticket)?;
+        let rows = self.events_named(ticket, &["ticket.placed", "review.done"])?;
         let placed = rows.iter().rposition(|row| row.name == "ticket.placed");
         let earlier: Vec<super::supersede::Raised> = rows[placed.map_or(0, |at| at + 1)..]
             .iter()
@@ -639,8 +639,8 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::ports::job_runner::JobKind;
     use crate::store::testing::{new_ticket, store, ticket};
+    use crate::values::runner::JobKind;
 
     const LEASE: Duration = Duration::from_secs(60);
 
@@ -781,7 +781,7 @@ mod tests {
                     job,
                     &causeless(bodies),
                     |review, ids| {
-                        crate::conductor::Event::Reviewed {
+                        crate::values::event::Event::Reviewed {
                             job,
                             review,
                             commit: commit.clone(),
@@ -835,7 +835,7 @@ mod tests {
                 job,
                 &causeless(bodies),
                 |review, ids| {
-                    crate::conductor::Event::Reviewed {
+                    crate::values::event::Event::Reviewed {
                         job,
                         review,
                         commit: commit.clone(),

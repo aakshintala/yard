@@ -215,7 +215,7 @@ fn is_standing(row: &Row) -> bool {
 }
 
 /// The standing topic's row is the role's own conversation, so it shows the role's Direct page
-/// (app.md, Inbox rows). From 900 points the press changes nothing with that page beside the
+/// (app.md, Recent rows). From 900 points the press changes nothing with that page beside the
 /// sheet; else it is a move to that place. Under 900 the page opens over the sheet, and Back
 /// returns to the sheet: the page under the sheet if one is, still loading or not read as it may
 /// be, else a new one.
@@ -261,7 +261,9 @@ fn read(st: &mut State, origin: String, name: String) {
             let threads = (|| {
                 let mut page = roles::threads(f, &origin, &name, None)?;
                 for _ in 0..loaded {
-                    let Some(before) = page.next_before else { break };
+                    let Some(before) = page.next_before else {
+                        break;
+                    };
                     let older = roles::threads(f, &origin, &name, Some(before))?;
                     for row in older.topics {
                         if !page.topics.iter().any(|held| held.id == row.id) {
@@ -271,7 +273,8 @@ fn read(st: &mut State, origin: String, name: String) {
                     page.next_before = older.next_before;
                 }
                 Ok::<_, crate::client::ReadError>(page)
-            })().ok();
+            })()
+            .ok();
             (name, sheet, threads)
         },
         move |st, (name, sheet, threads), _| {

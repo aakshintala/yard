@@ -230,16 +230,35 @@ pub(super) fn tags(t: &mut Thread) -> Vec<String> {
         _ => None,
     };
     let draft = edit::reply_draft(t);
+    draft_tags(draft, &roles, &names, &picked, allowed.as_deref())
+}
+
+/// Tags in the visible reply draft, without changing it while drawing.
+pub(super) fn visible_tags(t: &Thread) -> Vec<String> {
+    let allowed = match &t.read {
+        Read::Ready(thread) => thread.direct_role(),
+        _ => None,
+    };
+    draft_tags(&t.draft, &roles(t), &names(t), &t.picked.held, allowed)
+}
+
+fn draft_tags(
+    draft: &TextEdit,
+    roles: &[String],
+    names: &Display,
+    picked: &[(usize, String)],
+    allowed: Option<&str>,
+) -> Vec<String> {
     if draft.is_rich() {
         return rich::tags(draft)
             .into_iter()
-            .filter(|role| allowed.as_ref().is_none_or(|own| role == own))
+            .filter(|role| allowed.is_none_or(|own| role == own))
             .collect();
     }
     let text = &draft.text;
     let mut tags: Vec<String> = Vec::new();
     for at in links::mentions(text) {
-        if let Some(m) = display_names::longest(&text[at + 1..], &roles, &names, true)
+        if let Some(m) = display_names::longest(&text[at + 1..], roles, names, true)
             && picked.contains(&(at, text[at..at + 1 + m.len].to_lowercase()))
             && !tags.iter().any(|r| r == m.id)
         {

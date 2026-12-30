@@ -9,8 +9,8 @@
 use rusqlite::params;
 
 use super::{Store, StoreError};
-use crate::ticket_state::{Event, Facts, Shape, place};
-use crate::types::{TicketId, Timestamp};
+use crate::values::ids::{TicketId, Timestamp};
+use crate::values::{Shape, place};
 
 /// An open ticket's round alert.
 pub(crate) struct RoundAlert {
@@ -28,18 +28,9 @@ impl Store {
     /// to what gives its shape.
     pub(super) fn note_round_alert(&self, ticket: TicketId) -> Result<(), StoreError> {
         let shape = Shape::from(&self.ticket(ticket)?);
-        let events: Vec<Event> = self
-            .events(ticket)?
-            .iter()
-            .map(|row| {
-                Event::from_row(row).unwrap_or_else(|_| Event::Other {
-                    name: row.name.clone(),
-                    payload: row.payload.clone(),
-                })
-            })
-            .collect();
-        let rounds = place(shape, &Facts::fold(&events), None).rounds;
-        match rounds.alert && !events.is_empty() {
+        let read = self.lenient_rounds(ticket)?;
+        let rounds = place(shape, &read.facts, None).rounds;
+        match rounds.alert && read.last_at.is_some() {
             true => self.conn.execute(
                 "INSERT INTO round_alerts (ticket, round, stop) VALUES (?1, ?2, ?3)
                  ON CONFLICT (ticket) DO UPDATE SET round = ?2, stop = ?3",

@@ -7,7 +7,7 @@ use std::time::Duration;
 use rusqlite::{OptionalExtension, params};
 
 use super::{Store, StoreError};
-use crate::types::{JobId, TicketId};
+use crate::values::ids::{JobId, TicketId};
 
 /// What a receipt is keyed by.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -204,8 +204,8 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ports::job_runner::JobKind;
     use crate::store::testing::{store, ticket};
+    use crate::values::runner::JobKind;
     use serde_json::json;
 
     const DAYS_3: Duration = Duration::from_secs(3 * 24 * 60 * 60);

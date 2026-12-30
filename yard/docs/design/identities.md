@@ -36,7 +36,7 @@ Who may run `yard job run` (harness.md, Helper jobs): a role's activation (insid
 
 The keep list has these names and no others. `--keep-list` refuses any other name. Whether an owner answer approves an item is decided in one place, `approves(subject, item)`.
 
-- `credentials`: credentials, tokens, Keychain, sudo on the Mac, logins and hardware.
+- `credentials`: credentials, tokens, Keychain, sudo on the Mac, logins and hardware; also the exact outside GitHub draft's posting approval below.
 - `spend`: spend beyond the subscriptions already paid for.
 - `deletion`: deleting data that cannot be recovered.
 - `permissions`: widening a permission: allow rules, guard or classifier changes, workflow `permissions:`.
@@ -44,6 +44,20 @@ The keep list has these names and no others. `--keep-list` refuses any other nam
 - `user_visible`: a change to what a user sees that no doc, ADR or ruling settles.
 - `persistent`: installing anything that keeps running after the session ends.
 - `owner_rules`: the owner's own rules: the delegation section, questions and settings.
+
+### Outside GitHub drafts (t-3036, t-3037)
+
+`yard outside ask --from <role> --repo <owner/name> --login <login> (--title <s> | --issue <n>) --text-file <f> [--why <s>]` is role-only under every identity-enforcement setting. The login is the intended personal account, supplied explicitly and checked against GitHub's authenticated login before any write. Configured repositories (case-insensitively), lanes, workers, the review worker, owner tokens and admin are refused.
+
+The command writes an immutable `keep_list` question to the owner. It shows the repository, login, title or issue link, and entire exact text, with choices **Post it** and **Don't post**. `--why` is private context, never included in the posting link or comment. Text must say `AI-written` (or `AI written`) and name the asking role. Public text and title are refused, rather than rewritten, for the ticket publisher's known secrets, token shapes, home/worktree paths and host names (descriptions.md section 4), and email addresses. The error names the kind, not the value. Unknown or encoded secrets are not detected. A changed draft needs a new ask; neither the author nor another write path can edit the stored draft.
+
+Only the owner's explicit **Post it** option, without extra answer text, approves this exact question's `credentials` item through `approves(subject, item)`. A plain reply, “yes, but”, **Don't post**, a closed question, `--owner-said`, or `yard decision record` gives no approval. Posts in the draft's thread, including the owner's other answers and a note when closing, reach the asking role under the usual question-thread routing. In particular, typed yes/no replies do not select an outside question's option.
+
+Approval writes a pending event in the answer transaction when `[github.outside]` is configured. A service-only sender commits a send-intent event before reaching GitHub, then makes at most one create-issue or create-issue-comment request, using the stored title and text unchanged. It checks the authenticated login first; a mismatch posts nothing. The resulting URL is posted in the thread and starts the asking role. GitHub's canonical owner/repository casing is accepted case-insensitively; the issue path and, for comments, issue number and comment fragment must still match. No command, role, lane or worker can obtain the personal token; `gh-token` continues to return only App installation tokens.
+
+A missing or rejected key uses the manual handoff: a filled-in GitHub new-issue link, or the issue link and exact comment text to paste, saying **Nothing has been posted** and asking the owner to check the login. An unconfigured outside key gives this handoff immediately in the answer transaction. Clear GitHub refusals report the status and a bounded, redacted reason. A timeout, incomplete success response, server error or redirect after the write attempt says **May have been posted, look before asking again**. Startup reports that same warning for any intent without a result, even if the crash preceded the request. A store error does not end the sender: it logs a value-free notice and checks again on the next pass. Before processing new approvals, each pass settles unfinished intents with the uncertainty warning, so a failed result write cannot cause another send. No attempt is automatically retried, including rejected and uncertain attempts; a new attempt needs a new ask. Result and role wake-up commit together. Questions created by the earlier manual-only slice remain manual-only. The pending, intent and completion records are service-only thread events, requiring no migration.
+
+The manual handoff uses a title-only new-issue link and the exact draft text to paste if the filled-in link exceeds 6,000 bytes. When the outside key is unconfigured, the owner's approval and immediate manual handoff start or message the asking role once; the generated handoff adds no second activation. With `[github.outside]` configured, **Post it** only queues the draft: the result, including a manual fallback, starts or messages the asking role, not the approval itself. Other replies follow the ordinary question-thread routing described above. A second answer is refused, and a restart cannot duplicate the handoff.
 
 ### Commands by identity
 
@@ -53,11 +67,12 @@ The keep list has these names and no others. `--keep-list` refuses any other nam
 |---|---|---|---|---|---|---|
 | `ticket show`, `list`, `ready`, `events`, `status` | yes | yes | yes | yes | yes | yes |
 | `ticket new` | | yes | yes | yes | yes (flake and host tickets) | |
-| `ticket close` | | yes | yes | | held (after merge only) | |
+| `ticket close` | yes, console action | yes | yes | | held (after merge only) | |
 | `ticket tier` | | yes | yes | | | |
 | `ticket reopen` (move.md 4a) | | yes | yes | | | |
 | `ticket edit` (descriptions.md, section 7) | yes, console title and body | yes | yes, any ticket | | | |
-| `ticket priority`, `ticket new --priority` (order.md) | | yes | yes | | | |
+| `ticket priority`, `ticket new --priority` (order.md) | yes, priority only | yes | yes | | | |
+| `ticket hold`, `ticket milestone`, `ticket label` | yes, console | yes | yes | | | |
 | `ticket fixes-main`, `ticket new --fixes-main` (order.md) | yes | yes | yes | | | |
 | `ticket block`, `unblock` | | yes | yes | | | |
 | `ticket mark` | | yes | yes | | | |
@@ -77,6 +92,8 @@ The keep list has these names and no others. `--keep-list` refuses any other nam
 | `deploy pick`, `deploy status` (worker.md, section 9a; read-only) | | yes | yes | | | |
 | `deploy start`, `deploy stop`, `deploy rollback` (worker.md, section 9a) | | yes | the role with `chief = true` only | | | |
 | `backup now` (contracts.md, Off-host push; `yardd` only) | | yes | the role with `chief = true` only | | | |
+| `state check` (contracts.md, Migrations) | | yes | yes | | | |
+| `state rebuild` (contracts.md, Migrations; `yardd` only) | | yes | the role with `chief = true` only | | | |
 | `host forget` (worker.md) | | yes | yes | | | |
 | `caps` (repos.md) | | yes | yes | | | |
 | `settings` (settings.md) | | yes | yes | | | |
@@ -84,6 +101,7 @@ The keep list has these names and no others. `--keep-list` refuses any other nam
 | `set`, `settings` (settings.md; chief-set values are held from other roles; admin- and owner-set values are held from all roles; a role sets a `repos.<name>.*` key only for a repo it owns; the two draft keys and removals of previously added deep paths need a ratified major post for the exact preview line) | | yes | yes | | | |
 | `config reload` (settings.md) | | yes | | | | |
 | `activation resume` (roles.md, startup-failure hold) | yes | yes | | | | |
+| `role host`, `role move` (role-machines.md) | yes | yes | | | | |
 | `slot run` (repos.md; a reviewer job's token too, for its own job on its host, copying nothing back: pipeline.md) | | | | own, on its host | held, not built: refused today (access-audit F9) | |
 | `commitment add`, `done`, `drop` (roles.md) | | yes | own role | | | |
 | `lesson add`, `rescope`, `retire` (roles.md) | | yes | own role | | | |
@@ -101,6 +119,7 @@ The keep list has these names and no others. `--keep-list` refuses any other nam
 | `settle` | | yes | yes | | | |
 | Owner answer (decision kind `owner`) | yes, with passkey | | | | | |
 | `pause`, `resume` | yes, with passkey | yes | yes | | | |
+| `outside ask` (immutable draft approval, above) | | | yes | | | |
 | `post`, `read`, `wait` (board, stage 2) | note or answer, with passkey | yes | yes | `read` and `wait` only | | |
 | `export --topic` (a `read`: allowed to exactly the callers `read --topic` allows; contracts.md, Board) | yes | yes | yes | yes | | |
 | `resolve` (a thread on the board) | yes | yes | yes | | | |
@@ -128,7 +147,7 @@ Roles are team mates who run the factory. A role may do everything except what i
 - A host's ceiling is not a role's: a role raises or lowers a host's lane and build caps, and the effective cap is never above the `capacity` in the worker's own file (worker.md section 6). On a host short of memory or disk that file is the bound that keeps a raised cap from taking the host down, so a ceiling the owner has stated for a host is written there when the host is set up. A host with no worker (worker.md: `yardd`'s own host, in process) has no such file: its ceiling is `[hosts.<name>] lanes` and `builds` in the config, which no role edits, and a role's cap takes effect only at or below them.
 - No role command destroys work that cannot be got back. Closing a ticket that has not merged keeps the worktree's state, uncommitted work included, for 30 days (Closing a ticket saves its work, below).
 - Undoing another role's act says so. `yard resume` of a pause another role set, and stopping a job (`yard job stop`, which the table's `job cancel` row and parks.md name `job cancel`), take a required `--why`; the role that paused, or the role that takes the `stopped` park (the ticket's repo's role unless a `parks` list holds `stopped`, parks.md), gets a `report` with it. The act is not refused: the reason and the report are what keep two roles from working against each other unseen. A pause stays its setter's: a second `yard pause` from another name is refused and changes neither the pauser nor the reason, so a bare `resume` cannot lift what the owner or another role set by pausing over it first.
-- No command is split between roles. Which role is asked first is a separate thing: a park names its taker (parks.md section 2), a stream has its keeper, a new thread goes to the triage role. Those say who is expected to act, and any role may act.
+- No command is split between roles. Which role is asked first is a separate thing: a park names its taker (parks.md section 2), a new thread goes to the triage role. Those say who is expected to act, and any role may act.
 - What a role does not hold is what is kept for the owner: issuing and revoking tokens, enrolling a passkey, `review trust-on`, the App keys, a token that can push workflow files (below), a role's `max_tokens_per_day`, the config file, the authority file and any edit of a role's charter that gives more power in its `## May decide` section (every other edit, a reword of that section included, changes by a ratified team decision, roles.md section 1), and making a guard allow more (a guard is whatever refuses an agent's command: a harness's permission rules, its classifier, a hook or fence script). Making a guard refuse more is a role's.
 - A guard that refuses wrongly does not stop the work. When a job is refused a command that is not kept for the owner, a role may rule the refusal false, and once a second role has ratified that decision the job runs the same command once more, or a role does it for the job from outside the lane's worktree, and the record says so (A false refusal is overridden by a ratified decision, below). When the role is refused as well, it goes to the owner. The guard itself is not edited, and a command kept for the owner is never overridden. A setting the owner made by hand (a priority set in the console, a thread the owner started) is changed only by the owner; a role that wants it changed asks.
 - A lane sets no ticket's priority, under every `enforce` value: yardd refuses a lane token's `ticket priority` and `ticket new --priority` whatever `--by` it types, and the store refuses a `--by` naming a lane. A level `owner` set is changed only by `owner`; a role's change is refused, naming `owner` (order.md, section 2). Nor does a lane set or clear the `fixes_main` mark: `ticket fixes-main` and `ticket new --fixes-main` from a lane token are refused the same way (order.md, section 4).
@@ -617,6 +636,49 @@ Not closed by this: a role can still change its own tool's settings in its home,
 
 Cost: one login per role to the tool it runs on, done by the owner. Creating the accounts, logins and tokens is on the keep list, so nothing is created on rh2 until the owner says yes to that exact question.
 
+### Remote role command relay
+
+Built as an inactive transport foundation by t-2834, following
+[role-machines.md section 3](role-machines.md#3-remote-yard-commands-and-credentials).
+This does not enable remote placement; the remaining role-machine tickets and
+chosen tool's role support still gate it. Existing local roles, including the
+legacy shared account, keep their token and socket behavior.
+
+A remote activation's grant is a uid-bound token with an explicit `scope.relay`
+route: role, activation, job key, host, placement generation, account, runner and
+mapping revision. Helpers have distinct job-bound grants; a kept helper's grant
+can outlive its parent but never its own job. Issuance and use require identity
+enforcement `on`, a live job and the unchanged stored route and account mapping.
+A stopped activation's relay tokens are revoked immediately, before process
+termination is acknowledged. Expiry, explicit revocation, a fenced placement or
+a changed mapping refuses use. Renewal must pass the same immutable-route check.
+The slot-guard cleanup exception remains: a retired helper grant may free only
+its own job's slots through the same attested relay, with enforcement on and the
+unchanged host, uid, placement and account mapping. It allows no other command,
+and never works through direct socket or TCP bearer presentation.
+
+The provisioned account runner creates a private, job-specific CLI socket and
+sets the job's `YARD_URL=unix://<absolute socket>`. It checks the kernel peer uid
+before reading a request. Only the administrator-installed role mapping selects
+the worker's runner socket; its root-owned 0640 mapping is readable by the
+service peer's primary group, not writable by the service or role. The worker
+checks that socket's peer uid and sends
+requests on its current authenticated host link. Neither the CLI frame nor a
+remote uid alone establishes host identity. Direct socket and TCP presentation
+of a relay token is refused under every enforcement mode. `yardd` resolves the
+original role/helper actor through normal command authorization; token-use audit
+retains the host, activation and job key, and command records retain the caller.
+The token and uploaded bytes are omitted from relay-frame debug output.
+
+The relay carries the existing bounded JSON CLI framing, including waits and
+stdin file uploads; it runs no shell or arbitrary network forwarding. Losing the
+worker link closes the relay and drops outstanding requests without replay.
+Lifecycle installation/reconnection of the relay belongs to the later remote
+lifecycle ticket, not local activation startup. No worker token or yardd store
+access reaches the role account. Code already running as that account retains
+its permitted role authority until revocation; a trusted worker or machine root
+can impersonate its host's live relay assertions, not another host or owner.
+
 ### Managed settings and the role rules (2026-12-24)
 
 The question (t-1733): can Claude Code's managed settings, in a file only root can write, hold the permission rules of role sessions once roles have their own accounts? On Linux the file is `/etc/claude-code/managed-settings.json`, with fragments in `managed-settings.d/` ([managed settings](https://code.claude.com/docs/en/managed-settings)).
@@ -713,8 +775,8 @@ Writes come in two tiers. The signed tier is off unless `[console] signed_writes
 
 | Tier | Writes | Needs |
 |---|---|---|
-| Session | A reply, a note, closing a topic or a question (the latter approves nothing), and an answer to a question whose `keep_list` field is empty. With `signed_writes` off, a reply that is only yes or no can also answer a keep-list question ("A typed yes or no", below) | A live session, and the `Host`, `Origin` and content-type checks of console-api.md |
-| Signed | An answer to a question whose `keep_list` field names an item; `pause` and `resume`; each action button | A live session and a fresh assertion over that action, as below |
+| Session | Ticket edit, priority, milestone and labels; a reply, a note, closing a topic or a question (the latter approves nothing), and an answer to a question whose `keep_list` field is empty. With `signed_writes` off, a reply that is only yes or no can also answer a keep-list question ("A typed yes or no", below) | A live session, and the `Host`, `Origin` and content-type checks of console-api.md |
+| Signed | Ticket hold and close; an answer to a question whose `keep_list` field names an item; `pause` and `resume`; each action button | A live session and a fresh assertion over that action, as below |
 
 The merge card and the card that changes a repo's rules (repo-policy.md; **not built**) are in the signed tier. Only a press answers them: no typed yes, no `yard answer --owner-said` and no `yard decision record --owner-said`. In a repo with `review = "off"` `yardd` posts `yard/review` from the repo's rules, with text that says so; everywhere else it still posts it only from a review worker's record.
 
@@ -950,7 +1012,9 @@ A rule outside yard that tells a session never to act on an approval another ses
 
 What this gives up. A session's record can replace a console answer, a keep-list approval included, and can widen it as well as withdraw it. A signed answer proves the owner's device made it. An answer in session proves only that a role's token wrote it, so a role that misreads the owner, or a session that is taken over, can put words in the record as the owner's, for a keep-list item too. The note for each record that counts at once, the confirm card for a keep-list one another role is to act on, and the retraction are what stand against that; the note and the retraction act after the fact. A keep-list record for its recorder only has no card: a role that misreads the owner can act on it before the owner sees it in Settings, as it could on the owner's words in its own session.
 
-## 5. The two GitHub App keys
+## 5. The two GitHub App keys and optional outside key
+
+The owner's optional personal access token is named by `[github.outside] key_credential = "outside.token"`. The unit loads `outside.token` from the same protected credentials directory with `LoadCredential=`, and `SetCredential=outside.token:not-connected` supplies the missing-file default. Only yardd reads it; absence, the sentinel or an unreadable file never prevents startup. `yard doctor` reports loaded or not loaded without failing for absence. Remove the file and restart to disconnect it. It is never an argument, process environment credential, log, error or `github_calls` value. The separate outside HTTP client has no redirects or retry layer, and permits only the two writes above; it never exposes the key through `gh-token`. The two App keys retain their required-key startup rules below.
 
 On a Linux host, the activations of a role with no account set are trusted owner-side sessions sharing yardd's uid and admin access to the store, including with a service-host worker token. They need the owner's harness login; a role whose `account` is set has its own user and login instead (section 3, A Unix user per role). On a Mac home each role has its own from the first start. The review-trust and enforcement guards continue to cover in-process lane jobs, not these role sessions.
 

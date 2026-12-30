@@ -238,6 +238,9 @@ pub(crate) struct Thread {
     /// first, for its rail.
     #[serde(default)]
     pub(crate) shelf: Vec<super::shelf::Item>,
+    /// The roles a reply would reach on this read; absent on older servers.
+    #[serde(default)]
+    pub(crate) reply_goes_to: Option<ReplyGoesTo>,
     /// On a stand-up's thread, what stands at its head (console-api.md, Stand-ups).
     #[serde(default)]
     pub(crate) standup: Option<Standup>,
@@ -247,6 +250,13 @@ pub(crate) struct Thread {
     /// The owner's effort pick, likewise.
     #[serde(default)]
     pub(crate) effort_pick: Option<String>,
+}
+
+/// The server's current lead and roles waiting on the owner.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub(crate) struct ReplyGoesTo {
+    pub(crate) lead: Vec<String>,
+    pub(crate) waiting: Vec<String>,
 }
 
 /// A role working on this thread or holding its newest owner post.

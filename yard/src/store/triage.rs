@@ -8,16 +8,13 @@
 use rusqlite::{OptionalExtension, params};
 
 use super::posts::{CLOSES, COLUMNS, OWNER, Topic, row_post};
-use super::works::{CURRENT_MS, Work};
+use super::works::Work;
 use super::{Store, StoreError};
-use crate::types::{TicketId, Timestamp};
+use crate::values::ids::{TicketId, Timestamp};
 
 /// How long a triage note may stay unplaced and untagged before System
 /// shows it.
 pub(crate) const UNTRIAGED_AFTER_MS: i64 = 60 * 60 * 1000;
-
-/// How far back a finished piece of work is listed in the triage brief.
-pub(crate) const FINISHED_LISTED_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 
 /// Only recently active owner threads are listed in the triage brief.
 const THREAD_LISTED_MS: i64 = 2 * 24 * 60 * 60 * 1000;
@@ -63,13 +60,8 @@ pub(crate) struct WorkFacts {
 /// What the triage brief lists beside the note.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct TriageFacts {
-    /// Current pieces of work, in the order opened.
+    /// Unhidden channels, in the order opened.
     pub(crate) works: Vec<WorkFacts>,
-    /// Streams, in the order opened.
-    pub(crate) streams: Vec<Work>,
-    /// Pieces of work finished within the last 30 days, the latest finished
-    /// first.
-    pub(crate) finished: Vec<Work>,
     /// The owner's other recently active open threads, quietest first.
     pub(crate) threads: Vec<Topic>,
     /// Older open threads omitted from the brief.
@@ -131,90 +123,44 @@ impl Store {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    /// When the piece of work `work`, which is not current, became finished:
-    /// the latest of its current period running out, 7 days after `last_at`,
-    /// the closing of a thread in it, and a thread moved out of it.
-    fn finished_at(&self, work: &Work) -> Result<Timestamp, StoreError> {
-        let closed: Option<i64> = self.conn.query_row(
-            &format!(
-                "SELECT max(c.at) FROM posts c JOIN posts r ON c.topic = r.id
-                 WHERE r.work = ?1 AND {CLOSES}"
-            ),
-            [work.id],
-            |row| row.get(0),
-        )?;
-        // The move's `event` names the work it left, not its slug.
-        let left = format!("{MOVED_PREFIX}{} to ", work.name);
-        let moved: Option<i64> = self.conn.query_row(
-            "SELECT max(e.at) FROM posts e
-             WHERE e.kind = 'event' AND e.sender = 'yardd'
-               AND substr(e.body, 1, length(?1)) = ?1",
-            [left],
-            |row| row.get(0),
-        )?;
-        Ok(Timestamp(
-            closed
-                .unwrap_or_default()
-                .max(moved.unwrap_or_default())
-                .max(work.last_at.0 + CURRENT_MS),
-        ))
-    }
-
-    /// What the triage brief for the note `root` lists: the pieces of work,
-    /// streams and recently finished work, and the owner's other open
-    /// threads.
+    /// What the triage brief lists: unhidden channels and the owner's other
+    /// open threads.
     pub(crate) fn triage_facts(&self, root: i64) -> Result<TriageFacts, StoreError> {
-        let now = self.now().0;
         let mut facts = TriageFacts {
             works: Vec::new(),
-            streams: Vec::new(),
-            finished: Vec::new(),
             threads: Vec::new(),
             older_threads: 0,
         };
-        let mut finished = Vec::new();
-        for work in self.works()? {
-            match (work.keeper.is_some(), work.current) {
-                (true, _) => facts.streams.push(work),
-                (false, true) => {
-                    let headlines = self
-                        .conn
-                        .prepare(&format!(
-                            "SELECT {COLUMNS} FROM posts WHERE id IN
+        for work in self.works()?.into_iter().filter(|work| !work.hidden) {
+            let headlines = self
+                .conn
+                .prepare(&format!(
+                    "SELECT {COLUMNS} FROM posts WHERE id IN
                                (SELECT p.id FROM posts p JOIN posts r
                                   ON r.id = coalesce(p.topic, p.id) AND r.topic IS NULL
                                 WHERE r.work = ?1 AND p.kind NOT IN ('event', 'closed'))
                              ORDER BY id DESC LIMIT ?2"
-                        ))?
-                        .query_map(params![work.id, HEADLINES], row_post)?
-                        .map(|post| post.map(|post| post.headline()))
-                        .collect::<Result<_, _>>()?;
-                    let tickets = self
-                        .conn
-                        .prepare(
-                            "SELECT DISTINCT p.ticket FROM posts p JOIN posts r
+                ))?
+                .query_map(params![work.id, HEADLINES], row_post)?
+                .map(|post| post.map(|post| post.headline()))
+                .collect::<Result<_, _>>()?;
+            let tickets = self
+                .conn
+                .prepare(
+                    "SELECT DISTINCT p.ticket FROM posts p JOIN posts r
                                ON r.id = coalesce(p.topic, p.id) AND r.topic IS NULL
                              WHERE r.work = ?1 AND p.ticket IS NOT NULL
                              ORDER BY p.ticket",
-                        )?
-                        .query_map([work.id], |row| Ok(TicketId(row.get(0)?)))?
-                        .collect::<Result<_, _>>()?;
-                    facts.works.push(WorkFacts {
-                        work,
-                        headlines,
-                        tickets,
-                    });
-                }
-                (false, false) => {
-                    let at = self.finished_at(&work)?;
-                    if now - at.0 <= FINISHED_LISTED_MS {
-                        finished.push((at, work));
-                    }
-                }
-            }
+                )?
+                .query_map([work.id], |row| Ok(TicketId(row.get(0)?)))?
+                .collect::<Result<_, _>>()?;
+            facts.works.push(WorkFacts {
+                work,
+                headlines,
+                tickets,
+            });
         }
-        finished.sort_by_key(|(at, _)| std::cmp::Reverse(at.0));
-        facts.finished = finished.into_iter().map(|(_, work)| work).collect();
+        let now = self.now().0;
         let newest = |topic: &Topic| {
             topic
                 .replies
@@ -389,24 +335,22 @@ mod tests {
             post.body = format!("Headline {n}");
             store.new_post(&post).unwrap();
         }
+        store.set_hidden("gone", true, "owner").unwrap();
         let note = triaged(&store, "the new one");
         let facts = store.triage_facts(note).unwrap();
-        assert_eq!(facts.works.len(), 1);
-        assert_eq!(facts.works[0].work.slug, "design");
+        let slugs: Vec<_> = facts.works.iter().map(|w| w.work.slug.as_str()).collect();
+        assert_eq!(slugs, ["old", "design", "flakes"]);
         assert_eq!(
-            facts.works[0].headlines,
+            facts.works[1].headlines,
             ["Headline 4", "Headline 3", "Headline 2"]
         );
-        assert_eq!(facts.works[0].tickets, [ticket]);
-        assert_eq!(facts.streams[0].slug, "flakes");
-        let finished: Vec<&str> = facts.finished.iter().map(|w| w.slug.as_str()).collect();
-        assert_eq!(finished, ["old"]);
+        assert_eq!(facts.works[1].tickets, [ticket]);
         let threads: Vec<i64> = facts.threads.iter().map(|t| t.root.id).collect();
         assert_eq!(threads, [root]);
     }
 
     #[test]
-    fn work_closed_today_is_finished_today_whatever_its_last_thread_start() {
+    fn channels_with_closed_threads_stay_listed_after_inactivity() {
         let (store, clock) = store();
         work(&store, "long");
         work(&store, "stale");
@@ -425,13 +369,11 @@ mod tests {
         store.resolve_topic(long.id, "yardd", None).unwrap();
         let root = triaged(&store, "the new one");
         let facts = store.triage_facts(root).unwrap();
-        let finished: Vec<&str> = facts.finished.iter().map(|w| w.slug.as_str()).collect();
-        // `long` finished a moment ago; `stale` finished 7 days after its
-        // last start, over 30 days back.
-        assert_eq!(finished, ["long"]);
+        let slugs: Vec<_> = facts.works.iter().map(|w| w.work.slug.as_str()).collect();
+        assert_eq!(slugs, ["long", "stale"]);
         clock.advance(31 * day);
         let facts = store.triage_facts(root).unwrap();
-        assert!(facts.finished.is_empty());
+        assert_eq!(facts.works.len(), 2);
     }
 
     #[test]
@@ -448,7 +390,7 @@ mod tests {
     }
 
     #[test]
-    fn work_whose_last_thread_moved_out_is_finished_at_the_move() {
+    fn channel_stays_listed_after_its_last_thread_moves_out() {
         let (store, clock) = store();
         work(&store, "long");
         work(&store, "other");
@@ -462,9 +404,9 @@ mod tests {
             .unwrap();
         let root = triaged(&store, "the new one");
         let facts = store.triage_facts(root).unwrap();
-        let finished: Vec<&str> = facts.finished.iter().map(|w| w.slug.as_str()).collect();
-        assert_eq!(finished, ["long"]);
+        let slugs: Vec<_> = facts.works.iter().map(|w| w.work.slug.as_str()).collect();
+        assert_eq!(slugs, ["long", "other"]);
         clock.advance(31 * day);
-        assert!(store.triage_facts(root).unwrap().finished.is_empty());
+        assert_eq!(store.triage_facts(root).unwrap().works.len(), 2);
     }
 }

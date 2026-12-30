@@ -22,6 +22,14 @@ impl Dispatcher {
             }
         };
         for ask in asks {
+            if self
+                .config
+                .repos
+                .get(&ask.ticket.repo)
+                .is_some_and(|repo| repo.access_only)
+            {
+                continue;
+            }
             let id = ask.ticket.id;
             if let Err(error) = self.answer(ask) {
                 eprintln!("yardd: marking {id} for its host: {error}");
@@ -56,8 +64,8 @@ impl Dispatcher {
 
     /// The mark `yard ticket mark` would set: a ticket placed elsewhere moves.
     fn mark_for(&self, ticket: &Ticket, host: &str) -> Result<(), StoreError> {
-        let placed =
-            pinned(&self.store.events(ticket.id)?, &self.config).filter(|placed| placed != host);
+        let placed = pinned(&self.store.lane_records(ticket.id)?, &self.config)
+            .filter(|placed| placed != host);
         match placed {
             Some(from) => self
                 .store

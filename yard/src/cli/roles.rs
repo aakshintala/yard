@@ -18,11 +18,55 @@ pub(crate) fn role_rest(
     config: &Config,
 ) -> Result<Output, CliError> {
     match command {
+        RoleCommand::List | RoleCommand::Show { .. } => {
+            let names = match command {
+                RoleCommand::Show { role } => {
+                    if !config.role_names().contains(&role.as_str()) {
+                        return Err(CliError::Usage(format!("unknown role {role}")));
+                    }
+                    vec![role.as_str()]
+                }
+                _ => config.role_names(),
+            };
+            let mut rows = Vec::new();
+            let mut lines = Vec::new();
+            for name in names {
+                let machines = store.role_machines(name)?;
+                lines.push(format!(
+                    "{name}: default {}",
+                    machines["default_host"].as_str().unwrap_or("unknown")
+                ));
+                for active in machines["active"].as_array().into_iter().flatten() {
+                    if let Some(id) = active["activation"].as_i64() {
+                        let row = store.activation(id)?;
+                        lines.push(format!(
+                            "  A-{id} {}: {}",
+                            row.subject,
+                            store.activation_machine_words(&row)?
+                        ));
+                    }
+                }
+                for placement in machines["placements"].as_array().into_iter().flatten() {
+                    lines.push(format!(
+                        "  saved {}: selected {}; generation {}",
+                        placement["subject"].as_str().unwrap_or("unknown"),
+                        placement["host"].as_str().unwrap_or("unknown"),
+                        placement["generation"]
+                            .as_i64()
+                            .map_or("unknown".into(), |g| g.to_string())
+                    ));
+                }
+                rows.push(json!({"name": name, "machines": machines}));
+            }
+            Output::new(rows, lines.join("\n"))
+        }
         RoleCommand::Charter {
             command: CharterCommand::Apply { role, decision, by },
         } => charter::apply(store, config, role, *decision, named(by)?),
         RoleCommand::Add { .. } => Err(CliError::NeedsService("role add")),
         RoleCommand::Remove { .. } => Err(CliError::NeedsService("role remove")),
+        RoleCommand::Host { .. } => Err(CliError::NeedsService("role host")),
+        RoleCommand::Move { .. } => Err(CliError::NeedsService("role move")),
         RoleCommand::Mark { .. } | RoleCommand::Picture { .. } | RoleCommand::Name { .. } => {
             unreachable!("matched in execute_store_on")
         }

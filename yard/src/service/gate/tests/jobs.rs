@@ -38,6 +38,28 @@ fn try_job(gate: &Gated, ticket: TicketId) -> bool {
     }
 }
 
+#[test]
+fn access_only_ends_an_unstarted_job_even_with_a_global_pause() {
+    let jobs = Held::default();
+    let slots = BuildSlots::new(1);
+    let (store, ids) = claimed(1);
+    let id = ids[0];
+    let run = store.start_run(id, "lane-host").unwrap();
+    let job = store.new_job(run, id, JobKind::Build).unwrap();
+    store.pause_as_owner("keep the global pause").unwrap();
+    let mut gate = gate(&jobs, &slots, &store, FOREVER);
+    gate.paused = &|| Some("example/widgets: access_only".to_string());
+    assert!(matches!(
+        gate.start(&job.key, &model_job(id)),
+        Err(PortError::RateLimited { held_by: HeldBy::RepoPaused(detail), .. })
+            if detail == "example/widgets: access_only"
+    ));
+    assert!(store.unfinished_jobs(id).unwrap().is_empty());
+    assert_eq!(jobs.running.load(Ordering::SeqCst), 0);
+    assert_eq!(slots.jobs_in_use(), 0);
+    assert!(store.pause().unwrap().is_some());
+}
+
 fn other_job() -> JobAsk {
     JobAsk {
         ticket: None,
@@ -446,6 +468,7 @@ fn the_gate_brakes_by_the_spend_factor_it_was_given() {
     let tight = Gated {
         spend_factor: 2,
         host_check: None,
+        remote: None,
         paused: &|| None,
         ..gate(&jobs, &slots, &store, FOREVER)
     };
@@ -660,6 +683,7 @@ fn a_refused_waiter_keeps_its_place_with_a_zero_retry() {
     let gate = Gated {
         spend_factor: crate::config::Limits::DEFAULT.spend_factor,
         host_check: None,
+        remote: None,
         paused: &|| None,
         retry: Duration::ZERO,
         ..gate(&jobs, &slots, &store, FOREVER)

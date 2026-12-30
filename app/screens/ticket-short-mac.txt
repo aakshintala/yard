@@ -5,38 +5,36 @@ side-search "" 16 69 268 32 bg=#e0e0e0 ink=#606060 label="Search"
 - "Search" 28 75 216 20 bg=#e0e0e0 ink=#606060
 - "⌘K" 254 79 18 12 bg=#e0e0e0 ink=#808080
 home-list "" 0 109 300 267 bg=#e0e0e0 ink=#202020
-needs-you "" 0 109 300 36 bg=#e0e0e0 ink=#202020 label="Inbox, 4"
-- "Inbox" 16 117 251 20 bg=#e0e0e0 ink=#202020
+recent "" 0 109 300 36 bg=#e0e0e0 ink=#202020 label="Recent, 4"
+- "Recent" 16 117 251 20 bg=#e0e0e0 ink=#202020
 - "4" 277 121 7 12 bg=#e0e0e0 ink=#806000
-recent "" 0 145 300 36 bg=#e0e0e0 ink=#202020 label="Recent"
-- "Recent" 16 153 43 20 bg=#e0e0e0 ink=#202020
-- "Channels" 0 181 300 32 bg=#e0e0e0 ink=#808080
-- "General" 48 221 221 20 bg=#e0e0e0 ink=#202020
+- "Channels" 0 145 300 32 bg=#e0e0e0 ink=#808080
+- "General" 48 185 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 189 5 12 bg=#e0e0e0 ink=#202020
+- "Eval" 48 221 221 20 bg=#e0e0e0 ink=#202020
 - "1" 279 225 5 12 bg=#e0e0e0 ink=#202020
-- "Eval" 48 257 221 20 bg=#e0e0e0 ink=#202020
+- "Identities" 48 257 221 20 bg=#e0e0e0 ink=#202020
 - "1" 279 261 5 12 bg=#e0e0e0 ink=#202020
-- "Identities" 48 293 221 20 bg=#e0e0e0 ink=#202020
-- "1" 279 297 5 12 bg=#e0e0e0 ink=#202020
-- "Fiber cutover" 48 329 236 20 bg=#e0e0e0 ink=#202020
-- "Release notes" 48 365 236 20 bg=#e0e0e0 ink=#202020
-- "Flaky tests" 48 401 236 20 bg=#e0e0e0 ink=#202020
-- "Direct" 0 429 300 32 empty
-working-coordinator "" 30 483 11 11 empty
-- "Coordinator" 48 470 221 20 empty
-- "1" 279 474 5 12 empty
-idle-surveyor "" 30 521 11 11 empty
-- "Surveyor" 48 508 236 20 empty
-working-flywheel "" 30 559 11 11 empty
-- "Flywheel" 48 546 236 20 empty
-stuck-switchyard "" 30 597 11 11 empty
-- "Switchyard" 48 584 236 20 empty
-- "Design" 48 622 236 20 empty
-- "Yard" 0 651 300 32 empty
-home-tickets "" 0 683 300 36 empty label="Tickets"
-- "Tickets" 16 691 249 20 empty
-- "11" 275 695 9 12 empty
-home-system "" 0 719 300 36 empty label="System"
-- "System" 16 727 268 20 empty
+- "Fiber cutover" 48 293 236 20 bg=#e0e0e0 ink=#202020
+- "Release notes" 48 329 236 20 bg=#e0e0e0 ink=#202020
+- "Flaky tests" 48 365 236 20 bg=#e0e0e0 ink=#202020
+- "Direct" 0 393 300 32 bg=#e0e0e0 ink=#202020
+working-coordinator "" 30 447 11 11 empty
+- "Coordinator" 48 434 221 20 empty
+- "1" 279 438 5 12 empty
+idle-surveyor "" 30 485 11 11 empty
+- "Surveyor" 48 472 236 20 empty
+working-flywheel "" 30 523 11 11 empty
+- "Flywheel" 48 510 236 20 empty
+stuck-switchyard "" 30 561 11 11 empty
+- "Switchyard" 48 548 236 20 empty
+- "Design" 48 586 236 20 empty
+- "Yard" 0 615 300 32 empty
+home-tickets "" 0 647 300 36 empty label="Tickets"
+- "Tickets" 16 655 249 20 empty
+- "11" 275 659 9 12 empty
+home-system "" 0 683 300 36 empty label="System"
+- "System" 16 691 268 20 empty
 side-settings "" 5 376 44 44 bg=#e0e0e0 ink=#202020 label="Settings"
 side-glance "" 49 376 44 44 bg=#e0e0e0 ink=#202020 label="System at a glance"
 main "" 300 28 800 392 bg=#e0e0e0 ink=#202020
@@ -70,7 +68,7 @@ ticket-tab-runs "" 575 97 46 32 bg=#e0e0e0 ink=#202020 label="Runs"
 ticket-builder "" 340 135 712 32 bg=#e0e0e0 ink=#202020 label="For the builder"
 - "For the builder" 340 139 689 23 bg=#e0e0e0 ink=#202020
 - "Details" 340 195 56 23 bg=#e0e0e0 ink=#202020
-ticket-facts "" 340 226 712 204 bg=#e0e0e0 ink=#202020
+ticket-facts "" 340 226 712 286 bg=#e0e0e0 ink=#202020
 - "State" 340 235 112 22 bg=#e0e0e0 ink=#606060
 - "Parked" 483 235 50 22 bg=#e0e0e0 ink=#202020
 - "Pull request" 340 276 112 22 bg=#e0e0e0 ink=#606060
@@ -78,6 +76,13 @@ ticket-facts "" 340 226 712 204 bg=#e0e0e0 ink=#202020
 - "Changes" 340 317 112 22 bg=#e0e0e0 ink=#606060
 - "Files changed" 464 317 588 22 bg=#e0e0e0 ink=#202020 label="Files changed"
 - "Milestone" 340 358 112 22 bg=#e0e0e0 ink=#606060
-- "Lanes" 464 358 588 22 bg=#e0e0e0 ink=#202020 label="Lanes"
-- "Filed" 340 399 112 22 bg=#e0e0e0 ink=#606060
-- "2 Dec 08:26, by Flywheel" 464 399 588 22 bg=#e0e0e0 ink=#202020
+- "Lanes" 464 358 521 22 bg=#e0e0e0 ink=#202020 label="Lanes"
+ticket-change-milestone "Change" 997 358 55 22 bg=#e0e0e0 ink=#2080e0 label="Change Milestone"
+- "Priority" 340 399 112 22 bg=#e0e0e0 ink=#606060
+- "Normal" 464 399 521 22 bg=#e0e0e0 ink=#202020
+ticket-change-priority "Change" 997 399 55 22 bg=#e0e0e0 ink=#2080e0 label="Change Priority"
+- "Labels" 340 440 112 22 empty
+- "None" 464 440 521 22 empty
+ticket-change-labels "Change" 997 440 55 22 empty label="Change Labels"
+- "Filed" 340 481 112 22 empty
+- "2 Dec 08:26, by Flywheel" 464 481 588 22 empty

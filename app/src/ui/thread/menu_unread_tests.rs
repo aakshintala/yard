@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 use crate::fixtures::Fake;
 use crate::ui::{Screen, State};
-use crate::ui_tests::{KEPT, PHONE, WIDE, has, inbox, read, rect, tap, texts, until};
+use crate::ui_tests::{KEPT, PHONE, WIDE, has, read, rect, tap, texts, unread_filter, until};
 
 /// The Inbox's read with thread 90 in its Unread list, or with the list empty.
 fn served(row: bool) -> String {
@@ -41,7 +41,7 @@ fn inbox_with_the_row(size: (f32, f32)) -> (Arc<Fake>, Runtime<State>) {
     let mut rt = crate::ui_tests::runtime(&fake, crate::ui_tests::kept(KEPT), size);
     rt.update(|st, _| crate::ui::home::refresh(st));
     until(&mut rt, crate::ui_tests::home_and_beside_settled(size.0));
-    inbox(&mut rt);
+    unread_filter(&mut rt);
     frames(&mut rt);
     (fake, rt)
 }
@@ -80,7 +80,7 @@ fn mark_unread_in_an_open_thread_goes_back_and_the_row_stays_unread() {
     let mut rt = crate::ui_tests::runtime(&fake, crate::ui_tests::kept(KEPT), PHONE);
     rt.update(|st, _| crate::ui::home::refresh(st));
     until(&mut rt, crate::ui_tests::home_and_beside_settled(PHONE.0));
-    inbox(&mut rt);
+    unread_filter(&mut rt);
     frames(&mut rt);
     assert!(!has(&rt, "unread-90"), "read before the mark");
     // The opening's own tell is held, so a later one waits behind it.

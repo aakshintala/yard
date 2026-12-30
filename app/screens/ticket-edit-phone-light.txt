@@ -1,0 +1,36 @@
+back "" 16 2 44 44 bg=#c0c0c0 ink=#202020 label="Back"
+- "t-38" 68 18 254 12 bg=#c0c0c0 ink=#404040
+ticket-put-shelf "" 330 2 44 44 bg=#c0c0c0 ink=#202020 label="Put on shelf"
+- "Ready list skips tickets whose claim lease expired" 16 48 358 58 bg=#e0e0e0 ink=#202020
+ticket-block "" 16 118 358 68 bg=#e0e0e0 ink=#202020
+ticket-tabs "" 16 186 358 48 bg=#e0e0e0 ink=#202020 label="Ticket"
+ticket-tab-overview "" 16 194 70 32 bg=#e0e0e0 ink=#202020 label="Overview"
+ticket-tab-activity "" 90 194 72 32 bg=#e0e0e0 ink=#202020 label="Activity 3"
+ticket-tab-decisions "" 166 194 81 32 bg=#e0e0e0 ink=#e0e0e0 label="Decisions 1"
+ticket-tab-runs "" 251 194 56 32 bg=#e0e0e0 ink=#e0e0e0 label="Runs 1"
+ticket-main "" 0 234 390 544 bg=#e0e0e0 ink=#202020
+ticket-builder "" 16 387 358 32 bg=#e0e0e0 ink=#e0e0e0 label="For the builder"
+ticket-facts "" 16 478 358 286 bg=#e0e0e0 ink=#e0e0e0
+ticket-change-milestone "Change" 319 610 55 22 bg=#e0e0e0 ink=#e0e0e0 label="Change Milestone"
+ticket-change-priority "Change" 319 651 55 22 bg=#e0e0e0 ink=#e0e0e0 label="Change Priority"
+ticket-change-labels "Change" 319 692 55 22 bg=#e0e0e0 ink=#e0e0e0 label="Change Labels"
+home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#202020
+bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#e0e0e0 label="Home"
+bar-recent "" 106 786 90 44 bg=#e0e0e0 ink=#c0c0c0 label="Recent, 4 need you"
+bar-recent-icon "" 139 791 22 22 bg=#e0e0e0 ink=#e0e0e0
+bar-recent-count "" 161 785 16 16 bg=#e0e0e0 ink=#e0e0e0
+bar-tickets "" 195 786 90 44 bg=#e0e0e0 ink=#202020 label="Tickets"
+bar-search "" 285 786 90 44 bg=#e0e0e0 ink=#202020 label="Search"
+- "Edit ticket" 16 84 358 18 bg=#e0e0e0 ink=#202020
+- "Title" 16 114 358 12 bg=#e0e0e0 ink=#606060
+ticket-edit-title "" 16 134 358 28 bg=#e0e0e0 ink=#202020
+- "Keep claim leases current" 24 140 342 16 bg=#e0e0e0 ink=#202020 label="Title"
+- "Text" 16 170 358 12 bg=#e0e0e0 ink=#606060
+ticket-edit-body "" 16 190 358 121 bg=#e0e0e0 ink=#202020
+- "## Problem\nOld **Markdown**\n\n## Done when\n- [ ] Saved" 24 198 342 88 bg=#e0e0e0 ink=#202020 label="Text"
+ticket-edit-running "" 16 319 358 40 bg=#e0e0e0 ink=#806000
+- "A build is running and keeps the old text." 26 329 338 20 bg=#e0e0e0 ink=#806000
+ticket-edit-cancel "" 193 808 67 24 bg=#e0e0e0 ink=#202020 label="Cancel"
+- "Cancel" 205 810 43 20 bg=#e0e0e0 ink=#202020
+ticket-edit-save "" 268 808 106 24 bg=#e0e0e0 ink=#202020 label="Save anyway"
+- "Save anyway" 280 810 82 20 bg=#e0e0e0 ink=#202020

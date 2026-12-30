@@ -146,6 +146,25 @@ fn a_non_zero_exit_and_a_failed_call_are_both_failures() {
     );
 }
 
+/// Recorded from the role launch with no person present: the reviewer holds
+/// the call, and rejects the retry that asks for an approval.
+#[test]
+fn a_role_launchs_refused_call_is_not_run() {
+    let (out, events, _) = replay("role-refusal", true, None);
+    assert_eq!(out.is_error, Some(false));
+    // The call that asked for approval fails; the held one has no result.
+    let no_one = "No one can approve this action in a non-interactive session, so it was not run. Do not retry it.";
+    let mut calls = tools(&events);
+    calls.sort_by_key(|call| call.1);
+    assert_eq!(
+        calls,
+        [
+            ("run_terminal_command", false, ""),
+            ("run_terminal_command", true, no_one),
+        ]
+    );
+}
+
 #[test]
 fn a_run_stopped_mid_tool_has_no_result() {
     let (out, events, in_tool) = replay("cancel-mid-tool", false, None);

@@ -59,10 +59,11 @@ impl Dispatcher {
     pub(super) fn close_unlisted_workflows(&self) {
         let listed = |repo: &str, workflow: &str| {
             self.config.repos.get(repo).is_some_and(|settings| {
-                settings
-                    .alert_workflows
-                    .iter()
-                    .any(|entry| entry.workflow == workflow)
+                !settings.access_only
+                    && settings
+                        .alert_workflows
+                        .iter()
+                        .any(|entry| entry.workflow == workflow)
             })
         };
         if let Err(error) = self.store.close_unlisted_workflow_alerts(listed) {

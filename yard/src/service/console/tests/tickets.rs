@@ -327,18 +327,13 @@ fn a_ticket_read_gives_its_own_inherited_and_marked_priority() {
     assert_eq!(one["fixes_main"], true);
 }
 
-/// The console sets no priority (order.md, Amendment 2026-12-10): no
-/// `POST /api/tickets/{id}/priority`, and `GET /api/system` lists no urgent
-/// or long-waiting tickets.
+/// The System read does not list urgent or long-waiting tickets; priority
+/// writes require the owner's session.
 #[test]
-fn the_console_has_no_priority_write_and_system_no_urgent_list() {
-    let world = world("ticket-no-priority-write", Duration::from_secs(5));
+fn priority_write_requires_a_session_and_system_has_no_urgent_list() {
+    let world = world("ticket-priority-session", Duration::from_secs(5));
     let id = ticket(&world, "example/yard", "A ticket", "", None);
-    assert!(!routed(&format!("/api/tickets/{id}/priority")));
-    assert!(
-        crate::service::console::writes::Target::of(&format!("/api/tickets/{id}/priority"))
-            .is_none()
-    );
+    assert!(routed(&format!("/api/tickets/{id}/priority")));
     let answer = request(
         world.addr,
         None,
@@ -347,7 +342,7 @@ fn the_console_has_no_priority_write_and_system_no_urgent_list() {
         r#"{"level": "urgent", "why": "now"}"#,
         None,
     );
-    assert_eq!(status(&answer), "404", "{answer}");
+    assert_eq!(status(&answer), "401", "{answer}");
     assert_eq!(
         world.store.ticket(id).unwrap().priority,
         crate::types::Priority::Normal

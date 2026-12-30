@@ -34,6 +34,7 @@ const COMMON: &[&str] = &[
     "YARD_JOB",
     "YARD_OUTPUT_DIR",
     "YARD_SLOT_HELPER",
+    "YARD_SLOT_JOB",
     "YARD_SLOT_JOB_FILE",
     "YARD_SLOT_WAITS",
     "YARD_TOKEN",

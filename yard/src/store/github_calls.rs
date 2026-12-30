@@ -3,7 +3,7 @@
 use rusqlite::params;
 
 use super::{Store, StoreError};
-use crate::types::{TicketId, Timestamp};
+use crate::values::ids::{TicketId, Timestamp};
 
 /// One request to the GitHub API. The store stamps the time.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -298,8 +298,8 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
-    use crate::ports::clock::Clock;
     use crate::store::testing::store;
+    use crate::values::clock::Clock;
 
     fn call(route: &str, status: Option<u16>) -> GithubCall {
         GithubCall {

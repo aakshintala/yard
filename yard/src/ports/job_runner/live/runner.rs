@@ -2,6 +2,8 @@
 //! commands that start supervisors, waiting on them, and a check's rerun
 //! and base runs.
 
+use crate::ports::github::redact::KnownConfig;
+
 use super::*;
 
 /// `path` with the directory of `yard`, the build this process runs, put
@@ -443,7 +445,13 @@ impl LiveJobRunner {
             _ => command.env(slot_waits::ENV, dir.join(slot_waits::DIR)),
         };
         if self.config.sender_uid.is_some() {
-            command.env("YARD_URL", super::SOCKET_URL);
+            let url = self
+                .config
+                .url
+                .as_deref()
+                .filter(|url| url.starts_with("unix://"))
+                .unwrap_or(super::SOCKET_URL);
+            command.env("YARD_URL", url);
         }
         // Activations all run as one user, so each gets a temp dir of its
         // own, which the supervisor makes and removes (t-1691).
@@ -1157,9 +1165,15 @@ impl LiveJobRunner {
         let (flaky, mut still) = self.passed_in(&rerun, passed, first)?;
         // A test whose first attempt could not build its program has not
         // demonstrated a flaky test. Keep that failure for repair instead.
-        let build_failed = match self.report(key) {
-            Some(report) => report.build_failed(),
-            None => {
+        let remote_first = self
+            .recorded_order(key)?
+            .and_then(|order| order.check)
+            .is_some_and(|check| check.first.is_some());
+        let build_failed = match (remote_first, self.report(key)) {
+            // A build error confined to the machine cannot fail this ticket.
+            (true, _) => Vec::new(),
+            (false, Some(report)) => report.build_failed(),
+            (false, None) => {
                 let log = read(&self.dir(key).join("stdout"))?.unwrap_or_default();
                 if crate::ports::job_runner::test_report::build_failed_output(&log) {
                     self.check_failed(key)?
@@ -1627,6 +1641,7 @@ impl LiveJobRunner {
     pub(crate) fn check_order(&self) -> CheckOrder {
         let config = &self.config;
         CheckOrder {
+            first: None,
             check: config.check.clone(),
             check_tests: config.check_tests.clone(),
             base_branch: config.base_branch.clone(),

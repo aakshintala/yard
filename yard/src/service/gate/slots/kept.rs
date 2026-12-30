@@ -10,10 +10,10 @@ const KEPT_FOR: Duration = Duration::from_secs(300);
 /// The slot kept for `ticket`, whose job starts or has started and has not
 /// claimed it.
 pub(super) struct Kept {
-    ticket: TicketId,
+    pub(super) ticket: TicketId,
     need: Need,
     /// The ticket's job and when its time runs out, once it started.
-    job: Option<(String, Duration)>,
+    pub(super) job: Option<(String, Duration)>,
 }
 
 /// A ticket that waits for a slot and holds no job: its last pass asked for
@@ -21,7 +21,7 @@ pub(super) struct Kept {
 pub(super) struct Seeker {
     need: Need,
     /// Until when it counts with no further ask: its next pass is due before.
-    until: Duration,
+    pub(super) until: Duration,
     /// It asked in the pass now running.
     asked: bool,
 }
@@ -77,7 +77,11 @@ impl Taken {
         }
         self.seekers
             .iter()
-            .filter(|(ticket, seeker)| need.ticket != Some(**ticket) && now < seeker.until)
+            .filter(|(ticket, seeker)| {
+                need.ticket != Some(**ticket)
+                    && now < seeker.until
+                    && self.protects(Some(**ticket), now)
+            })
             // Another job may have taken the last job slot since it asked.
             .filter(|(ticket, seeker)| self.job_room_for(**ticket, &seeker.need))
             .filter_map(|(ticket, seeker)| Some((&seeker.need, self.tickets.get(ticket)?.began)))
@@ -96,6 +100,14 @@ impl Taken {
                     a_since.cmp(b_since).then_with(|| a.ticket.cmp(&b.ticket))
                 }
             })
+    }
+
+    pub(super) fn seeker_until(&self, ticket: TicketId, cap: u32) -> Option<Duration> {
+        let seeker = self.seekers.get(&ticket)?;
+        (self.kept_now().is_none()
+            && self.job_room_for(ticket, &seeker.need)
+            && self.held(cap, &seeker.need).is_none())
+        .then_some(seeker.until)
     }
 
     /// Whether `ticket`'s job, asking `need`, has a job slot to start in.
@@ -192,10 +204,20 @@ impl BuildSlots {
             .kept
             .as_ref()
             .is_none_or(|kept| passes_kept(need, &kept.need));
+        self.end_holds(&mut taken);
+        let mut wanted = Vec::new();
         let kept = may
-            && taken
-                .held_behind(self.cap(), None, need, began, now)
-                .is_none();
+            && loop {
+                let Some(decision) = taken.held_behind(self.cap(), None, need, began, now) else {
+                    break true;
+                };
+                wanted.extend(self.observe_holds(&mut taken, &decision.holds));
+                if decision.holds.iter().all(|hold| {
+                    hold.rule == Rule::KeptJob || taken.protects(Some(hold.ticket), now)
+                }) {
+                    break false;
+                }
+            };
         if kept {
             taken.kept = Some(Kept {
                 ticket,
@@ -213,7 +235,10 @@ impl BuildSlots {
                 },
             );
         }
+        self.end_holds(&mut taken);
         self.changed.notify_all();
+        drop(taken);
+        self.wake_tickets(wanted);
         kept
     }
 
@@ -248,6 +273,7 @@ impl BuildSlots {
         let mut taken = self.lock();
         let before = taken.seekers.len();
         taken.seekers.retain(|ticket, _| can(*ticket));
+        self.end_holds(&mut taken);
         if taken.seekers.len() != before {
             self.changed.notify_all();
         }

@@ -2,11 +2,11 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use super::*;
-use crate::ports::clock::fake::FakeClock;
 use crate::store::{
     Activating, FileLimits, NewPost, NewTicket, NewWork, PostKind, Subject, TicketKind,
 };
-use crate::types::Tier;
+use crate::values::clock::fake::FakeClock;
+use crate::values::ids::Tier;
 
 pub(super) struct World {
     pub(super) dir: PathBuf,
@@ -21,7 +21,7 @@ impl Drop for World {
 }
 
 pub(super) fn world(name: &str) -> World {
-    let dir = crate::testing::temp_path(&format!("shelf-{name}"));
+    let dir = crate::store::testing::temp_path(&format!("shelf-{name}"));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let clock = Arc::new(FakeClock::new(Timestamp(1_000_000)));

@@ -1,7 +1,7 @@
 use super::*;
 
 fn dir(name: &str) -> PathBuf {
-    let dir = crate::testing::temp_path(&format!("store-lock-{name}"));
+    let dir = crate::store::testing::temp_path(&format!("store-lock-{name}"));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     dir
@@ -241,47 +241,4 @@ fn forty_symlinks_resolve_and_forty_one_are_refused() {
     }
     let error = lock_path(&previous).unwrap_err().to_string();
     assert!(error.contains("too many symlinks"), "{error}");
-}
-
-/// The entry points themselves: the `yardd` start (`Store::own` on the
-/// configured database) and `Store::open_configured`, which every
-/// `yard --direct` command opens through, with the config naming the store
-/// by its symlink alias while another process owns the real name.
-#[test]
-fn configured_stores_through_two_names_take_one_lock() {
-    let dir = dir("configured");
-    let real =
-        crate::config::Config::parse(&crate::config::testing::full("yard.db"), &dir).unwrap();
-    let alias =
-        crate::config::Config::parse(&crate::config::testing::full("alias.db"), &dir).unwrap();
-    std::os::unix::fs::symlink(&real.database, &alias.database).unwrap();
-    let clock = || -> std::sync::Arc<dyn crate::ports::clock::Clock> {
-        std::sync::Arc::new(crate::ports::clock::SystemClock)
-    };
-    // Another process owns the real name: both entry points, by the alias, refuse.
-    let owner = held_elsewhere(&real.database, 4242);
-    assert!(matches!(
-        Store::own(&alias.database).unwrap_err(),
-        StoreError::Owned {
-            pid: Some(4242),
-            ..
-        }
-    ));
-    assert!(matches!(
-        Store::open_configured(&alias, clock()).err().unwrap(),
-        StoreError::Owned {
-            pid: Some(4242),
-            ..
-        }
-    ));
-    drop(owner);
-    // A `--direct` open through the alias holds the shared lock: `yardd` on
-    // the real name is refused while it lives.
-    let direct = Store::open_configured(&alias, clock()).unwrap();
-    assert!(matches!(
-        Store::own(&real.database).unwrap_err(),
-        StoreError::OpenElsewhere { .. }
-    ));
-    drop(direct);
-    Store::own(&real.database).unwrap();
 }

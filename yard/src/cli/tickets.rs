@@ -4,6 +4,8 @@
 //!
 //! Edit it for: A change to what a ticket command does or prints.
 
+use crate::ports::github::redact::RedactorConfig;
+
 use super::*;
 
 mod external;
@@ -211,6 +213,13 @@ pub(super) fn ticket_command(
                 let names: Vec<&str> = config.repos.keys().map(String::as_str).collect();
                 return Err(CliError::NewTicketRepo(new.repo.clone(), names.join(", ")));
             }
+            if config
+                .repos
+                .get(&new.repo)
+                .is_some_and(|repo| repo.access_only)
+            {
+                return Err(CliError::Usage(format!("{} is access_only", new.repo)));
+            }
             // The host mark's refusals read the workers yardd hears
             // (identities.md section 3): yardd files it and sets the mark.
             if new.host.is_some() {
@@ -245,9 +254,6 @@ pub(super) fn ticket_command(
                 }
                 if new.fixes_main {
                     store.set_fixes_main(ticket.id, true, by, new.why.as_deref())?;
-                }
-                if let Some(slug) = &new.work {
-                    store.set_ticket_work(ticket.id, slug)?;
                 }
                 for label in &new.labels {
                     store.label(ticket.id, label, false)?;
@@ -345,7 +351,7 @@ pub(super) fn ticket_command(
             let until = until.as_deref();
             let why = why.as_deref();
             hold(
-                store, *ticket, until, *sighting, issue, external, *clear, why,
+                store, config, *ticket, until, *sighting, issue, external, *clear, why,
             )?;
             show(store, *ticket)
         }
@@ -374,7 +380,7 @@ pub(super) fn ticket_command(
                 .iter()
                 .map(Event::from_row)
                 .collect::<Result<Vec<_>, _>>()?;
-            let ruled_out = conductor::Facts::fold(&events).ruled_out;
+            let ruled_out = capture_ruled_out(&events);
             let fields = NewTicket {
                 github_issue: None,
                 repo: parent.repo.clone(),
@@ -389,14 +395,18 @@ pub(super) fn ticket_command(
                 guard()?;
                 cause_not_found_parked(*ticket, rows)
             };
+            let warning = sighting_unavailable(&parent, config);
             let (capture, rows) =
                 store.capture(*ticket, &fields, by, (summary, *visible), check)?;
-            let text = format!(
+            let mut text = format!(
                 "{} filed to capture evidence for {ticket}; {ticket} holds until the next \
                  sighting, then diagnoses again; {}",
                 capture.id,
                 rows.iter().map(event_line).collect::<Vec<_>>().join("; ")
             );
+            if let Some(reason) = warning {
+                text += &format!("; warning: the sighting hold cannot end by itself: {reason}");
+            }
             Output::new(capture, text)
         }
         TicketCommand::Place(TicketPlaceArgs {
@@ -548,7 +558,6 @@ pub(super) fn ticket_command(
             summary,
             visible,
             running,
-            work,
             labels,
             by,
         }) => {
@@ -569,31 +578,14 @@ pub(super) fn ticket_command(
             };
             let body = read_body(body_file.as_deref(), stdin)?;
             if title.is_none() && body.is_none() {
-                // Only the piece of work, labels or the summary: no text
-                // changes, so no revision.
-                return store
-                    .atomically(|| {
-                        let placed = work
-                            .as_deref()
-                            .map(|slug| store.set_ticket_work(*ticket, slug))
-                            .transpose()?;
-                        for label in labels {
-                            store.label(*ticket, label, false)?;
-                        }
-                        mark()?;
-                        Ok::<_, CliError>(placed)
-                    })
-                    .and_then(|placed| match placed {
-                        Some(placed) if labels.is_empty() && !marked => {
-                            let text = format!("{ticket} is in {} now", placed.slug);
-                            Output::new(placed, text)
-                        }
-                        _ => show(store, *ticket),
-                    });
-            }
-            // An unknown slug is refused before the text is changed.
-            if let Some(slug) = work {
-                store.work_for_ticket(slug)?;
+                // Labels or summary alone do not change the revision.
+                return store.atomically(|| {
+                    for label in labels {
+                        store.label(*ticket, label, false)?;
+                    }
+                    mark()?;
+                    show(store, *ticket)
+                });
             }
             let (edited, row) = store.edit_ticket(
                 *ticket,
@@ -605,9 +597,6 @@ pub(super) fn ticket_command(
                     running: *running,
                 },
             )?;
-            if let Some(slug) = work {
-                store.set_ticket_work(*ticket, slug)?;
-            }
             for label in labels {
                 store.label(*ticket, label, false)?;
             }
@@ -885,9 +874,35 @@ fn not_a_day(ticket: TicketId, until: &str) -> String {
     }
 }
 
+fn capture_ruled_out(events: &[Event]) -> Vec<String> {
+    conductor::Facts::fold(events).ruled_out
+}
+
+/// Why an issue comment cannot end a ticket's sighting hold.
+fn sighting_unavailable(ticket: &Ticket, config: &Config) -> Option<String> {
+    if ticket.internal {
+        return Some(format!(
+            "{} is internal and has no issue for sightings",
+            ticket.id
+        ));
+    }
+    if ticket.github_issue.is_none() {
+        return Some(format!("{} has no GitHub issue for sightings", ticket.id));
+    }
+    if config
+        .repos
+        .get(&ticket.repo)
+        .is_none_or(|repo| repo.sighting_logins.is_empty())
+    {
+        return Some(format!("{} has no sighting_logins configured", ticket.repo));
+    }
+    None
+}
+
 /// The holds `yard ticket hold` names, its external ones aside.
 fn named_holds(
     store: &Store,
+    config: &Config,
     ticket: TicketId,
     until: Option<&str>,
     sighting: bool,
@@ -908,6 +923,9 @@ fn named_holds(
         },
     }
     if sighting {
+        if !clear && let Some(reason) = sighting_unavailable(&store.ticket(ticket)?, config) {
+            return Err(CliError::Usage(reason));
+        }
         holds.push(Hold::Sighting);
     }
     for issue in issues {
@@ -934,6 +952,7 @@ fn running(ticket: TicketId, holder: &str) -> CliError {
 #[allow(clippy::too_many_arguments)] // the flags `yard ticket hold` takes, each named at its call
 pub(super) fn hold(
     store: &Store,
+    config: &Config,
     ticket: TicketId,
     until: Option<&str>,
     sighting: bool,
@@ -947,7 +966,7 @@ pub(super) fn hold(
             "--why goes with a hold being set, not with --clear".to_string(),
         ));
     }
-    let holds = named_holds(store, ticket, until, sighting, issues, clear)?;
+    let holds = named_holds(store, config, ticket, until, sighting, issues, clear)?;
     if clear {
         let external = external
             .iter()
@@ -1138,6 +1157,11 @@ pub(super) fn show(store: &Store, id: TicketId) -> Result<Output, CliError> {
     }
     text += &format!("\nvisible: {}", if ticket.visible { "yes" } else { "no" });
     let events = store.events(id)?;
+    let remote_checks = crate::service::check_machines::lines(
+        events
+            .iter()
+            .map(|event| (event.name.as_str(), &event.payload)),
+    );
     let events = events
         .iter()
         .map(Event::from_row)
@@ -1290,6 +1314,9 @@ pub(super) fn show(store: &Store, id: TicketId) -> Result<Output, CliError> {
     let spent = Spent::of(&jobs);
     if spent.jobs > 0 {
         text += &format!("\nspent: {}", spent.line());
+    }
+    for line in remote_checks {
+        text += &format!("\n{line}");
     }
     let on_author = on_author_family(&jobs, &events);
     for (job, model, wrote) in &on_author {
@@ -1645,9 +1672,4 @@ pub(super) fn ids(tickets: &[TicketId]) -> String {
 }
 
 /// The word a snake_case enum serializes to.
-pub(crate) fn word<T: Serialize>(value: &T) -> Result<String, serde_json::Error> {
-    match serde_json::to_value(value)? {
-        Value::String(word) => Ok(word),
-        other => Ok(other.to_string()),
-    }
-}
+pub(crate) use crate::values::text::word;

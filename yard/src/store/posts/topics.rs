@@ -512,11 +512,12 @@ impl Store {
         // `subject_id` is text: `4`, or `E-9` for a `due` subject.
         let posts: Vec<String> = posts.iter().map(ToString::to_string).collect();
         let posts = serde_json::to_string(&posts)?;
+        // Search subjects first, then their tickets, rather than scanning tickets.
         let rows = self
             .conn
             .prepare(
                 "SELECT t.id, CASE a.subject_kind WHEN 'park' THEN CAST(a.subject_id AS INTEGER) END
-                 FROM tickets t JOIN activations a ON a.id = t.activation
+                 FROM activations a CROSS JOIN tickets t ON a.id = t.activation
                  WHERE (a.subject_kind IN ('post', 'topic')
                         AND a.subject_id IN (SELECT value FROM json_each(?1)))
                     OR (a.subject_kind = 'park' AND ?2 IS NOT NULL
@@ -916,6 +917,15 @@ impl Store {
         ))
     }
 
+    /// Run `write` with the post it writes quoting `quoted`, saved before
+    /// anything reads whom the post goes to.
+    pub(crate) fn with_quote<T>(&self, quoted: Option<i64>, write: impl FnOnce() -> T) -> T {
+        let was = self.quoting.replace(quoted);
+        let out = write();
+        self.quoting.set(was);
+        out
+    }
+
     /// Record that `post` quotes `quoted` (console-cards.md, A quoted post):
     /// the writer chose it, with `yard post --quote` or the owner's Reply
     /// control. Refused, writing nothing, when `post` is in no thread, or
@@ -1083,7 +1093,7 @@ fn question_waiting(topic: &Topic) -> bool {
 
 /// `by` as a thread's event names it: "The owner", or the role's name
 /// with its first letter upper case.
-pub(super) fn role_name(by: &str) -> String {
+pub(in crate::store) fn role_name(by: &str) -> String {
     match by {
         OWNER => "The owner".to_string(),
         role => {

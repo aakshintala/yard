@@ -7,6 +7,19 @@ use crate::conductor::event::OverlapDone;
 /// How many waits a chain of overlap waits is followed through, looking for
 /// one that comes back to the ticket deciding: more than any repo has open.
 const CHAIN_MAX: usize = 64;
+/// A failed check must remain untouched for an hour before it stops a wait.
+const STALE_FAILURE_MS: i64 = 60 * 60 * 1000;
+
+/// The events that say whether a failed check has been left untouched.
+const CHECKS: [&str; 4] = [
+    "wait_ci.failed",
+    "push.done",
+    "wait_ci.rerun",
+    "wait_ci.done",
+];
+
+/// The events that open and end an overlap wait.
+const OVERLAP: [&str; 2] = ["merge.overlap_wait", "merge.overlap_done"];
 
 /// The open overlap wait in a ticket's record: its last `merge.overlap_wait`
 /// with no `merge.overlap_done` after it, and when it started.
@@ -45,28 +58,44 @@ pub(crate) fn overlap_open(rows: &[EventRow]) -> bool {
 /// (worker.md section 6a).
 pub(crate) fn overlap_stands(
     store: &Store,
+    config: &crate::config::Config,
     ticket: TicketId,
     wait: Duration,
 ) -> Result<bool, StoreError> {
-    let Some(open) = open_overlap(&store.events(ticket)?) else {
+    let rows = store.counting(store.events_named(ticket, &OVERLAP)?)?;
+    let Some(open) = open_overlap(&rows) else {
         return Ok(false);
     };
-    let ahead: Vec<Event> = store
-        .events(open.behind)?
-        .iter()
-        .filter_map(crate::conductor::event_read::lenient_one)
-        .collect();
-    Ok(end_reason(store, &open, &Facts::fold(&ahead), wait)?.is_none())
+    let me = store.ticket(ticket)?;
+    let mine = crate::conductor::event_read::lenient_facts(store, ticket)?;
+    let passed = config
+        .repo_pipelines(&me.repo)
+        .for_kind(me.kind)
+        .reviews_passed(&mine);
+    let ahead = crate::conductor::event_read::lenient_facts(store, open.behind)?;
+    let checks = store.events_named(open.behind, &CHECKS)?;
+    Ok(end_reason(store, &open, &ahead, &checks, passed, wait)?.is_none())
 }
 
-/// Why `open` ends now, if it does: the ticket ahead, whose record is
-/// `facts`, merged, closed or parked, or `wait` passed. A ticket ahead whose
-/// CI failed and whose fix runs is not stalled: only the timeout ends the
-/// wait for it.
+/// Whether the latest failure has aged an hour without a push, rerun or pass.
+fn stale_failure(rows: &[EventRow], now: Timestamp) -> bool {
+    let Some(row) = rows
+        .iter()
+        .rev()
+        .find(|row| CHECKS.contains(&row.name.as_str()))
+    else {
+        return false;
+    };
+    row.name == "wait_ci.failed" && now.0.saturating_sub(row.at.0) >= STALE_FAILURE_MS
+}
+
+/// Why `open` ends now: merged, closed, parked, stale failure, then timeout.
 fn end_reason(
     store: &Store,
     open: &OpenOverlap,
     facts: &Facts,
+    rows: &[EventRow],
+    passed: bool,
     wait: Duration,
 ) -> Result<Option<OverlapDone>, StoreError> {
     let ahead = store.ticket(open.behind)?;
@@ -78,6 +107,9 @@ fn end_reason(
     }
     if store.parked(open.behind)? {
         return Ok(Some(OverlapDone::Parked));
+    }
+    if passed && stale_failure(rows, store.now()) {
+        return Ok(Some(OverlapDone::Failed));
     }
     let waited = u64::try_from(store.now().0 - open.since.0).unwrap_or(0);
     if waited >= u64::try_from(wait.as_millis()).unwrap_or(u64::MAX) {
@@ -120,10 +152,9 @@ impl Conductor<'_> {
     ) -> Result<(), Halt> {
         // A wait that ended was recorded before this merge (`settle_overlap`).
         // However it ended (the ticket ahead merged, closed or parked, or the
-        // timeout passed) the repair follows at once, with no other ticket
-        // picked to wait for: two stalled tickets cannot hold this one for
-        // ever. A conflict after that repair started goes through the rule
-        // again, so a fixed set of N tickets repairs at most N-1 times.
+        // timeout passed, or its checks went stale) the repair follows at once,
+        // with no other ticket picked to wait for. A later conflict goes
+        // through the rule again; stale failures can exceed the N-1 bound.
         let record = self.store.events(ticket)?;
         if let Some(open) = open_overlap(&record) {
             self.git.abort_merge(worktree)?;
@@ -175,12 +206,16 @@ impl Conductor<'_> {
     }
 
     /// Before a merge of main: end the ticket's open overlap wait when the
-    /// ticket ahead has merged, closed or parked or the timeout has passed,
+    /// ticket ahead has merged, closed, parked or failed checks for an hour,
+    /// or the timeout has passed,
     /// recording `merge.overlap_done` whether or not the merge then
     /// conflicts. Whether it ended now.
     pub(super) fn settle_overlap(&self, ticket: TicketId) -> Result<bool, ConductorError> {
-        if let Some(open) = open_overlap(&self.store.events(ticket)?)
-            && let Some(reason) = self.overlap_end(&open)?
+        let rows = self
+            .store
+            .counting(self.store.events_named(ticket, &OVERLAP)?)?;
+        if let Some(open) = open_overlap(&rows)
+            && let Some(reason) = self.overlap_end(ticket, &open)?
         {
             self.append(ticket, &Event::MergeOverlapDone { reason })?;
             return Ok(true);
@@ -189,12 +224,25 @@ impl Conductor<'_> {
     }
 
     /// Why `open` ends now, if it does ([`end_reason`]).
-    fn overlap_end(&self, open: &OpenOverlap) -> Result<Option<OverlapDone>, ConductorError> {
-        let facts = Facts::fold(&self.events(open.behind)?);
+    fn overlap_end(
+        &self,
+        ticket: TicketId,
+        open: &OpenOverlap,
+    ) -> Result<Option<OverlapDone>, ConductorError> {
+        let me = self.store.ticket(ticket)?;
+        let passed = self
+            .started()
+            .pipelines()
+            .for_kind(me.kind)
+            .reviews_passed(&self.recorded_facts(ticket)?);
+        let facts = self.recorded_facts(open.behind)?;
+        let rows = self.store.events_named(open.behind, &CHECKS)?;
         Ok(end_reason(
             self.store,
             open,
             &facts,
+            &rows,
+            passed,
             self.settings().overlap_wait(),
         )?)
     }
@@ -223,7 +271,7 @@ impl Conductor<'_> {
             return Ok(None);
         }
         let me = self.store.ticket(ticket)?;
-        let mine = Facts::fold(&self.events(ticket)?);
+        let mine = self.recorded_facts(ticket)?;
         let passed = |ticket: &Ticket, facts: &Facts| {
             self.started()
                 .pipelines()
@@ -236,7 +284,15 @@ impl Conductor<'_> {
             if other.id == ticket || other.repo != me.repo || other.state != TicketState::Open {
                 continue;
             }
-            let facts = Facts::fold(&self.events(other.id)?);
+            let facts = self.recorded_facts(other.id)?;
+            if my_passed
+                && stale_failure(
+                    &self.store.events_named(other.id, &CHECKS)?,
+                    self.store.now(),
+                )
+            {
+                continue;
+            }
             let (Some(pr), Some(pushed)) = (facts.pr, &facts.pushed) else {
                 continue;
             };

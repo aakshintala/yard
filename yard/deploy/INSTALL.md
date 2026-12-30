@@ -190,6 +190,27 @@ yardd will not start when a key a `key_credential` names is missing, unreadable 
 
 yardd can also run before the Apps exist. With no repo, leave the `[github]` tables out of `yard.toml` and the folder empty: yardd starts, calls nothing on GitHub, and `yard doctor` and `yard check-perms` say `GitHub: not connected yet`. When the Apps are made, store both keys, add `[github]` and the repos, and restart yardd; `yard config reload` refuses a file that adds or removes the `[github]` table.
 
+### Optional outside GitHub posting key
+
+To allow yard to publish an outside issue or comment after the owner's explicit **Post it** approval, make a personal access token under the intended posting account's GitHub Settings, Developer settings, Personal access tokens. Give it permission to create issues and issue comments on the intended outside repositories (a classic token's `public_repo` scope works for public repositories). Prefer a short expiry and the smallest repository selection GitHub permits; GitHub's organization policy may still refuse the token. This is not either App's private key. Only the owner makes and installs it.
+
+Store it without putting its value in a shell command or shell history: save it in a private file, then install that file:
+
+```sh
+sudo install -o root -g root -m 0400 <private-token-file> /etc/yard/credentials/outside.token
+```
+
+Add to `yard.toml`:
+
+```toml
+[github.outside]
+key_credential = "outside.token"
+```
+
+Install the updated `yardd.service` (it has `LoadCredential=outside.token:...` and the `not-connected` default), run `sudo systemctl daemon-reload`, and restart `yardd`. `yard doctor` reports whether yardd loaded this optional key, never its value. Missing, unreadable or rejected keys leave manual posting available and do not stop yardd. `--login` on the ask must match the token's account. The only writes yard makes with it are create issue and create issue comment; uncertain outcomes are not retried. Neither `gh-token` nor a worker receives this token.
+
+To disconnect, remove `/etc/yard/credentials/outside.token`, restart yardd, and revoke the token on GitHub; remove `[github.outside]` if no longer wanted. A sent or uncertain draft is never retried when a key is installed or replaced: ask again only after checking GitHub. Delete the original private token file once installed.
+
 ## 6. Clone, push credential and git identity
 
 yardd fetches, commits and pushes in one clone per repo at `<clones>/owner/name`, with `git` from the system `PATH`. Git never prompts (`GIT_TERMINAL_PROMPT=0`), so a missing credential fails at once.
@@ -290,6 +311,8 @@ auto_mode_rules = "auto-mode.json"
 ```
 
 A repo's `role` can name only a role that exists, so add your role first (section 8, after `yardd` is up) and then change `role`. Before adding a second role of your own, set `[roles] standup_chair` to the one that chairs the stand-up.
+
+Set `[jobs] activation_check = ["python3", "-I", "<checkout>/yard/eval/canary.py", "role"]` in `yard.toml` so that a role starts only on a version of its tool that has passed the activation check (`docs/design/harness.md`, "When a tool updates"). `yardd` runs it as its own user, so that user needs the checkout, `cargo` on `yardd`'s `PATH` and a sign-in to the tool. Unset, the version first seen goes on unchecked, the chief is alerted with the roles affected, and a role is held once its tool updates until a check passes. Failed checks alert the chief, except an explicit owner sign-in failure alerts the owner. Set, the version in use is checked first and roles wait for it; `yard activation list` says why. `[]` turns the hold off.
 
 Each role's table is a file of its own in `/etc/yard/roles.d`, beside `yard.toml`: `roles.d/<name>.toml` holds the keys of the role's `[roles.<name>]` table with no table header, and `roles.d/<name>.md` is its charter. The file's name is the role's name. `[roles]` itself, with `standup_chair` and `standup_wait_minutes`, stays in `yard.toml`. Paths in a role's file, `charter` among them, are read against `yard.toml`'s directory, as every path of the config is.
 
@@ -1161,6 +1184,8 @@ To back out while the old tools are still installed (`move.md` section 8 names w
 
 The tables of `deploy/rehearsal.toml`, with every difference the three roles' reads found fixed. They are the first repo's, with its logins left as placeholders; another repo's labels differ. A test fails when this block and the file differ.
 
+For a repo whose CI reports sightings through GitHub Actions, set `sighting_logins = ["github-actions[bot]"]` in its repo settings. Without `sighting_logins`, manually setting a sighting hold is refused.
+
 ```toml
 [repos."<owner>/<name>"]
 base_branch = "main"
@@ -1285,7 +1310,7 @@ cd ~/checkout
 PATH="$HOME/.cargo/bin:$PATH" CARGO_TARGET_DIR="$HOME/build" FIBER_CHECK_DISK_FLOORS=ci sh -c '<repo-check-command>'
 ```
 
-Use the repo's configured `check` and `check_env` when different from this example. `FIBER_CHECK_DISK_FLOORS=ci` is machine-only; never add it to local checks. The check-machine settings `env` and `need_free_gb` describe this environment and the 32 decimal GB floor. Dispatch remains off.
+Use the repo's configured `check` and `check_env` when different from this example. `FIBER_CHECK_DISK_FLOORS=ci` is machine-only; never add it to local checks. The check-machine settings `env` and `need_free_gb` describe this environment and the 32 decimal GB floor. Yard does all of this itself, through `run-check.sh`, for each check it sends; run it by hand only to try a machine.
 
 The script does these things, in this order:
 
@@ -1300,7 +1325,7 @@ Fiber's check needs about 31.4 GB free at its start. The empty machine has about
 
 The kept trees are writable by `lane`: rustup's toolchains, cargo's `bin` and downloads, and the build directory. Code from an earlier ticket can change them, and a later check trusts them. Only the older Fiber binary is root-owned.
 
-The check-machine table's `setup_script` setting names a copy of `setup-check-machine.sh` beside `yard.toml`. No setting names `prepare-check.sh`: dispatch and sending the scripts are later slices of t-2685. Both scripts are run by hand until then.
+The check-machine table's `setup_script` setting names a copy of `setup-check-machine.sh` beside `yard.toml`. No setting names `prepare-check.sh`: yard carries it and `run-check.sh`, and writes all three to the machine before each check. With `[check_machines] enabled = true` (default false), a listed repo's check goes to a machine when it would wait for a build slot (`yard/docs/design/machines.md`, "Sending a check").
 
 ## Logs
 

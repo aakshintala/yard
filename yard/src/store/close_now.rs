@@ -13,7 +13,7 @@ use rusqlite::params;
 use serde_json::{Value, json};
 
 use super::{EventRow, Store, StoreError, Ticket, TicketState};
-use crate::types::TicketId;
+use crate::values::ids::TicketId;
 
 /// The line a question to the owner is withdrawn with when its ticket closes
 /// with no merge (console-api.md, Kinds, `question`): "Withdrawn: t-<n>
@@ -63,7 +63,7 @@ impl Store {
         payload: &Value,
         check: impl FnOnce() -> Result<(), String>,
     ) -> Result<CloseDone, StoreError> {
-        let tx = self.transaction()?;
+        let tx = self.join()?;
         check().map_err(|reason| StoreError::Refused { ticket: id, reason })?;
         let ticket = self.ticket(id)?;
         if ticket.state == TicketState::Closed {
@@ -77,7 +77,7 @@ impl Store {
         let payload = &payload;
         // Placed, claimed, merged or with a PR: some of its work is on a
         // host or on GitHub. A live claim is a pass under way.
-        let started = tx.query_row(
+        let started = self.conn.query_row(
             "SELECT EXISTS (SELECT 1 FROM events
                  WHERE ticket_id = ?1
                    AND name IN ('placed', 'claim.done', 'open_pr.done', 'merge.done'))
@@ -93,9 +93,12 @@ impl Store {
         if let Some(into) = into {
             self.close_into(id, into)?;
         }
-        tx.execute("DELETE FROM claims WHERE ticket_id = ?1", [id.0])?;
+        self.conn
+            .execute("DELETE FROM claims WHERE ticket_id = ?1", [id.0])?;
         if !at_once {
-            tx.commit()?;
+            if let Some(tx) = tx {
+                tx.commit()?;
+            }
             return Ok(CloseDone::Requested(row));
         }
         // As the close steps finish a ticket: the close rule fires all but
@@ -111,7 +114,9 @@ impl Store {
         )?;
         self.fire_on_close(id, false)?;
         self.reopen_if_sighted_in_close(id)?;
-        tx.commit()?;
+        if let Some(tx) = tx {
+            tx.commit()?;
+        }
         Ok(CloseDone::Closed { row })
     }
 

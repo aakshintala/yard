@@ -5,7 +5,7 @@
 //! | Condition | Holds while |
 //! |---|---|
 //! | `stall:<ticket>` | the open ticket, not stopped, held by no other wait condition, with no hold, and not waiting with no running job at its merge on a merge hold, an overlap, a blocker or a second review's approval (nor with an open overlap under any stored wait, or a merge hold or open blocker with the merge next; nor on a `lane_cap` wait on a connected host with no lane or job slot free, its window counting from when one frees; t-2774), has a running job whose own activity (its job dir's last `events.jsonl` write, or its stored session log) is [`STALL_MINUTES`] old, whatever its ticket events (a job whose supervisor is gone has no activity, so its ticket events decide), or an open PR with no running job, no ticket event inside [`STALL_MINUTES`] and, inside the same time, no read of its head's checks that showed one running (a check still running once the wait is `[waits] ci_minutes` old holds nothing back) |
-//! | `churn:<ticket>` | the open ticket's last two parks share a reason, or [`CHURN_MERGES`] main merges or repairs came since its last green head |
+//! | `churn:<ticket>` | repeated parks, three green-main merges while no work runs, or a test failing on three successive heads |
 //! | `build-blockage:<host>` | the same holders fill all build slots for two hours |
 //! | `idle:<host>` | the connected host has had a lane free [`IDLE_MINUTES`] while a ticket it may take has waited on a lane as long |
 //!
@@ -41,10 +41,21 @@ pub(crate) fn watched(name: &str) -> bool {
 }
 
 /// The events that merge main into a branch or start its repair.
-const MERGES: [&str; 3] = [
+pub(super) const MERGES: [&str; 3] = [
     "wait_ci.merged_main",
     "wait_ci.merged_main_before_rerun",
     "merge.repair_started",
+];
+
+/// The events that say whether a ticket's pull request is open.
+const PR_RECORDS: [&str; 7] = [
+    "open_pr.done",
+    "merge.done",
+    "after_merge.pr_closed",
+    "pr.observed_closed",
+    "pr.observed_open",
+    "parked",
+    "unparked",
 ];
 
 /// Whether `events` leave a pull request open, including its last GitHub
@@ -84,7 +95,7 @@ pub(super) fn reconcile_ticket_prs(
 ) -> Result<(), StoreError> {
     use crate::ports::github::PrState;
     for ticket in store.open_tickets()? {
-        let events = store.events(ticket.id)?;
+        let events = store.newest_named(ticket.id, &PR_RECORDS, i64::MAX)?;
         let Some(at) = events.iter().rposition(|e| e.name == "open_pr.done") else {
             continue;
         };
@@ -150,6 +161,14 @@ impl Dispatcher {
         self.last_pr_refresh = Some(now);
         let mut open = HashMap::new();
         if let Err(error) = reconcile_ticket_prs(&self.store, |repo, pr| {
+            if self
+                .config
+                .repos
+                .get(repo)
+                .is_some_and(|settings| settings.access_only)
+            {
+                return None;
+            }
             let listed = open.entry(repo.to_string()).or_insert_with(|| {
                 self.lanes.ticket_open_prs(repo).map_err(|error| {
                     eprintln!("yardd: listing ticket PRs of {repo}: {error}");
@@ -311,10 +330,46 @@ pub(super) fn merge_held(wait: Option<&OpenWait>) -> bool {
     })
 }
 
-/// The churn's detail when `events` churn: the last two parks share a
-/// reason, or [`CHURN_MERGES`] merges of main or repairs came since the last
-/// `wait_ci.done`.
-pub(super) fn churn(events: &[EventRow]) -> Option<String> {
+/// The events which record a new local or pushed head.
+pub(super) const HEAD_EVENTS: [&str; 14] = [
+    "build.main_refreshed",
+    "build.done",
+    "check.ceilings_raised",
+    "check.fixed",
+    "check.repaired",
+    "fix.done",
+    "worktree.moved",
+    "push.done",
+    "push.rebuilt",
+    "head.adopted",
+    "merge.head_moved",
+    "wait_ci.merged_main",
+    "wait_ci.merged_main_before_rerun",
+    "merge.repaired",
+];
+
+/// The events churn counts a head's test failures from.
+pub(super) const CHURN_FAILURES: [&str; 6] = [
+    "wait_ci.failed",
+    "wait_ci.rerun",
+    "ci_fix.sent",
+    "ci_failed.seen",
+    "ci.tests_failed",
+    "check.failed",
+];
+
+fn head_event(event: &EventRow) -> bool {
+    HEAD_EVENTS.contains(&event.name.as_str())
+}
+
+/// The churn detail and the last contributing event for acknowledgment.
+/// Repeated parks, green-main merges while nothing runs, or a test failing on
+/// three successive heads independently hold the condition.
+pub(super) fn churn(
+    events: &[EventRow],
+    moving: bool,
+    red_at: impl Fn(&EventRow) -> bool,
+) -> Option<(String, i64)> {
     // Only a park still standing: an unpark since it ends that episode, so
     // the condition clears and a later recurrence opens afresh.
     let parked = events
@@ -337,20 +392,75 @@ pub(super) fn churn(events: &[EventRow]) -> Option<String> {
         .iter()
         .rposition(|event| event.name == "wait_ci.done")
         .map_or(0, |at| at + 1);
-    let merges = events[green..]
+    let merges: Vec<_> = events[green..]
         .iter()
-        .filter(|event| MERGES.contains(&event.name.as_str()))
-        .count();
+        .filter(|event| MERGES.contains(&event.name.as_str()) && !red_at(event))
+        .collect();
+    // Collect each recorded head once, including heads with no known failure:
+    // such a head breaks a streak instead of silently skipping it.
+    let mut heads: Vec<(String, BTreeMap<String, i64>)> = Vec::new();
+    for event in &events[green..] {
+        let is_head = head_event(event);
+        let is_failure = CHURN_FAILURES.contains(&event.name.as_str());
+        if !(is_head || is_failure) {
+            continue;
+        }
+        let Some(commit) = event.payload["commit"].as_str() else {
+            continue;
+        };
+        if heads.last().is_none_or(|(head, _)| head != commit) {
+            heads.push((commit.to_owned(), BTreeMap::new()));
+        }
+        if is_failure && let Some((_, failures)) = heads.last_mut() {
+            for key in ["tests", "new"] {
+                if let Some(tests) = event.payload[key].as_array() {
+                    let jobs = event.payload["jobs"].as_array();
+                    for test in tests.iter().filter_map(|test| test.as_str()) {
+                        if !test.starts_with("job:")
+                            && !jobs.is_some_and(|jobs| {
+                                jobs.iter().any(|job| job.as_str() == Some(test))
+                            })
+                        {
+                            failures.insert(test.to_owned(), event.seq);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let repeated_test = heads
+        .windows(3)
+        .flat_map(|tail| {
+            tail[0].1.keys().filter_map(move |test| {
+                tail[1]
+                    .1
+                    .contains_key(test)
+                    .then_some((test, *tail[2].1.get(test)?))
+            })
+        })
+        .max_by_key(|(_, seq)| *seq);
     let mut lines = Vec::new();
+    let mut last = 0;
     if let Some(why) = repeated {
         lines.push(format!("its last two parks were both {why}."));
+        last = events
+            .iter()
+            .rev()
+            .find(|event| event.name == "parked")
+            .map_or(last, |event| event.seq);
     }
-    if merges >= CHURN_MERGES {
+    if merges.len() >= CHURN_MERGES && !moving {
         lines.push(format!(
-            "main was merged into it or a merge repaired {merges} times since its last green head."
+            "main was merged into it or a merge repaired {} times since its last green head.",
+            merges.len()
         ));
+        last = last.max(merges.last().map_or(0, |event| event.seq));
     }
-    (!lines.is_empty()).then(|| lines.join(" "))
+    if let Some((test, seq)) = repeated_test {
+        lines.push(format!("test {test} failed on three successive heads."));
+        last = last.max(seq);
+    }
+    (!lines.is_empty()).then(|| (lines.join(" "), last))
 }
 
 /// The idle detail for a host with `free` lanes, free since `free_since`
@@ -470,10 +580,20 @@ impl Dispatcher {
                 continue;
             }
             let ticket = self.store.ticket(wait.ticket)?;
-            if ticket.state != TicketState::Open {
+            if ticket.state != TicketState::Open
+                || self
+                    .config
+                    .repos
+                    .get(&ticket.repo)
+                    .is_some_and(|repo| repo.access_only)
+            {
                 continue;
             }
-            let events = self.store.history(wait.ticket)?;
+            let events = self.store.newest_named(
+                wait.ticket,
+                &["second_review.due", "open_pr.done"],
+                i64::MAX,
+            )?;
             let Some(due) = events
                 .iter()
                 .rev()
@@ -668,6 +788,16 @@ impl Dispatcher {
         // alone proves no job runs, as a hand run, a run mark or a lapsed
         // claim leaves one.
         let running = running_jobs(&self.config, &self.shared);
+        let mut main_states: BTreeMap<String, Vec<(i64, bool)>> = BTreeMap::new();
+        for change in self.store.main_changes_since(Timestamp(0))? {
+            main_states
+                .entry(change.repo)
+                .or_default()
+                .push((change.at.0, change.red));
+        }
+        for states in main_states.values_mut() {
+            states.sort_by_key(|(at, _)| *at);
+        }
         let waits = self.store.open_waits()?;
         // The stall window starts no earlier than the end of the last outage
         // of `yardd`: nothing ran during it, so no silence in it is the
@@ -675,8 +805,41 @@ impl Dispatcher {
         let outage_end = self.store.outage()?.map(|outage| outage.to);
         for (ticket, events) in tickets {
             let id = ticket.id;
-            if let Some(detail) = churn(events)
-                && !self.store.churn_acknowledged(id, events)?
+            let sighting = self.store.check_sighting(id)?;
+            let latest_head = events.iter().rev().find(|event| head_event(event));
+            let folded = crate::conductor::event_read::lenient_facts(&self.store, id)?;
+            let current_head = folded
+                .head
+                .as_ref()
+                .or(folded.pushed.as_ref())
+                .map(|head| head.0.as_str())
+                .or_else(|| latest_head.and_then(|head| head.payload["commit"].as_str()));
+            let ci_running = sighting.is_some_and(|seen| {
+                seen.still_running && latest_head.is_none_or(|head| seen.running_at >= head.at)
+            });
+            let check_running = self.store.unfinished_jobs(id)?.iter().any(|job| {
+                job.kind == crate::ports::job_runner::JobKind::Check
+                    && job.handle.is_some()
+                    && job
+                        .commit
+                        .as_ref()
+                        .is_none_or(|commit| current_head.is_none_or(|head| commit.0 == head))
+            });
+            let moving = running.contains(&id) || check_running || ci_running;
+            let states = main_states.get(&ticket.repo);
+            let red_at = |event: &EventRow| {
+                states.is_some_and(|states| {
+                    let at = states.partition_point(|(at, _)| *at <= event.at.0);
+                    at > 0 && states[at - 1].1
+                })
+            };
+            let green_seq = events
+                .iter()
+                .rev()
+                .find(|event| event.name == "wait_ci.done")
+                .map_or(0, |event| event.seq);
+            if let Some((detail, last)) = churn(events, moving, red_at)
+                && !self.store.churn_acknowledged_through(id, green_seq, last)?
             {
                 holds.insert(format!("churn:{id}"), detail);
             }
@@ -757,7 +920,7 @@ impl Dispatcher {
                 };
                 // Only a ticket admission could run here: its marks, its repo
                 // served, a host of its kind, and not pinned to another host.
-                let pin = pinned(&self.store.history(ticket.id)?, &self.config);
+                let pin = pinned(&self.store.lane_records(ticket.id)?, &self.config);
                 if mark_bar(ticket, host, only, false).is_none()
                     && serves(&self.config, &self.shared, host, &ticket.repo)
                     && kinds::kind_rule(&self.config, ticket).admits(kind)
@@ -802,7 +965,7 @@ impl Dispatcher {
     fn open_merge_gate(&self, ticket: &Ticket, events: &[EventRow]) -> Result<bool, StoreError> {
         use crate::conductor::{Step, overlap_open};
         Ok(overlap_open(events)
-            || (self.next_step(ticket, events) == Some(Step::Merge)
+            || (self.next_step(ticket)? == Some(Step::Merge)
                 && (self.store.merge_hold(ticket.id)?.is_some()
                     || !self.store.open_blockers(ticket.id)?.is_empty())))
     }
@@ -811,14 +974,15 @@ impl Dispatcher {
     pub(super) fn next_step(
         &self,
         ticket: &Ticket,
-        events: &[EventRow],
-    ) -> Option<crate::conductor::Step> {
-        use crate::conductor::{Facts, Position, place};
-        let events = crate::conductor::event_read::lenient(events);
-        match place(self.config.shape(ticket), &Facts::fold(&events), None).position {
-            Position::Run(step) | Position::Wait { step, .. } => Some(step),
-            _ => None,
-        }
+    ) -> Result<Option<crate::conductor::Step>, StoreError> {
+        use crate::conductor::{Position, place};
+        let facts = crate::conductor::event_read::lenient_facts(&self.store, ticket.id)?;
+        Ok(
+            match place(self.config.shape(ticket), &facts, None).position {
+                Position::Run(step) | Position::Wait { step, .. } => Some(step),
+                _ => None,
+            },
+        )
     }
 
     /// Whether the step `ticket` runs next takes a build slot on `host`: the
@@ -827,7 +991,7 @@ impl Dispatcher {
     /// lane and a job slot (t-1251).
     fn next_needs_build_slot(&self, ticket: &Ticket, host: &str) -> Result<bool, StoreError> {
         use crate::conductor::Step;
-        let Some(step) = self.next_step(ticket, &self.store.history(ticket.id)?) else {
+        let Some(step) = self.next_step(ticket)? else {
             return Ok(false);
         };
         Ok(match step {
@@ -846,6 +1010,10 @@ impl Dispatcher {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn churn(events: &[EventRow]) -> Option<String> {
+        super::churn(events, false, |_| false).map(|(detail, _)| detail)
+    }
 
     const MIN: i64 = 60_000;
 
@@ -869,6 +1037,40 @@ mod tests {
 
     fn park(seq: i64, reason: &str) -> EventRow {
         event(seq, "parked", json!({"step": "build", "reason": reason}), 0)
+    }
+
+    #[test]
+    fn repeated_test_churn_uses_local_and_ci_failures_but_not_verdict_jobs() {
+        let events = vec![
+            event(
+                1,
+                "check.failed",
+                json!({"commit":"c1", "tests":["test_a"]}),
+                0,
+            ),
+            event(
+                2,
+                "ci.tests_failed",
+                json!({"commit":"c2", "tests":["test_a"]}),
+                0,
+            ),
+            event(
+                3,
+                "wait_ci.failed",
+                json!({"commit":"c3", "new":["test_a", "ci/build ended failure"], "jobs":["ci/build ended failure"]}),
+                0,
+            ),
+        ];
+        let (detail, last) = super::churn(&events, true, |_| false).unwrap();
+        assert!(detail.contains("test_a"));
+        assert_eq!(last, 3);
+        let job_only: Vec<_> = (1..=3).map(|seq| event(seq, "wait_ci.failed", json!({"commit":seq.to_string(), "new":["ci/build ended failure"], "jobs":["ci/build ended failure"]}), 0)).collect();
+        assert_eq!(super::churn(&job_only, true, |_| false), None);
+        for name in ["head.adopted", "check.repaired"] {
+            let mut interrupted = events.clone();
+            interrupted.insert(2, event(4, name, json!({"commit":"other"}), 0));
+            assert_eq!(super::churn(&interrupted, true, |_| false), None, "{name}");
+        }
     }
 
     #[test]

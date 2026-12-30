@@ -1,6 +1,8 @@
 //! Loading the config: its errors, `[roles]`'s standup keys, and the checks
 //! and accessors on [`Config`].
 
+use crate::conductor::pipeline_load::LoadedConfig;
+
 use super::*;
 
 /// Why a config with no `PATH` for its jobs does not load: `key` names
@@ -60,29 +62,7 @@ pub(crate) const NO_JOB_API_URL: &str = "no address for yardd's network API, whi
 /// The keys of `[roles]` that are settings, not a role's table.
 pub(crate) const STANDUP_KEYS: [&str; 2] = ["standup_chair", "standup_wait_minutes"];
 
-/// The default `[roles] standup_wait_minutes`.
-pub(crate) const DEFAULT_STANDUP_WAIT_MINUTES: u64 = 30;
-
-/// `[roles] standup_chair` and `standup_wait_minutes` (roles.md section 4).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Standup {
-    /// The role that chairs the stand-up. Unset, config load makes it the
-    /// only configured role, refuses two or more, and leaves it empty, no
-    /// chair, when no role has a table.
-    pub(crate) chair: String,
-    /// Minutes after the stand-up opens that the chair's activation starts
-    /// though the others have not all ended.
-    pub(crate) wait_minutes: u64,
-}
-
-impl Default for Standup {
-    fn default() -> Standup {
-        Standup {
-            chair: String::new(),
-            wait_minutes: DEFAULT_STANDUP_WAIT_MINUTES,
-        }
-    }
-}
+pub use crate::values::routing::Standup;
 
 /// Take `[roles] standup_chair` and `standup_wait_minutes` out of the
 /// file's `[roles]` table: `None` when it has neither, so the text
@@ -337,6 +317,7 @@ impl Config {
             }
         }
         crate::store::ParkRouting {
+            outside_posts: self.github.as_ref().is_some_and(|g| g.outside.is_some()),
             role_host: self.service.host.clone(),
             role_hosts: roles
                 .iter()
@@ -1003,6 +984,18 @@ impl Config {
         }
         match &mut config.github {
             Some(github) => {
+                if let Some(outside) = &github.outside {
+                    let name = &outside.key_credential;
+                    if name.is_empty()
+                        || name == "."
+                        || name == ".."
+                        || Path::new(name).file_name() != Some(name.as_ref())
+                    {
+                        return Err(serde::de::Error::custom(
+                            "[github.outside] key_credential must be a file name",
+                        ));
+                    }
+                }
                 for (table, app) in [
                     ("agents", &mut github.agents),
                     ("reviewer", &mut github.reviewer),

@@ -91,7 +91,7 @@ jobs:
         uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
         with:
           path: ${{ runner.temp }}/yard-live
-          key: live-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('yard/Cargo.lock', 'yard/Cargo.toml', 'yard/harness/Cargo.toml', 'yard/rust-toolchain.toml', 'app/rust-toolchain.toml') }}
+          key: live-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('yard/Cargo.lock', 'yard/Cargo.toml', 'yard/harness/Cargo.toml', 'yard/values/Cargo.toml', 'yard/rust-toolchain.toml', 'app/rust-toolchain.toml') }}
       - if: steps.scope.outputs.skip != 'true'
         run: |
           if [ -d "$RUNNER_TEMP/yard-live" ]; then
@@ -100,7 +100,9 @@ jobs:
             mv "$RUNNER_TEMP/yard-live" target/yard-live
           fi
       - if: steps.scope.outputs.skip != 'true'
-        run: python3 tests/test_web_build.py
+        run: |
+          python3 tests/test_web_build.py
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_measure_viewer_mac.py
       - if: steps.scope.outputs.skip != 'true'
         run: cargo fmt --check
       # Timed, with the size of the build directory after: on a cache miss these are the cold numbers.
@@ -116,6 +118,9 @@ jobs:
         uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
         with:
           tool: cargo-nextest@0.9.152
+      # Build the live-test programs outside any one test's timeout.
+      - if: steps.scope.outputs.skip != 'true'
+        run: time python3 .config/live-build.py
       # The suite runs under cargo-nextest, one process per test, with the `ci` profile in
       # .config/nextest.toml: no fail-fast, and a JUnit report with each test's time, uploaded
       # below. nextest runs no doc tests, and the app has none to run. Tests in
@@ -130,7 +135,7 @@ jobs:
       - if: steps.scope.outputs.skip != 'true'
         run: |
           if [ "${{ github.event_name }}" = push ] && [ "${{ steps.live-cache.outputs.cache-hit }}" != true ]; then
-            (cd ../yard && CARGO_TARGET_DIR="$GITHUB_WORKSPACE/app/target/yard-live" cargo clean --locked -p yard -p harness)
+            (cd ../yard && CARGO_TARGET_DIR="$GITHUB_WORKSPACE/app/target/yard-live" cargo clean --locked -p yard -p harness -p yard-values)
             rm -rf target/yard-live/run
           fi
           mv target/yard-live "$RUNNER_TEMP/yard-live"
@@ -260,6 +265,8 @@ jobs:
       - uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
         with:
           tool: cargo-nextest@0.9.152
+      # Build the live-test programs outside any one test's timeout.
+      - run: time python3 .config/live-build.py
       # The whole suite on macOS, so the Apple-only code paths are tested before merge. Under
       # cargo-nextest, as in `app`.
       - run: cargo nextest run --locked --profile ci -E "$(bash ../yard/scripts/quarantine-skips.sh app --nextest)"

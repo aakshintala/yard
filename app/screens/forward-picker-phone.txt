@@ -5,33 +5,31 @@ thread-heading "Thread" 68 14 48 21 bg=#c0c0c0 ink=#202020
 thread-place "Coordinator" 124 14 73 20 bg=#c0c0c0 ink=#404040 label="Coordinator"
 thread-more "" 330 2 44 44 bg=#c0c0c0 ink=#202020 label="Thread actions"
 thread-posts "" 0 48 390 658 bg=#e0e0e0 ink=#202020
-thread-top "" 16 106 358 16 bg=#c0c0c0 ink=#c0c0c0
-- "Wed 2 Dec 2026" 151 134 88 12 bg=#c0c0c0 ink=#404040
-mark-owner "" 16 162 28 28 bg=#a0a0a0 ink=#202020
-- "Y" 26 170 8 12 bg=#a0a0a0 ink=#202020
-- "You" 54 162 24 20 bg=#c0c0c0 ink=#202020
-- "12:20" 84 166 28 12 bg=#c0c0c0 ink=#606060
-- "How long until the Touch ID prompt is gone?" 54 184 320 22 under the picker ink=#1a1c1fff
-tick-90 "" 54 580 8 8 bg=#e0e0e0 ink=#808080 label="Picked up by Coordinator, 12:21"
-- "Reply" 39 646 29 12 under the shadow ink=#1a1c1fff
-- "Coordinator" 54 638 74 20 under the shadow ink=#1a1c1fff
-- "About two hours." 54 660 320 22 under the shadow ink=#1a1c1fff
+thread-top "" 16 85 358 16 bg=#c0c0c0 ink=#c0c0c0
+- "Wed 2 Dec 2026" 151 113 88 12 bg=#c0c0c0 ink=#404040
+mark-owner "" 16 141 28 28 bg=#a0a0a0 ink=#202020
+- "Y" 26 149 8 12 bg=#a0a0a0 ink=#202020
+- "You" 54 141 24 20 bg=#c0c0c0 ink=#202020
+- "12:20" 84 145 28 12 bg=#c0c0c0 ink=#606060
+- "How long until the Touch ID prompt is gone?" 54 163 320 22 bg=#c0c0c0 ink=#202020
+tick-90 "" 54 559 8 8 bg=#e0e0e0 ink=#e0e0e0 label="Picked up by Coordinator, 12:21"
+- "About two hours." 54 639 320 22 under the shadow ink=#1a1c1fff
 thread-working "Coordinator is working, 0 min" 16 682 358 12 bg=#c0c0c0 ink=#404040
 phone-shell "" 16 719 358 51 bg=#c0c0c0 ink=#202020
 attach-plus "" 20 723 44 44 bg=#c0c0c0 ink=#202020 label="Attach"
 reply "" 68 728 302 34 bg=#c0c0c0 ink=#606060
 home-bar "" 0 778 390 66 bg=#c0c0c0 ink=#604000
-bar-home "" 16 786 72 44 bg=#a0a0a0 ink=#2060a0 label="Home"
-- "Home" 36 813 31 12 bg=#a0a0a0 ink=#2060a0
-bar-inbox "" 88 786 72 44 bg=#c0c0c0 ink=#604000 label="Inbox, 4 need you"
-- "4" 139 787 7 12 bg=#c0a0a0 ink=#604000
-- "Inbox" 109 813 29 12 bg=#c0c0c0 ink=#404040
-bar-recent "" 159 786 72 44 bg=#c0c0c0 ink=#404040 label="Recent"
-- "Recent" 177 813 36 12 bg=#c0c0c0 ink=#404040
-bar-tickets "" 231 786 72 44 bg=#c0c0c0 ink=#404040 label="Tickets"
-- "Tickets" 248 813 38 12 bg=#c0c0c0 ink=#404040
-bar-search "" 302 786 72 44 bg=#c0c0c0 ink=#404040 label="Search"
-- "Search" 320 813 37 12 bg=#c0c0c0 ink=#404040
+bar-home "" 16 786 90 44 bg=#a0a0a0 ink=#2060a0 label="Home"
+- "Home" 45 813 31 12 bg=#a0a0a0 ink=#2060a0
+bar-recent "" 106 786 90 44 bg=#c0c0c0 ink=#604000 label="Recent, 4 need you"
+bar-recent-icon "" 139 791 22 22 bg=#c0c0c0 ink=#404040
+bar-recent-count "" 161 785 16 16 bg=#c0a0a0 ink=#604000
+- "4" 166 787 7 12 bg=#c0a0a0 ink=#604000
+- "Recent" 132 813 36 12 bg=#c0c0c0 ink=#404040
+bar-tickets "" 195 786 90 44 bg=#c0c0c0 ink=#404040 label="Tickets"
+- "Tickets" 221 813 38 12 bg=#c0c0c0 ink=#404040
+bar-search "" 285 786 90 44 bg=#c0c0c0 ink=#404040 label="Search"
+- "Search" 311 813 37 12 bg=#c0c0c0 ink=#404040
 - "Forward to" 51 205 270 16 bg=#e0e0e0 ink=#202020
 - "Channels" 35 288 320 32 bg=#e0e0e0 ink=#808080
 - "General" 83 338 256 20 bg=#e0e0e0 ink=#202020
@@ -41,7 +39,7 @@ bar-search "" 302 786 72 44 bg=#c0c0c0 ink=#404040 label="Search"
 - "Release notes" 83 522 256 20 bg=#e0e0e0 ink=#202020
 - "Flaky tests" 83 568 256 20 bg=#e0e0e0 ink=#202020
 - "Direct" 35 602 320 32 bg=#e0e0e0 ink=#808080
-- "Coordinator" 83 652 256 20 bg=#e0e0e0 ink=#202020
+- "Coordinator" 83 652 256 20 bg=#e0e0e0 ink=#808080
 - "Design" 83 698 256 20 bg=#c0c0c0 ink=#a0a0a0
 - "Flywheel" 83 744 256 20 bg=#c0c0c0 ink=#606060
 - "Surveyor" 83 790 256 20 bg=#c0c0c0 ink=#604000

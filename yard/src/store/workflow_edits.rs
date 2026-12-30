@@ -15,9 +15,9 @@ use serde_json::{Value, json};
 
 use super::parks::stop_reason;
 use super::{EventRow, Held, NewPost, PARK_BUNDLED, PostKind, Store, StoreError, YARDD, open_stop};
-use crate::conductor::WorkflowEdits;
-use crate::ports::git::live::bundle::Outgoing;
-use crate::types::{CommitSha, TicketId};
+use crate::values::git::Outgoing;
+use crate::values::ids::{CommitSha, TicketId};
+use crate::values::workflow_edit::WorkflowEdits;
 
 /// The event the conductor appends at `push` before a `workflow_edit` park,
 /// with the question in the same transaction: `commit` (the head it did not
@@ -274,7 +274,7 @@ impl Store {
             return None;
         }
         let branch = if open[park].payload["step"] == "after_merge" {
-            crate::ports::git::closed_ref(ticket)
+            crate::values::git::closed_ref(ticket)
         } else {
             open[..park]
                 .iter()
@@ -321,7 +321,7 @@ impl Store {
                      `workflows` token (`yard park bundle {ticket} --out <file>` gives the \
                      commit) and run `yard unpark {ticket}`, so the save can go through; or \
                      `yard park move {ticket} --to <role> --why <text>` to a role that can",
-                    crate::ports::git::closed_ref(ticket)
+                    crate::values::git::closed_ref(ticket)
                 ));
             }
             return Ok(Vec::new());
@@ -405,7 +405,7 @@ impl Store {
     /// readable, or the ref is anywhere else; the unpark goes on as before,
     /// since the close saves again once unparked.
     ///
-    /// [`closed_ref`]: crate::ports::git::closed_ref
+    /// [`closed_ref`]: crate::values::git::closed_ref
     pub(super) fn closed_push_at(
         &self,
         rows: &[EventRow],
@@ -441,7 +441,7 @@ impl Store {
         let commit = held.payload["commit"].as_str()?;
         let heads = self.branch_heads.as_ref()?;
         let repo = self.ticket(ticket).ok()?.repo;
-        let head = heads(&repo, &crate::ports::git::closed_ref(ticket)).ok()??;
+        let head = heads(&repo, &crate::values::git::closed_ref(ticket)).ok()??;
         (head.0 == commit).then_some(commit.to_string())
     }
 
@@ -524,7 +524,7 @@ impl Store {
         // a live token of the role bound to another uid ends it (D-419-1).
         let admin_stands_in = admin
             && (taker == super::OWNER
-                || !self.role_has_own_uid(&taker, crate::service::actor::own_uid())?);
+                || !self.role_has_own_uid(&taker, crate::local_effects::own_uid())?);
         if caller != taker && !admin_stands_in {
             return Err(refuse(format!(
                 "the park's taker is {taker}, not {caller}; only the taker gets its commit"
@@ -546,7 +546,7 @@ impl Store {
                 park_seq: park.seq,
                 outgoing: Outgoing::Commit(commit.clone()),
                 held: Some(commit),
-                reference: crate::ports::git::closed_ref(ticket),
+                reference: crate::values::git::closed_ref(ticket),
             });
         }
         let Some(held) = since_release(&events[..stop])
@@ -635,7 +635,7 @@ pub(super) fn pushed_commit(events: &[(String, Value)]) -> Option<String> {
 /// The rows after the last release of the ticket.
 pub(super) fn since_release(rows: &[EventRow]) -> &[EventRow] {
     rows.iter()
-        .rposition(|row| crate::dispatcher::RELEASES.contains(&row.name.as_str()))
+        .rposition(|row| crate::values::constants::RELEASES.contains(&row.name.as_str()))
         .map_or(rows, |at| &rows[at + 1..])
 }
 

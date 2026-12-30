@@ -46,6 +46,8 @@ use crate::ports::job_runner::{JobHandle, JobKind, JobRunner};
 mod cargo;
 mod edit;
 mod git;
+mod lifecycle;
+mod relay;
 mod remove;
 mod role;
 mod tool;
@@ -83,6 +85,7 @@ struct Peer {
     fd: RawFd,
     /// Cleared when the reader sees the connection end.
     open: AtomicBool,
+    relay: relay::Pending,
 }
 
 impl Peer {
@@ -161,6 +164,7 @@ const HANGUP_EVENT: libc::c_short = 0;
 pub struct Runner {
     pub(crate) config: WorkerConfig,
     peers: Mutex<Vec<Arc<Peer>>>,
+    relays: Mutex<std::collections::HashMap<String, PathBuf>>,
     /// Calls that reached a ticket lock, and calls that have run under one and
     /// let it go. The gap between them is the calls queued on a lock.
     pub(crate) queued: AtomicU64,
@@ -192,6 +196,7 @@ impl Runner {
         Runner {
             config,
             peers: Mutex::new(Vec::new()),
+            relays: Mutex::new(std::collections::HashMap::new()),
             queued: AtomicU64::new(0),
             served: AtomicU64::new(0),
             watching: Mutex::new(HashSet::new()),
@@ -276,10 +281,15 @@ impl Runner {
             fd: writer.as_raw_fd(),
             writer: Mutex::new(writer),
             open: AtomicBool::new(true),
+            relay: relay::Pending::default(),
         });
         self.lock_peers().push(peer.clone());
         let mut reader = BufReader::new(stream);
         while let Ok(Some(message)) = read(&mut reader) {
+            if let Message::RoleCommandReply { id, response } = message {
+                peer.relay.reply(id, response);
+                continue;
+            }
             let arrived = Instant::now();
             let runner = self.clone();
             let peer = peer.clone();
@@ -303,7 +313,36 @@ impl Runner {
         self.watching.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn call(self: Arc<Runner>, peer: &Peer, message: Message, arrived: Instant) {
+    fn call(self: Arc<Runner>, peer: &Arc<Peer>, message: Message, arrived: Instant) {
+        let message = match message {
+            Message::RoleCall { id, route, call } => {
+                if let Err(error) = self.bind_role_call(&route, &call) {
+                    peer.send(&Message::Error {
+                        id,
+                        error: CallError::from_port(&error),
+                    });
+                    return;
+                }
+                call.with_id(id)
+            }
+            message => {
+                if crate::worker::protocol::lifecycle::key(&message).is_some_and(|key| {
+                    check_key(key).is_ok()
+                        && self.config.state.join("role-routes").join(key).exists()
+                }) {
+                    if let Some(id) = message.id() {
+                        peer.send(&Message::Error {
+                            id,
+                            error: CallError::from_port(&failed(
+                                "saved role job requires its lifecycle route".into(),
+                            )),
+                        });
+                    }
+                    return;
+                }
+                message
+            }
+        };
         if let Some(target) = self
             .config
             .role
@@ -320,6 +359,7 @@ impl Runner {
             return;
         }
         let (id, answer) = match message {
+            Message::OpenRoleRelay { id, route } => (id, self.open_role_relay(peer, *route)),
             Message::RoleLaunch {
                 id,
                 key,
@@ -334,7 +374,11 @@ impl Runner {
                     .as_ref()
                     .and_then(|role| role.target.as_ref())
                     .ok_or_else(|| failed("runner has no target role mapping".into()))
-                    .and_then(|target| target.order(&role, &policy_digest, &order).map_err(failed));
+                    .and_then(|target| {
+                        target
+                            .order(&role, &policy_digest, &order, &self.config.state)
+                            .map_err(failed)
+                    });
                 (
                     id,
                     order.and_then(|order| self.launch(peer, &key, &order, token, arrived)),
@@ -346,6 +390,7 @@ impl Runner {
                 order,
                 token,
             } => (id, self.launch(peer, &key, &order, token, arrived)),
+            Message::RoleInventory { id, key } => (id, self.role_inventory(&key)),
             Message::Find { id, key } => (id, self.find(&key)),
             Message::ToolsOf { id, key } => (id, self.tools_of(&key)),
             Message::Result { id, key } => (id, self.result(&key)),
@@ -472,9 +517,16 @@ impl Runner {
                 // A build directory set aside at a deadline goes once its
                 // survivors have (D-848-1); yardd asks every heartbeat.
                 slots::sweep_set_aside(&self.config.worktrees);
+                // A role's account runner lists its own sessions' guards,
+                // kept in its state folder (`SLOT_GUARDS`).
+                let role = self.config.role.as_ref();
+                let root = match role.is_some_and(|role| role.target.is_some()) {
+                    true => &self.config.state,
+                    false => &self.config.worktrees,
+                };
                 // Null when the host cannot say (no guard directory, no
                 // process list): yardd then keeps every hold.
-                let guards = slots::running_guards(&self.config.worktrees)
+                let guards = slots::running_guards(root)
                     .inspect_err(|error| eprintln!("yard runner: listing the slot guards: {error}"))
                     .ok();
                 serde_json::to_value(guards)
@@ -926,11 +978,19 @@ impl Runner {
             let order = order;
             // A runner that is not confined runs as the worker's user, so
             // the worker's `send` comes from the jobs' own uid.
-            let config = LiveConfig {
+            let mut config = LiveConfig {
                 token,
                 own_uid_sends: !self.confined && self.config.role.is_none(),
                 ..self.config.live()
             };
+            if let Some(path) = self
+                .relays
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(key)
+            {
+                config.url = Some(format!("unix://{}", path.display()));
+            }
             let config = match &order.check {
                 Some(check) => config.with_check(check),
                 None => config,
@@ -1455,6 +1515,7 @@ mod tests {
             fd: ours.as_raw_fd(),
             writer: Mutex::new(ours),
             open: AtomicBool::new(true),
+            relay: relay::Pending::default(),
         };
         theirs.write_all(b"{\"queued\":1}\n").unwrap();
         assert!(peer.open(), "a live peer reads as open");

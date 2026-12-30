@@ -186,15 +186,17 @@ fn a_tick_logs_one_line_only_when_a_history_does_not_fit() {
     dispatcher.tick().unwrap();
     assert_eq!(*lines.lock().unwrap(), Vec::<String>::new());
 
+    // Only a ticket whose record does not parse has its history read whole.
     let text = "x".repeat(crate::memory::PASS_HISTORY_LIMIT_BYTES);
-    dispatcher
-        .store
-        .append_event(
-            ticket.id,
-            "diagnostic_padding",
-            &serde_json::json!({ "text": text }),
-        )
-        .unwrap();
+    for (name, payload) in [
+        ("diagnostic_padding", serde_json::json!({ "text": text })),
+        ("claim.done", serde_json::json!({ "bogus": 1 })),
+    ] {
+        dispatcher
+            .store
+            .append_event(ticket.id, name, &payload)
+            .unwrap();
+    }
     dispatcher.tick().unwrap();
     assert_eq!(
         *lines.lock().unwrap(),
@@ -230,8 +232,9 @@ fn a_tick_that_ends_in_an_error_logs_its_line() {
         assert!(std::time::Instant::now() < limit, "the backup never ended");
         std::thread::sleep(Duration::from_millis(5));
     }
-    // A minute later main is read again; the failed backup still ends the tick.
-    rig.dispatcher.clock.sleep(Duration::from_secs(60));
+    // Main is read again, and the tick waits only for a repo's first read; the
+    // failed backup still ends the tick.
+    rig.dispatcher.force_first_main_reads();
     assert!(rig.dispatcher.tick().is_err());
     let lines = rig.take();
     assert!(

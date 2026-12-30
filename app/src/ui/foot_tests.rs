@@ -102,6 +102,8 @@ fn a_two_post_thread_and_direct_thread_draw_against_the_box() {
                         .unwrap();
                 t["posts"][0]["files"] = serde_json::json!([]);
                 t["root_files"] = serde_json::json!([]);
+                // This test checks the posts' foot alignment without an activity footer.
+                t["activity"] = serde_json::json!([]);
                 fake.serve("/api/topics/90", t.to_string());
             }
             let rt = opened(&fake, size, id);

@@ -71,13 +71,15 @@ fn a_role_with_no_status_has_nulls_and_an_unknown_role_is_404() {
     let roles = json_of(&world, "/api/roles");
     assert_eq!(
         roles["roles"][0],
-        json!({"name": "surveyor", "doing": null, "since": null})
+        json!({"name": "surveyor", "doing": null, "since": null,
+            "machines": {"default_host": "lane-host", "placements": [], "active": []}})
     );
     let sheet = json_of(&world, "/api/roles/switchyard");
     assert_eq!(
         sheet,
         json!({
             "name": "switchyard",
+            "machines": {"default_host": "lane-host", "placements": [], "active": []},
             "doing": null,
             "since": null,
             "waiting": [],

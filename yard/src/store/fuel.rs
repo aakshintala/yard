@@ -8,8 +8,8 @@
 use rusqlite::{OptionalExtension, params};
 
 use super::{QuotaReading, Store, StoreError};
-use crate::ports::job_runner::QuotaView;
-use crate::types::Timestamp;
+use crate::values::ids::Timestamp;
+use crate::values::runner::QuotaView;
 
 const MINUTE_MS: i64 = 60_000;
 const HOUR_MS: i64 = 60 * MINUTE_MS;

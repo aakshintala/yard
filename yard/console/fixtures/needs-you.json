@@ -47,6 +47,8 @@
       "label": "Install yardd as a boot service on the box",
       "last": "May I install yardd as a systemd service on the box, so it starts at boot with no login?",
       "last_at": 1796190000000,
+      "last_from": "switchyard",
+      "unread": true,
       "owes": "owner",
       "place": "switchyard",
       "replies": 0,
@@ -55,7 +57,8 @@
       "ticket_title": null,
       "title": "May I install yardd as a systemd service on the box, so it starts at boot with no login?",
       "to": "owner",
-      "work": null
+      "work": null,
+      "role_machines": []
     },
     {
       "activity": [],
@@ -72,6 +75,8 @@
       "label": "fiber",
       "last": "While it runs: t-49 keeps the tooltip as it is today, the command and its start time. Once it exits the tooltip shows the exit code.",
       "last_at": 1796218500000,
+      "last_from": "surveyor",
+      "unread": true,
       "owes": "owner",
       "place": "surveyor",
       "replies": 2,
@@ -80,7 +85,8 @@
       "ticket_title": "Renamed panes",
       "title": "When a pane is renamed, should its tab show the new name only, or the name plus the running command?",
       "to": "owner",
-      "work": null
+      "work": null,
+      "role_machines": []
     },
     {
       "activity": [],
@@ -97,6 +103,8 @@
       "label": "fiber",
       "last": "t-38 parked twice on the same step: merge conflict after updating from main.",
       "last_at": 1796219700000,
+      "last_from": "flywheel",
+      "unread": true,
       "owes": "owner",
       "place": "flywheel",
       "replies": 0,
@@ -105,7 +113,8 @@
       "ticket_title": "Split the panes",
       "title": "t-38 parked twice on the same step: merge conflict after updating from main.",
       "to": "owner",
-      "work": null
+      "work": null,
+      "role_machines": []
     }
   ]
 }

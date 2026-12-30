@@ -144,7 +144,39 @@
     "surveyor"
   ],
   "replies": 1,
+  "reply_goes_to": {
+    "lead": [
+      "surveyor"
+    ],
+    "waiting": []
+  },
   "resolution": "Fine, plan first.",
+  "role_machines": [
+    {
+      "default_host": "lane-host",
+      "generation": null,
+      "role": "surveyor",
+      "saved_override": null,
+      "selected_host": "lane-host",
+      "sessions": []
+    },
+    {
+      "default_host": "lane-host",
+      "generation": null,
+      "role": "flywheel",
+      "saved_override": null,
+      "selected_host": "lane-host",
+      "sessions": []
+    },
+    {
+      "default_host": "lane-host",
+      "generation": null,
+      "role": "switchyard",
+      "saved_override": null,
+      "selected_host": "lane-host",
+      "sessions": []
+    }
+  ],
   "root_edited": false,
   "root_files": [],
   "root_more": false,

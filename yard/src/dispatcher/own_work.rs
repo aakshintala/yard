@@ -100,7 +100,7 @@ fn of_own_work(
             continue;
         }
         let other = store.ticket(id)?;
-        let events = store.history(id)?;
+        let events = store.lane_records(id)?;
         if other.state != TicketState::Open
             || store.is_held(id)?
             || !store.open_blockers(id)?.is_empty()

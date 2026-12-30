@@ -12,6 +12,11 @@ use super::pass::{Held, Model, Pass};
 #[test]
 fn a_reminder_fires_once_and_wait_returns_on_a_new_post() {
     let mut pass = with_role("reminder-wait", Held::Nothing);
+    // This case tests reminders and waits, not the unset activation-check
+    // alert to the example config's unknown filer (surveyor).
+    pass.rig
+        .yard
+        .edit_config(|text| text.replacen("[jobs]\n", "[jobs]\nactivation_check = []\n", 1));
     let root = pass.rig.yard.root.path().to_path_buf();
     let mut clock = TestClock::new(&root);
     pass.rig
@@ -44,7 +49,8 @@ fn a_reminder_fires_once_and_wait_returns_on_a_new_post() {
         .unwrap()
     };
     assert_eq!(counts(), 0);
-    clock.skip(Duration::from_secs(61));
+    // `in:1m` is rounded up to the whole minute, so it is due in up to 2m.
+    clock.skip(Duration::from_secs(121));
     assert!(
         pass.rig.yard.wait_for(
             Duration::from_secs(10),

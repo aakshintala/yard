@@ -12,8 +12,9 @@ use rusqlite::{OptionalExtension, params};
 
 use crate::store::{Activation, Commitment, CommitmentState, EventRow, Store, StoreError, Subject};
 use crate::store::{SubjectKind, Wake};
-use crate::types::{Priority, TicketId, Timestamp};
+use crate::values::ids::{Priority, TicketId, Timestamp};
 
+mod patient;
 mod posts;
 mod timing;
 
@@ -134,7 +135,8 @@ impl Store {
 
     /// Freeze what waits since `boundary` or before, the longest waiting
     /// first, in parts of `sweep_max_members`, each with its run. A role's
-    /// boundary that has a part takes no more members.
+    /// boundary that has a part takes no more members. Patient members alone
+    /// make none until one has waited its time.
     fn sweep_shared(&self, boundary: i64) -> Result<(), StoreError> {
         self.clear_closed_alerts()?;
         let mut roles = BTreeMap::<String, Vec<(String, i64, i64)>>::new();
@@ -167,7 +169,7 @@ impl Store {
                 params![role, boundary],
                 |row| row.get(0),
             )?;
-            if taken {
+            if taken || !self.boundary_launches(&items, boundary)? {
                 continue;
             }
             for part in items.chunks(self.routing.sweep.max_members.max(1)) {
@@ -619,13 +621,14 @@ impl Store {
 
     /// `yard activation hand-up --only`: the members of running activation
     /// `id`'s part named in `names` go to the role's own model alone, at once;
-    /// the run keeps the others.
+    /// the run keeps the others. Naming every open item is a plain hand-up
+    /// instead, as without `--only`. Returns true for that whole hand-up.
     pub(crate) fn hand_up_members(
         &self,
         id: i64,
         why: &str,
         names: &[String],
-    ) -> Result<(), StoreError> {
+    ) -> Result<bool, StoreError> {
         let refused = |why: String| Err(StoreError::Activation(why));
         self.joined(|| {
             let why = self.check_hand_up(id, why)?;
@@ -647,13 +650,12 @@ impl Store {
                 return refused(format!("{unknown} is not an open item of this run"));
             }
             if rest.is_empty() {
-                return refused(
-                    "these are all the run's open items: hand up without --only".into(),
-                );
+                self.record_hand_up(id, &why, false)?;
+                return Ok(true);
             }
             let next = self.hand_on_items(batch, &named, Some(&why))?;
             self.queue_activation(&row.role, part_subject(next), None, false, YARDD)?;
-            Ok(())
+            Ok(false)
         })
     }
 
