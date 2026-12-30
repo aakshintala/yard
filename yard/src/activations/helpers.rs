@@ -482,7 +482,7 @@ fn launch_with_token(
         failed_first: Vec::new(),
         compare_base: false,
     };
-    let handle = match jobs.start(&helper.key, &spec) {
+    let handle = match store.heed_remover(jobs.start(&helper.key, &spec)) {
         Ok(handle) => handle,
         Err(error) => {
             let reason = format!("failed: it could not start: {error}");
@@ -628,8 +628,8 @@ fn poll_helper(
             }
         },
     };
-    match jobs
-        .wait_for(&handle, wait)
+    match store
+        .heed_remover(jobs.wait_for(&handle, wait))
         .map_err(|error| error.to_string())?
     {
         Some(state) => record_helper(store, jobs, helper, &handle, state, None),
@@ -647,7 +647,9 @@ fn record_helper(
     state: JobState,
     cancelled: Option<&str>,
 ) -> Result<Helper, String> {
-    let result = jobs.result(handle).map_err(|error| error.to_string())?;
+    let result = store
+        .heed_remover(jobs.result(handle))
+        .map_err(|error| error.to_string())?;
     let reason = match (state, cancelled) {
         (_, Some(why)) => Some(format!("{CANCELLED}{why}")),
         (JobState::Succeeded, None) => None,
@@ -772,7 +774,8 @@ pub(super) fn stop_helper(
         .map(JobHandle)
         .or_else(|| jobs.find(&helper.key).ok().flatten());
     let read = handle.as_ref().and_then(|handle| {
-        jobs.wait_for(handle, Duration::ZERO)
+        store
+            .heed_remover(jobs.wait_for(handle, Duration::ZERO))
             .ok()
             .flatten()
             .map(|_| handle)
@@ -813,8 +816,8 @@ pub(super) fn stop_helper_confirmed(
         None => jobs.find(&helper.key).map_err(|error| error.to_string())?,
     };
     if let Some(handle) = handle {
-        let ended = jobs
-            .wait_for(&handle, Duration::ZERO)
+        let ended = store
+            .heed_remover(jobs.wait_for(&handle, Duration::ZERO))
             .map_err(|error| error.to_string())?;
         if ended.is_none() {
             return Err(format!("helper job {} is not confirmed ended", helper.id.0));
