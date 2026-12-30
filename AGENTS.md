@@ -28,9 +28,11 @@ A wording change skips the ticket and the lane: when a change touches only the w
 Each rule has one owning doc. Read it before changing what it decides; where a mock or the code disagrees with it, the doc wins. In any doc, OPEN marks an undecided point and UNVERIFIED a claim nobody has checked. When a doc you change ends with "Where this shows elsewhere", update the docs it names in the same PR.
 
 - Purpose, constraints, vocabulary or build order: `yard/docs/spec.md`.
+- Which layer owns a job, what a layer may depend on, or the order spread jobs are redesigned: `yard/docs/design/layers.md`.
 - What a module holds and may be edited for: its file's `//!` header. An event's payload: its doc comment, in `yard/src/conductor/event.rs` or where it is named.
 - A port, the rules every event shares, the config, or another contract between modules: `yard/docs/contracts.md`.
 - A ticket's steps, how a job ends, or lane sessions: `yard/docs/design/pipeline.md`.
+- One function that decides a ticket's next step, and moving to it (a proposal, not built): `yard/docs/design/next-step.md`.
 - Parks, waits and who takes them: `yard/docs/design/parks.md`.
 - Review rounds, verifies, or diagnosing a bug: `yard/docs/design/review-rounds.md`.
 - The order tickets start in: `yard/docs/design/order.md`.
