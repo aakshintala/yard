@@ -60,8 +60,10 @@ impl Dispatcher {
                         if failed_sockets.contains(&socket) {
                             continue;
                         }
-                        if let Err(error) = pull(&store, &key, &path) {
-                            failed_sockets.insert(socket);
+                        if let Err((unreachable, error)) = pull(&store, &key, &path) {
+                            if unreachable {
+                                failed_sockets.insert(socket);
+                            }
                             eprintln!("yardd: storing the runner session log of {key}: {error}");
                         }
                     }
@@ -80,25 +82,25 @@ impl Dispatcher {
     }
 }
 
-fn pull(store: &Store, key: &str, dir: &std::path::Path) -> Result<(), String> {
-    if store.session_log_whole(key).map_err(|e| e.to_string())? {
+fn pull(store: &Store, key: &str, dir: &std::path::Path) -> Result<(), (bool, String)> {
+    let store_error = |error: crate::store::StoreError| (false, error.to_string());
+    if store.session_log_whole(key).map_err(store_error)? {
         return Ok(());
     }
-    let mut next = store.log_next(key).map_err(|e| e.to_string())?;
+    let mut next = store.log_next(key).map_err(store_error)?;
     loop {
-        let (batch, ended) =
-            RoleAccount::marked_events(dir, key, next).map_err(|e| e.to_string())?;
+        let (batch, ended) = RoleAccount::marked_events(dir, key, next)?;
         let expected = next + batch.lines.len() as u64;
         next = store
             .log_append(key, next, &batch.lines)
-            .map_err(|e| e.to_string())?;
+            .map_err(store_error)?;
         if next != expected {
             return Ok(());
         }
         // A partial trailing line is not an event; preserve the worker's
         // rule that it prevents calling the log whole.
         if batch.eof && ended && !batch.partial {
-            store.complete_session_log(key).map_err(|e| e.to_string())?;
+            store.complete_session_log(key).map_err(store_error)?;
         }
         if batch.eof || batch.lines.is_empty() {
             return Ok(());

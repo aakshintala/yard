@@ -441,3 +441,74 @@ fn a_failed_runner_is_tried_once_per_sweep_without_starving_another() {
     assert!(!store.session_log_whole(keys[1]).unwrap());
     assert!(store.session_log_whole(keys[2]).unwrap());
 }
+
+#[test]
+fn a_job_error_does_not_starve_another_job_on_the_same_runner() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::net::UnixListener;
+    let (config, _dir) = config("role-log-job-error");
+    std::fs::create_dir_all(&config.jobs.state).unwrap();
+    let socket = config.jobs.state.join("runner.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    // SAFETY: geteuid has no preconditions.
+    let account = crate::accounts::user_name(unsafe { libc::geteuid() }).unwrap();
+    let keys = ["t-0-activation-1000-1", "t-0-activation-1000-2"];
+    for key in keys {
+        let dir = config.jobs.state.join(key);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("runner"),
+            serde_json::json!({"account":account,"socket":socket}).to_string(),
+        )
+        .unwrap();
+        std::fs::write(dir.join("exit"), "ended").unwrap();
+    }
+    let server = std::thread::spawn(move || {
+        let until = Instant::now() + Duration::from_secs(10);
+        let mut calls = 0;
+        while calls < 2 && Instant::now() < until {
+            let (mut stream, _) = match listener.accept() {
+                Ok(pair) => pair,
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(10));
+                    continue;
+                }
+                Err(error) => panic!("{error}"),
+            };
+            let mut line = String::new();
+            BufReader::new(stream.try_clone().unwrap())
+                .read_line(&mut line)
+                .unwrap();
+            let call: serde_json::Value = serde_json::from_str(&line).unwrap();
+            let answer = if calls == 0 {
+                serde_json::json!({"type":"error","id":call["id"],"error":{"kind":"failed","message":"no job under key"}})
+            } else {
+                serde_json::json!({"type":"reply","id":call["id"],"ok":{"lines":[],"eof":true,"partial":false}})
+            };
+            writeln!(stream, "{answer}").unwrap();
+            calls += 1;
+        }
+    });
+    let clock = Arc::new(FakeClock::new(Timestamp(1000)));
+    let store = Store::open(&config.database, clock.clone()).unwrap();
+    let dispatcher =
+        Dispatcher::new(config, clock, Arc::new(Failing), Arc::new(Shared::new(1))).unwrap();
+    dispatcher.keep_session_log();
+    dispatcher
+        .role_logs
+        .borrow_mut()
+        .take()
+        .unwrap()
+        .join()
+        .unwrap();
+    server.join().unwrap();
+    let complete = keys
+        .iter()
+        .filter(|key| store.session_log_whole(key).unwrap())
+        .count();
+    assert_eq!(
+        complete, 1,
+        "the healthy job must complete despite the other job's error"
+    );
+}

@@ -129,19 +129,24 @@ impl RoleAccount {
         dir: &Path,
         key: &str,
         from: u64,
-    ) -> Result<(crate::worker::protocol::EventLines, bool), PortError> {
-        check_key(key)?;
-        let mark = read_mark(&dir.join(MARK))?
-            .ok_or_else(|| failed("the job has no runner mark".to_string()))?;
+    ) -> Result<(crate::worker::protocol::EventLines, bool), (bool, String)> {
+        let job_error = |error: PortError| (false, error.to_string());
+        check_key(key).map_err(job_error)?;
+        let mark = read_mark(&dir.join(MARK))
+            .map_err(job_error)?
+            .ok_or_else(|| job_error(failed("the job has no runner mark".to_string())))?;
         if mark.remote.is_some() {
-            return Err(failed(
+            return Err(job_error(failed(
                 "remote runner session logs require a worker route".to_string(),
-            ));
+            )));
         }
         let runner = mark.to;
-        let value = |call| match runner.ask(call)? {
+        let value = |call| match runner
+            .ask_classified(call)
+            .map_err(|(unreachable, error)| (unreachable, error.to_string()))?
+        {
             Message::Reply { ok, .. } => Ok(ok),
-            other => Err(failed(format!("unexpected reply: {other:?}"))),
+            other => Err(job_error(failed(format!("unexpected reply: {other:?}")))),
         };
         // Observe the end before reading EOF. Otherwise a job could append
         // its last lines and end between the read and the end check, and we
@@ -153,7 +158,7 @@ impl RoleAccount {
                 id: 0,
                 key: key.to_string(),
             })?)
-            .map_err(|error| failed(format!("runner result: {error}")))?;
+            .map_err(|error| job_error(failed(format!("runner result: {error}"))))?;
             end.is_some()
         };
         let lines = serde_json::from_value(value(Message::Events {
@@ -162,7 +167,7 @@ impl RoleAccount {
             from,
             max: crate::worker::LOG_BATCH,
         })?)
-        .map_err(|error| failed(format!("runner events: {error}")))?;
+        .map_err(|error| job_error(failed(format!("runner events: {error}"))))?;
         Ok((lines, ended))
     }
 
@@ -194,14 +199,24 @@ impl RoleAccount {
     /// The reply to `call`, on a connection of its own. The runner is the
     /// role's, so its answer is bounded in time and length.
     fn ask(&self, call: Message) -> Result<Message, PortError> {
-        let mut stream = self.connect()?;
+        self.ask_classified(call).map_err(|(_, error)| error)
+    }
+
+    // Only connection and wire failures make other jobs on this socket wait.
+    fn ask_classified(&self, call: Message) -> Result<Message, (bool, PortError)> {
+        let mut stream = self.connect().map_err(|error| (true, error))?;
         let deadline = Instant::now() + ANSWER;
         let id = 1;
-        let io = |error: std::io::Error| match error.kind() {
-            ErrorKind::WouldBlock | ErrorKind::TimedOut => {
-                self.unreachable(format!("no answer within {} s", ANSWER.as_secs()))
-            }
-            _ => self.unreachable(error),
+        let io = |error: std::io::Error| {
+            (
+                true,
+                match error.kind() {
+                    ErrorKind::WouldBlock | ErrorKind::TimedOut => {
+                        self.unreachable(format!("no answer within {} s", ANSWER.as_secs()))
+                    }
+                    _ => self.unreachable(error),
+                },
+            )
         };
         stream.set_write_timeout(Some(ANSWER)).map_err(io)?;
         stream
@@ -216,7 +231,12 @@ impl RoleAccount {
             }
             stream.set_read_timeout(Some(left)).map_err(io)?;
             let read = match stream.read(&mut chunk) {
-                Ok(0) => return Err(self.unreachable("it closed the connection unanswered")),
+                Ok(0) => {
+                    return Err((
+                        true,
+                        self.unreachable("it closed the connection unanswered"),
+                    ));
+                }
                 Ok(read) => read,
                 Err(error) if error.kind() == ErrorKind::Interrupted => continue,
                 Err(error) => return Err(io(error)),
@@ -229,17 +249,20 @@ impl RoleAccount {
                 // What the runner sends unasked is some other job's.
                 match serde_json::from_slice::<Message>(&line) {
                     Ok(Message::Error { id: got, error }) if got == id => {
-                        return Err(error.into_port(PORT));
+                        return Err((false, error.into_port(PORT)));
                     }
                     Ok(message) if message.id() == Some(id) => return Ok(message),
                     Ok(_) => {}
                     Err(error) => {
-                        return Err(self.unreachable(format!("it answered no message: {error}")));
+                        return Err((
+                            true,
+                            self.unreachable(format!("it answered no message: {error}")),
+                        ));
                     }
                 }
             }
             if held.len() > LINE_MAX {
-                return Err(self.unreachable("its answer is too long"));
+                return Err((true, self.unreachable("its answer is too long")));
             }
         }
     }
