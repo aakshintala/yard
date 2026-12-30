@@ -247,7 +247,8 @@ fn option(
     if o.recommended {
         let rec = q.recommendation.as_deref().unwrap_or("").trim_start();
         let rec = rec
-            .strip_prefix(&format!("{}.", o.key))
+            .strip_prefix(o.key.as_str())
+            .and_then(|rest| rest.strip_prefix(['.', ':', ')']))
             .unwrap_or(rec)
             .trim_start();
         if !rec.is_empty() {
@@ -510,16 +511,30 @@ pub(crate) fn question(
         }
         parts.push(last);
     }
+    let edge = if latest {
+        k.c.warning.fg
+    } else {
+        k.c.border_muted
+    };
     let mut out = frame(format!("question-{}", p.id), latest, k)
         .padding(0.0)
-        .gap(0.0);
+        .gap(0.0)
+        .clip_rounded(8.0);
     for (i, part) in parts.into_iter().enumerate() {
         if i > 0 {
             out = out.child(el().w_full().h(1.0).shrink_by(0.0).fill(k.c.border_muted));
         }
         out = out.child(part);
     }
-    out
+    // Draw the edge over the full-width children; clip a last option to the corners.
+    out.child(
+        el().absolute(0.0, 0.0)
+            .w_full()
+            .h_full()
+            .radius(8.0)
+            .border(1.0, edge)
+            .a11y_hidden(),
+    )
 }
 
 /// The card's own note field, when it is open; read-only unless `live`.
