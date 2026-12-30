@@ -10,13 +10,18 @@ pub struct BuildSlots {
     /// The host's name and where its holds are kept, once set.
     ledger: std::sync::OnceLock<(String, Arc<dyn HoldLedger>)>,
     host: std::sync::OnceLock<String>,
+    wake: std::sync::OnceLock<Arc<crate::dispatcher::Wake>>,
+    #[cfg(test)]
+    hold_lines: Mutex<Vec<String>>,
 }
 
 /// A waiting build's host mark and effective level as read again, or `None`
 /// to keep what was seen.
 pub(crate) type Mark = Option<(bool, crate::types::Priority)>;
 
+mod holds;
 mod kept;
+use holds::{Decision, Hold, Rule};
 mod order;
 mod test_slots;
 
@@ -87,6 +92,9 @@ pub(super) struct Taken {
     /// tickets that asked for one (`slots/kept.rs`). In memory only.
     kept: Option<kept::Kept>,
     seekers: HashMap<TicketId, kept::Seeker>,
+    woken: HashMap<TicketId, holds::Woken>,
+    slot_wake: Option<Arc<crate::dispatcher::Wake>>,
+    hold_logs: HashMap<(TicketId, Rule), holds::LoggedHold>,
     /// The keys `yard job stop` took out of the queue: none waits or is given
     /// a slot again. A key names one job, so none is used twice. In memory
     /// only; after a restart the gate reads the stop from the record.
@@ -458,6 +466,9 @@ impl BuildSlots {
             changed: Condvar::new(),
             ledger: std::sync::OnceLock::new(),
             host: std::sync::OnceLock::new(),
+            wake: std::sync::OnceLock::new(),
+            #[cfg(test)]
+            hold_lines: Mutex::new(Vec::new()),
         }
     }
 
@@ -714,6 +725,7 @@ impl BuildSlots {
         if taken.end_seek(ticket) {
             self.changed.notify_all();
         }
+        self.end_holds(&mut taken);
         match taken.job_waiters.get_mut(&ticket) {
             Some(waiter) if waiter.asked => waiter.asked = false,
             Some(_) => {
@@ -1292,9 +1304,24 @@ impl BuildSlots {
                 break Err(HeldBack::Stopped);
             }
             let now = taken.monotonic();
+            self.end_holds(&mut taken);
             let why = match taken.held_in_turn(self.cap(), key, &need, now) {
                 Some(_) if self.reap_ended(&mut taken) => continue,
-                Some(why) => why,
+                Some(decision) => {
+                    let wanted = self.observe_holds(&mut taken, &decision.holds);
+                    let recheck = decision.holds.iter().any(|hold| {
+                        hold.rule != Rule::KeptJob && !taken.protects(Some(hold.ticket), now)
+                    });
+                    if !wanted.is_empty() {
+                        drop(taken);
+                        self.wake_tickets(wanted);
+                        taken = self.lock();
+                    }
+                    if recheck {
+                        continue;
+                    }
+                    decision.why
+                }
                 // Freed just above, by a claim overdue: read first.
                 None if !synced => continue,
                 None => {
@@ -1384,6 +1411,7 @@ impl BuildSlots {
                     .insert(key.to_string(), Instant::now() + within);
             }
         }
+        self.end_holds(&mut taken);
         self.changed.notify_all();
         granted
     }
@@ -1445,6 +1473,7 @@ impl BuildSlots {
                     self.log("claim", key, *number, None);
                 }
                 taken.claimed(key);
+                self.end_holds(&mut taken);
                 self.changed.notify_all();
             }
             taken.started();
@@ -1629,6 +1658,7 @@ impl BuildSlots {
             self.forget(key);
         }
         let kept = taken.unkeep_job(key);
+        self.end_holds(taken);
         build || job || kept
     }
 
