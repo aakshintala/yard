@@ -760,8 +760,7 @@ fn works_open_place_and_list_their_open_topics_through_the_cli() {
         yard(&[&open[..], &["--by", "flywheel"]].concat()).unwrap(),
         "console"
     );
-    // Any role opens a channel with a keeper; the keeper must be a role.
-    let kept = [
+    yard(&[
         "work",
         "open",
         "--name",
@@ -770,17 +769,10 @@ fn works_open_place_and_list_their_open_topics_through_the_cli() {
         "flakes",
         "--scope",
         "S",
-        "--keeper",
-    ];
-    let error = yard(&[&kept[..], &["nobody", "--by", "switchyard"]].concat()).unwrap_err();
-    assert!(
-        error
-            .to_string()
-            .contains("--keeper nobody is not a configured role"),
-        "{error}"
-    );
-    yard(&[&kept[..], &["flywheel", "--by", "switchyard"]].concat()).unwrap();
-    // `--stream` is gone: a keeper alone makes the channel kept.
+        "--by",
+        "switchyard",
+    ])
+    .unwrap();
     let args = [
         "yard", "--config", "c", "work", "open", "--name", "N", "--slug", "n",
     ];
@@ -815,9 +807,8 @@ fn works_open_place_and_list_their_open_topics_through_the_cli() {
         .unwrap(),
         "Placed in Console by surveyor"
     );
-    // Switchyard is not the keeper, and may move a thread out of a kept
-    // channel.
-    assert_eq!(
+    // Only triage or the owner moves a thread.
+    assert!(
         yard(&[
             "topic",
             "place",
@@ -827,8 +818,14 @@ fn works_open_place_and_list_their_open_topics_through_the_cli() {
             "--by",
             "switchyard"
         ])
+        .is_err()
+    );
+    assert_eq!(
+        yard(&[
+            "topic", "place", &keyed, "--work", "console", "--by", "surveyor"
+        ])
         .unwrap(),
-        "Moved from Flaky tests to Console by switchyard"
+        "Moved from Flaky tests to Console by surveyor"
     );
     // Every open topic in it, whoever its members: the reader names
     // nobody.
@@ -845,7 +842,7 @@ fn works_open_place_and_list_their_open_topics_through_the_cli() {
     assert!(Cli::try_parse_from(read).is_err());
     assert_eq!(
         yard(&["work", "list"]).unwrap(),
-        "console\tcurrent\t2\t-\tConsole\nflakes\tcurrent\t0\tflywheel\tFlaky tests"
+        "console\tcurrent\t2\tConsole\nflakes\tcurrent\t0\tFlaky tests"
     );
 }
 
@@ -1276,8 +1273,8 @@ fn activation_show_prints_a_sweep_batchs_member_count_and_cost() {
     }
     world.clock.advance(std::time::Duration::from_secs(20 * 60));
     world.store.fire_due().unwrap();
-    // The boundary after the one they began waiting in.
-    world.clock.advance(std::time::Duration::from_secs(15 * 60));
+    // Past the hour plain reminders wait by themselves.
+    world.clock.advance(std::time::Duration::from_secs(75 * 60));
     world.store.sweep_roles().unwrap();
     let row = world.store.activation(1).unwrap();
     let batch = row.subject().unwrap().id.unwrap();

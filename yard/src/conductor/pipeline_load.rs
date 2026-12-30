@@ -3,53 +3,22 @@
 
 use super::pipeline::{Brief, Node, NodeType, Pipeline};
 pub use crate::values::pipeline_load::*;
-pub(crate) use crate::values::pipeline_load::{FormSpec, models_step};
 use crate::values::ticket::TicketKind;
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 
-/// `[repos.<name>] pipeline`: one pipeline for every kind, or one per kind
-/// (`{ task = "default", bug = "default", sweep = "sweep" }`). A kind not
-/// named runs `default`.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(untagged)]
-pub enum PipelineSetting {
-    One(String),
-    ByKind(BTreeMap<String, String>),
+/// Config-dependent pipeline operations stay in the assembled application.
+pub trait LoadedConfig {
+    fn plan_family_refusals(&self, models: &crate::config::Models) -> Vec<String>;
+    fn for_kind(&self, setting: Option<&PipelineSetting>, kind: TicketKind) -> &'static Pipeline;
+    fn refuse_choice(&self, repo: &str, setting: &PipelineSetting) -> Vec<String>;
 }
 
-impl PipelineSetting {
-    /// The pipeline's name for a ticket of `kind`.
-    pub(crate) fn name(&self, kind: TicketKind) -> &str {
-        match self {
-            PipelineSetting::One(name) => name,
-            PipelineSetting::ByKind(names) => {
-                names.get(kind_word(kind)).map_or("default", String::as_str)
-            }
-        }
+impl LoadedConfig for Loaded {
+    fn for_kind(&self, setting: Option<&PipelineSetting>, kind: TicketKind) -> &'static Pipeline {
+        Loaded::for_kind(self, setting, kind)
     }
 
-    /// Each name it gives, with the key that gives it.
-    fn names(&self) -> Vec<(String, &str)> {
-        match self {
-            PipelineSetting::One(name) => vec![("pipeline".to_string(), name.as_str())],
-            PipelineSetting::ByKind(names) => names
-                .iter()
-                .map(|(kind, name)| (format!("pipeline.{kind}"), name.as_str()))
-                .collect(),
-        }
-    }
-}
-
-fn kind_word(kind: TicketKind) -> &'static str {
-    match kind {
-        TicketKind::Task => "task",
-        TicketKind::Bug => "bug",
-        TicketKind::Sweep => "sweep",
-    }
-}
-
-impl Loaded {
     /// Each pipeline's `plan_verify` whose list, at some tier, holds no
     /// entry of another family than one the `plan` node's list can pick: a
     /// plan of that family could be checked by its own family alone
@@ -57,7 +26,7 @@ impl Loaded {
     /// family over (section 3), so such an entry may sit anywhere. A node's
     /// list is the `[models]` step its `models` names, else the build list
     /// for a plan and the verify list for a plan verify.
-    pub(crate) fn plan_family_refusals(&self, models: &crate::config::Models) -> Vec<String> {
+    fn plan_family_refusals(&self, models: &crate::config::Models) -> Vec<String> {
         if models.review_family == crate::config::ReviewFamily::PreferDifferent {
             return Vec::new();
         }
@@ -104,20 +73,9 @@ impl Loaded {
         faults
     }
 
-    /// The pipeline a ticket of `kind` runs in a repo whose `[repos.<name>]
-    /// pipeline` is `setting`.
-    pub(crate) fn for_kind(
-        &self,
-        setting: Option<&PipelineSetting>,
-        kind: TicketKind,
-    ) -> &'static Pipeline {
-        let name = setting.map_or("default", |setting| setting.name(kind));
-        self.get(name).unwrap_or_else(Pipeline::default_pipeline)
-    }
-
     /// Each repo's choice refused: a name that is no pipeline, a kind that
     /// is none.
-    pub(crate) fn refuse_choice(&self, repo: &str, setting: &PipelineSetting) -> Vec<String> {
+    fn refuse_choice(&self, repo: &str, setting: &PipelineSetting) -> Vec<String> {
         let mut faults = Vec::new();
         if let PipelineSetting::ByKind(names) = setting {
             for kind in names.keys() {
@@ -241,7 +199,7 @@ pub(crate) mod plan;
 #[cfg(test)]
 mod yard;
 #[cfg(test)]
-pub(crate) use crate::values::pipeline_load::tests;
+pub(crate) use crate::values::pipeline_load::fixtures as tests;
 #[cfg(test)]
 mod configured_tests {
     use super::tests::DEFAULT;

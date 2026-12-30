@@ -36,9 +36,9 @@ mod unsure;
 mod view;
 
 pub(in crate::ui) use view::conversation;
-use view::{cut, posts};
 pub(crate) use view::view;
 pub(super) use view::{at, tick_mark};
+use view::{cut, posts};
 
 pub(super) use post_link::fade;
 pub(crate) use post_link::open_at;
@@ -280,9 +280,13 @@ pub(in crate::ui) fn nav_landed(st: &mut State, origin: &str, nav: &Nav) {
 
 /// The thread's open screen, wherever it is in the stack: not one sliding out of it.
 pub(super) fn find(st: &mut State, id: u64) -> Option<&mut Thread> {
-    let host = st.nav.entries().iter().rev().copied().find(|host| {
-        matches!(st.conversation_at(*host), Screen::Thread(t) if t.id == id)
-    })?;
+    let host = st
+        .nav
+        .entries()
+        .iter()
+        .rev()
+        .copied()
+        .find(|host| matches!(st.conversation_at(*host), Screen::Thread(t) if t.id == id))?;
     st.conversation_screens_mut().find_map(|(i, s)| match s {
         Screen::Thread(t) if *i == host && t.id == id => Some(t),
         _ => None,
@@ -710,7 +714,8 @@ pub(super) fn edit_when_read(st: &mut State, id: u64, post: u64, tx: &mut Tx) {
 /// Begins the edit chosen on a channel entry or a Direct message, once its thread is read and
 /// still on top.
 fn edit_chosen(st: &mut State, id: u64, tx: &mut Tx) {
-    if !matches!(st.conversation_top(), Screen::Thread(t) if t.id == id && matches!(t.read, Read::Ready(_))) {
+    if !matches!(st.conversation_top(), Screen::Thread(t) if t.id == id && matches!(t.read, Read::Ready(_)))
+    {
         return;
     }
     if let Some(post) = find(st, id).and_then(|t| t.edit_next.take()) {
@@ -753,7 +758,12 @@ fn land(
     if let Some(role) = thread.direct_role() {
         mention::direct_read(t, role);
     }
-    t.more.retain(|id| !thread.posts.iter().any(|p| p.id == *id && cut(&p.text).is_none()));
+    t.more.retain(|id| {
+        !thread
+            .posts
+            .iter()
+            .any(|p| p.id == *id && cut(&p.text).is_none())
+    });
     t.read = Read::Ready(Box::new(thread));
     if let Some(post) = first {
         show(t, post);
@@ -771,7 +781,11 @@ fn show(t: &mut Thread, post: u64) {
         t.more.insert(post);
         return;
     };
-    if thread.posts.iter().any(|p| p.id == post && cut(&p.text).is_some()) {
+    if thread
+        .posts
+        .iter()
+        .any(|p| p.id == post && cut(&p.text).is_some())
+    {
         t.more.insert(post);
     }
     if let Some(folded) = standup::apart(thread, post) {
@@ -1010,9 +1024,13 @@ pub(super) fn sendable(nav: Option<&Nav>, edit: &TextEdit) -> String {
 
 /// The draft of thread `id`, or a spare one when the thread has closed under an edit.
 pub(super) fn draft(st: &mut State, id: u64) -> &mut TextEdit {
-    let host = st.nav.entries().iter().rev().copied().find(|host| {
-        matches!(st.conversation_at(*host), Screen::Thread(t) if t.id == id)
-    });
+    let host = st
+        .nav
+        .entries()
+        .iter()
+        .rev()
+        .copied()
+        .find(|host| matches!(st.conversation_at(*host), Screen::Thread(t) if t.id == id));
     let State {
         screens,
         hosted_conversations,
@@ -1073,7 +1091,7 @@ pub(super) fn keep_draft(st: &mut State, id: u64) {
     }
 }
 
-/// The first part of `body` when it is longer than `long` bytes, cut at a line end.
+/// The first part of `body` past `long` bytes, cut at a line end unless that splits a link.
 pub(super) fn cut_at(body: &str, long: usize) -> Option<&str> {
     if body.len() <= long {
         return None;
@@ -1083,7 +1101,9 @@ pub(super) fn cut_at(body: &str, long: usize) -> Option<&str> {
         end -= 1;
     }
     let head = &body[..end];
-    Some(head.rfind('\n').map_or(head, |n| &head[..n]))
+    end = head.rfind('\n').unwrap_or(end);
+    end = super::link_cut::extend(body, end);
+    (end < body.len()).then_some(&body[..end])
 }
 
 fn toggle(

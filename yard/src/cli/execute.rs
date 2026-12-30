@@ -1,6 +1,8 @@
 //! Executes commands against the store and their execution-only helpers.
 //! Edit it for store command execution and direct execution dispatch.
 
+use crate::ports::github::redact::RedactorConfig;
+
 use super::*;
 
 /// Run a command and return what it prints. `stdin` is read only for a body
@@ -77,7 +79,7 @@ pub(crate) fn execute(
         } => move_out(command, env.store, env.config, env.git, env.code_host),
         Command::Ticket {
             command: TicketCommand::Hold(args),
-        } if args.reads_github() => hold_external(env.store, env.code_host, args),
+        } if args.reads_github() => hold_external(env.store, env.config, env.code_host, args),
         command => {
             let on_base = |repo: &str, path: &str| -> Result<bool, CliError> {
                 Ok(env
@@ -515,7 +517,6 @@ pub(crate) fn execute_store_on(
                     name,
                     slug,
                     scope,
-                    keeper,
                     by,
                 },
         } => {
@@ -523,7 +524,7 @@ pub(crate) fn execute_store_on(
                 slug: slug.clone(),
                 name: name.clone(),
                 scope: scope.clone(),
-                keeper: keeper.clone(),
+                keeper: None,
                 by: named(by)?.to_string(),
             })?;
             let text = work.slug.clone();
@@ -590,11 +591,9 @@ pub(crate) fn execute_store_on(
                 .iter()
                 .map(|work| {
                     format!(
-                        "{}\t{}\t{}\t{}\t{}",
+                        "{}\tcurrent\t{}\t{}",
                         work.slug,
-                        if work.current { "current" } else { "finished" },
                         work.open,
-                        work.keeper.as_deref().unwrap_or("-"),
                         escape(&work.name)
                     )
                 })

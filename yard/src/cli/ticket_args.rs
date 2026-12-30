@@ -234,8 +234,7 @@ pub struct PostArgs {
     /// release with a line on stderr saying so.
     #[arg(long = "tag", hide = true)]
     pub(crate) tags: Vec<String>,
-    /// On a topic root: the channel, by slug, the topic opens in, current
-    /// or finished.
+    /// On a topic root: the channel, by slug, the topic opens in.
     #[arg(long)]
     pub(crate) work: Option<String>,
     /// With `--work`: what the thread is about, such as a test id or a PR

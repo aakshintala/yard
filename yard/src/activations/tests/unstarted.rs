@@ -66,6 +66,21 @@ fn an_fyi_post_starts_nothing_and_the_next_run_lists_it_once() {
 }
 
 #[test]
+fn the_next_brief_lists_an_owner_reply_that_did_not_start_the_role() {
+    let h = harness("");
+    // The role follows surveyor's Direct thread, where the owner's reply
+    // is for surveyor (t-3019).
+    let root = fyi(&h, None, "The queue is paused");
+    let reply = h.post("owner", "", PostKind::Post, Some(root));
+    while !h.tick().is_empty() {}
+
+    let brief = next_brief(&h, "one");
+    let listed = section(&brief, UNSTARTED_PART);
+    let line = format!("- P-{reply} in thread P-{root} from owner: ");
+    assert!(listed.contains(&line), "{brief}");
+}
+
+#[test]
 fn reactions_wait_for_the_next_brief_without_restarting_a_running_session() {
     let h = harness("wake_on = [\"post:post\"]");
     let root = h.post(ROLE, "owner", PostKind::Post, None);
@@ -181,8 +196,8 @@ fn the_unstarted_list_keeps_its_cap_and_counts_the_rest() {
 fn a_run_on_the_thread_itself_shows_the_post_and_counts_it() {
     let h = harness("");
     let root = fyi(&h, None, "In the thread");
-    // The owner's reply starts the thread's subscribers.
-    h.post("owner", "", PostKind::Post, Some(root));
+    // The owner's reply tags the role.
+    h.post("owner", ROLE, PostKind::Post, Some(root));
     h.jobs.hold(true);
     let [_] = h.tick().try_into().unwrap();
     let brief = h.jobs.started().last().unwrap().brief.clone();
