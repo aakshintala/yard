@@ -1,6 +1,6 @@
 # What a release must pass, and its guides
 
-Status: design (t-1995). The no-record-loss rule for an unconfirmed update is built; the remaining release design is not built. OPEN marks an undecided point. UNVERIFIED marks a claim nobody has checked.
+Status: design (t-1995). The numbers, notes and check records of section 2 and the no-record-loss rule for an unconfirmed update are built; the remaining release design is not built. OPEN marks an undecided point. UNVERIFIED marks a claim nobody has checked.
 
 Planned again since 2026-12-30: this release design is for anyone to use, on Ubuntu first. The rule that no record is lost when an unconfirmed update is undone is built (t-2411, t-2412, t-2413).
 
@@ -19,7 +19,7 @@ Open tickets and built work cover parts of this. The right column is what this p
 
 | Subject | Open tickets | Left out by them |
 |---|---|---|
-| Making a release | The public release producer and Linux ARM artifacts are built (t-1912, t-1807) | Its installer, number, notes, and proof of what it passed (section 2) |
+| Making a release | The public release producer and Linux ARM artifacts are built (t-1912, t-1807) | Its installer. Its number, notes and record of what it passed are built (t-3141, section 2) |
 | Updating from a release, and undoing it | t-1913; the no-record-loss rule for an unconfirmed update is built (t-2411, t-2412, t-2413) | Telling the person, asking them, service files and the helper itself (t-1934 too), and the remaining data guarantees (section 5) |
 | Install and interview on clean Ubuntu | t-1919, t-1920 | Any tool but Claude Code, and ARM (section 4) |
 | Install and interview on a clean Mac | t-1938, t-1939, t-1941 | Any tool but Claude Code (section 4) |
@@ -51,12 +51,14 @@ A release is `X.Y.Z`:
 
 `yard/deploy/releases/<number>.md`, in the same pull request, in plain words and in this order:
 
-1. What changed for you.
-2. What you must do, or "Nothing".
-3. Whether the store's form changes. If it does, the release can't be rolled back once it is kept (section 5).
-4. What does not work.
+1. `## What changed for you`
+2. `## What you must do`, or "Nothing".
+3. `## Whether the store's form changes`. If it does, the release can't be rolled back once it is kept (section 5).
+4. `## What does not work`
 
-`release.sh` uses the file as the release's text and adds one table under it: each of the six tools, the version tested, and `passed`, `failed` or `not tested`, with the last release it passed in.
+Each part is a heading written as above, in this order, with text under it, and there is no other `##` heading.
+
+`release.sh` uses the file as the release's text and adds one table under it: each of the six tools, the version tested, and `passed`, `failed` or `not tested`, with the last release it passed in, read from earlier final releases' records. A tool with no line yet shows as `not tested`. Publishing writes the text again, so it holds the results recorded since the draft was made.
 
 ### What must pass
 
@@ -71,7 +73,7 @@ A release is `X.Y.Z`:
 
 A release that mends one fault passes the same gates. An urgent fix is when a broken update hurts most.
 
-Each gate's command writes one line to `checks.jsonl`: the commit, the gate, the result, the date and the versions used. It names no machine and no person, since it is attached to the public draft. `release.sh --publish` refuses, and names what is missing, when a gate has no line for that commit or one that holds the release.
+Each gate's command writes one line to `checks.jsonl`: the commit, the gate, the result, the date and the versions used. It names no machine and no person, since it is attached to the public draft. The format is setup.md section 1, "Check records". `release.sh --publish` of a final release refuses, and names everything that is missing, when a gate has no line for that commit or one that holds the release; `tools` needs a line for each of the six. `update-mac` and `round` are needed for 1.0.0 only. A candidate needs `suite` alone, since the other checks fetch it to test it.
 
 Publishing is the last step and is never automatic. Who says yes to it is OPEN (section 9).
 
@@ -118,7 +120,7 @@ It runs on the host whose lanes hold the logins, under a user of its own or the 
 | Result | An ordinary release | 1.0.0 |
 |---|---|---|
 | All `passed` | Goes on | Goes on |
-| A tool `failed` | Held until it is mended in a new candidate, or the owner says yes to shipping with that tool named under "What does not work" | Held until it is mended |
+| A tool `failed` | Held until it is mended in a new candidate, or the owner says yes to shipping with that tool named under "What does not work" (`--owner-yes "<tool>=<post>"`, recorded with no name) | Held until it is mended |
 | A tool `not tested` | Goes on. The notes say so, and name the last release it passed in | Held |
 | Claude Code `failed` or `not tested` | Held, with no way round | Held |
 
@@ -325,7 +327,7 @@ Paths are under `yard/` unless they start with `app/` or `.github/`. `+` marks a
 
 | # | Ticket | Files | Waits for |
 |---|---|---|---|
-| 1 | **Not built.** A release has a number, notes and proof of its checks: candidates, the tag's rule, `checks.jsonl`, what `--publish` refuses | `deploy/release.sh`, its tests, `deploy/releases/`+, `Cargo.toml`, `harness/Cargo.toml`, `app/Cargo.toml`, `docs/design/setup.md` section 1 | t-1912 |
+| 1 | Built (t-3141). A release has a number, notes and proof of its checks: candidates, the tag's rule, `checks.jsonl`, what `--publish` refuses | `deploy/release.sh`, `deploy/release.py`, `deploy/checks_record.py`, their tests, `deploy/releases/`+, `Cargo.toml`, `harness/Cargo.toml`, `app/Cargo.toml`, `docs/design/setup.md` section 1 | t-1912 |
 | 2 | **Not built.** Tell the person a release is out, and update only at their yes | `src/service/deploy_pick.rs`, `src/service/deploy/start.rs`, `src/service/release_check.rs`+, `src/store/` with a migration, `src/service/authz.rs`, `src/config/load.rs`, `deploy/setup/yard-setup`, the starter charter, `docs/contracts.md`, `docs/design/worker.md` | 1, t-1913, t-1916, t-1917 |
 | 3 | Built (t-2411, t-2412, t-2413). An undone update loses no record: every write is refused until the deploy is kept; `yard job end` and the app send again | `src/service/server.rs`, `src/service/server/`, `src/service/console/writes.rs`, `src/cli/job_end.rs`, `app/src/client/`, `docs/design/worker.md` section 9a | Nothing |
 | 4 | **Not built.** An install that updates from releases gets the new release's service files, helper, helper config and `yard-setup` by one pasted command, and an undo puts the old ones back. t-1913 and t-1934 leave this out | `deploy/setup/yard-setup`, `deploy/yard-update.py`, `deploy/install-update-helper.sh`, their tests, `src/service/deploy/checks.rs`, `deploy/UPDATE.md`, `docs/design/worker.md` section 9a | t-1730, t-1911, t-1912, t-1913; t-1934 for a Mac |

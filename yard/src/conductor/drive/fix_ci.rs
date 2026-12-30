@@ -467,6 +467,29 @@ impl Conductor<'_> {
                     .join("\n")
             ));
         }
+        if !failure.new.is_empty() {
+            let mut reports = Vec::new();
+            if let Some(gate) = self.settings().ci_verdict()
+                && let Ok(runs) = github.commit_runs(&ticket.repo, &failure.commit.0)
+            {
+                for run in runs {
+                    for job in &gate.test_jobs {
+                        let prefix = format!("{}/{}: ", run.workflow, job.job);
+                        if !failure.new.iter().any(|name| name.starts_with(&prefix)) {
+                            continue;
+                        }
+                        if let Ok(Some(files)) =
+                            github.run_artifact(&ticket.repo, run.run, &job.artifact)
+                            && let Some(xml) = files.get(crate::conductor::verdict::JUNIT_FILE)
+                            && let Ok(report) = crate::conductor::verdict::parse_junit(xml)
+                        {
+                            reports.push((run.workflow.clone(), job.job.clone(), report));
+                        }
+                    }
+                }
+            }
+            log_text.push_str(&failure_messages(&failure.new, &reports));
+        }
         // Named above the logs: a line can be above the tail sent (t-1770).
         let fix_first = ci_repeat::fix_first_names(self.fix_first().as_ref(), &logs);
         if !fix_first.is_empty() {
@@ -577,6 +600,37 @@ fn fix_ci_logs(logs: Vec<FailedLog>, checks: &[String]) -> Vec<FailedLog> {
     }
 }
 
+/// The report is bounded per test, not by the job log's tail: the panic and
+/// first differing line are normally at the start of captured output.
+const CI_FAILURE_CHARS: usize = 8000;
+
+fn failure_messages(
+    new: &[String],
+    reports: &[(String, String, crate::conductor::verdict::Report)],
+) -> String {
+    let mut text = String::new();
+    for name in new.iter().filter(|name| name.contains(": ")) {
+        let identity_name = name
+            .strip_suffix(crate::conductor::verdict::FIXES_MAIN_TARGET)
+            .unwrap_or(name);
+        let output = reports.iter().find_map(|(workflow, job, report)| {
+            report.output.iter().find_map(|((binary, test), output)| {
+                let identity = format!("{workflow}/{job}: {binary} {test}");
+                (identity == identity_name && !output.is_empty()).then_some(output)
+            })
+        });
+        text.push_str(&format!("### JUnit failure: {name}\n\n"));
+        match output {
+            Some(output) => {
+                let cut: String = output.chars().take(CI_FAILURE_CHARS).collect();
+                text.push_str(&format!("First {CI_FAILURE_CHARS} characters of the failure message and captured output:\n\n```text\n{cut}\n```\n\n"));
+            }
+            None => text.push_str("The JUnit failure message is missing.\n\n"),
+        }
+    }
+    text
+}
+
 /// The jobs a synthetic verdict names as new, by full workflow/job
 /// identity. A job-name prefix or a failure forgiven on main matches none.
 fn verdict_failure_logs(logs: Vec<FailedLog>, new: &[String]) -> Vec<FailedLog> {
@@ -606,6 +660,47 @@ mod tests {
             workflow: String::new(),
             job: job.to_string(),
             log: format!("{job} failed"),
+        }
+    }
+
+    #[test]
+    fn report_handoff_includes_golden_screen_failure_or_says_it_is_missing() {
+        let xml = r#"<testsuites><testsuite name="app"><testcase name="screen::golden"><failure message="assertion failed">thread panicked &amp; failed</failure><system-err><![CDATA[first differing line: expected blue, got red]]></system-err></testcase></testsuite></testsuites>"#;
+        let report = crate::conductor::verdict::parse_junit(xml).unwrap();
+        for name in [
+            "app/test: app screen::golden",
+            "app/test: app screen::golden (fixes_main target)",
+        ] {
+            let names = vec![name.to_string()];
+            let text = failure_messages(&names, &[("app".into(), "test".into(), report.clone())]);
+            assert!(text.contains(name));
+            assert!(text.contains("assertion failed"));
+            assert!(text.contains("thread panicked & failed"));
+            assert!(text.contains("first differing line: expected blue, got red"));
+            assert!(!text.contains("message is missing"));
+            let missing = failure_messages(&names, &[]);
+            assert!(missing.contains("JUnit failure message is missing"));
+            let missing =
+                failure_messages(&names, &[("other".into(), "test".into(), report.clone())]);
+            assert!(missing.contains("JUnit failure message is missing"));
+        }
+        for tag in ["flakyFailure", "flakyError"] {
+            let xml = format!(
+                r#"<testsuites><testsuite name="app"><testcase name="screen::golden"><{tag} message="assertion failed">panic before<system-out/>still before<system-err><![CDATA[first differing drawing line]]></system-err>panic after</{tag}></testcase></testsuite></testsuites>"#
+            );
+            let report = crate::conductor::verdict::parse_junit(&xml).unwrap();
+            let names = vec!["app/test: app screen::golden".to_string()];
+            let text = failure_messages(&names, &[("app".into(), "test".into(), report)]);
+            for expected in [
+                "assertion failed",
+                "panic before",
+                "still before",
+                "first differing drawing line",
+                "panic after",
+            ] {
+                assert!(text.contains(expected), "{text}");
+            }
+            assert!(!text.contains("message is missing"), "{text}");
         }
     }
 

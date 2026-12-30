@@ -599,6 +599,11 @@ impl Git for LiveGit {
         self.head(&worktree.path)
     }
 
+    fn wip_tree(&self, worktree: &Worktree) -> Result<String, PortError> {
+        let commit = self.wip_commit(worktree)?;
+        self.tree(worktree, &commit)
+    }
+
     fn save_wip(&self, worktree: &Worktree) -> Result<CommitSha, PortError> {
         let commit = self.wip_commit(worktree)?;
         let _clone = self.lock_clone_of(worktree)?;

@@ -207,7 +207,7 @@ pub(super) fn head(t: &Ticket, d: &Detail, at: u64, k: &Kit) -> El {
                     .key("ticket-stop"),
             );
         }
-        if super::edit::allowed(d) {
+        if super::picks::allowed(d) {
             block = block.child(
                 crate::ui::icons::glyph(&crate::ui::icons::MORE, "More")
                     .on_press(toggle_more(at))
@@ -217,12 +217,81 @@ pub(super) fn head(t: &Ticket, d: &Detail, at: u64, k: &Kit) -> El {
         }
     }
     out = out.child(block);
-    if t.more && super::edit::allowed(d) {
+    if t.more && super::picks::allowed(d) {
+        if super::edit::allowed(d) {
+            out = out.child(
+                Button::new("Edit title and text")
+                    .on_press(move |st: &mut crate::ui::State| super::edit::open(st, at))
+                    .build(k)
+                    .key("ticket-edit"),
+            );
+        }
+        out = out
+            .child(
+                Button::new("Hold")
+                    .on_press(move |st: &mut crate::ui::State| {
+                        super::actions::open(st, at, super::actions::Which::Hold)
+                    })
+                    .build(k)
+                    .key("ticket-hold"),
+            )
+            .child(el().w_full().h(1.0).fill(k.c.border_muted))
+            .child(
+                Button::new("Close ticket")
+                    .variant(ButtonVariant::Danger)
+                    .on_press(move |st: &mut crate::ui::State| {
+                        super::actions::open(st, at, super::actions::Which::Close)
+                    })
+                    .build(k)
+                    .key("ticket-close-action"),
+            );
+    }
+    if super::picks::allowed(d)
+        && (kind == Kind::Held || d.hold.is_some() || !d.holds.is_empty() || !d.external.is_empty())
+    {
         out = out.child(
-            Button::new("Edit title and text")
-                .on_press(move |st: &mut crate::ui::State| super::edit::open(st, at))
-                .build(k)
-                .key("ticket-edit"),
+            row()
+                .w_full()
+                .flex_wrap()
+                .gap(8.0)
+                .center_y()
+                .child(text("Start hold").font(k.ty.small).color(k.c.text_muted))
+                .child(
+                    Button::new("Remove hold")
+                        .on_press(move |st: &mut crate::ui::State| {
+                            super::actions::open(st, at, super::actions::Which::Clear)
+                        })
+                        .build(k)
+                        .key("ticket-clear-hold"),
+                ),
+        );
+    }
+    if let Some(hold) = d.merge_hold.as_ref().filter(|_| super::picks::allowed(d)) {
+        let why = hold
+            .get("why")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("");
+        let label = if why.is_empty() {
+            "Don't merge".to_owned()
+        } else {
+            format!("Don't merge: {why}")
+        };
+        out = out.child(
+            row()
+                .w_full()
+                .flex_wrap()
+                .gap(8.0)
+                .center_y()
+                .child(text(label).font(k.ty.small).color(k.c.text_muted).wrap())
+                .child(
+                    Button::new("Remove hold")
+                        .on_press(move |st: &mut crate::ui::State| {
+                            super::actions::open(st, at, super::actions::Which::ClearMerge)
+                        })
+                        .build(k)
+                        .label("Remove merge hold")
+                        .key("ticket-clear-merge-hold"),
+                ),
         );
     }
     if t.more && kind == Kind::Parked {
