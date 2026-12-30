@@ -10,8 +10,8 @@ use serde_json::{Value, json};
 
 use super::{Held, Moved, NewTicket, SettingRow, Store, StoreError};
 use crate::ports::job_runner::Slice;
-use crate::service::console::{intro, section};
 use crate::types::TicketId;
+use crate::values::markdown::{intro, section};
 
 /// The event a split records on its parent and on each slice.
 pub(crate) const TICKET_SPLIT: &str = "ticket.split";
@@ -119,7 +119,7 @@ fn opening_faults(split: &Value) -> Vec<String> {
             let body = slice["body"]
                 .as_str()
                 .filter(|text| !text.trim().is_empty())?;
-            let fault = crate::ticket_body::opening_fault(body)?;
+            let fault = crate::values::ticket_body::opening_fault(body)?;
             Some(format!(
                 "`split` slice {}: `body` must open with `## Problem` then `## After this`, \
                  each with text: {fault}",

@@ -188,6 +188,26 @@ the moved store readers and their imports add local/lower references while
 removing 49 named upward lines. New values modules import only values and
 external libraries; their relative imports were inspected too.
 
+The text/report slice (t-3046) lowers exact text escaping, byte cuts, headings,
+enum words and local-time display into `values::text`; ticket section readers
+and opening checks live in `values::{markdown,ticket_body}`. Pure position
+labels live in `values::position_labels`, and failed-check log summaries and
+scan parsing live in `values::{check_report,scans}`. Their old brief, CLI,
+console, ticket-body, store time and conductor paths re-export the same
+implementations. The record renderers `repo_entry` and `met_line` belong in
+`store::render`: they consume store records but perform no queries or brief
+assembly. Store now imports these lower definitions and the existing lower
+pack limit directly. Configured assembly, console requests, report queries,
+transactions and branch-head checks are unchanged. Existing output, budget,
+parsing and refusal tests remain; pure ticket-body and scan tests move with
+their definitions. No tests or check selections are weakened.
+The inventory repeated on fetched main `7d346080b` finds 239 named upward
+references and 1,525 total `crate::` references in store. This worktree finds
+238 and 1,528 respectively. The new values modules, including tests and
+relative imports, depend only on values and external libraries. File-space,
+transcript and open-count edges remain for the last piece-4 slice; cross-layer
+test references remain for piece 5.
+
 No store crate split has yet been built or measured. [compile-memory.md](compile-memory.md)
 retains the supplied Linux baseline and explicitly marks the unbuilt comparison. This design
 supersedes only the single-store preparation step of that study, not the
@@ -248,7 +268,7 @@ piece's actual head. Relative `super` imports inside store stay internal;
 | `test_identity`, `names_no_test`, `is_stale_quarantine`, `is_main_fix_target` | `failure_groups.rs`, `filings.rs`, `flakes.rs`: lower canonical test identity and matching as one pure module. Keep literal expected identities and no-test filtering tests. Rustdoc links in failure_groups follow it. |
 | `is_reviewer` | `parks.rs`'s saved-work reader: shared runner classification, also exposed on JobKind (t-3045); conductor re-exports the same function. |
 | `decision_amendment` | `sends.rs`: shared `values::decision` conversion and decision/amendment records (t-3045); send scheduling stays upstairs. |
-| `log_failures` | `status_notes/failures.rs`: separate the pure failure summary from drive; store retains report queries, formatting consumes immutable facts. |
+| `log_failures` | `status_notes/failures.rs`: shared pure `values::check_report` summary with `values::scans` parsing (t-3046); conductor re-exports the same definition. Store retains report queries. |
 | `WorkflowEdits`, `WorkflowChange`, `WorkflowRisk` | `workflow_edits.rs`, `workflow_question.rs`: lower the workflow assessment DTOs. Keep the permission question and held-push write atomic in store. |
 | `workflow_edits`, `refused_for_workflows` | `workflow_question.rs` tests, `status_notes/pack_tests.rs`: move pure classification/formatting with workflow values if self-contained; tests involving the live conductor stay in yard with the same assertions. |
 | `ConductorError::Missing` | `park_until/tests.rs`: move the cross-layer stop-jobs scenario to yard tests rather than exporting a conductor error from store. Store-local release/refusal tests remain with store. |
@@ -314,8 +334,8 @@ same source tree and must be assigned before claiming independence.
 
 | Reference | Witness and disposition |
 |---|---|
-| `brief::{cut, plain, when, repo_entry, heading, met_line}`, `cli::word` | `improve.rs`, `status_notes.rs`, `status_notes/{prep,done}.rs`, commitment tests: lower shared pure text/time formatting; retain exact output/budget tests. Serialization of a lesson kind is a value operation, not a CLI call. |
-| `service::console::{intro, section, doing_of, step_of}`, `ticket_body::opening_fault` | `split.rs`, `status_notes/failures.rs`: lower shared markdown parsing and pure position labels. Do not move console request handling. |
+| `brief::{cut, plain, when, repo_entry, heading, met_line}`, `cli::word` | Shared pure text/time and enum formatting now live in `values::text` (t-3046); record renderers live in `store::render`. Old paths re-export the same definitions; store imports lower owners. Existing output and budget tests stay. |
+| `service::console::{intro, section, doing_of, step_of}`, `ticket_body::opening_fault` | `split.rs`, `status_notes/failures.rs`: shared `values::{markdown,ticket_body,position_labels}` definitions (t-3046), with old-path re-exports. Console request handling stays upstairs. |
 | `service::gate::takes_a_slot` (also `takes_a_job`) | `factory.rs`: shared runner classification below both, with compatible service function exports (t-3045), not service access from SQL. |
 | `service::actor::{hash, own_uid}` | `posts/rows.rs`, `workflow_edits.rs`, `testing.rs`, park tests: lower token hashing and process identity primitives, retaining authorization checks in store and using the same token hash algorithm. No new cryptographic design. |
 | `worker::{key_kind, key_ticket}`, `worker::protocol::VERSION` | `session_log.rs`, `session_read.rs`, `review_trust.rs`, `waits.rs` and tests: lower job-key parsing and protocol version values with unchanged formats; worker re-exports them. |
