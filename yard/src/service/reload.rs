@@ -433,6 +433,25 @@ pub(crate) mod tests {
             assert!(error.contains(expected), "{error}");
             assert_eq!(*live.get(), *original);
         }
+        write_from(&dir, base.clone(), |text| {
+            crate::config::testing::own_roles(&text)
+                .replace(
+                    "[roles.surveyor]\nactivations = false",
+                    "[roles.surveyor]\nactivations = true\naccount = \"yard-role-shared\"",
+                )
+                .replace(
+                    "[roles.flywheel]\nactivations = false",
+                    "[roles.flywheel]\nactivations = true\naccount = \"yard-role-shared\"",
+                )
+        });
+        let error =
+            super::reload_held_checked(&super::hold(), &live, &store, &shared, "admin", |config| {
+                config.check_mac_home("macos", true)
+            })
+            .unwrap_err();
+        assert!(error.contains("[roles.surveyor] account"), "{error}");
+        assert!(error.contains("[roles.flywheel] account"), "{error}");
+        assert_eq!(*live.get(), *original);
     }
 
     #[test]

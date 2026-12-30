@@ -26,6 +26,31 @@ fn safe_config() -> Config {
 fn mac_home_names_each_unsafe_setting_and_other_contexts_are_unchanged() {
     let safe = safe_config();
     assert!(safe.check_mac_home("macos", true).is_ok());
+    // An activating role on a supported tool with its own account is safe too.
+    let text = testing::full("yard.db").replace(
+        "[roles.surveyor]\n",
+        "[roles.surveyor]\nmodel = { model = \"model-a\", family = \"family-a\" }\n",
+    );
+    let parsed = Config::parse(&text, Path::new(".")).unwrap();
+    let mut active = safe.clone();
+    let role = active.roles.as_mut().unwrap().get_mut("surveyor").unwrap();
+    role.model = parsed.roles.unwrap().remove("surveyor").unwrap().model;
+    role.activations = true;
+    role.account = Some("yard-role-surveyor".into());
+    assert_eq!(
+        active.harness_for("model-a").map(|(name, _)| name),
+        Some("claude")
+    );
+    assert!(active.check_mac_home("macos", true).is_ok());
+
+    // Sharing an account defeats the separation, even with enforcement off.
+    let mut shared = active.clone();
+    let role = shared.roles.as_mut().unwrap().get_mut("flywheel").unwrap();
+    role.activations = true;
+    role.account = Some("yard-role-surveyor".into());
+    let message = shared.check_mac_home("macos", true).unwrap_err();
+    assert!(message.contains("[roles.surveyor] account"), "{message}");
+    assert!(message.contains("[roles.flywheel] account"), "{message}");
     let mut no_github = safe.clone();
     no_github.github = None;
     no_github.repos.clear();
