@@ -418,11 +418,13 @@ fn a_job_of_a_remote_worker_clones_through_the_helper_and_its_push_is_refused() 
 
     const TOKEN: &str = "ghs_laneTokenForTheEndToEndTest0123456789";
     let app = Arc::new(Stub::serve(|line| match line {
-        "GET /repos/example/widgets/installation" => {
-            reply("", 200, r#"{"id": 42, "app_slug": "agents"}"#)
-        }
+        "GET /repos/example/widgets/installation" => reply(
+            "",
+            200,
+            r#"{"id": 42, "app_slug": "agents", "permissions": {"contents": "write"}}"#,
+        ),
         "POST /app/installations/42/access_tokens" => {
-            let body = json!({"token": TOKEN, "expires_at": "2099-01-01T00:00:00Z"});
+            let body = json!({"token": TOKEN, "expires_at": "2099-01-01T00:00:00Z", "permissions": {"metadata": "read"}});
             reply("", 201, &body.to_string())
         }
         _ => reply("", 404, "{}"),
