@@ -262,6 +262,7 @@ check_timeout_secs = 600
 job_timeout_secs = 1800
 session_keep_days = 1
 check_env = []
+activation_check = []
 path = %(path)s
 [harness.claude]
 program = %(claude)s
@@ -617,6 +618,8 @@ def command(args, config):
     if settings is None or args.driver not in TOOLS:
         print("no driver %s; drivers: %s" % (args.driver, " ".join(TOOLS)), file=sys.stderr)
         return 2
+    if args.program:
+        settings = dict(settings, program=args.program)
     try:
         report = check(args.driver, settings, args.deadline_secs or config["deadline_secs"], args.runner)
     except RuntimeError as e:
