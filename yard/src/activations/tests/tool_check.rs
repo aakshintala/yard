@@ -22,6 +22,11 @@ impl Tool {
         let mut h = harness(&format!(
             "max_parallel = 3\nimprove_every_hours = 0\n{role}"
         ));
+        let roles = h.config.roles.as_mut().unwrap();
+        let mut chief = roles[ROLE].clone();
+        chief.chief = true;
+        chief.activations = false;
+        roles.insert("chief".to_string(), chief);
         let dir = h._dir.path().to_path_buf();
         let program = dir.join("claude");
         let version = dir.join("version");
@@ -60,8 +65,27 @@ impl Tool {
         std::fs::write(self.h._dir.path().join("report"), report.to_string()).unwrap();
     }
 
+    fn alerts(&self, to: &str) -> Vec<String> {
+        self.h
+            .store
+            .read_posts(&PostFilter {
+                addressee: to,
+                after: 0,
+                kind: Some(PostKind::Alert),
+                open_questions: false,
+            })
+            .unwrap()
+            .into_iter()
+            .map(|post| format!("{}\n{}", post.body, post.detail.unwrap_or_default()))
+            .collect()
+    }
+
     fn open(&self, key: &str) -> bool {
-        self.h.store.open_card(key).unwrap().is_some()
+        self.h
+            .store
+            .open_card_for(key, None, true)
+            .unwrap()
+            .is_some()
     }
 
     fn runs(&self) -> usize {
@@ -132,9 +156,11 @@ fn a_required_failure_holds_every_activation_with_one_alert_until_one_passes() {
     assert_eq!(tool.held(a).unwrap(), why);
     assert_eq!(tool.held(b).unwrap(), why);
     assert_eq!(tool.runs(), 2);
-    let alerts = tool.h.alerts();
+    let alerts = tool.alerts("chief");
+    assert!(tool.alerts("owner").is_empty());
     assert_eq!(alerts.len(), 1, "{alerts:?}");
     for part in [
+        "flywheel cannot start",
         "claude 2.0 failed its activation check.",
         "Last version that passed: 1.0. New version: 2.0.",
         "Failed: step 6 refusal: the call ran",
@@ -155,8 +181,10 @@ fn an_optional_failure_alerts_and_lets_roles_start() {
 
     assert_eq!(tool.check(), [id]);
 
-    let alerts = tool.h.alerts();
+    let alerts = tool.alerts("chief");
+    assert!(tool.alerts("owner").is_empty());
     assert_eq!(alerts.len(), 1, "{alerts:?}");
+    assert!(alerts[0].contains("flywheel can carry on"));
     assert!(alerts[0].contains("Failed: step 7 compaction: no state"));
     assert!(tool.open("tool-check-optional:claude:1.0"));
 
@@ -166,6 +194,33 @@ fn an_optional_failure_alerts_and_lets_roles_start() {
     let next = tool.queue();
     Tool::starts(tool.check(), &[next]);
     assert!(!tool.open("tool-check-optional:claude:1.0"));
+}
+
+#[test]
+fn an_explicit_sign_in_failure_goes_to_the_owner() {
+    let tool = Tool::new();
+    let report = json!({"driver":"claude", "version":"1.0", "result":"failed", "steps":[
+        {"step":1, "name":"codeword", "required":true, "result":"failed", "detail":"Not logged in; please log in"}
+    ]});
+    std::fs::write(tool.h._dir.path().join("report"), report.to_string()).unwrap();
+    let id = tool.queue();
+    assert!(tool.check().is_empty());
+    assert!(tool.held(id).is_some());
+    let alerts = tool.alerts("owner");
+    assert_eq!(alerts.len(), 1);
+    assert!(alerts[0].contains("The owner needs to sign in to claude"));
+    assert!(alerts[0].contains("flywheel cannot start"));
+    assert!(tool.alerts("chief").is_empty());
+
+    // A retry must not send a second alert to a different recipient.
+    tool.h.clock.advance(Duration::from_secs(6 * 60 * 60));
+    assert!(tool.check().is_empty());
+    assert_eq!(tool.alerts("owner").len(), 1);
+    assert!(tool.alerts("chief").is_empty());
+    tool.version("2.0");
+    tool.report("passed", "passed", "passed");
+    Tool::starts(tool.check(), &[id]);
+    assert!(!tool.open("tool-check:claude:1.0"));
 }
 
 #[test]
@@ -210,6 +265,12 @@ fn with_no_check_set_the_version_in_use_goes_on_and_the_next_is_held() {
 
     Tool::starts(tool.h.tick(), &[first]);
     assert!(tool.open("tool-check-unset:claude:1.0"));
+    let alerts = tool.alerts("chief");
+    assert_eq!(alerts.len(), 1);
+    assert!(alerts[0].contains("flywheel can carry on for now"));
+    assert!(alerts[0].contains("When claude updates, they stop until a check passes"));
+    assert!(alerts[0].contains("The chief sets up"));
+    assert!(tool.alerts("owner").is_empty());
 
     tool.version("2.0");
     let id = tool.queue();
@@ -219,6 +280,12 @@ fn with_no_check_set_the_version_in_use_goes_on_and_the_next_is_held() {
         "claude 2.0 has no activation check: [jobs] activation_check is not set"
     );
     assert!(tool.open("tool-check-unset:claude:2.0"));
+    let alerts = tool.alerts("chief");
+    assert!(
+        alerts
+            .iter()
+            .any(|alert| alert.contains("flywheel cannot start"))
+    );
 }
 
 #[test]

@@ -9,6 +9,13 @@ use rusqlite::{OptionalExtension, params};
 use super::cards::Card;
 use super::{PostKind, Store, StoreError};
 
+/// The recipient and roles named in an activation-check alert.
+pub(crate) struct ToolAlertAudience<'a> {
+    pub(crate) chief: &'a str,
+    pub(crate) roles: &'a str,
+    pub(crate) sign_in: bool,
+}
+
 /// What is kept of one tool on one host.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct ToolCheck {
@@ -100,9 +107,10 @@ impl Store {
                 [host, tool, version],
             )?;
             for key in over {
-                self.resolve_card(
+                self.resolve_card_for(
                     &key,
                     &format!("{tool} {version} passed its activation check."),
+                    true,
                 )?;
             }
             Ok(())
@@ -136,7 +144,7 @@ impl Store {
         Ok(())
     }
 
-    /// Alert the owner of the steps `version` failed, once for that version.
+    /// Alert once per version of the steps it failed.
     pub(crate) fn tool_alert(
         &self,
         tool: &str,
@@ -144,19 +152,26 @@ impl Store {
         version: &str,
         steps: &str,
         holds: bool,
+        audience: &ToolAlertAudience<'_>,
     ) -> Result<(), StoreError> {
         let before = last_passed.unwrap_or("none");
         let card = Card {
             first: format!("{tool} {version} failed its activation check."),
             means: match holds {
-                true => format!("Roles on {tool} do not start until a check passes."),
-                false => {
-                    "Only optional steps failed: their fallbacks apply and roles go on.".to_string()
-                }
+                true => format!(
+                    "The roles {} cannot start on {tool} until a check passes.",
+                    audience.roles
+                ),
+                false => format!(
+                    "The roles {} can carry on: only optional steps failed, so their fallbacks apply.",
+                    audience.roles
+                ),
             },
-            act: vec![format!(
-                "The operator fixes {tool} or goes back to a version that passed."
-            )],
+            act: vec![if audience.sign_in {
+                format!("The owner needs to sign in to {tool}.")
+            } else {
+                format!("The chief fixes {tool} or goes back to a version that passed.")
+            }],
             controls: vec![],
             evidence: vec![
                 format!("Last version that passed: {before}. New version: {version}."),
@@ -169,33 +184,45 @@ impl Store {
             true => card_key(tool, version),
             false => optional_key(tool, version),
         };
-        self.card_once(PostKind::Alert, super::posts::OWNER, None, &key, card)?;
+        let to = if audience.sign_in {
+            super::posts::OWNER
+        } else {
+            audience.chief
+        };
+        self.card_once_for(PostKind::Alert, to, None, &key, card, true)?;
         Ok(())
     }
 
-    /// Tell the owner once per version that no activation check is set.
+    /// Tell the chief once per version that no activation check is set.
     pub(crate) fn tool_unset_alert(
         &self,
         tool: &str,
         version: &str,
         holds: bool,
+        audience: &ToolAlertAudience<'_>,
     ) -> Result<(), StoreError> {
         let card = Card {
             first: format!("{tool} {version} has no activation check."),
             means: match holds {
-                true => format!("Roles on {tool} do not start on this version until it passes."),
-                false => {
-                    format!("Roles go on with this version. They stop when {tool} next updates.")
-                }
+                true => format!(
+                    "The roles {} cannot start on {tool} until a check passes.",
+                    audience.roles
+                ),
+                false => format!(
+                    "The roles {} can carry on for now. When {tool} updates, they stop until a check passes.",
+                    audience.roles
+                ),
             },
-            act: vec!["The operator sets [jobs] activation_check.".to_string()],
+            act: vec![
+                "The chief sets up the activation check in [jobs] activation_check.".to_string(),
+            ],
             controls: vec![],
             evidence: vec![format!("Installed version: {version}.")],
             detail: None,
             key: None,
         };
         let key = unset_key(tool, version);
-        self.card_once(PostKind::Alert, super::posts::OWNER, None, &key, card)?;
+        self.card_once_for(PostKind::Alert, audience.chief, None, &key, card, true)?;
         Ok(())
     }
 
