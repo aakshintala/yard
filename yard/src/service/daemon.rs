@@ -234,6 +234,9 @@ pub(super) fn load_keys_in(config: &Config, dir: Option<&Path>) -> Result<Vec<St
             .map_err(|why| format!("[github.{name}] key {}: {why}", path.display()))?;
         loaded.push(name.to_string());
     }
+    if super::outside::key_in(config, dir).is_some() {
+        loaded.push("outside".into());
+    }
     Ok(loaded)
 }
 
@@ -610,6 +613,7 @@ pub fn main() -> Result<(), ServiceError> {
     // The one config in force, which every component reads at each use and
     // `yard config reload` replaces (`docs/design/settings.md`).
     let current = crate::config::Live::loaded(config.clone(), file);
+    super::outside::start(&current);
     let workers = shared.workers.clone();
     // The deployer runs whether or not `[tools]` is in the file now: it looks
     // at the config in force each time round, so a reload that adds or drops

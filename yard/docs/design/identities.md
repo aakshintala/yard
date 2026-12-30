@@ -36,7 +36,7 @@ Who may run `yard job run` (harness.md, Helper jobs): a role's activation (insid
 
 The keep list has these names and no others. `--keep-list` refuses any other name. Whether an owner answer approves an item is decided in one place, `approves(subject, item)`.
 
-- `credentials`: credentials, tokens, Keychain, sudo on the Mac, logins and hardware; also the exact outside GitHub draft's manual posting approval below.
+- `credentials`: credentials, tokens, Keychain, sudo on the Mac, logins and hardware; also the exact outside GitHub draft's posting approval below.
 - `spend`: spend beyond the subscriptions already paid for.
 - `deletion`: deleting data that cannot be recovered.
 - `permissions`: widening a permission: allow rules, guard or classifier changes, workflow `permissions:`.
@@ -45,15 +45,17 @@ The keep list has these names and no others. `--keep-list` refuses any other nam
 - `persistent`: installing anything that keeps running after the session ends.
 - `owner_rules`: the owner's own rules: the delegation section, questions and settings.
 
-### Outside GitHub drafts (manual approval, t-3036)
+### Outside GitHub drafts (t-3036, t-3037)
 
-`yard outside ask --from <role> --repo <owner/name> --login <login> (--title <s> | --issue <n>) --text-file <f> [--why <s>]` is role-only under every identity-enforcement setting. The login is the intended personal account for manual posting, supplied explicitly because yard holds no outside credential in this slice. The owner checks it before posting. Configured repositories (case-insensitively), lanes, workers, the review worker, owner tokens and admin are refused.
+`yard outside ask --from <role> --repo <owner/name> --login <login> (--title <s> | --issue <n>) --text-file <f> [--why <s>]` is role-only under every identity-enforcement setting. The login is the intended personal account, supplied explicitly and checked against GitHub's authenticated login before any write. Configured repositories (case-insensitively), lanes, workers, the review worker, owner tokens and admin are refused.
 
 The command writes an immutable `keep_list` question to the owner. It shows the repository, login, title or issue link, and entire exact text, with choices **Post it** and **Don't post**. `--why` is private context, never included in the posting link or comment. Text must say `AI-written` (or `AI written`) and name the asking role. Public text and title are refused, rather than rewritten, for the ticket publisher's known secrets, token shapes, home/worktree paths and host names (descriptions.md section 4), and email addresses. The error names the kind, not the value. Unknown or encoded secrets are not detected. A changed draft needs a new ask; neither the author nor another write path can edit the stored draft.
 
 Only the owner's explicit **Post it** option, without extra answer text, approves this exact question's `credentials` item through `approves(subject, item)`. A plain reply, “yes, but”, **Don't post**, a closed question, `--owner-said`, or `yard decision record` gives no approval and starts no asking role. In particular, typed yes/no replies do not select an outside question's option.
 
-Approval and the manual handoff are written in the same answer transaction. The thread gets a filled-in GitHub new-issue link, or the issue link and the stored comment text to paste, and that handoff starts the asking role. It says **Nothing has been posted** and asks the owner to check the login. A second answer is refused; a restart cannot duplicate the handoff. No outside credential, automatic GitHub post, send record or store migration is part of this slice.
+Approval writes a pending event in the answer transaction when `[github.outside]` is configured. A service-only sender commits a send-intent event before reaching GitHub, then makes at most one create-issue or create-issue-comment request, using the stored title and text unchanged. It checks the authenticated login first; a mismatch posts nothing. The resulting URL is posted in the thread and starts the asking role. No command, role, lane or worker can obtain the personal token; `gh-token` continues to return only App installation tokens.
+
+A missing or rejected key uses the manual handoff: a filled-in GitHub new-issue link, or the issue link and exact comment text to paste, saying **Nothing has been posted** and asking the owner to check the login. An unconfigured outside key gives this handoff immediately in the answer transaction. Clear GitHub refusals report the status and a bounded, redacted reason. A timeout, incomplete success response, server error or redirect after the write attempt says **May have been posted, look before asking again**. Startup reports that same warning for any intent without a result, even if the crash preceded the request. No attempt is automatically retried, including rejected and uncertain attempts; a new attempt needs a new ask. Result and role wake-up commit together. Questions created by the earlier manual-only slice remain manual-only. The pending, intent and completion records are service-only thread events, requiring no migration.
 
 ### Commands by identity
 
@@ -111,7 +113,7 @@ Approval and the manual handoff are written in the same answer transaction. The 
 | `settle` | | yes | yes | | | |
 | Owner answer (decision kind `owner`) | yes, with passkey | | | | | |
 | `pause`, `resume` | yes, with passkey | yes | yes | | | |
-| `outside ask` (manual draft approval, above) | | | yes | | | |
+| `outside ask` (immutable draft approval, above) | | | yes | | | |
 | `post`, `read`, `wait` (board, stage 2) | note or answer, with passkey | yes | yes | `read` and `wait` only | | |
 | `export --topic` (a `read`: allowed to exactly the callers `read --topic` allows; contracts.md, Board) | yes | yes | yes | yes | | |
 | `resolve` (a thread on the board) | yes | yes | yes | | | |
@@ -1004,7 +1006,9 @@ A rule outside yard that tells a session never to act on an approval another ses
 
 What this gives up. A session's record can replace a console answer, a keep-list approval included, and can widen it as well as withdraw it. A signed answer proves the owner's device made it. An answer in session proves only that a role's token wrote it, so a role that misreads the owner, or a session that is taken over, can put words in the record as the owner's, for a keep-list item too. The note for each record that counts at once, the confirm card for a keep-list one another role is to act on, and the retraction are what stand against that; the note and the retraction act after the fact. A keep-list record for its recorder only has no card: a role that misreads the owner can act on it before the owner sees it in Settings, as it could on the owner's words in its own session.
 
-## 5. The two GitHub App keys
+## 5. The two GitHub App keys and optional outside key
+
+The owner's optional personal access token is named by `[github.outside] key_credential = "outside.token"`. The unit loads `outside.token` from the same protected credentials directory with `LoadCredential=`, and `SetCredential=outside.token:not-connected` supplies the missing-file default. Only yardd reads it; absence, the sentinel or an unreadable file never prevents startup. `yard doctor` reports loaded or not loaded without failing for absence. Remove the file and restart to disconnect it. It is never an argument, process environment credential, log, error or `github_calls` value. The separate outside HTTP client has no redirects or retry layer, and permits only the two writes above; it never exposes the key through `gh-token`. The two App keys retain their required-key startup rules below.
 
 On a Linux host, the activations of a role with no account set are trusted owner-side sessions sharing yardd's uid and admin access to the store, including with a service-host worker token. They need the owner's harness login; a role whose `account` is set has its own user and login instead (section 3, A Unix user per role). On a Mac home each role has its own from the first start. The review-trust and enforcement guards continue to cover in-process lane jobs, not these role sessions.
 

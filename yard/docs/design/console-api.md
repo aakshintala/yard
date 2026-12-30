@@ -883,6 +883,8 @@ The deleted post-and-answer page is not recreated. The three break-glass pages d
 
 Every topic write is a post from `owner`, made under the board's rules (contracts.md, Board), so the console and `yard post` can never disagree about who may write. `POST /api/app-reports` is no topic write of the owner's: its post is from `yardd` (The app's reports).
 
+Outside GitHub drafts (`identities.md`, Outside GitHub drafts) are the exception to typed yes/no replies: only the explicit **Post it** option, with no added words, authorizes posting the immutable stored draft. The normal keep-list answer protection applies. Replies, closed questions and role-recorded answers send nothing. Yard reports the posted link, manual fallback or uncertain-outcome warning in the same thread; the result starts the asking role. A pending approval and send-intent/completion fences appear as service-only thread events. A draft with an uncertain outcome is never retried automatically.
+
 | Endpoint | Body | Effect |
 |---|---|---|
 | `POST /api/topics/{id}/reply` | `{"text": "..."}` | Writes a `post` from `owner` in the thread of post `{id}`. The app sends it without a confirm sheet; an answer asks first. With `signed_writes` off, a reply of only yes or no also answers the open keep-list question it replies to, in the same transaction (identities.md section 4); `text` then says so. Takes optional `model` and `effort` (Model picks). Replies `{"ok": true, "text": ..., "post": <id>}` |
