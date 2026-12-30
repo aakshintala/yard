@@ -89,7 +89,7 @@ pub(super) fn show(topic: Option<&str>) -> Result<Output, CliError> {
     };
     let examples = match topic {
         "question" => {
-            "`yard post --from <role> --to owner --kind question --text '<JSON>' [--card <file>]`\n`yard card check <file>`"
+            "`yard post --from <role> --to owner --kind question --text '<JSON>' [--card <file>]`\n`yard card check <file>`\nFor an outside GitHub issue or comment, use `yard outside ask`; yard posts the unchanged draft once on the owner's Post it approval, or supplies a manual fallback when the optional key is absent or rejected."
         }
         "decision" => {
             "`yard post --from <role> --to <role> --kind decision --ticket <id> --text <text> [--major]`\n`yard post --from <role> --to <role> --kind decision --reach repo --repo <owner/name> --doc <path> --text <text>`"

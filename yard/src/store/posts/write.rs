@@ -6,6 +6,20 @@ use super::*;
 const NOTICE_SENT: &str = "notice.sent";
 
 impl Store {
+    /// A hold clear must not be undone by a refused notice. Keep a failed
+    /// notice's partial writes out of the caller's transaction.
+    pub(crate) fn hold_clear_notice(&self, new: &NewPost) -> Result<(), StoreError> {
+        self.conn.execute_batch("SAVEPOINT hold_clear_notice")?;
+        if let Err(error) = self.new_post(new) {
+            self.conn
+                .execute_batch("ROLLBACK TO hold_clear_notice; RELEASE hold_clear_notice")?;
+            eprintln!("yardd: hold clear notice was not sent: {error}");
+        } else {
+            self.conn.execute_batch("RELEASE hold_clear_notice")?;
+        }
+        Ok(())
+    }
+
     /// Write `body` as an alert from `yardd` to `owner` unless an earlier
     /// one's body holds `key`, so a condition alerts once across restarts.
     /// Returns whether it wrote.

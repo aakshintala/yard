@@ -179,6 +179,166 @@ fn deploying_claim_then_succeeds_or_ends_at_cap() {
 }
 
 #[test]
+fn a_long_unanswered_outage_across_calls_is_a_host_fault() {
+    let dir = crate::testing::TempDir::new("slot", "outage-across-calls");
+    let waits = dir.join("slot-waits");
+    let base = Instant::now();
+    let call = || {
+        let mut ask = |_: Command, _: String, _: Option<Duration>| Err(down());
+        run_with_exe_state(
+            "job",
+            &["true".into()],
+            1,
+            None,
+            &mut ask,
+            &|| base + Duration::from_secs(1),
+            &|_, _| {},
+            None,
+            Path::new("unused"),
+            Some(&waits),
+            Duration::from_secs(1800),
+        )
+    };
+    // Each invocation has its own deadline; the first records the outage.
+    // The injected clock advances from start to the first answer.
+    let ticks = std::cell::Cell::new(0);
+    let mut ask = |_: Command, _: String, _: Option<Duration>| Err(down());
+    let first = run_with_exe_state(
+        "job",
+        &["true".into()],
+        1,
+        None,
+        &mut ask,
+        &|| {
+            let n = ticks.get();
+            ticks.set(n + 1);
+            base + Duration::from_secs(u64::from(n > 0))
+        },
+        &|_, _| {},
+        None,
+        Path::new("unused"),
+        Some(&waits),
+        Duration::from_secs(1800),
+    )
+    .unwrap();
+    assert_eq!(first.code, 75);
+    // Simulate the passage of the documented bound without a 30-minute test.
+    std::fs::write(
+        dir.join("slot-yardd-outage"),
+        wall_ms().saturating_sub(1_800_000).to_string(),
+    )
+    .unwrap();
+    let error = call().unwrap_err();
+    assert_eq!(error.code(), 3);
+    assert!(
+        error
+            .to_string()
+            .contains("yardd is unreachable for 1800 s; host fault")
+    );
+}
+
+#[test]
+fn a_recovered_full_host_answers_even_when_the_outage_bound_is_near_or_past() {
+    for age in [1_790_000, 1_801_000] {
+        let dir = crate::testing::TempDir::new("slot", "outage-full-host");
+        let waits = dir.join("slot-waits");
+        let outage_file = dir.join("slot-yardd-outage");
+        std::fs::write(&outage_file, wall_ms().saturating_sub(age).to_string()).unwrap();
+        let base = Instant::now();
+        let elapsed = std::cell::Cell::new(Duration::ZERO);
+        let mut ask = |command: Command, _: String, within: Option<Duration>| {
+            if matches!(
+                command,
+                Command::Build(BuildCommand::Slot {
+                    command: SlotCommand::Waited { .. }
+                })
+            ) {
+                return Ok(Output {
+                    value: serde_json::json!({}),
+                    text: String::new(),
+                    code: 0,
+                    raw: false,
+                    notes: Vec::new(),
+                });
+            }
+            // A healthy full host answers its take after its 30-second long poll.
+            elapsed.set(Duration::from_secs(540));
+            if within.is_some_and(|within| within <= Duration::from_secs(30)) {
+                return Err(CliError::TimedOut("take timed out".into()));
+            }
+            Ok(Output {
+                value: serde_json::json!({"held":"full", "why":"slots are full"}),
+                text: String::new(),
+                code: 0,
+                raw: false,
+                notes: Vec::new(),
+            })
+        };
+        let result = run_with_exe_state(
+            "job",
+            &["true".into()],
+            540,
+            None,
+            &mut ask,
+            &|| base + elapsed.get(),
+            &|_, _| {},
+            None,
+            Path::new("unused"),
+            Some(&waits),
+            Duration::from_secs(1800),
+        )
+        .unwrap();
+        assert_eq!(result.code, 75);
+        assert_eq!(result.value["held"], "full");
+        assert!(!outage_file.exists());
+    }
+}
+
+#[test]
+fn a_short_outage_then_grant_runs_the_command() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = crate::testing::TempDir::new("slot", "outage-grant");
+    let waits = dir.join("slot-waits");
+    let guard = dir.join("guard");
+    let marker = dir.join("ran");
+    std::fs::write(&guard, "#!/bin/sh\nshift 5\nexec \"$@\"\n").unwrap();
+    std::fs::set_permissions(&guard, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let base = Instant::now();
+    let mut asks = 0;
+    let mut ask = |_: Command, _: String, _: Option<Duration>| {
+        asks += 1;
+        if asks == 1 {
+            Err(down())
+        } else {
+            Ok(Output {
+                value: serde_json::json!({"key":"slot-key", "slot":1}),
+                text: String::new(),
+                code: 0,
+                raw: false,
+                notes: Vec::new(),
+            })
+        }
+    };
+    let result = run_with_exe_state(
+        "job",
+        &["touch".into(), marker.to_string_lossy().into_owned()],
+        1,
+        None,
+        &mut ask,
+        &|| base + NEARLY,
+        &|_, _| {},
+        None,
+        &guard,
+        Some(&waits),
+        Duration::from_secs(1800),
+    )
+    .unwrap();
+    assert_eq!(result.code, 0);
+    assert!(marker.exists());
+    assert!(!dir.join("slot-yardd-outage").exists());
+}
+
+#[test]
 fn an_unreachable_yardd_at_the_cap_exits_75() {
     let (result, asks) = run_capped(|ask| match ask {
         1 => (NEARLY, down()),

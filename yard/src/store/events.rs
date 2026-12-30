@@ -24,6 +24,8 @@ pub(super) struct Histories {
     tickets: HashMap<TicketId, (Arc<Vec<EventRow>>, usize)>,
     /// The tickets whose history did not fit.
     too_large: HashSet<TicketId>,
+    /// A console write's one ticket, cached only until that write returns.
+    write_ticket: Option<TicketId>,
 }
 
 impl Store {
@@ -74,6 +76,30 @@ impl Store {
     /// append-only, so each read asks for the events past the last one kept.
     pub(crate) fn keep_histories(&self) {
         *self.histories.borrow_mut() = Some(Histories::default());
+    }
+
+    /// Cache one ticket's history for the duration of a console write. The
+    /// caller owns the transaction; discarding the cache before it ends keeps
+    /// uncommitted events from surviving a rollback.
+    pub(crate) fn with_write_history<T>(&self, ticket: TicketId, f: impl FnOnce() -> T) -> T {
+        struct Restore<'a> {
+            cell: &'a std::cell::RefCell<Option<Histories>>,
+            previous: Option<Histories>,
+        }
+        impl Drop for Restore<'_> {
+            fn drop(&mut self) {
+                *self.cell.borrow_mut() = self.previous.take();
+            }
+        }
+        let previous = self.histories.replace(Some(Histories {
+            write_ticket: Some(ticket),
+            ..Histories::default()
+        }));
+        let _restore = Restore {
+            cell: &self.histories,
+            previous,
+        };
+        f()
     }
 
     /// Drop the kept histories. Returns how many tickets' histories did not
@@ -325,8 +351,11 @@ impl Store {
         // The kept copy goes first, so extending it copies nothing unless a
         // reader still holds it.
         let held = histories.tickets.remove(&ticket);
-        // What a transaction reads may be rolled back, so it is not kept.
-        if !self.conn.is_autocommit() {
+        // Ordinary pass histories cannot retain uncommitted data. A write's
+        // private cache is discarded before its transaction can finish.
+        if histories.write_ticket.is_some_and(|id| id != ticket)
+            || (!self.conn.is_autocommit() && histories.write_ticket != Some(ticket))
+        {
             if let Some(held) = held {
                 histories.tickets.insert(ticket, held);
             }
@@ -337,7 +366,9 @@ impl Store {
         histories.bytes -= kept_bytes;
         Arc::make_mut(&mut events).extend(new);
         let bytes = kept_bytes + bytes;
-        if histories.bytes + bytes <= PASS_HISTORY_LIMIT_BYTES {
+        if histories.write_ticket == Some(ticket)
+            || histories.bytes + bytes <= PASS_HISTORY_LIMIT_BYTES
+        {
             histories.bytes += bytes;
             histories.tickets.insert(ticket, (events.clone(), bytes));
         } else {
@@ -552,6 +583,40 @@ impl Store {
             .collect()
     }
 
+    /// Owner ticket field changes and close requests, selected by the Activity index.
+    pub(crate) fn owner_ticket_changes_since(
+        &self,
+        since: Timestamp,
+    ) -> Result<Vec<EventRow>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT seq, ticket_id, name, payload, at FROM events INDEXED BY owner_ticket_changes_at \
+             WHERE name IN ('ticket.owner_change', 'ticket.priority', 'ticket.merge_hold', 'close.requested') \
+             AND json_extract(payload, '$.by') = 'owner' AND at >= ?1 ORDER BY seq",
+        )?;
+        let rows = statement
+            .query_map([since.0], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    TicketId(row.get(1)?),
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    Timestamp(row.get(4)?),
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        rows.into_iter()
+            .map(|(seq, ticket, name, payload, at)| {
+                Ok(EventRow {
+                    seq,
+                    ticket,
+                    name,
+                    payload: serde_json::from_str(&payload)?,
+                    at,
+                })
+            })
+            .collect()
+    }
+
     /// Owner ticket edits since `since`, selected by the partial Activity index.
     pub(crate) fn owner_ticket_edits_since(
         &self,
@@ -671,6 +736,39 @@ mod tests {
 
     use super::*;
     use crate::store::testing::{store, ticket};
+
+    #[test]
+    fn owner_ticket_changes_exclude_other_actors_and_old_events() {
+        let (store, clock) = store();
+        let id = ticket(&store, "one", &[]).id;
+        store
+            .append_event(id, "close.requested", &json!({"by":"owner"}))
+            .unwrap();
+        clock.advance(Duration::from_millis(1));
+        let mut expected = Vec::new();
+        for name in [
+            "ticket.owner_change",
+            "ticket.priority",
+            "ticket.merge_hold",
+            "close.requested",
+        ] {
+            store
+                .append_event(id, name, &json!({"by":"flywheel"}))
+                .unwrap();
+            expected.push(
+                store
+                    .append_event(id, name, &json!({"by":"owner"}))
+                    .unwrap(),
+            );
+        }
+        store
+            .append_event(id, "other", &json!({"by":"owner"}))
+            .unwrap();
+        assert_eq!(
+            store.owner_ticket_changes_since(Timestamp(1_001)).unwrap(),
+            expected
+        );
+    }
 
     #[test]
     fn named_events_keep_record_order_and_exclude_other_names_and_older_rows() {
@@ -829,6 +927,25 @@ mod tests {
             .collect();
         assert_eq!(names.last().unwrap(), "kept");
         assert!(!names.contains(&"rolled.back".to_string()));
+        store.drop_histories();
+    }
+
+    #[test]
+    fn write_history_does_not_keep_rolled_back_events() {
+        let (store, _) = store();
+        let id = ticket(&store, "one", &[]).id;
+        store.append_event(id, "kept", &json!({})).unwrap();
+        store.keep_histories();
+        let before = store.history(id).unwrap();
+        let tx = store.transaction().unwrap();
+        store.with_write_history(id, || {
+            let first = store.history(id).unwrap();
+            assert!(Arc::ptr_eq(&first, &store.history(id).unwrap()));
+            store.append_event(id, "rolled.back", &json!({})).unwrap();
+            assert_eq!(store.history(id).unwrap().len(), first.len() + 1);
+        });
+        drop(tx);
+        assert_eq!(store.history(id).unwrap().as_ref(), before.as_ref());
         store.drop_histories();
     }
 

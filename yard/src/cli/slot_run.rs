@@ -160,6 +160,9 @@ pub(crate) fn run(
     )
 }
 
+/// How long a job waits for an unanswered yardd across slot-run calls.
+const UNREACHABLE_LIMIT: Duration = Duration::from_secs(30 * 60);
+
 /// How long past the cap a take may go unanswered before `yard slot run`
 /// stops waiting on yardd for it.
 const ANSWER_GRACE: Duration = Duration::from_millis(300);
@@ -216,6 +219,41 @@ fn run_with_exe(
     waiting: Option<Wait>,
     exe: &Path,
 ) -> Result<Output, CliError> {
+    // Tests must not read or change the invoking job's outage record.
+    #[cfg(test)]
+    let state_dir: Option<PathBuf> = None;
+    #[cfg(not(test))]
+    let state_dir = slot_waits_dir();
+    run_with_exe_state(
+        job,
+        command,
+        max_wait,
+        config,
+        ask,
+        now,
+        give_back,
+        waiting,
+        exe,
+        state_dir.as_deref(),
+        UNREACHABLE_LIMIT,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_with_exe_state(
+    job: &str,
+    command: &[String],
+    max_wait: u64,
+    config: Option<&Path>,
+    ask: &mut dyn FnMut(Command, String, Option<Duration>) -> Result<Output, CliError>,
+    now: &dyn Fn() -> Instant,
+    give_back: &dyn Fn(&str, &Path),
+    waiting: Option<Wait>,
+    exe: &Path,
+    state_dir: Option<&Path>,
+    outage_limit: Duration,
+) -> Result<Output, CliError> {
+    let mut outage = outage::Outage::new(state_dir, outage_limit);
     // A cap too long for the clock to add is no cap.
     let deadline = (max_wait > 0)
         .then(|| now().checked_add(Duration::from_secs(max_wait)))
@@ -286,30 +324,43 @@ fn run_with_exe(
         // The ask itself is bounded: yardd that accepts it and never answers
         // does not hold the caller past the cap. A slot yardd gave meanwhile
         // is never claimed, and goes back at its claim deadline.
-        let within = left().map(|left| left + ANSWER_GRACE);
-        let answer = match ask(take, String::new(), within) {
-            Ok(output) => output.value,
+        // Give yardd its whole long poll plus grace even when an earlier
+        // outage is near or past its bound: an answering full host is healthy.
+        let within = Some(
+            left().map_or(crate::service::slot::TAKE_WAIT + ANSWER_GRACE, |left| {
+                left + ANSWER_GRACE
+            }),
+        );
+        let first_ask_ms = wall_ms();
+        let response = ask(take, String::new(), within);
+        if !matches!(
+            response,
             Err(CliError::Unreachable(_) | CliError::TimedOut(_))
-                if left() == Some(Duration::ZERO) =>
-            {
-                let why = "yardd did not answer in time";
-                eprintln!("{}", no_slot_line(max_wait, why));
-                return Ok(no_slot("yardd"));
-            }
-            // No answer of yardd's, as when it restarts: taken again. A slot
-            // granted in an answer that was lost is never claimed, and goes
-            // back at its claim deadline.
-            Err(CliError::Unreachable(why)) => {
+        ) {
+            outage.clear()?;
+        }
+        let answer = match response {
+            Err(CliError::Unreachable(why) | CliError::TimedOut(why)) => {
+                if outage.observe(first_ask_ms)? {
+                    return Err(CliError::WaitUnreachable(format!(
+                        "yardd is unreachable for {} s; host fault: {why}",
+                        outage_limit.as_secs()
+                    )));
+                }
+                if left() == Some(Duration::ZERO) {
+                    eprintln!("{}", no_slot_line(max_wait, "yardd did not answer in time"));
+                    return Ok(no_slot("yardd"));
+                }
                 if said.as_ref() != Some(&why) {
                     eprintln!("yard: waiting for yardd to answer: {why}");
                     said = Some(why);
                 }
-                // Never past the cap: the next ask is the one that ends it.
                 std::thread::sleep(
                     left().map_or(UNREACHABLE_PAUSE, |left| UNREACHABLE_PAUSE.min(left)),
                 );
                 continue;
             }
+            Ok(output) => output.value,
             Err(CliError::Deploying(why)) => {
                 if left() == Some(Duration::ZERO) {
                     eprintln!("{}", no_slot_line(max_wait, &why));
@@ -430,7 +481,7 @@ fn run_with_exe(
         });
     guard.env_remove("YARD_SLOT_EXECUTABLE_FD");
     #[cfg(target_os = "macos")]
-    guard.env(STAGED_EXECUTABLE_ENV, &exe);
+    guard.env(STAGED_EXECUTABLE_ENV, exe);
     // SAFETY: setsid, dup2 and fcntl take plain integers and are
     // async-signal-safe.
     unsafe {
@@ -827,6 +878,7 @@ use freer::{FREER_AGE, free_slot, freer_of, permanent_free_error, record_freer_e
 use freer::{free_or_hand_off, freer_args, freer_retry, peak_args};
 
 mod bound;
+mod outage;
 pub(super) use bound::run as run_bounded;
 mod copy;
 #[cfg(test)]

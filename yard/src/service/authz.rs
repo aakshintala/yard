@@ -232,7 +232,7 @@ pub(crate) fn authorize(
                 _ => refuse("return a ticket: only a role or admin may"),
             },
             TicketCommand::Close(TicketCloseArgs { ticket, .. }) => match who {
-                Admin => Ok(()),
+                Owner | Admin => Ok(()),
                 _ if role => Ok(()),
                 Worker(host) => {
                     let after_merge =
@@ -291,7 +291,7 @@ pub(crate) fn authorize(
             },
             // Labels and milestone are ticket attributes, set as a tier is.
             TicketCommand::Label(_) | TicketCommand::Milestone(_) => match who {
-                Admin => Ok(()),
+                Owner | Admin => Ok(()),
                 _ if role => Ok(()),
                 _ => refuse("set a ticket's labels or milestone"),
             },
@@ -312,7 +312,7 @@ pub(crate) fn authorize(
             // move.md section 3: a role can set a hold on any ticket that is
             // not running; switchyard is a role.
             TicketCommand::Hold(crate::cli::HoldArgs { .. }) => match who {
-                Admin => Ok(()),
+                Owner | Admin => Ok(()),
                 _ if role => Ok(()),
                 _ => refuse("set a ticket's holds"),
             },
