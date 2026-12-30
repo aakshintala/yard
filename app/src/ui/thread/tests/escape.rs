@@ -29,7 +29,10 @@ fn closes_first(rt: &mut Runtime<State>, surface: &str) {
     assert!(!has(rt, surface), "Escape closes {surface}");
     assert!(has(rt, "thread-bar"), "the thread stays after {surface}");
     escape(rt);
-    assert!(!has(rt, "thread-bar"), "the next Escape closes the thread after {surface}");
+    assert!(
+        !has(rt, "thread-bar"),
+        "the next Escape closes the thread after {surface}"
+    );
 }
 
 #[test]

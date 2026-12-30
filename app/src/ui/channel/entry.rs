@@ -185,6 +185,7 @@ fn toggle_whole(id: u64) -> impl Fn(&mut State, &mut Tx) + 'static {
             // Holding the entry across the close lets a list left at its foot follow it again.
             tx.keep_on_screen(format!("entry-{id}"));
             tx.focus_when_shown(format!("more-{id}"), true);
+            tx.scroll_into_view(format!("more-{id}"));
             return;
         }
         c.whole.insert(id, None);
@@ -327,7 +328,16 @@ pub(super) fn entry_with(
             };
             // A cut excerpt's tick follows its "…", above any image.
             let below = image && !r.root_more;
-            super::direct::markdown_text(&excerpt, None, tick.as_ref(), below, at, r.root_more, nav, k)
+            super::direct::markdown_text(
+                &excerpt,
+                None,
+                tick.as_ref(),
+                below,
+                at,
+                r.root_more,
+                nav,
+                k,
+            )
         }
     });
     // A tick with no word to follow is the entry's lowest part, under its files; after a cut
@@ -481,7 +491,8 @@ mod tests {
     fn owners_channel_root_shows_sent_tick() {
         let fake = Arc::new(Fake::console());
         let mut row: Value = serde_json::from_str::<Value>(crate::fixtures::topics::THREADS)
-            .unwrap()["topics"][0].clone();
+            .unwrap()["topics"][0]
+            .clone();
         row["id"] = 500.into();
         row["from"] = "owner".into();
         row["root_text"] = "A short owner post".into();
@@ -492,10 +503,16 @@ mod tests {
         let body = json!({ "topics": [row] }).to_string();
         fake.serve(EVAL, crate::fixtures::topics::page(&body, "work=eval"));
         let rt = opened(&fake, PHONE, "channel-eval");
-        assert!(element(&rt, "entry-500").is_some(), "the owner post is displayed");
-        assert!(crate::ui_tests::on_screen(&rt).iter().any(|e|
-            e.accessible_name.as_deref() == Some("Sent")),
-            "the displayed owner root must carry a tick labelled Sent");
+        assert!(
+            element(&rt, "entry-500").is_some(),
+            "the owner post is displayed"
+        );
+        assert!(
+            crate::ui_tests::on_screen(&rt)
+                .iter()
+                .any(|e| e.accessible_name.as_deref() == Some("Sent")),
+            "the displayed owner root must carry a tick labelled Sent"
+        );
     }
 
     type Change<'a> = &'a dyn Fn(&mut Value);
@@ -506,10 +523,11 @@ mod tests {
         let rows: Vec<Value> = rows
             .iter()
             .map(|(id, change)| {
-                let mut row: Value =
-                    serde_json::from_str::<Value>(crate::fixtures::topics::THREADS).unwrap()
-                        ["topics"][0]
-                        .clone();
+                let mut row: Value = serde_json::from_str::<Value>(
+                    crate::fixtures::topics::THREADS,
+                )
+                .unwrap()["topics"][0]
+                    .clone();
                 row["id"] = (*id).into();
                 row["from"] = "owner".into();
                 row["root_text"] = "A short owner post".into();
@@ -541,7 +559,10 @@ mod tests {
     fn ink(rt: &mut Runtime<State>, key: &str) -> String {
         let drawing = crate::ui_tests::drawing(rt);
         let at = format!("{key} ");
-        let line = drawing.lines().find(|l| l.starts_with(&at)).unwrap_or_default();
+        let line = drawing
+            .lines()
+            .find(|l| l.starts_with(&at))
+            .unwrap_or_default();
         let ink = line.split_whitespace().find(|w| w.starts_with("ink="));
         ink.unwrap_or_else(|| panic!("no ink for {key} in {drawing}"))
             .to_owned()
@@ -648,7 +669,11 @@ mod tests {
             thread["posts"][0]["text"] = "The start\n\nand a second paragraph".into();
             fake.serve("/api/topics/801", thread.to_string());
             let mut rt = opened(&fake, PHONE, "channel-eval");
-            assert!(texts(&rt).iter().any(|w| w.starts_with("The…")), "{:?}", texts(&rt));
+            assert!(
+                texts(&rt).iter().any(|w| w.starts_with("The…")),
+                "{:?}",
+                texts(&rt)
+            );
             assert!(inside(&rt, "tick-801", "body-801"));
             // How far down its body the tick stands.
             let down = |rt: &Runtime<State>| {
@@ -1202,14 +1227,17 @@ mod tests {
         });
         rt.frame(1.0 / 60.0);
         let after = element(&rt, "entry-500").unwrap().rect[1];
-        assert!((top - after).abs() <= 1.0, "entry top moved from {top} to {after}");
+        assert!(
+            (top - after).abs() <= 1.0,
+            "entry top moved from {top} to {after}"
+        );
     }
 
     /// The channel's page of `count` threads, ids 500 up, with `cut`'s root cut short.
     fn page_of(count: u64, cut: u64) -> String {
-        let row: Value = serde_json::from_str::<Value>(crate::fixtures::topics::THREADS)
-            .unwrap()["topics"][0]
-            .clone();
+        let row: Value =
+            serde_json::from_str::<Value>(crate::fixtures::topics::THREADS).unwrap()["topics"][0]
+                .clone();
         let rows: Vec<Value> = (500..500 + count)
             .map(|id| {
                 let mut row = row.clone();
@@ -1270,7 +1298,10 @@ mod tests {
             rt.pointer_down(x + w / 2.0, y + h / 2.0);
             rt.pointer_up(x + w / 2.0, y + h / 2.0);
             rt.frame(1.0 / 60.0);
-            assert!((top_of(&rt, cut) - top).abs() <= 1.0, "moved on the press: {case}");
+            assert!(
+                (top_of(&rt, cut) - top).abs() <= 1.0,
+                "moved on the press: {case}"
+            );
             // A scroll before the text lands wins.
             if up {
                 scroll(&mut rt, 30.0);
@@ -1282,7 +1313,10 @@ mod tests {
                     matches!(s, Screen::Channel(c) if c.whole.values().any(Option::is_some))
                 })
             });
-            assert!((top_of(&rt, cut) - top).abs() <= 1.0, "moved on landing: {case}");
+            assert!(
+                (top_of(&rt, cut) - top).abs() <= 1.0,
+                "moved on landing: {case}"
+            );
 
             // A new post does not move the list.
             let top = top_of(&rt, cut);
@@ -1299,7 +1333,10 @@ mod tests {
                 rt.frame(1.0 / 60.0);
             };
             arrive(&mut rt, 31);
-            assert!((top_of(&rt, cut) - top).abs() <= 1.0, "followed a new post: {case}");
+            assert!(
+                (top_of(&rt, cut) - top).abs() <= 1.0,
+                "followed a new post: {case}"
+            );
 
             // Back at the foot, the next one is followed.
             scroll(&mut rt, -1.0e6);
@@ -1350,6 +1387,34 @@ mod tests {
             let max = rt.scroll_max_f64("channel-list").unwrap().1;
             assert!((max - at).abs() <= 1.0, "{size:?}: left {at} of {max}");
         }
+    }
+
+    #[test]
+    fn closing_a_long_channel_entry_returns_show_more_to_view() {
+        let fake = Arc::new(Fake::console());
+        fake.serve(EVAL, page_of(30, 527));
+        let mut thread: Value = serde_json::from_str(crate::fixtures::thread::THREADS[0].1).unwrap();
+        thread["id"] = 527.into();
+        thread["posts"][0]["text"] = "A paragraph.\n\n".repeat(250).into();
+        fake.serve("/api/topics/527", thread.to_string());
+        let mut rt = opened(&fake, PHONE, "channel-eval");
+        for _ in 0..30 {
+            if element(&rt, "more-527").is_some_and(|e| e.visible[3] > 0.0) { break; }
+            rt.wheel(PHONE.0 - 100.0, 400.0, 100.0);
+            for _ in 0..10 { rt.frame(1.0 / 60.0); }
+        }
+        rt.click("more-527");
+        until(&mut rt, |st| st.screens.iter().any(|(_, s)| matches!(s, Screen::Channel(c) if c.whole.get(&527).is_some_and(Option::is_some))));
+        rt.update(|_, tx| tx.scroll_into_view("more-527"));
+        for _ in 0..60 { rt.frame(1.0 / 60.0); }
+        let [x, y, w, h] = element(&rt, "more-527").unwrap().visible;
+        rt.pointer_move(x + w / 2.0, y + h / 2.0);
+        rt.pointer_down(x + w / 2.0, y + h / 2.0);
+        rt.pointer_up(x + w / 2.0, y + h / 2.0);
+        for _ in 0..60 { rt.frame(1.0 / 60.0); }
+        let button = element(&rt, "more-527").unwrap();
+        let list = element(&rt, "channel-list").unwrap();
+        assert!(button.rect[1] >= list.rect[1] - 1.0 && button.rect[1] + button.rect[3] <= list.rect[1] + list.rect[3] + 1.0, "Show more must be fully visible: {:?}", button.rect);
     }
 
     #[test]

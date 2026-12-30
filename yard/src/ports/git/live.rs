@@ -30,6 +30,7 @@ mod jobs;
 mod patch;
 mod plumbing;
 mod port;
+mod renumber;
 mod saves;
 mod strays;
 

@@ -22,6 +22,21 @@ fn disk() -> (TempDir, Store) {
 }
 
 #[test]
+fn empty_part_survives_filling_when_another_part_fails() {
+    let (_dir, store) = disk();
+    let page = parse(br#"{"v":1,"title":"Report","queries":{"q":"SELECT 1 AS n"},"parts":[{"type":"empty","title":"No runs","text":"Try later"},{"type":"bar_chart","id":"chart","from":{"query":"q","name":"missing","value":"n"}}]}"#).unwrap();
+    let filled = fill(&page, &store);
+    assert_eq!(filled["parts"][0]["title"], "No runs");
+    assert_eq!(filled["parts"][0]["text"], "Try later");
+    assert!(
+        filled["parts"][1]["error"]
+            .as_str()
+            .unwrap()
+            .contains("missing column")
+    );
+}
+
+#[test]
 fn guide_examples_check_and_spend_fills() {
     let guide = crate::briefs::PAGES_GUIDE;
     assert!(guide.len() <= 8192);

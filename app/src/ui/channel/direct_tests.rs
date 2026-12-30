@@ -467,9 +467,9 @@ fn arrives(rt: &mut Runtime<State>, fake: &Fake, posts: &[(u64, i64, &str, &str)
         tick(st);
     });
     until(rt, |st| {
-        st.screens.iter().any(
-            |(_, s)| matches!(s, Screen::Channel(c) if c.messages.iter().any(|p| p.id == 141)),
-        )
+        st.screens
+            .iter()
+            .any(|(_, s)| matches!(s, Screen::Channel(c) if c.messages.iter().any(|p| p.id == 141)))
     });
     rt.frame(1.0 / 60.0);
 }
@@ -1414,25 +1414,46 @@ fn entry_quote_restores_the_thread_before_changing_its_box() {
                 c.rows.iter_mut().find(|r| r.id == 80).unwrap().replies = replies;
                 st.put(&format!("draft:thread:{KEPT}:80"), "kept draft");
                 if editing {
-                    st.put(&format!("edit:thread:{KEPT}:80"), &json!({
-                        "post":80,"at":1,"original":"original","text":"unfinished edit",
-                        "files":false,"sent":null,"problem":null
-                    }));
+                    st.put(
+                        &format!("edit:thread:{KEPT}:80"),
+                        &json!({
+                            "post":80,"at":1,"original":"original","text":"unfinished edit",
+                            "files":false,"sent":null,"problem":null
+                        }),
+                    );
                 }
-                st.acts.selected = Some((At { thread: 80, post: 80, entry: true, root: true, direct: false }, "selected".into()));
+                st.acts.selected = Some((
+                    At {
+                        thread: 80,
+                        post: 80,
+                        entry: true,
+                        root: true,
+                        direct: false,
+                    },
+                    "selected".into(),
+                ));
                 post_actions::quote_selected(st, tx);
             });
             rt.frame(1.0 / 60.0);
             let (draft, quoting, active) = read(&mut rt, |st| {
-                let t = st.screens.iter().find_map(|(_, s)| match s {
-                    Screen::Thread(t) if t.id == 80 => Some(t), _ => None,
-                }).expect("entry's thread did not open");
+                let t = st
+                    .screens
+                    .iter()
+                    .find_map(|(_, s)| match s {
+                        Screen::Thread(t) if t.id == 80 => Some(t),
+                        _ => None,
+                    })
+                    .expect("entry's thread did not open");
                 (t.draft.text.clone(), t.quoting, t.editing())
             });
             if editing {
                 assert!(active);
                 assert_eq!(draft, "unfinished edit");
-                assert!(texts(&rt).iter().any(|s| s.contains("Finish or cancel your edit first")));
+                assert!(
+                    texts(&rt)
+                        .iter()
+                        .any(|s| s.contains("Finish or cancel your edit first"))
+                );
             } else {
                 assert_eq!(draft, "kept draft\n\n> selected\n\n");
                 assert_eq!(quoting, Some(80));
@@ -1467,18 +1488,33 @@ fn entry_quote_reuses_the_open_thread_and_ignores_a_missing_post() {
     rt.update(|st, tx| {
         let t = crate::ui::thread::find(st, 80).unwrap();
         t.draft.text = "live draft".into();
-        let at = At { thread: 80, post: 80, entry: true, root: true, direct: false };
+        let at = At {
+            thread: 80,
+            post: 80,
+            entry: true,
+            root: true,
+            direct: false,
+        };
         st.acts.selected = Some((at, "words".into()));
         post_actions::quote_selected(st, tx);
     });
     assert_eq!(thread_draft(&mut rt, 80), "live draft\n\n> words\n\n");
     rt.update(|st, tx| {
-        let at = At { thread: 999999, post: 999999, entry: true, root: true, direct: false };
+        let at = At {
+            thread: 999999,
+            post: 999999,
+            entry: true,
+            root: true,
+            direct: false,
+        };
         st.acts.selected = Some((at, "missing".into()));
         post_actions::quote_selected(st, tx);
     });
     assert_eq!(thread_draft(&mut rt, 80), "live draft\n\n> words\n\n");
-    assert!(!read(&mut rt, |st| st.screens.iter().any(|(_, s)| matches!(s, Screen::Thread(t) if t.id == 999999))));
+    assert!(!read(&mut rt, |st| st
+        .screens
+        .iter()
+        .any(|(_, s)| matches!(s, Screen::Thread(t) if t.id == 999999))));
 }
 
 /// Quoting a Direct message opens its thread instead of writing into the role's box.
@@ -1493,17 +1529,23 @@ fn quoting_a_direct_message_opens_its_thread() {
     tap(&mut rt, "menu-quote");
     frames(&mut rt, 2);
     assert!(
-        read(&mut rt, |st| st.screens.iter().any(|(_, s)| matches!(s, Screen::Thread(t) if t.id == 91))),
+        read(&mut rt, |st| st
+            .screens
+            .iter()
+            .any(|(_, s)| matches!(s, Screen::Thread(t) if t.id == 91))),
         "Quote did not open the message's thread"
     );
 }
 
 fn thread_draft(rt: &mut Runtime<State>, id: u64) -> String {
     read(rt, move |st| {
-        st.screens.iter().find_map(|(_, s)| match s {
-            Screen::Thread(t) if t.id == id => Some(t.draft.text.clone()),
-            _ => None,
-        }).expect("thread not open")
+        st.screens
+            .iter()
+            .find_map(|(_, s)| match s {
+                Screen::Thread(t) if t.id == id => Some(t.draft.text.clone()),
+                _ => None,
+            })
+            .expect("thread not open")
     })
 }
 
@@ -1524,7 +1566,10 @@ fn on_the_mac_quote_on_text_in_a_direct_message_goes_into_the_thread() {
     frames(&mut rt, 2);
     thread_on_top(&mut rt, 91);
     assert_eq!(box_text(&mut rt), "role draft");
-    assert_eq!(thread_draft(&mut rt, 91), "> About two hours. The ticket is ready and ninth in line.\n\n");
+    assert_eq!(
+        thread_draft(&mut rt, 91),
+        "> About two hours. The ticket is ready and ninth in line.\n\n"
+    );
     send_reply(&mut rt, false);
     let sent = wrote(&mut rt, &fake, "/api/topics/91/reply");
     assert_eq!(sent["reply_to"], 91);

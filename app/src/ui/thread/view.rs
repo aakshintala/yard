@@ -152,10 +152,14 @@ fn body(t: &Thread, p: &Post, k: &Kit) -> (El, bool) {
         _ => doc,
     };
     let tick = tick::Tick::of(tick::On::Thread(t.id), p);
-    let (markdown, ticked) =
-        tick::drawn(shown, tick.as_ref(), image::has_tile(&p.files), doc, k, |shown| {
-            links::drawn(shown).highlights(marks(t, p, shown))
-        });
+    let (markdown, ticked) = tick::drawn(
+        shown,
+        tick.as_ref(),
+        image::has_tile(&p.files),
+        doc,
+        k,
+        |shown| links::drawn(shown).highlights(marks(t, p, shown)),
+    );
     let mut out = col().w_full().min_w(0.0).gap(4.0).child(
         el().key(format!("body-{}", p.id))
             .w_full()
@@ -219,12 +223,18 @@ fn body(t: &Thread, p: &Post, k: &Kit) -> (El, bool) {
 /// The tick on a folded question card, in place of the plain check: the owner's answer's tick,
 /// the same bare check as under a post (`tick.rs`).
 pub(in crate::ui) fn tick_mark(t: &Thread, p: &Post, k: &Kit) -> El {
-    tick::Tick::new(tick::On::Thread(t.id), p.id, &p.picked_up, p.picked_up_by_all).glyph(k)
+    tick::Tick::new(
+        tick::On::Thread(t.id),
+        p.id,
+        &p.picked_up,
+        p.picked_up_by_all,
+    )
+    .glyph(k)
 }
 
-/// One post: the writer's mark, name and time over the text, or the text alone when it follows
-/// the same writer within five minutes.
-fn post(t: &Thread, p: &Post, grouped: bool, k: &Kit, phone: bool) -> El {
+/// One post: the writer's mark, name and time over the text. `first` is true for the first post
+/// under a day line, which keeps the smaller space above its header.
+fn post(t: &Thread, p: &Post, first: bool, k: &Kit, phone: bool) -> El {
     if p.kind == "event" {
         return conversation::event(p, k);
     }
@@ -260,7 +270,7 @@ fn post(t: &Thread, p: &Post, grouped: bool, k: &Kit, phone: bool) -> El {
         _ => None,
     };
     let label = match &recipients { Some(words) => format!("{label}, {words}"), None => label };
-    let row = conversation::post(p, t.nav.as_ref(), grouped, extra, recipients, said, k);
+    let row = conversation::post(p, t.nav.as_ref(), first, extra, recipients, said, k);
     let row = post_link::dress(t, p.id, row, k);
     post_actions::wrap(at, label, row, k)
 }
@@ -276,25 +286,33 @@ pub(in crate::ui) fn at(t: &Thread, p: &Post) -> post_actions::At {
     }
 }
 
-/// The posts of `shown` that `keep` takes, with a line for each day and runs of one writer
-/// grouped. `above` is the time of the post drawn before these, and is left at the last one's.
+/// The posts of `shown` that `keep` takes, with a line for each day. Every post has its own
+/// header. `above` is the time of the post drawn before these, and is left at the last one's;
+/// `headed` is the day of the last post drawn with a header, and is left at that one's. Parts
+/// drawn one after another share both.
 pub(super) fn posts(
     t: &Thread,
     shown: &[Post],
     keep: impl Fn(&Post) -> bool,
     above: &mut Option<i64>,
+    headed: &mut Option<i64>,
     k: &Kit,
     phone: bool,
 ) -> El {
     let mut out = col().w_full().gap(2.0);
-    let mut last: Option<&Post> = None;
     // An answer that chose an option shows on its question's card, not as a post.
     let folded = match &t.read {
         Read::Ready(thread) => cards::folded(thread, shown),
         _ => HashSet::new(),
     };
+    // An event has no header, so it does not make the next post's header the day's first: that
+    // post keeps the smaller space.
     for p in shown.iter().filter(|p| keep(p) && !folded.contains(&p.id)) {
         let new_day = above.replace(p.at).is_none_or(|at| day(at) != day(p.at));
+        let first = *headed != Some(day(p.at));
+        if p.kind != "event" {
+            *headed = Some(day(p.at));
+        }
         if new_day {
             out = out.child(
                 row()
@@ -313,16 +331,7 @@ pub(super) fn posts(
                     .child(el().grow(1.0).h(1.0).fill(k.c.border_muted).a11y_hidden()),
             );
         }
-        let grouped = !new_day
-            && p.kind != "event"
-            // A post that names its model keeps its header.
-            && model_pick::written_by(p, t.nav.as_ref()).is_none()
-            && p.for_names.is_empty() && p.fyi.is_empty()
-            && last.is_some_and(|l| {
-                l.kind != "event" && l.sender == p.sender && l.model == p.model && p.at - l.at <= GROUP_MS
-            });
-        out = out.child(post(t, p, grouped, k, phone));
-        last = Some(p);
+        out = out.child(post(t, p, first, k, phone));
     }
     out
 }
@@ -506,7 +515,11 @@ fn reply(t: &Thread, k: &Kit, device: &Device) -> El {
     if device.phone {
         let mut parts = super::super::phone_box::reply(t, field, chips, ready);
         parts.picker = picker(t, device, k);
-        return out.child(conversation::box_view(conversation::BoxParts::Phone(parts), device, k));
+        return out.child(conversation::box_view(
+            conversation::BoxParts::Phone(parts),
+            device,
+            k,
+        ));
     }
     out = out.children(chips);
     let press = move |st: &mut State| send(st, id);
@@ -531,7 +544,11 @@ fn reply(t: &Thread, k: &Kit, device: &Device) -> El {
         attach: !editing,
         picker: picker(t, device, k),
     };
-    out.child(conversation::box_view(conversation::BoxParts::Mac(parts), device, k))
+    out.child(conversation::box_view(
+        conversation::BoxParts::Mac(parts),
+        device,
+        k,
+    ))
 }
 
 pub(crate) fn view(t: &Thread, k: &Kit, back: bool, device: &Device) -> El {
@@ -568,7 +585,7 @@ pub(crate) fn view(t: &Thread, k: &Kit, back: bool, device: &Device) -> El {
             let shown = window(t, &thread.posts);
             let drawn = match &thread.standup {
                 Some(s) => standup::view(t, thread, s, shown, k, device.phone),
-                None => posts(t, shown, |_| true, &mut None, k, device.phone),
+                None => posts(t, shown, |_| true, &mut None, &mut None, k, device.phone),
             };
             content
                 .child(drawn)

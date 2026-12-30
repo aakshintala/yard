@@ -72,11 +72,22 @@ pub(super) fn unread_heading(through: Option<Through>, d: &Dismissing, mac: bool
 
 pub(in crate::ui) fn recent_control(through: Option<Through>, d: &Dismissing, k: &Kit) -> El {
     let Some(through) = through else { return el() };
-    col().child(crate::ui::wrapping("Mark all read".into(), k, |b| {
-        b.variant(ButtonVariant::Ghost).disabled(d.writes.reading_all)
-            .on_press(move |st: &mut State| read_all(st, through))
-    }).min_h(44.0).key("recent-mark-all-read"))
-    .children(d.writes.read_all_line.as_ref().map(|line| text(line.clone()).font(k.ty.small).color(k.c.danger.fg).wrap()))
+    col()
+        .child(
+            crate::ui::wrapping("Mark all read".into(), k, |b| {
+                b.variant(ButtonVariant::Ghost)
+                    .disabled(d.writes.reading_all)
+                    .on_press(move |st: &mut State| read_all(st, through))
+            })
+            .min_h(44.0)
+            .key("recent-mark-all-read"),
+        )
+        .children(d.writes.read_all_line.as_ref().map(|line| {
+            text(line.clone())
+                .font(k.ty.small)
+                .color(k.c.danger.fg)
+                .wrap()
+        }))
 }
 
 /// Sends the write, unless one is out. It and its answer are `State`'s, as a dismissal's are.

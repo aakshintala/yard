@@ -68,7 +68,11 @@ fn send_as(st: &mut State, id: u64, send: Sending, again: bool) {
         return;
     };
     let origin = t.origin.clone();
-    if st.card_writes.keys().any(|(o, thread, _)| o == &origin && *thread == id) {
+    if st
+        .card_writes
+        .keys()
+        .any(|(o, thread, _)| o == &origin && *thread == id)
+    {
         return;
     }
     let Some(t) = find(st, id) else { return };

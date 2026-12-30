@@ -16,7 +16,6 @@ use rune_kit::{Kit, Menu, MenuItem};
 use super::channel::Place;
 use super::destination_picker::{self, Choice, Picker, Sign};
 use super::icons::{self, CLOSE, FILE, LINK, MORE, TICKETS};
-use rune::Icon;
 use super::settings::note;
 use super::{Device, Screen, State, card, home, ticket};
 use crate::client::files;
@@ -24,6 +23,7 @@ use crate::client::picture::{WriteError, Written};
 use crate::client::shelf::{self as client, Item, Of, Put};
 use crate::client::topics::Channel;
 use crate::ui::Fit as _;
+use rune::Icon;
 
 pub(crate) struct Shelf {
     pub(super) of: Of,
@@ -91,7 +91,9 @@ pub(crate) fn toggle(st: &mut State, of: Of, name: String) {
 /// Reads the shelf at stack id `at` again. A read that fails keeps a shelf already drawn, and a
 /// read that lands after a newer one was asked for is dropped.
 fn reread(st: &mut State, at: u64) {
-    let Some((origin, of, seq)) = begin(st, at) else { return };
+    let Some((origin, of, seq)) = begin(st, at) else {
+        return;
+    };
     super::run(
         st,
         move |f| client::get(f, &origin, &of),
@@ -101,7 +103,12 @@ fn reread(st: &mut State, at: u64) {
 
 /// Counts a read of the shelf at `at`: what it reads and its number.
 fn begin(st: &mut State, at: u64) -> Option<(String, Of, u64)> {
-    let Some(Screen::Shelf(s)) = st.screens.iter_mut().find(|(i, _)| *i == at).map(|(_, s)| s) else {
+    let Some(Screen::Shelf(s)) = st
+        .screens
+        .iter_mut()
+        .find(|(i, _)| *i == at)
+        .map(|(_, s)| s)
+    else {
         return None;
     };
     s.seq += 1;
@@ -110,7 +117,12 @@ fn begin(st: &mut State, at: u64) -> Option<(String, Of, u64)> {
 }
 
 /// Read number `seq` of the shelf at `at` answered.
-fn land(st: &mut State, at: u64, seq: u64, answer: Result<client::Shelf, crate::client::ReadError>) {
+fn land(
+    st: &mut State,
+    at: u64,
+    seq: u64,
+    answer: Result<client::Shelf, crate::client::ReadError>,
+) {
     if let Some((_, Screen::Shelf(s))) = st.screens.iter_mut().find(|(i, _)| *i == at) {
         if s.seq != seq {
             return;
@@ -310,7 +322,12 @@ fn line(item: &Item, origin: &str, k: &Kit) -> El {
                 )
                 .child(text(word).font(k.ty.small).color(k.c.text_faint)),
         )
-        .child(text(under(item)).font(k.ty.small).color(k.c.text_muted).wrap());
+        .child(
+            text(under(item))
+                .font(k.ty.small)
+                .color(k.c.text_muted)
+                .wrap(),
+        );
     let id = item.id;
     let pressed = item.clone();
     let origin = origin.to_owned();
@@ -352,7 +369,10 @@ pub(super) enum Dest {
     /// A file's viewer or a link's address, in the browser.
     Url(String),
     Ticket(String),
-    Image(crate::client::files::File, fn(&mut State, String, &crate::client::files::File)),
+    Image(
+        crate::client::files::File,
+        fn(&mut State, String, &crate::client::files::File),
+    ),
     /// A file the app draws itself.
     Text(crate::client::files::File),
     Link(String),
@@ -361,7 +381,9 @@ pub(super) enum Dest {
 impl PartialEq for Dest {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
-            (Self::Url(a), Self::Url(b)) | (Self::Ticket(a), Self::Ticket(b)) | (Self::Link(a), Self::Link(b)) => a == b,
+            (Self::Url(a), Self::Url(b))
+            | (Self::Ticket(a), Self::Ticket(b))
+            | (Self::Link(a), Self::Link(b)) => a == b,
             (Self::Image(a, _), Self::Image(b, _)) | (Self::Text(a), Self::Text(b)) => a == b,
             _ => false,
         }
@@ -374,7 +396,9 @@ pub(super) fn dest(origin: &str, item: &Item) -> Option<Dest> {
     match item.kind.as_str() {
         "file" => {
             if let Some(file) = item.file() {
-                if file.removed || file.missing { return None; }
+                if file.removed || file.missing {
+                    return None;
+                }
                 if file.image().is_some() {
                     return Some(Dest::Image(file, super::image::open));
                 }
@@ -382,7 +406,10 @@ pub(super) fn dest(origin: &str, item: &Item) -> Option<Dest> {
                     return Some(Dest::Text(file));
                 }
             }
-            Some(Dest::Url(files::viewer(origin, item.reference.parse().ok()?)))
+            Some(Dest::Url(files::viewer(
+                origin,
+                item.reference.parse().ok()?,
+            )))
         }
         "ticket" => Some(Dest::Ticket(item.reference.clone())),
         _ => Some(Dest::Link(item.reference.clone())),
@@ -446,7 +473,9 @@ pub(super) fn ask(st: &mut State, what: Put, ticket: Option<u64>, tx: &mut Tx) {
 
 /// "Put on shelf" for a post's `links`: the one link, or a choice among them first.
 pub(super) fn ask_links(st: &mut State, mut links: Vec<Put>, tx: &mut Tx) {
-    let Some(first) = links.first().cloned() else { return };
+    let Some(first) = links.first().cloned() else {
+        return;
+    };
     ask(st, first, None, tx);
     if let (true, Some(p)) = (links.len() > 1, st.shelf.put.as_mut()) {
         p.links = std::mem::take(&mut links);
@@ -464,9 +493,12 @@ pub(super) fn links(words: &str) -> Vec<(String, String)> {
     let mut add = |url: String, title: Option<String>| {
         let web = url.starts_with("https://") || url.starts_with("http://");
         if web && out.iter().all(|(u, _)| *u != url) {
-            let title = title.map(|t| t.trim().to_owned()).filter(|t| !t.is_empty() && *t != url);
+            let title = title
+                .map(|t| t.trim().to_owned())
+                .filter(|t| !t.is_empty() && *t != url);
             let title = title.unwrap_or_else(|| {
-                url.split_once("://").map_or(url.clone(), |(_, rest)| rest.to_owned())
+                url.split_once("://")
+                    .map_or(url.clone(), |(_, rest)| rest.to_owned())
             });
             out.push((url, title));
         }
@@ -522,7 +554,11 @@ pub(super) fn links(words: &str) -> Vec<(String, String)> {
 fn bare(text: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut rest = text;
-    while let Some(at) = ["https://", "http://"].iter().filter_map(|s| rest.find(s)).min() {
+    while let Some(at) = ["https://", "http://"]
+        .iter()
+        .filter_map(|s| rest.find(s))
+        .min()
+    {
         let tail = &rest[at..];
         let end = tail
             .find(|c: char| c.is_whitespace() || matches!(c, '<' | '>' | '"'))
@@ -530,7 +566,9 @@ fn bare(text: &str) -> Vec<String> {
         let mut url = tail[..end].to_owned();
         loop {
             let before = url.len();
-            url = url.trim_end_matches(['.', ',', ';', ':', '!', '?']).to_owned();
+            url = url
+                .trim_end_matches(['.', ',', ';', ':', '!', '?'])
+                .to_owned();
             if url.matches(')').count() > url.matches('(').count() && url.ends_with(')') {
                 url.pop();
             }
@@ -547,21 +585,25 @@ fn bare(text: &str) -> Vec<String> {
 /// The shelf of the place open under the screen drawn: a shelf's, a channel's or a role's page,
 /// or an open thread's.
 fn current(st: &State) -> Option<Of> {
-    st.open().collect::<Vec<_>>().into_iter().rev().find_map(|s| {
-        Some(match s {
-            Screen::Shelf(s) => s.of.clone(),
-            Screen::Channel(c) => of(&c.place),
-            Screen::Thread(t) => match &t.read {
-                super::thread::Read::Ready(t) => match (&t.work, t.direct_role()) {
-                    (Some(slug), _) => Of::Channel(Channel::Work(slug.clone())),
-                    (None, Some(role)) => Of::Direct(role.to_owned()),
-                    (None, None) => Of::Channel(Channel::General),
+    st.open()
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .find_map(|s| {
+            Some(match s {
+                Screen::Shelf(s) => s.of.clone(),
+                Screen::Channel(c) => of(&c.place),
+                Screen::Thread(t) => match &t.read {
+                    super::thread::Read::Ready(t) => match (&t.work, t.direct_role()) {
+                        (Some(slug), _) => Of::Channel(Channel::Work(slug.clone())),
+                        (None, Some(role)) => Of::Direct(role.to_owned()),
+                        (None, None) => Of::Channel(Channel::General),
+                    },
+                    _ => return None,
                 },
                 _ => return None,
-            },
-            _ => return None,
+            })
         })
-    })
 }
 
 /// The item's ⋯ menu.
@@ -616,7 +658,9 @@ pub(super) fn destinations(st: &State) -> Option<Picker> {
     };
     if !p.links.is_empty() {
         let rows = p.links.iter().enumerate().filter_map(|(i, put)| {
-            let Put::Link { url, title } = put else { return None };
+            let Put::Link { url, title } = put else {
+                return None;
+            };
             let chosen = put.clone();
             Some(Choice {
                 key: format!("shelf-link-{i}"),
@@ -632,9 +676,15 @@ pub(super) fn destinations(st: &State) -> Option<Picker> {
                 }),
             })
         });
-        return Some(picker("Which link?", "Filter links", vec![("Channels", rows.collect())]));
+        return Some(picker(
+            "Which link?",
+            "Filter links",
+            vec![("Channels", rows.collect())],
+        ));
     }
-    let works = home::nav_now(st).map(|n| n.works.as_slice()).unwrap_or_default();
+    let works = home::nav_now(st)
+        .map(|n| n.works.as_slice())
+        .unwrap_or_default();
     // The groups come in the order their first rows do.
     let mut groups: Vec<(&'static str, Vec<Choice>)> = Vec::new();
     for of in &p.to {
@@ -651,7 +701,12 @@ pub(super) fn destinations(st: &State) -> Option<Picker> {
                     .find(|w| w.slug == *slug)
                     .map_or(slug.as_str(), |w| w.name.as_str());
                 let sign = Sign::Channel(home::channel_sign());
-                ("Channels", format!("shelf-to-{slug}"), name.to_owned(), sign)
+                (
+                    "Channels",
+                    format!("shelf-to-{slug}"),
+                    name.to_owned(),
+                    sign,
+                )
             }
             // No slug holds an "@", so a role's key is never a channel's.
             Of::Direct(role) => (
@@ -722,9 +777,18 @@ fn send(st: &mut State, of: Option<Of>, act: Act, ticket: Option<u64>, again: bo
         (Act::Put(_), None) => Err(WriteError::Refused("No shelf to put it on".into())),
     };
     let (c, a) = (of.clone(), act.clone());
-    let done_ = move |st: &mut State, answer, tx: &mut Tx| done(st, c, a, ticket, answer, again, tx);
+    let done_ =
+        move |st: &mut State, answer, tx: &mut Tx| done(st, c, a, ticket, answer, again, tx);
     if !super::run(st, work, done_) {
-        done(st, of, act, ticket, Err(WriteError::NoAnswer), again, &mut Tx::default());
+        done(
+            st,
+            of,
+            act,
+            ticket,
+            Err(WriteError::NoAnswer),
+            again,
+            &mut Tx::default(),
+        );
     }
 }
 
@@ -768,6 +832,6 @@ pub(crate) fn settled(st: &State) -> bool {
 }
 
 #[cfg(test)]
-mod tests;
-#[cfg(test)]
 mod direct_tests;
+#[cfg(test)]
+mod tests;

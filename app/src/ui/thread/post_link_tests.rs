@@ -9,7 +9,9 @@ use serde_json::json;
 use crate::fixtures::Fake;
 use crate::ui::channel::Place;
 use crate::ui::{Screen, State, home};
-use crate::ui_tests::{KEPT, MAC, PHONE, WIDE, compare, has, home_settled, kept, read, rect, runtime, texts, until};
+use crate::ui_tests::{
+    KEPT, MAC, PHONE, WIDE, compare, has, home_settled, kept, read, rect, runtime, texts, until,
+};
 
 const AT: i64 = 1_796_209_800_000;
 
@@ -37,7 +39,9 @@ fn opened(fake: &Arc<Fake>, size: (f32, f32)) -> Runtime<State> {
     rt.update(|st, _| home::refresh(st));
     until(&mut rt, home_settled);
     rt.update(|st, _| super::super::open(st, KEPT.into(), 700, "Links".into()));
-    until(&mut rt, |st| top_thread(st).is_some_and(|t| !matches!(t.read, super::Read::Loading)));
+    until(&mut rt, |st| {
+        top_thread(st).is_some_and(|t| !matches!(t.read, super::Read::Loading))
+    });
     rt
 }
 
@@ -52,7 +56,11 @@ fn top_thread(st: &State) -> Option<&super::Thread> {
 fn press(rt: &mut Runtime<State>, words: &str) {
     let start = std::time::Instant::now();
     while rt.accessibility_action_by_role("link", words, Action::Click, None) != Ok(true) {
-        assert!(start.elapsed().as_secs() < 10, "no link {words:?} in {:?}", texts(rt));
+        assert!(
+            start.elapsed().as_secs() < 10,
+            "no link {words:?} in {:?}",
+            texts(rt)
+        );
         rt.frame(1.0 / 60.0);
     }
     rt.frame(1.0 / 60.0);
@@ -76,32 +84,50 @@ fn a_post_number_opens_the_thread_holding_it_in_another_place_scrolled_to_it_and
     // 4469 is a reply in t-350's thread, in another place: the console answers its number with
     // that thread, and the thread opens, not a thread numbered 4469.
     let fake = with_post("Answered in #4469.");
-    let posts: Vec<_> = (4400..=4470).map(|i| post(i, "coordinator", &format!("Post {i}"))).collect();
+    let posts: Vec<_> = (4400..=4470)
+        .map(|i| post(i, "coordinator", &format!("Post {i}")))
+        .collect();
     let root = json!({"id": 350, "title": "t-350", "state": "open", "members": ["coordinator"], "posts": posts})
         .to_string();
     fake.serve("/api/topics/4469", root.clone());
     fake.serve("/api/topics/350", root);
     let mut rt = opened(&fake, PHONE);
     press(&mut rt, "#4469");
-    wait(&mut rt, |st| top_thread(st).is_some_and(|t| t.id == 350 && t.lit.is_some()));
-    assert_eq!(read(&mut rt, |st| top_thread(st).and_then(|t| t.lit).map(|l| l.0)), Some(4469));
+    wait(&mut rt, |st| {
+        top_thread(st).is_some_and(|t| t.id == 350 && t.lit.is_some())
+    });
+    assert_eq!(
+        read(&mut rt, |st| top_thread(st)
+            .and_then(|t| t.lit)
+            .map(|l| l.0)),
+        Some(4469)
+    );
     for _ in 0..30 {
         rt.frame(1.0 / 60.0);
     }
     let [_, y, _, h] = rect(&rt, "post-4469");
     let [_, top, _, height] = rect(&rt, "thread-posts");
-    assert!(y >= top && y + h <= top + height, "post 4469 is in the window: {y} in {top}..{}", top + height);
+    assert!(
+        y >= top && y + h <= top + height,
+        "post 4469 is in the window: {y} in {top}..{}",
+        top + height
+    );
     // The mark goes after 2 seconds.
     for _ in 0..150 {
         rt.frame(1.0 / 60.0);
     }
-    assert_eq!(read(&mut rt, |st| top_thread(st).map(|t| t.lit)), Some(None));
+    assert_eq!(
+        read(&mut rt, |st| top_thread(st).map(|t| t.lit)),
+        Some(None)
+    );
 }
 
 #[test]
 fn a_post_number_in_the_thread_drawn_goes_to_it_there() {
     let fake = Arc::new(Fake::console());
-    let posts: Vec<_> = (1..=60).map(|i| post(i, "design", &format!("Post {i}"))).collect();
+    let posts: Vec<_> = (1..=60)
+        .map(|i| post(i, "design", &format!("Post {i}")))
+        .collect();
     let mut posts = posts;
     posts[59] = post(60, "design", "Back to #2.");
     let thread = json!({"id": 700, "title": "Links", "state": "open", "members": ["design"], "posts": posts})
@@ -111,9 +137,20 @@ fn a_post_number_in_the_thread_drawn_goes_to_it_there() {
     let mut rt = opened(&fake, PHONE);
     let screens = read(&mut rt, |st| st.screens.len());
     press(&mut rt, "#2");
-    wait(&mut rt, |st| top_thread(st).is_some_and(|t| t.lit.is_some()));
-    assert_eq!(read(&mut rt, |st| st.screens.len()), screens, "no second screen of the same thread");
-    assert_eq!(read(&mut rt, |st| top_thread(st).and_then(|t| t.lit).map(|l| l.0)), Some(2));
+    wait(&mut rt, |st| {
+        top_thread(st).is_some_and(|t| t.lit.is_some())
+    });
+    assert_eq!(
+        read(&mut rt, |st| st.screens.len()),
+        screens,
+        "no second screen of the same thread"
+    );
+    assert_eq!(
+        read(&mut rt, |st| top_thread(st)
+            .and_then(|t| t.lit)
+            .map(|l| l.0)),
+        Some(2)
+    );
 }
 
 #[test]
@@ -123,7 +160,11 @@ fn a_post_the_console_does_not_hold_opens_no_post() {
     press(&mut rt, "#9999");
     wait(&mut rt, |st| matches!(st.top(), Screen::NoPost(_)));
     until(&mut rt, |_| true);
-    assert!(texts(&rt).iter().any(|t| t == "No post #9999"), "{:?}", texts(&rt));
+    assert!(
+        texts(&rt).iter().any(|t| t == "No post #9999"),
+        "{:?}",
+        texts(&rt)
+    );
     crate::ui::icons::assert_glyph(&rt, "back", "Back");
 }
 
@@ -158,14 +199,21 @@ fn a_pull_request_number_opens_github_and_never_the_post() {
     for _ in 0..30 {
         rt.frame(1.0 / 60.0);
     }
-    assert_eq!(reads_of(&fake, "/api/topics/1589"), 0, "post 1589 is never read");
+    assert_eq!(
+        reads_of(&fake, "/api/topics/1589"),
+        0,
+        "post 1589 is never read"
+    );
     assert_eq!(read(&mut rt, |st| top_thread(st).map(|t| t.id)), Some(700));
 }
 
 /// Opens ticket t-38, with twenty decisions, from a link to `decision` in a post.
 fn at_decision(decision: &str) -> rune::Runtime<State> {
     let fake = with_post(&format!("As {decision} says."));
-    let (_, d, _) = crate::fixtures::tickets::DETAILS.iter().find(|(t, _, _)| *t == "t-38").unwrap();
+    let (_, d, _) = crate::fixtures::tickets::DETAILS
+        .iter()
+        .find(|(t, _, _)| *t == "t-38")
+        .unwrap();
     let mut d: serde_json::Value = serde_json::from_str(d).unwrap();
     let one = d["decisions"][0].clone();
     d["decisions"] = (1..=20)
@@ -178,9 +226,10 @@ fn at_decision(decision: &str) -> rune::Runtime<State> {
     fake.serve("/api/tickets/t-38", d.to_string());
     let mut rt = opened(&fake, PHONE);
     press(&mut rt, decision);
-    wait(&mut rt, |st| {
-        matches!(st.top(), Screen::Ticket(t) if t.id == "t-38" && !matches!(t.read, crate::ui::ticket::Read::Loading))
-    });
+    wait(
+        &mut rt,
+        |st| matches!(st.top(), Screen::Ticket(t) if t.id == "t-38" && !matches!(t.read, crate::ui::ticket::Read::Loading)),
+    );
     for _ in 0..30 {
         rt.frame(1.0 / 60.0);
     }
@@ -211,20 +260,30 @@ fn a_known_channel_and_role_open_and_unknown_ones_are_text() {
     let mut rt = opened(&fake, PHONE);
     assert!(!is_link(&mut rt, "@nobody") && !is_link(&mut rt, "#nowhere"));
     press(&mut rt, "#eval");
-    wait(&mut rt, |st| matches!(st.top(), Screen::Channel(c) if matches!(&c.place, Place::Channel(crate::client::topics::Channel::Work(s), _) if s == "eval")));
+    wait(
+        &mut rt,
+        |st| matches!(st.top(), Screen::Channel(c) if matches!(&c.place, Place::Channel(crate::client::topics::Channel::Work(s), _) if s == "eval")),
+    );
     // On the Mac another place closes the thread, which is not its home (D-1004-1).
     let mut rt = opened(&fake, WIDE);
     press(&mut rt, "#eval");
-    wait(&mut rt, |st| st.open().any(|s| matches!(s, Screen::Channel(c) if matches!(&c.place, Place::Channel(crate::client::topics::Channel::Work(s), _) if s == "eval"))));
+    wait(&mut rt, |st| {
+        st.open().any(|s| matches!(s, Screen::Channel(c) if matches!(&c.place, Place::Channel(crate::client::topics::Channel::Work(s), _) if s == "eval")))
+    });
     assert_eq!(read(&mut rt, |st| top_thread(st).map(|t| t.id)), None);
     let mut rt = opened(&fake, PHONE);
     press(&mut rt, "@design");
-    wait(&mut rt, |st| matches!(st.top(), Screen::Channel(c) if c.place == Place::Role("design".into())));
+    wait(
+        &mut rt,
+        |st| matches!(st.top(), Screen::Channel(c) if c.place == Place::Role("design".into())),
+    );
 }
 
 #[test]
 fn a_web_link_opens_in_the_browser_and_code_stays_text() {
-    let fake = with_post("Read <https://example.com/a> or http://example.org/p#123 but not `#4469` or `PR #2`.");
+    let fake = with_post(
+        "Read <https://example.com/a> or http://example.org/p#123 but not `#4469` or `PR #2`.",
+    );
     let mut rt = opened(&fake, PHONE);
     rt.take_url_requests();
     press(&mut rt, "https://example.com/a");
@@ -242,7 +301,10 @@ fn a_refused_external_link_shows_a_notice() {
     let fake = with_post("Hello");
     let mut rt = opened(&fake, PHONE);
     rt.update(|st, tx| crate::ui::links::press(st, "javascript:bad", tx));
-    assert_eq!(read(&mut rt, |st| st.notice.as_ref().map(|n| n.0.clone())).as_deref(), Some("Couldn't open the link."));
+    assert_eq!(
+        read(&mut rt, |st| st.notice.as_ref().map(|n| n.0.clone())).as_deref(),
+        Some("Couldn't open the link.")
+    );
 }
 
 #[test]
@@ -257,7 +319,12 @@ fn copy_link_copies_the_post_number_from_a_right_click_on_the_mac() {
     assert!(has(&rt, "menu-link"), "{:?}", texts(&rt));
     crate::ui_tests::tap(&mut rt, "menu-link");
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.take_copy_request().map(|c| c.content().text().to_owned()).as_deref(), Some("#1"));
+    assert_eq!(
+        rt.take_copy_request()
+            .map(|c| c.content().text().to_owned())
+            .as_deref(),
+        Some("#1")
+    );
     rt.frame(1.0 / 60.0);
     assert!(!has(&rt, "menu-link"), "the menu closes");
 }
@@ -279,5 +346,10 @@ fn copy_link_copies_the_post_number_from_a_long_press_on_iphone() {
     assert!(has(&rt, "menu-link"), "{:?}", texts(&rt));
     crate::ui_tests::tap(&mut rt, "menu-link");
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.take_copy_request().map(|c| c.content().text().to_owned()).as_deref(), Some("#1"));
+    assert_eq!(
+        rt.take_copy_request()
+            .map(|c| c.content().text().to_owned())
+            .as_deref(),
+        Some("#1")
+    );
 }

@@ -35,26 +35,25 @@ pub(crate) mod tick;
 mod unsure;
 mod view;
 
-pub(super) use view::{at, tick_mark};
-use view::posts;
-#[cfg(test)]
-use view::cut;
+use view::{cut, posts};
 pub(crate) use view::view;
+pub(super) use view::{at, tick_mark};
 
 pub(super) use post_link::fade;
 pub(crate) use post_link::open_at;
-pub(crate) use send::{send, send_answer, send_close};
 pub(super) use send::{busy, files, taken};
+pub(crate) use send::{send, send_answer, send_close};
 
 pub(crate) use finder::Find;
 pub(super) use finder::open as find_in;
 use unsure::{Check, Unsure, draft_key, notes_key, unsure_key};
 
-use super::conversation::hm;
 use super::attach::{self, Attached, Target};
+use super::conversation::hm;
 use super::model_pick::{self, Group, Picked};
 use super::{
-    Device, Screen, State, about, cards, conversation, home, image, links, mac_box, post_actions, rich,
+    Device, Screen, State, about, cards, conversation, home, image, links, mac_box, post_actions,
+    rich,
 };
 use crate::client::nav::Nav;
 use crate::client::picture::WriteError;
@@ -62,8 +61,6 @@ use crate::client::thread::{self as client, Post};
 
 /// Posts shown at once, and revealed per reach of the top (D-299-1).
 pub(crate) const WINDOW: usize = 100;
-/// Posts by one writer this close together show the mark and name once (Amendment (7)).
-const GROUP_MS: i64 = 5 * 60 * 1000;
 /// A body longer than this shows its first part and "Show more" (Amendment (2)).
 const LONG: usize = 2000;
 /// How far above the bottom the view must stand to count as reading back.
@@ -296,10 +293,13 @@ pub(super) fn find(st: &mut State, id: u64) -> Option<&mut Thread> {
 /// [`find`] for the screen `uid` only.
 pub(super) fn find_uid(st: &mut State, id: u64, uid: u64) -> Option<&mut Thread> {
     let open = st.nav.entries().to_vec();
-    st.screens.iter_mut().filter(|(i, _)| open.contains(i)).find_map(|(_, s)| match s {
-        Screen::Thread(t) if t.id == id && t.uid == uid => Some(t),
-        _ => None,
-    })
+    st.screens
+        .iter_mut()
+        .filter(|(i, _)| open.contains(i))
+        .find_map(|(_, s)| match s {
+            Screen::Thread(t) if t.id == id && t.uid == uid => Some(t),
+            _ => None,
+        })
 }
 
 /// Reconciles a kept screen with a reply that completed while it was off the stack.
@@ -742,6 +742,7 @@ fn land(
     if let Some(role) = thread.direct_role() {
         mention::direct_read(t, role);
     }
+    t.more.retain(|id| !thread.posts.iter().any(|p| p.id == *id && cut(&p.text).is_none()));
     t.read = Read::Ready(Box::new(thread));
     if let Some(post) = first {
         show(t, post);
@@ -755,10 +756,13 @@ fn land(
 /// since; the posts after it are read with "Newer posts" and "Newest". In a stand-up, a post
 /// under "What the roles wrote" opens the row instead.
 fn show(t: &mut Thread, post: u64) {
-    t.more.insert(post);
     let Read::Ready(thread) = &t.read else {
+        t.more.insert(post);
         return;
     };
+    if thread.posts.iter().any(|p| p.id == post && cut(&p.text).is_some()) {
+        t.more.insert(post);
+    }
     if let Some(folded) = standup::apart(thread, post) {
         t.roles_open |= folded;
         return;
@@ -947,7 +951,11 @@ fn mark_seen(st: &mut State, id: u64) {
             super::recent::written(st, &origin, id, Some((post, mark != 0)));
         }
         let open = find_uid(st, id, uid).is_some();
-        let t = if open { find_uid(st, id, uid) } else { super::places::kept_thread(st, id, uid) };
+        let t = if open {
+            find_uid(st, id, uid)
+        } else {
+            super::places::kept_thread(st, id, uid)
+        };
         let Some(t) = t else { return };
         t.marking = None;
         if answer.is_ok() {

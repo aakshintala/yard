@@ -22,6 +22,7 @@ mod limits;
 mod main_read;
 mod merges;
 mod prs;
+mod releases;
 mod replay;
 mod reruns;
 mod steady_reads;

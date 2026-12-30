@@ -638,6 +638,26 @@ fn work_switches_between_running_parked_and_waiting() {
 }
 
 #[test]
+fn work_says_the_tickets_in_each_phase_and_the_stopped_ones() {
+    let (_, mut rt) = system(SYSTEM, WIDE);
+    tab(&mut rt, "work");
+    rt.update(|_, tx| tx.scroll_into_view_in("system-list", "system-phases"));
+    rt.frame(1.0 / 60.0);
+    let all = texts(&rt);
+    for words in [
+        "Lane or next job",
+        "2 waiting, median 4 min, longest 12 min",
+        "Writing and fixing",
+        "0 waiting",
+        "GitHub tests",
+        "Waiting to merge",
+        "2 stopped",
+    ] {
+        assert!(all.iter().any(|t| t == words), "no {words:?}: {all:?}");
+    }
+}
+
+#[test]
 fn one_failed_system_read_keeps_the_last_read_without_a_warning() {
     let (fake, mut rt) = system(SYSTEM, WIDE);
     fake.fall_silent();

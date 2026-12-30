@@ -290,12 +290,7 @@ fn reread(st: &mut State) {
         |f, o| needs_you::get(f, o),
         needs_landed,
     );
-    crate::ui::part(
-        st,
-        origin,
-        inbox::get,
-        unread_landed,
-    );
+    crate::ui::part(st, origin, inbox::get, unread_landed);
 }
 
 /// Clear a pull only when every read in its pass has landed or failed.
@@ -329,7 +324,9 @@ fn needs_landed(st: &mut State, got: Option<NeedsYou>) {
 
 /// Inbox's Unread read of this pass landed.
 fn unread_landed(st: &mut State, got: Option<inbox::Inbox>) {
-    if got.is_some() { st.last.finish_recent_inbox(); }
+    if got.is_some() {
+        st.last.finish_recent_inbox();
+    }
     let Some(home) = find(st) else { return };
     home.unread_pending = false;
     finish_pull(home);

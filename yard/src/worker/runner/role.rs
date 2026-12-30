@@ -10,6 +10,9 @@ use serde::{Deserialize, Deserializer};
 
 use super::peer_uid;
 
+mod target;
+pub(crate) use target::TargetAccount;
+
 /// `[role]` in a role runner's config. Every key is required.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -23,6 +26,10 @@ pub(crate) struct RoleRunner {
     pub(crate) store: PathBuf,
     pub(crate) app_keys: Vec<PathBuf>,
     pub(crate) worker_tokens: Vec<PathBuf>,
+    /// Opt-in boundary for a newly provisioned machine. Absent on legacy
+    /// local runners, whose account and launch protocol stay unchanged.
+    #[serde(default)]
+    pub(crate) target: Option<TargetAccount>,
 }
 
 fn uid<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u32, D::Error> {
@@ -36,6 +43,9 @@ fn uid<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u32, D::Error> {
 impl RoleRunner {
     /// Read relative paths against `base`.
     pub(crate) fn rebase(&mut self, base: &Path) {
+        if let Some(target) = &mut self.target {
+            target.rebase(base);
+        }
         let lists = self.app_keys.iter_mut().chain(&mut self.worker_tokens);
         for path in lists.chain([&mut self.store]) {
             *path = base.join(&*path);
@@ -58,6 +68,9 @@ impl RoleRunner {
             if fs::File::open(path).is_ok() {
                 found.push(format!("it can read {what} {}", path.display()));
             }
+        }
+        if let Some(target) = &self.target {
+            found.extend(target.unconfined());
         }
         found
     }
@@ -107,6 +120,7 @@ mod tests {
             store: PathBuf::new(),
             app_keys: Vec::new(),
             worker_tokens: Vec::new(),
+            target: None,
         };
         let refused = |peer| refusal_of(Some(&role), true, peer, own).is_some();
         assert!(!refused(Some(named)));

@@ -353,6 +353,10 @@ impl EventState {
             // yardd's too. A lane capacity record is dispatch bookkeeping.
             Event::Other { name, .. }
                 if crate::ticket_state::values::is_wip(name)
+                    || matches!(
+                        name.as_str(),
+                        "check_machine.reserved" | "check_machine.usage"
+                    )
                     || name == crate::ticket_state::values::BUILD_CLEARED
                     || name == crate::ticket_state::values::LANE_OVER_CAP
                     || crate::ticket_state::values::is_review_note(name)
@@ -406,6 +410,10 @@ impl EventState {
             }
             Event::Other { name, .. }
                 if crate::ticket_state::values::is_wip(name)
+                    || matches!(
+                        name.as_str(),
+                        "check_machine.reserved" | "check_machine.usage"
+                    )
                     || name == crate::ticket_state::values::BUILD_CLEARED
                     || name == crate::ticket_state::values::LANE_OVER_CAP
                     || crate::ticket_state::values::is_review_note(name)
@@ -866,6 +874,7 @@ impl EventState {
                         facts.ci_fix_verify.get_or_insert_with(|| CiFixVerify {
                             from: before,
                             alone: !waiting,
+                            has_ci_fix: false,
                             fixes: Vec::new(),
                         }).fixes.push((*job, checks));
                         facts.fix_unverified = true;
@@ -1351,15 +1360,16 @@ impl EventState {
                         let checks = failure
                             .map(|failure| [failure.checks, failure.new].concat())
                             .unwrap_or_default();
-                        facts
+                        let verify = facts
                             .ci_fix_verify
                             .get_or_insert_with(|| CiFixVerify {
                                 from: before,
                                 alone: !waiting,
+                                has_ci_fix: false,
                                 fixes: Vec::new(),
-                            })
-                            .fixes
-                            .push((*job, checks));
+                            });
+                        verify.has_ci_fix = true;
+                        verify.fixes.push((*job, checks));
                         facts.fix_unverified = true;
                     }
                     if facts.fix_owed == Some(ParkReason::CiFailed) {

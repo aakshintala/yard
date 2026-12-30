@@ -64,10 +64,13 @@ impl Tab {
 fn measured(st: &mut State, at: u64, m: Measure, tx: &mut Tx) {
     // A keyboard resize changes the viewport, not the box's own layout. Reveal the whole
     // focused composer, including Send, rather than only Rune's focused caret.
-    if st.boxed == Some(crate::ui::attach::Target::Ticket(at)) && matches!(m, Measure::Area { .. }) {
+    if st.boxed == Some(crate::ui::attach::Target::Ticket(at)) && matches!(m, Measure::Area { .. })
+    {
         tx.scroll_into_view("ticket-comment-send");
     }
-    let Some(t) = find(st, at) else { return tx.live_only() };
+    let Some(t) = find(st, at) else {
+        return tx.live_only();
+    };
     if !t.room.take(m) {
         return tx.live_only();
     }
@@ -90,7 +93,9 @@ pub(super) fn select(st: &mut State, at: u64, tab: Tab, tx: &mut Tx) {
     t.sought = None;
     tx.scroll_to_instant(MAIN, 0.0, y);
     keep(st, &id, tab);
-    if tab == Tab::Overview { super::comments::refresh(st, at); }
+    if tab == Tab::Overview {
+        super::comments::refresh(st, at);
+    }
 }
 
 /// Keeps `tab` as ticket `id`'s open one, for as long as the app runs.
@@ -114,7 +119,11 @@ fn select_at(st: &mut State, at: u64, index: usize, tx: &mut Tx) {
 
 /// The page under its header: `head`, the tabs, and the open tab's `body`, in one centred column.
 pub(super) fn page(t: &Ticket, d: &Detail, head: El, body: El, device: &Device, k: &Kit) -> El {
-    let side = if device.pane[0] >= crate::ui::WIDE { 24.0 } else { 16.0 };
+    let side = if device.pane[0] >= crate::ui::WIDE {
+        24.0
+    } else {
+        16.0
+    };
     let spec = Page {
         at: t.at,
         area: "ticket-area",

@@ -1279,6 +1279,19 @@ impl RemoteJobRunner {
                 spec.kind, spec.ticket
             ))
         })?;
+        let bundle = if !spec.lane.head_published && spec.lane.head_kept {
+            let branch = format!("yard/{}", spec.ticket);
+            let reference = crate::ports::git::kept_ref(&branch);
+            let git = self.policy.home_git();
+            if !git.keeps(repo, &branch, &commit)? {
+                return Err(failed(format!(
+                    "review of {commit}: kept ref {reference} no longer holds the head"
+                )));
+            }
+            Some(git.bundle_save(repo, spec.ticket, &commit)?)
+        } else {
+            None
+        };
         let nonce = match &self.order_review {
             Some(order_review) => Some(order_review(key, &commit)?),
             None => None,
@@ -1290,6 +1303,7 @@ impl RemoteJobRunner {
             commit,
             base_branch: self.policy.check_order().base_branch,
             wip_ref: Some(crate::ports::git::wip_ref(&format!("yard/{}", spec.ticket))),
+            bundle,
             published: spec.lane.head_published,
             fetch_token: None,
             nonce,

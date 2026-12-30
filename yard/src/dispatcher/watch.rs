@@ -176,6 +176,7 @@ impl Dispatcher {
         self.end_unwaited_ci();
         self.fire_main_waits();
         self.fire_run_waits();
+        self.fire_release_waits();
     }
 }
 
@@ -213,10 +214,9 @@ pub(super) fn stall(
         )
     });
     let wait = wait.map_or(String::new(), |wait| {
-        let host = wait
-            .host
-            .as_deref()
-            .map_or(String::new(), |host| format!(" on {host}"));
+        let host = wait.host.as_deref().map_or(String::new(), |host| {
+            format!(" on {}", crate::config::shown_host(host))
+        });
         format!(" It waits on {}{host}.", wait.reason)
     });
     Some(format!(
