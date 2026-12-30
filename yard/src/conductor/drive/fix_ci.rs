@@ -684,6 +684,24 @@ mod tests {
                 failure_messages(&names, &[("other".into(), "test".into(), report.clone())]);
             assert!(missing.contains("JUnit failure message is missing"));
         }
+        for tag in ["flakyFailure", "flakyError"] {
+            let xml = format!(
+                r#"<testsuites><testsuite name="app"><testcase name="screen::golden"><{tag} message="assertion failed">panic before<system-out/>still before<system-err><![CDATA[first differing drawing line]]></system-err>panic after</{tag}></testcase></testsuite></testsuites>"#
+            );
+            let report = crate::conductor::verdict::parse_junit(&xml).unwrap();
+            let names = vec!["app/test: app screen::golden".to_string()];
+            let text = failure_messages(&names, &[("app".into(), "test".into(), report)]);
+            for expected in [
+                "assertion failed",
+                "panic before",
+                "still before",
+                "first differing drawing line",
+                "panic after",
+            ] {
+                assert!(text.contains(expected), "{text}");
+            }
+            assert!(!text.contains("message is missing"), "{text}");
+        }
     }
 
     #[test]

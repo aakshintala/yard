@@ -563,15 +563,15 @@ pub(crate) fn parse_junit(text: &str) -> Result<Report, String> {
 /// has already validated the XML, including nesting and CDATA delimiters.
 fn case_output(mut rest: &str) -> String {
     let mut output = String::new();
-    let mut capture = false;
+    let mut capture_depth = 0usize;
     while let Some(open) = rest.find('<') {
-        if capture {
+        if capture_depth > 0 {
             output.push_str(&decode(&rest[..open]));
         }
         rest = &rest[open..];
         if let Some(after) = rest.strip_prefix("<![CDATA[") {
             let Some(end) = after.find("]]>") else { break };
-            if capture {
+            if capture_depth > 0 {
                 output.push_str(&after[..end]);
             }
             rest = &after[end + 3..];
@@ -591,16 +591,21 @@ fn case_output(mut rest: &str) -> String {
             .next()
             .unwrap_or("")
             .trim_end_matches('/');
-        if matches!(name, "failure" | "error" | "system-out" | "system-err") {
+        if matches!(
+            name,
+            "failure" | "error" | "flakyFailure" | "flakyError" | "system-out" | "system-err"
+        ) {
             if tag.starts_with('/') {
-                capture = false;
+                capture_depth = capture_depth.saturating_sub(1);
                 output.push('\n');
             } else {
                 if let Some(message) = attribute(tag, "message") {
                     output.push_str(&message);
                     output.push('\n');
                 }
-                capture = !tag.ends_with('/');
+                if !tag.ends_with('/') {
+                    capture_depth += 1;
+                }
             }
         }
     }
