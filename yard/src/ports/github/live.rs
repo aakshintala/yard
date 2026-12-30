@@ -1,7 +1,10 @@
 //! The GitHub adapter: the REST API, authenticated as a GitHub App.
 //!
 //! Two Apps act. The agents App opens and merges PRs and reads them; the
-//! reviewer App only posts the review status, so a lane cannot approve itself.
+//! reviewer App only posts the review and CI statuses, so a lane cannot
+//! approve itself. Every token is asked for with its permissions written out,
+//! and `yardd` keeps one of each App: a working token, and a posting token
+//! that alone can write a status. That holds when both are the same App.
 //! Each request is passed to a logging hook, and an answer that says "rate
 //! limited" is retried after the wait it gives, a bounded number of times.
 
@@ -14,6 +17,7 @@ mod main_read;
 mod port;
 mod reads;
 mod request;
+pub(crate) use request::conductor_permissions;
 use request::*;
 mod wire;
 use wire::*;
