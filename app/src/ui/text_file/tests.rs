@@ -411,6 +411,14 @@ fn the_text_can_be_selected() {
 }
 
 #[test]
+fn a_loaded_markdown_file_offers_to_save_a_copy() {
+    let fake = Arc::new(Fake::console());
+    serve_text(&fake, 70, "See t-44.");
+    let rt = open_file(&fake, WIDE, From::Post, &file(70, "notes.md", "markdown", 10));
+    assert!(texts(&rt).iter().any(|text| text == "Save a copy…"), "no save action: {:?}", texts(&rt));
+}
+
+#[test]
 fn open_in_browser_opens_the_viewer() {
     let fake = Arc::new(Fake::console());
     serve_text(&fake, 70, "said");
