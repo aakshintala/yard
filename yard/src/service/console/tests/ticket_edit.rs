@@ -7,6 +7,16 @@ use super::*;
 use crate::store::Hold;
 use crate::types::Timestamp;
 
+fn activity_count(world: &World, id: TicketId, action: &str) -> usize {
+    let text = format!("{id} {action} by owner");
+    json_of(world, "/api/activity")["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|item| item["text"] == text)
+        .count()
+}
+
 #[test]
 fn owner_edits_with_revision_and_noops_without_an_event() {
     let (world, phone) = enrolled_with("ticket-edit", true);
@@ -121,6 +131,7 @@ fn owner_edits_with_revision_and_noops_without_an_event() {
             .is_some_and(|s| !s.trim().is_empty() && !s.contains('\n'))
     );
     assert_eq!(world.store.events(id).unwrap().len(), count);
+    assert_eq!(activity_count(&world, id, "edited"), 2);
     world.store.close_ticket(id).unwrap();
     let (status, closed) = write(&world, &phone, &edit, &json!({"at":3,"title":"No"}));
     assert_eq!(status, "409");
@@ -204,6 +215,21 @@ fn owner_changes_ticket_fields_atomically_and_closed_tickets_refuse() {
         json!({"milestone":"Release"}),
     );
     assert_eq!(world.store.events(id).unwrap().len(), before);
+    ok(
+        &world,
+        &phone,
+        &path("milestone"),
+        json!({"milestone":null}),
+    );
+    assert_eq!(world.store.ticket(id).unwrap().milestone, None);
+    let before = world.store.events(id).unwrap().len();
+    ok(
+        &world,
+        &phone,
+        &path("milestone"),
+        json!({"milestone":null}),
+    );
+    assert_eq!(world.store.events(id).unwrap().len(), before);
     let (code, _) = write(
         &world,
         &phone,
@@ -221,12 +247,25 @@ fn owner_changes_ticket_fields_atomically_and_closed_tickets_refuse() {
     let before = world.store.events(id).unwrap().len();
     ok(&world, &phone, &path("labels"), json!({"add":["bug"]}));
     assert_eq!(world.store.events(id).unwrap().len(), before);
+    ok(
+        &world,
+        &phone,
+        &path("labels"),
+        json!({"add":["new"], "remove":["ui"]}),
+    );
+    assert_eq!(world.store.ticket(id).unwrap().labels, vec!["bug", "new"]);
+    assert_eq!(world.store.events(id).unwrap().len(), before + 1);
+    ok(&world, &phone, &path("labels"), json!({"remove":["bug"]}));
+    assert_eq!(world.store.ticket(id).unwrap().labels, vec!["new"]);
     let activity = json_of(&world, "/api/activity");
     assert!(
         activity
             .to_string()
             .contains(&format!("{id} labels changed by owner"))
     );
+    assert_eq!(activity_count(&world, id, "priority changed"), 1);
+    assert_eq!(activity_count(&world, id, "milestone changed"), 2);
+    assert_eq!(activity_count(&world, id, "labels changed"), 3);
     world.store.close_ticket(id).unwrap();
     for (part, body) in [
         ("priority", json!({"level":"low"})),
@@ -329,6 +368,9 @@ fn clearing_holds_confirms_reasons_and_notifies_the_right_roles() {
     );
     assert_eq!(code, "200", "{value}");
     assert_eq!(world.store.events(id).unwrap().len(), before);
+    assert_eq!(activity_count(&world, id, "hold cleared"), 3);
+    assert_eq!(activity_count(&world, id, "merge hold changed"), 1);
+    assert_eq!(activity_count(&world, id, "hold set"), 1);
     world.store.close_ticket(id).unwrap();
     let (code, value) = pressed(&world, &phone, &path, &body.to_string());
     assert_eq!(
@@ -391,6 +433,77 @@ fn clearing_external_holds_requires_confirmation_and_keeps_merge_hold() {
 }
 
 #[test]
+fn confirmed_clear_without_a_recipient_still_clears_the_hold() {
+    let (world, phone) = enrolled_with("ticket-removed-hold-recipient", false);
+    let id = ticket(&world, "removed/repo", "A", "", None);
+    let path = format!("/api/tickets/{id}/hold");
+    world
+        .store
+        .hold_why(id, &Hold::Sighting, Some("guard"))
+        .unwrap();
+    let before = world.store.posts_after(0).unwrap().len();
+    let (code, _) = pressed(&world, &phone, &path, &json!({"clear":true}).to_string());
+    assert_eq!(code, "409");
+    let (code, value) = pressed(
+        &world,
+        &phone,
+        &path,
+        &json!({"clear":true,"confirm":true}).to_string(),
+    );
+    assert_eq!(code, "200", "{value}");
+    assert!(world.store.holds(id).unwrap().is_empty());
+    world
+        .store
+        .set_merge_hold(id, true, "departed", Some("guard"))
+        .unwrap();
+    world
+        .store
+        .record_role_removed("departed", "owner", &[], &[])
+        .unwrap();
+    let (code, _) = pressed(
+        &world,
+        &phone,
+        &path,
+        &json!({"merge_only":true,"clear":true}).to_string(),
+    );
+    assert_eq!(code, "409");
+    let (code, value) = pressed(
+        &world,
+        &phone,
+        &path,
+        &json!({"merge_only":true,"clear":true,"confirm":true}).to_string(),
+    );
+    assert_eq!(code, "200", "{value}");
+    assert!(world.store.merge_hold(id).unwrap().is_none());
+    assert_eq!(world.store.posts_after(0).unwrap().len(), before);
+}
+
+#[test]
+fn clear_survives_a_notice_write_failure() {
+    let (world, phone) = enrolled_with("ticket-hold-notice-failure", false);
+    let id = ticket(&world, "example/widgets", "A", "", None);
+    world
+        .store
+        .set_merge_hold(id, true, "surveyor", Some("guard"))
+        .unwrap();
+    crate::store::testing::execute(
+        &world.store,
+        "CREATE TRIGGER refuse_hold_notice BEFORE INSERT ON posts BEGIN SELECT RAISE(ABORT, 'notice unavailable'); END",
+        [],
+    );
+    let path = format!("/api/tickets/{id}/hold");
+    let (code, value) = pressed(
+        &world,
+        &phone,
+        &path,
+        &json!({"merge_only":true,"clear":true,"confirm":true}).to_string(),
+    );
+    assert_eq!(code, "200", "{value}");
+    assert!(world.store.merge_hold(id).unwrap().is_none());
+    assert_eq!(activity_count(&world, id, "merge hold changed"), 1);
+}
+
+#[test]
 fn merge_hold_write_validates_reason_and_date() {
     let (world, phone) = enrolled_with("ticket-merge-hold", false);
     let id = ticket(&world, "example/widgets", "A", "", None);
@@ -413,6 +526,14 @@ fn merge_hold_write_validates_reason_and_date() {
     assert_eq!(code, "200", "{value}");
     let hold = world.store.merge_hold(id).unwrap().unwrap();
     assert_eq!((hold.by.as_str(), hold.why.as_str()), ("owner", "guard"));
+    let (code, value) = pressed(
+        &world,
+        &phone,
+        &path,
+        &json!({"merge_only":true,"why":"guard"}).to_string(),
+    );
+    assert_eq!(code, "200", "{value}");
+    assert_eq!(activity_count(&world, id, "merge hold changed"), 1);
 }
 
 #[test]
@@ -449,6 +570,7 @@ fn closing_requires_a_challenge_and_confirmation_for_running_work() {
         .find(|row| row.name == "close.requested")
         .unwrap();
     assert_eq!(event.payload["by"], "owner");
+    assert_eq!(activity_count(&world, id, "close requested"), 1);
     let before = world.store.events(id).unwrap().len();
     let (code, value) = pressed(
         &world,
@@ -458,12 +580,48 @@ fn closing_requires_a_challenge_and_confirmation_for_running_work() {
     );
     assert_eq!(code, "200", "{value}");
     assert_eq!(world.store.events(id).unwrap().len(), before);
+    assert_eq!(activity_count(&world, id, "close requested"), 1);
     world.store.close_ticket(id).unwrap();
     let (code, value) = pressed(&world, &phone, &path, &body.to_string());
     assert_eq!(
         (code.as_str(), value["error"].as_str()),
         ("409", Some("closed"))
     );
+}
+
+#[test]
+fn duplicate_close_links_target_and_closes_clean_ticket() {
+    let (world, phone) = enrolled_with("ticket-close-duplicate", false);
+    let id = ticket(&world, "example/widgets", "A", "", None);
+    let target = ticket(&world, "example/widgets", "B", "", None);
+    let path = format!("/api/tickets/{id}/close");
+    let (code, _) = pressed(
+        &world,
+        &phone,
+        &path,
+        &json!({"reason":"duplicate","into":id.to_string()}).to_string(),
+    );
+    assert_eq!(code, "400");
+    let (code, value) = pressed(
+        &world,
+        &phone,
+        &path,
+        &json!({"reason":"duplicate","into":target.to_string()}).to_string(),
+    );
+    assert_eq!(code, "200", "{value}");
+    assert_eq!(
+        world.store.ticket(id).unwrap().state,
+        crate::store::TicketState::Closed
+    );
+    let event = world
+        .store
+        .events(id)
+        .unwrap()
+        .into_iter()
+        .find(|row| row.name == "close.requested")
+        .unwrap();
+    assert_eq!(event.payload["into"], json!(target));
+    assert_eq!(event.payload["by"], "owner");
 }
 
 #[test]
@@ -503,6 +661,39 @@ fn closing_an_open_pr_asks_before_requesting_preserved_close() {
             .iter()
             .any(|row| row.name == "merge.done" || row.name == "after_merge.done")
     );
+}
+
+#[test]
+fn ticket_writes_read_history_once_even_with_multiple_changes() {
+    use crate::store::testing::count_operation;
+    let (mut world, phone) = enrolled_with("ticket-write-history", false);
+    for part in ["labels", "close"] {
+        let id = ticket(&world, "example/widgets", "A", "", None);
+        for revision in 0..80 {
+            world
+                .store
+                .append_event(id, "ticket.edited", &json!({"revision":revision}))
+                .unwrap();
+        }
+        let path = format!("/api/tickets/{id}/{part}");
+        let counted = count_operation(&mut world.store);
+        let (code, value) = if part == "labels" {
+            write(&world, &phone, &path, &json!({"add":["one","two"]}))
+        } else {
+            pressed(
+                &world,
+                &phone,
+                &path,
+                &json!({"reason":"abandoned"}).to_string(),
+            )
+        };
+        assert_eq!(code, "200", "{value}");
+        let rows = counted.taken().event_rows;
+        assert!(
+            rows <= 100,
+            "{part} read {rows} event rows for 80 history events"
+        );
+    }
 }
 
 #[test]

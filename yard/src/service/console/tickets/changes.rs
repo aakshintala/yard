@@ -122,13 +122,7 @@ pub(in crate::service::console) fn labels(store: &Store, id: &str, body: &[u8]) 
     if labels == old {
         return reply(store, ticket.id, "No changes");
     }
-    for label in old.iter().filter(|label| !labels.contains(label)) {
-        store.label(ticket.id, label, true)?;
-    }
-    for label in labels.iter().filter(|label| !old.contains(label)) {
-        store.label(ticket.id, label, false)?;
-    }
-    event(store, ticket.id, "labels changed")?;
+    store.owner_labels(ticket.id, &old, &labels)?;
     reply(store, ticket.id, "Labels changed")
 }
 
@@ -194,15 +188,17 @@ pub(in crate::service::console) fn hold(store: &Store, id: &str, body: &[u8]) ->
         }
         let mut recipients = std::collections::BTreeSet::new();
         if !starts.is_empty() || !external.is_empty() {
-            let role = store
+            if let Some(role) = store
                 .comment_role(&ticket.repo)
-                .ok_or_else(|| Refusal::new(409, "The repo has no role to notify"))?;
-            recipients.insert(role.to_string());
+                .filter(|role| store.is_role(role))
+            {
+                recipients.insert(role.to_string());
+            }
             store.clear_hold(ticket.id, None)?;
         }
         if let Some(held) = &merge {
             store.set_merge_hold(ticket.id, false, OWNER, None)?;
-            if held.by != OWNER {
+            if store.is_role(&held.by) {
                 recipients.insert(held.by.clone());
             }
         } else {
@@ -256,7 +252,7 @@ pub(in crate::service::console) fn hold(store: &Store, id: &str, body: &[u8]) ->
 }
 
 fn notice(store: &Store, id: TicketId, role: &str) -> Result<(), Refusal> {
-    store.new_post(&NewPost {
+    store.hold_clear_notice(&NewPost {
         sender: OWNER.into(),
         addressee: Some(role.into()),
         kind: PostKind::Alert,

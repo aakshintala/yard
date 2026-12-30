@@ -934,7 +934,9 @@ pub(crate) fn run(
         Target::TicketMilestone(id) => super::tickets::changes::milestone(store, id, body),
         Target::TicketLabels(id) => super::tickets::changes::labels(store, id, body),
         Target::TicketHold(id) => super::tickets::changes::hold(store, id, body),
-        Target::TicketClose(id) => super::tickets::changes::close(store, id, body),
+        Target::TicketClose(id) => store.with_write_history(ticket_id(id)?, || {
+            super::tickets::changes::close(store, id, body)
+        }),
         Target::ParkMove(id) => {
             let ParkMove { to, why, topic } = parse(body)?;
             let ticket = ticket_id(id)?;
