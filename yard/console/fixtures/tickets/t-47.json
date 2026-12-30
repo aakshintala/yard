@@ -1,5 +1,10 @@
 {
   "after": null,
+  "body": "\n\n## Done when\n\n- The current match is scrolled into view on next and previous\n- The match is never hidden under the search bar\n",
+  "hold": null,
+  "holds": [],
+  "repo_milestones": [],
+  "repo_labels": [],
   "blocked_by": [],
   "blocks": [],
   "decisions": [],

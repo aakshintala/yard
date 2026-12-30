@@ -1,5 +1,6 @@
 //! Hosts kept for their own work while new ordinary work is placed or moved.
-//! This never reserves a build slot or displaces an already placed ticket.
+//! This never reserves a build slot. An already placed ordinary ticket is
+//! displaced only between its jobs, by `moves.rs`, once that work waits.
 
 use super::*;
 use crate::types::Priority;
@@ -19,6 +20,29 @@ pub(super) fn has_own_work(
     shared: &Shared,
     ticket: &Ticket,
     host: &str,
+) -> Result<bool, StoreError> {
+    of_own_work(store, config, shared, ticket, host, false)
+}
+
+/// Whether `host` has work of its own waiting for a lane, a job slot or a
+/// build slot, which moves `ticket`, placed there, off it (parks.md section 3).
+pub(super) fn own_work_waits(
+    store: &Store,
+    config: &Config,
+    shared: &Shared,
+    ticket: &Ticket,
+    host: &str,
+) -> Result<bool, StoreError> {
+    of_own_work(store, config, shared, ticket, host, true)
+}
+
+fn of_own_work(
+    store: &Store,
+    config: &Config,
+    shared: &Shared,
+    ticket: &Ticket,
+    host: &str,
+    waiting_only: bool,
 ) -> Result<bool, StoreError> {
     let kind = host_kind(config, shared, host);
     let scoped = config.repos.values().any(|repo| {
@@ -49,6 +73,17 @@ pub(super) fn has_own_work(
         })
         .map(|wait| wait.ticket)
         .collect();
+    let queued: BTreeSet<_> = shared.slots(host).job_waiting().into_iter().collect();
+    // A ticket waiting for a lane or a job slot on this host.
+    let in_line: BTreeSet<_> = store
+        .open_waits()?
+        .into_iter()
+        .filter(|wait| {
+            wait.host.as_deref() == Some(host)
+                && matches!(wait.reason.as_str(), "lane_cap" | "job_cap")
+        })
+        .map(|wait| wait.ticket)
+        .collect();
     let mut candidates: BTreeSet<_> = store
         .ready_ordered()?
         .into_iter()
@@ -58,7 +93,8 @@ pub(super) fn has_own_work(
     candidates.extend(active.iter().copied());
     candidates.extend(jobs.iter().copied());
     candidates.extend(waits.iter().copied());
-    candidates.extend(shared.slots(host).job_waiting());
+    candidates.extend(queued.iter().copied());
+    candidates.extend(in_line.iter().copied());
     for id in candidates {
         if id == ticket.id || store.effective_priority(id)?.level > level {
             continue;
@@ -83,7 +119,13 @@ pub(super) fn has_own_work(
             if waits.contains(&id) {
                 return Ok(true);
             }
-            if needs
+            // Running, or promised a slot: waiting only when it has a row
+            // or waits for a job slot, both read above and here.
+            if waiting_only {
+                if queued.contains(&id) {
+                    return Ok(true);
+                }
+            } else if needs
                 .iter()
                 .any(|need| need.ticket == Some(id) && need.first)
             {
@@ -91,7 +133,11 @@ pub(super) fn has_own_work(
             }
             // Restored slot promises predate the live check's `first` flag.
             // Use the unfinished job's recorded kind and host in that case.
-            for job in store.unfinished_jobs(id)? {
+            for job in store
+                .unfinished_jobs(id)?
+                .into_iter()
+                .filter(|_| !waiting_only)
+            {
                 if job.kind == JobKind::Check && store.job_host(&job.key)?.as_deref() == Some(host)
                 {
                     return Ok(true);
@@ -101,7 +147,14 @@ pub(super) fn has_own_work(
         if !own(config, shared, &other, host) || on.as_deref().is_some_and(|on| on != host) {
             continue;
         }
-        if active.contains(&id) || jobs.contains(&id) {
+        if waiting_only {
+            if waits.contains(&id) || queued.contains(&id) {
+                return Ok(true);
+            }
+            if !in_line.contains(&id) {
+                continue;
+            }
+        } else if active.contains(&id) || jobs.contains(&id) {
             return Ok(true);
         }
         if !serves(config, shared, host, &other.repo) || shared.lock().launch_paused(&other.repo) {

@@ -160,7 +160,9 @@ fn fill_source(
     let rows = rows(results, field(source, "query")?)?;
     let mut out = serde_json::Map::new();
     match kind {
-        "bar_chart" | "donut_chart" => {
+        "bar_chart" | "donut_chart"
+            if kind == "donut_chart" || source.get("name").and_then(Value::as_str).is_some() =>
+        {
             let donut = kind == "donut_chart";
             let limit = if donut { 8 } else { 64 };
             if rows.rows.len() > limit {
@@ -181,7 +183,7 @@ fn fill_source(
                 .collect::<Result<Vec<_>, String>>()?;
             out.insert(if donut { "slices" } else { "bars" }.into(), json!(bars));
         }
-        "line_chart" => {
+        "line_chart" | "bar_chart" => {
             if rows.rows.len() > 64 {
                 return Err("chart exceeds 64 points".into());
             }
@@ -200,7 +202,13 @@ fn fill_source(
                     let values = rows
                         .rows
                         .iter()
-                        .map(|r| number(&r[c]))
+                        .map(|r| {
+                            let value = number(&r[c])?;
+                            if kind == "bar_chart" && value.as_f64().is_some_and(|v| v < 0.0) {
+                                return Err(String::from("stacked values must be nonnegative"));
+                            }
+                            Ok(value)
+                        })
                         .collect::<Result<Vec<_>, _>>()?;
                     Ok(json!({"name":field(s,"name")?,"values":values}))
                 })

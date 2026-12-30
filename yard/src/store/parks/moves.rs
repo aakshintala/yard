@@ -198,20 +198,19 @@ impl Store {
     /// transaction, with no post (console-api.md, What `yardd` posts).
     /// Work the record does not show saved is never given up:
     /// [`LaneMove::NoSave`], and nothing is written.
-    pub(crate) fn move_after_lane_wait(
+    /// `why` names which of `yardd`'s rules moves it.
+    pub(crate) fn move_off(
         &self,
         ticket: TicketId,
         from: &str,
         to: &str,
+        why: MoveWhy,
     ) -> Result<LaneMove, StoreError> {
-        let mover = Mover::Wait {
-            dry: false,
-            slot_age: None,
-        };
+        let mover = Mover::Wait { why, dry: false };
         self.move_ticket(ticket, from, to, YARDD, mover)
     }
 
-    /// [`Store::move_after_lane_wait`] for a ticket that waited `age` for a
+    /// [`Store::move_off`] for a ticket that waited `age` for a
     /// build slot (`why: "slot_wait"`): its wait goes with it, that old.
     pub(crate) fn move_after_slot_wait(
         &self,
@@ -220,14 +219,12 @@ impl Store {
         to: &str,
         age: std::time::Duration,
     ) -> Result<LaneMove, StoreError> {
-        let mover = Mover::Wait {
-            dry: false,
-            slot_age: Some(age),
-        };
+        let why = MoveWhy::SlotWait(age);
+        let mover = Mover::Wait { why, dry: false };
         self.move_ticket(ticket, from, to, YARDD, mover)
     }
 
-    /// Whether [`Store::move_after_lane_wait`] would give no work up for
+    /// Whether [`Store::move_off`] would give no work up for
     /// `ticket`: [`LaneMove::Ready`], or [`LaneMove::NoSave`]. Writes nothing,
     /// so the dispatcher can say why a ticket stays before any host is chosen.
     pub(crate) fn lane_move_saved(
@@ -235,10 +232,8 @@ impl Store {
         ticket: TicketId,
         from: &str,
     ) -> Result<LaneMove, StoreError> {
-        let mover = Mover::Wait {
-            dry: true,
-            slot_age: None,
-        };
+        let why = MoveWhy::LaneWait;
+        let mover = Mover::Wait { why, dry: true };
         self.move_ticket(ticket, from, "", YARDD, mover)
     }
 
@@ -358,13 +353,29 @@ impl Store {
         }
         self.conn
             .execute("DELETE FROM claims WHERE ticket_id = ?1", [ticket.0])?;
+        // A ticket leaving for a host's own work waits no longer for a slot
+        // on that host. A review's wait is on the review worker, so it stays.
+        if let Mover::Wait {
+            why: MoveWhy::OwnWork,
+            ..
+        } = mover
+            && let Some(wait) = self.slot_wait(ticket)?
+            && let Some(job) = self.jobs(ticket)?.iter().find(|job| job.key == wait.job)
+            && !self.job_to_review_worker(job.id)?
+        {
+            self.conn.execute(
+                "UPDATE slot_waits SET since_ms = NULL WHERE ticket = ?1",
+                [ticket.0],
+            )?;
+        }
         let mut payload = serde_json::json!({ "from": from, "to": to, "by": by, "saved": saved });
-        if let Mover::Wait { slot_age, .. } = mover {
-            payload["why"] = serde_json::json!(match slot_age {
-                Some(_) => "slot_wait",
-                None => "lane_wait",
+        if let Mover::Wait { why, .. } = mover {
+            payload["why"] = serde_json::json!(match why {
+                MoveWhy::LaneWait => "lane_wait",
+                MoveWhy::SlotWait(_) => "slot_wait",
+                MoveWhy::OwnWork => "own_work",
             });
-            if let Some(age) = slot_age {
+            if let MoveWhy::SlotWait(age) = why {
                 let age = i64::try_from(age.as_millis()).unwrap_or(i64::MAX);
                 self.conn.execute(
                     "UPDATE slot_waits SET since_ms = ?2 WHERE ticket = ?1",
@@ -396,21 +407,32 @@ impl Store {
     }
 }
 
-/// Who moves a placed ticket: a role's mark, or `yardd` after a lane wait.
+/// Why `yardd` moves a placed ticket.
+#[derive(Debug, Clone, Copy)]
+pub enum MoveWhy {
+    /// It waited for a lane or a job slot.
+    LaneWait,
+    /// It waited this long for a build slot.
+    SlotWait(std::time::Duration),
+    /// Its host's own work waits.
+    OwnWork,
+}
+
+/// Who moves a placed ticket: a role's mark, or `yardd` for one of
+/// [`MoveWhy`].
 #[derive(Debug, Clone, Copy)]
 enum Mover {
     Mark {
         from_branch: bool,
     },
-    /// `yardd`'s own: after a wait for a lane, or with `slot_age`, for a
-    /// build slot.
+    /// `yardd`'s own, for one of [`MoveWhy`].
     Wait {
+        why: MoveWhy,
         dry: bool,
-        slot_age: Option<std::time::Duration>,
     },
 }
 
-/// What [`Store::move_after_lane_wait`] did.
+/// What [`Store::move_off`] did.
 #[derive(Debug)]
 pub enum LaneMove {
     /// Moved: the `placement.moved` row.

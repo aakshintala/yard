@@ -200,6 +200,34 @@ fn donut_filling_keeps_good_parts_and_refuses_bad_figures() {
 }
 
 #[test]
+fn stacked_queries_fill_and_fail_in_their_own_part() {
+    let (_dir, store) = disk();
+    let page = parse(br#"{"v":1,"title":"charts","queries":{"q":"SELECT 'Monday' AS day, 2 AS a, 3 AS b, -1 AS neg","bad":"SELECT * FROM tokens"},"parts":[{"type":"bar_chart","id":"ok","from":{"query":"q","label":"day","series":[{"name":"A","column":"a"},{"name":"B","column":"b"}]}},{"type":"bar_chart","id":"negative","from":{"query":"q","label":"day","series":[{"name":"A","column":"neg"}]}},{"type":"bar_chart","id":"missing","from":{"query":"q","label":"day","series":[{"name":"A","column":"missing"}]}},{"type":"bar_chart","id":"bad","from":{"query":"bad","label":"day","series":[{"name":"A","column":"a"}]}}]}"#).unwrap();
+    let filled = fill(&page, &store);
+    assert_eq!(filled["parts"][0]["labels"], serde_json::json!(["Monday"]));
+    assert_eq!(
+        filled["parts"][0]["series"],
+        serde_json::json!([{"name":"A","values":[2]},{"name":"B","values":[3]}])
+    );
+    for i in 1..4 {
+        assert!(filled["parts"][i]["error"].is_string(), "{filled}");
+    }
+
+    let limits = parse(br#"{"v":1,"title":"limits","queries":{"q64":"SELECT CAST(x AS TEXT) AS day, x AS n FROM (WITH RECURSIVE nums(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM nums WHERE x<64) SELECT x FROM nums)","q65":"SELECT CAST(x AS TEXT) AS day, x AS n FROM (WITH RECURSIVE nums(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM nums WHERE x<65) SELECT x FROM nums)"},"parts":[{"type":"bar_chart","id":"within","from":{"query":"q64","label":"day","series":[{"name":"Runs","column":"n"}]}},{"type":"bar_chart","id":"over","from":{"query":"q65","label":"day","series":[{"name":"Runs","column":"n"}]}}]}"#).unwrap();
+    let filled = fill(&limits, &store);
+    assert_eq!(filled["parts"][0]["labels"].as_array().unwrap().len(), 64);
+    assert_eq!(
+        filled["parts"][0]["series"][0]["values"]
+            .as_array()
+            .unwrap()
+            .len(),
+        64
+    );
+    assert_eq!(filled["parts"][1]["error"], "chart exceeds 64 points");
+    assert!(filled["parts"][1]["labels"].is_null());
+}
+
+#[test]
 fn failed_queries_and_wrong_values_do_not_hide_good_parts() {
     let (_dir, store) = disk();
     let page = parse(br#"{"v":1,"title":"test","queries":{"good":"SELECT 'a' AS n, 3 AS v","bad":"SELECT * FROM tokens","empty":"SELECT 1 AS v WHERE 0","null":"SELECT NULL AS v"},"parts":[{"type":"bar_chart","id":"good","from":{"query":"good","name":"n","value":"v"}},{"type":"bar_chart","id":"bad","from":{"query":"bad","name":"n","value":"v"}},{"type":"bar_chart","id":"missing","from":{"query":"good","name":"n","value":"missing"}},{"type":"stats","items":[{"label":"none","value":{"query":"empty","column":"v"}}]},{"type":"bar_chart","id":"null","from":{"query":"null","name":"v","value":"v"}},{"type":"table","id":"table","columns":[{"id":"v","title":"V"}],"from":{"query":"null"}}]}"#).unwrap();
