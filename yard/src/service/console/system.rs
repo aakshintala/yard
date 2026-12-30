@@ -146,6 +146,7 @@ impl Console {
             }
             hosts.push(json!({
                 "name": name,
+                "display_name": crate::config::shown_host(name),
                 "lanes": caps.lanes,
                 "lanes_busy": lanes.taking.len(),
                 "lanes_held_parked": lanes.held_parked.len(),

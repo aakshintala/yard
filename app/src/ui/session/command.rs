@@ -40,7 +40,9 @@ enum Part {
 /// `shell`, and a path `file_path` or `path`. Input that is cut short, isn't JSON, or lacks what its
 /// tool needs keeps the tool's name and is given back as it is.
 fn call(name: &str, input: &str) -> Call {
-    let known = serde_json::from_str::<Map<String, Value>>(input).ok().and_then(|args| known(name, args));
+    let known = serde_json::from_str::<Map<String, Value>>(input)
+        .ok()
+        .and_then(|args| known(name, args));
     known.unwrap_or_else(|| Call {
         did: name.to_owned(),
         what: input.to_owned(),
@@ -56,15 +58,24 @@ fn known(name: &str, mut args: Map<String, Value>) -> Option<Call> {
         "bash" | "shell" => ("Ran", take(&mut args, &["command"])?, Vec::new()),
         "read" => ("Read", take(&mut args, PATH)?, Vec::new()),
         "edit" => {
-            let both = ["old_string", "new_string"].iter().all(|key| args.get(*key).is_some_and(Value::is_string));
+            let both = ["old_string", "new_string"]
+                .iter()
+                .all(|key| args.get(*key).is_some_and(Value::is_string));
             let parts = if both {
-                vec![Part::Old(take(&mut args, &["old_string"])?), Part::New(take(&mut args, &["new_string"])?)]
+                vec![
+                    Part::Old(take(&mut args, &["old_string"])?),
+                    Part::New(take(&mut args, &["new_string"])?),
+                ]
             } else {
                 vec![Part::Text(take(&mut args, WRITTEN)?)]
             };
             ("Edited", take(&mut args, PATH)?, parts)
         }
-        "write" => ("Wrote", take(&mut args, PATH)?, vec![Part::Text(take(&mut args, WRITTEN)?)]),
+        "write" => (
+            "Wrote",
+            take(&mut args, PATH)?,
+            vec![Part::Text(take(&mut args, WRITTEN)?)],
+        ),
         _ => return None,
     };
     let rest = args.iter().map(|(key, value)| match value {
@@ -72,13 +83,20 @@ fn known(name: &str, mut args: Map<String, Value>) -> Option<Call> {
         other => format!("{key}: {other}"),
     });
     let rest = rest.collect::<Vec<_>>().join("\n");
-    (!what.trim().is_empty()).then(|| Call { did: did.to_owned(), what, rest, parts })
+    (!what.trim().is_empty()).then(|| Call {
+        did: did.to_owned(),
+        what,
+        rest,
+        parts,
+    })
 }
 
 /// Takes the first of `keys` that holds a string out of `args`, so what is left is what no part of
 /// the call shows.
 fn take(args: &mut Map<String, Value>, keys: &[&str]) -> Option<String> {
-    let key = keys.iter().find(|key| args.get(**key).is_some_and(Value::is_string))?;
+    let key = keys
+        .iter()
+        .find(|key| args.get(**key).is_some_and(Value::is_string))?;
     match args.remove(*key) {
         Some(Value::String(words)) => Some(words),
         _ => None,
@@ -87,7 +105,11 @@ fn take(args: &mut Map<String, Value>, keys: &[&str]) -> Option<String> {
 
 /// What a row says of `what`: its first line that isn't blank, cut at [`ROW_CHARS`].
 fn first(what: &str) -> String {
-    let line = what.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
+    let line = what
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or("");
     match line.char_indices().nth(ROW_CHARS) {
         Some((at, _)) => format!("{}…", &line[..at]),
         None => line.to_owned(),
@@ -104,15 +126,25 @@ pub(super) struct Drawn {
 
 /// The span of `shown`, a row's words, past its first `did` bytes: the command, in `mono`.
 fn command_span(shown: &str, did: usize, mono: &Span) -> Vec<Span> {
-    let span = Span { start: did as u32, end: shown.len() as u32, ..mono.clone() };
-    if did < shown.len() { vec![span] } else { Vec::new() }
+    let span = Span {
+        start: did as u32,
+        end: shown.len() as u32,
+        ..mono.clone()
+    };
+    if did < shown.len() {
+        vec![span]
+    } else {
+        Vec::new()
+    }
 }
 
 /// `shown` as Rune draws it on one line `width` points wide: whole when it fits, otherwise the most
 /// characters that fit with "…" after them. `did` and `mono` are [`command_span`]'s; `slack` is how
 /// far past its box Rune lets a line run before it cuts it.
 fn cut(shown: &str, did: usize, font: TextStyle, mono: &Span, width: f32, slack: f32) -> String {
-    let fits = |words: &str| measure(words, &command_span(words, did, mono), font, None).0 <= width + slack;
+    let fits = |words: &str| {
+        measure(words, &command_span(words, did, mono), font, None).0 <= width + slack
+    };
     if fits(shown) {
         return shown.to_owned();
     }
@@ -138,19 +170,27 @@ fn cut(shown: &str, did: usize, font: TextStyle, mono: &Span, width: f32, slack:
 
 /// `text` with `mark` before each of its lines.
 fn marked(mark: char, text: &str) -> String {
-    text.split('\n').map(|l| format!("{mark} {l}")).collect::<Vec<_>>().join("\n")
+    text.split('\n')
+        .map(|l| format!("{mark} {l}"))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// The row of tool event `e`, and what it opens to when it is `open`. A call with nothing to open
 /// (a job reading its own ticket's run gets the tool's name alone) is a row and no button.
 pub(super) fn view(s: &Session, e: &Event, open: bool, k: &Kit) -> El {
     let meta = &e.meta;
-    let call = call(meta.get("name").and_then(Value::as_str).unwrap_or("Tool"), &e.text);
+    let call = call(
+        meta.get("name").and_then(Value::as_str).unwrap_or("Tool"),
+        &e.text,
+    );
     let output = meta.get("result").and_then(Value::as_str).unwrap_or("");
     let failed = meta.get("failed").and_then(Value::as_bool) == Some(true);
     let cut_off = number(meta, "left_out").filter(|n| *n > 0);
 
-    let shown = format!("{} {}", call.did, first(&call.what)).trim_end().to_owned();
+    let shown = format!("{} {}", call.did, first(&call.what))
+        .trim_end()
+        .to_owned();
     let empty = call.what.is_empty() && output.is_empty() && cut_off.is_none();
     let mut line = super::line(format!("command-{}", e.n), e, k);
     // One text, so a long tool name is cut with the words. At large text, what no longer fits beside
@@ -175,19 +215,41 @@ pub(super) fn view(s: &Session, e: &Event, open: bool, k: &Kit) -> El {
     if !empty {
         // The name is the words the row draws, which only its width tells. A wrapped row draws all.
         let wraps = text_size::larger_than_plain(k);
-        let drawn = s.drawn.get(&e.n).filter(|_| !wraps).map_or(&shown, |d| &d.words);
-        let label = if failed { format!("{drawn}, Failed") } else { drawn.clone() };
+        let drawn = s
+            .drawn
+            .get(&e.n)
+            .filter(|_| !wraps)
+            .map_or(&shown, |d| &d.words);
+        let label = if failed {
+            format!("{drawn}, Failed")
+        } else {
+            drawn.clone()
+        };
         line = super::folds(line, label, s, e, open);
         let (at, n) = (s.at, e.n);
-        words = words.on_layout_tx(move |st: &mut State, [_, _, width, _]: [f32; 4], tx: &mut Tx| {
-            // This runs as the row scrolls too; only a new width or size draws the page again.
-            let Some(s) = super::find(st, at).filter(|_| !wraps) else { return tx.live_only() };
-            if s.drawn.get(&n).is_some_and(|d| d.width == width && d.size == font.size) {
-                return tx.live_only();
-            }
-            let words = cut(&shown, did, font, &mono, width, 0.5 / tx.scale());
-            s.drawn.insert(n, Drawn { width, size: font.size, words });
-        });
+        words = words.on_layout_tx(
+            move |st: &mut State, [_, _, width, _]: [f32; 4], tx: &mut Tx| {
+                // This runs as the row scrolls too; only a new width or size draws the page again.
+                let Some(s) = super::find(st, at).filter(|_| !wraps) else {
+                    return tx.live_only();
+                };
+                if s.drawn
+                    .get(&n)
+                    .is_some_and(|d| d.width == width && d.size == font.size)
+                {
+                    return tx.live_only();
+                }
+                let words = cut(&shown, did, font, &mono, width, 0.5 / tx.scale());
+                s.drawn.insert(
+                    n,
+                    Drawn {
+                        width,
+                        size: font.size,
+                        words,
+                    },
+                );
+            },
+        );
     }
     line = line.flex_wrap().child(words);
     if failed {
@@ -210,7 +272,13 @@ pub(super) fn view(s: &Session, e: &Event, open: bool, k: &Kit) -> El {
     }
     for part in call.parts {
         let side = |mark, words: &str, ink, fill| {
-            mono(marked(mark, words)).color(ink).w_full().fill(fill).radius(4.0).px(8.0).py(4.0)
+            mono(marked(mark, words))
+                .color(ink)
+                .w_full()
+                .fill(fill)
+                .radius(4.0)
+                .px(8.0)
+                .py(4.0)
         };
         out = match part {
             Part::Old(t) | Part::New(t) | Part::Text(t) if t.is_empty() => out,

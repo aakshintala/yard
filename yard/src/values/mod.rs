@@ -1,7 +1,7 @@
 //! Shared identities and passive records below storage and adapters.
 //!
 //! This group imports only itself and external libraries. Execution, configured
-//! assembly and secret handling stay with their existing owners. Event payloads,
+//! assembly and token fetching stay with their existing owners. Event payloads,
 //! steps and their passive supporting records live here; configured hint and
 //! merge-measurement behaviour stays above this leaf.
 
@@ -13,6 +13,9 @@ pub mod github;
 pub mod ids;
 pub mod job_key;
 pub mod limits;
+pub mod redact;
+pub mod secret_removal;
+pub mod tokens;
 
 pub mod event;
 pub mod evidence;

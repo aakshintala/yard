@@ -608,13 +608,17 @@ impl Conductor<'_> {
                 step,
                 reason: ParkReason::JobFailed,
                 seen: format!(
-                    "the host check {name} on {host} did not run to a result on {short}: {exit}{refusal}"
+                    "the host check {name} on {host} did not run to a result on {short}: {exit}{refusal}",
+                    host = crate::config::shown_host(host)
                 ),
                 logs: vec![result.log],
             }));
         }
         let output = last_lines(&read_report(&result.log), HOST_CHECK_SEEN_LINES);
-        let seen = format!("the host check {name} failed on {host} on {short}:\n{output}");
+        let seen = format!(
+            "the host check {name} failed on {host} on {short}:\n{output}",
+            host = crate::config::shown_host(host)
+        );
         let park = |seen: String, log: String| {
             Halt::Park(ParkReport {
                 step,
@@ -645,7 +649,10 @@ impl Conductor<'_> {
             return Ok(Halt::Superseded);
         }
         self.append(ticket.id, &recorded)?;
-        let names = format!("the host check {name} failed on {host}");
+        let names = format!(
+            "the host check {name} failed on {host}",
+            host = crate::config::shown_host(host)
+        );
         match self.mark_placed(ticket, host, &names, |refusal| {
             refusal.is_none().then(|| failed.clone())
         }) {

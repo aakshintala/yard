@@ -26,6 +26,9 @@ pub(crate) struct CheckMachines {
     pub(crate) monthly_limit_usd: Option<Fraction>,
     pub(crate) timeout_mins: u64,
     pub(crate) setup_script: Option<PathBuf>,
+    /// Added only to checks sent to a machine, never local checks.
+    pub(crate) env: Vec<String>,
+    pub(crate) need_free_gb: u64,
 }
 
 impl Default for CheckMachines {
@@ -39,6 +42,8 @@ impl Default for CheckMachines {
             monthly_limit_usd: None,
             timeout_mins: 40,
             setup_script: None,
+            env: Vec::new(),
+            need_free_gb: 32,
         }
     }
 }
@@ -85,6 +90,22 @@ pub(super) fn validate(
     }
     if checks.machines == 0 || checks.timeout_mins == 0 || checks.size.is_empty() {
         return Err("[check_machines] machines, timeout_mins and size must be nonzero".into());
+    }
+    if checks.need_free_gb == 0 {
+        return Err("[check_machines] need_free_gb must be nonzero".into());
+    }
+    for entry in &checks.env {
+        let Some((name, _)) = entry.split_once('=') else {
+            return Err("[check_machines] env must contain NAME=value entries".into());
+        };
+        if name.is_empty()
+            || !name
+                .bytes()
+                .enumerate()
+                .all(|(i, b)| b == b'_' || b.is_ascii_alphabetic() || (i > 0 && b.is_ascii_digit()))
+        {
+            return Err("[check_machines] env has an invalid variable name".into());
+        }
     }
     for repo in &checks.repos {
         if !repos.contains_key(repo) {

@@ -222,7 +222,7 @@ fn host_checks_keep_ordinary_work_off_only_while_queued_or_running() {
     .unwrap();
     let plan = dispatcher.plan().unwrap();
     assert_eq!(
-        dispatcher.move_target(&plain, "rh2", &plan).unwrap(),
+        dispatcher.move_target(&plain, "rh2", &plan, None).unwrap(),
         None,
         "a wait move must not target the check host"
     );
@@ -234,7 +234,7 @@ fn host_checks_keep_ordinary_work_off_only_while_queued_or_running() {
     let plan = dispatcher.plan().unwrap();
     assert_eq!(
         dispatcher
-            .move_target(&plain, "rh2", &plan)
+            .move_target(&plain, "rh2", &plan, None)
             .unwrap()
             .as_deref(),
         Some("mac")
