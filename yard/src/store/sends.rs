@@ -560,6 +560,9 @@ impl Store {
     /// delivered, the mark is set then (or, the activation having ended, the
     /// activation is queued). For the caller's transaction.
     pub(super) fn send_and_activate_on_post(&self, post: &Post) -> Result<(), StoreError> {
+        if self.outside_silent(post)? {
+            return Ok(());
+        }
         self.set_pending_pick(post)?;
         let mut sent: Vec<(i64, i64, bool)> = Vec::new();
         // No role has activations: none runs to send to.

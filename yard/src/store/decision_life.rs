@@ -551,13 +551,19 @@ impl Store {
     /// Whether a record approves an action on `subject` that needs the
     /// keep-list `item`: it holds, is confirmed, names `item`, and is on
     /// `subject`. A recorder-only record approves nothing: a consumer is
-    /// not its recorder. Every consumer asks here; none reads a record's
-    /// words.
+    /// not its recorder. Outside draft topics instead require the owner's
+    /// exact Post it option; session records cannot approve them. Every consumer
+    /// asks here; none reads a record's words.
     pub(crate) fn approves(
         &self,
         subject: AnswerSubject,
         item: KeepItem,
     ) -> Result<bool, StoreError> {
+        if let AnswerSubject::Topic(root) = subject
+            && super::outside::outside_question(&self.post(root)?.body)
+        {
+            return Ok(item == KeepItem::Credentials && self.outside_approved(root)?);
+        }
         let (clause, value) = match subject {
             AnswerSubject::Ticket(ticket) => ("ticket_id = ?1", ticket.0),
             AnswerSubject::Topic(root) => ("topic = ?1", root),

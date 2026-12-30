@@ -187,6 +187,7 @@ pub(super) fn needs_confirmed(command: &Command) -> bool {
         | Command::Adopt(_)
         | Command::Answer(_)
         | Command::Settle(_)
+        | Command::Outside { .. }
         | Command::Post(_)
         | Command::Edit(_)
         | Command::Resolve(_)

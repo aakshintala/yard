@@ -200,6 +200,10 @@ pub(crate) fn authorize(
     };
     let role = matches!(who, Who::Role(_));
     match command {
+        Command::Outside { .. } => match who {
+            Who::Role(_) => Ok(()),
+            _ => refuse("ask for an outside GitHub post: only a role may"),
+        },
         Command::Guide { .. } => Ok(()),
         Command::Ticket { command } => match command {
             TicketCommand::Show(_)
@@ -1257,7 +1261,8 @@ pub(crate) fn always_applied(command: &Command) -> bool {
     }
     matches!(
         command,
-        Command::Token { .. }
+        Command::Outside { .. }
+            | Command::Token { .. }
             | Command::Owner { .. }
             | Command::Edit(_)
             | Command::Push { .. }
