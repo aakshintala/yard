@@ -76,17 +76,37 @@ pub fn ask_within(
     request: &Request,
     within: Option<Duration>,
 ) -> Result<Output, CliError> {
+    reply_within(socket, request, within).and_then(Response::outcome)
+}
+
+impl Response {
+    /// What the command ends with on the command line, `yardd` having answered.
+    pub(crate) fn outcome(self) -> Result<Output, CliError> {
+        match self {
+            Response::Ok(output) => Ok(output),
+            Response::Error(error) => Err(error.into()),
+        }
+    }
+}
+
+/// [`ask_within`], telling an answer of `yardd`'s, whose refusal is in the
+/// [`Response`], from a request it did not answer.
+pub(crate) fn reply_within(
+    socket: &Path,
+    request: &Request,
+    within: Option<Duration>,
+) -> Result<Response, CliError> {
     #[cfg(test)]
     refuse_live(&socket.display().to_string(), only_test_socket(socket))?;
     let Some(within) = within else {
-        return ask_socket(socket, request);
+        return reply_socket(socket, request);
     };
     // The ask runs on a thread of its own so that the time it takes is the
     // caller's to cut off; one that outlives it ends with the process.
     let (tx, rx) = std::sync::mpsc::channel();
     let (path, request) = (socket.to_path_buf(), request.clone());
     std::thread::spawn(move || {
-        let _ = tx.send(ask_socket(&path, &request));
+        let _ = tx.send(reply_socket(&path, &request));
     });
     rx.recv_timeout(within).unwrap_or_else(|_| {
         // A connect to a socket file is refused or made at once, so a cut
@@ -100,7 +120,7 @@ pub fn ask_within(
     })
 }
 
-pub(super) fn ask_socket(socket: &Path, request: &Request) -> Result<Output, CliError> {
+fn reply_socket(socket: &Path, request: &Request) -> Result<Response, CliError> {
     let unreachable = |error: std::io::Error| {
         CliError::Unreachable(format!(
             "yardd is not answering on {}: {error}. Start yardd, or pass --direct \
@@ -129,10 +149,7 @@ pub(super) fn ask_socket(socket: &Path, request: &Request) -> Result<Output, Cli
             socket.display()
         )));
     }
-    match serde_json::from_str(&line)? {
-        Response::Ok(output) => Ok(output),
-        Response::Error(error) => Err(error.into()),
-    }
+    Ok(serde_json::from_str(&line)?)
 }
 
 /// Send one request to `yardd`'s network API at `url`, its token as the
@@ -151,6 +168,15 @@ pub fn ask_url_within(
     request: &Request,
     within: Option<Duration>,
 ) -> Result<Output, CliError> {
+    reply_url_within(url, request, within).and_then(Response::outcome)
+}
+
+/// [`ask_url_within`], as [`reply_within`] is to [`ask_within`].
+pub(crate) fn reply_url_within(
+    url: &str,
+    request: &Request,
+    within: Option<Duration>,
+) -> Result<Response, CliError> {
     crate::config::check_url(url).map_err(CliError::Usage)?;
     #[cfg(test)]
     refuse_live(url, only_test_url(url))?;
@@ -229,8 +255,7 @@ pub fn ask_url_within(
         Err(error) => return Err(unreachable(error)),
     };
     match serde_json::from_str(&text) {
-        Ok(Response::Ok(output)) => Ok(output),
-        Ok(Response::Error(error)) => Err(error.into()),
+        Ok(response) => Ok(response),
         // An empty answer is not `yardd`'s, nor is a gateway's page: it did
         // not answer, as when it restarts behind a proxy.
         Err(_) if gateway || text.trim().is_empty() => Err(CliError::Unreachable(format!(

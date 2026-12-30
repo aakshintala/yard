@@ -37,11 +37,14 @@ fn an_absolute_relay_url_works_without_a_service_config() {
 }
 
 #[test]
-fn only_a_command_yardd_did_not_answer_marks_the_job() {
+fn only_an_answer_of_yardds_clears_the_mark() {
     let dir = crate::testing::TempDir::new("reach", "cli");
     let waits = dir.join("slot-waits");
-    note_reach(&waits, &Err(CliError::Unreachable("refused".into())));
+    note_reach(&waits, &Err(CliError::TimedOut("no answer in 1s".into())));
     assert!(reach::lost(&dir));
-    note_reach(&waits, &Err(CliError::Usage("no such job".into())));
+    // Refused before it was sent: it says nothing of yardd.
+    note_reach(&waits, &Err(CliError::Usage("no token".into())));
+    assert!(reach::lost(&dir));
+    note_reach(&waits, &Ok(Response::Error("no such job".into())));
     assert!(!reach::lost(&dir));
 }

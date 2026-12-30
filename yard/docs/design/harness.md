@@ -216,7 +216,7 @@ The owner retired `delegate` on 2026-12-20: the chief and the owner's own sessio
 
 ### When a session is not resumed
 
-A job's session is not resumed when the job's last `yard` command got no answer from `yardd`: the command line marks the job's directory, beside its slot waits, and clears the mark on the next answer (a refusal is an answer). So a short outage that the job waits through keeps the session, and a job that ends while `yardd` is out of reach, with a result or none, is followed by a fresh session. A shell that cannot write the job's directory leaves no mark, and its session is resumed. An activation has no slot waits and is not marked. A session is also not resumed in the cases of pipeline.md, section 4.
+A job's session is not resumed when the job's last `yard` command got no answer from `yardd`, or none in the time it allowed: the command line marks the job's directory, beside its slot waits, and clears the mark only on `yardd`'s next answer (a refusal is an answer; an error raised without one, such as a missing token, is not). So a short outage that the job waits through keeps the session, and a job that ends while `yardd` is out of reach, with a result or none, is followed by a fresh session. A shell that cannot write the job's directory leaves no mark, and its session is resumed. An activation has no slot waits and is not marked. A session is also not resumed in the cases of pipeline.md, section 4.
 
 ### A role's helper jobs
 
