@@ -205,10 +205,10 @@ The local check runs, on the slot's checkout of the head:
 - the build of every test target;
 - the tests of the modules the change touches, chosen from the diff by a script in the repo;
 - every build-script test when `build.rs` or `build_version.rs` changes;
-- the app's live tests when the change touches yard's service or wire types (`yard/src/service`, `yard/src/types`, or the shared identities now defined in `yard/src/values/ids.rs`);
+- the app's live tests when the change touches yard's service or wire types (`yard/src/service`, `yard/src/types`, or the shared identities now defined in `yard/values/src/values/ids.rs`);
 - the console check when `console/`, `console-api.md` or `app.md` change, the eval unit tests when `eval/` changes, and the Python tests in `deploy/` and `deploy/setup/` when any `deploy/` file changes; either deploy test part failing fails the check.
 
-A changed path the script cannot map selects the whole crate's tests. The choice is a script in the repo, not yard config, so yard stays ignorant of cargo, as repos.md section 3 holds.
+A changed path the script cannot map selects the whole workspace's tests, including yard-values. Packaged identity changes retain the app-live gate and use this fallback to run the moved values tests. The choice is a script in the repo, not yard config, so yard stays ignorant of cargo, as repos.md section 3 holds.
 
 How well the changed modules' tests catch, two ways. Against the 26 PRs from 12-13 to 12-15 with a CI test failure of their own (one PR each, two flakes left out), they caught 25, at a median of 46 s of test time on CI. The miss was a change to yard that broke the app's live tests, which the live-tests rule covers; one more, a `build.rs` change, needs the build-script rule. Against the 30 local-check failures before 12-11 whose failing test belonged to the PR, they caught 18. The truth for a scoped check lies between the two. The 46 s is test time only; the whole check, with clippy and the build of every test target, is not yet measured (section 7).
 

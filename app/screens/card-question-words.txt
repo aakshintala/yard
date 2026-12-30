@@ -93,7 +93,7 @@ pick-18-without "" 74 1940 171 22 bg=#e0e0e0 ink=#202020 label="Carry on without
 - "One touch per approval, which is what you objected to." 102 1996 252 45 bg=#e0e0e0 ink=#202020
 - "Add a note" 74 2068 67 20 bg=#e0e0e0 ink=#202020
 reply "" 18 2217 354 51 bg=#e0e0e0 ink=#808080
-send "" 316 2268 44 44 bg=#c0c0c0 ink=#e0e0e0 label="Send"
+send "" 316 2268 44 44 bg=#a0a0a0 ink=#e0e0e0 label="Send"
 home-bar "" 0 2334 390 66 bg=#e0e0e0 ink=#806000
 bar-home "" 16 2342 90 44 bg=#e0e0e0 ink=#2080e0 label="Home"
 - "Home" 45 2369 31 12 bg=#e0e0e0 ink=#2080e0

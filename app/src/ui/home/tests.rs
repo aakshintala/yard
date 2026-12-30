@@ -598,7 +598,9 @@ fn recent_shows_loading_while_a_read_is_pending() {
         let words = crate::ui_tests::texts(&rt);
         assert!(words.iter().any(|s| s == "Loading"), "{path}: {words:?}");
         assert!(
-            !words.iter().any(|s| s.contains("could not be read") || s.contains("Could not read")),
+            !words
+                .iter()
+                .any(|s| s.contains("could not be read") || s.contains("Could not read")),
             "{path}: {words:?}"
         );
         fake.release_reads();

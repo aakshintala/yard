@@ -602,10 +602,7 @@ fn head(r: &Recent, k: &Kit, back: bool, wide: bool, device: &Device) -> El {
     } else {
         (None, Some(row().w_full().px(16.0).pb(4.0).child(pills)))
     };
-    top = top
-        .children(beside)
-        .child(el().grow(1.0))
-        .children(control);
+    top = top.children(beside).child(el().grow(1.0)).children(control);
     col().w_full().child(top).children(under)
 }
 
@@ -702,9 +699,9 @@ fn needs_rows(r: &Recent, owed: &[Owed]) -> Vec<Unread> {
             continue;
         }
         let reads = r.pending.iter().chain(&r.page);
-        let held = reads.flat_map(|p| &p.topics).find(|row| {
-            row.thread.id == t.id && row.thread.last_id >= t.last_id
-        });
+        let held = reads
+            .flat_map(|p| &p.topics)
+            .find(|row| row.thread.id == t.id && row.thread.last_id >= t.last_id);
         if let Some(row) = held {
             let mut thread = row.thread.clone();
             thread.read = !(row.unread || row.marked);
@@ -1287,7 +1284,10 @@ mod tests {
         }
         assert!(matches!(rt.state.top(), Screen::Recent(r) if r.filter == Filter::Unread));
         let after = rt.scroll_offset_f64("recent-unread-list").unwrap().1;
-        assert!((after - before).abs() < 1.0, "Back kept {before}, got {after}");
+        assert!(
+            (after - before).abs() < 1.0,
+            "Back kept {before}, got {after}"
+        );
     }
 
     #[test]
@@ -1307,9 +1307,10 @@ mod tests {
         assert!(texts(&rt).contains(&"Unread could not be read.".to_owned()));
         fake.fail_reads("/api/inbox", None);
         click(&mut rt, "recent-unread-retry");
-        until(&mut rt, |st| {
-            matches!(st.top(), Screen::Recent(r) if r.unread.is_some())
-        });
+        until(
+            &mut rt,
+            |st| matches!(st.top(), Screen::Recent(r) if r.unread.is_some()),
+        );
         assert!(!texts(&rt).contains(&"Unread could not be read.".to_owned()));
     }
 
@@ -1374,7 +1375,13 @@ mod tests {
         );
         assert!(has(&rt, "unread-11"));
         assert!(!has(&rt, "unread-14"));
-        assert_eq!(fake.written().iter().filter(|(_, url, _)| url.contains("/api/seen?in=inbox")).count(), 1);
+        assert_eq!(
+            fake.written()
+                .iter()
+                .filter(|(_, url, _)| url.contains("/api/seen?in=inbox"))
+                .count(),
+            1
+        );
         assert!(texts(&rt).contains(&"1".to_owned()));
     }
 
@@ -1483,7 +1490,11 @@ mod tests {
         let mut rt = open_page(&fake, PHONE, rune::ColorScheme::Light);
         click(&mut rt, "recent-filter-needs");
         assert!(has(&rt, "recent-unread-2"), "the unread dot");
-        assert!(texts(&rt).contains(&"Design".to_owned()), "{:?}", texts(&rt));
+        assert!(
+            texts(&rt).contains(&"Design".to_owned()),
+            "{:?}",
+            texts(&rt)
+        );
 
         // A refresh held back while the list is scrolled is read the same.
         rt.update(|st, _| {
@@ -1496,15 +1507,18 @@ mod tests {
         });
         rt.frame(1.0 / 60.0);
         assert!(has(&rt, "recent-unread-2"), "the unread dot");
-        assert!(texts(&rt).contains(&"Design".to_owned()), "{:?}", texts(&rt));
+        assert!(
+            texts(&rt).contains(&"Design".to_owned()),
+            "{:?}",
+            texts(&rt)
+        );
     }
 
     #[test]
     fn a_long_name_and_place_with_the_tag_keep_the_time_whole() {
         const AT: i64 = 1_700_000_000_000;
         let fake = Arc::new(Fake::console());
-        let mut nav: serde_json::Value =
-            serde_json::from_str(crate::fixtures::nav::NAV).unwrap();
+        let mut nav: serde_json::Value = serde_json::from_str(crate::fixtures::nav::NAV).unwrap();
         nav["roles"]["surveyor"]["name"] = "Moderatelylongwriter".into();
         fake.serve("/api/nav", nav.to_string());
         let thread = serde_json::json!({"id": 11, "title": "Need", "unread": true,

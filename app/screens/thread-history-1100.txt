@@ -47,7 +47,7 @@ channel-list "" 301 89 318 426 bg=#c0c0c0 ink=#202020
 - "Reply" 324 320 29 12 bg=#e0e0e0 ink=#a0a0a0
 - "Y" 327 275 8 12 bg=#a0a0a0 ink=#202020
 - "Yard" 355 267 28 20 bg=#e0e0e0 ink=#a0a0a0
-- "Reply" 324 444 29 12 bg=#e0e0e0 ink=#8080a0
+- "Reply" 324 444 29 12 bg=#e0e0e0 ink=#808080
 mark-owner "" 317 402 28 28 bg=#a0a0a0 ink=#202020
 - "Y" 327 410 8 12 bg=#a0a0a0 ink=#202020
 - "Nothing has merged since noon. What's stuck?\u{a0}\u{e000}" 355 426 248 45 bg=#e0e0e0 ink=#202020

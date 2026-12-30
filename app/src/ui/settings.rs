@@ -1855,7 +1855,14 @@ pub(super) mod tests {
         let fake = Arc::new(Fake::console());
         let mut rt = settings(&fake);
         let bar = |rt: &Runtime<State>| {
-            ["home-bar", "bar-home", "bar-recent", "bar-tickets", "bar-search"].map(|k| has(rt, k))
+            [
+                "home-bar",
+                "bar-home",
+                "bar-recent",
+                "bar-tickets",
+                "bar-search",
+            ]
+            .map(|k| has(rt, k))
         };
         assert_eq!(bar(&rt), [true; 5], "Settings itself");
         for row in [

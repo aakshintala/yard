@@ -512,7 +512,7 @@ pub(super) fn open_kept(st: &mut State) -> bool {
     let Read::Ready(lists) = &home.read else {
         return false;
     };
-    if home.opened || home.reading.is_some()  {
+    if home.opened || home.reading.is_some() {
         return false;
     }
     if !home.waited {

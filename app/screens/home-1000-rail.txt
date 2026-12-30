@@ -95,4 +95,4 @@ thread-top "" 316 -256 660 16 empty
 - "👍" 833 -220 9 20 empty
 - "👀" 867 -220 9 20 empty
 reply "" 318 675 656 51 bg=#e0e0e0 ink=#808080
-send "" 918 726 44 44 bg=#c0c0c0 ink=#e0e0e0 label="Send"
+send "" 918 726 44 44 bg=#a0a0a0 ink=#e0e0e0 label="Send"

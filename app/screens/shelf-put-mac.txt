@@ -91,7 +91,7 @@ ticket-facts "" 390 650 712 286 bg=#c0c0c0 ink=#202020
 - "Flaky tests" 488 513 256 20 bg=#e0e0e0 ink=#202020
 - "Direct" 440 544 320 32 bg=#e0e0e0 ink=#808080
 - "Coordinator" 488 591 256 20 bg=#e0e0e0 ink=#202020
-- "Design" 488 631 256 20 bg=#e0e0e0 ink=#8080a0
+- "Design" 488 631 256 20 bg=#e0e0e0 ink=#808080
 - "Flywheel" 488 671 256 20 bg=#c0c0c0 ink=#202020
 - "Surveyor" 488 711 256 20 bg=#c0c0c0 ink=#202020
 - "Switchyard" 488 751 256 20 bg=#c0c0c0 ink=#202020

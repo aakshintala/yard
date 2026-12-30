@@ -261,7 +261,9 @@ fn read(st: &mut State, origin: String, name: String) {
             let threads = (|| {
                 let mut page = roles::threads(f, &origin, &name, None)?;
                 for _ in 0..loaded {
-                    let Some(before) = page.next_before else { break };
+                    let Some(before) = page.next_before else {
+                        break;
+                    };
                     let older = roles::threads(f, &origin, &name, Some(before))?;
                     for row in older.topics {
                         if !page.topics.iter().any(|held| held.id == row.id) {
@@ -271,7 +273,8 @@ fn read(st: &mut State, origin: String, name: String) {
                     page.next_before = older.next_before;
                 }
                 Ok::<_, crate::client::ReadError>(page)
-            })().ok();
+            })()
+            .ok();
             (name, sheet, threads)
         },
         move |st, (name, sheet, threads), _| {

@@ -131,4 +131,4 @@ thread-top "" 648 -278 528 16 empty
 - "👍" 1033 -242 9 20 empty
 - "👀" 1067 -242 9 20 empty
 reply "" 650 675 524 51 bg=#e0e0e0 ink=#808080
-send "" 1118 726 44 44 bg=#c0c0c0 ink=#e0e0e0 label="Send"
+send "" 1118 726 44 44 bg=#a0a0a0 ink=#e0e0e0 label="Send"

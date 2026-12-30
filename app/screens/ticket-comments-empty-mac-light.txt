@@ -62,4 +62,4 @@ ticket-facts "" 340 273 712 40 bg=#e0e0e0 ink=#202020
 ticket-comments "" 340 341 712 190 bg=#e0e0e0 ink=#202020
 ticket-comments-heading "Comments" 340 341 712 23 bg=#e0e0e0 ink=#202020 label="Comments"
 ticket-comment "" 342 422 708 51 bg=#e0e0e0 ink=#808080
-ticket-comment-send "" 994 473 44 44 bg=#c0c0c0 ink=#e0e0e0 label="Send"
+ticket-comment-send "" 994 473 44 44 bg=#a0a0a0 ink=#e0e0e0 label="Send"

@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 use crate::fixtures::Fake;
 use crate::ui::{Screen, State};
-use crate::ui_tests::{KEPT, PHONE, WIDE, has, unread_filter, read, rect, tap, texts, until};
+use crate::ui_tests::{KEPT, PHONE, WIDE, has, read, rect, tap, texts, unread_filter, until};
 
 /// The Inbox's read with thread 90 in its Unread list, or with the list empty.
 fn served(row: bool) -> String {

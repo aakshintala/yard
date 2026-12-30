@@ -92,4 +92,4 @@ new-replies "" 621 101 137 24 bg=#e0e0e0 ink=#202020 label="1 unread thread"
 - "Mark all read" 778 103 81 20 bg=#e0e0e0 ink=#202020
 compose "" 328 943 836 138 bg=#e0e0e0 ink=#202020
 compose-text "" 330 989 832 34 bg=#e0e0e0 ink=#808080
-compose-send "" 1106 1022 44 44 bg=#c0c0c0 ink=#e0e0e0 label="Send"
+compose-send "" 1106 1022 44 44 bg=#a0a0a0 ink=#e0e0e0 label="Send"

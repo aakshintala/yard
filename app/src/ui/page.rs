@@ -1,5 +1,5 @@
 //! A checked page's parts (`yard/docs/design/pages.md`), drawn in the app's theme. Generic over
-//! the state that holds the [`PageView`]; no screen of the app shows one yet. Tables are in
+//! the state that holds the [`PageView`]; only the opt-in inspection window shows one today. Tables are in
 //! `page/table.rs` and diagrams in `page/graph.rs`.
 
 use std::collections::HashMap;
@@ -29,6 +29,8 @@ const TOO_CLOSE: &str = "These figures are too close together to chart";
 /// A page and what the reader has done to it.
 pub(crate) struct PageView {
     page: Page,
+    /// Prefix for this page's controls, unique within its host.
+    root: String,
     /// The folds pressed, by their place in the page.
     open: HashMap<String, bool>,
     /// Each diff part's rows, by its place.
@@ -41,10 +43,10 @@ pub(crate) struct PageView {
 }
 
 /// What every part is drawn with.
-struct Draw<'a, S> {
+struct Draw<'a, S, F, G> {
     s: &'a S,
-    get: fn(&S) -> &PageView,
-    get_mut: fn(&mut S) -> &mut PageView,
+    get: F,
+    get_mut: G,
     k: &'a Kit,
     width: f32,
     zone: Zone,
@@ -54,6 +56,7 @@ impl PageView {
     pub(crate) fn new(page: Page) -> PageView {
         let mut view = PageView {
             page,
+            root: "page".into(),
             open: HashMap::new(),
             diffs: HashMap::new(),
             tables: HashMap::new(),
@@ -70,35 +73,55 @@ impl PageView {
         self.prepare();
     }
 
+    /// Gives the page its own control keys when several pages share a window.
+    #[cfg(all(feature = "page-viewer", not(target_arch = "wasm32")))]
+    pub(crate) fn set_root(&mut self, root: String) {
+        self.root = root;
+        self.prepare();
+    }
+
     fn prepare(&mut self) {
         self.diffs.clear();
-        prepare(&self.page.parts, "page", &mut self.diffs, &mut self.tables);
+        prepare(
+            &self.page.parts,
+            &self.root,
+            &mut self.diffs,
+            &mut self.tables,
+        );
     }
 
     /// The diagram pressed, over the whole window of `size`: a layer for the host's root.
-    pub(crate) fn full_screen<S: 'static>(
+    pub(crate) fn full_screen<S: 'static, F, G>(
         s: &S,
-        get: fn(&S) -> &PageView,
-        get_mut: fn(&mut S) -> &mut PageView,
+        get: F,
+        get_mut: G,
         k: &Kit,
         size: (f32, f32),
-    ) -> Option<El> {
+    ) -> Option<El>
+    where
+        F: for<'a> Fn(&'a S) -> &'a PageView + Copy + 'static,
+        G: for<'a> Fn(&'a mut S) -> &'a mut PageView + Copy + 'static,
+    {
         let view = get(s);
-        let (nodes, edges) = graph::find(&view.page.parts, "page", view.full.as_deref()?)?;
+        let (nodes, edges) = graph::find(&view.page.parts, &view.root, view.full.as_deref()?)?;
         Some(graph::full_screen(
             nodes, edges, &view.zoom, get_mut, k, size,
         ))
     }
 
     /// The page in `s`, `width` points wide.
-    pub(crate) fn view<S: 'static>(
+    pub(crate) fn view<S: 'static, F, G>(
         s: &S,
-        get: fn(&S) -> &PageView,
-        get_mut: fn(&mut S) -> &mut PageView,
+        get: F,
+        get_mut: G,
         k: &Kit,
         width: f32,
         zone: Zone,
-    ) -> El {
+    ) -> El
+    where
+        F: for<'a> Fn(&'a S) -> &'a PageView + Copy + 'static,
+        G: for<'a> Fn(&'a mut S) -> &'a mut PageView + Copy + 'static,
+    {
         let draw = Draw {
             s,
             get,
@@ -118,7 +141,7 @@ impl PageView {
         if let Some(note) = &page.note {
             root = root.child(weak(note, k));
         }
-        root.children(draw.parts(&page.parts, "page"))
+        root.children(draw.parts(&page.parts, &get(s).root))
     }
 }
 
@@ -163,7 +186,11 @@ fn prepare(
     });
 }
 
-impl<S: 'static> Draw<'_, S> {
+impl<S: 'static, F, G> Draw<'_, S, F, G>
+where
+    F: for<'a> Fn(&'a S) -> &'a PageView + Copy + 'static,
+    G: for<'a> Fn(&'a mut S) -> &'a mut PageView + Copy + 'static,
+{
     fn parts(&self, parts: &[Part], at: &str) -> Vec<El> {
         parts
             .iter()

@@ -26,7 +26,7 @@ hand-60 "" 54 964 110 24 bg=#e0e0e0 ink=#202020 label="Hand to a role"
 - "13:00" 116 1062 28 12 bg=#e0e0e0 ink=#808080
 - "Undoing the merge." 54 1080 320 22 bg=#e0e0e0 ink=#202020
 reply "" 18 1217 354 51 bg=#e0e0e0 ink=#808080
-send "" 316 1268 44 44 bg=#c0c0c0 ink=#e0e0e0 label="Send"
+send "" 316 1268 44 44 bg=#a0a0a0 ink=#e0e0e0 label="Send"
 home-bar "" 0 1334 390 66 bg=#e0e0e0 ink=#806000
 bar-home "" 16 1342 90 44 bg=#e0e0e0 ink=#2080e0 label="Home"
 - "Home" 45 1369 31 12 bg=#e0e0e0 ink=#2080e0
