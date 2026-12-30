@@ -18,13 +18,15 @@ use crate::types::{CommitSha, IssueNumber, PrNumber, TicketId, Timestamp};
 pub(crate) use crate::values::redact::{Known, origin_host};
 pub use crate::values::redact::{Masks, Redactor};
 
-impl<'a> Redactor<'a> {
+/// Config assembly for the lower redactor.
+pub(crate) trait RedactorConfig<'a> {
+    fn from_config(config: &Config, issued: Box<dyn Fn(&str) -> bool + 'a>) -> Redactor<'a>;
+}
+
+impl<'a> RedactorConfig<'a> for Redactor<'a> {
     /// The redactor for yardd's config ([`Known::from_config`]). `issued`
     /// says whether a word is a token yardd issued.
-    pub(crate) fn from_config(
-        config: &Config,
-        issued: Box<dyn Fn(&str) -> bool + 'a>,
-    ) -> Redactor<'a> {
+    fn from_config(config: &Config, issued: Box<dyn Fn(&str) -> bool + 'a>) -> Redactor<'a> {
         Redactor {
             known: Known::from_config(config),
             issued,
@@ -32,10 +34,15 @@ impl<'a> Redactor<'a> {
     }
 }
 
-impl Known {
+/// Config assembly for the lower known-secret record.
+pub(crate) trait KnownConfig {
+    fn from_config(config: &Config) -> Known;
+}
+
+impl KnownConfig for Known {
     /// The values for yardd's config: the token files it loads, the App
     /// keys, `YARD_TOKEN`, the configured hosts and the console's origin.
-    pub(crate) fn from_config(config: &Config) -> Known {
+    fn from_config(config: &Config) -> Known {
         let mut files: Vec<&PathBuf> = Vec::new();
         for github in config.github.iter() {
             files.extend(github.agents.key_path.as_ref());
