@@ -157,7 +157,7 @@ Yardd stages kept bytes in `jobs/<key>/outputs/files/<name>` and the manifest in
 
 ## 5. Recovery
 
-The rule that makes this work already exists: a job is recorded under a key before it starts (contracts rule 11), its supervisor outlives whoever started it, and its job dir is the truth. The worker keeps no state either: on start it reads its job dirs and its `closed/` tombstones.
+The rule that makes this work already exists: a job is recorded under a key before it starts (contracts rule 11), its supervisor outlives whoever started it, and its job dir is the truth. The worker keeps no state either: on start it reads its job dirs and its `closed/` tombstones. A lost link fails pending calls but does not undo a git or file mutation already underway; recovery by job key, placement and tombstone is not a transaction around arbitrary tool actions.
 
 Four fences replace what the pass lock gives an in-process runner, since a call can now outlive the pass that sent it, and a `launch` can wait on a ticket's lock behind a slow `git` call. The worker checks all four under the ticket's lock immediately before it starts a job, never only when the call arrives:
 
