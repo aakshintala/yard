@@ -380,13 +380,13 @@ impl Driver {
 
     /// How long the model's prompt cache keeps a session's context after
     /// its last turn, in seconds. Claude Code writes an hour's cache;
-    /// Fiber and Grok use the existing half-hour estimate, and
+    /// Fiber, Grok and Codex use the existing half-hour estimate, and
     /// Antigravity and unknown tools use five minutes until measured.
     pub fn default_cache_ttl_secs(name: &str) -> u64 {
         match Self::named(name) {
             Some(Driver::Claude) => 60 * 60,
-            Some(Driver::Fiber | Driver::Grok) => 30 * 60,
-            Some(Driver::Antigravity | Driver::Codex) | None => 5 * 60,
+            Some(Driver::Fiber | Driver::Grok | Driver::Codex) => 30 * 60,
+            Some(Driver::Antigravity) | None => 5 * 60,
         }
     }
 
@@ -559,6 +559,20 @@ mod role_capability_tests {
             let driver = Driver::named(name).expect("named driver");
             let _ = driver.role_capabilities();
         }
+        assert_eq!(
+            Driver::Codex.role_capabilities(),
+            RoleCapabilities {
+                reviewer: false,
+                compaction: Compaction::Unseen,
+                resume_by_id: false,
+                clean_start: false,
+                environment: false,
+                system_text: false,
+                rules: false,
+                hooks: false,
+            }
+        );
+        assert_eq!(Driver::default_cache_ttl_secs("codex"), 30 * 60);
         assert!(Driver::Claude.role_capabilities().reviewer);
         assert_eq!(
             Driver::Fiber.role_capabilities().compaction,

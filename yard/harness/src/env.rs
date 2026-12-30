@@ -98,6 +98,8 @@ const CLAUDE_SIGN_IN: &[&str] = &[
 /// purpose: a key may bill at API prices.
 const GROK_SIGN_IN: &[&str] = &[];
 const ANTIGRAVITY_SIGN_IN: &[&str] = &["GEMINI_API_KEY"];
+/// Codex uses the host login; an API key is not passed to its process.
+const CODEX_SIGN_IN: &[&str] = &["CODEX_HOME"];
 
 /// Fiber's hub starts its sessions and signs them in itself. These are the
 /// only names of the job's environment a session is given.
@@ -136,7 +138,7 @@ fn sign_in(driver: Driver) -> &'static [&'static str] {
         Driver::Claude => CLAUDE_SIGN_IN,
         Driver::Grok => GROK_SIGN_IN,
         Driver::Antigravity => ANTIGRAVITY_SIGN_IN,
-        Driver::Codex => &["CODEX_HOME"],
+        Driver::Codex => CODEX_SIGN_IN,
         // Its sessions are signed in by the hub.
         Driver::Fiber => &[],
     }

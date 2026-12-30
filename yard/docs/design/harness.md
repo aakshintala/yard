@@ -130,6 +130,7 @@ harness, and is the only place that does:
 | Claude Code sign-in | `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL`, `CLAUDE_CODE_OAUTH_TOKEN`, `CLAUDE_CONFIG_DIR` |
 | Antigravity sign-in | `GEMINI_API_KEY` |
 | Grok Build sign-in | none: a file under `HOME`. `XAI_API_KEY` is never passed |
+| Codex sign-in | `CODEX_HOME`; the login is under `HOME` by default. `OPENAI_API_KEY` is never passed, even when set in `Spec::env` |
 
 The supervisor is given its harness's list and `FIBER_HOME`, which it reads to
 find the hub. The runner passes it the names it left out in
@@ -137,7 +138,8 @@ find the hub. The runner passes it the names it left out in
 
 `YARD_SET_ENV` is how the runner names what it set on the job's supervisor:
 git settings, the order's own variables, a repo's `check_env` entries and a
-tool's skills. The values a launch sets directly (`Spec::env`) always pass.
+tool's skills. The values a launch sets directly (`Spec::env`) pass except for
+Codex's `OPENAI_API_KEY`, which is removed to use the host login.
 `yard find` uses Claude Code's list, without `YARD_JOB` and
 `YARD_ACTIVATION`.
 

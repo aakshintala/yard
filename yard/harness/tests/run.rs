@@ -650,28 +650,43 @@ fn each_process_harness_gets_its_sign_in_and_nothing_unlisted() {
             .env("ANTHROPIC_API_KEY", "claude-sign-in")
             .env("GEMINI_API_KEY", "agy-sign-in")
             .env("XAI_API_KEY", "grok-api-key")
+            .env("OPENAI_API_KEY", "parent-key")
+            .env("CODEX_HOME", "codex-sign-in")
+            .env("RUSTC_WRAPPER", "parent-wrapper")
             .env("CARGO_REGISTRY_TOKEN", "registry-token")
             .env("YARD_SET_ENV", "SET_FOR_THIS_JOB")
             .env("SET_FOR_THIS_JOB", "yes")
             .output()
             .unwrap();
-        assert!(out.status.success(), "the child failed");
+        assert!(
+            out.status.success(),
+            "the child failed: {} {}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
         return;
     }
     for (driver, sign_in) in [
         (Driver::Claude, Some("ANTHROPIC_API_KEY=claude-sign-in")),
         (Driver::Antigravity, Some("GEMINI_API_KEY=agy-sign-in")),
+        (Driver::Codex, Some("CODEX_HOME=codex-sign-in")),
         // Grok Build signs in from a file under HOME.
         (Driver::Grok, None),
     ] {
         let dir = fake();
         std::fs::write(
             dir.join("fake-claude"),
-            "#!/bin/sh\nenv >> \"$(dirname \"$0\")/observed\"\ncat >/dev/null\n",
+            "#!/bin/sh\nd=\"$(dirname \"$0\")\"\nif [ \"$1\" = --version ] || [ \"$2\" = --version ]; then echo stub; exit; fi\nif [ \"$1\" = login ]; then env > \"$d/login-env\"; exit 0; fi\nenv > \"$d/observed\"\ncat >/dev/null\n",
         )
         .unwrap();
         let mut spec = spec(&dir);
         spec.driver = driver;
+        if driver == Driver::Codex {
+            spec.env
+                .push(("OPENAI_API_KEY".into(), "explicit-key".into()));
+            spec.env
+                .push(("RUSTC_WRAPPER".into(), "explicit-wrapper".into()));
+        }
         harness::run(&spec, &Handle::default(), &mut |_| {});
         let seen = std::fs::read_to_string(dir.join("observed")).unwrap();
         assert!(harness::env::dropped(driver, &spec.env).contains(&EXTRA.to_string()));
@@ -679,6 +694,18 @@ fn each_process_harness_gets_its_sign_in_and_nothing_unlisted() {
         assert!(!seen.contains(EXTRA), "{driver:?}: unlisted name passed");
         assert!(!seen.contains("CARGO_REGISTRY_TOKEN"), "{driver:?}");
         assert!(!seen.contains("XAI_API_KEY"), "{driver:?}");
+        assert!(!seen.contains("OPENAI_API_KEY"), "{driver:?}");
+        if driver == Driver::Codex {
+            assert!(has("RUSTC_WRAPPER=explicit-wrapper"));
+            let login = std::fs::read_to_string(dir.join("login-env")).unwrap();
+            assert!(!login.contains("OPENAI_API_KEY"));
+            assert!(login.lines().any(|line| line == "CODEX_HOME=codex-sign-in"));
+            assert!(
+                login
+                    .lines()
+                    .any(|line| line == "RUSTC_WRAPPER=explicit-wrapper")
+            );
+        }
         assert!(has("SET_FOR_THIS_JOB=yes"), "{driver:?}");
         assert!(
             seen.contains("\nHOME=") || seen.starts_with("HOME="),
@@ -687,6 +714,7 @@ fn each_process_harness_gets_its_sign_in_and_nothing_unlisted() {
         for line in [
             "ANTHROPIC_API_KEY=claude-sign-in",
             "GEMINI_API_KEY=agy-sign-in",
+            "CODEX_HOME=codex-sign-in",
         ] {
             assert_eq!(has(line), sign_in == Some(line), "{driver:?}: {line}");
         }

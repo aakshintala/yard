@@ -339,7 +339,6 @@ pub(crate) fn attempt(
             .current_dir(&spec.cwd)
             .envs(spec.env.iter().map(|(k, v)| (k, v)))
             .env_remove("OPENAI_API_KEY")
-            .env("RUSTC_WRAPPER", "")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
