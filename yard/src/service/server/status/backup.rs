@@ -2,28 +2,40 @@
 
 use crate::store::{Store, StoreError, shown_at};
 
-pub(super) fn text(store: &Store, destinations: &[String]) -> Result<String, StoreError> {
+pub(super) fn text(
+    store: &Store,
+    destinations: &[String],
+    hourly: &[String],
+) -> Result<String, StoreError> {
     if destinations.is_empty() {
         return Ok("\noff-host push: no destination configured".into());
     }
     let pushes = store.backup_pushes(destinations)?;
     let mut text = String::new();
     for destination in destinations {
-        let own = || {
-            pushes
-                .iter()
-                .rev()
-                .filter(|push| push.destination == *destination)
-        };
-        let last_good = own()
-            .find(|push| push.ok)
-            .map_or_else(|| "never".to_string(), |push| shown_at(push.at));
-        let failed = if own().next().is_some_and(|push| !push.ok) {
-            "; latest push failed"
-        } else {
-            ""
-        };
-        text += &format!("\noff-host push {destination}: last successful push {last_good}{failed}");
+        let kinds = [("", false), ("hourly ", true)];
+        for (kind, of_hourly) in kinds {
+            if of_hourly && !hourly.contains(destination) {
+                continue;
+            }
+            let own = || {
+                pushes
+                    .iter()
+                    .rev()
+                    .filter(|push| push.destination == *destination && push.hourly == of_hourly)
+            };
+            let last_good = own()
+                .find(|push| push.ok)
+                .map_or_else(|| "never".to_string(), |push| shown_at(push.at));
+            let failed = if own().next().is_some_and(|push| !push.ok) {
+                format!("; latest {kind}push failed")
+            } else {
+                String::new()
+            };
+            text += &format!(
+                "\noff-host push {destination}: last successful {kind}push {last_good}{failed}"
+            );
+        }
     }
     Ok(text)
 }
@@ -60,6 +72,7 @@ mod tests {
                     ok,
                     error: (!ok).then(|| "failed".into()),
                     at: Timestamp(at),
+                    hourly: false,
                 })
                 .unwrap();
         };
@@ -88,6 +101,28 @@ mod tests {
                 "off-host push one: last successful push {}; latest push failed",
                 shown_at(Timestamp(second))
             )));
+        assert!(text.contains("off-host push two: last successful push never; latest push failed"));
+        assert!(!text.contains("hourly"));
+
+        config.service.backup_push_hourly = vec!["two".into()];
+        store
+            .record_backup_pushed(&BackupPushed {
+                destination: "two".into(),
+                file: "copy".into(),
+                ok: true,
+                error: None,
+                at: Timestamp(second),
+                hourly: true,
+            })
+            .unwrap();
+        let text = read(&config);
+        let good = shown_at(Timestamp(second));
+        assert!(
+            text.lines().any(
+                |line| line == format!("off-host push two: last successful hourly push {good}")
+            )
+        );
+        // The hourly push does not stand in for the daily one.
         assert!(text.contains("off-host push two: last successful push never; latest push failed"));
     }
 }
