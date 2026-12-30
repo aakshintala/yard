@@ -240,6 +240,102 @@ fn reopening_a_ticket_during_send_cannot_send_it_twice_or_keep_an_already_sent_d
 }
 
 #[test]
+fn inflight_comments_settle_on_every_ticket_tab_on_success_and_refusal() {
+    for tab in [Tab::Activity, Tab::Decisions, Tab::Runs] {
+        for refused in [false, true] {
+            let f = fixture(2);
+            if refused { f.answer_each("/api/tickets/t-1/comments", &[(409, r#"{"ok":false,"error":"The role is unavailable"}"#)]); }
+            let mut rt = open(&f, MAC);
+            type_comment(&mut rt, "Do not lose this comment");
+            f.hold_before_write();
+            crate::ui_tests::click(&mut rt, "send");
+            until(&mut rt, |st| matches!(st.top(), Screen::Ticket(t) if t.comments.thread().unwrap().sending));
+            turn(&mut rt, tab);
+            assert!(read(&mut rt, |st| !matches!(st.conversation_top(), Screen::Thread(_))), "hidden comments must not become the active conversation");
+            f.release_before_write();
+            until(&mut rt, ready);
+            assert!(read(&mut rt, |st| crate::prefs::get::<Value>(&st.prefs, &format!("unsure:thread:{}:{}", crate::ui_tests::KEPT, u64::MAX - 1)).is_none()));
+            turn(&mut rt, Tab::Overview);
+            assert_eq!(read(&mut rt, draft), if refused { "Do not lose this comment" } else { "" });
+            assert_eq!(texts(&rt).contains(&"Not sent: The role is unavailable".to_owned()), refused);
+        }
+    }
+}
+
+#[test]
+fn submitted_comment_picks_yield_to_remote_changes_but_keep_newer_local_choices() {
+    for newer in [false, true] {
+        let f = fixture(2);
+        let mut rt = open(&f, MAC);
+        type_comment(&mut rt, "Use this pick once");
+        crate::ui_tests::click(&mut rt, "reply-model");
+        crate::ui_tests::click(&mut rt, "model-sonnet");
+        crate::ui_tests::click(&mut rt, "reply-model");
+        crate::ui_tests::click(&mut rt, "effort-high");
+        f.hold_writes();
+        crate::ui_tests::click(&mut rt, "send");
+        until(&mut rt, |st| matches!(st.top(), Screen::Ticket(t) if t.comments.thread().unwrap().sending));
+        if newer {
+            rt.update(|st, _| {
+                let Screen::Thread(t) = st.conversation_top() else { panic!("no conversation") };
+                thread::pick(st, t.id, crate::ui::model_pick::Group::Model, Some("opus".into()));
+            });
+        }
+        let mut remote: Value = serde_json::from_str(&posts(2)).unwrap();
+        remote["model_pick"] = "haiku".into();
+        remote["effort_pick"] = "low".into();
+        f.serve("/api/topics/800", remote.to_string());
+        f.release_writes();
+        until(&mut rt, ready);
+        rt.update(|st, _| { let Screen::Thread(t) = st.conversation_top() else { panic!("no conversation") }; thread::refresh(st, t.id); });
+        until(&mut rt, ready);
+        type_comment(&mut rt, "Do not overwrite the remote pick");
+        // The shared picker must now display the read-back, unless a newer local pick waits.
+        let drawn = texts(&rt).join(" ");
+        assert!(drawn.to_lowercase().contains(if newer { "opus" } else { "haiku" }), "{drawn}");
+        send(&mut rt);
+        let writes: Vec<_> = f.written().into_iter().filter(|(_,p,_)| p.ends_with("/comments")).collect();
+        let body: Value = serde_json::from_slice(&writes[1].2).unwrap();
+        assert_eq!(body.get("model").and_then(Value::as_str), newer.then_some("opus"));
+        assert!(body.get("effort").is_none(), "the submitted effort must not be sent again");
+    }
+}
+
+#[test]
+fn comment_picks_settle_on_read_back_but_stay_queued_after_refusal() {
+    for refused in [false, true] {
+        let f = fixture(2);
+        let mut rt = open(&f, MAC);
+        type_comment(&mut rt, "Check this send");
+        crate::ui_tests::click(&mut rt, "reply-model");
+        crate::ui_tests::click(&mut rt, "model-sonnet");
+        if refused {
+            f.answer_each("/api/tickets/t-1/comments", &[(409, r#"{"ok":false,"error":"Try later"}"#)]);
+        } else {
+            let mut th: Value = serde_json::from_str(&posts(3)).unwrap();
+            th["posts"][2]["text"] = "Check this send".into();
+            th["posts"][2]["at"] = json!(crate::ui_tests::NOW + 1000);
+            th["model_pick"] = "sonnet".into();
+            f.after_write("POST /api/tickets/t-1/comments", "/api/topics/800", th.to_string());
+            f.lose_writes(true);
+        }
+        send(&mut rt);
+        until(&mut rt, |st| draft(st) == if refused { "Check this send" } else { "" });
+        f.answer_writes(200, r#"{"ok":true}"#);
+        let mut remote: Value = serde_json::from_str(&posts(3)).unwrap();
+        remote["model_pick"] = "haiku".into();
+        f.serve("/api/topics/800", remote.to_string());
+        rt.update(|st, _| { let Screen::Thread(t) = st.conversation_top() else { panic!("no conversation") }; thread::refresh(st, t.id); });
+        until(&mut rt, ready);
+        if !refused { type_comment(&mut rt, "Next comment"); }
+        send(&mut rt);
+        let writes: Vec<_> = f.written().into_iter().filter(|(_,p,_)| p.ends_with("/comments")).collect();
+        let body: Value = serde_json::from_slice(&writes.last().unwrap().2).unwrap();
+        assert_eq!(body.get("model").and_then(Value::as_str), refused.then_some("sonnet"));
+    }
+}
+
+#[test]
 fn ticket_model_picks_apply_to_the_first_and_later_comment() {
     for (n, size) in [(0, PHONE), (0, MAC), (2, PHONE), (2, MAC)] {
         let f = fixture(n);

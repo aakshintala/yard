@@ -283,7 +283,9 @@ pub(in crate::ui) fn nav_landed(st: &mut State, origin: &str, nav: &Nav) {
 /// The thread's open screen, wherever it is in the stack: not one sliding out of it.
 pub(super) fn find(st: &mut State, id: u64) -> Option<&mut Thread> {
     let host = st.nav.entries().iter().rev().copied().find(|host| {
-        matches!(st.conversation_at(*host), Screen::Thread(t) if t.id == id)
+        st.conversation_screens().any(|(i, s)| {
+            i == host && matches!(s, Screen::Thread(t) if t.id == id)
+        })
     })?;
     st.conversation_screens_mut().find_map(|(i, s)| match s {
         Screen::Thread(t) if *i == host && t.id == id => Some(t),
@@ -683,6 +685,7 @@ fn landed(
     }
     let origin = t.origin.clone();
     if sent && let Some(u) = t.unsure.take() {
+        send::settle_picks(st, id, &u.picks);
         taken(st, id, &u.draft, &u.files, tx);
     }
     // An option answer that got no reply is shown taken: its note and files are done with.
