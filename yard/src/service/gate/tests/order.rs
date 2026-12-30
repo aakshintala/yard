@@ -433,7 +433,7 @@ fn of_two_equal_builds_waiting_the_earlier_gets_the_slot_the_later_polls_for_fir
 }
 
 #[test]
-fn a_free_slot_goes_to_an_asking_check_not_an_absent_one() {
+fn an_absent_check_holds_a_slot_for_at_most_fifteen_seconds_after_wake() {
     let (slots, clock) = timed(1);
     slots.reserve("running", None);
     let absent = of(1, check());
@@ -442,6 +442,13 @@ fn a_free_slot_goes_to_an_asking_check_not_an_absent_one() {
     clock.advance(Duration::from_secs(1));
     assert_eq!(ask(&slots, "asking", &asking), Err(HeldBack::Full));
     slots.free_key("running");
+    assert_eq!(
+        ask(&slots, "asking", &asking),
+        Err(HeldBack::Queued {
+            ticket: Some(TicketId(1))
+        })
+    );
+    clock.advance(Duration::from_secs(15));
     assert_eq!(ask(&slots, "asking", &asking), Ok(1));
 }
 

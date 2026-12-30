@@ -16,6 +16,7 @@ impl Dispatcher {
         // Before placement: a moved ticket is placed on its new host and
         // starts there this tick.
         self.move_waited()?;
+        self.shared.wake.retry_slots(&mut self.shared.lock());
         let state = self.shared.lock().clone();
         // Held tickets run on the host that holds them; ready ones are
         // placed below; a requested close drops the claim and may have open
