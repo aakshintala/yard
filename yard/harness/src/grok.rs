@@ -258,7 +258,7 @@ impl Parser {
             }
             _ => NO_RESULT.to_string(),
         };
-        out.limit = is_limit(&error);
+        out.limit = is_limit(&error) || error.to_lowercase().contains("you're out of usage");
         out.error = Some(error);
         out.stderr = stderr;
         out

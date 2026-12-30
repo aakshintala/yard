@@ -167,7 +167,7 @@ pick-18-A "" 706 262 450 44 bg=#e0e0e0 ink=#202020 label="Keep it off, and use t
 - "Keep it off, and use the console in a browser no agent drives" 754 262 402 44 bg=#e0e0e0 ink=#202020
 recommended-18 "" 734 314 95 16 bg=#e0e0e0 ink=#2080e0 label="Design recommends this"
 - "Recommended" 742 316 79 12 bg=#e0e0e0 ink=#2080e0
-- "A: the gap is closed by where you sign in, and the touch costs you every answer." 734 334 422 45 bg=#e0e0e0 ink=#202020
+- "the gap is closed by where you sign in, and the touch costs you every answer." 734 334 422 45 bg=#e0e0e0 ink=#202020
 - "No touches after sign-in." 734 386 422 22 bg=#e0e0e0 ink=#202020
 - "It relies on your habit. Yard can't check it." 734 417 422 22 bg=#e0e0e0 ink=#202020
 pick-18-B "" 706 464 403 22 bg=#e0e0e0 ink=#202020 label="Keep the touch for approvals and buttons only"

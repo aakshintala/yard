@@ -44,7 +44,8 @@ fn a_reminder_fires_once_and_wait_returns_on_a_new_post() {
         .unwrap()
     };
     assert_eq!(counts(), 0);
-    clock.skip(Duration::from_secs(61));
+    // `in:1m` is rounded up to the whole minute, so it is due in up to 2m.
+    clock.skip(Duration::from_secs(121));
     assert!(
         pass.rig.yard.wait_for(
             Duration::from_secs(10),

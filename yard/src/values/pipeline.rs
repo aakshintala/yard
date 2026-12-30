@@ -1,5 +1,6 @@
 //! Pipeline schema, built-in order, labels and round limits below storage.
-//! Edit for: nodes, edges and their passive defaults; history walking stays upstairs.
+//! Edit for: nodes, edges and their passive defaults. Pure history walking lives
+//! alongside this schema in `pipeline_history.rs`, with facts and placement.
 
 use super::rounds::Limit;
 use super::step::{ParkReason, Step};

@@ -1,8 +1,8 @@
 //! Prefix equivalence prevents a resumed ticket from skipping work or a guard.
 use super::*;
-use crate::ports::git::Worktree;
-use crate::ticket_state::event::OverlapDone;
-use crate::types::{IssueNumber, JobId, PrNumber, ReviewId, TicketId};
+use crate::values::event::OverlapDone;
+use crate::values::git::Worktree;
+use crate::values::ids::{IssueNumber, JobId, PrNumber, ReviewId, TicketId};
 
 fn worktree() -> Worktree {
     Worktree {
@@ -10,8 +10,8 @@ fn worktree() -> Worktree {
         branch: "yard/t-1".into(),
     }
 }
-fn park() -> crate::ticket_state::step::ParkReport {
-    crate::ticket_state::step::ParkReport {
+fn park() -> crate::values::step::ParkReport {
+    crate::values::step::ParkReport {
         step: Step::Build,
         reason: ParkReason::Question,
         seen: "question".into(),
@@ -159,7 +159,7 @@ fn corpus() -> Vec<Event> {
             what: "sample".into(),
             tests: Default::default(),
             checks: Default::default(),
-            snapshot: Some(crate::ticket_state::event::MainRedSnapshot {
+            snapshot: Some(crate::values::event::MainRedSnapshot {
                 head: Some(CommitSha("main-head".into())),
                 green: false,
                 runs: Vec::new(),
@@ -247,7 +247,7 @@ fn corpus() -> Vec<Event> {
         Event::CiHistoryRead {
             commit: CommitSha("head".into()),
             count: 1,
-            run: crate::types::RunId(1),
+            run: crate::values::ids::RunId(1),
         },
         Event::MainMerged {
             commit: CommitSha("head".into()),
@@ -736,8 +736,8 @@ fn a_retained_state_keeps_park_context_and_the_external_review_epoch() {
 }
 #[test]
 fn legacy_rows_and_backwards_clocks_keep_prefix_state_and_bad_event_errors() {
-    use crate::ticket_state::values::EventRow;
-    use crate::types::Timestamp;
+    use crate::values::ids::Timestamp;
+    use crate::values::ticket::EventRow;
     let mut events = Vec::new();
     for (index, event) in corpus().into_iter().enumerate() {
         if matches!(event, Event::Unknown) {

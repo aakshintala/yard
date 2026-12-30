@@ -139,7 +139,7 @@ mark-owner "" 648 86 28 28 bg=#e0e0e0 ink=#202020
 - "Merges are slower for about a week." 734 374 422 22 bg=#e0e0e0 ink=#202020
 - "B" 734 422 11 22 bg=#e0e0e0 ink=#606060
 - "Wait for the third worker next week" 753 422 270 22 bg=#e0e0e0 ink=#202020
-- "B: no slowdown, and a week is short." 734 448 422 22 bg=#e0e0e0 ink=#202020
+- "no slowdown, and a week is short." 734 448 422 22 bg=#e0e0e0 ink=#202020
 - "No slowdown." 734 478 422 22 bg=#e0e0e0 ink=#202020
 - "The Mac stays busy with merges another week." 734 509 422 22 bg=#e0e0e0 ink=#202020
 - "Add a note" 706 558 67 20 bg=#e0e0e0 ink=#202020

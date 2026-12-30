@@ -59,6 +59,8 @@ The app's own flags sit beside Rune's `--text-scale`; `app/src/flags.rs` reads t
 
 ## How a channel draws its list
 
+Channels, Direct conversations and open threads mount their complete message list and composer through `app/src/ui/conversation.rs`'s `Conversation` component (t-2994). The host supplies its header and navigation shell, not a second message list or send box. Another screen can attach channel/Direct or thread state under its own navigation id and draw it with `Conversation::hosted`; callbacks resolve that state even though the host is neither `Screen::Channel` nor `Screen::Thread`. The nearest open host receives draft edits and sends; asynchronous thread answers retain their instance and read-sequence guards. Hosted state survives covering sheets and is dropped with its host after navigation's exit transition. Channel/Direct and thread adapters keep their existing row layouts, scroll/read tracking, threading controls, drafts, send errors, attachments, model choices and platform keyboard hooks; mounting adds no layout node. Ticket comments still use their existing implementation in this slice.
+
 A channel, a role's page and a Direct conversation build and lay out only the rows near the screen, however many are loaded (t-2224), through Rune's virtualised list, which takes rows of differing heights and stays at the foot. A row is a day line, a thread's entry or a message.
 
 - A jump (the unread pill's step, a link to a post, the place a page was left) names its row, built or not, and scrolls to it.
