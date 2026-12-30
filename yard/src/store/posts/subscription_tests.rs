@@ -72,6 +72,36 @@ fn gets(store: &Store, name: &str) -> Vec<i64> {
 }
 
 #[test]
+fn a_shared_reply_ignores_unrelated_activation_history() {
+    fn cost(history: i64) -> (usize, usize) {
+        let (store, _) = store();
+        let mut store = store.with_routing(routing());
+        let root = store.new_post(&note("surveyor", "switchyard")).unwrap().id;
+        store
+            .conn
+            .execute(
+                "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x<?1)
+             INSERT INTO activations (role, subject_kind, state, end_reason, queued_at, ended_at)
+             SELECT 'switchyard', 'improve', 'ended', 'settled', x, x FROM n",
+                [history],
+            )
+            .unwrap();
+        let work = crate::store::testing::count_work(&mut store);
+        let posted = store.new_post(&reply("surveyor", root)).unwrap();
+        assert_eq!(posted.topic, Some(root));
+        work.taken()
+    }
+    let small = cost(1_000);
+    let large = cost(10_000);
+    eprintln!("shared reply work: {small:?} -> {large:?}");
+    assert_eq!(small.0, large.0);
+    assert!(
+        large.1 <= small.1 * 12 / 10 + 1,
+        "small={small:?}, large={large:?}"
+    );
+}
+
+#[test]
 fn starting_being_the_addressee_posting_and_a_tag_subscribe() {
     let (store, _) = store();
     let store = store.with_routing(routing());

@@ -1,8 +1,68 @@
 use super::*;
 
 #[test]
+fn sighting_hold_refuses_unreachable_issues_and_missing_logins_without_writes() {
+    let world = World::new("sighting-refusal");
+    world.new_ticket("Published", &[]);
+    for internal in [false, true] {
+        world
+            .store
+            .new_ticket(&NewTicket {
+                github_issue: None,
+                repo: "example/widgets".into(),
+                title: "No issue".into(),
+                body: String::new(),
+                kind: TicketKind::Task,
+                internal,
+                blocked_by: Vec::new(),
+                tier: Tier::Normal,
+            })
+            .unwrap();
+    }
+    for (id, reason) in [
+        (1, "sighting_logins"),
+        (2, "no GitHub issue"),
+        (3, "internal"),
+    ] {
+        let name = format!("t-{id}");
+        let before = world.store.events(TicketId(id)).unwrap();
+        let error = world
+            .yard(&[
+                "ticket",
+                "hold",
+                &name,
+                "--until",
+                "2026-12-25",
+                "--sighting",
+            ])
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(reason), "{error}");
+        if id == 1 {
+            assert!(error.contains("example/widgets"), "{error}");
+        }
+        assert!(world.store.holds(TicketId(id)).unwrap().is_empty());
+        assert_eq!(
+            world.store.events(TicketId(id)).unwrap().len(),
+            before.len()
+        );
+        world.store.hold(TicketId(id), &Hold::Sighting).unwrap();
+        world
+            .yard(&["ticket", "hold", &name, "--clear", "--sighting"])
+            .unwrap();
+        assert!(world.store.holds(TicketId(id)).unwrap().is_empty());
+    }
+}
+
+#[test]
 fn start_hold_accepts_a_reason() {
-    let world = World::new("start-hold-reason");
+    let world = World::on(
+        "start-hold-reason",
+        &testing::full("yard.db").replace(
+            "[repos.\"example/widgets\"]\n",
+            "[repos.\"example/widgets\"]\nsighting_logins = [\"tester\"]\n",
+        ),
+    );
     world.new_ticket("First", &[]);
     world
         .yard(&["ticket", "hold", "t-1", "--sighting", "--why", "waiting"])
@@ -927,7 +987,13 @@ fn a_finished_milestone_leaves_the_list_and_comes_back_at_its_rank() {
 
 #[test]
 fn labels_milestones_holds_and_diagnose_first_are_set_shown_and_filtered() {
-    let world = World::new("move");
+    let world = World::on(
+        "move",
+        &testing::full("yard.db").replace(
+            "[repos.\"example/widgets\"]\n",
+            "[repos.\"example/widgets\"]\nsighting_logins = [\"tester\"]\n",
+        ),
+    );
     let first = world.new_ticket("First", &["--diagnose-first"]);
     assert_eq!(first["diagnose_first"], true);
     world.new_ticket("Second", &[]);

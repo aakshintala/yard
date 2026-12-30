@@ -19,6 +19,7 @@ impl Dispatcher {
         self.move_for_own_work()?;
         self.move_slot_waited()?;
         self.move_waited()?;
+        self.shared.wake.retry_slots(&mut self.shared.lock());
         let state = self.shared.lock().clone();
         // Held tickets run on the host that holds them; ready ones are
         // placed below; a requested close drops the claim and may have open

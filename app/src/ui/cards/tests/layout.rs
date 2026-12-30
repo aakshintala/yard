@@ -26,6 +26,78 @@ fn picked(rt: &mut Runtime<State>) -> Option<(u64, String)> {
 }
 
 #[test]
+fn a_picked_option_preserves_the_card_border() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = opened(&fake, TALL, 10);
+    let [x, y, _, h] = rect(&rt, "option-18-B");
+    let pixel = |rt: &mut Runtime<State>| {
+        let (w, _, rgba) = rt
+            .capture_subtree_pixels("kit-root")
+            .unwrap()
+            .to_rgba()
+            .unwrap();
+        let index = (((y + h / 2.0) * 2.0) as u32 * w + (x * 2.0) as u32) as usize * 4;
+        rgba[index..index + 3].to_vec()
+    };
+    let before = pixel(&mut rt);
+    click(&mut rt, "pick-18-B");
+    let after = pixel(&mut rt);
+    assert_eq!(
+        before, after,
+        "picking the option must not paint over the border"
+    );
+}
+
+#[test]
+fn a_last_answered_option_keeps_the_border_and_rounded_corners() {
+    for size in [TALL, (834.0, 2400.0), (MAC.0, 2400.0)] {
+        let fake = Arc::new(Fake::console());
+        serve(&fake, 10, |t| {
+            answered_elsewhere(t);
+            post(t, 900)["text"] = json!("B. Keep the touch for approvals and buttons only");
+        });
+        let mut rt = opened(&fake, size, 10);
+        click(&mut rt, "unfold-18");
+        for _ in 0..60 {
+            rt.frame(1.0 / 60.0);
+        }
+        let [x, y, w, h] = rect(&rt, "question-18");
+        let [_, oy, _, oh] = rect(&rt, "option-18-B");
+        assert_eq!(oy + oh, y + h, "the chosen option is last");
+        let (_, ay, _, ah) = {
+            let [a, b, c, d] = rect(&rt, "option-18-A");
+            (a, b, c, d)
+        };
+        let (width, _, rgba) = rt
+            .capture_subtree_pixels("kit-root")
+            .unwrap()
+            .to_rgba()
+            .unwrap();
+        let pixel = |px: f32, py: f32| {
+            let i = (((py * 2.0) as u32 * width + (px * 2.0) as u32) * 4) as usize;
+            rgba[i..i + 3].to_vec()
+        };
+        for edge in [x, x + w - 0.5] {
+            assert_eq!(
+                pixel(edge, ay + ah / 2.0),
+                pixel(edge, oy + oh / 2.0),
+                "side border"
+            );
+        }
+        assert_eq!(
+            pixel(x, y + h - 0.5),
+            pixel(x - 2.0, y + h - 0.5),
+            "left corner"
+        );
+        assert_eq!(
+            pixel(x + w - 0.5, y + h - 0.5),
+            pixel(x + w + 2.0, y + h - 0.5),
+            "right corner"
+        );
+    }
+}
+
+#[test]
 fn a_second_press_on_an_option_clears_the_pick() {
     let fake = Arc::new(Fake::console());
     let mut rt = opened(&fake, TALL, 10);
