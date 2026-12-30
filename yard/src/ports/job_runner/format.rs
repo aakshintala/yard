@@ -211,7 +211,9 @@ fn last_line(text: &[u8]) -> Option<String> {
 
 fn git(worktree: &Path, args: &[&str]) -> io::Result<Output> {
     let mut git = Command::new("git");
-    git.args(args).current_dir(worktree);
+    git.args(["-c", "core.fsync=committed", "-c", "core.fsyncMethod=batch"])
+        .args(args)
+        .current_dir(worktree);
     bounded(git, GIT_TIMEOUT)
 }
 

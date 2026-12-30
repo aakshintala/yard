@@ -1,5 +1,6 @@
 //! [`Git`] for [`LiveGit`].
 
+use super::renumber::{RenumberFile, RenumberJournal};
 use super::*;
 
 /// Publish only a complete, synced guard, without replacing another caller's.
@@ -726,6 +727,30 @@ impl Git for LiveGit {
     ) -> Result<Option<Renumbered>, PortError> {
         let path = &worktree.path;
         let head = self.head(path)?;
+        let journal = self.renumber_record(path)?;
+        if journal.exists() {
+            let record: RenumberJournal =
+                serde_json::from_slice(&fs::read(&journal).map_err(|e| failed(e.to_string()))?)
+                    .map_err(|e| failed(format!("read renumber record: {e}")))?;
+            if head == record.head {
+                self.restore_renumber(path, &record)?;
+                return self.apply_renumber(path, merge, record);
+            }
+            let mut landed = true;
+            for file in &record.files {
+                if self.renumber_blob(path, &format!("{}:{}", head.0, file.path))? != file.planned {
+                    landed = false;
+                    break;
+                }
+            }
+            fs::remove_file(&journal).map_err(|e| failed(e.to_string()))?;
+            if landed {
+                return Ok(Some(Renumbered {
+                    commit: head,
+                    renumbers: record.renumbers,
+                }));
+            }
+        }
         let parents = self.parents(worktree, merge)?;
         let [_, first_main] = &parents[..] else {
             return Ok(None);
@@ -848,33 +873,86 @@ impl Git for LiveGit {
                 renumbers[*index].files.push(moved(file));
             }
         }
-        let apply = || -> Result<(), PortError> {
-            for (file, text, _) in &rewrites {
-                fs::write(path.join(file), text)
-                    .map_err(|error| failed(format!("write {file}: {error}")))?;
-                self.git(path, &["add", "--", file])?;
-            }
-            for (from, to) in &renames {
-                let (from, to) = (format!("{dir}/{from}"), format!("{dir}/{to}"));
-                self.git(path, &["mv", "--", &from, &to])?;
-            }
-            match &head == merge {
-                true => self.git(path, &["commit", "--quiet", "--amend", "--no-edit"])?,
-                false => self.git(path, &["commit", "--quiet", "-m", RENUMBER_MESSAGE])?,
-            };
-            Ok(())
-        };
-        if let Err(error) = apply() {
-            // The worktree was clean: put the merge back as git made it, so
-            // the clash takes today's path and a retry sees no half-made
-            // renumber.
-            let _ = self.run(path, &["reset", "--quiet", "--hard", head.0.as_str()]);
-            return Err(error);
+        let moves: Vec<_> = renames
+            .iter()
+            .map(|(from, to)| (format!("{dir}/{from}"), format!("{dir}/{to}")))
+            .collect();
+        let mut files = std::collections::BTreeMap::new();
+        for (file, text, _) in &rewrites {
+            files.insert(
+                file.clone(),
+                RenumberFile {
+                    path: file.clone(),
+                    original: self.renumber_blob(path, &format!("{}:{file}", head.0))?,
+                    planned: Some(self.renumber_hash(path, text.as_bytes())?),
+                },
+            );
         }
-        Ok(Some(Renumbered {
-            commit: self.head(path)?,
+        let mut leaf_moves = Vec::new();
+        for (from, to) in &moves {
+            // Expand migration directories to leaf paths; recovery never
+            // removes a directory which could contain unrelated work.
+            let listed = self.git(
+                path,
+                &["ls-tree", "-r", "-z", "--name-only", &head.0, "--", from],
+            )?;
+            for old in listed.split('\0').filter(|p| !p.is_empty()) {
+                let new = format!("{to}{}", &old[from.len()..]);
+                let original = self.renumber_blob(path, &format!("{}:{old}", head.0))?;
+                let planned = files
+                    .get(old)
+                    .map(|f| f.planned.clone())
+                    .unwrap_or_else(|| original.clone());
+                files.insert(
+                    old.to_string(),
+                    RenumberFile {
+                        path: old.to_string(),
+                        original,
+                        planned: None,
+                    },
+                );
+                if path.join(&new).exists() {
+                    return Err(failed(format!(
+                        "renumber destination already exists: {new}"
+                    )));
+                }
+                leaf_moves.push((old.to_string(), new.clone()));
+                files.insert(
+                    new.clone(),
+                    RenumberFile {
+                        path: new,
+                        original: None,
+                        planned,
+                    },
+                );
+            }
+        }
+        for file in files.values().filter(|f| f.original.is_some()) {
+            if !fs::symlink_metadata(path.join(&file.path)).is_ok_and(|m| m.is_file()) {
+                return Ok(None);
+            }
+        }
+        let record = RenumberJournal {
+            head,
+            rewrites: rewrites
+                .into_iter()
+                .map(|(file, text, _)| (file, text))
+                .collect(),
+            moves: leaf_moves,
             renumbers,
-        }))
+            files: files.into_values().collect(),
+        };
+        let bytes = serde_json::to_vec(&record).map_err(|e| failed(e.to_string()))?;
+        let temp = journal.with_extension("tmp");
+        {
+            use std::io::Write;
+            let mut file = File::create(&temp).map_err(|e| failed(e.to_string()))?;
+            file.write_all(&bytes)
+                .and_then(|()| file.sync_all())
+                .map_err(|e| failed(e.to_string()))?;
+        }
+        fs::rename(&temp, &journal).map_err(|e| failed(e.to_string()))?;
+        self.apply_renumber(path, merge, record)
     }
 
     fn abort_merge(&self, worktree: &Worktree) -> Result<(), PortError> {

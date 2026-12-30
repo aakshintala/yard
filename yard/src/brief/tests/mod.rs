@@ -453,6 +453,153 @@ fn a_triage_brief_keeps_every_role_and_shares_its_room_between_the_lists_so_none
 }
 
 #[test]
+fn triage_brief_fits_many_open_owner_threads() {
+    let (store, clock) = store();
+    let owner_note = |body: String| NewPost {
+        sender: "owner".into(),
+        addressee: Some(ROLE.into()),
+        kind: PostKind::Post,
+        ticket: None,
+        reply_to: None,
+        body,
+    };
+    for n in 0..370 {
+        store
+            .new_post(&owner_note(format!("Thread {n} {}", "x".repeat(100))))
+            .unwrap();
+        clock.advance(Duration::from_secs(1));
+    }
+    let note = store.new_post(&owner_note("New thread".into())).unwrap();
+    store.mark_triage(note.id).unwrap();
+    let triage = Triage {
+        text: include_str!("../../../briefs/triage.md").into(),
+        roles: vec![],
+    };
+    let role = Role {
+        subject_max_bytes: crate::config::MIN_TRIAGE_SUBJECT_BYTES,
+        ..Role::default()
+    };
+    let subject = Subject::parse(&format!("post:{}", note.id)).unwrap();
+    let built = build(
+        &store, ROLE, &role, subject, PREAMBLE, AUTHORITY, CHARTER, &triage,
+    )
+    .expect("a brief should fit by omitting quiet threads");
+    let text = part(&built, "Subject");
+    assert!(text.len() <= role.subject_max_bytes);
+    let shown = (0..370)
+        .filter(|n| text.contains(&format!("Thread {n} ")))
+        .count();
+    assert!(shown > 0 && shown < 370, "{shown}");
+    assert!(
+        text.contains(&format!("{} open threads left out;", 370 - shown)),
+        "{text}"
+    );
+    for n in 0..370 {
+        assert_eq!(text.contains(&format!("Thread {n} ")), n >= 370 - shown);
+    }
+}
+
+#[test]
+fn triage_brief_omits_oldest_finished_channels_after_threads() {
+    let (store, clock) = store();
+    for n in 0..100 {
+        store
+            .open_work(&crate::store::NewWork {
+                slug: format!("finished-{n}"),
+                name: format!("Finished {n} {}", "n".repeat(100)),
+                scope: "s".repeat(130),
+                keeper: None,
+                by: "owner".into(),
+            })
+            .unwrap();
+        clock.advance(Duration::from_secs(1));
+    }
+    clock.advance(Duration::from_secs(8 * 24 * 60 * 60));
+    let owner_note = |body: &str| NewPost {
+        sender: "owner".into(),
+        addressee: Some(ROLE.into()),
+        kind: PostKind::Post,
+        ticket: None,
+        reply_to: None,
+        body: body.into(),
+    };
+    store.new_post(&owner_note("A recent thread")).unwrap();
+    let note = store.new_post(&owner_note("New thread")).unwrap();
+    store.mark_triage(note.id).unwrap();
+    let triage = Triage {
+        text: include_str!("../../../briefs/triage.md").into(),
+        roles: vec![],
+    };
+    let role = Role {
+        subject_max_bytes: crate::config::MIN_TRIAGE_SUBJECT_BYTES,
+        ..Role::default()
+    };
+    let subject = Subject::parse(&format!("post:{}", note.id)).unwrap();
+    let built = build(
+        &store, ROLE, &role, subject, PREAMBLE, AUTHORITY, CHARTER, &triage,
+    )
+    .unwrap();
+    let text = part(&built, "Subject");
+    assert!(text.len() <= role.subject_max_bytes);
+    assert!(!text.contains("A recent thread"), "{text}");
+    assert!(text.contains("1 open threads left out"), "{text}");
+    let shown = (0..100)
+        .filter(|n| text.contains(&format!("`finished-{n}`:")))
+        .count();
+    assert!(shown > 0 && shown < 100, "{shown}");
+    assert!(
+        text.contains(&format!("{} finished channels left out", 100 - shown)),
+        "{text}"
+    );
+    for n in 0..100 {
+        assert_eq!(text.contains(&format!("`finished-{n}`:")), n >= 100 - shown);
+    }
+}
+
+#[test]
+fn triage_brief_uses_the_newest_post_to_find_recent_threads() {
+    let (store, clock) = store();
+    let owner_note = |body: &str, reply_to: Option<i64>| NewPost {
+        sender: "owner".into(),
+        addressee: reply_to.is_none().then(|| ROLE.into()),
+        kind: PostKind::Post,
+        ticket: None,
+        reply_to,
+        body: body.into(),
+    };
+    let old = store
+        .new_post(&owner_note("quiet old thread", None))
+        .unwrap();
+    let active = store
+        .new_post(&owner_note("active old thread", None))
+        .unwrap();
+    clock.advance(Duration::from_secs(3 * 24 * 60 * 60));
+    store
+        .new_post(&owner_note("recent reply", Some(active.id)))
+        .unwrap();
+    let note = store.new_post(&owner_note("new topic", None)).unwrap();
+    store.mark_triage(note.id).unwrap();
+    let triage = Triage {
+        text: include_str!("../../../briefs/triage.md").into(),
+        roles: vec![],
+    };
+    let role = Role {
+        subject_max_bytes: crate::config::MIN_TRIAGE_SUBJECT_BYTES,
+        ..Role::default()
+    };
+    let subject = Subject::parse(&format!("post:{}", note.id)).unwrap();
+    let built = build(
+        &store, ROLE, &role, subject, PREAMBLE, AUTHORITY, CHARTER, &triage,
+    )
+    .unwrap();
+    let text = part(&built, "Subject");
+    assert!(text.contains(&format!("P-{}", active.id)), "{text}");
+    assert!(!text.contains(&format!("P-{} (", old.id)), "{text}");
+    assert!(text.contains("1 open threads left out"), "{text}");
+    assert!(text.contains("yard search --kind post <words>"), "{text}");
+}
+
+#[test]
 fn a_briefs_dir_without_triage_md_serves_every_other_activation() {
     let (store, _) = store();
     let config = crate::config::Config::parse(
