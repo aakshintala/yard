@@ -454,6 +454,42 @@ impl Store {
     /// Add `label` to an open ticket, or take it off with `remove`. Adding a
     /// label it has, or removing one it lacks, changes nothing.
     pub fn label(&self, id: TicketId, label: &str, remove: bool) -> Result<Ticket, StoreError> {
+        self.label_inner(id, label, remove, true)
+    }
+
+    /// Apply a console owner's complete label change, recording one event and
+    /// recomputing the round alert after all label changes have landed.
+    pub fn owner_labels(
+        &self,
+        id: TicketId,
+        old: &[String],
+        labels: &[String],
+    ) -> Result<(), StoreError> {
+        let tx = self.join()?;
+        for label in old.iter().filter(|label| !labels.contains(label)) {
+            self.label_inner(id, label, true, false)?;
+        }
+        for label in labels.iter().filter(|label| !old.contains(label)) {
+            self.label_inner(id, label, false, false)?;
+        }
+        self.append_event(
+            id,
+            "ticket.owner_change",
+            &serde_json::json!({"by": OWNER, "action": "labels changed"}),
+        )?;
+        if let Some(tx) = tx {
+            tx.commit()?;
+        }
+        Ok(())
+    }
+
+    fn label_inner(
+        &self,
+        id: TicketId,
+        label: &str,
+        remove: bool,
+        alert: bool,
+    ) -> Result<Ticket, StoreError> {
         // Joins the caller's transaction: `yard ticket new --label` files
         // the ticket and its labels as one write.
         let tx = self.join()?;
@@ -473,7 +509,9 @@ impl Store {
             false => format!("label {label} added"),
         };
         self.note_ticket_action(id, &action)?;
-        self.note_round_alert(id)?;
+        if alert {
+            self.note_round_alert(id)?;
+        }
         let ticket = self.ticket(id)?;
         if let Some(tx) = tx {
             tx.commit()?;
@@ -487,7 +525,7 @@ impl Store {
         id: TicketId,
         milestone: Option<&str>,
     ) -> Result<Ticket, StoreError> {
-        let tx = self.transaction()?;
+        let tx = self.join()?;
         self.open_ticket(id)?;
         self.conn.execute(
             "UPDATE tickets SET milestone = ?2 WHERE id = ?1",
@@ -495,7 +533,9 @@ impl Store {
         )?;
         self.note_ticket_action(id, "milestone set")?;
         let ticket = self.ticket(id)?;
-        tx.commit()?;
+        if let Some(tx) = tx {
+            tx.commit()?;
+        }
         Ok(ticket)
     }
 

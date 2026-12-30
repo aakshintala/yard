@@ -363,6 +363,9 @@ impl Console {
                 // A comment is talk on a ticket and approves nothing.
                 | Target::Comment(_)
                 | Target::TicketEdit(_)
+                | Target::TicketPriority(_)
+                | Target::TicketMilestone(_)
+                | Target::TicketLabels(_)
                 | Target::Retract(_)
                 | Target::End(_)
                 | Target::Open
@@ -408,7 +411,9 @@ impl Console {
                 | Target::ParkMove(_)
                 | Target::Confirm(_)
                 | Target::RoleHost(_)
-                | Target::RoleMove(_),
+                | Target::RoleMove(_)
+                | Target::TicketHold(_)
+                | Target::TicketClose(_),
             ) => return Ok(true),
             Some(Target::Answer(id)) => id,
             None => return Ok(true),

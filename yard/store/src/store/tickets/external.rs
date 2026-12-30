@@ -55,6 +55,22 @@ impl Store {
         Ok(holds)
     }
 
+    /// Names and recorded reasons of external holds, for confirmation before clearing.
+    pub fn external_hold_reasons(
+        &self,
+        id: TicketId,
+    ) -> Result<Vec<(String, Option<String>)>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT repo, number, why FROM external_holds WHERE ticket_id = ?1 ORDER BY repo, number",
+        )?;
+        let rows = statement.query_map([id.0], |row| {
+            let repo: String = row.get(0)?;
+            let number: i64 = row.get(1)?;
+            Ok((format!("{repo}#{number}"), row.get(2)?))
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
     /// Whether the ticket is already held on `repo`'s `number`.
     pub fn has_external_hold(
         &self,
