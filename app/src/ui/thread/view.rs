@@ -7,6 +7,70 @@ use rune_kit::markdown::{Case, Dialect, Highlight};
 use rune_kit::search::Fold;
 use rune_kit::{Button, ButtonVariant, Kit};
 
+/// The current recipients of a draft, in the server's precedence order.
+fn goes_to(t: &Thread) -> Option<String> {
+    let Read::Ready(thread) = &t.read else {
+        return None;
+    };
+    if t.editing.is_some()
+        || thread.standup.is_some()
+        || (t.draft.text.trim().is_empty() && t.files.is_empty() && t.quoting.is_none())
+    {
+        return None;
+    }
+    let tags = mention::visible_tags(t);
+    if tags.iter().any(|tag| tag == "all") {
+        return Some("Goes to everyone".into());
+    }
+    let quote = thread
+        .posts
+        .iter()
+        .find(|p| Some(p.id) == t.quoting)
+        .map(|p| p.sender.as_str())
+        .filter(|sender| *sender != "owner" && *sender != "yardd")
+        .filter(|sender| {
+            t.nav.as_ref().map_or_else(
+                || t.roster.iter().any(|r| r == sender),
+                |nav| nav.role_ids().contains(sender),
+            )
+        });
+    let lead = if !tags.is_empty() {
+        tags
+    } else if let Some(role) = quote {
+        vec![role.to_owned()]
+    } else {
+        thread
+            .reply_goes_to
+            .as_ref()
+            .map(|r| r.lead.clone())
+            .unwrap_or_default()
+    };
+    let waiting: Vec<_> = thread
+        .reply_goes_to
+        .as_ref()
+        .into_iter()
+        .flat_map(|r| r.waiting.iter())
+        .filter(|role| !lead.contains(role))
+        .cloned()
+        .collect();
+    let names = t
+        .nav
+        .as_ref()
+        .map(|nav| nav.display_names())
+        .unwrap_or_default();
+    let label = |id: &String| names.get(id).cloned().unwrap_or_else(|| id.clone());
+    let first = lead.iter().map(label).collect::<Vec<_>>().join(", ");
+    let later = waiting.iter().map(label).collect::<Vec<_>>().join(", ");
+    match (first.is_empty(), later.is_empty()) {
+        (true, true) => None,
+        (false, true) => Some(format!("Goes to {first}")),
+        (true, false) => Some(format!("Goes to {later}, who is waiting on you")),
+        (false, false) => Some(format!(
+            "Goes to {first}, and {later}, who is waiting on you"
+        )),
+    }
+}
+
 /// The line above the reply box that says whom the reply answers, with Clear.
 fn quoted(t: &Thread, k: &Kit) -> Option<El> {
     let Read::Ready(thread) = &t.read else {
@@ -70,7 +134,7 @@ fn day_line(at: i64) -> String {
     format!("{} {date} {}", DAYS[day(at).rem_euclid(7) as usize], t.year)
 }
 
-/// The first part of a long body: up to [`LONG`] bytes, cut at a line end.
+/// The first part of a long body: up to [`LONG`] bytes, cut at a line end or a link's end.
 pub(super) fn cut(body: &str) -> Option<&str> {
     cut_at(body, LONG)
 }
@@ -483,6 +547,15 @@ fn reply(t: &Thread, k: &Kit, device: &Device) -> El {
         );
     }
     out = out.children(edit::head(t, k));
+    if let Some(line) = goes_to(t) {
+        out = out.child(
+            text(line)
+                .font(k.ty.small)
+                .color(k.c.text_muted)
+                .wrap()
+                .key("reply-goes-to"),
+        );
+    }
     if !editing && let Some(line) = t.said() {
         out = out.child(
             text(line)

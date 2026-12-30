@@ -1091,7 +1091,7 @@ pub(super) fn keep_draft(st: &mut State, id: u64) {
     }
 }
 
-/// The first part of `body` when it is longer than `long` bytes, cut at a line end.
+/// The first part of `body` past `long` bytes, cut at a line end unless that splits a link.
 pub(super) fn cut_at(body: &str, long: usize) -> Option<&str> {
     if body.len() <= long {
         return None;
@@ -1101,7 +1101,9 @@ pub(super) fn cut_at(body: &str, long: usize) -> Option<&str> {
         end -= 1;
     }
     let head = &body[..end];
-    Some(head.rfind('\n').map_or(head, |n| &head[..n]))
+    end = head.rfind('\n').unwrap_or(end);
+    end = super::link_cut::extend(body, end);
+    (end < body.len()).then_some(&body[..end])
 }
 
 fn toggle(

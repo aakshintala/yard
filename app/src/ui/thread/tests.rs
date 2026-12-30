@@ -19,7 +19,9 @@ mod escape;
 mod files;
 mod images;
 mod read;
+mod recipients;
 mod saves;
+mod select;
 mod send;
 
 pub(crate) use images::{image_open, with_files};

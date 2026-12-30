@@ -44,6 +44,8 @@ UNVERIFIED: the mean check time; only the median and the 90th percentile were me
 
 ## 2. Settings a repo owns
 
+Yard's CI nextest profiles stop a test after five 60-second slow periods and report it as a failure in JUnit, so a stalled test cannot pass the check. They continue running the other tests and retain the existing priorities and quarantine skips. An app live-build override is warranted when measured CI times for that group reach half the limit, since its first test may wait for a cold Cargo build. The local check uses `cargo test`, not nextest.
+
 The built rules for role-owned repo settings, including groups and decision checks, are in settings.md (Repo settings). A role sets or clears most keys of its own repo alone, with a preview. The two draft keys and removals of previously added `deep_paths` entries need a ratified major post for the exact preview line; file entries cannot be dropped. Chief-set overrides are protected from roles.
 
 Yard's own repo is to set `open_pr_limit = 25` through its operating setting after this change is deployed; that live setting is not part of the checked-in config.

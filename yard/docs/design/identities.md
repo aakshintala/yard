@@ -36,7 +36,7 @@ Who may run `yard job run` (harness.md, Helper jobs): a role's activation (insid
 
 The keep list has these names and no others. `--keep-list` refuses any other name. Whether an owner answer approves an item is decided in one place, `approves(subject, item)`.
 
-- `credentials`: credentials, tokens, Keychain, sudo on the Mac, logins and hardware.
+- `credentials`: credentials, tokens, Keychain, sudo on the Mac, logins and hardware; also the exact outside GitHub draft's manual posting approval below.
 - `spend`: spend beyond the subscriptions already paid for.
 - `deletion`: deleting data that cannot be recovered.
 - `permissions`: widening a permission: allow rules, guard or classifier changes, workflow `permissions:`.
@@ -44,6 +44,16 @@ The keep list has these names and no others. `--keep-list` refuses any other nam
 - `user_visible`: a change to what a user sees that no doc, ADR or ruling settles.
 - `persistent`: installing anything that keeps running after the session ends.
 - `owner_rules`: the owner's own rules: the delegation section, questions and settings.
+
+### Outside GitHub drafts (manual approval, t-3036)
+
+`yard outside ask --from <role> --repo <owner/name> --login <login> (--title <s> | --issue <n>) --text-file <f> [--why <s>]` is role-only under every identity-enforcement setting. The login is the intended personal account for manual posting, supplied explicitly because yard holds no outside credential in this slice. The owner checks it before posting. Configured repositories (case-insensitively), lanes, workers, the review worker, owner tokens and admin are refused.
+
+The command writes an immutable `keep_list` question to the owner. It shows the repository, login, title or issue link, and entire exact text, with choices **Post it** and **Don't post**. `--why` is private context, never included in the posting link or comment. Text must say `AI-written` (or `AI written`) and name the asking role. Public text and title are refused, rather than rewritten, for the ticket publisher's known secrets, token shapes, home/worktree paths and host names (descriptions.md section 4), and email addresses. The error names the kind, not the value. Unknown or encoded secrets are not detected. A changed draft needs a new ask; neither the author nor another write path can edit the stored draft.
+
+Only the owner's explicit **Post it** option, without extra answer text, approves this exact question's `credentials` item through `approves(subject, item)`. A plain reply, “yes, but”, **Don't post**, a closed question, `--owner-said`, or `yard decision record` gives no approval and starts no asking role. In particular, typed yes/no replies do not select an outside question's option.
+
+Approval and the manual handoff are written in the same answer transaction. The thread gets a filled-in GitHub new-issue link, or the issue link and the stored comment text to paste, and that handoff starts the asking role. It says **Nothing has been posted** and asks the owner to check the login. A second answer is refused; a restart cannot duplicate the handoff. No outside credential, automatic GitHub post, send record or store migration is part of this slice.
 
 ### Commands by identity
 
@@ -101,6 +111,7 @@ The keep list has these names and no others. `--keep-list` refuses any other nam
 | `settle` | | yes | yes | | | |
 | Owner answer (decision kind `owner`) | yes, with passkey | | | | | |
 | `pause`, `resume` | yes, with passkey | yes | yes | | | |
+| `outside ask` (manual draft approval, above) | | | yes | | | |
 | `post`, `read`, `wait` (board, stage 2) | note or answer, with passkey | yes | yes | `read` and `wait` only | | |
 | `export --topic` (a `read`: allowed to exactly the callers `read --topic` allows; contracts.md, Board) | yes | yes | yes | yes | | |
 | `resolve` (a thread on the board) | yes | yes | yes | | | |
@@ -128,7 +139,7 @@ Roles are team mates who run the factory. A role may do everything except what i
 - A host's ceiling is not a role's: a role raises or lowers a host's lane and build caps, and the effective cap is never above the `capacity` in the worker's own file (worker.md section 6). On a host short of memory or disk that file is the bound that keeps a raised cap from taking the host down, so a ceiling the owner has stated for a host is written there when the host is set up. A host with no worker (worker.md: `yardd`'s own host, in process) has no such file: its ceiling is `[hosts.<name>] lanes` and `builds` in the config, which no role edits, and a role's cap takes effect only at or below them.
 - No role command destroys work that cannot be got back. Closing a ticket that has not merged keeps the worktree's state, uncommitted work included, for 30 days (Closing a ticket saves its work, below).
 - Undoing another role's act says so. `yard resume` of a pause another role set, and stopping a job (`yard job stop`, which the table's `job cancel` row and parks.md name `job cancel`), take a required `--why`; the role that paused, or the role that takes the `stopped` park (the ticket's repo's role unless a `parks` list holds `stopped`, parks.md), gets a `report` with it. The act is not refused: the reason and the report are what keep two roles from working against each other unseen. A pause stays its setter's: a second `yard pause` from another name is refused and changes neither the pauser nor the reason, so a bare `resume` cannot lift what the owner or another role set by pausing over it first.
-- No command is split between roles. Which role is asked first is a separate thing: a park names its taker (parks.md section 2), a stream has its keeper, a new thread goes to the triage role. Those say who is expected to act, and any role may act.
+- No command is split between roles. Which role is asked first is a separate thing: a park names its taker (parks.md section 2), a new thread goes to the triage role. Those say who is expected to act, and any role may act.
 - What a role does not hold is what is kept for the owner: issuing and revoking tokens, enrolling a passkey, `review trust-on`, the App keys, a token that can push workflow files (below), a role's `max_tokens_per_day`, the config file, the authority file and any edit of a role's charter that gives more power in its `## May decide` section (every other edit, a reword of that section included, changes by a ratified team decision, roles.md section 1), and making a guard allow more (a guard is whatever refuses an agent's command: a harness's permission rules, its classifier, a hook or fence script). Making a guard refuse more is a role's.
 - A guard that refuses wrongly does not stop the work. When a job is refused a command that is not kept for the owner, a role may rule the refusal false, and once a second role has ratified that decision the job runs the same command once more, or a role does it for the job from outside the lane's worktree, and the record says so (A false refusal is overridden by a ratified decision, below). When the role is refused as well, it goes to the owner. The guard itself is not edited, and a command kept for the owner is never overridden. A setting the owner made by hand (a priority set in the console, a thread the owner started) is changed only by the owner; a role that wants it changed asks.
 - A lane sets no ticket's priority, under every `enforce` value: yardd refuses a lane token's `ticket priority` and `ticket new --priority` whatever `--by` it types, and the store refuses a `--by` naming a lane. A level `owner` set is changed only by `owner`; a role's change is refused, naming `owner` (order.md, section 2). Nor does a lane set or clear the `fixes_main` mark: `ticket fixes-main` and `ticket new --fixes-main` from a lane token are refused the same way (order.md, section 4).

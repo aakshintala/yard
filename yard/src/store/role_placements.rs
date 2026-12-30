@@ -7,7 +7,6 @@ use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
 
 use super::{Activation, Store, StoreError, Subject, SubjectKind};
-use crate::config::Config;
 use crate::service::actor::Actor;
 
 /// A selected machine, not evidence that a process runs there.
@@ -27,6 +26,24 @@ pub(crate) struct RoleRoute {
     pub mapping_revision: String,
 }
 
+/// A role as the administrator's config maps it now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RoleMapping {
+    pub account: Option<String>,
+    /// The path of the account's runner socket.
+    pub runner: Option<String>,
+    /// Whether the config grants the role anything.
+    pub granted: bool,
+}
+
+impl RoleMapping {
+    /// A content revision of the account mapping. No uid lookup here:
+    /// account provisioning/preflight owns that check.
+    pub(super) fn revision(&self) -> Result<String, StoreError> {
+        Ok(serde_json::to_string(&(&self.account, &self.runner))?)
+    }
+}
+
 fn authorized(actor: &Actor) -> Result<(), StoreError> {
     match actor {
         Actor::Owner | Actor::Admin => Ok(()),
@@ -37,7 +54,7 @@ fn authorized(actor: &Actor) -> Result<(), StoreError> {
 }
 
 impl Store {
-    /// Config is administrator-owned. Reload changes defaults, never saved
+    /// The routing is administrator-owned. Reload changes defaults, never saved
     /// subjects or queued activation snapshots.
     pub(super) fn sync_role_defaults(
         &self,
@@ -45,7 +62,11 @@ impl Store {
     ) -> Result<(), StoreError> {
         // Read before taking a write lock: ordinary configured readers do
         // not write when defaults already match.
-        let mut changed = false;
+        let saved_host: String =
+            self.conn
+                .query_row("SELECT host FROM activation_host", [], |row| row.get(0))?;
+        let host_changed = !routing.role_host.is_empty() && saved_host != routing.role_host;
+        let mut changed = host_changed;
         for (role, host) in &routing.role_hosts {
             let saved: Option<String> = self
                 .conn
@@ -61,6 +82,9 @@ impl Store {
             return Ok(());
         }
         self.joined(|| {
+            if host_changed {
+                self.set_activation_host(&routing.role_host)?;
+            }
             for (role, host) in &routing.role_hosts {
                 self.conn.execute(
                     "INSERT INTO role_defaults (role, host) VALUES (?1, ?2)
@@ -152,6 +176,15 @@ impl Store {
         })
     }
 
+    pub(crate) fn role_default_host(&self, role: &str) -> Result<String, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT COALESCE((SELECT host FROM role_defaults WHERE role = ?1),
+                            (SELECT host FROM activation_host))",
+            [role],
+            |row| row.get(0),
+        )?)
+    }
+
     /// Called in the transaction which queues the activation.
     pub(super) fn place_activation(
         &self,
@@ -159,12 +192,7 @@ impl Store {
         role: &str,
         subject: Subject,
     ) -> Result<(), StoreError> {
-        let host: String = self.conn.query_row(
-            "SELECT COALESCE((SELECT host FROM role_defaults WHERE role = ?1),
-                            (SELECT host FROM activation_host))",
-            [role],
-            |row| row.get(0),
-        )?;
+        let host = self.role_default_host(role)?;
         let placement = if let Some(subject) = self.placement_subject(subject)? {
             self.conn.execute(
                 "INSERT OR IGNORE INTO role_placements (role, subject, host, generation)
@@ -207,6 +235,27 @@ impl Store {
         )?)
     }
 
+    /// A late result belongs to its historical activation, never to a newer
+    /// placement of the same role/thread. Non-thread snapshots do not move.
+    pub(crate) fn activation_placement_current(&self, id: i64) -> Result<bool, StoreError> {
+        let row = self.activation(id)?;
+        let saved = self.activation_placement(id)?;
+        if let Some(route) = self.role_route(id)?
+            && route.placement != saved
+        {
+            return Ok(false);
+        }
+        let Some(subject) = self.placement_subject(row.subject()?)? else {
+            return Ok(true);
+        };
+        Ok(self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM role_placements
+             WHERE role = ?1 AND subject = ?2 AND host = ?3 AND generation = ?4)",
+            params![row.role, subject, saved.host, saved.generation],
+            |row| row.get(0),
+        )?)
+    }
+
     pub(crate) fn role_route(&self, id: i64) -> Result<Option<RoleRoute>, StoreError> {
         Ok(self.conn.query_row(
             "SELECT key, host, generation, account, runner, mapping_revision FROM role_routes WHERE activation = ?1",
@@ -218,34 +267,29 @@ impl Store {
         ).optional()?)
     }
 
-    /// Bind before any runner call. A changed config cannot redirect the key.
+    /// Bind before any runner call, to the row's role as `mapping` has it.
+    /// A changed mapping cannot redirect the key.
     pub(crate) fn bind_role_route(
         &self,
         row: &Activation,
-        config: &Config,
+        mapping: &RoleMapping,
+        service_host: &str,
     ) -> Result<(), StoreError> {
-        let role = config.role(&row.role);
         let placement = self.activation_placement(row.id)?;
         // Existing local routes remain observable after the service default
         // changes. Only a new binding must be local to the current service;
         // the full saved-route comparison below still refuses redirection.
-        if self.role_route(row.id)?.is_none() && placement.host != config.service.host {
+        if self.role_route(row.id)?.is_none() && placement.host != service_host {
             return Err(StoreError::Activation(
                 "saved role placement is not local; remote execution is not enabled".into(),
             ));
         }
-        let runner = role
-            .runner_socket()
-            .map(|path| path.to_string_lossy().into_owned());
-        // A content revision of the currently supported account mapping. No
-        // uid lookup here: account provisioning/preflight owns that check.
-        let mapping_revision = serde_json::to_string(&(&role.account, &runner))?;
         let route = RoleRoute {
             key: row.job_key(),
             placement,
-            account: role.account,
-            runner,
-            mapping_revision,
+            account: mapping.account.clone(),
+            runner: mapping.runner.clone(),
+            mapping_revision: mapping.revision()?,
         };
         self.joined(|| {
             if let Some(saved) = self.role_route(row.id)? {

@@ -109,6 +109,7 @@ mod serving;
 mod share;
 mod wip;
 pub(crate) use share::{Queue, Share, Shares};
+mod role_logs;
 mod upkeep;
 mod urgent;
 mod watch;
@@ -208,6 +209,8 @@ pub struct Dispatcher {
     /// For each job log stored from this host, the next line to store and the
     /// byte it starts at.
     log_read: std::cell::RefCell<HashMap<String, (u64, u64)>>,
+    /// Runner I/O never occupies the dispatcher's tick.
+    role_logs: std::cell::RefCell<Option<JoinHandle<()>>>,
     /// Last periodic refresh of externally closed and reopened PRs.
     last_pr_refresh: Option<Duration>,
     main_reads: std::cell::RefCell<HashMap<String, main_read::ReadState>>,
@@ -305,6 +308,7 @@ impl Dispatcher {
             saves_failed: BTreeSet::new(),
             last_watch: None,
             log_read: Default::default(),
+            role_logs: Default::default(),
             last_pr_refresh: None,
             main_reads: std::cell::RefCell::new(HashMap::new()),
             lanes_free_since: HashMap::new(),
@@ -530,7 +534,7 @@ impl Dispatcher {
     }
 
     /// Wait for every pass this dispatcher launched, the issue syncs, the
-    /// hourly backup and the backup push, to end; a backup that ends here starts its push.
+    /// hourly backup, backup push and session-log reader, to end; a backup that ends here starts its push.
     pub fn settle(&mut self) {
         for pass in self.passes.drain(..) {
             let _ = pass.join();
@@ -541,6 +545,9 @@ impl Dispatcher {
         let _ = self.finish_backup();
         if let Some(push) = self.push.take() {
             let _ = push.join();
+        }
+        if let Some(reader) = self.role_logs.get_mut().take() {
+            let _ = reader.join();
         }
     }
 

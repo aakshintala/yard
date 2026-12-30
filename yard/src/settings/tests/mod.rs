@@ -36,5 +36,6 @@ fn names(config: &Config, kind: JobKind, tier: Tier) -> Vec<String> {
 
 mod force;
 mod keys;
+mod opening;
 mod set;
 mod view;

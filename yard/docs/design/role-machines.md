@@ -28,8 +28,31 @@ kept-helper lifetime; persisted placement moves fence both role and helper
 grants. Service/worker bridge tests cover registered versus stale connections,
 frame forwarding, interleaved runner notifications, mapping checks and overload.
 Local and legacy shared-account roles remain unchanged. Relay installation and
-reconnection in the remote lifecycle await ticket 4. Tickets 4–7 remain unbuilt;
-no target placement is enabled. The chief's outside-yard repair session
+reconnection in the remote lifecycle await ticket 4. Ticket t-3024 builds
+slice 1 of ticket 4: a separate route-bound worker lifecycle namespace and an
+internal remote account-runner client. Saved launch marks retain the original
+route and policy digest; worker mapping/peer checks and durable runner route
+bindings refuse redirection, including stale generations. The existing supervisor
+keeps launches idempotent by key. Local direct sockets and shared-account roles
+remain unchanged. Focused fake-link and runner tests cover routing, retry,
+restart and refusals, including same-route resume and both directions of refused
+local/remote conversation transfer. Worker route fences bind only after runner
+acceptance. Remote sends validate at the runner but post as the trusted worker
+uid; supervisor acknowledgement waits have no turn-length deadline and close
+on link loss. The activation service still supplies no remote routes:
+remote placement remains disabled. Ticket t-3025 adds slice 2: route-scoped
+reconnect inventory recovers each saved job independently of lane inventory;
+missing links remain unknown rather than authorizing a second launch. Results,
+usage and bounded logs use the original saved route. Activation recovery retains
+running reservations and unacknowledged stops. Completion fences older placement
+generations: their log and usage remain history without settling messages,
+updating the conversation or starting a retry. Startup-failure streaks and holds
+are per execution host; existing resume/reload/restart still clear all holds,
+with host-selective controls awaiting ticket 6. Fake-link recovery tests lose
+the launch reply, reconnect without a configured route and recover one job with
+its usage and log; activation tests cover unknown and stop-pending recovery.
+Relay installation and message acknowledgement/reconciliation remain the final
+slice of ticket 4; tickets 5–7 remain unbuilt. No target placement is enabled. The chief's outside-yard repair session
 remains outside this mechanism.
 
 ## 1. Placement

@@ -111,6 +111,55 @@ back into yard. Every `crate::` reference under `yard/values/src/`, tests
 included, stays within the values leaf. Relative imports and Cargo dependencies
 were inspected too. Standalone validation copies only this crate outside the
 workspace and runs its tests without yard or its build script.
+The passive configuration-input slice (t-3032) lowers `Quota` (including
+provider policy, defaults and pure pattern validation) and `EnvironmentHint`
+into `yard-values`. Config retains the same type re-exports and parsing
+checks. Store now names the lower quota/hint, RepoOf, bare-token authority,
+Limits and shared split/workflow defaults directly. SQL freshness/floor checks,
+selector resolution and transactional permissions stay in store. Configured
+opening, effective-settings caching and routing assembly remain for later slices.
+The repeated inventory on fetched main `b4aa7aa28` finds 377 named upward
+references and 1,522 `crate::` references in store; this slice finds 363 and
+1,521. The new leaf modules import only serde, collections and regex; there
+is no reverse dependency on config or store. Existing config and store tests
+remain in their owners, unchanged apart from one hint type path.
+
+The routing/form slice (t-3033) moves Alerts, Questions, Standup and Sweep,
+including their defaults and pure fallback rules, into `yard-values::routing`.
+Config keeps its former type paths as re-exports and retains parsing, role
+validation and configured routing conversion. PipelineSetting and pure
+kind selection now live beside the lower pipeline loader; the former
+conductor paths and LoadedConfig method forward to those same definitions.
+Storage accepts FormInputs (loaded forms/pipelines, per-repo choices and split
+limits) and per-repo hint values. The compatible Store builders accepting
+Config are implemented in `config::store_inputs`, not in storage. Routing
+refusals, role-default synchronization, budgeted-post cleanup and backfills
+stay in store, as do SQL checks and transactions. Existing integration and
+invariant tests remain in place without weakened assertions. Configured
+opening and effective-settings caching remain for the final assembly slice.
+The repeated scans on fetched main `496cb9ded` and this worktree find
+363/1,524 and 340/1,524 named-upward/all-crate references respectively; the
+lower routing and pipeline definitions import no application modules.
+
+The opening slice (t-3034) moves configured assembly to `settings/opening.rs`,
+which holds `Store::open_configured`, `open_marking_migration`, `split_lines`,
+`split_pending` and `end_job_with_form` under their former names. The store
+keeps two plain steps: `open_shared` takes the share of the lock, sets the
+role names, then backs up and migrates; `settle_opening` does the backfills,
+the old alerts and the milestones once the opener has installed routing and
+the other options. The last-successful settings fallback is `settings::force`'s
+own state. It sits in an opaque slot of the store (`kept_by_opener`), so every
+reader of one store shares it and the store names no type of it.
+A job's end is held to the `split_lines` in force at its transaction. The
+store reads the setting rows there and takes a `SplitLimit` only when it was
+worked out from the same rows; otherwise it writes nothing and hands the rows
+back, and `settings/opening.rs` works the limit out and tries again. A role's
+account mapping reaches storage as `RoleMapping`. Tests of configured opening
+and settings moved beside that code; the others stay in store with literal
+inputs. Store now names nothing in `config` or `settings`, tests included.
+The repeated scans find 341/1,532 named-upward/all-crate references on fetched
+main `5ee96dc04` and 283/1,483 on this worktree.
+
 No store crate split has yet been built or measured. [compile-memory.md](compile-memory.md)
 retains the supplied Linux baseline and explicitly marks the unbuilt comparison. This design
 supersedes only the single-store preparation step of that study, not the
@@ -213,23 +262,22 @@ Prove this leaf has no reverse imports before packaging it.
 
 | Names under `config` | Consumers and cut |
 |---|---|
-| `Config`, `Config::parse` | `mod.rs::open_configured`, `migrate.rs`, `parks.rs::{with_environment_hints, with_forms}`, tests in `tests.rs`, `store_lock/`, `activation_host.rs`, `owner_said.rs`, `parks/`: move configured assembly to yard. Store exposes explicit open/options and setters for validated data. Move config integration tests with the assembly; keep database invariants local. |
+| `Config`, `Config::parse` | `mod.rs::open_configured`, `migrate.rs`, `parks.rs::{with_environment_hints, with_forms}`, tests in `tests.rs`, `store_lock/`, `activation_host.rs`, `owner_said.rs`, `parks/`: move configured assembly to yard. Store exposes explicit open/options and setters for validated data. Move config integration tests with the assembly; keep database invariants local. Done in t-3034. |
 | `Alerts`, `Questions`, `Standup`, `Sweep`, `RoleList` (including defaults/`of`) | `parks/routing.rs`, `alerts.rs`, `failure_groups.rs`, `testing.rs` and alerts tests: store-owned routing DTOs or leaf values with config conversions upstairs. Do not move TOML parsing and reload into store. Preserve fallback roles, routing refusal and old-record backfill. |
 | `EnvironmentHint` | `mod.rs`, `parks.rs`, `owner_said.rs` tests: lower passive hint data; assembly supplies the per-repo map. |
 | `Quota` | `mod.rs`, `quota.rs`: lower the quota policy input value; config converts it, SQL retains feed freshness/floor checks. |
 | `RepoOf` | `conditions.rs::role_of`: lower the Repo/Ticket selector beside IDs; store still resolves it through SQL. |
 | `BARE_TOKEN_ROLES` | `tokens.rs`: lower this authority vocabulary, unchanged; don't move permission enforcement out of the transaction. |
 | `DEFAULT_SPLIT_LINES`, `DEFAULT_WORKFLOW_DIFF_MAX_LINES`, `Limits::DEFAULT` | `split.rs`, `parks/routing.rs`, `stop_notice.rs`: lower shared defaults/Limits with pipeline values, avoiding duplicate defaults. |
-| `route_check::reasons`, `testing::{ROLES, full, only, parse}` | `parks/tests.rs`, `conditions.rs`, `dispatch_stops.rs`, `roles.rs`, `host_serving.rs`, `role_sheet/tests.rs` and configured-open tests: config's route-completeness tests stay with config/assembly; store fixtures take explicit valid routing. Preserve the exhaustive reason check in its new owner. |
+| `route_check::reasons`, `testing::{ROLES, full, only, parse}` | `parks/tests.rs`, `conditions.rs`, `dispatch_stops.rs`, `roles.rs`, `host_serving.rs`, `role_sheet/tests.rs` and configured-open tests: config's route-completeness tests stay with config/assembly; store fixtures take explicit valid routing. Preserve the exhaustive reason check in its new owner. Done in t-3034. |
 
 Configured opening must keep this order: acquire the database share; supply
 configured roles before migration; lock/copy/migrate; read effective settings;
 validate/install routing; install forms, hints, redaction and other options;
-backfill routing, alert old records, seed milestones. Move `last_settings`
-from Store into the assembly/settings state; its last-successful fallback
-must remain shared across reads as today. Move `open_marking_migration`'s
-Config conversion with `open_configured`, preserving the marker and backup
-failure behaviour. Keep lock/backup/migration primitives below the boundary.
+backfill routing, alert old records, seed milestones. t-3034 built this:
+`settings/opening.rs` holds the order, the last-successful settings fallback
+stays shared across reads, and the lock, backup, marker and migration
+primitives stay below the boundary.
 
 ## Other upward edges that would still block the crate
 
@@ -247,7 +295,7 @@ same source tree and must be assigned before claiming independence.
 | `session_log::{KEEP_AFTER_CLOSE_DAYS, GITHUB_TOKEN}` | store `session_log.rs` and redactor's closure: lower retention/token-pattern constants with the shared policy/parser, not the session-log orchestration. |
 | `memory::{PASS_HISTORY_LIMIT_BYTES, NOW_LIMIT_MB}`, `cpu_time::CPU_LIMIT_PERCENT`, `status_note::PACK_MAX_BYTES` | `events.rs`, `yardd_samples.rs`, `status_notes.rs`/pack tests: lower shared limits, no copies that drift. `backup_copy.rs`'s memory reference is documentation. |
 | `gauges::{free_bytes, LANES_DISK_MIN_FREE_GB}` | `files.rs` and files tests: lower filesystem-space primitive/default, not gauges' collection loop; store keeps its disk-floor refusal. |
-| `settings::in_force` | `mod.rs::routed`: assembly resolves effective config from store settings; do not hide config inside a callback to settings. |
+| `settings::in_force` | `mod.rs::routed`: assembly resolves effective config from store settings; do not hide config inside a callback to settings. Done in t-3034 (`settings/opening.rs`). |
 | `improve::input_text`, `push::notice_for`, `service::{State, Shared}`, `service::hosts::{forgotten_on, moved_from}`, `service::reload` and its `tests::{live, write}`, `service::console::topics`, `sends::queue_ticket_sends`, `cli::{JobStop, UntilArg, stop_jobs, CliError, Command, ActivationCommand, execute_store}` | tests in `parks/`, `search.rs`, `pause.rs`, `work/`, `activation_host.rs`, `board_memory_tests.rs`, `park_until/`: relocate cross-layer scenarios to yard, preserving assertions, fixtures and read-count instrumentation. Keep separate store invariant tests in the extracted crate. |
 | `testing::{TempDir, temp_path, command, opt_in}` | store tests and `standing.rs`'s relative import: dev-only support independent of yard, or local helpers; never a dev-dependency on the assembled library. |
 | `activations`, `improve`, `push::{PushKey, binding}`, `service::console::shelf`, `settings`, `session_age` documentation links | Retarget links to the owning docs or application APIs. SQL comments mentioning push binding are not Rust dependencies. |

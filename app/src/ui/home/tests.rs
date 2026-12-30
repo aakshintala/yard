@@ -478,29 +478,6 @@ fn a_reports_place_kept_before_opens_system_on_its_reports_tab() {
 }
 
 #[test]
-fn a_failed_needs_you_read_keeps_inbox_as_the_place_to_open() {
-    use crate::ui_tests::{Console, unedited};
-    let console = Console::new(unedited);
-    console.fail(&["/api/needs-you"]);
-    let mut prefs = kept(KEPT);
-    prefs.set(PLACE, "inbox").unwrap();
-    let mut rt = crate::ui_tests::headless(
-        super::super::app(
-            Arc::clone(&console) as _,
-            prefs,
-            crate::ui_tests::device(MAC, crate::profile::Profile::None),
-        ),
-        MAC,
-    );
-    rt.frame(0.0);
-    rt.update(|st, _| refresh(st));
-    until(&mut rt, home_settled);
-    until(&mut rt, |st| st.depth() > 1);
-    assert_eq!(place(&mut rt), "General");
-    assert_eq!(kept_place(&mut rt).as_deref(), Some("inbox"));
-}
-
-#[test]
 fn settings_opened_before_the_lists_land_leaves_the_kept_place_for_back() {
     let mut prefs = kept(KEPT);
     prefs.set(PLACE, "system").unwrap();
@@ -599,68 +576,52 @@ fn pending_parts_are_not_superseded_by_the_scheduled_tick() {
 }
 
 #[test]
-fn mac_home_shows_loading_while_needs_you_is_pending() {
-    let fake = Arc::new(Fake::console());
-    fake.hold_reads("/api/needs-you");
-    let mut rt = runtime(&fake, kept(KEPT), MAC);
-    rt.update(|st, _| {
-        find(st).unwrap().opened = true;
-        refresh(st);
-    });
-    until(
-        &mut rt,
-        |st| matches!(st.top(), Screen::Home(h) if matches!(h.read, Read::Ready(_))),
-    );
-    rt.frame(1.0 / 60.0);
-    let words = crate::ui_tests::texts(&rt);
-    assert!(words.iter().any(|s| s == "Loading"), "{words:?}");
-    assert!(
-        !words.iter().any(|s| s == "Could not read Needs you"),
-        "{words:?}"
-    );
-    fake.release_reads();
+fn recent_shows_loading_while_a_read_is_pending() {
+    for (path, filter) in [
+        ("/api/needs-you", "recent-filter-needs"),
+        ("/api/inbox", "recent-filter-unread"),
+    ] {
+        let fake = Arc::new(Fake::console());
+        fake.hold_reads(path);
+        let mut rt = runtime(&fake, kept(KEPT), MAC);
+        rt.update(|st, _| {
+            find(st).unwrap().opened = true;
+            refresh(st);
+        });
+        until(
+            &mut rt,
+            |st| matches!(st.top(), Screen::Home(h) if matches!(h.read, Read::Ready(_))),
+        );
+        rt.update(|st, _| crate::ui::recent::open(st));
+        rt.frame(1.0 / 60.0);
+        crate::ui_tests::click(&mut rt, filter);
+        let words = crate::ui_tests::texts(&rt);
+        assert!(words.iter().any(|s| s == "Loading"), "{path}: {words:?}");
+        assert!(
+            !words
+                .iter()
+                .any(|s| s.contains("could not be read") || s.contains("Could not read")),
+            "{path}: {words:?}"
+        );
+        fake.release_reads();
+    }
 }
 
 #[test]
-fn inbox_waits_for_unread_without_showing_a_failure() {
-    let fake = Arc::new(Fake::console());
-    fake.hold_reads("/api/inbox");
-    let mut rt = runtime(&fake, kept(KEPT), MAC);
-    rt.update(|st, _| {
-        find(st).unwrap().opened = true;
-        refresh(st);
-    });
-    until(
-        &mut rt,
-        |st| matches!(st.top(), Screen::Home(h) if matches!(&h.read, Read::Ready(l) if l.needs.is_some()) && h.unread_pending),
-    );
-    rt.frame(1.0 / 60.0);
-    assert!(has(&rt, "unread-loading"));
-    assert!(!has(&rt, "unread-unknown"));
-    fake.release_reads();
-    until(&mut rt, home_settled);
-}
-
-#[test]
-fn kept_inbox_waits_for_successful_needs_read() {
+fn a_kept_inbox_place_opens_recent_on_all_without_the_needs_read() {
     let fake = Arc::new(Fake::console());
     fake.hold_reads("/api/needs-you");
     let mut prefs = kept(KEPT);
     prefs.set(PLACE, "inbox").unwrap();
     let mut rt = runtime(&fake, prefs, MAC);
     rt.update(|st, _| refresh(st));
-    until(
-        &mut rt,
-        |st| matches!(st.top(), Screen::Home(h) if matches!(h.read, Read::Ready(_)) && h.needs_pending),
-    );
-    for _ in 0..10 {
-        rt.frame(1.0 / 60.0);
-    }
-    assert!(read(&mut rt, |st| st.depth() == 1));
+    until(&mut rt, |st| matches!(st.top(), Screen::Recent(_)));
+    assert!(read(&mut rt, |st| matches!(
+        st.top(),
+        Screen::Recent(r) if r.filter == crate::ui::recent::Filter::All
+    )));
+    assert_eq!(kept_place(&mut rt).as_deref(), Some("recent"));
     fake.release_reads();
-    until(&mut rt, |st| st.depth() > 1);
-    assert!(read(&mut rt, |st| matches!(st.top(), Screen::Needs(_))));
-    assert_eq!(kept_place(&mut rt).as_deref(), Some("inbox"));
 }
 
 #[test]

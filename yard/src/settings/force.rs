@@ -84,6 +84,16 @@ pub(super) fn merged(
     Ok(config)
 }
 
+/// What yard keeps with each open store, for every read through it.
+#[derive(Default)]
+pub(super) struct Kept {
+    /// The file a configured store was opened with; none for another store.
+    pub(super) file: Option<Arc<Config>>,
+    /// The config in force as of the last read of the stored settings that
+    /// succeeded, kept for a read that fails after it (settings.md).
+    last: Option<Arc<Config>>,
+}
+
 /// A merged config and what it was built from: the file and the stored rows.
 type Built = (Arc<Config>, Vec<SettingRow>, Arc<Config>);
 
@@ -144,10 +154,29 @@ fn read_in_force(
     store: &Store,
     own: impl Fn() -> Arc<Config>,
 ) -> Result<Arc<Config>, StoreError> {
-    let rows = match store.settings() {
+    of_read(file, store, store.settings(), own)
+}
+
+/// [`in_force_shared`] over `rows`, a read of the stored values `store` has
+/// already made.
+pub(super) fn in_force_of(
+    file: &Arc<Config>,
+    store: &Store,
+    rows: Result<Vec<SettingRow>, StoreError>,
+) -> Result<Arc<Config>, StoreError> {
+    of_read(file, store, rows, || file.clone())
+}
+
+fn of_read(
+    file: &Arc<Config>,
+    store: &Store,
+    rows: Result<Vec<SettingRow>, StoreError>,
+    own: impl Fn() -> Arc<Config>,
+) -> Result<Arc<Config>, StoreError> {
+    let rows = match rows {
         Ok(rows) => rows,
         Err(error) => {
-            return match store.last_settings.borrow().clone() {
+            return match store.kept_by_opener(|kept: &mut Kept| kept.last.clone()) {
                 Some(last) => {
                     eprintln!(
                         "yardd: reading the set values: {error}; the last read's are in force"
@@ -165,7 +194,7 @@ fn read_in_force(
             own()
         }),
     };
-    *store.last_settings.borrow_mut() = Some(config.clone());
+    store.kept_by_opener(|kept: &mut Kept| kept.last = Some(config.clone()));
     Ok(config)
 }
 

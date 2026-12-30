@@ -58,6 +58,8 @@ impl Store {
                 .next()
                 .is_some_and(|line| line.split_whitespace().next() == Some("RATIFIED"));
             if post.sender == "yardd"
+                || super::super::outside::outside_question(&post.body)
+                || super::super::outside::outside_question(text)
                 || post.kind == PostKind::Decision
                 || ratified
                 || post.card.is_some()

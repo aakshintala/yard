@@ -57,10 +57,10 @@ fn resolve_attested(
             row.identity != format!("helper:{}", route.key)
                 || row.scope.get("job").and_then(|key| key.as_str()) != Some(&route.key)
                 || row.claim_gen.is_some()
-                || !store.relay_route_matches(config, route)?
+                || !store.relay_route_matches(&config.role_mapping(&route.role), route)?
         } else {
             !row.live(store.now())
-                || !store.relay_route_lives(config, route)?
+                || !store.relay_route_lives(&config.role_mapping(&route.role), route)?
                 || !claim_holds(store, &row)?
                 || !store.token_used(
                     row.id,

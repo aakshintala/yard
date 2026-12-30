@@ -522,6 +522,9 @@ impl Store {
     /// routing, with those of its thread's subscribers, as they are now,
     /// that the post concerns ([`Store::post_concerns`]).
     pub(crate) fn post_activations(&self, post: &Post) -> Result<Vec<PostActivation>, StoreError> {
+        if self.outside_silent(post)? {
+            return Ok(Vec::new());
+        }
         let thread = match post.topic {
             Some(root) => Some(root),
             None => self.is_root(post)?.then_some(post.id),
@@ -538,6 +541,16 @@ impl Store {
                     subscribers.push(role.clone());
                 }
             }
+        }
+        // The owner's reply starts the roles it goes to and no other, the
+        // role a Direct thread stores it to included.
+        if let Some(to) = self.owner_reply_goes_to(post)? {
+            let post = Post {
+                addressee: String::new(),
+                tags: Vec::new(),
+                ..post.clone()
+            };
+            return Ok(post_activations(&post, &self.routing, &to));
         }
         if let Some(root) = thread {
             let mut concerned = Vec::new();
@@ -596,9 +609,20 @@ impl Store {
             // millisecond ties cannot confuse) or by a command strictly
             // later than it. A command has only a millisecond, so one in
             // the post's own millisecond does not clear it (D-832-2).
+            // The owner's reply that did not go to the role is not waited
+            // for either (t-3019).
+            let passed: std::collections::HashSet<i64> = self
+                .conn
+                .prepare_cached(
+                    "SELECT f.post FROM fyi_unstarted f JOIN posts p ON p.id = f.post
+                     WHERE f.role = ?1 AND p.sender = ?2",
+                )?
+                .query_map([role, &OWNER], |row| row.get(0))?
+                .collect::<Result<_, _>>()?;
             let cleared = |post: &Post| {
                 last_post.is_some_and(|id| post.id < id)
                     || last_command.is_some_and(|at| post.at < at)
+                    || passed.contains(&post.id)
             };
             let oldest = self
                 .open_topics(role)?
@@ -691,6 +715,11 @@ impl Store {
     /// as a body does; the text form is derived from what is stored.
     pub(crate) fn put_card(&self, post: Post, file: &str) -> Result<Post, StoreError> {
         let refuse = |why: String| Err(StoreError::Board(format!("--card: {why}")));
+        if super::super::outside::outside_question(&post.body) {
+            return refuse(
+                "an outside draft has immutable Post it / Don't post options, not a card".into(),
+            );
+        }
         let by_lane = self
             .caller
             .as_deref()

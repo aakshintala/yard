@@ -104,6 +104,8 @@ fn overflowing(rt: &Runtime<Shown>) -> Vec<String> {
         .collect()
 }
 
+mod layout;
+
 #[test]
 fn trends_draw_and_expose_figures_on_phone() {
     let page = r#"{"v":1,"title":"Trends","parts":[{"type":"stats","items":[{"label":"Runs","value":3,"trend":[1,2,3]},{"label":"Once","value":1,"trend":[1]}]}]}"#;
