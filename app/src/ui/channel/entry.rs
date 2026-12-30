@@ -225,9 +225,15 @@ fn toggle_whole(id: u64) -> impl Fn(&mut State, &mut Tx) + 'static {
     }
 }
 
-/// The server cuts on a character boundary. Back up a partial final word for display only;
-/// keep a single long word and leave a cut at a Markdown marker to the renderer.
+/// The server cuts on a character boundary. Keep an unfinished link's words, but not its target;
+/// otherwise back up a partial final word, keeping a single long word and Markdown markers.
 fn cut_for_drawing(src: &str) -> String {
+    if let Some(label) = crate::ui::link_cut::unfinished_label(src) {
+        return label;
+    }
+    if crate::ui::link_cut::unfinished_url(src).is_some() {
+        return format!("{}…", src.trim_end());
+    }
     let end = if src.chars().last().is_some_and(char::is_alphanumeric) {
         let prefix = src
             .char_indices()
@@ -1064,6 +1070,54 @@ mod tests {
         assert_eq!(super::cut_for_drawing("café él"), "café…");
         assert_eq!(super::cut_for_drawing("hello **"), "hello **…");
         assert_eq!(super::cut_for_drawing(""), "…");
+        assert_eq!(
+            super::cut_for_drawing("Read [the report](https://example.com/long"),
+            "Read the report…"
+        );
+        assert_eq!(super::cut_for_drawing("Read [the rep"), "Read the rep…");
+        assert_eq!(
+            super::cut_for_drawing("Read https://example.com/long"),
+            "Read https://example.com/long…"
+        );
+    }
+
+    #[test]
+    fn a_cut_link_shows_its_words_without_a_shortened_link() {
+        for (excerpt, expected) in [
+            ("Read [the report](https://example.com/part", "the report"),
+            ("Read [the rep", "the rep"),
+            ("Read https://example.com/part", "https://example.com/part"),
+            ("Read https://example.com/part.", "https://example.com/part"),
+        ] {
+            let fake = Arc::new(Fake::console());
+            let mut row: Value = serde_json::from_str::<Value>(crate::fixtures::topics::THREADS)
+                .unwrap()["topics"][0]
+                .clone();
+            row["id"] = 500.into();
+            row["root_text"] = excerpt.into();
+            row["root_more"] = true.into();
+            fake.serve(
+                EVAL,
+                crate::fixtures::topics::page(&json!({ "topics": [row] }).to_string(), "work=eval"),
+            );
+            let mut rt = opened(&fake, PHONE, "channel-eval");
+            let words = texts(&rt);
+            assert!(words.iter().any(|w| w.contains(expected)), "{words:?}");
+            assert!(
+                !words.iter().any(|w| w.contains('[') || w.contains("](")),
+                "{words:?}"
+            );
+            assert_ne!(
+                rt.accessibility_action_by_role(
+                    "link",
+                    expected,
+                    rune::rune_a11y::Action::Click,
+                    None
+                ),
+                Ok(true)
+            );
+            assert!(rt.take_url_requests().is_empty());
+        }
     }
 
     #[test]

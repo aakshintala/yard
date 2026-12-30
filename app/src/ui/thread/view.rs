@@ -70,7 +70,7 @@ fn day_line(at: i64) -> String {
     format!("{} {date} {}", DAYS[day(at).rem_euclid(7) as usize], t.year)
 }
 
-/// The first part of a long body: up to [`LONG`] bytes, cut at a line end.
+/// The first part of a long body: up to [`LONG`] bytes, cut at a line end or a link's end.
 pub(super) fn cut(body: &str) -> Option<&str> {
     cut_at(body, LONG)
 }
