@@ -187,6 +187,7 @@ fn only_records(target: &Path) -> io::Result<bool> {
 fn tree_id(dir: &Path, scratch: &Path) -> Result<Option<String>, String> {
     let git = |args: &[&str]| -> Result<String, String> {
         let output = Command::new("git")
+            .args(["-c", "core.fsync=committed", "-c", "core.fsyncMethod=batch"])
             .args(args)
             .current_dir(dir)
             .env("GIT_INDEX_FILE", scratch)

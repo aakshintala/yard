@@ -1080,6 +1080,62 @@ fn open_topics_reads_roots_and_replies_in_one_snapshot() {
 }
 
 #[test]
+fn incremental_topic_read_does_not_skip_a_concurrent_reply() {
+    use crate::ports::clock::SystemClock;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let dir = crate::testing::TempDir::new("topics", "incremental-snapshot");
+    let path = dir.join("yard.db");
+    let mut store = Store::open(&path, Arc::new(SystemClock)).unwrap();
+    let root = store
+        .new_post(&post("surveyor", "owner", PostKind::Post, "root"))
+        .unwrap();
+    let other = rusqlite::Connection::open(&path).unwrap();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let fire_at = Arc::new(AtomicUsize::new(usize::MAX));
+    let (counter, target) = (calls.clone(), fire_at.clone());
+    let root_id = root.id;
+    store
+        .conn
+        .progress_handler(
+            1,
+            Some(move || {
+                if counter.fetch_add(1, Ordering::SeqCst) + 1 == target.load(Ordering::SeqCst) {
+                    other
+                        .execute(
+                            "INSERT INTO posts (at, sender, addressee, kind, reply_to, body, topic)
+                 VALUES (0, 'surveyor', 'owner', 'post', ?1, 'new reply', ?1)",
+                            [root_id],
+                        )
+                        .unwrap();
+                }
+                false
+            }),
+        )
+        .unwrap();
+    store.topic_after(root.id, root.id).unwrap();
+    let total = calls.load(Ordering::SeqCst);
+    for k in 1..=total {
+        fire_at.store(usize::MAX, Ordering::SeqCst);
+        store
+            .conn
+            .execute("DELETE FROM posts WHERE topic = ?1", [root.id])
+            .unwrap();
+        calls.store(0, Ordering::SeqCst);
+        fire_at.store(k, Ordering::SeqCst);
+        let (topic, seen) = store.topic_after(root.id, root.id).unwrap();
+        fire_at.store(usize::MAX, Ordering::SeqCst);
+        let (next, _) = store.topic_after(root.id, seen).unwrap();
+        assert_eq!(
+            topic.replies.len() + next.replies.len(),
+            1,
+            "reply skipped or repeated at callback {k}; seen={seen}"
+        );
+    }
+}
+
+#[test]
 fn open_topics_are_the_ones_a_name_takes_part_in_oldest_first() {
     let (store, _) = store();
     let t = ticket(&store, "one", &[]).id;
