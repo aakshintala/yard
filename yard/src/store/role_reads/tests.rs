@@ -140,6 +140,22 @@ fn queued_remote_work_waits_and_a_stop_never_claims_process_death() {
     assert_eq!(read["state"], "waiting for machine");
     assert_eq!(read["delivery_state"], "waiting for machine");
     assert!(read["actual_host"].is_null());
+    store
+        .conn
+        .execute(
+            "UPDATE activations SET held = 'target login unavailable' WHERE id = ?1",
+            [row.id],
+        )
+        .unwrap();
+    let held = store
+        .activation_machines(&store.activation(row.id).unwrap())
+        .unwrap();
+    assert_eq!(held["state"], "blocked");
+    assert_eq!(held["blocking_reason"], "target login unavailable");
+    store
+        .conn
+        .execute("UPDATE activations SET held = NULL WHERE id = ?1", [row.id])
+        .unwrap();
     store.conn.execute("UPDATE activations SET state = 'running', started_at = 1, stop_requested_at = 2 WHERE id = ?1", [row.id]).unwrap();
     assert_eq!(
         store
@@ -263,6 +279,64 @@ fn helpers_keep_their_own_host_and_starting_is_not_running() {
             .as_deref(),
         Some("lane-host")
     );
+}
+
+#[test]
+fn job_session_commands_do_not_restore_redacted_hosts() {
+    use crate::cli::{Command, SessionCommand};
+    let store = setup();
+    let ticket = crate::store::testing::ticket(&store, "Session privacy", &[]).id;
+    let run = store.start_run(ticket, "hidden-execution-host").unwrap();
+    let build = store
+        .new_job(run, ticket, crate::ports::job_runner::JobKind::Build)
+        .unwrap();
+    store
+        .log_append(
+            &build.key,
+            0,
+            &[json!({"kind":"said", "at":1, "text":"hello"})],
+        )
+        .unwrap();
+    let fix = store
+        .new_job(run, ticket, crate::ports::job_runner::JobKind::Fix)
+        .unwrap();
+    let store = store
+        .with_caller(&format!("lane:{ticket}"))
+        .with_caller_job(&fix.key);
+    let config = crate::config::Config::parse(
+        &crate::config::testing::full("test.db"),
+        std::path::Path::new("."),
+    )
+    .unwrap();
+    for command in [
+        SessionCommand::Show {
+            run: build.key,
+            from: 0,
+            kind: None,
+        },
+        SessionCommand::List {
+            ticket: Some(ticket),
+            role: None,
+            since: None,
+        },
+    ] {
+        let output = crate::cli::execute_store(
+            &Command::Session { command },
+            &store,
+            &config,
+            &mut std::io::empty(),
+        )
+        .unwrap();
+        assert!(!output.text.contains("hidden-execution-host"));
+        assert!(!output.value.to_string().contains("hidden-execution-host"));
+        let row = if output.value.is_array() {
+            &output.value[0]
+        } else {
+            &output.value["run"]
+        };
+        assert!(row["machines"]["selected_host"].is_null());
+        assert!(row["machines"]["actual_host"].is_null());
+    }
 }
 
 #[test]

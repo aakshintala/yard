@@ -103,6 +103,7 @@ fn yardd(at: Timestamp, kind: &str, ticket: Option<TicketId>, text: &str) -> Val
         "ticket": ticket.map(|id| id.to_string()),
         "text": text,
         "post": null,
+        "role_machines": [],
     })
 }
 
@@ -213,6 +214,16 @@ fn role_row(store: &Store, post: &Post) -> Result<Value, StoreError> {
         PostKind::Decision => decision(store, &post.body)?,
         _ => Value::Null,
     };
+    // Route state belongs to the post's thread, not a role's current default
+    // treated as execution. This head lookup does not load its post history.
+    let topic = store.topic_head(post.topic.unwrap_or(post.id))?;
+    let roles: Vec<&str> = topic
+        .subscribers
+        .iter()
+        .map(String::as_str)
+        .filter(|role| !matches!(*role, OWNER | "yardd"))
+        .collect();
+    let machines = store.thread_machines(&roles, topic.root.id)?;
     let lines: Vec<&str> = post.body.lines().collect();
     let ticket = post.ticket.map(|id| id.to_string());
     Ok(json!({
@@ -221,6 +232,7 @@ fn role_row(store: &Store, post: &Post) -> Result<Value, StoreError> {
         "kind": post.kind.word(),
         "ticket": ticket,
         "text": null,
+        "role_machines": machines,
         "post": {
             "id": post.id,
             "at": post.at.0,

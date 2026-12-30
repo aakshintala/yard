@@ -52,10 +52,17 @@ An activation's `machines` contains `selected_host`, `generation`, `actual_host`
 alone is not running: actual fields require a recorded start. Ended rows retain
 their immutable route, never today's default. Labels say `role account` or
 `legacy shared account`, never the account name or socket. Session and log reads
-use the same immutable projection. Helpers use their own explicit host before
+use the same immutable projection, but an author-side job reader receives null
+machine metadata (including both host fields), with empty deliveries, in JSON
+and human command output. Thread activity and Needs you summaries carry per-role
+machine state; Activity post rows carry their thread's selections and sessions.
+Failed-twice alerts name the execution machine, including work appended to an
+existing alert. Helpers use their own explicit host before
 an inherited parent route, and have no actual host until a handle is recorded.
 
-Queued remote work says `waiting for machine`, with no fallback. A pending move
+Queued remote work says `waiting for machine`, with no fallback, unless a
+recorded preflight/tool/login hold already supplies a more specific blocking
+reason: that row says `blocked` and retains the recorded reason. A pending move
 blocks queued work; a requested stop remains `stop pending` until confirmed.
 A disconnected remote running session says `unknown`. Pending sends remain
 pending; an unresolved in-flight send says `uncertain`, not delivered. Host

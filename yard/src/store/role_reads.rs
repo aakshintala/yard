@@ -58,11 +58,11 @@ impl Store {
                 "blocked",
                 Some("startup failure hold; use yard activation resume --host"),
             ),
+            ActivationState::Queued if row.held.is_some() => ("blocked", row.held.as_deref()),
             ActivationState::Queued if remote => (
                 "waiting for machine",
                 Some("remote role placement is not enabled; no fallback host is chosen"),
             ),
-            ActivationState::Queued if row.held.is_some() => ("blocked", row.held.as_deref()),
             ActivationState::Queued => ("queued", None),
         };
         let mut statement = self.conn.prepare(
@@ -213,6 +213,17 @@ impl Store {
 
     /// Session logs use the job key, never today's role default.
     pub(crate) fn session_machines(&self, job: &str) -> Result<Value, StoreError> {
+        // The session projection must not restore metadata removed by
+        // session_read::as_a_job_reads, including in the CLI's text output.
+        if matches!(
+            self.session_reader()?,
+            super::session_read::SessionReader::Job { .. }
+        ) {
+            return Ok(json!({"selected_host": null, "actual_host": null,
+                "generation": null, "actual_generation": null, "account_label": null,
+                "state": null, "blocking_reason": null, "delivery_state": null,
+                "deliveries": [], "last_seen": null}));
+        }
         let id = self
             .conn
             .query_row("SELECT id FROM activations WHERE key = ?1", [job], |r| {

@@ -152,6 +152,12 @@ fn summary_with(
         None => title.clone(),
     };
     let closing = closing(topic);
+    let entries = match jobs {
+        Some(jobs) => activity_entries_with(store, topic, jobs)?,
+        None => activity_entries(store, topic)?,
+    };
+    let active_roles: Vec<&str> = entries.iter().map(|(_, _, role)| role.as_str()).collect();
+    let machines = store.thread_machines(&active_roles, root.id)?;
     Ok(json!({
         "id": root.id,
         "kind": first.kind.word(),
@@ -170,10 +176,8 @@ fn summary_with(
         "last": last,
         "closed_at": closing.map(|post| post.at.0),
         "closed_by": closing.map(|post| post.sender.clone()),
-        "activity": match jobs {
-            Some(jobs) => json!(activity_entries_with(store, topic, jobs)?.iter().map(entry_json).collect::<Vec<_>>()),
-            None => activity(store, topic)?,
-        },
+        "activity": entries.iter().map(entry_json).collect::<Vec<_>>(),
+        "role_machines": machines,
     }))
 }
 
@@ -322,6 +326,7 @@ fn entry_json((state, since, role): &(u8, i64, String)) -> Value {
 }
 
 /// A thread's `activity`: [`activity_entries`] as a list.
+#[cfg(test)]
 fn activity(store: &Store, topic: &Topic) -> Result<Value, StoreError> {
     let entries = activity_entries(store, topic)?;
     Ok(json!(entries.iter().map(entry_json).collect::<Vec<_>>()))

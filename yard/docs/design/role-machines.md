@@ -104,6 +104,10 @@ read projections and human/JSON command reads, including `yard role list/show`
 and `yard job list`. Selected placements remain separate from started immutable
 routes, pending/uncertain delivery and stop-pending states are explicit, helpers
 retain their own routes, and System/status show per-host members and holds.
+Activity post rows and Needs you/thread activity summaries carry per-role
+machine/delivery/blocking state; failed-twice alerts name the execution host.
+A recorded login/tool hold takes precedence over a generic remote-machine wait.
+Session machine metadata stays redacted for author-side job readers.
 Doctor accepts role/host selectors and reports unknown readiness rather than
 assuming a connected machine passed its account checks. Historical heartbeat
 information remains null when unavailable. Contracts, "Role machine reads",
