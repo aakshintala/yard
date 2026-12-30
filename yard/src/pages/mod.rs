@@ -42,12 +42,20 @@ pub struct QueryColumn {
     pub column: String,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Trend {
+    Values(Vec<f64>),
+    Query(QueryColumn),
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Stat {
     pub label: String,
     pub value: Figure,
     pub hint: Option<String>,
     pub format: Option<Format>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trend: Option<Trend>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -458,6 +466,18 @@ fn validate_parts(
                 }
                 size(items.len(), 1, 8, &format!("{p}.items"), out);
                 for (j, item) in items.iter().enumerate() {
+                    match &item.trend {
+                        Some(Trend::Values(values)) => {
+                            size(values.len(), 0, 64, &format!("{p}.items[{j}].trend"), out)
+                        }
+                        Some(Trend::Query(q)) => query(
+                            &q.query,
+                            &format!("{p}.items[{j}].trend.query"),
+                            queries,
+                            out,
+                        ),
+                        None => (),
+                    }
                     if let Figure::Query(q) = &item.value {
                         query(
                             &q.query,

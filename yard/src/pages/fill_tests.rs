@@ -22,6 +22,34 @@ fn disk() -> (TempDir, Store) {
 }
 
 #[test]
+fn stats_trends_check_fill_and_isolate_errors() {
+    let (_dir, store) = disk();
+    let page = parse(br#"{"v":1,"title":"trends","queries":{"q":"SELECT 2 AS n UNION ALL SELECT 4","empty":"SELECT 1 AS n WHERE 0","null":"SELECT NULL AS n","many":"SELECT x AS n FROM (WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x<65) SELECT x FROM n)","bad":"SELECT * FROM tokens"},"parts":[{"type":"stats","items":[{"label":"written","value":4,"trend":[1,4]}]},{"type":"stats","items":[{"label":"query","value":4,"trend":{"query":"q","column":"n"}}]},{"type":"stats","items":[{"label":"empty","value":1,"trend":{"query":"empty","column":"n"}}]},{"type":"stats","items":[{"label":"null","value":1,"trend":{"query":"null","column":"n"}}]},{"type":"stats","items":[{"label":"large","value":1,"trend":{"query":"many","column":"n"}}]},{"type":"stats","items":[{"label":"missing","value":1,"trend":{"query":"q","column":"missing"}}]},{"type":"stats","items":[{"label":"bad","value":1,"trend":{"query":"bad","column":"n"}}]}]}"#).unwrap();
+    let text = plain_text(&page).unwrap();
+    assert!(text.contains("Trend: 1 to 4"));
+    assert!(text.contains("Trend filled by query: q"));
+    let result = fill(&page, &store);
+    assert_eq!(
+        result["parts"][0]["items"][0]["trend"],
+        serde_json::json!([1.0, 4.0])
+    );
+    assert_eq!(
+        result["parts"][1]["items"][0]["trend"],
+        serde_json::json!([2, 4])
+    );
+    assert_eq!(
+        result["parts"][2]["items"][0]["trend"],
+        serde_json::json!([])
+    );
+    for i in 3..7 {
+        assert!(result["parts"][i]["error"].is_string(), "{result}");
+    }
+    let vals = vec![1; 65];
+    let bad = serde_json::json!({"v":1,"title":"x","parts":[{"type":"stats","items":[{"label":"x","value":1,"trend":vals}]}]});
+    assert!(parse(bad.to_string().as_bytes()).is_err());
+}
+
+#[test]
 fn guide_examples_check_and_spend_fills() {
     let guide = crate::briefs::PAGES_GUIDE;
     assert!(guide.len() <= 8192);
