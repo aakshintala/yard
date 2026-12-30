@@ -1,6 +1,6 @@
 # What a release must pass, and its guides
 
-Status: design, 2026-12-25 (t-1995). The no-record-loss rule for an unconfirmed update is built; the remaining release design is not built. OPEN marks an undecided point. UNVERIFIED marks a claim nobody has checked.
+Status: design (t-1995). The no-record-loss rule for an unconfirmed update is built; the remaining release design is not built. OPEN marks an undecided point. UNVERIFIED marks a claim nobody has checked.
 
 Planned again since 2026-12-30: this release design is for anyone to use, on Ubuntu first. The rule that no record is lost when an unconfirmed update is undone is built (t-2411, t-2412, t-2413).
 
@@ -204,7 +204,7 @@ An install may go from 1.0 straight to 1.3. Every step since 1.0 is still there,
 - `yard deploy status` and `stop` still work. So do reads, without their usual seen or delivered marks.
 - The deploy's own records and posts to the chief may be written. The helper's result file already carries them over an undo. Worker `register` and `finished` keep the allowances in worker.md section 9a; no result is collected.
 
-This replaces D-1353-1, point 1, which accepted store-only commands and a small loss. The rule that an update never loses data is now built for this window, for the owner's install too. The cost is a few minutes in which posts wait.
+This replaces D-1353-1, point 1. The rule that an update never loses data is built for this window, for the owner's install too. The cost is a few minutes in which posts wait.
 
 **Going back after the update was kept.** With no change to the store's form, `yard deploy rollback` loses nothing, and stays as it is. With one, it already refuses, and the only way back is to restore the copy, which loses everything since. So the way on is forward: a new release with the fix. Restoring a copy is not part of an update. It needs its own yes, asked as a permanent deletion, that names the time from which records would be lost.
 

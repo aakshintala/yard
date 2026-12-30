@@ -1,6 +1,6 @@
 # Design: from one command to a chief who sets up yard
 
-Status: design, 2026-12-25. Built: starting without GitHub (section 8), the public release producer and Linux ARM artifacts (section 1), and, in `yard-setup base` (`deploy/setup/yard-setup`), steps 5a to 5f and the spare file of 5g, without the chief's parts. The remaining setup design is not built. OPEN marks an undecided point. UNVERIFIED marks a claim nobody has checked.
+Status: design. Built: starting without GitHub (section 8), the public release producer and Linux ARM artifacts (section 1), and, in `yard-setup base` (`deploy/setup/yard-setup`), steps 5a to 5f and the spare file of 5g, without the chief's parts. The remaining setup design is not built. OPEN marks an undecided point. UNVERIFIED marks a claim nobody has checked.
 
 Planned again since 2026-12-30: this setup design is for anyone to use, on Ubuntu first. What is built stays true.
 
@@ -16,7 +16,7 @@ What is settled:
 - Each role has its own account and its own login.
 - The chief asks before extra spend, permanent deletion, touching logins or keys, and loosening a permission.
 - A new repo starts with tests, review and the owner's approval before a merge all on.
-- Yard's home is one Linux machine or one Mac. The owner ruled the Mac in (P-12828) after D-1785-1 had said Linux only, so that part of D-1785-1 no longer holds: identities.md section 3, "yardd's host (a Mac)", records the ruling.
+- Yard's home is one Linux machine or one Mac (identities.md section 3, "yardd's host (a Mac)").
 - One model family is enough. Yard running with no repo is a finished, valid stage.
 
 Words used here:
@@ -89,7 +89,7 @@ It also stops, with nothing changed, when it is run as root (the person's own ac
 The `yard.toml` it writes:
 
 - `[repos]` with no entry, which config load takes (checked: `config ok: 0 routes`). Without the table at all, load fails.
-- `[identity] enforce = "on"`, from the first start. Checked on a scratch `yardd`: with `enforce = "on"` and a `worker_token` configured whose file did not exist yet, it started, and `admin` issued the worker's and the chief's tokens. So there is no later switch to forget.
+- `[identity] enforce = "on"`, from the first start, so there is no later switch to forget. `yardd` starts with a configured worker token whose file does not yet exist, and `admin` can issue the worker's and the chief's tokens.
 - `[models]` with the tool's own models, and `review_family = "prefer_different"`. `[models]` is required, and with one family and `"different"` load fails, so `yardd` could not start with a single login. This is a value to start with, not the person's answer. Nothing can be reviewed under it: there is no repo and launching is paused. The interview asks (section 4, step 3), and the first repo waits for the answer.
 - `[alerts]` with `host`, `github_repo`, `ci_queued`, `activation_failed`, `token_cap`, `quota`, `idle` and `github` set to `chief`. The defaults name roles that a new install does not have. Until the chief's parts are built (t-1786) there is no `chief` to name, and config load takes no role that does not exist. So the file has no `[alerts]`, and `[tickets] unknown_filer`, which must name a role, names a stand-in, `caretaker`, that never activates; alerts that name no role go to it. t-1786 replaces it with `chief`. `base` never overwrites `yard.toml`, so an install made before then keeps the stand-in until its file is edited.
 - `[service] worker_listen`, `[hosts.<name>] worker_token` and `[console] listen`, all on loopback.
@@ -334,7 +334,7 @@ cp /etc/yard/yard.toml notes/families.toml        # then set review_family = "di
 yard --config notes/families.toml config check
 ```
 
-With `"different"`, exit 0 means there are two families: some review entry is of a family that builds nothing. With one family it exits 1, with `[models] review at tier small has no entry of a family outside the build and fix lists`. (The refusal was run. `"prefer_different"` was read in the code and its tests, not run: the installed build was older than the setting.) The copy sits in another folder than `yard.toml`, so relative paths in it, the charter's among them, must be absolute first; `yard-setup families` does all of this in place and prints `one family` or `two families`.
+With `"different"`, exit 0 means there are two families: some review entry is of a family that builds nothing. With one family it exits 1, with `[models] review at tier small has no entry of a family outside the build and fix lists`. The copy sits in another folder than `yard.toml`, so relative paths in it, the charter's among them, must be absolute first; `yard-setup families` does all of this in place and prints `one family` or `two families`.
 
 | Case | The chief says | Then |
 |---|---|---|

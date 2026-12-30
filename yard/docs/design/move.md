@@ -1,22 +1,10 @@
 # Design: moving a repo's tickets onto yard
 
-Status: proposal, 2026-12-03. For any repo whose tickets live as GitHub issues run by older tools. One repo's own plan (its dates, first tickets and settings) is not here: it is with whoever runs that move. Items marked UNVERIFIED are claims nobody has checked. The section "Open" lists what this document does not settle. Revised 2026-12-16: the roles trial (5a). Amended by the owner, 2026-12-20 and 2026-12-22: a repo may switch outright, with a short proof run in place of the trial (sections 6 to 8).
+Status: proposal. For any repo whose tickets live as GitHub issues run by older tools. One repo's own plan (its dates, first tickets and settings) is not here: it is with whoever runs that move. Items marked UNVERIFIED are claims nobody has checked. The section "Open" lists what this document does not settle.
 
 ## The problem
 
-Yard has a store, a conductor and designs for a second repo's settings (repos.md). Nothing says how a repo's existing work gets in. Measured on the first large repo on 2026-12-03:
-
-| Fact | Number |
-|---|---|
-| Open issues | 143 |
-| Ready to build | about 50 |
-| Blocked | 53, by a phrase in prose ("blocked on #N"), never a GitHub link. The blocker is often not an issue: a date, a release cut, an answer still owed |
-| Needing a plan first | 36 |
-| In flight on a typical evening | 12 to 14, plus 4 to 6 parked on a recorded blocker |
-| State held outside GitHub | Per-ticket state files, file claims, a file per parked ticket saying what it waits on, lane worktrees, a few thousand run files |
-| State held on GitHub | Labels (category, state, area), two milestones, rulings as issue comments with a stable id, the latest plan as an issue comment |
-
-What yard has today: a ticket with `repo`, `title`, `body`, `state`, `kind`, `tier`, `internal`, an optional issue number, and blocker edges. No import, no pull of new issues, no archive, no labels, no milestone. The spec gives each one line (section 4.2).
+A repo's existing GitHub issues and state must be brought into yard without losing the work or rulings still needed.
 
 ## Order
 
@@ -39,7 +27,7 @@ Nothing in flight has to survive the switch (spec, constraint 6). That rule deci
 | The latest plan comment | A note on the ticket (`yard note`) | The next build should read it |
 | Other comments | Archive only | Evidence, not input |
 | "Blocked on #N" | A blocker edge when #N is an open issue of the repo; otherwise a park (section 3) | An edge needs a ticket at the other end |
-| The file saying what a parked ticket waits on | A park, with the file's text in `seen` | 4 to 6 tickets are parked at any time and the reason is nowhere else |
+| The file saying what a parked ticket waits on | A park, with the file's text in `seen` | The reason is nowhere else |
 | A branch with an open PR | The ticket's `branch` (section 4) | The work is kept; the lane is not |
 | Per-ticket state file, claims, fences, rosters, run files, worktrees | Dropped | A drained lane needs none of it |
 
@@ -266,7 +254,7 @@ The trial:
 | Rule | Detail |
 |---|---|
 | The fence | A label, `yard`. The old tools refuse an issue that carries it; yard, with `only_label = "yard"`, imports and polls only those. The label goes on before the import and is the single thing both sides read |
-| Where the old tools check | At their choke points, not in each launcher: the command that starts a ticket, the command that starts a job, the command that merges, and the query that lists what is ready. Measured on the first repo's tools: about 25 lines. Triage is a reader too: the role that moves process labels leaves a labelled issue's labels alone, or two systems write one state |
+| Where the old tools check | At their choke points, not in each launcher: the command that starts a ticket, the command that starts a job, the command that merges, and the query that lists what is ready. Triage is a reader too: the role that moves process labels leaves a labelled issue's labels alone, or two systems write one state |
 | What goes in | Only an issue no lane of the old tools has started: the fence stops a start and a merge, not a job of a lane already running, so labelling work in flight would leave two systems on it until its merge was refused. Among those, small ready bugs and docs tickets: no plan needed, Linux only, no test that must start the product's own sessions, no check that runs only on the base branch |
 | What stays out until proven | Flake and diagnosis tickets (they need `yard job cancel` and host marks), anything marked for the Mac |
 | Sending one back | `yard ticket return <ticket> --why <text>` does for one ticket what `yard export github` does for each (section 8, step 2): it pushes the saved head to the ticket's branch, writes the one comment with the ticket's parks, decisions and notes so the old tools' roles can read them, and puts back a process label by export's rule. Then it closes the ticket in yard with the close reason `returned`, without closing its issue, and removes the trial label; with `only_label` unset that removal does nothing. It is refused on a running ticket and on an internal ticket with no issue. A kept workflow save is checked before any handoff writes, by the saved-head rule in section 8, step 2. |
@@ -279,7 +267,7 @@ The trial ends, and the switch may be proposed, when all of these hold:
 | Tickets merged through yard | 20 |
 | Sent back among the last 10 | 0 |
 | Open yard bugs filed from the trial | None that parks a ticket |
-| Hands per merged ticket (notes, unparks and moves by a role) | At or below the old tools' figure for the same kind of ticket: small ready bugs and docs tickets, counted by the scheduler role from the old tools' records before the trial starts. The overall figure is no bar: on the first repo it was a median of 5 mid-run instructions a ticket, pulled up by long tickets the trial leaves out |
+| Hands per merged ticket (notes, unparks and moves by a role) | At or below the old tools' figure for the same kind of ticket: small ready bugs and docs tickets, counted by the scheduler role from the old tools' records before the trial starts. The overall figure is no bar |
 | A second host | At least one ticket that must run on the Mac has merged through yard, once host marks are proven. Tickets that could run anywhere are not sent to the Mac to fill a count |
 
 ## 7. The switch
@@ -291,7 +279,7 @@ One evening. Every step is a command somebody runs; the order matters.
 | 0 | The go. The preconditions holding make the switch possible, not due: the roles report that they hold, and the evening is chosen by the person the product answers to. There is no calendar date | Owner |
 | 1 | The preconditions below hold | Coordinator checks |
 | 2 | Turn the old tools off for the repo: a marker their start, job and merge commands read and refuse on, the choke points section 6 names for a trial's fence. For the first repo's tools the marker is a label defined in the repo, `yard-off`: the repo is off while the label exists, it is one source every host reads, creating it and deleting it are one action each, and a read that fails for any other reason refuses. It goes first, because a scheduled tick of the old tools fills any slot the drain frees | Tooling role |
-| 3 | Drain. Park every running lane with its reason, or let it merge. A park here pushes the lane's branch in the same act: a commit that exists only in a worktree is lost otherwise. About 30 minutes for parks; 4 to 8 hours to let most merge | Scheduler role |
+| 3 | Drain. Park every running lane with its reason, or let it merge. A park here pushes the lane's branch in the same act: a commit that exists only in a worktree is lost otherwise | Scheduler role |
 | 4 | Write the what-it-waits-on file for every parked ticket, first line `for: <role>` (a role's name or `owner`), second line `round: <n>` when fix rounds were used | Scheduler role |
 | 4a | `yard pause`, for all of yard, before anything below. Nothing launches and the issue poll stops, one already running at its next issue, and the import of step 5 waits for it to have stopped, so no ticket is made before the import maps it. The pause is stored and outlives a restart (settings.md, Pause outlives a restart) | Coordinator |
 | 4b | Remove `only_label` from the repo's table and load the config. `yard status` must still show launching paused before the next step | Coordinator |
@@ -327,7 +315,7 @@ At the switch the repo that holds the old tools is archived on GitHub, once no o
 - one nightly backup push has succeeded at every destination;
 - one daily restore check has passed. The chief of staff runs that check, outside yard; this doc names it only as a condition.
 
-Once all three hold, the old tools are removed even before 14 days have passed; the 14 days no longer apply. Until then a back-out takes the steps below.
+Once all three hold, the old tools are removed. Until then a back-out takes the steps below.
 
 | Step | Detail |
 |---|---|
@@ -342,7 +330,7 @@ Once all three conditions above hold, the old tools are removed by their own PRs
 
 ## 9. Roles and briefs
 
-Roles. Each role needs a charter file for yard (roles.md section 1). A role drafts its own from its current role document: what it is responsible for and what it may decide stay; every command of the old tools is replaced by yard's or dropped. Another role ratifies the draft, and the owner approves its section `## May decide` (roles.md section 1). The roles that move are each repo's role (roles.md section 1, Areas); the chief of staff stays a long session by design. Before the owner's ruling of 2026-12-19 (one role per repo) five roles were to move, each with its own area. The coordinator's draft is due before the roles trial (section 5a), where it is tested, and the others' before the switch (section 7). Where the repo has a proof run in place of a trial, its role's charter is first tested there and by the canary tickets (section 6). After the switch each repo keeps its one role and the chief of staff stays outside yard (the Order section), by charter edits under roles.md section 1.
+Roles. Each role needs a charter file for yard (roles.md section 1). A role drafts its own from its current role document: what it is responsible for and what it may decide stay; every command of the old tools is replaced by yard's or dropped. Another role ratifies the draft, and the owner approves its section `## May decide` (roles.md section 1). The roles that move are each repo's role (roles.md section 1, Areas); the chief of staff stays a long session by design. The coordinator's draft is due before the roles trial (section 5a), where it is tested, and the others' before the switch (section 7). Where the repo has a proof run in place of a trial, its role's charter is first tested there and by the canary tickets (section 6). After the switch each repo keeps its one role and the chief of staff stays outside yard (the Order section), by charter edits under roles.md section 1.
 
 A role outside yard, as the chief of staff is, reads the store from a backup copy when `yardd` is down, with `yard --backup` (contracts.md, Migrations, "Reading a copy").
 
