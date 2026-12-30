@@ -34,8 +34,8 @@ land. No fallback host or additional account access is granted.
   when the service host, account or runner configuration changes.
   Route account/socket fields
   are internal, never public labels. Existing local shared-account roles remain
-  supported. Remote lifecycle routing and moves are later work; the inactive
-  relay/grant foundation is described below.
+  supported. The inactive lifecycle transport foundation is described below;
+  scheduling remote placements and moves remain later work.
 
 ## Provisioned target role runners
 
@@ -120,6 +120,53 @@ legacy local and shared-account launches do not use them.
   no mutating request is replayed after reconnect. Revocation prevents future
   commands, not proof of process death. Neither socket is a shell or a general
   proxy, and no session receives the worker credential.
+
+## Route-bound role lifecycle transport
+
+Ticket t-3024 adds slice 1 of the lifecycle work in `design/role-machines.md`
+sections 2 and 5. Remote placement is still disabled. The role router accepts
+explicit saved remote routes internally; the service does not populate these
+until the remaining recovery and rollout gates land. Local marks without a
+remote route retain their existing direct socket/shared-account behaviour.
+
+- `role_call {id, route, call}` is a separate worker namespace. `route` uses
+  the immutable relay route shape; the nested call must name that same role
+  job key. Only `role_launch`, `find`, `result`, `tokens`, `session`,
+  `hub_answers`, `stop_session`, `send`, bounded `fetch`, `events` and `cancel`
+  are accepted. Nested wrappers, lane keys, git and unscoped inventory are
+  refused. Cancellation kind must match the job key.
+- The worker requires its own host and the protected administrator mapping,
+  checks the role runner's peer uid, and forwards only to that socket, never
+  its lane runner. A worker-process route fence survives host-link reconnects
+  and refuses another route for an accepted key. It binds only after a successful
+  account-runner response, so a refused stale route cannot poison the worker
+  after restart; the runner below keeps its fence across process restarts.
+  Interleaved `ended` notifications are not lane completions.
+  Replies retain the outer call id. Calls close their account-runner connection
+  when that worker link is lost or replaced; no automatic host fallback is permitted.
+- Before dispatching a routed call, the provisioned account runner checks its
+  role/account/uid/socket and durably binds the entire route under the job key.
+  Identical retries survive runner restart; another host, generation or mapping
+  for that key is refused. Unwrapped lifecycle calls cannot access a bound job.
+  Launch uses the existing key-idempotent supervisor and protected policy digest
+  checks, not ordinary lane `launch`.
+- The service-side launch mark stores the remote route and policy digest before
+  launch. Later lifecycle calls use that mark rather than changed defaults.
+  A missing host link returns `HostDown`, never a local job or a delivery ack.
+  Resume requires the original host, role, account, runner, uid, mapping revision
+  and generation; both local-to-remote and remote-to-local transfers are refused.
+- Remote sends first validate the saved route with a routed `find`. The trusted
+  worker, not the role account runner, posts to the supervisor socket derived
+  from the protected mapping and checked key. The supervisor still accepts only
+  the service uid, never the role's own uid. Sends return only its explicit
+  `sent`, `held` or `ended` acknowledgement (a missing supervisor means `ended`).
+  The control RPC deadline does not limit this acknowledgement wait: turns and
+  tool calls may run longer. Losing/replacing the worker link or restarting
+  interrupts the wait without reporting delivery.
+- Separate reconnect inventory, CLI relay installation/reinstallation, durable
+  message acknowledgements and activation reconciliation remain later slices.
+  This transport alone does not enable remote starts or claim recovery/delivery
+  guarantees across disconnects.
 
 ## Shared values below storage
 
@@ -630,7 +677,7 @@ The CLI and HTTP routes, status codes and conflict payloads are in console-api.m
   - Console tiers for the new writes: starting a thread, opening or editing a channel, tagging and placing a thread are session writes, as a note is.
 A Direct thread is an ordinary topic with no work, and `direct_splits` (`root`, `role`) records the role it is Direct with (t-1974, P-13101; roles.md section 10). A post from the owner to one role, or from a role to the owner, with no ticket, `reply_to` or work writes that row with its root. Without a channel the thread is Direct with that role whatever its subscribers; with one it appears only there (D-1286-1). `ticket_comments` (`ticket` primary key, `root` unique; migration `202612281301_ticket_comments`) records a ticket's one comment thread, a Direct thread whose root carries the ticket; when the repo's role changes, the next comment moves the `direct_splits` row and `topic_last.direct_role` to the new role (console-api.md, Comments on a ticket). A one-time migration, since squashed into the baseline, moved each standing topic's messages into topics of their own and the role's row from `standing_topics` to `moved_conversations` (`role`, `topic`, `at`). A post still written to a moved conversation's root lands in the thread it answers, or opens one.
 
-- Channels (console-api.md (Channels), migration `202612300112_remove_channel_keeper`). `works` (`id`, `slug`, `name`, `scope`, `opened_by`, `at`, `last_at`, `hidden`), and on a root `posts.work` and `posts.key`. `yard work open --name <line> --slug <slug> --scope <line>` opens a channel: any configured role or the owner. A name or scope is one line, not blank, of at most 140 bytes; a slug in use is refused, naming it. A name another row (hidden ones included), General or Inbox already shows, compared with case and outer spaces ignored and runs of spaces as one, is refused. The console's `POST /api/works/{slug}` changes `name` or `scope` of a row, never its slug, by the owner, under the same limits and name rule (the row's own name in another case is allowed). `yard work edit <slug> [--name] [--scope]` makes the same write by the owner or a role that opened the channel; who may run it is in console-api.md (Channels, Editing and names). It has no `--by`: `yardd` sets the writer from the caller's token. Each change that alters something appends one row to `work_events` (`seq`, `work`, `name`, `payload`, `at`; append-only, migration `202612232236_work_events`): name `work.edited`, payload `{by}` plus `{old, new}` under each of `name` and `scope` that changed. Historical keeper changes remain intact. It posts nothing. The slug `general` is refused, saying it is General's name. `yard post ... --work <slug>` on a topic root opens the topic placed there: the slug must name a row, and on any other post `--work` is refused. `--key <text>` needs `--work` naming a channel; while that channel holds an open thread with the same key, the root is refused, naming that thread. `yard topic place <id> --work <slug>` or `--general` on a post in a message's thread in a standing topic (console-api.md, Direct, D-998-1, replaced by P-13101: no topic is one after t-1974, and a Direct thread is placed plainly) first splits that thread out: in one transaction, `posts.topic` of the message and of its thread's posts becomes the message's id, ids unchanged, and an `event` from `yardd` says `Split out of the Direct conversation by <by>`; the place then applies to the new topic, except `--general` leaves it Direct with the role and writes no General placement event. For other placements it sets the root's `work` and writes an `event` from `yardd` in the topic, `Placed in <name> by <by>` or `Moved from <name> to <name> by <by>` (`General` for none). The triage role and the owner place any thread; any other name is refused, as is a placement where the thread already is and one into a channel holding the thread's key open. `last_at` is `at` at open and the time of each root started in or placed into the row. Every channel is current. `yard work list` prints slug, `current`, open threads and name in opening order. Hidden channels (console-api.md, Channels, migration `202612131200_hidden_channels`): `works.hidden`. `yard work hide <slug>` and `yard work show <slug>` set and clear `hidden`, by the owner or admin, and refuse `general` always, even if a work has that slug; the console's `POST /api/works/{slug}/hidden` (a session write) does the same by `owner`, 404 for an unknown slug and 400 `general` for General. Only the owner hides a channel: `yardd` never does. `GET /api/nav` gives each `works[]` row `hidden`, and `unread` 0 for a hidden one. `yard read --open-topics --work <slug>` prints every open topic in it, whoever is subscribed, in the `--open-topics` format (`--for` optional; with it, the ones unread by the name first); an unknown slug is an error.
+- Channels (console-api.md (Channels), migration `202612301001_remove_channel_keeper`). `works` (`id`, `slug`, `name`, `scope`, `opened_by`, `at`, `last_at`, `hidden`), and on a root `posts.work` and `posts.key`. `yard work open --name <line> --slug <slug> --scope <line>` opens a channel: any configured role or the owner. A name or scope is one line, not blank, of at most 140 bytes; a slug in use is refused, naming it. A name another row (hidden ones included), General or Inbox already shows, compared with case and outer spaces ignored and runs of spaces as one, is refused. The console's `POST /api/works/{slug}` changes `name` or `scope` of a row, never its slug, by the owner, under the same limits and name rule (the row's own name in another case is allowed). `yard work edit <slug> [--name] [--scope]` makes the same write by the owner or a role that opened the channel; who may run it is in console-api.md (Channels, Editing and names). It has no `--by`: `yardd` sets the writer from the caller's token. Each change that alters something appends one row to `work_events` (`seq`, `work`, `name`, `payload`, `at`; append-only, migration `202612232236_work_events`): name `work.edited`, payload `{by}` plus `{old, new}` under each of `name` and `scope` that changed. Historical keeper changes remain intact. It posts nothing. The slug `general` is refused, saying it is General's name. `yard post ... --work <slug>` on a topic root opens the topic placed there: the slug must name a row, and on any other post `--work` is refused. `--key <text>` needs `--work` naming a channel; while that channel holds an open thread with the same key, the root is refused, naming that thread. `yard topic place <id> --work <slug>` or `--general` on a post in a message's thread in a standing topic (console-api.md, Direct, D-998-1, replaced by P-13101: no topic is one after t-1974, and a Direct thread is placed plainly) first splits that thread out: in one transaction, `posts.topic` of the message and of its thread's posts becomes the message's id, ids unchanged, and an `event` from `yardd` says `Split out of the Direct conversation by <by>`; the place then applies to the new topic, except `--general` leaves it Direct with the role and writes no General placement event. For other placements it sets the root's `work` and writes an `event` from `yardd` in the topic, `Placed in <name> by <by>` or `Moved from <name> to <name> by <by>` (`General` for none). The triage role and the owner place any thread; any other name is refused, as is a placement where the thread already is and one into a channel holding the thread's key open. `last_at` is `at` at open and the time of each root started in or placed into the row. Every channel is current. `yard work list` prints slug, `current`, open threads and name in opening order. Hidden channels (console-api.md, Channels, migration `202612131200_hidden_channels`): `works.hidden`. `yard work hide <slug>` and `yard work show <slug>` set and clear `hidden`, by the owner or admin, and refuse `general` always, even if a work has that slug; the console's `POST /api/works/{slug}/hidden` (a session write) does the same by `owner`, 404 for an unknown slug and 400 `general` for General. Only the owner hides a channel: `yardd` never does. `GET /api/nav` gives each `works[]` row `hidden`, and `unread` 0 for a hidden one. `yard read --open-topics --work <slug>` prints every open topic in it, whoever is subscribed, in the `--open-topics` format (`--for` optional; with it, the ones unread by the name first); an unknown slug is an error.
 - Left over from the removed thread Summarise feature: tables `summary_jobs` and `topic_summaries`. `yardd` neither reads nor writes them; dropping them is a separate decision. The former model and console summary settings are unknown keys and are refused at config load.
 - Pick-ups (console-api.md (Whether the role has it), migration `202612061300_post_pickups`). `post_pickups` (`post`, `role`, `at`) holds the first time `yardd` gave a post to a role: returned by `yard wait --for <role>`, printed by `yard read --for <role>`, or, for the role whose activation's token made the call, by `yard read --id` or `--topic`; and each post shown in the brief of the role's job. A later pick-up of the same post by the same role changes nothing. The owner, `all` and `yardd` pick nothing up, and a role's own post is not recorded.
 - A note to the lane (`docs/design/harness.md` section 2): `yard post --kind post --ticket <id> --to lane` by a configured role or `owner`; refused with any other kind, without `--ticket`, with `--reply-to` or a second `--to`, and from a lane's token whatever `enforce` says. It is sent to the ticket's running author-side job, or, with none running or its send not delivered, put once under `## Notes` at the head of the next author-side brief. A review or verify job gets no note. It is not a decision and changes nothing on the ticket. Every ticket job's brief ends its Amendments with `## Messages from yard`, and an activation's ask on a topic, post or park subject carries the same lines: a message from yard comes to the session, never inside a tool's result, a file or a page. The decision guard counts a decision delivered to the activation as read; a delivery moves no `seen_at`, and the boundary prompt leaves out the posts delivered to the session's last activation.

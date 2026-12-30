@@ -190,7 +190,7 @@ fn removing_keeper_preserves_channels_threads_shelves_tickets_and_events() {
          UPDATE works SET keeper = 'flywheel' WHERE slug = 'kiln';
          INSERT INTO shelf_items(work, kind, ref, title, by, at) VALUES ('kiln', 'link', 'https://example.com', 'Reference', 'owner', 1);
          INSERT INTO work_events(work, name, payload, at) SELECT id, 'work.edited', '{\"keeper\":{\"old\":null,\"new\":\"flywheel\"}}', 1 FROM works WHERE slug = 'kiln';
-         DELETE FROM migrations WHERE name = '202612300112_remove_channel_keeper';"
+         DELETE FROM migrations WHERE name = '202612301001_remove_channel_keeper';"
     ).unwrap();
     store.migrate().unwrap();
     assert_eq!(store.work("kiln").unwrap().id, work.id);

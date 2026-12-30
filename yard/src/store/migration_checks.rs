@@ -13,7 +13,7 @@ use super::MIGRATIONS;
 /// Columns a migration drops on purpose: `(migration, table, column, why)`.
 /// A table a migration drops on purpose lists each of its columns.
 const DROPPED_COLUMNS: &[(&str, &str, &str, &str)] = &[(
-    "202612300112_remove_channel_keeper",
+    "202612301001_remove_channel_keeper",
     "works",
     "keeper",
     "Channels no longer have keepers; historical work events remain.",
