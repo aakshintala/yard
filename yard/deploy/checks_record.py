@@ -9,10 +9,13 @@ import datetime
 import json
 import re
 
-TOOLS = ('Claude Code', 'Codex', 'Fiber', 'Pi', 'Grok Build', 'Antigravity')
+# Each tool, and the key of its own version in `versions`.
+TOOL_VERSIONS = {'Claude Code': 'claude', 'Codex': 'codex', 'Fiber': 'fiber', 'Pi': 'pi',
+                 'Grok Build': 'grok', 'Antigravity': 'antigravity'}
+TOOLS = tuple(TOOL_VERSIONS)
 GATES = ('suite', 'interview-ubuntu', 'interview-mac', 'update-ubuntu', 'update-mac', 'tools', 'round')
 RESULTS = ('passed', 'failed', 'not tested')
-VERSIONED = ('yard', 'ubuntu', 'macos', 'claude', 'codex', 'fiber', 'pi', 'grok', 'antigravity')
+VERSIONED = ('yard', 'ubuntu', 'macos', *TOOL_VERSIONS.values())
 OWNER_YES = 'owner said yes'
 
 

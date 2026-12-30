@@ -77,7 +77,8 @@ def asset_bytes(repo, asset):
     return api(f'repos/{repo}/releases/assets/{asset["id"]}', '-H', 'Accept: application/octet-stream')
 
 
-def verify_draft(repo, release):
+def verified_files(repo, release):
+    """The files its `SHA256SUMS` covers, and it, each read once and checked."""
     files = assets(repo, release)
     # checks.jsonl grows after the draft is made, so no sum covers it.
     files = [a for a in files if a['name'] != 'checks.jsonl' or
@@ -94,9 +95,13 @@ def verify_draft(repo, release):
         expected[match[2]] = match[1]
     if set(expected) != set(names) - {'SHA256SUMS'} or not expected:
         raise Refusal('draft files do not match SHA256SUMS')
+    held = {'SHA256SUMS': sums}
     for a in files:
-        if a['name'] != 'SHA256SUMS' and sha(asset_bytes(repo, a)) != expected[a['name']]:
-            raise Refusal('draft checksum differs: ' + a['name'])
+        if a['name'] != 'SHA256SUMS':
+            held[a['name']] = asset_bytes(repo, a)
+            if sha(held[a['name']]) != expected[a['name']]:
+                raise Refusal('draft checksum differs: ' + a['name'])
+    return held
 
 
 def parse_tag(tag):
@@ -173,7 +178,7 @@ def release_text(repo, commit, number, records):
     for tool in checks_record.TOOLS:
         line = lines.get(('tools', tool))
         result = line['result'] if line else 'not tested'
-        tested = ', '.join(v for k, v in sorted(line['versions'].items()) if k != 'yard') if line else ''
+        tested = line['versions'].get(checks_record.TOOL_VERSIONS[tool]) if line else None
         last = number if result == 'passed' else before.get(tool, 'none')
         rows.append(f'| {tool} | {tested or "-"} | {result} | {last} |')
     return text.rstrip() + '\n\n' + '\n'.join(rows) + '\n'
@@ -229,12 +234,6 @@ def last_candidate(repo, number, commit):
     if release['target_commitish'] != commit:
         raise Refusal('a final release goes on the commit of its last candidate')
     return release
-
-
-def candidate_files(repo, release):
-    """The candidate's archives and sums, checked, as they are."""
-    verify_draft(repo, release)
-    return {a['name']: asset_bytes(repo, a) for a in assets(repo, release) if a['name'] != 'checks.jsonl'}
 
 
 def upload(repo, release, name, data):
@@ -374,7 +373,7 @@ def make(repo, commit, tag, record_file):
         outputs = build_files(repo, commit, selected['id'])
     else:
         source = last_candidate(repo, number, commit)
-        outputs = candidate_files(repo, source)
+        outputs = verified_files(repo, source)
         records += release_records(repo, source)
     # Recheck the mutable remote immediately before creating a draft.
     if tag_exists(repo, tag) or any(r['tag_name'] == tag for r in releases(repo)):
@@ -401,7 +400,7 @@ def write_records(path, records):
 
 def publish(repo, tag, checks, yes):
     r = draft(repo, tag)
-    verify_draft(repo, r)
+    drafted = verified_files(repo, r)
     if tag_exists(repo, tag):
         raise Refusal('tag already exists')
     number, candidate = parse_tag(tag)
@@ -412,8 +411,7 @@ def publish(repo, tag, checks, yes):
             raise Refusal('missing: suite has no passed line for this commit')
     else:
         source = last_candidate(repo, number, commit)
-        sums = [next(asset_bytes(repo, a) for a in assets(repo, x) if a['name'] == 'SHA256SUMS') for x in (r, source)]
-        if sums[0] != sums[1]:
+        if drafted != verified_files(repo, source):
             raise Refusal('the draft is not the last candidate\'s files: discard it and make it again')
         problems, said = missing_gates(records, commit, number, notes(commit, number)[1], yes)
         if problems:

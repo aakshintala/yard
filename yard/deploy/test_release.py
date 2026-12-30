@@ -45,7 +45,9 @@ elif '/actions/runs/' in p: out=[{'artifacts':d['artifacts']}]
 elif '/actions/artifacts/' in p:
  sys.stdout.buffer.write(bytes.fromhex(d['builds'][p.split('/')[-2]])); sys.exit()
 elif '/releases/assets/' in p:
- sys.stdout.buffer.write(bytes.fromhex(next(x['data'] for x in d['assets'] if x['id']==ident()))); sys.exit()
+ x=next(x for x in d['assets'] if x['id']==ident()); sys.stdout.buffer.write(bytes.fromhex(x['data']))
+ if 'then' in x: x['data']=x.pop('then'); s.write_text(json.dumps(d))
+ sys.exit()
 elif '/assets?' in p: out=[[x for x in d['assets'] if x['release']==int(p.split('/releases/')[1].split('/')[0])]]
 elif '/releases?' in p: out=[d['releases']]
 else: raise Exception(a)
@@ -214,8 +216,14 @@ class ReleaseTest(unittest.TestCase):
         # The CI files are gone by now; only the candidate is read.
         published['artifacts'] = []
         self.save(published)
+        checked = self.files(1)
+        # A file that changes once read: what was checked is what goes up.
+        published['assets'][0]['then'] = b'changed'.hex()
+        self.save(published)
         self.ok(self.commit, FINAL)
-        self.assertEqual(self.files(2), self.files(1))
+        self.assertEqual(self.files(2), checked)
+        # The candidate's file is now changed, its sums are not.
+        self.refused('checksum differs', '--publish', FINAL)
 
     def test_publish_refuses_each_missing_gate_and_bad_lines(self):
         self.commit = self.commit_release('1.0.0')
@@ -256,6 +264,19 @@ class ReleaseTest(unittest.TestCase):
             self.commit = self.commit_release(number)
             self.final_draft(number)
             drafted = self.load()
+            needed = ['suite', 'interview-ubuntu', 'interview-mac', 'update-ubuntu']
+            if number == '1.0.0':
+                needed += ['update-mac', 'round']
+            for gate in needed:
+                for result in ('failed', 'not tested'):
+                    with self.subTest(number=number, gate=gate, result=result):
+                        self.write([x for x in self.passing() if x['gate'] != gate] + [self.line(gate, result)])
+                        self.refused(f'{gate}: {result}', '--publish', f'v{number}')
+            if number != '1.0.0':
+                with self.subTest('an ordinary release needs no Mac update and no round'):
+                    self.records.unlink()
+                    self.write([x for x in self.passing() if x['gate'] not in ('update-mac', 'round')])
+                    self.ok('--publish', f'v{number}')
             for row in table:
                 tool, result, options = row[:3]
                 with self.subTest(number=number, tool=tool, result=result, options=options):
@@ -272,8 +293,11 @@ class ReleaseTest(unittest.TestCase):
 
     def test_table_names_the_last_release_a_tool_passed_in(self):
         self.final_draft()
-        self.write(self.passing())
+        versions = {'codex': '1.2', 'ubuntu': '24.04', 'yard': '0.1.0'}
+        self.write([x for x in self.passing() if x.get('tool') != 'Codex']
+                   + [self.line('tools', tool='Codex', versions=versions)])
         self.ok('--publish', FINAL)
+        self.assertIn('| Codex | 1.2 | passed | 0.1.0 |', self.load()['releases'][1]['body'])
         self.commit = self.commit_release('0.2.0')
         state = self.load()
         self.fresh()
