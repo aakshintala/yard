@@ -1,0 +1,14 @@
+#!/bin/sh
+# Open the chief without depending on yard or yardd.
+set -eu
+case ${1:-} in ''|--new|--login) ;; *) echo 'usage: yard-chief [--new|--login]' >&2; exit 2;; esac
+[ "$#" -le 1 ] || { echo 'usage: yard-chief [--new|--login]' >&2; exit 2; }
+R=${YARD_SETUP_TEST_ROOT:-}
+space=$(df -Pk "$R/var/lib/yard-chief" | awk 'NR == 2 {print $4}')
+case $space in ''|*[!0-9]*) echo 'Could not determine free disk space.' >&2;;
+  *) if [ "$space" -lt 512000 ]; then
+    echo "This machine's disk is full, so the chief may not open. In this terminal run:"
+    echo 'sudo rm /var/lib/yard-setup/spare'
+  fi;;
+esac
+exec sudo -u yard-chief "$R/usr/local/libexec/yard/chief-session" "$@"

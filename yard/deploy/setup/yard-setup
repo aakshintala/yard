@@ -6,9 +6,8 @@
 #
 # The folder holds `yard`, `yardd`, `briefs/*.md`, `deploy/...` and, unless
 # `claude` is installed already, `tools/claude`. `base` makes the packages, accounts, folders, programs,
-# config files, services, the worker's token, the update helper and the spare
-# file (steps 5a to 5g; 5g's sudoers rule is the chief's, t-1786). `status`
-# and `login <account> <tool>` are not built yet.
+# config files, services, the worker's and chief's tokens, the update helper,
+# the chief's sudoers rule and the spare file. `status` is not built yet.
 #
 # It can be run again: each step looks before it acts. A right thing is left,
 # one with another owner or mode stops the program, which names it. A file in
@@ -291,6 +290,32 @@ issue_worker_token() {
   did "the worker's token"
 }
 
+# Replace the chief's tokens together, without printing them. Revoke first so
+# an interrupted replacement never leaves an unknown live token behind.
+chief_token() {
+  mode=${1:-keep}
+  target=/var/lib/yard-chief/.config/yard/token
+  [ ! -L "$R$target" ] || die "$target is a link"
+  if [ "$mode" = keep ] && [ -f "$R$target" ]; then
+    is_right "$target" yard-chief yard-chief 600 || wrong "$target" yard-chief yard-chief 600
+    live=$(as_yard token list) || die "yard token list failed"
+    if [ ! -e "$R$state/replacing-chief-token" ] && printf '%s\n' "$live" | awk -F '\t' '$2 == "role:chief" { found = 1 } END { exit !found }'; then
+      had "the chief's token"
+      return
+    fi
+  fi
+  : >"$R$state/replacing-chief-token"
+  as_yard token revoke --identity role:chief >/dev/null || die "could not revoke the chief's old tokens"
+  uid=$(getent passwd yard-chief | cut -d: -f3)
+  token=$(as_yard token issue --identity role:chief --bind-uid "$uid" --expires-days 90) || die "could not issue the chief's token"
+  [ -n "$token" ] || die "yardd issued no token for the chief"
+  printf '%s\n' "$token" | runuser -u yard-chief -- sh -c \
+    'umask 077 && rm -f "$1.new" && cat >"$1.new" && mv -f "$1.new" "$1"' sh "$R$target"
+  token=
+  rm -f "$R$state/replacing-chief-token"
+  did "the chief's token"
+}
+
 # The update helper is there as this release has it, and accepts this host.
 helper_is_installed() {
   cmp -s "$release/deploy/yard-update.py" "$R/usr/local/sbin/yard-update" || return 1
@@ -311,7 +336,20 @@ helper_is_installed() {
 
 case ${1:-} in
   base) ;;
-  status | login) die "$1 is not built yet" ;;
+  token)
+    [ "$#" = 2 ] && [ "$2" = chief ] || die "usage: yard-setup token chief"
+    [ "$(id -u)" = 0 ] || die "run it as root (sudo)"
+    chief_token replace
+    exit ;;
+  login)
+    [ "$#" = 3 ] && [ "$2" = yard-chief ] && [ "$3" = claude ] || die "usage: yard-setup login yard-chief claude"
+    [ "$(id -u)" = 0 ] || die "run it as root (sudo)"
+    [ "${SUDO_USER:-}" != yard-chief ] && [ -t 0 ] || die "login needs the person's terminal"
+    runuser -u yard-chief -- env -i HOME="$R/var/lib/yard-chief" PATH=/usr/local/bin:/usr/bin:/bin TERM="${TERM:-xterm-256color}" claude auth login || die "Claude Code login failed"
+    runuser -u yard-chief -- env -i HOME="$R/var/lib/yard-chief" PATH=/usr/local/bin:/usr/bin:/bin TERM="${TERM:-xterm-256color}" claude auth status >/dev/null || die "Claude Code is not logged in"
+    echo 'Logged in.'
+    exit ;;
+  status) die "$1 is not built yet" ;;
   "") die "usage: yard-setup base <folder>" ;;
   *) die "there is no subcommand $1" ;;
 esac
@@ -324,12 +362,13 @@ for name in yard yardd; do
 done
 set -- "$release"/briefs/*.md
 [ -f "$1" ] || die "the folder has no briefs/*.md"
-for name in setup/yard.toml setup/worker.toml starter/authority.md starter/auto-mode.json \
+for name in setup/yard.toml setup/worker.toml setup/yard-setup setup/chief.toml setup/chief-session setup/yard-chief setup/desk.md starter/chief.md starter/authority.md starter/auto-mode.json \
   systemd/yardd.service systemd/yardd.service.d/socket-group.conf systemd/yard-lanes.slice \
   systemd/yard-runner.service systemd/yard-worker.service yard-update.py \
   install-update-helper.sh; do
   [ -f "$release/deploy/$name" ] || die "the folder has no deploy/$name"
 done
+[ -f "$release/deploy/INSTALL.md" ] || die "the folder has no deploy/INSTALL.md"
 # yard.toml names claude, and `yard doctor` fails without it.
 [ -f "$release/tools/claude" ] || [ -x "$R/usr/local/bin/claude" ] || [ -x "$R/usr/bin/claude" ] ||
   die "the folder has no tools/claude and claude is not installed"
@@ -343,6 +382,27 @@ if [ -e "$R/usr/local/bin/yard" ] && old=$(commit_of "$R/usr/local/bin/yard"); t
   [ "$old" = "$new" ] ||
     die "the installed yard is of commit $old and the folder's of $new: base does not upgrade"
 fi
+# Refuse another chief before changing the installation.
+python3 - "$R/etc/yard" <<'PY' || die "an existing chief or invalid role configuration was found"
+import pathlib, sys, tomllib
+root = pathlib.Path(sys.argv[1])
+for path in [root / 'yard.toml', *sorted((root / 'roles.d').glob('*.toml'))]:
+    if not path.exists():
+        continue
+    try:
+        with path.open('rb') as f:
+            data = tomllib.load(f)
+    except (OSError, ValueError) as exc:
+        print(f'{path.name}: {exc}', file=sys.stderr)
+        sys.exit(1)
+    roles = data.get('roles', {}) if path.name == 'yard.toml' else {path.stem: data}
+    for name, role in roles.items():
+        if name != 'chief' and isinstance(role, dict) and role.get('chief') is True:
+            print(f'chief already exists as {name}', file=sys.stderr)
+            sys.exit(1)
+PY
+person=${SUDO_USER:-}
+case $person in ''|root|yard-chief|*[!a-zA-Z0-9_-]*) die "run base using sudo from the person's account";; esac
 # The users below may not be able to enter the folder this was started in.
 cd /
 
@@ -388,12 +448,20 @@ account yard /var/lib/yard yard 700
 account yard-worker /var/lib/yard-worker yard-worker 750
 # The worker's group passes through, to read the free space on the lanes' disk.
 account yard-lane /var/lib/yard-lane yard-worker 710
-# t-1786: the chief's account, yard-chief, with its folders, goes here.
-for user in yard yard-worker yard-lane; do
+account yard-chief /var/lib/yard-chief yard-chief 700
+shadow=$(getent shadow yard-chief) || die "cannot check yard-chief's password"
+password=$(printf '%s\n' "$shadow" | cut -d: -f2)
+case $password in '!'*|'*'*) ;; *) die "yard-chief must have a locked password";; esac
+for user in yard yard-worker yard-lane yard-chief; do
   member "$user" yard-clients
 done
 # So `yard doctor` reads worker.toml and asks the runner.
 member yard yard-worker
+# Never install a chief that already has an administrative group.
+case " $(id -nG yard-chief) " in
+  *" sudo "*|*" wheel "*|*" yard "*|*" yard-worker "*|*" yard-lane "*)
+    die "yard-chief belongs to a privileged group" ;;
+esac
 
 for name in clones worktrees jobs tmp; do
   user_folder "/var/lib/yard/$name" yard 750
@@ -405,6 +473,12 @@ mkdir -p "$R/srv/backup" "$R/usr/local/share"
 folder /srv/backup/yard yard yard 700
 folder /etc/yard root root 755
 folder /etc/yard/credentials root root 700
+user_folder /var/lib/yard-chief/.config yard-chief 700
+user_folder /var/lib/yard-chief/.ssh yard-chief 700
+user_folder /var/lib/yard-chief/.config/yard yard-chief 700
+user_folder /var/lib/yard-chief/.config/yard-chief yard-chief 700
+folder /var/lib/yard-desk root root 755
+folder /var/lib/yard-desk/notes yard-chief yard-chief 700
 
 if [ -e "$R/var/lib/systemd/linger/yard-lane" ]; then
   had "linger of yard-lane"
@@ -420,6 +494,14 @@ git_identity yard-worker /var/lib/yard-worker
 put "$release/yard" /usr/local/bin/yard 755
 put "$release/yardd" /usr/local/bin/yardd 755
 folder /usr/local/share/yard root root 755
+folder /usr/local/libexec root root 755
+folder /usr/local/libexec/yard root root 755
+put "$release/deploy/setup/yard-chief" /usr/local/bin/yard-chief 755
+put "$release/deploy/setup/chief-session" /usr/local/libexec/yard/chief-session 755
+put "$release/deploy/setup/yard-setup" /usr/local/bin/yard-setup 755
+put "$release/deploy/setup/desk.md" /var/lib/yard-desk/CLAUDE.md 644
+put "$release/deploy/setup/desk.md" /var/lib/yard-desk/AGENTS.md 644
+put "$release/deploy/INSTALL.md" /usr/local/share/yard/INSTALL.md 644
 folder "$briefs" root root 755
 for brief in "$release"/briefs/*.md; do
   put "$brief" "$briefs/${brief##*/}" 644
@@ -437,7 +519,8 @@ config_file "$release/deploy/starter/authority.md" /etc/yard/authority.md yard-c
 config_file "$release/deploy/starter/auto-mode.json" /etc/yard/auto-mode.json yard-clients
 folder /etc/yard/roles.d yard yard-clients 2750
 folder /etc/yard/repos.d yard yard-clients 2750
-# t-1786: the chief's table and charter, in roles.d, go here.
+config_file "$release/deploy/setup/chief.toml" /etc/yard/roles.d/chief.toml yard-clients
+config_file "$release/deploy/starter/chief.md" /etc/yard/roles.d/chief.md yard-clients
 
 # 5e: the services, yardd first, and the worker's token.
 put "$release/deploy/systemd/yardd.service" "$units/yardd.service" 644
@@ -462,7 +545,7 @@ else
   did "launching paused"
 fi
 issue_worker_token
-# t-1786: the chief's token goes here.
+chief_token
 service yard-runner.service
 service yard-worker.service
 await "the worker is not connected: see journalctl -u yard-worker -u yard-runner" worker_connected
@@ -481,7 +564,20 @@ else
 fi
 
 # 5g: the spare file (setup.md, section 6).
-# t-1786: the sudoers rule that opens the chief goes here.
+# A narrowly scoped one-way rule: the chief itself gets no sudo rights.
+folder /etc/sudoers.d root root 755
+rule=$R$state/chief-sudoers
+printf 'Defaults:%s use_pty\n%s ALL=(yard-chief) NOPASSWD: /usr/local/libexec/yard/chief-session\n' "$person" "$person" >"$rule"
+installed /etc/sudoers.d/yard-chief 440
+if [ -e "$R/etc/sudoers.d/yard-chief" ]; then
+  cmp -s "$rule" "$R/etc/sudoers.d/yard-chief" || die "the existing chief sudoers rule differs; it was left as it is"
+  rm -f "$rule"
+  had "the chief sudoers rule"
+else
+  visudo -cf "$rule" >/dev/null || die "the chief sudoers rule is invalid"
+  put "$rule" /etc/sudoers.d/yard-chief 440
+  rm -f "$rule"
+fi
 spare=$state/spare
 installed "$spare" 600
 if [ -e "$R$spare" ]; then

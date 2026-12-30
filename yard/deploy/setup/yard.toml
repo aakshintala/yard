@@ -74,17 +74,19 @@ enforce = "on"
 [client]
 
 [tickets]
-unknown_filer = "caretaker"
+unknown_filer = "chief"
 
-# t-1786: the chief goes here: its role (roles.d/chief.toml) takes the place
-# of the stand-in below, [tickets] unknown_filer names it, and [alerts] sends
-# to it.
-# Config load needs one role. This one starts nothing, so what reaches it
-# waits and then goes to the owner.
+[alerts]
+host = "chief"
+github_repo = "chief"
+ci_queued = "chief"
+activation_failed = "chief"
+token_cap = "chief"
+quota = "chief"
+idle = "chief"
+github = "chief"
+
 [roles]
 authority = "authority.md"
 auto_mode_rules = "auto-mode.json"
 sweep_minutes = 15
-
-[roles.caretaker]
-activations = false

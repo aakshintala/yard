@@ -652,6 +652,41 @@ mod tests {
         assert_eq!(caller.actor, Actor::Identity("worker:mac".to_string()));
     }
 
+    /// The chief's long-lived role token is usable only on its account's socket.
+    #[test]
+    fn the_chiefs_role_token_is_bound_to_its_account() {
+        let (store, _) = crate::store::testing::store();
+        let text = crate::config::testing::only("yard.db", "chief")
+            + "\n[roles.chief]\nchief = true\nactivations = false\n";
+        let config = Config::parse(&text, std::path::Path::new("")).unwrap();
+        let own = own_uid();
+        let (account, other) = (own + 1, own + 2);
+        store
+            .issue_token(
+                &crate::store::NewToken {
+                    identity: "role:chief".to_string(),
+                    hash: hash("chief-token"),
+                    scope: serde_json::json!({}),
+                    bind_uid: Some(account),
+                    ticket: None,
+                    claim_gen: None,
+                    expires_at: None,
+                },
+                "admin",
+            )
+            .unwrap();
+        let accepted = resolve(&store, &config, Some("chief-token"), account, own).unwrap();
+        assert_eq!(accepted.actor, Actor::Identity("role:chief".to_string()));
+        let refused = resolve(&store, &config, Some("chief-token"), other, own).unwrap();
+        assert_eq!(refused.actor, Actor::Uid(other));
+        assert!(refused.token.is_rejected());
+        assert!(
+            resolve_bearer(&store, "chief-token", "10.0.0.2:1")
+                .unwrap()
+                .is_none()
+        );
+    }
+
     /// A session token bound to its role's account is accepted from that uid
     /// on the socket and nowhere else; an unbound one is taken from any uid
     /// and over the network, as before (identities.md section 3, A Unix user

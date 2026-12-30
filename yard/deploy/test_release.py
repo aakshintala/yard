@@ -123,7 +123,7 @@ class ReleaseTest(unittest.TestCase):
             self.assertIn(hashlib.sha256(bytes.fromhex(a['data'])).hexdigest()+'  '+a['name'], checks)
         linux = next(a for a in d['assets'] if a['name'] == 'yard-linux-x86_64.tar.gz')
         with tarfile.open(fileobj=io.BytesIO(bytes.fromhex(linux['data'])), mode='r:gz') as t:
-            for name in ('yard', 'yardd', 'briefs/test.md', 'deploy/systemd/yardd.service', 'deploy/launchd/dev.yard.worker.plist', 'deploy/macos/check-lane.sh', 'deploy/yard-update.py', 'deploy/install-update-helper.sh', 'deploy/starter/charter.md'):
+            for name in ('yard', 'yardd', 'briefs/test.md', 'deploy/INSTALL.md', 'deploy/systemd/yardd.service', 'deploy/launchd/dev.yard.worker.plist', 'deploy/macos/check-lane.sh', 'deploy/yard-update.py', 'deploy/install-update-helper.sh', 'deploy/starter/charter.md'):
                 self.assertIn(name, t.getnames())
                 if name.startswith('deploy/'):
                     expected = subprocess.check_output(['git', 'show', self.commit+':yard/'+name], cwd=ROOT)

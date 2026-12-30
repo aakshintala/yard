@@ -262,6 +262,23 @@ mod tests {
     }
 
     #[test]
+    fn absent_chief_alert_reaches_owner_with_opening_command() {
+        let (store, _) = store();
+        let mut routing = crate::store::testing::routing();
+        routing.roles.push("chief".to_string());
+        routing.set_up.push("chief".to_string());
+        routing.alerts.github_repo = crate::values::authority::RoleList::of(&["chief"]);
+        let store = store.with_routing(routing).with_chief(Some("chief"));
+        let post = raise(&store, "github:chief-test").unwrap().unwrap();
+        assert_eq!(post.addressee, "owner");
+        assert!(
+            whole(&post).contains("Run yard-chief on the home for help."),
+            "{}",
+            whole(&post)
+        );
+    }
+
+    #[test]
     fn no_not_there_card_inside_the_start_window_and_one_still_due_is_judged_after() {
         let (store, clock) = store();
         store.service_started().unwrap();

@@ -1,0 +1,38 @@
+#!/bin/sh
+# The chief's interactive session. Tool-specific commands are grouped below.
+set -eu
+case ${1:-} in ''|--new|--login) ;; *) echo 'usage: chief-session [--new|--login]' >&2; exit 2;; esac
+[ "$#" -le 1 ] || exit 2
+R=${YARD_SETUP_TEST_ROOT:-}
+if [ -z "$R" ] && [ "${YARD_CHIEF_CLEAN:-}" != 1 ]; then
+  exec env -i YARD_CHIEF_CLEAN=1 PATH=/usr/local/bin:/usr/bin:/bin TERM="${TERM:-xterm-256color}" /bin/sh "$0" "$@"
+fi
+if [ -z "$R" ]; then PATH=/usr/local/bin:/usr/bin:/bin; fi
+HOME=$R/var/lib/yard-chief
+YARD_CONFIG=$R/etc/yard/yard.toml
+YARD_TOKEN_FILE=$HOME/.config/yard/token
+export HOME PATH YARD_CONFIG YARD_TOKEN_FILE
+cd "$R/var/lib/yard-desk"
+exec 9>"$HOME/.config/yard-chief/lock"
+flock -n 9 || { echo 'The chief chat is open already.' >&2; exit 1; }
+# Claude Code: login, check, start and resume.
+if [ "${1:-}" = --login ]; then
+  claude auth login || { echo 'Claude Code login failed.' >&2; exit 1; }
+  claude auth status >/dev/null || { echo 'Claude Code is not logged in.' >&2; exit 1; }
+  echo 'Logged in.'
+  exit 0
+fi
+claude auth status >/dev/null || { echo 'Claude Code is not logged in; run yard-chief --login.' >&2; exit 1; }
+session=$HOME/.config/yard-chief/session
+if [ "${1:-}" != --new ] && [ -s "$session" ]; then
+  old=$(cat "$session")
+  if claude --resume "$old"; then exit 0; fi
+  echo 'Could not resume the chief chat; starting a new conversation.' >&2
+fi
+id=$(cat /proc/sys/kernel/random/uuid)
+umask 077
+printf '%s\n' "$id" >"$session.new"
+mv -f "$session.new" "$session"
+code=0
+claude --session-id "$id" 'Read your charter, then run "yard-setup status" and carry on with the setup from /usr/local/share/yard/setup/interview.md.' || code=$?
+exit "$code"

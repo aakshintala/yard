@@ -75,6 +75,8 @@ elif name == "getent":
     if database == "passwd" and key in data["users"]:
         user = data["users"][key]
         print(f"{key}:x:{user['uid']}:{user['uid']}::{user['home']}:/usr/sbin/nologin")
+    elif database == "shadow" and key in data["users"]:
+        print(f"{key}:{data['users'][key].get('password', '!')}:0:0:99999:7:::")
     elif database == "group" and key in data["groups"]:
         print(f"{key}:x:100:")
     else:
@@ -119,6 +121,8 @@ elif name == "runuser":
             data = json.load(opened)
         own(command[-1], f"{user}:{group}")
     sys.exit(code)
+elif name == "visudo":
+    pass
 elif name == "dpkg-query":
     if args[-1] not in data["packages"]:
         sys.exit(1)
@@ -177,6 +181,20 @@ elif name == "yard-cli":
     elif args == ["token", "list"]:
         for number, _ in enumerate(data["tokens"]):
             print(f"{number}\tworker:home\t-\t-\t-\t-\t-")
+        for number, _ in enumerate(data.get("chief_tokens", [])):
+            print(f"{number}\trole:chief\t-\t-\t-\t-\t-")
+    elif args == ["token", "revoke", "--identity", "role:chief"]:
+        record()
+        data["chief_tokens"] = []
+        save()
+    elif args[:4] == ["token", "issue", "--identity", "role:chief"]:
+        assert args[4:] == ["--bind-uid", str(data["users"]["yard-chief"]["uid"]), "--expires-days", "90"]
+        record()
+        data["issued"] += 1
+        token = f"chief-secret-{data['issued']}"
+        data.setdefault("chief_tokens", []).append(token)
+        save()
+        print(token)
     elif args == ["token", "issue", "--identity", "worker:home"]:
         record()
         data["issued"] += 1
@@ -205,9 +223,19 @@ elif name == "yard-cli":
 '''
 FAKES = ("id", "uname", "getent", "groupadd", "useradd", "usermod", "chown", "stat",
          "runuser", "dpkg-query", "dpkg", "apt-get", "loginctl", "mv", "systemctl",
-         "fallocate", "sleep", "yard-cli")
+         "fallocate", "sleep", "yard-cli", "visudo")
 FOLDERS = {
     "/var/lib/yard-setup": ("root:root", 0o755),
+    "/var/lib/yard-chief": ("yard-chief:yard-chief", 0o700),
+    "/var/lib/yard-chief/.config": ("yard-chief:yard-chief", 0o700),
+    "/var/lib/yard-chief/.ssh": ("yard-chief:yard-chief", 0o700),
+    "/var/lib/yard-chief/.config/yard": ("yard-chief:yard-chief", 0o700),
+    "/var/lib/yard-chief/.config/yard-chief": ("yard-chief:yard-chief", 0o700),
+    "/var/lib/yard-desk": ("root:root", 0o755),
+    "/var/lib/yard-desk/notes": ("yard-chief:yard-chief", 0o700),
+    "/usr/local/libexec": ("root:root", 0o755),
+    "/usr/local/libexec/yard": ("root:root", 0o755),
+    "/etc/sudoers.d": ("root:root", 0o755),
     "/var/lib/yard": ("yard:yard", 0o700),
     "/var/lib/yard-worker": ("yard-worker:yard-worker", 0o750),
     "/var/lib/yard-lane": ("yard-lane:yard-worker", 0o710),
@@ -226,6 +254,8 @@ FOLDERS = {
 }
 # Each file of /etc/yard: where the release has it, and its group.
 CONFIGS = {
+    "roles.d/chief.toml": ("setup/chief.toml", "yard-clients"),
+    "roles.d/chief.md": ("starter/chief.md", "yard-clients"),
     "yard.toml": ("setup/yard.toml", "yard-clients"),
     "yard.toml.good": ("setup/yard.toml", "yard-clients"),
     "worker.toml": ("setup/worker.toml", "yard-worker"),
@@ -298,6 +328,7 @@ class SetupTests(unittest.TestCase):
         for folder in ("setup", "starter", "systemd"):
             shutil.copytree(HERE.parent / folder, self.release / "deploy" / folder,
                             ignore=shutil.ignore_patterns("*.py", "__pycache__"))
+        shutil.copy(HERE.parent / "INSTALL.md", self.release / "deploy/INSTALL.md")
         (self.release / "deploy/install-update-helper.sh").write_text(INSTALLER)
         (self.release / "deploy/yard-update.py").write_text("#!/bin/sh\nexit 0\n")
         (self.release / "tools").mkdir()
@@ -309,7 +340,7 @@ class SetupTests(unittest.TestCase):
             ["sh", str(SCRIPT), *args], capture_output=True, text=True, cwd=self.temp,
             env={"PATH": f"{self.fakes}:/usr/bin:/bin", "YARD_SETUP_TEST_ROOT": str(self.root),
                  "FAKE_STORE": str(self.store), "FAKE_LOG": str(self.log),
-                 "FAKE_YARD": str(self.fakes / "yard-cli"), **env})
+                 "FAKE_YARD": str(self.fakes / "yard-cli"), "SUDO_USER": "person", **env})
 
     def base(self, **env):
         result = self.run_setup(**env)
@@ -349,8 +380,12 @@ class SetupTests(unittest.TestCase):
             {name: (user["home"], sorted(user["groups"])) for name, user in users.items()},
             {"yard": ("/var/lib/yard", ["yard-clients", "yard-worker"]),
              "yard-worker": ("/var/lib/yard-worker", ["yard-clients"]),
-             "yard-lane": ("/var/lib/yard-lane", ["yard-clients"])})
+             "yard-lane": ("/var/lib/yard-lane", ["yard-clients"]),
+             "yard-chief": ("/var/lib/yard-chief", ["yard-clients"])})
         self.assertIn("yard-clients", self.data()["groups"])
+        self.assertIn('useradd --system --user-group --create-home --home-dir /var/lib/yard-chief --shell /usr/sbin/nologin yard-chief', self.log.read_text())
+        self.assertEqual(self.owner('/var/lib/yard-desk/CLAUDE.md'), ('root:root', 0o644))
+        self.assertEqual(self.owner('/var/lib/yard-desk/AGENTS.md'), ('root:root', 0o644))
         self.assertLessEqual(set(PACKAGES), set(self.data()["packages"]))
         for name in ("yard", "yardd"):
             installed = f"/usr/local/bin/{name}"
@@ -381,6 +416,10 @@ class SetupTests(unittest.TestCase):
             self.assertIn(name, self.data()["enabled"])
             self.assertIn(name, self.data()["active"])
         self.assertEqual(self.owner(TOKEN), ("yard-worker:yard-worker", 0o400))
+        self.assertEqual(self.owner('/var/lib/yard-chief/.config/yard/token'), ('yard-chief:yard-chief', 0o600))
+        self.assertEqual(self.owner('/etc/sudoers.d/yard-chief'), ('root:root', 0o440))
+        self.assertEqual(self.path('/etc/sudoers.d/yard-chief').read_text(),
+                         'Defaults:person use_pty\nperson ALL=(yard-chief) NOPASSWD: /usr/local/libexec/yard/chief-session\n')
         self.assertIn(self.path(TOKEN).read_text().strip(), self.data()["tokens"])
         self.assertTrue(self.path("/usr/local/sbin/yard-update").exists())
         for name in ("yard-update-boot.service", "yard-update.path"):
@@ -390,6 +429,31 @@ class SetupTests(unittest.TestCase):
         self.assertEqual(self.owner("/var/lib/yard-setup/spare"), ("root:root", 0o600))
         self.assertIn("fallocate -l 1G ", self.log.read_text())
         self.assertFalse(self.path("/var/lib/yard-setup/making").exists())
+
+    def test_chief_token_replacement_revokes_old_without_printing_it(self):
+        first = self.base()
+        target = self.path('/var/lib/yard-chief/.config/yard/token')
+        old = target.read_text().strip()
+        result = self.run_setup('token', 'chief')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        new = target.read_text().strip()
+        self.assertNotEqual(old, new)
+        self.assertEqual(self.data()['chief_tokens'], [new])
+        self.assertNotIn(old, first + result.stdout + result.stderr + self.log.read_text())
+        self.assertNotIn(new, result.stdout + result.stderr + self.log.read_text())
+
+    def test_chief_with_an_unlocked_password_is_refused(self):
+        self.base()
+        data = self.data()
+        data['users']['yard-chief']['password'] = 'hash'
+        self.store.write_text(json.dumps(data))
+        self.refused('yard-chief must have a locked password')
+
+    def test_an_existing_other_chief_is_refused_before_changes(self):
+        self.base()
+        other = self.path('/etc/yard/roles.d/other.toml')
+        other.write_text('chief = true\nactivations = false\n')
+        self.refused('chief already exists as other')
 
     def test_first_run_installs_and_second_changes_nothing(self):
         out = self.base()
@@ -514,13 +578,15 @@ class SetupTests(unittest.TestCase):
 
     def test_config_already_there_is_kept_and_a_missing_file_written(self):
         self.base()
-        for name in ("yard.toml", "authority.md"):
-            self.path(f"/etc/yard/{name}").write_text("mine\n")
+        self.path("/etc/yard/authority.md").write_text("mine\n")
+        config = self.path("/etc/yard/yard.toml")
+        edited = config.read_text() + "\n# mine\n"
+        config.write_text(edited)
         self.path("/etc/yard/worker.toml").unlink()
         out = self.base()
-        self.assertEqual(self.path("/etc/yard/yard.toml").read_text(), "mine\n")
+        self.assertEqual(config.read_text(), edited)
         self.assertEqual(self.path("/etc/yard/authority.md").read_text(), "mine\n")
-        self.assertNotEqual(self.path("/etc/yard/yard.toml.good").read_text(), "mine\n")
+        self.assertNotEqual(self.path("/etc/yard/yard.toml.good").read_text(), edited)
         self.assertIn("[done] /etc/yard/worker.toml\n", out)
         self.assertEqual(self.path("/etc/yard/worker.toml").read_bytes(),
                          (self.release / "deploy/setup/worker.toml").read_bytes())
@@ -534,7 +600,7 @@ class SetupTests(unittest.TestCase):
         self.base()
         self.set_data(tokens=[])
         out = self.base()
-        self.assertEqual(self.path(TOKEN).read_text(), "secret-2\n")
+        self.assertEqual(self.path(TOKEN).read_text(), "secret-3\n")
         self.assertIn("systemctl try-restart yard-worker.service", self.log.read_text())
         self.assertNotIn("secret-", out + self.log.read_text())
 
@@ -567,9 +633,20 @@ class SetupTests(unittest.TestCase):
         self.base()
         self.assert_installed()
 
+    def test_login_without_a_terminal_or_as_the_chief_is_refused(self):
+        result = self.run_setup('login', 'yard-chief', 'claude')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("needs the person's terminal", result.stderr)
+        result = self.run_setup('login', 'yard-chief', 'claude', SUDO_USER='yard-chief')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("needs the person's terminal", result.stderr)
+
     def test_a_release_without_a_deploy_file_is_refused(self):
         (self.release / "deploy/starter/authority.md").unlink()
         self.refused("no deploy/starter/authority.md")
+        shutil.copy(HERE.parent / 'starter/authority.md', self.release / 'deploy/starter/authority.md')
+        (self.release / 'deploy/setup/yard-setup').unlink()
+        self.refused('no deploy/setup/yard-setup')
 
     def refused(self, *words, args=(), **env):
         """It fails, says each of `words`, and changes nothing."""
@@ -625,7 +702,7 @@ class SetupTests(unittest.TestCase):
     def test_other_subcommands_are_refused_by_name(self):
         self.refused("no subcommand upgrade", args=("upgrade",))
         self.refused("status is not built yet", args=("status",))
-        self.refused("login is not built yet", args=("login", "yard-lane", "claude"))
+        self.refused("usage: yard-setup login", args=("login", "yard-lane", "claude"))
 
     def test_another_commit_installed_is_refused(self):
         self.base()
