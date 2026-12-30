@@ -67,11 +67,7 @@ fn a_placed_role_hold_lasts_while_its_account_runner_lists_the_guard() {
     let state = root.join("role-state");
     let mut guard = crate::testing::command("sleep").arg("60").spawn().unwrap();
     slots::mark_guard(&state, &key, &[guard.id()]).unwrap();
-    for (killed, kept) in [(false, Some(1)), (true, None)] {
-        if killed {
-            guard.kill().unwrap();
-            guard.wait().unwrap();
-        }
+    let mut sweep = |kept: Option<u32>| {
         std::thread::scope(|scope| {
             scope.spawn(|| crate::service::daemon::drop_if_unlisted(&config, &shared, &hold));
             let Message::RoleCall { id, route, call } = sent(&mut worker) else {
@@ -91,7 +87,11 @@ fn a_placed_role_hold_lasts_while_its_account_runner_lists_the_guard() {
             });
         });
         assert_eq!(shared.slots(HOST).number(&key), kept);
-    }
+    };
+    sweep(Some(1));
+    guard.kill().unwrap();
+    guard.wait().unwrap();
+    sweep(None);
     assert!(store.slot_holds(HOST).unwrap().is_empty());
 }
 
