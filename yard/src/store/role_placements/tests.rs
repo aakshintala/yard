@@ -74,7 +74,10 @@ fn migration_preserves_reply_threads_without_inventing_non_thread_placements() {
                     (6, 'flywheel', 'topic', '14', 'ended', 'stopped', 1);",
     )
     .unwrap();
-    conn.execute_batch(migrations[index].1).unwrap();
+    // The later ones too: the store reads the columns they add.
+    for (_, sql) in &migrations[index..] {
+        conn.execute_batch(sql).unwrap();
+    }
     let mut store = Store::bare(conn, template.clock.clone()).unwrap();
     // No placement is created for a reply id, a non-thread post or a NULL
     // subject. The migration keeps exactly the three actual thread roots.
