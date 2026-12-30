@@ -395,6 +395,33 @@ fn thread_and_channel_reads_name_recipients_without_the_reply_default() {
         )
         .unwrap();
     let plain = store.new_post(&new).unwrap();
+    // Older board rows can contain questions inside a thread, even though new questions are
+    // roots. Their addressees still belong in the thread read.
+    let legacy = |kind, to: &str| {
+        store
+            .insert_old_post(&NewPost {
+                sender: "flywheel".into(),
+                addressee: Some(to.into()),
+                kind,
+                ..new.clone()
+            })
+            .unwrap()
+    };
+    let question = legacy(PostKind::Question, "owner");
+    // The current store forbids decision replies. Exercise the serializer's decision branch
+    // with an in-memory reply so it does not silently lose an addressee if it is ever given one.
+    let mut decision = question.clone();
+    decision.kind = PostKind::Decision;
+    decision.addressee = "switchyard".into();
+    let topic = store.topic(root.id).unwrap();
+    let decision_json = show::post_json(
+        &decision,
+        &[],
+        &topic,
+        &Default::default(),
+        &[],
+        &Default::default(),
+    );
     let thread = one(&store, &ROLES, root.id).unwrap().unwrap();
     let posts = thread["posts"].as_array().unwrap();
     let read = |id| posts.iter().find(|p| p["id"] == id).unwrap();
@@ -403,6 +430,8 @@ fn thread_and_channel_reads_name_recipients_without_the_reply_default() {
     assert_eq!(read(asked.id)["fyi"], json!(["switchyard"]));
     assert_eq!(read(plain.id)["for"], json!([]));
     assert_eq!(read(plain.id)["fyi"], json!([]));
+    assert_eq!(read(question.id)["for"], json!(["owner"]));
+    assert_eq!(decision_json["for"], json!(["switchyard"]));
     let page = list(&store, &ROLES, &Query::parse("").unwrap()).unwrap();
     let row = page["topics"]
         .as_array()
