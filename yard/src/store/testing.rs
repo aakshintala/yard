@@ -227,7 +227,7 @@ pub(crate) fn store() -> (Store, Arc<FakeClock>) {
 /// The routing of `yard.example.toml`, its three roles and what each
 /// takes, less its repo's role.
 pub(crate) fn team() -> super::ParkRouting {
-    use crate::config::RoleList;
+    use crate::values::authority::RoleList;
     let switchyard = RoleList::of(&["switchyard"]);
     let flywheel = RoleList::of(&["flywheel"]);
     super::ParkRouting {
@@ -244,7 +244,7 @@ pub(crate) fn team() -> super::ParkRouting {
         ]
         .map(|(role, ratifier)| (role.to_string(), ratifier.to_string()))
         .into(),
-        alerts: crate::config::Alerts {
+        alerts: crate::values::routing::Alerts {
             host: switchyard.clone(),
             github_repo: switchyard.clone(),
             ci_queued: switchyard.clone(),

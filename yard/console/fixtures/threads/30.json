@@ -376,6 +376,10 @@
   "park_offer": null,
   "continued_in": [],
   "shelf": [],
+  "reply_goes_to": {
+    "lead": ["coordinator"],
+    "waiting": []
+  },
   "refs": [],
   "reading": [
     {

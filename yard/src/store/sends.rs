@@ -572,6 +572,8 @@ impl Store {
                 [post.id],
                 |row| row.get(0),
             )?;
+            // The owner's reply is sent only to the roles it goes to.
+            let to = self.owner_reply_goes_to(post)?;
             for activation in self.running_activations()? {
                 // Never to the session that wrote it; another session of
                 // its role gets only a correction of its own decision.
@@ -582,7 +584,8 @@ impl Store {
                 if activation.role == post.sender && !correction {
                     continue;
                 }
-                if !correction && !self.in_subject(&activation, post)? {
+                let left_out = to.as_ref().is_some_and(|to| !to.contains(&activation.role));
+                if !correction && (left_out || !self.in_subject(&activation, post)?) {
                     continue;
                 }
                 let text = self.subject_entry(&activation, post, correction)?;

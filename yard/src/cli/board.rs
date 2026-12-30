@@ -147,23 +147,22 @@ pub(super) fn post_command(
     // leaves no post behind.
     store.take_masks();
     let written = store.joined(|| {
-        let post = store.write_post_fyi(
-            &new,
-            tags,
-            fyi,
-            (work.as_deref(), key.as_deref()),
-            asked.as_ref(),
-            *seen,
-            &[],
-        )?;
+        let post = store.with_quote(*quote, || {
+            store.write_post_fyi(
+                &new,
+                tags,
+                fyi,
+                (work.as_deref(), key.as_deref()),
+                asked.as_ref(),
+                *seen,
+                &[],
+            )
+        })?;
         let post = match &card {
             Some(card) => store.put_card(post, card)?,
             None => post,
         };
         store.attach_files(post.id, &ids, from)?;
-        if let Some(quoted) = quote {
-            store.quote_post(&post, *quoted)?;
-        }
         // A decision post on a ticket mints its `D-<ticket>-<n>` id, which
         // `yard ticket place` names (t-1231, pipeline.md). It records only.
         let minted = match (post.kind, post.ticket) {

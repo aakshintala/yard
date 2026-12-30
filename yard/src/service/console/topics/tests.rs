@@ -490,10 +490,11 @@ fn by_all(store: &Store, root: i64) -> Vec<(i64, bool)> {
 }
 
 #[test]
-fn a_reply_counts_the_roles_still_owing_from_an_earlier_post() {
+fn a_tagged_reply_waits_only_for_the_role_it_tags() {
     let (store, _clock) = store();
-    // A thread to flywheel, then the owner's reply to all that tags
-    // switchyard: both owe, so both must pick it up.
+    // A thread to flywheel, then the owner's reply that tags switchyard:
+    // it does not go to flywheel, though flywheel still owes the root
+    // (t-3019).
     let root = store
         .new_post(&NewPost {
             sender: "switchyard".to_string(),
@@ -506,9 +507,8 @@ fn a_reply_counts_the_roles_still_owing_from_an_earlier_post() {
         .unwrap()
         .id;
     let reply = post(&store, OWNER, "all", Some(root), &["switchyard"]).id;
-    store.pick_up("switchyard", &[reply]).unwrap();
     assert_eq!(by_all(&store, root), [(reply, false)]);
-    store.pick_up("flywheel", &[reply]).unwrap();
+    store.pick_up("switchyard", &[reply]).unwrap();
     assert_eq!(by_all(&store, root), [(reply, true)]);
 }
 
@@ -569,4 +569,30 @@ fn nav_general_last_excludes_resolved_yardd_notice() {
     clock.advance(Duration::from_secs(1));
     store.resolve_topic(alert.id, "yardd", None).unwrap();
     assert!(nav(&store, &ROLES, &ROLES, false).unwrap()["general"]["last_at"].is_null());
+}
+
+#[test]
+fn a_thread_says_who_a_reply_goes_to() {
+    let (store, _clock) = store();
+    let root = post(&store, OWNER, "flywheel", None, &[]).id;
+    let goes_to =
+        |store: &Store| one(store, &ROLES, root).unwrap().unwrap()["reply_goes_to"].clone();
+    assert_eq!(
+        goes_to(&store),
+        json!({"lead": ["flywheel"], "waiting": []})
+    );
+    // A Direct thread stays with its role, whoever posted last.
+    post(&store, "switchyard", OWNER, Some(root), &[]);
+    assert_eq!(
+        goes_to(&store),
+        json!({"lead": ["flywheel"], "waiting": []})
+    );
+    // In a thread that is not Direct, the role the owner tagged last.
+    let root = post(&store, OWNER, "all", None, &["flywheel"]).id;
+    post(&store, OWNER, "all", Some(root), &["switchyard"]);
+    let thread = one(&store, &ROLES, root).unwrap().unwrap();
+    assert_eq!(
+        thread["reply_goes_to"],
+        json!({"lead": ["switchyard"], "waiting": []})
+    );
 }

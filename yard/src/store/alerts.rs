@@ -65,7 +65,10 @@ impl AlertKind {
 
     /// The roles `[alerts]` sends it to: the first takes it, the rest get
     /// a copy.
-    pub(crate) fn roles(self, alerts: &crate::config::Alerts) -> &crate::config::RoleList {
+    pub(crate) fn roles(
+        self,
+        alerts: &crate::values::routing::Alerts,
+    ) -> &crate::values::authority::RoleList {
         match self {
             AlertKind::Host => &alerts.host,
             AlertKind::GithubRepo => &alerts.github_repo,
@@ -234,7 +237,11 @@ impl Store {
     /// role gets no copy. A stale park goes to its taker's backup, with no
     /// copy. With no backup the taker stays the role itself, so the owner
     /// has it at once.
-    fn alert_taker(&self, raise: &Raise, roles: &crate::config::RoleList) -> (String, Vec<String>) {
+    fn alert_taker(
+        &self,
+        raise: &Raise,
+        roles: &crate::values::authority::RoleList,
+    ) -> (String, Vec<String>) {
         let first = roles.first();
         if let (AlertKind::StalePark, Some(taker)) = (raise.kind, raise.subject.as_deref()) {
             let backup = self.backup_of(taker).unwrap_or_else(|| taker.to_string());
