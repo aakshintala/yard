@@ -59,7 +59,9 @@ ticket-main "" 300 222 792 490 bg=#000000 ink=#e0e0e0
 ticket-facts "" 340 273 712 40 bg=#000000 ink=#e0e0e0
 - "State" 340 282 112 22 bg=#000000 ink=#e0e0e0
 - "Done" 483 282 37 22 bg=#000000 ink=#e0e0e0
-ticket-comments "" 340 341 712 190 bg=#000000 ink=#e0e0e0
+ticket-comments "" 340 341 712 211 bg=#000000 ink=#e0e0e0
 ticket-comments-heading "Comments" 340 341 712 23 bg=#000000 ink=#e0e0e0 label="Comments"
-ticket-comment "" 342 422 708 51 bg=#000000 ink=#c0c0c0
-ticket-comment-send "" 994 473 44 44 bg=#606060 ink=#000000 label="Send"
+reply "" 358 435 676 51 bg=#000000 ink=#c0c0c0
+reply-model "" 909 496 69 24 bg=#000000 ink=#e0e0e0 label="Model: Auto, effort: Auto"
+- "Auto" 921 498 29 20 bg=#000000 ink=#e0e0e0
+send "" 978 486 44 44 bg=#606060 ink=#000000 label="Send"

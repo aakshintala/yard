@@ -342,6 +342,7 @@ fn a_read_that_lands_before_the_first_frame_of_a_reopened_thread_drops_the_hold(
     let unsure = Unsure {
         draft: "Yes".into(),
         words: "Yes".into(),
+        picks: Default::default(),
         files: Vec::new(),
         attached: 0,
         at: crate::ui_tests::NOW,
@@ -393,6 +394,7 @@ fn a_reply_with_files_sent_before_a_restart_is_found_by_its_file_count() {
     let unsure = Unsure {
         draft: "Yes".into(),
         words: "Yes".into(),
+        picks: Default::default(),
         files: Vec::new(),
         attached: 1,
         at: crate::ui_tests::NOW,

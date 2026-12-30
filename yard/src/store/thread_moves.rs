@@ -37,8 +37,8 @@ pub(crate) struct ThreadMove {
 
 impl Store {
     /// The root of the owner's thread that post `id` is in: none when the
-    /// owner did not post the root, it is a ticket's or a stand-up's, or the
-    /// post is in no thread.
+    /// owner did not post the root, it is a ticket's non-comment thread or a stand-up's,
+    /// or the post is in no thread.
     pub(crate) fn owner_thread_root(&self, id: i64) -> Result<Option<i64>, StoreError> {
         let post = self.post(id)?;
         // A decision is its own topic: the thread is the one it replies in,
@@ -55,7 +55,11 @@ impl Store {
             Err(StoreError::NotInTopic(_)) => return Ok(None),
             Err(error) => return Err(error),
         };
-        let covered = root.ticket.is_none()
+        let comment = match root.ticket {
+            Some(ticket) => self.comment_thread(ticket)? == Some(root.id),
+            None => false,
+        };
+        let covered = (root.ticket.is_none() || comment)
             && self.owners_own(&root)?
             && self.standup_of_topic(root.id)?.is_none();
         Ok(covered.then_some(root.id))

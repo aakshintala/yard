@@ -1505,7 +1505,7 @@ A run already going keeps its model. A cheaper one hands its subject to `model`,
 
 #### Owner threads
 
-With `owner_threads` set, a role starts the owner's new threads on a cheaper model (t-1897). An owner thread is a topic whose root the owner posted, in a channel, General or Direct, with its replies. A ticket's and a stand-up's threads are not covered, and neither is a thread a role started that the owner replies in. Since each Direct message is its own thread, Direct needs no rule of its own.
+With `owner_threads` set, a role starts the owner's new threads on a cheaper model (t-1897). An owner thread is a topic whose root the owner posted, in a channel, General or Direct, with its replies. A ticket's recorded comment thread is covered too (t-2995); other ticket-linked threads and stand-up threads are not covered, and neither is a thread a role started that the owner replies in. Since each Direct message is its own thread, Direct needs no rule of its own.
 
 The owner can give an owner thread a model pick and an effort pick through the console (console-api.md, "Model picks"). The rules below are those of a thread on `auto`; "The owner's pick", after them, says what a pick changes.
 
