@@ -93,6 +93,19 @@ fn the_finder_runs_on_haiku_with_reads_only_and_reports_its_cost() {
 }
 
 #[test]
+fn find_git_enforces_durable_settings() {
+    let dir = Scratch::new().unwrap();
+    assert_eq!(
+        git(&dir.0, &["config", "--get", "core.fsync"]).as_deref(),
+        Some("committed")
+    );
+    assert_eq!(
+        git(&dir.0, &["config", "--get", "core.fsyncMethod"]).as_deref(),
+        Some("batch")
+    );
+}
+
+#[test]
 fn a_find_clones_main_and_not_the_work_in_progress() {
     let dir = Scratch::new().unwrap();
     let at = |args: &[&str]| {
@@ -183,5 +196,51 @@ fn a_use_is_recorded_listed_to_its_asker_and_marked_when_its_source_is_read() {
     assert!(
         text.ends_with("$0.0123 40ms 1 chars, no session log: what is N?"),
         "{text}"
+    );
+}
+
+#[test]
+fn the_finder_gets_its_sign_in_and_nothing_unlisted() {
+    const CHILD: &str = "YARD_TEST_FIND_ENV_CHILD";
+    // hermetic: set by this test for the child it starts
+    if std::env::var_os(CHILD).is_none() {
+        let out = crate::testing::command(std::env::current_exe().unwrap())
+            .arg("the_finder_gets_its_sign_in_and_nothing_unlisted")
+            .env(CHILD, "1")
+            .env("MADE_UP_EXTRA_2733", "made-up-value")
+            .env("ANTHROPIC_API_KEY", "claude-sign-in")
+            .env("YARD_JOB", "7")
+            // Not a job's supervisor, so this names nothing to pass on.
+            .env("YARD_SET_ENV", "MADE_UP_EXTRA_2733")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        return;
+    }
+    let dir = Scratch::new().unwrap();
+    let program = dir.0.join("claude");
+    std::fs::write(
+        &program,
+        "#!/bin/sh\ncat >/dev/null\nenv >observed\n\
+         echo '{\"structured_output\":{\"found\":false,\"answer\":\"\",\"sources\":[]}}'\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    run(&program, None, &dir.0, "q").unwrap();
+    let seen = std::fs::read_to_string(dir.0.join("observed")).unwrap();
+    assert!(
+        !seen
+            .lines()
+            .any(|line| line.starts_with("MADE_UP_EXTRA_2733=")),
+        "the finder was given an unlisted name"
+    );
+    assert!(
+        !seen.contains("YARD_JOB="),
+        "the finder was given an unlisted name"
+    );
+    assert!(
+        seen.lines()
+            .any(|line| line == "ANTHROPIC_API_KEY=claude-sign-in"),
+        "the finder was given an unlisted name"
     );
 }

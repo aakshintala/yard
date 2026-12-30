@@ -880,7 +880,7 @@ pub fn host_card(
     }
     Card {
         first: first_line(&[
-            fill(cap(host)),
+            fill(cap(&crate::config::shown_host(host))),
             words(" has been unreachable since "),
             words(when),
         ]),
@@ -926,7 +926,10 @@ pub(crate) fn host_legacy_prefix(host: &str, review: bool) -> String {
 pub(crate) fn host_back(host: &str, review: bool) -> String {
     match review {
         true => "The review worker is connected again".to_string(),
-        false => format!("{} is reachable again", cap(host)),
+        false => format!(
+            "{} is reachable again",
+            cap(&crate::config::shown_host(host))
+        ),
     }
 }
 

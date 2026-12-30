@@ -393,6 +393,19 @@ pub(super) fn start(
     jobs: &dyn JobRunner,
     row: &Activation,
 ) -> Result<bool, String> {
+    store
+        .bind_role_route(row, config)
+        .map_err(|error| error.to_string())?;
+    start_bound(store, config, jobs, row)
+}
+
+/// Start an activation after its immutable route has been checked and recorded.
+fn start_bound(
+    store: &Store,
+    config: &Config,
+    jobs: &dyn JobRunner,
+    row: &Activation,
+) -> Result<bool, String> {
     let role = config.role(&row.role);
     let charter_path = role
         .charter

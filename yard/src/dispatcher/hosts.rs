@@ -209,7 +209,10 @@ pub fn mark_refusal(
     ticket: &Ticket,
 ) -> Option<String> {
     if !config.hosts.contains_key(host) {
-        return Some(format!("host {host} is not in yardd's [hosts]"));
+        return Some(format!(
+            "host {host} is not in yardd's [hosts]",
+            host = crate::config::shown_host(host)
+        ));
     }
     // A worker's repos and `only_marked` are known once it has sent its
     // `capacity`; a host in this process lists every repo.
@@ -231,12 +234,17 @@ pub fn mark_refusal(
         }
     };
     if !serves {
-        return Some(format!("{host} does not list {}", ticket.repo));
+        return Some(format!(
+            "{host} does not list {}",
+            ticket.repo,
+            host = crate::config::shown_host(host)
+        ));
     }
     if ticket.outside && only_marked {
         return Some(format!(
             "{host} takes only marked tickets, and {}'s text came from outside the team",
-            ticket.id
+            ticket.id,
+            host = crate::config::shown_host(host)
         ));
     }
     None
@@ -469,8 +477,103 @@ pub(super) fn released(
     Ok(released)
 }
 
+/// The builds waiting on a host's slots, ordered by how many wait per slot.
+/// A host with no slot is longer than any with one.
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct SlotQueue {
+    pub(super) waiting: usize,
+    slots: u32,
+}
+
+impl Ord for SlotQueue {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        let per = |queue: &Self, by: &Self| queue.waiting as u64 * u64::from(by.slots);
+        (self.slots == 0)
+            .cmp(&(other.slots == 0))
+            .then_with(|| per(self, other).cmp(&per(other, self)))
+    }
+}
+
+impl PartialOrd for SlotQueue {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl PartialEq for SlotQueue {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other).is_eq()
+    }
+}
+
+impl Eq for SlotQueue {}
+
+/// `host`'s build-slot queue, `except` left out.
+pub(super) fn slot_queue(
+    store: &Store,
+    config: &Config,
+    shared: &Shared,
+    host: &str,
+    except: TicketId,
+) -> Result<SlotQueue, StoreError> {
+    let slots = store
+        .effective_build_cap(host)?
+        .or(store.caps(host)?.map(|caps| caps.builds))
+        .or_else(|| config.hosts.get(host).map(|host| host.builds));
+    let (mut tickets, others) = shared.slots(host).waiting_tickets();
+    // A wait outlives yardd's memory of its place: read the store's too.
+    for id in store.active_slot_waits()? {
+        if !tickets.contains(&id) && waits_on(store, id, host)? {
+            tickets.insert(id);
+        }
+    }
+    tickets.remove(&except);
+    Ok(SlotQueue {
+        waiting: tickets.len() + others,
+        slots: slots.unwrap_or(0),
+    })
+}
+
+/// Give each active build-slot wait that has no place in its host's slot
+/// order one of its stored age: a restart of yardd forgets the places.
+pub(super) fn restore_slot_places(store: &Store, shared: &Shared) -> Result<(), StoreError> {
+    for id in store.active_slot_waits()? {
+        let Some(host) = store.placed_on(id)? else {
+            continue;
+        };
+        let slots = shared.slots(&host);
+        if slots.ticket_wait_age(id).is_some() || !waits_on(store, id, &host)? {
+            continue;
+        }
+        if let Some(age) = urgent::wait_age(store, Some(shared), id, &host)? {
+            slots.carry_ticket_place(id, age);
+        }
+    }
+    Ok(())
+}
+
+/// Whether `id`, in an active build-slot wait, waits for `host`'s slots.
+fn waits_on(store: &Store, id: TicketId, host: &str) -> Result<bool, StoreError> {
+    if store.ticket(id)?.state != TicketState::Open
+        || store.placed_on(id)?.as_deref() != Some(host)
+        || stands_down(store, id, false)?
+    {
+        return Ok(false);
+    }
+    let Some(wait) = store.slot_wait(id)? else {
+        return Ok(false);
+    };
+    Ok(
+        match store.jobs(id)?.iter().find(|job| job.key == wait.job) {
+            Some(job) => !store.job_to_review_worker(job.id)?,
+            None => true,
+        },
+    )
+}
+
 /// The host a ready `ticket` goes to: of the connected hosts that serve its
-/// repo, the one with the most free lanes, ties in config order. A host with
+/// repo with a lane free, the one with the shortest build-slot queue per slot,
+/// then the most free lanes, ties in config order. A host with
 /// none free where the ticket, the fix for a red main, may start over the cap
 /// ([`may_pass_cap`]) ranks above one where it may not. A host the host
 /// marks bar ([`mark_bars`]) is never chosen. `Err` says why none does: for
@@ -614,7 +717,8 @@ pub fn placement(
             own_work.push(host.clone());
             continue;
         }
-        choices.push((score, host.clone(), rule.spares(kind)));
+        let queue = slot_queue(store, config, shared, host, ticket.id)?;
+        choices.push((score, host.clone(), rule.spares(kind), queue));
     }
     let (mut best, spared) = placement_pressure::choose(
         choices,
@@ -624,14 +728,14 @@ pub fn placement(
     );
     // A spared host takes the ticket when no other host that would has a
     // lane free (a score under 2): none past a guard counts.
-    if let Some((score, _)) = &spared
+    if let Some(((_, _, score), _)) = &spared
         && best
             .as_ref()
-            .is_none_or(|(most, _)| *most < 2 && *score > *most)
+            .is_none_or(|((.., most), _)| *most < 2 && score > most)
     {
         best = spared;
     }
-    if !own_work.is_empty() && best.as_ref().is_none_or(|(score, _)| *score <= 0) {
+    if !own_work.is_empty() && best.as_ref().is_none_or(|((.., score), _)| *score <= 0) {
         return Ok(Err(Unplaced::OwnWork { hosts: own_work }));
     }
     let guarded_any = guarded.is_some();
@@ -640,7 +744,7 @@ pub fn placement(
     // placed there is not one of the condition's tickets.
     if let Some((score, host, limit, why)) = guarded
         && score > 0
-        && best.as_ref().is_none_or(|(most, _)| *most <= 0)
+        && best.as_ref().is_none_or(|((.., most), _)| *most <= 0)
     {
         shared.slots(&host).note_guarded(
             limit,

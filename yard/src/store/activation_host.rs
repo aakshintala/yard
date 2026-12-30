@@ -68,7 +68,8 @@ impl Store {
             .unwrap_or_else(|| "No stderr line was recorded.".to_string());
         let card = Card {
             first: format!(
-                "Activations on {host} are held after three zero-token startup failures."
+                "Activations on {host} are held after three zero-token startup failures.",
+                host = crate::config::shown_host(&host)
             ),
             means: "All roles' queued activations wait; lanes are unaffected.".to_string(),
             act: vec![
@@ -77,7 +78,8 @@ impl Store {
             controls: vec![],
             evidence: vec![last],
             detail: Some(format!(
-                "Activation host: {host}\nResume: yard activation resume\nA yardd restart or config reload also clears the hold. No timed retry."
+                "Activation host: {host}\nResume: yard activation resume\nA yardd restart or config reload also clears the hold. No timed retry.",
+                host = crate::config::shown_host(&host)
             )),
             key: Some(KEY.to_string()),
         };

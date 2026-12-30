@@ -78,6 +78,8 @@ pub(crate) fn tick(
     // The stand-up: opened when its runs have ended, then its chair.
     store.standup_tick()?;
     for row in store.running_activations()? {
+        // Observation follows the runner's durable job mark, not today's
+        // account configuration. Route binding is a launch-only gate.
         // A helper that ended is recorded whether or not anyone waits on
         // it: its usage counts against the role's day.
         if let Err(error) = poll_helpers(store, jobs, row.id) {
@@ -101,7 +103,7 @@ pub(crate) fn tick(
     // Ended batches release unanswered members before this boundary's sweep.
     store.sweep_roles()?;
     let mut started = Vec::new();
-    for row in store.startable_activations()? {
+    for row in store.startable_activations_on(Some(&config.service.host))? {
         // A previous launch in this same batch may have tripped the hold.
         if store.activations_held()? {
             break;

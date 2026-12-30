@@ -153,7 +153,8 @@ pub fn open_stop(events: &[EventRow]) -> Option<usize> {
 /// (`ticket.run_marked`) says roles work it by hand, an approval
 /// (`second_review.approved`) says a role accepts a head, a wip save records
 /// where a job's work is kept, a clear (`build.cleared`) deleted its
-/// build output, and a block (`ticket.blocked`), unblock
+/// build output, check-machine accounting records rental usage without moving
+/// the ticket, and a block (`ticket.blocked`), unblock
 /// (`ticket.unblocked`), notes change (`ticket.notes`) or priority change
 /// (`ticket.priority`) is a role's triage; none is the ticket doing
 /// anything, so a park before one stays answerable (t-989). Unblock and
@@ -186,6 +187,8 @@ pub fn is_annotation(name: &str) -> bool {
         WIP_SAVED,
         WIP_FAILED,
         PARKED_SAVE_FAILED,
+        super::CHECK_MACHINE_RESERVED,
+        super::CHECK_MACHINE_USAGE,
         BUILD_CLEARED,
         super::REVIEW_RECEIPT,
         super::REVIEW_RECEIPT_REFUSED,
@@ -348,6 +351,7 @@ impl Store {
     /// does, on a store already open: the dispatcher's, whose routing
     /// follows what `yard set` stored since it was opened.
     pub fn set_routing(&mut self, routing: ParkRouting) -> Result<(), StoreError> {
+        self.sync_role_defaults(&routing)?;
         if self.routing == routing {
             return Ok(());
         }

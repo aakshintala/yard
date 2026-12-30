@@ -1,6 +1,9 @@
 //! `yard gh-token`, `yard settings` and `yard status`.
 
+mod backup;
+mod gh_record;
 mod github;
+pub(super) use gh_record::gh_record;
 use github::{github_status, insert_github_status};
 
 use std::sync::Arc;
@@ -148,6 +151,7 @@ pub(crate) fn settings(config: &Config, shared: &Shared) -> (Value, String) {
         if name != review && !config.remote(name) {
             hosts.push(json!({
                 "name": name,
+                "display_name": crate::config::shown_host(name),
                 "in_process": true,
                 "connected": true,
                 "version": crate::worker::protocol::VERSION,
@@ -155,19 +159,22 @@ pub(crate) fn settings(config: &Config, shared: &Shared) -> (Value, String) {
             }));
             lines.push(format!(
                 "host {name}: runs in yardd, version {}; test_threads {threads}",
-                crate::worker::protocol::VERSION
+                crate::worker::protocol::VERSION,
+                name = crate::config::shown_host(name)
             ));
             continue;
         }
         let Some(connection) = shared.workers.get(name) else {
             hosts.push(json!({
                 "name": name,
+                "display_name": crate::config::shown_host(name),
                 "in_process": false,
                 "connected": false,
                 "test_threads": test_threads,
             }));
             lines.push(format!(
-                "host {name}: not connected; test_threads {threads}"
+                "host {name}: not connected; test_threads {threads}",
+                name = crate::config::shown_host(name)
             ));
             continue;
         };
@@ -178,6 +185,7 @@ pub(crate) fn settings(config: &Config, shared: &Shared) -> (Value, String) {
             .map(|c| json!({"lanes": c.lanes, "builds": c.builds, "jobs": c.jobs}));
         hosts.push(json!({
             "name": name,
+            "display_name": crate::config::shown_host(name),
             "in_process": false,
             "connected": true,
             "version": version,
@@ -196,6 +204,7 @@ pub(crate) fn settings(config: &Config, shared: &Shared) -> (Value, String) {
         lines.push(format!(
             "host {name}: connected, worker version {}; {ceilings}; test_threads {threads}",
             version.as_deref().unwrap_or("unknown"),
+            name = crate::config::shown_host(name)
         ));
     }
     (json!({"hosts": hosts}), lines.join("\n"))
@@ -482,6 +491,7 @@ pub(crate) fn status(
         };
         hosts.push(json!({
             "name": name,
+            "display_name": crate::config::shown_host(name),
             "connected": connected,
             "in_process": in_process,
             "slot_dirs": slot_dirs.iter().map(|size| json!({
@@ -529,8 +539,7 @@ pub(crate) fn status(
             host_slots.in_use(),
             caps.builds,
             test_threads.map_or("unknown".to_string(), |n| n.to_string()),
-            past.concat()
-        ));
+            past.concat(), name = crate::config::shown_host(name)));
         host_lines.push(format!("; waiting for a lane {lane_cap_waiting}"));
         host_lines.push(format!("; on checks without a lane {released}"));
         host_lines.push(at_merge);
@@ -954,6 +963,7 @@ pub(crate) fn status(
     for stop in &dispatch_stops {
         text += &format!("\n{}", stop.line());
     }
+    text += &backup::text(&store, &config.service.backup_push)?;
     let (work_value, work_text) = work_status(config, &store, &parks)?;
     value["work_in_progress"] = work_value;
     text += &work_text;

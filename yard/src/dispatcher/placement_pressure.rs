@@ -2,6 +2,7 @@
 //! Lane admission and caps deliberately do not use these counts.
 
 use super::*;
+use std::cmp::Reverse;
 
 pub(super) fn fault_holds(
     store: &Store,
@@ -22,20 +23,25 @@ pub(super) fn fault_holds(
 
 /// Keep actual lane availability ahead of placement pressure, so even a
 /// large parked backlog cannot make a free host lose to a full one.
-fn rank(score: i64, parked: usize) -> (bool, i64) {
-    if score >= 2 {
-        (true, score - 2 * parked as i64)
+fn rank(
+    score: i64,
+    queue: hosts::SlotQueue,
+    parked: usize,
+) -> (i64, Reverse<hosts::SlotQueue>, i64) {
+    let pressure = if score >= 2 {
+        score - 2 * parked as i64
     } else {
-        (false, score)
-    }
+        score
+    };
+    (score.min(2), Reverse(queue), pressure)
 }
 
-type Pick = Option<(i64, String)>;
+type Pick = Option<((i64, Reverse<hosts::SlotQueue>, i64), String)>;
 
 /// Ignore a faulty host only when a healthy eligible host has room. Marks
 /// and existing placements bypass the hold; kind-spared hosts stay separate.
 pub(super) fn choose(
-    choices: Vec<(i64, String, bool)>,
+    choices: Vec<(i64, String, bool, hosts::SlotQueue)>,
     holds: &BTreeMap<String, String>,
     bypass: bool,
     parked_on: &impl Fn(&str) -> usize,
@@ -43,18 +49,23 @@ pub(super) fn choose(
     let avoid = !bypass
         && choices
             .iter()
-            .any(|(score, host, _)| *score >= 2 && !holds.contains_key(host));
+            .any(|(score, host, _, _)| *score >= 2 && !holds.contains_key(host));
     let mut best = None;
     let mut spared = None;
-    for (score, host, spare) in choices {
+    for (score, host, spare, queue) in choices {
         if avoid && holds.contains_key(&host) {
             continue;
         }
         let pick = if spare { &mut spared } else { &mut best };
-        if pick.as_ref().is_none_or(|(most, on): &(i64, String)| {
-            rank(score, parked_on(&host)) > rank(*most, parked_on(on))
-        }) {
-            *pick = Some((score, host));
+        if pick.as_ref().is_none_or(
+            |((_, Reverse(old_queue), most), on): &(
+                (i64, Reverse<hosts::SlotQueue>, i64),
+                String,
+            )| {
+                rank(score, queue, parked_on(&host)) > rank(*most, *old_queue, parked_on(on))
+            },
+        ) {
+            *pick = Some(((score.min(2), Reverse(queue), score), host));
         }
     }
     (best, spared)

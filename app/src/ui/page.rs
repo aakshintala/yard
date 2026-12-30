@@ -1,17 +1,21 @@
 //! A checked page's parts (`yard/docs/design/pages.md`), drawn in the app's theme. Generic over
-//! the state that holds the [`PageView`]; no screen of the app shows one yet.
+//! the state that holds the [`PageView`]; no screen of the app shows one yet. Tables are in
+//! `page/table.rs` and diagrams in `page/graph.rs`.
 
 use std::collections::HashMap;
 
 use rune::{El, col, row, text};
 use rune_kit::diff::{DiffState, DiffView, FileDiff};
 use rune_kit::markdown::MissingImage;
-use rune_kit::{BarChart, Callout, Collapsible, Kit, LineChart, Markdown};
+use rune_kit::{BarChart, Callout, Collapsible, Kit, LineChart, Markdown, ZoomPan};
 
 use crate::client::page::{Figure, Format, Page, Part, Stat};
 use crate::profile::Zone;
 use crate::time::format_local;
 use crate::ui::theme::select_tree;
+
+mod graph;
+mod table;
 
 /// Under this width, in points, bars lie flat.
 const NARROW: f32 = 500.0;
@@ -26,6 +30,11 @@ pub(crate) struct PageView {
     open: HashMap<String, bool>,
     /// Each diff part's rows, by its place.
     diffs: HashMap<String, DiffState>,
+    /// What the reader has done to each table, by its place.
+    tables: HashMap<String, table::TableUi>,
+    /// The place of the diagram that is full screen, and how it is zoomed.
+    full: Option<String>,
+    zoom: ZoomPan,
 }
 
 /// What every part is drawn with.
@@ -40,13 +49,42 @@ struct Draw<'a, S> {
 
 impl PageView {
     pub(crate) fn new(page: Page) -> PageView {
-        let mut diffs = HashMap::new();
-        prepare(&page.parts, "page", &mut diffs);
-        PageView {
+        let mut view = PageView {
             page,
             open: HashMap::new(),
-            diffs,
-        }
+            diffs: HashMap::new(),
+            tables: HashMap::new(),
+            full: None,
+            zoom: ZoomPan::default(),
+        };
+        view.prepare();
+        view
+    }
+
+    /// Shows `page`, new figures for the same page, keeping what the reader has done.
+    pub(crate) fn update(&mut self, page: Page) {
+        self.page = page;
+        self.prepare();
+    }
+
+    fn prepare(&mut self) {
+        self.diffs.clear();
+        prepare(&self.page.parts, "page", &mut self.diffs, &mut self.tables);
+    }
+
+    /// The diagram pressed, over the whole window of `size`: a layer for the host's root.
+    pub(crate) fn full_screen<S: 'static>(
+        s: &S,
+        get: fn(&S) -> &PageView,
+        get_mut: fn(&mut S) -> &mut PageView,
+        k: &Kit,
+        size: (f32, f32),
+    ) -> Option<El> {
+        let view = get(s);
+        let (nodes, edges) = graph::find(&view.page.parts, "page", view.full.as_deref()?)?;
+        Some(graph::full_screen(
+            nodes, edges, &view.zoom, get_mut, k, size,
+        ))
     }
 
     /// The page in `s`, `width` points wide.
@@ -81,28 +119,45 @@ impl PageView {
     }
 }
 
-/// The diffs of `parts`, wrapped so a long line never widens the page.
-fn prepare(parts: &[Part], at: &str, diffs: &mut HashMap<String, DiffState>) {
+/// Calls `each` with every part and its place, through folds and timelines.
+fn walk<'a>(parts: &'a [Part], at: &str, each: &mut impl FnMut(&'a Part, &str)) {
     for (i, part) in parts.iter().enumerate() {
         let at = format!("{at}.{i}");
+        each(part, &at);
         match part {
-            Part::Diff { path, old, new, .. } => {
-                let path = path.clone().unwrap_or_else(|| "text".into());
-                let mut state = DiffState::new(vec![FileDiff::from_texts(path, old, new)]);
-                state.set_wrap(true);
-                diffs.insert(at, state);
-            }
-            Part::Fold { parts, .. } => prepare(parts, &at, diffs),
+            Part::Fold { parts, .. } => walk(parts, &at, each),
             Part::Timeline {
                 items: Some(items), ..
             } => {
                 for (j, event) in items.iter().enumerate() {
-                    prepare(&event.parts, &format!("{at}.{j}"), diffs);
+                    walk(&event.parts, &format!("{at}.{j}"), each);
                 }
             }
             _ => (),
         }
     }
+}
+
+/// Each diff part's rows, wrapped so a long line never widens the page, and a state for each
+/// table that has none yet.
+fn prepare(
+    parts: &[Part],
+    at: &str,
+    diffs: &mut HashMap<String, DiffState>,
+    tables: &mut HashMap<String, table::TableUi>,
+) {
+    walk(parts, at, &mut |part, at| match part {
+        Part::Diff { path, old, new, .. } => {
+            let path = path.clone().unwrap_or_else(|| "text".into());
+            let mut state = DiffState::new(vec![FileDiff::from_texts(path, old, new)]);
+            state.set_wrap(true);
+            diffs.insert(at.to_owned(), state);
+        }
+        Part::Table { .. } => {
+            tables.entry(at.to_owned()).or_default();
+        }
+        _ => (),
+    });
 }
 
 impl<S: 'static> Draw<'_, S> {
@@ -117,6 +172,27 @@ impl<S: 'static> Draw<'_, S> {
     fn part(&self, part: &Part, at: String) -> El {
         let k = self.k;
         let el = match part {
+            Part::Empty { title, text } => {
+                let label = match text {
+                    Some(text) => format!("{title}. {text}"),
+                    None => title.clone(),
+                };
+                let mut body = col()
+                    .w_full()
+                    .min_w(0.0)
+                    .items_center()
+                    .gap(4.0)
+                    .label(label)
+                    .child(
+                        wrapped(title.clone())
+                            .font(k.ty.ui_medium)
+                            .color(k.c.text_weak),
+                    );
+                if let Some(text) = text {
+                    body = body.child(weak(text, k));
+                }
+                body
+            }
             Part::Heading { text: t } => wrapped(t.clone())
                 .font(k.ty.ui_medium)
                 .color(k.c.text_base)
@@ -233,10 +309,12 @@ impl<S: 'static> Draw<'_, S> {
                     list
                 }
             },
-            Part::Table { error, .. } => {
-                failed(error.as_deref().unwrap_or("Tables aren't drawn yet"), k)
-            }
-            Part::Graph { .. } => failed("Diagrams aren't drawn yet", k),
+            Part::Table { error, rows, .. } => match (rows, error) {
+                (_, Some(error)) => failed(error, k),
+                (None, None) => unfilled(k),
+                (Some(_), None) => self.table(part, &at),
+            },
+            Part::Graph { nodes, edges, .. } => self.graph(nodes, edges, &at),
         };
         col().key(at).w_full().min_w(0.0).child(el)
     }

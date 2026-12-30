@@ -11,12 +11,29 @@ fn park(store: &Store, id: TicketId, reason: &str, seen: &str) -> EventRow {
 }
 
 #[test]
-fn pr_observations_leave_the_last_park_answerable() {
+fn annotations_leave_the_last_park_answerable() {
     let (store, _) = store();
     let id = ticket(&store, "parked PR", &[]).id;
     park(&store, id, "head_moved", "head changed");
-    for name in ["pr.observed_closed", "pr.observed_open"] {
-        store.append_event(id, name, &json!({"pr": 1})).unwrap();
+    for (name, payload) in [
+        ("pr.observed_closed", json!({"pr": 1})),
+        ("pr.observed_open", json!({"pr": 1})),
+        (
+            crate::store::CHECK_MACHINE_RESERVED,
+            json!({
+                "key": "check-job", "machine": "check-machine", "max_seconds": 3600,
+                "hourly_dollars": 1.0, "dollars": 1.0
+            }),
+        ),
+        (
+            crate::store::CHECK_MACHINE_USAGE,
+            json!({
+                "key": "check-job", "machine": "check-machine", "seconds": 1800,
+                "dollars": 0.5, "result": "stopped"
+            }),
+        ),
+    ] {
+        store.append_event(id, name, &payload).unwrap();
         let events = store.events(id).unwrap();
         assert_eq!(last_record(&events).unwrap().name, "parked", "{name}");
     }
