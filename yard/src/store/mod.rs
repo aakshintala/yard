@@ -105,6 +105,7 @@ pub(crate) mod major;
 mod marks;
 mod merge_holds;
 mod migrate;
+pub(crate) mod render;
 
 #[cfg(test)]
 use migrate::back_up_before_folding;
