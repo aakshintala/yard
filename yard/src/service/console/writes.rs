@@ -1387,7 +1387,9 @@ pub(super) fn send_reply(
         };
         let write = || {
             store.with_pick(pick.model.clone(), pick.effort.clone(), || {
-                store.new_post_files(&new, tags, files, OWNER, seen)
+                store.with_quote(quote, || {
+                    store.new_post_files(&new, tags, files, OWNER, seen)
+                })
             })
         };
         let post = match &typed {
@@ -1409,9 +1411,6 @@ pub(super) fn send_reply(
             }
             error => error.into(),
         })?;
-        if let Some(quoted) = quote {
-            store.quote_post(&post, quoted)?;
-        }
         pick.set(store, post.id)?;
         let Some(typed) = typed else {
             return Ok((post, None));

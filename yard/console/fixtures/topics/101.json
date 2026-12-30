@@ -144,6 +144,12 @@
     "surveyor"
   ],
   "replies": 1,
+  "reply_goes_to": {
+    "lead": [
+      "surveyor"
+    ],
+    "waiting": []
+  },
   "resolution": "Fine, plan first.",
   "root_edited": false,
   "root_files": [],

@@ -206,8 +206,11 @@ fn a_post_starts_each_subscribed_role_but_its_writer_under_its_budget() {
             PostActivation::Starts("switchyard".into())
         ]
     );
-    // The owner's reply starts every subscribed role, flywheel too.
-    let owners = store.new_post(&reply(OWNER, root)).unwrap();
+    // The owner's reply starts the roles it tags, flywheel too (t-3019).
+    let everyone = names(&["flywheel", "surveyor", "switchyard"]);
+    let owners = store
+        .new_post_tagged(&reply(OWNER, root), &everyone)
+        .unwrap();
     assert_eq!(
         starts(&store, &owners),
         [

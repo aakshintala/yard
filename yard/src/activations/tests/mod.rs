@@ -109,8 +109,12 @@ impl Harness {
             body: "hello".to_string(),
         };
         // A role's reply starts the role only when it concerns it (t-1465):
-        // another role's names it here.
+        // another role's names it here. The owner's reply tags who it is to
+        // (t-3019).
         let tags: Vec<String> = match reply_to {
+            Some(_) if sender == "owner" && !["", "owner", "yardd", "all"].contains(&to) => {
+                vec![to.to_string()]
+            }
             Some(_) if ![ROLE, "owner", "yardd"].contains(&sender) => vec![ROLE.to_string()],
             _ => Vec::new(),
         };

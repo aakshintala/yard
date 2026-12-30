@@ -181,8 +181,8 @@ fn the_unstarted_list_keeps_its_cap_and_counts_the_rest() {
 fn a_run_on_the_thread_itself_shows_the_post_and_counts_it() {
     let h = harness("");
     let root = fyi(&h, None, "In the thread");
-    // The owner's reply starts the thread's subscribers.
-    h.post("owner", "", PostKind::Post, Some(root));
+    // The owner's reply tags the role.
+    h.post("owner", ROLE, PostKind::Post, Some(root));
     h.jobs.hold(true);
     let [_] = h.tick().try_into().unwrap();
     let brief = h.jobs.started().last().unwrap().brief.clone();

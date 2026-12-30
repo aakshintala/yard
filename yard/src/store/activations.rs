@@ -29,6 +29,8 @@ pub use end::{DECLARED_WHY_MAX, Declare, Declared, EndReason, Ended, Exit};
 mod wake;
 pub use wake::{Activating, WAKE_ON_FORMS, WakeOn};
 #[cfg(test)]
+mod reply_tests;
+#[cfg(test)]
 mod tests;
 
 /// The start of every token-cap card's key.
