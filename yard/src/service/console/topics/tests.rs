@@ -168,7 +168,7 @@ fn working_for_a_role_wins_over_its_queued_job() {
 }
 
 #[test]
-fn queued_activity_is_carried_by_recent_and_search_rows() {
+fn queued_activity_is_carried_by_thread_list_rows() {
     let (store, _) = store();
     let root = post(&store, OWNER, "flywheel", None, &[]).id;
     let recent = recent::recent(&store, &ROLES, None).unwrap();
@@ -187,6 +187,59 @@ fn queued_activity_is_carried_by_recent_and_search_rows() {
         .find(|row| row["id"] == root)
         .unwrap();
     assert_eq!(row["activity"], json!([entry("flywheel", "queued", 1_000)]));
+
+    let find = |page: &Value, field: &str, id: i64| {
+        page[field]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == id)
+            .unwrap_or_else(|| panic!("missing thread {id} in {field}: {page}"))["activity"]
+            .clone()
+    };
+    let expected = json!([entry("flywheel", "queued", 1_000)]);
+    let page = list(&store, &ROLES, &Query::parse("").unwrap()).unwrap();
+    assert_eq!(find(&page, "topics", root), expected, "topics");
+    let page = direct(&store, &ROLES, "flywheel", None).unwrap().unwrap();
+    assert_eq!(find(&page, "topics", root), expected, "Direct topic");
+    assert_eq!(page["activity"], expected, "Direct activity");
+
+    // A question to the owner is still unanswered while a thread-started job is queued.
+    let question = store
+        .new_post(&NewPost {
+            sender: "flywheel".into(),
+            addressee: Some(OWNER.into()),
+            kind: PostKind::Question,
+            ticket: None,
+            reply_to: None,
+            body: "Please answer.".into(),
+        })
+        .unwrap()
+        .id;
+    store
+        .start_activation(
+            "flywheel",
+            Subject::parse(&format!("post:{question}")).unwrap(),
+            "owner",
+        )
+        .unwrap();
+    let needs = needs_you(&store).unwrap();
+    assert_eq!(find(&needs, "topics", question), expected, "Needs you");
+    let inbox = inbox::inbox(&store, &ROLES).unwrap();
+    assert_eq!(find(&inbox, "needs", question), expected, "Inbox needs");
+
+    // A reply makes the owner's other thread unread without ending its queued job.
+    post(&store, "flywheel", "all", Some(root), &[]);
+    let inbox = inbox::inbox(&store, &ROLES).unwrap();
+    assert_eq!(find(&inbox, "unread", root), expected, "Inbox unread");
+
+    let between = post(&store, "flywheel", "switchyard", None, &[]).id;
+    let page = list(&store, &ROLES, &Query::parse("between=roles").unwrap()).unwrap();
+    assert_eq!(
+        find(&page, "topics", between),
+        json!([entry("switchyard", "queued", 1_000)]),
+        "between roles"
+    );
 }
 
 #[test]
