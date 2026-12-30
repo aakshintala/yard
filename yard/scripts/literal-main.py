@@ -1,36 +1,36 @@
 #!/usr/bin/env python3
 """Reject literal base branches in this checkout's production Rust source.
 
-The scan covers yard/src and yard/values/src. Each exception names a file under
-yard/src and a line fragment and explains why it is not a repository's base
+The scan covers yard/src and yard/values/src. Each exception names a file by
+its repo path and a line fragment and explains why it is not a repository's base
 branch. New occurrences must read the configured branch or be added here with
 a reason. This preserves the old base_branch test's scan.
 """
-
-SCANNED = ("yard/src", "yard/values/src")
 
 import os
 import sys
 from pathlib import Path
 
+SCANNED = ("yard/src", "yard/values/src")
+
 ALLOWED = (
-    ("ports/git/live/plumbing.rs", 'main: "main".to_string()', "adapter default"),
-    ("cli/live.rs", 'base_branch: "main".to_string()', "default without a repo"),
-    ("worker/config.rs", 'base_branch: "main".to_string()', "order supplies branch"),
-    ("service/workers.rs", 'base_branch: "main".to_string()', "unread on removal"),
-    ("conductor/drive/steps.rs", 'start.payload["main"]', "event payload key"),
-    ("store/search.rs", '*db != "main"', "SQLite database"),
-    ("store/work.rs", 'context.database_name == Some("main")', "SQLite database"),
-    ("store/work.rs", 'c"main",', "SQLite database"),
-    ("store/tickets.rs", 'HOLD_MAIN: &str = "main"', "hold kind"),
-    ("store/conditions.rs", '"main" |', "condition kind"),
-    ("store/conditions.rs", '"main" =>', "condition kind"),
-    ("store/factory.rs", '["github", "main", "release"', "condition kind"),
-    ("config/routes.rs", '("main", &self.main)', "config key"),
-    ("config/routes.rs", '"main" => return Some(of_repo(&self.main,', "config key"),
-    ("service/console/activity.rs", 'yardd(change.at, "main"', "activity label"),
-    ("service/console/activity.rs", '(HOLD_PASSED, "main", false)', "activity label"),
-    ("store/commitments/trigger.rs", '(Some("main"), (Some("green")', "trigger word"),
+    ("yard/src/ports/git/live/plumbing.rs", 'main: "main".to_string()', "adapter default"),
+    ("yard/src/cli/live.rs", 'base_branch: "main".to_string()', "default without a repo"),
+    ("yard/src/worker/config.rs", 'base_branch: "main".to_string()', "order supplies branch"),
+    ("yard/src/service/workers.rs", 'base_branch: "main".to_string()', "unread on removal"),
+    ("yard/src/conductor/drive/steps.rs", 'start.payload["main"]', "event payload key"),
+    ("yard/src/store/search.rs", '*db != "main"', "SQLite database"),
+    ("yard/src/store/work.rs", 'context.database_name == Some("main")', "SQLite database"),
+    ("yard/src/store/work.rs", 'c"main",', "SQLite database"),
+    ("yard/src/store/tickets.rs", 'HOLD_MAIN: &str = "main"', "hold kind"),
+    ("yard/src/store/conditions.rs", '"main" |', "condition kind"),
+    ("yard/src/store/conditions.rs", '"main" =>', "condition kind"),
+    ("yard/src/store/factory.rs", '["github", "main", "release"', "condition kind"),
+    ("yard/values/src/values/routing.rs", '("main", &self.main)', "config key"),
+    ("yard/values/src/values/routing.rs", '"main" => return Some(of_repo(&self.main,', "config key"),
+    ("yard/src/service/console/activity.rs", 'yardd(change.at, "main"', "activity label"),
+    ("yard/src/service/console/activity.rs", '(HOLD_PASSED, "main", false)', "activity label"),
+    ("yard/src/store/commitments/trigger.rs", '(Some("main"), (Some("green")', "trigger word"),
 )
 
 
@@ -54,7 +54,7 @@ def scan(src, shown):
                 code = line.split("//", 1)[0]
                 if '"main"' not in code or relative == "base_branch.rs":
                     continue
-                if not any(f"yard/src/{file}" == real and text in code for file, text, _ in ALLOWED):
+                if not any(file == real and text in code for file, text, _ in ALLOWED):
                     found.append(f"{real}:{index + 1}: {line.strip()}")
     return found
 
