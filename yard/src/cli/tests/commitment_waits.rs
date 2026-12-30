@@ -1,7 +1,7 @@
 //! `main:` waits at add time, and `--no-event` on timed reminders.
 
 use super::*;
-use crate::ports::github::{CommitCi, WorkflowRun};
+use crate::ports::github::{CommitCi, Release, WorkflowRun};
 use crate::types::CommitSha;
 
 fn add(world: &World, when: &str, more: &[&str]) -> Result<Output, CliError> {
@@ -119,6 +119,64 @@ fn a_wait_on_a_run_is_refused_once_it_ended_or_cannot_be_read_and_never_holds_a_
     assert!(
         error.contains("only a commitment waits for a run"),
         "{error}"
+    );
+}
+
+#[test]
+fn a_wait_on_a_release_is_refused_when_it_could_never_fire_or_already_has() {
+    let world = World::new("release-add");
+    let ticket = crate::store::testing::ticket(&world.store, "one", &[]).id;
+    let trigger = format!("release:{ticket}");
+    let refused = |when: &str, why: &str| {
+        let error = add(&world, when, &[]).unwrap_err().to_string();
+        assert!(error.contains(why), "{error}");
+    };
+    refused("release:t-99", "t-99");
+    refused(&trigger, "example/widgets has no releases");
+    refused(&format!("{trigger}:beta"), "release:<ticket>:nightly");
+
+    let release = |tag: &str, prerelease: bool| Release {
+        tag: tag.to_string(),
+        sha: tag.to_string(),
+        prerelease,
+        published_at: None,
+    };
+    world.code_host.put_release(release("v1-rc", true), &["m1"]);
+    add(&world, &trigger, &[]).unwrap();
+    world
+        .store
+        .append_event(ticket, "merge.done", &serde_json::json!({"commit": "m1"}))
+        .unwrap();
+    // Only a form that counts pre-releases finds it released.
+    add(&world, &trigger, &[]).unwrap();
+    for form in [":prerelease", ":nightly"] {
+        refused(
+            &format!("{trigger}{form}"),
+            "is already in the release v1-rc",
+        );
+    }
+    world.code_host.fail_workflow_reads(true);
+    refused(&trigger, "can't be read");
+    assert_eq!(open(&world), 2);
+
+    let hold = world
+        .yard(&[
+            "ticket",
+            "hold",
+            "t-1",
+            "--merge-only",
+            "--why",
+            "shipping",
+            "--until",
+            &trigger,
+            "--by",
+            "surveyor",
+        ])
+        .unwrap_err()
+        .to_string();
+    assert!(
+        hold.contains("only a commitment waits for a release"),
+        "{hold}"
     );
 }
 

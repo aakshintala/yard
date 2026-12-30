@@ -269,6 +269,7 @@ Trigger forms. Each names something `yardd` already records.
 | `main:<owner>/<name>:green:<sha>` | main passing at that commit or a later one on that repo (main passing at a commit, below) |
 | `run:<owner>/<name>:<run id>:ended` | The end of that workflow run (a workflow run ending, below) |
 | `host:<name>:free` | The dispatcher's first tick that finds a lane or build slot free on that host, connected |
+| `release:<ticket>`, `release:<ticket>:prerelease`, `release:<ticket>:nightly` | The first published release of the ticket's repo that contains its merge (below) |
 | `deploy:done` | The start of a `yardd` run on another version than the last run's: a restart onto a new build |
 | `at:<YYYY-MM-DDTHH:MM>`, `at:<YYYY-MM-DDTHH:MMZ>` | That time, on the dispatcher's tick. Without `Z` it is read in the owner's time zone (`[console] time_zone`), with `Z` in UTC; either way it is stored as `at:…Z` and printed in the zone (contracts.md, Printed times). A time skipped when the clocks go forward is refused; one that occurs twice means the first. For a real deadline only, with `--no-event` (below) |
 | `in:<n>m`, `in:<n>h`, `in:<n>d` | Stored as `at:` at add time |
@@ -336,6 +337,22 @@ With no head pushed yet the add is accepted, and waits for the first one; it is 
 #### Main passing at a commit
 
 `main:<owner>/<name>:green:<sha>` wakes a role once main has passed at `<sha>` or a later commit of main (t-1581). `<sha>` is 7 to 40 lowercase hex digits. A commit passes when every push run listed on it has finished and each of the repo's `main_checks` (its `required_checks` when that is empty; repos.md section 4) is there and passed. A check that is missing leaves the commit not passed, since its workflow may not have started, so a repo that names a check which never runs on main never passes for this trigger. With both lists empty there is no name to look for, and the checks listed decide. A failed run does not count, so a wait stays open through it and fires on the next pass. On its PR refresh the dispatcher reads main back to `<sha>`, however far main has moved, so a pass while `yardd` was down is still found, and the `due` post's event line says "main passed at <sha>". `yard park --until` and `wake_on` do not take this trigger; a merge hold's `--until` takes it (move.md, Merge holds).
+
+#### A release containing a ticket
+
+`release:<ticket>` wakes a role once, on the first published release of the ticket's repo that contains the ticket's merge (t-2892, P-19977), so a role does not set a timed reminder to look. A release contains a ticket when the release tag's commit has the merge commit as an ancestor, as GitHub's compare of the two says. Which releases count is part of the trigger:
+
+- `release:<ticket>`: full releases only;
+- `release:<ticket>:prerelease`: full releases and pre-releases that are not nightly;
+- `release:<ticket>:nightly`: every published release, nightlies and pre-releases included.
+
+A release is a nightly when its tag contains "nightly", in any case, whether or not GitHub marks it a pre-release. Drafts never count.
+
+A ticket not yet merged is accepted, and nothing is read until it merges. From then on the dispatcher reads the releases on its PR refresh, and no model runs before the fire. Releases are tried in the order they were published, every one of them, however old and however many. `yardd` keeps the commit each tag pointed at when it was found not to contain the merge (table `release_compared`), so a later read compares only new releases and moved tags. The `due` post's event line is "release <tag> of <owner>/<name> contains <ticket>".
+
+A ticket closed without a merge fires the commitment on the next read, saying no release will contain it; this includes one already closed at `add`. A read that fails is tried again on the next refresh, and after 3 failures in a row the role gets one `due` post saying why; the commitment stays open. A rate limit is a failed read like any other.
+
+`add` is refused for an unknown ticket, a repo with no releases, releases that cannot be read, and a ticket already in a release that counts, naming its tag. `yard park --until`, a merge hold's `--until` and `wake_on` do not take this trigger. yardd reads releases with the GitHub access it already has.
 
 #### A workflow run ending
 

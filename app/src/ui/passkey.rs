@@ -64,7 +64,8 @@ fn landed(screen: &mut Screen, answer: Result<String, WriteError>) {
 }
 
 pub(crate) fn view(p: &Passkey, k: &Kit, back: bool, device: &Device) -> El {
-    let label = TextInput::new(&p.label).selection_color(crate::ui::theme::selection(k))
+    let label = TextInput::new(&p.label)
+        .selection_color(crate::ui::theme::selection(k))
         .label("Name")
         .width(None)
         .read_only(p.busy)
@@ -75,36 +76,33 @@ pub(crate) fn view(p: &Passkey, k: &Kit, back: bool, device: &Device) -> El {
         })
         .build(k)
         .key("passkey-label");
-    let mut body = col()
-        .w_full()
-        .px(16.0)
-        .pt(8.0)
-        .gap(8.0)
-        .child(label)
-        .child(
-            row()
-                .gap(8.0)
-                .child(
-                    Button::new("Rename")
-                        .variant(ButtonVariant::Contrast)
-                        .disabled(p.busy)
-                        .on_press(rename)
-                        .build(k)
-                        .key("passkey-rename"),
-                )
-                .child(
-                    Button::new("Remove")
-                        .variant(ButtonVariant::Danger)
-                        .disabled(p.busy || p.only)
-                        .on_press(remove)
-                        .build(k)
-                        .key("passkey-remove"),
-                ),
-        );
+    let mut body = col().w_full().px(16.0).pt(8.0).gap(8.0).child(label).child(
+        row()
+            .gap(8.0)
+            .child(
+                Button::new("Rename")
+                    .variant(ButtonVariant::Contrast)
+                    .disabled(p.busy)
+                    .on_press(rename)
+                    .build(k)
+                    .key("passkey-rename"),
+            )
+            .child(
+                Button::new("Remove")
+                    .variant(ButtonVariant::Danger)
+                    .disabled(p.busy || p.only)
+                    .on_press(remove)
+                    .build(k)
+                    .key("passkey-remove"),
+            ),
+    );
     if p.only {
         body = body.child(note("Your only passkey cannot be removed", k));
     } else {
-        body = body.child(note("Other devices may need Yard opened once to get notifications again.", k));
+        body = body.child(note(
+            "Other devices may need Yard opened once to get notifications again.",
+            k,
+        ));
     }
     let mut out = col()
         .key("passkey")
@@ -113,7 +111,11 @@ pub(crate) fn view(p: &Passkey, k: &Kit, back: bool, device: &Device) -> El {
         .child(settings::head("Passkey", back, k))
         .child(super::settings::column(body, k, device));
     if let Some(l) = &p.line {
-        out = out.child(super::settings::column(note(l.clone(), k).w_full().key("passkey-line"), k, device));
+        out = out.child(super::settings::column(
+            note(l.clone(), k).w_full().key("passkey-line"),
+            k,
+            device,
+        ));
     }
     out
 }

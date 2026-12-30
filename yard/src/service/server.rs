@@ -767,6 +767,11 @@ impl Server {
                 crate::conductor::check_run_ended_add(&config, when, |repo, run| {
                     Ok::<_, CliError>(self.lanes.workflow_run(repo, run)?)
                 })?;
+                crate::conductor::check_release_add::<_, CliError>(
+                    &store,
+                    when,
+                    &crate::service::LaneReleases(&*self.lanes),
+                )?;
             }
         }
         match &request.command {

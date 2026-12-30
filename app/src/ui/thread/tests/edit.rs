@@ -166,27 +166,49 @@ fn save_writes_the_new_text_at_the_revision_read_and_puts_the_draft_back() {
         frames(&mut rt);
         assert!(has(&rt, "chip-0"), "{size:?}");
         choose_edit(&mut rt, size, "acts-12");
-        assert!(has(&rt, "editing") && has(&rt, "editing-cancel"), "{size:?}");
+        assert!(
+            has(&rt, "editing") && has(&rt, "editing-cancel"),
+            "{size:?}"
+        );
         assert!(says(&rt, "Editing your post"), "{size:?}");
         assert_eq!(draft_text(&mut rt), "The second wording", "{size:?}");
         assert!(!can_save(&mut rt), "the text is unchanged");
-        assert!(!has(&rt, "chip-0"), "the draft's file is set aside: {size:?}");
-        assert!(!plus_offers_files(&mut rt, size), "an edit changes text only: {size:?}");
+        assert!(
+            !has(&rt, "chip-0"),
+            "the draft's file is set aside: {size:?}"
+        );
+        assert!(
+            !plus_offers_files(&mut rt, size),
+            "an edit changes text only: {size:?}"
+        );
         paste_image(&mut rt);
         drop_file(&mut rt);
-        assert!(!has(&rt, "chip-0"), "nothing is pasted or dropped in: {size:?}");
+        assert!(
+            !has(&rt, "chip-0"),
+            "nothing is pasted or dropped in: {size:?}"
+        );
         retype(&mut rt, "  ");
-        assert!(!can_save(&mut rt), "a post without files is not saved blank");
+        assert!(
+            !can_save(&mut rt),
+            "a post without files is not saved blank"
+        );
         retype(&mut rt, "A third wording");
         assert!(can_save(&mut rt));
         crate::ui_tests::tap(&mut rt, "send");
         until(&mut rt, ended);
-        assert_eq!(saves(&fake), [json!({"at": 2, "text": "A third wording"})], "{size:?}");
+        assert_eq!(
+            saves(&fake),
+            [json!({"at": 2, "text": "A third wording"})],
+            "{size:?}"
+        );
         assert!(writes(&fake, 10, "reply").is_empty(), "an edit is no reply");
         assert_eq!(draft_text(&mut rt), "Half a reply", "{size:?}");
         frames(&mut rt);
         assert!(!has(&rt, "editing"), "{size:?}");
-        assert!(has(&rt, "chip-0") && !has(&rt, "chip-1"), "the draft's file is back: {size:?}");
+        assert!(
+            has(&rt, "chip-0") && !has(&rt, "chip-1"),
+            "the draft's file is back: {size:?}"
+        );
         drop_file(&mut rt);
         assert!(has(&rt, "chip-1"), "a drop attaches again: {size:?}");
         assert!(plus_offers_files(&mut rt, size), "{size:?}");
@@ -207,7 +229,11 @@ fn cancel_and_escape_put_the_draft_back_and_write_nothing() {
         assert_eq!(draft_text(&mut rt), "Half a reply", "{size:?}");
         if size == MAC {
             choose_edit(&mut rt, size, "acts-12");
-            assert_eq!(draft_text(&mut rt), "The second wording", "the edit was forgotten");
+            assert_eq!(
+                draft_text(&mut rt),
+                "The second wording",
+                "the edit was forgotten"
+            );
             press(&mut rt, Key::Escape);
             frames(&mut rt);
             assert!(!editing(&mut rt), "Escape cancels");
@@ -229,7 +255,11 @@ fn an_unfinished_edit_holds_the_box_against_another_edit_and_a_quote() {
         choose_edit(&mut rt, size, "acts-12");
         retype(&mut rt, "Half changed");
         choose_edit(&mut rt, size, "acts-10");
-        assert!(says(&rt, "Finish or cancel your edit first"), "{size:?}: {:?}", texts(&rt));
+        assert!(
+            says(&rt, "Finish or cancel your edit first"),
+            "{size:?}: {:?}",
+            texts(&rt)
+        );
         assert_eq!(draft_text(&mut rt), "Half changed", "{size:?}");
         rt.update(quote_last);
         frames(&mut rt);
@@ -272,7 +302,11 @@ fn an_unfinished_edit_and_the_draft_it_set_aside_are_kept_across_a_relaunch() {
         assert_eq!(draft_text(&mut rt), "Half changed", "{size:?}");
         crate::ui_tests::tap(&mut rt, "send");
         until(&mut rt, ended);
-        assert_eq!(saves(&fake), [json!({"at": 2, "text": "Half changed"})], "{size:?}");
+        assert_eq!(
+            saves(&fake),
+            [json!({"at": 2, "text": "Half changed"})],
+            "{size:?}"
+        );
         assert_eq!(draft_text(&mut rt), "Half a reply", "{size:?}");
         std::fs::remove_dir_all(&dir).ok();
     }
@@ -330,10 +364,15 @@ fn the_quote_of_the_draft_set_aside_is_kept_across_leaving_and_a_relaunch() {
             until(&mut rt, ended);
             frames(&mut rt);
             assert_eq!(draft_text(&mut rt), "Half a reply", "{size:?}");
-            assert!(has(&rt, "quoting"), "{size:?}: the box shows what it answers");
+            assert!(
+                has(&rt, "quoting"),
+                "{size:?}: the box shows what it answers"
+            );
             fake.answer_writes(200, r#"{"ok":true}"#);
             crate::ui_tests::tap(&mut rt, "send");
-            until(&mut rt, |st| shown(st).is_some_and(|t| !t.sending && t.draft.text.is_empty()));
+            until(&mut rt, |st| {
+                shown(st).is_some_and(|t| !t.sending && t.draft.text.is_empty())
+            });
             assert_eq!(writes(&fake, 10, "reply")[0]["reply_to"], 11, "{size:?}");
             // The quote went with the reply: the next visit answers no post.
             drop(rt);
@@ -384,7 +423,9 @@ fn a_reply_taken_while_an_edit_is_open_takes_its_quote_with_it() {
     choose_edit(&mut rt, PHONE, "acts-12");
     assert!(editing(&mut rt) && read(&mut rt, |st| shown(st).unwrap().sending));
     fake.release_writes();
-    until(&mut rt, |st| shown(st).is_some_and(|t| !t.sending && t.idle()));
+    until(&mut rt, |st| {
+        shown(st).is_some_and(|t| !t.sending && t.idle())
+    });
     assert_eq!(writes(&fake, 10, "reply")[0]["reply_to"], 11);
     rt.update(|st, _| crate::ui::back(st));
     frames(&mut rt);
@@ -409,8 +450,14 @@ fn a_post_changed_since_it_was_opened_shows_the_current_text_and_waits_for_a_sec
         retype(&mut rt, "Mine");
         crate::ui_tests::tap(&mut rt, "send");
         problem_shown(&mut rt);
-        assert!(says(&rt, "This post changed since you opened it"), "{size:?}");
-        assert!(has(&rt, "edit-current") && says(&rt, "Changed elsewhere"), "{size:?}");
+        assert!(
+            says(&rt, "This post changed since you opened it"),
+            "{size:?}"
+        );
+        assert!(
+            has(&rt, "edit-current") && says(&rt, "Changed elsewhere"),
+            "{size:?}"
+        );
         assert_eq!(draft_text(&mut rt), "Mine", "{size:?}");
         for _ in 0..60 {
             rt.frame(1.0 / 60.0);
@@ -420,14 +467,22 @@ fn a_post_changed_since_it_was_opened_shows_the_current_text_and_waits_for_a_sec
         fake.answer_writes(200, r#"{"ok":true,"post":12,"revision":6,"edited":true}"#);
         crate::ui_tests::tap(&mut rt, "send");
         until(&mut rt, ended);
-        assert_eq!(saves(&fake)[1], json!({"at": 5, "text": "Mine"}), "{size:?}");
+        assert_eq!(
+            saves(&fake)[1],
+            json!({"at": 5, "text": "Mine"}),
+            "{size:?}"
+        );
     }
 }
 
 #[test]
 fn a_refused_edit_keeps_the_typed_text_and_says_why() {
     let refusals = [
-        (403, "protected", "this post is protected and cannot be edited"),
+        (
+            403,
+            "protected",
+            "this post is protected and cannot be edited",
+        ),
         (403, "author", "only the author edits a post"),
         (413, "size", "the post is too long"),
     ];
@@ -441,7 +496,11 @@ fn a_refused_edit_keeps_the_typed_text_and_says_why() {
             retype(&mut rt, "Mine");
             crate::ui_tests::tap(&mut rt, "send");
             problem_shown(&mut rt);
-            assert!(says(&rt, &format!("Not saved: {why}")), "{size:?}: {:?}", texts(&rt));
+            assert!(
+                says(&rt, &format!("Not saved: {why}")),
+                "{size:?}: {:?}",
+                texts(&rt)
+            );
             assert!(editing(&mut rt) && can_save(&mut rt), "{size:?}");
             assert_eq!(draft_text(&mut rt), "Mine", "{size:?}");
         }
@@ -475,7 +534,11 @@ fn a_save_with_no_reply_is_read_back_before_it_is_offered_again() {
         retype(&mut rt, "Mine");
         crate::ui_tests::tap(&mut rt, "send");
         problem_shown(&mut rt);
-        assert!(says(&rt, "Not saved: Yard did not answer"), "{size:?}: {:?}", texts(&rt));
+        assert!(
+            says(&rt, "Not saved: Yard did not answer"),
+            "{size:?}: {:?}",
+            texts(&rt)
+        );
         assert!(can_save(&mut rt), "{size:?}");
         assert_eq!(draft_text(&mut rt), "Mine", "{size:?}");
         fake.answer_writes(200, r#"{"ok":true,"post":12,"revision":3,"edited":true}"#);
@@ -538,7 +601,9 @@ fn a_decision_an_answer_a_card_and_an_event_are_not_editable() {
     assert!(!editable(|p| p["kind"] = "answer".into()));
     assert!(!editable(|p| p["kind"] = "event".into()));
     assert!(!editable(|p| p["card"] = json!({"v": 1})));
-    assert!(!editable(|p| p["card_answer"] = json!({"source": "send", "values": {}})));
+    assert!(!editable(
+        |p| p["card_answer"] = json!({"source": "send", "values": {}})
+    ));
     assert!(!editable(|p| p["text"] = "RATIFIED yes".into()));
 }
 
@@ -585,11 +650,20 @@ fn the_edited_mark_opens_the_history_newest_first_and_a_failed_read_can_be_retri
         // Newest first: the text now, then each earlier one. The list's copy of the text now is
         // the last on the screen, over the thread's own.
         let shown = texts(&rt);
-        let at = |w: &str| shown.iter().rposition(|t| t == w).unwrap_or_else(|| {
-            panic!("{size:?}: no {w:?} in {shown:?}")
-        });
-        assert!(at("The second wording") < at("The second wordng"), "{size:?}: {shown:?}");
-        assert!(at("The second wordng") < at("The frist wording"), "{size:?}: {shown:?}");
+        let at = |w: &str| {
+            shown
+                .iter()
+                .rposition(|t| t == w)
+                .unwrap_or_else(|| panic!("{size:?}: no {w:?} in {shown:?}"))
+        };
+        assert!(
+            at("The second wording") < at("The second wordng"),
+            "{size:?}: {shown:?}"
+        );
+        assert!(
+            at("The second wordng") < at("The frist wording"),
+            "{size:?}: {shown:?}"
+        );
         crate::ui_tests::compare(&mut rt, &format!("thread-history-{}", size.0));
     }
 }
@@ -640,34 +714,56 @@ fn edit_on_a_channel_entry_opens_its_thread_with_the_box_in_the_edit() {
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
         frames(&mut rt);
-        assert!(has(&rt, "edited-75"), "{size:?}: the entry says it was edited");
-        let head = crate::ui_tests::element(&rt, "acts-entry-80").unwrap().visible;
+        assert!(
+            has(&rt, "edited-75"),
+            "{size:?}: the entry says it was edited"
+        );
+        let head = crate::ui_tests::element(&rt, "acts-entry-80")
+            .unwrap()
+            .visible;
         let head_point = (head[0] + head[2] - 40.0, head[1] + 18.0);
         for key in ["new-replies", "mark-all-read"] {
             if let Some(e) = crate::ui_tests::element(&rt, key) {
                 let [x, y, w, h] = e.visible;
-                assert!(!(head_point.0 >= x && head_point.0 < x + w && head_point.1 >= y && head_point.1 < y + h), "{size:?} {key}: {:?}", e.visible);
+                assert!(
+                    !(head_point.0 >= x
+                        && head_point.0 < x + w
+                        && head_point.1 >= y
+                        && head_point.1 < y + h),
+                    "{size:?} {key}: {:?}",
+                    e.visible
+                );
             }
         }
         menu_at(&mut rt, size, head_point.0, head_point.1);
         assert!(has(&rt, "menu-copy"), "{size:?}: {:?}", texts(&rt));
         crate::ui_tests::press(&mut rt, rune::Key::Escape);
         frames(&mut rt);
-        let [x, y, w, h] = crate::ui_tests::element(&rt, "acts-entry-75").unwrap().visible;
+        let [x, y, w, h] = crate::ui_tests::element(&rt, "acts-entry-75")
+            .unwrap()
+            .visible;
         let bubble = crate::ui_tests::element(&rt, "replies-75").unwrap().visible;
         let point = (x + w - 40.0, bubble[1] + bubble[3] / 2.0);
-        let inside = |r: [f32; 4], (px, py): (f32, f32)| px >= r[0] && px < r[0] + r[2] && py >= r[1] && py < r[1] + r[3];
+        let inside = |r: [f32; 4], (px, py): (f32, f32)| {
+            px >= r[0] && px < r[0] + r[2] && py >= r[1] && py < r[1] + r[3]
+        };
         assert!(inside([x, y, w, h], point));
         for key in ["new-replies", "mark-all-read", "replies-75", "edited-75"] {
             if let Some(e) = crate::ui_tests::element(&rt, key) {
-                assert!(!inside(e.visible, point), "{size:?} {key} {:?} {point:?}", e.visible);
+                assert!(
+                    !inside(e.visible, point),
+                    "{size:?} {key} {:?} {point:?}",
+                    e.visible
+                );
             }
         }
         menu_at(&mut rt, size, point.0, point.1);
         assert!(has(&rt, "menu-edit"), "{size:?}: {:?}", texts(&rt));
         crate::ui_tests::tap(&mut rt, "menu-edit");
         frames(&mut rt);
-        until(&mut rt, |st| shown(st).is_some_and(|t| t.id == 75 && t.editing()));
+        until(&mut rt, |st| {
+            shown(st).is_some_and(|t| t.id == 75 && t.editing())
+        });
         assert_eq!(draft_text(&mut rt), "The root as typed", "{size:?}");
     }
 }
@@ -706,12 +802,17 @@ fn edit_on_a_direct_message_opens_its_thread_with_the_box_in_the_edit() {
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
         frames(&mut rt);
-        assert!(has(&rt, "edited-91"), "{size:?}: the message says it was edited");
+        assert!(
+            has(&rt, "edited-91"),
+            "{size:?}: the message says it was edited"
+        );
         menu(&mut rt, size, "acts-91");
         assert!(has(&rt, "menu-edit"), "{size:?}: {:?}", texts(&rt));
         crate::ui_tests::tap(&mut rt, "menu-edit");
         frames(&mut rt);
-        until(&mut rt, |st| shown(st).is_some_and(|t| t.id == 91 && t.editing()));
+        until(&mut rt, |st| {
+            shown(st).is_some_and(|t| t.id == 91 && t.editing())
+        });
         assert_eq!(draft_text(&mut rt), "The message as typed", "{size:?}");
     }
 }

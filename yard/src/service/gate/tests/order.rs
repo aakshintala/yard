@@ -48,6 +48,43 @@ fn waiting_builds_share_queue_refresh_reads() {
     );
 }
 
+/// A build the host fits but that waits behind another reads once, as it
+/// begins to ask, and nothing more on its wakes: with many waiters, reading then was most of a slot question's CPU
+/// (t-2988).
+#[test]
+fn waiters_held_behind_another_do_not_read_again_on_each_wake() {
+    let slots = Arc::new(BuildSlots::new(1));
+    slots.reserve("holder", None);
+    // An absent check keeps the freed slot, so later builds stay held.
+    assert_eq!(ask(&slots, "check", &of(2, check())), Err(HeldBack::Full));
+    slots.free_key("holder");
+    slots.set_refresh(Duration::from_secs(60));
+    let reads = AtomicUsize::new(0);
+    std::thread::scope(|scope| {
+        for n in 0..8 {
+            let (slots, reads) = (&slots, &reads);
+            scope.spawn(move || {
+                let held = slots.take_refreshing_marked(
+                    &format!("waiter-{n}"),
+                    Duration::from_millis(600),
+                    &run(),
+                    &|_| {},
+                    &mut || false,
+                    &mut |_| {
+                        reads.fetch_add(1, Ordering::SeqCst);
+                        false
+                    },
+                    &mut |_| None,
+                );
+                assert!(matches!(held, Err(HeldBack::Queued { .. })), "{held:?}");
+            });
+        }
+    });
+    // Once each, of at most the eight waiters and the absent check.
+    let reads = reads.load(Ordering::SeqCst);
+    assert!(reads <= 8 * 9, "{reads} reads");
+}
+
 /// A stalled reader must not stop everyone else's refreshes.
 #[test]
 fn another_waiter_refreshes_when_a_reader_stalls() {
@@ -285,7 +322,7 @@ fn urgent_builds_keep_first_wait_order() {
     clock.advance(Duration::from_secs(1));
     assert!(ask(&slots, "merge", &merge).is_err());
     slots.free_key("occupied");
-    assert_eq!(ask(&slots, "merge", &merge), QUEUED);
+    assert!(ask(&slots, "merge", &merge).is_err());
     assert_eq!(ask(&slots, "older", &urgent), Ok(1));
 }
 
@@ -1098,6 +1135,23 @@ fn two_waiting_tickets_take_two_free_slots_in_turn() {
     }
 }
 
+/// t-2804: a merge check that has its slot keeps its ticket's place, but no
+/// longer counts in the host's queue.
+#[test]
+fn a_granted_merge_check_is_not_in_the_waiting_queue() {
+    let (slots, _) = timed(1);
+    slots.reserve("busy", None);
+    let merge = Need {
+        first: true,
+        ..of(1, check())
+    };
+    assert!(ask(&slots, "merge", &merge).is_err());
+    assert_eq!(slots.waiting_tickets().0, [TicketId(1)].into());
+    slots.free_key("busy");
+    assert!(ask(&slots, "merge", &merge).is_ok());
+    assert_eq!(slots.waiting_tickets().0, [].into());
+}
+
 /// The gate's own path, from the pass that asks to the started job: a full
 /// job pool keeps no build slot, and a kept one has 5 minutes from the start.
 #[test]
@@ -1195,6 +1249,31 @@ fn a_waiting_fix_or_merge_check_takes_a_kept_slot() {
         assert_eq!(slots.kept(), Some((ahead, None)));
         assert_eq!(gate.keep_slot(host, &build), Some(false));
     }
+}
+
+/// Waits carried here from before the clock's zero rank by their ages, not
+/// by who asks first.
+#[test]
+fn carried_waits_older_than_the_clock_rank_by_their_ages() {
+    let (slots, _clock) = timed(1);
+    slots.reserve("holder", None);
+    let hours = |count: u64| Duration::from_secs(count * 3600);
+    let younger = Need {
+        ticket: Some(TicketId(1)),
+        ..check()
+    };
+    let older = Need {
+        ticket: Some(TicketId(2)),
+        ..check()
+    };
+    slots.carry_ticket_place(TicketId(1), hours(200_000));
+    slots.carry_ticket_place(TicketId(2), hours(400_000));
+    assert_eq!(ask(&slots, "younger", &younger), Err(HeldBack::Full));
+    assert_eq!(ask(&slots, "older", &older), Err(HeldBack::Full));
+    assert_eq!(slots.ticket_wait_age(TicketId(2)), Some(hours(400_000)));
+    slots.free_key("holder");
+    assert!(ask(&slots, "younger", &younger).is_err());
+    assert_eq!(ask(&slots, "older", &older), Ok(1));
 }
 
 /// A check that ended gives its build slot back with no pass reading it, so

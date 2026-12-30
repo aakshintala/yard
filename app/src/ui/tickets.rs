@@ -255,12 +255,7 @@ impl Tickets {
     fn join(&mut self) {
         let mut all = self.open.clone();
         let ids: HashSet<_> = self.open.iter().map(|o| &o.id).collect();
-        all.extend(
-            self.closed
-                .iter()
-                .filter(|x| !ids.contains(&x.id))
-                .cloned(),
-        );
+        all.extend(self.closed.iter().filter(|x| !ids.contains(&x.id)).cloned());
         self.read = Read::Ready(all);
     }
 
@@ -461,8 +456,7 @@ fn refresh(st: &mut State, uid: u64) {
     let asked = t.choice.generation;
     let repo = t.choice.read_for.clone();
     let from = origin.clone();
-    let work =
-        move |f: &dyn crate::client::Fetch| client::closed(f, &from, repo.as_deref(), None);
+    let work = move |f: &dyn crate::client::Fetch| client::closed(f, &from, repo.as_deref(), None);
     super::run(st, work, move |st, answer, _| {
         let page = answer.ok();
         if let Some((list, _)) = &page {
@@ -480,7 +474,10 @@ fn refreshed(st: &mut State, uid: u64, asked: u64, page: Option<(Vec<Ticket>, Op
     // A failed read keeps the pages it has.
     let Some((mut list, next)) = page else { return };
     let old_cursor = t.next_before.clone();
-    let overlaps = t.closed.iter().any(|old| list.iter().any(|new| new.id == old.id));
+    let overlaps = t
+        .closed
+        .iter()
+        .any(|old| list.iter().any(|new| new.id == old.id));
     let kept: Vec<Ticket> = std::mem::take(&mut t.closed)
         .into_iter()
         .filter(|x| !list.iter().any(|n| n.id == x.id))
@@ -800,14 +797,19 @@ fn pill(t: &Tickets, pick: Pick, k: &Kit) -> El {
     if let (Pick::State, Some(s)) = (pick, t.state) {
         body = body.child(s.mark(k).a11y_hidden());
     }
-    body = body.child(
-        text(words)
-            .font(k.ty.small_medium)
-            .color(k.c.text_base)
-            .min_w(0.0)
-            .fit(k),
-    )
-    .child(super::icons::mark(&super::icons::DOWN, super::icons::GLYPH, k.c.text_base));
+    body = body
+        .child(
+            text(words)
+                .font(k.ty.small_medium)
+                .color(k.c.text_base)
+                .min_w(0.0)
+                .fit(k),
+        )
+        .child(super::icons::mark(
+            &super::icons::DOWN,
+            super::icons::GLYPH,
+            k.c.text_base,
+        ));
     Menu::new(format!("tickets-menu-{}", pick.name()))
         .trigger(body)
         .open(t.picker == Some(pick))
@@ -1153,9 +1155,7 @@ fn groups(t: &Tickets, rows: Vec<&Ticket>, now: i64, narrow: bool, k: &Kit) -> E
                     }
                 }
             })
-            .child(
-                super::icons::fold(open, k.ty.small.size, k.c.text_muted),
-            )
+            .child(super::icons::fold(open, k.ty.small.size, k.c.text_muted))
             .child(
                 text(title.clone())
                     .font(k.ty.ui_medium)

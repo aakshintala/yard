@@ -11,10 +11,10 @@
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::time::Duration;
 
+use super::config_check::config_check;
 use crate::config::{Config, Live};
 use crate::dispatcher::apply_caps;
 use crate::ports::PortError;
@@ -51,6 +51,8 @@ pub(crate) struct Engine {
     clock: Arc<dyn Clock>,
     shared: Arc<Shared>,
     check: Check,
+    verify: Option<super::verification::Verify>,
+    verification: Option<super::verification::Task>,
     seen: Option<Seen>,
 }
 
@@ -86,6 +88,8 @@ impl Engine {
             clock,
             shared,
             check: Box::new(check),
+            verify: None,
+            verification: None,
             seen: None,
         }
     }
@@ -130,6 +134,7 @@ impl Engine {
                 apply_all(store, &config, &self.shared)?;
                 self.shared.wake.raise();
                 self.seen = None;
+                self.verification = None;
             }
             return Ok(());
         };
@@ -138,6 +143,7 @@ impl Engine {
             .as_ref()
             .is_none_or(|seen| seen.deploy != deploy.id)
         {
+            self.verification = None;
             self.seen = Some(Seen {
                 deploy: deploy.id,
                 since: self.clock.monotonic(),
@@ -355,7 +361,12 @@ impl Engine {
     /// Keep the build once every host is back on it, or undo it everywhere
     /// when one is not in time. Each host's helper is asked how its install
     /// ended on a thread of its own, so the limit holds while one works.
-    fn workers(&self, store: &Store, config: &Config, deploy: &Deploy) -> Result<(), StoreError> {
+    fn workers(
+        &mut self,
+        store: &Store,
+        config: &Config,
+        deploy: &Deploy,
+    ) -> Result<(), StoreError> {
         let Some(last) = self
             .answer_of(deploy)
             .filter(|last| last.outcome == "answering")
@@ -368,9 +379,36 @@ impl Engine {
                 Helpers::ask_install(&self.shared, config, store, &host)?;
             }
             let missing = not_back(config, &self.shared, &deploy);
-            let ending = if missing.is_empty() {
+            let expired = self.clock.now() >= back_by(&deploy);
+            let verified = if let Some(verify) = &self.verify {
+                if self.verification.is_none() {
+                    match super::verification::Task::start(
+                        &config.database,
+                        deploy.id,
+                        verify.clone(),
+                    ) {
+                        Ok(task) => self.verification = Some(task),
+                        Err(error) => {
+                            eprintln!(
+                                "yardd: {}: verification could not start: {error}",
+                                deploy.name()
+                            );
+                            store.choose_ending(deploy.id, DeployEnding::Undo)?;
+                            return Ok(());
+                        }
+                    }
+                }
+                self.verification
+                    .as_mut()
+                    .and_then(|task| task.poll(&config.database, expired))
+            } else {
+                Some(true)
+            };
+            let ending = if verified == Some(false) {
+                DeployEnding::Undo
+            } else if missing.is_empty() && verified == Some(true) {
                 DeployEnding::Keep
-            } else if self.clock.now() >= back_by(&deploy) {
+            } else if expired {
                 // The restored store has no record of this, so the log has.
                 eprintln!(
                     "yardd: {} is undone on every host: it still waited for {}",
@@ -459,8 +497,13 @@ impl Engine {
                     .join("\n")
             )
         };
+        let verification = match super::verification::read(&config.database, deploy.id) {
+            Ok(Some(result)) => format!("\n\n{}", super::verification::describe(&result)),
+            Ok(None) => String::new(),
+            Err(error) => format!("\n\nState verification report unavailable: {error}"),
+        };
         let body = format!(
-            "{} is done: every host in it runs the {} build\n\n{left_out}{warnings}\n\n\
+            "{} is done: every host in it runs the {} build\n\n{left_out}{warnings}{verification}\n\n\
              The factory was paused for {paused} minutes; the caps are back.\n\n\
              It was {}.",
             deploy.name(),
@@ -709,166 +752,6 @@ fn fetch_on(
     })
 }
 
-/// Run the build's `yard config check` on the config at `path`. Its exit
-/// code also says whether a park would go elsewhere under that config, which
-/// refuses nothing: the config is taken when the command could read it, and
-/// then it prints its result as JSON.
-fn config_check(yard: &Path, path: &Path, limit: Duration) -> Result<(), String> {
-    let mut child = Command::new(yard)
-        .args(["--json", "--config"])
-        .arg(path)
-        .args(["config", "check"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|error| format!("it did not start: {error}"))?;
-    let (out, err) = (reading(child.stdout.take()), reading(child.stderr.take()));
-    let started = std::time::Instant::now();
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => break,
-            Ok(None) if started.elapsed() < limit => std::thread::sleep(Duration::from_millis(50)),
-            other => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(match other {
-                    Err(error) => format!("it could not be waited for: {error}"),
-                    _ => format!("it did not end in {} seconds", limit.as_secs()),
-                });
-            }
-        }
-    }
-    let text = |thread: std::thread::JoinHandle<Vec<u8>>| thread.join().unwrap_or_default();
-    let (out, err) = (text(out), text(err));
-    let read = serde_json::from_slice::<serde_json::Value>(&out)
-        .is_ok_and(|said| said.get("changed").is_some());
-    if read {
-        return Ok(());
-    }
-    let err = String::from_utf8_lossy(&err).trim().to_string();
-    Err(match err.is_empty() {
-        true => "it gave no reason".to_string(),
-        false => err,
-    })
-}
-
-/// Read `from` to its end on a thread, so a full pipe never holds the child.
-fn reading(from: Option<impl std::io::Read + Send + 'static>) -> std::thread::JoinHandle<Vec<u8>> {
-    std::thread::spawn(move || {
-        let mut all = Vec::new();
-        if let Some(mut from) = from {
-            let _ = from.read_to_end(&mut all);
-        }
-        all
-    })
-}
-
 #[cfg(test)]
-mod tests {
-    use std::os::unix::fs::PermissionsExt;
-
-    use super::*;
-
-    /// A `yard` that runs `script`.
-    fn yard(dir: &Path, script: &str) -> PathBuf {
-        let path = dir.join("yard");
-        std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-        path
-    }
-
-    #[test]
-    fn workers_deadline_keeps_a_reconnected_fallback_but_undoes_a_missing_host() {
-        use crate::ports::job_runner::remote::Connection;
-        use crate::store::testing::store;
-        use crate::testing::TempDir;
-        use crate::update_helper::Helper;
-        use std::net::{TcpListener, TcpStream};
-
-        for (connected, expected) in [(true, DeployEnding::Keep), (false, DeployEnding::Undo)] {
-            let dir = TempDir::new("deploy-run", if connected { "back" } else { "missing" });
-            let mut config =
-                Config::parse(&crate::config::testing::full("yard.db"), dir.path()).unwrap();
-            let host = config.hosts.keys().next().unwrap().clone();
-            config.hosts.get_mut(&host).unwrap().worker_token = Some(PathBuf::from("token"));
-            config.service.host = "own-host".to_string();
-            let (store, clock) = store();
-            let deploy = store
-                .begin_deploy("abc123", std::slice::from_ref(&host))
-                .unwrap()
-                .unwrap();
-            store.deploy_step(deploy.id, DeployStep::Workers).unwrap();
-            let id = store.deploy_request(deploy.id).unwrap().unwrap();
-            let helper = Helper {
-                dir: dir.path().to_path_buf(),
-                ..Helper::default()
-            };
-            let answer = |id: &str, action: &str, outcome: &str| {
-                serde_json::json!({
-                    "id": id, "action": action, "commit": "abc123", "outcome": outcome,
-                    "reason": "", "running": "abc123", "from": null, "to": null,
-                })
-            };
-            std::fs::write(
-                helper.result_file(),
-                answer(&id, "previous", "answering").to_string(),
-            )
-            .unwrap();
-            let shared = Arc::new(Shared::new(1));
-            shared.helpers.set(helper, "abc123", "token");
-            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-            let mut peer = None;
-            if connected {
-                let stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
-                peer = Some(listener.accept().unwrap());
-                assert!(
-                    shared
-                        .workers
-                        .insert(Arc::new(Connection::new(&host, stream)))
-                );
-            }
-            let fallback: Answer =
-                serde_json::from_value(answer(&format!("{id}-install"), "install", "installed"))
-                    .unwrap();
-            shared.helpers.registered_install(&host, fallback.clone());
-            shared.helpers.registered_install(&host, fallback);
-            clock.advance(Duration::from_secs(301));
-            let engine = Engine::new(
-                Live::from(config.clone()),
-                dir.path().join("yard.toml"),
-                clock,
-                shared,
-            );
-            engine
-                .workers(&store, &config, &store.deploy().unwrap().unwrap())
-                .unwrap();
-            assert_eq!(store.deploy().unwrap().unwrap().ending, Some(expected));
-            drop(peer);
-        }
-    }
-
-    #[test]
-    fn a_config_the_new_build_reads_is_taken_even_when_a_park_moved() {
-        let dir = crate::testing::TempDir::new("deploy-run", "check");
-        let check = |script: &str, limit| {
-            config_check(
-                &yard(dir.path(), script),
-                Path::new("yard.toml"),
-                Duration::from_millis(limit),
-            )
-        };
-        let asked = r#"[ "$*" = "--json --config yard.toml config check" ] || exit 9"#;
-        let moved = format!("{asked}\necho '{{\"changed\": [1]}}'\nexit 1");
-        assert_eq!(check(&moved, 60_000), Ok(()));
-        let refused = check("echo 'unknown key: lanez' >&2\nexit 2", 60_000);
-        assert_eq!(refused, Err("unknown key: lanez".to_string()));
-        assert!(
-            check("exec sleep 60", 50)
-                .unwrap_err()
-                .contains("did not end")
-        );
-        let missing = config_check(&dir.path().join("none"), Path::new("x"), CHECK_LIMIT);
-        assert!(missing.unwrap_err().contains("did not start"));
-    }
-}
+#[path = "run_tests.rs"]
+mod tests;
