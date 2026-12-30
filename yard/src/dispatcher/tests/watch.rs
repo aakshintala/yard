@@ -334,7 +334,10 @@ fn externally_closed_pr_does_not_stall_but_reopened_quiet_pr_does() {
 fn outage_does_not_count_as_stall_silence() {
     let (mut watched, _dir) = Watched::new("watch-outage-stall");
     let id = ticket(&watched.store, "a", &[]).id;
-    watched.store.append_event(id, "open_pr.done", &json!({"pr": 1})).unwrap();
+    watched
+        .store
+        .append_event(id, "open_pr.done", &json!({"pr": 1}))
+        .unwrap();
     watched.store.start_yardd_run().unwrap();
     watched.store.yardd_ticked().unwrap();
     watched.fake.advance(Duration::from_secs(120 * 60));
@@ -343,6 +346,23 @@ fn outage_does_not_count_as_stall_silence() {
     watched.fake.advance(Duration::from_secs(60));
     watched.dispatcher.watch_now().unwrap();
     assert!(!watched.open().contains(&format!("stall:{id}")));
+}
+
+#[test]
+fn a_ticket_still_silent_45_minutes_after_an_outage_is_alerted() {
+    let (mut watched, _dir) = Watched::new("watch-outage-alert");
+    let id = ticket(&watched.store, "a", &[]).id;
+    watched
+        .store
+        .append_event(id, "open_pr.done", &json!({"pr": 1}))
+        .unwrap();
+    watched.store.start_yardd_run().unwrap();
+    watched.store.yardd_ticked().unwrap();
+    watched.fake.advance(Duration::from_secs(120 * 60));
+    watched.store.yardd_ticked().unwrap();
+    watched.fake.advance(Duration::from_secs(45 * 60));
+    watched.dispatcher.watch_now().unwrap();
+    assert!(watched.open().contains(&format!("stall:{id}")));
 }
 
 #[test]
