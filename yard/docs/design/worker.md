@@ -116,6 +116,8 @@ Every message gets a version: `register.version` must equal `yardd`'s `YARD_VERS
 
 Each lane host has its own clones and worktrees, at the roots in its `worker.toml` (`clones`, `worktrees`). The paths in `claim.done` are paths on the lane host. Nothing on yardd's host reads them.
 
+Before a build starts, the runner fetches each `refs/yard/closed/t-<number>` named in the ticket body into that host's clone, using its lane read credential and clone lock. A ref absent on the remote is reported in the build's brief and does not stop it; other Git failures remain errors. A ref deleted between the remote listing and fetch is also reported as gone. The fetch does not change the worktree or branch.
+
 | Step | Side | Why |
 |---|---|---|
 | Claim, events, decisions, reviews, findings, slots | yardd | The store has one writer |
