@@ -189,7 +189,7 @@ fn poll(s: &mut Viewer, now: f64, tx: &mut Tx) -> bool {
     if !m.active() {
         return false;
     }
-    if let Some(y) = m.target.take() {
+    if let Some(y) = m.take_target() {
         tx.scroll_to_instant("page-viewer.scroll", 0.0, y);
     }
     // A paced request, not a busy loop. Includes timer/vsync scheduling in the intervals.
