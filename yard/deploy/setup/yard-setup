@@ -39,8 +39,6 @@ release_repo=aakshintala/yard
 worker_token=/var/lib/yard-worker/worker.token
 # In a folder of the review worker's own, so it can rotate it.
 review_token=/var/lib/yard-review/review.token
-# There once review trust is on. Trust is never turned off.
-trusted=$R$state/review-trusted
 
 die() {
   echo "yard-setup: $*" >&2
@@ -247,8 +245,19 @@ yardd_answers() { as_yard status >/dev/null 2>&1; }
 
 worker_connected() { as_yard status 2>/dev/null | grep '^host home: connected;' >/dev/null; }
 
-# yardd refuses this worker while review trust is off, so it also shows trust.
 review_connected() { as_yard status 2>/dev/null | grep '^host worker:review: connected;' >/dev/null; }
+
+# trust_of <status>: what `yard --json status` says of review trust: on, off, or
+# unknown when yardd gave no answer. It is the switch in yardd's store, so a
+# restored backup or a trust-on by hand shows as it is. Text inside the JSON
+# has its quotes escaped, so none can pass for the field.
+trust_of() {
+  case $(printf '%s\n' "$1" | grep -o '"review_trust": *[a-z]*') in
+    *true) echo on ;;
+    *false) echo off ;;
+    *) echo unknown ;;
+  esac
+}
 
 # await <what went wrong> <command>: try the command for a minute.
 await() {
@@ -307,21 +316,16 @@ issue_token() {
 
 # Review trust: from here on only the review worker's records make a review
 # count. yardd refuses it once any token of that worker was issued, so it comes
-# before the token. It also refuses a second time: that is a run stopped before
-# its marker, or a person who turned it on by hand.
+# before the token. It also refuses a second time, so yardd is asked first.
 trust_reviews() {
-  if [ -e "$trusted" ]; then
-    had "review trust is on"
-    return
-  fi
-  if ! said=$(as_yard review trust-on 2>&1); then
-    case $said in
-      *'review trust is on already'*) ;;
-      *) die "yard review trust-on failed: $said" ;;
-    esac
-  fi
-  : >"$trusted"
-  did "review trust is on"
+  now=$(as_yard --json status) || die "yard status failed"
+  case $(trust_of "$now") in
+    on) had "review trust is on" ;;
+    off)
+      as_yard review trust-on || die "yard review trust-on failed"
+      did "review trust is on" ;;
+    *) die "yard status does not say whether review trust is on" ;;
+  esac
 }
 
 # The update helper is there as this release has it, and accepts this host.
@@ -365,13 +369,7 @@ setup_status() {
   format=${1:-text}
   yard_state=ask
   login_state=ask
-  # Only an install of this program's has the marker to go by.
-  trust_state=unknown
-  if [ -e "$trusted" ]; then
-    trust_state=on
-  elif [ -d "$R$state" ]; then
-    trust_state=off
-  fi
+  yard_json=
   if [ "$(id -u)" = 0 ]; then
     if worker_connected && as_yard config check >/dev/null 2>&1; then
       yard_state='done'
@@ -380,10 +378,7 @@ setup_status() {
       claude_as yard-review-run auth status >/dev/null 2>&1; then
       login_state='done'
     fi
-    # One turned on by hand.
-    if [ "$trust_state" != on ] && review_connected; then
-      trust_state=on
-    fi
+    yard_json=$(as_yard --json status 2>/dev/null) || yard_json=
   else
     # Check what the caller can read without assuming it can change accounts.
     if [ -r "$R/etc/yard/yard.toml" ] && [ -x "$R/usr/local/bin/yard" ]; then
@@ -402,11 +397,14 @@ setup_status() {
             esac
           }
       fi
+      yard_json=$(YARD_CONFIG="$R/etc/yard/yard.toml" "$R/usr/local/bin/yard" --json status 2>/dev/null) ||
+        yard_json=
     else
       yard_state=inaccessible
     fi
     login_state=inaccessible
   fi
+  trust_state=$(trust_of "$yard_json")
   if [ "$format" = --json ]; then
     printf '{"steps":[{"number":1,"name":"Yard runs","status":"%s"},{"number":2,"name":"The lanes\u0027 login: Claude Code","status":"%s"}' "$yard_state" "$login_state"
     printf ',{"number":3,"name":"Models and review","status":"not built"},{"number":4,"name":"Spending","status":"not built"},{"number":5,"name":"Console and phone","status":"not built"},{"number":6,"name":"Backups","status":"not built"},{"number":7,"name":"Connect GitHub","status":"not built"},{"number":8,"name":"The first repo","status":"not built"},{"number":9,"name":"Start","status":"not built"}],"review_trust":"%s"}\n' "$trust_state"

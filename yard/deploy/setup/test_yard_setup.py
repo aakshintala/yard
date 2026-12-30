@@ -184,6 +184,8 @@ elif name == "yard-cli":
         print(f"host home: {'connected' if connected else 'not connected'}; lanes 0 of 2")
         if review_connected:
             print("host worker:review: connected; jobs 0 of 2")
+    elif args == ["--json", "status"]:
+        print(json.dumps({"pause_reason": 'x "review_trust":true', "review_trust": data["trust_on"]}))
     elif args == ["review", "trust-on"]:
         record()
         if data["trust_on"]:
@@ -542,12 +544,26 @@ class SetupTests(unittest.TestCase):
     def test_killed_before_the_token_is_written(self):
         self.killed_then_finishes("mv:/yard-worker/worker.token", code=None)
 
-    def test_killed_after_trust_is_on_and_before_the_review_token(self):
-        self.killed_then_finishes("runuser:--identity worker:review", code=None)
-        # Trust took effect, but the run was stopped before its marker.
-        self.path("/var/lib/yard-setup/review-trusted").unlink()
+    def test_status_and_base_go_by_yardds_own_trust(self):
+        # Stopped the moment trust-on took effect, or turned on by hand: no
+        # review worker yet, and nothing of this script's has recorded it.
+        killed = self.run_setup(FAKE_KILL="runuser:review trust-on")
+        self.assertNotEqual(killed.returncode, 0)
+        self.assertIn("Review trust: off\n", self.run_setup("status").stdout)
+        self.set_data(trust_on=True)
+        self.assertNotIn("yard-review-worker.service", self.data()["active"])
+        self.assertIn("Review trust: on\n", self.run_setup("status").stdout)
         self.base()
         self.assert_installed()
+        # A backup from before trust, restored under the same setup folder.
+        tokens = [token for token in self.data()["tokens"] if token[0] != "worker:review"]
+        self.set_data(trust_on=False, tokens=tokens)
+        self.assertIn("Review trust: off\n", self.run_setup("status").stdout)
+        self.base()
+        self.assert_installed()
+        self.assertIn("Review trust: on\n", self.run_setup("status").stdout)
+        self.set_data(no_answer=True)
+        self.assertIn("Review trust: unknown\n", self.run_setup("status").stdout)
 
     def test_trust_that_is_refused_stops_before_the_review_token(self):
         self.set_data(trust_refused=True)
