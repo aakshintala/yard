@@ -289,6 +289,7 @@ fn check_order(lane: &Path) -> Order {
         prompt: None,
         model: None,
         check: Some(CheckOrder {
+            first: None,
             builds: None,
             build_threads: None,
             split: None,

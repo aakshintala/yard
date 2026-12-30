@@ -282,6 +282,7 @@ fn launch_round_trips() {
         prompt: None,
         model: None,
         check: Some(CheckOrder {
+            first: None,
             builds: None,
             build_threads: None,
             split: None,

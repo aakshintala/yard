@@ -75,6 +75,15 @@ impl JobRunner for PlacedRouter {
         self.by_key(key)?.start(key, spec)
     }
 
+    fn rerun_check(
+        &self,
+        key: &str,
+        spec: &JobSpec,
+        first: &super::CheckRerun,
+    ) -> Result<JobHandle, PortError> {
+        self.by_key(key)?.rerun_check(key, spec, first)
+    }
+
     fn find(&self, key: &str) -> Result<Option<JobHandle>, PortError> {
         self.by_key(key)?.find(key)
     }

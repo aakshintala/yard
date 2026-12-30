@@ -70,6 +70,7 @@ impl Rig {
             settings: &self.settings,
             repo: "example/widgets",
             check: "sh check.sh 'all'",
+            test_report: None,
             check_env: vec!["SLOT={slot_dir}".into()],
             role: Some("surveyor"),
             git: &self.git,
@@ -148,6 +149,63 @@ impl Rig {
         let sent = self.rental.commands();
         let runs = |c: &&crate::ports::rental::fake::Sent| c.command.contains("run-check.sh' ");
         sent.iter().filter(runs).count()
+    }
+}
+
+/// Missing or unreadable remote reports must never invent named failures;
+/// a named remote failure must retain evidence for the exact head only.
+#[test]
+fn named_remote_failures_keep_their_evidence_for_a_local_rerun() {
+    for report in [
+        None,
+        Some("broken xml"),
+        Some("<testsuite><testcase name=\"a\"/></testsuite>"),
+        Some("<testsuite><testcase name=\"a\"><failure/></testcase></testsuite>"),
+    ] {
+        let rig = Rig::new(1);
+        let mut remote = rig.remote();
+        remote.test_report = Some("target/junit.xml");
+        let (key, spec) = rig.check("abc");
+        assert_eq!(
+            remote.offer(&rig.store, &key, &spec, &|| Ok(())).unwrap(),
+            Offer::Sent(handle_of(&key))
+        );
+        assert_eq!(remote.drive(&rig.store, &key, NOW).unwrap(), None);
+        let command = rig.rental.commands().last().unwrap().command.clone();
+        assert!(command.contains("rm -f --"), "{command}");
+        if let Some(report) = report {
+            rig.rental
+                .set_file("/home/lane/checkout/target/junit.xml", report);
+        }
+        rig.rental
+            .set_file("/opt/yard-check/check.log", "remote full log");
+        let (machine, process) = rig.start_of(&key);
+        rig.rental
+            .finish(&machine, process, 1, "remote tail\n# yard-check failed 1");
+        assert_eq!(
+            remote.drive(&rig.store, &key, NOW).unwrap(),
+            Some(JobState::Failed)
+        );
+        assert!(lost(&rig.store, &handle_of(&key)));
+        let first = rerun(&rig.store, &spec).unwrap();
+        assert_eq!(
+            first.is_some(),
+            report.is_some_and(|r| r.contains("<failure/>"))
+        );
+        if let Some(first) = first {
+            assert_eq!(first.log, "remote full log");
+            assert_eq!(first.report, report.unwrap());
+        }
+        let other = JobSpec {
+            head: Some(CommitSha("other".into())),
+            ..spec.clone()
+        };
+        assert_eq!(rerun(&rig.store, &other).unwrap(), None);
+        let merge = JobSpec {
+            command: Some(crate::ports::job_runner::CheckCommand::new("true")),
+            ..spec
+        };
+        assert_eq!(rerun(&rig.store, &merge).unwrap(), None);
     }
 }
 
