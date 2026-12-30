@@ -55,13 +55,18 @@ fn remote_calls_keep_the_saved_route_and_launch_only_once() {
         let mut reader = BufReader::new(remote);
         let mut launched = false;
         let mut launches = 0;
-        // Ready, start/find/retry, message, usage, result and session operations.
-        for _ in 0..11 {
+        // Preflight, ready, start/find/retry, message, usage, result and
+        // session operations.
+        for _ in 0..12 {
             let Message::RoleCall { id, route, call } = read(&mut reader).unwrap().unwrap() else {
                 panic!("not a role call")
             };
             assert_eq!(*route, expected);
             let ok = match *call {
+                Message::Tool { program, .. } => {
+                    assert_eq!(program, "claude");
+                    serde_json::json!({"found": true, "signed_in": false, "version": "1.0"})
+                }
                 Message::RoleInventory { .. } => match launched {
                     true => serde_json::json!({"key": SESSION, "state": "running"}),
                     false => serde_json::Value::Null,
@@ -80,6 +85,13 @@ fn remote_calls_keep_the_saved_route_and_launch_only_once() {
                         order.policy.is_none(),
                         "service-side policy paths must not cross machines"
                     );
+                    assert!(
+                        order
+                            .env
+                            .contains(&("YARD_SLOT_JOB".to_string(), SESSION.to_string())),
+                        "the session's own `slot run` names it"
+                    );
+                    assert!(order.env.iter().all(|(name, _)| name != "YARD_JOB"));
                     assert_eq!(role, "surveyor");
                     assert_eq!(policy_digest, "a".repeat(64));
                     launched = true;
@@ -115,6 +127,13 @@ fn remote_calls_keep_the_saved_route_and_launch_only_once() {
         }
         assert_eq!(launches, 1);
     });
+    let target = jobs.target_tool(SESSION, "claude", "claude").unwrap();
+    let target = target.unwrap();
+    assert_eq!(
+        (target.host.as_str(), target.account.as_str()),
+        ("remote", "yard-role-surveyor")
+    );
+    assert_eq!(target.report.signed_in, Some(false));
     jobs.ready(SESSION).unwrap();
     let session = spec(JobKind::Activation, hosts.charter());
     let handle = jobs.start(SESSION, &session).unwrap();

@@ -10,6 +10,17 @@ use crate::ports::clock::fake::FakeClock;
 use crate::store::{NewTicket, Ticket, TicketKind};
 use crate::types::{TicketId, Timestamp};
 
+/// Raw fixture access for yard-owned integration tests. Production callers
+/// must use Store operations; hooks and deliberate corruptions belong here.
+pub(crate) fn connection(store: &Store) -> &rusqlite::Connection {
+    &store.conn
+}
+
+/// A mutable fixture connection, for installing SQLite accounting hooks.
+pub(crate) fn connection_mut(store: &mut Store) -> &mut rusqlite::Connection {
+    &mut store.conn
+}
+
 /// An ended, settled activation of `role` on a ticketless post subject,
 /// started at `started` and ended at `ended` (ms), with `figures` as
 /// its tokens in, cache read, cache write, tokens out and wall time,
@@ -375,7 +386,7 @@ pub(crate) fn ended_kept_helper(
         "UPDATE activations SET subject_kind = 'post', subject_id = 1 WHERE id = ?1",
         [activation],
     );
-    let hash = crate::service::actor::hash(token);
+    let hash = crate::local_effects::hash(token);
     store
         .issue_activation_token(activation, role, &hash, Timestamp(i64::MAX))
         .unwrap();

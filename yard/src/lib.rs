@@ -42,6 +42,8 @@ pub mod settings;
 pub(crate) mod standup;
 pub(crate) mod status_note;
 pub mod store;
+#[cfg(test)]
+mod store_integration;
 pub mod subjects;
 pub(crate) mod sync;
 pub mod templates;

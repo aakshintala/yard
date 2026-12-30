@@ -1,22 +1,24 @@
 //! Large-board regression: count payload rows decoded, not noisy process
 //! RSS or SQLite's page cache. These reads must not scale with history.
 
-use super::*;
 use crate::ports::job_runner::JobKind;
 use crate::service::console::topics;
+use crate::store::*;
 use crate::types::TicketId;
 use rusqlite::params;
 
 fn history(store: &Store, ticket: TicketId) {
-    store.conn.execute_batch("BEGIN").unwrap();
-    store.conn.execute(
+    crate::store::testing::connection(store)
+        .execute_batch("BEGIN")
+        .unwrap();
+    crate::store::testing::connection(store).execute(
         "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i + 1 FROM n WHERE i < 3000)
          INSERT INTO posts (id, at, sender, addressee, kind, ticket, body, reach, repo, doc, doc_ticket)
          SELECT 100000 + i, 1000, 'surveyor', 'flywheel', 'decision', ?1,
                 'Historical decision ' || hex(zeroblob(2048)), 'repo', 'example/widgets', 'docs/rules.md', ?1 FROM n",
         [ticket.0],
     ).unwrap();
-    store.conn.execute_batch(
+    crate::store::testing::connection(store).execute_batch(
         "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i + 1 FROM n WHERE i < 3000)
          INSERT INTO posts (id, at, sender, addressee, kind, body)
          SELECT 200000 + i, 1000, 'owner', 'flywheel', 'post', 'Root ' || hex(zeroblob(2048)) FROM n;
@@ -39,7 +41,7 @@ fn send_pass_and_nav_do_not_decode_the_boards_history() {
     let job = store.new_job(run, target, JobKind::Build).unwrap();
     store.set_job_handle(job.id, &job.key).unwrap();
     store.set_job_briefed(job.id, store.now()).unwrap();
-    store.conn.execute(
+    crate::store::testing::connection(&store).execute(
         "INSERT INTO posts (at, sender, addressee, kind, ticket, body, reach, repo, doc, doc_ticket)
          VALUES (1000, 'surveyor', 'flywheel', 'decision', ?1, 'Use scoped reads.', 'repo',
                  'example/widgets', 'docs/rules.md', ?2)",

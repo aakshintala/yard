@@ -18,6 +18,8 @@ mod cache_suspect;
 mod cancelled_run;
 #[path = "end_to_end/check_failures.rs"]
 mod check_failures;
+#[path = "end_to_end/check_machines.rs"]
+mod check_machines;
 #[path = "end_to_end/check_repeat.rs"]
 mod check_repeat;
 #[path = "end_to_end/ci_ended.rs"]

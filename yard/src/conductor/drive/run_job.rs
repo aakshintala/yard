@@ -1422,12 +1422,24 @@ impl Conductor<'_> {
         {
             return ended.into();
         }
-        eprintln!("yardd: {key}: {log}");
+        let on_machine = crate::service::check_machines::key_of(key).is_some();
+        match on_machine {
+            true => eprintln!("yardd: {key}: no pass; its check runs again on this host"),
+            false => eprintln!("yardd: {key}: {log}"),
+        }
         // Stopping it frees the job slot it held and what is left of its
         // checkout; a stop that fails leaves the slot to the host's next
         // registration.
         if let Err(stop) = self.jobs.stop(key) {
             eprintln!("yardd: stopping lost job {key}: {stop}");
+        }
+        if on_machine {
+            // The host is up: the check goes back to its queue at once.
+            let held = crate::values::port::HeldBy::BuildSlot {
+                cause: "full",
+                detail: "a check machine gave no pass, so the check runs on its host".into(),
+            };
+            return Halt::Wait(step, Wait::Held(Duration::from_secs(1), held));
         }
         Halt::Wait(step, Wait::HostDown(self.host.clone()))
     }

@@ -156,8 +156,9 @@ store reads the setting rows there and takes a `SplitLimit` only when it was
 worked out from the same rows; otherwise it writes nothing and hands the rows
 back, and `settings/opening.rs` works the limit out and tries again. A role's
 account mapping reaches storage as `RoleMapping`. Tests of configured opening
-and settings moved beside that code; the others stay in store with literal
-inputs. Store now names nothing in `config` or `settings`, tests included.
+and settings first moved beside that code. The configured-opening scenarios
+now live in `store_integration` (t-3055, mapped below); store-local tests stay
+with literal inputs. Store now names nothing in `config` or `settings`, tests included.
 The repeated scans find 341/1,532 named-upward/all-crate references on fetched
 main `5ee96dc04` and 283/1,483 on this worktree.
 
@@ -293,7 +294,7 @@ piece's actual head. Relative `super` imports inside store stay internal;
 | `log_failures` | `status_notes/failures.rs`: shared pure `values::check_report` summary with `values::scans` parsing (t-3046); conductor re-exports the same definition. Store retains report queries. |
 | `WorkflowEdits`, `WorkflowChange`, `WorkflowRisk` | `workflow_edits.rs`, `workflow_question.rs`: lower the workflow assessment DTOs. Keep the permission question and held-push write atomic in store. |
 | `workflow_edits`, `refused_for_workflows` | `workflow_question.rs` tests, `status_notes/pack_tests.rs`: move pure classification/formatting with workflow values if self-contained; tests involving the live conductor stay in yard with the same assertions. |
-| `ConductorError::Missing` | `park_until/tests.rs`: move the cross-layer stop-jobs scenario to yard tests rather than exporting a conductor error from store. Store-local release/refusal tests remain with store. |
+| `ConductorError::Missing` | Done in t-3055: the stop-jobs scenarios live in `store_integration/park_until.rs`; store-local stale-snapshot protection stays in store. |
 
 `event.rs` itself imports `EvidenceNote`, `measure::Full`, git `Worktree`,
 GitHub `RunAttempt`, runner `Description`/`Diagnosis`/`JobKind`, store
@@ -366,7 +367,7 @@ same source tree and must be assigned before claiming independence.
 | `memory::{PASS_HISTORY_LIMIT_BYTES, NOW_LIMIT_MB}`, `cpu_time::CPU_LIMIT_PERCENT`, `status_note::PACK_MAX_BYTES` | Done: production store uses shared values limits directly, without copies. Former owners retain exports; the backup comment points to the lower peak limit. |
 | `gauges::{free_bytes, LANES_DISK_MIN_FREE_GB}` | Done in t-3047: filesystem observation lives in `local_effects`, default in values; gauges re-exports them. Store keeps its disk-floor refusal; tests retain their existing compatibility-path references. |
 | `settings::in_force` | `mod.rs::routed`: assembly resolves effective config from store settings; do not hide config inside a callback to settings. Done in t-3034 (`settings/opening.rs`). |
-| `improve::input_text`, `push::notice_for`, `service::{State, Shared}`, `service::hosts::{forgotten_on, moved_from}`, `service::reload` and its `tests::{live, write}`, `service::console::topics`, `sends::queue_ticket_sends`, `cli::{JobStop, UntilArg, stop_jobs, CliError, Command, ActivationCommand, execute_store}` | tests in `parks/`, `search.rs`, `pause.rs`, `work/`, `activation_host.rs`, `board_memory_tests.rs`, `park_until/`: relocate cross-layer scenarios to yard, preserving assertions, fixtures and read-count instrumentation. Keep separate store invariant tests in the extracted crate. |
+| `improve::input_text`, `push::notice_for`, `service::{State, Shared}`, `service::hosts::{forgotten_on, moved_from}`, `service::reload` and its `tests::{live, write}`, `service::console::topics`, `sends::queue_ticket_sends`, `cli::{JobStop, UntilArg, stop_jobs, CliError, Command, ActivationCommand, execute_store}` | Done in t-3055 for remaining service-facing scenarios: `store_integration/` owns the improve, push, pause restoration, host registration, board reads, delivery and stop-jobs tests, preserving assertions and read-count instrumentation. Earlier assembly slices already moved the reload/config scenarios. Store-only invariants remain in store. |
 | `testing::{TempDir, temp_path, command, opt_in}` | store tests and `standing.rs`'s relative import: dev-only support independent of yard, or local helpers; never a dev-dependency on the assembled library. |
 | `activations`, `improve`, `push::{PushKey, binding}`, `service::console::shelf`, `settings`, `session_age` documentation links | Done: retargeted links to owning docs or lower definitions. SQL comments mentioning push binding are not Rust dependencies. |
 | `memory::Allocator`, rental `Limits`/`Failure`, worker `RelayRoute`, runner `model_id`, `sends::REPICKED` | Done in t-3047: passive records and pure parsing/constants live in values; old paths re-export the same definitions. Store imports their lower owners. |
@@ -498,6 +499,71 @@ never back up. Tests move, not disappear or become mock-call assertions.
 Before piece 5 compare platform-specific test inventories, including ignored
 and quarantined identities, through an explicit old-to-new map. Normal CI,
 local check and privilege reruns retain their current obligations.
+
+## Yard-owned integration tests (t-3055)
+
+The first slice of piece 5 moves 24 tests into `src/store_integration/`,
+compiled only by yard's existing library test program (`yard`, `src/lib.rs`).
+The storage crate is not extracted in this slice; compilation measurements,
+crate packaging and executable discovery stay with the later slices.
+Configured-opening tests already lived beside settings after t-3034; they now
+share this explicit yard-owned boundary with opening/migration refusal and
+service-facing scenarios. Every assertion remains, including read-count hooks,
+remote-delivery refusal and concurrent placement semantics.
+
+`store::testing::{connection, connection_mut}` is test-only fixture access
+for deliberate row setup and SQLite accounting hooks, not a production SQL API.
+The migration-opening fixtures discover the last migration from the fresh
+database rather than reaching into the private compiled migration list. The
+store-local stale-snapshot test keeps its assertions and seeds a parked event
+directly; it tests transactional settlement, not dispatcher placement. All six
+dispatcher/CLI orchestration and park-clock scenarios retain their real calls
+in yard. Store-only migration/backup/folding invariants remain in store.
+Actor hash/uid test references now use the same lower `local_effects` definitions
+rather than their service re-exports. No production definition is copied.
+
+Repeated lexical scans of local main `2ba109b1851b95a7aa2177af309b86890004e154`
+found 87 named-upward and 247 all-`crate::` matching lines before this slice
+(`git grep -n -E 'crate::(conductor|ports|dispatcher|config)' main -- yard/src/store`
+and `git grep -n 'crate::' main -- yard/src/store`). These are line counts,
+not compiler-proven edges. Repeated scans at this slice's head find no executable `config`, `service`,
+`cli`, `improve`, `push` or `sends` references in store; the two push-binding
+SQL comments are historical, not imports. The residual inventory above is
+the earlier audit, not the current count: its relocated consumers are now
+owned by this section. Remaining conductor/dispatcher compatibility paths
+refer to already-lowered values or separate store-local fixtures.
+
+All names below remain in the same binary; none is ignored, quarantined or
+privileged, and no CI/local-check filter names these old identities. No CI or
+local-check change is needed. Run `cargo test --lib store_integration::`
+for all 24. Rows give full old and new names (not just suffixes).
+
+| Old test name | New test name |
+|---|---|
+| `settings::tests::opening::configured_stores_through_two_names_take_one_lock` | `store_integration::configured_opening::configured_stores_through_two_names_take_one_lock` |
+| `settings::tests::opening::the_migration_marker_stands_only_while_a_migration_runs` | `store_integration::configured_opening::the_migration_marker_stands_only_while_a_migration_runs` |
+| `settings::tests::opening::t941_opening_the_store_resolves_stale_parks_once` | `store_integration::configured_opening::t941_opening_the_store_resolves_stale_parks_once` |
+| `settings::tests::opening::opening_the_store_routes_a_backfilled_park_once` | `store_integration::configured_opening::opening_the_store_routes_a_backfilled_park_once` |
+| `settings::tests::opening::a_job_end_is_held_to_the_split_lines_in_force` | `store_integration::configured_opening::a_job_end_is_held_to_the_split_lines_in_force` |
+| `settings::tests::opening::a_split_limit_from_settings_since_changed_is_not_taken` | `store_integration::configured_opening::a_split_limit_from_settings_since_changed_is_not_taken` |
+| `store::baseline::tests::open_refuses_a_store_one_migration_behind_and_leaves_it_unchanged` | `store_integration::migration_opening::open_refuses_a_store_one_migration_behind_and_leaves_it_unchanged` |
+| `store::baseline::tests::open_leaves_a_rollback_journal_store_byte_for_byte` | `store_integration::migration_opening::open_leaves_a_rollback_journal_store_byte_for_byte` |
+| `store::baseline::tests::open_refuses_a_store_with_an_empty_migrations_table` | `store_integration::migration_opening::open_refuses_a_store_with_an_empty_migrations_table` |
+| `store::board_memory_tests::send_pass_and_nav_do_not_decode_the_boards_history` | `store_integration::board_memory::send_pass_and_nav_do_not_decode_the_boards_history` |
+| `store::work::tests::registration_cleanup_preserves_placement_history_semantics` | `store_integration::hosts::registration_cleanup_preserves_placement_history_semantics` |
+| `store::work::tests::registration_placement_scans_do_not_grow_with_closed_tickets` | `store_integration::hosts::registration_placement_scans_do_not_grow_with_closed_tickets` |
+| `store::park_until::tests::the_stale_clock_starts_when_the_until_ends` | `store_integration::park_until::the_stale_clock_starts_when_the_until_ends` |
+| `store::park_until::tests::the_day_alert_counts_from_the_park_while_the_until_is_pending` | `store_integration::park_until::the_day_alert_counts_from_the_park_while_the_until_is_pending` |
+| `store::park_until::tests::a_job_end_counts_by_its_order_and_not_its_time` | `store_integration::park_until::a_job_end_counts_by_its_order_and_not_its_time` |
+| `store::park_until::tests::what_happens_while_the_stop_runs_fires_the_until` | `store_integration::park_until::what_happens_while_the_stop_runs_fires_the_until` |
+| `store::park_until::tests::the_until_is_written_with_the_first_recorded_stop` | `store_integration::park_until::the_until_is_written_with_the_first_recorded_stop` |
+| `store::park_until::tests::a_stop_that_records_nothing_keeps_the_pending_until` | `store_integration::park_until::a_stop_that_records_nothing_keeps_the_pending_until` |
+| `store::parks::tests::each_roles_improve_parks_input_holds_only_its_own_repos_parks` | `store_integration::parks::each_roles_improve_parks_input_holds_only_its_own_repos_parks` |
+| `store::pause::tests::a_fresh_state_restores_the_global_and_repo_pauses_from_the_store` | `store_integration::pause::a_fresh_state_restores_the_global_and_repo_pauses_from_the_store` |
+| `store::posts::tests::thread_list_reads_running_activations_once` | `store_integration::posts::thread_list_reads_running_activations_once` |
+| `store::search::tests::a_taken_back_record_is_read_by_its_recorder` | `store_integration::search::a_taken_back_record_is_read_by_its_recorder` |
+| `store::sends::tests::an_activation_ending_with_a_send_in_flight_keeps_its_answer` | `store_integration::sends::an_activation_ending_with_a_send_in_flight_keeps_its_answer` |
+| `store::session_log_complete::tests::missing_empty_sessions_alert_once_per_role_and_resolve_when_complete` | `store_integration::session_log_complete::missing_empty_sessions_alert_once_per_role_and_resolve_when_complete` |
 
 ## Measurement protocol and decision gate
 
