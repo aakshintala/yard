@@ -2449,7 +2449,7 @@ Opened from the name atop the role's Direct page (D-1426-1) or a role's row in a
 | Tab | What it shows | Count | A closed row's mark | With nothing |
 |---|---|---|---|---|
 | Today | Today's decision and alert posts, newest first. Opening a decision adds its id, and "ratified by <role>" when ratified | the posts | the time and "Alert" or "Decision" | "No decisions or alerts today" |
-| Threads | `GET /api/topics?state=any&role=<name>`, newest last post first, each with that post's time and opening its thread. "Show older" reads the next page (`before=next_before`) while there is one | `total` | (a row is its title and time) | "No threads with you" |
+| Threads | `GET /api/topics?state=any&role=<name>`, newest last post first, each with that post's time and opening its thread. "Show older" reads the next page (`before=next_before`) while there is one. Refresh reads the first page and then the pages already opened from the new cursors, removing threads no longer on the list and using the last new cursor for "Show older"; if a read fails, the last list stays | `total` | (a row is its title and time) | "No threads with you" |
 | To do | The commitments, as trigger and text, then the repo decisions. Opening a repeating commitment adds its fire count and tokens, and a repo decision its repo and doc | both together | "fired <how long ago>" for a fired commitment, "lapsed" for a lapsed decision | "Nothing to do" |
 | Lessons | "<n> changed this week" (`lessons_changed_7d`), then the lessons, newest first. Opening one adds its scopes | the lessons | the kind | "No lessons yet" |
 
