@@ -266,7 +266,7 @@ jobs:
         run: bash console/check.sh
       - &eval
         if: ${{ !cancelled() && steps.scope.outputs.code == 'true' }}
-        run: python3 -m unittest discover -s eval
+        run: python3 eval/run_tests.py
       - &fmt
         if: ${{ !cancelled() && steps.scope.outputs.code == 'true' }}
         run: cargo fmt --check

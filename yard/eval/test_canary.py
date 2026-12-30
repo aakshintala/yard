@@ -534,7 +534,9 @@ class BuiltInRole(unittest.TestCase):
             open(os.path.join(home, "crash"), "w").close()
         config = os.path.join(tmp, "config.json")
         with open(config, "w") as f:
-            json.dump({"deadline_secs": 90,
+            # The crash case only needs to observe a restart and stop it; it
+            # does not need the normal activation's 90-second deadline.
+            json.dump({"deadline_secs": 5 if crash else 90,
                        "drivers": {"claude": {"program": claude, "model": "claude-haiku-5-5"}}}, f)
         out, err = io.StringIO(), io.StringIO()
         with mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": home, "YARD_TOKEN": "the-callers"}):
