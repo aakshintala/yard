@@ -421,6 +421,95 @@ fn sent(jobs: &RoleRouter, job: &JobHandle, text: &str) {
     });
 }
 
+/// Check the public session reads after the real role runner has launched
+/// a job, rather than only reading a prewritten event fixture.
+fn assert_logged(hosts: &Hosts, key: &str, ended: bool) {
+    use crate::conductor::{ConductorError, Report};
+    use crate::service::Lanes;
+    use crate::values::github::BaseCi;
+    struct NoTickets;
+    impl Lanes for NoTickets {
+        fn pass(&self, _: TicketId, _: &Shared) -> Result<Report, ConductorError> {
+            unreachable!()
+        }
+        fn main_ci(&self, _: &str) -> Result<BaseCi, ConductorError> {
+            unreachable!()
+        }
+        fn adopt(
+            &self,
+            _: TicketId,
+            _: &str,
+            _: &str,
+            _: bool,
+        ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
+            unreachable!()
+        }
+    }
+    let mut config = crate::config::testing::parse(
+        &crate::config::testing::team_alerts(&crate::config::testing::full("log.db")),
+        &hosts.dir,
+    )
+    .unwrap();
+    config.jobs.state = hosts.at_home(key).parent().unwrap().to_path_buf();
+    config.repos.clear();
+    let clock = Arc::new(SystemClock);
+    let store = Store::open(&config.database, clock.clone()).unwrap();
+    if store.session_run(key).unwrap().is_none() {
+        if key == SESSION {
+            let id = crate::store::testing::ended_activation(
+                &store,
+                "surveyor",
+                (1000, 1001),
+                [None; 5],
+                "h",
+            );
+            crate::store::testing::execute(
+                &store,
+                "UPDATE activations SET key = ?1 WHERE id = ?2",
+                rusqlite::params![key, id],
+            );
+        } else {
+            crate::store::testing::execute(
+                &store,
+                "INSERT INTO jobs(kind, key, started_at, caller) VALUES ('helper', ?1, 1000, 'surveyor')",
+                [key],
+            );
+        }
+    }
+    let mut dispatcher = crate::dispatcher::Dispatcher::new(
+        config,
+        clock,
+        Arc::new(NoTickets),
+        Arc::new(Shared::new(1)),
+    )
+    .unwrap();
+    wait_until("the real runner's session log", || {
+        dispatcher.tick().unwrap();
+        if ended {
+            store.session_log_whole(key).unwrap()
+        } else {
+            store
+                .session_run(key)
+                .unwrap()
+                .is_some_and(|run| run.events > 0)
+        }
+    });
+    dispatcher.settle();
+    let runs = store
+        .list_session_runs(&crate::store::RunFilter {
+            role: Some("surveyor".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(runs.len(), 1);
+    let (_, events) = store
+        .show_session_run(runs[0].id, 0, None)
+        .unwrap()
+        .unwrap();
+    assert!(events.iter().any(|event| event.text.contains("The ask.")));
+    assert_eq!(store.session_log_whole(key).unwrap(), ended);
+}
+
 /// Start, message, re-find after both restart, result: all in the role's
 /// runner, and nothing of the job in `yardd`'s own.
 #[test]
@@ -460,6 +549,7 @@ fn a_session_of_a_role_with_an_account_runs_in_its_runner_across_restarts() {
     assert!(hosts.at_role(SESSION).join("order.json").exists());
     assert!(!hosts.at_home(SESSION).join("order.json").exists());
     sent(&jobs, &job, "before");
+    assert_logged(&hosts, SESSION, false);
 
     serving.stop();
     let serving = Serving::start(&hosts.role);
@@ -475,6 +565,7 @@ fn a_session_of_a_role_with_an_account_runs_in_its_runner_across_restarts() {
     assert!(!policy.exists());
     assert!(jobs.can_resume(&job));
     assert_eq!(jobs.send(&job, "late").unwrap(), harness::Sent::Ended);
+    assert_logged(&hosts, SESSION, true);
     serving.stop();
 }
 
@@ -494,6 +585,7 @@ fn a_plain_helper_of_a_role_with_an_account_runs_and_stops_in_its_runner() {
     let state = jobs.wait(&job).unwrap();
     assert_ne!(state, JobState::Succeeded);
     jobs.result(&job).unwrap();
+    assert_logged(&hosts, HELPER, true);
     serving.stop();
 }
 

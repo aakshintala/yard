@@ -486,7 +486,7 @@ pub(super) fn start(
     }
     // Its route is bound only now, so a held run binds none.
     store
-        .bind_role_route(row, config)
+        .bind_role_route(row, &config.role_mapping(&row.role), &config.service.host)
         .map_err(|error| error.to_string())?;
     // Before the brief reads the decisions: one recorded while it is built is
     // stamped after `seen_at`, so the activation is refused until it reads it.

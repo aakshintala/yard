@@ -36,8 +36,7 @@ pub struct ParkRouting {
     pub alerts: crate::values::routing::Alerts,
     /// `[questions]`: the role a question of each kind parks for.
     pub questions: crate::values::routing::Questions,
-    /// Each role's ratifier, as `Config::ratifiers` resolves it (roles.md
-    /// section 2b).
+    /// Each role's ratifier, as the opener resolved it (roles.md section 2b).
     pub ratifiers: BTreeMap<String, String>,
     /// `[console] workflow_diff_max_lines`: the lines of a workflow file's
     /// diff a permissions question draws first.
@@ -55,10 +54,9 @@ pub struct ParkRouting {
     /// `[console] triage`: the role that places threads and opens streams
     /// beside the owner (console-api.md, "Pieces of work and streams").
     pub triage: String,
-    /// Each configured repo's triage role as `Config::repo_triage` resolves
-    /// it: it triages the repo's imported issues and takes its milestone
-    /// asks (order.md section 7). Read it through
-    /// [`ParkRouting::repo_triage`].
+    /// Each configured repo's triage role as the opener resolved it: it
+    /// triages the repo's imported issues and takes its milestone asks
+    /// (order.md section 7). Read it through [`ParkRouting::repo_triage`].
     pub repo_triage: BTreeMap<String, String>,
     /// Each configured repo's `[repos.<name>] role`: the taker of a park on
     /// a ticket of that repo that no fixed route or `parks` list takes
@@ -113,9 +111,8 @@ impl Default for ParkRouting {
 }
 
 impl ParkRouting {
-    /// The role that triages `repo`'s imported issues, as
-    /// `Config::repo_triage` resolved it; `triage` for a repo the config
-    /// does not name (D-741-1).
+    /// The role that triages `repo`'s imported issues, as the opener resolved
+    /// it; `triage` for a repo the config does not name (D-741-1).
     pub(crate) fn repo_triage(&self, repo: &str) -> &str {
         self.repo_triage.get(repo).unwrap_or(&self.triage)
     }
