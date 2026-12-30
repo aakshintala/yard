@@ -42,12 +42,20 @@ pub struct QueryColumn {
     pub column: String,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Trend {
+    Values(Vec<f64>),
+    Query(QueryColumn),
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Stat {
     pub label: String,
     pub value: Figure,
     pub hint: Option<String>,
     pub format: Option<Format>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trend: Option<Trend>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -155,6 +163,10 @@ pub struct Edge {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Part {
+    Empty {
+        title: String,
+        text: Option<String>,
+    },
     Heading {
         text: String,
     },
@@ -467,6 +479,18 @@ fn validate_parts(
                 }
                 size(items.len(), 1, 8, &format!("{p}.items"), out);
                 for (j, item) in items.iter().enumerate() {
+                    match &item.trend {
+                        Some(Trend::Values(values)) => {
+                            size(values.len(), 0, 64, &format!("{p}.items[{j}].trend"), out)
+                        }
+                        Some(Trend::Query(q)) => query(
+                            &q.query,
+                            &format!("{p}.items[{j}].trend.query"),
+                            queries,
+                            out,
+                        ),
+                        None => (),
+                    }
                     if let Figure::Query(q) = &item.value {
                         query(
                             &q.query,
@@ -668,6 +692,21 @@ fn validate_parts(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn empty_part_checks_and_has_plain_text() {
+        let page = parse(br#"{"v":1,"title":"Report","parts":[{"type":"empty","title":"No runs","text":"Try later"},{"type":"empty","title":"Nothing"}]}"#).unwrap();
+        assert_eq!(
+            plain_text(&page).unwrap(),
+            "Report\nNo runs\nTry later\nNothing"
+        );
+        for part in [
+            r#"{"type":"empty","text":"Missing title"}"#,
+            r#"{"type":"empty","title":"No runs","query":"q"}"#,
+        ] {
+            let input = format!(r#"{{"v":1,"title":"Report","parts":[{part}]}}"#);
+            assert!(parse(input.as_bytes()).is_err());
+        }
+    }
     #[test]
     fn text_form_includes_written_figures_and_query_names() {
         let input = br#"{"v":1,"title":"Spending","queries":{"cost":"SELECT 1"},"parts":[{"type":"text","text":"Report"},{"type":"stats","items":[{"label":"Total","value":{"query":"cost","column":"amount"}}]},{"type":"bar_chart","id":"written","bars":[{"name":"A","value":12}]}]}"#;

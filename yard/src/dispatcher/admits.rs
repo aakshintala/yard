@@ -705,7 +705,10 @@ fn refused(
 
 /// Why a ticket placed on a host that left `[hosts]` waits.
 pub(super) fn not_in_hosts(id: TicketId, host: &str) -> String {
-    format!("{id} is placed on {host}, which is not in [hosts]: it waits until it is")
+    format!(
+        "{id} is placed on {host}, which is not in [hosts]: it waits until it is",
+        host = crate::config::shown_host(host)
+    )
 }
 
 /// The text a panic was raised with, when it is text.

@@ -93,6 +93,19 @@ fn the_finder_runs_on_haiku_with_reads_only_and_reports_its_cost() {
 }
 
 #[test]
+fn find_git_enforces_durable_settings() {
+    let dir = Scratch::new().unwrap();
+    assert_eq!(
+        git(&dir.0, &["config", "--get", "core.fsync"]).as_deref(),
+        Some("committed")
+    );
+    assert_eq!(
+        git(&dir.0, &["config", "--get", "core.fsyncMethod"]).as_deref(),
+        Some("batch")
+    );
+}
+
+#[test]
 fn a_find_clones_main_and_not_the_work_in_progress() {
     let dir = Scratch::new().unwrap();
     let at = |args: &[&str]| {

@@ -240,7 +240,10 @@ pub(crate) fn stop_while_down(
     host: &str,
     now: i64,
 ) -> Result<String, String> {
-    let down = format!("the worker for {host} is not connected");
+    let down = format!(
+        "the worker for {host} is not connected",
+        host = crate::config::shown_host(host)
+    );
     if !shared.workers.split(host).unwrap_or(false) {
         return Err(format!(
             "{down}, and its jobs can outlive its lease: the job is stopped when it registers"

@@ -342,7 +342,7 @@ impl Store {
                     return Ok((!open.is_empty()).then(|| {
                         format!(
                             "still open: {}: unpark, answer, close or write a yard note on each stopped ticket, \
-                             reply to each alert, and mark each reminder done or drop it \
+                             reply to each alert, pass a role post with yard topic pass <post> --why <reason> when no answer is needed, and mark each reminder done or drop it \
                              with yard commitment",
                             open.join(", ")
                         )

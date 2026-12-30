@@ -114,7 +114,8 @@ impl Conductor<'_> {
                 return Err(StoreError::Refused {
                     ticket: ticket.id,
                     reason: format!(
-                        "a role marked it host:{other}, which is not the mac host {host}"
+                        "a role marked it host:{other}, which is not the mac host {host}",
+                        host = crate::config::shown_host(host)
                     ),
                 });
             }
@@ -138,7 +139,8 @@ impl Conductor<'_> {
                 step: Step::Fix,
                 reason: ParkReason::CiFailed,
                 seen: format!(
-                    "CI fails only on mac, and the mark or move to host {host} was refused: {reason}"
+                    "CI fails only on mac, and the mark or move to host {host} was refused: {reason}",
+                    host = crate::config::shown_host(host)
                 ),
                 logs: Vec::new(),
             })),

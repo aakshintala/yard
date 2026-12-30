@@ -216,7 +216,7 @@ fn line(
 /// with the worker's row under it when that has something to say.
 fn block(h: &Host, yard: Option<&str>, width: f32, k: &Kit) -> El {
     let key = format!("machine-{}", h.name);
-    let name = text(h.name.clone())
+    let name = text(h.shown().to_owned())
         .font(k.ty.ui_medium)
         .color(k.c.text_base)
         .wrap();

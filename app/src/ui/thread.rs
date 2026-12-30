@@ -35,9 +35,7 @@ pub(crate) mod tick;
 mod unsure;
 mod view;
 
-#[cfg(test)]
-use view::cut;
-use view::posts;
+use view::{cut, posts};
 pub(crate) use view::view;
 pub(super) use view::{at, tick_mark};
 
@@ -63,8 +61,6 @@ use crate::client::thread::{self as client, Post};
 
 /// Posts shown at once, and revealed per reach of the top (D-299-1).
 pub(crate) const WINDOW: usize = 100;
-/// Posts by one writer this close together show the mark and name once (Amendment (7)).
-const GROUP_MS: i64 = 5 * 60 * 1000;
 /// A body longer than this shows its first part and "Show more" (Amendment (2)).
 const LONG: usize = 2000;
 /// How far above the bottom the view must stand to count as reading back.
@@ -746,6 +742,7 @@ fn land(
     if let Some(role) = thread.direct_role() {
         mention::direct_read(t, role);
     }
+    t.more.retain(|id| !thread.posts.iter().any(|p| p.id == *id && cut(&p.text).is_none()));
     t.read = Read::Ready(Box::new(thread));
     if let Some(post) = first {
         show(t, post);
@@ -759,10 +756,13 @@ fn land(
 /// since; the posts after it are read with "Newer posts" and "Newest". In a stand-up, a post
 /// under "What the roles wrote" opens the row instead.
 fn show(t: &mut Thread, post: u64) {
-    t.more.insert(post);
     let Read::Ready(thread) = &t.read else {
+        t.more.insert(post);
         return;
     };
+    if thread.posts.iter().any(|p| p.id == post && cut(&p.text).is_some()) {
+        t.more.insert(post);
+    }
     if let Some(folded) = standup::apart(thread, post) {
         t.roles_open |= folded;
         return;
