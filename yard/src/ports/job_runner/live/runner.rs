@@ -453,9 +453,23 @@ impl LiveJobRunner {
                 .unwrap_or(super::SOCKET_URL);
             command.env("YARD_URL", url);
         }
-        // Activations all run as one user, so each gets a temp dir of its
-        // own, which the supervisor makes and removes (t-1691).
-        if kind == JobKind::Activation {
+        // Activations have always had a private temp dir. A Fiber lane job
+        // with TMPDIR needs one too: its session's original path is replaced
+        // by a symlink on resume, so it must not be a shared host directory.
+        let has_tmp = command
+            .get_envs()
+            .find(|(name, _)| *name == "TMPDIR")
+            .map(|(_, value)| value.is_some())
+            .unwrap_or_else(|| {
+                #[cfg(test)]
+                if self.parent_env.iter().any(|(name, _)| name == "TMPDIR") {
+                    return true;
+                }
+                std::env::var_os("TMPDIR").is_some()
+            });
+        let fiber =
+            harness::Driver::named(&harness_of(order)?.name) == Some(harness::Driver::Fiber);
+        if kind == JobKind::Activation || (fiber && has_tmp) {
             let key = dir.file_name().unwrap_or_default().to_string_lossy();
             let tmp = activation_temp_dir(&self.config.check_tmp, &key);
             command.arg("--tmp").arg(&tmp).env("TMPDIR", &tmp);
@@ -826,6 +840,10 @@ impl LiveJobRunner {
                 Ok(())
             }
             JobKind::Activation => {
+                let tmp = activation_temp_dir(check_tmp, key);
+                activation_tmp::remove(&dir, &tmp).map_err(io_failed(&tmp))
+            }
+            _ if ordered_harness(&dir).is_some_and(|picked| picked.name == "fiber") => {
                 let tmp = activation_temp_dir(check_tmp, key);
                 activation_tmp::remove(&dir, &tmp).map_err(io_failed(&tmp))
             }

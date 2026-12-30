@@ -153,8 +153,10 @@ fn serve(conn: UnixStream, home: &Path, turn: u32, env: &std::sync::Mutex<Vec<(S
                     let pid = spawn_detached(&env);
                     supervise::write_atomic(&home.join(format!("child-{turn}")), &pid).unwrap();
                 }
+                let tool = fs::read_to_string(home.join("tool-command"))
+                    .unwrap_or_else(|_| TOOL.to_string());
                 let ran = crate::testing::command("sh")
-                    .args(["-c", TOOL])
+                    .args(["-c", &tool])
                     .current_dir(home)
                     .env_remove("TMPDIR")
                     .envs(env.iter().cloned())
@@ -258,6 +260,44 @@ fn ends_the_detached_command(
     assert_eq!(state, JobState::Failed);
     assert!(!tool.runs(), "a detached Fiber tool outlived its job");
     assert!(other.runs(), "another session's command was ended");
+}
+
+/// A lane session can write scratch on start and after resuming, without
+/// replacing the lane user's inherited temp directory.
+#[test]
+fn fiber_lane_tmpdir_follows_the_resumed_job() {
+    let setup = Setup::new("fiber-lane-tmp");
+    let home = setup.root.join("f");
+    hub(&home);
+    fs::write(
+        home.join("tool-command"),
+        "printf scratch > \"$TMPDIR/probe\"",
+    )
+    .unwrap();
+    let mut runner = runner(&setup, &home);
+    runner
+        .parent_env
+        .push(("TMPDIR".into(), p(&setup.root).into()));
+    let first = runner.start(&key(9), &setup.spec(JobKind::Build)).unwrap();
+    assert_eq!(runner.wait(&first).unwrap(), JobState::Succeeded);
+    let env: Vec<(String, String)> =
+        serde_json::from_slice(&fs::read(home.join("start-env.json")).unwrap()).unwrap();
+    let old = PathBuf::from(&env.iter().find(|(name, _)| name == "TMPDIR").unwrap().1);
+    assert_ne!(old, setup.root);
+    assert!(gone(&old));
+    fs::write(home.join("hold"), "").unwrap();
+    let second = runner
+        .resume(&key(10), &first, &setup.spec(JobKind::Build), "go on")
+        .unwrap();
+    wait_for_file(&home.join("turn-2"));
+    let new = activation_temp_dir(&setup.root.join("tmp"), &key(10));
+    assert_eq!(fs::read_link(&old).unwrap(), new);
+    assert_eq!(fs::read_to_string(new.join("probe")).unwrap(), "scratch");
+    fs::remove_file(home.join("hold")).unwrap();
+    assert_eq!(runner.wait(&second).unwrap(), JobState::Succeeded);
+    assert!(gone(&old));
+    assert!(gone(&new));
+    assert!(setup.root.is_dir());
 }
 
 #[test]

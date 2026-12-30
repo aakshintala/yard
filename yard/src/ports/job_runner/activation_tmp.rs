@@ -1,19 +1,19 @@
-//! An activation's temp dir on disk: the path its session is given, and its
-//! removal (`docs/design/roles.md`, section 7).
+//! A model session's temp dir on disk: the path it is given and its removal
+//! (`docs/design/harness.md`, "One path for every harness").
 //!
-//! Each activation has a dir of its own. A harness that runs its sessions
+//! Each job using this has a dir of its own. A harness that runs its sessions
 //! outside the supervisor (`carries_env = false`: Fiber) gives a session its
 //! environment once, when it starts, and a resumed session keeps the
 //! `TMPDIR` it started with. So the job dir's [`RECORD`] names the path the
-//! conversation started with, and an activation that resumes it makes that
+//! conversation started with, and a job that resumes it makes that
 //! path a symlink to its own dir. The dir the path once was went with the
-//! activation that started the conversation.
+//! job that started the conversation.
 //!
 //! Holds: the path of a conversation's `TMPDIR`, the symlink at it, and the
 //! removal of both.
 //!
-//! Edit it for: how a resumed session finds its activation's own temp dir,
-//! or what goes when an activation ends.
+//! Edit it for: how a resumed session finds its job's own temp dir,
+//! or what goes when a job ends.
 
 use std::fs;
 use std::io::{self, ErrorKind};
@@ -21,8 +21,7 @@ use std::path::{Path, PathBuf};
 
 use super::supervise::{remove_tree, write_atomic};
 
-/// The file in the job dir naming the `TMPDIR` the activation's session was
-/// started with.
+/// The file in the job dir naming the `TMPDIR` the session was started with.
 const RECORD: &str = "session-tmpdir";
 
 /// The path the session of the job in `dir` was started with, when recorded.
@@ -34,7 +33,7 @@ pub(super) fn session_path(dir: &Path) -> io::Result<Option<PathBuf>> {
     }
 }
 
-/// The `TMPDIR` to give the session of the activation in job dir `dir`,
+/// The `TMPDIR` to give the session of the job in job dir `dir`,
 /// whose own temp dir is `own`: `own` for a new session. For one that goes on
 /// from the job in `from`, the path it was started with, which leads to `own`
 /// from now on. The path is recorded before it is made, so whoever ends the
@@ -60,9 +59,9 @@ pub(super) fn lead_session_to(dir: &Path, from: Option<&Path>, own: &str) -> io:
     Ok(path)
 }
 
-/// Remove the temp dir `own` of the activation in job dir `dir`, and the
+/// Remove the temp dir `own` of the job in job dir `dir`, and the
 /// symlink that leads its resumed session there. A symlink that leads
-/// elsewhere, at either path, is a later activation's and stays.
+/// elsewhere, at either path, is a later job's and stays.
 pub(super) fn remove(dir: &Path, own: &Path) -> io::Result<()> {
     if let Some(path) = session_path(dir)?
         && path != own
