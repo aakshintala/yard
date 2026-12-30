@@ -720,6 +720,25 @@ pub enum ToolsCommand {
 
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+pub enum StateCommand {
+    /// Compare the kept state of every open ticket with what its events fold
+    /// to. Writes nothing. Names each ticket that differs, and exits 1 when
+    /// one does.
+    Check,
+    /// Fold one ticket's kept state from its events again, or every
+    /// ticket's. Also clears an unreadable mark once the events read. yardd
+    /// only.
+    Rebuild {
+        #[arg(required_unless_present = "all", conflicts_with = "all")]
+        ticket: Option<TicketId>,
+        /// Every ticket, closed ones too.
+        #[arg(long)]
+        all: bool,
+    },
+}
+
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum BackupCommand {
     /// Make a backup at once and push it to every `[service] backup_push`
     /// destination, due or not; wait, and print each push's result. Exit 1

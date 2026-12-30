@@ -19,6 +19,7 @@ use crate::values::limits::Limits;
 pub mod facts;
 mod fold;
 mod group_parks;
+pub mod kept;
 
 pub use facts::*;
 pub use fold::EventState;
@@ -423,8 +424,8 @@ pub fn place(shape: Shape, facts: &Facts, pr: Option<&PrRead>) -> Derived {
 fn plan_review_seen(facts: &Facts) -> String {
     let verify = match facts.plan_verdicts.last() {
         None => "no plan_verify ran".to_string(),
-        Some(true) => "plan_verify passed".to_string(),
-        Some(false) => format!("plan_verify found: {}", facts.plan_findings.join("; ")),
+        Some((true, _)) => "plan_verify passed".to_string(),
+        Some((false, _)) => format!("plan_verify found: {}", facts.plan_findings.join("; ")),
     };
     let plan = facts.plan.as_deref().unwrap_or("(no plan on record)");
     format!("\n\n{verify}\n\nThe plan:\n{plan}")

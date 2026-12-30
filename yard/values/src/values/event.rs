@@ -1867,13 +1867,29 @@ impl Event {
         Ok((name, payload))
     }
 
+    /// Whether this build has a meaning for events called `name`.
+    pub fn known(name: &str) -> bool {
+        !matches!(
+            serde_json::from_value(json!({ "name": name })),
+            Ok(Event::Unknown)
+        )
+    }
+
+    /// Read a stored event, one that does not read as [`Event::Other`].
+    pub fn lenient(row: &EventRow) -> Event {
+        Event::from_row(row).unwrap_or_else(|_| Event::Other {
+            name: row.name.clone(),
+            payload: row.payload.clone(),
+        })
+    }
+
     /// Read a stored event. Fails when a known name has a payload this build
     /// cannot read. A node's event whose stored `outcome` is not the one its
     /// name implies reads as [`Event::Other`]: a run that ended `question`
     /// or `blocked` did not do the node's work, and is no round.
     pub fn from_row(row: &EventRow) -> Result<Event, serde_json::Error> {
         // `Unknown` carries no payload, so an unknown name is told by the name alone.
-        if let Ok(Event::Unknown) = serde_json::from_value(json!({ "name": row.name })) {
+        if !Event::known(&row.name) {
             return Ok(Event::Other {
                 name: row.name.clone(),
                 payload: row.payload.clone(),

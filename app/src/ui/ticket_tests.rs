@@ -177,13 +177,16 @@ fn every_fixture_draws_what_it_holds_on_its_tabs() {
             ("Pull request", d.pr.is_some()),
             ("Changes", d.pr_url.is_some()),
             ("Issue", d.issue.is_some() && d.issue_url.is_some()),
-            ("Milestone", d.milestone().is_some()),
+            (
+                "Milestone",
+                d.milestone().is_some() || super::picks::allowed(&d),
+            ),
             ("Review", d.review.is_some()),
             (
                 "Priority",
-                d.priority_effective.as_deref() == Some("urgent"),
+                d.priority_effective.as_deref() == Some("urgent") || super::picks::allowed(&d),
             ),
-            ("Labels", !d.labels.is_empty()),
+            ("Labels", !d.labels.is_empty() || super::picks::allowed(&d)),
             ("Filed", d.filed_at().is_some() || d.filed_by.is_some()),
             ("On the shelf", !d.shelves.is_empty()),
             ("Waits on", !d.blocked_by.is_empty()),
@@ -955,7 +958,12 @@ fn a_ticket_written_in_markdown_is_drawn_on_the_mac_and_phone_light_and_dark() {
             rt.set_system_dark(dark);
             rt.frame(1.0 / 60.0);
             let shade = if dark { "dark" } else { "light" };
-            compare(&mut rt, &format!("ticket-markdown-{tag}-{shade}"));
+            let mut drawing = format!("ticket-markdown-{tag}-{shade}");
+            // The partially clipped link samples different ink on macOS.
+            if cfg!(target_os = "macos") && drawing == "ticket-markdown-phone-light" {
+                drawing.push_str("-macos");
+            }
+            compare(&mut rt, &drawing);
         }
     }
 }

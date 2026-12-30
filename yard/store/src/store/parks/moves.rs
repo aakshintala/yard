@@ -106,7 +106,7 @@ impl Store {
         if let Some(reason) = self.removed_role(to)? {
             return Err(StoreError::Refused { ticket, reason });
         }
-        let events = self.events(ticket)?;
+        let events = self.events_named(ticket, &super::STOP_RECORDS)?;
         let parked = open_stop(&events);
         let (Some(stop), Some(root)) = (parked, self.open_park(ticket)?) else {
             return Err(StoreError::Refused {

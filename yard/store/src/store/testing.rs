@@ -531,6 +531,15 @@ pub fn without_triggers<T>(store: &Store, f: impl FnOnce() -> T) -> T {
 }
 
 /// Run `sql` on the store's connection: a fixture no command writes.
+/// The first column of the one row `sql` gives.
+pub fn value<T: rusqlite::types::FromSql>(
+    store: &Store,
+    sql: &str,
+    params: impl rusqlite::Params,
+) -> T {
+    store.conn.query_row(sql, params, |row| row.get(0)).unwrap()
+}
+
 pub fn execute(store: &Store, sql: &str, params: impl rusqlite::Params) {
     store.conn.execute(sql, params).unwrap();
 }

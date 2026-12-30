@@ -193,14 +193,7 @@ fn named_at(post: &Post, name: &str) -> usize {
 /// The root of the park topic a job with subject `park:<seq>` works in, when
 /// the event `seq` is a stop that has one.
 pub(super) fn park_root(store: &Store, seq: i64) -> Result<Option<i64>, StoreError> {
-    let Some(ticket) = store.event_ticket(seq)? else {
-        return Ok(None);
-    };
-    let event = store
-        .events(TicketId(ticket))?
-        .into_iter()
-        .find(|event| event.seq == seq && crate::store::is_stop_event(&event.name));
-    match event {
+    match store.stop_event(seq)? {
         Some(event) => store.park_topic(&event),
         None => Ok(None),
     }

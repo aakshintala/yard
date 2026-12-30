@@ -10,7 +10,10 @@ ticket-tab-decisions "" 166 194 81 32 bg=#e0e0e0 ink=#e0e0e0 label="Decisions 1"
 ticket-tab-runs "" 251 194 56 32 bg=#e0e0e0 ink=#e0e0e0 label="Runs 1"
 ticket-main "" 0 234 390 544 bg=#e0e0e0 ink=#202020
 ticket-builder "" 16 387 358 32 bg=#e0e0e0 ink=#e0e0e0 label="For the builder"
-ticket-facts "" 16 478 358 204 bg=#e0e0e0 ink=#e0e0e0
+ticket-facts "" 16 478 358 286 bg=#e0e0e0 ink=#e0e0e0
+ticket-change-milestone "Change" 319 610 55 22 bg=#e0e0e0 ink=#e0e0e0 label="Change Milestone"
+ticket-change-priority "Change" 319 651 55 22 bg=#e0e0e0 ink=#e0e0e0 label="Change Priority"
+ticket-change-labels "Change" 319 692 55 22 bg=#e0e0e0 ink=#e0e0e0 label="Change Labels"
 home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#202020
 bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#e0e0e0 label="Home"
 bar-recent "" 106 786 90 44 bg=#e0e0e0 ink=#c0c0c0 label="Recent, 4 need you"

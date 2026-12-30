@@ -223,10 +223,11 @@ pub use thread_costs::{MOVE_REASONS, ThreadCosts};
 #[cfg(any(test, feature = "test-support"))]
 pub use thread_moves::ThreadMove;
 pub use thread_picks::RunPicks;
+pub mod ticket_state;
 mod tickets;
 mod tokens;
 mod tool_checks;
-pub use tool_checks::ToolCheck;
+pub use tool_checks::{ToolAlertAudience, ToolCheck};
 mod tools;
 pub use tools::{ToolsMove, ToolsWanted};
 mod triage;

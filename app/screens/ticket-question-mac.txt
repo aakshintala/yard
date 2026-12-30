@@ -62,10 +62,19 @@ ticket-tab-runs "" 564 264 59 32 bg=#e0e0e0 ink=#202020 label="Runs 2"
 - "2" 606 274 7 12 bg=#e0e0e0 ink=#606060
 ticket-main "" 300 304 792 408 bg=#e0e0e0 ink=#202020
 - "Details" 340 324 56 23 bg=#e0e0e0 ink=#202020
-ticket-facts "" 340 355 712 122 bg=#e0e0e0 ink=#202020
+ticket-facts "" 340 355 712 245 bg=#e0e0e0 ink=#202020
 - "State" 340 364 112 22 bg=#e0e0e0 ink=#606060
 - "Parked" 483 364 50 22 bg=#e0e0e0 ink=#202020
 - "Issue" 340 405 112 22 bg=#e0e0e0 ink=#606060
 - "#5290" 464 405 588 22 bg=#e0e0e0 ink=#202020 label="#5290"
-- "Filed" 340 446 112 22 bg=#e0e0e0 ink=#606060
-- "2 Dec 05:40" 464 446 588 22 bg=#e0e0e0 ink=#202020
+- "Milestone" 340 446 112 22 bg=#e0e0e0 ink=#606060
+- "None" 464 446 521 22 bg=#e0e0e0 ink=#202020
+ticket-change-milestone "Change" 997 446 55 22 bg=#e0e0e0 ink=#2080e0 label="Change Milestone"
+- "Priority" 340 487 112 22 bg=#e0e0e0 ink=#606060
+- "Normal" 464 487 521 22 bg=#e0e0e0 ink=#202020
+ticket-change-priority "Change" 997 487 55 22 bg=#e0e0e0 ink=#2080e0 label="Change Priority"
+- "Labels" 340 528 112 22 bg=#e0e0e0 ink=#606060
+- "None" 464 528 521 22 bg=#e0e0e0 ink=#202020
+ticket-change-labels "Change" 997 528 55 22 bg=#e0e0e0 ink=#2080e0 label="Change Labels"
+- "Filed" 340 569 112 22 bg=#e0e0e0 ink=#606060
+- "2 Dec 05:40" 464 569 588 22 bg=#e0e0e0 ink=#202020

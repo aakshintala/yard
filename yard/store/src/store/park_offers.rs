@@ -114,7 +114,9 @@ impl ParkOffer {
 impl Store {
     /// [`ParkOffer::of`] the ticket's record.
     pub fn park_offer(&self, ticket: TicketId) -> Result<ParkOffer, StoreError> {
-        let rows = self.events(ticket)?;
+        let mut names = super::parks::STOP_RECORDS.to_vec();
+        names.extend([PUSH_HELD, "push.done"]);
+        let rows = self.events_named(ticket, &names)?;
         let offer = ParkOffer::of(ticket, &rows);
         // The held head already on the remote: the push is done, so a bare
         // continue records it and goes on; a send-back would not stop it.

@@ -114,6 +114,8 @@ pub fn run_pass_reaching(
         red_main_holds: &red_main_holds,
     };
     let row = ports.store.ticket(ticket)?;
+    // A direct command of another build may have marked it since the tick.
+    ports.store.fill_states()?;
     let repo = row.repo.clone();
     let need = |id: TicketId| {
         let now = live.map(crate::config::Live::get);

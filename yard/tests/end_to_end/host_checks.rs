@@ -300,9 +300,7 @@ fn a_host_check_does_not_leave_a_started_ci_check_queued() {
     queued.checks[0].queued = true;
     world.code_host.set_pr(PrNumber(1), queued).unwrap();
     world.run(ticket);
-    assert!(yard::conductor::checks_queued(
-        &world.store.events(ticket).unwrap()
-    ));
+    assert!(yard::conductor::checks_queued(&world.store, ticket).unwrap());
 
     let starting = Starting {
         mac: &mac,
@@ -312,9 +310,7 @@ fn a_host_check_does_not_leave_a_started_ci_check_queued() {
     conductor.others = Some(&starting);
     conductor.run(ticket).unwrap();
     assert_eq!(mac.checks().len(), 1);
-    assert!(!yard::conductor::checks_queued(
-        &world.store.events(ticket).unwrap()
-    ));
+    assert!(!yard::conductor::checks_queued(&world.store, ticket).unwrap());
 }
 
 /// A CI dependency avoids spending the Mac slot while the named check is

@@ -16,7 +16,7 @@ use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior};
 
 use super::{
     MIGRATIONS, Store, StoreError, baseline, blocks, commitments, compress_copy,
-    pre_migration_copy_time, wal,
+    pre_migration_copy_time, ticket_state, wal,
 };
 use crate::values::ids::Timestamp;
 
@@ -36,8 +36,20 @@ pub(super) fn pending_at(path: &Path) -> Result<bool, StoreError> {
     migration_pending(&peek, MIGRATIONS, &baseline::squashes())
 }
 
-/// Run `open` with the marker beside `database` when a migration is pending,
-/// and leave no marker, not even an earlier start's, however it ends.
+/// Whether a start of `yardd` on the store at `path` fills kept ticket state
+/// ([`ticket_state::fill_due`]).
+fn fill_at(path: &Path) -> Result<bool, StoreError> {
+    if !path.metadata().is_ok_and(|meta| meta.len() > 0) {
+        return Ok(false);
+    }
+    let peek = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    peek.busy_timeout(wal::BUSY_WAIT)?;
+    ticket_state::fill_due(&peek)
+}
+
+/// Run `open` with the marker beside `database` when a migration is pending
+/// or ticket state is to be filled, and leave no marker, not even an earlier
+/// start's, however it ends.
 pub fn marking<T>(
     database: &Path,
     open: impl FnOnce() -> Result<T, StoreError>,
@@ -47,7 +59,7 @@ pub fn marking<T>(
         path: marker.clone(),
         source,
     };
-    if pending_at(database)? {
+    if pending_at(database)? || fill_at(database)? {
         std::fs::File::create(&marker).map_err(failed)?;
     }
     let opened = open();
@@ -341,6 +353,7 @@ pub(super) fn data_step(
             baseline::set_generation(tx, baseline::squashes().len())?;
             blocks::start_record(tx, now)
         }
+        "202612301202_ticket_state" => ticket_state::start_version(tx),
         _ => Ok(()),
     }
 }

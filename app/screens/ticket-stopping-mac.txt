@@ -69,7 +69,7 @@ ticket-main "" 300 302 792 410 bg=#e0e0e0 ink=#202020
 - "The notice fades after 10 s" 363 515 689 22 bg=#e0e0e0 ink=#202020
 - "docs/tui.md states it" 363 545 689 22 bg=#e0e0e0 ink=#202020
 - "Details" 340 595 56 23 bg=#e0e0e0 ink=#202020
-ticket-facts "" 340 626 712 204 bg=#e0e0e0 ink=#202020
+ticket-facts "" 340 626 712 327 bg=#e0e0e0 ink=#202020
 - "State" 340 635 112 22 bg=#e0e0e0 ink=#606060
 - "Running" 483 635 58 22 bg=#e0e0e0 ink=#202020
 - "Pull request" 340 676 112 22 bg=#e0e0e0 ink=#606060
@@ -78,5 +78,14 @@ ticket-facts "" 340 626 712 204 bg=#e0e0e0 ink=#202020
 - "Files changed" 464 717 588 22 cut by the foot ink=#1a1c1fff label="Files changed"
 - "Issue" 340 758 112 22 empty
 - "#5277" 464 758 588 22 empty label="#5277"
-- "Filed" 340 799 112 22 empty
-- "2 Dec 05:40" 464 799 588 22 empty
+- "Milestone" 340 799 112 22 empty
+- "None" 464 799 521 22 empty
+ticket-change-milestone "Change" 997 799 55 22 empty label="Change Milestone"
+- "Priority" 340 840 112 22 empty
+- "Normal" 464 840 521 22 empty
+ticket-change-priority "Change" 997 840 55 22 empty label="Change Priority"
+- "Labels" 340 881 112 22 empty
+- "None" 464 881 521 22 empty
+ticket-change-labels "Change" 997 881 55 22 empty label="Change Labels"
+- "Filed" 340 922 112 22 empty
+- "2 Dec 05:40" 464 922 588 22 empty

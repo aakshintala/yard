@@ -606,6 +606,12 @@ impl Dispatcher {
             }
             return Ok(Vec::new());
         }
+        // What a direct command appended in another build's state, or marked,
+        // is folded again before this tick reads any ticket's state.
+        progress.step("rebuilding ticket state");
+        if let Err(error) = self.store.fill_states() {
+            eprintln!("yardd: rebuilding ticket state: {error}");
+        }
         progress.step("checking GitHub allowance");
         if let Err(error) = github_usage::alert(&self.store, &self.config.alerts.github) {
             eprintln!("yardd: checking GitHub allowance: {error}");

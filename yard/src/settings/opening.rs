@@ -36,6 +36,12 @@ fn split_lines_of(config: &Config, repo: &str) -> u32 {
 pub trait StoreConfig {
     fn open_configured(config: &Config, clock: Arc<dyn Clock>) -> Result<Store, StoreError>;
     fn open_marking_migration(config: &Config, clock: Arc<dyn Clock>) -> Result<Store, StoreError>;
+    #[doc(hidden)]
+    fn open_configured_then(
+        config: &Config,
+        clock: Arc<dyn Clock>,
+        migrated: impl FnOnce(&Store) -> Result<(), StoreError>,
+    ) -> Result<Store, StoreError>;
     fn start_yardd_run(&self) -> Result<(), StoreError>;
     fn opened_with(&self) -> Option<Arc<Config>>;
     fn split_lines(&self, repo: &str) -> Result<u32, StoreError>;
@@ -58,6 +64,16 @@ impl StoreConfig for Store {
     /// it names before a migration: how `yardd` and the CLI open the live
     /// store.
     fn open_configured(config: &Config, clock: Arc<dyn Clock>) -> Result<Store, StoreError> {
+        Store::open_configured_then(config, clock, |_| Ok(()))
+    }
+
+    /// [`Store::open_configured`], with `migrated` run once the schema is
+    /// this build's and before anything else reads or writes the store.
+    fn open_configured_then(
+        config: &Config,
+        clock: Arc<dyn Clock>,
+        migrated: impl FnOnce(&Store) -> Result<(), StoreError>,
+    ) -> Result<Store, StoreError> {
         // The roles go in before a migration runs: no setting `yard set`
         // stores adds or removes one, so the config alone names them.
         let store = Store::open_shared(
@@ -74,6 +90,7 @@ impl StoreConfig for Store {
                 .map(|(name, _)| name.clone())
                 .collect(),
         );
+        migrated(&store)?;
         store.kept_by_opener(|kept: &mut Kept| kept.file = Some(Arc::new(config.clone())));
         // Who gets each alert, as `yard set` left it
         // (`docs/design/settings.md`).
@@ -114,11 +131,25 @@ impl StoreConfig for Store {
     }
 
     /// [`Store::open_configured`] as `yardd` starts: while it runs a pending
-    /// migration, the file `migrating` stands beside the store, so that the
-    /// deploy helper waits for the migration and not for a `yardd` that hangs
+    /// migration, or fills the kept ticket state again because another version
+    /// of the fold kept it, the file `migrating` stands beside the store, so
+    /// that the deploy helper waits for it and not for a `yardd` that hangs
     /// (`docs/design/worker.md`, section 9a). Called before the socket opens.
+    /// Only this open fills the state: a command's leaves it as it is.
     fn open_marking_migration(config: &Config, clock: Arc<dyn Clock>) -> Result<Store, StoreError> {
-        crate::store::marking(&config.database, || Store::open_configured(config, clock))
+        crate::store::marking(&config.database, || {
+            Store::open_configured_then(config, clock, |store| {
+                let started = std::time::Instant::now();
+                let filled = store.fill_states()?;
+                if filled > 0 {
+                    eprintln!(
+                        "yardd: filled the kept state of {filled} tickets in {} ms",
+                        started.elapsed().as_millis()
+                    );
+                }
+                Ok(())
+            })
+        })
     }
 
     /// The file a configured store was opened with.

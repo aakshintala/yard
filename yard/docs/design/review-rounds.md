@@ -4,41 +4,7 @@ Status: proposal, 2026-12-03. Changes the lines of `contracts.md` and `spec.md` 
 
 ## Evidence
 
-From 255 merged tickets of another project, run through the tooling yard replaces.
-
-Fix rounds per ticket:
-
-| Rounds | 0 | 1 | 2 | 3 | 4 or more |
-|---|---|---|---|---|---|
-| Share of tickets | 30% | 25% | 19% | 15% | 11% |
-
-The main cause of the later rounds, in ten of the longest:
-
-| Main cause | Tickets |
-|---|---|
-| An implementation defect the fix never closed | 4 |
-| A fix that broke something else | 2 |
-| New or shifting findings each round | 2 |
-| The PR body | 1 |
-| Mixed | 1 |
-
-| Finding | What it means for this design |
-|---|---|
-| A wrong ticket or plan was rarely the main cause of rounds; it showed up as a ruling or a re-plan | No plan step (section "What is not built"). A gap in the ticket parks for a ruling at once (section 1d) |
-| Most 3-round tickets needed a ruling, which surfaced in round 2 or 3 | The review names a `spec_gap` in round 0, so the ruling comes before the first fix, not after the second (section 1d) |
-| The worst cases were rulings that never reached the ticket text | Every ruling that unparks a ticket is a decision the briefs carry (section 1f) |
-| A fix that never closed its finding was the largest single cause | Ticket #140 makes the fix job claim each finding closed; ticket #141 parks a finding two verifies leave open. A cause on each finding tells the verify and the role which kind of failure it is (section 1) |
-| A fix that broke something else, and findings that shift each round | A verify adds only `regression` findings in the fix diff; anything else becomes a ticket (section 1g). A finding's identity is its row id (section 1b) |
-| Predictors of a long review: an unconfirmed cause; a bug that shows only on a platform the gate does not run; a change to test seams or the gate's own rules; new UI behaviour the area's document does not cover; a fix mixed with the check that proves it | A bug builds only on a confirmed cause (section 2a); a platform-only bug names the CI job that proves its fix (section 2c); the question pass asks about the last two (section 2d) |
-| Tickets with a quoted doc line, a named file and line and a stated cause landed in 1 or 2 rounds | The diagnosis must name the file, the line and a failing reproduction (section 2a) |
-
-Yard's own record so far, 14 merged tickets:
-
-| Rounds | 0 | 1 | 2 | 5 |
-|---|---|---|---|---|
-| Tickets | 2 | 8 | 3 | 1 |
-
-Yard has too few tickets for shares to mean much. What yard lacks is the record to say why its one 5-round ticket ran long: findings carry text and a state, no cause. Section 1 adds that record; the console reads it (section 1e), so the next count of causes comes from the store, not from reading transcripts.
+The rules below address review causes and confirmed diagnoses.
 
 ## Fit with tickets #140 and #141
 

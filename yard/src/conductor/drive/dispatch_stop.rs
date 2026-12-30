@@ -5,7 +5,7 @@
 use std::fs::File;
 
 use super::{
-    Conductor, Facts, Halt, JobId, JobKind, JobResult, JobSpec, JobState, Step, StoreError, Wait,
+    Conductor, Halt, JobId, JobKind, JobResult, JobSpec, JobState, Step, StoreError, Wait,
     author_node, is_reviewer, never_reached_model,
 };
 
@@ -77,7 +77,7 @@ impl Conductor<'_> {
             return Ok(spec.kind.to_string());
         }
         let ticket = self.store.ticket(spec.ticket)?;
-        let facts = Facts::fold(&self.events(spec.ticket)?);
+        let facts = self.recorded_facts(spec.ticket)?;
         let shape = self.shape(&ticket);
         Ok(match spec.kind {
             JobKind::Verify => shape.pipeline.verify_node(&facts).to_string(),

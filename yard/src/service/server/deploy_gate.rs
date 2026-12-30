@@ -256,6 +256,10 @@ pub(super) fn needs_confirmed(command: &Command) -> bool {
         Command::Backup { command } => match command {
             BackupCommand::Now => false,
         },
+        Command::State { command } => match command {
+            StateCommand::Check => true,
+            StateCommand::Rebuild { .. } => false,
+        },
         Command::Tools { command } => match command {
             ToolsCommand::Deploy { .. } => false,
         },

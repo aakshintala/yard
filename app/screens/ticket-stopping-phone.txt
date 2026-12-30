@@ -28,7 +28,7 @@ ticket-main "" 0 261 390 517 bg=#e0e0e0 ink=#202020
 - "The notice fades after 10 s" 39 474 335 22 bg=#e0e0e0 ink=#202020
 - "docs/tui.md states it" 39 504 335 22 bg=#e0e0e0 ink=#202020
 - "Details" 16 554 56 23 bg=#e0e0e0 ink=#202020
-ticket-facts "" 16 585 358 204 under the bar
+ticket-facts "" 16 585 358 327 under the bar
 - "State" 16 594 112 22 bg=#e0e0e0 ink=#606060
 - "Running" 159 594 58 22 bg=#e0e0e0 ink=#202020
 - "Pull request" 16 635 112 22 bg=#e0e0e0 ink=#606060
@@ -37,8 +37,17 @@ ticket-facts "" 16 585 358 204 under the bar
 - "Files changed" 140 676 234 22 bg=#e0e0e0 ink=#202020 label="Files changed"
 - "Issue" 16 717 112 22 bg=#e0e0e0 ink=#606060
 - "#5277" 140 717 234 22 bg=#e0e0e0 ink=#202020 label="#5277"
-- "Filed" 16 758 112 22 under the bar
-- "2 Dec 05:40" 140 758 234 22 under the bar
+- "Milestone" 16 758 112 22 under the bar
+- "None" 140 758 167 22 under the bar
+ticket-change-milestone "Change" 319 758 55 22 under the bar label="Change Milestone"
+- "Priority" 16 799 112 22 under the bar
+- "Normal" 140 799 167 22 under the bar
+ticket-change-priority "Change" 319 799 55 22 under the bar label="Change Priority"
+- "Labels" 16 840 112 22 under the bar
+- "None" 140 840 167 22 under the bar
+ticket-change-labels "Change" 319 840 55 22 under the bar label="Change Labels"
+- "Filed" 16 881 112 22 empty
+- "2 Dec 05:40" 140 881 234 22 empty
 home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#806000
 bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#2080e0 label="Home"
 - "Home" 45 813 31 12 bg=#e0e0e0 ink=#2080e0
