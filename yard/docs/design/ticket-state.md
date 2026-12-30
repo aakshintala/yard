@@ -4,6 +4,8 @@ Design for t-2648, answering P-17069. Steps 1 to 3 of the last section are
 built; the chief ratified their store migration (D-2657-1). The rest is a
 proposal. "As built" in section 3 says what the store keeps now.
 
+Source read: `8555e63cb6f6b0f0725e91ee0f70f8cf89af541a`.
+
 The local cost exception ledger is `yard/src/testing/history_cost.rs`. No
 t-2607 timings or D-2435-1/D-2435-2 records are present in this checkout;
 their numeric measurements remain UNVERIFIED here. D-2435-2's shared
