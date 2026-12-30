@@ -378,6 +378,7 @@ pub(crate) fn drawing(rt: &mut Runtime<State>) -> String {
         "sheet-id",
         "file-bar",
         "file-name",
+        "file-save",
         "file-browser",
         "file-body",
         "file-text",
