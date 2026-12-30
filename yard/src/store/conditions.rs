@@ -23,6 +23,7 @@
 //! | `churn:<ticket>` | the ticket parked twice in a row for the same reason, or 3 main merges or repairs since its last green head | `[alerts] churn`, unset: the same |
 //! | `build-blockage:<host>` | the same commands fill the host's build slots for two hours | the chief, or `[alerts] idle` when no chief is configured |
 //! | `idle:<host>` | the host with free lanes while placeable tickets have waited 10 minutes | `[alerts] idle` |
+//! | `session-log:<role>` | ended sessions missing a whole log after 15 minutes, within 24 hours | `[alerts] yardd`, else `[alerts] host` |
 //! | `yardd:memory`, `yardd:cpu` | `yardd`'s own process over its limit for 6 samples in a row; no ticket (`store::yardd_samples`) | `[alerts] yardd`, else `[alerts] host` |
 //! | `fit:<step>` | a ready ticket no host can run every step of: `<step>` is the earliest step any host cannot run, and each host is named with its own first such step (models.md M6) | `[alerts] fit`, else `[alerts] host` |
 //!
@@ -165,6 +166,7 @@ fn alert_body(name: &str, minutes: i64, tickets: usize, detail: Option<&str>) ->
         "build-blockage" => "build slots held for two hours".to_string(),
         "idle" => "lanes free while tickets wait".to_string(),
         "merge-stall" => "no merge for 30 minutes".to_string(),
+        "session-log" => format!("{what} has missing session logs"),
         "yardd" => format!("yardd is over its {} limit", yardd_figure(what)),
         _ => format!("open {minutes} minutes"),
     };
@@ -222,6 +224,7 @@ fn alert_body(name: &str, minutes: i64, tickets: usize, detail: Option<&str>) ->
             "{what} has had no event for 45 minutes or more while claimed or with a PR open: \
              its job may have died on a host."
         ),
+        "session-log" => format!("Ended sessions of {what} have not reached the session log:"),
         "churn" => format!("{what} goes round without moving on:"),
         "yardd" => format!(
             "yardd's own {} use has been over its limit for 6 samples in a row, 5 minutes \
@@ -305,6 +308,7 @@ fn clearing_note(name: &str, minutes: i64) -> String {
         "quota" => format!("The quota wait on the {what} list"),
         "fit" => format!("A host fits the {what} step again: the wait"),
         "stall" => format!("{what} has an event again, or is stopped or closed: the stall"),
+        "session-log" => format!("{what} has no overdue missing session logs: the gap"),
         "churn" => format!("{what} moved on: the churn"),
         "merge-stall" => format!("{what} merged, or has nothing ready to merge: the merge stall"),
         "yardd" => format!(

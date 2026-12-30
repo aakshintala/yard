@@ -1491,6 +1491,7 @@ The same table routes the condition alerts of parks.md section 1, which are not 
 | `quota:<step>` | `quota = "<chief of staff>"` |
 | `ci:<repo>` | `ci`, unset: the repo's role (`[repos.<name>] role`) |
 | `fit:<step>` | `fit`, unset: the role `host` names |
+| `session-log:<role>` (parks.md section 1: sessions ended over 15 minutes ago within 24 hours, including empty logs, not yet stored whole; one alert names the role and count, resolved when none remain) | `yardd`, unset: the role `host` names |
 | `yardd:memory`, `yardd:cpu` | `yardd`, unset: the role `host` names |
 | `github` | `github = ["<chief of staff>"]`, and every repo's role gets a copy |
 | `stall:<ticket>`, `churn:<ticket>` (pipeline.md section 8, the watch) | `stall`, `churn`, each unset: the role of the ticket's repo (`[repos.<name>] role`) |
