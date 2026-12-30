@@ -631,6 +631,27 @@ fn closed_by_peer(end: &std::io::Result<Option<Message>>) -> bool {
 }
 
 #[test]
+fn failed_worktree_removal_keeps_worker_connected() {
+    let dir = temp_dir("removal-stays-connected");
+    let shared = Arc::new(Shared::new(1));
+    let (config, addr) = listen(&dir, shared.clone());
+    let ticket = forgotten_ticket(&config);
+    let mut worker = register_raw(&dir, &addr);
+    let id = removal_call(&mut worker, ticket);
+    worker.send(&Message::Error {
+        id,
+        error: CallError {
+            kind: "failed".to_string(),
+            message: "Directory not empty".to_string(),
+            wait_secs: None,
+        },
+    });
+    wait_until("worker stays connected after a removal failure", || {
+        shared.workers.get("lane-host").is_some()
+    });
+}
+
+#[test]
 fn a_failed_removal_of_a_forgotten_worktree_ends_the_registration_and_the_next_one_tries_again() {
     let dir = temp_dir("removal-retry");
     let shared = Arc::new(Shared::new(1));
