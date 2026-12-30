@@ -2,29 +2,29 @@ back "" 16 2 44 44 bg=#e0e0e0 ink=#202020 label="Back"
 - "t-44" 68 18 254 12 bg=#e0e0e0 ink=#606060
 ticket-put-shelf "" 330 2 44 44 bg=#e0e0e0 ink=#202020 label="Put on shelf"
 - "Replay a Mac lane's events after a network break" 16 48 358 58 bg=#e0e0e0 ink=#202020
-ticket-block "" 16 118 358 58 bg=#e0e0e0 ink=#202020
-- "Review round 2 on mac" 51 130 248 20 bg=#e0e0e0 ink=#202020
-- "Started 2 Dec 13:30" 51 152 248 12 bg=#e0e0e0 ink=#606060
-- "Stop" 321 132 29 20 bg=#e0e0e0 ink=#202020
-ticket-tabs "" 16 176 358 48 bg=#e0e0e0 ink=#202020 label="Ticket"
-ticket-tab-overview "" 16 184 70 32 bg=#e0e0e0 ink=#202020 label="Overview"
-- "Overview" 26 194 50 12 bg=#e0e0e0 ink=#202020
-ticket-tab-activity "" 90 184 72 32 bg=#e0e0e0 ink=#202020 label="Activity 5"
-- "Activity" 100 194 39 12 bg=#e0e0e0 ink=#202020
-- "5" 145 194 7 12 bg=#e0e0e0 ink=#606060
-ticket-tab-decisions "" 165 184 83 32 bg=#e0e0e0 ink=#202020 label="Decisions 2"
-- "Decisions" 175 194 51 12 bg=#e0e0e0 ink=#202020
-- "2" 232 194 7 12 bg=#e0e0e0 ink=#606060
-ticket-tab-runs "" 253 184 46 32 bg=#e0e0e0 ink=#202020 label="Runs"
-- "Runs" 263 194 26 12 bg=#e0e0e0 ink=#202020
-ticket-main "" 0 224 390 554 bg=#e0e0e0 ink=#202020
+ticket-block "" 16 118 358 68 bg=#e0e0e0 ink=#202020
+- "Review round 2 on mac" 51 130 194 20 bg=#e0e0e0 ink=#202020
+- "Started 2 Dec 13:30" 51 152 194 12 bg=#e0e0e0 ink=#606060
+- "Stop" 267 132 29 20 bg=#e0e0e0 ink=#202020
+ticket-tabs "" 16 186 358 48 bg=#e0e0e0 ink=#202020 label="Ticket"
+ticket-tab-overview "" 16 194 70 32 bg=#e0e0e0 ink=#202020 label="Overview"
+- "Overview" 26 204 50 12 bg=#e0e0e0 ink=#202020
+ticket-tab-activity "" 90 194 72 32 bg=#e0e0e0 ink=#202020 label="Activity 5"
+- "Activity" 100 204 39 12 bg=#e0e0e0 ink=#202020
+- "5" 145 204 7 12 bg=#e0e0e0 ink=#606060
+ticket-tab-decisions "" 165 194 83 32 bg=#e0e0e0 ink=#202020 label="Decisions 2"
+- "Decisions" 175 204 51 12 bg=#e0e0e0 ink=#202020
+- "2" 232 204 7 12 bg=#e0e0e0 ink=#606060
+ticket-tab-runs "" 253 194 46 32 bg=#e0e0e0 ink=#202020 label="Runs"
+- "Runs" 263 204 26 12 bg=#e0e0e0 ink=#202020
+ticket-main "" 0 234 390 544 bg=#e0e0e0 ink=#202020
 - "What changes" 16 -83 118 23 empty
 - "Every event reaches the store once, oldest first, after an outage." 16 -52 358 44 empty
 - "Problem" 16 20 68 23 bg=#e0e0e0 ink=#202020
 - "A Mac conductor loses its events while yardd is unreachable." 16 51 358 44 bg=#e0e0e0 ink=#202020
 - "Done when" 16 123 93 23 bg=#e0e0e0 ink=#202020
 - "0 of 3" 117 124 258 22 bg=#e0e0e0 ink=#202020
-- "A Mac conductor buffers events while yardd is unreachable" 39 154 335 44 bg=#e0e0e0 ink=#202020
+- "A Mac conductor buffers events while yardd is unreachable" 39 154 335 44 bg=#e0e0e0 ink=#606060
 - "Buffered events replay oldest first when it returns" 39 206 335 44 bg=#e0e0e0 ink=#202020
 - "No event is written twice" 39 258 335 22 bg=#e0e0e0 ink=#202020
 ticket-builder "" 16 308 358 32 bg=#e0e0e0 ink=#202020 label="For the builder"
