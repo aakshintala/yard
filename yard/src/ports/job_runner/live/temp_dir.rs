@@ -1,11 +1,11 @@
-//! The name of a check run's or an activation's temp dir under `check_tmp`,
+//! The name of a check, activation or Fiber job's temp dir under `check_tmp`,
 //! its `TMPDIR`. Tests open Unix sockets under it, and a socket path holds at
 //! most 103 bytes on macOS, 107 on Linux, so the name is short and does not
 //! repeat the job's key (t-1442). Edited for how that name is made.
 
 use super::*;
 
-/// The longest name [`temp_dir`] and [`activation_temp_dir`] make.
+/// The longest name the temp dir functions make.
 const LONGEST: usize = 12;
 
 /// The temp dir of the check run under `key`: the job's number, then a letter
@@ -44,13 +44,23 @@ pub(super) fn temp_dir(check_tmp: &Path, key: &str) -> PathBuf {
 /// activation's alone, and the letter keeps it apart from a check whose job
 /// has the same number (t-1691). A key with no number gets `x` and a hash.
 pub(super) fn activation_temp_dir(check_tmp: &Path, key: &str) -> PathBuf {
+    private_temp_dir(check_tmp, key, 'a', 'x')
+}
+
+/// Fiber lane jobs use a separate namespace from activations and checks:
+/// their numeric IDs come from a different table than activation IDs.
+pub(super) fn fiber_temp_dir(check_tmp: &Path, key: &str) -> PathBuf {
+    private_temp_dir(check_tmp, key, 'j', 'y')
+}
+
+fn private_temp_dir(check_tmp: &Path, key: &str, prefix: char, hash_prefix: char) -> PathBuf {
     let name = key
         .rsplit_once('-')
         .map(|(_, id)| id)
         .filter(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
-        .map(|id| format!("a{id}"))
+        .map(|id| format!("{prefix}{id}"))
         .filter(|name| name.len() <= LONGEST)
-        .unwrap_or_else(|| hashed('x', key));
+        .unwrap_or_else(|| hashed(hash_prefix, key));
     check_tmp.join(name)
 }
 
