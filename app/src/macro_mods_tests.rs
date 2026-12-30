@@ -47,6 +47,12 @@ fn a_module_supplied_to_a_passthrough_macro_is_found() {
     assert_eq!(macro_mod_lines(source), vec![5]);
 }
 
+#[test]
+fn a_module_supplied_to_a_macro_with_its_bracket_on_the_next_line_is_found() {
+    let source = "macro_rules! items {\n    ($($i:item)*) => {$($i)*};\n}\nitems!\n{\n    pub mod child;\n}\n";
+    assert_eq!(macro_mod_lines(source), vec![6]);
+}
+
 /// The 1-based lines of `source` that declare a module inside a `macro_rules!` body, or inside
 /// the body of a macro invocation (a passthrough macro given `mod` items), whether the name is a
 /// metavariable or a literal. A body runs from its opening line to the bracket that closes it; a
@@ -55,9 +61,23 @@ fn macro_mod_lines(source: &str) -> Vec<usize> {
     let mut found = Vec::new();
     // Bracket depth inside the current body, and whether its first bracket has been seen.
     let mut body: Option<(i64, bool)> = None;
+    // Whether the last non-blank line ended in a macro name, `items!`, whose bracket may follow on
+    // a later line.
+    let mut named = false;
     for (index, line) in source.lines().enumerate() {
-        if body.is_none() && (line.contains("macro_rules!") || opens_invocation(line)) {
-            body = Some((0, false));
+        if body.is_none() {
+            let trimmed = line.trim();
+            if line.contains("macro_rules!") || opens_invocation(line) {
+                body = Some((0, false));
+            } else if named && trimmed.starts_with(['{', '(', '[']) {
+                body = Some((0, false));
+            } else {
+                if !trimmed.is_empty() {
+                    named = ends_in_invocation_name(trimmed);
+                }
+                continue;
+            }
+            named = false;
         }
         let Some((depth, opened)) = body.as_mut() else {
             continue;
@@ -83,6 +103,18 @@ fn macro_mod_lines(source: &str) -> Vec<usize> {
         }
     }
     found
+}
+
+/// Whether the trimmed `line` ends in a macro name and `!`, as in `items!`, so its bracket is on a
+/// later line. `macro_rules!` is a definition and is not one.
+fn ends_in_invocation_name(line: &str) -> bool {
+    line.strip_suffix('!').is_some_and(|rest| {
+        let name = rest
+            .rsplit(|c: char| !(c.is_alphanumeric() || c == '_'))
+            .next()
+            .unwrap_or("");
+        !name.is_empty() && name != "macro_rules"
+    })
 }
 
 /// Whether `line` opens a macro invocation's body: a name, `!`, then an opening bracket, as in
