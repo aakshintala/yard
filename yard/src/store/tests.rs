@@ -157,7 +157,7 @@ fn a_fresh_store_records_every_migration_once() {
 }
 
 #[test]
-fn removing_keeper_preserves_channels_threads_shelves_tickets_and_events() {
+fn removing_channel_fields_preserves_channels_threads_shelves_tickets_and_events() {
     let (store, _) = testing::store();
     let work = store
         .open_work(&NewWork {
@@ -169,7 +169,6 @@ fn removing_keeper_preserves_channels_threads_shelves_tickets_and_events() {
         })
         .unwrap();
     let ticket = testing::ticket(&store, "Keep this ticket", &[]).id;
-    store.set_ticket_work(ticket, "kiln").unwrap();
     let post = store
         .new_post_placed(
             &NewPost {
@@ -187,14 +186,27 @@ fn removing_keeper_preserves_channels_threads_shelves_tickets_and_events() {
         .unwrap();
     store.conn.execute_batch(
         "ALTER TABLE works ADD COLUMN keeper TEXT;
+         ALTER TABLE tickets ADD COLUMN work INTEGER REFERENCES works(id);
+         UPDATE tickets SET work = (SELECT id FROM works WHERE slug = 'kiln');
          UPDATE works SET keeper = 'flywheel' WHERE slug = 'kiln';
          INSERT INTO shelf_items(work, kind, ref, title, by, at) VALUES ('kiln', 'link', 'https://example.com', 'Reference', 'owner', 1);
          INSERT INTO work_events(work, name, payload, at) SELECT id, 'work.edited', '{\"keeper\":{\"old\":null,\"new\":\"flywheel\"}}', 1 FROM works WHERE slug = 'kiln';
-         DELETE FROM migrations WHERE name = '202612301001_remove_channel_keeper';"
+         DELETE FROM migrations WHERE name IN ('202612301001_remove_channel_keeper', '202612301002_remove_ticket_work');"
     ).unwrap();
     store.migrate().unwrap();
     assert_eq!(store.work("kiln").unwrap().id, work.id);
-    assert_eq!(store.ticket_work(ticket).unwrap().unwrap().id, work.id);
+    assert_eq!(store.ticket(ticket).unwrap().title, "Keep this ticket");
+    assert_eq!(
+        store
+            .conn
+            .query_row(
+                "SELECT count(*) FROM pragma_table_info('tickets') WHERE name = 'work'",
+                [],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+        0
+    );
     assert_eq!(
         store
             .conn

@@ -793,7 +793,7 @@ Fixture: `fixtures/system*.json`: `system.json` a busy day, with a host whose ti
 | `trouble[].topic` | integer or null | `untriaged`: the thread, as its root post. Every other kind: `null` | posts |
 | `running[].ticket` | string | A ticket with a job running or a lane held and not parked: each ticket taking a lane, on every host, and each waiting on GitHub's checks without one; not one waiting at its merge without a lane | the lane cap's own count, as `hosts[].lanes_busy`, with `hosts[].lanes_released` |
 | `running[].title` | string | Its title | tickets.title |
-| `running[].group` | string | Its group (System, "A group"): the name of its piece of work, else the words of its title before its number when the title reads `<words> <n>: <rest>`, else its repo's name | tickets.work, works.name, tickets.title, tickets.repo |
+| `running[].group` | string | Its group (System, "A group"): the words of its title before its number when the title reads `<words> <n>: <rest>`, else its repo's name | tickets.title, tickets.repo |
 | `running[].step` | string | Where it is, in a few words, as `tickets[].position` says it for a ticket in flight; every running member of a group (Running members) | `position()` |
 | `running[].host` | string | The host it runs on | slots.host |
 | `running[].since` | ms | When its newest job still running started; else its newest run; else its last record | jobs.started_at, runs.started_at, events.at |
