@@ -281,6 +281,32 @@ fn invalid_pages_are_refused_with_their_reason() {
         let refused = check(page(parts).as_bytes()).unwrap_err();
         assert!(refused.contains(reason), "{refused}");
     }
+    // The app repeats the service's limits: otherwise it can draw misleading figures.
+    let make_page = |part: serde_json::Value| {
+        serde_json::json!({"v":1,"title":"T","queries":{"q":"SELECT 1"},"parts":[part]}).to_string()
+    };
+    let mut written = serde_json::json!({"type":"bar_chart","id":"a","labels":vec!["d"; 64],"series":[{"name":"A","values":vec![1;64]}]});
+    assert!(check(make_page(written.clone()).as_bytes()).is_ok());
+    written["labels"] = serde_json::json!(vec!["d"; 65]);
+    written["series"][0]["values"] = serde_json::json!(vec![1; 65]);
+    assert_eq!(
+        check(make_page(written.clone()).as_bytes()).unwrap_err(),
+        "parts[0].labels: must contain 0 to 64 items"
+    );
+    written["labels"] = serde_json::json!(vec!["d"; 64]);
+    assert_eq!(
+        check(make_page(written).as_bytes()).unwrap_err(),
+        "parts[0].series[0].values: must contain 0 to 64 items"
+    );
+    let mut queried = serde_json::json!({"type":"bar_chart","id":"a","from":{"query":"q","label":"day","series":vec![serde_json::json!({"name":"A","column":"a"}); 8]}});
+    assert!(check(make_page(queried.clone()).as_bytes()).is_ok());
+    queried["from"]["series"] =
+        serde_json::json!(vec![serde_json::json!({"name":"A","column":"a"}); 9]);
+    assert_eq!(
+        check(make_page(queried).as_bytes()).unwrap_err(),
+        "parts[0].from.series: must contain 1 to 8 items"
+    );
+
     // A filled page holds figures, never where they come from.
     for (part, reason) in [
         (

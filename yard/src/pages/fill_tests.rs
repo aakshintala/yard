@@ -141,6 +141,19 @@ fn stacked_queries_fill_and_fail_in_their_own_part() {
     for i in 1..4 {
         assert!(filled["parts"][i]["error"].is_string(), "{filled}");
     }
+
+    let limits = parse(br#"{"v":1,"title":"limits","queries":{"q64":"SELECT CAST(x AS TEXT) AS day, x AS n FROM (WITH RECURSIVE nums(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM nums WHERE x<64) SELECT x FROM nums)","q65":"SELECT CAST(x AS TEXT) AS day, x AS n FROM (WITH RECURSIVE nums(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM nums WHERE x<65) SELECT x FROM nums)"},"parts":[{"type":"bar_chart","id":"within","from":{"query":"q64","label":"day","series":[{"name":"Runs","column":"n"}]}},{"type":"bar_chart","id":"over","from":{"query":"q65","label":"day","series":[{"name":"Runs","column":"n"}]}}]}"#).unwrap();
+    let filled = fill(&limits, &store);
+    assert_eq!(filled["parts"][0]["labels"].as_array().unwrap().len(), 64);
+    assert_eq!(
+        filled["parts"][0]["series"][0]["values"]
+            .as_array()
+            .unwrap()
+            .len(),
+        64
+    );
+    assert_eq!(filled["parts"][1]["error"], "chart exceeds 64 points");
+    assert!(filled["parts"][1]["labels"].is_null());
 }
 
 #[test]

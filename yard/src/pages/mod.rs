@@ -823,9 +823,42 @@ mod tests {
         let mut x = good.clone();
         x["series"][0]["values"] = serde_json::json!([1, -1]);
         cases.push(x);
-        let mut x = good.clone();
-        x["labels"] = serde_json::json!(vec!["d"; 65]);
-        cases.push(x);
+        let mut boundary = good.clone();
+        boundary["labels"] = serde_json::json!(vec!["d"; 64]);
+        boundary["series"][0]["values"] = serde_json::json!(vec![1; 64]);
+        assert!(parse(page(boundary.clone()).as_bytes()).is_ok());
+        let mut too_many_labels = boundary.clone();
+        too_many_labels["labels"] = serde_json::json!(vec!["d"; 65]);
+        too_many_labels["series"][0]["values"] = serde_json::json!(vec![1; 65]);
+        let errors = parse(page(too_many_labels).as_bytes()).unwrap_err();
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.path == "parts[0].labels" && e.reason.contains("64 items")),
+            "{errors:?}"
+        );
+        let mut too_many_values = boundary;
+        too_many_values["series"][0]["values"] = serde_json::json!(vec![1; 65]);
+        let errors = parse(page(too_many_values).as_bytes()).unwrap_err();
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.path == "parts[0].series[0].values" && e.reason.contains("64 items")),
+            "{errors:?}"
+        );
+        let mut many_series = query.clone();
+        many_series["from"]["series"] =
+            serde_json::json!(vec![serde_json::json!({"name":"A","column":"a"}); 8]);
+        assert!(parse(page(many_series.clone()).as_bytes()).is_ok());
+        many_series["from"]["series"] =
+            serde_json::json!(vec![serde_json::json!({"name":"A","column":"a"}); 9]);
+        let errors = parse(page(many_series).as_bytes()).unwrap_err();
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.path == "parts[0].from.series" && e.reason.contains("8 items")),
+            "{errors:?}"
+        );
         let mut x = good.clone();
         x["series"] = serde_json::json!(vec![serde_json::json!({"name":"a","values":[1,2]}); 9]);
         cases.push(x);
