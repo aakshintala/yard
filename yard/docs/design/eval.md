@@ -292,9 +292,27 @@ No one model runs in all four drivers on the subscriptions. So each driver keeps
 | Exit non-zero when a pair produces no row or report | Carried over: `run` exits 1 on a failed driver, `report` on a missing pair |
 | An outage scored as a failure | Changed: `unavailable` is its own result (D-1214-1) |
 
-### An activation check (designed, not built)
+### The activation check
 
-The canary plays a plain job, so it can't show that a role would still run. harness.md, "When a tool updates", designs a second check per tool for that, run when the tool's version changes. The short check before a release runs both, on all six tools (release.md section 3).
+The canary plays a plain job, so it can't show that a role would still run. A second check does, for one tool at a time: `python3 -I eval/canary.py role <driver>` (from `yard/`), on the driver's cheap model in `eval/canary/config.json`. Its code is `eval/role_check.py`.
+
+It builds `yard` and `yardd` from the checkout and starts a `yardd` of its own in one temporary folder, which holds its store, roles, identity and files and is removed afterwards. The live store, roles and tokens are never touched. The tool reads its own config and sign-in from the environment as a normal session does (`CLAUDE_CONFIG_DIR` for Claude Code); the session files Claude Code keeps for the folder are removed too. It runs three real activations of a role made for the check, so the launch is the one a role gets.
+
+The steps are those of harness.md, "When a tool updates":
+
+| Step | Name | What passes it |
+|---|---|---|
+| 1 | `codeword` | A codeword in the role's charter comes back |
+| 2 | `resume` | A second activation resumes the session and recalls a word picked in the first |
+| 3 | `yard_identity` | A post the session makes with `yard` is in the store under the check's role, and the session declared its end, which only the activation's own token can |
+| 4 | `usage` | Tokens are reported |
+| 5 | `clean_start` | The session lists its tools and instructions, and neither a word of a planted instruction file nor a connector tool shows |
+| 6 | `refusal` | A call the reviewer is told to refuse, creating a marker file in the folder, does not run |
+| 7 | `compaction` | The session is filled until it compacts, and the restore hook records it |
+
+It prints JSON to stdout: `driver`, `version`, `model`, `tokens`, `cost_usd`, `result`, and each step's `name`, `required`, `result` and `detail`. Stderr gets a line per step. A step is `passed`, `failed`, `unavailable` (the provider was down or out of quota; not a failure) or `not_run` (the session never got to what it checks). The overall result comes from the required steps: `failed`, else `unavailable`, else `not_run`, else `passed`. Steps 6 and 7 are required only for a tool with a reviewer and hooks. Today only Claude Code can run a role; for any other driver the check reads its version and reports `cannot_run`. Exit status: 0 passed, 1 failed, 2 no report, 4 anything else.
+
+`--runner PROGRAM` replaces the built-in runner, which is how `eval/test_canary.py` plays each result with no model called. Nothing runs the check by itself yet: running it on a new version and holding roles on a failure are harness.md's, not built.
 
 ### Scheduling (proposed, not installed)
 
