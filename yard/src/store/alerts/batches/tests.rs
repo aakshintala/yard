@@ -128,7 +128,8 @@ fn copied_alert(store: &Store, tickets: &[crate::types::TicketId]) -> (i64, i64)
 fn store_with_copies() -> Store {
     let (store, _) = store();
     let mut routing = store.routing.clone();
-    routing.alerts.activation_failed = crate::config::RoleList::of(&["switchyard", "flywheel"]);
+    routing.alerts.activation_failed =
+        crate::values::authority::RoleList::of(&["switchyard", "flywheel"]);
     let store = store.with_routing(routing);
     store.waiter_opened("switchyard", None).unwrap();
     store.waiter_opened("flywheel", None).unwrap();
