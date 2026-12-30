@@ -192,7 +192,7 @@ yardd can also run before the Apps exist. With no repo, leave the `[github]` tab
 
 ### Optional outside GitHub posting key
 
-To let yard post an outside issue or comment after the owner's explicit **Post it** approval, make a personal access token under the intended posting account's GitHub Settings, Developer settings, Personal access tokens. Give it permission to create issues and issue comments on the intended outside repositories (a classic token's `public_repo` scope works for public repositories). Prefer a short expiry and the smallest repository selection GitHub permits; GitHub's organization policy may still refuse the token. This is not either App's private key. Only the owner makes and installs it.
+To allow yard to publish an outside issue or comment after the owner's explicit **Post it** approval, make a personal access token under the intended posting account's GitHub Settings, Developer settings, Personal access tokens. Give it permission to create issues and issue comments on the intended outside repositories (a classic token's `public_repo` scope works for public repositories). Prefer a short expiry and the smallest repository selection GitHub permits; GitHub's organization policy may still refuse the token. This is not either App's private key. Only the owner makes and installs it.
 
 Store it without putting its value in a shell command or shell history: save it in a private file, then install that file:
 
