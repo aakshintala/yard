@@ -610,10 +610,13 @@ fn failure_messages(
 ) -> String {
     let mut text = String::new();
     for name in new.iter().filter(|name| name.contains(": ")) {
+        let identity_name = name
+            .strip_suffix(crate::conductor::verdict::FIXES_MAIN_TARGET)
+            .unwrap_or(name);
         let output = reports.iter().find_map(|(workflow, job, report)| {
             report.output.iter().find_map(|((binary, test), output)| {
                 let identity = format!("{workflow}/{job}: {binary} {test}");
-                (identity == *name && !output.is_empty()).then_some(output)
+                (identity == identity_name && !output.is_empty()).then_some(output)
             })
         });
         text.push_str(&format!("### JUnit failure: {name}\n\n"));
@@ -664,17 +667,23 @@ mod tests {
     fn report_handoff_includes_golden_screen_failure_or_says_it_is_missing() {
         let xml = r#"<testsuites><testsuite name="app"><testcase name="screen::golden"><failure message="assertion failed">thread panicked &amp; failed</failure><system-err><![CDATA[first differing line: expected blue, got red]]></system-err></testcase></testsuite></testsuites>"#;
         let report = crate::conductor::verdict::parse_junit(xml).unwrap();
-        let names = vec!["app/test: app screen::golden".to_string()];
-        let text = failure_messages(&names, &[("app".into(), "test".into(), report)]);
-        assert!(text.contains("assertion failed"));
-        assert!(text.contains("thread panicked & failed"));
-        assert!(text.contains("first differing line: expected blue, got red"));
-        assert!(!text.contains("message is missing"));
-        let missing = failure_messages(&names, &[]);
-        assert!(missing.contains("JUnit failure message is missing"));
-        let other = crate::conductor::verdict::parse_junit(xml).unwrap();
-        let missing = failure_messages(&names, &[("other".into(), "test".into(), other)]);
-        assert!(missing.contains("JUnit failure message is missing"));
+        for name in [
+            "app/test: app screen::golden",
+            "app/test: app screen::golden (fixes_main target)",
+        ] {
+            let names = vec![name.to_string()];
+            let text = failure_messages(&names, &[("app".into(), "test".into(), report.clone())]);
+            assert!(text.contains(name));
+            assert!(text.contains("assertion failed"));
+            assert!(text.contains("thread panicked & failed"));
+            assert!(text.contains("first differing line: expected blue, got red"));
+            assert!(!text.contains("message is missing"));
+            let missing = failure_messages(&names, &[]);
+            assert!(missing.contains("JUnit failure message is missing"));
+            let missing =
+                failure_messages(&names, &[("other".into(), "test".into(), report.clone())]);
+            assert!(missing.contains("JUnit failure message is missing"));
+        }
     }
 
     #[test]
