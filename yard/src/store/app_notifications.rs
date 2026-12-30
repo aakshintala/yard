@@ -113,7 +113,8 @@ impl Store {
         device_id: i64,
         after: Option<i64>,
     ) -> Result<AppNotificationPage, StoreError> {
-        let mut rows = Vec::new();
+        self.reading(|| {
+            let mut rows = Vec::new();
         if let Some(after) = after {
             let mut stmt = self.conn.prepare(
                 "SELECT id, title, subtitle, body, thread, record, created_at FROM app_waiting_notifications
@@ -143,7 +144,8 @@ impl Store {
                 |row| row.get(0),
             )?,
         };
-        Ok(AppNotificationPage { last, rows })
+            Ok(AppNotificationPage { last, rows })
+        })
     }
 
     /// Delete rows older than one hour at `now` (Unix milliseconds).
@@ -160,6 +162,49 @@ mod tests {
     use super::*;
     use crate::values::clock::SystemClock;
     use std::sync::Arc;
+
+    #[test]
+    fn a_concurrent_enqueue_does_not_skip_a_notification() {
+        use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let dir = crate::store::testing::TempDir::new("app-notifications", "snapshot");
+        let path = dir.join("yard.db");
+        let mut reader = Store::open(&path, Arc::new(SystemClock)).unwrap();
+        let device = reader
+            .add_app_notification_device(&"a".repeat(64), "a")
+            .unwrap();
+        let writer = rusqlite::Connection::open(&path).unwrap();
+        let fired = Arc::new(AtomicBool::new(false));
+        let seen = fired.clone();
+        reader.conn.authorizer(Some(move |ctx: AuthContext<'_>| {
+            if matches!(ctx.action, AuthAction::Function { function_name } if function_name.eq_ignore_ascii_case("max")) && !seen.swap(true, Ordering::SeqCst) {
+                writer.execute(
+                    "INSERT INTO app_waiting_notifications (device_id, title, body, created_at) VALUES (?1, 'new', 'body', 0)",
+                    [device],
+                ).unwrap();
+            }
+            Authorization::Allow
+        })).unwrap();
+
+        // The insert commits after the empty page query, before the fallback
+        // newest-number query. It must not advance the cursor past that row.
+        let page = reader.waiting_app_notifications(device, Some(0)).unwrap();
+        assert!(fired.load(Ordering::SeqCst));
+        assert_eq!(
+            page,
+            AppNotificationPage {
+                last: 0,
+                rows: vec![]
+            }
+        );
+        let next = reader
+            .waiting_app_notifications(device, Some(page.last))
+            .unwrap();
+        assert_eq!(next.rows.len(), 1);
+        assert_eq!(next.rows[0].content.title, "new");
+        assert_eq!(next.last, next.rows[0].id);
+    }
 
     #[test]
     fn queue_registration_paging_expiry_and_removal() {
