@@ -55,6 +55,8 @@ pub(crate) fn role_call(route: &RelayRoute, call: &Message) -> Result<(), String
         {
             key
         }
+        // The preflight of a role's tool names no job: the route says whose.
+        Message::Tool { .. } => &route.key,
         _ => return Err("role lifecycle refuses lane, git and unscoped calls".into()),
     };
     if key != &route.key {

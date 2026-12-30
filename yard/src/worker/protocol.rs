@@ -129,6 +129,9 @@ pub(crate) struct CargoReport {
 pub struct ToolReport {
     pub found: bool,
     pub signed_in: Option<bool>,
+    /// The first line `--version` prints; `None` when it could not be read.
+    #[serde(default)]
+    pub version: Option<String>,
 }
 
 /// `cargo --version` in one repo's clone: its exit status (`None` when it

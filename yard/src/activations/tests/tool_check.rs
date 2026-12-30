@@ -320,3 +320,49 @@ fn a_version_that_cannot_be_read_holds_the_role_and_says_why() {
     );
     assert_eq!(tool.runs(), 0);
 }
+
+#[test]
+fn a_role_placed_elsewhere_needs_its_account_logged_in_and_a_pass_kept_for_it() {
+    use crate::ports::job_runner::TargetTool;
+    use crate::worker::protocol::ToolReport;
+    let tool = Tool::new();
+    let host = tool.h.config.service.host.clone();
+    tool.h.store.tool_passed(&host, "claude", "1.0").unwrap();
+    let digest = "a".repeat(64);
+    tool.h
+        .store
+        .tool_passed(&format!("third/yard-role/{digest}"), "claude", "1.0")
+        .unwrap();
+    let target = |signed_in| TargetTool {
+        host: "second".to_string(),
+        account: "yard-role".to_string(),
+        policy_digest: digest.clone(),
+        report: ToolReport {
+            found: true,
+            signed_in,
+            version: Some("1.0".to_string()),
+        },
+    };
+    tool.h.jobs.place_on(target(Some(false)));
+    let id = tool.queue();
+
+    assert_eq!(tool.h.tick(), Vec::<i64>::new());
+    assert_eq!(
+        tool.held(id).unwrap(),
+        "claude is not logged in for account yard-role on second"
+    );
+
+    tool.h.jobs.place_on(target(Some(true)));
+    assert_eq!(tool.h.tick(), Vec::<i64>::new());
+    assert_eq!(
+        tool.held(id).unwrap(),
+        "claude 1.0 has no activation check pass for account yard-role on second"
+    );
+
+    tool.h
+        .store
+        .tool_passed(&format!("second/yard-role/{digest}"), "claude", "1.0")
+        .unwrap();
+    Tool::starts(tool.h.tick(), &[id]);
+    assert_eq!(tool.runs(), 0);
+}

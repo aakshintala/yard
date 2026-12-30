@@ -65,6 +65,22 @@ tickets 5–7 and the selected tool's role support remain prerequisites; no
 target placement is enabled. The chief's outside-yard repair session
 remains outside this mechanism.
 
+Ticket t-2836 (ticket 5) builds the target readiness check and role-wide
+limits. For a role placed on another host, activation start asks that
+placement's account runner over its route for the tool, before launch. The
+answer comes from the role's own account; yardd's `PATH`, login and passes are
+not consulted. The run is held with the reason when the runner cannot be asked,
+the tool is missing or not logged in, its version cannot be read, or no pass is
+kept for that host, account, policy digest, tool and version.
+`activation_check = []` drops the version and pass requirement only.
+`max_parallel` and `max_tokens_per_day` count the role on every host, and a
+plain helper on a placed host takes that host's build slot. Fake-runner,
+fake-link and slot tests cover these. Not built: running the activation check
+on a target (until something records a pass there, a placed role is held unless
+the check is `[]`), and a role session's own build slot on its machine (role
+tokens are refused `yard slot run`). The activation service still supplies no
+remote routes, so remote placement remains disabled.
+
 ## 1. Placement
 
 Both a role default and a thread override are supported. Proposed config key

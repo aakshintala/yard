@@ -11,7 +11,7 @@ use std::time::Duration;
 use super::live;
 use super::{
     JobHandle, JobKind, JobModel, JobOutput, JobResult, JobRunner, JobSpec, JobState, Pick,
-    SessionStop, Usage,
+    SessionStop, TargetTool, Usage,
 };
 use crate::ports::PortError;
 use crate::types::Tier;
@@ -72,6 +72,8 @@ pub struct FakeJobRunner {
     fail_start: std::cell::Cell<Option<bool>>,
     /// Whether its host cannot be reached for a new job.
     unreachable: std::cell::Cell<bool>,
+    /// What its runner on another machine says of a tool.
+    target: RefCell<Option<TargetTool>>,
     /// How many more waits answer before one finds the host gone.
     host_drop: std::cell::Cell<Option<u32>>,
     models: RefCell<HashMap<JobKind, JobModel>>,
@@ -199,6 +201,7 @@ impl FakeJobRunner {
             lost: RefCell::new(std::collections::HashSet::new()),
             fail_start: std::cell::Cell::new(None),
             unreachable: std::cell::Cell::new(false),
+            target: RefCell::default(),
             host_drop: std::cell::Cell::new(None),
             models: RefCell::new(HashMap::new()),
             lists: RefCell::new(HashMap::new()),
@@ -484,6 +487,12 @@ impl FakeJobRunner {
     /// stops and reports no tokens.
     pub fn use_session_stop(&self, stop: SessionStop) {
         *self.session_stop.borrow_mut() = Some(stop);
+    }
+
+    /// Run the next jobs' role on another machine, whose runner says `target`.
+    #[cfg(test)]
+    pub(crate) fn place_on(&self, target: TargetTool) {
+        *self.target.borrow_mut() = Some(target);
     }
 
     /// Say whether the host of a new job cannot be reached.
@@ -822,6 +831,10 @@ impl JobRunner for FakeJobRunner {
             }),
             false => Ok(()),
         }
+    }
+
+    fn target_tool(&self, _: &str, _: &str, _: &str) -> Result<Option<TargetTool>, PortError> {
+        Ok(self.target.borrow().clone())
     }
 
     fn awaits_test(&self, job: &JobHandle) -> bool {

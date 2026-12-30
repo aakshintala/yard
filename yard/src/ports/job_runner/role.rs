@@ -28,7 +28,8 @@ use super::live::{LiveJobRunner, ORDER, Order, PolicyFiles, check_key};
 use super::remote::Workers;
 use super::remote::take_result;
 use super::{
-    JobHandle, JobKind, JobResult, JobRunner, JobSpec, JobState, Pick, SessionStop, builtin,
+    JobHandle, JobKind, JobResult, JobRunner, JobSpec, JobState, Pick, SessionStop, TargetTool,
+    builtin,
 };
 use crate::ports::PortError;
 use crate::worker::key_kind;
@@ -444,6 +445,30 @@ impl JobRunner for RoleJobRunner<'_> {
         self.value(Message::Jobs { id: 0 }).map(drop)
     }
 
+    fn target_tool(
+        &self,
+        key: &str,
+        harness: &str,
+        program: &str,
+    ) -> Result<Option<TargetTool>, PortError> {
+        // A role on this host is checked as this host's tools are.
+        let _ = key;
+        let Some(remote) = &self.remote else {
+            return Ok(None);
+        };
+        let report = self.typed(Message::Tool {
+            id: 0,
+            harness: harness.to_string(),
+            program: program.to_string(),
+        })?;
+        Ok(Some(TargetTool {
+            host: remote.route.host.clone(),
+            account: remote.route.account.clone(),
+            policy_digest: remote.policy_digest.clone(),
+            report,
+        }))
+    }
+
     fn start(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError> {
         check_key(key)?;
         if let Some(handle) = self.find(key)? {
@@ -741,6 +766,15 @@ impl JobRunner for RoleRouter {
 
     fn ready(&self, key: &str) -> Result<(), PortError> {
         self.at(key)?.runner().ready(key)
+    }
+
+    fn target_tool(
+        &self,
+        key: &str,
+        harness: &str,
+        program: &str,
+    ) -> Result<Option<TargetTool>, PortError> {
+        self.at(key)?.runner().target_tool(key, harness, program)
     }
 
     fn start(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError> {

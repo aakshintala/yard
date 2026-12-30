@@ -475,7 +475,7 @@ pub(super) fn start(
     let (model, mut wake_key) = (choice.model, choice.key);
     let name = model.recorded();
     // The tool of the model this run takes must have passed its check.
-    let held = tool_check::holds(store, config, &name, versions)
+    let held = tool_check::holds(store, config, jobs, &key, &name, versions)
         .and_then(|held| {
             store.hold_activation(row.id, held.as_deref())?;
             Ok(held)

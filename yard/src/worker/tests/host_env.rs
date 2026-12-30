@@ -194,7 +194,10 @@ fn the_runner_says_whether_a_tool_is_there_and_signed_in() {
     let bin = dir.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
     for (name, script) in [
-        ("claude", "test \"$1 $2\" = 'auth status'"),
+        (
+            "claude",
+            "[ \"$1\" = --version ] && echo '1.2 (claude)' && exit 0\ntest \"$1 $2\" = 'auth status'",
+        ),
         ("fiber", "exit 0"),
     ] {
         let file = bin.join(name);
@@ -222,15 +225,15 @@ fn the_runner_says_whether_a_tool_is_there_and_signed_in() {
     };
     assert_eq!(
         ask("claude", "claude"),
-        serde_json::json!({"found": true, "signed_in": true})
+        serde_json::json!({"found": true, "signed_in": true, "version": "1.2 (claude)"})
     );
     assert_eq!(
         ask("fiber", "fiber"),
-        serde_json::json!({"found": true, "signed_in": null})
+        serde_json::json!({"found": true, "signed_in": null, "version": null})
     );
     assert_eq!(
         ask("claude", "no-such-claude"),
-        serde_json::json!({"found": false, "signed_in": null})
+        serde_json::json!({"found": false, "signed_in": null, "version": null})
     );
     stop_runner(&config.runner);
 }
