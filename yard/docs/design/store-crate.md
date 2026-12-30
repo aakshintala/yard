@@ -654,7 +654,7 @@ retain those yard binaries and recheck quarantine and executable discovery.
 The stop below is historical: D-3057-5 requires completion followed by new
 paired measurements, not a decision based on the old unpaired ratios.
 
-### Completed discovery audit (D-3057-5)
+### Completed discovery audit (D-3057-5, original baseline)
 Against merged main `e7476d657ac8`, compiled Linux inventories contain
 7,398 unsplit and 7,400 split yard/store library tests. All 1,481 current-main
 store/integration identities map to compiled split tests in the 1,494-row
@@ -675,8 +675,19 @@ the shared build-environment rule; without it both build-script tests fail.
 No assertion was weakened. Five fresh pairs per case pass: root median
 12.161 / 18.735 s = **0.649x** (limit 1.20x), store including dependent yard
 14.174 / 18.834 s = **0.753x** (limit 1.75x). The retained 2.10 GB store and
-6.57 GB whole-build memory passes stand; no cap is needed. See
-[compile-memory.md](compile-memory.md) for every wall/CPU/load observation.
+6.57 GB whole-build memory passes stood for that baseline; no cap was needed.
+[compile-memory.md](compile-memory.md) retains every original observation.
+After merging main `2bf70024f`, refreshed measurements of split `b6a2e1796`
+replace that pair's gate evidence: root 24.811 / 44.253 s = **0.561x**;
+store including dependent yard 37.017 / 53.773 s = **0.688x**. Store test
+rustc is 2,114,142,208 bytes (1.969 GiB); whole-build sampled peak is
+6,277,783,552 bytes in 204.044 s. All four gates pass; no cap is needed.
+The same document records every new pair, CPU/load value and cold command.
+The exact local-check command, `cargo test --lib -- store:: store_integration::
+--list --format terse`, lists 1,439 store and 52 application tests after the
+merge. Cargo's default members include yard-store, so no package switch is
+needed. The machine-status test and all-target clippy also pass; a child
+module's `use super::*` imports the parent's private `StoreConfig` use.
 
 
 The same-host unsplit baseline at `500968c864701d65c01f4a05b99da03e1436b45c`

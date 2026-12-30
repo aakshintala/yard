@@ -1,6 +1,6 @@
 # What Yard's library tests cost to compile (t-2576)
 
-Compiling `rustc --crate-name yard --test` peaked near 7 GiB, so a few such builds reached the lane user's memory limit. No compiler setting reached the under-3-GB aim. The store extraction now passes its memory and paired rebuild gates: store's test rustc is 2.10 GB, the whole cold build peaks at 6.57 GB, and paired median edit ratios are 0.649x for yard and 0.753x for store including dependent yard. Older unpaired misses below are historical, not current gate evidence.
+Compiling `rustc --crate-name yard --test` peaked near 7 GiB, so a few such builds reached the lane user's memory limit. No compiler setting reached the under-3-GB aim. The store extraction now passes its memory and paired rebuild gates on split `b6a2e1796` against last-merged main `2bf70024f`: store's test rustc is 2.114 GB, the whole cold build peaks at 6.278 GB, and paired median edit ratios are 0.561x for yard and 0.688x for store including dependent yard. Earlier commit pairs and unpaired misses below are historical, not current gate evidence.
 
 ## Before and after
 
@@ -19,7 +19,8 @@ Linux, `/usr/bin/time -v` peak of the largest process, dependencies already buil
 | Unsplit yard, supplied Linux `82b4d5eb3` baseline | 6.93 GiB / 260 s | 5.19 GiB / 36 s | Not measured |
 | Store crate, latest t-3057 split | 1.956 GiB / 47.343 s | Not applicable | Store-only edit 35.508 s, report-only feature-resolution change |
 | Remaining yard / whole workspace, historical unpaired t-3057 split | Largest yard test rustc 5.735 GiB; whole build 150.551 s and aggregate peak 6.565 GB | 20.344 / 26.073 s; not paired gate evidence | 24.222 / 41.583 s; not paired gate evidence |
-| Final paired t-3057 split vs merged main | Retained memory passes above | Median 12.161 / 18.735 s = 0.649x, passes | Median 14.174 / 18.834 s = 0.753x, passes |
+| Historical paired t-3057 split vs main `e7476d657ac8` | Retained memory passes above | Median 12.161 / 18.735 s = 0.649x, passes | Median 14.174 / 18.834 s = 0.753x, passes |
+| Refreshed split `b6a2e1796` vs main `2bf70024f` | Store rustc 1.969 GiB; whole build 204.044 s, aggregate 6.278 GB | Median 24.811 / 44.253 s = 0.561x, passes | Median 37.017 / 53.773 s = 0.688x, passes |
 
 The design fallback at `80a0b52d2` makes no before/after saving claim. No
 compilation was run for this docs-only dependency audit. Configured opening,
@@ -217,7 +218,7 @@ wall times at 1.20x root and 1.75x store including dependent yard. D-3057-6
 starts every slot in the worktree and changes directory inside its command.
 The report-only unsplit top-insert comparison is no longer required.
 
-### Final paired observations (D-3057-5)
+### Historical paired observations against e7476d657ac8 (D-3057-5)
 
 Measured on the same Linux x86_64 box, rustc 1.99.1 (58cf8f9c3), target
 x86_64-unknown-linux-gnu, unchanged test/dev profile and locked features,
@@ -265,8 +266,85 @@ passing 1.75x including dependent yard. All 20 measured commands succeeded;
 all probe comments were removed. No cap is needed by the retained 6.565 GB
 whole-build observation. The fixture-only repair does not materially change
 that compile or store's 2.10 GB result, so D-3057-5 retains both memory passes.
-These observations establish the ticket's gates, not a promise about load
-or incremental performance on another machine. Ports still needs a decision.
+Those observations established the gates for that earlier source pair, not
+for the later merge or incremental performance on another machine. Ports
+still needs a decision.
+
+## Refreshed gates after merging main 2bf70024f (F-9467)
+
+This replaces the earlier pair's gate evidence, not its historical observations.
+Source: split `b6a2e1796ab629a12cc9764439f5f3dfa5a0f48c`, with no code edits;
+unsplit archive `2bf70024f0ea4c3bd21372bd25b01cd1947aeebd`, its last merged main.
+Measured 30 December on the same Linux x86_64 box, rustc 1.99.1
+(58cf8f9c3 2026-10-13), target x86_64-unknown-linux-gnu. Profiles, dependency
+features and Cargo concurrency are unchanged; `CARGO_INCREMENTAL=1` on both.
+Fresh private targets `$TMPDIR/t3057-r2-split` and `$TMPDIR/t3057-r2-unsplit`
+keep this experiment separate from earlier builds. Dependencies were prepared
+before timing; `cargo clean -p yard -p yard-store -p yard-values -p harness`
+removes only workspace artifacts for split cold cases (omit yard-store on
+unsplit). Each cold gate below rebuilt only workspace crates. An initial
+standalone store preparation also rebuilt external feature variants: 46.612 s,
+2,107,359,232-byte store rustc; it is not the prepared cold case below.
+
+All compilations ran in slots launched from the worktree, changing directory
+inside the command for unsplit. Both sides use the saved `/usr/bin/time -v`
+rustc wrapper and 0.5-second aggregate descendant-RSS sampler. Commands:
+`cargo test -p yard-store --lib --no-run --locked` for standalone store,
+`cargo test --all-targets --no-run --locked` for the whole split workspace,
+and `cargo test -p yard --lib --no-run --locked` for unsplit cold and both
+sides of every edit pair. Linking is included, execution and slot waiting are
+not. The sampler's peak can be below a rustc high-water mark between samples.
+
+| Prepared cold case | Cargo wall s | Largest rustc | rustc RSS bytes (GiB) | rustc wall s | rustc user/system CPU s | Aggregate sampled bytes |
+|---|---:|---|---:|---:|---|---:|
+| Standalone store | 39.542 | yard_store test | 2114142208 (1.969) | 31.27 | 50.83/2.75 | 2065072128 |
+| Whole split workspace | 204.044 | yard test | 6123556864 (5.703) | 173.22 | 262.42/12.48 | 6277783552 |
+| Unsplit yard | 161.033 | yard test | 7787528192 (7.253) | 152.63 | 251.79/11.62 | 7840268288 |
+
+Store passes 3,000,000,000 bytes. The split whole build passes 7,000,000,000
+bytes without a cap; its complete build time is 204.044 s. Unsplit cold is a
+baseline, not a split-cap gate. No cap, profile or test-selection reduction
+was used. The remaining yard test rustc is still the largest process.
+
+After checks and these cold measurements, five pairs per case ran, one slot
+per pair. Warm each unchanged side before editing, append one comment to
+`src/lib.rs` or store `events.rs`, measure, truncate the comment, and restore
+the warm unchanged build. Odd pairs run unsplit first; even pairs split first.
+No external dependency recompiles in any measured pair. Package-cache lock
+waits were logged in root 2 split and store 5 unsplit/split; their wall time
+is retained, with no discarded observations. Load is 1/5/15-minute averages.
+CPU names every measured rustc; `yard_store` is the library, `yard` the test.
+
+| Case/pair/side | Cargo wall s | Start load 1/5/15 | rustc user/system CPU s | Sampled peak bytes |
+|---|---:|---|---|---:|
+| root 1 unsplit | 52.947 | 19.27/13.42/12.56 | yard 54.55/8.83 | 5795266560 |
+| root 1 split | 28.422 | 16.91/14.93/13.22 | yard 24.36/5.50 | 4275015680 |
+| root 2 unsplit | 62.380 | 20.15/17.33/14.72 | yard 67.71/10.15 | 5832679424 |
+| root 2 split | 26.559 | 19.03/16.72/14.35 | yard 22.36/4.95 | 4243070976 |
+| root 3 unsplit | 40.846 | 19.27/21.35/18.34 | yard 46.85/7.78 | 5782482944 |
+| root 3 split | 21.605 | 13.44/19.11/17.81 | yard 18.51/5.00 | 4318109696 |
+| root 4 unsplit | 31.307 | 14.18/19.47/18.48 | yard 36.26/5.76 | 5797060608 |
+| root 4 split | 24.061 | 21.20/21.24/18.98 | yard 20.55/4.41 | 4218101760 |
+| root 5 unsplit | 44.253 | 13.15/13.95/15.75 | yard 53.51/7.28 | 5802389504 |
+| root 5 split | 24.811 | 15.84/14.38/15.73 | yard 21.59/4.92 | 4299051008 |
+| store 1 unsplit | 53.773 | 24.06/20.42/17.91 | yard 60.72/8.77 | 5843755008 |
+| store 1 split | 37.017 | 24.13/21.97/18.77 | yard_store 2.43/0.81; yard 28.83/6.47 | 4258443264 |
+| store 2 unsplit | 55.628 | 10.25/14.33/16.35 | yard 63.11/9.51 | 5805162496 |
+| store 2 split | 33.401 | 10.25/15.26/16.77 | yard_store 3.28/1.20; yard 24.77/5.87 | 4191416320 |
+| store 3 unsplit | 62.078 | 19.34/15.97/16.36 | yard 66.66/9.15 | 5847396352 |
+| store 3 split | 39.821 | 29.71/21.68/18.42 | yard_store 3.50/1.08; yard 29.77/6.26 | 4225859584 |
+| store 4 unsplit | 48.819 | 14.46/17.80/17.99 | yard 50.70/9.41 | 5692964864 |
+| store 4 split | 40.911 | 14.03/18.81/18.31 | yard_store 3.40/0.92; yard 31.01/6.60 | 4239327232 |
+| store 5 unsplit | 31.619 | 12.34/15.53/16.65 | yard 35.85/6.22 | 5795606528 |
+| store 5 split | 29.000 | 9.55/14.09/16.08 | yard_store 2.61/0.68; yard 21.76/5.24 | 4202872832 |
+
+Root medians: **44.253 s unsplit**, **24.811 s split**, **0.561x**, below
+1.20x. Store medians including dependent yard: **53.773 s unsplit**,
+**37.017 s split**, **0.688x**, below 1.75x. All 20 measured commands pass;
+all probe comments are removed. Higher host loads than the earlier experiment
+are recorded, not used to adjust observations. These refreshed results pass
+all four gates; they promise no fixed wall time on a shared host. Ports still
+needs its own decision. Only measurement documents changed after the pairs.
 
 ## Settings tried
 
@@ -312,7 +390,7 @@ Crates, bottom first, with lines of code and tests as they are today:
 
 Steps, each its own ticket, measured before the next:
 
-1. Cut store's upward references in the separately reviewable pieces in [store-crate.md](store-crate.md), including test-only and build-time dependencies. Then extract and measure store and remaining yard cold and after one-line edits. D-3057-4 accepts the first 1.624x store-edit result for memory saved (cold yard test rustc 7.251 to 5.747 GiB, store edit 5.325 to 3.945 GiB at about ten seconds' cost), because memory limits concurrent builds and no other cut is known to avoid dependent yard test recompilation. Store tests must stay below 3 GB; yard-root edits stay within 1.20x; the median of at least five paired store edits, dependent yard included, must stay within 1.75x its same-host unsplit median. The earlier unpaired repeats are history only under D-3057-5; the completed paired measurements decide the gate, without silently relaxing either limit. The full cold workspace sample is 6.565 GB; top-insert and store-only probes are report-only. Ports still needs its own decision. Undo: revert the PR.
+1. Cut store's upward references in the separately reviewable pieces in [store-crate.md](store-crate.md), including test-only and build-time dependencies. Then extract and measure store and remaining yard cold and after one-line edits. D-3057-4 accepts the first 1.624x store-edit result for memory saved (cold yard test rustc 7.251 to 5.747 GiB, store edit 5.325 to 3.945 GiB at about ten seconds' cost), because memory limits concurrent builds and no other cut is known to avoid dependent yard test recompilation. Store tests must stay below 3 GB; yard-root edits stay within 1.20x; the median of at least five paired store edits, dependent yard included, must stay within 1.75x its same-host unsplit median. The earlier unpaired repeats are history only under D-3057-5; the completed paired measurements decide the gate, without silently relaxing either limit. The full cold workspace sample refreshed after main `2bf70024f` is 6.278 GB; top-insert and store-only probes are report-only. Ports still needs its own decision. Undo: revert the PR.
 2. **Ports is not worth an extraction ticket yet:** first require the measured store experiment to pass those limits and identify the remaining memory bottleneck. Its estimated peak alone is not a reason. If justified, audit and cut ports' upward closure before extraction, then reassess conductor.
 3. Cut the top: `service` and `cli` use each other today.
 

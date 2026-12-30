@@ -287,12 +287,20 @@ The unsplit top-insert comparison is no longer required. No assertion or test
 was removed or weakened; these figures authorize no later extraction or
 reduced checks.
 
-The five final pairs pass: root medians are 12.161 s split versus 18.735 s
-unsplit (**0.649x**, limit 1.20x); store including dependent yard is
-14.174 s versus 18.834 s (**0.753x**, limit 1.75x). The retained 2.10 GB
-store and 6.57 GB whole-build passes stand; no cap is needed. Every
-observation, start load and per-rustc CPU record is in
-[compile-memory.md](compile-memory.md). These results finish this memory
+The earlier five pairs passed: root medians were 12.161 s split versus 18.735 s
+unsplit (**0.649x**, limit 1.20x); store including dependent yard was
+14.174 s versus 18.834 s (**0.753x**, limit 1.75x). Those observations and
+their 2.10 GB store and 6.57 GB whole-build results remain historical.
+
+After merging main `2bf70024f0ea4c3bd21372bd25b01cd1947aeebd`, refreshed
+measurements compare its unsplit archive with split `b6a2e1796`. Five
+alternating pairs per case, warmed private targets and one slot per pair give
+root medians 24.811 s split / 44.253 s unsplit (**0.561x**, limit 1.20x),
+and store including dependent yard 37.017 / 53.773 s (**0.688x**, limit 1.75x).
+Store test rustc peaks at 2,114,142,208 bytes; the complete cold split build
+samples 6,277,783,552 bytes and takes 204.044 s. All four gates pass; no cap
+is needed. Every observation, start load, command and per-rustc CPU record
+is in [compile-memory.md](compile-memory.md). These results finish this memory
 experiment, not the separate approval or evidence needed for a ports cut.
 
 Tickets 2 to 12 remain unfiled on the preflight's evidence. Reconsider a move
