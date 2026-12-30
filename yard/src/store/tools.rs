@@ -4,7 +4,7 @@
 use rusqlite::{OptionalExtension, params};
 
 use super::{Store, StoreError};
-use crate::types::{JobId, TicketId, Timestamp};
+use crate::values::ids::{JobId, TicketId, Timestamp};
 
 /// One deploy of the tools repo: the `n`th asked for.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -13,7 +13,7 @@ use rusqlite::params;
 use serde_json::{Value, json};
 
 use super::{NewPost, PostKind, Store, StoreError, YARDD};
-use crate::types::TicketId;
+use crate::values::ids::TicketId;
 
 /// On a ticket's record: yardd posted `yard/ci` on its head, under the claim
 /// (ci-throughput.md section 1). `head`; `state` (`success`, `failure` or

@@ -18,63 +18,9 @@ pub(crate) const DEFAULT_RESUME_MAX_TOKENS: u64 = 100_000;
 /// lane's builder's, so it is written again at a smaller size.
 pub(crate) const DEFAULT_ROLE_RESUME_MAX_TOKENS: u64 = 40_000;
 
-/// A session's transcript size in tokens: the context its last turn read as
-/// the harness reported it, or, when it reported none, the bytes the
-/// session's runs wrote over 4, marked an estimate.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct TranscriptSize {
-    pub tokens: u64,
-    pub estimated: bool,
-}
+pub use crate::values::transcript::TranscriptSize;
 
-impl TranscriptSize {
-    /// The size from what a run reported: its last turn's context when the
-    /// harness gave one, else `bytes` over 4, an estimate. `None` when
-    /// neither is known.
-    pub(crate) fn of_run(last_context: Option<u64>, bytes: Option<u64>) -> Option<Self> {
-        match (last_context, bytes) {
-            (Some(tokens), _) => Some(Self {
-                tokens,
-                estimated: false,
-            }),
-            (None, Some(bytes)) => Some(Self {
-                tokens: bytes / 4,
-                estimated: true,
-            }),
-            (None, None) => None,
-        }
-    }
-
-    /// The size of a session after a run that resumed it, from the size it
-    /// had before: a reported context is the whole transcript; an estimate
-    /// adds the run's own bytes to what the session had, reported or
-    /// estimated, and the sum is an estimate.
-    pub(crate) fn after_resume(before: Option<Self>, run: Option<Self>) -> Option<Self> {
-        match (before, run) {
-            (Some(before), Some(run)) if run.estimated => Some(Self {
-                tokens: before.tokens.saturating_add(run.tokens),
-                estimated: true,
-            }),
-            (_, Some(run)) => Some(run),
-            (before, None) => before,
-        }
-    }
-}
-
-/// The bytes a run wrote, from its `log`: the harness's own stream or event
-/// log beside it (`stdout`, `events.jsonl`), the larger, since `log` itself
-/// holds only the final text. The log's own size when neither is there;
-/// `None` when nothing can be read.
-pub(crate) fn transcript_bytes(log: &str) -> Option<u64> {
-    let len = |path: &std::path::Path| std::fs::metadata(path).ok().map(|meta| meta.len());
-    let dir = std::path::Path::new(log).parent();
-    let stream = dir
-        .into_iter()
-        .flat_map(|dir| [dir.join("stdout"), dir.join("events.jsonl")])
-        .filter_map(|path| len(&path))
-        .max();
-    stream.or_else(|| len(std::path::Path::new(log)))
-}
+pub(crate) use crate::local_effects::transcript_bytes;
 
 /// The handoff a session that [`Verdict::Handoff`] starts fresh is sent in
 /// place of its earlier session: that session's own final text, whole, from

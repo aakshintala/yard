@@ -7,7 +7,7 @@
 use serde_json::{Value, json};
 
 use super::{EventRow, Store, StoreError};
-use crate::types::TicketId;
+use crate::values::ids::TicketId;
 
 /// The remote every worktree pushes to.
 const REMOTE: &str = "origin";
@@ -441,7 +441,7 @@ fn push_allowed(args: &[&str], scope: &RanScope<'_>) -> Result<(), String> {
     let allowed = scope
         .branches
         .iter()
-        .any(|branch| target == branch || target == crate::ports::git::wip_ref(branch));
+        .any(|branch| target == branch || target == crate::values::git::wip_ref(branch));
     if !allowed {
         return Err(format!(
             "the push is to `{target}`, not the ticket's branch ({}) or its wip ref",

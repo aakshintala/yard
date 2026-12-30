@@ -13,7 +13,7 @@ use rusqlite::{OptionalExtension, params};
 
 use super::{CommitmentState, Counts, Trigger, text_of};
 use crate::store::{Store, StoreError, Subject, SubjectKind, TicketState};
-use crate::types::TicketId;
+use crate::values::ids::TicketId;
 
 /// The failed reads in a row after which the role is told.
 const FAILURES_TOLD: i64 = 3;

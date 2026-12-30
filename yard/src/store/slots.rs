@@ -8,7 +8,7 @@ use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
 
 use super::{Store, StoreError};
-use crate::types::TicketId;
+use crate::values::ids::TicketId;
 
 /// A host's caps. Builds and checks have their own cap, apart from lanes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -77,7 +77,7 @@ impl Store {
     /// The last timeout, including history retained until a slot is claimed.
     pub fn slot_wait(
         &self,
-        ticket: crate::types::TicketId,
+        ticket: crate::values::ids::TicketId,
     ) -> Result<Option<SlotWait>, StoreError> {
         Ok(self
             .conn
@@ -133,7 +133,7 @@ impl Store {
     /// consecutive wait count, which spans jobs and heads.
     pub fn record_slot_wait(
         &self,
-        ticket: crate::types::TicketId,
+        ticket: crate::values::ids::TicketId,
         job: &str,
         cause: &str,
     ) -> Result<(), StoreError> {
@@ -301,7 +301,7 @@ impl Store {
         self.drop_slot_hold(&hold.key)?;
         if let Some(ticket) = hold.ticket {
             self.append_event(
-                crate::types::TicketId(ticket),
+                crate::values::ids::TicketId(ticket),
                 "slot.expired",
                 &serde_json::json!({
                     "host": hold.host, "repo": hold.repo, "slot": hold.slot, "job": job,
@@ -332,7 +332,7 @@ impl Store {
             sender: super::YARDD.to_string(),
             addressee: Some(self.routing.alerts.host.first().to_string()),
             kind: super::PostKind::Alert,
-            ticket: hold.ticket.map(crate::types::TicketId),
+            ticket: hold.ticket.map(crate::values::ids::TicketId),
             reply_to: None,
             body,
         })?;

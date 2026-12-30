@@ -10,7 +10,7 @@
 use super::cards::{Card, fill, first_line, words};
 use super::posts::{Post, PostKind};
 use super::{Store, StoreError};
-use crate::types::{PrNumber, TicketId};
+use crate::values::ids::{PrNumber, TicketId};
 
 /// What a merge waiting on a role's second review is waiting on.
 #[derive(Debug, Clone, PartialEq, Eq)]

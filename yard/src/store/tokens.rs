@@ -12,8 +12,8 @@ use serde_json::Value;
 
 use super::commitments::YARDD;
 use super::{Store, StoreError};
-use crate::types::{TicketId, Timestamp};
 use crate::values::authority::BARE_TOKEN_ROLES;
+use crate::values::ids::{TicketId, Timestamp};
 
 mod relay;
 

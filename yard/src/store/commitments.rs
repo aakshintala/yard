@@ -42,9 +42,9 @@ use super::{
     EventRow, Post, PostKind, Store, StoreError, Subject, SubjectKind, Ticket, TicketState, Wake,
     parsed, text,
 };
+use crate::values::ids::{TicketId, Timestamp};
 #[cfg(test)]
-use crate::conductor::ParkReason;
-use crate::types::{TicketId, Timestamp};
+use crate::values::step::ParkReason;
 
 /// The most bytes a commitment's text, or a `done` or `drop` text, may have.
 pub const TEXT_MAX_BYTES: usize = 400;

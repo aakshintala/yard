@@ -51,9 +51,11 @@ pub(crate) use pipeline::Pipeline;
 pub use position::{Derived, Facts, MergeRepair, Position, Shape, members_at, place, position};
 pub use rounds::{ALERT_AT, Limit, Rounds, STOP_AT};
 pub use step::{Outcome, ParkReason, ParkReport, Step, Wait};
+#[allow(unused_imports)] // Compatibility paths for callers moving to values.
 pub(crate) use verdict::{
     identity as test_identity, is_stale_quarantine, is_target as is_main_fix_target, names_no_test,
 };
+#[allow(unused_imports)] // Compatibility paths for callers moving to values.
 pub(crate) use workflow_edit::{
     WorkflowChange, WorkflowEdits, WorkflowRisk, refused_for_workflows, workflow_edits,
 };

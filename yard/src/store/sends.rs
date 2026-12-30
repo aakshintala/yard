@@ -25,8 +25,8 @@ use serde_json::json;
 use super::commitments::YARDD;
 use super::posts::{COLUMNS, row_post};
 use super::{Activation, ActivationState, OWNER, Post, PostKind, Store, StoreError, SubjectKind};
-use crate::ports::job_runner::JobKind;
-use crate::types::{JobId, TicketId, Timestamp};
+use crate::values::ids::{JobId, TicketId, Timestamp};
+use crate::values::runner::JobKind;
 
 /// The event a delivery appends to a ticket's record: `yardd` gave a running
 /// job of the ticket a decision or a note to the lane and its supervisor
@@ -122,7 +122,11 @@ fn row_send(row: &rusqlite::Row<'_>) -> rusqlite::Result<QueuedSend> {
         text: match (row.get::<_, i64>(8)?, row.get::<_, String>(6)?) {
             (0, text) => text,
             (1, text) => format!("{}{text}", harness::NO_MORE_TURN),
-            (_, text) => format!("{}{}{text}", harness::NO_MORE_TURN, crate::sends::REPICKED),
+            (_, text) => format!(
+                "{}{}{text}",
+                harness::NO_MORE_TURN,
+                crate::values::constants::REPICKED
+            ),
         },
         state: row.get(7)?,
     })

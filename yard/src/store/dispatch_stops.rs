@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 
 use super::posts::{NewPost, PostKind};
 use super::{Store, StoreError};
-use crate::types::{JobId, Timestamp};
+use crate::values::ids::{JobId, Timestamp};
 
 /// The longest error a stop shows, in bytes.
 const ERROR_MAX: usize = 300;

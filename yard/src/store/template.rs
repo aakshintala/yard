@@ -21,9 +21,9 @@ use std::time::UNIX_EPOCH;
 use rusqlite::{Connection, MAIN_DB, backup::Progress};
 
 use super::{Store, StoreError};
-use crate::ports::clock::Clock;
-use crate::ports::clock::fake::FakeClock;
-use crate::types::Timestamp;
+use crate::values::clock::Clock;
+use crate::values::clock::fake::FakeClock;
+use crate::values::ids::Timestamp;
 
 /// The clock the template is migrated at.
 const TEMPLATE_AT: Timestamp = Timestamp(0);

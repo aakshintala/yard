@@ -730,7 +730,7 @@ fn a_long_pack_stays_in_its_limit_and_keeps_what_the_owner_is_owed() {
     let (text, activation) = pack(&store);
     settle(&store, activation);
     assert!(
-        text.len() <= crate::status_note::PACK_MAX_BYTES,
+        text.len() <= crate::values::constants::PACK_MAX_BYTES,
         "{}",
         text.len()
     );
@@ -741,7 +741,7 @@ fn a_long_pack_stays_in_its_limit_and_keeps_what_the_owner_is_owed() {
     );
     owed(120);
     let (text, _) = pack(&store);
-    assert!(text.len() > crate::status_note::PACK_MAX_BYTES);
+    assert!(text.len() > crate::values::constants::PACK_MAX_BYTES);
     for n in 0..120 {
         assert!(text.contains(&format!("Owed {n}. ")), "{n}");
     }

@@ -10,11 +10,12 @@ use serde_json::Value;
 
 use super::trim::{Kind, Line, Reason, Section, Why};
 use super::{LINE_MAX, REPEATS, one_line};
-use crate::conductor::{Event, Facts, log_failures};
-use crate::service::console::{doing_of, step_of};
 use crate::store::flakes::TICKET_REOPENED;
 use crate::store::{EventRow, Store, StoreError, TicketState, last_record};
-use crate::types::{TicketId, Timestamp};
+use crate::values::check_report::log_failures;
+use crate::values::ids::{TicketId, Timestamp};
+use crate::values::position_labels::{doing_of, step_of};
+use crate::values::{Event, Facts};
 
 const NO_REASON: &str = "no reason recorded";
 /// How many of a repeat's newest stops or failures carry their reason.
