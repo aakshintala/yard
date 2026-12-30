@@ -82,6 +82,8 @@
   "posts": [
     {
       "id": 1,
+      "for": ["owner"],
+      "fyi": [],
       "at": 1796213400000,
       "revision": 1,
       "edited": false,

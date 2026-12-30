@@ -1,0 +1,45 @@
+thread "" 0 0 390 661 bg=#000000 ink=#e0e0e0
+thread-bar "" 0 0 390 63 bg=#000000 ink=#e0e0e0
+back "" 16 10 44 44 bg=#000000 ink=#e0e0e0 label="Back"
+thread-heading "Thread" 68 0 143 63 bg=#000000 ink=#e0e0e0
+thread-place "#identities" 219 2 192 60 bg=#000000 ink=#e0e0e0 label="#identities"
+thread-more "" 330 10 44 44 bg=#000000 ink=#e0e0e0 label="Thread actions"
+thread-posts "" 0 63 390 502 bg=#000000 ink=#e0e0e0
+thread-top "" 16 -1304 358 16 empty
+- "Wed 2 Dec 2026" 64 -1276 263 36 empty
+mark-owner "" 16 -1224 28 28 empty
+- "Y" 19 -1228 23 36 empty
+- "You" 54 -1224 71 60 empty
+- "11:10" 131 -1212 71 36 empty
+- "to unknown-role, you, everyone · fyi Nyx" 54 -1158 320 108 empty
+- "Touch ID needed for every decision I send is ridiculous. What's the threat model?\u{a0}\u{e000}" 54 -1048 320 470 empty
+tick-10 "" 337 -620 23 23 empty label="Picked up by Surveyor, 11:10"
+- "Reply" 10 -302 88 36 empty
+mark-owner "" 16 -566 28 28 empty
+- "Y" 19 -570 23 36 empty
+- "You" 54 -566 71 60 empty
+- "11:10" 131 -554 71 36 empty
+- "to unknown-role" 54 -500 256 36 empty
+- "Touch ID needed for every decision I send is ridiculous. What's the threat model?\u{a0}\u{e000}" 54 -462 320 470 cut by the top
+- "Reply" 10 264 88 36 bg=#000000 ink=#e0e0e0
+mark-owner "" 16 21 28 28 bg=#000000 ink=#e0e0e0
+- "Y" 19 17 23 36 bg=#000000 ink=#e0e0e0
+- "You" 54 21 71 60 bg=#000000 ink=#e0e0e0
+- "11:10" 131 33 71 36 bg=#000000 ink=#e0e0e0
+- "fyi Nyx" 207 33 110 36 bg=#000000 ink=#e0e0e0
+- "Touch ID needed for every decision I send is ridiculous. What's the threat model?\u{a0}\u{e000}" 54 83 320 470 bg=#000000 ink=#e0e0e0
+phone-shell "" 16 578 358 76 bg=#000000 ink=#e0e0e0
+attach-plus "" 20 594 44 44 bg=#202020 ink=#e0e0e0 label="Attach"
+reply "" 68 581 302 69 bg=#000000 ink=#c0c0c0
+home-bar "" 0 728 390 116 bg=#000000 ink=#e0e0e0
+bar-home "" 16 736 72 94 bg=#002020 ink=#80c0e0 label="Home"
+- "Home" 28 758 48 72 bg=#002020 ink=#80c0e0
+bar-inbox "" 88 736 72 94 bg=#000000 ink=#e0e0e0 label="Inbox, 4 need you"
+- "4" 125 720 22 36 bg=#202020 ink=#e0e0e0
+- "Inbox" 90 758 68 72 bg=#000000 ink=#e0e0e0
+bar-recent "" 159 736 72 94 bg=#000000 ink=#e0e0e0 label="Recent"
+- "Recent" 166 758 59 72 bg=#000000 ink=#e0e0e0
+bar-tickets "" 231 736 72 94 bg=#000000 ink=#e0e0e0 label="Tickets"
+- "Tickets" 234 758 66 72 bg=#000000 ink=#e0e0e0
+bar-search "" 302 736 72 94 bg=#000000 ink=#e0e0e0 label="Search"
+- "Search" 303 758 71 72 bg=#000000 ink=#e0e0e0

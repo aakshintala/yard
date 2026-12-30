@@ -214,7 +214,7 @@ pub(super) fn view(t: &Ticket, d: &client::ticket::Detail, k: &Kit, device: &Dev
                 conversation::event(p, k)
             } else {
                 let body = super::prose(format!("ticket-comment-{}", p.id), &p.text, &super::known(t, d), k);
-                conversation::post(p, t.nav.as_ref(), false, None, body, k)
+                conversation::post(p, t.nav.as_ref(), false, None, None, body, k)
             };
             out = out.child(row
                 .on_visible(move |st: &mut State, visible: bool, _: &mut Tx| {

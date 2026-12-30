@@ -15,15 +15,18 @@ thread-top "" 16 446 358 16 bg=#e0e0e0 ink=#e0e0e0
 - "Coordinator" 54 558 74 20 bg=#e0e0e0 ink=#202020
 - "11:10" 134 562 24 12 bg=#e0e0e0 ink=#808080
 - "· Opus" 163 562 34 12 under the menu ink=#606369ff
+- "to surveyor" 203 562 59 12 under the menu ink=#606369ff
 - "Reply 2" 54 580 320 22 under the menu ink=#1a1c1fff
 - "Reply" 39 626 29 12 bg=#e0e0e0 ink=#202020
 - "Coordinator" 54 615 74 20 bg=#e0e0e0 ink=#202020
 - "11:10" 134 619 24 12 bg=#e0e0e0 ink=#808080
 - "· Opus" 163 619 34 12 under the menu ink=#606369ff
+- "to surveyor" 203 619 59 12 under the menu ink=#606369ff
 - "Reply 3" 54 637 320 22 under the menu ink=#1a1c1fff
 - "Reply" 39 682 29 12 bg=#e0e0e0 ink=#202020
 - "Coordinator" 54 671 74 20 bg=#e0e0e0 ink=#202020
 - "11:10" 134 675 24 12 bg=#e0e0e0 ink=#808080
+- "to surveyor" 163 675 59 12 under the menu ink=#606369ff
 - "Reply 4" 54 693 320 22 under the menu ink=#1a1c1fff
 phone-shell "" 16 741 358 96 bg=#e0e0e0 ink=#202020
 reply "" 28 751 334 34 under the menu ink=none

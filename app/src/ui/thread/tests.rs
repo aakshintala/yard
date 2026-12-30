@@ -51,6 +51,53 @@ fn draft_text(rt: &mut Runtime<State>) -> String {
 }
 
 #[test]
+fn recipients_on_adjacent_posts_keep_their_headers() {
+    let fake = Arc::new(Fake::console());
+    let mut nav: serde_json::Value = serde_json::from_str(crate::fixtures::nav::serve("/api/nav").unwrap()).unwrap();
+    nav["roles"]["flywheel"]["name"] = serde_json::json!("Nyx");
+    fake.serve("/api/nav", nav.to_string());
+    let mut thread: serde_json::Value = serde_json::from_str(crate::fixtures::thread::serve("/api/topics/10").unwrap()).unwrap();
+    let mut first = thread["posts"][0].clone();
+    first["for"] = serde_json::json!(["unknown-role", "owner", "all"]);
+    first["fyi"] = serde_json::json!(["flywheel"]);
+    let mut second = first.clone();
+    second["id"] = serde_json::json!(99001);
+    second["for"] = serde_json::json!(["unknown-role"]);
+    second["fyi"] = serde_json::json!([]);
+    let mut third = first.clone();
+    third["id"] = serde_json::json!(99002);
+    third["for"] = serde_json::json!([]);
+    thread["posts"] = serde_json::json!([first, second, third]);
+    fake.serve("/api/topics/10", thread.to_string());
+    for (size, device) in [(PHONE, "phone"), (WIDE, "mac")] {
+        for (dark, theme) in [(false, "light"), (true, "dark")] {
+            let mut rt = opened(&fake, size, 10);
+            rt.set_system_dark(dark);
+            rt.frame(1.0 / 60.0);
+            let words = texts(&rt);
+            assert!(words.iter().any(|w| w.contains("to unknown-role, you, everyone") && w.contains("fyi Nyx")), "{words:?}");
+            assert!(words.iter().any(|w| w == "to unknown-role"), "{words:?}");
+            compare(&mut rt, &format!("recipients-{device}-{theme}"));
+            if device == "phone" {
+                rt.set_system_text_scale(3.0);
+                rt.frame(1.0 / 60.0);
+                compare(&mut rt, &format!("recipients-phone-largest-{theme}"));
+            }
+        }
+    }
+}
+
+#[test]
+fn direct_recipients_and_owner_question_cards_omit_only_redundant_names() {
+    let names = |words: &[&str]| words.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+    use crate::ui::conversation::recipients;
+    assert_eq!(recipients(&names(&["owner", "flywheel"]), &[], Some("flywheel"), false), None);
+    assert_eq!(recipients(&names(&["owner", "flywheel", "other"]), &[], Some("flywheel"), false).as_deref(), Some("to you, flywheel, other"));
+    assert_eq!(recipients(&names(&["owner"]), &names(&["other"]), None, true).as_deref(), Some("fyi other"));
+    assert_eq!(recipients(&[], &[], None, false), None);
+}
+
+#[test]
 fn pulling_a_thread_starts_a_read_and_waits_for_it() {
     let fake = Arc::new(Fake::console());
     let mut thread: serde_json::Value = serde_json::from_str(

@@ -255,7 +255,12 @@ fn post(t: &Thread, p: &Post, grouped: bool, k: &Kit, phone: bool) -> El {
         home::name(&p.sender),
         p.text.lines().next().unwrap_or_default()
     );
-    let row = conversation::post(p, t.nav.as_ref(), grouped, extra, said, k);
+    let recipients = match &t.read {
+        Read::Ready(thread) => conversation::recipients(&p.for_names, &p.fyi, thread.direct_role(), p.question.is_some() && p.to.as_deref() == Some("owner")),
+        _ => None,
+    };
+    let label = match &recipients { Some(words) => format!("{label}, {words}"), None => label };
+    let row = conversation::post(p, t.nav.as_ref(), grouped, extra, recipients, said, k);
     let row = post_link::dress(t, p.id, row, k);
     post_actions::wrap(at, label, row, k)
 }
@@ -312,6 +317,7 @@ pub(super) fn posts(
             && p.kind != "event"
             // A post that names its model keeps its header.
             && model_pick::written_by(p, t.nav.as_ref()).is_none()
+            && p.for_names.is_empty() && p.fyi.is_empty()
             && last.is_some_and(|l| {
                 l.kind != "event" && l.sender == p.sender && l.model == p.model && p.at - l.at <= GROUP_MS
             });

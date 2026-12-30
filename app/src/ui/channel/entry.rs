@@ -279,7 +279,10 @@ pub(super) fn entry_with(
                 ),
         );
     }
-    head = head.child(text(hm(r.text_at())).font(k.ty.small).color(k.c.text_faint));
+    let recipients = crate::ui::conversation::recipients(&r.for_names, &r.fyi, None, r.kind == "question" && r.needs_you());
+    head = head.child(text(hm(r.text_at())).font(k.ty.small).color(k.c.text_faint))
+        .children(recipients.clone().map(|words| crate::ui::conversation::recipient_text(words, k)))
+        .flex_wrap();
     let id = r.id;
     // The foot of an entry with no reply: "Show more" when the root is cut, else its last part.
     let foot = move |part: El| {
@@ -418,7 +421,8 @@ pub(super) fn entry_with(
     } else {
         entry
     };
-    crate::ui::post_actions::wrap(at, r.title.clone(), entry, k)
+    let label = recipients.map_or_else(|| r.title.clone(), |words| format!("{}, {words}", r.title));
+    crate::ui::post_actions::wrap(at, label, entry, k)
 }
 
 pub(super) fn day_line(words: String, k: &Kit) -> El {
