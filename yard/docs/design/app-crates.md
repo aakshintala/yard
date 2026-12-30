@@ -38,13 +38,16 @@ Command for a row: edit one line, then `yard slot run -- sh -c 'cd app && CARGO_
 
 ## 2. Today's modules and what refers to what
 
-`app/src` is 148,099 lines, of which 65,198 are production code. Three searches gave the map:
+`app/src` is 148,099 lines, of which 65,198 are production code. `python3 app/module_map.py --at 2dd61263c` prints every figure in this section except the reasons and the target of each name; without `--at` it reads the working tree, so a later step can compare. It takes a second and compiles nothing. Its header states the rules, and `LAYERS` in it is the table of layers below. What it searches:
 
-- Modules: every `mod` line in `app/src/lib.rs` and `app/src/ui.rs`.
-- References: each `crate::`, `super::` and `use` path, and each `module::item` call, resolved to the module that owns it, with `#[cfg(test)]` code left out. A name reached only through a glob is resolved by its item name. The count is of references in text, not compiler edges.
-- Cycles: strongly connected components of that graph.
+- Modules: every `.rs` file under `app/src`, named by its path and summed by top-level module (`client`, `ui::thread`).
+- Left out: test files, `#[cfg(test)]` items, comments and strings.
+- References: each leaf of a `use` tree (`\buse\s+([^;]+);`) and each path with `::` elsewhere (`(?<![\w:.])((?:\w+::)+\w+)`). A path is followed from `crate`, `super`, `self`, a child module or a module that a `use` brought in, down the longest run of module names; the next name is the item. A path that starts elsewhere is another crate's or a type's, and is not counted.
+- Counting: a `use` of an item counts once, and so does each `module::item` path. A `use` of a module counts nothing itself. A name used bare after its `use`, a method call and a field are not counted, and a glob counts once. So these are references in text, not compiler edges.
+- Cycles: the strongly connected components (Tarjan) of the graph of top-level modules, with references inside one module dropped.
+- Wrong way: references whose target layer is above their own, summed over the table of layers.
 
-**One cycle holds 84 modules and 61,421 production lines**: `client`, `platform`, `pictures`, `ended` and nearly all of `ui`. Nothing in it can become a crate until references are cut. Outside it are small leaves: `address`, `bundle`, `flags`, `prefs`, `profile`, `push_key`, `time`, and in `ui` `emoji`, `lines`, `link_cut`, `page`, `pull`, `row_text`.
+**One cycle holds 84 modules and 61,410 production lines**: `client`, `platform`, `pictures`, `ended` and nearly all of `ui`. Nothing in it can become a crate until references are cut. Outside it are small leaves: `address`, `bundle`, `flags`, `prefs`, `profile`, `push_key`, `time`, and in `ui` `emoji`, `lines`, `link_cut`, `page`, `pull`, `row_text`.
 
 Most used, by number of modules that refer to them: `ui` 75, `client` 64, `home` 44, `icons` 36, `theme` 32, `thread` 23, `settings` 23, `channel` 22, `signin` 22, `platform` 18, `ticket` 16.
 
@@ -443,7 +446,20 @@ Commits are of the 14 days, first parent. Split once: by step 3 or 4, within the
 - `talk` and the other screens have about 1,550 tests that run the app with no window. Those of the other screens stay in `yard-app`; about 640 are `talk`'s. A crate below `yard-app` cannot start the whole app: a dev-dependency back up would build its types twice, and they would not match. So `core`'s `test-support` holds the present helpers (`runtime`, `until`, `compare`) and takes the list of `Feature`s. A test that opens only its own crate's screens stays with them; one that crosses goes to `yard-app`. How many cross is UNVERIFIED; step 16 counts them and puts the number in step 21's ticket.
 - `app/src/prefs.rs`'s sample of old settings reads types of `attach`, `cards` and `compose`, so that test goes up to `yard-app`.
 
-**Fixtures and paths.** `fixture!`, `app/screens/`, `app/tests/fonts/`, `app/src/fixture_audit.rs`, the source scan in `app/src/prefs.rs`, and `app/tests/design_lines.rs` all build paths from `CARGO_MANIFEST_DIR`, which changes in a sub-crate. Step 2 adds one `app_root()` helper that finds `app/` and uses it in all of them. The two scans must read `src` and `crates/*/src`. Kept drawings stay in `app/screens/`.
+**Fixtures and paths.** `fixture!`, `app/screens/`, `app/tests/fonts/`, `app/src/fixture_audit.rs`, the source scan in `app/src/prefs.rs`, and `app/tests/design_lines.rs` all build paths from `CARGO_MANIFEST_DIR`, which changes in a sub-crate. `include_str!` needs its path when it compiles, so a function that finds `app/` cannot serve `fixture!`. Step 2 adds a variable that Cargo sets for every crate it builds, in a new `app/.cargo/config.toml`:
+
+```toml
+[env]
+YARD_APP_DIR = { value = ".", relative = true, force = true }
+```
+
+- **Included files, at compile time.** `fixture!` becomes `include_str!(concat!(env!("YARD_APP_DIR"), "/../yard/console/fixtures/", $path))`. The same change goes to the other `include_str!`s that use `CARGO_MANIFEST_DIR`: `ui/mark.rs` (production code), `ui/report/tests/served.rs`, `showcase_tests.rs` and `app/tests/`. An include that climbs by `../` (`ui/channel/direct_tests.rs`, `ui/sheet/tests.rs` and others) breaks when its file moves, so the step that moves the file rewrites it as `fixture!`, or with `YARD_APP_DIR` when it is not a console fixture.
+- **Files read while a test runs.** These use `Path::new(env!("YARD_APP_DIR"))` in place of `CARGO_MANIFEST_DIR`. No helper function is needed.
+- **The macro.** `fixtures.rs` and its `reads` move to `client` with step 2, behind `test-support`. Every use of `fixture!` today is in them, `client/inbox.rs` or `client/ticket.rs`. The first later crate that needs it exports it from `client`; `env!` gives the same directory in every crate.
+- **Scans.** `fixture_audit.rs` and the scan in `prefs.rs` must read `src` and `crates/*/src`.
+- **Where Cargo runs.** Cargo reads this file only when run from inside `app/`, which `app/AGENTS.md` already requires. From elsewhere the build stops with `YARD_APP_DIR` not defined. `force` makes the file win over a value already in the environment. Both were tried on a scratch workspace of this shape, with a root crate and `crates/client` reading one fixture through the macro.
+
+Kept drawings stay in `app/screens/`.
 
 **Test names.** A move changes a test's path. `app/.config/nextest.toml`, `yard/scripts/quarantine/app/` and the build-host checks (`yard/scripts/check-tests.sh`) name tests by path. Each move updates them in the same PR. A stale filter in the first two matches nothing and does not fail, so each move greps them for every module it moves.
 
