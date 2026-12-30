@@ -1,5 +1,5 @@
-//! The owner-side activation host's startup-failure circuit breaker
-//! (roles.md, t-1292). Shared by all roles and store connections.
+//! Per-execution-host startup-failure circuit breakers for role activations
+//! (role-machines.md section 5). Shared by all roles and store connections.
 //!
 //! Edit for: holding, resuming and reporting a broken activation runner.
 
@@ -16,18 +16,42 @@ impl Store {
         Ok(())
     }
 
-    /// No activation, including a manual start, may launch while held.
+    /// Whether the service host's activation runner is held.
     pub(crate) fn activations_held(&self) -> Result<bool, StoreError> {
+        let host = self.local_activation_host()?;
+        self.activations_held_on(&host)
+    }
+
+    fn local_activation_host(&self) -> Result<String, StoreError> {
         Ok(self
             .conn
-            .query_row("SELECT held FROM activation_host", [], |row| row.get(0))?)
+            .query_row("SELECT host FROM activation_host", [], |row| row.get(0))?)
+    }
+
+    /// Unknown hosts have no failure streak. Running jobs are still polled.
+    pub(crate) fn activations_held_on(&self, host: &str) -> Result<bool, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT COALESCE((SELECT held FROM activation_hosts WHERE host = ?1), 0)",
+            [host],
+            |row| row.get(0),
+        )?)
     }
 
     /// Explicit resume, config reload and yardd restart all reset the streak.
     pub(crate) fn resume_activations(&self) -> Result<(), StoreError> {
         self.joined(|| {
             self.conn
-                .execute("UPDATE activation_host SET failures = 0, held = 0", [])?;
+                .execute("UPDATE activation_hosts SET failures = 0, held = 0", [])?;
+            let mut statement = self.conn.prepare("SELECT host FROM activation_hosts")?;
+            let hosts = statement
+                .query_map([], |row| row.get::<_, String>(0))?
+                .collect::<Result<Vec<_>, _>>()?;
+            for host in hosts {
+                self.resolve_card(
+                    &format!("{KEY}:{host}"),
+                    "Activations resumed; the startup failure hold was cleared.",
+                )?;
+            }
             self.resolve_card(
                 KEY,
                 "Activations resumed; the startup failure hold was cleared.",
@@ -39,29 +63,38 @@ impl Store {
     /// Called inside the activation-end transaction, before any failure alert.
     /// Unknown usage is not evidence of a zero-token start: only known zero
     /// (including a launch that never happened) trips the breaker.
-    pub(super) fn activation_host_ended(
+    #[cfg(test)]
+    fn activation_host_ended(&self, reason: EndReason, ended: &Ended) -> Result<(), StoreError> {
+        self.activation_host_ended_on(&self.local_activation_host()?, reason, ended)
+    }
+
+    pub(super) fn activation_host_ended_on(
         &self,
+        host: &str,
         reason: EndReason,
         ended: &Ended,
     ) -> Result<(), StoreError> {
-        if self.activations_held()? {
+        if self.activations_held_on(host)? {
             return Ok(());
         }
         let failed = reason == EndReason::Failed && ended.tokens == Some(0);
         self.conn.execute(
-            "UPDATE activation_host SET failures = CASE WHEN ?1 THEN failures + 1 ELSE 0 END",
-            [failed],
+            "INSERT INTO activation_hosts (host, failures) VALUES (?1, CASE WHEN ?2 THEN 1 ELSE 0 END)
+             ON CONFLICT(host) DO UPDATE SET failures = CASE WHEN ?2 THEN failures + 1 ELSE 0 END",
+            rusqlite::params![host, failed],
         )?;
-        let (host, failures): (String, u32) =
-            self.conn
-                .query_row("SELECT host, failures FROM activation_host", [], |row| {
-                    Ok((row.get(0)?, row.get(1)?))
-                })?;
+        let failures: u32 = self.conn.query_row(
+            "SELECT failures FROM activation_hosts WHERE host = ?1",
+            [host],
+            |row| row.get(0),
+        )?;
         if failures < 3 {
             return Ok(());
         }
-        self.conn
-            .execute("UPDATE activation_host SET held = 1", [])?;
+        self.conn.execute(
+            "UPDATE activation_hosts SET held = 1 WHERE host = ?1",
+            [host],
+        )?;
         let last = ended
             .startup_error
             .clone()
@@ -69,9 +102,9 @@ impl Store {
         let card = Card {
             first: format!(
                 "Activations on {host} are held after three zero-token startup failures.",
-                host = crate::config::shown_host(&host)
+                host = crate::config::shown_host(host)
             ),
-            means: "All roles' queued activations wait; lanes are unaffected.".to_string(),
+            means: "This machine's queued role activations wait; other machines and lanes are unaffected.".to_string(),
             act: vec![
                 "The owner repairs the runner, then runs `yard activation resume`.".to_string(),
             ],
@@ -79,9 +112,9 @@ impl Store {
             evidence: vec![last],
             detail: Some(format!(
                 "Activation host: {host}\nResume: yard activation resume\nA yardd restart or config reload also clears the hold. No timed retry.",
-                host = crate::config::shown_host(&host)
+                host = crate::config::shown_host(host)
             )),
-            key: Some(KEY.to_string()),
+            key: Some(format!("{KEY}:{host}")),
         };
         // Direct to the owner: routing this through a role would start the loop again.
         self.write_card(PostKind::Alert, super::posts::OWNER, None, None, &card)?;
@@ -167,6 +200,8 @@ mod tests {
         assert!(text.contains("control-host"));
         assert!(text.contains("claude: Permission denied (os error 13)"));
         assert!(text.contains("yard activation resume"));
+        let key = format!("{KEY}:control-host");
+        assert!(store.open_card(&key).unwrap().is_some());
         assert!(
             store
                 .raise_alert(super::super::alerts::Raise {
@@ -189,7 +224,7 @@ mod tests {
         assert!(store.open_alert("test-failure").unwrap().is_none());
         store.resume_activations().unwrap();
         assert!(!store.activations_held().unwrap());
-        assert!(store.open_card(KEY).unwrap().is_none());
+        assert!(store.open_card(&key).unwrap().is_none());
         failed(&store);
         failed(&store);
         assert!(!store.activations_held().unwrap());

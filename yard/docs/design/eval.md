@@ -294,7 +294,7 @@ No one model runs in all four drivers on the subscriptions. So each driver keeps
 
 ### The activation check
 
-The canary plays a plain job, so it can't show that a role would still run. A second check does, for one tool at a time: `python3 -I eval/canary.py role <driver>` (from `yard/`), on the driver's cheap model in `eval/canary/config.json`. Its code is `eval/role_check.py`.
+The canary plays a plain job, so it can't show that a role would still run. A second check does, for one tool at a time: `python3 -I eval/canary.py role <driver> [--program FILE]` (from `yard/`), on the driver's cheap model in `eval/canary/config.json`. Its code is `eval/role_check.py`.
 
 It builds `yard` and `yardd` from the checkout and starts a `yardd` of its own in one temporary folder, which holds its store, roles, identity and files and is removed afterwards. The live store, roles and tokens are never touched. Claude Code reads its own config and sign-in from the environment as a normal session does (`CLAUDE_CONFIG_DIR`), and the session files it keeps for the folder are removed too. Grok Build reads its sign-in under `HOME` and runs in the activation's private home (harness.md, "The drivers"). The check runs up to three real activations of a role made for it, so the launch is the one a role gets.
 
@@ -312,7 +312,7 @@ The steps are those of harness.md, "When a tool updates":
 
 It prints JSON to stdout: `driver`, `version`, `model`, `tokens`, `cost_usd`, `result`, and each step's `name`, `required`, `result` and `detail`. Stderr gets a line per step. A step is `passed`, `failed`, `unavailable` (the provider was down or out of quota; not a failure) or `not_run` (the session never got to what it checks). The overall result comes from the required steps: `failed`, else `unavailable`, else `not_run`, else `passed`. Step 2 is required only for a tool whose compaction yard sees, as yard never resumes the others, and steps 6 and 7 only for a tool with a reviewer and with hooks. Claude Code and Grok Build can run a role; for any other driver the check reads its version and reports `cannot_run`. Exit status: 0 passed, 1 failed, 2 no report, 4 anything else.
 
-`--runner PROGRAM` replaces the built-in runner, which is how `eval/test_canary.py` plays each result with no model called. Nothing runs the check by itself yet: running it on a new version and holding roles on a failure are harness.md's, not built.
+`--runner PROGRAM` replaces the built-in runner, which is how `eval/test_canary.py` plays each result with no model called. `yardd` runs it by itself on a new version and holds roles on its result when `[jobs] activation_check` names it (harness.md, "When a tool updates"; built, t-1821): the value is this command up to `role`, with the checkout's full path, and `yardd` adds the driver and `--program` with the file it read the version from. The check's own `yardd` sets `activation_check = []`, so it never holds or checks itself.
 
 ### Scheduling (proposed, not installed)
 
