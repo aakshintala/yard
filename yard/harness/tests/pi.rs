@@ -3,9 +3,9 @@
 //! made by hand. No test starts Pi or a model.
 use crate::{hermetic, serial};
 use harness::pi::Parser;
-use harness::{Driver, Handle, Sent, Spec};
+use harness::{Driver, Handle, Sent, Spec, Usage};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 fn replay(name: &str) -> harness::Outcome {
     let path =
@@ -54,7 +54,17 @@ fn recordings_start_resume_tools_and_error() {
     assert_eq!(resume.text, "392\nSTATUS: DONE");
     assert_eq!(first.session_id, resume.session_id);
     assert!(first.usage.input > 0);
-    assert!(replay("tool-calls-fix").error.is_none());
+    let tools = replay("tool-calls-fix");
+    assert!(tools.error.is_none());
+    assert_eq!(
+        tools.last_turn,
+        Usage {
+            input: 1006,
+            output: 30,
+            cache_read: 4608,
+            cache_write: 0
+        }
+    );
     assert!(
         replay("needs-context")
             .text
@@ -195,20 +205,27 @@ fn unreadable_bytes_after_a_result_are_not_success() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+fn wait_for(path: &Path) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !path.exists() {
+        assert!(Instant::now() < deadline, "stand-in did not become ready");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 #[test]
 fn held_message_is_given_next_turn_and_stop_ends_process() {
     let _guard = serial();
     let dir = setup(
-        "#!/bin/sh\nif [ \"$1\" = --version ]; then echo stub; exit; fi\nn=1; [ -f count ] && n=2; echo $n > count\ncat > \"prompt$n\"\necho '{\"type\":\"session\",\"id\":\"session-1\"}'\nif [ $n = 1 ]; then touch ready; sleep 1; fi\necho '{\"type\":\"message_end\",\"message\":{\"role\":\"assistant\",\"model\":\"x\",\"usage\":{\"input\":1},\"content\":[{\"type\":\"text\",\"text\":\"STATUS: DONE\"}]}}'\necho '{\"type\":\"agent_end\",\"messages\":[{\"role\":\"assistant\",\"stopReason\":\"stop\",\"content\":[{\"type\":\"text\",\"text\":\"STATUS: DONE\"}]}]}'\n",
+        "#!/bin/sh\nif [ \"$1\" = --version ]; then echo stub; exit; fi\nn=1; [ -f count ] && n=2; echo $n > count\ncat > \"prompt$n\"\necho '{\"type\":\"session\",\"id\":\"session-1\"}'\nif [ $n = 1 ]; then\n  touch ready\n  if [ -f stop ]; then exec sleep 600; fi\n  while [ ! -f go ]; do sleep 0.02; done\nfi\necho '{\"type\":\"message_end\",\"message\":{\"role\":\"assistant\",\"model\":\"x\",\"usage\":{\"input\":1},\"content\":[{\"type\":\"text\",\"text\":\"STATUS: DONE\"}]}}'\necho '{\"type\":\"agent_end\",\"messages\":[{\"role\":\"assistant\",\"stopReason\":\"stop\",\"content\":[{\"type\":\"text\",\"text\":\"STATUS: DONE\"}]}]}'\n",
     );
     let s = spec(&dir);
     let h = Handle::default();
     let h2 = h.clone();
     let join = std::thread::spawn(move || harness::run(&s, &h2, &mut |_| {}));
-    while !dir.join("ready").exists() {
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    wait_for(&dir.join("ready"));
     assert_eq!(h.send("held message"), Sent::Held);
+    std::fs::write(dir.join("go"), "").unwrap();
     assert_eq!(join.join().unwrap().status, "DONE");
     assert!(
         std::fs::read_to_string(dir.join("prompt2"))
@@ -217,13 +234,12 @@ fn held_message_is_given_next_turn_and_stop_ends_process() {
     );
     std::fs::remove_file(dir.join("ready")).unwrap();
     std::fs::remove_file(dir.join("count")).unwrap();
+    std::fs::write(dir.join("stop"), "").unwrap();
     let s = spec(&dir);
     let h = Handle::default();
     let h2 = h.clone();
     let join = std::thread::spawn(move || harness::run(&s, &h2, &mut |_| {}));
-    while !dir.join("ready").exists() {
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    wait_for(&dir.join("ready"));
     h.stop();
     assert_eq!(join.join().unwrap().last.ended, harness::Ended::Stopped);
     std::fs::remove_dir_all(dir).unwrap();

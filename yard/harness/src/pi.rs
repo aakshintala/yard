@@ -84,6 +84,7 @@ pub struct Parser {
     session: Option<String>,
     model: Option<String>,
     usage: Usage,
+    last_turn: Usage,
     end: Option<Value>,
     invalid: bool,
     saw: bool,
@@ -129,6 +130,7 @@ impl Parser {
                         cache_write: u["cacheWrite"].as_u64().unwrap_or(0),
                     };
                     self.usage.add(&usage);
+                    self.last_turn = usage;
                     events.push(Event::Usage(usage));
                 }
                 let text = text(m);
@@ -200,6 +202,7 @@ impl Parser {
             session_id: self.session.or_else(|| launched.map(String::from)),
             model: self.model,
             usage: self.usage,
+            last_turn: self.last_turn,
             clean_exit: clean,
             stderr: stderr.clone(),
             ..Outcome::default()
@@ -259,6 +262,15 @@ impl process::Stream for Parser {
     }
     fn in_tool(&self) -> bool {
         self.in_tool()
+    }
+    fn in_flight(&self) -> crate::InFlight {
+        if let Some((_, name, _)) = self.calls.first() {
+            crate::InFlight::ToolCall { name: name.clone() }
+        } else if self.saw && self.end.is_none() {
+            crate::InFlight::ModelRequest { after_tool: None }
+        } else {
+            crate::InFlight::Neither
+        }
     }
     fn unreadable(&mut self) {
         self.invalid = true;
@@ -329,4 +341,38 @@ pub(crate) fn attempt(
         .ok()
         .filter(|v| !v.is_empty());
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::InFlight;
+    use crate::process::Stream;
+
+    #[test]
+    fn watchdog_reports_the_open_tool_or_model_request() {
+        let mut parser = Parser::new();
+        assert_eq!(parser.in_flight(), InFlight::Neither);
+        parser.line(r#"{"type":"session","id":"s"}"#);
+        assert_eq!(
+            parser.in_flight(),
+            InFlight::ModelRequest { after_tool: None }
+        );
+        parser.line(
+            r#"{"type":"tool_execution_start","toolCallId":"c","toolName":"bash","args":{}}"#,
+        );
+        assert_eq!(
+            parser.in_flight(),
+            InFlight::ToolCall {
+                name: "bash".into()
+            }
+        );
+        parser.line(r#"{"type":"tool_execution_end","toolCallId":"c"}"#);
+        assert_eq!(
+            parser.in_flight(),
+            InFlight::ModelRequest { after_tool: None }
+        );
+        parser.line(r#"{"type":"agent_end","messages":[]}"#);
+        assert_eq!(parser.in_flight(), InFlight::Neither);
+    }
 }
