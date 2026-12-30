@@ -471,6 +471,97 @@ fn a_rerun_at_once_after_a_full_length_last_ask_keeps_the_jobs_place() {
     assert_eq!(again["slot"], 1, "{again}");
 }
 
+#[test]
+fn a_helper_on_another_machine_uses_that_machines_slot() {
+    let config = config(Path::new("/tmp/yard-none"));
+    let (store, _) = crate::store::testing::as_running_activation(store().0, "coordinator");
+    let shared = Shared::new(1);
+    let host = config.service.host.clone();
+    shared.slots(&host).set_cap(1);
+    shared.slots("second").set_cap(1);
+    let helper = store.new_helper("model-a").unwrap();
+    store
+        .place_helper(helper.id, "example/widgets", "second")
+        .unwrap();
+    let holder = Holder::Helper(helper.key.clone());
+
+    let taken = take(
+        &config,
+        &store,
+        &shared,
+        holder,
+        &helper.key,
+        Duration::ZERO,
+        &mut never(),
+    )
+    .unwrap();
+
+    assert_eq!(taken.value["slot"], 1, "{}", taken.value);
+    assert_eq!(shared.slots("second").in_use(), 1);
+    assert_eq!(shared.slots(&host).in_use(), 0);
+}
+
+/// role-machines.md section 8: a placed role's session builds with its
+/// execution machine's slots, never yardd's.
+#[test]
+fn a_placed_roles_session_takes_waits_for_and_frees_its_own_machines_slot() {
+    let config = config(Path::new("/tmp/yard-none"));
+    let (store, _) = store();
+    let shared = Shared::new(1);
+    let yardd = config.service.host.clone();
+    shared.slots(&yardd).set_cap(1);
+    shared.slots("second").set_cap(0);
+    let job = "t-0-activation-0-1".to_string();
+    let scope = serde_json::json!({ "job": job, "relay": {
+        "role": "coordinator", "activation": 1, "key": job, "host": "second",
+        "generation": 1, "uid": 12001, "account": "yard-role", "runner": "r.sock",
+        "mapping_revision": "m",
+    }});
+    let take_of = |job: &str| SlotCommand::Take {
+        job: job.to_string(),
+        wait_ms: None,
+        run: None,
+    };
+    assert!(caller("role:coordinator", Some(&scope), &take_of("t-1-build-1")).is_err());
+    assert!(caller("role:surveyor", Some(&scope), &take_of(&job)).is_err());
+    let holder = caller("role:coordinator", Some(&scope), &take_of(&job)).unwrap();
+    let ask = || {
+        take(
+            &config,
+            &store,
+            &shared,
+            holder.clone(),
+            &job,
+            Duration::ZERO,
+            &mut never(),
+        )
+        .unwrap()
+        .value
+    };
+
+    // No capacity there: it waits, though yardd has a free slot.
+    assert!(ask()["held"].is_string());
+    assert_eq!(shared.slots(&yardd).in_use(), 0);
+
+    shared.slots("second").set_cap(1);
+    let taken = ask();
+    assert_eq!(taken["slot"], 1, "{taken}");
+    assert_eq!(taken["job_build_dir"], "worktree");
+    assert_eq!(shared.slots("second").in_use(), 1);
+    assert_eq!(shared.slots(&yardd).in_use(), 0);
+    assert!(ask()["held"].is_string());
+
+    let key = taken["key"].as_str().unwrap();
+    let other = Holder::Role {
+        key: "t-0-activation-0-2".to_string(),
+        host: "second".to_string(),
+    };
+    assert!(free(&config, &store, &shared, other, key, None).is_err());
+    claim(&config, &store, &shared, holder.clone(), key, None).unwrap();
+    free(&config, &store, &shared, holder.clone(), key, None).unwrap();
+    assert_eq!(shared.slots("second").in_use(), 0);
+}
+
 /// The reproduction of t-1224: `yard slot run -- true` from a helper
 /// job an activation started with `yard job run --slot`. Its token
 /// takes a slot for its own job on the host it was placed on, waits
@@ -501,6 +592,8 @@ fn a_slot_helper_takes_waits_for_and_frees_a_slot_for_its_own_job_only() {
     assert_eq!(holder, Holder::Helper(helper.key.clone()));
     assert!(caller(&name, Some(&scope), &take_of(&plain.key)).is_err());
     assert!(caller(&name, None, &take_of(&helper.key)).is_err());
+    // A local role's token is bound to no route and takes none.
+    assert!(caller("role:coordinator", None, &take_of(&helper.key)).is_err());
     let theirs = serde_json::json!({ "job": plain.key });
     assert!(caller(&name, Some(&theirs), &take_of(&plain.key)).is_err());
     let zero = Duration::ZERO;

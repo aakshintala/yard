@@ -64,6 +64,19 @@ refused until the remaining role-machine tickets and chosen harness support land
   are accepted. Ordinary `launch`, lane/git/cache and unscoped calls are refused
   by a target runner. Remote lifecycle routing remains later work; the CLI
   relay transport foundation is described below.
+- A target runner answers `tool` for its route's key.
+  `JobRunner::target_tool(key, harness, program)` returns none for a local job;
+  for a placed one it returns the route's host, account and policy digest with
+  the runner's `ToolReport` (installed, login, and `version`: the first line of
+  `--version`, absent when it cannot be read). A failure to ask is an error, never
+  a fallback to yardd's own tools. Activation start holds on it (t-2836), and on
+  `login_unread`: the tool has a login status command that could not start or did
+  not finish. A tool with no such command reports neither.
+- A placed role session's `yard slot take`, `waited` and `free` are accepted
+  only under its route-bound token, for its own route key, on its route's host
+  (role-machines.md section 8). Its job environment holds `YARD_SLOT_JOB`, which
+  `yard slot run` reads when `YARD_JOB` is unset. Its `free` is a live command,
+  not the retired helper's cleanup grant (t-2836).
 - A separate root provisioner installs immutable bundles under the protected
   policy root, in `<digest>/settings.json` and `<digest>/system.md`. Digest is
   lowercase SHA-256 of each file's u64 big-endian byte length then bytes, settings
@@ -293,7 +306,7 @@ Check-machine accounting lives in `src/store/check_machines.rs`. `check_machine.
 
 `yard page check <file>` reads the caller's file and sends its contents to yardd, which validates it without running queries or storing the page. A configured role, the owner or admin may check; lanes and other callers are refused under every authorization mode. Success exits 0 with the plain-text form, including the name of each query feeding a part. Invalid pages are refused with locations and reasons. `--json` returns the text in `text`.
 
-- The activation check (t-1821; harness.md, "When a tool updates"). When the dispatcher starts a queued activation, after it picks the run's model, it reads the version of the tool serving that model: `--version` of the `[harness.<name>]` program, looked up on `[jobs] path`, killed after 10 seconds and then not asked for a minute. A version with no pass leaves the row `queued` with the reason in `activations.held` (`held` in the JSON of `yard activation list` and `show`, and ` held: <why>` on the line). `yardd` runs `[jobs] activation_check` with `<tool> --program <file>` added, one at a time per tool, its stdout and stderr in `<[jobs] state>/tool-check/<tool>.json` and `.log`. It reads the JSON report's `driver`, `version`, `result` and `steps` (`step`, `name`, `required`, `result`, `detail`; eval.md section 12) and keeps them per host and tool in `tool_checks` (migration `202612301002_tool_checks`): `passed` lets roles start; `failed` holds them; any other result, a report of another tool or version, no report, or a run over an hour keeps what that version had. A report's `version` matches when it is the whole `--version` line or its first word. A report of a version that is no longer installed is dropped. A step `failed`, required or not, raises one owner alert per tool and version, resolved when a later check of the tool passes. With the setting unset, the first version seen is kept as `unchecked` and goes on, any other is held, and each raises an owner alert; `[]` turns the hold off.
+- The activation check (t-1821; harness.md, "When a tool updates"). When the dispatcher starts a queued activation, after it picks the run's model, it reads the version of the tool serving that model: `--version` of the `[harness.<name>]` program, looked up on `[jobs] path`, killed after 10 seconds and then not asked for a minute. A version with no pass leaves the row `queued` with the reason in `activations.held` (`held` in the JSON of `yard activation list` and `show`, and ` held: <why>` on the line). `yardd` runs `[jobs] activation_check` with `<tool> --program <file>` added, one at a time per tool, its stdout and stderr in `<[jobs] state>/tool-check/<tool>.json` and `.log`. It reads the JSON report's `driver`, `version`, `result` and `steps` (`step`, `name`, `required`, `result`, `detail`; eval.md section 12) and keeps them per host and tool in `tool_checks` (migration `202612301002_tool_checks`): `passed` lets roles start; `failed` holds them; any other result, a report of another tool or version, no report, or a run over an hour keeps what that version had. A report's `version` matches when it is the whole `--version` line or its first word. A report of a version that is no longer installed is dropped. A step `failed`, required or not, raises one owner alert per tool and version, resolved when a later check of the tool passes. With the setting unset, the first version seen is kept as `unchecked` and goes on, any other is held, and each raises an owner alert; `[]` turns the hold off. A role placed on another host uses only its target's report: a pass is read from `tool_checks` with `<host>/<account>/<policy digest>` in the host column, for the version the target reports. Nothing writes such a row yet, so a placed role is held unless the setting is `[]`, which still requires the tool installed and logged in (t-2836).
 
 ## Migrations
 

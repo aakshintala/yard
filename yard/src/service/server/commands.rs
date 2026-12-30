@@ -632,7 +632,12 @@ impl Server {
             super::super::actor::Presented::Valid(row) => Some(&row.scope),
             _ => None,
         };
-        let lane = super::super::slot::caller(&caller.actor.name(), scope, command)?;
+        // The whole identity: `name` drops a role's `role:`.
+        let identity = match &caller.actor {
+            crate::values::authority::Actor::Identity(identity) => identity.clone(),
+            other => other.name(),
+        };
+        let lane = super::super::slot::caller(&identity, scope, command)?;
         let store = Store::open_configured(&self.config.get(), self.clock.clone())?;
         match command {
             SlotCommand::Take { job, wait_ms, run } => super::super::slot::take_run(
