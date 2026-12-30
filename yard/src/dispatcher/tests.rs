@@ -22,6 +22,7 @@ mod host_label;
 mod kinds;
 mod lane_wait_moves;
 mod limits;
+mod live_size;
 mod long_tick;
 mod main_fix;
 mod main_read;
