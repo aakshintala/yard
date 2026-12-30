@@ -30,7 +30,7 @@ Nothing the app draws sits under the window's own controls. On the Mac every scr
 
 ## The toolkit
 
-Rune has no release. The app pins one commit of its `dev` branch, with the patch entries Rune's README lists at the same commit. The 2026-12-30 move pins `0fd8df2c22868b647138cae634ff9f9911ac6344`; Rune's Rust version remains 1.99.1. A bump of the pin is its own pull request. It carries the changes the bump forces, such as a call Rune renamed, and no other change to the app.
+Rune has no release. The app pins one commit of its `dev` branch, with the patch entries Rune's README lists at the same commit. The 2026-12-30 move pins `d7dad815d5e35bc05a3c5def6b700a8564f1ce88`; Rune's Rust version remains 1.99.1. A bump of the pin is its own pull request. It carries the changes the bump forces, such as a call Rune renamed, and no other change to the app.
 
 yard pins the Rust version the app pins, in `yard/rust-toolchain.toml` and `app/rust-toolchain.toml`. A pin move that changes the version changes both files and carries the fixes yard needs on the new one. A check (`yard/scripts/repo-checks.sh toolchain`) fails when the two files differ.
 
@@ -724,7 +724,7 @@ The reply box and the new-thread box on iPhone take the whole width, so the text
 - Selecting and the cursor, in every message box (t-1413):
   - A double tap selects the word. The selection, its handles and the edit menu stay until a tap elsewhere, typing, or a pick from the menu; Cut, Copy and Paste act on the selection.
   - In the closed one-line box the taps only open the card (D-1413-1): no later tap of the same double or triple tap selects anything or opens the menu, since the text has moved under the finger. Selection starts with the next tap in the card. An empty box behaves the same as before. One exception is Rune's: a second tap that lands before the keyboard has raised the card may open Paste | Select All, and selects nothing (D-1413-4).
-  - The cursor of a focused box is dragged by touch within its paragraph. Rune's drag stops at a line break; crossing one waits for Rune (t-3039). So does a triple tap to select a paragraph (t-3031).
+  - The cursor of a focused box is dragged by touch within its paragraph. The pinned Rune contains fixes for dragging across line breaks (t-3039) and triple tapping to select a paragraph (t-3031); those tickets check the iPhone behaviour.
 
 ## The box on the Mac
 
