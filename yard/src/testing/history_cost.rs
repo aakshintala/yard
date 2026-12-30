@@ -162,20 +162,6 @@ pub(crate) const EXCEPTIONS: &[Exception] = &[
         "t-2613",
         "refs ticket state calls tickets::read, loading full ticket events"
     ),
-    exception!(
-        "/api/system",
-        ClosedTickets,
-        Steps,
-        "t-2616",
-        "models queries in store/quota.rs scan events by name"
-    ),
-    exception!(
-        "/api/topics/{id}",
-        ClosedTickets,
-        Steps,
-        "t-2616",
-        "refs::of calls tickets_filed_from, joining tickets to activations"
-    ),
 ];
 
 /// Hold `operation` to the bound on `axis`: `small` is its work at 1x that

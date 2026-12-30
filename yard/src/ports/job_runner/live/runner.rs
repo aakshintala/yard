@@ -2,6 +2,8 @@
 //! commands that start supervisors, waiting on them, and a check's rerun
 //! and base runs.
 
+use crate::ports::github::redact::KnownConfig;
+
 use super::*;
 
 /// `path` with the directory of `yard`, the build this process runs, put

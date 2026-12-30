@@ -1,5 +1,7 @@
 //! The `Server` commands that run on the store, the lanes or the config.
 
+use crate::ports::github::redact::RedactorConfig;
+
 use serde_json::json;
 
 use super::super::actor::{self, Caller, Presented};
