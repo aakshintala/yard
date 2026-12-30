@@ -348,6 +348,47 @@ fn outage_does_not_count_as_stall_silence() {
     assert!(!watched.open().contains(&format!("stall:{id}")));
 }
 
+/// t-3008: a running job whose activity predates an outage is not stalled by
+/// it: its window starts when `yardd` returns, and alerts 45 minutes later.
+#[test]
+fn a_running_job_whose_activity_predates_an_outage_is_alerted_only_after_return() {
+    let (mut watched, dir) = Watched::new("watch-outage-job");
+    let id = ticket(&watched.store, "a", &[]).id;
+    watched
+        .store
+        .append_event(id, "claim.done", &json!({}))
+        .unwrap();
+    watched.run_job(id);
+    let run = watched.store.start_run(id, "mac").unwrap();
+    let job = watched
+        .store
+        .new_job(run, id, crate::ports::job_runner::JobKind::Build)
+        .unwrap();
+    let jobdir = dir.path().join("jobs").join(&job.key);
+    std::fs::create_dir_all(&jobdir).unwrap();
+    let events = jobdir.join("events.jsonl");
+    std::fs::write(&events, "{\"type\":\"usage\"}\n").unwrap();
+    // Written at the fake clock's start, before the outage below.
+    std::fs::File::options()
+        .write(true)
+        .open(&events)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH + Duration::from_millis(1_000))
+        .unwrap();
+    watched.store.set_job_handle(job.id, &job.key).unwrap();
+    watched.store.start_yardd_run().unwrap();
+    watched.store.yardd_ticked().unwrap();
+    watched.fake.advance(Duration::from_secs(120 * 60));
+    watched.store.yardd_ticked().unwrap();
+    assert!(watched.store.outage().unwrap().is_some());
+    watched.fake.advance(Duration::from_secs(60));
+    watched.dispatcher.watch_now().unwrap();
+    assert!(!watched.open().contains(&format!("stall:{id}")));
+    watched.fake.advance(Duration::from_secs(45 * 60));
+    watched.dispatcher.watch_now().unwrap();
+    assert!(watched.open().contains(&format!("stall:{id}")));
+}
+
 #[test]
 fn a_ticket_still_silent_45_minutes_after_an_outage_is_alerted() {
     let (mut watched, _dir) = Watched::new("watch-outage-alert");
