@@ -34,7 +34,12 @@ pub(super) fn read(
     }
     match meta.topic {
         Some(topic) => client::get(fetch, origin, topic),
-        None => serde_json::from_value(serde_json::json!({"id":id,"title":"Comments","state":"open","posts":[],"to":c.role,"model_pick":"auto","effort_pick":"auto"})).map_err(|_| crate::client::ReadError::NotYard),
+        // No thread exists yet, so there are no persisted picks or server capabilities to
+        // infer here. The composer offers the destination role's capabilities from nav.
+        None => serde_json::from_value(
+            serde_json::json!({"id":id,"title":"Comments","state":"open","posts":[],"to":c.role}),
+        )
+        .map_err(|_| crate::client::ReadError::NotYard),
     }
 }
 

@@ -437,9 +437,19 @@ fn picker(t: &Thread, device: &Device, k: &Kit) -> Option<El> {
     let picked = |pending: &Option<String>, kept: &Option<String>| {
         pending.clone().or(kept.clone()).filter(|v| v != "auto")
     };
+    let offer = match &t.comment {
+        Some(c) if thread.id == t.id => model_pick::offer_new(
+            &crate::client::topics::NewThread {
+                to: Some(crate::client::topics::To::One(c.role.clone())),
+                ..Default::default()
+            },
+            t.nav.as_ref(),
+        ),
+        _ => model_pick::offer_thread(thread, t.nav.as_ref()),
+    };
     model_pick::control(
         to,
-        model_pick::offer_thread(thread, t.nav.as_ref()),
+        offer,
         &Picked {
             model: picked(&t.pending.model, &thread.model_pick),
             effort: picked(&t.pending.effort, &thread.effort_pick),

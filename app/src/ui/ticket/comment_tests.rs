@@ -547,6 +547,112 @@ fn comment_picks_settle_on_read_back_but_stay_queued_after_refusal() {
 }
 
 #[test]
+fn ticket_quotes_insert_text_without_claiming_a_per_comment_reply() {
+    for n in [1, 2] {
+        for selected in [false, true] {
+            let f = fixture(n);
+            let mut rt = open(&f, MAC);
+            type_comment(&mut rt, "My comment");
+            if selected {
+                rt.update(|st, tx| {
+                    let Screen::Thread(t) = st.conversation_top() else {
+                        panic!("no conversation")
+                    };
+                    st.acts.selected = Some((
+                        crate::ui::post_actions::At {
+                            thread: t.id,
+                            post: 800,
+                            entry: false,
+                            root: true,
+                            direct: false,
+                        },
+                        "First comment".into(),
+                    ));
+                    crate::ui::post_actions::quote_selected(st, tx);
+                });
+            } else {
+                rt.update(thread::quote_last);
+            }
+            rt.frame(1.0 / 60.0);
+            assert!(
+                !has(&rt, "quoting"),
+                "ticket comments must not promise an individual reply target"
+            );
+            if selected {
+                assert!(read(&mut rt, draft).contains("> First comment"));
+            }
+            send(&mut rt);
+            let writes: Vec<_> = f
+                .written()
+                .into_iter()
+                .filter(|(_, p, _)| p.ends_with("/comments"))
+                .collect();
+            let body: Value = serde_json::from_slice(&writes[0].2).unwrap();
+            assert!(body.get("reply_to").is_none());
+            assert!(body["text"].as_str().unwrap().contains("My comment"));
+            if selected {
+                assert!(body["text"].as_str().unwrap().contains("> First comment"));
+            }
+        }
+    }
+}
+
+#[test]
+fn first_comment_picker_offers_only_the_destination_roles_advertised_capabilities() {
+    for size in [MAC, PHONE] {
+        // Missing capabilities are an older server; empty ones are a role with no picks.
+        for (models, efforts, offered, sonnet, low) in [
+            (None, None, false, false, false),
+            (Some(json!([])), Some(json!([])), false, false, false),
+            (Some(json!(["haiku"])), Some(json!([])), true, false, false),
+            (
+                Some(json!(["haiku", "sonnet"])),
+                Some(json!(["low"])),
+                true,
+                true,
+                true,
+            ),
+        ] {
+            let f = fixture(0);
+            let mut nav: Value =
+                serde_json::from_str(include_str!("../../../../yard/console/fixtures/nav.json"))
+                    .unwrap();
+            for role in nav["direct"].as_array_mut().unwrap() {
+                if role["role"] == "design" {
+                    for (key, value) in [("models", &models), ("efforts", &efforts)] {
+                        match value {
+                            Some(v) => {
+                                role[key] = v.clone();
+                            }
+                            None => {
+                                role.as_object_mut().unwrap().remove(key);
+                            }
+                        }
+                    }
+                } else {
+                    // Another role's richer support must not leak into this ticket's offer.
+                    role["models"] = json!(["haiku", "sonnet", "opus"]);
+                    role["efforts"] = json!(["low", "medium", "high"]);
+                }
+            }
+            f.serve("/api/nav", nav.to_string());
+            let mut rt = open(&f, size);
+            type_comment(&mut rt, "Check supported choices");
+            assert_eq!(has(&rt, "reply-model"), offered);
+            if offered {
+                crate::ui_tests::click(&mut rt, "reply-model");
+                assert!(has(&rt, "model-haiku"));
+                assert!(!has(&rt, "model-opus"));
+                assert_eq!(has(&rt, "model-sonnet"), sonnet);
+                assert_eq!(has(&rt, "effort-low"), low);
+                assert!(!has(&rt, "effort-medium"));
+                assert!(!has(&rt, "effort-high"));
+            }
+        }
+    }
+}
+
+#[test]
 fn ticket_model_picks_apply_to_the_first_and_later_comment() {
     for (n, size) in [(0, PHONE), (0, MAC), (2, PHONE), (2, MAC)] {
         let f = fixture(n);

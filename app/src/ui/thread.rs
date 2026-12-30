@@ -469,7 +469,7 @@ pub(super) fn quote_last(st: &mut State, tx: &mut Tx) {
             .rev()
             .find(|p| p.kind != "event")
             .map(|p| p.id)
-            .filter(|id| !thread.is_root(*id));
+            .filter(|id| t.comment.is_none() && !thread.is_root(*id));
     }
     focus_reply(st, tx);
 }
@@ -492,10 +492,11 @@ pub(super) fn place_of(t: &Thread, thread: &client::Thread) -> String {
 
 /// Reply in thread on post `post` of thread `id` (console-api.md, A post's actions): the reply
 /// answers it, and the box keeps what it holds. A root is offered no Reply (`At::root`), but
-/// Quote on text in it answers it.
+/// Quote on text in it answers it. Ticket comments have no per-post reply target: a quote
+/// there is text in the ticket's one conversation, not an answer to an individual comment.
 pub(super) fn answer(st: &mut State, id: u64, post: u64) {
     if let Some(t) = find(st, id) {
-        t.quoting = Some(post);
+        t.quoting = t.comment.is_none().then_some(post);
     }
 }
 
