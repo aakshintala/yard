@@ -118,6 +118,17 @@ legacy local and shared-account launches do not use them.
   job-specific socket inside its private state directory. The kernel peer uid
   must match before any CLI bytes are read. Launches with an installed relay
   receive its URL instead of yardd's local socket URL.
+- A placed role session's slot hold names no repo. Its runner sets
+  `YARD_SLOT_GUARDS` on the session to the runner's own state folder, and
+  `yard slot run` records its guard in `.guards` there, whatever folder it is
+  run from; without that variable it runs nothing. The worker's guard listing
+  never names it. While the hold is claimed, the gate asks the role's account
+  runner, with a `cache` guards listing sent as a lifecycle call on the job's
+  saved route: a listed guard keeps the hold, one not listed gives it back, and
+  no answer keeps it. The worker heartbeat drops no such hold. At its deadline
+  the expiry is recorded and the slot freed without a call to the worker, which
+  cannot reach the role's processes; the guard ends its own command.
+  Neither account writes in the other's folders.
 - `role_command {id, command: {route, peer_uid, request}}` goes from account
   runner through the worker's current authenticated link. `request` is one
   existing CLI JSON frame, at most `server::MAX_REQUEST` bytes (1 MiB), including

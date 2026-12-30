@@ -374,7 +374,11 @@ impl Runner {
                     .as_ref()
                     .and_then(|role| role.target.as_ref())
                     .ok_or_else(|| failed("runner has no target role mapping".into()))
-                    .and_then(|target| target.order(&role, &policy_digest, &order).map_err(failed));
+                    .and_then(|target| {
+                        target
+                            .order(&role, &policy_digest, &order, &self.config.state)
+                            .map_err(failed)
+                    });
                 (
                     id,
                     order.and_then(|order| self.launch(peer, &key, &order, token, arrived)),
@@ -513,9 +517,16 @@ impl Runner {
                 // A build directory set aside at a deadline goes once its
                 // survivors have (D-848-1); yardd asks every heartbeat.
                 slots::sweep_set_aside(&self.config.worktrees);
+                // A role's account runner lists its own sessions' guards,
+                // kept in its state folder (`SLOT_GUARDS`).
+                let role = self.config.role.as_ref();
+                let root = match role.is_some_and(|role| role.target.is_some()) {
+                    true => &self.config.state,
+                    false => &self.config.worktrees,
+                };
                 // Null when the host cannot say (no guard directory, no
                 // process list): yardd then keeps every hold.
-                let guards = slots::running_guards(&self.config.worktrees)
+                let guards = slots::running_guards(root)
                     .inspect_err(|error| eprintln!("yard runner: listing the slot guards: {error}"))
                     .ok();
                 serde_json::to_value(guards)

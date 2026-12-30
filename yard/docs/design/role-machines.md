@@ -78,7 +78,10 @@ kept for that host, account, policy digest, tool and version.
 plain helper on a placed host takes that host's build slot. A placed role's own
 session takes, waits for and frees its host's build slots over its relay route,
 naming itself to `yard slot run` by `YARD_SLOT_JOB`; a tool whose commands do
-not inherit the job's environment (Fiber) cannot yet. Fake-runner,
+not inherit the job's environment (Fiber) cannot yet. Such a session's guard
+is known to be running by its account runner listing it over that route, from
+the guards recorded in the runner's state folder (`contracts.md`); the worker's
+heartbeat listing does not decide it. Fake-runner,
 fake-link, relay and slot tests cover these. Not built: running the activation check
 on a target (until something records a pass there, a placed role is held unless
 the check is `[]`). The activation service still supplies no
@@ -285,6 +288,11 @@ including outstanding reservations and usage not yet reconciled. A remote role
 session and its plain helpers take no lane slot and no build slot. Building or
 testing requires `yard slot run` on the execution machine and consumes that
 machine's build slots, shared with lanes; it cannot borrow yardd's slots. A
+role session's slot stays held until its command ends, its session ends or its
+deadline passes. Its guard is recorded in its account runner's state folder and
+is running while that runner lists it: a guard killed outright is not listed and
+the slot comes back, and a runner that cannot be asked keeps the hold until the
+deadline. A
 slot/edit helper retains its explicit host/lane rules and shows that distinct
 host. Unknown active jobs keep reservations until reconciled or explicitly
 abandoned. A host with zero lanes may still run roles; zero build capacity

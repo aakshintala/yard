@@ -575,9 +575,9 @@ fn call_worker(
 }
 
 mod expire;
+pub(crate) use expire::guards_of;
 pub use expire::{
-    build_runs, deadline_passed, expire_here, expire_on_worker, guard_alive, guard_runs,
-    guards_on_worker, runs_here,
+    build_runs, deadline_passed, expire_here, expire_on_worker, guard_alive, guard_runs, runs_here,
 };
 
 mod sizes;
