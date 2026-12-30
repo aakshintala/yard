@@ -55,6 +55,11 @@ pub(crate) struct Owed {
     /// The newest post's first line.
     #[serde(default)]
     pub(crate) last: String,
+    #[serde(default)]
+    pub(crate) activity: Vec<super::thread::Activity>,
+    /// The newest post's sender, empty with an older server.
+    #[serde(default)]
+    pub(crate) last_from: String,
     /// The newest post's id; in a standing topic, its newest unread post's.
     #[serde(default)]
     pub(crate) last_id: Option<u64>,
@@ -70,20 +75,20 @@ pub(crate) struct Owed {
 }
 
 impl Owed {
-    /// This thread as Recent's row draws it, for when the Inbox's read does not hold it. This
-    /// read says neither who wrote the newest post nor whether it is unread: the writer is left
-    /// empty (unknown), and the row claims no unread dot.
+    /// This thread as Recent's row draws it when neither Inbox nor Recent holds it. An older
+    /// server leaves the writer unknown and the unread dot absent.
     pub(crate) fn thread(&self) -> super::inbox::Unread {
         super::inbox::Unread {
             id: self.id,
             title: self.title.clone(),
             mark: 0,
-            read: true,
+            read: !self.unread,
             place: self.place.clone(),
             root_text: String::new(),
             last_at: self.last_at,
+            activity: self.activity.clone(),
             last: super::inbox::Last {
-                by: String::new(),
+                by: self.last_from.clone(),
                 line: self.last.clone(),
             },
             last_id: self.last_id,

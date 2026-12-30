@@ -5,8 +5,8 @@
 use rusqlite::{OptionalExtension, params};
 
 use super::{Store, StoreError};
-use crate::ports::job_runner::QuotaView;
-use crate::types::Timestamp;
+use crate::values::ids::Timestamp;
+use crate::values::runner::QuotaView;
 
 /// One provider's reading.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -456,7 +456,7 @@ impl Store {
         let mut merged_clean = 0;
         for (ticket, seq) in &last {
             let mut clean = false;
-            for event in self.events(crate::types::TicketId(*ticket))? {
+            for event in self.events(crate::values::ids::TicketId(*ticket))? {
                 if event.seq <= *seq {
                     continue;
                 }
@@ -484,13 +484,13 @@ mod tests {
     use std::sync::Arc;
 
     use super::*;
-    use crate::ports::clock::fake::FakeClock;
+    use crate::values::clock::fake::FakeClock;
 
     /// A provider marked out by a job is out until its reset, then back,
     /// and the reading outlives the connection that wrote it.
     #[test]
     fn a_depleted_reading_holds_until_its_reset_and_survives_a_restart() {
-        let dir = crate::testing::temp_path("quota");
+        let dir = crate::store::testing::temp_path("quota");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("yard.db");
@@ -524,8 +524,8 @@ mod tests {
 
     #[test]
     fn provider_measures_use_a_fixed_number_of_statements() {
-        use crate::ports::job_runner::JobKind;
         use crate::store::testing::{store, ticket};
+        use crate::values::runner::JobKind;
         use serde_json::json;
         use std::ffi::{c_int, c_uint, c_void};
         use std::sync::atomic::{AtomicUsize, Ordering};
@@ -591,9 +591,9 @@ mod tests {
     /// window left out, and a job picked twice counted once, on its latest.
     #[test]
     fn known_picks_fallbacks_and_limit_failures_give_the_expected_figures() {
-        use crate::ports::job_runner::{JobKind, JobModel, JobState};
         use crate::store::testing::{store, ticket};
-        use crate::types::Tier;
+        use crate::values::ids::Tier;
+        use crate::values::runner::{JobKind, JobModel, JobState};
         use serde_json::json;
 
         let (store, clock) = store();
@@ -770,8 +770,8 @@ mod tests {
     /// prepares; the row read fails) is the store's error, not zero.
     #[test]
     fn an_unreadable_tokens_column_is_an_error_not_zero_tokens() {
-        use crate::ports::job_runner::JobKind;
         use crate::store::testing::{store, ticket};
+        use crate::values::runner::JobKind;
         use serde_json::json;
 
         let (store, _) = store();

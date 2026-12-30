@@ -95,6 +95,7 @@ Approval and the manual handoff are written in the same answer transaction. The 
 | `set`, `settings` (settings.md; chief-set values are held from other roles; admin- and owner-set values are held from all roles; a role sets a `repos.<name>.*` key only for a repo it owns; the two draft keys and removals of previously added deep paths need a ratified major post for the exact preview line) | | yes | yes | | | |
 | `config reload` (settings.md) | | yes | | | | |
 | `activation resume` (roles.md, startup-failure hold) | yes | yes | | | | |
+| `role host`, `role move` (role-machines.md) | yes | yes | | | | |
 | `slot run` (repos.md; a reviewer job's token too, for its own job on its host, copying nothing back: pipeline.md) | | | | own, on its host | held, not built: refused today (access-audit F9) | |
 | `commitment add`, `done`, `drop` (roles.md) | | yes | own role | | | |
 | `lesson add`, `rescope`, `retire` (roles.md) | | yes | own role | | | |

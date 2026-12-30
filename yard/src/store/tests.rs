@@ -1,11 +1,11 @@
 use std::sync::Arc;
 
 use super::*;
-use crate::ports::clock::SystemClock;
+use crate::values::clock::SystemClock;
 
 #[test]
 fn open_uses_wal_and_reopening_keeps_the_data() {
-    let path = crate::testing::temp_path("store-test.db");
+    let path = crate::store::testing::temp_path("store-test.db");
     let _ = std::fs::remove_file(&path);
     {
         let store = Store::open(&path, Arc::new(SystemClock)).unwrap();
@@ -26,7 +26,7 @@ fn open_uses_wal_and_reopening_keeps_the_data() {
 
 #[test]
 fn opening_a_migrated_store_takes_no_write_lock() {
-    let path = crate::testing::temp_path("store-busy.db");
+    let path = crate::store::testing::temp_path("store-busy.db");
     let _ = std::fs::remove_file(&path);
     drop(Store::open(&path, Arc::new(SystemClock)).unwrap());
     // Another connection holds the write lock for the whole open.
@@ -277,7 +277,7 @@ const NOON: Timestamp = Timestamp(1_796_299_200_000);
 
 #[test]
 fn a_pending_migration_is_preceded_by_a_copy_that_the_old_list_opens() {
-    let dir = crate::testing::temp_path("pre-migration");
+    let dir = crate::store::testing::temp_path("pre-migration");
     let _ = std::fs::remove_dir_all(&dir);
     let path = dir.join("yard.db");
     let backup_dir = dir.join("backups");
@@ -309,7 +309,7 @@ fn a_pending_migration_is_preceded_by_a_copy_that_the_old_list_opens() {
 
 #[test]
 fn a_crash_between_two_pending_migrations_keeps_the_copy_from_before_both() {
-    let dir = crate::testing::temp_path("crash-between");
+    let dir = crate::store::testing::temp_path("crash-between");
     let _ = std::fs::remove_dir_all(&dir);
     let path = dir.join("yard.db");
     let backup_dir = dir.join("backups");
@@ -360,7 +360,7 @@ fn a_crash_between_two_pending_migrations_keeps_the_copy_from_before_both() {
 
 #[test]
 fn a_wall_clock_stepped_back_still_sorts_the_later_copy_last() {
-    let dir = crate::testing::temp_path("step-back");
+    let dir = crate::store::testing::temp_path("step-back");
     let _ = std::fs::remove_dir_all(&dir);
     let path = dir.join("yard.db");
     let backup_dir = dir.join("backups");
@@ -385,7 +385,7 @@ fn a_wall_clock_stepped_back_still_sorts_the_later_copy_last() {
 
 #[test]
 fn a_copy_cut_short_is_removed_and_never_counted_as_a_backup() {
-    let dir = crate::testing::temp_path("cut-short");
+    let dir = crate::store::testing::temp_path("cut-short");
     let _ = std::fs::remove_dir_all(&dir);
     let path = dir.join("yard.db");
     let backup_dir = dir.join("backups");
@@ -426,7 +426,7 @@ fn a_copy_cut_short_is_removed_and_never_counted_as_a_backup() {
 
 #[test]
 fn an_up_to_date_or_fresh_store_makes_no_copy() {
-    let dir = crate::testing::temp_path("no-copy");
+    let dir = crate::store::testing::temp_path("no-copy");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("yard.db");
@@ -439,7 +439,7 @@ fn an_up_to_date_or_fresh_store_makes_no_copy() {
 
 fn upgrade_race_rounds(part: usize) {
     for round in (part..20).step_by(4) {
-        let dir = crate::testing::temp_path(&format!("race-{round}"));
+        let dir = crate::store::testing::temp_path(&format!("race-{round}"));
         let path = testing::store_from_before(&dir);
         // A real store is in WAL mode already; switching modes is a
         // separate race that the fixture would otherwise hit.
@@ -495,7 +495,7 @@ upgrade_race_parts!(
 
 #[test]
 fn a_copy_that_cannot_be_written_leaves_the_store_unmigrated() {
-    let dir = crate::testing::temp_path("copy-fails");
+    let dir = crate::store::testing::temp_path("copy-fails");
     let path = testing::store_from_before(&dir);
     // A file where the backup directory should be.
     let backup_dir = dir.join("backups");

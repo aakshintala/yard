@@ -722,6 +722,9 @@ impl Conductor<'_> {
         // The last read of the PR, so keeping the conditions reads it no more.
         let mut read = None;
         let result = self.drive(&ticket, run, &mut read);
+        if self.settings().access_only() && self.store.unfinished_jobs(id)?.is_empty() {
+            self.store.release_claim(id, &self.holder)?;
+        }
         // A failure to keep the conditions is not the pass failing: the next
         // pass keeps them again.
         if let Ok(report) = &result
@@ -751,6 +754,27 @@ impl Conductor<'_> {
             let epoch = self.store.review_epoch()?;
             let mut facts = Facts::fold(&self.events(ticket.id)?);
             facts.review_epoch = epoch;
+            // A job already inside a step is allowed to save its result. At
+            // the next boundary, give the lane back before any PR read.
+            if self.settings().access_only() && self.store.unfinished_jobs(ticket.id)?.is_empty() {
+                self.store.release_claim(ticket.id, &self.holder)?;
+                let step = next_step(self.shape(ticket), &facts);
+                return Ok(Report {
+                    outcome: Outcome::Wait {
+                        step,
+                        on: Wait::Held(
+                            std::time::Duration::from_secs(
+                                self.settings().config().service.wait_secs,
+                            ),
+                            crate::ports::HeldBy::RepoPaused(format!(
+                                "{}: access_only",
+                                ticket.repo
+                            )),
+                        ),
+                    },
+                    alerts,
+                });
+            }
             // The worktree is read before the PR: a failed or limited read
             // of the old head must not hold back the new one. A requested
             // close reads no PR and holds its own claim below.
@@ -760,7 +784,11 @@ impl Conductor<'_> {
                     continue;
                 }
             }
-            let pr = match self.read_pr(ticket, &facts) {
+            let pr = match if self.settings().access_only() {
+                Ok(None)
+            } else {
+                self.read_pr(ticket, &facts)
+            } {
                 Ok(pr) => pr,
                 Err(PortError::RateLimited {
                     port,
@@ -998,7 +1026,11 @@ impl Conductor<'_> {
                             // A host check can take minutes. Queue tracking
                             // must not act on the snapshot from before it.
                             // A failed refresh says nothing about the checks.
-                            *last_read = self.read_pr(ticket, &facts).ok().flatten();
+                            *last_read = if self.settings().access_only() {
+                                None
+                            } else {
+                                self.read_pr(ticket, &facts).ok().flatten()
+                            };
                             Outcome::Wait {
                                 step: Step::WaitCi,
                                 on: Wait::ChecksPending,
@@ -1121,6 +1153,34 @@ impl Conductor<'_> {
                 },
             };
             let mut outcome = outcome;
+            if self.settings().access_only()
+                && let Outcome::Park(report) = &outcome
+            {
+                // `access_only.saved` keeps a completed job's deferred end
+                // and its park report without opening a park or sending an
+                // alert. Payload: the unmodified ParkReport. The step stays
+                // where it was so disabling access_only can retry it.
+                self.store.append_held(
+                    self.held(ticket.id),
+                    "access_only.saved",
+                    &serde_json::to_value(report).map_err(StoreError::Json)?,
+                )?;
+                return Ok(Report {
+                    outcome: Outcome::Wait {
+                        step: report.step,
+                        on: Wait::Held(
+                            std::time::Duration::from_secs(
+                                self.settings().config().service.wait_secs,
+                            ),
+                            crate::ports::HeldBy::RepoPaused(format!(
+                                "{}: access_only",
+                                ticket.repo
+                            )),
+                        ),
+                    },
+                    alerts,
+                });
+            }
             // When a settle landed since the record was read, place again.
             // The owner's alert goes in with the park, in one transaction.
             if let Outcome::Park(report) = &mut outcome

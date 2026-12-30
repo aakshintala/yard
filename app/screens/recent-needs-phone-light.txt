@@ -6,12 +6,12 @@ needs-select "" 311 12 63 24 bg=#e0e0e0 ink=#202020 label="Select"
 recent-filters "" 16 48 222 44 bg=#e0e0e0 ink=#202020
 recent-filter-all "" 16 48 37 44 bg=#e0e0e0 ink=#202020 label="All"
 - "All" 28 64 13 12 bg=#e0e0e0 ink=#202020
-recent-filter-unread "" 61 48 76 44 bg=#e0e0e0 ink=#202020 label="Unread 4"
+recent-filter-unread "" 61 48 75 44 bg=#e0e0e0 ink=#202020 label="Unread 7"
 - "Unread" 73 64 38 12 bg=#e0e0e0 ink=#202020
-- "4" 118 64 7 12 bg=#e0e0e0 ink=#202020
-recent-filter-needs "" 145 48 94 44 bg=#202020 ink=#e0e0e0 label="Needs you 4"
-- "Needs you" 157 64 56 12 bg=#202020 ink=#e0e0e0
-- "4" 219 64 7 12 bg=#202020 ink=#e0e0e0
+- "7" 118 64 6 12 bg=#e0e0e0 ink=#202020
+recent-filter-needs "" 144 48 94 44 bg=#202020 ink=#e0e0e0 label="Needs you 4"
+- "Needs you" 156 64 56 12 bg=#202020 ink=#e0e0e0
+- "4" 218 64 7 12 bg=#202020 ink=#e0e0e0
 recent-needs-list "" 0 96 390 682 bg=#e0e0e0 ink=#202020
 confirm-D-131-1 "" 16 104 358 210 bg=#e0e0e0 ink=#202020
 - "May I rotate the deploy key for the docs repo?" 28 116 334 20 bg=#e0e0e0 ink=#202020
@@ -26,29 +26,29 @@ confirm-D-131-1-yes "" 28 278 74 24 bg=#e0e0e0 ink=#202020 label="Confirm: Yes, 
 - "Confirm" 40 280 50 20 bg=#e0e0e0 ink=#202020
 confirm-D-131-1-no "" 110 278 116 24 bg=#e0e0e0 ink=#202020 label="Not what I said: Yes, rotate the deploy key."
 - "Not what I said" 122 280 92 20 bg=#e0e0e0 ink=#202020
-- "Dismiss" 331 366 41 12 bg=#e0e0e0 ink=#606060
-- "Switchyard" 62 334 68 20 bg=#e0e0e0 ink=#202020
-- "Direct" 134 339 101 12 bg=#e0e0e0 ink=#606060
+- "Dismiss" 331 366 41 12 bg=#e0e0e0 ink=#202020
+- "Switchyard" 62 334 69 20 bg=#e0e0e0 ink=#202020
+- "Direct" 135 339 100 12 bg=#e0e0e0 ink=#606060
 - "needs you" 245 339 55 12 bg=#e0e0e0 ink=#806000
 - "2 Dec 05:40" 310 339 64 12 bg=#e0e0e0 ink=#808080
-- "May I install yardd as a systemd service on the box, so it starts at boot with no login?" 62 356 312 40 bg=#e0e0e0 ink=#606060
+- "May I install yardd as a systemd service on the box, so it starts at boot with no login?" 62 356 312 40 bg=#e0e0e0 ink=#202020
 - "Replying to: May I install yardd as a systemd service on the box, so it starts at boot with no login?" 62 398 312 12 bg=#e0e0e0 ink=#606060
-- "Dismiss" 331 474 41 12 bg=#e0e0e0 ink=#606060
-- "Surveyor" 62 435 55 20 bg=#e0e0e0 ink=#202020
-- "Direct" 121 440 117 12 bg=#e0e0e0 ink=#606060
+- "Dismiss" 331 474 41 12 bg=#e0e0e0 ink=#202020
+- "Surveyor" 62 435 56 20 bg=#e0e0e0 ink=#202020
+- "Direct" 122 440 116 12 bg=#e0e0e0 ink=#606060
 - "needs you" 248 440 55 12 bg=#e0e0e0 ink=#806000
 - "2 Dec 13:35" 313 440 61 12 bg=#e0e0e0 ink=#808080
-- "While it runs: t-49 keeps the tooltip as it is today, the command and its start time. Once it exits the tooltip shows the exit code." 62 457 312 40 bg=#e0e0e0 ink=#606060
+- "While it runs: t-49 keeps the tooltip as it is today, the command and its start time. Once it exits the tooltip shows the exit code." 62 457 312 40 bg=#e0e0e0 ink=#202020
 - "Replying to: When a pane is renamed, should its tab show the new name only, or the name plus the running command?" 62 499 312 12 bg=#e0e0e0 ink=#606060
 - "About t-49: Renamed panes" 62 513 312 12 bg=#e0e0e0 ink=#606060
 - "Dismiss" 331 589 41 12 bg=#e0e0e0 ink=#e0e0e0
 swipe-215-content "" 0 538 390 114 bg=#e0e0e0 ink=#202020
-- "Flywheel" 62 550 55 20 bg=#e0e0e0 ink=#202020
-- "Direct" 121 555 118 12 bg=#e0e0e0 ink=#606060
+- "Flywheel" 62 550 56 20 bg=#e0e0e0 ink=#202020
+- "Direct" 122 555 117 12 bg=#e0e0e0 ink=#606060
 recent-needs-you-215 "" 242 554 67 14 bg=#e0e0e0 ink=#806000
 - "needs you" 248 555 55 12 bg=#e0e0e0 ink=#806000
 - "2 Dec 13:55" 313 555 61 12 bg=#e0e0e0 ink=#808080
-- "t-38 parked twice on the same step: merge conflict after updating from main." 62 572 312 40 bg=#e0e0e0 ink=#606060
+- "t-38 parked twice on the same step: merge conflict after updating from main." 62 572 312 40 bg=#e0e0e0 ink=#202020
 - "Replying to: t-38 parked twice on the same step: merge conflict after updating from main." 62 614 312 12 bg=#e0e0e0 ink=#606060
 - "About t-38: Split the panes" 62 628 312 12 bg=#e0e0e0 ink=#606060
 home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#806000

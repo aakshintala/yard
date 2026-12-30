@@ -1,6 +1,6 @@
 //! The self-improvement run's records (`docs/design/roles.md`, section 4;
 //! ticket R8): the `refusals` table, when a role's run is due, its period,
-//! and each input's entries, rendered whole. [`crate::improve`] fits them
+//! and each input's entries, rendered whole. The improvement engine fits them
 //! to their budgets.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use rusqlite::{OptionalExtension, params};
 
 use super::{Post, Store, StoreError, Subject, SubjectKind};
-use crate::types::Timestamp;
+use crate::values::ids::Timestamp;
 use crate::values::text::{cut, plain, when};
 
 /// The label a ticket an `improve` activation filed carries.
@@ -1007,9 +1007,9 @@ mod tests {
     use rusqlite::params;
 
     use super::*;
-    use crate::ports::clock::fake::FakeClock;
     use crate::store::Activating;
     use crate::store::testing::{execute, ticket};
+    use crate::values::clock::fake::FakeClock;
 
     const ROLE: &str = "flywheel";
     const DAY_MS: i64 = 24 * HOUR_MS;
@@ -1379,7 +1379,7 @@ mod tests {
             ticket(&store, "three", &[]).id,
             ticket(&store, "four", &[]).id,
         );
-        let on = |ticket: crate::types::TicketId, at: i64, body: &str| {
+        let on = |ticket: crate::values::ids::TicketId, at: i64, body: &str| {
             let id = decision(&store, at, body);
             set(&store, id, "ticket", ticket.0.into());
             id
@@ -1899,7 +1899,7 @@ mod tests {
     fn a_retry_reads_the_restarts_final_text_too() {
         let (store, _) = store(24);
         let now = 10 * DAY_MS;
-        let dir = crate::testing::temp_path("improve-retries");
+        let dir = crate::store::testing::temp_path("improve-retries");
         std::fs::create_dir_all(&dir).unwrap();
         let (first, second) = (dir.join("first.log"), dir.join("second.log"));
         std::fs::write(&first, "the first ran out of time").unwrap();

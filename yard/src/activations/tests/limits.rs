@@ -413,3 +413,35 @@ fn the_cap_counts_and_turns_by_the_day_in_the_owners_zone() {
     assert_eq!(h.store.activation_tokens_today(ROLE).unwrap(), 0);
     assert!(!h.tick().is_empty());
 }
+
+#[test]
+fn a_run_on_another_machine_counts_toward_the_roles_parallel_limit() {
+    let mut h = harness("max_parallel = 1\nimprove_every_hours = 0");
+    h.jobs.hold(true);
+    h.post("surveyor", ROLE, PostKind::Post, None);
+    let [first] = h.tick().try_into().unwrap();
+    h.config.service.host = "second".to_string();
+    // Later runs are placed there, and it is where this tick starts them.
+    h.store.set_routing(h.config.park_routing()).unwrap();
+    h.post("surveyor", ROLE, PostKind::Post, None);
+
+    assert!(h.tick().is_empty());
+
+    h.store.stop_activation(first).unwrap();
+    assert_eq!(h.tick().len(), 1);
+}
+
+#[test]
+fn tokens_spent_on_another_machine_count_toward_the_roles_daily_cap() {
+    let mut h = capped_harness();
+    h.config.service.host = "second".to_string();
+    // Later runs are placed there, and it is where this tick starts them.
+    h.store.set_routing(h.config.park_routing()).unwrap();
+    h.post("surveyor", ROLE, PostKind::Post, None);
+
+    assert!(h.tick().is_empty());
+
+    // A new day's cap lets it start there.
+    h.clock.advance(DAY);
+    assert!(!h.tick().is_empty());
+}

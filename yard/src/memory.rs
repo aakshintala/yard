@@ -57,16 +57,7 @@ pub(crate) fn own() -> Option<Own> {
     None
 }
 
-/// glibc's allocation accounting, not a resident-memory measurement.
-/// In-use includes thread caches; mmap allocations are counted separately
-/// by glibc and included in `in_use_bytes` here. Free bytes may already
-/// have been returned to the kernel by `malloc_trim`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub(crate) struct Allocator {
-    pub(crate) in_use_bytes: u64,
-    pub(crate) free_bytes: u64,
-    pub(crate) arenas: Option<u64>,
-}
+pub(crate) use crate::values::allocator::Allocator;
 
 /// Read the allocator without changing its policy or trimming it.
 pub(crate) fn allocator() -> Option<Allocator> {

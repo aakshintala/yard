@@ -29,6 +29,7 @@ struct Held {
     /// The slot each start was given, by key.
     slots: Mutex<Vec<(String, Option<u32>)>>,
     builds: Mutex<Vec<Option<u32>>>,
+    reruns: Mutex<Vec<crate::ports::job_runner::CheckRerun>>,
 }
 
 impl Held {
@@ -47,6 +48,16 @@ impl Held {
 }
 
 impl JobRunner for Held {
+    fn rerun_check(
+        &self,
+        key: &str,
+        spec: &JobSpec,
+        first: &crate::ports::job_runner::CheckRerun,
+    ) -> Result<JobHandle, PortError> {
+        self.reruns.lock().unwrap().push(first.clone());
+        self.start(key, spec)
+    }
+
     fn pick(&self, spec: &JobSpec) -> Option<Pick> {
         let model = format!("example/{}", spec.kind);
         let family = "example".to_string();
@@ -124,7 +135,7 @@ impl JobRunner for Held {
     }
 }
 
-fn spec(kind: JobKind) -> JobSpec {
+pub(crate) fn spec(kind: JobKind) -> JobSpec {
     JobSpec {
         edit: false,
         models: None,
@@ -187,6 +198,7 @@ fn gate<'a>(jobs: &'a Held, slots: &'a BuildSlots, store: &'a Store, queue: Dura
         retry: Duration::from_secs(60),
         spend_factor: crate::config::Limits::DEFAULT.spend_factor,
         host_check: None,
+        remote: None,
         paused: &|| None,
     }
 }
@@ -1264,6 +1276,7 @@ fn a_host_past_a_guard_starts_no_build_and_notes_the_ticket() {
 }
 
 mod jobs;
+mod machines;
 mod order;
 mod slot_wakes;
 mod test_slots;

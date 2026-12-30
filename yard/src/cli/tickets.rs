@@ -213,6 +213,13 @@ pub(super) fn ticket_command(
                 let names: Vec<&str> = config.repos.keys().map(String::as_str).collect();
                 return Err(CliError::NewTicketRepo(new.repo.clone(), names.join(", ")));
             }
+            if config
+                .repos
+                .get(&new.repo)
+                .is_some_and(|repo| repo.access_only)
+            {
+                return Err(CliError::Usage(format!("{} is access_only", new.repo)));
+            }
             // The host mark's refusals read the workers yardd hears
             // (identities.md section 3): yardd files it and sets the mark.
             if new.host.is_some() {
@@ -1150,6 +1157,11 @@ pub(super) fn show(store: &Store, id: TicketId) -> Result<Output, CliError> {
     }
     text += &format!("\nvisible: {}", if ticket.visible { "yes" } else { "no" });
     let events = store.events(id)?;
+    let remote_checks = crate::service::check_machines::lines(
+        events
+            .iter()
+            .map(|event| (event.name.as_str(), &event.payload)),
+    );
     let events = events
         .iter()
         .map(Event::from_row)
@@ -1302,6 +1314,9 @@ pub(super) fn show(store: &Store, id: TicketId) -> Result<Output, CliError> {
     let spent = Spent::of(&jobs);
     if spent.jobs > 0 {
         text += &format!("\nspent: {}", spent.line());
+    }
+    for line in remote_checks {
+        text += &format!("\n{line}");
     }
     let on_author = on_author_family(&jobs, &events);
     for (job, model, wrote) in &on_author {

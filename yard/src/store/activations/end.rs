@@ -16,7 +16,7 @@ use crate::store::commitments::{CommitmentState, YARDD};
 use crate::store::lessons::{Subject, SubjectKind, Wake};
 use crate::store::posts::OWNER;
 use crate::store::{PostKind, Store, StoreError, TicketState, text};
-use crate::types::Timestamp;
+use crate::values::ids::Timestamp;
 
 /// How an activation ended (section 3, "How an activation ends"; D-169-1, 3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -427,7 +427,7 @@ impl Store {
     /// store, and what its job reported, in one transaction. An
     /// `unsettled`, `timeout` or `failed` end queues one restart (a
     /// `timeout` or `failed` one's resumes its session when it may,
-    /// `crate::activations`); a second in a row alerts `owner` instead. A `stopped` end starts
+    /// docs/design/roles.md, section 5); a second in a row alerts `owner` instead. A `stopped` end starts
     /// nothing. Another end with a new event on the subject while it ran
     /// queues a new activation.
     pub(crate) fn end_activation(
@@ -506,17 +506,18 @@ impl Store {
             None if answered => {}
             unread => self.end_owner_messages(id, unread)?,
         }
+        self.keep_placed_helpers(id)?;
         self.revoke_activation_tokens(id)?;
         // A stop stops the kept helpers too, so nothing waits for them.
         if reason == EndReason::Stopped {
             self.drop_kept(id)?;
         }
-        let run = crate::session_age::TranscriptSize::of_run(
+        let run = crate::values::transcript::TranscriptSize::of_run(
             ended.last_context,
             ended
                 .log
                 .as_deref()
-                .and_then(crate::session_age::transcript_bytes),
+                .and_then(crate::local_effects::transcript_bytes),
         );
         self.session_ended(row.session_id, now, run, row.resumed)?;
         let subject = row.subject()?;

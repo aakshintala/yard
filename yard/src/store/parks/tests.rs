@@ -26,6 +26,10 @@ fn annotations_leave_the_last_park_answerable() {
             }),
         ),
         (
+            crate::store::CHECK_MACHINE_STARTED,
+            json!({"key": "check-job", "machine_id": "m1", "process": 7}),
+        ),
+        (
             crate::store::CHECK_MACHINE_USAGE,
             json!({
                 "key": "check-job", "machine": "check-machine", "seconds": 1800,
@@ -338,7 +342,7 @@ fn taker(store: &Store, id: TicketId, row: &EventRow) -> String {
 /// kept here (a reason added to the enum is tested at once). `spend.stopped` is an event of its own, parked
 /// by the test apart.
 fn reasons() -> Vec<String> {
-    crate::conductor::ParkReason::ALL
+    crate::values::step::ParkReason::ALL
         .iter()
         .map(|reason| serde_json::to_value(reason).unwrap())
         .map(|name| name.as_str().unwrap().to_string())
@@ -550,7 +554,7 @@ fn a_questions_park_goes_to_the_repos_role_whoever_filed_it() {
 /// neither the repo's role takes every kind.
 #[test]
 fn a_question_goes_to_the_questions_role_then_a_parks_list_then_the_repos_role() {
-    use crate::ports::job_runner::JobKind;
+    use crate::values::runner::JobKind;
     let asking = |store: &Store, kind: &str| {
         let id = ticket(store, kind, &[]).id;
         let run = store.start_run(id, "test-host").unwrap();
@@ -1034,7 +1038,7 @@ fn a_host_alert_from_before_cards_had_a_detail_is_found_and_closed() {
 /// taker gets its commit, which is the held head or what a close saves.
 #[test]
 fn a_park_bundle_is_for_the_taker_of_an_open_workflow_edit_park_only() {
-    use crate::ports::git::live::bundle::Outgoing;
+    use crate::values::git::Outgoing;
     let (store, _) = store();
     let store = store.with_routing(routing(&["switchyard", "flywheel"], &["switchyard"], &[]));
     let refused =
@@ -1050,7 +1054,7 @@ fn a_park_bundle_is_for_the_taker_of_an_open_workflow_edit_park_only() {
     assert!(error.contains("it is parked ci_failed"), "{error}");
     assert!(error.contains("only a workflow_edit park"), "{error}");
     store
-        .append_event(id, crate::dispatcher::UNPARKED, &json!({}))
+        .append_event(id, crate::values::constants::UNPARKED, &json!({}))
         .unwrap();
 
     // A held push: its head, to the branch it was going to.
@@ -1062,7 +1066,10 @@ fn a_park_bundle_is_for_the_taker_of_an_open_workflow_edit_park_only() {
     store.append_event(id, "parked", &payload).unwrap();
     let got = store.park_commit(id, "switchyard", false).unwrap();
     assert_eq!(got.outgoing, Outgoing::Head);
-    assert_eq!(got.held, Some(crate::types::CommitSha("c1".to_string())));
+    assert_eq!(
+        got.held,
+        Some(crate::values::ids::CommitSha("c1".to_string()))
+    );
     assert_eq!(got.reference, "refs/heads/yard/t-1");
     for caller in ["flywheel", "owner"] {
         let error = refused(store.park_commit(id, caller, false));
@@ -1075,7 +1082,7 @@ fn a_park_bundle_is_for_the_taker_of_an_open_workflow_edit_park_only() {
     // (D-419-1), and the bundle records admin with the taker beside it.
     let by_admin = store.park_commit(id, "admin", true).unwrap();
     assert_eq!(by_admin.taker, "switchyard");
-    let c1 = crate::types::CommitSha("c1".to_string());
+    let c1 = crate::values::ids::CommitSha("c1".to_string());
     let row = store
         .record_park_bundle(id, &by_admin, &c1, "admin", true)
         .unwrap();
@@ -1094,11 +1101,11 @@ fn a_park_bundle_is_for_the_taker_of_an_open_workflow_edit_park_only() {
         expires_at: None,
     };
     store
-        .issue_token(&bound(crate::service::actor::own_uid()), "admin")
+        .issue_token(&bound(crate::local_effects::own_uid()), "admin")
         .unwrap();
     assert!(store.park_commit(id, "admin", true).is_ok());
     let own = store
-        .issue_token(&bound(crate::service::actor::own_uid() + 1), "admin")
+        .issue_token(&bound(crate::local_effects::own_uid() + 1), "admin")
         .unwrap();
     let error = refused(store.park_commit(id, "admin", true));
     assert!(
@@ -1136,7 +1143,7 @@ fn a_park_bundle_is_for_the_taker_of_an_open_workflow_edit_park_only() {
 
     // Once released, there is nothing to bundle or record.
     store
-        .append_event(id, crate::dispatcher::UNPARKED, &json!({}))
+        .append_event(id, crate::values::constants::UNPARKED, &json!({}))
         .unwrap();
     let error = refused(store.park_commit(id, "flywheel", false));
     assert!(error.contains("it is not parked"), "{error}");
@@ -1164,7 +1171,7 @@ fn a_park_bundle_is_for_the_taker_of_an_open_workflow_edit_park_only() {
         .to_string();
     assert!(error.contains("the park's taker is flywheel"), "{error}");
     store
-        .append_event(id, crate::dispatcher::UNPARKED, &json!({}))
+        .append_event(id, crate::values::constants::UNPARKED, &json!({}))
         .unwrap();
     store
         .append_event(id, crate::store::PUSH_HELD, &held)
@@ -1181,7 +1188,7 @@ fn a_park_bundle_is_for_the_taker_of_an_open_workflow_edit_park_only() {
         .record_park_bundle(id, &again, &c1, "switchyard", false)
         .unwrap();
     store
-        .append_event(id, crate::dispatcher::UNPARKED, &json!({}))
+        .append_event(id, crate::values::constants::UNPARKED, &json!({}))
         .unwrap();
 
     // A close's park: what the close saves, for its ref. With no grant
@@ -1201,7 +1208,7 @@ fn a_park_bundle_is_for_the_taker_of_an_open_workflow_edit_park_only() {
     let got = store.park_commit(closing, "admin", true).unwrap();
     assert_eq!(got.taker, "owner");
     // The commit the close recorded, not a new snapshot.
-    let held = crate::types::CommitSha("abc123".to_string());
+    let held = crate::values::ids::CommitSha("abc123".to_string());
     assert_eq!(got.outgoing, Outgoing::Commit(held.clone()));
     assert_eq!(got.held, Some(held));
     assert_eq!(got.reference, format!("refs/yard/closed/{closing}"));
@@ -1224,7 +1231,7 @@ fn a_lane_wait_move_leaves_a_ticket_stopped_since_it_was_chosen() {
         let id = ticket(&store, "Waits", &blocked_by).id;
         let placed = json!({ "host": "box" });
         store
-            .append_event(id, crate::dispatcher::PLACED, &placed)
+            .append_event(id, crate::values::constants::PLACED, &placed)
             .unwrap();
         match stop {
             "marked" => {
@@ -1246,7 +1253,7 @@ fn a_lane_wait_move_leaves_a_ticket_stopped_since_it_was_chosen() {
                 .events(id)
                 .unwrap()
                 .iter()
-                .any(|event| event.name == crate::dispatcher::PLACEMENT_MOVED),
+                .any(|event| event.name == crate::values::constants::PLACEMENT_MOVED),
             "{stop}"
         );
     }
@@ -1259,16 +1266,16 @@ fn the_lane_wait_dry_run_reports_a_missing_save_and_writes_nothing() {
     let id = ticket(&store, "Waits", &[]).id;
     let placed = json!({ "host": "box" });
     store
-        .append_event(id, crate::dispatcher::PLACED, &placed)
+        .append_event(id, crate::values::constants::PLACED, &placed)
         .unwrap();
     let run = store.start_run(id, "box").unwrap();
     let job = store
-        .new_job(run, id, crate::ports::job_runner::JobKind::Build)
+        .new_job(run, id, crate::values::runner::JobKind::Build)
         .unwrap();
     store
         .finish_job(
             job.id,
-            crate::ports::job_runner::JobState::Succeeded,
+            crate::values::runner::JobState::Succeeded,
             "log",
             None,
         )
@@ -1298,7 +1305,7 @@ fn the_lane_wait_dry_run_reports_a_missing_save_and_writes_nothing() {
             .events(id)
             .unwrap()
             .iter()
-            .any(|e| e.name == crate::dispatcher::PLACEMENT_MOVED)
+            .any(|e| e.name == crate::values::constants::PLACEMENT_MOVED)
     );
 }
 
@@ -1307,16 +1314,16 @@ fn the_lane_wait_dry_run_reports_a_missing_save_and_writes_nothing() {
 fn placed_and_saved(store: &Store, id: TicketId, from: &str) {
     let placed = json!({ "host": from });
     store
-        .append_event(id, crate::dispatcher::PLACED, &placed)
+        .append_event(id, crate::values::constants::PLACED, &placed)
         .unwrap();
     let run = store.start_run(id, from).unwrap();
     let job = store
-        .new_job(run, id, crate::ports::job_runner::JobKind::Build)
+        .new_job(run, id, crate::values::runner::JobKind::Build)
         .unwrap();
     store
         .finish_job(
             job.id,
-            crate::ports::job_runner::JobState::Succeeded,
+            crate::values::runner::JobState::Succeeded,
             "log",
             None,
         )
@@ -1345,7 +1352,7 @@ fn a_lane_wait_move_posts_nothing_and_its_event_names_both_hosts() {
         .events(id)
         .unwrap()
         .into_iter()
-        .find(|event| event.name == crate::dispatcher::PLACEMENT_MOVED)
+        .find(|event| event.name == crate::values::constants::PLACEMENT_MOVED)
         .expect("placement.moved");
     assert_eq!(
         (
@@ -1389,7 +1396,7 @@ fn t941_a_ticket_parked_unparked_and_parked_again_shows_once() {
     let id = ticket(&store, "again", &[]).id;
     park(&store, id, "ci_failed", "red");
     store
-        .append_event(id, crate::dispatcher::UNPARKED, &json!({}))
+        .append_event(id, crate::values::constants::UNPARKED, &json!({}))
         .unwrap();
     park(&store, id, "job_failed", "again");
     let parks = store.parks().unwrap();
@@ -1407,7 +1414,7 @@ fn t941_closing_or_unparking_resolves_every_open_park_of_the_ticket() {
     stale_root(&store, unparked);
     assert_eq!(open_park_roots(&store, unparked), 2);
     store
-        .append_event(unparked, crate::dispatcher::UNPARKED, &json!({}))
+        .append_event(unparked, crate::values::constants::UNPARKED, &json!({}))
         .unwrap();
     assert_eq!(open_park_roots(&store, unparked), 0);
 
@@ -1471,7 +1478,7 @@ fn unparked_with_open_roots(store: &Store, name: &str, roots: usize) -> TicketId
     let id = ticket(store, name, &[]).id;
     park(store, id, "ci_failed", "red");
     store
-        .append_event(id, crate::dispatcher::UNPARKED, &json!({}))
+        .append_event(id, crate::values::constants::UNPARKED, &json!({}))
         .unwrap();
     for _ in 0..roots {
         stale_root(store, id);
@@ -1626,49 +1633,5 @@ fn the_factory_lines_name_each_repos_own_role_as_its_parks_taker() {
     assert!(
         lines.contains(&format!("parked {b}: too_big for beta")),
         "{lines}"
-    );
-}
-
-/// D-1064-1: a park wakes its taker, the repo's role, and the improve
-/// run's `parks` input of each role (`improve::input_text`) holds the
-/// parks of its own repo and none of the other's.
-#[test]
-fn each_roles_improve_parks_input_holds_only_its_own_repos_parks() {
-    let activating = || crate::store::Activating {
-        wake_on: Vec::new(),
-        max_parallel: 4,
-        max_tokens_per_day: None,
-        improve_every_hours: 0,
-        always_max_bytes: 8000,
-    };
-    let mut routed = routing(&["alpha", "beta"], &[], &[]);
-    routed.repo_roles = [
-        ("example/a".to_string(), "alpha".to_string()),
-        ("example/b".to_string(), "beta".to_string()),
-    ]
-    .into();
-    routed.activating = [
-        ("alpha".to_string(), activating()),
-        ("beta".to_string(), activating()),
-    ]
-    .into();
-    let store = crate::store::testing::store().0.with_routing(routed);
-    let mut a = crate::store::testing::new_ticket("a stopped", &[]);
-    a.repo = "example/a".to_string();
-    let mut b = crate::store::testing::new_ticket("b stopped", &[]);
-    b.repo = "example/b".to_string();
-    let a = store.new_ticket_by(Some("owner"), &a).unwrap().id;
-    let b = store.new_ticket_by(Some("owner"), &b).unwrap().id;
-    park(&store, a, "too_big", "big");
-    park(&store, b, "too_big", "big");
-    let input = |role: &str| crate::improve::input_text(&store, role, "parks").unwrap();
-    let (alpha, beta) = (input("alpha"), input("beta"));
-    assert!(
-        alpha.contains(&format!("{a} ")) && !alpha.contains(&format!("{b} ")),
-        "{alpha}"
-    );
-    assert!(
-        beta.contains(&format!("{b} ")) && !beta.contains(&format!("{a} ")),
-        "{beta}"
     );
 }

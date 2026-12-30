@@ -16,7 +16,7 @@ use crate::store::cards::{Card, duration_words};
 use crate::store::parks::{PARK_MOVED, stop_reason};
 use crate::store::posts::{OWNER, PostKind};
 use crate::store::{EventRow, Labels, Park, Post, Store, StoreError, TicketState};
-use crate::types::TicketId;
+use crate::values::ids::TicketId;
 
 /// How long the backup has before the owner gets the card.
 const BACKUP_MINUTES: i64 = 60;
@@ -366,6 +366,10 @@ impl Store {
         key: &str,
         sent: i64,
     ) -> Result<Option<&'static str>, StoreError> {
+        let repo = self.ticket(ticket)?.repo;
+        if self.repo_access_only(&repo) {
+            return Ok(Some("The repo is access_only."));
+        }
         if self.ticket(ticket)?.state == TicketState::Closed {
             return Ok(Some("The ticket closed."));
         }
@@ -470,6 +474,10 @@ impl Store {
 
     /// The key and start of `park`'s stretch, when its 24-hour alert is due.
     fn day_due(&self, park: &Park) -> Result<Option<(String, i64)>, StoreError> {
+        let repo = self.ticket(park.ticket)?.repo;
+        if self.repo_access_only(&repo) {
+            return Ok(None);
+        }
         if park.taker == OWNER {
             return Ok(None);
         }

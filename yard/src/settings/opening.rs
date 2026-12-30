@@ -98,6 +98,14 @@ impl Store {
         self.kept_by_opener(|kept: &mut Kept| kept.file.clone())
     }
 
+    /// Whether the configured repo grants access without factory work.
+    pub(crate) fn repo_access_only(&self, repo: &str) -> bool {
+        self.opened_with()
+            .as_ref()
+            .and_then(|config| config.repos.get(repo))
+            .is_some_and(|repo| repo.access_only)
+    }
+
     /// The `split_lines` in force for `repo`, or the default.
     pub(crate) fn split_lines(&self, repo: &str) -> Result<u32, StoreError> {
         match self.opened_with() {

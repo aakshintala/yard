@@ -9,9 +9,9 @@
 use serde_json::{Value, json};
 
 use super::{Held, Moved, NewTicket, SettingRow, Store, StoreError};
-use crate::ports::job_runner::Slice;
-use crate::types::TicketId;
+use crate::values::ids::TicketId;
 use crate::values::markdown::{intro, section};
+use crate::values::runner::Slice;
 
 /// The event a split records on its parent and on each slice.
 pub(crate) const TICKET_SPLIT: &str = "ticket.split";
@@ -272,7 +272,7 @@ impl Store {
         let slices: Vec<Slice> = serde_json::from_value(slices.clone())?;
         let tx = self.transaction()?;
         let rows = self.events(ticket)?;
-        use crate::conductor::ParkReason;
+        use crate::values::step::ParkReason;
         let parked = match super::decisions::open_park(&rows) {
             Some(ParkReason::TooBig) => "too_big",
             // A role's plan review splits as a too-big park does (t-1260).
@@ -301,7 +301,7 @@ impl Store {
         }
         let filed = self.file_slices(ticket, &[], &slices, 0, |filed| {
             let named: Vec<String> = filed.iter().map(ToString::to_string).collect();
-            let close = crate::conductor::Event::CloseRequested {
+            let close = crate::values::event::Event::CloseRequested {
                 reason: format!("split into {}", named.join(", ")),
                 by: by.to_string(),
             };
@@ -469,94 +469,6 @@ mod tests {
             parent_problem(background).as_deref(),
             Some("The tests conflict.")
         );
-    }
-
-    /// t-2189: the parent's `repo` decision goes to the slice naming its
-    /// post id, else its document, else the last one; its text and
-    /// ratification stay, and that slice's merge records it.
-    #[test]
-    fn split_keeps_repo_decision_pending_on_last_slice() {
-        use crate::store::reach::tests::{REPO, decision, repo_reach};
-        use crate::store::reach::{NewReach, RepoDecisionState};
-        use crate::store::testing::{store, ticket};
-        use crate::store::{NewPost, PostKind};
-
-        // What the first two slices' bodies add, and the heir's place. `{id}`
-        // is the decision's post id; `{id}0` is another post's.
-        let cases = [
-            (["Edit docs/rules.md.", "Carry out {id}."], 1),
-            (["Carry out {id}0.", "Edit `docs/rules.md`."], 1),
-            (["Edit docs/rules.md.", "Edit docs/rules.md."], 0),
-            (["Edit yard/docs/rules.md.", "Carry out {id}0."], 2),
-        ];
-        for (says, heir) in cases {
-            let (store, _) = store();
-            let parent = ticket(&store, "parent", &[]).id;
-            let asked = NewReach {
-                doc_ticket: Some(parent),
-                major: true,
-                ..repo_reach("docs/rules.md")
-            };
-            let post = store
-                .new_post_reaching(&decision(Some(parent), "Keep the rule."), Some(&asked))
-                .unwrap();
-            // A second rule of the parent's, which no slice names.
-            let unnamed = NewReach {
-                doc_ticket: Some(parent),
-                ..repo_reach("docs/other.md")
-            };
-            let other = store
-                .new_post_reaching(&decision(Some(parent), "And this one."), Some(&unnamed))
-                .unwrap();
-            let id = format!("P-{}", post.id);
-            store
-                .new_post(&NewPost {
-                    sender: "flywheel".to_string(),
-                    addressee: None,
-                    kind: PostKind::Post,
-                    ticket: None,
-                    reply_to: Some(post.id),
-                    body: format!("RATIFIED {id}"),
-                })
-                .unwrap();
-            let found = || {
-                let all = store.repo_decisions(None, None).unwrap();
-                all.into_iter().find(|d| d.post.id == post.id).unwrap()
-            };
-            let before = found();
-            assert_eq!(before.state, RepoDecisionState::Pending);
-            crate::dispatcher::park_here(
-                &store,
-                parent,
-                crate::conductor::ParkReason::TooBig,
-                "split needed".into(),
-            )
-            .unwrap();
-            let mut slices = [slice("first"), slice("second"), slice("third")];
-            for (slice, says) in slices.iter_mut().zip(says) {
-                let body = slice["body"].as_str().unwrap();
-                slice["body"] = json!(format!("{body}\n\n{}", says.replace("{id}", &id)));
-            }
-            let filed = store
-                .split_by_hand(parent, "admin", &json!(slices))
-                .unwrap();
-            store.close_ticket(parent).unwrap();
-
-            let mut expected = before.clone();
-            expected.post.decision.as_mut().unwrap().doc_ticket = Some(filed[heir]);
-            assert_eq!(found(), expected, "{says:?}");
-            let moved = store.post(other.id).unwrap().decision.unwrap().doc_ticket;
-            assert_eq!(moved, Some(filed[2]), "{says:?}");
-
-            store
-                .append_event(filed[heir], "merge.done", &json!({}))
-                .unwrap();
-            assert_eq!(found().state, RepoDecisionState::Recorded);
-            store
-                .append_event(filed[2], "merge.done", &json!({}))
-                .unwrap();
-            assert!(store.live_repo_decisions(REPO).unwrap().is_empty());
-        }
     }
 
     fn slice(title: &str) -> Value {

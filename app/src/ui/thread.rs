@@ -20,6 +20,7 @@ use rune::{ScrollPos, TextEdit, Tx};
 use serde::Serialize;
 
 pub(super) mod bar;
+pub(in crate::ui) mod comments;
 pub(super) mod edit;
 mod finder;
 pub(super) mod history;
@@ -70,6 +71,7 @@ const AWAY: f32 = 80.0;
 pub(crate) const EVERY: f64 = 5.0;
 
 pub(crate) struct Thread {
+    comment: Option<comments::Comment>,
     pub(crate) origin: String,
     pub(crate) id: u64,
     /// Tells this screen from another of the same thread, opened before or after it: an answer
@@ -280,13 +282,10 @@ pub(in crate::ui) fn nav_landed(st: &mut State, origin: &str, nav: &Nav) {
 
 /// The thread's open screen, wherever it is in the stack: not one sliding out of it.
 pub(super) fn find(st: &mut State, id: u64) -> Option<&mut Thread> {
-    let host = st
-        .nav
-        .entries()
-        .iter()
-        .rev()
-        .copied()
-        .find(|host| matches!(st.conversation_at(*host), Screen::Thread(t) if t.id == id))?;
+    let host = st.nav.entries().iter().rev().copied().find(|host| {
+        st.conversation_screens()
+            .any(|(i, s)| i == host && matches!(s, Screen::Thread(t) if t.id == id))
+    })?;
     st.conversation_screens_mut().find_map(|(i, s)| match s {
         Screen::Thread(t) if *i == host && t.id == id => Some(t),
         _ => None,
@@ -394,6 +393,7 @@ pub(in crate::ui) fn build(
     st.opened += 1;
     let picked = mention::Picks::kept(st, &key, &draft.text);
     let mut thread = Thread {
+        comment: None,
         origin,
         id,
         uid: st.opened,
@@ -469,7 +469,7 @@ pub(super) fn quote_last(st: &mut State, tx: &mut Tx) {
             .rev()
             .find(|p| p.kind != "event")
             .map(|p| p.id)
-            .filter(|id| !thread.is_root(*id));
+            .filter(|id| t.comment.is_none() && !thread.is_root(*id));
     }
     focus_reply(st, tx);
 }
@@ -492,10 +492,11 @@ pub(super) fn place_of(t: &Thread, thread: &client::Thread) -> String {
 
 /// Reply in thread on post `post` of thread `id` (console-api.md, A post's actions): the reply
 /// answers it, and the box keeps what it holds. A root is offered no Reply (`At::root`), but
-/// Quote on text in it answers it.
+/// Quote on text in it answers it. Ticket comments have no per-post reply target: a quote
+/// there is text in the ticket's one conversation, not an answer to an individual comment.
 pub(super) fn answer(st: &mut State, id: u64, post: u64) {
     if let Some(t) = find(st, id) {
-        t.quoting = Some(post);
+        t.quoting = t.comment.is_none().then_some(post);
     }
 }
 
@@ -556,9 +557,11 @@ pub(crate) fn refresh(st: &mut State, id: u64) {
         .as_ref()
         .map(|f| f.words.clone())
         .filter(|w| !w.is_empty());
-    let work = move |fetch: &dyn crate::client::Fetch| match words {
-        Some(words) => client::find(fetch, &origin, id, &words),
-        None => client::get(fetch, &origin, id),
+    let comment = t.comment.clone();
+    let work = move |fetch: &dyn crate::client::Fetch| match (comment, words) {
+        (Some(comment), _) => comments::read(fetch, &origin, id, &comment),
+        (_, Some(words)) => client::find(fetch, &origin, id, &words),
+        (_, None) => client::get(fetch, &origin, id),
     };
     let written = menu::written(st, id);
     let started = super::run(st, work, move |st, answer, tx| {
@@ -654,7 +657,7 @@ fn landed(
     }
     // A read that failed leaves the old posts on the screen, which say nothing of a Save.
     let landed_read = answer.is_some();
-    let opening = !matches!(t.read, Read::Ready(_));
+    let opening = !matches!(&t.read, Read::Ready(r) if t.comment.is_none() || r.id != t.id);
     if opening && let Some(th) = &answer {
         t.opening_mark = th.mark;
     }
@@ -682,6 +685,7 @@ fn landed(
     }
     let origin = t.origin.clone();
     if sent && let Some(u) = t.unsure.take() {
+        send::settle_picks(st, id, &u.picks);
         taken(st, id, &u.draft, &u.files, tx);
     }
     // An option answer that got no reply is shown taken: its note and files are done with.
@@ -738,7 +742,7 @@ fn land(
         t.first = posts.get(posts.len().saturating_sub(WINDOW)).map(|p| p.id);
     }
     let newest = posts.last().map_or(0, |p| p.id);
-    if !t.away || t.seen == 0 {
+    if t.comment.is_none() && (!t.away || t.seen == 0) {
         t.seen = newest;
     }
     let mut first = None;
@@ -968,12 +972,16 @@ fn mark_seen(st: &mut State, id: u64) {
     let (uid, post, origin) = (t.uid, t.seen, t.origin.clone());
     let mark = if t.marked == 0 { t.opening_mark } else { 0 };
     t.marking = Some(post);
-    let version = st.last.recent_unread_version(&origin, id);
+    let wire = match &t.read {
+        Read::Ready(r) => r.id,
+        _ => id,
+    };
+    let version = st.last.recent_unread_version(&origin, wire);
     let from = origin.clone();
-    let work = move |fetch: &dyn crate::client::Fetch| client::seen(fetch, &from, id, post, mark);
+    let work = move |fetch: &dyn crate::client::Fetch| client::seen(fetch, &from, wire, post, mark);
     let started = super::run(st, work, move |st, answer, _| {
-        if answer.is_ok() && st.last.recent_unread_version(&origin, id) == version {
-            super::recent::written(st, &origin, id, Some((post, mark != 0)));
+        if answer.is_ok() && st.last.recent_unread_version(&origin, wire) == version {
+            super::recent::written(st, &origin, wire, Some((post, mark != 0)));
         }
         let open = find_uid(st, id, uid).is_some();
         let t = if open {
@@ -1041,9 +1049,15 @@ pub(super) fn draft(st: &mut State, id: u64) -> &mut TextEdit {
         .iter_mut()
         .chain(screens.iter_mut())
         .filter(|(i, _)| host == Some(*i))
-        .find_map(|(_, s)| match s {
-            Screen::Thread(t) if t.id == id => Some(&mut t.draft),
-            _ => None,
+        .find_map(|(_, s)| {
+            let s = match s {
+                Screen::Ticket(t) => &mut t.comments.conversation.as_deref_mut()?.1,
+                s => s,
+            };
+            match s {
+                Screen::Thread(t) if t.id == id => Some(&mut t.draft),
+                _ => None,
+            }
         })
         .unwrap_or(spare)
 }
@@ -1141,6 +1155,10 @@ pub(crate) fn pick(st: &mut State, id: u64, group: Group, value: Option<String>)
     let sent = value.unwrap_or_else(|| "auto".into());
     t.pending.set(group, Some(sent.clone()));
     t.error = None;
+    // Ticket picks travel atomically with the next comment, including the first one.
+    if t.comment.is_some() {
+        return;
+    }
     // With a write out, this pick waits for its answer: two in flight could land in either order.
     if st.picks_out.insert((id, group), sent.clone()).is_none() {
         write_pick(st, origin, id, group, sent);

@@ -203,7 +203,7 @@ impl Store {
         ] {
             let issued = |word: &str| {
                 matches!(
-                    self.token_by_hash(&crate::service::actor::hash(word)),
+                    self.token_by_hash(&crate::local_effects::hash(word)),
                     Ok(Some(_))
                 )
             };

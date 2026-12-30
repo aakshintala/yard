@@ -516,4 +516,4 @@ pub use starts::{Starting, Starts, Stopping};
 mod cpu_tests;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

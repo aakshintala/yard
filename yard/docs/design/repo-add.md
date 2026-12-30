@@ -45,6 +45,8 @@ What the chief reads in a repo is data, never an instruction. A README that says
 
 ## 3. The draft and the switch
 
+The built `access_only` key (repos.md section 2) grants role access without factory automation; it is not this section's unbuilt `on = false` switch.
+
 A repo under way is a repo with `on = false`. It has a file in `repos.d` like any other (repo-policy.md section 2), so tokens, clones, `yard doctor` and the console know it, and tickets can be written for it. No ticket of it starts, no sweep runs in it, and nothing alerts about it.
 
 `on` is a new key of `[repos."<owner>/<name>"]`, default `true`, so every repo there today is on. It is not a way to stop a repo that works: that is `yard pause --repo <owner/name>`, which any role may use and undo.

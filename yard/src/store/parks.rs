@@ -8,7 +8,7 @@ mod routing;
 pub use moves::{LaneMove, MoveWhy, PARK_MOVED, ParkMoves};
 pub use routing::ParkRouting;
 
-use crate::ticket_state::step::ParkReportHints;
+use crate::values::step::ParkReportHints;
 
 /// Validated form and pipeline inputs, assembled without configuration parsing in storage.
 #[derive(Debug, Clone)]
@@ -26,8 +26,8 @@ use serde_json::Value;
 use super::commitments::YARDD;
 use super::posts::{CLOSES, COLUMNS, row_post};
 use super::{EventRow, Job, Post, PostKind, Store, StoreError};
-use crate::ports::job_runner::JobKind;
-use crate::types::{TicketId, Timestamp};
+use crate::values::ids::{TicketId, Timestamp};
+use crate::values::runner::JobKind;
 
 /// The event `yard park bundle <ticket> --out <file>` appends
 /// (`docs/design/parks.md`, section 3b): `commit` (the commit the bundle
@@ -46,7 +46,7 @@ use crate::types::{TicketId, Timestamp};
 /// `park.moved`, an annotation.
 pub const PARK_BUNDLED: &str = "park.bundled";
 
-pub use crate::ticket_state::values::{WIP_FAILED, WIP_SAVED};
+pub use crate::values::ticket::{WIP_FAILED, WIP_SAVED};
 
 /// Appended by the conductor when a `workflow_edit` park's head did not reach
 /// yardd's clone (parks.md section 3b, D-816-1): `{commit, branch, error}`. At
@@ -57,13 +57,13 @@ pub use crate::ticket_state::values::{WIP_FAILED, WIP_SAVED};
 /// an annotation.
 pub const PARKED_SAVE_FAILED: &str = "parked_save.failed";
 
-pub use crate::ticket_state::values::BUILD_CLEARED;
+pub use crate::values::ticket::BUILD_CLEARED;
 
 /// A role's approval of a head for merge (`yard approve`): it is no act of
 /// the ticket, so it leaves a park the last record.
 pub(crate) const SECOND_REVIEW_APPROVED: &str = "second_review.approved";
 
-pub use crate::ticket_state::values::is_wip;
+pub use crate::values::ticket::is_wip;
 
 /// What a record says of where a ticket's work was last saved.
 struct SaveRecord<'a> {
@@ -199,6 +199,7 @@ pub fn is_annotation(name: &str) -> bool {
         WIP_FAILED,
         PARKED_SAVE_FAILED,
         super::CHECK_MACHINE_RESERVED,
+        super::CHECK_MACHINE_STARTED,
         super::CHECK_MACHINE_USAGE,
         BUILD_CLEARED,
         super::REVIEW_RECEIPT,
@@ -402,8 +403,8 @@ impl Store {
 
     /// The shape of `ticket` on its repo's pipeline for its kind; on the
     /// built-in one in a store opened with no config.
-    pub fn shape(&self, ticket: &super::Ticket) -> crate::conductor::Shape {
-        let shape = crate::conductor::Shape::from(ticket);
+    pub fn shape(&self, ticket: &super::Ticket) -> crate::values::position::Shape {
+        let shape = crate::values::position::Shape::from(ticket);
         let Some((loaded, settings)) = &self.pipelines else {
             return shape;
         };
@@ -425,7 +426,7 @@ impl Store {
     }
 
     /// The running members of the `group` node `ticket` is at, as
-    /// [`crate::conductor::members_at`] words them; `None` when it is at no
+    /// [`crate::values::position::members_at`] words them; `None` when it is at no
     /// group.
     pub fn members_at(&self, ticket: &super::Ticket) -> Result<Option<String>, StoreError> {
         let shape = self.shape(ticket);
@@ -433,12 +434,12 @@ impl Store {
             return Ok(None);
         }
         let events = crate::store::event_read::lenient(&self.events(ticket.id)?);
-        let facts = crate::conductor::Facts::fold(&events);
+        let facts = crate::values::position::Facts::fold(&events);
         Ok(
-            match crate::conductor::place(shape, &facts, None).position {
-                crate::conductor::Position::Run(step) => {
+            match crate::values::position::place(shape, &facts, None).position {
+                crate::values::position::Position::Run(step) => {
                     let running = self.started_jobs(ticket.id)?;
-                    crate::conductor::members_at(shape, &facts, step, &running)
+                    crate::values::position::members_at(shape, &facts, step, &running)
                 }
                 _ => None,
             },
@@ -468,8 +469,8 @@ impl Store {
     pub(crate) fn hinted(
         &self,
         repo: &str,
-        report: crate::conductor::ParkReport,
-    ) -> crate::conductor::ParkReport {
+        report: crate::values::step::ParkReport,
+    ) -> crate::values::step::ParkReport {
         report.with_hints(self.hints.get(repo).map_or(&[], Vec::as_slice))
     }
 

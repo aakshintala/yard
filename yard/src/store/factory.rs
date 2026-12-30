@@ -8,7 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{OpenCondition, Store, StoreError};
-use crate::types::TicketId;
+use crate::values::ids::TicketId;
 
 /// Everything the factory lines are picked from, each line written.
 struct Factory {
@@ -148,6 +148,9 @@ impl Store {
             Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
         })? {
             let (repo, state) = row?;
+            if self.repo_access_only(&repo) {
+                continue;
+            }
             // A red main names its failed checks as its condition's alert
             // does, and so when no ticket waits on it and no condition is open.
             let red = state == "red";
@@ -341,8 +344,8 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
-    use crate::ports::clock::SystemClock;
     use crate::store::testing::ticket;
+    use crate::values::clock::SystemClock;
 
     /// A copy of the database at `template`, opened, with another connection
     /// that parks t-1 (its stop event, then its park topic) at the
@@ -384,7 +387,7 @@ mod tests {
 
     #[test]
     fn a_parked_line_always_names_its_taker_while_another_connection_parks() {
-        let dir = crate::testing::temp_path("factory-snapshot");
+        let dir = crate::store::testing::temp_path("factory-snapshot");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let template = dir.join("template.db");

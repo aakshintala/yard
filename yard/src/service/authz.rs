@@ -566,6 +566,8 @@ pub(crate) fn authorize(
         // a reviewer job for itself; yardd checks the job is the caller's.
         Command::Build(BuildCommand::Slot { .. }) => match who {
             Lane(_) | Who::Reviewer | Who::Helper => Ok(()),
+            // `slot::caller` takes a placed role session's only.
+            _ if role => Ok(()),
             _ => refuse("take a build slot: only a lane or a reviewer job does, for its own job"),
         },
         Command::Build(BuildCommand::Cache { .. }) => match who {
@@ -709,6 +711,13 @@ pub(crate) fn authorize(
         } => match who {
             Admin => Ok(()),
             _ => refuse("add or remove a role: only admin does"),
+        },
+        // Where a role runs is the owner's choice (role-machines.md, section 1).
+        Command::Role {
+            command: RoleCommand::Host { .. } | RoleCommand::Move { .. },
+        } => match who {
+            Owner | Admin => Ok(()),
+            _ => refuse("place or move a role: only the owner or admin does"),
         },
         // A role's mark (console-api.md, Role marks): anyone reads one or
         // the set; a role sets its own, admin any role's.
@@ -868,7 +877,7 @@ pub(crate) fn authorize(
         },
         // A read of what a role's activation would be told.
         Command::Activation {
-            command: ActivationCommand::Resume,
+            command: ActivationCommand::Resume { .. },
         } => match who {
             Owner | Admin => Ok(()),
             _ => refuse("resume activations: only the owner or admin does"),
@@ -1350,7 +1359,7 @@ pub(crate) fn always_applied(command: &Command) -> bool {
             }
             | Command::Activation {
                 command: ActivationCommand::Start { .. }
-                    | ActivationCommand::Resume
+                    | ActivationCommand::Resume { .. }
                     | ActivationCommand::Stop { .. }
                     | ActivationCommand::CompactNote
                     | ActivationCommand::Restore

@@ -7,8 +7,8 @@ use serde::Serialize;
 use serde_json::Value;
 
 use super::{Held, Store, StoreError, parsed, text};
-use crate::ports::job_runner::{JobKind, JobModel, JobState, Usage};
-use crate::types::{CommitSha, FindingId, JobId, RunId, TicketId, Tier, Timestamp};
+use crate::values::ids::{CommitSha, FindingId, JobId, RunId, TicketId, Tier, Timestamp};
+use crate::values::runner::{JobKind, JobModel, JobState, Usage};
 
 /// The log of a job ended because its host registered again without it.
 pub const LOST_ON_REGISTER: &str = "lost: the host lost the job: it restarted";
@@ -1086,9 +1086,9 @@ mod tests {
     fn a_jobs_lookup_and_its_event_are_one_transaction() {
         use std::sync::Arc;
 
-        use crate::ports::clock::SystemClock;
+        use crate::values::clock::SystemClock;
 
-        let path = crate::testing::temp_path("runs-stop.db");
+        let path = crate::store::testing::temp_path("runs-stop.db");
         let _ = std::fs::remove_file(&path);
         let store = Store::open(&path, Arc::new(SystemClock)).unwrap();
         let id = ticket(&store, "work", &[]).id;

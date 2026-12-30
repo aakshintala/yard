@@ -25,7 +25,7 @@ pub(crate) mod limits;
 pub(crate) mod live;
 mod load;
 pub(crate) mod park_clean;
-mod rentals;
+pub(crate) mod rentals;
 mod repo;
 mod role;
 pub(crate) mod role_tools;

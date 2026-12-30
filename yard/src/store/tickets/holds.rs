@@ -13,7 +13,7 @@ use super::super::{EventRow, Store, StoreError};
 #[cfg(test)]
 use super::HOLD_MAIN;
 use super::{HELD, Hold, TICKET_FIXES_MAIN, UNKNOWN_FILER, bad_why};
-use crate::types::{IssueNumber, TicketId, Timestamp};
+use crate::values::ids::{IssueNumber, TicketId, Timestamp};
 
 /// A hold as its row's key and date: kind, issue (0 unless an issue hold)
 /// and `until`.

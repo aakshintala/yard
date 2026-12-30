@@ -21,12 +21,13 @@ land. No fallback host or additional account access is granted.
 - Store placement mutation gates require the resolved owner/admin actor,
   independently of identity-enforcement mode. A role cannot change its own
   default or override. The initial override gate refuses an already placed
-  subject; moving it awaits the confirmed-stop protocol in the later ticket.
-  These gates have no new CLI or console surface yet.
+  subject, which only a move changes (below). A default chosen by command
+  (t-3058) outlives reloads and restarts until `[roles.<name>] host` itself
+  changes: `role_defaults.configured` holds the config's last value.
 - Before calling the runner, the engine records `role_routes`: job key, host,
   generation, account, runner identity (the local socket) and a content revision
-  of that account mapping. Routes and queued placement snapshots cannot be
-  updated. New launches refuse a changed account/runner or a saved
+  of that account mapping. A route, and the placement snapshot of a row that
+  has one, cannot be updated; a finished move re-places queued rows. New launches refuse a changed account/runner or a saved
   nonlocal host rather than redirecting the job. Queued work whose saved host
   is not the current service host stays queued until that host is local again;
   it does not fail or retry, or reserve local parallel, ticket or session slots.
@@ -35,7 +36,46 @@ land. No fallback host or additional account access is granted.
   Route account/socket fields
   are internal, never public labels. Existing local shared-account roles remain
   supported. The inactive lifecycle transport foundation is described below;
-  scheduling remote placements and moves remain later work.
+  scheduling remote placements remains later work.
+
+### Placement commands and moves
+
+Ticket t-3058. Each needs the owner or admin under every `enforce` value; the
+store checks the actor again. Any host but `[service] host` is refused:
+"remote role placement is not enabled; no fallback host is chosen".
+
+- `yard role host <role> <host>` sets the default for threads with no saved
+  placement. With `--subject topic:<root>` it places that one thread, and is
+  refused once the thread has a placement.
+- `yard role move <role> --subject topic:<root> --host <host>` changes nothing
+  without `--confirm`: it fails with what the move would do. Before that it
+  refuses a remote target, a target held after startup failures, a thread with
+  no placement and one already there. `--abandon-lost` writes the old machine
+  off; it is refused for the service's own machine.
+- `role_moves` keeps each request: `pending`, `done` or `abandoned`, at most
+  one pending per role and thread. Asking again answers where it is, and may
+  name another target. A pending move holds the thread's queued rows. The tick
+  stops the running activation with its helpers, then the thread's kept plain
+  helpers, and changes the placement only when every stop is confirmed (an
+  accepted stop of a job that still runs is not); an unconfirmed stop is tried
+  again each tick. `role_move_stops` marks the activations only a move asked to
+  stop: ending one leaves its slot and edit helpers, their tokens and their
+  commitments, and the tick records their end. A person's later stop or restart
+  removes the mark. The runner's reason goes to
+  yardd's log and `last_error`, never to a command or the console.
+- A finished move raises the generation, resets the conversation, re-places
+  queued rows and writes an event on the thread. Slot and edit helpers stay
+  with their machine and are listed in the confirmation.
+- An abandoned machine's activations and plain helpers end in the store at
+  once, their tokens and the relay grants of the old generation are refused,
+  and the thread's event warns that the old code might still run.
+  `role_lost_jobs` keeps their job keys: each tick tries to stop them until
+  each is confirmed ended, and a
+  late result adds log and usage to the ended row and nothing else.
+- `yard activation resume --host <host>` clears one host's startup hold.
+  `activation start` prints the saved host, `activation stop` the route's.
+- The console's `POST /api/roles/{name}/host` and `/move` call the same code
+  (`design/console-api.md`, Write endpoints).
 
 ## Provisioned target role runners
 
@@ -64,6 +104,19 @@ refused until the remaining role-machine tickets and chosen harness support land
   are accepted. Ordinary `launch`, lane/git/cache and unscoped calls are refused
   by a target runner. Remote lifecycle routing remains later work; the CLI
   relay transport foundation is described below.
+- A target runner answers `tool` for its route's key.
+  `JobRunner::target_tool(key, harness, program)` returns none for a local job;
+  for a placed one it returns the route's host, account and policy digest with
+  the runner's `ToolReport` (installed, login, and `version`: the first line of
+  `--version`, absent when it cannot be read). A failure to ask is an error, never
+  a fallback to yardd's own tools. Activation start holds on it (t-2836), and on
+  `login_unread`: the tool has a login status command that could not start or did
+  not finish. A tool with no such command reports neither.
+- A placed role session's `yard slot take`, `waited` and `free` are accepted
+  only under its route-bound token, for its own route key, on its route's host
+  (role-machines.md section 8). Its job environment holds `YARD_SLOT_JOB`, which
+  `yard slot run` reads when `YARD_JOB` is unset. Its `free` is a live command,
+  not the retired helper's cleanup grant (t-2836).
 - A separate root provisioner installs immutable bundles under the protected
   policy root, in `<digest>/settings.json` and `<digest>/system.md`. Digest is
   lowercase SHA-256 of each file's u64 big-endian byte length then bytes, settings
@@ -105,6 +158,17 @@ legacy local and shared-account launches do not use them.
   job-specific socket inside its private state directory. The kernel peer uid
   must match before any CLI bytes are read. Launches with an installed relay
   receive its URL instead of yardd's local socket URL.
+- A placed role session's slot hold names no repo. Its runner sets
+  `YARD_SLOT_GUARDS` on the session to the runner's own state folder, and
+  `yard slot run` records its guard in `.guards` there, whatever folder it is
+  run from; without that variable it runs nothing. The worker's guard listing
+  never names it. While the hold is claimed, the gate asks the role's account
+  runner, with a `cache` guards listing sent as a lifecycle call on the job's
+  saved route: a listed guard keeps the hold, one not listed gives it back, and
+  no answer keeps it. The worker heartbeat drops no such hold. At its deadline
+  the expiry is recorded and the slot freed without a call to the worker, which
+  cannot reach the role's processes; the guard ends its own command.
+  Neither account writes in the other's folders.
 - `role_command {id, command: {route, peer_uid, request}}` goes from account
   runner through the worker's current authenticated link. `request` is one
   existing CLI JSON frame, at most `server::MAX_REQUEST` bytes (1 MiB), including
@@ -205,8 +269,8 @@ remote route retain their existing direct socket/shared-account behaviour.
   `activation_hosts`, migrated from the former singleton. Only known-zero
   failed starts advance that host's streak. Queued work on another host is
   not held, and running work is still reconciled. Existing explicit resume,
-  successful reload and service restart clear the holds; host-selective user
-  controls remain in the later placement-controls ticket.
+  successful reload and service restart clear the holds; `yard activation
+  resume --host` clears one.
 - Durable message acknowledgement reconciliation is built by t-3026 as
   described above. CLI relay installation/reinstallation remains outstanding.
   Remote scheduling and user-visible placement controls remain disabled until
@@ -246,8 +310,10 @@ remain in store and conductor. No dependency, including a dev-dependency, points
 back from yard-values to yard. Configuration publishes explicit host display
 names into a passive lower map; error formatting uses that map, never config.
 The build-specific VERSION stays in yard. Application-owned extension traits
-assemble configured pipelines, redactors and park hints on the shared values;
-the values crate contains no callback into these owners.
+assemble configured pipelines and redactors on the shared values;
+pure park-hint assembly lives in `values::step`, with matching and hint inputs
+in `values::environment_hint`. The values crate contains no callback into
+application owners.
 
 The admission/history rules are shared below scheduling too: runner values own
 reviewer/build-slot/job-slot classification; `values::admission` owns lane
@@ -261,9 +327,11 @@ amendments and their pure conversion live in `values::decision`, with the old
 store and conductor paths retained. SQL, transaction boundaries, refusal text,
 release-time checks and scheduling remain in their original layers.
 
-Runner request assembly and port traits remain upstairs. Configured park hints
-stay in `ticket_state::step`, and merge measurement stays in
-`ticket_state::measure`; only their passive records move down. Existing
+Runner request assembly and port traits remain upstairs. Pure park-hint assembly
+lives in `values::step`, with matching and hint inputs in
+`values::environment_hint`; `ticket_state::step` keeps the compatibility
+re-export. Configured hint inputs are assembled upstairs. Merge measurement
+stays in `ticket_state::measure`; its passive records live below. Existing
 `ticket_state` and conductor paths re-export the same payload definitions;
 event names, defaults, serialized histories and decode errors are unchanged.
 The redaction core (`values::redact`) and shared secret remover/log rules
@@ -279,9 +347,13 @@ See [store-crate.md](design/store-crate.md).
 
 ## Rental port
 
-The check-machine `Rental` port, its fake and boat.dev adapter live in `src/ports/rental/` (machines.md, Check machines). It exposes service facts and bounded operations without dispatching a check. A label lookup precedes each create; callers serialize creates for a label and must resolve multiple matches. `NoAnswer` on a changing call does not imply failure. Unknown machine and command states are never guessed. Deadlines passed to the port are absolute Unix seconds. Rental keys are read for each request and must not appear in logs or errors.
+The check-machine `Rental` port, its fake and boat.dev adapter live in `src/ports/rental/` (machines.md, Check machines). It exposes service facts and bounded operations; `src/service/check_machines.rs` decides what is sent. A label lookup precedes each create; callers serialize creates for a label and must resolve multiple matches. `NoAnswer` on a changing call does not imply failure. Unknown machine and command states are never guessed. Deadlines passed to the port are absolute Unix seconds. Rental keys are read for each request and must not appear in logs or errors.
 
-Check-machine accounting lives in `src/store/check_machines.rs`. `check_machine.reserved` and `check_machine.usage` are per-ticket annotations, not check receipts. Reservation atomically includes all unsettled reservations and this UTC month's settled usage, requires a fresh readable rental limits result with at least two hours, and never authorizes the same job key or occupied machine twice. Settlement is ticket- and machine-bound and idempotent for the same final bill; unknown billing retains the reservation across restarts and month boundaries. Payloads and rounding are owned by machines.md, Check-machine spending; dispatch remains off.
+Check-machine accounting lives in `src/store/check_machines.rs`. `check_machine.reserved`, `check_machine.started` and `check_machine.usage` are per-ticket annotations, not check receipts. Reservation atomically includes all unsettled reservations and this UTC month's settled usage, requires a fresh readable rental limits result with at least two hours, and never authorizes the same job key or occupied machine twice. Settlement is ticket- and machine-bound and idempotent for the same final bill; unknown billing retains the reservation across restarts and month boundaries. A settlement may append a `correction` usage event to an earlier run on the same machine; a key's newest usage event is its bill. Payloads and rounding are owned by machines.md, Check-machine spending. A sent check's job handle is `check-machine:<job key>`, and `Git::saved_head` reads the head saved on the remote before one is sent.
+
+## Check-machine fallback
+
+`JobRunner::rerun_check` accepts the remote log and JUnit report for a named failure, after the normal local gate has granted a build slot and token. Live and worker runners persist them with the check order and reuse the existing local rerun, base comparison and repair; a runner without this support runs a whole local check instead. No remote failure grants a host mark or fails a ticket by itself. The first wait and both logs survive the fallback; `check_machine.wait` and `check_machine.failure` are evidence events, never receipts. Their payloads and the exact-head rule are owned by machines.md, Fallback evidence. A worker exposes the combined remote and local output as its ordinary `stdout` or `rerun/stdout` job file, leaving the raw logs unchanged.
 
 ## Page check
 
@@ -289,14 +361,14 @@ Check-machine accounting lives in `src/store/check_machines.rs`. `check_machine.
 
 `yard page check <file>` reads the caller's file and sends its contents to yardd, which validates it without running queries or storing the page. A configured role, the owner or admin may check; lanes and other callers are refused under every authorization mode. Success exits 0 with the plain-text form, including the name of each query feeding a part. Invalid pages are refused with locations and reasons. `--json` returns the text in `text`.
 
-- The activation check (t-1821; harness.md, "When a tool updates"). When the dispatcher starts a queued activation, after it picks the run's model, it reads the version of the tool serving that model: `--version` of the `[harness.<name>]` program, looked up on `[jobs] path`, killed after 10 seconds and then not asked for a minute. A version with no pass leaves the row `queued` with the reason in `activations.held` (`held` in the JSON of `yard activation list` and `show`, and ` held: <why>` on the line). `yardd` runs `[jobs] activation_check` with `<tool> --program <file>` added, one at a time per tool, its stdout and stderr in `<[jobs] state>/tool-check/<tool>.json` and `.log`. It reads the JSON report's `driver`, `version`, `result` and `steps` (`step`, `name`, `required`, `result`, `detail`; eval.md section 12) and keeps them per host and tool in `tool_checks` (migration `202612301002_tool_checks`): `passed` lets roles start; `failed` holds them; any other result, a report of another tool or version, no report, or a run over an hour keeps what that version had. A report's `version` matches when it is the whole `--version` line or its first word. A report of a version that is no longer installed is dropped. A step `failed`, required or not, raises one owner alert per tool and version, resolved when a later check of the tool passes. With the setting unset, the first version seen is kept as `unchecked` and goes on, any other is held, and each raises an owner alert; `[]` turns the hold off.
+- The activation check (t-1821; harness.md, "When a tool updates"). When the dispatcher starts a queued activation, after it picks the run's model, it reads the version of the tool serving that model: `--version` of the `[harness.<name>]` program, looked up on `[jobs] path`, killed after 10 seconds and then not asked for a minute. A version with no pass leaves the row `queued` with the reason in `activations.held` (`held` in the JSON of `yard activation list` and `show`, and ` held: <why>` on the line). `yardd` runs `[jobs] activation_check` with `<tool> --program <file>` added, one at a time per tool, its stdout and stderr in `<[jobs] state>/tool-check/<tool>.json` and `.log`. It reads the JSON report's `driver`, `version`, `result` and `steps` (`step`, `name`, `required`, `result`, `detail`; eval.md section 12) and keeps them per host and tool in `tool_checks` (migration `202612301002_tool_checks`): `passed` lets roles start; `failed` holds them; any other result, a report of another tool or version, no report, or a run over an hour keeps what that version had. A report's `version` matches when it is the whole `--version` line or its first word. A report of a version that is no longer installed is dropped. A step `failed`, required or not, raises one owner alert per tool and version, resolved when a later check of the tool passes. With the setting unset, the first version seen is kept as `unchecked` and goes on, any other is held, and each raises an owner alert; `[]` turns the hold off. A role placed on another host uses only its target's report: a pass is read from `tool_checks` with `<host>/<account>/<policy digest>` in the host column, for the version the target reports. Nothing writes such a row yet, so a placed role is held unless the setting is `[]`, which still requires the tool installed and logged in (t-2836).
 
 ## Migrations
 
 - A migration is one file in `src/store/migrations/`, named `<YYYYMMDDHHMM>_<slug>.sql`: the UTC date and time it was written, then lowercase letters, digits and `_`. The first is `0000_baseline.sql`, which sorts before every dated name.
 - `build.rs` lists the directory in name order at compile time. There is no list to edit, so two branches that each add a migration do not conflict.
 - The store records each applied migration by name in the `migrations` table (`name`, `applied_at`). At open it applies, in name order, every known migration not recorded, each in its own transaction with its record. A migration that merges after one that sorts later has been applied still runs.
-- The ticket edit read's repo label choices are kept in `repo_ticket_labels`, counts of tickets using each `(repo, label)`, seeded from existing tickets and maintained by ticket insert, label or repo change, and deletion triggers (migration `202612292013_ticket_edit_reads`). Owner ticket edits and other owner ticket changes in Activity use partial event indexes (`202612292013_ticket_edit_reads` and `202612301103_owner_ticket_activity`); these reads do not scan unrelated ticket history.
+- The ticket edit read's repo label choices are kept in `repo_ticket_labels`, counts of tickets using each `(repo, label)`, seeded from existing tickets and maintained by ticket insert, label or repo change, and deletion triggers (migration `202612292013_ticket_edit_reads`). Owner ticket edits and other owner ticket changes in Activity use partial event indexes (`202612292013_ticket_edit_reads` and `202612301201_owner_ticket_activity`); these reads do not scan unrelated ticket history.
 - Alert event causes (t-1267, migration `202612210100_alert_records`) are stored as `(post, kind, record)`, where `kind` is `park`, `job` or `finding` and `record` is its stable id (a park's event seq). Activation start compares those ids with current records; it never parses a card's prose. Multiple findings keep the alert current while any is open; different cause kinds must all remain current. `ticket_note_sequences(post, after_seq)` orders a role's `yard note` against churn, including writes in the same millisecond.
 - The start-to-finish upgrade test opens a historical-schema store with the new `yardd` and reads its ticket, post and decision through `yard`, so an upgrade must leave that history accessible.
 - A recorded name this build does not know is refused at open: the binary is older than the store.
@@ -402,7 +474,10 @@ placement, group membership, review supersession and the pure pipeline walk
 and round rules. They take shared values only: no Store, Config or execution
 callback. `src/ticket_state/` and the conductor retain their existing paths as
 re-exports of the same definitions; persistence adapts tickets into `Shape`.
-Configured park hints and merge measurement stay in `ticket_state`; strict
+Pure park-hint assembly lives in `values::step`, with matching and hint inputs
+in `values::environment_hint`; `ticket_state::step` is a compatibility re-export.
+Configured hint inputs are assembled upstairs; merge measurement stays in
+`ticket_state`. Strict
 read errors and lenient drop reporting stay in the conductor's event reader.
 This boundary changes neither event payloads nor stored state.
 
@@ -572,7 +647,9 @@ Not drops, and not logged here: a request answered as asked, the deploy helper's
 
 ## Config
 
-- `[rentals.<name>]` and `[check_machines]` configure opt-in check machines as in machines.md, Check-machine settings. Loading checks references, limits and credential file names but never reads a rental key; these settings do not dispatch checks. Machine-only `env` (default empty) never enters local `check_env`; `need_free_gb` (default 32, nonzero decimal GB) is the preparation floor.
+- `[repos.<name>] access_only` is a boolean, default `false`, file only and never role-set. It keeps the repo's existing required keys and token access, but disables factory automation and its GitHub reads. Loading never consults stored work. Existing jobs finish and save, then the pass releases its claim, lane and slot wait without starting another job; tickets and worktrees remain. Requested closes use the unconfigured-repo close path without GitHub. Repo conditions and alerts resolve on the first tick and retained main/release state is unused and omitted from views. `ticket new` and issue import refuse with the repo and `access_only`. Status exposes `access_only_repos[]` and `<repo>: access only`; existing tickets remain listed. Clearing the key on normal reload resumes saved work and fresh reads, independently of a stored repo pause. See repos.md section 2.
+
+- `[rentals.<name>]` and `[check_machines]` configure opt-in check machines as in machines.md, Check-machine settings. Loading checks references, limits and credential file names but never reads a rental key; with `enabled` true, a listed repo's check that would wait goes to a machine (machines.md, Sending a check). Machine-only `env` (default empty) never enters local `check_env`; `need_free_gb` (default 32, nonzero decimal GB) is the preparation floor.
 
 - `[github]` (`docs/design/setup.md` section 8): may be left out while `[repos]` is empty; a repo with no `[github]` fails config load. With none, no App key is loaded and nothing calls GitHub (no poll, and no wait condition, alert or repeated log line about it); `yard gh-token`, and `yard deploy` when it would read yard's own repo, exit non-zero saying `GitHub is not connected`; `yard doctor` and `yard check-perms` print `GitHub: not connected yet` as a note and still pass. A configured `key_credential` whose content, trimmed, is `not-connected` (what `yardd.service` sets for a key file that is not there) is a missing key: `yardd` exits at start naming the credential and `/etc/yard/credentials`. One that holds no PEM RSA private key stops it too, saying what is wrong and never quoting the file, and a reload refuses it.
 - `[roles] standup_chair` and `standup_wait_minutes` (default 30, at least 1) sit in `[roles]` beside the roles' tables (`docs/design/roles.md`, section 4). A chair named that has no `[roles.<name>]` table fails config load. Unset, the chair is the one role with a table; with two or more, config load fails naming the key and the roles; with none, there is no chair.

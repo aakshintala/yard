@@ -194,13 +194,20 @@ fn the_runner_says_whether_a_tool_is_there_and_signed_in() {
     let bin = dir.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
     for (name, script) in [
-        ("claude", "test \"$1 $2\" = 'auth status'"),
+        (
+            "claude",
+            "[ \"$1\" = --version ] && echo '1.2 (claude)' && exit 0\ntest \"$1 $2\" = 'auth status'",
+        ),
         ("fiber", "exit 0"),
     ] {
         let file = bin.join(name);
         std::fs::write(&file, format!("#!/bin/sh\n{script}\n")).unwrap();
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
+    // Found and executable, but it cannot start.
+    let broken = bin.join("broken");
+    std::fs::write(&broken, "#!/no-such-interpreter\n").unwrap();
+    std::fs::set_permissions(&broken, std::fs::Permissions::from_mode(0o755)).unwrap();
     let mut config = worker_config(&dir, "127.0.0.1:1", RIGHT);
     config.path = format!("{}:{}", bin.display(), config.path);
     let _runner = runner_for(&config);
@@ -222,15 +229,21 @@ fn the_runner_says_whether_a_tool_is_there_and_signed_in() {
     };
     assert_eq!(
         ask("claude", "claude"),
-        serde_json::json!({"found": true, "signed_in": true})
+        serde_json::json!({"found": true, "signed_in": true, "version": "1.2 (claude)"})
     );
     assert_eq!(
         ask("fiber", "fiber"),
-        serde_json::json!({"found": true, "signed_in": null})
+        serde_json::json!({"found": true, "signed_in": null, "version": null})
     );
     assert_eq!(
         ask("claude", "no-such-claude"),
-        serde_json::json!({"found": false, "signed_in": null})
+        serde_json::json!({"found": false, "signed_in": null, "version": null})
+    );
+    assert_eq!(
+        ask("claude", "broken"),
+        serde_json::json!({
+            "found": true, "signed_in": null, "login_unread": true, "version": null
+        })
     );
     stop_runner(&config.runner);
 }

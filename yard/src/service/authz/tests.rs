@@ -140,6 +140,30 @@ fn row(args: &[&str], facts: &Fixed, allowed: &str) {
 }
 
 #[test]
+fn only_owner_and_admin_place_and_move_roles() {
+    let none = Fixed::default();
+    row(&["role", "host", "flywheel", "box"], &none, "yy-------");
+    let start = ["role", "host", "flywheel", "box", "--subject", "topic:1"];
+    row(&start, &none, "yy-------");
+    let moved = [
+        "role",
+        "move",
+        "flywheel",
+        "--subject",
+        "topic:1",
+        "--host",
+        "box",
+    ];
+    row(&moved, &none, "yy-------");
+    let lost = [&moved[..], &["--abandon-lost", "--confirm"]].concat();
+    row(&lost, &none, "yy-------");
+    assert!(always_applied(&command(&start)));
+    assert!(always_applied(&command(&moved)));
+    let held = ["activation", "resume", "--host", "box"];
+    row(&held, &none, "yy-------");
+}
+
+#[test]
 fn only_owner_and_admin_resume_the_activation_host() {
     row(&["activation", "resume"], &Fixed::default(), "yy-------");
     assert!(always_applied(&command(&["activation", "resume"])));

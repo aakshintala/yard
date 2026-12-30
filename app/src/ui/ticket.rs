@@ -64,7 +64,7 @@ pub(crate) struct Ticket {
     /// into the content, in a short window, scrolls to it again.
     sought: Option<String>,
     /// The open tab, kept per ticket in `State::ticket_tabs`.
-    tab: Tab,
+    pub(in crate::ui) tab: Tab,
     /// How wide Activity was last laid out, to fit its times; 0 before.
     activity_width: f32,
     /// "For the builder" is unfolded.
@@ -74,7 +74,7 @@ pub(crate) struct Ticket {
     room: super::tabbed::Room,
     /// Opened from the Tickets list as the second card beside it, not as a page.
     card: bool,
-    comments: comments::Comments,
+    pub(in crate::ui) comments: comments::Comments,
 }
 
 pub(crate) enum Read {

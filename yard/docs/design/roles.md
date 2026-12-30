@@ -1106,6 +1106,8 @@ Commands:
 | `yard activation brief --role <r> --subject <kind>:<id>` | Prints the brief it would send, starting nothing and recording nothing |
 | `yard activation start --role <r> --subject <kind>:<id>` | Starts one by hand (the owner, admin or any role) |
 | `yard activation stop <id>` | Cancels its job and its helpers, kept ones too; end reason `stopped`, which starts no restart and no alert (section 3) |
+| `yard activation resume [--host <host>]` | Clears the startup-failure hold of every machine, or of one (section 7; the owner or admin) |
+| `yard role host <role> <host> [--subject <kind>:<id>]`, `yard role move <role> --subject <kind>:<id> --host <host>` | Choose or change where a role runs (the owner or admin; [role machines](role-machines.md)) |
 | `yard activation end --waiting-on <ticket> --why <line>` | From a park activation: the park stays parked until that ticket merges or closes; a clean exit ends `waiting`, and the merge or close wakes the role on the park (section 3) |
 | `yard activation cost [--role <r>] [--days <n>]` | The per-day table of section 6 |
 | `yard activation cost --role <r> --threads [--days <n>] [--day <d>]` | Section 6's view by owner thread |
@@ -1505,7 +1507,7 @@ A run already going keeps its model. A cheaper one hands its subject to `model`,
 
 #### Owner threads
 
-With `owner_threads` set, a role starts the owner's new threads on a cheaper model (t-1897). An owner thread is a topic whose root the owner posted, in a channel, General or Direct, with its replies. A ticket's and a stand-up's threads are not covered, and neither is a thread a role started that the owner replies in. Since each Direct message is its own thread, Direct needs no rule of its own.
+With `owner_threads` set, a role starts the owner's new threads on a cheaper model (t-1897). An owner thread is a topic whose root the owner posted, in a channel, General or Direct, with its replies. A ticket's recorded comment thread is covered too (t-2995); other ticket-linked threads and stand-up threads are not covered, and neither is a thread a role started that the owner replies in. Since each Direct message is its own thread, Direct needs no rule of its own.
 
 The owner can give an owner thread a model pick and an effort pick through the console (console-api.md, "Model picks"). The rules below are those of a thread on `auto`; "The owner's pick", after them, says what a pick changes.
 

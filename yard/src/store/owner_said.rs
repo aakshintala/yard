@@ -17,8 +17,11 @@ use super::{
     Decision, DecisionKind, EventRow, NewPost, OwnerAnswer, Post, PostKind, Store, StoreError,
     YARDD, parsed,
 };
-use crate::conductor::{Event, ParkReason, ParkReport, Step};
-use crate::types::{TicketId, Timestamp};
+use crate::values::event::Event;
+use crate::values::ids::{TicketId, Timestamp};
+use crate::values::step::ParkReason;
+use crate::values::step::ParkReport;
+use crate::values::step::Step;
 
 /// The event a retraction appends to its ticket's record.
 pub const DECISION_RETRACTED: &str = "decision.retracted";

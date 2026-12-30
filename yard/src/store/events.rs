@@ -12,10 +12,10 @@ use rusqlite::params;
 use serde_json::Value;
 
 use super::{Held, NewPost, Store, StoreError};
-use crate::memory::PASS_HISTORY_LIMIT_BYTES;
-use crate::types::{RunId, TicketId, Timestamp};
+use crate::values::constants::PASS_HISTORY_LIMIT_BYTES;
+use crate::values::ids::{RunId, TicketId, Timestamp};
 
-pub use crate::ticket_state::values::EventRow;
+pub use crate::values::ticket::EventRow;
 
 /// The histories one dispatcher pass has loaded, each with its text's size.
 #[derive(Default)]
@@ -953,7 +953,7 @@ mod tests {
     fn a_history_past_the_pass_limit_is_not_kept() {
         let (store, _) = store();
         let id = ticket(&store, "one", &[]).id;
-        let text = "x".repeat(crate::memory::PASS_HISTORY_LIMIT_BYTES);
+        let text = "x".repeat(crate::values::constants::PASS_HISTORY_LIMIT_BYTES);
         store
             .append_event(id, "padding", &json!({ "text": text }))
             .unwrap();
@@ -974,7 +974,7 @@ mod tests {
         let id = ticket(&store, "one", &[]).id;
         let values = vec![json!({"a": 1}); 100_000];
         let payload = json!({ "values": values });
-        assert!(payload.to_string().len() < crate::memory::PASS_HISTORY_LIMIT_BYTES / 8);
+        assert!(payload.to_string().len() < crate::values::constants::PASS_HISTORY_LIMIT_BYTES / 8);
         store.append_event(id, "padding", &payload).unwrap();
         store.keep_histories();
         let first = store.history(id).unwrap();

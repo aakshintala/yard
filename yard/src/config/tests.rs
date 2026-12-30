@@ -1349,6 +1349,21 @@ fn a_repos_check_settings_fall_back_to_the_global_ones() {
 }
 
 #[test]
+fn access_only_defaults_off_and_can_be_enabled() {
+    let dir = crate::testing::TempDir::new("config", "access-only");
+    let base = testing::full("yard.db");
+    let normal = Config::parse(&base, dir.path()).unwrap();
+    assert!(!normal.repos["example/widgets"].access_only);
+    let restricted = base.replacen(
+        "[repos.\"example/widgets\"]\n",
+        "[repos.\"example/widgets\"]\naccess_only = true\n",
+        1,
+    );
+    let restricted = Config::parse(&restricted, dir.path()).unwrap();
+    assert!(restricted.repos["example/widgets"].access_only);
+}
+
+#[test]
 fn a_deep_path_prefix_matches_whole_components_only() {
     let repo = Repo {
         merge_check: None,
@@ -1360,6 +1375,7 @@ fn a_deep_path_prefix_matches_whole_components_only() {
         migrations: None,
         generated: Vec::new(),
         base_branch: "main".to_string(),
+        access_only: false,
         role: Some("flywheel".to_string()),
         check: "true".to_string(),
         check_build: None,

@@ -172,9 +172,7 @@ pub(crate) fn as_sent(briefs: &std::path::Path, text: &str) -> String {
     }
 }
 
-/// Follows `harness::NO_MORE_TURN` on a message a changed pick holds for the
-/// following run; [`as_sent`] takes it out.
-pub(crate) const REPICKED: char = '\u{1f}';
+pub(crate) use crate::values::constants::REPICKED;
 
 /// The thread that queues and delivers messages to running jobs.
 pub(crate) struct Deliverer {

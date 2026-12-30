@@ -11,7 +11,7 @@ use rusqlite::{OptionalExtension, params};
 use super::{ATTACH_STALE_SECS, Activation};
 use crate::store::lessons::{Subject, SubjectKind, Wake};
 use crate::store::{NewPost, Post, PostKind, Store, StoreError};
-use crate::types::TicketId;
+use crate::values::ids::TicketId;
 
 impl Store {
     /// The role attached to topic `id` with a fresh heartbeat, if any.
@@ -43,7 +43,7 @@ impl Store {
 
     /// Whether a live session is attached to the thread `subject` of `role`
     /// is about.
-    pub(super) fn subject_attached(
+    pub(in crate::store) fn subject_attached(
         &self,
         role: &str,
         subject: Subject,

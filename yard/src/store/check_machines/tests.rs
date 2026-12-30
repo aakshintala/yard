@@ -1,25 +1,37 @@
 //! Prevent wasted rental spend, double booking and incorrect ticket bills.
 use super::*;
-use crate::ports::rental::{Rental, fake::Fake};
 use crate::store::testing::{store, ticket};
-use crate::types::Timestamp;
+use crate::values::ids::Timestamp;
+use crate::values::rental::Limits;
+
+fn limits() -> crate::values::rental::Result<Limits> {
+    Ok(Limits {
+        hours_remaining: Some(100.0),
+        period_end: Some("2027-01-01".into()),
+        hourly_dollars: Some(0.036),
+    })
+}
 
 fn run(key: &str, machine: &str) -> CheckMachineReservation {
     // One hour including preparation and idle time, at one dollar/hour.
     CheckMachineReservation {
         key: key.into(),
         machine: machine.into(),
+        head: CommitSha("head".into()),
+        base: CommitSha("base".into()),
         max_seconds: 3600,
         hourly_dollars: 1.0,
     }
 }
 fn bill(key: &str, machine: &str, dollars: f64) -> CheckMachineUsage {
     CheckMachineUsage {
+        paid_until_ms: 0,
         key: key.into(),
         machine: machine.into(),
         seconds: 1800,
         dollars,
         result: CheckMachineResult::Pass,
+        correction: false,
     }
 }
 
@@ -27,7 +39,7 @@ fn bill(key: &str, machine: &str, dollars: f64) -> CheckMachineUsage {
 fn simultaneous_reservations_share_budget_and_never_share_a_machine() {
     for machines in [2, 3] {
         let (store, _) = store();
-        let limits = Fake::default().limits();
+        let limits = limits();
         let mut tickets = Vec::new();
         for i in 0..machines {
             let id = ticket(&store, "check", &[]).id;
@@ -80,7 +92,7 @@ fn simultaneous_reservations_share_budget_and_never_share_a_machine() {
             recorded.payload,
             serde_json::json!({
                 "key": "job-0", "machine": "machine-0", "seconds": 1800,
-                "dollars": 0.25, "result": "pass"
+                "dollars": 0.25, "result": "pass", "paid_until_ms": 0
             })
         );
     }
@@ -90,7 +102,7 @@ fn simultaneous_reservations_share_budget_and_never_share_a_machine() {
 fn hours_missing_unreadable_or_under_two_refuse_without_a_reservation() {
     let (store, _) = store();
     let id = ticket(&store, "check", &[]).id;
-    let mut limits = Fake::default().limits().unwrap();
+    let mut limits = limits().unwrap();
     for hours in [
         None,
         Some(1.999),
@@ -136,7 +148,7 @@ fn settlement_is_owned_idempotent_and_truthful_even_for_an_overrun() {
     let (store, _) = store();
     let id = ticket(&store, "check", &[]).id;
     let other = ticket(&store, "other", &[]).id;
-    let limits = Fake::default().limits();
+    let limits = limits();
     assert!(
         store
             .settle_check_machine(id, &bill("missing", "machine", 0.0))
@@ -196,10 +208,10 @@ fn settlement_is_owned_idempotent_and_truthful_even_for_an_overrun() {
 
 #[test]
 fn restart_and_month_rollover_keep_unsettled_liability_but_not_old_bills() {
-    let tmp = crate::testing::TempDir::new("check-machines", "restart");
+    let tmp = crate::store::testing::TempDir::new("check-machines", "restart");
     let path = tmp.join("store.db");
-    let clock = std::sync::Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(0)));
-    let limits = Fake::default().limits();
+    let clock = std::sync::Arc::new(crate::values::clock::fake::FakeClock::new(Timestamp(0)));
+    let limits = limits();
     let id;
     {
         let store = Store::open(&path, clock.clone()).unwrap();
@@ -248,7 +260,7 @@ fn restart_and_month_rollover_keep_unsettled_liability_but_not_old_bills() {
 fn invalid_prices_and_fractional_charges_cannot_bypass_budget() {
     let (store, _) = store();
     let id = ticket(&store, "check", &[]).id;
-    let limits = Fake::default().limits();
+    let limits = limits();
     for price in [0.0, -1.0, f64::NAN, f64::INFINITY, f64::MAX] {
         let mut request = run("job", "machine");
         request.hourly_dollars = price;
@@ -275,6 +287,31 @@ fn invalid_prices_and_fractional_charges_cannot_bypass_budget() {
     assert!(
         store
             .reserve_check_machine(id, &request, 0.000_002, &limits)
+            .unwrap()
+    );
+}
+
+#[test]
+fn a_corrected_bill_replaces_the_earlier_one_in_the_months_spend() {
+    let (store, _) = store();
+    let limits = limits();
+    let id = ticket(&store, "check", &[]).id;
+    let next = ticket(&store, "next check", &[]).id;
+    for (ticket, key, paid_until_ms) in [(id, "first", 3_600_000), (next, "second", 1_800_000)] {
+        assert!(
+            store
+                .reserve_check_machine(ticket, &run(key, "machine"), 10.0, &limits)
+                .unwrap()
+        );
+        let mut usage = bill(key, "machine", 0.5);
+        usage.paid_until_ms = paid_until_ms;
+        store.settle_check_machine(ticket, &usage).unwrap();
+    }
+    // All 1800 s of the first bill are taken back, so $0.50 is spent in all;
+    // the next run could cost $1 more.
+    assert!(
+        store
+            .reserve_check_machine(id, &run("third", "machine"), 1.5, &limits)
             .unwrap()
     );
 }

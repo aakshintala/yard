@@ -38,9 +38,9 @@ fn filter(addressee: &str) -> PostFilter<'_> {
 
 #[test]
 fn passes_racing_for_one_key_write_one_owner_alert() {
-    use crate::ports::clock::SystemClock;
+    use crate::values::clock::SystemClock;
     use std::sync::Arc;
-    let path = crate::testing::temp_path("alert-race.db");
+    let path = crate::store::testing::temp_path("alert-race.db");
     let _ = std::fs::remove_file(&path);
     let ticket = {
         let store = Store::open(&path, Arc::new(SystemClock)).unwrap();
@@ -53,7 +53,7 @@ fn passes_racing_for_one_key_write_one_owner_alert() {
                 kind: crate::store::TicketKind::Task,
                 internal: false,
                 blocked_by: Vec::new(),
-                tier: crate::types::Tier::Normal,
+                tier: crate::values::ids::Tier::Normal,
             })
             .unwrap()
             .id
@@ -1024,9 +1024,9 @@ fn open_topics_reads_roots_and_replies_in_one_snapshot() {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use crate::ports::clock::SystemClock;
+    use crate::values::clock::SystemClock;
 
-    let path = crate::testing::temp_path("topics-snapshot.db");
+    let path = crate::store::testing::temp_path("topics-snapshot.db");
     for suffix in ["", "-wal", "-shm"] {
         let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
     }
@@ -1081,11 +1081,11 @@ fn open_topics_reads_roots_and_replies_in_one_snapshot() {
 
 #[test]
 fn incremental_topic_read_does_not_skip_a_concurrent_reply() {
-    use crate::ports::clock::SystemClock;
+    use crate::values::clock::SystemClock;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    let dir = crate::testing::TempDir::new("topics", "incremental-snapshot");
+    let dir = crate::store::testing::TempDir::new("topics", "incremental-snapshot");
     let path = dir.join("yard.db");
     let mut store = Store::open(&path, Arc::new(SystemClock)).unwrap();
     let root = store
@@ -1378,84 +1378,6 @@ fn live_topics_is_read_only() {
     assert_eq!(store.live_topics().unwrap().len(), 1);
     let taken = counted.taken();
     assert_eq!(taken.writes, 0, "write tables: {:?}", taken.write_tables);
-}
-
-#[test]
-fn thread_list_reads_running_activations_once() {
-    use rusqlite::hooks::{AuthAction, Authorization};
-    use std::sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    };
-    let (mut store, _) = store();
-    for _ in 0..3 {
-        store
-            .new_post(&post(OWNER, "flywheel", PostKind::Post, "Root"))
-            .unwrap();
-        store
-            .new_post(&post("flywheel", OWNER, PostKind::Question, "Question"))
-            .unwrap();
-        store
-            .new_post(&post(
-                "flywheel",
-                "switchyard",
-                PostKind::Post,
-                "Between roles",
-            ))
-            .unwrap();
-    }
-    let reads = Arc::new(AtomicUsize::new(0));
-    let counted = reads.clone();
-    store
-        .conn
-        .authorizer(Some(move |context: rusqlite::hooks::AuthContext<'_>| {
-            if let AuthAction::Read {
-                table_name: "activations",
-                column_name: "state",
-            } = context.action
-            {
-                counted.fetch_add(1, Ordering::SeqCst);
-            }
-            Authorization::Allow
-        }))
-        .unwrap();
-    store.running_activations().unwrap();
-    let one_read = reads.swap(0, Ordering::SeqCst);
-    assert!(one_read > 0);
-    use crate::service::console::topics::{self, Query};
-    let roles = &["flywheel", "switchyard"];
-    type Request<'a> = (&'a str, Box<dyn Fn() -> serde_json::Value + 'a>);
-    let requests: [Request<'_>; 5] = [
-        (
-            "topics",
-            Box::new(|| topics::list(&store, roles, &Query::parse("").unwrap()).unwrap()),
-        ),
-        (
-            "between",
-            Box::new(|| {
-                topics::list(&store, roles, &Query::parse("between=roles").unwrap()).unwrap()
-            }),
-        ),
-        (
-            "inbox",
-            Box::new(|| topics::inbox::inbox(&store, roles).unwrap()),
-        ),
-        (
-            "recent",
-            Box::new(|| topics::recent::recent(&store, roles, None).unwrap()),
-        ),
-        ("needs-you", Box::new(|| topics::needs_you(&store).unwrap())),
-    ];
-    for (name, request) in requests {
-        let page = request();
-        let rows = if name == "inbox" {
-            &page["needs"]
-        } else {
-            &page["topics"]
-        };
-        assert!(rows.as_array().unwrap().len() >= 3, "{name}: {page}");
-        assert_eq!(reads.swap(0, Ordering::SeqCst), one_read, "{name}");
-    }
 }
 
 #[test]
