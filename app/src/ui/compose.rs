@@ -1646,6 +1646,21 @@ mod tests {
     }
 
     #[test]
+    fn typed_role_id_at_end_of_channel_message_is_tagged() {
+        for mut d in [Draft::new(), rich_box()] {
+            d = d.placed(Named::Channel(Some("eval".into())));
+            typed(&mut d, "Try /plan (if you have it) on this.  \n@surveyor", true);
+            let before = d.sending(&names());
+            assert_eq!(before.tags, vec!["surveyor"], "rich={}, text={:?}, panel={:?}", d.edit.is_rich(), d.edit.text, d.panel);
+            let restored = Draft::restored(d.saved())
+                .placed(Named::Channel(Some("eval".into())));
+            let sent = restored.sending(&names());
+            assert_eq!(sent.work.as_deref(), Some("eval"));
+            assert_eq!(sent.tags, vec!["surveyor"]);
+        }
+    }
+
+    #[test]
     fn a_saved_draft_comes_back_with_its_picks_and_a_pasted_one_does_not() {
         let mut d = Draft::at(Named::Channel(Some("eval".into())));
         typed(&mut d, "@surveyor @", true);
