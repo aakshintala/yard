@@ -536,6 +536,17 @@ fn a_marked_reminder_leaves_the_cheaper_run_alone() {
 }
 
 #[test]
+fn all_open_members_can_be_handed_up_by_name() {
+    let h = shared(&one_cheap(), 10);
+    h.jobs.hold(true);
+    let (first, second) = (remind(&h, "water"), remind(&h, "judge"));
+    let [id] = boundary(&h).try_into().unwrap();
+    h.store
+        .hand_up_members(id, "Which design.", &[first.name(), second.name()])
+        .unwrap();
+}
+
+#[test]
 fn a_run_hands_one_member_up_and_keeps_the_others() {
     let h = shared(&one_cheap(), 10);
     h.jobs.hold(true);
