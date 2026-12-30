@@ -8,7 +8,7 @@ use serde_json::json;
 use crate::config::Config;
 use crate::ports::clock::SystemClock;
 use crate::store::testing::{open_park_roots, stale_root, store_from_before, ticket};
-use crate::store::{Store, StoreError, held_elsewhere};
+use crate::store::{JobEnd, SplitLimit, Store, StoreError, held_elsewhere};
 use crate::types::TicketId;
 
 /// What `sql` reads from the store file, whatever stores are open on it.
@@ -224,4 +224,62 @@ fn a_job_end_is_held_to_the_split_lines_in_force() {
     assert_eq!(end().unwrap().form["estimate"], 1200);
     crate::store::testing::break_settings(&store);
     assert_eq!(end().unwrap().form["estimate"], 1200);
+}
+
+/// A limit worked out before the settings changed is not taken: nothing is
+/// written, and the end is handed the settings stored now.
+#[test]
+fn a_split_limit_from_settings_since_changed_is_not_taken() {
+    let dir = crate::testing::TempDir::new("settings", "stale-split").to_path_buf();
+    std::fs::create_dir_all(dir.join("backups")).unwrap();
+    let text = crate::config::testing::team_alerts(&crate::config::testing::full("yard.db"));
+    let file = Config::parse(&text, &dir).unwrap();
+    let store = Store::open_configured(&file, Arc::new(SystemClock)).unwrap();
+    let id = ticket(&store, "sized", &[]).id;
+    let repo = store.ticket(id).unwrap().repo;
+    let set = |lines: &str| {
+        let key = format!("repos.{repo}.split_lines");
+        crate::settings::set(&file, &store, &key, Some(lines), "flywheel", "size").unwrap();
+    };
+    set("1600");
+    let run = store.start_run(id, "test-host").unwrap();
+    let job = store
+        .new_job(run, id, crate::ports::job_runner::JobKind::Questions)
+        .unwrap();
+    let form = r#"{"questions": [], "description": "ok", "estimate": 1200}"#;
+    let end = |limit: &SplitLimit| {
+        store.end_job_within(id, Some(&job.key), &job.key, "done", form, limit)
+    };
+    let Ok(JobEnd::NeedsSplitLimit {
+        settings: Ok(before),
+        ..
+    }) = end(&SplitLimit::Unread)
+    else {
+        panic!("the first try must ask for the limit");
+    };
+    let stale = SplitLimit::Read {
+        repo: repo.clone(),
+        settings: Some(before.clone()),
+        lines: 1600,
+    };
+
+    set("800");
+    let Ok(JobEnd::NeedsSplitLimit {
+        settings: Ok(now), ..
+    }) = end(&stale)
+    else {
+        panic!("a stale limit must be asked for again");
+    };
+    assert!(now != before);
+    assert!(store.newest_handoff_of(id, "questions").unwrap().is_none());
+    let events = store.events(id).unwrap();
+    assert!(events.iter().all(|row| row.name != "job.ended"));
+
+    let fresh = SplitLimit::Read {
+        repo: repo.clone(),
+        settings: Some(now),
+        lines: 800,
+    };
+    let refused = end(&fresh).err().unwrap().to_string();
+    assert!(refused.contains("over split_lines (800)"), "{refused}");
 }
