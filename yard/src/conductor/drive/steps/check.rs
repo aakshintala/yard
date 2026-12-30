@@ -52,7 +52,8 @@ impl Conductor<'_> {
                             Some(mark) => format!("marked host:{mark}"),
                             None => "not marked for any host".to_string(),
                         },
-                        self.host
+                        self.host,
+                        host = crate::config::shown_host(host)
                     ),
                     logs: Vec::new(),
                 }));

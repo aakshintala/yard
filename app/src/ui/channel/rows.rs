@@ -103,7 +103,7 @@ pub(super) fn stack(c: &Channel, day: fn(i64) -> String, k: &Kit, device: &Devic
                 .get(range)
                 .map(|r| r.iter().filter_map(Row::id).collect())
                 .unwrap_or_default();
-            let Some(c) = st.screens.iter_mut().find_map(|(_, s)| match s {
+            let Some(c) = st.conversation_screens_mut().find_map(|(_, s)| match s {
                 Screen::Channel(c) if Rc::ptr_eq(&c.reach, &shown) => Some(c),
                 _ => None,
             }) else {
@@ -116,7 +116,7 @@ pub(super) fn stack(c: &Channel, day: fn(i64) -> String, k: &Kit, device: &Devic
 }
 
 fn page<'a>(st: &'a State, of: &Rc<Cell<Option<[f32; 2]>>>) -> Option<&'a Channel> {
-    st.screens.iter().find_map(|(_, s)| match s {
+    st.conversation_screens().find_map(|(_, s)| match s {
         Screen::Channel(c) if Rc::ptr_eq(&c.reach, of) => Some(c),
         _ => None,
     })

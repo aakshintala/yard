@@ -1,6 +1,6 @@
 //! Plain-text rendering of validated pages, without evaluating queries.
 
-use super::{Cell, Figure, Page, Part, Row};
+use super::{BarSource, Cell, Figure, Page, Part, Row, Trend};
 
 /// Render page content and identify only actual query-fed figures.
 pub fn plain_text(page: &Page) -> Result<String, serde_json::Error> {
@@ -15,6 +15,12 @@ pub fn plain_text(page: &Page) -> Result<String, serde_json::Error> {
     fn parts(items: &[Part], lines: &mut Vec<String>) {
         for part in items {
             match part {
+                Part::Empty { title, text } => {
+                    lines.push(title.clone());
+                    if let Some(text) = text {
+                        lines.push(text.clone());
+                    }
+                }
                 Part::Heading { text }
                 | Part::Text { text }
                 | Part::Note { text }
@@ -38,6 +44,17 @@ pub fn plain_text(page: &Page) -> Result<String, serde_json::Error> {
                                 lines.push(format!("Filled by query: {}", source.query));
                             }
                         }
+                        match &item.trend {
+                            Some(Trend::Values(values)) => {
+                                if let (Some(first), Some(last)) = (values.first(), values.last()) {
+                                    lines.push(format!("Trend: {first} to {last}"));
+                                }
+                            }
+                            Some(Trend::Query(source)) => {
+                                lines.push(format!("Trend filled by query: {}", source.query))
+                            }
+                            None => (),
+                        }
                         if let Some(hint) = &item.hint {
                             lines.push(hint.clone());
                         }
@@ -47,16 +64,38 @@ pub fn plain_text(page: &Page) -> Result<String, serde_json::Error> {
                     id,
                     label,
                     bars,
+                    labels,
+                    series,
                     from,
                     ..
                 } => {
                     lines.push(label.as_ref().unwrap_or(id).clone());
                     if let Some(source) = from {
-                        lines.push(format!("Filled by query: {}", source.query));
+                        let query = match source {
+                            BarSource::Single(f) => &f.query,
+                            BarSource::Stacked(f) => &f.query,
+                        };
+                        lines.push(format!("Filled by query: {query}"));
                     }
                     if let Some(bars) = bars {
                         for bar in bars {
                             lines.push(format!("{}: {}", bar.name, bar.value));
+                        }
+                    }
+                    if let Some(labels) = labels {
+                        lines.push(labels.join(" | "));
+                    }
+                    if let Some(series) = series {
+                        for s in series {
+                            lines.push(format!(
+                                "{}: {}",
+                                s.name,
+                                s.values
+                                    .iter()
+                                    .map(ToString::to_string)
+                                    .collect::<Vec<_>>()
+                                    .join(" | ")
+                            ));
                         }
                     }
                 }

@@ -71,8 +71,9 @@ fn detail(
         .collect();
     let (findings, round_causes) = rounds(store, read)?;
     let without_session = store.jobs_without_session(ticket.id)?;
+    let holds = store.holds(ticket.id)?;
     let fields = json!({
-        "host": host,
+        "host": host.as_deref().map(crate::config::shown_host),
         "pr": pr,
         "pr_url": link("pull", pr),
         "issue": issue,
@@ -82,6 +83,11 @@ fn detail(
         "intro": intro(&ticket.body),
         "sections": other_sections(&ticket.body),
         "filed_by": (ticket.filed_by != UNKNOWN_FILER).then_some(&ticket.filed_by),
+        "body": ticket.body,
+        "hold": holds.first(),
+        "holds": holds,
+        "repo_milestones": store.milestone_names(&ticket.repo)?,
+        "repo_labels": store.repo_ticket_labels(&ticket.repo)?,
         "revision": ticket.revision,
         "review": review(store, models, read)?,
         "rounds": read.facts.fixes,
@@ -116,7 +122,7 @@ fn detail(
         // Why it waits now (worker.md section 6b), or null.
         "waiting": store
             .shown_wait(ticket.id)?
-            .map_or(Value::Null, |waiting| waiting.json()),
+            .map_or(Value::Null, |waiting| waiting.shown_json()),
     });
     if let (Value::Object(value), Value::Object(fields)) = (&mut value, fields) {
         value.extend(fields);

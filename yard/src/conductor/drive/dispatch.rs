@@ -873,7 +873,10 @@ impl Conductor<'_> {
         host: &str,
         diagnosed: impl Fn(Option<String>) -> Event,
     ) -> Result<(), Halt> {
-        let names = format!("the diagnosis names host {host}");
+        let names = format!(
+            "the diagnosis names host {host}",
+            host = crate::config::shown_host(host)
+        );
         self.mark_placed(ticket, host, &names, |refusal| Some(diagnosed(refusal)))
             .map(drop)
     }
@@ -899,7 +902,10 @@ impl Conductor<'_> {
         // writes the diagnosis, so a role's mark cannot land between the
         // read and the write.
         let refusal = match self.host_facts().marks.get(host) {
-            None => refused(format!("host {host} is not in yardd's [hosts]")),
+            None => refused(format!(
+                "host {host} is not in yardd's [hosts]",
+                host = crate::config::shown_host(host)
+            )),
             Some(Some(why)) => refused(why.clone()),
             Some(None) => None,
         };

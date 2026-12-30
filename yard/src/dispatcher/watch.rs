@@ -176,6 +176,7 @@ impl Dispatcher {
         self.end_unwaited_ci();
         self.fire_main_waits();
         self.fire_run_waits();
+        self.fire_release_waits();
     }
 }
 
@@ -184,9 +185,11 @@ impl Dispatcher {
 /// `job`, the newest activity of its running job (its job dir's last
 /// `events.jsonl` write or its stored session log), that alone decides, and
 /// ticket events never do; with none (an open PR with no running job, or a
-/// running job whose activity cannot be read), `events`' last alone, but not
-/// before `floor` (a lane wait's free-since, t-2774). `wait` is the ticket's
-/// open wait.
+/// running job whose activity cannot be read), `events`' last alone. Either
+/// way the window starts no earlier than `floor`: the later of a lane wait's
+/// free-since (t-2774) and the end of the last recorded outage of `yardd`
+/// (t-3008), so a silence that only the outage caused is not a stall. `wait`
+/// is the ticket's open wait.
 pub(super) fn stall(
     events: &[EventRow],
     job: Option<Timestamp>,
@@ -201,8 +204,9 @@ pub(super) fn stall(
         )
     })?;
     let minutes = (now.0 - last.at.0) / 60_000;
-    let since = floor.map_or(last.at, |floor| floor.max(last.at));
-    let quiet = job.map_or((now.0 - since.0) / 60_000, |job| (now.0 - job.0) / 60_000);
+    let basis = job.unwrap_or(last.at);
+    let since = floor.map_or(basis, |floor| floor.max(basis));
+    let quiet = (now.0 - since.0) / 60_000;
     if quiet < STALL_MINUTES {
         return None;
     }
@@ -213,10 +217,9 @@ pub(super) fn stall(
         )
     });
     let wait = wait.map_or(String::new(), |wait| {
-        let host = wait
-            .host
-            .as_deref()
-            .map_or(String::new(), |host| format!(" on {host}"));
+        let host = wait.host.as_deref().map_or(String::new(), |host| {
+            format!(" on {}", crate::config::shown_host(host))
+        });
         format!(" It waits on {}{host}.", wait.reason)
     });
     Some(format!(
@@ -666,6 +669,10 @@ impl Dispatcher {
         // claim leaves one.
         let running = running_jobs(&self.config, &self.shared);
         let waits = self.store.open_waits()?;
+        // The stall window starts no earlier than the end of the last outage
+        // of `yardd`: nothing ran during it, so no silence in it is the
+        // ticket's (t-3008).
+        let outage_end = self.store.outage()?.map(|outage| outage.to);
         for (ticket, events) in tickets {
             let id = ticket.id;
             if let Some(detail) = churn(events)
@@ -713,7 +720,7 @@ impl Dispatcher {
             // (t-2774): none while that host has no lane or job slot free.
             // A lane that frees starts the quiet clock, so a ticket not picked
             // up within the window after it is still reported.
-            let mut floor = None;
+            let mut floor = outage_end;
             if let Some(host) = wait
                 .filter(|wait| wait.reason == "lane_cap" && !running.contains(&id))
                 .and_then(|wait| wait.host.as_deref())
@@ -723,7 +730,8 @@ impl Dispatcher {
                     continue;
                 }
                 // A lane not yet noted free this pass starts its clock now.
-                floor = Some(self.lanes_free_since.get(host).copied().unwrap_or(now));
+                let free = self.lanes_free_since.get(host).copied().unwrap_or(now);
+                floor = Some(floor.map_or(free, |end| end.max(free)));
             }
             if let Some(detail) = stall(events, job, now, wait, floor) {
                 holds.insert(format!("stall:{id}"), detail);

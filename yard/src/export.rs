@@ -597,7 +597,14 @@ pub(crate) fn github(
             continue;
         }
         match outgoing(store, repo, &patterns, ticket, state, None)? {
-            Ok(out) => todo.push(out),
+            Ok(out) => {
+                if let Some(saved) = &out.saved
+                    && let Err(error) = git.check_saved(repo_name, out.ticket, saved, &out.branch)
+                {
+                    problems.push(error.to_string());
+                }
+                todo.push(out);
+            }
             Err(found) => problems.extend(found),
         }
     }
@@ -665,6 +672,9 @@ pub(crate) fn return_ticket(
             )));
         }
     };
+    if let Some(saved) = &out.saved {
+        git.check_saved(&ticket.repo, id, saved, &out.branch)?;
+    }
     let issue = out.issue;
     let labels = open_labels(github, &ticket.repo)?;
     let carried = labels.get(&issue).map(Vec::as_slice);

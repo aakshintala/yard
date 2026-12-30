@@ -112,6 +112,43 @@ fn push_credential_migration_preserves_existing_registrations_with_foreign_keys_
 }
 
 #[test]
+fn ticket_label_choices_are_backfilled_from_existing_repos_and_closed_tickets() {
+    let conn = Connection::open_in_memory().unwrap();
+    let index = MIGRATIONS
+        .iter()
+        .position(|(name, _)| *name == "202612292013_ticket_edit_reads")
+        .unwrap();
+    for (_, sql) in &MIGRATIONS[..index] {
+        conn.execute_batch(sql).unwrap();
+    }
+    conn.execute_batch(
+        r#"INSERT INTO tickets (repo, title, body, state, kind, internal, created_at, labels)
+           VALUES ('o/r', 'one', '', 'open', 'task', 1, 1, '["blue","amber"]'),
+                  ('o/r', 'two', '', 'closed', 'task', 1, 2, '["blue","closed-only"]'),
+                  ('o/other', 'three', '', 'open', 'task', 1, 3, '["foreign","blue"]');"#,
+    )
+    .unwrap();
+    conn.execute_batch(MIGRATIONS[index].1).unwrap();
+    let rows: Vec<(String, String, i64)> = conn
+        .prepare("SELECT repo, label, uses FROM repo_ticket_labels ORDER BY repo, label")
+        .unwrap()
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(
+        rows,
+        vec![
+            ("o/other".into(), "blue".into(), 1),
+            ("o/other".into(), "foreign".into(), 1),
+            ("o/r".into(), "amber".into(), 1),
+            ("o/r".into(), "blue".into(), 2),
+            ("o/r".into(), "closed-only".into(), 1),
+        ]
+    );
+}
+
+#[test]
 fn a_fresh_store_records_every_migration_once() {
     let (store, _) = testing::store();
     assert_eq!(names(&store), known());

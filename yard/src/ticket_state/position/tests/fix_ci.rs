@@ -241,6 +241,7 @@ fn ci_verify(from: &str, alone: bool, jobs: &[i64]) -> CiFixVerify {
     CiFixVerify {
         from: sha(from),
         alone,
+        has_ci_fix: true,
         fixes: jobs.iter().map(checks).collect(),
     }
 }

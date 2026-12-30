@@ -1,8 +1,8 @@
 //! Prevent a resumed ticket from losing, reordering or double-counting work.
 use super::*;
-use crate::ticket_state::values::{Cause, ReviewKind};
-use crate::ticket_state::{Event, Facts};
-use crate::types::{CommitSha, FindingId, JobId, ReviewId, TicketId};
+use crate::values::ids::{CommitSha, FindingId, JobId, ReviewId, TicketId};
+use crate::values::ticket::{Cause, ReviewKind};
+use crate::values::{Event, Facts};
 
 #[test]
 fn point_edits_preserve_order_and_reinsertion_gets_a_new_position() {

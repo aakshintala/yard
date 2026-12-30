@@ -96,6 +96,14 @@ pub struct Shared {
     /// Held across one admission's store reads, so admissions do not race
     /// each other while `state` stays free for everyone else.
     admission: Mutex<()>,
+    /// Held while a pass asks whether its ticket is to move and reserves the
+    /// next job, and while the dispatcher notes a ticket, so no note lands
+    /// between the two.
+    pub(crate) noting: Mutex<()>,
+    /// Told when [`Shared::hold_notes`] finds `noting` held, so a test knows
+    /// its caller is at the lock.
+    #[cfg(test)]
+    noting_waits: Mutex<Option<std::sync::mpsc::Sender<&'static str>>>,
     /// Which account each role runs in, held still: read from choosing the
     /// config a session or plain helper starts under until its job is
     /// recorded running, written by a reload from its look for running work
@@ -306,6 +314,11 @@ pub struct State {
     /// ticket's start does. Memory only.
     #[serde(skip)]
     pub(crate) harness_resumed: BTreeSet<TicketId>,
+    /// Tickets running where their host's own work waits, which another host
+    /// would take: each pass starts no further job, so the dispatcher can
+    /// move it (parks.md section 3). Set by each tick. Memory only.
+    #[serde(skip)]
+    pub(crate) yielding: BTreeSet<TicketId>,
     /// The repos with a ticket waiting for a lane, each with a host it could
     /// start on: a repo's
     /// held lanes on a host are lent while it is not here for that host
@@ -494,11 +507,39 @@ impl Shared {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(told);
     }
 
+    /// Take `noting`.
+    pub(crate) fn hold_notes(&self) -> std::sync::MutexGuard<'_, ()> {
+        #[cfg(test)]
+        if let Err(std::sync::TryLockError::WouldBlock) = self.noting.try_lock()
+            && let Some(told) = self
+                .noting_waits
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .as_ref()
+        {
+            let _ = told.send("waiting");
+        }
+        self.noting
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn tell_when_notes_wait(&self, told: std::sync::mpsc::Sender<&'static str>) {
+        *self
+            .noting_waits
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(told);
+    }
+
     pub fn new(build_cap: u32) -> Shared {
         Shared {
             milestones_told: Default::default(),
             state: Mutex::new(State::default()),
             admission: Mutex::new(()),
+            noting: Mutex::new(()),
+            #[cfg(test)]
+            noting_waits: Mutex::new(None),
             accounts: RwLock::new(()),
             #[cfg(test)]
             accounts_waiting: Mutex::new(None),
@@ -713,6 +754,21 @@ impl Shared {
 
 /// What the service runs passes and reads main through. The live one wires
 /// the real adapters from the config; tests use the fakes.
+/// The lanes' GitHub reads, for a `release:` wait.
+pub(crate) struct LaneReleases<'a>(pub(crate) &'a dyn Lanes);
+
+impl crate::conductor::Releases for LaneReleases<'_> {
+    type Error = ConductorError;
+
+    fn releases(&self, repo: &str) -> Result<Vec<crate::ports::github::Release>, ConductorError> {
+        self.0.releases(repo)
+    }
+
+    fn commit_contains(&self, repo: &str, tag: &str, commit: &str) -> Result<bool, ConductorError> {
+        self.0.commit_contains(repo, tag, commit)
+    }
+}
+
 /// The live git and GitHub [`Lanes::move_ports`] gives.
 pub(crate) type MovePorts = (Box<dyn Git>, Box<dyn crate::ports::github::GitHub>);
 
@@ -773,6 +829,27 @@ pub trait Lanes: Send + Sync {
         Err(ConductorError::Port(PortError::NotImplemented {
             port: "github",
             operation: "workflow_run",
+        }))
+    }
+
+    /// A repo's published releases, for a `release:` wait.
+    fn releases(&self, _repo: &str) -> Result<Vec<crate::ports::github::Release>, ConductorError> {
+        Err(ConductorError::Port(PortError::NotImplemented {
+            port: "github",
+            operation: "releases",
+        }))
+    }
+
+    /// Whether the tag's history holds the commit, for a `release:` wait.
+    fn commit_contains(
+        &self,
+        _repo: &str,
+        _tag: &str,
+        _commit: &str,
+    ) -> Result<bool, ConductorError> {
+        Err(ConductorError::Port(PortError::NotImplemented {
+            port: "github",
+            operation: "commit_contains",
         }))
     }
 

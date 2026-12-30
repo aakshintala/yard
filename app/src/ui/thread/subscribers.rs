@@ -89,10 +89,17 @@ pub(super) fn control(t: &Thread, thread: &client::Thread, wide: bool, k: &Kit) 
     if !wide || all.is_empty() {
         return None;
     }
-    let names = all.iter().map(|who| home::name(who)).collect::<Vec<_>>().join(", ");
+    let names = all
+        .iter()
+        .map(|who| home::name(who))
+        .collect::<Vec<_>>()
+        .join(", ");
     let shown = all.len().min(PICTURES);
     let side = PICTURE + 2.0 * RING;
-    let mut pictures = el().w(side + STEP * (shown - 1) as f32).h(side).a11y_hidden();
+    let mut pictures = el()
+        .w(side + STEP * (shown - 1) as f32)
+        .h(side)
+        .a11y_hidden();
     for (i, who) in all.iter().take(shown).enumerate() {
         pictures = pictures.child(
             el().absolute(STEP * i as f32, 0.0)
@@ -104,7 +111,10 @@ pub(super) fn control(t: &Thread, thread: &client::Thread, wide: bool, k: &Kit) 
         );
     }
     let (id, open) = (t.id, t.subscribers_open);
-    let first = all.iter().position(|who| direct(t.nav.as_ref(), who)).map(line_key);
+    let first = all
+        .iter()
+        .position(|who| direct(t.nav.as_ref(), who))
+        .map(line_key);
     let trigger = row()
         .key("thread-subscribers")
         .min_w(44.0)
@@ -124,11 +134,16 @@ pub(super) fn control(t: &Thread, thread: &client::Thread, wide: bool, k: &Kit) 
             with(st, id, |t| t.subscribers_focused = keyboard);
         })
         .child(pictures)
-        .child(text(all.len().to_string()).font(k.ty.small).color(k.c.text_muted))
+        .child(
+            text(all.len().to_string())
+                .font(k.ty.small)
+                .color(k.c.text_muted),
+        )
         .on_press(move |st: &mut State, tx: &mut Tx| {
             set_open(st, id, !open);
             // The list is last in the order Tab goes in, so from the keyboard it takes the focus.
-            if !open && tx.focus_visible()
+            if !open
+                && tx.focus_visible()
                 && let Some(first) = &first
             {
                 tx.focus(first.clone(), true);
@@ -148,7 +163,7 @@ fn set_open(st: &mut State, id: u64, open: bool) {
 
 /// Changes each screen of thread `id`.
 fn with(st: &mut State, id: u64, change: impl Fn(&mut Thread)) {
-    for (_, s) in &mut st.screens {
+    for (_, s) in st.conversation_screens_mut() {
         if let Screen::Thread(t) = s
             && t.id == id
         {
@@ -160,13 +175,15 @@ fn with(st: &mut State, id: u64, change: impl Fn(&mut Thread)) {
 /// The open screen of a read thread that `is` picks.
 fn find(st: &State, is: impl Fn(&Thread) -> bool) -> Option<(&Thread, &client::Thread)> {
     let open = st.nav.entries();
-    st.screens.iter().filter(|(i, _)| open.contains(i)).find_map(|(_, s)| match s {
-        Screen::Thread(t) if is(t) => match &t.read {
-            Read::Ready(th) => Some((t, &**th)),
+    st.conversation_screens()
+        .filter(|(i, _)| open.contains(i))
+        .find_map(|(_, s)| match s {
+            Screen::Thread(t) if is(t) => match &t.read {
+                Read::Ready(th) => Some((t, &**th)),
+                _ => None,
+            },
             _ => None,
-        },
-        _ => None,
-    })
+        })
 }
 
 /// Under 900 points, the lines that head thread `id`'s ⋯: none from 900, where the bar has them.

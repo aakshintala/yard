@@ -7,8 +7,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use rune::Tx;
 
-use super::{direct, rows};
 use super::{Channel, Place, Read, State, find};
+use super::{direct, rows};
 use crate::client::topics::{self, Row};
 use crate::client::{Fetch, ReadError};
 use crate::ui::page_cache::{Cache, Page};
@@ -76,7 +76,7 @@ pub(super) fn catch_up(
 pub(in crate::ui) fn gate(st: &mut State) {
     let on = super::unread::drawn(st) && !st.hidden;
     let top = find(st).map(|c| Arc::clone(&c.shown));
-    for (_, screen) in &st.screens {
+    for (_, screen) in st.conversation_screens() {
         if let super::super::Screen::Channel(c) = screen {
             let is_top = top.as_ref().is_some_and(|t| Arc::ptr_eq(t, &c.shown));
             c.shown.store(on && is_top, Ordering::Relaxed);
@@ -105,10 +105,12 @@ pub(super) fn top(c: &Channel) -> Option<(u64, f32)> {
         return None;
     }
     let [_, view, _, _] = c.view?;
-    rows::ids(c).filter(|id| c.near.contains(id)).find_map(|id| {
-        let [_, y, _, h] = *c.rects.get(&id)?;
-        (y + h > view).then_some((id, y - view))
-    })
+    rows::ids(c)
+        .filter(|id| c.near.contains(id))
+        .find_map(|id| {
+            let [_, y, _, h] = *c.rects.get(&id)?;
+            (y + h > view).then_some((id, y - view))
+        })
 }
 
 /// The id a reader scrolled up is at.
@@ -118,14 +120,22 @@ pub(super) fn reader(c: &Channel) -> Option<u64> {
 
 /// The page `c` is on the stack, or has left it: then its content is kept, once, unless it was
 /// never read or it was read in a session that is over (`session` is the one now, none once ended).
-pub(in crate::ui) fn left(pages: &mut Cache, c: &mut Channel, on_stack: bool, session: Option<u64>) {
+pub(in crate::ui) fn left(
+    pages: &mut Cache,
+    c: &mut Channel,
+    on_stack: bool,
+    session: Option<u64>,
+) {
     if on_stack {
         c.stored = false;
         return;
     }
     // A page off the stack is not among those `gate` sees once it is dropped.
     c.shown.store(false, Ordering::Relaxed);
-    if std::mem::replace(&mut c.stored, true) || session != Some(c.session) || !matches!(c.read, Read::Ready) {
+    if std::mem::replace(&mut c.stored, true)
+        || session != Some(c.session)
+        || !matches!(c.read, Read::Ready)
+    {
         return;
     }
     let page = Page {

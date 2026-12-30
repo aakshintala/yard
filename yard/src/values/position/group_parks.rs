@@ -3,10 +3,10 @@
 //! running (console-api.md, "Running members").
 
 use super::{Facts, Shape, environment_seen, spec_gap_seen, stuck_seen};
-use crate::ports::job_runner::JobKind;
-use crate::ticket_state::pipeline::NodeType;
-use crate::ticket_state::step::{ParkReason, ParkReport, Step};
-use crate::ticket_state::values::ReviewKind;
+use crate::values::pipeline::NodeType;
+use crate::values::runner::JobKind;
+use crate::values::step::{ParkReason, ParkReport, Step};
+use crate::values::ticket::ReviewKind;
 
 /// One park of a group's members on the head.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,7 +59,7 @@ pub fn group_parks(shape: Shape, facts: &Facts) -> Vec<GroupPark> {
         })
         .collect();
     let recorded = !parks.is_empty();
-    let mut add = |step, reason, findings: Vec<crate::types::FindingId>, seen: String| {
+    let mut add = |step, reason, findings: Vec<crate::values::ids::FindingId>, seen: String| {
         let raised = |node: &str| {
             findings.iter().any(|id| {
                 let by = facts.raised_under.iter().find(|(_, known)| known == id);

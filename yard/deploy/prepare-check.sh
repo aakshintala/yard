@@ -59,6 +59,8 @@ esac
 CHECKOUT=$HOME_DIR/checkout
 BUILD_DIR=$HOME_DIR/build
 export CARGO_TARGET_DIR=$BUILD_DIR
+# rustup is installed with --no-modify-path; non-login callers need this too.
+export PATH="$HOME_DIR/.cargo/bin:$PATH"
 
 # Free space in whole bytes, so the comparison is exact.
 free_bytes() {
