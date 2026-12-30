@@ -362,6 +362,12 @@ pub enum Command {
     /// it sends in the call log: `yard gh --repo <owner/name> -- pr list`.
     Gh(GhArgs),
 
+    /// Look at a repo on GitHub. yardd only.
+    Repo {
+        #[command(subcommand)]
+        command: RepoCommand,
+    },
+
     /// git's credential helper: answers `get` for a GitHub repo the config
     /// names with a token from `gh-token`, and nothing else. `store` and
     /// `erase` do nothing.

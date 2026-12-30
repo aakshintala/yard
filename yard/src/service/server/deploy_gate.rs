@@ -18,6 +18,7 @@ pub(super) fn needs_confirmed(command: &Command) -> bool {
         | Command::Query(_)
         | Command::Waits(_)
         | Command::Guide { .. }
+        | Command::Repo { .. }
         | Command::Credential(_) => true,
         Command::Status(args) => args.role.is_none() && args.note.is_none(),
         Command::Page { command } => match command {
