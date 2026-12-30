@@ -135,6 +135,10 @@ accept less saving, never weaken the invariant.
 
 ## 3. Target crates and extraction order
 
+[layers.md](layers.md) says which layer owns each job and proposes three more
+crates for the table below: `rules`, `words` and `commands`. The crate plan
+decides them.
+
 Names below are short for `yard-<name>`, except the existing `yard` and
 `harness`. Each lives below yard/ in the existing workspace. The following
 is the intended dependency DAG; transitive dependencies need not be written
