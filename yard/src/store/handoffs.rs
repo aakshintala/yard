@@ -140,7 +140,14 @@ pub(crate) const VERDICTS: &[&str] = &["confirmed", "not_found"];
 /// (`docs/design/descriptions.md`, section 3).
 pub(crate) const DESCRIPTIONS: &[&str] = &["ok", "problem", "after", "problem,after"];
 /// The kinds a `blocked` gives.
-pub(crate) const BLOCKED_KINDS: &[&str] = &["denied", "environment", "flake", "main_red", "other"];
+pub(crate) const BLOCKED_KINDS: &[&str] = &[
+    "denied",
+    "environment",
+    "flake",
+    "main_red",
+    "other",
+    "unfinished",
+];
 
 /// The fields of the branch every `build`, `fix` and `repair` form gives:
 /// the PR's description is built from the newest of them.
@@ -1070,6 +1077,21 @@ impl Store {
             .as_deref()
             .and_then(|recorded| recorded.strip_prefix(CONFIGURED_FORM))
             .and_then(|name| self.forms.get(name).map(|spec| configured_form(name, spec)));
+        if outcome == "blocked"
+            && !matches!(kind, JobKind::Build | JobKind::Fix)
+            && serde_json::from_str::<Value>(form_text)
+                .ok()
+                .is_some_and(|form| form["blocked"]["kind"] == "unfinished")
+        {
+            return self.refused_form(
+                tx,
+                lane,
+                job,
+                node,
+                "`blocked.kind`: must be one of denied, environment, flake, main_red, other"
+                    .to_string(),
+            );
+        }
         let form = match configured {
             Some(shape) => validate_against(shape, node, outcome, form_text),
             None => validate(node, outcome, form_text),
@@ -1666,7 +1688,7 @@ mod tests {
             (
                 "blocked",
                 r#"{"blocked": {"kind": "tired", "details": "x"}}"#,
-                "`blocked.kind`: must be one of denied, environment, flake, main_red, other",
+                "`blocked.kind`: must be one of denied, environment, flake, main_red, other, unfinished",
             ),
             (
                 "blocked",
@@ -1699,6 +1721,30 @@ mod tests {
             );
             assert_eq!(store.handoff(job).unwrap(), None);
         }
+    }
+
+    #[test]
+    fn unfinished_is_only_accepted_from_build_and_fix_jobs() {
+        let form = r#"{"blocked":{"kind":"unfinished","details":"Done: one part. Left: tests."},"summary":"Work remains"}"#;
+        for kind in [JobKind::Build, JobKind::Fix] {
+            let (store, _) = store();
+            let (ticket, key) = running_of(&store, kind);
+            assert!(
+                store
+                    .end_job_with_form(ticket, Some(&key), &key, "blocked", form)
+                    .is_ok(),
+                "{kind}"
+            );
+        }
+        let (store, _) = store();
+        let (ticket, key) = running_of(&store, JobKind::Review);
+        let reason = refusal(store.end_job_with_form(ticket, Some(&key), &key, "blocked", form));
+        assert!(
+            reason.contains(
+                "`blocked.kind`: must be one of denied, environment, flake, main_red, other"
+            ),
+            "{reason}"
+        );
     }
 
     #[test]
