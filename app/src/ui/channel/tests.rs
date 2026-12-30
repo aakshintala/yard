@@ -9,6 +9,10 @@ use crate::ui_tests::{
     runtime, texts, until,
 };
 
+fn root_id(page: &Value) -> u64 {
+    page["topics"][0]["id"].as_u64().unwrap()
+}
+
 #[test]
 fn channel_entry_shows_names_from_its_root_on_both_devices() {
     let fake = Arc::new(Fake::console());
@@ -27,6 +31,10 @@ fn channel_entry_shows_names_from_its_root_on_both_devices() {
             rt.set_system_dark(dark);
             rt.frame(1.0 / 60.0);
             let words = texts(&rt);
+            let id = root_id(&page);
+            let label = crate::ui_tests::element(&rt, &format!("acts-entry-{id}"))
+                .and_then(|e| e.accessible_name).unwrap();
+            assert!(label.contains("to you, unknown-role") && label.contains("fyi flywheel"), "{label}");
             assert!(words.iter().any(|w| w.contains("to you, unknown-role") && w.contains("fyi")), "{words:?}");
             compare(&mut rt, &format!("recipients-channel-{device}-{theme}"));
         }

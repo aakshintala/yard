@@ -115,7 +115,7 @@ pub(crate) fn recipient_text(words: String, k: &Kit) -> El {
     text(words)
         .font(k.ty.small)
         .color(k.c.text_muted)
-        .wrap()
+        .wrap_anywhere()
         .min_w(0.0)
         .shrink()
 }

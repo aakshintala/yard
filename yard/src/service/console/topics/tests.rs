@@ -416,6 +416,41 @@ fn thread_and_channel_reads_name_recipients_without_the_reply_default() {
     let multi = post(&store, OWNER, "flywheel", None, &["flywheel", "switchyard"]);
     let read = one(&store, &ROLES, multi.id).unwrap().unwrap();
     assert_eq!(read["posts"][0]["for"], json!(["flywheel", "switchyard"]));
+    let root_fyi = store
+        .write_post_fyi(
+            &NewPost {
+                reply_to: None,
+                addressee: Some("all".into()),
+                ..new.clone()
+            },
+            &[],
+            &["switchyard".into()],
+            (None, None),
+            None,
+            None,
+            &[],
+        )
+        .unwrap();
+    store
+        .open_work(&crate::store::NewWork {
+            slug: "release".into(),
+            name: "Release".into(),
+            scope: "Ship".into(),
+            keeper: None,
+            by: OWNER.into(),
+        })
+        .unwrap();
+    store
+        .place_topic(root_fyi.id, Some("release"), OWNER)
+        .unwrap();
+    let page = list(&store, &ROLES, &Query::parse("work=release").unwrap()).unwrap();
+    let row = page["topics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == root_fyi.id)
+        .unwrap();
+    assert_eq!(row["fyi"], json!(["switchyard"]));
     let only_fyi = store
         .write_post_fyi(
             &new,
