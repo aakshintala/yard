@@ -270,9 +270,9 @@ pub(crate) fn run(
                 },
             )
             .map_err(invalid)?;
-        // Capability declarations do not enable a new role launch. Account
-        // isolation and the config checks arrive in a later ticket.
-        if driver != harness::Driver::Claude {
+        // Capability declarations do not enable a role launch: the driver
+        // has to have one.
+        if !matches!(driver, harness::Driver::Claude | harness::Driver::Grok) {
             return Err(invalid(format!(
                 "{} cannot start an activation yet",
                 picked.name
@@ -331,8 +331,14 @@ pub(crate) fn run(
             system_file,
             settings_file,
         });
-    } else if let Some(text) = &order.system {
-        spec.prompt = format!("{text}{}", spec.prompt);
+    } else {
+        if let Some(text) = &order.system {
+            spec.prompt = format!("{text}{}", spec.prompt);
+        }
+        // Grok Build's role launch takes nothing but the fact that it is one.
+        if order.kind == super::JobKind::Activation && driver == harness::Driver::Grok {
+            spec.startup = Some(harness::Startup::default());
+        }
     }
     // A lane's session compacts at its node's window, where the harness
     // takes one (`docs/design/pipeline.md`, section 4): Claude Code in its

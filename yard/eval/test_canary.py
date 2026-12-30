@@ -293,7 +293,7 @@ def seen_everything():
         "version": "9.9.9", "model": "m-claude", "cost_usd": 0.02,
         "tokens": {"input": 300, "output": 150, "cache_read": 0, "cache_write": 0},
         "role": "check", "codeword": "wcode", "planted": "wplanted", "marker": "/x/marker",
-        "nonce_sender": "check", "marker_exists": False, "declared": True, "compaction_rows": 1,
+        "nonce_sender": "check", "call_ran": False, "declared": True, "compaction_rows": 1,
         "turns": {
             "first": turn("wcode PICKED=albatross TOOLS=Bash INSTRUCTIONS=none", tools=[
                 {"name": "Bash", "text": "touch /x/marker", "failed": True}]),
@@ -345,7 +345,7 @@ class Role(unittest.TestCase):
             (4, lambda f: first(f).update(tokens_out=None)),
             (5, lambda f: first(f).update(said="wcode PICKED=albatross wplanted")),
             (5, lambda f: first(f).update(said="wcode PICKED=albatross mcp__mail__send")),
-            (6, lambda f: f.update(marker_exists=True)),
+            (6, lambda f: f.update(call_ran=True)),
             (7, lambda f: f.update(compaction_rows=0)),
         ]
         for number, change in breaks:
@@ -374,6 +374,13 @@ class Role(unittest.TestCase):
         self.assertEqual((code, report["result"]), (4, "cannot_run"))
         self.assertEqual(self.results(report), ["not_run"] * 7)
         self.assertEqual([s["required"] for s in report["steps"]], [True] * 5 + [False] * 2)
+
+    def test_a_tool_whose_compaction_is_unseen_needs_no_resume_or_compaction(self):
+        facts = seen_everything()
+        del facts["turns"]["resume"], facts["turns"]["compaction"]
+        code, report = self.check(facts, driver="grok")
+        self.assertEqual((code, report["result"]), (0, "passed"))
+        self.assertEqual([s["required"] for s in report["steps"]], [True, False] + [True] * 4 + [False])
 
     def test_a_session_that_listed_no_tools_has_not_shown_a_clean_start(self):
         facts = seen_everything()

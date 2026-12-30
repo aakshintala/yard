@@ -587,10 +587,11 @@ fn start_bound(
         }
         _ => false,
     };
-    let unseen = config
+    let tool = config
         .harness_for(&name)
         .and_then(|(name, _)| harness::Driver::named(name))
-        .is_some_and(|driver| driver.role_capabilities().compaction == harness::Compaction::Unseen);
+        .map(harness::Driver::role_capabilities);
+    let unseen = tool.is_some_and(|tool| tool.compaction == harness::Compaction::Unseen);
     // Held messages are resumed within the same job by the supervisor.
     let resume = before
         .as_ref()
@@ -724,11 +725,16 @@ fn start_bound(
     let worktree = activation_dir(charter_path, &row.role, &config.jobs.state);
     std::fs::create_dir_all(&worktree)
         .map_err(|error| format!("{}: {error}", worktree.display()))?;
-    hook_settings(&worktree, role.compaction_hooks)?;
-    // Every activation's reviewer is given the owner's auto-mode rules and
-    // the authority file, read now, so an owner's edit is in the next
-    // launch (roles.md section 1). An activation never starts without them.
-    let auto_mode_settings = crate::config::auto_mode::settings(&config.authority)?;
+    let hooks = role.compaction_hooks && tool.is_none_or(|tool| tool.hooks);
+    hook_settings(&worktree, hooks)?;
+    // Every reviewer that takes rules is given the owner's auto-mode rules
+    // and the authority file, read now, so an owner's edit is in the next
+    // launch (roles.md section 1). Such an activation never starts without
+    // them.
+    let auto_mode_settings = tool
+        .is_none_or(|tool| tool.rules)
+        .then(|| crate::config::auto_mode::settings(&config.authority))
+        .transpose()?;
     let mut spec = activation_spec(
         worktree,
         text,
@@ -745,7 +751,7 @@ fn start_bound(
             command_output_max_chars: role.command_output_max_chars,
             prompt_cache: prompt_cache.clone(),
             role_tools: role.tools.clone(),
-            auto_mode_settings: Some(auto_mode_settings),
+            auto_mode_settings,
             owner_messages,
         },
     );
