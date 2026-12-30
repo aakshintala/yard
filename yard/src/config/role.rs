@@ -281,7 +281,7 @@ pub(crate) const MIN_COMMAND_OUTPUT_CHARS: u64 = 4_000;
 pub(crate) const MAX_COMMAND_OUTPUT_CHARS: u64 = 150_000;
 
 /// The smallest `compact_window_tokens` Claude Code accepts.
-pub(crate) const MIN_COMPACT_WINDOW_TOKENS: u64 = 100_000;
+pub(crate) use crate::values::pipeline::MIN_COMPACT_WINDOW_TOKENS;
 
 fn default_compact_window_tokens() -> u64 {
     150_000
