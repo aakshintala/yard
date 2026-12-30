@@ -418,6 +418,24 @@ mod tests {
     }
 
     #[test]
+    fn many_held_tokens_are_removed() {
+        let mut state = 1u64;
+        let tokens: Vec<String> = (0..2000)
+            .map(|_| {
+                let mut token = String::from("ghs_");
+                for _ in 0..2000 {
+                    state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+                    token.push(b"abcdefghijklmnopqrstuvwxyz0123456789"[(state >> 32) as usize % 36] as char);
+                }
+                token
+            })
+            .collect();
+        let input = tokens.join(" ");
+        let redactor = Redactor::new(Vec::new(), Box::new(|_| false), None, Vec::new());
+        assert_eq!(redactor.redact_with(&input, &tokens), vec!["[secret removed]"; 2000].join(" "));
+    }
+
+    #[test]
     fn known_values_and_home_paths_are_replaced() {
         let text = format!(
             "Token {TOKEN} and ghs_loadedsecretvalue. Edited \
