@@ -552,6 +552,10 @@ impl Store {
             {
                 continue;
             }
+            // Its thread's old session might still run (role-machines.md 5).
+            if row.state == ActivationState::Queued && self.held_by_move(&row)? {
+                continue;
+            }
             if row.state == ActivationState::Queued
                 && let Some(host) = host
                 && self.activation_placement(row.id)?.host != host
@@ -754,6 +758,12 @@ impl Store {
     ) -> Result<Activation, StoreError> {
         let tx = self.transaction()?;
         let now = self.now();
+        // A move asked for since this row was picked holds it.
+        if self.held_by_move(&self.activation(id)?)? {
+            return Err(StoreError::Activation(format!(
+                "A-{id} waits for its thread's move to another machine"
+            )));
+        }
         let changed = self.conn.execute(
             "UPDATE activations SET state = 'running', started_at = ?2, seen_at = COALESCE(seen_at, ?2), key = ?3,
                  model = ?4, family = ?5, brief_bytes = ?6, stable_bytes = ?7, stable_hash = ?8,
@@ -875,6 +885,10 @@ impl Store {
         let mut count = 0;
         for row in rows.into_iter().filter(|row| row.role == role) {
             self.conn.execute(
+                "DELETE FROM role_move_stops WHERE activation = ?1",
+                [row.id],
+            )?;
+            self.conn.execute(
                 "UPDATE activations SET again = CASE WHEN stop_requested_at IS NULL THEN 0 ELSE again END,
                      stop_requested_at = COALESCE(stop_requested_at, ?2) WHERE id = ?1",
                 params![row.id, self.now().0],
@@ -897,6 +911,9 @@ impl Store {
     pub(crate) fn stop_activation(&self, id: i64) -> Result<Activation, StoreError> {
         let tx = self.transaction()?;
         let row = self.activation(id)?;
+        // A person's stop is an ordinary one, also after a move asked.
+        self.conn
+            .execute("DELETE FROM role_move_stops WHERE activation = ?1", [id])?;
         self.conn.execute(
             "DELETE FROM activation_role_restarts WHERE activation = ?1",
             [id],

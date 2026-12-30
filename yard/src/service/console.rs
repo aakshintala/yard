@@ -1003,6 +1003,7 @@ mod post_edits;
 mod push;
 mod refs;
 pub(crate) mod reports;
+mod role_hosts;
 mod roles;
 mod rounds;
 mod sessions;

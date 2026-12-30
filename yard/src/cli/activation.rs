@@ -5,6 +5,7 @@
 
 use super::thread_costs::thread_cost_lines;
 use super::*;
+use crate::values::host_names::shown_host;
 
 /// One role's fresh-activation call-1 cache-write measurement.
 fn call1_line(role: &str, hours: u32, average: Option<f64>, count: i64) -> String {
@@ -500,24 +501,38 @@ pub(super) fn activation_command(
             };
             return Output::new(row, text);
         }
-        ActivationCommand::Resume => {
+        ActivationCommand::Resume { host: None } => {
             store.resume_activations()?;
             return Output::new(
                 serde_json::json!({"resumed": true}),
                 "Activations resumed".to_string(),
             );
         }
+        ActivationCommand::Resume { host: Some(host) } => {
+            store.resume_activations_on(host)?;
+            return Output::new(
+                serde_json::json!({"resumed": true, "host": host}),
+                format!("Activations on {} resumed", shown_host(host)),
+            );
+        }
         ActivationCommand::Start { role, subject, by } => {
             let subject = crate::store::Subject::parse(subject)?;
             let row = store.start_activation(role, subject, named(by)?)?;
-            let text = activation_line(&row);
+            let host = store.activation_placement(row.id)?.host;
+            let text = format!("{}, on {}", activation_line(&row), shown_host(&host));
             return Output::new(row, text);
         }
         ActivationCommand::Stop { id } => {
             let row = store.stop_activation(*id)?;
+            // Where it was started, whatever its thread's placement says now.
+            let host = match store.role_route(*id)? {
+                Some(route) => route.placement.host,
+                None => store.activation_placement(*id)?.host,
+            };
+            let host = shown_host(&host);
             let text = match row.state {
-                crate::store::ActivationState::Ended => format!("A-{id} stopped"),
-                _ => format!("A-{id} stops once yardd stops its job"),
+                crate::store::ActivationState::Ended => format!("A-{id} stopped, on {host}"),
+                _ => format!("A-{id}: stop pending on {host}, until yardd confirms its job ended"),
             };
             return Output::new(row, text);
         }

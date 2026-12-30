@@ -210,6 +210,8 @@ pub(super) fn names_a_path(command: &Command) -> Option<&'static str> {
                 crate::cli::RoleCommand::Mark { .. }
                 | crate::cli::RoleCommand::Name { .. }
                 | crate::cli::RoleCommand::Remove { .. }
+                | crate::cli::RoleCommand::Host { .. }
+                | crate::cli::RoleCommand::Move { .. }
                 | crate::cli::RoleCommand::Charter { .. },
         }
         | Command::Token { .. }

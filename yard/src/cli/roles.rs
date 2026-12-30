@@ -23,6 +23,8 @@ pub(crate) fn role_rest(
         } => charter::apply(store, config, role, *decision, named(by)?),
         RoleCommand::Add { .. } => Err(CliError::NeedsService("role add")),
         RoleCommand::Remove { .. } => Err(CliError::NeedsService("role remove")),
+        RoleCommand::Host { .. } => Err(CliError::NeedsService("role host")),
+        RoleCommand::Move { .. } => Err(CliError::NeedsService("role move")),
         RoleCommand::Mark { .. } | RoleCommand::Picture { .. } | RoleCommand::Name { .. } => {
             unreachable!("matched in execute_store_on")
         }
