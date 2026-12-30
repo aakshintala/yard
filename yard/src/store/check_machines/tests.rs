@@ -17,12 +17,13 @@ fn run(key: &str, machine: &str) -> CheckMachineReservation {
 }
 fn bill(key: &str, machine: &str, dollars: f64) -> CheckMachineUsage {
     CheckMachineUsage {
-        idle_seconds: 0,
+        paid_until_ms: 0,
         key: key.into(),
         machine: machine.into(),
         seconds: 1800,
         dollars,
         result: CheckMachineResult::Pass,
+        correction: false,
     }
 }
 
@@ -83,7 +84,7 @@ fn simultaneous_reservations_share_budget_and_never_share_a_machine() {
             recorded.payload,
             serde_json::json!({
                 "key": "job-0", "machine": "machine-0", "seconds": 1800,
-                "dollars": 0.25, "result": "pass", "idle_seconds": 0
+                "dollars": 0.25, "result": "pass", "paid_until_ms": 0
             })
         );
     }
@@ -278,6 +279,31 @@ fn invalid_prices_and_fractional_charges_cannot_bypass_budget() {
     assert!(
         store
             .reserve_check_machine(id, &request, 0.000_002, &limits)
+            .unwrap()
+    );
+}
+
+#[test]
+fn a_corrected_bill_replaces_the_earlier_one_in_the_months_spend() {
+    let (store, _) = store();
+    let limits = Fake::default().limits();
+    let id = ticket(&store, "check", &[]).id;
+    let next = ticket(&store, "next check", &[]).id;
+    for (ticket, key, paid_until_ms) in [(id, "first", 3_600_000), (next, "second", 1_800_000)] {
+        assert!(
+            store
+                .reserve_check_machine(ticket, &run(key, "machine"), 10.0, &limits)
+                .unwrap()
+        );
+        let mut usage = bill(key, "machine", 0.5);
+        usage.paid_until_ms = paid_until_ms;
+        store.settle_check_machine(ticket, &usage).unwrap();
+    }
+    // All 1800 s of the first bill are taken back, so $0.50 is spent in all;
+    // the next run could cost $1 more.
+    assert!(
+        store
+            .reserve_check_machine(id, &run("third", "machine"), 1.5, &limits)
             .unwrap()
     );
 }

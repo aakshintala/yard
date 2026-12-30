@@ -21,9 +21,11 @@ pub const CHECK_MACHINE_RESERVED: &str = "check_machine.reserved";
 /// detached command is started and again with its process id after, so a crash
 /// between the two is an unknown start and is never repeated.
 pub const CHECK_MACHINE_STARTED: &str = "check_machine.started";
-/// `{key, machine, seconds, idle_seconds, dollars, result}`. Seconds and dollars include
-/// setup and idle time caused by the run. A missing bill leaves the reservation
-/// open; it must not be settled as zero. This event is not a check receipt.
+/// `{key, machine, seconds, paid_until_ms, dollars, result, correction}`.
+/// Seconds and dollars include setup and idle time caused by the run. A missing
+/// bill leaves the reservation open; it must not be settled as zero. A later
+/// event for the key with `correction` true replaces the bill: its machine was
+/// stopped before the time the bill paid for. This event is not a check receipt.
 pub const CHECK_MACHINE_USAGE: &str = "check_machine.usage";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -50,12 +52,15 @@ pub struct CheckMachineUsage {
     pub key: String,
     pub machine: String,
     pub seconds: u64,
-    /// Seconds after the run's end that the bill pays for ahead: the time the
-    /// machine may stand idle or still run.
+    /// The time up to which the bill pays for the machine, idle time ahead
+    /// included, in milliseconds since the Unix epoch.
     #[serde(default)]
-    pub idle_seconds: u64,
+    pub paid_until_ms: i64,
     pub dollars: f64,
     pub result: CheckMachineResult,
+    /// Whether this replaces the run's earlier bill.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub correction: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -154,7 +159,11 @@ impl Store {
             "SELECT name, payload FROM events e WHERE
              name IN ('check_machine.reserved', 'check_machine.started', 'check_machine.usage') AND
              ((name = ?1 AND strftime('%Y-%m', at / 1000, 'unixepoch') =
-                 strftime('%Y-%m', ?3 / 1000, 'unixepoch')) OR
+                 strftime('%Y-%m', ?3 / 1000, 'unixepoch') AND NOT EXISTS (
+                 SELECT 1 FROM events n WHERE n.name IN
+                 ('check_machine.reserved', 'check_machine.started', 'check_machine.usage')
+                 AND n.name = ?1 AND n.seq > e.seq
+                 AND json_extract(n.payload, '$.key') = json_extract(e.payload, '$.key'))) OR
              (name = ?2 AND NOT EXISTS (SELECT 1 FROM events u WHERE u.name IN
                  ('check_machine.reserved', 'check_machine.started', 'check_machine.usage')
                  AND u.name = ?1
@@ -191,7 +200,8 @@ impl Store {
 
     /// Record the final bill exactly once, on the reservation's own ticket.
     /// Repeating the same settlement is safe; changing it is refused. An actual
-    /// overrun is still recorded truthfully and blocks further spending.
+    /// overrun is still recorded truthfully and blocks further spending. Time
+    /// an earlier bill on the machine paid for past this one's is taken back.
     pub fn settle_check_machine(
         &self,
         ticket: TicketId,
@@ -246,7 +256,44 @@ impl Store {
             return Err(refused(ticket, "check-machine reservation missing"));
         }
         self.append_event(ticket, CHECK_MACHINE_USAGE, &serde_json::to_value(usage)?)?;
+        self.take_back_unused(usage)?;
         tx.commit()?;
+        Ok(())
+    }
+
+    /// Correct every other bill on `newest`'s machine that pays past the time
+    /// `newest` does: the machine will not be there for it.
+    fn take_back_unused(&self, newest: &CheckMachineUsage) -> Result<(), StoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT ticket_id, payload FROM events e WHERE
+             name IN ('check_machine.reserved', 'check_machine.started', 'check_machine.usage')
+             AND name = ?1 AND json_extract(payload, '$.machine') = ?2
+             AND json_extract(payload, '$.paid_until_ms') > ?3
+             AND NOT EXISTS (SELECT 1 FROM events n WHERE n.name IN
+                 ('check_machine.reserved', 'check_machine.started', 'check_machine.usage')
+                 AND n.name = ?1 AND n.seq > e.seq
+                 AND json_extract(n.payload, '$.key') = json_extract(e.payload, '$.key'))",
+        )?;
+        let paid = stmt
+            .query_map(
+                params![CHECK_MACHINE_USAGE, newest.machine, newest.paid_until_ms],
+                |r| Ok((TicketId(r.get(0)?), r.get::<_, String>(1)?)),
+            )?
+            .collect::<Result<Vec<_>, _>>()?;
+        for (ticket, text) in paid {
+            let mut bill: CheckMachineUsage = serde_json::from_str(&text)?;
+            let unused = u64::try_from((bill.paid_until_ms - newest.paid_until_ms) / 1000)
+                .unwrap_or(0)
+                .min(bill.seconds);
+            if unused == 0 {
+                continue;
+            }
+            bill.dollars *= (bill.seconds - unused) as f64 / bill.seconds as f64;
+            bill.seconds -= unused;
+            bill.paid_until_ms = newest.paid_until_ms;
+            bill.correction = true;
+            self.append_event(ticket, CHECK_MACHINE_USAGE, &serde_json::to_value(&bill)?)?;
+        }
         Ok(())
     }
 
@@ -345,6 +392,7 @@ impl Store {
             "SELECT at, json_extract(payload, '$.result') FROM events WHERE
              name IN ('check_machine.reserved', 'check_machine.started', 'check_machine.usage')
              AND name = ?1 AND json_extract(payload, '$.result') <> 'stopped'
+             AND json_extract(payload, '$.correction') IS NULL
              ORDER BY seq DESC LIMIT ?2",
         )?;
         let rows = stmt
@@ -369,7 +417,7 @@ impl Store {
         Ok(self
             .conn
             .query_row(
-                "SELECT at + 1000 * COALESCE(json_extract(payload, '$.idle_seconds'), 0)
+                "SELECT COALESCE(json_extract(payload, '$.paid_until_ms'), 0)
              FROM events WHERE
              name IN ('check_machine.reserved', 'check_machine.started', 'check_machine.usage')
              AND name = ?1 AND json_extract(payload, '$.machine') = ?2

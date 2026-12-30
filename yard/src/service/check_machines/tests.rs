@@ -325,6 +325,30 @@ fn a_machines_time_is_billed_once() {
     // 600 of work and 300 idle, 240 of which the first run paid for.
     assert_eq!(rig.usage(&second).seconds, 660);
 
+    // Stopped inside the time paid ahead: what nothing used is taken back,
+    // from as far back as it was billed.
+    let rig = Rig::new(1);
+    let (first, spec) = rig.running("one");
+    rig.pass_time(600);
+    rig.end(&first, 0, "# yard-check passed one");
+    let (second, _) = rig.running("two");
+    rig.pass_time(10);
+    rig.end(&second, 0, "# yard-check passed two");
+    let (third, third_spec) = rig.check("three");
+    assert_eq!(
+        rig.offer(&third, &third_spec),
+        Offer::Sent(handle_of(&third))
+    );
+    rig.rental.lose_next_start_answer();
+    rig.pass_time(10);
+    rig.drive(&third);
+    let billed = [&first, &second, &third].map(|key| rig.usage(key).seconds);
+    assert_eq!(billed, [620, 0, 0]);
+    let events = rig.store.events(spec.ticket).unwrap();
+    let shown = lines(events.iter().map(|e| (e.name.as_str(), &e.payload)));
+    assert_eq!(shown.len(), 1);
+    assert!(shown[0].contains(": pass, 620 s, $"), "{shown:?}");
+
     // Past its longest time its machine is stopped at once: no idle.
     let rig = Rig::new(1);
     let (key, _) = rig.running("abc");

@@ -654,16 +654,17 @@ fn settle(
     });
     let seconds = (elapsed(store, run) + after)
         .saturating_sub(paid)
-        .clamp(1, reservation.max_seconds);
+        .min(reservation.max_seconds);
     let settled = store.settle_check_machine(
         run.ticket,
         &CheckMachineUsage {
             key: reservation.key.clone(),
             machine: reservation.machine.clone(),
             seconds,
-            idle_seconds: after,
+            paid_until_ms: store.now().0 + after as i64 * 1000,
             dollars: seconds as f64 * reservation.hourly_dollars / 3600.0,
             result,
+            correction: false,
         },
     );
     match settled {
@@ -812,9 +813,10 @@ pub(crate) fn lines<'a>(
                     other => other,
                 };
                 if let Some((_, line)) = lines.iter_mut().find(|(at, _)| at == key) {
-                    let begun = line.trim_end_matches("running").to_string();
+                    // A later bill for the run replaces what an earlier said.
+                    let begun = line.rsplit_once(": ").map_or("", |(begun, _)| begun);
                     *line = format!(
-                        "{begun}{said}, {} s, ${:.2}",
+                        "{begun}: {said}, {} s, ${:.2}",
                         payload["seconds"].as_u64().unwrap_or(0),
                         payload["dollars"].as_f64().unwrap_or(0.0)
                     );
