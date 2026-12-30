@@ -679,12 +679,32 @@ fn unread(r: &Recent, k: &Kit, wide: bool) -> Vec<El> {
     rows
 }
 
+/// The rows Needs you's entries draw from: the Inbox's, and for a thread it gives no row,
+/// Recent's own read where that is as new as the entry.
+fn needs_rows(r: &Recent, owed: &[Owed]) -> Vec<Unread> {
+    let mut rows = r.needs_threads.clone();
+    for t in owed {
+        if rows.iter().any(|u| u.id == t.id) {
+            continue;
+        }
+        let held = r.page.iter().flat_map(|p| &p.topics).find(|row| {
+            row.thread.id == t.id && row.thread.last_id >= t.last_id
+        });
+        if let Some(row) = held {
+            let mut thread = row.thread.clone();
+            thread.read = !(row.unread || row.marked);
+            rows.push(thread);
+        }
+    }
+    rows
+}
+
 fn needs_you(r: &Recent, k: &Kit, wide: bool, device: &Device) -> Vec<El> {
     match (&r.owed, &r.nav) {
         (Some(owed), Some(nav)) => needs::rows(
             owed,
             &r.recorded,
-            &r.needs_threads,
+            &needs_rows(r, owed),
             nav,
             &r.dismiss,
             !device.phone,
@@ -1384,6 +1404,25 @@ mod tests {
         };
         let preview = colour(&|path, _| path.ends_with("unread-latest-2"));
         assert_eq!(preview, colour(&|_, text| text == Some("Recent")));
+    }
+
+    #[test]
+    fn a_needs_you_row_without_the_inbox_read_is_unread_as_recents_read_says() {
+        let fake = Arc::new(Fake::console());
+        fake.fail_reads("/api/inbox", Some(500));
+        let mut page: serde_json::Value =
+            serde_json::from_str(crate::fixtures::recent::serve("/api/recent").unwrap()).unwrap();
+        let mut row = page["topics"][0].clone();
+        row["id"] = 2.into();
+        row["last_id"] = 999_999.into();
+        row["last"] = serde_json::json!({"by": "design", "line": "Newer"});
+        row["unread"] = true.into();
+        page["topics"] = serde_json::json!([row]);
+        fake.serve("/api/recent", page.to_string());
+        let mut rt = open_page(&fake, PHONE, rune::ColorScheme::Light);
+        click(&mut rt, "recent-filter-needs");
+        assert!(has(&rt, "recent-unread-2"), "the unread dot");
+        assert!(texts(&rt).contains(&"Design".to_owned()), "{:?}", texts(&rt));
     }
 
     #[test]
