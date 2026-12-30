@@ -96,7 +96,10 @@ def visible(data):
 
 def yard(config, *args):
     env = dict(os.environ, YARD_CONFIG=str(config))
-    return subprocess.run([str(YARD), "--config", str(config), *args], env=env).returncode == 0
+    args = [str(YARD), "--config", str(config), *args]
+    if not os.environ.get("YARD_SETUP_TEST_ROOT"):
+        args = ["runuser", "-u", "yard", "--", "env", f"YARD_CONFIG={config}", *args]
+    return subprocess.run(args, env=env).returncode == 0
 
 
 def active():

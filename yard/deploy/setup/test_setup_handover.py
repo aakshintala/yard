@@ -110,6 +110,32 @@ class HandoverTests(unittest.TestCase):
         self.assertIn("new config", out.getvalue())
         self.assertEqual(self.config.read_bytes(), old)
 
+    def test_config_runs_check_and_reload_as_yard_in_production(self):
+        source = self.root / "proposal"
+        source.write_text("new config\n")
+        original_atomic_file = handover.atomic_file
+        def atomic_file(directory, data, mode, group=None):
+            return original_atomic_file(directory, data, mode)
+        calls = []
+        def run(args, **kwargs):
+            calls.append(args)
+            return subprocess.CompletedProcess(args, 0)
+        with mock.patch.dict(os.environ, {"YARD_SETUP_TEST_ROOT": ""}), \
+                mock.patch.object(handover, "atomic_file", side_effect=atomic_file), \
+                mock.patch.object(handover.subprocess, "run", side_effect=run), \
+                mock.patch.object(handover, "active", return_value=True), \
+                mock.patch("sys.stdin", TerminalInput("y\n")), \
+                contextlib.redirect_stdout(io.StringIO()):
+            handover.main(["config", str(source)])
+        self.assertEqual(len(calls), 2)
+        for args, action in zip(calls, ("check", "reload")):
+            config = args[8]
+            self.assertEqual(args, ["runuser", "-u", "yard", "--", "env",
+                                    f"YARD_CONFIG={config}", str(handover.YARD),
+                                    "--config", config, "config", action])
+        self.assertEqual(calls[1][8], str(self.config))
+        self.assertEqual(self.config.read_text(), "new config\n")
+
     def test_families_checks_a_copy_and_leaves_real_config_unchanged(self):
         layouts = (self.config.read_text(),
                    'models = { review_family = "prefer_different", build = { small = ["x"] } }\n')
