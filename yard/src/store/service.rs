@@ -387,19 +387,19 @@ impl Store {
     /// apart in `before_source`. Checks and jobs whose reason or log explicitly
     /// says they never started are excluded. An unknown start is still counted.
     pub(crate) fn jobs_without_cost(&self) -> Result<CostlessJobs, StoreError> {
+        // The literal matches the partial index; checks never incur model costs.
         let mut statement = self.conn.prepare(
             "SELECT jobs.kind, COALESCE(jobs.harness, 'unknown'), COUNT(*),
                     SUM(jobs.cost_source IS NULL)
              FROM jobs
-             WHERE jobs.kind != ?1 AND jobs.state IS NOT NULL
+             WHERE jobs.kind != 'check' AND jobs.state IS NOT NULL
                AND jobs.cost_usd IS NULL
                AND jobs.reason IS NOT 'not started'
-               AND (jobs.log IS NULL OR substr(jobs.log, 1, length(?2)) != ?2)
+               AND (jobs.log IS NULL OR substr(jobs.log, 1, length(?1)) != ?1)
              GROUP BY 1, 2",
         )?;
-        let check = super::text(&JobKind::Check)?;
         let mut counts = CostlessJobs::new();
-        let rows = statement.query_map(rusqlite::params![check, super::NOT_STARTED], |row| {
+        let rows = statement.query_map([super::NOT_STARTED], |row| {
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, String>(1)?,
@@ -423,15 +423,15 @@ impl Store {
     pub(crate) fn jobs_at_zero(
         &self,
     ) -> Result<std::collections::BTreeMap<String, i64>, StoreError> {
-        let check = super::text(&JobKind::Check)?;
+        // Match the same partial index as jobs_without_cost.
         let mut statement = self.conn.prepare(
             "SELECT DISTINCT tickets.repo FROM jobs
              JOIN runs ON runs.id = jobs.run_id
              JOIN tickets ON tickets.id = runs.ticket_id
-             WHERE jobs.kind != ?1 AND jobs.handle IS NOT NULL AND jobs.cost_usd IS NULL",
+             WHERE jobs.kind != 'check' AND jobs.handle IS NOT NULL AND jobs.cost_usd IS NULL",
         )?;
         let repos: Vec<String> = statement
-            .query_map([check], |row| row.get(0))?
+            .query_map([], |row| row.get(0))?
             .collect::<Result<_, _>>()?;
         let mut counts = std::collections::BTreeMap::new();
         for repo in repos {
