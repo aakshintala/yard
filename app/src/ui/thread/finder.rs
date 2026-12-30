@@ -74,7 +74,7 @@ pub(super) fn answered(f: &mut Find, ok: bool) {
 /// Command-F: opens the find bar of the thread drawn and focuses its field; with the bar open,
 /// focuses the field and selects what it holds.
 pub(in crate::ui) fn open(st: &mut State, tx: &mut Tx) {
-    let Screen::Thread(t) = st.top_mut() else {
+    let Screen::Thread(t) = st.conversation_top_mut() else {
         return;
     };
     match t.find.as_mut() {

@@ -17,6 +17,13 @@ fn main() {
             std::process::exit(2);
         }
     };
+    #[cfg(feature = "page-viewer")]
+    if let Some(source) = flags.page_source.clone() {
+        rune::prewarm_gpu();
+        rune::set_app_id(APP_ID);
+        ui::page_viewer::run(source, Device::this());
+        return;
+    }
     // How this launch ends is kept beside the settings, and sent on the next (app.md, "How the
     // app last ended").
     if let Some(dir) = yard_app::ended::dir(flags.prefs(APP_ID).path()) {

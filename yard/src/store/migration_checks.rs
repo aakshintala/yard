@@ -601,6 +601,7 @@ fn column_value(
             };
             Some(format!(r#"(SELECT "{to}" FROM "{parent}" LIMIT 1)"#))
         }
+        None if table == "tickets" && column.name == "labels" => Some("'[\"seed\"]'".into()),
         None => Some(value_for(create, column)),
     }
 }

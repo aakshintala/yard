@@ -246,8 +246,8 @@ const DWELL: f64 = 1.0;
 
 /// The channel is drawn: on top, or beside the thread or role's sheet in the rail.
 pub(super) fn drawn(st: &State) -> bool {
-    let beside = matches!(st.top(), Screen::Thread(_) | Screen::Sheet(_));
-    matches!(st.top(), Screen::Channel(_)) || (beside && !crate::ui::rail_covers(st))
+    let beside = matches!(st.conversation_top(), Screen::Thread(_) | Screen::Sheet(_));
+    matches!(st.conversation_top(), Screen::Channel(_)) || (beside && !crate::ui::rail_covers(st))
 }
 
 /// Reads each unread thread with no reply whose entry's foot has been on screen for

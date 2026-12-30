@@ -56,7 +56,7 @@ The keep list has these names and no others. `--keep-list` refuses any other nam
 | `ticket close` | | yes | yes | | held (after merge only) | |
 | `ticket tier` | | yes | yes | | | |
 | `ticket reopen` (move.md 4a) | | yes | yes | | | |
-| `ticket edit` (descriptions.md, section 7) | | yes | yes, any ticket | | | |
+| `ticket edit` (descriptions.md, section 7) | yes, console title and body | yes | yes, any ticket | | | |
 | `ticket priority`, `ticket new --priority` (order.md) | | yes | yes | | | |
 | `ticket fixes-main`, `ticket new --fixes-main` (order.md) | yes | yes | yes | | | |
 | `ticket block`, `unblock` | | yes | yes | | | |
@@ -616,6 +616,49 @@ Two more tests, both passed before any role moves. Each needs a real harness log
 Not closed by this: a role can still change its own tool's settings in its home, as it can today. How far a root-owned file would close it for Claude Code is below (Managed settings and the role rules).
 
 Cost: one login per role to the tool it runs on, done by the owner. Creating the accounts, logins and tokens is on the keep list, so nothing is created on rh2 until the owner says yes to that exact question.
+
+### Remote role command relay
+
+Built as an inactive transport foundation by t-2834, following
+[role-machines.md section 3](role-machines.md#3-remote-yard-commands-and-credentials).
+This does not enable remote placement; the remaining role-machine tickets and
+chosen tool's role support still gate it. Existing local roles, including the
+legacy shared account, keep their token and socket behavior.
+
+A remote activation's grant is a uid-bound token with an explicit `scope.relay`
+route: role, activation, job key, host, placement generation, account, runner and
+mapping revision. Helpers have distinct job-bound grants; a kept helper's grant
+can outlive its parent but never its own job. Issuance and use require identity
+enforcement `on`, a live job and the unchanged stored route and account mapping.
+A stopped activation's relay tokens are revoked immediately, before process
+termination is acknowledged. Expiry, explicit revocation, a fenced placement or
+a changed mapping refuses use. Renewal must pass the same immutable-route check.
+The slot-guard cleanup exception remains: a retired helper grant may free only
+its own job's slots through the same attested relay, with enforcement on and the
+unchanged host, uid, placement and account mapping. It allows no other command,
+and never works through direct socket or TCP bearer presentation.
+
+The provisioned account runner creates a private, job-specific CLI socket and
+sets the job's `YARD_URL=unix://<absolute socket>`. It checks the kernel peer uid
+before reading a request. Only the administrator-installed role mapping selects
+the worker's runner socket; its root-owned 0640 mapping is readable by the
+service peer's primary group, not writable by the service or role. The worker
+checks that socket's peer uid and sends
+requests on its current authenticated host link. Neither the CLI frame nor a
+remote uid alone establishes host identity. Direct socket and TCP presentation
+of a relay token is refused under every enforcement mode. `yardd` resolves the
+original role/helper actor through normal command authorization; token-use audit
+retains the host, activation and job key, and command records retain the caller.
+The token and uploaded bytes are omitted from relay-frame debug output.
+
+The relay carries the existing bounded JSON CLI framing, including waits and
+stdin file uploads; it runs no shell or arbitrary network forwarding. Losing the
+worker link closes the relay and drops outstanding requests without replay.
+Lifecycle installation/reconnection of the relay belongs to the later remote
+lifecycle ticket, not local activation startup. No worker token or yardd store
+access reaches the role account. Code already running as that account retains
+its permitted role authority until revocation; a trusted worker or machine root
+can impersonate its host's live relay assertions, not another host or owner.
 
 ### Managed settings and the role rules (2026-12-24)
 

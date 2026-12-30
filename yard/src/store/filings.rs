@@ -75,9 +75,11 @@ impl Store {
         repo: &str,
         test: &str,
     ) -> Result<Vec<TicketId>, StoreError> {
+        // CROSS JOIN keeps `events` first. SQLite otherwise reads all of
+        // `events` once for each ticket.
         let mut statement = self.conn.prepare(
             "SELECT t.id FROM events e
-             JOIN tickets t ON 't-' || t.id = json_extract(e.payload, '$.ticket')
+             CROSS JOIN tickets t ON 't-' || t.id = json_extract(e.payload, '$.ticket')
              WHERE e.name IN (?1, ?2) AND json_extract(e.payload, '$.test') = ?3
                AND t.repo = ?4
              UNION

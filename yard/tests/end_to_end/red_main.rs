@@ -1045,6 +1045,32 @@ fn a_limit_message_in_the_harness_error_output_moves_the_next_job() {
     assert_eq!(reading[0].provider, "p-a");
 }
 
+/// The observed Cursor error needs no configured pattern: a failed review
+/// moves to the next provider instead of parking for a role.
+#[test]
+fn a_cursor_out_of_usage_review_retries_on_the_next_provider() {
+    let world = World::new();
+    world.jobs.use_list(
+        JobKind::Review,
+        Tier::Normal,
+        vec![entry("b-1", "b"), entry("c-1", "c")],
+    );
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    hits_limit(&world, JobKind::Review, "");
+    world.jobs.script_errors(JobKind::Review, "Increase limits for faster responses: You're out of usage. Switch to Auto, or increase your limit to continue.");
+
+    let outcome = world.conductor("lane-a").run(ticket).unwrap().outcome;
+
+    assert_eq!(outcome, Outcome::Done);
+    assert_eq!(models_of(&world, ticket, JobKind::Review), ["b-1", "c-1"]);
+    assert_eq!(retry_rules(&world, ticket), ["quota"]);
+    let reading = world.store.quota_readings().unwrap();
+    assert_eq!(reading[0].provider, "p-b");
+    assert_eq!(reading[0].status, "depleted");
+    assert_eq!(reading[0].resets_at, Some(Timestamp(1_000 + 30 * 60_000)));
+    assert!(!world.record(ticket).contains(&"parked".to_string()));
+}
+
 /// F-1244: a failed job's output that cannot be read is an error of the
 /// pass, not a job that hit no limit: nothing is parked, and the next pass
 /// reads it again.

@@ -71,7 +71,7 @@ new-replies "" 335 101 137 24 bg=#e0e0e0 ink=#202020 label="1 unread thread"
 - "Mark all read" 492 103 81 20 bg=#e0e0e0 ink=#202020
 compose "" 313 519 294 182 bg=#e0e0e0 ink=#202020
 compose-text "" 315 609 290 34 bg=#e0e0e0 ink=#808080
-compose-send "" 549 642 44 44 bg=#e0e0e0 ink=#c0c0c0 label="Send"
+compose-send "" 549 642 44 44 bg=#e0e0e0 ink=#a0a0c0 label="Send"
 rail "" 628 28 472 692 bg=#e0e0e0 ink=#202020
 thread "" 628 36 464 676 bg=#e0e0e0 ink=#202020
 thread-bar "" 628 36 464 52 bg=#e0e0e0 ink=#202020
@@ -162,7 +162,7 @@ pick-18-A "" 702 137 354 44 bg=#e0e0e0 ink=#202020 label="Keep it off, and use t
 - "Keep it off, and use the console in a browser no agent drives" 750 137 306 44 bg=#e0e0e0 ink=#202020
 recommended-18 "" 730 189 95 16 bg=#e0e0e0 ink=#2080e0 label="Design recommends this"
 - "Recommended" 738 191 79 12 bg=#e0e0e0 ink=#2080e0
-- "A: the gap is closed by where you sign in, and the touch costs you every answer." 730 209 326 45 bg=#e0e0e0 ink=#202020
+- "the gap is closed by where you sign in, and the touch costs you every answer." 730 209 326 45 bg=#e0e0e0 ink=#202020
 - "No touches after sign-in." 730 262 326 22 bg=#e0e0e0 ink=#202020
 - "It relies on your habit. Yard can't check it." 730 292 326 22 bg=#e0e0e0 ink=#202020
 pick-18-B "" 702 340 354 44 bg=#e0e0e0 ink=#202020 label="Keep the touch for approvals and buttons only"

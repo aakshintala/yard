@@ -5,6 +5,9 @@
 use super::*;
 use crate::ports::job_runner::live::SOCKET_URL;
 
+#[cfg(test)]
+mod tests;
+
 /// Send `request` to `yardd`: to the network API at [`api_url`], else on the
 /// config's socket.
 pub(super) fn send(config: Option<&Config>, request: &Request) -> Result<Output, CliError> {
@@ -43,6 +46,14 @@ pub(super) fn send_to_within(
     env: Option<String>,
     within: Option<Duration>,
 ) -> Result<Output, CliError> {
+    if let Some(path) = env.as_deref().and_then(|url| url.strip_prefix("unix://")) {
+        if !std::path::Path::new(path).is_absolute() {
+            return Err(CliError::Usage(
+                "a relay socket URL needs an absolute path".into(),
+            ));
+        }
+        return server::ask_within(std::path::Path::new(path), request, within);
+    }
     match (api_url(config, env), config) {
         (Some(url), _) => server::ask_url_within(&url, request, within),
         (None, Some(config)) => server::ask_within(&config.service.socket, request, within),

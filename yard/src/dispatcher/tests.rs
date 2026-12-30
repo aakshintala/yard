@@ -42,6 +42,7 @@ mod reserve;
 mod role_logs;
 mod saved_cleanup;
 mod share;
+mod slot_wakes;
 mod started_limit;
 mod stops;
 mod test_slots;

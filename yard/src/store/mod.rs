@@ -51,6 +51,7 @@ pub use decision_life::{
 };
 mod decisions;
 mod host_label;
+mod host_placement;
 pub(crate) use host_label::HostAsk;
 mod deploys;
 pub use deploys::{Deploy, DeployStep, Ending as DeployEnding, HostCaps, Stop as DeployStop};
@@ -328,9 +329,9 @@ pub use owner_said::{
 pub(crate) use park_until::Until;
 pub(crate) use park_waits::TicketWait;
 pub use parks::{
-    BUILD_CLEARED, LaneMove, PARK_BUNDLED, PARK_MOVED, PARKED_SAVE_FAILED, Park, ParkMoves,
-    ParkRouting, WIP_FAILED, WIP_SAVED, is_annotation, is_stop_event, is_wip, last_record,
-    open_stop,
+    BUILD_CLEARED, LaneMove, MoveWhy, PARK_BUNDLED, PARK_MOVED, PARKED_SAVE_FAILED, Park,
+    ParkMoves, ParkRouting, WIP_FAILED, WIP_SAVED, is_annotation, is_stop_event, is_wip,
+    last_record, open_stop,
 };
 pub(crate) use pause::Pause;
 pub(crate) use pickups::Pickup;

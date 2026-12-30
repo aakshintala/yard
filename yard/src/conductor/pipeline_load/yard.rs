@@ -3,6 +3,7 @@
 use super::*;
 use crate::conductor::{Facts, Shape, Step, event::Event};
 use crate::types::{JobId, ReviewId};
+use crate::values::ticket::ReviewKind;
 
 const YARD: &str = include_str!("../../../deploy/pipelines/yard.toml");
 const ONE_REVIEW: &str = include_str!("../../../deploy/pipelines/yard-one-review.toml");

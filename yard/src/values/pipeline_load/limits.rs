@@ -1,6 +1,7 @@
 //! A pipeline's review nodes each take a bit of the approval gate, so the
 //! loader refuses more than it has bits for.
 
+use super::graph::Gates;
 use super::*;
 
 /// `build -> check -> r0 -> .. -> r{n-1} -> publish -> wait_ci -> merge`.

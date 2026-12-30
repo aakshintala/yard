@@ -438,3 +438,275 @@ fn hosts_outside_the_rule_keep_taking_ordinary_work() {
         .unwrap();
     assert_eq!(rig.place(&plain), Ok("mac".to_string()));
 }
+
+/// An ordinary ticket placed on the Mac and claimed there, its one job ended
+/// and saved unless `saved` is false, and a Mac ticket beside it waiting as
+/// `waiting` says.
+fn placed_beside(rig: &Rig, saved: bool, waiting: Option<Reason>) -> Ticket {
+    let plain = rig.ticket(&[]);
+    rig.store
+        .append_event(plain.id, PLACED, &serde_json::json!({"host":"mac"}))
+        .unwrap();
+    rig.store
+        .claim(plain.id, &holder("mac"), Duration::from_secs(3600))
+        .unwrap();
+    let run = rig.store.start_run(plain.id, "mac").unwrap();
+    let job = rig.store.new_job(run, plain.id, JobKind::Build).unwrap();
+    rig.store
+        .finish_job(
+            job.id,
+            crate::ports::job_runner::JobState::Succeeded,
+            "",
+            None,
+        )
+        .unwrap();
+    if saved {
+        rig.store
+            .append_event(
+                plain.id,
+                crate::store::WIP_SAVED,
+                &serde_json::json!({"commit": "abc", "after_job": job.id.0}),
+            )
+            .unwrap();
+    }
+    let own = rig.ticket(&[LABEL]);
+    if let Some(reason) = waiting {
+        rig.store
+            .wait_set(own.id, &Waiting::new(reason).on("mac"))
+            .unwrap();
+    }
+    plain
+}
+
+/// A dispatcher whose run has ticked. Made before any wait is written: a
+/// new run of `yardd` ends the rows the last one left open.
+fn mover(rig: &Rig) -> Dispatcher {
+    let dispatcher = Dispatcher::new(
+        rig.config.clone(),
+        rig.clock.clone(),
+        Arc::new(Idle),
+        rig.shared.clone(),
+    )
+    .unwrap();
+    rig.store.yardd_ticked().unwrap();
+    dispatcher
+}
+
+fn why_moved(rig: &Rig, id: TicketId) -> Option<String> {
+    let events = rig.store.events(id).unwrap();
+    let moved = events
+        .iter()
+        .find(|event| event.name == "placement.moved")?;
+    Some(moved.payload["why"].as_str()?.to_string())
+}
+
+#[test]
+fn an_ordinary_ticket_moves_off_a_host_whose_own_work_waits() {
+    for reason in [Reason::LaneCap, Reason::JobCap, Reason::BuildSlot] {
+        let rig = waiting_rig("own-moves");
+        let mut dispatcher = mover(&rig);
+        let plain = placed_beside(&rig, true, Some(reason));
+        // One case holds no claim, as after an unpark.
+        if reason == Reason::JobCap {
+            rig.store.release_claim(plain.id, &holder("mac")).unwrap();
+        }
+        dispatcher.move_for_own_work().unwrap();
+        assert_eq!(why_moved(&rig, plain.id).as_deref(), Some("own_work"));
+        let events = rig.store.history(plain.id).unwrap();
+        assert_eq!(placed(&events), Some("rh2"));
+    }
+}
+
+#[test]
+fn a_waiting_host_check_moves_an_ordinary_ticket() {
+    // The waiting check's ticket is on rh1, so rh2 has its lane free.
+    let mut rig = super::rig(
+        "own-moves-check",
+        &[("mac", "mac"), ("rh2", "linux"), ("rh1", "linux")],
+    );
+    rig.store.start_yardd_run().unwrap();
+    let repo = rig.config.repos.get_mut(&rig.repo).unwrap();
+    repo.host_checks.push(crate::config::HostCheck {
+        name: "mac-tests".into(),
+        host: "mac".into(),
+        paths: Vec::new(),
+        command: "true".into(),
+        after: None,
+    });
+    let mut dispatcher = mover(&rig);
+    let plain = placed_beside(&rig, true, None);
+    let check = rig.ticket(&[]);
+    rig.store
+        .append_event(check.id, PLACED, &serde_json::json!({"host":"rh1"}))
+        .unwrap();
+    rig.store
+        .wait_set(check.id, &Waiting::new(Reason::BuildSlot).on("mac"))
+        .unwrap();
+    dispatcher.move_for_own_work().unwrap();
+    assert_eq!(why_moved(&rig, plain.id).as_deref(), Some("own_work"));
+}
+
+#[test]
+fn no_lane_wait_delay_and_a_slot_wait_do_not_keep_a_ticket_there() {
+    for review in [false, true] {
+        let mut rig = waiting_rig("own-moves-slot-wait");
+        rig.config.service.lane_wait_move_secs = 0;
+        let mut dispatcher = mover(&rig);
+        let plain = placed_beside(&rig, true, Some(Reason::LaneCap));
+        let key = rig.store.jobs(plain.id).unwrap()[0].key.clone();
+        if review {
+            let head = crate::types::CommitSha("abc".into());
+            rig.store.order_review(&key, &head).unwrap();
+        }
+        rig.store.record_slot_wait(plain.id, &key, "full").unwrap();
+        let held = crate::store::Held {
+            ticket: plain.id,
+            holder: &holder("mac"),
+            lease: Duration::from_secs(3600),
+        };
+        rig.store.begin_slot_wait(held).unwrap();
+        dispatcher.move_for_own_work().unwrap();
+        assert_eq!(why_moved(&rig, plain.id).as_deref(), Some("own_work"));
+        let wait = rig.store.slot_wait(plain.id).unwrap().unwrap();
+        assert_eq!(wait.since_ms.is_some(), review);
+    }
+}
+
+#[test]
+fn an_ordinary_ticket_stays() {
+    for case in ["nothing waits", "no other host", "not saved", "urgent"] {
+        let rig = waiting_rig("own-stays");
+        let waiting = (case != "nothing waits").then_some(Reason::LaneCap);
+        let mut dispatcher = mover(&rig);
+        let plain = placed_beside(&rig, case != "not saved", waiting);
+        if case == "no other host" {
+            rig.fill("rh2");
+        }
+        if case == "urgent" {
+            rig.store
+                .set_priority(
+                    plain.id,
+                    crate::types::Priority::Urgent,
+                    "owner",
+                    Some("stopped work"),
+                )
+                .unwrap();
+        }
+        dispatcher.move_for_own_work().unwrap();
+        assert_eq!(why_moved(&rig, plain.id), None, "{case}");
+        assert!(rig.shared.lock().yielding.is_empty(), "{case}");
+    }
+}
+
+#[test]
+fn a_running_job_is_left_alone_and_its_ticket_yields() {
+    let rig = waiting_rig("own-yields");
+    let mut dispatcher = mover(&rig);
+    let plain = placed_beside(&rig, true, Some(Reason::LaneCap));
+    let run = rig.store.start_run(plain.id, "mac").unwrap();
+    rig.store.new_job(run, plain.id, JobKind::Build).unwrap();
+    dispatcher.move_for_own_work().unwrap();
+    assert_eq!(why_moved(&rig, plain.id), None);
+    assert!(rig.shared.lock().yielding.contains(&plain.id));
+}
+
+/// A pass holds `noting` from its last `yields` check until its next job is
+/// reserved: the note waits for it.
+#[test]
+fn a_note_waits_while_a_pass_reserves_its_next_job() {
+    let rig = waiting_rig("own-note-waits");
+    let mut dispatcher = mover(&rig);
+    let plain = placed_beside(&rig, true, Some(Reason::LaneCap));
+    let run = rig.store.start_run(plain.id, "mac").unwrap();
+    rig.store.new_job(run, plain.id, JobKind::Build).unwrap();
+    let (told, hear) = std::sync::mpsc::channel();
+    rig.shared.tell_when_notes_wait(told.clone());
+    let reserving = rig.shared.hold_notes();
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            dispatcher.move_for_own_work().unwrap();
+            told.send("noted").unwrap();
+        });
+        assert_eq!(hear.recv().unwrap(), "waiting");
+        assert!(rig.shared.lock().yielding.is_empty());
+        drop(reserving);
+    });
+    assert!(rig.shared.lock().yielding.contains(&plain.id));
+}
+
+/// Records, as a moved ticket's worktree is removed partway through a tick,
+/// whether `noted` is still told to yield.
+struct MidTick {
+    shared: Arc<Shared>,
+    noted: TicketId,
+    seen: std::sync::Mutex<Vec<bool>>,
+}
+
+impl Lanes for MidTick {
+    fn pass(&self, id: TicketId, shared: &Shared) -> Result<Report, ConductorError> {
+        Idle.pass(id, shared)
+    }
+
+    fn main_ci(&self, repo: &str) -> Result<BaseCi, ConductorError> {
+        Idle.main_ci(repo)
+    }
+
+    fn remove_worktree(&self, _: &str, _: &str, _: TicketId) -> Result<(), PortError> {
+        let yields = self.shared.lock().yielding.contains(&self.noted);
+        self.seen.lock().unwrap().push(yields);
+        Ok(())
+    }
+
+    fn adopt(
+        &self,
+        _: TicketId,
+        _: &str,
+        _: &str,
+        _: bool,
+    ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
+        unreachable!("no adoption in this test")
+    }
+}
+
+#[test]
+fn a_noted_ticket_stays_noted_while_a_later_tick_runs() {
+    let rig = super::rig(
+        "own-yields-mid-tick",
+        &[("mac", "mac"), ("rh2", "linux"), ("rh1", "linux")],
+    );
+    rig.store.start_yardd_run().unwrap();
+    // Read first by a tick, and unsaved until the second one.
+    let mover_first = placed_beside(&rig, false, None);
+    let busy = placed_beside(&rig, true, None);
+    let run = rig.store.start_run(busy.id, "mac").unwrap();
+    rig.store.new_job(run, busy.id, JobKind::Build).unwrap();
+    let lanes = Arc::new(MidTick {
+        shared: rig.shared.clone(),
+        noted: busy.id,
+        seen: Default::default(),
+    });
+    let mut dispatcher = Dispatcher::new(
+        rig.config.clone(),
+        rig.clock.clone(),
+        lanes.clone(),
+        rig.shared.clone(),
+    )
+    .unwrap();
+    rig.store.yardd_ticked().unwrap();
+    let own = rig.ticket(&[LABEL]);
+    rig.store
+        .wait_set(own.id, &Waiting::new(Reason::LaneCap).on("mac"))
+        .unwrap();
+    dispatcher.move_for_own_work().unwrap();
+    assert!(rig.shared.lock().yielding.contains(&busy.id));
+    let job = rig.store.jobs(mover_first.id).unwrap()[0].id;
+    rig.store
+        .append_event(
+            mover_first.id,
+            crate::store::WIP_SAVED,
+            &serde_json::json!({"commit": "abc", "after_job": job.0}),
+        )
+        .unwrap();
+    dispatcher.move_for_own_work().unwrap();
+    assert_eq!(*lanes.seen.lock().unwrap(), [true]);
+}

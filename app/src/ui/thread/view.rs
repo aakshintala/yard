@@ -546,7 +546,12 @@ fn reply(t: &Thread, k: &Kit, device: &Device) -> El {
     ))
 }
 
-pub(crate) fn view(t: &Thread, k: &Kit, back: bool, device: &Device) -> El {
+/// The complete thread conversation, independent of the screen's header and navigation.
+pub(in crate::ui) fn conversation(
+    t: &Thread,
+    k: &Kit,
+    device: &Device,
+) -> conversation::Conversation {
     let id = t.id;
     let ready = match &t.read {
         Read::Ready(thread) => Some(&**thread),
@@ -652,22 +657,29 @@ pub(crate) fn view(t: &Thread, k: &Kit, back: bool, device: &Device) -> El {
                 .child(el().grow(1.0)),
         );
     }
-    col()
-        .key("thread")
-        .w_full()
-        .h_full()
-        // Escape closes the thread as its bar's Close does. A menu, a list or an edit that is
-        // open takes Escape first (console-api.md, The thread beside its channel, Closing).
-        .on_escape(|st: &mut State, _: &mut Tx| crate::ui::places::close_thread(st))
-        .child(bar::bar(
-            t,
-            ready,
-            back,
-            device.pane[0] >= crate::ui::WIDE,
-            k,
-            device,
-        ))
-        .child(middle)
-        .children(finder::bar(t, k))
-        .child(reply(t, k, device))
+    conversation::Conversation::new(middle, reply(t, k, device)).controls(finder::bar(t, k))
+}
+
+pub(crate) fn view(t: &Thread, k: &Kit, back: bool, device: &Device) -> El {
+    let ready = match &t.read {
+        Read::Ready(thread) => Some(&**thread),
+        _ => None,
+    };
+    conversation::Conversation::thread(t, k, device).mount(
+        col()
+            .key("thread")
+            .w_full()
+            .h_full()
+            // Escape closes the thread as its bar's Close does. A menu, a list or an edit that is
+            // open takes Escape first (console-api.md, The thread beside its channel, Closing).
+            .on_escape(|st: &mut State, _: &mut Tx| crate::ui::places::close_thread(st))
+            .child(bar::bar(
+                t,
+                ready,
+                back,
+                device.pane[0] >= crate::ui::WIDE,
+                k,
+                device,
+            )),
+    )
 }
