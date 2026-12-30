@@ -12,7 +12,7 @@ What is settled:
 - A code host is compiled into yard's own code. Nothing is loaded at run time.
 - Every change goes through a pull request, or what the host calls one. Yard never merges without one.
 - A repo without CI is allowed, and its settings say so (section 4, "A repo with no CI").
-- The interface has one identity: yard's account on the host. Today's two GitHub Apps stay a matter inside the GitHub adapter until yard moves to one App.
+- The interface has one identity: yard's account on the host. Whether that is one GitHub App or two is a matter inside the GitHub adapter: two today, one or two once identities.md section 5, "One App in place of two", is built. With one App the adapter posts a verdict (`post_verdict`) with a token of its own that no `host_token` call can give.
 
 Words used here:
 
@@ -372,7 +372,7 @@ Turning it on or off needs the owner's yes, in either direction (repo-policy.md 
 
 ### Credentials for git
 
-`yard credential` already has a neutral name and answers git for one address. That address comes from `HostAddresses`. The token comes from `host_token`: `Read` for a review lane, `Write` for a push, `WriteCi` for a push that changes CI definitions, which today only a grant gives. identities.md section 5 owns who may ask for which.
+`yard credential` already has a neutral name and answers git for one address. That address comes from `HostAddresses`. The token comes from `host_token`: `Read` for a review lane, `Write` for a push, `WriteCi` for a push that changes CI definitions, which today only a grant gives. identities.md section 5 owns who may ask for which; none of them can write a commit status or a check result.
 
 ### Config
 
