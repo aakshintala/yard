@@ -72,6 +72,16 @@ fn a_locked_store_is_retried_at_take_and_claim() {
 }
 
 #[test]
+fn deploying_take_past_the_cap_exits_75() {
+    let (result, asks) = run_capped(|ask| {
+        let at = if ask == 1 { NEARLY } else { Duration::from_secs(1) };
+        (at, CliError::Deploying("deploy-26 is not finished".into()))
+    });
+    assert_eq!(result.unwrap().code, 75);
+    assert_eq!(asks, 2);
+}
+
+#[test]
 fn an_unreachable_yardd_at_the_cap_exits_75() {
     let (result, asks) = run_capped(|ask| match ask {
         1 => (NEARLY, down()),
