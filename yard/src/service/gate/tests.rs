@@ -1265,6 +1265,7 @@ fn a_host_past_a_guard_starts_no_build_and_notes_the_ticket() {
 
 mod jobs;
 mod order;
+mod slot_wakes;
 mod test_slots;
 
 /// A global pause lets a running build finish but holds its next job, even

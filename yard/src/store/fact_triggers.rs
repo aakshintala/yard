@@ -290,7 +290,8 @@ impl Store {
              WHERE state = ?1 AND subject_kind IS NOT NULL
                AND (held_until IS NULL OR held_until <= ?2)
                AND EXISTS (SELECT 1 FROM jobs
-                           WHERE jobs.keep = 1 AND jobs.ended_at IS NOT NULL
+                           WHERE jobs.id = CAST(substr(commitments.trigger, 5) AS INTEGER)
+                             AND jobs.keep = 1 AND jobs.ended_at IS NOT NULL
                              AND commitments.trigger = 'job:' || jobs.id || ':ended')
              ORDER BY id"
         ))?;
@@ -534,6 +535,48 @@ mod tests {
     fn job(store: &Store, ticket: TicketId) -> JobId {
         let run = store.start_run(ticket, "a").unwrap();
         store.new_job(run, ticket, JobKind::Build).unwrap().id
+    }
+
+    #[test]
+    fn a_running_kept_helper_poll_ignores_ended_job_history() {
+        fn cost(history: i64) -> ((usize, usize), (usize, usize)) {
+            let (mut store, _) = store();
+            let t = ticket(&store, "other", &[]).id;
+            let unrelated = job(&store, t);
+            store
+                .conn
+                .execute(
+                    "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x<?1)
+                 INSERT INTO jobs (kind, key, state, started_at, ended_at, caller, keep)
+                 SELECT 'helper', 'old-' || x, 'done', 1, 2, 'flywheel', 1 FROM n",
+                    [history],
+                )
+                .unwrap();
+            store.conn.execute("INSERT INTO jobs (kind, key, started_at, caller, keep) VALUES ('helper', 'running', 1, 'flywheel', 1)", []).unwrap();
+            let id = store.conn.last_insert_rowid();
+            store.conn.execute("INSERT INTO commitments (role, trigger, text, state, created_at, created_by, subject_kind, subject_id) VALUES ('flywheel', ?1, 'wait', 'open', 1, 'flywheel', 'topic', '1')", [format!("job:{id}:ended")]).unwrap();
+            let work = crate::store::testing::count_work(&mut store);
+            store.wake_ended_kept().unwrap();
+            let poll = work.taken();
+            store
+                .finish_job(unrelated, JobState::Succeeded, "", None)
+                .unwrap();
+            let total = work.taken();
+            (poll, (total.0 - poll.0, total.1 - poll.1))
+        }
+        let small = cost(1_000);
+        let large = cost(10_000);
+        eprintln!("helper poll and finish work: {small:?} -> {large:?}");
+        assert_eq!(small.0.0, large.0.0);
+        assert_eq!(small.1.0, large.1.0);
+        assert!(
+            large.0.1 <= small.0.1 * 12 / 10 + 1,
+            "poll small={small:?}, large={large:?}"
+        );
+        assert!(
+            large.1.1 <= small.1.1 * 12 / 10 + 1,
+            "finish small={small:?}, large={large:?}"
+        );
     }
 
     #[test]

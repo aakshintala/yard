@@ -194,7 +194,7 @@ impl Server {
             } if args.reads_github() => {
                 let repo = store.ticket(args.ticket)?.repo;
                 let (_, github) = self.lanes.move_ports(&repo)?;
-                crate::cli::hold_external(&store, &*github, args)
+                crate::cli::hold_external(&store, &self.config.get(), &*github, args)
             }
             // A ticket made in yard gets its issue before the
             // command returns (`docs/design/move.md`, section 5).

@@ -51,6 +51,7 @@ pub use decision_life::{
 };
 mod decisions;
 mod host_label;
+mod host_placement;
 pub(crate) use host_label::HostAsk;
 mod deploys;
 pub use deploys::{Deploy, DeployStep, Ending as DeployEnding, HostCaps, Stop as DeployStop};

@@ -30,12 +30,24 @@ impl Measure {
     }
 }
 
+/// The explicit entry point of a page inspection build.
+#[cfg(feature = "page-viewer")]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PageSource {
+    File(PathBuf),
+    Folder(PathBuf),
+    Samples,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Flags {
     /// Where prefs, pictures and attached files go in place of the default directory. With it
     /// the app writes no credential: a copy run this way leaves the owner's copy alone.
     pub(crate) data_dir: Option<PathBuf>,
     pub(crate) measure: Option<Measure>,
+    /// An inspection window is available only in builds made with `page-viewer`.
+    #[cfg(feature = "page-viewer")]
+    pub page_source: Option<PageSource>,
 }
 
 /// A flag's value: the next argument, unless that is another flag. `--data-dir --measure-state
@@ -66,6 +78,30 @@ impl Flags {
                     }
                     let dir = std::path::absolute(&dir).map_err(|e| format!("--data-dir: {e}"))?;
                     flags.data_dir = Some(dir);
+                }
+                #[cfg(feature = "page-viewer")]
+                Some("--show-page" | "--show-pages") => {
+                    if flags.page_source.is_some() {
+                        return Err("choose one page viewer source".into());
+                    }
+                    let flag = arg.to_str().unwrap();
+                    let need = format!("{flag} needs a path");
+                    let path = value(&mut args, &need)?;
+                    if path.is_empty() {
+                        return Err(need);
+                    }
+                    let path = std::path::absolute(path).map_err(|e| format!("{flag}: {e}"))?;
+                    flags.page_source = Some(if flag == "--show-page" {
+                        PageSource::File(path)
+                    } else {
+                        PageSource::Folder(path)
+                    });
+                }
+                #[cfg(feature = "page-viewer")]
+                Some("--show-page-samples") => {
+                    if flags.page_source.replace(PageSource::Samples).is_some() {
+                        return Err("choose one page viewer source".into());
+                    }
                 }
                 Some("--measure-state") => {
                     let state = value(
@@ -106,6 +142,27 @@ mod tests {
 
     fn parse(args: &[&str]) -> Result<Flags, String> {
         Flags::parse(args.iter().map(OsString::from))
+    }
+
+    #[cfg(feature = "page-viewer")]
+    #[test]
+    fn viewer_flags_are_explicit_and_need_one_source() {
+        assert_eq!(parse(&[]).unwrap().page_source, None);
+        assert!(matches!(
+            parse(&["--show-page", "one.json"]).unwrap().page_source,
+            Some(PageSource::File(_))
+        ));
+        assert!(matches!(
+            parse(&["--show-pages", "pages"]).unwrap().page_source,
+            Some(PageSource::Folder(_))
+        ));
+        assert_eq!(
+            parse(&["--show-page-samples"]).unwrap().page_source,
+            Some(PageSource::Samples)
+        );
+        assert!(parse(&["--show-page"]).is_err());
+        assert!(parse(&["--show-pages", ""]).is_err());
+        assert!(parse(&["--show-page", "a", "--show-page-samples"]).is_err());
     }
 
     #[test]
