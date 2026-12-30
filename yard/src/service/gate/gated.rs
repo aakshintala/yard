@@ -547,7 +547,7 @@ impl JobRunner for Gated<'_> {
                 }
             }
         }
-        let state = self.jobs.wait(job)?;
+        let state = self.store.heed_remover(self.jobs.wait(job))?;
         if self.renew_token(job, state)? {
             return self.wait(job);
         }

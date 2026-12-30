@@ -71,8 +71,8 @@ fn ended(
             .map_err(|error| error.to_string())?
             .ok_or("its job never started")?,
     };
-    let Some(state) = jobs
-        .wait_for(&handle, Duration::ZERO)
+    let Some(state) = store
+        .heed_remover(jobs.wait_for(&handle, Duration::ZERO))
         .map_err(|error| error.to_string())?
     else {
         return Ok(None);

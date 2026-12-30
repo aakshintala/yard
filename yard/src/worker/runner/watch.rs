@@ -398,7 +398,14 @@ impl Runner {
         // too, as `watch` sends it: yardd that missed the `ended` (down, or
         // the worker restarted) still gets the outcome (t-1032).
         let ended = match self.ended(key) {
-            Err(error) if self.check_exited(key) => Some(self.failed_after_exit(key, &error)),
+            // As in `watch`, a remover that could not be built stays an
+            // error.
+            Err(error)
+                if self.check_exited(key)
+                    && !error.to_string().contains(&RemoverFailed.to_string()) =>
+            {
+                Some(self.failed_after_exit(key, &error))
+            }
             other => other?,
         };
         let Some(ended) = ended else {

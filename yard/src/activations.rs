@@ -167,8 +167,8 @@ fn end_if_over(
     let stop = row.stop_requested_at.is_some();
     let handle = handle(jobs, row)?;
     let state = match (&handle, stop) {
-        (Some(handle), false) => jobs
-            .wait_for(handle, Duration::ZERO)
+        (Some(handle), false) => store
+            .heed_remover(jobs.wait_for(handle, Duration::ZERO))
             .map_err(|error| error.to_string())?,
         _ => None,
     };
@@ -231,8 +231,8 @@ fn end_if_over(
         && store
             .stopped_by_move(row.id)
             .map_err(|error| error.to_string())?
-        && jobs
-            .wait_for(handle, Duration::ZERO)
+        && store
+            .heed_remover(jobs.wait_for(handle, Duration::ZERO))
             .map_err(|error| error.to_string())?
             .is_none()
     {
