@@ -1026,7 +1026,11 @@ impl Conductor<'_> {
                             // A host check can take minutes. Queue tracking
                             // must not act on the snapshot from before it.
                             // A failed refresh says nothing about the checks.
-                            *last_read = self.read_pr(ticket, &facts).ok().flatten();
+                            *last_read = if self.settings().access_only() {
+                                None
+                            } else {
+                                self.read_pr(ticket, &facts).ok().flatten()
+                            };
                             Outcome::Wait {
                                 step: Step::WaitCi,
                                 on: Wait::ChecksPending,

@@ -219,6 +219,42 @@ impl Lanes for Counting {
 }
 
 #[test]
+fn access_only_requested_close_finishes_without_github_or_pass() {
+    let (mut config, _dir) = config("access-only-close");
+    let clock: Arc<dyn Clock> =
+        Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+    let store = Store::open(&config.database, clock.clone()).unwrap();
+    let id = ticket(&store, "close me", &[]).id;
+    store
+        .append_event(
+            id,
+            PLACED,
+            &serde_json::json!({"host": config.service.host}),
+        )
+        .unwrap();
+    store
+        .request_close(
+            id,
+            "close.requested",
+            &serde_json::json!({"reason":"abandon", "by":"owner"}),
+        )
+        .unwrap();
+    config.repos.get_mut("example/widgets").unwrap().access_only = true;
+    let lanes = Arc::new(Counting::default());
+    let mut dispatcher =
+        Dispatcher::new(config, clock, lanes.clone(), Arc::new(Shared::new(1))).unwrap();
+    dispatcher.tick().unwrap();
+    dispatcher.settle();
+    assert_eq!(
+        store.ticket(id).unwrap().state,
+        crate::store::TicketState::Closed
+    );
+    assert_eq!(lanes.main.load(Ordering::SeqCst), 0);
+    assert_eq!(lanes.issues.load(Ordering::SeqCst), 0);
+    assert_eq!(lanes.passes.load(Ordering::SeqCst), 0);
+}
+
+#[test]
 fn access_only_skips_failed_main_and_issues_and_clears_existing_holds() {
     let (mut config, _dir) = config("access-only");
     let repo = "example/widgets";
