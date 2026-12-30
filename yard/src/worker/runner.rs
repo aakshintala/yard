@@ -374,13 +374,10 @@ impl Runner {
                     .as_ref()
                     .and_then(|role| role.target.as_ref())
                     .ok_or_else(|| failed("runner has no target role mapping".into()))
-                    .and_then(|target| target.order(&role, &policy_digest, &order).map_err(failed))
-                    .map(|mut order| {
-                        use crate::ports::job_runner::role::SLOT_GUARDS;
-                        order.env.retain(|(name, _)| name != SLOT_GUARDS);
-                        let state = self.config.state.display().to_string();
-                        order.env.push((SLOT_GUARDS.to_string(), state));
-                        order
+                    .and_then(|target| {
+                        target
+                            .order(&role, &policy_digest, &order, &self.config.state)
+                            .map_err(failed)
                     });
                 (
                     id,
