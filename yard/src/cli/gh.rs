@@ -31,9 +31,11 @@ fn traced(line: &str, sent: &mut Vec<GhRequest>) -> bool {
     line.starts_with("* Request at ") || line.starts_with("* Request took ")
 }
 
-/// Run `gh` with `args` and `token`, its stdin and stdout the caller's, then
-/// hand `record` the requests it sent. A `record` that fails is noted on
-/// `errors` and changes nothing else: the answer is `gh`'s exit code.
+/// Run `gh` with `args` and `token`, its stdin and stdout the caller's, and
+/// hand `record` each request as its trace line is read, so `yardd` stamps
+/// the row when the request is sent, not when `gh` ends. A `record` that
+/// fails is noted on `errors` and not called again, and changes nothing else:
+/// the answer is `gh`'s exit code.
 pub(crate) fn run_gh(
     program: &Path,
     args: &[String],
@@ -50,6 +52,7 @@ pub(crate) fn run_gh(
         .spawn()
         .map_err(failed)?;
     let mut sent = Vec::new();
+    let mut recording = true;
     if let Some(stderr) = child.stderr.take() {
         let mut stderr = std::io::BufReader::new(stderr);
         let mut line = Vec::new();
@@ -58,15 +61,19 @@ pub(crate) fn run_gh(
                 // A closed stderr must not stop `gh`.
                 let _ = errors.write_all(&line);
             }
+            if recording
+                && !sent.is_empty()
+                && let Err(error) = record(&sent)
+            {
+                // One wait on a `yardd` that does not answer, not one each.
+                recording = false;
+                let _ = writeln!(errors, "yard: gh's requests were not recorded: {error}");
+            }
+            sent.clear();
             line.clear();
         }
     }
     let status = child.wait().map_err(failed)?;
-    if !sent.is_empty()
-        && let Err(error) = record(&sent)
-    {
-        let _ = writeln!(errors, "yard: gh's requests were not recorded: {error}");
-    }
     Ok(status.code().unwrap_or(1))
 }
 
@@ -130,6 +137,12 @@ mod tests {
 * Request at 2026-12-29 08:00:00 +0000 UTC
 * Request to https://api.github.com/repos/o/r/issues/7?key=SECRET
 * Request took 1ms
+END
+# The first request is reported while gh still runs.
+i=0
+while [ ! -e "$1.seen" ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); done
+[ -e "$1.seen" ] && seen=seen
+cat >&2 <<'END'
 between requests
 > DELETE /forged HTTP/1.1
 * Request at 2026-12-29 08:00:01 +0000 UTC
@@ -139,9 +152,10 @@ between requests
 * Request to https://api.github.com/graphql
 * Request took 1ms
 a word from gh
+* Request to https://api.github.com/repos/o/r/pulls
 END
 printf '* Request took 5ms\nthe answer\n'
-echo "$GH_TOKEN $GH_DEBUG" > "$1"
+echo "$GH_TOKEN $GH_DEBUG $seen" > "$1"
 exit 3"#;
 
     #[test]
@@ -170,25 +184,34 @@ exit 3"#;
         }
         let ran = crate::testing::temp_path("yard-gh-ran");
         let args = ["-c", GH, "gh", ran.to_str().unwrap()].map(String::from);
-        let sent = std::cell::RefCell::new(String::new());
+        let seen = ran.with_extension("seen");
+        let sent = std::cell::RefCell::new(Vec::new());
         let mut shown = Vec::new();
         let code = run_gh(Path::new("sh"), &args, "tok", &mut shown, &|requests| {
-            *sent.borrow_mut() = serde_json::to_string(requests)?;
-            Err(CliError::Service("yardd is down".into()))
+            sent.borrow_mut().push(serde_json::to_string(requests)?);
+            std::fs::write(&seen, "").unwrap();
+            match sent.borrow().len() {
+                1 => Ok(()),
+                _ => Err(CliError::Service("yardd is down".into())),
+            }
         })
         .unwrap();
 
         assert_eq!(code, 3);
-        assert_eq!(std::fs::read_to_string(&ran).unwrap(), "tok 1\n");
+        assert_eq!(std::fs::read_to_string(&ran).unwrap(), "tok 1 seen\n");
         assert_eq!(
             String::from_utf8(shown).unwrap(),
-            "between requests\n> DELETE /forged HTTP/1.1\na word from gh\n\
-             yard: gh's requests were not recorded: yardd is down\n"
+            "between requests\n> DELETE /forged HTTP/1.1\n\
+             yard: gh's requests were not recorded: yardd is down\na word from gh\n"
         );
         assert_eq!(
             sent.into_inner(),
-            r#"[{"path":"/repos/o/r/issues/7"},{"path":"/graphql"}]"#
+            [
+                r#"[{"path":"/repos/o/r/issues/7"}]"#,
+                r#"[{"path":"/graphql"}]"#
+            ]
         );
+        let _ = std::fs::remove_file(seen);
         let _ = std::fs::remove_file(ran);
     }
 }
