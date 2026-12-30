@@ -123,11 +123,12 @@ impl Console {
     }
 
     /// `{"code", "verifier"}`: trade an approval for a session token. Any
-    /// attempt with the code uses it up.
+    /// attempt with the code uses it up, one with a malformed verifier too.
     pub(super) fn collect(&self, body: &Value) -> Result<Value, Refusal> {
         let code = body["code"].as_str().ok_or_else(|| bad("code"))?;
-        let (_, verifier) = bytes32(body, "verifier")?;
-        let proof = URL_SAFE_NO_PAD.encode(digest(&SHA256, &verifier));
+        // Refused only after the code is used up.
+        let proof = bytes32(body, "verifier")
+            .map(|(_, verifier)| URL_SAFE_NO_PAD.encode(digest(&SHA256, &verifier)));
         let token = new_session_value()?;
         let days = i64::from(self.session_days());
         let expires = Timestamp(self.clock.now().0 + days * 86_400_000);
@@ -135,12 +136,14 @@ impl Console {
         // A refusal is an `Ok` here, so that the code's use commits.
         let made = store.atomically(|| {
             let approval = store.take_app_approval(&sha256_hex(code.as_bytes()))?;
-            let Some(approval) = approval.filter(|approval| approval.challenge == proof) else {
+            let matches = |challenge: &String| proof.as_ref().is_ok_and(|p| p == challenge);
+            let Some(approval) = approval.filter(|approval| matches(&approval.challenge)) else {
                 return Ok::<_, Refusal>(false);
             };
             store.new_session(&sha256_hex(token.as_bytes()), approval.credential, expires)?;
             Ok(true)
         })?;
+        proof?;
         match made {
             true => Ok(json!({ "ok": true, "token": token, "expires_at": expires.0 })),
             false => Err(Refusal::new(401, NOT_COLLECTED)),

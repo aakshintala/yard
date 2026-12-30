@@ -1755,8 +1755,12 @@ fn collect(addr: SocketAddr, code: &str, verifier: &[u8; 32]) -> String {
 
 #[test]
 fn an_approved_app_collects_one_session_and_the_link_approves_once() {
-    let (world, phone) = enrolled("app-approval");
+    let (world, _) = enrolled("app-approval");
     let addr = world.addr;
+    // The approver is a second passkey, so that the session's is told apart.
+    let tablet = Authenticator::new(9);
+    code(&world, "fghjk-23456", "tablet");
+    assert_eq!(status(&enrol(addr, &tablet, "fghjk-23456")), "200");
     let challenge = app_challenge(&VERIFIER);
     let now = world.store.now().0;
     let started = start(addr, &challenge);
@@ -1764,7 +1768,7 @@ fn an_approved_app_collects_one_session_and_the_link_approves_once() {
     assert_eq!(json_body(&started)["expires_at"], now + 300_000);
     assert_eq!(status(&start(addr, &challenge)), "409");
 
-    let body = approval(addr, &phone, &challenge);
+    let body = approval(addr, &tablet, &challenge);
     let answer = post(addr, "/auth/approve", &body);
     assert_eq!(status(&answer), "200", "{answer}");
     assert_eq!(header(&answer, "set-cookie"), None, "{answer}");
@@ -1782,6 +1786,12 @@ fn an_approved_app_collects_one_session_and_the_link_approves_once() {
     assert_eq!(status(&raw(addr, "GET", "/api/nav", &bearer, "")), "200");
     assert!(world.store.session(&token).unwrap().is_none());
     assert_eq!(status(&collect(addr, &code, &VERIFIER)), "401");
+
+    // Revoking the passkey that approved ends the app's session.
+    let passkeys = world.store.owner_credentials().unwrap();
+    let id = passkeys.iter().find(|p| p.label == "tablet").unwrap().id;
+    assert!(world.store.revoke_owner_credential(id, "admin").unwrap());
+    assert_eq!(status(&raw(addr, "GET", "/api/nav", &bearer, "")), "401");
 }
 
 #[test]
@@ -1793,6 +1803,15 @@ fn a_code_is_spent_by_a_wrong_verifier_and_dies_with_time_or_its_passkey() {
     assert_eq!(status(&collect(addr, &code, &[1; 32])), "401");
     assert_eq!(status(&collect(addr, &code, &VERIFIER)), "401");
 
+    // So is it by a verifier that is malformed or missing.
+    for extra in [json!({"verifier": "short"}), json!({})] {
+        let code = approved(addr, &phone);
+        let mut body = extra;
+        body["code"] = json!(code);
+        assert_eq!(status(&post(addr, "/auth/collect", &body)), "400");
+        assert_eq!(status(&collect(addr, &code, &VERIFIER)), "401");
+    }
+
     let code = approved(addr, &phone);
     world.clock.advance(Duration::from_secs(60));
     assert_eq!(status(&collect(addr, &code, &VERIFIER)), "401");
@@ -1800,6 +1819,23 @@ fn a_code_is_spent_by_a_wrong_verifier_and_dies_with_time_or_its_passkey() {
     let code = approved(addr, &phone);
     let id = world.store.owner_credentials().unwrap()[0].id;
     assert!(world.store.revoke_owner_credential(id, "admin").unwrap());
+    assert_eq!(status(&collect(addr, &code, &VERIFIER)), "401");
+}
+
+#[test]
+fn a_code_ends_with_its_request_when_that_is_sooner() {
+    let (world, phone) = enrolled("app-code-request-end");
+    let addr = world.addr;
+    let challenge = app_challenge(&VERIFIER);
+    let now = world.store.now().0;
+    assert_eq!(status(&start(addr, &challenge)), "200");
+    world.clock.advance(Duration::from_secs(280));
+    let body = approval(addr, &phone, &challenge);
+    let answer = post(addr, "/auth/approve", &body);
+    assert_eq!(status(&answer), "200", "{answer}");
+    assert_eq!(json_body(&answer)["expires_at"], now + 300_000);
+    let code = json_body(&answer)["code"].as_str().unwrap().to_string();
+    world.clock.advance(Duration::from_secs(20));
     assert_eq!(status(&collect(addr, &code, &VERIFIER)), "401");
 }
 
