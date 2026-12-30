@@ -61,15 +61,18 @@ ticket-main "" 300 222 792 490 bg=#e0e0e0 ink=#202020
 ticket-facts "" 340 273 712 40 bg=#e0e0e0 ink=#202020
 - "State" 340 282 112 22 bg=#e0e0e0 ink=#606060
 - "Done" 483 282 37 22 bg=#e0e0e0 ink=#202020
-ticket-comments "" 340 341 712 334 bg=#e0e0e0 ink=#202020
+ticket-comments "" 340 341 712 358 bg=#e0e0e0 ink=#202020
 ticket-comments-heading "Comments" 340 341 712 23 bg=#e0e0e0 ink=#202020 label="Comments"
-mark-owner "" 340 392 28 28 bg=#e0e0e0 ink=#202020
-- "Y" 350 400 8 12 bg=#e0e0e0 ink=#202020
-- "You" 378 392 24 20 bg=#e0e0e0 ink=#202020
-- "08:26" 408 396 30 12 bg=#e0e0e0 ink=#808080
-- "First comment" 378 414 674 22 bg=#e0e0e0 ink=#202020
-- "Design" 378 464 43 20 bg=#e0e0e0 ink=#202020
-- "08:27" 427 468 30 12 bg=#e0e0e0 ink=#808080
-- "Reply 1" 378 486 674 22 bg=#e0e0e0 ink=#202020
-ticket-comment "" 342 566 708 51 bg=#e0e0e0 ink=#808080
-ticket-comment-send "" 994 617 44 44 bg=#c0c0c0 ink=#e0e0e0 label="Send"
+- "Mon 17 Mar 2025" 651 388 91 12 bg=#e0e0e0 ink=#606060
+mark-owner "" 340 416 28 28 bg=#e0e0e0 ink=#202020
+- "Y" 350 424 8 12 bg=#e0e0e0 ink=#202020
+- "You" 378 416 24 20 bg=#e0e0e0 ink=#202020
+- "08:26" 408 420 30 12 bg=#e0e0e0 ink=#808080
+- "First comment\u{a0}\u{e000}" 378 438 674 22 bg=#e0e0e0 ink=#202020
+- "Design" 378 478 43 20 bg=#e0e0e0 ink=#202020
+- "08:27" 427 482 30 12 bg=#e0e0e0 ink=#808080
+- "Reply 1" 378 500 674 22 bg=#e0e0e0 ink=#202020
+reply "" 358 582 676 51 bg=#e0e0e0 ink=#808080
+reply-model "" 909 643 69 24 bg=#e0e0e0 ink=#202020 label="Model: Auto, effort: Auto"
+- "Auto" 921 645 29 20 bg=#e0e0e0 ink=#202020
+send "" 978 633 44 44 bg=#c0c0c0 ink=#e0e0e0 label="Send"

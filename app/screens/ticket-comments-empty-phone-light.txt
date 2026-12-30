@@ -18,11 +18,11 @@ ticket-main "" 0 181 390 597 bg=#e0e0e0 ink=#202020
 ticket-facts "" 16 232 358 40 bg=#e0e0e0 ink=#202020
 - "State" 16 241 112 22 bg=#e0e0e0 ink=#606060
 - "Done" 159 241 37 22 bg=#e0e0e0 ink=#202020
-ticket-comments "" 16 300 358 86 bg=#e0e0e0 ink=#202020
+ticket-comments "" 16 300 358 107 bg=#e0e0e0 ink=#202020
 ticket-comments-heading "Comments" 16 300 358 23 bg=#e0e0e0 ink=#202020 label="Comments"
-phone-shell "" 16 335 358 51 bg=#e0e0e0 ink=#808080
-ticket-comment "" 20 344 302 34 bg=#e0e0e0 ink=#808080
-ticket-comment-send "" 326 338 44 44 bg=#e0e0e0 ink=#a0a0a0 label="Send"
+phone-shell "" 32 348 326 51 bg=#e0e0e0 ink=#202020
+attach-plus "" 36 351 44 44 bg=#e0e0e0 ink=#202020 label="Attach"
+reply "" 84 357 270 34 bg=#e0e0e0 ink=#808080
 home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#806000
 bar-home "" 16 786 72 44 bg=#e0e0e0 ink=#2080e0 label="Home"
 - "Home" 36 813 31 12 bg=#e0e0e0 ink=#2080e0
