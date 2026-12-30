@@ -223,6 +223,18 @@ The build-specific VERSION stays in yard. Application-owned extension traits
 assemble configured pipelines, redactors and park hints on the shared values;
 the values crate contains no callback into these owners.
 
+The admission/history rules are shared below scheduling too: runner values own
+reviewer/build-slot/job-slot classification; `values::admission` owns lane
+standing and wait classification, and `values::admission_history` owns ordered
+placement, saved-work, rerooting, resume-age and stop/release readers. The
+store-backed admission reader supplies facts without changing query order or
+short circuits; dispatcher retains its former public reader paths as exports.
+`store::event_read` owns strict StoreError conversion and lenient logging/drop
+accounting, re-exported through the conductor's old path. Passive decisions and
+amendments and their pure conversion live in `values::decision`, with the old
+store and conductor paths retained. SQL, transaction boundaries, refusal text,
+release-time checks and scheduling remain in their original layers.
+
 Runner request assembly and port traits remain upstairs. Configured park hints
 stay in `ticket_state::step`, and merge measurement stays in
 `ticket_state::measure`; only their passive records move down. Existing
