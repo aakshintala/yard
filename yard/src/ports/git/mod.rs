@@ -19,6 +19,32 @@ fn no_edit_jobs(repo: &str, job: i64, base: &str) -> PortError {
     }
 }
 
+pub(crate) fn saved_workflow_refusal(
+    ticket: TicketId,
+    saved: &CommitSha,
+    branch: &str,
+    files: &[WorkflowFile],
+) -> Result<(), PortError> {
+    let paths: Vec<&str> = files
+        .iter()
+        .filter(|file| file.head != file.remote && file.head != file.base)
+        .map(|file| file.path.as_str())
+        .collect();
+    if paths.is_empty() {
+        return Ok(());
+    }
+    Err(PortError::Failed {
+        port: "git",
+        message: format!(
+            "{ticket}: kept save {saved} for branch {branch} changes workflows: {}. \
+             A holder of the workflows grant, else the owner, must read the diff and \
+             push that exact sha {saved} to branch {branch}, unforced; then run this command again. \
+             The commit is kept only in yardd's clone; use existing access there.",
+            paths.join(", ")
+        ),
+    })
+}
+
 pub trait Git {
     /// Create the ticket's worktree and branch, or return the ones that exist.
     fn worktree(&self, repo: &str, ticket: TicketId) -> Result<Worktree, PortError>;
@@ -695,6 +721,19 @@ pub trait Git {
             port: "git",
             message: "this git adapter cannot write a bundle".to_string(),
         })
+    }
+
+    /// Check a saved head before a return/export writes anything. Kept
+    /// saves with workflow changes still to push are refused with the exact
+    /// manual handoff; remotely saved wip heads keep their existing path.
+    fn check_saved(
+        &self,
+        _repo: &str,
+        _ticket: TicketId,
+        _saved: &CommitSha,
+        _branch: &str,
+    ) -> Result<(), PortError> {
+        Ok(())
     }
 
     /// Put `saved`, the ticket's head saved under the [`wip_ref`] of its own

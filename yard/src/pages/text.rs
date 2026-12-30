@@ -15,6 +15,12 @@ pub fn plain_text(page: &Page) -> Result<String, serde_json::Error> {
     fn parts(items: &[Part], lines: &mut Vec<String>) {
         for part in items {
             match part {
+                Part::Empty { title, text } => {
+                    lines.push(title.clone());
+                    if let Some(text) = text {
+                        lines.push(text.clone());
+                    }
+                }
                 Part::Heading { text }
                 | Part::Text { text }
                 | Part::Note { text }

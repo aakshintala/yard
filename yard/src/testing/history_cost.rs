@@ -163,55 +163,6 @@ pub(crate) const EXCEPTIONS: &[Exception] = &[
         "refs ticket state calls tickets::read, loading full ticket events"
     ),
     exception!(
-        "/api/rounds",
-        ClosedTickets,
-        Steps,
-        "t-2615",
-        "rounds statistics, including parks_since/unassisted/round_models, scan events by name/time"
-    ),
-    exception!(
-        "/api/rounds",
-        TicketEvents,
-        Steps,
-        "t-2615",
-        "rounds statistics, including parks_since/unassisted/round_models, scan events by name/time"
-    ),
-    exception!(
-        "/api/reports",
-        ClosedTickets,
-        Steps,
-        "t-2615",
-        "report_figures reads filed dates, merge figures and parks_since across history"
-    ),
-    exception!(
-        "/api/reports",
-        TicketEvents,
-        Steps,
-        "t-2615",
-        "report_figures reads merge figures and parks_since across event history"
-    ),
-    exception!(
-        "/api/reports",
-        EndedJobs,
-        Steps,
-        "t-2615",
-        "report_figures reads ended jobs joined to runs/tickets/activations"
-    ),
-    exception!(
-        "/api/roles/{name}/activations",
-        ClosedTickets,
-        Steps,
-        "t-2615",
-        "cost_days park-answer statistics scan unrelated unparked-event candidates"
-    ),
-    exception!(
-        "/api/roles/{name}/activations",
-        EndedJobs,
-        Steps,
-        "t-2615",
-        "cost_days standalone-helper aggregates scan non-helper jobs too"
-    ),
-    exception!(
         "/api/system",
         ClosedTickets,
         Steps,

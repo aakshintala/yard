@@ -27,11 +27,12 @@ pub(crate) fn event(p: &Post, k: &Kit) -> El {
     )
 }
 
-/// A post's author, time and content; grouped posts omit the repeated author.
+/// A post's picture, author, time and content. `first` is true for the first post under a day
+/// line, which keeps the smaller space above its header.
 pub(crate) fn post(
     p: &Post,
     nav: Option<&Nav>,
-    grouped: bool,
+    first: bool,
     extra: Option<El>,
     said: El,
     k: &Kit,
@@ -40,43 +41,38 @@ pub(crate) fn post(
         .key(format!("post-{}", p.id))
         .w_full()
         .gap(10.0)
-        .pt(if grouped { 2.0 } else { 10.0 });
-    let side = el().w(28.0);
-    out = if grouped {
-        out.child(side)
-    } else {
-        let picture = nav.and_then(|n| n.drawn(&p.sender));
-        let drawn = mark::view(
-            nav.and_then(|n| n.mark(&p.sender)),
-            picture,
-            &p.sender,
-            28.0,
-            false,
-            k,
-        );
-        out.child(side.child(image::face::button(drawn, &p.sender, picture, 28.0)))
-    };
-    let mut main = col().grow(1.0).min_w(0.0).gap(2.0);
-    if !grouped {
-        let mut head = row()
-            .gap(6.0)
-            .center_y()
-            .child(
-                text(home::name(&p.sender))
-                    .font(k.ty.ui_medium)
-                    .color(k.c.text_base),
-            )
-            .child(text(hm(p.at)).font(k.ty.small).color(k.c.text_faint))
-            .children(model_name(p, nav, k));
-        // At a large text size the model's name goes to a line of its own.
-        if p.model.is_some() {
-            head = head.flex_wrap();
-        }
-        if let Some(extra) = extra {
-            head = head.w_full().child(el().grow(1.0)).child(extra);
-        }
-        main = main.child(head);
+        .pt(if first { 10.0 } else { 16.0 });
+    let picture = nav.and_then(|n| n.drawn(&p.sender));
+    let drawn = mark::view(
+        nav.and_then(|n| n.mark(&p.sender)),
+        picture,
+        &p.sender,
+        28.0,
+        false,
+        k,
+    );
+    out = out.child(
+        el().w(28.0)
+            .child(image::face::button(drawn, &p.sender, picture, 28.0)),
+    );
+    let mut head = row()
+        .gap(6.0)
+        .center_y()
+        .child(
+            text(home::name(&p.sender))
+                .font(k.ty.ui_medium)
+                .color(k.c.text_base),
+        )
+        .child(text(hm(p.at)).font(k.ty.small).color(k.c.text_faint))
+        .children(model_name(p, nav, k));
+    // At a large text size the model's name goes to a line of its own.
+    if p.model.is_some() {
+        head = head.flex_wrap();
     }
+    if let Some(extra) = extra {
+        head = head.w_full().child(el().grow(1.0)).child(extra);
+    }
+    let main = col().grow(1.0).min_w(0.0).gap(2.0).child(head);
     out.child(main.child(said))
 }
 

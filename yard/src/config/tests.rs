@@ -445,6 +445,7 @@ fn a_full_config_parses_and_relative_paths_follow_the_file() {
     assert_eq!(
         config.hosts["lane-host"],
         Host {
+            display_name: None,
             lanes: 2,
             builds: 1,
             jobs: None,

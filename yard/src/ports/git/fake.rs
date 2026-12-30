@@ -249,6 +249,8 @@ pub struct FakeGit {
     unused_save: RefCell<Option<CommitSha>>,
     /// Each remote branch `push_saved` wrote, with its head.
     branches: RefCell<HashMap<String, CommitSha>>,
+    /// Workflow compare results for kept saves being handed back.
+    saved_workflows: RefCell<HashMap<CommitSha, Vec<WorkflowFile>>>,
     /// Called with the branch at the start of each `push_saved`. Unit tests
     /// only: it is not `Send`.
     #[cfg(test)]
@@ -423,6 +425,7 @@ impl FakeGit {
             restored: RefCell::new(Vec::new()),
             unused_save: RefCell::new(None),
             branches: RefCell::new(HashMap::new()),
+            saved_workflows: RefCell::new(HashMap::new()),
             #[cfg(test)]
             on_push_saved: RefCell::new(None),
             trees: RefCell::new(HashMap::new()),
@@ -695,6 +698,11 @@ impl FakeGit {
     /// to commit; the call after them says it has.
     pub fn leave_unchanged_for(&self, times: u32) {
         self.unchanged.set(times);
+    }
+
+    /// The workflows a kept save still changes when handed back.
+    pub fn set_saved_workflows(&self, saved: CommitSha, files: Vec<WorkflowFile>) {
+        self.saved_workflows.borrow_mut().insert(saved, files);
     }
 
     /// What `workflow_files` returns from now on.
@@ -1267,6 +1275,25 @@ impl Git for FakeGit {
 
     fn remove_job_worktree(&self, repo: &str, job: i64) -> Result<(), PortError> {
         self.fake_remove_job_worktree(repo, job)
+    }
+
+    fn check_saved(
+        &self,
+        _repo: &str,
+        ticket: TicketId,
+        saved: &CommitSha,
+        branch: &str,
+    ) -> Result<(), PortError> {
+        if self.branches.borrow().get(branch) == Some(saved) {
+            return Ok(());
+        }
+        let files = self.saved_workflows.borrow();
+        super::saved_workflow_refusal(
+            ticket,
+            saved,
+            branch,
+            files.get(saved).map(Vec::as_slice).unwrap_or_default(),
+        )
     }
 
     fn push_saved(

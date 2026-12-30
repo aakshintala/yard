@@ -214,10 +214,9 @@ pub(super) fn stall(
         )
     });
     let wait = wait.map_or(String::new(), |wait| {
-        let host = wait
-            .host
-            .as_deref()
-            .map_or(String::new(), |host| format!(" on {host}"));
+        let host = wait.host.as_deref().map_or(String::new(), |host| {
+            format!(" on {}", crate::config::shown_host(host))
+        });
         format!(" It waits on {}{host}.", wait.reason)
     });
     Some(format!(
