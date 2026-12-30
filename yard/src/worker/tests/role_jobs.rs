@@ -95,7 +95,10 @@ fn remote_calls_keep_the_saved_route_and_launch_only_once() {
                     continue;
                 }
                 Message::Send { text, .. } => {
-                    assert_eq!(text, "hello");
+                    assert_eq!(
+                        serde_json::from_str::<(i64, String)>(&text).unwrap(),
+                        (41, "hello".into())
+                    );
                     serde_json::json!("sent")
                 }
                 Message::Tokens { .. } => serde_json::json!(12),
@@ -130,7 +133,7 @@ fn remote_calls_keep_the_saved_route_and_launch_only_once() {
     );
     assert_eq!(restored.start(SESSION, &session).unwrap(), handle);
     assert_eq!(
-        restored.send(&handle, "hello").unwrap(),
+        restored.send_durable(&handle, 41, "hello").unwrap(),
         harness::Sent::Sent
     );
     assert_eq!(restored.reported_tokens(&handle).unwrap(), Some(12));
@@ -151,6 +154,9 @@ fn remote_calls_keep_the_saved_route_and_launch_only_once() {
     connection.close();
     assert!(
         matches!(restored.find(SESSION), Err(PortError::HostDown { host }) if host == "remote")
+    );
+    assert!(
+        matches!(restored.send_durable(&handle, 41, "hello"), Err(PortError::HostDown { host }) if host == "remote")
     );
 }
 

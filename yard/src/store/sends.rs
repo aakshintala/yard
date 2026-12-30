@@ -298,7 +298,7 @@ impl Store {
     /// send in `busy`'s jobs is on its way and is left to its answer.
     pub(crate) fn end_stale_sends(&self, busy: &dyn Fn(&str) -> bool) -> Result<(), StoreError> {
         for send in self.pending_sends()? {
-            if busy(&send.job) || self.send_target_runs(&send)? {
+            if busy(&send.job) || self.send_uncertain(send.id)? || self.send_target_runs(&send)? {
                 continue;
             }
             self.answer_send(send.id, harness::Sent::Ended)?;
@@ -306,8 +306,17 @@ impl Store {
         Ok(())
     }
 
-    /// Note that send `id` is with the supervisor (its answer to come), or
-    /// is not.
+    /// A lost remote reply may already have reached the model. Keep it out
+    /// of end-of-job rearming until the worker reconciles its durable receipt.
+    pub(crate) fn send_uncertain(&self, id: i64) -> Result<bool, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT sending != 0 FROM sends WHERE id = ?1",
+            [id],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// Note that send `id` is with the supervisor (its answer to come), or is not.
     pub(crate) fn mark_sending(&self, id: i64, sending: bool) -> Result<(), StoreError> {
         self.conn.execute(
             "UPDATE sends SET sending = ?2 WHERE id = ?1",

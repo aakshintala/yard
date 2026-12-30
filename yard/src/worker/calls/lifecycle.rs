@@ -10,6 +10,8 @@ use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
 use std::time::Duration;
 
+mod delivery;
+
 #[cfg(test)]
 mod tests;
 
@@ -112,7 +114,18 @@ impl Worker {
                 if found.as_ref().is_some_and(|key| key != &route.key) {
                     return Err("role runner found another job key".into());
                 }
-                self.send_role_message(number, id, &route, &path, &text, timeout)
+                let answer = delivery::deliver(&self.config.state, &route, &text, |text| {
+                    let Message::Reply { ok, .. } =
+                        self.send_role_message(number, id, &route, &path, text, timeout)?
+                    else {
+                        return Err("unexpected delivery reply".into());
+                    };
+                    serde_json::from_value(ok).map_err(|e| e.to_string())
+                })?;
+                Ok(Message::Reply {
+                    id,
+                    ok: serde_json::json!(answer),
+                })
             } else {
                 Ok(answer)
             }
@@ -196,7 +209,9 @@ impl Worker {
         self.role_link(number)?;
         let text = serde_json::to_string(text).map_err(|e| e.to_string())?;
         writeln!(stream, "send {text}").map_err(|e| e.to_string())?;
-        self.on_role_link(number, &stream, || {
+        // Once posted, keep collecting the acknowledgement even if the
+        // service link disconnects. The durable receipt reconciles a retry.
+        (|| {
             let mut line = String::new();
             BufReader::new(&stream)
                 .take(16)
@@ -209,6 +224,6 @@ impl Worker {
                 }),
                 _ => Err("role supervisor closed or returned no delivery acknowledgement".into()),
             }
-        })
+        })()
     }
 }

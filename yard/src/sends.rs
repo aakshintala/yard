@@ -91,15 +91,30 @@ pub(crate) fn queue_ticket_sends(store: &Store) -> Result<(), StoreError> {
 }
 
 /// How a message reaches a running job: its ticket (none for an
-/// activation), its handle and the text; the supervisor's answer.
+/// activation), its handle, durable send ID and text; the supervisor's answer.
 pub(crate) type SendFn<'a> =
+    dyn Fn(Option<TicketId>, &JobHandle, i64, &str) -> Result<harness::Sent, PortError> + 'a;
+
+#[cfg(test)]
+type TestSendFn<'a> =
     dyn Fn(Option<TicketId>, &JobHandle, &str) -> Result<harness::Sent, PortError> + 'a;
 
-/// Give the job keyed `job` its pending messages, oldest first, each once
-/// the one before it is answered. Stops at an error from a host that is not
-/// connected, leaving the rest pending for the next try; any other error is
-/// logged and the message answered `ended`, so it reaches the next brief.
-pub(crate) fn deliver_job(store: &Store, job: &str, send: &SendFn<'_>) -> Result<(), StoreError> {
+/// Test convenience for assertions that do not inspect the durable ID.
+#[cfg(test)]
+pub(crate) fn deliver_job(
+    store: &Store,
+    job: &str,
+    send: &TestSendFn<'_>,
+) -> Result<(), StoreError> {
+    deliver_durable_job(store, job, &|ticket, handle, _, text| {
+        send(ticket, handle, text)
+    })
+}
+
+/// Give the job its pending messages in order. A missing remote reply leaves
+/// its durable in-flight marker intact until acknowledgement reconciliation;
+/// it must not be treated as undelivered when completion arrives first.
+fn deliver_durable_job(store: &Store, job: &str, send: &SendFn<'_>) -> Result<(), StoreError> {
     let mut done = BTreeSet::new();
     loop {
         let Some(next) = store
@@ -110,16 +125,17 @@ pub(crate) fn deliver_job(store: &Store, job: &str, send: &SendFn<'_>) -> Result
             return Ok(());
         };
         done.insert(next.id);
-        if !store.send_target_runs(&next)? {
+        if !store.send_uncertain(next.id)? && !store.send_target_runs(&next)? {
             store.answer_send(next.id, harness::Sent::Ended)?;
             continue;
         }
         let handle = JobHandle(store.send_handle(&next)?);
         store.mark_sending(next.id, true)?;
-        match send(next.ticket, &handle, &next.text) {
+        match send(next.ticket, &handle, next.id, &next.text) {
             Ok(answer) => store.answer_send(next.id, answer)?,
             Err(PortError::HostDown { .. }) => {
-                store.mark_sending(next.id, false)?;
+                // The worker may already have posted it. Retain the in-flight
+                // marker so completion cannot rearm it before reconciliation.
                 return Ok(());
             }
             Err(error) => {
@@ -226,8 +242,13 @@ impl Deliverer {
             );
             crate::service::named_thread("deliver-job", move || {
                 let sent = Self::store(&config, &clock).and_then(|store| {
-                    deliver_job(&store, &job, &|ticket, handle, text| {
-                        lanes.send(ticket, handle, &as_sent(&config.jobs.briefs, text))
+                    deliver_durable_job(&store, &job, &|ticket, handle, delivery, text| {
+                        lanes.send_durable(
+                            ticket,
+                            handle,
+                            delivery,
+                            &as_sent(&config.jobs.briefs, text),
+                        )
                     })
                 });
                 if let Err(error) = sent {
@@ -821,14 +842,29 @@ mod tests {
         clock.advance(Duration::from_secs(1));
         store.new_post(&decision(t, "Keep the old crate.")).unwrap();
         queue_ticket_sends(&store).unwrap();
-        deliver_job(&store, &build.key, &|_, _, _| {
+        let id = store.sends_for(&build.key).unwrap()[0].id;
+        deliver_durable_job(&store, &build.key, &|_, _, delivery, _| {
+            assert_eq!(delivery, id);
             Err(PortError::HostDown {
                 host: "lane-host".to_string(),
             })
         })
         .unwrap();
         assert_eq!(store.sends_for(&build.key).unwrap()[0].state, "pending");
-        assert_eq!(deliver(&store, &build, harness::Sent::Sent).len(), 1);
+        // A lost reply must not become `ended` and be included again in a
+        // new brief, even when completion arrives before reconciliation.
+        execute(
+            &store,
+            "UPDATE jobs SET state = 'done' WHERE key = ?1",
+            [&build.key],
+        );
+        store.end_stale_sends(&|_| false).unwrap();
+        assert_eq!(store.sends_for(&build.key).unwrap()[0].state, "pending");
+        deliver_durable_job(&store, &build.key, &|_, _, delivery, _| {
+            assert_eq!(delivery, id);
+            Ok(harness::Sent::Sent)
+        })
+        .unwrap();
         assert_eq!(store.sends_for(&build.key).unwrap()[0].state, "sent");
     }
 

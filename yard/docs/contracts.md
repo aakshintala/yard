@@ -159,10 +159,27 @@ remote route retain their existing direct socket/shared-account behaviour.
   worker, not the role account runner, posts to the supervisor socket derived
   from the protected mapping and checked key. The supervisor still accepts only
   the service uid, never the role's own uid. Sends return only its explicit
-  `sent`, `held` or `ended` acknowledgement (a missing supervisor means `ended`).
+  `sent`, `held` or `ended` acknowledgement. Under `role_call`, `send.text`
+  is a JSON-encoded `[delivery_id, text]` envelope; the positive delivery ID is
+  the store send row ID, scoped to the immutable job key. Unidentified remote
+  sends are refused. Lane and local socket send framing is unchanged.
+  Ticket t-3026 adds worker receipts under `role-deliveries/<job-key>/`:
+  `<delivery-id>.json` durably binds the full route and exact text before any
+  supervisor post; `<delivery-id>.ack` is atomically published and synced before
+  the service reply. Another message or route for an existing ID is refused.
+  Retries return the saved acknowledgement without a second post. An unfinished
+  claim returns uncertainty, never `ended` or permission to repost. A missing
+  supervisor before any post gives a durable `ended` receipt.
   The control RPC deadline does not limit this acknowledgement wait: turns and
-  tool calls may run longer. Losing/replacing the worker link or restarting
-  interrupts the wait without reporting delivery.
+  tool calls may run longer. Losing/replacing the service link does not cancel
+  an already posted send's acknowledgement collection; its receipt remains
+  recoverable after reconnect or worker restart. A worker crash without a
+  receipt leaves the send pending/uncertain, not automatically replayed.
+  yardd retains the existing `sending` marker across a lost remote reply and
+  reconciles even after job completion; stale-send cleanup and activation end
+  cannot turn that unknown outcome into `ended` and rearm it. Public delivery
+  stays pending until a receipt is available; richer machine/uncertainty labels
+  remain ticket 6 work. Remote placement remains disabled.
 - Ticket t-3025 adds route-scoped reconnect inventory. `role_inventory {id,
   key}` is nested in `role_call` and returns one `JobEntry` or null; it cannot
   enumerate another route or the lane runner. The service recovers each known
