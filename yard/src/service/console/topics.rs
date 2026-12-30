@@ -233,6 +233,7 @@ pub(crate) fn roles_running(store: &Store) -> Result<Vec<Value>, StoreError> {
             job.id,
             json!({
                 "role": job.role,
+                "machines": store.activation_machines(&job)?,
                 "topic": topic.as_ref().map(|topic| topic.root.id),
                 "title": topic.as_ref().map(Topic::shown_title),
                 "since": since,
@@ -721,6 +722,7 @@ pub(crate) fn one(store: &Store, roles: &[&str], id: i64) -> Result<Option<Value
         return Ok(None);
     }
     let mut value = thread_summary(store, roles, &thread)?;
+    value["role_machines"] = store.thread_machines(roles, topic.root.id)?;
     // Events stay in the posts; turn messages do not.
     let mut topic = topic;
     topic.replies.retain(|post| !post.turn);

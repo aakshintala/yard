@@ -655,67 +655,8 @@ pub(crate) fn settle_moves(
 /// Held by [`retool`] from its read of a job's record to its commit.
 static MOVING: Mutex<()> = Mutex::new(());
 
-/// `yard job show`: a job's record and the tools version it runs with.
-pub(crate) fn show(
-    store: &Store,
-    job: crate::types::JobId,
-) -> Result<crate::cli::Output, crate::cli::CliError> {
-    use crate::cli::CliError;
-    // A `--slot` helper has a host but no run or ticket.
-    if let Some(placed) = store.slot_helper(job)? {
-        let state = store.helper(job)?.state;
-        let word = state.map_or("running".to_string(), |s| format!("{s:?}").to_lowercase());
-        return Ok(output(
-            serde_json::json!({
-                "job": job.0,
-                "host": placed.host,
-                "kind": crate::ports::job_runner::JobKind::Helper,
-                "state": state,
-            }),
-            format!("job {} (Helper) on {}: {word}", job.0, placed.host),
-        ));
-    }
-    let (job, ticket, host) = store
-        .job_placed(job)?
-        .ok_or_else(|| CliError::Service(format!("no job {}", job.0)))?;
-    let tools = store.job_tools(job.id)?;
-    let state = match job.state {
-        Some(state) => format!("{state:?}").to_lowercase(),
-        None => "running".to_string(),
-    };
-    let mut text = format!(
-        "job {} ({:?}) of {ticket} on {host}: {state}\ntools: {}",
-        job.id.0,
-        job.kind,
-        tools
-            .as_ref()
-            .map_or("unpinned", |(version, _)| version.as_str()),
-    );
-    if let Some((_, unpinned)) = &tools
-        && !unpinned.is_empty()
-    {
-        text.push_str(&format!("\nskills not pinned for: {}", unpinned.join(", ")));
-    }
-    if let Some(moving) = store.job_move(job.id)? {
-        text.push_str(&format!(
-            "\na retool to {} by {} is not recorded yet; yardd records it when the host answers",
-            moving.to.as_deref().unwrap_or("current"),
-            moving.by
-        ));
-    }
-    Ok(output(
-        serde_json::json!({
-            "job": job.id.0,
-            "ticket": ticket.0,
-            "host": host,
-            "kind": job.kind,
-            "state": job.state,
-            "tools": tools.as_ref().map(|(version, _)| version),
-            "unpinned_skills": tools.map(|(_, unpinned)| unpinned).unwrap_or_default(),
-        }),
-        text,
-    ))
-}
+pub(crate) use reads::show;
+mod reads;
 
 fn output(value: serde_json::Value, text: String) -> crate::cli::Output {
     crate::cli::Output {

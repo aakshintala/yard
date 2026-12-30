@@ -557,6 +557,13 @@ pub(crate) fn authorize(
             _ if role => Ok(()),
             _ => refuse("read a job's log: only the repo's role, the chief and the owner do"),
         },
+        Command::Job {
+            command: JobCommand::List { .. },
+        } => match who {
+            Owner | Admin => Ok(()),
+            _ if role => Ok(()),
+            _ => refuse("read job machines: only a role, the owner or admin may"),
+        },
         Command::Job { .. } => match who {
             Admin => Ok(()),
             _ if role => Ok(()),
@@ -706,6 +713,13 @@ pub(crate) fn authorize(
         },
         // A role's rights are kept settings: no role adds or removes one
         // (roles.md, Amendment 2026-12-09).
+        Command::Role {
+            command: RoleCommand::List | RoleCommand::Show { .. },
+        } => match who {
+            Owner | Admin => Ok(()),
+            _ if role => Ok(()),
+            _ => refuse("read role machines: only a role, the owner or admin may"),
+        },
         Command::Role {
             command: RoleCommand::Add { .. } | RoleCommand::Remove { .. },
         } => match who {

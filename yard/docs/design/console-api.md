@@ -89,6 +89,36 @@ The page's places are Chat (Recent, channels, Direct), Tickets and System. They 
 
 ## Read endpoints
 
+### Role machine fields (t-3059)
+
+These fields are additive; remote placement remains disabled. Role list heads
+and role detail have `machines: {default_host, placements, active}`. A placement
+is `{subject, host, generation}`; an active row is `{activation, subject,
+machines}`. Topic/thread detail has `role_machines[]`: `{role, default_host,
+saved_override, selected_host, generation, sessions}`, with sessions carrying
+`{activation, machines}`. Direct and channel threads use their own root, not the
+whole conversation or channel. Existing activity and failure alerts remain.
+
+Activation history, running activity rows and session/log reads include
+`machines: {selected_host, generation, actual_host, actual_generation,
+account_label, state, blocking_reason, delivery_state, deliveries, last_seen}`.
+Null means unknown/not recorded, not local. A selected host or a pre-launch
+binding never supplies an actual host: the activation must have started.
+Historical actual routes do not change with the role's default. Account labels
+are generic, with no login, socket or uid. State distinguishes queued, running,
+ended, blocked, waiting for machine, stop pending and unknown; the blocking
+reason explains waits. Deliveries are `{id, item, state}`; pending and uncertain
+in-flight sends are never marked sent merely because a session ended.
+
+System hosts add `role_members: {roles, helpers}`, `role_hold: {failures, held,
+remedy}`, `role_readiness` and `last_seen`. Members separate selected and actual
+hosts, including helpers' own placements. The remedy names the held host's
+resume command. Last seen is a live worker acknowledgement when available;
+historical reads leave it null. Readiness text does not treat connectivity as
+a passed harness check. Contracts, "Role machine reads", owns the shared
+CLI/API projection and doctor selectors.
+
+
 The thread reads have their own fixtures (`nav.json`, `threads.json`, `threads/*.json`, `direct/*.json`), which the page reads in fixtures mode for `nav`, `topics?…`, `topics/{id}` and `direct/{role}`.
 
 A read costs what it returns, not what the store holds (P-9450, t-1189, t-1322). Every console read is bounded by the open items or the one page it answers with; the store's closed history adds no statements and no more than 20% to its SQL work. Rows a figure counts may add work in proportion, held by a per-row limit: each ticket `GET /api/reports` counts as filed in its range adds at most 8 SQL VM steps. `yard/src/service/console/topics/cost_tests.rs` seeds ten times the closed threads and one long open thread, and holds nav, needs-you, inbox, thread lists (open, closed and any), Direct and channel mark-all-read to that, and tests the open ticket list against ten times the closed tickets. `yard/src/service/console/tests/cost.rs` checks the system response against ten times the closed tickets; `a_closed_page_costs_the_same_with_ten_times_the_closed_tickets` in `store/tickets/tests.rs` holds the Done page to it, an empty last page included. `yard/src/service/console/topics/history_cost_tests.rs` holds a ticket's thread list and the needs-you and inbox round alerts to the same bound, and search to the one below.

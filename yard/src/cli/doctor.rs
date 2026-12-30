@@ -1446,6 +1446,12 @@ struct Args {
     /// `YARD_WORKER_CONFIG` when the flag is absent.
     #[arg(long)]
     worker_config: Option<PathBuf>,
+    /// Inspect one role's machine mapping and runtime holds.
+    #[arg(long)]
+    role: Option<String>,
+    /// Inspect one machine without substituting a local tool probe.
+    #[arg(long)]
+    host: Option<String>,
 }
 
 /// `yard doctor`: print every check, `ok` or `FAIL` with its reason, then
@@ -1491,6 +1497,25 @@ fn report(
             return 1;
         }
     };
+    if args.role.is_some() || args.host.is_some() {
+        return match role_machines::lines(
+            &config,
+            &yardd_status(&config),
+            args.role.as_deref(),
+            args.host.as_deref(),
+        ) {
+            Ok(lines) => {
+                for line in lines {
+                    let _ = writeln!(out, "{line}");
+                }
+                0
+            }
+            Err(why) => {
+                let _ = writeln!(out, "FAIL role machines: {why}");
+                1
+            }
+        };
+    }
     // A lane host's unit sets `YARD_WORKER_CONFIG`; a plain `yard doctor`
     // there reads the config the install puts at the same place.
     let (from_env, installed) = host_worker_config();
@@ -1552,12 +1577,18 @@ fn report(
     for line in memory::lines(&yardd_status(&config)) {
         let _ = writeln!(out, "{line}");
     }
+    for line in
+        role_machines::lines(&config, &yardd_status(&config), None, None).unwrap_or_default()
+    {
+        let _ = writeln!(out, "{line}");
+    }
     u8::from(checks.iter().any(|check| check.problem.is_some()))
 }
 
 #[cfg(test)]
 mod cargo_tests;
 mod memory;
+mod role_machines;
 mod role_tools;
 mod roles;
 mod sleep;

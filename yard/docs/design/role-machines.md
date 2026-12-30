@@ -97,8 +97,19 @@ keeps late results as history. In-memory store, engine, permission and console
 tests cover these. contracts.md, "Placement commands and moves", has the rules
 as built. While remote placement is disabled the only target is the service's
 own machine, so a move brings back a thread placed when the service ran under
-another host name. Not built: the placement and actual-machine fields of the
-console reads and the app's views (ticket 6, slices 2 and 3).
+another host name.
+
+Ticket t-3059 (ticket 6, slice 2) adds the role/thread, activation and session
+read projections and human/JSON command reads, including `yard role list/show`
+and `yard job list`. Selected placements remain separate from started immutable
+routes, pending/uncertain delivery and stop-pending states are explicit, helpers
+retain their own routes, and System/status show per-host members and holds.
+Doctor accepts role/host selectors and reports unknown readiness rather than
+assuming a connected machine passed its account checks. Historical heartbeat
+information remains null when unavailable. Contracts, "Role machine reads",
+and console-api.md own the fields. In-memory store/API/command tests cover
+intended versus actual routes, pending delivery and independent host holds.
+Not built: the app's views (ticket 6, slice 3). Remote placement stays disabled.
 
 ## 1. Placement
 
