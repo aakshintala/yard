@@ -53,7 +53,8 @@
       "asked_by": "owner",
       "direct_role": null,
       "direct_thread": null,
-      "standup": null
+      "standup": null,
+      "role_machines": []
     },
     {
       "id": 1,
@@ -99,7 +100,8 @@
       "asked_by": "coordinator",
       "direct_role": null,
       "direct_thread": null,
-      "standup": null
+      "standup": null,
+      "role_machines": []
     },
     {
       "id": 60,
@@ -148,7 +150,8 @@
       "asked_by": "yardd",
       "direct_role": null,
       "direct_thread": null,
-      "standup": null
+      "standup": null,
+      "role_machines": []
     }
   ],
   "unread": [
@@ -201,7 +204,8 @@
       "place": "General",
       "direct_role": null,
       "direct_thread": null,
-      "standup": null
+      "standup": null,
+      "role_machines": []
     },
     {
       "id": 90,
@@ -273,7 +277,8 @@
       "place": "coordinator",
       "direct_role": null,
       "direct_thread": null,
-      "standup": null
+      "standup": null,
+      "role_machines": []
     }
   ]
 }

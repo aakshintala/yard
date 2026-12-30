@@ -23,6 +23,7 @@ mod board_search;
 pub(crate) mod event_read;
 mod role_moves;
 mod role_placements;
+mod role_reads;
 pub(crate) use board_search::{
     BoardHit, BoardKey, BoardPlace, BoardQuery, TicketHit, TopicHit, board_words,
 };

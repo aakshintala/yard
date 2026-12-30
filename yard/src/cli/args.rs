@@ -428,6 +428,11 @@ pub enum DecisionCommand {
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum JobCommand {
+    /// List recent jobs, including helpers on their own execution machines.
+    List {
+        #[arg(long, default_value_t = 50)]
+        limit: u32,
+    },
     /// Stop every job of the ticket that has not ended. Its pass then parks
     /// the ticket `stopped` for flywheel, or the role whose `parks` list
     /// holds `stopped`, who gets a `report` with the reason; `yard unpark`
@@ -1210,6 +1215,10 @@ pub enum FileCommand {
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RoleCommand {
+    /// List roles with selected placements and actual session machines.
+    List,
+    /// Show one role's placements, actual routes and pending deliveries.
+    Show { role: String },
     /// Print a role's mark, or set it with `--glyph`, `--colour` or both:
     /// the part not given stays as the mark has it now, and the whole pair
     /// is stored as picked. A pair another role holds is refused with its

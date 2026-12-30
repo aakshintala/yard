@@ -27,7 +27,11 @@ fn head(name: &str, status: Option<&RoleStatus>) -> Value {
 pub(crate) fn list(store: &Store, roles: &[&str]) -> Result<Value, StoreError> {
     let roles = roles
         .iter()
-        .map(|name| Ok(head(name, store.role_status(name)?.as_ref())))
+        .map(|name| {
+            let mut value = head(name, store.role_status(name)?.as_ref());
+            value["machines"] = store.role_machines(name)?;
+            Ok(value)
+        })
         .collect::<Result<Vec<_>, StoreError>>()?;
     let owner = crate::service::actor::OWNER_IDENTITY;
     Ok(json!({ "roles": roles, "callers": [head(owner, None)] }))
@@ -62,6 +66,7 @@ fn snapshot(
         .map(|post| sheet_post(store, post))
         .collect::<Result<Vec<_>, _>>()?;
     let mut value = head(name, status.as_ref());
+    value["machines"] = store.role_machines(name)?;
     if let Value::Object(map) = &mut value {
         let waiting = status.map(|status| status.waiting).unwrap_or_default();
         map.insert("waiting".to_string(), json!(waiting));
@@ -135,7 +140,8 @@ pub(crate) fn activations(
         .activations_queued_or_ended_since(Some(name), since)?
         .iter()
         .map(|row| {
-            json!({
+            Ok(json!({
+                "machines": store.activation_machines(row)?,
                 "id": format!("A-{}", row.id),
                 "subject": row.subject,
                 "ticket": row.ticket.map(|ticket| ticket.to_string()),
@@ -148,9 +154,9 @@ pub(crate) fn activations(
                 "tokens_out": row.tokens_out,
                 "wall_ms": row.wall_ms,
                 "stable_hash": row.stable_hash.as_deref().map(|hash| &hash[..hash.len().min(8)]),
-            })
+            }))
         })
-        .collect();
+        .collect::<Result<_, StoreError>>()?;
     Ok(Some(json!({ "days": per_day, "rows": rows })))
 }
 
