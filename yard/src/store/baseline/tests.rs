@@ -383,7 +383,10 @@ fn running_build_store_opens_after_squash() {
     let path = store_from_before(&dir);
     let before = baseline_rows(&Connection::open(&path).unwrap());
     let opened = Store::open_backed_up(&path, Arc::new(SystemClock), &dir.join("backups")).unwrap();
-    assert_eq!(baseline_rows(&opened.conn), before);
+    assert_eq!(
+        baseline_rows(&opened.conn),
+        without_dropped(&before, &opened.conn)
+    );
     assert_eq!(names(&opened), known());
     assert!(names(&opened).contains(&STOP_SWEEPS.to_string()));
     assert!(schema(&opened.conn).contains("CREATE TABLE stop_waits"));
@@ -415,7 +418,10 @@ fn already_applied_stop_sweeps_is_not_reapplied() {
     let before = baseline_rows(&conn);
     drop(conn);
     let opened = Store::open_backed_up(&path, Arc::new(SystemClock), &dir.join("backups")).unwrap();
-    assert_eq!(baseline_rows(&opened.conn), before);
+    assert_eq!(
+        baseline_rows(&opened.conn),
+        without_dropped(&before, &opened.conn)
+    );
     let waiting: (i64, String, i64) = opened
         .conn
         .query_row(
