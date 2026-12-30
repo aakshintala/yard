@@ -118,6 +118,20 @@ class ReleaseFetchTests(unittest.TestCase):
 
 
 class ReleaseTransportTests(unittest.TestCase):
+    def test_public_asset_download_directly_and_via_github_redirect(self):
+        github = update.GitHub("owner/repo", None)
+        url = "https://release-assets.githubusercontent.com/asset?signature=example"
+        redirect = urllib.error.HTTPError("https://api.github.com", 302, "redirect", {"Location": url}, None)
+        for responses in ([io.BytesIO(b"public asset")], [redirect, io.BytesIO(b"public asset")]):
+            with self.subTest(redirect=len(responses) == 2):
+                with mock.patch.object(github.opener, "open", side_effect=responses) as opened:
+                    self.assertEqual(github.release_asset(3, 100), b"public asset")
+                request = opened.call_args_list[0].args[0]
+                self.assertEqual(request.full_url, "https://api.github.com/repos/owner/repo/releases/assets/3")
+                self.assertIsNone(request.get_header("Authorization"))
+                if len(responses) == 2:
+                    self.assertEqual(opened.call_args_list[1].args[0], url)
+
     def test_refuses_other_sites_and_oversized_assets_without_authorization(self):
         github = update.GitHub("owner/repo", None)
         for url in ("https://evil.example/file", "http://release-assets.githubusercontent.com/file",
