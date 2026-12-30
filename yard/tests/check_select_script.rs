@@ -133,8 +133,9 @@ fn gated_parts_follow_their_paths() {
     );
     assert!(chosen(&["yard/src/types.rs"]).contains(&"app-live".to_string()));
     assert_eq!(
-        chosen(&["yard/src/values/ids.rs"]),
-        ["app-live", "lib base_branch::", "lib values::"]
+        chosen(&["yard/values/src/values/ids.rs"]),
+        // The workspace-wide fallback includes the moved yard-values tests.
+        ["all", "app-live"]
     );
     assert_eq!(
         chosen(&["yard/console/enrol.js"]),

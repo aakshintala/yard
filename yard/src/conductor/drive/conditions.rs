@@ -1,5 +1,7 @@
 //! Tracking a pass's conditions and parks, and saving a job's work.
 
+use crate::ticket_state::step::ParkReportHints;
+
 use super::*;
 
 /// The wait of a ticket the open blockers `by` keep from starting a job.

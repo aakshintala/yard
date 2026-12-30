@@ -1,5 +1,7 @@
 //! [`LiveLanes`], the real adapters a pass runs with.
 
+use crate::ports::github::redact::RedactorConfig;
+
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
