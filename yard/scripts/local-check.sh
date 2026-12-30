@@ -219,7 +219,7 @@ if [ "$console" = 1 ]; then
   part console yard bash console/check.sh
 fi
 if [ "$eval_tests" = 1 ]; then
-  part eval yard python3 -m unittest discover -s eval
+  part eval yard python3 eval/run_tests.py
 fi
 if [ "$deploy_tests" = 1 ]; then
   part deploy yard python3 -m unittest discover -s deploy
