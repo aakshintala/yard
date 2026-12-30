@@ -138,6 +138,7 @@ fn examples(
             "title",
         ],
         "ticket milestone" => &["1"],
+        "outside ask" => &["--title", "title"],
         "ticket edit" => &["--title", "title"],
         "answer" | "post" | "edit" => &["--text", "text"],
         "decision record" => &["--ticket", "1"],

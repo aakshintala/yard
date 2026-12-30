@@ -203,6 +203,12 @@ impl Runner {
                 GitCall::Tree { worktree, commit } => {
                     json(serde_json::to_value(git.tree(&worktree, &commit)?))
                 }
+                GitCall::SavedHead { worktree } => {
+                    json(serde_json::to_value(git.saved_head(&worktree)?))
+                }
+                GitCall::MainHead { worktree } => {
+                    json(serde_json::to_value(git.main_head(&worktree)?))
+                }
                 GitCall::MergeBase { worktree, commit } => {
                     json(serde_json::to_value(git.merge_base(&worktree, &commit)?))
                 }
@@ -402,6 +408,7 @@ impl Runner {
 fn git_command(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> std::process::Command {
     let mut command = std::process::Command::new("git");
     command
+        .args(["-c", "core.fsync=committed", "-c", "core.fsyncMethod=batch"])
         .arg("-C")
         .arg(dir)
         .args(args)
@@ -476,6 +483,10 @@ mod tests {
         // The runner's command does not.
         let ours = git_command(&home, &["config", "--get", "core.hooksPath"], &[]);
         assert_eq!(ask(ours), "");
+        let fsync = git_command(&home, &["config", "--get", "core.fsync"], &[]);
+        assert_eq!(ask(fsync).trim(), "committed");
+        let method = git_command(&home, &["config", "--get", "core.fsyncMethod"], &[]);
+        assert_eq!(ask(method).trim(), "batch");
         let _ = fs::remove_dir_all(&home);
     }
 }

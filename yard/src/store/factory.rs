@@ -8,7 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{OpenCondition, Store, StoreError};
-use crate::types::TicketId;
+use crate::values::ids::TicketId;
 
 /// Everything the factory lines are picked from, each line written.
 struct Factory {
@@ -79,7 +79,7 @@ impl Store {
         // so only a claim that takes one is running or in use.
         let mut taking = Vec::new();
         for (id, holder) in &claims {
-            if crate::dispatcher::takes_lane(self, TicketId(*id))? {
+            if crate::store::admission::takes_lane(self, TicketId(*id))? {
                 taking.push((*id, holder.clone()));
             }
         }
@@ -103,13 +103,13 @@ impl Store {
         let mut parked = Vec::new();
         for id in open {
             let events = self.events(TicketId(id))?;
-            if crate::dispatcher::stopped(&events).is_none() {
+            if crate::values::admission_history::stopped(&events).is_none() {
                 continue;
             }
             let Some(stop) = events
                 .iter()
                 .rev()
-                .find(|event| crate::dispatcher::STOPS.contains(&event.name.as_str()))
+                .find(|event| crate::values::constants::STOPS.contains(&event.name.as_str()))
             else {
                 continue;
             };
@@ -176,7 +176,7 @@ impl Store {
             let building = self
                 .unfinished_jobs_on(&host)?
                 .iter()
-                .filter(|job| crate::service::gate::takes_a_slot(job.kind))
+                .filter(|job| crate::values::runner::takes_a_slot(job.kind))
                 .count();
             let line =
                 format!("host {host}: lanes {used} of {lanes}, builds {building} of {builds}");

@@ -16,7 +16,7 @@ use rusqlite::{OptionalExtension, Row, params};
 use serde::Serialize;
 
 use super::{OWNER, Store, StoreError};
-use crate::types::Timestamp;
+use crate::values::ids::Timestamp;
 
 /// The most bytes one version's text may hold.
 pub(crate) const ENTRY_TEXT_MAX: usize = 16 * 1024;

@@ -32,6 +32,7 @@ mod export;
 mod external;
 mod finding_cause;
 mod model_move;
+mod outside;
 mod parks;
 mod plan;
 mod plan_review;

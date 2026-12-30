@@ -15,8 +15,8 @@ use serde_json::Value;
 use super::cards::local_date;
 use super::rounds::nearest_rank;
 use super::{NOT_STARTED, Store, StoreError, text};
-use crate::ports::job_runner::JobKind;
-use crate::types::Timestamp;
+use crate::values::ids::Timestamp;
+use crate::values::runner::JobKind;
 
 const DAY_MS: i64 = 86_400_000;
 const HOUR_MS: f64 = 3_600_000.0;
@@ -151,7 +151,7 @@ impl Store {
         let since = now.0 - (count as i64 + 2) * DAY_MS;
 
         let mut filed = self.conn.prepare(
-            "SELECT created_at FROM tickets
+            "SELECT created_at FROM tickets INDEXED BY tickets_filed
              WHERE created_at >= ?1 AND (?2 IS NULL OR repo = ?2)",
         )?;
         for at in filed.query_map(params![since, repo], |row| row.get(0))? {
@@ -160,11 +160,18 @@ impl Store {
             }
         }
 
+        // A ticket's merge is its first `merge.done`: one with an earlier
+        // record before the range merged before it.
         let mut merged = self.conn.prepare(
             "SELECT MIN(events.at), tickets.created_at
-             FROM events JOIN tickets ON tickets.id = events.ticket_id
-             WHERE events.name = 'merge.done' AND (?2 IS NULL OR tickets.repo = ?2)
-             GROUP BY events.ticket_id HAVING MIN(events.at) >= ?1",
+             FROM events INDEXED BY events_merged
+             CROSS JOIN tickets ON tickets.id = events.ticket_id
+             WHERE events.name = 'merge.done' AND events.at >= ?1
+               AND (?2 IS NULL OR tickets.repo = ?2)
+               AND NOT EXISTS (SELECT 1 FROM events earlier
+                   WHERE earlier.ticket_id = events.ticket_id
+                     AND earlier.name = 'merge.done' AND earlier.at < ?1)
+             GROUP BY events.ticket_id",
         )?;
         let mut lead: Vec<i64> = Vec::new();
         let rows = merged.query_map(params![since, repo], |row| {
@@ -208,8 +215,9 @@ impl Store {
         };
 
         // A check runs no model and a job that never started used none, so
-        // neither lacks a cost (as `Store::jobs_without_cost` counts). A
-        // job's ticket is its run's; a helper has no run.
+        // neither lacks a cost (as `Store::jobs_without_cost` counts), and
+        // with none recorded neither is read. A job's ticket is its run's; a
+        // helper has no run.
         let mut jobs = self.conn.prepare(
             "SELECT j.ended_at, j.cost_usd,
                     j.kind != ?2 AND j.reason IS NOT 'not started'
@@ -217,12 +225,14 @@ impl Store {
                     j.kind, t.repo,
                     COALESCE(j.slot_repo, json_extract(j.edit, '$.repo')),
                     a.role, parent_ticket.repo
-             FROM jobs j
+             FROM jobs j INDEXED BY jobs_figured
              LEFT JOIN runs r ON r.id = j.run_id
              LEFT JOIN tickets t ON t.id = r.ticket_id
              LEFT JOIN activations a ON a.id = j.parent
              LEFT JOIN tickets parent_ticket ON parent_ticket.id = a.ticket
-             WHERE j.ended_at >= ?1",
+             WHERE j.ended_at >= ?1 AND j.ended_at IS NOT NULL
+               AND (j.cost_usd IS NOT NULL
+                    OR (j.kind != 'check' AND j.reason IS NOT 'not started'))",
         )?;
         let check = text(&JobKind::Check)?;
         let mut rows = jobs.query(params![since, check, NOT_STARTED])?;

@@ -12,8 +12,6 @@ pub(super) fn edit(command: &WorkCommand, store: &Store) -> Result<Output, CliEr
         slug,
         name,
         scope,
-        keeper,
-        no_keeper,
         by,
     } = command
     else {
@@ -22,10 +20,6 @@ pub(super) fn edit(command: &WorkCommand, store: &Store) -> Result<Output, CliEr
     let edit = WorkEdit {
         name: name.clone(),
         scope: scope.clone(),
-        keeper: match no_keeper {
-            true => Some(None),
-            false => keeper.clone().map(Some),
-        },
     };
     let edited = store.edit_work(slug, &edit, named(by)?)?;
     let text = edited.text();

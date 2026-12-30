@@ -23,7 +23,7 @@ const FORMS: &[Form] = &[
         "ticket edit",
         &["ticket", "title|body_file=f", "at=revision"],
     ),
-    ("ticket edit", &["ticket", "summary|work|labels|visible="]),
+    ("ticket edit", &["ticket", "summary|labels|visible="]),
     ("ticket place", &["ticket", "node", "decision=id"]),
     ("answer", &["ticket", "text|text_file=f"]),
     (

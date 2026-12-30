@@ -132,6 +132,12 @@ pub(super) fn names_a_path(command: &Command) -> Option<&'static str> {
             command: crate::cli::FileCommand::Get { .. },
         } => Some("out"),
         Command::File { .. } => None,
+        Command::Outside {
+            command: crate::cli::OutsideCommand::Ask { text_file, .. },
+        } => text_file
+            .as_ref()
+            .filter(|path| path.as_os_str() != "-")
+            .map(|_| "text_file"),
         Command::Answer(crate::cli::AnswerArgs { text_file, .. })
         | Command::Edit(crate::cli::PostEditArgs { text_file, .. })
         | Command::Post(crate::cli::PostArgs { text_file, .. }) => text_file
@@ -235,6 +241,7 @@ pub(super) fn names_a_path(command: &Command) -> Option<&'static str> {
         | Command::Restart { .. }
         | Command::Lane { .. }
         | Command::GhToken(_)
+        | Command::Gh(_)
         | Command::Credential(_)
         | Command::Waits(_)
         | Command::Stats { .. }
@@ -442,6 +449,9 @@ pub(super) fn claimed_name(command: &Command) -> Option<&str> {
             command: crate::cli::CardCommand::Withdraw { by, .. },
         }) => by.as_deref(),
         Command::Entry { command } => command.claimed(),
+        Command::Outside {
+            command: crate::cli::OutsideCommand::Ask { from, .. },
+        } => Some(from),
         Command::Resolve(ResolveArgs { by: name, .. })
         | Command::Post(crate::cli::PostArgs { from: name, .. })
         | Command::React(crate::cli::ReactArgs { from: name, .. }) => Some(name),

@@ -293,9 +293,9 @@ pub(crate) fn read_failures(runs: &[RunRead], test_jobs: &[TestJob]) -> Result<F
     Ok(failures)
 }
 
-/// How a failure that is a stale quarantine entry starts: the entry follows,
-/// as `quarantine-skips.sh` names it (`scripts/quarantine/<ws>/<test>`).
-pub(crate) const STALE_QUARANTINE: &str = "stale quarantine entry ";
+pub(crate) use crate::values::failure_identity::{
+    FIXES_MAIN_TARGET, STALE_QUARANTINE, identity, is_stale_quarantine, is_target, names_no_test,
+};
 
 /// The line `quarantine-skips.sh --check-listed` prints for an entry that
 /// names no compiled test, up to the entry.
@@ -328,27 +328,6 @@ pub(crate) fn stale_quarantine_entries(log: &str) -> Vec<String> {
     entries
 }
 
-/// Whether a failure, as a verdict's `new` or wait_ci's failures name it, is
-/// a stale quarantine entry: the branch's own to rename or delete, never a
-/// test failing, so it groups with no other ticket's failure.
-pub(crate) fn is_stale_quarantine(failure: &str) -> bool {
-    failure.starts_with(STALE_QUARANTINE)
-}
-
-/// Whether a failure's name, as an event or a sighting spells it, is
-/// `job:<workflow>/<job>` or `check:<owner>/<repo>`: a job or a whole check
-/// and no test. It says where something failed, not what, so two tickets with
-/// it share no known cause (t-1720). A test in a module `job` or `check`
-/// (`job::t`) is a test. A verdict's own entries for a job are not told by
-/// their text, which a test's name can match: they are [`Failures::other`].
-pub(crate) fn names_no_test(failure: &str) -> bool {
-    ["job:", "check:"].iter().any(|prefix| {
-        failure
-            .strip_prefix(prefix)
-            .is_some_and(|rest| !rest.starts_with(':'))
-    })
-}
-
 /// Conditions 4 and 5: lay main's failing tests over a head's failures.
 /// `targets` are the test names a `fixes_main` ticket was filed for.
 pub(crate) fn judge(
@@ -378,33 +357,6 @@ pub(crate) fn judge(
     } else {
         Verdict::Failure { new, forgiven }
     }
-}
-
-/// What [`judge`] adds after a test that is one of a `fixes_main` ticket's
-/// targets.
-pub(crate) const FIXES_MAIN_TARGET: &str = " (fixes_main target)";
-
-/// The test a `new` entry of a verdict names, as `flake.seen` and a flake
-/// ticket name it: the entry without [`FIXES_MAIN_TARGET`], and of a full
-/// identity (`<workflow>/<job>: <binary> <test>`, [`TestId`]'s display) its
-/// test. Any other entry (a `job:` name, a failed check with no test) is its
-/// own identity.
-pub(crate) fn identity(entry: &str) -> &str {
-    let entry = entry.strip_suffix(FIXES_MAIN_TARGET).unwrap_or(entry);
-    match entry.split_once(": ") {
-        Some((head, rest)) if head.contains('/') => {
-            rest.split_once(' ').map_or(entry, |(_, test)| test)
-        }
-        _ => entry,
-    }
-}
-
-/// Whether `test` is one of a `fixes_main` ticket's `targets`: the name
-/// itself, or its last path parts after `::`.
-pub(crate) fn is_target(targets: &[String], test: &str) -> bool {
-    targets
-        .iter()
-        .any(|t| t == test || test.ends_with(&format!("::{t}")))
 }
 
 /// Main's failing tests from its decided head's runs: every failed test of

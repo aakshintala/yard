@@ -277,6 +277,8 @@ pub struct LaneJob {
     /// review worker refuses it when the ref is missing or at another
     /// commit; a published head may be fetched by its sha.
     pub(crate) head_published: bool,
+    /// The newest saved head was kept on yardd rather than pushed.
+    pub(crate) head_kept: bool,
     /// For a fix job: whether it was sent a finding that an earlier fix was
     /// sent and a later verify left open (t-1816). Its brief then opens the
     /// findings with `fix-again.md`.
@@ -446,6 +448,19 @@ pub trait JobRunner {
     fn send(&self, job: &JobHandle, text: &str) -> Result<harness::Sent, PortError> {
         let _ = (job, text);
         Ok(harness::Sent::Ended)
+    }
+
+    /// Retry one durable delivery without posting it twice on a remote route.
+    /// The positive store send ID is scoped to the immutable job key and must
+    /// always name the same text. Local adapters retain ordinary send semantics.
+    fn send_durable(
+        &self,
+        job: &JobHandle,
+        delivery: i64,
+        text: &str,
+    ) -> Result<harness::Sent, PortError> {
+        let _ = delivery;
+        self.send(job, text)
     }
 
     /// The tools version the started job `job` runs with, and the harnesses

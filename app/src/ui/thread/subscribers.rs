@@ -163,7 +163,7 @@ fn set_open(st: &mut State, id: u64, open: bool) {
 
 /// Changes each screen of thread `id`.
 fn with(st: &mut State, id: u64, change: impl Fn(&mut Thread)) {
-    for (_, s) in &mut st.screens {
+    for (_, s) in st.conversation_screens_mut() {
         if let Screen::Thread(t) = s
             && t.id == id
         {
@@ -175,8 +175,7 @@ fn with(st: &mut State, id: u64, change: impl Fn(&mut Thread)) {
 /// The open screen of a read thread that `is` picks.
 fn find(st: &State, is: impl Fn(&Thread) -> bool) -> Option<(&Thread, &client::Thread)> {
     let open = st.nav.entries();
-    st.screens
-        .iter()
+    st.conversation_screens()
         .filter(|(i, _)| open.contains(i))
         .find_map(|(_, s)| match s {
             Screen::Thread(t) if is(t) => match &t.read {

@@ -33,8 +33,6 @@ macro_rules! icons {
 icons! {
     /// The Home tab.
     HOME = "tab-home", r#"<path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6h-6v6H4a1 1 0 0 1-1-1Z"/>"#;
-    /// The Inbox tab.
-    INBOX = "tab-inbox", r#"<path d="M3 13h5l1.5 3h5L16 13h5"/><path d="M5.5 5h13L21 13v6a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-6Z"/>"#;
     /// The Recent tab.
     CLOCK = "tab-recent", r#"<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>"#;
     /// The Tickets tab.

@@ -24,7 +24,7 @@ system-tab-fuel "" 241 137 54 32 bg=#000000 ink=#e0e0e0 label="Fuel 2"
 system-tab-reports "" 299 137 60 32 bg=#000000 ink=#e0e0e0 label="Reports"
 - "Reports" 309 147 40 12 bg=#000000 ink=#e0e0e0
 system-list "" 0 177 390 601 bg=#000000 ink=#e0e0e0
-system-panel "" 0 177 390 239 bg=#000000 ink=#e0e0e0 label="Work"
+system-panel "" 0 177 390 424 bg=#000000 ink=#e0e0e0 label="Work"
 - "Work" 16 197 35 21 bg=#000000 ink=#e0e0e0
 - "2 running, 0 parked, 0 waiting" 59 202 315 12 bg=#000000 ink=#e0e0e0
 - "Running 2" 28 228 63 20 bg=#202020 ink=#e0e0e0
@@ -40,17 +40,37 @@ system-panel "" 0 177 390 239 bg=#000000 ink=#e0e0e0 label="Work"
 - "0 min" 345 310 29 12 bg=#000000 ink=#e0e0e0
 - "in review" 70 328 46 12 bg=#000000 ink=#e0e0e0
 - "box" 126 328 19 12 bg=#000000 ink=#e0e0e0
-rounds-fold "" 16 360 358 32 bg=#000000 ink=#e0e0e0 label="Rounds and waits"
-- "Rounds and waits" 16 366 118 21 bg=#000000 ink=#e0e0e0
+- "Phases" 16 360 49 21 bg=#000000 ink=#e0e0e0
+- "0 stopped" 73 365 301 12 bg=#000000 ink=#e0e0e0
+- "Lane or next job" 16 389 99 20 bg=#000000 ink=#e0e0e0
+- "0" 125 389 7 20 bg=#000000 ink=#e0e0e0
+- "0 waiting" 142 389 47 20 bg=#000000 ink=#e0e0e0
+- "Writing and fixing" 16 413 108 20 bg=#000000 ink=#e0e0e0
+- "0" 134 413 7 20 bg=#000000 ink=#e0e0e0
+- "0 waiting" 151 413 47 20 bg=#000000 ink=#e0e0e0
+- "Review" 16 437 44 20 bg=#000000 ink=#e0e0e0
+- "0" 70 437 7 20 bg=#000000 ink=#e0e0e0
+- "0 waiting" 87 437 47 20 bg=#000000 ink=#e0e0e0
+- "Checks" 16 461 46 20 bg=#000000 ink=#e0e0e0
+- "0" 72 461 7 20 bg=#000000 ink=#e0e0e0
+- "0 waiting" 89 461 47 20 bg=#000000 ink=#e0e0e0
+- "GitHub tests" 16 485 76 20 bg=#000000 ink=#e0e0e0
+- "0" 102 485 7 20 bg=#000000 ink=#e0e0e0
+- "0 waiting" 119 485 47 20 bg=#000000 ink=#e0e0e0
+- "Waiting to merge" 16 509 104 20 bg=#000000 ink=#e0e0e0
+- "0" 130 509 7 20 bg=#000000 ink=#e0e0e0
+- "0 waiting" 147 509 47 20 bg=#000000 ink=#e0e0e0
+rounds-fold "" 16 545 358 32 bg=#000000 ink=#e0e0e0 label="Rounds and waits"
+- "Rounds and waits" 16 551 118 21 bg=#000000 ink=#e0e0e0
 home-bar "" 0 778 390 66 bg=#000000 ink=#e0e0e0
-bar-home "" 16 786 72 44 bg=#002020 ink=#80c0e0 label="Home"
-- "Home" 36 813 31 12 bg=#002020 ink=#80c0e0
-bar-inbox "" 88 786 72 44 bg=#000000 ink=#e0e0e0 label="Inbox, 4 need you"
-- "4" 139 787 7 12 bg=#202020 ink=#e0a060
-- "Inbox" 109 813 29 12 bg=#000000 ink=#e0e0e0
-bar-recent "" 159 786 72 44 bg=#000000 ink=#e0e0e0 label="Recent"
-- "Recent" 177 813 36 12 bg=#000000 ink=#e0e0e0
-bar-tickets "" 231 786 72 44 bg=#000000 ink=#e0e0e0 label="Tickets"
-- "Tickets" 248 813 38 12 bg=#000000 ink=#e0e0e0
-bar-search "" 302 786 72 44 bg=#000000 ink=#e0e0e0 label="Search"
-- "Search" 320 813 37 12 bg=#000000 ink=#e0e0e0
+bar-home "" 16 786 90 44 bg=#002020 ink=#80c0e0 label="Home"
+- "Home" 45 813 31 12 bg=#002020 ink=#80c0e0
+bar-recent "" 106 786 90 44 bg=#000000 ink=#e0e0e0 label="Recent, 4 need you"
+bar-recent-icon "" 139 791 22 22 bg=#000000 ink=#e0e0e0
+bar-recent-count "" 161 785 16 16 bg=#202020 ink=#e0a060
+- "4" 166 787 7 12 bg=#202020 ink=#e0a060
+- "Recent" 132 813 36 12 bg=#000000 ink=#e0e0e0
+bar-tickets "" 195 786 90 44 bg=#000000 ink=#e0e0e0 label="Tickets"
+- "Tickets" 221 813 38 12 bg=#000000 ink=#e0e0e0
+bar-search "" 285 786 90 44 bg=#000000 ink=#e0e0e0 label="Search"
+- "Search" 311 813 37 12 bg=#000000 ink=#e0e0e0

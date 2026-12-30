@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 
 use super::posts::{NewPost, PostKind};
 use super::{Store, StoreError};
-use crate::types::{JobId, Timestamp};
+use crate::values::ids::{JobId, Timestamp};
 
 /// The longest error a stop shows, in bytes.
 const ERROR_MAX: usize = 300;
@@ -209,11 +209,12 @@ impl Store {
             )?;
             let roles = &self.routing.alerts.host;
             let body = format!(
-                "Dispatch stopped: {node}:{model} on {host}. {count} {node} jobs in a row \
+                "Dispatch stopped: {node}:{model} on {shown}. {count} {node} jobs in a row \
                  failed there before any model turn, with the same error: {error}\n\n\
                  Tickets at that step wait (`dispatch_stopped`), hold no lane and may be \
                  placed on another host. Other steps and hosts run on. Fix the cause, then \
-                 `yard host resume {host} {node}:{model}`."
+                 `yard host resume {host} {node}:{model}`.",
+                shown = crate::values::host_names::shown_host(host)
             );
             let post = self.new_post(&NewPost {
                 sender: "yardd".to_string(),
@@ -445,6 +446,24 @@ mod tests {
         assert!(error_shown(&long("a")).len() <= ERROR_MAX);
     }
 
+    /// The alert names the host as people see it; its command takes the key.
+    #[test]
+    fn a_stop_on_a_named_host_keeps_the_key_in_its_command() {
+        crate::store::testing::name_host("stop-host", "roundhouse-7");
+        let (store, _) = store();
+        for n in 1..=2 {
+            store
+                .dispatch_failed("stop-host", "fix", "m", JobId(n), "error a", 2)
+                .unwrap();
+        }
+        let [alert] = alerts(&store).try_into().unwrap();
+        assert!(alert.contains("fix:m on roundhouse-7"), "{alert}");
+        assert!(
+            alert.contains("yard host resume stop-host fix:m"),
+            "{alert}"
+        );
+    }
+
     /// A job is counted once, however often it is offered again.
     #[test]
     fn a_job_counts_once() {
@@ -598,49 +617,5 @@ mod tests {
         }
         assert!(store.dispatch_stops().unwrap().is_empty());
         assert!(alerts(&store).is_empty());
-    }
-
-    /// F-3468: a key's list reaches every role it names. A stop's alert goes
-    /// to each role `[alerts] host` lists, once.
-    #[test]
-    fn a_stop_alerts_every_role_the_host_key_lists() {
-        let (mut store, _) = store();
-        let text = format!(
-            "{}\n[roles]\nstandup_chair = \"ops\"\n\n[roles.ops]\n\n[roles.pace]\n\n[alerts]\nhost = [\"ops\", \"pace\"]\n",
-            crate::config::testing::full("yard.db")
-        );
-        let routing = crate::config::testing::parse(&text, std::path::Path::new(""))
-            .unwrap()
-            .park_routing();
-        store.set_routing(routing).unwrap();
-        for n in 1..=2 {
-            store
-                .dispatch_failed("box", "fix", "m", JobId(n), "error a", 2)
-                .unwrap();
-        }
-        let sent = |to: &str| -> Vec<String> {
-            store
-                .read_posts(&PostFilter {
-                    addressee: to,
-                    after: 0,
-                    kind: None,
-                    open_questions: false,
-                })
-                .unwrap()
-                .into_iter()
-                .filter(|post| {
-                    post.addressee == to && post.sender == "yardd" && post.kind == PostKind::Alert
-                })
-                .map(|post| post.body)
-                .collect()
-        };
-        let [first] = sent("ops").try_into().unwrap();
-        let [copy] = sent("pace").try_into().unwrap();
-        assert!(
-            first.starts_with("Dispatch stopped: fix:m on box"),
-            "{first}"
-        );
-        assert_eq!(first, copy);
-        assert!(alerts(&store).is_empty(), "the default role is not named");
     }
 }

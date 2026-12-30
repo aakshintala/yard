@@ -92,8 +92,10 @@ fn newest_role_post(topic: &Topic) -> Option<i64> {
 fn open_keep_lists(topic: &Topic, named: Option<i64>) -> Vec<(Post, QuestionBody)> {
     std::iter::once(&topic.root)
         .chain(&topic.replies)
-        .filter(|post| named.is_none_or(|id| id == post.id) && !topic.is_answered(post))
-        .filter_map(|post| Some((post.clone(), keep_list(post)?)))
+        .filter(|post| named.is_none_or(|id| id == post.id))
+        .filter_map(|post| keep_list(post).map(|question| (post, question)))
+        .filter(|(post, _)| !topic.is_answered(post))
+        .map(|(post, question)| (post.clone(), question))
         .collect()
 }
 
@@ -146,7 +148,7 @@ impl Store {
         let [(question, asked)] = open.as_slice() else {
             return Ok(None);
         };
-        if question.card.is_some() {
+        if question.card.is_some() || super::outside::outside_question(&question.body) {
             return Ok(None);
         }
         // A role that has posted since the question makes the owner's yes a plain reply.
@@ -321,6 +323,43 @@ fn still_open(id: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::yes_or_no;
+
+    #[test]
+    fn unquoted_yes_does_not_scan_answers_for_ordinary_posts() {
+        use crate::store::testing::{count_operation, execute, store};
+        use crate::store::{NewPost, PostKind};
+        fn measure(count: i64) -> (usize, usize) {
+            let (mut store, _) = store();
+            let root = store
+                .new_post(&NewPost {
+                    sender: "flywheel".into(),
+                    addressee: Some("owner".into()),
+                    kind: PostKind::Post,
+                    ticket: None,
+                    reply_to: None,
+                    body: "hello".into(),
+                })
+                .unwrap();
+            execute(
+                &store,
+                "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i < ?1)
+                INSERT INTO posts (at, sender, addressee, kind, reply_to, topic, body)
+                SELECT 1000, 'flywheel', 'owner', 'post', ?2, ?2, 'hello' FROM n",
+                rusqlite::params![count, root.id],
+            );
+            super::super::posts::ANSWER_VISITS.with(|visits| visits.set(0));
+            let work = count_operation(&mut store);
+            assert!(store.typed_answer(root.id, None, "yes").unwrap().is_none());
+            let visits = super::super::posts::ANSWER_VISITS.with(|visits| visits.get());
+            (visits, work.taken().steps)
+        }
+        let small = measure(100);
+        let large = measure(1000);
+        assert!(
+            large.0 <= small.0 * 12,
+            "reply visits: {small:?} vs {large:?}"
+        );
+    }
 
     #[test]
     fn only_a_whole_yes_or_no_matches() {

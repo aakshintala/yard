@@ -7,9 +7,9 @@ use serde::Serialize;
 use serde_json::{Map, Value, json};
 
 use super::stop_notice::summary_fault;
-use super::{Store, StoreError};
-use crate::ports::job_runner::JobKind;
-use crate::types::{JobId, TicketId, Timestamp};
+use super::{SettingRow, SplitLimit, Store, StoreError};
+use crate::values::ids::{JobId, TicketId, Timestamp};
+use crate::values::runner::JobKind;
 
 /// The largest form `yard job end` takes, in bytes.
 pub(crate) const MAX_FORM_BYTES: usize = 16 * 1024;
@@ -362,10 +362,7 @@ pub(crate) fn validate(node: &str, outcome: &str, form_text: &str) -> Result<Val
 /// A `[forms.<name>]` of config as a form: its own fields, each text, and the
 /// fields a `question` or `blocked` end carries. A field that is `required`
 /// is filled with a `done`. Leaks its names: config loads once.
-pub(crate) fn configured_form(
-    name: &str,
-    spec: &crate::conductor::pipeline_load::FormSpec,
-) -> Form {
+pub(crate) fn configured_form(name: &str, spec: &crate::values::pipeline_load::FormSpec) -> Form {
     fn leak(text: &str) -> &'static str {
         Box::leak(text.to_string().into_boxed_str())
     }
@@ -956,6 +953,17 @@ fn handoff_from(row: &rusqlite::Row<'_>) -> rusqlite::Result<Handoff> {
     })
 }
 
+/// What [`Store::end_job_within`] came to.
+pub(crate) enum JobEnd {
+    Ended(Handoff),
+    /// Nothing was written: the form is held to the `split_lines` of `repo`,
+    /// which the caller works out from `settings` as this end read them.
+    NeedsSplitLimit {
+        repo: String,
+        settings: Result<Vec<SettingRow>, StoreError>,
+    },
+}
+
 impl Store {
     /// `yard job end`: the job started under `key` ends with `outcome` and
     /// `form`, checked against its node's form. `token_job` is the job the
@@ -967,15 +975,18 @@ impl Store {
     /// `handoffs` and `job.ended` is appended, in one transaction. An identical
     /// repeat for the same job, outcome and leak-scanned JSON form returns the
     /// recorded handoff without appending an event; a different outcome or form
-    /// is refused.
-    pub fn end_job_with_form(
+    /// is refused. A questions form is held to `limit`; when that was not
+    /// worked out from the settings this transaction reads, nothing is written
+    /// and the settings are handed back.
+    pub(crate) fn end_job_within(
         &self,
         lane: TicketId,
         token_job: Option<&str>,
         key: &str,
         outcome: &str,
         form_text: &str,
-    ) -> Result<Handoff, StoreError> {
+        limit: &SplitLimit,
+    ) -> Result<JobEnd, StoreError> {
         let refuse = |reason: String| StoreError::Refused {
             ticket: lane,
             reason,
@@ -1028,7 +1039,7 @@ impl Store {
                     .as_ref()
                     == Some(&handoff.form)
             {
-                return Ok(handoff);
+                return Ok(JobEnd::Ended(handoff));
             }
             return Err(refuse(format!(
                 "job {key} already recorded its result: a different result cannot replace it"
@@ -1085,11 +1096,11 @@ impl Store {
         let mut faults = super::reviewer_forms::faults(node, outcome, &form, &sent);
         if node == "questions" && outcome == "done" {
             let repo = self.ticket(ticket)?.repo;
-            faults.extend(super::split_faults(
-                &form,
-                self.split_lines(&repo)?,
-                self.is_slice(ticket)?,
-            ));
+            let lines = match self.split_limit(&repo, limit) {
+                Ok(lines) => lines,
+                Err(settings) => return Ok(JobEnd::NeedsSplitLimit { repo, settings }),
+            };
+            faults.extend(super::split_faults(&form, lines, self.is_slice(ticket)?));
         }
         if !faults.is_empty() {
             return self.refused_form(tx, lane, job, node, faults.join("\n"));
@@ -1101,7 +1112,7 @@ impl Store {
             &json!({"job": job, "outcome": outcome, "handoff": handoff.id}),
         )?;
         tx.commit()?;
-        Ok(handoff)
+        Ok(JobEnd::Ended(handoff))
     }
 
     /// Refuse a form: the refusal is kept as a `job.form_refused` event, which

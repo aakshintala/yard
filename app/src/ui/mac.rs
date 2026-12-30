@@ -136,7 +136,7 @@ pub(super) fn sync(st: &mut State) {
 
 /// The open thread's id.
 fn open_thread(st: &State) -> Option<u64> {
-    match st.top() {
+    match st.conversation_top() {
         Screen::Thread(t) => Some(t.id),
         _ => None,
     }
@@ -156,7 +156,6 @@ fn base(st: &State) -> &Screen {
 fn list(st: &State) -> Option<Vec<(u64, String)>> {
     match base(st) {
         Screen::Channel(c) => Some(c.rows.iter().map(|r| (r.id, r.title.clone())).collect()),
-        Screen::Needs(n) => Some(n.owed.iter().map(|o| (o.id, o.title.clone())).collect()),
         Screen::Recent(r) => Some(super::recent::rows(r)),
         _ => None,
     }

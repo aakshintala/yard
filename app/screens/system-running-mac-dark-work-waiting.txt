@@ -5,38 +5,36 @@ side-search "" 16 69 268 32 bg=#404040 ink=#e0e0e0 label="Search"
 - "Search" 28 75 216 20 bg=#404040 ink=#e0e0e0
 - "⌘K" 254 79 18 12 bg=#404040 ink=#c0c0c0
 home-list "" 0 109 300 647 bg=#000000 ink=#e0e0e0
-needs-you "" 0 109 300 36 bg=#000000 ink=#e0e0e0 label="Inbox, 4"
-- "Inbox" 16 117 251 20 bg=#000000 ink=#e0e0e0
+recent "" 0 109 300 36 bg=#000000 ink=#e0e0e0 label="Recent, 4"
+- "Recent" 16 117 251 20 bg=#000000 ink=#e0e0e0
 - "4" 277 121 7 12 bg=#000000 ink=#e0a060
-recent "" 0 145 300 36 bg=#000000 ink=#e0e0e0 label="Recent"
-- "Recent" 16 153 43 20 bg=#000000 ink=#e0e0e0
-- "Channels" 0 181 300 32 bg=#000000 ink=#c0c0c0
-- "General" 48 221 221 20 bg=#000000 ink=#e0e0e0
+- "Channels" 0 145 300 32 bg=#000000 ink=#c0c0c0
+- "General" 48 185 221 20 bg=#000000 ink=#e0e0e0
+- "1" 279 189 5 12 bg=#000000 ink=#e0e0e0
+- "Eval" 48 221 221 20 bg=#000000 ink=#e0e0e0
 - "1" 279 225 5 12 bg=#000000 ink=#e0e0e0
-- "Eval" 48 257 221 20 bg=#000000 ink=#e0e0e0
+- "Identities" 48 257 221 20 bg=#000000 ink=#e0e0e0
 - "1" 279 261 5 12 bg=#000000 ink=#e0e0e0
-- "Identities" 48 293 221 20 bg=#000000 ink=#e0e0e0
-- "1" 279 297 5 12 bg=#000000 ink=#e0e0e0
-- "Fiber cutover" 48 329 236 20 bg=#000000 ink=#e0e0e0
-- "Release notes" 48 365 236 20 bg=#000000 ink=#e0e0e0
-- "Flaky tests" 48 401 236 20 bg=#000000 ink=#e0e0e0
-- "Direct" 0 429 300 32 bg=#000000 ink=#c0c0c0
-working-coordinator "" 30 483 11 11 bg=#000000 ink=#40e080
-- "Coordinator" 48 470 221 20 bg=#000000 ink=#e0e0e0
-- "1" 279 474 5 12 bg=#000000 ink=#e0e0e0
-idle-surveyor "" 30 521 11 11 bg=#000000 ink=#e0e0e0
-- "Surveyor" 48 508 236 20 bg=#000000 ink=#e0e0e0
-working-flywheel "" 30 559 11 11 bg=#000000 ink=#e060a0
-- "Flywheel" 48 546 236 20 bg=#000000 ink=#e0e0e0
-stuck-switchyard "" 30 597 11 11 bg=#000000 ink=#e0a0a0
-- "Switchyard" 48 584 236 20 bg=#000000 ink=#e0e0e0
-- "Design" 48 622 236 20 bg=#000000 ink=#e0e0e0
-- "Yard" 0 651 300 32 bg=#000000 ink=#c0c0c0
-home-tickets "" 0 683 300 36 bg=#000000 ink=#e0e0e0 label="Tickets"
-- "Tickets" 16 691 249 20 bg=#000000 ink=#e0e0e0
-- "11" 275 695 9 12 bg=#000000 ink=#e0e0e0
-home-system "" 0 719 300 36 bg=#000000 ink=#e0e0e0 label="System"
-- "System" 16 727 268 20 bg=#000000 ink=#e0e0e0
+- "Fiber cutover" 48 293 236 20 bg=#000000 ink=#e0e0e0
+- "Release notes" 48 329 236 20 bg=#000000 ink=#e0e0e0
+- "Flaky tests" 48 365 236 20 bg=#000000 ink=#e0e0e0
+- "Direct" 0 393 300 32 bg=#000000 ink=#c0c0c0
+working-coordinator "" 30 447 11 11 bg=#000000 ink=#40e080
+- "Coordinator" 48 434 221 20 bg=#000000 ink=#e0e0e0
+- "1" 279 438 5 12 bg=#000000 ink=#e0e0e0
+idle-surveyor "" 30 485 11 11 bg=#000000 ink=#e0e0e0
+- "Surveyor" 48 472 236 20 bg=#000000 ink=#e0e0e0
+working-flywheel "" 30 523 11 11 bg=#000000 ink=#e060a0
+- "Flywheel" 48 510 236 20 bg=#000000 ink=#e0e0e0
+stuck-switchyard "" 30 561 11 11 bg=#000000 ink=#e0a0a0
+- "Switchyard" 48 548 236 20 bg=#000000 ink=#e0e0e0
+- "Design" 48 586 236 20 bg=#000000 ink=#e0e0e0
+- "Yard" 0 615 300 32 bg=#000000 ink=#c0c0c0
+home-tickets "" 0 647 300 36 bg=#000000 ink=#e0e0e0 label="Tickets"
+- "Tickets" 16 655 249 20 bg=#000000 ink=#e0e0e0
+- "11" 275 659 9 12 bg=#000000 ink=#e0e0e0
+home-system "" 0 683 300 36 bg=#000000 ink=#e0e0e0 label="System"
+- "System" 16 691 268 20 bg=#000000 ink=#e0e0e0
 side-settings "" 5 756 44 44 bg=#000000 ink=#e0e0e0 label="Settings"
 side-glance "" 49 756 44 44 bg=#000000 ink=#e0e0e0 label="System at a glance"
 main "" 300 28 900 772 bg=#000000 ink=#e0e0e0
@@ -65,7 +63,7 @@ system-tab-fuel "" 557 152 55 32 bg=#000000 ink=#e0e0e0 label="Fuel 6"
 system-tab-reports "" 615 152 60 32 bg=#000000 ink=#e0e0e0 label="Reports"
 - "Reports" 625 162 40 12 bg=#000000 ink=#e0e0e0
 system-list "" 300 192 892 600 bg=#000000 ink=#e0e0e0
-system-panel "" 300 192 892 254 bg=#000000 ink=#e0e0e0 label="Work"
+system-panel "" 300 192 892 439 bg=#000000 ink=#e0e0e0 label="Work"
 - "Work" 332 214 35 21 bg=#000000 ink=#e0e0e0
 - "4 running, 2 parked, 3 waiting" 375 218 524 12 bg=#000000 ink=#e0e0e0
 - "Running 4" 920 214 63 20 bg=#000000 ink=#e0e0e0
@@ -83,5 +81,25 @@ system-panel "" 300 192 892 254 bg=#000000 ink=#e0e0e0 label="Work"
 - "Name the backup host" 386 336 712 20 bg=#000000 ink=#e0e0e0
 - "1 h 37 min" 1108 340 52 12 bg=#000000 ink=#e0e0e0
 - "Not looked at yet" 386 358 88 12 bg=#000000 ink=#e0e0e0
-rounds-fold "" 332 390 828 32 bg=#000000 ink=#e0e0e0 label="Rounds and waits"
-- "Rounds and waits" 332 396 118 21 bg=#000000 ink=#e0e0e0
+- "Phases" 332 390 49 21 bg=#000000 ink=#e0e0e0
+- "2 stopped" 389 395 771 12 bg=#000000 ink=#e0e0e0
+- "Lane or next job" 332 419 99 20 bg=#000000 ink=#e0e0e0
+- "2" 441 419 7 20 bg=#000000 ink=#e0e0e0
+- "2 waiting, median 4 min, longest 12 min" 458 419 204 20 bg=#000000 ink=#e0e0e0
+- "Writing and fixing" 332 443 108 20 bg=#000000 ink=#e0e0e0
+- "3" 450 443 7 20 bg=#000000 ink=#e0e0e0
+- "0 waiting" 467 443 47 20 bg=#000000 ink=#e0e0e0
+- "Review" 332 467 44 20 bg=#000000 ink=#e0e0e0
+- "1" 386 467 5 20 bg=#000000 ink=#e0e0e0
+- "0 waiting" 401 467 47 20 bg=#000000 ink=#e0e0e0
+- "Checks" 332 491 46 20 bg=#000000 ink=#e0e0e0
+- "2" 388 491 7 20 bg=#000000 ink=#e0e0e0
+- "1 waiting, median 2 min, longest 2 min" 405 491 197 20 bg=#000000 ink=#e0e0e0
+- "GitHub tests" 332 515 76 20 bg=#000000 ink=#e0e0e0
+- "1" 418 515 5 20 bg=#000000 ink=#e0e0e0
+- "1 waiting, median 8 min, longest 8 min" 432 515 197 20 bg=#000000 ink=#e0e0e0
+- "Waiting to merge" 332 539 104 20 bg=#000000 ink=#e0e0e0
+- "1" 446 539 5 20 bg=#000000 ink=#e0e0e0
+- "1 waiting, median 1 min, longest 1 min" 461 539 193 20 bg=#000000 ink=#e0e0e0
+rounds-fold "" 332 575 828 32 bg=#000000 ink=#e0e0e0 label="Rounds and waits"
+- "Rounds and waits" 332 581 118 21 bg=#000000 ink=#e0e0e0

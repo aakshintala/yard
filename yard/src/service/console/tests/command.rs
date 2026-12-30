@@ -651,7 +651,11 @@ fn the_network_api_answers_each_command_body() {
         // Last: stopping a lane revokes its lane token.
         row(&["lane", "stop", "t-1", "--why", "W"], No, No, Writes("Stopped t-1")),
     ];
-    let text = enforced_with_app(&stub.url, &key);
+    let text = enforced_with_app(&stub.url, &key).replacen(
+        "[repos.\"example/widgets\"]\n",
+        "[repos.\"example/widgets\"]\nsighting_logins = [\"github-actions[bot]\"]\n",
+        1,
+    );
     let (socket, http) = (
         world_from("command-socket", Duration::from_secs(5), None, None, &text),
         world_from("command-http", Duration::from_secs(5), None, None, &text),
@@ -659,7 +663,7 @@ fn the_network_api_answers_each_command_body() {
     for world in [&socket, &http] {
         tokens(world);
         super::tickets::ticket_n(world, 1, "example/widgets", "Lane's own", "", None);
-        super::tickets::ticket_n(world, 2, "example/widgets", "Another", "", None);
+        super::tickets::ticket_n(world, 2, "example/widgets", "Another", "", Some(2));
         // The ticket a worker closes: its host holds the claim and its PR merged.
         let held = super::tickets::ticket_n(world, 3, "example/widgets", "Held", "", None);
         world

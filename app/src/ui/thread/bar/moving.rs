@@ -53,7 +53,7 @@ pub(crate) fn layer(st: &State, k: &Kit, layer: &mut Vec<El>) {
     let Some(id) = st.thread_move else {
         return;
     };
-    let Some(t) = st.open().find_map(|s| match s {
+    let Some(t) = st.open_conversations().find_map(|s| match s {
         Screen::Thread(t) if t.id == id && matches!(t.read, Read::Ready(_)) => Some(t),
         _ => None,
     }) else {

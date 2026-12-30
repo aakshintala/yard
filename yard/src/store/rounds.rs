@@ -5,7 +5,7 @@
 use rusqlite::params;
 
 use super::{Cause, Store, StoreError};
-use crate::types::{TicketId, Timestamp};
+use crate::values::ids::{TicketId, Timestamp};
 
 /// Fix rounds over a window. A fix round is a `fix.done`, as the position
 /// fold counts them.
@@ -58,8 +58,8 @@ pub(crate) struct ParkStat {
 /// are not counted (D-1260-1).
 pub(crate) const ASSISTED: &[&str] = &[
     "parked",
-    crate::dispatcher::SPEND_STOPPED,
-    crate::dispatcher::UNPARKED,
+    crate::values::constants::SPEND_STOPPED,
+    crate::values::constants::UNPARKED,
     "questions.answered",
     "findings.settled",
     "findings.cause_set",
@@ -169,8 +169,10 @@ impl Store {
         repo: Option<&str>,
     ) -> Result<Vec<Vec<Park>>, StoreError> {
         let mut statement = self.conn.prepare(
-            "SELECT DISTINCT ticket_id FROM events WHERE name = 'parked' AND at >= ?1
-                 AND (?2 IS NULL OR ticket_id IN (SELECT id FROM tickets WHERE repo = ?2))",
+            "SELECT DISTINCT ticket_id FROM events INDEXED BY events_parked
+             WHERE name = 'parked' AND at >= ?1
+                 AND (?2 IS NULL OR ticket_id IN (SELECT id FROM tickets WHERE repo = ?2))
+             ORDER BY ticket_id",
         )?;
         let tickets: Vec<i64> = statement
             .query_map(params![since.0, repo], |row| row.get(0))?
@@ -191,7 +193,7 @@ impl Store {
                     }
                 } else if matches!(
                     event.name.as_str(),
-                    crate::dispatcher::UNPARKED | "close.requested" | "after_merge.done"
+                    crate::values::constants::UNPARKED | "close.requested" | "after_merge.done"
                 ) && let Some(park) = open
                 {
                     park.end = Some(event.at.0);
@@ -208,7 +210,8 @@ impl Store {
     /// record, with none) and that merge; and how many tickets that is of.
     pub(crate) fn unassisted(&self, since: Timestamp) -> Result<(u32, u32), StoreError> {
         let mut statement = self.conn.prepare(
-            "SELECT DISTINCT ticket_id FROM events WHERE name = 'merge.done' AND at >= ?1",
+            "SELECT DISTINCT ticket_id FROM events INDEXED BY events_merged
+             WHERE name = 'merge.done' AND at >= ?1 ORDER BY ticket_id",
         )?;
         let merged: Vec<i64> = statement
             .query_map(params![since.0], |row| row.get(0))?
@@ -251,9 +254,9 @@ impl Store {
                     let review = event.name == "parked"
                         && event.payload["reason"].as_str() == Some("plan_review");
                     let accept = reviewing
-                        && event.name == crate::dispatcher::UNPARKED
+                        && event.name == crate::values::constants::UNPARKED
                         && event.payload["ruling"].is_null();
-                    if event.name == "parked" || event.name == crate::dispatcher::UNPARKED {
+                    if event.name == "parked" || event.name == crate::values::constants::UNPARKED {
                         reviewing = review;
                     }
                     let replan = reviewing && event.name == "ticket.placed";
@@ -271,8 +274,8 @@ impl Store {
     /// the job's row and its latest `job.model_picked` record them.
     pub(crate) fn round_models(&self, since: Timestamp) -> Result<Vec<RoundModel>, StoreError> {
         let mut tickets = self.conn.prepare(
-            "SELECT DISTINCT ticket_id FROM events WHERE name = 'merge.done' AND at >= ?1
-             ORDER BY ticket_id",
+            "SELECT DISTINCT ticket_id FROM events INDEXED BY events_merged
+             WHERE name = 'merge.done' AND at >= ?1 ORDER BY ticket_id",
         )?;
         let merged: Vec<i64> = tickets
             .query_map(params![since.0], |row| row.get(0))?
@@ -320,7 +323,8 @@ impl Store {
     pub fn rounds_report(&self, since: Timestamp) -> Result<RoundsReport, StoreError> {
         let mut report = RoundsReport::default();
         let mut tickets = self.conn.prepare(
-            "SELECT DISTINCT ticket_id FROM events WHERE name = 'merge.done' AND at >= ?1",
+            "SELECT DISTINCT ticket_id FROM events INDEXED BY events_merged
+             WHERE name = 'merge.done' AND at >= ?1 ORDER BY ticket_id",
         )?;
         let mut fixes = self
             .conn

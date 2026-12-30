@@ -277,7 +277,10 @@ fn a_reply_under_the_summary_on_the_same_day_keeps_the_later_post_space_of_16() 
     for size in [PHONE, MAC] {
         let fake = served(standup(summarised(1), Some((11, false)), false));
         let rt = open(&fake, size);
-        assert!(has(&rt, "post-20"), "the reply under the summary is on the screen");
+        assert!(
+            has(&rt, "post-20"),
+            "the reply under the summary is on the screen"
+        );
         assert_eq!(header_space(&rt, &name, 20), 16.0, "{:?}", texts(&rt));
     }
 }
@@ -293,6 +296,22 @@ fn a_press_that_names_a_folded_post_unfolds_the_row_and_goes_to_it() {
         settle(&mut rt);
         assert!(in_view(&rt, "post-10"), "the folded post is on the screen");
         assert!(says(&rt, "A report to the others."));
+    }
+}
+
+#[test]
+fn named_long_standup_posts_open_whole() {
+    for (id, index, marker) in [(10, 1, "FOLDED END"), (11, 2, "SUMMARY END")] {
+        let mut posts = summarised(0);
+        posts[index]["text"] = format!("{}\n\n{marker}", "A long report.\n\n".repeat(180)).into();
+        let fake = served(standup(posts, Some((11, false)), false));
+        let mut rt = open(&fake, PHONE);
+        rt.update(move |st, _| open_at(st, KEPT.into(), ID, "Stand-up SU-1".into(), id));
+        until(&mut rt, move |st| {
+            shown(st).is_some_and(|t| t.lit.is_some_and(|(p, _)| p == id))
+        });
+        settle(&mut rt);
+        assert!(says(&rt, marker), "the named post is opened whole: {id}");
     }
 }
 

@@ -89,7 +89,7 @@ fn the_standup_keys_load_and_a_chair_that_is_not_a_configured_role_fails() {
     assert!(error.contains("standup_wait_minutes"), "{error}");
 }
 
-/// `[roles] sweep_minutes` and `sweep_max_members` sit beside the roles'
+/// `[roles] sweep_minutes`, `sweep_max_members` and `sweep_patient_minutes` sit beside the roles'
 /// tables, reach the store, and are off with no key; the example config
 /// ships 15 minutes (roles.md section 2a, t-2202).
 #[test]
@@ -108,6 +108,8 @@ fn the_sweep_keys_load_and_the_example_ships_fifteen_minutes() {
     let set = load("sweep_minutes = 15\nsweep_max_members = 4").unwrap();
     assert_eq!((set.sweep.minutes, set.sweep.max_members), (15, 4));
     assert_eq!(set.park_routing().sweep, set.sweep);
+    let patient = |roles: &str| load(roles).unwrap().sweep.patient_minutes;
+    assert_eq!((patient(""), patient("sweep_patient_minutes = 0")), (60, 0));
     assert_eq!(set.role_order, ["surveyor"]);
     assert_eq!(load("sweep_minutes = 0").unwrap().sweep.minutes, 0);
     for bad in [
@@ -115,6 +117,7 @@ fn the_sweep_keys_load_and_the_example_ships_fifteen_minutes() {
         "sweep_minutes = 1441",
         "sweep_minutes = \"15\"",
         "sweep_max_members = 0",
+        "sweep_patient_minutes = -1",
     ] {
         let error = load(bad).unwrap_err().to_string();
         assert!(error.contains(bad.split(' ').next().unwrap()), "{error}");
@@ -445,6 +448,7 @@ fn a_full_config_parses_and_relative_paths_follow_the_file() {
     assert_eq!(
         config.hosts["lane-host"],
         Host {
+            display_name: None,
             lanes: 2,
             builds: 1,
             jobs: None,
@@ -1576,6 +1580,18 @@ fn the_chief_is_one_role_and_one_that_never_activates() {
         .unwrap_err()
         .to_string();
     assert!(error.contains("needs activations = false"), "{error}");
+}
+
+/// t-3009: an hourly destination must be one the copies already go to.
+#[test]
+fn a_backup_push_hourly_entry_not_in_backup_push_is_refused() {
+    let text = testing::full("yard.db").replacen(
+        "backup_keep = 6\n",
+        "backup_keep = 6\nbackup_push = [\"one:yard\"]\nbackup_push_hourly = [\"two:yard\"]\n",
+        1,
+    );
+    let error = Config::parse(&text, Path::new("")).unwrap_err().to_string();
+    assert!(error.contains("two:yard"), "{error}");
 }
 
 /// t-1223: a `~` in a `backup_push` entry is never expanded, so a local push

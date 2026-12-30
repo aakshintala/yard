@@ -436,6 +436,14 @@ impl Git for RemoteGit {
         self.in_worktree(worktree, |worktree| GitCall::Tree { worktree, commit })
     }
 
+    fn saved_head(&self, worktree: &Worktree) -> Result<Option<CommitSha>, PortError> {
+        self.in_worktree(worktree, |worktree| GitCall::SavedHead { worktree })
+    }
+
+    fn main_head(&self, worktree: &Worktree) -> Result<Option<CommitSha>, PortError> {
+        self.in_worktree(worktree, |worktree| GitCall::MainHead { worktree })
+    }
+
     fn merge_base(
         &self,
         worktree: &Worktree,
@@ -694,6 +702,12 @@ impl Git for RemoteGit {
              not through {}'s worker",
             self.host
         )))
+    }
+
+    fn commit_on_base(&self, repo: &str, commit: &str) -> Result<bool, PortError> {
+        // Main is read in yardd's clone: after fetching it contains every
+        // commit on main, even when a worker's branch commit is absent here.
+        self.home.commit_on_base(repo, commit)
     }
 
     fn ahead_of_main(&self, worktree: &Worktree) -> Result<bool, PortError> {

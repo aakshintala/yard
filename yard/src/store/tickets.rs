@@ -13,10 +13,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::{EventRow, OWNER, Store, StoreError, parsed, text};
-use crate::config::Limits;
-use crate::ticket_state::pipeline::Pipeline;
-use crate::ticket_state::position::Shape;
-use crate::types::{IssueNumber, Priority, TicketId, Tier, Timestamp};
+use crate::values::ids::{IssueNumber, Priority, TicketId, Tier, Timestamp};
+use crate::values::limits::Limits;
+use crate::values::pipeline::Pipeline;
+use crate::values::position::Shape;
 
 mod close;
 mod external;
@@ -33,7 +33,7 @@ pub enum TicketState {
     Closed,
 }
 
-pub use crate::ticket_state::values::TicketKind;
+pub use crate::values::ticket::TicketKind;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Ticket {
@@ -47,7 +47,7 @@ pub struct Ticket {
     /// An internal ticket is never published to GitHub.
     pub(crate) internal: bool,
     /// The tier a role set. The effective tier also takes any raise the
-    /// conductor recorded; see [`crate::conductor::Facts`].
+    /// conductor recorded; see [`crate::values::position::Facts`].
     pub tier: Tier,
     pub(crate) created_at: Timestamp,
     /// Labels carried for the repo (move.md section 2), sorted. Yard gives
@@ -220,7 +220,7 @@ pub const TICKET_BODY_CHANGED: &str = "ticket.body_changed";
 /// another is dated one later. The import sets it from a `fixes_main_labels`
 /// label with `by` `import` and `why` `label <name>`.
 pub const TICKET_FIXES_MAIN: &str = "ticket.fixes_main";
-pub use crate::ticket_state::values::TICKET_MARKED;
+pub use crate::values::ticket::TICKET_MARKED;
 
 /// Appended by `yard ticket mark` for a `not-harness:` mark: `{by, not_harness,
 /// cleared}`, `not_harness` the harness name. It added or removed one of the
@@ -259,14 +259,22 @@ pub fn run_bar(ticket: &Ticket) -> Option<String> {
 pub fn mark_bar(ticket: &Ticket, host: &str, only_marked: bool, draining: bool) -> Option<String> {
     let id = ticket.id;
     match ticket.host_mark.as_deref() {
-        Some(marked) if marked != host => {
-            Some(format!("{id} is marked for host {marked}, not {host}"))
-        }
+        Some(marked) if marked != host => Some(format!(
+            "{id} is marked for host {marked}, not {host}",
+            marked = crate::values::host_names::shown_host(marked),
+            host = crate::values::host_names::shown_host(host)
+        )),
         _ if !only_marked => None,
         None if draining => None,
-        None => Some(format!("{host} takes only tickets marked host:{host}")),
+        None => Some(format!(
+            "{} takes only tickets marked host:{host}",
+            crate::values::host_names::shown_host(host)
+        )),
         Some(_) => ticket.outside.then(|| {
-            format!("{host} takes only marked tickets, and {id}'s text came from outside the team")
+            format!(
+                "{host} takes only marked tickets, and {id}'s text came from outside the team",
+                host = crate::values::host_names::shown_host(host)
+            )
         }),
     }
 }
@@ -640,7 +648,7 @@ impl Store {
         id: TicketId,
         edit: &TicketEdit<'_>,
     ) -> Result<(Ticket, EventRow), StoreError> {
-        let tx = self.transaction()?;
+        let tx = self.join()?;
         let before = self.ticket(id)?;
         if before.state == TicketState::Closed {
             return Err(StoreError::Closed(id));
@@ -686,7 +694,9 @@ impl Store {
             }),
         )?;
         let ticket = self.ticket(id)?;
-        tx.commit()?;
+        if let Some(tx) = tx {
+            tx.commit()?;
+        }
         Ok((ticket, row))
     }
 
@@ -1091,6 +1101,17 @@ impl Store {
         Ok(earlier > 0)
     }
 
+    /// Distinct labels used by tickets of one repo, in name order.
+    pub(crate) fn repo_ticket_labels(&self, repo: &str) -> Result<Vec<String>, StoreError> {
+        let mut statement = self
+            .conn
+            .prepare("SELECT label FROM repo_ticket_labels WHERE repo = ?1 ORDER BY label")?;
+        let labels = statement
+            .query_map([repo], |row| row.get(0))?
+            .collect::<Result<_, _>>()?;
+        Ok(labels)
+    }
+
     /// Every ticket, oldest first.
     pub fn list_tickets(&self) -> Result<Vec<Ticket>, StoreError> {
         let mut statement = self
@@ -1324,7 +1345,7 @@ impl From<&Ticket> for Shape {
             kind: ticket.kind,
             diagnose_first: ticket.diagnose_first,
             rounds_before: ticket.rounds_before,
-            labels: crate::ticket_state::pipeline::Labels::of(&ticket.labels),
+            labels: crate::values::pipeline::Labels::of(&ticket.labels),
             pipeline: Pipeline::default_pipeline(),
             limits: Limits::DEFAULT,
         }

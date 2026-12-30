@@ -11,7 +11,7 @@ use super::events::EventRow;
 use super::handoffs::Handoff;
 use super::parks::park_headline;
 use super::{Labels, Store, StoreError};
-use crate::types::{JobId, TicketId};
+use crate::values::ids::{JobId, TicketId};
 
 /// The most bytes a `blocked` or `question` form's `summary` holds.
 pub(crate) const SUMMARY_MAX_BYTES: usize = 80;
@@ -271,7 +271,7 @@ fn other_cause(
         // written stopped at today's default.
         let factor = row.payload["factor"]
             .as_u64()
-            .unwrap_or(crate::config::Limits::DEFAULT.spend_factor.into());
+            .unwrap_or(crate::values::limits::Limits::DEFAULT.spend_factor.into());
         let limit = median * factor as f64;
         return Some((
             format!("reached its spending limit of ${limit:.2}"),
@@ -281,7 +281,7 @@ fn other_cause(
             ),
         ));
     }
-    if seen.contains(crate::conductor::rounds::PAST_MAX_ROUND) {
+    if seen.contains(crate::values::rounds::PAST_MAX_ROUND) {
         // Past the limit's max_round no unpark admits another round
         // (parks.md, "Lift a brake").
         return Some((
@@ -298,7 +298,7 @@ fn other_cause(
             .and_then(|rest| rest.split_whitespace().next())
             .and_then(|n| n.parse::<u32>().ok())
             .filter(|_| reason == "no_progress")
-            .unwrap_or(crate::conductor::rounds::STOP_AT);
+            .unwrap_or(crate::values::rounds::STOP_AT);
         return Some((format!("{n} rounds without progress"), seen.to_string()));
     }
     if reason == "head_moved" {

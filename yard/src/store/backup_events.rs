@@ -9,7 +9,7 @@ use rusqlite::params;
 use serde_json::json;
 
 use super::{Store, StoreError};
-use crate::types::Timestamp;
+use crate::values::ids::Timestamp;
 
 /// One destination's push of one copy.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -23,6 +23,8 @@ pub struct BackupPushed {
     pub(crate) error: Option<String>,
     /// When the push started.
     pub(crate) at: Timestamp,
+    /// Whether this was the copy to `hourly/`, not the daily one.
+    pub(crate) hourly: bool,
 }
 
 impl Store {
@@ -33,6 +35,7 @@ impl Store {
             "file": pushed.file,
             "ok": pushed.ok,
             "error": pushed.error,
+            "hourly": pushed.hourly,
         });
         self.conn.execute(
             "INSERT INTO backup_events (name, payload, at) VALUES ('backup_pushed', ?1, ?2)",
@@ -45,7 +48,8 @@ impl Store {
     pub fn backup_pushes(&self, destinations: &[String]) -> Result<Vec<BackupPushed>, StoreError> {
         let mut statement = self.conn.prepare(
             "SELECT json_extract(payload, '$.destination'), json_extract(payload, '$.file'),
-                    json_extract(payload, '$.ok'), json_extract(payload, '$.error'), at
+                    json_extract(payload, '$.ok'), json_extract(payload, '$.error'), at,
+                    json_extract(payload, '$.hourly')
                FROM backup_events WHERE name = 'backup_pushed' ORDER BY seq",
         )?;
         let rows = statement.query_map([], |row| {
@@ -55,6 +59,7 @@ impl Store {
                 ok: row.get::<_, i64>(2)? != 0,
                 error: row.get(3)?,
                 at: Timestamp(row.get(4)?),
+                hourly: row.get::<_, Option<i64>>(5)? == Some(1),
             })
         })?;
         let mut pushes = Vec::new();
@@ -81,6 +86,7 @@ mod tests {
             ok,
             error: (!ok).then(|| "refused".to_string()),
             at: Timestamp(at),
+            hourly: false,
         };
         for row in [
             pushed("a", true, 1),

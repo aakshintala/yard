@@ -17,7 +17,7 @@ use super::posts::{
 };
 use super::role_names::is_marked;
 use super::{Labels, Store, StoreError};
-use crate::types::{TicketId, Timestamp};
+use crate::values::ids::{TicketId, Timestamp};
 
 /// The most bytes a post's text and detail hold together: what a post sent
 /// through the console may hold.
@@ -880,7 +880,7 @@ pub fn host_card(
     }
     Card {
         first: first_line(&[
-            fill(cap(host)),
+            fill(cap(&crate::values::host_names::shown_host(host))),
             words(" has been unreachable since "),
             words(when),
         ]),
@@ -926,7 +926,10 @@ pub(crate) fn host_legacy_prefix(host: &str, review: bool) -> String {
 pub(crate) fn host_back(host: &str, review: bool) -> String {
     match review {
         true => "The review worker is connected again".to_string(),
-        false => format!("{} is reachable again", cap(host)),
+        false => format!(
+            "{} is reachable again",
+            cap(&crate::values::host_names::shown_host(host))
+        ),
     }
 }
 

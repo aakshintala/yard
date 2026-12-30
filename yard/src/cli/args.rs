@@ -1095,8 +1095,7 @@ pub enum TokenCommand {
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WorkCommand {
-    /// Open a channel, with or without a keeper. Any role or the owner
-    /// opens one.
+    /// Open a channel. Any role or the owner opens one.
     Open {
         /// Its name, in one line of at most 140 bytes.
         #[arg(long)]
@@ -1107,19 +1106,13 @@ pub enum WorkCommand {
         /// What belongs in it, in one line of at most 140 bytes.
         #[arg(long)]
         scope: String,
-        /// The channel's keeper: the role that looks after its keyed
-        /// threads and moves one out when it stops being routine. A channel
-        /// with a keeper stays current when quiet.
-        #[arg(long)]
-        keeper: Option<String>,
         /// The role opening it. Checked against the caller's token: it must be the caller's own name.
         /// Default: the caller.
         #[arg(long)]
         by: Option<String>,
     },
-    /// Change a channel's name, purpose or keeper; its slug never changes.
-    /// The owner changes any channel. A role changes the name and purpose
-    /// of one it opened or keeps (console-api.md, Channels).
+    /// Change a channel's name or purpose; its slug never changes.
+    /// The owner changes any channel. A role changes one it opened.
     Edit {
         /// The channel's slug.
         slug: String,
@@ -1129,19 +1122,12 @@ pub enum WorkCommand {
         /// What belongs in it, in one line of at most 140 bytes.
         #[arg(long)]
         scope: Option<String>,
-        /// Its new keeper, a configured role. By the owner.
-        #[arg(long, conflicts_with = "no_keeper")]
-        keeper: Option<String>,
-        /// Remove its keeper. By the owner.
-        #[arg(long)]
-        no_keeper: bool,
         /// The caller, which yardd reads from its token: no option.
         #[arg(skip)]
         #[serde(default)]
         by: Option<String>,
     },
-    /// List every channel without a keeper, then every one with: slug,
-    /// `current` or `finished`, open threads, keeper or `-`, and name.
+    /// List every channel: slug, current, open threads and name.
     List,
     /// Hide a channel: it leaves the console's Channels list and every
     /// count, and stays readable. By the owner (console-api.md, Amendment
@@ -1381,8 +1367,7 @@ pub enum TopicCommand {
         before: Option<i64>,
     },
     /// Set the channel of the topic a post is in, and write an event in it
-    /// naming who placed it. The triage role places any thread; any role
-    /// places one out of a channel with a keeper.
+    /// naming who placed it. The triage role and the owner place threads.
     Place {
         /// The topic's root, or any post in it.
         #[arg(value_parser = super::lessons::parse_post)]
@@ -1457,9 +1442,11 @@ pub enum TopicCommand {
     /// add: your activation then ends settled with no post. Runs from an
     /// activation's token. Refused on a post the owner addressed to you by
     /// name, or wrote in a Direct thread with you: those need a reply. Writes no
-    /// post; `yard activation list` shows the pass and its reason.
+    /// post; `yard activation list` shows the pass and its reason. In a shared
+    /// sweep, pass an open role-post member with no answer to add; this handles
+    /// only that member and does not end the run.
     Pass {
-        /// The post: your activation's subject post, or a post in its topic, `P-<n>` or `<n>`.
+        /// The subject post, a post in its topic, or an open role post in its sweep, `P-<n>` or `<n>`.
         #[arg(value_parser = super::lessons::parse_post)]
         post: i64,
         /// Why you have nothing to add, in one line.

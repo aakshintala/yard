@@ -5,7 +5,7 @@ use super::*;
 /// temporary merge, before its result was collected.
 #[test]
 fn a_temporary_merge_check_is_collected_without_remerging_unless_the_base_moved() {
-    for moved in [false, true] {
+    for (moved, reset) in [(false, false), (true, false), (false, true), (true, true)] {
         let world = World::new();
         let blocker = world.ticket(TicketKind::Task, &[]);
         let ticket = world.ticket(TicketKind::Task, &[]);
@@ -60,6 +60,12 @@ fn a_temporary_merge_check_is_collected_without_remerging_unless_the_base_moved(
             sha("temporary-merge")
         );
         assert_eq!(merge_checks(&world).len(), 1);
+        // Model interruption after the successful check reset the worktree,
+        // before its deferred end was committed.
+        if reset {
+            world.git.reset(&worktree, &sha(&pushed)).unwrap();
+            world.git.track_changes();
+        }
 
         let base = if moved { "base-after" } else { "base-before" };
         world.code_host.queue_base_heads(&[base, base]);
@@ -302,6 +308,7 @@ fn a_merge_check_waiting_for_a_build_slot_yields_to_another_host() {
             spend_factor: yard::config::Limits::DEFAULT.spend_factor,
             host_check: host_check.then_some(("platform", "check-host")),
             paused: &|| None,
+            remote: None,
         };
         checkout(&world, first);
         let host_git = FakeGit::new();

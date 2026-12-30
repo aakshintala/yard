@@ -4,7 +4,7 @@
 use super::super::get::Route;
 use super::*;
 use crate::ports::job_runner::{JobKind, JobState};
-use crate::store::testing::{count_operation, execute, ticket};
+use crate::store::testing::{Taken, count_operation, execute, ticket};
 use crate::store::{NewPost, NewWork, PostKind};
 use crate::testing::history_cost::{Axis, EXCEPTIONS, compare};
 
@@ -39,7 +39,7 @@ fn system_cost_ignores_closed_ticket_history() {
         big_steps * 5 <= steps.max(1) * 6,
         "system SQL steps: {steps}k versus {big_steps}k"
     );
-    for field in ["merging", "stuck", "waiting"] {
+    for field in ["merging", "phases", "stopped", "stuck", "waiting"] {
         assert_eq!(small[field], big[field], "system {field}");
     }
 }
@@ -71,6 +71,8 @@ struct Fixture {
     session: i64,
     topic: i64,
     file: i64,
+    /// The body of the last request measured.
+    answer: Vec<u8>,
 }
 
 impl Fixture {
@@ -217,6 +219,7 @@ impl Fixture {
             session,
             topic,
             file,
+            answer: Vec::new(),
         }
     }
 
@@ -267,7 +270,7 @@ impl Fixture {
         }
     }
 
-    fn measure(&mut self, route: Route, query: Option<&str>) -> crate::store::testing::Taken {
+    fn measure(&mut self, route: Route, query: Option<&str>) -> Taken {
         let target = query
             .map(str::to_string)
             .unwrap_or_else(|| self.target(route));
@@ -317,6 +320,7 @@ impl Fixture {
             };
             assert_eq!(value["results"].as_array().unwrap().len(), expected);
         }
+        self.answer = answer.body;
         taken
     }
 }
@@ -346,6 +350,94 @@ pub(in crate::service::console) fn operations() -> Vec<&'static str> {
         .map(|r| r.name())
         .chain(QUERIES.iter().map(|(_, q)| *q))
         .collect()
+}
+
+/// The week's `filed`, over its days.
+fn filed(answer: &[u8]) -> u64 {
+    let value: Value = serde_json::from_slice(answer).unwrap();
+    let days = value["days"].as_array().unwrap();
+    days.iter().map(|day| day["filed"].as_u64().unwrap()).sum()
+}
+
+/// Reports at 1x and 10x closed tickets, all filed before the range (their
+/// events stay in it), so the tickets it counts are the same (D-2615-3).
+fn reports_filed_before_the_range() -> (Taken, Taken) {
+    let measure = |name: &str, closed: usize| {
+        let mut fixture = Fixture::new(name, History { closed, ..SMALL });
+        execute(
+            &fixture.world.store,
+            "UPDATE tickets SET created_at = created_at - ?1 WHERE title LIKE 'quiet closed %'",
+            [30 * 86_400_000_i64],
+        );
+        let taken = fixture.measure(Route::Reports, None);
+        (taken, filed(&fixture.answer))
+    };
+    let (base, filed_base) = measure("reports-before-small", SMALL.closed);
+    let (big, filed_big) = measure("reports-before-large", SMALL.closed * 10);
+    assert_eq!(filed_base, filed_big, "filed");
+    (base, big)
+}
+
+#[test]
+fn reports_cost_ignores_closed_ticket_history_without_exception() {
+    let (base, big) = reports_filed_before_the_range();
+    compare(&[], "/api/reports", Axis::ClosedTickets, &base, &big)
+        .unwrap_or_else(|why| panic!("{why}\n1x: {base:?}\n10x: {big:?}"));
+}
+
+#[test]
+fn reports_cost_grows_by_a_few_steps_for_each_ticket_it_counts_as_filed() {
+    let mut small = Fixture::new("reports-filed-small", SMALL);
+    let history = History {
+        closed: SMALL.closed * 10,
+        ..SMALL
+    };
+    let mut large = Fixture::new("reports-filed-large", history);
+    let base = small.measure(Route::Reports, None);
+    let big = large.measure(Route::Reports, None);
+    let added = (history.closed - SMALL.closed) as u64;
+    assert_eq!(filed(&large.answer), filed(&small.answer) + added);
+    assert_eq!(big.selects, base.selects, "1x: {base:?}\n10x: {big:?}");
+    assert!(
+        big.steps <= base.steps + 8 * added as usize,
+        "1x: {base:?}\n10x: {big:?}"
+    );
+}
+
+#[test]
+fn ticket_2616_reads_ignore_unrelated_history() {
+    let mut small = Fixture::new("t2616-small", SMALL);
+    let mut closed = Fixture::new(
+        "t2616-closed",
+        History {
+            closed: SMALL.closed * 10,
+            ..SMALL
+        },
+    );
+    let mut jobs = Fixture::new(
+        "t2616-jobs",
+        History {
+            jobs: SMALL.jobs * 10,
+            ..SMALL
+        },
+    );
+    let mut failures = Vec::new();
+    for (route, axis) in [
+        (Route::System, Axis::ClosedTickets),
+        (Route::Topic, Axis::ClosedTickets),
+        (Route::Status, Axis::EndedJobs),
+    ] {
+        let a = small.measure(route, None);
+        let b = if route == Route::Status {
+            jobs.measure(route, None)
+        } else {
+            closed.measure(route, None)
+        };
+        if let Err(why) = compare(&[], route.name(), axis, &a, &b) {
+            failures.push(format!("{why}\n1x: {a:?}\n10x: {b:?}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
 }
 
 #[test]
@@ -413,8 +505,17 @@ fn every_get_is_bounded_on_every_history_axis() {
         }
         let mut large = Fixture::new(&format!("get-cost-{axis:?}"), history);
         for ((route, name, query), small) in cases.iter().zip(&base) {
-            let big = large.measure(*route, *query);
-            if let Err(why) = compare(EXCEPTIONS, name, axis, small, &big) {
+            let reports = (*route == Route::Reports && matches!(axis, Axis::ClosedTickets))
+                .then(reports_filed_before_the_range);
+            let own;
+            let (small, big) = match &reports {
+                Some((small, big)) => (small, big),
+                None => {
+                    own = large.measure(*route, *query);
+                    (small, &own)
+                }
+            };
+            if let Err(why) = compare(EXCEPTIONS, name, axis, small, big) {
                 failures.push(format!("{why}\n1x: {small:?}\n10x: {big:?}"));
             }
         }

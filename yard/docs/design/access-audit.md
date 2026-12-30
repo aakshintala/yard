@@ -572,7 +572,7 @@ or fixture settles them; admission evidence alone is insufficient.
 | pause/resume | **Shown** global setter protection and owner pause restriction (`yard/src/service/server/commands.rs:250`). Repo pause overwrite is explicitly allowed in `yard/docs/contracts.md:179`, not evidence of bypassing the global rule. | Owner-supplied live setter evidence only if diagnosing an actual refusal. |
 | B edits/withdraw | **Shown** own sender, revision and protected-post checks (`yard/src/store/posts/edits.rs:43`); withdrawal requires own waiting root question to owner (`yard/src/store/posts/topics.rs:966`). | **Suspected** owner-token qualifying question reachability, finding F6. |
 | B other board actions | **Shown** shared role/lane board admission and caller attribution (`yard/src/cli.rs:2082`, authz:784). | **Suspected** end-to-end read/resolve/react topic restrictions until each board store operation is traced; compare `yard/docs/contracts.md:309` and console-api board rules. No private-thread isolation beyond the read guards is inferred. |
-| W channel/topic/shelf | **Shown** channel write denial to jobs/workers and role admission (authz:1161, authz:751, authz:657). | **Suspected** exact opener/keeper, triage-role, placement and shelf ownership enforcement; finish store-level trace with channel and topic fixtures before treating A as completion. |
+| W channel/topic/shelf | **Shown** channel write denial to jobs/workers and role admission (authz:1161, authz:751, authz:657). | **Suspected** exact opener, triage-role, placement and shelf ownership enforcement; finish store-level trace with channel and topic fixtures before treating A as completion. |
 | F files | **Shown** removed/unattached/expired uploads filtered at read (`yard/src/store/files.rs:843`); role removal limited to own post/upload (`yard/src/store/files.rs:896`); client file get writes locally (`yard/src/cli.rs:1073`). | **Suspected** full begin/chunk/end ownership and cleanup race behavior until `yard/src/store/files.rs:1007` onward is traced; no claim that chunk ids are public. |
 | M memory | **Shown** commitments/lessons require matching role or fact lookup; failed facts refuse (authz:199, authz:805, authz:821). | No live memory rows read. |
 | E entries | **Shown** scope parse and may_write_entry admission (authz:672); scoped entry handler uses configured repo role (`yard/src/cli/entry.rs:128`). | **Suspected** full version-history/write behavior until `yard/src/store/entries.rs:168` onward is traced; not claimed as a newly found gap. |
@@ -821,8 +821,8 @@ merely because owner admission was read. `wr:110` inventories the write paths;
 |---|---|---|---|
 | POST `/api/topics` | S | R each | wr:770; open_write, role/channel validation |
 | POST `/api/app-reports` | S | R each | wr:771; app_report_write, yardd attribution, configured reports channel |
-| POST `/api/works` | S/K | R each | pk:388; K if keeper string, wr:772 |
-| POST `/api/works/{slug}` | S/K | R each | pk:384; K if keeper field present, wr:816 |
+| POST `/api/works` | S | R each | Session write; legacy keeper ignored |
+| POST `/api/works/{slug}` | S | R each | Session write; legacy keeper ignored |
 | POST `/api/works/{slug}/hidden` | S | R each | wr:815; hidden_write as owner |
 | POST `/api/topics/{id}/place` | S | R each | wr:773; place_write as owner |
 | POST `/api/topics/{id}/subscribe` | S | R each | wr:834; owner subscription |

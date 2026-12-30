@@ -3,6 +3,7 @@
   "hosts": [
     {
       "name": "box",
+      "display_name": "box",
       "lanes": 4,
       "lanes_busy": 2,
       "lanes_held_parked": 0,
@@ -49,6 +50,7 @@
     },
     {
       "name": "mac",
+      "display_name": "mac",
       "lanes": 0,
       "lanes_busy": 0,
       "lanes_held_parked": 0,
@@ -91,6 +93,15 @@
     "now": 0,
     "waiting": 0
   },
+  "phases": [
+    { "phase": "lane", "tickets": 0, "waiting": 0, "median_ms": null, "longest_ms": null },
+    { "phase": "writing", "tickets": 2, "waiting": 0, "median_ms": null, "longest_ms": null },
+    { "phase": "review", "tickets": 0, "waiting": 0, "median_ms": null, "longest_ms": null },
+    { "phase": "checks", "tickets": 0, "waiting": 0, "median_ms": null, "longest_ms": null },
+    { "phase": "github", "tickets": 0, "waiting": 0, "median_ms": null, "longest_ms": null },
+    { "phase": "merge", "tickets": 0, "waiting": 0, "median_ms": null, "longest_ms": null }
+  ],
+  "stopped": 0,
   "stuck": 0,
   "waiting": [],
   "mains": [

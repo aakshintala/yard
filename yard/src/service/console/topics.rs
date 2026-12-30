@@ -729,7 +729,7 @@ pub(crate) fn one(store: &Store, roles: &[&str], id: i64) -> Result<Option<Value
         .filter(|post| !post.turn)
         .map(|post| {
             let on = files.get(&post.id).map_or(&[][..], Vec::as_slice);
-            let mut value = post_json(post, &answers, &topic, &pickups, on, &quotes);
+            let mut value = post_json(store, post, &answers, &topic, &pickups, on, &quotes)?;
             if thread.hides(post) {
                 value["text"] = json!("");
                 value["headline"] = json!(thread.line_of(post));
@@ -766,7 +766,10 @@ pub(crate) fn one(store: &Store, roles: &[&str], id: i64) -> Result<Option<Value
         .map(|root| pointer(store, root))
         .collect::<Result<Vec<_>, _>>()?;
     let mut ready = super::tickets::ReadyList::default();
+    let goes_to = store.reply_goes_to(&topic.root)?;
     let fields = json!({
+        // Whom a reply with no tag and no quote goes to (roles.md section 3).
+        "reply_goes_to": {"lead": goes_to.lead, "waiting": goes_to.waiting},
         // The number of its newest mark, for the view's `/seen`; 0 unmarked.
         "mark": thread.marks.values().max().copied().unwrap_or(0),
         "question": question_of(&topic.root).as_ref().map(question_json),

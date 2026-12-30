@@ -187,6 +187,7 @@ pub(super) fn needs_confirmed(command: &Command) -> bool {
         | Command::Adopt(_)
         | Command::Answer(_)
         | Command::Settle(_)
+        | Command::Outside { .. }
         | Command::Post(_)
         | Command::Edit(_)
         | Command::Resolve(_)
@@ -196,7 +197,8 @@ pub(super) fn needs_confirmed(command: &Command) -> bool {
         | Command::Caps(_)
         | Command::Set(_)
         | Command::Miss(_)
-        | Command::GhToken(_) => false,
+        | Command::GhToken(_)
+        | Command::Gh(_) => false,
         Command::Find(args) => args.only_reads(),
         Command::Decision { command } => match command {
             DecisionCommand::Record { .. }

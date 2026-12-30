@@ -11,8 +11,8 @@ use serde::Serialize;
 use serde_json::Value;
 
 use super::{Store, StoreError, TicketState, text};
-use crate::ports::job_runner::JobKind;
-use crate::types::{TicketId, Timestamp};
+use crate::values::ids::{TicketId, Timestamp};
+use crate::values::runner::JobKind;
 
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 
@@ -128,17 +128,32 @@ impl Store {
     /// is made with the first batch.
     pub fn log_append(&self, job: &str, from: u64, events: &[Value]) -> Result<u64, StoreError> {
         let tx = self.transaction()?;
-        let first_at = events
+        let first_at = match events
             .first()
             .and_then(|e| e.get("at"))
             .and_then(Value::as_i64)
-            .unwrap_or(self.now().0);
+        {
+            Some(at) => at,
+            None => self.conn.query_row(
+                "SELECT COALESCE(
+                    (SELECT started_at FROM jobs WHERE key = ?1),
+                    (SELECT started_at FROM activations WHERE key = ?1), ?2)",
+                params![job, self.now().0],
+                |row| row.get(0),
+            )?,
+        };
         let run = match self.session_run(job)? {
             Some(run) => run,
             None => self.new_session_run(job, Timestamp(first_at))?,
         };
         let expected = u64::try_from(run.events).unwrap_or(0);
-        if from != expected || events.is_empty() {
+        if from != expected {
+            return Ok(expected);
+        }
+        if events.is_empty() {
+            // Empty ended sessions are still runs a caller must be able to
+            // list. Persist the row made above even without an event.
+            tx.commit()?;
             return Ok(expected);
         }
         let mut removed = 0;
@@ -220,8 +235,8 @@ impl Store {
     /// The run row for `job`, from what the store knows of the job: its
     /// `jobs` row and ticket, or its activation.
     fn new_session_run(&self, job: &str, started_at: Timestamp) -> Result<SessionRun, StoreError> {
-        let kind = crate::worker::key_kind(job);
-        let ticket = crate::worker::key_ticket(job)
+        let kind = crate::values::job_key::key_kind(job);
+        let ticket = crate::values::job_key::key_ticket(job)
             .and_then(|t| t.trim_start_matches("t-").parse::<i64>().ok())
             .filter(|t| *t > 0);
         type JobRow = (
@@ -372,8 +387,8 @@ impl Store {
     /// Whether the job keyed `job` is of a closed ticket, merged or not. A
     /// parked ticket is open, and a key that names no ticket is not closed.
     pub(crate) fn job_ticket_closed(&self, job: &str) -> Result<bool, StoreError> {
-        let id =
-            crate::worker::key_ticket(job).and_then(|t| t.strip_prefix("t-")?.parse::<i64>().ok());
+        let id = crate::values::job_key::key_ticket(job)
+            .and_then(|t| t.strip_prefix("t-")?.parse::<i64>().ok());
         let Some(id) = id else {
             return Ok(false);
         };
@@ -446,12 +461,13 @@ impl Store {
     /// ticket closed: its last event, since a close records one and nothing
     /// follows it. Returns how many runs lost their events.
     ///
-    /// [`KEEP_AFTER_CLOSE_DAYS`]: crate::session_log::KEEP_AFTER_CLOSE_DAYS
+    /// [`KEEP_AFTER_CLOSE_DAYS`]: crate::values::constants::KEEP_AFTER_CLOSE_DAYS
     pub(crate) fn prune_session_log(&self, keep_days: u64) -> Result<usize, StoreError> {
         let now = self.now().0;
         let days = |n: u64| i64::try_from(n).unwrap_or(i64::MAX / DAY_MS) * DAY_MS;
         let before = now.saturating_sub(days(keep_days));
-        let closed_before = now.saturating_sub(days(crate::session_log::KEEP_AFTER_CLOSE_DAYS));
+        let closed_before =
+            now.saturating_sub(days(crate::values::constants::KEEP_AFTER_CLOSE_DAYS));
         // Read first with no write lock: most passes find nothing to delete.
         if self.prunable_runs(before, closed_before)?.is_empty() {
             return Ok(0);

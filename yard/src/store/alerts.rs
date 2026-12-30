@@ -23,7 +23,7 @@ use super::cards::{Card, POST_MAX_BYTES, cap, duration_words};
 use super::commitments::YARDD;
 use super::posts::{OWNER, Post, PostKind};
 use super::{Labels, Store, StoreError};
-use crate::types::TicketId;
+use crate::values::ids::TicketId;
 
 /// How long after a `yard wait` returns its name still counts as connected
 /// (parks.md section 4).
@@ -65,7 +65,10 @@ impl AlertKind {
 
     /// The roles `[alerts]` sends it to: the first takes it, the rest get
     /// a copy.
-    pub(crate) fn roles(self, alerts: &crate::config::Alerts) -> &crate::config::RoleList {
+    pub(crate) fn roles(
+        self,
+        alerts: &crate::values::routing::Alerts,
+    ) -> &crate::values::authority::RoleList {
         match self {
             AlertKind::Host => &alerts.host,
             AlertKind::GithubRepo => &alerts.github_repo,
@@ -161,8 +164,19 @@ impl Store {
     /// what the card is about or cannot be reached. Nothing when an alert
     /// for the same cause is open. Returns the post written.
     pub(crate) fn raise_alert(&self, raise: Raise) -> Result<Option<Post>, StoreError> {
+        let host = self.role_default_host(raise.subject.as_deref().unwrap_or(""))?;
+        self.raise_alert_on(raise, &host)
+    }
+
+    /// An activation failure uses its immutable execution host, not a role's
+    /// default which may have changed since it was queued.
+    pub(crate) fn raise_alert_on(
+        &self,
+        raise: Raise,
+        host: &str,
+    ) -> Result<Option<Post>, StoreError> {
         self.joined(|| {
-            if raise.kind == AlertKind::ActivationFailed && self.activations_held()? {
+            if raise.kind == AlertKind::ActivationFailed && self.activations_held_on(host)? {
                 return Ok(None);
             }
             if self.open_alert(&raise.key)?.is_some() {
@@ -234,7 +248,11 @@ impl Store {
     /// role gets no copy. A stale park goes to its taker's backup, with no
     /// copy. With no backup the taker stays the role itself, so the owner
     /// has it at once.
-    fn alert_taker(&self, raise: &Raise, roles: &crate::config::RoleList) -> (String, Vec<String>) {
+    fn alert_taker(
+        &self,
+        raise: &Raise,
+        roles: &crate::values::authority::RoleList,
+    ) -> (String, Vec<String>) {
         let first = roles.first();
         if let (AlertKind::StalePark, Some(taker)) = (raise.kind, raise.subject.as_deref()) {
             let backup = self.backup_of(taker).unwrap_or_else(|| taker.to_string());
@@ -370,7 +388,7 @@ impl Store {
     /// closing the failed alert is not a restart). A role
     /// with no cap may not be started by `yardd`.
     pub(crate) fn can_start(&self, role: &str) -> Result<bool, StoreError> {
-        if !self.runner_up.get() || self.activations_held()? {
+        if !self.runner_up.get() || self.activations_held_on(&self.role_default_host(role)?)? {
             return Ok(false);
         }
         let prefix = super::activations::failed_prefix(role);

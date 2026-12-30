@@ -96,6 +96,18 @@ pub fn pass(
             ..
         })
     );
+    let build_slot_wait = matches!(
+        &result,
+        Ok(Report {
+            outcome: Outcome::Wait {
+                on: Wait::BuildSlot(_)
+                    | Wait::Held(_, crate::ports::HeldBy::BuildSlot { .. })
+                    | Wait::HostCheck { .. },
+                ..
+            },
+            ..
+        })
+    );
     let on = shared.lock().on_host.get(&id).cloned();
     if let Err(error) = record_wait(config, shared, clock, id, &result, on.as_deref()) {
         eprintln!("yardd: recording why {id} waits: {error}");
@@ -126,6 +138,13 @@ pub fn pass(
         Some(after) => state.not_before.insert(id, now + after),
         None => state.not_before.remove(&id),
     };
+    if !never_ran {
+        if build_slot_wait {
+            state.build_slot_waits.insert(id);
+        } else {
+            state.build_slot_waits.remove(&id);
+        }
+    }
     let failed = match &result {
         // Another pass over the ticket is at work, or the claim went (a
         // close request drops it): neither is this pass failing.
@@ -140,6 +159,7 @@ pub fn pass(
     // before the park is in the record.
     let Some(error) = failed else {
         state.running.remove(&id);
+        shared.wake.retry_slots(&mut state);
         return result;
     };
     drop(state);
@@ -203,6 +223,7 @@ pub(super) fn unread_failed(
     let stored = stored_errors(config, clock, id).ok();
     let again = clock.monotonic() + Duration::from_secs(config.service.wait_secs);
     let mut state = shared.lock();
+    state.build_slot_waits.remove(&id);
     state.not_before.insert(id, again);
     let Some(text) = count_error(&mut state, config, id, stored, &error.to_string()) else {
         return;
@@ -412,7 +433,12 @@ fn merge_wait_stands(store: &Store, config: &Config, open: &OpenWait) -> Result<
                 .repos
                 .get(&repo)
                 .map_or(240, |repo| repo.overlap_wait_minutes);
-            overlap_stands(store, id, Duration::from_secs(minutes.saturating_mul(60)))?
+            overlap_stands(
+                store,
+                config,
+                id,
+                Duration::from_secs(minutes.saturating_mul(60)),
+            )?
         }
         _ => store.merge_hold(id)?.is_some(),
     })
@@ -517,7 +543,7 @@ fn record_wait(
         Ok(Report {
             outcome:
                 Outcome::Wait {
-                    on: Wait::PassRunning | Wait::Lane,
+                    on: Wait::PassRunning | Wait::Lane | Wait::Moving,
                     ..
                 }
                 | Outcome::Park(_),
@@ -688,6 +714,7 @@ impl Drop for Unwind<'_> {
         let again = self.clock.monotonic() + self.wait;
         let mut state = self.shared.lock();
         state.running.remove(&self.id);
+        state.build_slot_waits.remove(&self.id);
         state.not_before.insert(self.id, again);
     }
 }

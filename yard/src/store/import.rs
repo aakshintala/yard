@@ -9,7 +9,7 @@ use serde_json::json;
 use super::decisions::DecisionKind;
 use super::tickets::{Hold, Moved, NewTicket, PRIORITY_WHY_MAX, Ticket, TicketKind};
 use super::{Store, StoreError};
-use crate::types::{IssueNumber, Priority, TicketId, Tier, Timestamp};
+use crate::values::ids::{IssueNumber, Priority, TicketId, Tier, Timestamp};
 
 /// The body of a gate ticket the import makes.
 pub(crate) const GATE_BODY: &str =

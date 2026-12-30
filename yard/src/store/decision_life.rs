@@ -10,7 +10,7 @@ use serde::Serialize;
 use serde_json::json;
 
 use super::{Decision, DecisionKind, NewPost, PostKind, Store, StoreError, YARDD};
-use crate::types::{TicketId, Timestamp};
+use crate::values::ids::{TicketId, Timestamp};
 
 /// The event `yard decision use <id> --did <text>` appends on an owner answer
 /// recorded in session that holds (identities.md section 4a): `{by, decision,
@@ -537,7 +537,7 @@ impl Store {
         let later = self.select_decisions(
             "WHERE kind = 'owner_session' AND retracted_at IS NULL
                AND (said_at > ?3 OR (?4 AND said_at = ?3))
-               AND ((?1 IS NOT NULL AND ticket_id = ?1) OR (?2 IS NOT NULL AND topic = ?2))",
+               AND (ticket_id = ?1 OR topic = ?2)",
             params![ticket, topic, at.0, inclusive],
         )?;
         for decision in later {
@@ -551,13 +551,19 @@ impl Store {
     /// Whether a record approves an action on `subject` that needs the
     /// keep-list `item`: it holds, is confirmed, names `item`, and is on
     /// `subject`. A recorder-only record approves nothing: a consumer is
-    /// not its recorder. Every consumer asks here; none reads a record's
-    /// words.
+    /// not its recorder. Outside draft topics instead require the owner's
+    /// exact Post it option; session records cannot approve them. Every consumer
+    /// asks here; none reads a record's words.
     pub(crate) fn approves(
         &self,
         subject: AnswerSubject,
         item: KeepItem,
     ) -> Result<bool, StoreError> {
+        if let AnswerSubject::Topic(root) = subject
+            && super::outside::outside_question(&self.post(root)?.body)
+        {
+            return Ok(item == KeepItem::Credentials && self.outside_approved(root)?);
+        }
         let (clause, value) = match subject {
             AnswerSubject::Ticket(ticket) => ("ticket_id = ?1", ticket.0),
             AnswerSubject::Topic(root) => ("topic = ?1", root),

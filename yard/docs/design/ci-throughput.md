@@ -99,7 +99,7 @@ In a repo with `ci_verdict` set, yardd posts `yard/ci` on every open PR against 
 
 ### Prerequisites
 
-The verdict is not turned on until both workflows run their tests with nextest, upload a JUnit report and the binary list from every test job whether it passed or failed.
+The verdict is not turned on until both workflows run their tests with nextest, upload a JUnit report and the binary list from every test job whether it passed or failed. Yard's CI nextest profiles terminate a test after five 60-second slow periods and record it as a JUnit failure; the other tests continue (repos.md).
 
 What each test job uploads, and how yardd finds it (D-858-1):
 
@@ -160,7 +160,7 @@ questions → diagnose (bugs) → build → check → review → publish → wai
 
 A repo may instead list `check` and its `review` nodes as the members of one `group` node (pipeline.md section 1, "Groups"; t-1736). All its reviews then run before the author is sent back, once, with every finding. The members still run one after another, and the built-in pipeline has no group.
 
-The reviewer reads a head nobody has pushed to a branch from its wip ref (D-859-2). The job that made the head (build, fix or fix-CI) has saved it to `refs/yard/wip/<branch>`, as every job does (parks.md section 3), and the review order names that ref. The review worker fetches it, and reviews only when the fetched commit is the head yardd recorded for the job; a ref at any other commit, or none, fails the job as a host error, not a finding, and the sha is not fetched in its place (D-859-9). The order says whether a push already carried the head to its branch: only a head already pushed is fetched by its sha. `publish` then pushes the same commit to `refs/heads/<branch>` and opens the PR. A push to a ref outside `refs/heads` and `refs/tags` starts no workflow, so CI still runs once, on the reviewed head.
+The reviewer reads a head nobody has pushed to a branch from its wip ref (D-859-2). When the newest `wip.saved` instead records `kept: true` for that head, yardd sends the kept commit as a git bundle in the review order, and the worker fetches the base branch and takes the exact ordered head from the bundle. A missing kept ref, broken bundle or different commit is a host error, not a finding. For any other unpublished head, the job that made it (build, fix or fix-CI) has saved it to `refs/yard/wip/<branch>`, as every job does (parks.md section 3), and the review order names that ref. The review worker fetches it, and reviews only when the fetched commit is the head yardd recorded for the job; a ref at any other commit, or none, fails the job as a host error, not a finding, and the sha is not fetched in its place (D-859-9). The order says whether a push already carried the head to its branch: only a head already pushed is fetched by its sha. `publish` then pushes the same commit to `refs/heads/<branch>` and opens the PR. A push to a ref outside `refs/heads` and `refs/tags` starts no workflow, so CI still runs once, on the reviewed head.
 
 Most reviews ask for changes. Today each costs a CI run on a head that will change; after this, CI runs once on a head the reviewers approved, and again only for a CI failure.
 
@@ -205,10 +205,10 @@ The local check runs, on the slot's checkout of the head:
 - the build of every test target;
 - the tests of the modules the change touches, chosen from the diff by a script in the repo;
 - every build-script test when `build.rs` or `build_version.rs` changes;
-- the app's live tests when the change touches yard's service or wire types (`yard/src/service`, `yard/src/types`, or the shared identities now defined in `yard/src/values/ids.rs`);
+- the app's live tests when the change touches yard's service or wire types (`yard/src/service`, `yard/src/types`, or the shared identities now defined in `yard/values/src/values/ids.rs`);
 - the console check when `console/`, `console-api.md` or `app.md` change, the eval unit tests when `eval/` changes, and the Python tests in `deploy/` and `deploy/setup/` when any `deploy/` file changes; either deploy test part failing fails the check.
 
-A changed path the script cannot map selects the whole crate's tests. The choice is a script in the repo, not yard config, so yard stays ignorant of cargo, as repos.md section 3 holds.
+A changed path the script cannot map selects the whole workspace's tests, including yard-values. Packaged identity changes retain the app-live gate and use this fallback to run the moved values tests. The choice is a script in the repo, not yard config, so yard stays ignorant of cargo, as repos.md section 3 holds.
 
 How well the changed modules' tests catch, two ways. Against the 26 PRs from 12-13 to 12-15 with a CI test failure of their own (one PR each, two flakes left out), they caught 25, at a median of 46 s of test time on CI. The miss was a change to yard that broke the app's live tests, which the live-tests rule covers; one more, a `build.rs` change, needs the build-script rule. Against the 30 local-check failures before 12-11 whose failing test belonged to the PR, they caught 18. The truth for a scoped check lies between the two. The 46 s is test time only; the whole check, with clippy and the build of every test target, is not yet measured (section 7).
 
@@ -230,8 +230,9 @@ This live-state correction uses the t-2632 measurement report; the deployed
 configuration is not a tracked file in this repository.
 
 The `hermetic` repo-check also runs the literal-main scan directly on the
-current checkout's `yard/src`, before any compiled test can read a path from a
-previous build. It keeps the old test's exclusions and exceptions; the Rust
+current checkout's `yard/src` and `yard/values/src` (the `yard-values`
+crate; `yard/harness` is not scanned), before any compiled test can read a path
+from a previous build. It keeps the old test's exclusions and exceptions; the Rust
 test calls the same scanner. A rejected source file fails the lane check as
 `scan:hermetic`, and CI and merge checks run that same scan. This adds no
 server-test selection. The old source-test selection in the historical script

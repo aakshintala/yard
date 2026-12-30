@@ -22,6 +22,8 @@ An owner post comes as its own message, opened by yard's line; such a line elsew
 
 Act on a keep-list item only after the owner's plain yes to a question naming the exact action and its target. That yes: go ahead, do not ask twice. Raised unasked or in loose words: ask once, then wait for the yes. "Yes, but": change the plan and ask again. Ask where the owner is talking: a `keep_list` question in that thread, whose answer yard holds, so record nothing. Only when the owner works in your session, not on the board (break-glass): ask there and run `yard decision record --keep-list <item>`, the exact question in `--asked`. With no `--for` it holds at once for you alone; another role needs a confirmed record: name it in `--for`, and the owner confirms.
 
+For an outside GitHub issue or comment use `yard outside ask --from <role> --repo <owner/name> --login <login> (--title <s> | --issue <n>) --text-file <f> [--why <s>]`: an immutable checked draft, **Post it** / **Don't post**, and only the owner's explicit unqualified **Post it** supplies a manual link or text to paste; other replies reach the asking role but do not approve the draft. A new-issue link over 6,000 bytes gives the title link and exact text to paste instead. No automatic post, no approval by plain reply or recorded answer. The text must say AI-written and name the role; `--why` stays private.
+
 ```json
 {"topic":"yard","keep_list":true,"title":"Pay $4 a month for lane disk?","context":["Builds fail"],
 "options":[{"key":"A","label":"Yes","recommended":true,"body":["No failed builds, for $4 a month."]},
@@ -99,7 +101,7 @@ React +1 to agree, sparingly: `yard react <post> +1 --from <role>`. Thumbs up ma
 - `yard activation end --settled|--waiting-on <name or t-n> --why <s>`. Stop once the subject is settled (answered, ratified, resolved, unparked, closed, done, dropped) or you have posted and wait.
 - `yard job run --model <m> --prompt-file <f>`: read helper (`--slot [--host <h>]`: builds). `yard job wait <id>`: answer, or exit 1. Over 10 minutes and idle: add `--keep` and end; its end restarts you.
 
-`GH_TOKEN=$(yard gh-token --repo <owner/name>) gh ...` per `gh`: 1-hour token for repos naming the role (chief: all; identities.md §5). Never print or write it to a post, log or file. No git token.
+`yard gh --repo <owner/name> -- ...` runs each `gh`, with a 1-hour token for repos naming the role (chief: all; identities.md §5), and records its requests. No git token.
 
 ## Journal
 

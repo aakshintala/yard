@@ -2,6 +2,11 @@
 
 use super::*;
 use crate::ports::job_runner::Fill;
+use crate::service::check_machines::{self, Offer, Remote};
+
+/// How long a check a machine could take waits for a build slot between two
+/// looks for a free machine.
+const REMOTE_LOOK: Duration = Duration::from_secs(30);
 
 /// A job runner whose builds and checks never start over the cap, and that
 /// starts no job for a ticket past the spend brake.
@@ -51,6 +56,9 @@ pub struct Gated<'a> {
     /// a job already running finishes, but no job starts after the pause
     /// (settings.md, "A pause for one repo").
     pub paused: &'a dyn Fn() -> Option<String>,
+    /// The check machines a whole check may go to when every build slot is
+    /// taken (`docs/design/machines.md`); `None` with no rental to ask.
+    pub remote: Option<&'a Remote<'a>>,
 }
 
 /// The [`Fill`] of a start whose spec is already whole.
@@ -411,15 +419,19 @@ impl JobRunner for Gated<'_> {
     }
 
     fn can_resume(&self, job: &JobHandle) -> bool {
-        self.jobs.can_resume(job)
+        check_machines::key_of(&job.0).is_none() && self.jobs.can_resume(job)
     }
 
     fn recorded_lost(&self, job: &JobHandle) -> bool {
-        self.jobs.recorded_lost(job)
+        match check_machines::key_of(&job.0) {
+            Some(_) => check_machines::lost(self.store, job),
+            None => self.jobs.recorded_lost(job),
+        }
     }
 
     fn supervisor_gone(&self, key: &str) -> bool {
-        self.jobs.supervisor_gone(key)
+        // A run on a check machine has no supervisor on the host.
+        !self.on_machine(key).unwrap_or(false) && self.jobs.supervisor_gone(key)
     }
 
     fn same_harness(&self, job: &JobHandle, model: &str) -> bool {
@@ -427,11 +439,17 @@ impl JobRunner for Gated<'_> {
     }
 
     fn finished_at(&self, job: &JobHandle) -> Option<crate::types::Timestamp> {
-        self.jobs.finished_at(job)
+        match check_machines::key_of(&job.0) {
+            Some(_) => None,
+            None => self.jobs.finished_at(job),
+        }
     }
 
     fn tools(&self, job: &JobHandle) -> Option<crate::worker::protocol::JobTools> {
-        self.jobs.tools(job)
+        match check_machines::key_of(&job.0) {
+            Some(_) => None,
+            None => self.jobs.tools(job),
+        }
     }
 
     fn recorded_by(&self, kind: JobKind) -> Option<String> {
@@ -465,6 +483,9 @@ impl JobRunner for Gated<'_> {
     }
 
     fn find(&self, key: &str) -> Result<Option<JobHandle>, PortError> {
+        if self.on_machine(key)? {
+            return Ok(Some(check_machines::handle_of(key)));
+        }
         let found = self.jobs.find(key)?;
         if let Some(handle) = &found {
             self.slots.bind(key, handle);
@@ -476,6 +497,11 @@ impl JobRunner for Gated<'_> {
     }
 
     fn stop(&self, key: &str) -> Result<(), PortError> {
+        let name = check_machines::key_of(key).unwrap_or(key);
+        if self.on_machine(name)? {
+            let rental = self.remote.map(|remote| remote.rental);
+            return check_machines::stop(rental, self.store, name);
+        }
         self.slots.stop(self.jobs, key)?;
         self.slots.free_test(key);
         if let Some(review) = self.review_slots {
@@ -485,6 +511,13 @@ impl JobRunner for Gated<'_> {
     }
 
     fn wait(&self, job: &JobHandle) -> Result<JobState, PortError> {
+        if check_machines::key_of(&job.0).is_some() {
+            loop {
+                if let Some(state) = self.wait_for(job, Duration::from_secs(3600))? {
+                    return Ok(state);
+                }
+            }
+        }
         let state = self.jobs.wait(job)?;
         if self.renew_token(job, state)? {
             return self.wait(job);
@@ -505,6 +538,12 @@ impl JobRunner for Gated<'_> {
     /// tests start in a test slot once one is free to them, within
     /// `timeout`; the wait goes on to their end (ci-throughput.md section 5).
     fn wait_for(&self, job: &JobHandle, timeout: Duration) -> Result<Option<JobState>, PortError> {
+        if let Some(key) = check_machines::key_of(&job.0) {
+            return match self.remote {
+                Some(remote) => remote.drive(self.store, key, timeout),
+                None => check_machines::abandon(self.store, key).map(Some),
+            };
+        }
         let begun = Instant::now();
         let Some(state) = self.jobs.wait_for(job, timeout)? else {
             return Ok(None);
@@ -522,7 +561,10 @@ impl JobRunner for Gated<'_> {
     }
 
     fn result(&self, job: &JobHandle) -> Result<JobResult, PortError> {
-        self.jobs.result(job)
+        match check_machines::key_of(&job.0) {
+            Some(_) => check_machines::result(self.store, job),
+            None => self.jobs.result(job),
+        }
     }
 }
 
@@ -705,22 +747,52 @@ impl Gated<'_> {
                     (now.marked, now.level)
                 })
             };
-            match self.slots.take_refreshing_marked(
-                key,
-                queue,
-                &need,
-                &noted,
-                &mut || false,
-                fix_now,
-                marks,
-            ) {
-                Ok(taken) => number = Some(taken),
-                Err(HeldBack::Stopped) => return Err(stopped_job(spec.kind)),
-                Err(why) => {
-                    if job {
-                        self.slots.keep_job_waiter(spec.ticket);
+            let mut remote = match self.remote {
+                Some(remote) if remote.wants(self.store, spec)? => Some(remote),
+                _ => None,
+            };
+            let begun = Instant::now();
+            // A check that may go to a machine looks at the slots once, then
+            // for a machine, and again every [`REMOTE_LOOK`]; any other
+            // waits for its slot in one go.
+            let mut looked = false;
+            loop {
+                let left = queue.saturating_sub(begun.elapsed());
+                let slice = match remote {
+                    Some(_) if !looked => Duration::ZERO,
+                    Some(_) => left.min(REMOTE_LOOK),
+                    None => left,
+                };
+                looked = true;
+                match self.slots.take_refreshing_marked(
+                    key,
+                    slice,
+                    &need,
+                    &noted,
+                    &mut || false,
+                    &mut *fix_now,
+                    &mut *marks,
+                ) {
+                    Ok(taken) => {
+                        number = Some(taken);
+                        break;
                     }
-                    return Err(held(why));
+                    Err(HeldBack::Stopped) => return Err(stopped_job(spec.kind)),
+                    Err(why) => {
+                        if let (Some(machines), HeldBack::Full) = (remote, &why) {
+                            match self.send(machines, key, spec, fill)? {
+                                Offer::Sent(handle) => return Ok(handle),
+                                Offer::Busy => {}
+                                Offer::No => remote = None,
+                            }
+                        }
+                        if queue.saturating_sub(begun.elapsed()).is_zero() {
+                            if job {
+                                self.slots.keep_job_waiter(spec.ticket);
+                            }
+                            return Err(held(why));
+                        }
+                    }
                 }
             }
         }
@@ -912,6 +984,51 @@ impl Gated<'_> {
                 })
             }
         }
+    }
+
+    /// Offer the waiting check `spec` to `machines`. One that is sent leaves
+    /// the queue for a build slot, holds none, and waits on nothing. It gets
+    /// no lane token: nothing on the machine may write to the ticket.
+    fn send(
+        &self,
+        machines: &Remote,
+        key: &str,
+        spec: &JobSpec,
+        fill: &Fill,
+    ) -> Result<Offer, PortError> {
+        let mut spec = spec.clone();
+        fill(&mut spec)?;
+        // Read under the ticket's fence just before the run is reserved, as
+        // a start on the host reads it (`launch`). The rental and git are
+        // asked before it, so a slow answer holds back no Stop.
+        let fence = std::cell::RefCell::new(None);
+        let ready = || {
+            *fence.borrow_mut() = Some(self.starts.start(spec.ticket));
+            self.still_held(spec.ticket)?;
+            self.launch_pause(spec.kind)?;
+            match self.job_stopped(&spec, key)? {
+                true => Err(stopped_job(spec.kind)),
+                false => Ok(()),
+            }
+        };
+        let offer = machines.offer(self.store, key, &spec, &ready);
+        drop(fence);
+        let offer = offer.inspect_err(|_| self.slots.free_build(key))?;
+        if matches!(offer, Offer::Sent(_)) {
+            self.slots.free_key_reason(key, "sent to a check machine");
+            if let Err(error) = self.store.wait_end(spec.ticket) {
+                eprintln!("yardd: ending {}'s wait: {error}", spec.ticket);
+            }
+        }
+        Ok(offer)
+    }
+
+    /// Whether the job under `key` was sent to a check machine.
+    fn on_machine(&self, key: &str) -> Result<bool, PortError> {
+        self.store
+            .check_machine_run(key)
+            .map(|run| run.is_some())
+            .map_err(|error| failed(format!("reading {key}'s check machine: {error}")))
     }
 
     /// The host the pass runs on, named by its holder.

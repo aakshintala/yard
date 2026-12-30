@@ -448,6 +448,68 @@ fn page(ids: std::ops::Range<i64>, next_before: Option<i64>) -> String {
 }
 
 #[test]
+fn refresh_removes_gone_threads_and_obsolete_cursor_after_show_older() {
+    let fake = Arc::new(Fake::console());
+    let path = "/api/topics?state=any&role=flywheel";
+    fake.serve(path, page(6..26, Some(6)));
+    fake.serve(&format!("{path}&before=6"), page(1..6, Some(1)));
+    fake.serve(&format!("{path}&before=1"), page(0..1, None));
+    let mut rt = sheet(&fake, "flywheel");
+    press(&mut rt, "sheet-tab-threads");
+    scroll_to(&mut rt, "sheet-older");
+    press(&mut rt, "sheet-older");
+    until(
+        &mut rt,
+        |st| matches!(st.top(), Screen::Sheet(s) if s.older_loaded > 0),
+    );
+    rt.update(|st, _| {
+        tick(st);
+    });
+    until(
+        &mut rt,
+        |st| matches!(st.top(), Screen::Sheet(s) if s.reading.is_none()),
+    );
+    rt.frame(1.0 / 60.0);
+    in_order(&rt, &["thread 25", "thread 6", "thread 5", "thread 1"]);
+    assert!(has(&rt, "sheet-older"), "the next page remains available");
+    scroll_to(&mut rt, "sheet-older");
+    press(&mut rt, "sheet-older");
+    until(
+        &mut rt,
+        |st| matches!(st.top(), Screen::Sheet(s) if matches!(&s.read, Read::Ready(_, Some(page)) if page.topics.iter().any(|row| row.id == 0))),
+    );
+    rt.frame(1.0 / 60.0);
+    assert!(
+        texts(&rt).contains(&"thread 0".to_owned()),
+        "Show older follows the refreshed cursor"
+    );
+    fake.serve(path, page(20..26, None));
+    rt.update(|st, _| {
+        tick(st);
+    });
+    until(
+        &mut rt,
+        |st| matches!(st.top(), Screen::Sheet(s) if s.reading.is_none()),
+    );
+    rt.frame(1.0 / 60.0);
+    assert!(
+        !has(&rt, "sheet-older"),
+        "the list no longer has another page"
+    );
+    assert_eq!(
+        read(&mut rt, |st| match st.top() {
+            Screen::Sheet(Sheet {
+                read: Read::Ready(_, Some(page)),
+                ..
+            }) => page.topics.iter().map(|row| row.id).collect::<Vec<_>>(),
+            _ => Vec::new(),
+        }),
+        vec![25, 24, 23, 22, 21, 20],
+        "only current threads remain"
+    );
+}
+
+#[test]
 fn threads_count_the_total_and_show_older_adds_the_next_page() {
     let fake = Arc::new(Fake::console());
     let path = "/api/topics?state=any&role=flywheel";

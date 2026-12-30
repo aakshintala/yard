@@ -5,6 +5,10 @@ use super::*;
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Host {
+    /// Optional: what people see in place of the host's key (contracts.md,
+    /// Config). Default the key.
+    #[serde(default)]
+    pub(crate) display_name: Option<String>,
     /// How many lanes may run at once.
     pub(crate) lanes: u32,
     /// How many builds and checks may run at once, apart from lanes.
@@ -292,6 +296,12 @@ pub struct Jobs {
     /// The same while a tool the model called runs. At least 1.
     #[serde(default = "default_tool_idle_secs")]
     pub(crate) tool_idle_secs: u64,
+    /// The activation check's command; `yardd` adds the tool's name and
+    /// `--program`. No role starts on a version of its tool that has not
+    /// passed it (harness.md, "When a tool updates"). Unset, the version
+    /// first seen goes on and later ones are held. `[]` turns the hold off.
+    #[serde(default)]
+    pub(crate) activation_check: Option<Vec<String>>,
 }
 
 fn default_output_max_files() -> u64 {

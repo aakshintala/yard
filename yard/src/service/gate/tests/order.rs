@@ -48,6 +48,43 @@ fn waiting_builds_share_queue_refresh_reads() {
     );
 }
 
+/// A build the host fits but that waits behind another reads once, as it
+/// begins to ask, and nothing more on its wakes: with many waiters, reading then was most of a slot question's CPU
+/// (t-2988).
+#[test]
+fn waiters_held_behind_another_do_not_read_again_on_each_wake() {
+    let slots = Arc::new(BuildSlots::new(1));
+    slots.reserve("holder", None);
+    // An absent check keeps the freed slot, so later builds stay held.
+    assert_eq!(ask(&slots, "check", &of(2, check())), Err(HeldBack::Full));
+    slots.free_key("holder");
+    slots.set_refresh(Duration::from_secs(60));
+    let reads = AtomicUsize::new(0);
+    std::thread::scope(|scope| {
+        for n in 0..8 {
+            let (slots, reads) = (&slots, &reads);
+            scope.spawn(move || {
+                let held = slots.take_refreshing_marked(
+                    &format!("waiter-{n}"),
+                    Duration::from_millis(600),
+                    &run(),
+                    &|_| {},
+                    &mut || false,
+                    &mut |_| {
+                        reads.fetch_add(1, Ordering::SeqCst);
+                        false
+                    },
+                    &mut |_| None,
+                );
+                assert!(matches!(held, Err(HeldBack::Queued { .. })), "{held:?}");
+            });
+        }
+    });
+    // Once each, of at most the eight waiters and the absent check.
+    let reads = reads.load(Ordering::SeqCst);
+    assert!(reads <= 8 * 9, "{reads} reads");
+}
+
 /// A stalled reader must not stop everyone else's refreshes.
 #[test]
 fn another_waiter_refreshes_when_a_reader_stalls() {
@@ -430,6 +467,34 @@ fn of_two_equal_builds_waiting_the_earlier_gets_the_slot_the_later_polls_for_fir
     assert_eq!(older.join().unwrap(), Ok(1));
     slots.free_key("older");
     assert_eq!(later.join().unwrap(), Ok(1));
+}
+
+#[test]
+fn an_absent_check_holds_a_slot_for_at_most_fifteen_seconds_after_wake() {
+    for retry in [0, 10, 15, 60] {
+        let (slots, clock) = timed(1);
+        slots.reserve("running", None);
+        let absent = of(
+            1,
+            Need {
+                retry_secs: retry,
+                ..check()
+            },
+        );
+        let asking = of(2, check());
+        assert_eq!(ask(&slots, "absent", &absent), Err(HeldBack::Full));
+        clock.advance(Duration::from_secs(1));
+        assert_eq!(ask(&slots, "asking", &asking), Err(HeldBack::Full));
+        slots.free_key("running");
+        assert_eq!(
+            ask(&slots, "asking", &asking),
+            Err(HeldBack::Queued {
+                ticket: Some(TicketId(1))
+            })
+        );
+        clock.advance(Duration::from_secs(15));
+        assert_eq!(ask(&slots, "asking", &asking), Ok(1), "retry={retry}");
+    }
 }
 
 #[test]

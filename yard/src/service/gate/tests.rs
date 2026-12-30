@@ -124,7 +124,7 @@ impl JobRunner for Held {
     }
 }
 
-fn spec(kind: JobKind) -> JobSpec {
+pub(crate) fn spec(kind: JobKind) -> JobSpec {
     JobSpec {
         edit: false,
         models: None,
@@ -187,6 +187,7 @@ fn gate<'a>(jobs: &'a Held, slots: &'a BuildSlots, store: &'a Store, queue: Dura
         retry: Duration::from_secs(60),
         spend_factor: crate::config::Limits::DEFAULT.spend_factor,
         host_check: None,
+        remote: None,
         paused: &|| None,
     }
 }
@@ -1264,7 +1265,9 @@ fn a_host_past_a_guard_starts_no_build_and_notes_the_ticket() {
 }
 
 mod jobs;
+mod machines;
 mod order;
+mod slot_wakes;
 mod test_slots;
 
 /// A global pause lets a running build finish but holds its next job, even

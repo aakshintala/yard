@@ -8,7 +8,7 @@ use serde_json::Value;
 
 use super::commitments::YARDD;
 use super::{Held, NewPost, ParkRouting, Post, PostKind, Store, StoreError};
-use crate::types::Timestamp;
+use crate::values::ids::Timestamp;
 
 impl ParkRouting {
     /// Who the missing-part note of a ticket `filed_by` filed goes to: the
@@ -72,7 +72,8 @@ impl Store {
     pub fn description_notes(&self, since: Timestamp) -> Result<Vec<(String, u32)>, StoreError> {
         let mut statement = self.conn.prepare(
             "SELECT coalesce(t.filed_by, 'unknown'), count(*) FROM events e
-             JOIN tickets t ON t.id = e.ticket_id
+             INDEXED BY events_questions_done
+             CROSS JOIN tickets t ON t.id = e.ticket_id
              WHERE e.name = 'questions.done' AND e.at >= ?1
                AND coalesce(json_extract(e.payload, '$.description'), 'ok') <> 'ok'
                AND coalesce(t.filed_by, 'unknown') <> ?2

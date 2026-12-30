@@ -58,6 +58,77 @@ fn adopting_a_running_fix_or_check_repair_does_not_read_main_for_a_brief() {
     }
 }
 
+#[test]
+fn an_adopted_repair_blocked_on_main_is_not_parked_after_main_turns_green() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.code_host.set_main_red("red", &["ci"]);
+    world.jobs.script(
+        JobKind::Check,
+        JobState::Failed,
+        check_failures::local_failure(&["widgets::a"], &[]),
+    );
+    world
+        .jobs
+        .script(JobKind::Build, JobState::Succeeded, JobOutput::None);
+    world.jobs.script(
+        JobKind::Build,
+        JobState::Failed,
+        JobOutput::MainRed {
+            what: "widgets::a fails on main".to_string(),
+        },
+    );
+    let repairing = Cell::new(false);
+    let started = |_| {
+        repairing.set(world.jobs.started().last().unwrap().repair.is_some());
+        Ok(())
+    };
+    let wait = || if repairing.get() { Err(died()) } else { Ok(()) };
+    let jobs = Hooked {
+        inner: &world.jobs,
+        started: &started,
+        wait: &wait,
+    };
+    let _ = world.conductor_over("lane-a", &jobs).run(ticket);
+    assert!(repairing.get());
+    world.code_host.set_base(BaseCi::Green);
+    world.git.set_merge_main(MergeMain::Merged(sha("m1")));
+    let outcome = world.run(ticket).outcome;
+    assert!(
+        !matches!(outcome, Outcome::Park(ref park) if park.reason == ParkReason::JobFailed),
+        "{outcome:?}"
+    );
+    assert!(world.record(ticket).contains(&"check.main_red".to_string()));
+}
+
+#[test]
+fn a_fresh_repair_not_told_main_is_red_still_parks() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.code_host.set_base(BaseCi::Green);
+    world.jobs.script(
+        JobKind::Check,
+        JobState::Failed,
+        check_failures::local_failure(&["widgets::a"], &[]),
+    );
+    world
+        .jobs
+        .script(JobKind::Build, JobState::Succeeded, JobOutput::None);
+    world.jobs.script(
+        JobKind::Build,
+        JobState::Failed,
+        JobOutput::MainRed {
+            what: "widgets::a fails on main".to_string(),
+        },
+    );
+    let outcome = world.run(ticket).outcome;
+    assert!(
+        matches!(outcome, Outcome::Park(ref park) if park.reason == ParkReason::JobFailed),
+        "{outcome:?}"
+    );
+    assert!(!world.record(ticket).contains(&"check.main_red".to_string()));
+}
+
 /// Record the questions job as done, so that the next job of `ticket` writes to its branch.
 fn past_questions(world: &World, ticket: TicketId) {
     world.append(
@@ -143,6 +214,7 @@ fn passes_refused_a_slot_read_nothing_for_a_brief_until_the_job_starts() {
         retry: LEASE,
         spend_factor: yard::config::Limits::DEFAULT.spend_factor,
         paused: &|| None,
+        remote: None,
         host_check: None,
         need: &|_| yard::service::gate::Need::default(),
     };
@@ -1710,6 +1782,7 @@ fn the_merge_call_is_not_made_over_a_check_job_still_open() {
         retry: LEASE,
         spend_factor: yard::config::Limits::DEFAULT.spend_factor,
         paused: &|| None,
+        remote: None,
         host_check: None,
         need: &|_| yard::service::gate::Need::default(),
     };

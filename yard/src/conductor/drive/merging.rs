@@ -3,6 +3,8 @@
 use super::*;
 use crate::ports::github::reader::reading;
 
+mod saving;
+
 impl Conductor<'_> {
     /// Take the repo's merge lock for this pass, or the wait on the ticket
     /// that holds it.
@@ -59,61 +61,6 @@ impl Conductor<'_> {
     ) -> Result<(), ConductorError> {
         let resolved = self.merge_resolved(worktree, commit)?;
         self.append_merge_resolved(ticket, event, resolved, Vec::new(), None)
-    }
-
-    /// Record `merged`, a merge of main this pass just made at the
-    /// worktree's head, as `event` of the head from here on: `merged`, or
-    /// `merged` amended with the branch's migrations renumbered after
-    /// main's, each renumber recorded as `migration.renumbered` in the same
-    /// transaction (t-542). Its `merge.resolved` is measured on `merged`:
-    /// the renumber changes only versions, so the reviews it keeps or
-    /// clears are the merge's.
-    pub(super) fn append_new_merge(
-        &self,
-        ticket: TicketId,
-        worktree: &Worktree,
-        before: &CommitSha,
-        merged: &CommitSha,
-        event: impl FnOnce(CommitSha) -> Event,
-    ) -> Result<CommitSha, ConductorError> {
-        let (head, renumbered) = self.renumber(worktree, merged, merged)?;
-        let resolved = self
-            .merge_resolved(worktree, merged)?
-            .map(|resolved| resolved_at(resolved, &head));
-        // A relocation restores the branch or WIP ref, not the event log's
-        // head. Save before recording the merge so a host/path change cannot
-        // silently replace this head with the pre-merge pushed commit.
-        if let Err(save) = self.git.save_wip(worktree) {
-            // `--keep`: a stopped job's work may lie uncommitted on the merge.
-            if let Err(reset) = self.git.reset_keep(worktree, before) {
-                return Err(PortError::Failed {
-                    port: "git",
-                    message: format!("{save}; resetting the unsaved merge also failed: {reset}"),
-                }
-                .into());
-            }
-            return Err(save.into());
-        }
-        let event = event(head.clone());
-        if let Event::WorkflowCheckCarried { .. } = &event {
-            let mut extra = renumbered;
-            if resolved.is_none() && extra.is_empty() {
-                extra.push(event);
-            }
-            self.append_merge_resolved(
-                ticket,
-                Event::MainMerged {
-                    commit: head.clone(),
-                    carried: false,
-                },
-                resolved,
-                extra,
-                None,
-            )?;
-        } else {
-            self.append_merge_resolved(ticket, event, resolved, renumbered, None)?;
-        };
-        Ok(head)
     }
 
     /// Renumber the branch's migrations after `merged`, a merge of main at
@@ -269,7 +216,23 @@ impl Conductor<'_> {
         // before dropping is dropped, unless its unread job still judges the
         // exact pushed head and current base. Any other commit is someone's,
         // which the reviews must see.
-        let current = self.git.current_head(worktree)?;
+        let mut current = self.git.current_head(worktree)?;
+        // The previous pass can die after resetting a passed temporary merge
+        // but before committing its deferred job end. Recover that exact
+        // merge only while the pushed head and base still match and the
+        // worktree has no changes to overwrite.
+        if &current == pushed
+            && !self.git.changed(worktree)?
+            && let Some(job) = self.store.unfinished_job(ticket.id, JobKind::Check)?
+            && let Some(commit) = job.commit
+            && &commit != pushed
+        {
+            let parents = self.git.parents(worktree, &commit)?;
+            if parents.first() == Some(pushed) && parents.get(1) == base {
+                self.git.reset_keep(worktree, &commit)?;
+                current = commit;
+            }
+        }
         let resuming = if &current != pushed {
             let unfinished = self.store.unfinished_job(ticket.id, JobKind::Check)?;
             let parents = self.git.parents(worktree, &current)?;

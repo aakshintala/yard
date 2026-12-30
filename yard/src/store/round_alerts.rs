@@ -9,8 +9,8 @@
 use rusqlite::params;
 
 use super::{Store, StoreError};
-use crate::ticket_state::{Shape, place};
-use crate::types::{TicketId, Timestamp};
+use crate::values::ids::{TicketId, Timestamp};
+use crate::values::{Shape, place};
 
 /// An open ticket's round alert.
 pub(crate) struct RoundAlert {

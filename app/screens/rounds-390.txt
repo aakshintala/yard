@@ -24,104 +24,124 @@ system-tab-fuel "" 241 137 55 32 bg=#e0e0e0 ink=#202020 label="Fuel 6"
 system-tab-reports "" 299 137 60 32 bg=#e0e0e0 ink=#202020 label="Reports"
 - "Reports" 309 147 40 12 bg=#e0e0e0 ink=#202020
 system-list "" 0 177 390 601 bg=#e0e0e0 ink=#202020
-system-panel "" 0 177 390 1213 under the bar label="Work"
-- "Work" 16 197 35 21 bg=#e0e0e0 ink=#202020
-- "4 running, 2 parked, 3 waiting" 59 202 315 12 bg=#e0e0e0 ink=#606060
-- "Running 4" 28 228 63 20 bg=#e0e0e0 ink=#202020
-- "Parked 2" 117 228 55 20 bg=#e0e0e0 ink=#202020
-- "Waiting 3" 198 228 58 20 bg=#e0e0e0 ink=#202020
-- "t-41" 16 266 44 12 bg=#e0e0e0 ink=#606060
-- "Console 45: System: what is running" 70 262 265 20 bg=#e0e0e0 ink=#202020
-- "0 min" 345 266 29 12 bg=#e0e0e0 ink=#606060
-- "building" 70 284 41 12 bg=#e0e0e0 ink=#606060
-- "box" 121 284 19 12 bg=#e0e0e0 ink=#606060
-- "t-49" 16 310 44 12 bg=#e0e0e0 ink=#606060
-- "Console 46: System: the page" 70 306 265 20 bg=#e0e0e0 ink=#202020
-- "0 min" 345 310 29 12 bg=#e0e0e0 ink=#606060
-- "in review" 70 328 46 12 bg=#e0e0e0 ink=#606060
-- "box" 126 328 19 12 bg=#e0e0e0 ink=#606060
-- "t-39" 16 354 44 12 bg=#e0e0e0 ink=#606060
-- "Retry the flaky upload test" 70 350 265 20 bg=#e0e0e0 ink=#202020
-- "0 min" 345 354 29 12 bg=#e0e0e0 ink=#606060
-- "waiting on CI" 70 372 68 12 bg=#e0e0e0 ink=#606060
-- "box" 148 372 19 12 bg=#e0e0e0 ink=#606060
-- "t-44" 16 398 44 12 bg=#e0e0e0 ink=#606060
-- "Lane cap per host" 70 394 265 20 bg=#e0e0e0 ink=#202020
-- "0 min" 345 398 29 12 bg=#e0e0e0 ink=#606060
-- "fixing 2 review findings" 70 416 121 12 bg=#e0e0e0 ink=#606060
-- "mac" 201 416 22 12 bg=#e0e0e0 ink=#606060
-rounds-fold "" 16 448 358 32 bg=#e0e0e0 ink=#202020 label="Rounds and waits"
-- "Rounds and waits" 16 454 118 21 bg=#e0e0e0 ink=#202020
-- "Fix rounds by cause, last 7 days" 16 496 213 21 bg=#e0e0e0 ink=#202020
-- "spec gap" 16 527 57 20 bg=#e0e0e0 ink=#202020
-- "Rounds 2.0" 16 549 59 12 bg=#e0e0e0 ink=#606060
-- "Share 50%" 85 549 57 12 bg=#e0e0e0 ink=#606060
-- "regression" 16 571 65 20 bg=#e0e0e0 ink=#202020
-- "Rounds 1.0" 16 593 56 12 bg=#e0e0e0 ink=#606060
-- "Share 25%" 82 593 57 12 bg=#e0e0e0 ink=#606060
-- "implementation" 16 615 94 20 bg=#e0e0e0 ink=#202020
-- "Rounds 0.7" 16 637 58 12 bg=#e0e0e0 ink=#606060
-- "Share 17%" 84 637 55 12 bg=#e0e0e0 ink=#606060
-- "test gap" 16 659 50 20 bg=#e0e0e0 ink=#202020
-- "Rounds 0.3" 16 681 58 12 bg=#e0e0e0 ink=#606060
-- "Share 8%" 84 681 51 12 bg=#e0e0e0 ink=#606060
-- "Over 3 tickets merged." 16 703 358 12 bg=#e0e0e0 ink=#606060
-- "Where waiting went, last 7 days" 16 731 212 21 bg=#e0e0e0 ink=#202020
-- "lane cap on box" 16 762 98 20 under the bar
-- "Tickets 1" 16 784 45 12 under the bar
-- "Total 167.3 h" 71 784 64 12 under the bar
-- "Median 167.3 h" 145 784 77 12 under the bar
-- "90th percentile 167.3 h" 232 784 117 12 under the bar
-- "Most at once 1" 16 806 75 12 under the bar
-- "Holding a lane 0 min" 101 806 106 12 under the bar
-- "job cap on box" 16 828 91 20 under the bar
-- "Tickets 1" 16 850 45 12 empty
-- "Total 15 min" 71 850 61 12 empty
-- "Median 15 min" 142 850 74 12 empty
-- "90th percentile 15 min" 227 850 115 12 empty
-- "Most at once 1" 16 872 75 12 empty
-- "Holding a lane 15 min" 101 872 110 12 empty
-- "Not recorded" 16 894 81 20 empty
-- "Total 0 min" 16 916 57 12 empty
-- "Parked, held and blocked tickets are in the parks report." 16 938 358 12 empty label="Parked, held and blocked tickets are in the parks report."
-- "Blocked on a ticket, last 7 days" 16 966 206 21 empty
-- "t-5" 16 997 15 20 empty
-- "Stuck" 39 997 35 20 empty
-- "State open" 16 1019 56 12 empty
-- "Tickets 1" 82 1019 45 12 empty
-- "Total 30 min" 137 1019 64 12 empty
-- "Only blocker (upper bound) 30 min" 16 1041 182 12 empty
-- "Merged with no help, last 7 days: 2 of 3" 16 1071 263 21 empty
-- "No park and no hand between claim and merge." 16 1100 358 12 empty
-- "Parks, last 7 days" 16 1128 117 21 empty
-- "ci failed" 16 1159 48 20 empty
-- "Parks 1" 16 1181 37 12 empty
-- "Median 20 min" 63 1181 77 12 empty
-- "90th percentile 20 min" 150 1181 117 12 empty
-- "Repeated 0%" 277 1181 70 12 empty
-- "questions" 16 1203 60 20 empty
-- "Parks 1" 16 1225 37 12 empty
-- "Median 30 min" 63 1225 77 12 empty
-- "90th percentile 30 min" 150 1225 117 12 empty
-- "Repeated 0%" 278 1225 70 12 empty
-- "Wait conditions, last 7 days" 16 1255 182 21 empty
-- "github" 16 1286 39 20 empty
-- "Opened 1" 16 1308 49 12 empty
-- "Time open 15 min" 75 1308 91 12 empty
-- "Most tickets 1" 176 1308 71 12 empty
-- "host:box" 16 1330 53 20 empty
-- "Opened 1" 16 1352 49 12 empty
-- "Time open 15 min" 75 1352 91 12 empty
-- "Most tickets 2" 176 1352 73 12 empty
+system-panel "" 0 55 390 1398 under the bar label="Work"
+- "Work" 16 75 35 21 cut by the top
+- "4 running, 2 parked, 3 waiting" 59 80 315 12 cut by the top
+- "Running 4" 28 106 63 20 cut by the top
+- "Parked 2" 117 106 55 20 cut by the top
+- "Waiting 3" 198 106 58 20 cut by the top
+- "t-41" 16 144 44 12 cut by the top
+- "Console 45: System: what is running" 70 140 265 20 cut by the top
+- "0 min" 345 144 29 12 cut by the top
+- "building" 70 162 41 12 cut by the top
+- "box" 121 162 19 12 cut by the top
+- "t-49" 16 188 44 12 bg=#e0e0e0 ink=#606060
+- "Console 46: System: the page" 70 184 265 20 bg=#e0e0e0 ink=#202020
+- "0 min" 345 188 29 12 bg=#e0e0e0 ink=#606060
+- "in review" 70 206 46 12 bg=#e0e0e0 ink=#606060
+- "box" 126 206 19 12 bg=#e0e0e0 ink=#606060
+- "t-39" 16 232 44 12 bg=#e0e0e0 ink=#606060
+- "Retry the flaky upload test" 70 228 265 20 bg=#e0e0e0 ink=#202020
+- "0 min" 345 232 29 12 bg=#e0e0e0 ink=#606060
+- "waiting on CI" 70 250 68 12 bg=#e0e0e0 ink=#606060
+- "box" 148 250 19 12 bg=#e0e0e0 ink=#606060
+- "t-44" 16 276 44 12 bg=#e0e0e0 ink=#606060
+- "Lane cap per host" 70 272 265 20 bg=#e0e0e0 ink=#202020
+- "0 min" 345 276 29 12 bg=#e0e0e0 ink=#606060
+- "fixing 2 review findings" 70 294 121 12 bg=#e0e0e0 ink=#606060
+- "mac" 201 294 22 12 bg=#e0e0e0 ink=#606060
+- "Phases" 16 326 49 21 bg=#e0e0e0 ink=#202020
+- "2 stopped" 73 331 301 12 bg=#e0e0e0 ink=#606060
+- "Lane or next job" 16 355 99 20 bg=#e0e0e0 ink=#202020
+- "2" 125 355 7 20 bg=#e0e0e0 ink=#202020
+- "2 waiting, median 4 min, longest 12 min" 142 355 204 20 bg=#e0e0e0 ink=#606060
+- "Writing and fixing" 16 379 108 20 bg=#e0e0e0 ink=#202020
+- "3" 134 379 7 20 bg=#e0e0e0 ink=#202020
+- "0 waiting" 151 379 47 20 bg=#e0e0e0 ink=#606060
+- "Review" 16 403 44 20 bg=#e0e0e0 ink=#202020
+- "1" 70 403 5 20 bg=#e0e0e0 ink=#202020
+- "0 waiting" 85 403 47 20 bg=#e0e0e0 ink=#606060
+- "Checks" 16 427 46 20 bg=#e0e0e0 ink=#202020
+- "2" 72 427 7 20 bg=#e0e0e0 ink=#202020
+- "1 waiting, median 2 min, longest 2 min" 89 427 197 20 bg=#e0e0e0 ink=#606060
+- "GitHub tests" 16 451 76 20 bg=#e0e0e0 ink=#202020
+- "1" 102 451 5 20 bg=#e0e0e0 ink=#202020
+- "1 waiting, median 8 min, longest 8 min" 116 451 197 20 bg=#e0e0e0 ink=#606060
+- "Waiting to merge" 16 475 104 20 bg=#e0e0e0 ink=#202020
+- "1" 130 475 5 20 bg=#e0e0e0 ink=#202020
+- "1 waiting, median 1 min, longest 1 min" 145 475 193 20 bg=#e0e0e0 ink=#606060
+rounds-fold "" 16 511 358 32 bg=#e0e0e0 ink=#202020 label="Rounds and waits"
+- "Rounds and waits" 16 517 118 21 bg=#e0e0e0 ink=#202020
+- "Fix rounds by cause, last 7 days" 16 559 213 21 bg=#e0e0e0 ink=#202020
+- "spec gap" 16 590 57 20 bg=#e0e0e0 ink=#202020
+- "Rounds 2.0" 16 612 59 12 bg=#e0e0e0 ink=#606060
+- "Share 50%" 85 612 57 12 bg=#e0e0e0 ink=#606060
+- "regression" 16 634 65 20 bg=#e0e0e0 ink=#202020
+- "Rounds 1.0" 16 656 56 12 bg=#e0e0e0 ink=#606060
+- "Share 25%" 82 656 57 12 bg=#e0e0e0 ink=#606060
+- "implementation" 16 678 94 20 bg=#e0e0e0 ink=#202020
+- "Rounds 0.7" 16 700 58 12 bg=#e0e0e0 ink=#606060
+- "Share 17%" 84 700 55 12 bg=#e0e0e0 ink=#606060
+- "test gap" 16 722 50 20 bg=#e0e0e0 ink=#202020
+- "Rounds 0.3" 16 744 58 12 bg=#e0e0e0 ink=#606060
+- "Share 8%" 84 744 51 12 bg=#e0e0e0 ink=#606060
+- "Over 3 tickets merged." 16 766 358 12 bg=#e0e0e0 ink=#606060
+- "Where waiting went, last 7 days" 16 794 212 21 under the bar
+- "lane cap on box" 16 825 98 20 under the bar
+- "Tickets 1" 16 847 45 12 empty
+- "Total 167.3 h" 71 847 64 12 empty
+- "Median 167.3 h" 145 847 77 12 empty
+- "90th percentile 167.3 h" 232 847 117 12 empty
+- "Most at once 1" 16 869 75 12 empty
+- "Holding a lane 0 min" 101 869 106 12 empty
+- "job cap on box" 16 891 91 20 empty
+- "Tickets 1" 16 913 45 12 empty
+- "Total 15 min" 71 913 61 12 empty
+- "Median 15 min" 142 913 74 12 empty
+- "90th percentile 15 min" 227 913 115 12 empty
+- "Most at once 1" 16 935 75 12 empty
+- "Holding a lane 15 min" 101 935 110 12 empty
+- "Not recorded" 16 957 81 20 empty
+- "Total 0 min" 16 979 57 12 empty
+- "Parked, held and blocked tickets are in the parks report." 16 1001 358 12 empty label="Parked, held and blocked tickets are in the parks report."
+- "Blocked on a ticket, last 7 days" 16 1029 206 21 empty
+- "t-5" 16 1060 15 20 empty
+- "Stuck" 39 1060 35 20 empty
+- "State open" 16 1082 56 12 empty
+- "Tickets 1" 82 1082 45 12 empty
+- "Total 30 min" 137 1082 64 12 empty
+- "Only blocker (upper bound) 30 min" 16 1104 182 12 empty
+- "Merged with no help, last 7 days: 2 of 3" 16 1134 263 21 empty
+- "No park and no hand between claim and merge." 16 1163 358 12 empty
+- "Parks, last 7 days" 16 1191 117 21 empty
+- "ci failed" 16 1222 48 20 empty
+- "Parks 1" 16 1244 37 12 empty
+- "Median 20 min" 63 1244 77 12 empty
+- "90th percentile 20 min" 150 1244 117 12 empty
+- "Repeated 0%" 277 1244 70 12 empty
+- "questions" 16 1266 60 20 empty
+- "Parks 1" 16 1288 37 12 empty
+- "Median 30 min" 63 1288 77 12 empty
+- "90th percentile 30 min" 150 1288 117 12 empty
+- "Repeated 0%" 278 1288 70 12 empty
+- "Wait conditions, last 7 days" 16 1318 182 21 empty
+- "github" 16 1349 39 20 empty
+- "Opened 1" 16 1371 49 12 empty
+- "Time open 15 min" 75 1371 91 12 empty
+- "Most tickets 1" 176 1371 71 12 empty
+- "host:box" 16 1393 53 20 empty
+- "Opened 1" 16 1415 49 12 empty
+- "Time open 15 min" 75 1415 91 12 empty
+- "Most tickets 2" 176 1415 73 12 empty
 home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#806000
-bar-home "" 16 786 72 44 bg=#e0e0e0 ink=#2080e0 label="Home"
-- "Home" 36 813 31 12 bg=#e0e0e0 ink=#2080e0
-bar-inbox "" 88 786 72 44 bg=#e0e0e0 ink=#806000 label="Inbox, 4 need you"
-- "4" 139 787 7 12 bg=#e0e0e0 ink=#806000
-- "Inbox" 109 813 29 12 bg=#e0e0e0 ink=#606060
-bar-recent "" 159 786 72 44 bg=#e0e0e0 ink=#606060 label="Recent"
-- "Recent" 177 813 36 12 bg=#e0e0e0 ink=#606060
-bar-tickets "" 231 786 72 44 bg=#e0e0e0 ink=#606060 label="Tickets"
-- "Tickets" 248 813 38 12 bg=#e0e0e0 ink=#606060
-bar-search "" 302 786 72 44 bg=#e0e0e0 ink=#606060 label="Search"
-- "Search" 320 813 37 12 bg=#e0e0e0 ink=#606060
+bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#2080e0 label="Home"
+- "Home" 45 813 31 12 bg=#e0e0e0 ink=#2080e0
+bar-recent "" 106 786 90 44 bg=#e0e0e0 ink=#806000 label="Recent, 4 need you"
+bar-recent-icon "" 139 791 22 22 bg=#e0e0e0 ink=#606060
+bar-recent-count "" 161 785 16 16 bg=#e0e0e0 ink=#806000
+- "4" 166 787 7 12 bg=#e0e0e0 ink=#806000
+- "Recent" 132 813 36 12 bg=#e0e0e0 ink=#606060
+bar-tickets "" 195 786 90 44 bg=#e0e0e0 ink=#606060 label="Tickets"
+- "Tickets" 221 813 38 12 bg=#e0e0e0 ink=#606060
+bar-search "" 285 786 90 44 bg=#e0e0e0 ink=#606060 label="Search"
+- "Search" 311 813 37 12 bg=#e0e0e0 ink=#606060

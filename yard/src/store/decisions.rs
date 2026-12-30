@@ -6,31 +6,17 @@
 //! Edit it for: What the resolution note states.
 
 use rusqlite::params;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::Value;
 
 use super::workflow_edits::WorkflowSnapshot;
 use super::{EventRow, Store, StoreError, text};
-use crate::conductor::{Event, ParkReason};
-use crate::ports::job_runner::JobKind;
-use crate::types::{FindingId, TicketId, Timestamp};
+use crate::values::event::Event;
+use crate::values::ids::{FindingId, TicketId, Timestamp};
+use crate::values::runner::JobKind;
+use crate::values::step::ParkReason;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum DecisionKind {
-    /// An owner answer, recorded as the owner's.
-    Owner,
-    /// A team decision; it counts once a second role ratifies it.
-    Team,
-    /// A role's answer to the question pass, its ruling on findings held
-    /// for it, or its note on an unpark. Settled when recorded. The owner's
-    /// note on a console unpark is `Owner`.
-    Role,
-    /// An owner answer given in a role's session and recorded by that role
-    /// (`docs/design/identities.md`, section 4a). It counts as an owner
-    /// answer until the owner retracts it.
-    OwnerSession,
-}
+pub use crate::values::decision::{Decision, DecisionKind};
 
 /// What an unpark by `by` appends before `unparked`: `rounds.acknowledged` by
 /// the same actor when the park it releases is a `round_limit` one, since
@@ -56,10 +42,10 @@ pub(super) fn open_park(rows: &[EventRow]) -> Option<ParkReason> {
 }
 
 /// The park an unpark would release, as [`open_park`] finds it.
-pub(super) fn open_park_report(rows: &[EventRow]) -> Option<crate::conductor::ParkReport> {
+pub(super) fn open_park_report(rows: &[EventRow]) -> Option<crate::values::step::ParkReport> {
     let open = rows
         .iter()
-        .rposition(|row| crate::dispatcher::RELEASES.contains(&row.name.as_str()))
+        .rposition(|row| crate::values::constants::RELEASES.contains(&row.name.as_str()))
         .map_or(rows, |at| &rows[at + 1..]);
     // A park this build cannot read is none it knows the rules of.
     match open
@@ -78,7 +64,7 @@ pub(super) fn open_park_report(rows: &[EventRow]) -> Option<crate::conductor::Pa
 fn recheck_refusal(ticket: TicketId, rows: &[EventRow]) -> Result<(), StoreError> {
     let report = open_park_report(rows);
     if let Some(report) = &report
-        && report.step == crate::conductor::Step::Check
+        && report.step == crate::values::step::Step::Check
     {
         if report.reason == ParkReason::JobFailed {
             return Ok(());
@@ -88,7 +74,7 @@ fn recheck_refusal(ticket: TicketId, rows: &[EventRow]) -> Result<(), StoreError
                 .iter()
                 .map(Event::from_row)
                 .collect::<Result<Vec<_>, _>>()?;
-            if crate::conductor::Facts::fold(&events).failed_here(None) {
+            if crate::values::position::Facts::fold(&events).failed_here(None) {
                 return Ok(());
             }
         }
@@ -147,7 +133,7 @@ fn recorded_past_max(seen: &str) -> Option<(u32, u32)> {
         .lines()
         .next()?
         .strip_prefix("round ")?
-        .split_once(&format!(" {} ", crate::conductor::rounds::PAST_MAX_ROUND))?;
+        .split_once(&format!(" {} ", crate::values::rounds::PAST_MAX_ROUND))?;
     let max = max.split(':').next()?.trim();
     Some((round.trim().parse().ok()?, max.parse().ok()?))
 }
@@ -167,10 +153,7 @@ pub fn past_max_round_refusal(
     let Some(report) = open_park_report(rows) else {
         return Ok(());
     };
-    if !report
-        .seen
-        .contains(crate::conductor::rounds::PAST_MAX_ROUND)
-    {
+    if !report.seen.contains(crate::values::rounds::PAST_MAX_ROUND) {
         return Ok(());
     }
     if let (Some(current), Some((round, _))) = (current, recorded_past_max(&report.seen))
@@ -231,65 +214,6 @@ pub struct Ruled<'a> {
     pub body: Option<&'a str>,
     pub not_a_gap: bool,
     pub proof: Option<Proof<'a>>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct Decision {
-    /// The ticket it is on; none for a decision whose subject is a topic
-    /// that names no ticket.
-    pub(crate) ticket: Option<TicketId>,
-    /// The board topic it is on, for an owner answer recorded in session.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) topic: Option<i64>,
-    /// Counts from 1 per ticket, or per topic when there is no ticket.
-    pub(crate) n: i64,
-    pub(crate) kind: DecisionKind,
-    /// The decision in one sentence.
-    pub(crate) text: String,
-    /// The doc or ADR that holds the reason.
-    pub(crate) doc: Option<String>,
-    /// The role that decided, when recorded.
-    pub(crate) decided_by: Option<String>,
-    /// The role that ratified a team decision.
-    pub(crate) ratified_by: Option<String>,
-    /// When it was ratified.
-    pub(crate) ratified_at: Option<Timestamp>,
-    /// When it was recorded.
-    pub(crate) at: Timestamp,
-    /// The role that recorded an owner answer given in its session.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) recorded_by: Option<String>,
-    /// When the owner said an answer recorded in session.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) said_at: Option<Timestamp>,
-    /// When the owner retracted it; it no longer counts from then.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) retracted_at: Option<Timestamp>,
-    /// The id an imported ruling had before yard (move.md section 3). A
-    /// command that takes a decision's name takes this too.
-    #[serde(rename = "ref", skip_serializing_if = "Option::is_none")]
-    pub(crate) reference: Option<String>,
-    /// The comment an imported ruling or plan came from.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) url: Option<String>,
-}
-
-impl Decision {
-    /// The id the roles and the note use: `D-<ticket>-<n>`, or
-    /// `D-P<topic>-<n>` for one on a topic with no ticket.
-    pub fn name(&self) -> String {
-        match (self.ticket, self.topic) {
-            (None, Some(topic)) => format!("D-P{topic}-{}", self.n),
-            (ticket, _) => format!("D-{}-{}", ticket.map_or(0, |t| t.0), self.n),
-        }
-    }
-
-    /// An owner answer, or a team decision that has been ratified, and not
-    /// retracted.
-    pub fn settled(&self) -> bool {
-        self.retracted_at.is_none()
-            && (self.kind != DecisionKind::Team || self.ratified_by.is_some())
-    }
 }
 
 impl Store {
@@ -845,7 +769,7 @@ impl Store {
             .iter()
             .map(Event::from_row)
             .collect::<Result<Vec<_>, _>>()?;
-        let facts = crate::conductor::Facts::fold(&events);
+        let facts = crate::values::position::Facts::fold(&events);
         // A ruling on an `environment` park, which a verify's findings raise
         // ahead of a spec gap, answers the repair of the host: the verify
         // that runs after it decides whether a gap still stands and asks its

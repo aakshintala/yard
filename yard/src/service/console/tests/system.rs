@@ -7,7 +7,7 @@ use super::*;
 use crate::conductor::{Event, ParkReason, ParkReport, Step};
 use crate::ports::git::Worktree;
 use crate::ports::job_runner::JobKind;
-use crate::store::ReviewKind;
+use crate::store::{Reason, ReviewKind, Waiting};
 use crate::types::{JobId, PrNumber, ReviewId};
 
 fn ticket(world: &World, title: &str, blocked_by: &[TicketId]) -> TicketId {
@@ -87,6 +87,123 @@ fn parked(world: &World, title: &str, to: &str) -> TicketId {
         .move_park(id, to, "flywheel", Some("yours"), || Ok(()))
         .unwrap();
     id
+}
+
+/// t-2911: the started, unmerged tickets of every repo, by phase.
+#[test]
+fn api_system_counts_the_started_tickets_of_every_repo_by_phase() {
+    let world = world("system-phases", Duration::from_secs(5));
+    world.store.start_yardd_run().unwrap();
+    world.store.yardd_ticked().unwrap();
+    let filed = |repo: &str| {
+        let mut new = crate::store::testing::new_ticket(repo, &[]);
+        new.repo = repo.to_string();
+        world.store.new_ticket(&new).unwrap().id
+    };
+    let (one, two) = ("example/widgets", "example/gadgets");
+    // Claimed, with nothing done since but the events given.
+    let started = |repo: &str, events: &[Event]| {
+        let id = filed(repo);
+        world.store.claim(id, &holder("lane-host"), LEASE).unwrap();
+        let claimed = Event::Claimed {
+            holder: holder("lane-host"),
+            worktree: Worktree {
+                path: "wt".into(),
+                branch: "lane".to_string(),
+            },
+        };
+        append(&world, id, &[claimed]);
+        append(&world, id, events);
+        id
+    };
+    let built = [
+        Event::QuestionsAsked {
+            job: JobId(1),
+            questions: Vec::new(),
+            description: Default::default(),
+            warning: None,
+            node: None,
+        },
+        Event::Built {
+            job: JobId(2),
+            commit: sha("a"),
+            node: None,
+        },
+    ];
+    let wait = |id, reason| {
+        world.store.wait_set(id, &Waiting::new(reason)).unwrap();
+    };
+
+    let empty = |phase: &str| {
+        json!({"phase": phase, "tickets": 0, "waiting": 0, "median_ms": null,
+               "longest_ms": null})
+    };
+    let phases = ["lane", "writing", "review", "checks", "github", "merge"];
+    // A ticket nothing has claimed is not started.
+    filed(one);
+    let value = json_of(&world, "/api/system");
+    assert_eq!(value["phases"], json!(phases.map(empty)));
+    assert_eq!(value["stopped"], 0);
+
+    // For a lane: the longest, a shorter one, and one asking its questions.
+    wait(started(one, &[]), Reason::LaneCap);
+    world.clock.advance(Duration::from_secs(60));
+    wait(started(two, &built), Reason::Outranked);
+    started(two, &[]);
+    // Checks, in the build slot queue.
+    wait(started(one, &built), Reason::BuildSlot);
+    let github = filed(two);
+    pushed(&world, github);
+    wait(github, Reason::Ci);
+    let review = filed(one);
+    pushed(&world, review);
+    append(&world, review, &[Event::CiPassed { commit: sha("a") }]);
+    let merge = filed(two);
+    reviewed(&world, merge);
+    wait(merge, Reason::MergeLock);
+    // Merged, with after-merge work still to do: in no phase, and a park of
+    // that work is not counted as stopped.
+    let merged = Event::Merged {
+        pr: PrNumber(7),
+        commit: sha("b"),
+    };
+    for (repo, stop) in [(one, false), (two, true)] {
+        let id = filed(repo);
+        reviewed(&world, id);
+        append(&world, id, std::slice::from_ref(&merged));
+        if stop {
+            let payload =
+                json!({"step": "after_merge", "reason": "ci_failed", "seen": "red", "logs": []});
+            world.store.append_event(id, "parked", &payload).unwrap();
+        }
+    }
+    // Stopped: in no phase.
+    for repo in [one, two] {
+        let id = started(repo, &[]);
+        let payload = json!({"step": "build", "reason": "ci_failed", "seen": "red", "logs": []});
+        world.store.append_event(id, "parked", &payload).unwrap();
+    }
+    world.clock.advance(Duration::from_secs(30));
+
+    let value = json_of(&world, "/api/system");
+    let row = |phase: &str, tickets: u32, waiting: u32, median: i64, longest: i64| {
+        json!({"phase": phase, "tickets": tickets, "waiting": waiting, "median_ms": median,
+               "longest_ms": longest})
+    };
+    assert_eq!(
+        value["phases"],
+        json!([
+            row("lane", 2, 2, 90_000, 90_000),
+            json!({"phase": "writing", "tickets": 1, "waiting": 0, "median_ms": null,
+                   "longest_ms": null}),
+            json!({"phase": "review", "tickets": 1, "waiting": 0, "median_ms": null,
+                   "longest_ms": null}),
+            row("checks", 1, 1, 30_000, 30_000),
+            row("github", 1, 1, 30_000, 30_000),
+            row("merge", 1, 1, 30_000, 30_000),
+        ])
+    );
+    assert_eq!(value["stopped"], 2);
 }
 
 #[test]
@@ -527,19 +644,8 @@ fn api_system_says_what_runs_by_group() {
     world.store.new_job(run, numbered, JobKind::Build).unwrap();
     world.clock.advance(Duration::from_secs(60));
     let job = world.store.new_job(run, numbered, JobKind::Build).unwrap();
-    // A title of another form in a piece of work, held with no record yet.
-    world
-        .store
-        .open_work(&crate::store::NewWork {
-            slug: "notes".to_string(),
-            name: "Release notes".to_string(),
-            scope: "What each release says".to_string(),
-            keeper: None,
-            by: "owner".to_string(),
-        })
-        .unwrap();
+    // A numbered title held with no record yet.
     let in_work = ticket(&world, "Console 46: the page", &[]);
-    world.store.set_ticket_work(in_work, "notes").unwrap();
     world
         .store
         .claim(in_work, &holder("lane-host"), LEASE)
@@ -577,7 +683,7 @@ fn api_system_says_what_runs_by_group() {
                "group": "Console", "step": "merging", "host": "lane-host",
                "since": job.started_at.0}),
         json!({"ticket": in_work.to_string(), "title": "Console 46: the page",
-               "group": "Release notes", "step": "claiming", "host": "lane-host",
+               "group": "Console", "step": "claiming", "host": "lane-host",
                "since": since_of(in_work)}),
         json!({"ticket": plain.to_string(), "title": "Fix the flaky upload test",
                "group": "widgets", "step": "merging", "host": "lane-host",
@@ -603,98 +709,29 @@ fn api_system_says_what_runs_by_group() {
     same_fields(&value["running"], &fixture["running"], "system.running");
 }
 
-/// `yard ticket file` (`new`) and `yard ticket edit` take `--work` and
-/// refuse a slug no piece of work has, writing nothing.
+/// Ticket commands no longer accept channel assignment.
 #[test]
-fn ticket_file_and_edit_take_work_and_refuse_an_unknown_slug() {
-    use crate::service::server::Response;
-    let world = world("system-ticket-work", Duration::from_secs(5));
-    world
-        .store
-        .open_work(&crate::store::NewWork {
-            slug: "notes".to_string(),
-            name: "Release notes".to_string(),
-            scope: "What each release says".to_string(),
-            keeper: None,
-            by: "owner".to_string(),
-        })
-        .unwrap();
-    let file = |title: &str, work: &str| {
-        yard(
-            &world,
-            &[
-                "ticket",
-                "file",
-                "--repo",
-                "example/widgets",
-                "--title",
-                title,
-                "--summary",
-                "S",
-                "--work",
-                work,
-            ],
-        )
-    };
-    let before = world.store.list_tickets().unwrap().len();
-    let answer = file("Refused", "nope");
+fn ticket_file_and_edit_reject_work() {
     assert!(
-        matches!(&answer, Response::Error(error) if error.contains("--work nope")),
-        "{answer:?}"
+        crate::cli::Cli::try_parse_from([
+            "yard",
+            "ticket",
+            "new",
+            "--repo",
+            "example/widgets",
+            "--title",
+            "New",
+            "--summary",
+            "S",
+            "--work",
+            "notes"
+        ])
+        .is_err()
     );
-    assert_eq!(
-        world.store.list_tickets().unwrap().len(),
-        before,
-        "nothing filed"
-    );
-
-    assert!(matches!(file("Filed", "notes"), Response::Ok(_)));
-    let filed = world.store.list_tickets().unwrap().last().unwrap().clone();
-    assert_eq!(
-        world
-            .store
-            .ticket_work(filed.id)
-            .unwrap()
-            .map(|work| work.slug),
-        Some("notes".to_string())
-    );
-    assert_eq!(
-        crate::service::console::tickets::group(&world.store, &filed).unwrap(),
-        "Release notes"
-    );
-
-    let other = ticket(&world, "Plain", &[]);
-    let id = other.to_string();
-    let answer = yard(&world, &["ticket", "edit", &id, "--work", "nope"]);
     assert!(
-        matches!(&answer, Response::Error(error) if error.contains("--work nope")),
-        "{answer:?}"
+        crate::cli::Cli::try_parse_from(["yard", "ticket", "edit", "t-1", "--work", "notes"])
+            .is_err()
     );
-    assert_eq!(world.store.ticket_work(other).unwrap(), None);
-    let answer = yard(&world, &["ticket", "edit", &id, "--work", "notes"]);
-    assert!(matches!(answer, Response::Ok(_)), "{answer:?}");
-    assert_eq!(
-        world
-            .store
-            .ticket_work(other)
-            .unwrap()
-            .map(|work| work.slug),
-        Some("notes".to_string())
-    );
-    assert_eq!(
-        world.store.ticket(other).unwrap().revision,
-        1,
-        "no text changed"
-    );
-    // With a new title too, refused whole on an unknown slug.
-    let answer = yard(
-        &world,
-        &[
-            "ticket", "edit", &id, "--at", "1", "--title", "New", "--work", "nope",
-        ],
-    );
-    assert!(matches!(answer, Response::Error(_)), "{answer:?}");
-    assert_eq!(world.store.ticket(other).unwrap().title, "Plain");
 }
 
 #[test]
@@ -1748,4 +1785,32 @@ fn a_stalled_dispatcher_shows_on_api_system_and_the_nav_until_a_tick_ends() {
     assert_eq!(shown().1, json!("stalled"));
     world.shared.lock().paused = true;
     assert_eq!(shown().1, json!("paused"));
+}
+
+/// A host's `display_name` is what `yard status` and `/api/system` show; a
+/// host with none shows its key. The keys stay in `name`. The host keys are
+/// this test's own: display names are kept for the whole process.
+#[test]
+fn api_system_and_status_show_a_hosts_display_name_or_its_key() {
+    let world = world_config(
+        "system-host-names",
+        "\n[hosts.shown-host]\nlanes = 1\nbuilds = 1\ndisplay_name = \"roundhouse-9\"\n\
+         \n[hosts.plain-host]\nlanes = 1\nbuilds = 1\n",
+    );
+    let system = json_of(&world, "/api/system");
+    let clock: Arc<dyn Clock> = world.clock.clone();
+    let (value, text) =
+        crate::service::server::status(&world.config, &clock, &world.shared).unwrap();
+    for hosts in [&system["hosts"], &value["hosts"]] {
+        let shown = |key: &str| {
+            let hosts = hosts.as_array().unwrap();
+            let host = hosts.iter().find(|h| h["name"] == key).expect(key);
+            host["display_name"].clone()
+        };
+        assert_eq!(shown("shown-host"), "roundhouse-9");
+        assert_eq!(shown("plain-host"), "plain-host");
+    }
+    assert!(text.contains("roundhouse-9"), "{text}");
+    assert!(!text.contains("shown-host"), "{text}");
+    assert!(text.contains("plain-host"), "{text}");
 }

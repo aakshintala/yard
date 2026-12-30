@@ -4,10 +4,12 @@ A page is a JSON file. Run `yard page check page.json` to validate it without ru
 
 The top level has `v: 1`, `title`, optional `note`, optional `queries` (names to single SELECTs), and `parts`. Unknown properties are refused. Parts:
 
+- `empty`: `title` and optional `text`, for a centered message when there is nothing to show. It takes no query, button or icon.
 - `heading`, `text`, `note`, `markdown`: `text`; `code`: `text` and optional `lang`.
 - `fold`: `id`, `title`, optional `open`, and nested `parts`.
-- `stats`: `items` with `label`, `value`, optional `hint` and `format`. A value is text, a number, or `{"query":"name","column":"column"}` (first row).
-- `bar_chart`: `id`, optional `label`, `horizontal`, `format`, and either `bars` (objects with `name` and numeric `value`) or `from` with `query`, `name` and `value` column names.
+- `stats`: `items` with `label`, `value`, optional `hint`, `format`, and `trend`. A value is text, a number, or `{"query":"name","column":"column"}` (first row). A trend is up to 64 finite numbers oldest first, or the same query-and-column form (all rows in order). NULL is an error. Fewer than two points draws no line; plain text gives the first and last values.
+- `bar_chart`: `id`, optional `label`, `horizontal`, `format`, and either `bars` (objects with `name` and numeric `value`), or stacked `labels` and `series` as for a line chart, or `from` with `query`, `name` and `value` column names for single bars, or `query`, `label` and `series` for stacked bars. Stacked values must be nonnegative; forms cannot be mixed.
+- `donut_chart`: `id`, optional `label` and `format`, and either `slices` (objects with `name` and nonnegative numeric `value`) or `from` with `query`, `name` and `value` column names. At most 8 slices. Empty or zero-total charts show "No figures"; the legend gives each figure and its share.
 - `line_chart`: `id`, optional `label` and `format`, and either `labels` plus `series` (objects with `name` and numeric `values`), or `from` with `query`, `label` and `series` (objects with `name` and `column`).
 - `table`: `id`, `columns` (objects with `id`, `title`, optional `kind`, `width`, `format`), and either `rows` or `from: {"query":"name"}`. Each column id must occur in the query result. Optional `search`, `filters`, `sort`, `group` and `totals` control the table. A column kind is `text` or `number`.
 - `timeline`: `items` (objects with `when`, `title`, optional nested `parts`) or `from` with `query`, `when`, `title` column names.
@@ -15,12 +17,12 @@ The top level has `v: 1`, `title`, optional `note`, optional `queries` (names to
 
 Use written figures or a query in a part, never both. `format` is `money`, `number`, `percent` (0–100), `duration` (milliseconds), or `time` (epoch milliseconds). NULL is an empty table cell and an error in a chart. Query columns must exist even for an empty result. Empty charts, tables and timelines are fine.
 
-Limits: 512 KiB file, 16 KiB per string, 256 parts, 8 levels, 10 queries; 500 rows and one second per query, 512 KiB of query results per page. Tables: 2,000 rows and 16 columns; charts: 64 points and 8 series; stats: 8 items; timelines: 40 items; graphs: 12 nodes and 18 edges. Numbers must be finite.
+Limits: 512 KiB file, 16 KiB per string, 256 parts, 8 levels, 10 queries; 500 rows and one second per query, 512 KiB of query results per page. Tables: 2,000 rows and 16 columns; charts: 64 points and 8 series, donuts: 8 slices; stats: 8 items and 64 trend points; timelines: 40 items; graphs: 12 nodes and 18 edges. Numbers must be finite.
 
 ## Written figures
 
 ```json
-{"v":1,"title":"Runs","parts":[{"type":"heading","text":"Today"},{"type":"stats","items":[{"label":"Runs","value":3}]},{"type":"bar_chart","id":"runs","bars":[{"name":"Build","value":2},{"name":"Review","value":1}]}]}
+{"v":1,"title":"Runs","parts":[{"type":"heading","text":"Today"},{"type":"stats","items":[{"label":"Runs","value":3,"trend":[1,2,3]}]},{"type":"bar_chart","id":"bars","bars":[{"name":"Build","value":2},{"name":"Review","value":1}]},{"type":"bar_chart","id":"by-day","labels":["Mon","Tue"],"series":[{"name":"Build","values":[2,3]},{"name":"Review","values":[1,2]}]},{"type":"donut_chart","id":"runs","slices":[{"name":"Build","value":2},{"name":"Review","value":1}]},{"type":"empty","title":"No pending runs","text":"New pending runs will appear here."}]}
 ```
 
 ## Spend by model

@@ -8,7 +8,7 @@ use rusqlite::{OptionalExtension, ToSql, params};
 use serde_json::{Value, json};
 
 use super::{Held, NewTicket, Store, StoreError, TicketState};
-use crate::types::{CommitSha, TicketId, Timestamp};
+use crate::values::ids::{CommitSha, TicketId, Timestamp};
 
 /// The title of a flake ticket, before the test's name as the parser prints
 /// it. One filed by hand is matched to its test only by this exact title.
@@ -75,9 +75,11 @@ impl Store {
         repo: &str,
         test: &str,
     ) -> Result<Vec<TicketId>, StoreError> {
+        // CROSS JOIN keeps `events` first. SQLite otherwise reads all of
+        // `events` once for each ticket.
         let mut statement = self.conn.prepare(
             "SELECT t.id FROM events e
-             JOIN tickets t ON 't-' || t.id = json_extract(e.payload, '$.ticket')
+             CROSS JOIN tickets t ON 't-' || t.id = json_extract(e.payload, '$.ticket')
              WHERE e.name IN (?1, ?2) AND json_extract(e.payload, '$.test') = ?3
                AND t.repo = ?4
              UNION
@@ -417,7 +419,7 @@ impl Store {
             let mut again = Vec::new();
             let repo = self.ticket(held.ticket)?.repo;
             for (test, ticket) in file {
-                let identity = crate::conductor::test_identity(test);
+                let identity = crate::values::failure_identity::identity(test);
                 if lacks.iter().any(|name| name == identity) {
                     if let Some(known) = self.flake_ticket_in(&repo, identity)? {
                         self.note_lacks_fix(known, identity, held.ticket, commit)?;
@@ -555,7 +557,7 @@ const BUG_FILINGS: [&str; 3] = ["finding.filed", "sighting.filed", "flake.filed"
 /// repo with a milestone, still had none 24 hours after it was filed, and
 /// `yardd` sent note `post` about it to role `to`. `to` is the bug's repo's
 /// triage role: its `[repos.<name>.import] triage` when set, else the repo's
-/// `role` (`Config::repo_triage`, D-741-1, D-1064-1); `[console] triage`
+/// `role` (`ParkRouting::repo_triage`, D-741-1, D-1064-1); `[console] triage`
 /// keeps placing the owner's threads. Written once a bug.
 pub(crate) const TRIAGE_ASKED: &str = "triage.asked";
 

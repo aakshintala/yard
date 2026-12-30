@@ -15,7 +15,10 @@ fn is_zero(value: &u64) -> bool {
 }
 
 mod calls;
+pub(crate) mod lifecycle;
+mod relay;
 pub use calls::{CacheCall, CallError, GitCall, JobGitCall, TestCall};
+pub use relay::{RelayCommand, RelayRoute};
 
 pub use crate::values::constants::VERSION;
 
@@ -223,6 +226,15 @@ pub struct Scope {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Message {
+    /// Trusted service installs a job-specific CLI relay on a configured role runner.
+    OpenRoleRelay { id: u64, route: Box<RelayRoute> },
+    /// Runner/worker: an existing CLI frame, attested by the account runner.
+    RoleCommand { id: u64, command: Box<RelayCommand> },
+    /// Route-scoped reconnect inventory of one role job. Never mixed with
+    /// the lane runner's unscoped `jobs` inventory.
+    RoleInventory { id: u64, key: String },
+    /// Service/worker: the existing CLI response frame.
+    RoleCommandReply { id: u64, response: String },
     /// Worker: the first line on every connection.
     Register {
         host: String,
@@ -328,6 +340,23 @@ pub enum Message {
         /// The lane's token, which the job gets as `YARD_TOKEN` and the
         /// worker never writes to disk. Absent until yardd issues lane
         /// tokens (identities.md, ticket 3).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        token: Option<String>,
+    },
+    /// Trusted worker relay to one saved role route, never the lane runner.
+    RoleCall {
+        id: u64,
+        route: Box<RelayRoute>,
+        call: Box<Message>,
+    },
+    /// Trusted service: start on a provisioned target role runner, using an
+    /// administrator-installed policy identified by its SHA-256 digest.
+    RoleLaunch {
+        id: u64,
+        key: String,
+        role: String,
+        policy_digest: String,
+        order: Box<Order>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         token: Option<String>,
     },
@@ -628,7 +657,13 @@ impl Message {
     /// The id of a call or of the reply to one; `None` for any other line.
     pub fn id(&self) -> Option<u64> {
         match self {
-            Message::Launch { id, .. }
+            Message::RoleInventory { id, .. }
+            | Message::RoleCall { id, .. }
+            | Message::OpenRoleRelay { id, .. }
+            | Message::RoleCommand { id, .. }
+            | Message::RoleCommandReply { id, .. }
+            | Message::RoleLaunch { id, .. }
+            | Message::Launch { id, .. }
             | Message::Started { id, .. }
             | Message::Find { id, .. }
             | Message::Result { id, .. }
@@ -665,7 +700,13 @@ impl Message {
     /// The same call or reply under the id `to`; any other line unchanged.
     pub(crate) fn with_id(mut self, to: u64) -> Message {
         match &mut self {
-            Message::Launch { id, .. }
+            Message::RoleInventory { id, .. }
+            | Message::RoleCall { id, .. }
+            | Message::OpenRoleRelay { id, .. }
+            | Message::RoleCommand { id, .. }
+            | Message::RoleCommandReply { id, .. }
+            | Message::RoleLaunch { id, .. }
+            | Message::Launch { id, .. }
             | Message::Started { id, .. }
             | Message::Find { id, .. }
             | Message::Result { id, .. }

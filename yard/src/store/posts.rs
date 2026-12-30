@@ -16,7 +16,7 @@ use rusqlite::{Row, params};
 use serde::{Deserialize, Serialize};
 
 use super::{Store, StoreError, parsed};
-use crate::types::{TicketId, Timestamp};
+use crate::values::ids::{TicketId, Timestamp};
 use crate::values::redact::Known;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -294,6 +294,11 @@ pub struct Topic {
     pub(crate) settled_by: Option<Post>,
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static ANSWER_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl Topic {
     fn new(root: Post, replies: Vec<Post>, subscriptions: Vec<(String, Timestamp)>) -> Topic {
         let (subscribers, subscribed_at) = subscriptions.into_iter().unzip();
@@ -361,6 +366,8 @@ impl Topic {
     /// Whether `question`, the root or one inside the topic, has an answer.
     pub(crate) fn is_answered(&self, question: &Post) -> bool {
         self.replies.iter().any(|answer| {
+            #[cfg(test)]
+            ANSWER_VISITS.with(|visits| visits.set(visits.get() + 1));
             answer.kind == PostKind::Answer
                 && answered_by(answer, &self.root, &self.replies) == question.id
         })
@@ -585,7 +592,7 @@ const OUTSIDE_COMMENTS: &str = "Outside comments on #";
 
 /// The headline, and the body's first words, of the topic the issue poll
 /// opens with new comments on `issue` from outside the team.
-pub fn outside_comments_headline(issue: crate::types::IssueNumber) -> String {
+pub fn outside_comments_headline(issue: crate::values::ids::IssueNumber) -> String {
     format!("{OUTSIDE_COMMENTS}{}", issue.0)
 }
 
@@ -595,7 +602,7 @@ const REPLACED_TEXT: &str = "Outside text replaced on #";
 
 /// The headline of the topic the issue poll opens when it writes yard's
 /// text over an edit of `issue`'s title or body.
-pub fn replaced_text_headline(issue: crate::types::IssueNumber) -> String {
+pub fn replaced_text_headline(issue: crate::values::ids::IssueNumber) -> String {
     format!("{REPLACED_TEXT}{}", issue.0)
 }
 

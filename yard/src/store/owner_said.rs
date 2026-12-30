@@ -17,8 +17,11 @@ use super::{
     Decision, DecisionKind, EventRow, NewPost, OwnerAnswer, Post, PostKind, Store, StoreError,
     YARDD, parsed,
 };
-use crate::conductor::{Event, ParkReason, ParkReport, Step};
-use crate::types::{TicketId, Timestamp};
+use crate::values::event::Event;
+use crate::values::ids::{TicketId, Timestamp};
+use crate::values::step::ParkReason;
+use crate::values::step::ParkReport;
+use crate::values::step::Step;
 
 /// The event a retraction appends to its ticket's record.
 pub const DECISION_RETRACTED: &str = "decision.retracted";
@@ -646,7 +649,7 @@ impl Store {
         let later = self.select_decisions(
             "WHERE kind = 'owner_session' AND retracted_at IS NULL AND id != ?4
                AND (said_at > ?3 OR (said_at = ?3 AND id > ?4))
-               AND ((?1 IS NOT NULL AND ticket_id = ?1) OR (?2 IS NOT NULL AND topic = ?2))",
+               AND (ticket_id = ?1 OR topic = ?2)",
             params![ticket, decision.topic, said.0, own_id],
         )?;
         for later in later {
@@ -1044,14 +1047,14 @@ impl Store {
             let rows = self.events(ticket)?;
             let unparked = unparked
                 || rows.iter().any(|row| {
-                    row.name == crate::dispatcher::UNPARKED
+                    row.name == crate::values::constants::UNPARKED
                         && row.payload["ruling"].as_str() == Some(name)
                 });
             let merged = rows
                 .iter()
                 .any(|row| matches!(Event::from_row(row), Ok(Event::Merged { .. })));
             let stopped = super::last_record(&rows)
-                .is_some_and(|last| crate::dispatcher::STOPS.contains(&last.name.as_str()));
+                .is_some_and(|last| crate::values::constants::STOPS.contains(&last.name.as_str()));
             let open = self.ticket(ticket)?.state == super::TicketState::Open;
             self.append_event(
                 ticket,
@@ -1306,6 +1309,44 @@ mod tests {
             .unwrap();
     }
 
+    #[test]
+    fn console_answer_holding_cost_ignores_unrelated_decisions() {
+        fn cost(history: i64) -> (usize, usize) {
+            let (mut store, _) = store();
+            let current = ticket(&store, "current", &[]).id;
+            let other = ticket(&store, "other", &[]).id;
+            let asked = question(&store, Some(current));
+            console_answer(&store, asked);
+            let post = store
+                .topic(asked)
+                .unwrap()
+                .replies
+                .into_iter()
+                .find(|post| post.kind == PostKind::Answer)
+                .unwrap();
+            store
+                .conn
+                .execute(
+                    "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x<?1)
+                 INSERT INTO decisions (ticket_id,n,kind,text,at,recorded_by,said_at,life)
+                 SELECT ?2,x,'owner_session','Yes',5000,'surveyor',5000,'once' FROM n",
+                    params![history, other.0],
+                )
+                .unwrap();
+            let work = crate::store::testing::count_work(&mut store);
+            assert!(store.console_answer_holds(&post).unwrap());
+            work.taken()
+        }
+        let small = cost(1_000);
+        let large = cost(10_000);
+        eprintln!("console answer work: {small:?} -> {large:?}");
+        assert_eq!(small.0, large.0);
+        assert!(
+            large.1 <= small.1 * 12 / 10 + 1,
+            "small={small:?}, large={large:?}"
+        );
+    }
+
     /// Between a console answer and one recorded in session on one subject,
     /// the one the owner said later holds: a record said after the console
     /// answer holds over it, and the console answer holds over one said
@@ -1503,20 +1544,11 @@ mod tests {
     #[test]
     fn a_retraction_park_gets_the_hints_its_text_matches() {
         let (store, _clock) = store();
-        let mut config = crate::config::Config::parse(
-            &crate::config::testing::full("yard.db"),
-            std::path::Path::new(""),
-        )
-        .unwrap();
-        config
-            .repos
-            .get_mut("example/widgets")
-            .unwrap()
-            .environment_hints = vec![crate::config::EnvironmentHint {
+        let hint = crate::values::environment_hint::EnvironmentHint {
             pattern: "retracted".to_string(),
             hint: "ask the owner what changed".to_string(),
-        }];
-        let store = store.with_environment_hints(&config);
+        };
+        let store = store.with_hint_inputs([("example/widgets".to_string(), vec![hint])].into());
         let id = ticket(&store, "one", &[]).id;
         let park = json!({"step": "questions", "reason": "questions", "seen": "q", "logs": []});
         store.append_event(id, "parked", &park).unwrap();

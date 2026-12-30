@@ -1196,6 +1196,15 @@ impl<R: JobRunner> JobRunner for ReviewRouter<'_, R> {
         self.by_key(&job.0).compactions_confirmed(job, ended)
     }
 
+    fn send_durable(
+        &self,
+        job: &JobHandle,
+        delivery: i64,
+        text: &str,
+    ) -> Result<harness::Sent, PortError> {
+        self.by_key(&job.0).send_durable(job, delivery, text)
+    }
+
     fn send(&self, job: &JobHandle, text: &str) -> Result<harness::Sent, PortError> {
         self.by_key(&job.0).send(job, text)
     }
@@ -1279,6 +1288,19 @@ impl RemoteJobRunner {
                 spec.kind, spec.ticket
             ))
         })?;
+        let bundle = if !spec.lane.head_published && spec.lane.head_kept {
+            let branch = format!("yard/{}", spec.ticket);
+            let reference = crate::ports::git::kept_ref(&branch);
+            let git = self.policy.home_git();
+            if !git.keeps(repo, &branch, &commit)? {
+                return Err(failed(format!(
+                    "review of {commit}: kept ref {reference} no longer holds the head"
+                )));
+            }
+            Some(git.bundle_save(repo, spec.ticket, &commit)?)
+        } else {
+            None
+        };
         let nonce = match &self.order_review {
             Some(order_review) => Some(order_review(key, &commit)?),
             None => None,
@@ -1290,6 +1312,7 @@ impl RemoteJobRunner {
             commit,
             base_branch: self.policy.check_order().base_branch,
             wip_ref: Some(crate::ports::git::wip_ref(&format!("yard/{}", spec.ticket))),
+            bundle,
             published: spec.lane.head_published,
             fetch_token: None,
             nonce,

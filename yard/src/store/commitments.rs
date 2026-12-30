@@ -42,9 +42,9 @@ use super::{
     EventRow, Post, PostKind, Store, StoreError, Subject, SubjectKind, Ticket, TicketState, Wake,
     parsed, text,
 };
+use crate::values::ids::{TicketId, Timestamp};
 #[cfg(test)]
-use crate::conductor::ParkReason;
-use crate::types::{TicketId, Timestamp};
+use crate::values::step::ParkReason;
 
 /// The most bytes a commitment's text, or a `done` or `drop` text, may have.
 pub const TEXT_MAX_BYTES: usize = 400;
@@ -754,7 +754,7 @@ impl Store {
     /// matches. For the caller's transaction: [`Store::new_post`] and
     /// [`Store::close_topic`] call it after the insert.
     pub(super) fn fire_on_post(&self, post: &Post) -> Result<(), StoreError> {
-        self.fire_on_post_waking(post, true)
+        self.fire_on_post_waking(post, !self.outside_silent(post)?)
     }
 
     /// [`Store::fire_on_post`]; with `wake` false a fired commitment starts

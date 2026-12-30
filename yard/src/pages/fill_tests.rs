@@ -22,6 +22,49 @@ fn disk() -> (TempDir, Store) {
 }
 
 #[test]
+fn stats_trends_check_fill_and_isolate_errors() {
+    let (_dir, store) = disk();
+    let page = parse(br#"{"v":1,"title":"trends","queries":{"q":"SELECT 2 AS n UNION ALL SELECT 4","empty":"SELECT 1 AS n WHERE 0","null":"SELECT NULL AS n","many":"SELECT x AS n FROM (WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x<65) SELECT x FROM n)","bad":"SELECT * FROM tokens"},"parts":[{"type":"stats","items":[{"label":"written","value":4,"trend":[1,4]}]},{"type":"stats","items":[{"label":"query","value":4,"trend":{"query":"q","column":"n"}}]},{"type":"stats","items":[{"label":"empty","value":1,"trend":{"query":"empty","column":"n"}}]},{"type":"stats","items":[{"label":"null","value":1,"trend":{"query":"null","column":"n"}}]},{"type":"stats","items":[{"label":"large","value":1,"trend":{"query":"many","column":"n"}}]},{"type":"stats","items":[{"label":"missing","value":1,"trend":{"query":"q","column":"missing"}}]},{"type":"stats","items":[{"label":"bad","value":1,"trend":{"query":"bad","column":"n"}}]}]}"#).unwrap();
+    let text = plain_text(&page).unwrap();
+    assert!(text.contains("Trend: 1 to 4"));
+    assert!(text.contains("Trend filled by query: q"));
+    let result = fill(&page, &store);
+    assert_eq!(
+        result["parts"][0]["items"][0]["trend"],
+        serde_json::json!([1.0, 4.0])
+    );
+    assert_eq!(
+        result["parts"][1]["items"][0]["trend"],
+        serde_json::json!([2, 4])
+    );
+    assert_eq!(
+        result["parts"][2]["items"][0]["trend"],
+        serde_json::json!([])
+    );
+    for i in 3..7 {
+        assert!(result["parts"][i]["error"].is_string(), "{result}");
+    }
+    let vals = vec![1; 65];
+    let bad = serde_json::json!({"v":1,"title":"x","parts":[{"type":"stats","items":[{"label":"x","value":1,"trend":vals}]}]});
+    assert!(parse(bad.to_string().as_bytes()).is_err());
+}
+
+#[test]
+fn empty_part_survives_filling_when_another_part_fails() {
+    let (_dir, store) = disk();
+    let page = parse(br#"{"v":1,"title":"Report","queries":{"q":"SELECT 1 AS n"},"parts":[{"type":"empty","title":"No runs","text":"Try later"},{"type":"bar_chart","id":"chart","from":{"query":"q","name":"missing","value":"n"}}]}"#).unwrap();
+    let filled = fill(&page, &store);
+    assert_eq!(filled["parts"][0]["title"], "No runs");
+    assert_eq!(filled["parts"][0]["text"], "Try later");
+    assert!(
+        filled["parts"][1]["error"]
+            .as_str()
+            .unwrap()
+            .contains("missing column")
+    );
+}
+
+#[test]
 fn guide_examples_check_and_spend_fills() {
     let guide = crate::briefs::PAGES_GUIDE;
     assert!(guide.len() <= 8192);
@@ -126,6 +169,62 @@ fn line_chart_and_timeline_fill_from_columns() {
         filled["parts"][1]["items"],
         serde_json::json!([{"when":"Monday","title":"started"}])
     );
+}
+
+#[test]
+fn donut_filling_keeps_good_parts_and_refuses_bad_figures() {
+    let (_dir, store) = disk();
+    let page = parse(br#"{"v":1,"title":"test","queries":{"good":"SELECT 'used' AS n, 3 AS v","empty":"SELECT 'x' AS n, 0 AS v WHERE 0","negative":"SELECT 'x' AS n, -1 AS v","many":"SELECT 'x' AS n, 1 AS v FROM (SELECT 1 UNION ALL SELECT 1 UNION ALL SELECT 1 UNION ALL SELECT 1 UNION ALL SELECT 1 UNION ALL SELECT 1 UNION ALL SELECT 1 UNION ALL SELECT 1 UNION ALL SELECT 1)","bad":"SELECT * FROM tokens"},"parts":[{"type":"donut_chart","id":"ok","from":{"query":"good","name":"n","value":"v"}},{"type":"donut_chart","id":"empty","from":{"query":"empty","name":"n","value":"v"}},{"type":"donut_chart","id":"negative","from":{"query":"negative","name":"n","value":"v"}},{"type":"donut_chart","id":"many","from":{"query":"many","name":"n","value":"v"}},{"type":"donut_chart","id":"missing","from":{"query":"good","name":"missing","value":"v"}},{"type":"donut_chart","id":"bad","from":{"query":"bad","name":"n","value":"v"}},{"type":"text","text":"still here"}]}"#).unwrap();
+    let filled = fill(&page, &store);
+    assert_eq!(
+        filled["parts"][0]["slices"],
+        serde_json::json!([{"name":"used","value":3}])
+    );
+    assert_eq!(filled["parts"][1]["slices"], serde_json::json!([]));
+    for n in 2..6 {
+        assert!(filled["parts"][n]["error"].is_string(), "{filled}");
+    }
+    assert_eq!(filled["parts"][6]["text"], "still here");
+
+    let eight = serde_json::json!({"v":1,"title":"test",
+        "queries":{"q":"SELECT 'x' AS n, 1 AS v UNION ALL SELECT 'x', 1 UNION ALL SELECT 'x', 1 UNION ALL SELECT 'x', 1 UNION ALL SELECT 'x', 1 UNION ALL SELECT 'x', 1 UNION ALL SELECT 'x', 1 UNION ALL SELECT 'x', 1"},
+        "parts":[{"type":"donut_chart","id":"eight","from":{"query":"q","name":"n","value":"v"}}]});
+    let page = parse(eight.to_string().as_bytes()).unwrap();
+    assert_eq!(
+        fill(&page, &store)["parts"][0]["slices"],
+        serde_json::json!([
+            {"name":"x","value":1},{"name":"x","value":1},{"name":"x","value":1},{"name":"x","value":1},
+            {"name":"x","value":1},{"name":"x","value":1},{"name":"x","value":1},{"name":"x","value":1}
+        ])
+    );
+}
+
+#[test]
+fn stacked_queries_fill_and_fail_in_their_own_part() {
+    let (_dir, store) = disk();
+    let page = parse(br#"{"v":1,"title":"charts","queries":{"q":"SELECT 'Monday' AS day, 2 AS a, 3 AS b, -1 AS neg","bad":"SELECT * FROM tokens"},"parts":[{"type":"bar_chart","id":"ok","from":{"query":"q","label":"day","series":[{"name":"A","column":"a"},{"name":"B","column":"b"}]}},{"type":"bar_chart","id":"negative","from":{"query":"q","label":"day","series":[{"name":"A","column":"neg"}]}},{"type":"bar_chart","id":"missing","from":{"query":"q","label":"day","series":[{"name":"A","column":"missing"}]}},{"type":"bar_chart","id":"bad","from":{"query":"bad","label":"day","series":[{"name":"A","column":"a"}]}}]}"#).unwrap();
+    let filled = fill(&page, &store);
+    assert_eq!(filled["parts"][0]["labels"], serde_json::json!(["Monday"]));
+    assert_eq!(
+        filled["parts"][0]["series"],
+        serde_json::json!([{"name":"A","values":[2]},{"name":"B","values":[3]}])
+    );
+    for i in 1..4 {
+        assert!(filled["parts"][i]["error"].is_string(), "{filled}");
+    }
+
+    let limits = parse(br#"{"v":1,"title":"limits","queries":{"q64":"SELECT CAST(x AS TEXT) AS day, x AS n FROM (WITH RECURSIVE nums(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM nums WHERE x<64) SELECT x FROM nums)","q65":"SELECT CAST(x AS TEXT) AS day, x AS n FROM (WITH RECURSIVE nums(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM nums WHERE x<65) SELECT x FROM nums)"},"parts":[{"type":"bar_chart","id":"within","from":{"query":"q64","label":"day","series":[{"name":"Runs","column":"n"}]}},{"type":"bar_chart","id":"over","from":{"query":"q65","label":"day","series":[{"name":"Runs","column":"n"}]}}]}"#).unwrap();
+    let filled = fill(&limits, &store);
+    assert_eq!(filled["parts"][0]["labels"].as_array().unwrap().len(), 64);
+    assert_eq!(
+        filled["parts"][0]["series"][0]["values"]
+            .as_array()
+            .unwrap()
+            .len(),
+        64
+    );
+    assert_eq!(filled["parts"][1]["error"], "chart exceeds 64 points");
+    assert!(filled["parts"][1]["labels"].is_null());
 }
 
 #[test]

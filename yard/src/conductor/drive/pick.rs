@@ -118,7 +118,10 @@ impl Conductor<'_> {
                     return Err(Halt::Park(ParkReport {
                         step,
                         reason: ParkReason::HostFit,
-                        seen: format!("host {host} can run no entry of the step: {why}"),
+                        seen: format!(
+                            "host {host} can run no entry of the step: {why}",
+                            host = crate::config::shown_host(host)
+                        ),
                         logs: Vec::new(),
                     }));
                 }

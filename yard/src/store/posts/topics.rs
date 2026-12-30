@@ -512,11 +512,12 @@ impl Store {
         // `subject_id` is text: `4`, or `E-9` for a `due` subject.
         let posts: Vec<String> = posts.iter().map(ToString::to_string).collect();
         let posts = serde_json::to_string(&posts)?;
+        // Search subjects first, then their tickets, rather than scanning tickets.
         let rows = self
             .conn
             .prepare(
                 "SELECT t.id, CASE a.subject_kind WHEN 'park' THEN CAST(a.subject_id AS INTEGER) END
-                 FROM tickets t JOIN activations a ON a.id = t.activation
+                 FROM activations a CROSS JOIN tickets t ON a.id = t.activation
                  WHERE (a.subject_kind IN ('post', 'topic')
                         AND a.subject_id IN (SELECT value FROM json_each(?1)))
                     OR (a.subject_kind = 'park' AND ?2 IS NOT NULL
@@ -550,6 +551,29 @@ impl Store {
     pub(super) fn read_topic(&self, root: Post) -> Result<Topic, StoreError> {
         let replies = self.topic_replies(root.id)?;
         self.topic_with(root, replies)
+    }
+
+    /// Read just the replies after a cursor, retaining the current thread state
+    /// and newest visible post even when neither is in the returned slice.
+    pub(crate) fn topic_after(&self, id: i64, after: i64) -> Result<(Topic, i64), StoreError> {
+        self.reading(|| self.topic_after_in_snapshot(id, after))
+    }
+
+    fn topic_after_in_snapshot(&self, id: i64, after: i64) -> Result<(Topic, i64), StoreError> {
+        let root = self.topic_root(id)?;
+        let mut statement = self.conn.prepare(&format!(
+            "SELECT {COLUMNS} FROM posts WHERE topic = ?1 AND id > ?2 AND kind <> 'closed' ORDER BY id"
+        ))?;
+        let replies = statement
+            .query_map(rusqlite::params![root.id, after], row_post)?
+            .collect::<Result<Vec<_>, _>>()?;
+        let (newest, closed): (i64, Option<i64>) = self.conn.query_row(
+            "SELECT MAX(?1, COALESCE((SELECT id FROM posts WHERE topic = ?1 AND kind <> 'closed' ORDER BY id DESC LIMIT 1), ?1)), closed_id FROM topic_last WHERE root = ?1",
+            [root.id], |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        let mut topic = self.topic_with(root, replies)?;
+        topic.open = closed.is_none();
+        Ok((topic, newest))
     }
 
     /// The topic of root `root` with no replies read, for its title, root
@@ -891,6 +915,15 @@ impl Store {
                 .max(delivered.unwrap_or(0))
                 .max(sent.unwrap_or(0)),
         ))
+    }
+
+    /// Run `write` with the post it writes quoting `quoted`, saved before
+    /// anything reads whom the post goes to.
+    pub(crate) fn with_quote<T>(&self, quoted: Option<i64>, write: impl FnOnce() -> T) -> T {
+        let was = self.quoting.replace(quoted);
+        let out = write();
+        self.quoting.set(was);
+        out
     }
 
     /// Record that `post` quotes `quoted` (console-cards.md, A quoted post):

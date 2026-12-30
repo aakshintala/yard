@@ -61,6 +61,8 @@ impl fmt::Display for Exception {
     }
 }
 
+// An entry is written with this; none is listed now.
+#[allow(unused_macros)]
 macro_rules! exception {
     ($operation:expr, $axis:ident, $measure:ident, $ticket:literal, $reads:literal $(, $table:literal)?) => {
         Exception {
@@ -77,36 +79,7 @@ macro_rules! exception {
 }
 
 /// Every known failure, for the dispatcher and the console alike.
-pub(crate) const EXCEPTIONS: &[Exception] = &[
-    exception!(
-        "/api/reports",
-        ClosedTickets,
-        Steps,
-        "t-2615",
-        "report_figures reads filed dates, merge figures and parks_since across history"
-    ),
-    exception!(
-        "/api/reports",
-        EndedJobs,
-        Steps,
-        "t-2615",
-        "report_figures reads ended jobs joined to runs/tickets/activations"
-    ),
-    exception!(
-        "/api/roles/{name}/activations",
-        EndedJobs,
-        Steps,
-        "t-2615",
-        "cost_days standalone-helper aggregates scan non-helper jobs too"
-    ),
-    exception!(
-        "/api/topics/{id}",
-        ClosedTickets,
-        Steps,
-        "t-2616",
-        "refs::of calls tickets_filed_from, joining tickets to activations"
-    ),
-];
+pub(crate) const EXCEPTIONS: &[Exception] = &[];
 
 /// Hold `operation` to the bound on `axis`: `small` is its work at 1x that
 /// history and `large` at 10x. A failure must be listed, and a listed one

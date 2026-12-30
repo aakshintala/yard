@@ -7,8 +7,8 @@ use serde::Serialize;
 use serde_json::Value;
 
 use super::{Held, Store, StoreError, parsed, text};
-use crate::ports::job_runner::{JobKind, JobModel, JobState, Usage};
-use crate::types::{CommitSha, FindingId, JobId, RunId, TicketId, Tier, Timestamp};
+use crate::values::ids::{CommitSha, FindingId, JobId, RunId, TicketId, Tier, Timestamp};
+use crate::values::runner::{JobKind, JobModel, JobState, Usage};
 
 /// The log of a job ended because its host registered again without it.
 pub const LOST_ON_REGISTER: &str = "lost: the host lost the job: it restarted";
@@ -575,7 +575,7 @@ impl Store {
         Ok(sent.map(|ids| serde_json::from_str(&ids)).transpose()?)
     }
 
-    /// Take no verdict from `job` from now on: [`Store::end_job_with_form`]
+    /// Take no verdict from `job` from now on: `Store::end_job_with_form`
     /// refuses one, across a restart too. One it already recorded stands
     /// (t-1537).
     pub(crate) fn close_verdict(&self, job: JobId) -> Result<(), StoreError> {

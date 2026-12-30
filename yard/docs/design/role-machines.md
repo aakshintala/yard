@@ -1,6 +1,7 @@
 # Design: role sessions on worker machines
 
-Status: placement-record foundation built and tested by t-2832;
+Status: placement-record foundation built and tested by t-2832; opt-in target
+account/runner provisioning and protected-policy boundary built by t-2833;
 remote execution not built
 (t-2809). Ticket 1 adds configured role defaults, durable thread-root placements
 and queued snapshots, owner/admin-only storage gates and immutable local job
@@ -10,7 +11,58 @@ remain refused. Tickets 2–7 and the selected tool's role support must land
 before remote placement is exposed or enabled. Extends roles.md section 7. Nothing here
 moves an existing role, creates an exploring role, installs a login or grants
 access. Existing local placements, including the legacy shared account, remain
-unchanged until explicitly migrated. The chief's outside-yard repair session
+unchanged until explicitly migrated. Ticket 2 adds administrator-only fresh
+account provisioning on Linux/macOS, private directories and actual protected
+read probes, root-owned account mappings and immutable policy bundles. The
+target runner checks its own account and the service peer uid, refuses another
+role or policy digest and lane/git calls, and drops inherited login environment.
+Legacy local runner configuration remains unchanged. Installer tests use fake
+OS account/service commands; native administrator probes remain a required
+pre-rollout check, not evidence of a production deployment. Ticket 3 adds the
+route-bound CLI grant and relay transport foundation: direct socket/TCP use of
+relay tokens is refused, account-runner sockets check the peer uid, the worker
+uses protected role mappings and its live host link, and service authorization
+checks the live job and immutable route with enforcement on. In-memory tests
+cover intended commands, wrong host/uid/generation, expiry/revocation, stop and
+kept-helper lifetime; persisted placement moves fence both role and helper
+grants. Service/worker bridge tests cover registered versus stale connections,
+frame forwarding, interleaved runner notifications, mapping checks and overload.
+Local and legacy shared-account roles remain unchanged. Relay installation and
+reconnection in the remote lifecycle await ticket 4. Ticket t-3024 builds
+slice 1 of ticket 4: a separate route-bound worker lifecycle namespace and an
+internal remote account-runner client. Saved launch marks retain the original
+route and policy digest; worker mapping/peer checks and durable runner route
+bindings refuse redirection, including stale generations. The existing supervisor
+keeps launches idempotent by key. Local direct sockets and shared-account roles
+remain unchanged. Focused fake-link and runner tests cover routing, retry,
+restart and refusals, including same-route resume and both directions of refused
+local/remote conversation transfer. Worker route fences bind only after runner
+acceptance. Remote sends validate at the runner but post as the trusted worker
+uid; supervisor acknowledgement waits have no turn-length deadline and close
+on link loss. The activation service still supplies no remote routes:
+remote placement remains disabled. Ticket t-3025 adds slice 2: route-scoped
+reconnect inventory recovers each saved job independently of lane inventory;
+missing links remain unknown rather than authorizing a second launch. Results,
+usage and bounded logs use the original saved route. Activation recovery retains
+running reservations and unacknowledged stops. Completion fences older placement
+generations: their log and usage remain history without settling messages,
+updating the conversation or starting a retry. Startup-failure streaks and holds
+are per execution host; existing resume/reload/restart still clear all holds,
+with host-selective controls awaiting ticket 6. Fake-link recovery tests lose
+the launch reply, reconnect without a configured route and recover one job with
+its usage and log; activation tests cover unknown and stop-pending recovery.
+Relay installation remains outstanding. Ticket t-3026 adds slice 3's durable
+message identifiers and acknowledgement reconciliation: the trusted worker
+journals each store delivery ID with its immutable route and exact message
+before posting, retains the supervisor acknowledgement across link loss and
+worker restart, and answers retries from that receipt without reposting.
+A claim without an acknowledgement stays pending/uncertain, including after
+job completion; it cannot silently rearm a message or authorize a second post.
+Fake-link tests disconnect after delivery and recover one message and its
+acknowledgement after recreating the worker. Tests also cover changed message
+or generation bindings and missing acknowledgements. Relay installation,
+tickets 5–7 and the selected tool's role support remain prerequisites; no
+target placement is enabled. The chief's outside-yard repair session
 remains outside this mechanism.
 
 ## 1. Placement
@@ -79,7 +131,11 @@ the same live route, and are revoked at stop, move or account remapping. Helpers
 have their own job-bound tokens and route, including kept helpers whose lifetime
 already outlasts the activation. The runner sets `YARD_URL` to its relay socket;
 no session receives a worker token, SSH key to yardd's host or database access.
-Original caller identity and activation remain in the audit record.
+Original caller identity and activation remain in the audit record. The existing
+slot-guard cleanup exception survives retirement: only through the same attested
+relay with enforcement on and an unchanged placement/account mapping, a helper's
+retired token may free its own job's slots. It permits no other command and is
+never accepted directly on the Unix socket or TCP bearer API.
 
 A stolen activation token alone is useless off this route or from another uid.
 Code already running as that role account can use it for every command allowed
@@ -136,7 +192,20 @@ and keep files/logs locally. yard commands fail closed while disconnected;
 mutating commands are not buffered for later replay. Owner messages remain
 pending and are reconciled against acknowledged delivery IDs after reconnect,
 so a message is not silently consumed or sent twice. An uncertain delivery is
-shown as such until reconciled. No second session for the subject starts while
+shown as such until reconciled. Each delivery uses its durable store send ID,
+scoped to the immutable job route; retries must carry the identical message.
+The trusted worker durably claims that ID before posting and records the
+supervisor's `sent`, `held` or `ended` acknowledgement before replying to yardd.
+The service link is checked before claiming; a claimed send proceeds to its
+post even if that link drops. It continues collecting the acknowledgement
+after service-link loss, but a requested worker restart interrupts the wait
+so an unbounded model turn cannot block the restart. A retry returns a recorded
+acknowledgement without posting again, including after worker restart. A claim
+without a receipt (for example a worker restart or crash while waiting for an
+acknowledgement) remains uncertain rather than being automatically replayed or
+reported delivered; reconnect alone cannot resolve an absent acknowledgement.
+Job completion does not settle an in-flight or uncertain send as undelivered.
+No second session for the subject starts while
 the first might live. Stop shows `stop pending` until that machine acknowledges
 termination. Revocation prevents yard writes but is not proof of process death.
 

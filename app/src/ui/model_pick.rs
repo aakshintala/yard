@@ -191,7 +191,6 @@ fn keys(to: Target) -> (&'static str, &'static str) {
     match to {
         Target::Reply(_) => ("reply-model", "reply-model-menu"),
         Target::NewThread => ("compose-model", "compose-model-menu"),
-        Target::Ticket(_) => ("ticket-comment-model", "ticket-comment-model-menu"),
     }
 }
 
@@ -206,7 +205,7 @@ pub(crate) fn control(
     phone: bool,
     k: &Kit,
 ) -> Option<El> {
-    if matches!(to, Target::Ticket(_)) || !offer.any() {
+    if !offer.any() {
         return None;
     }
     let picked = offer.fit(picked);
@@ -287,7 +286,6 @@ pub(crate) fn menu(st: &State, k: &Kit, layer: &mut Vec<El>) {
                     match to {
                         Target::Reply(id) => thread::pick(st, id, group, value.clone()),
                         Target::NewThread => channel::set_pick(st, group, value.clone()),
-                        Target::Ticket(_) => {}
                     }
                 },
             ));

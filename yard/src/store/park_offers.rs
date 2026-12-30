@@ -7,7 +7,7 @@
 use super::cards::control;
 use super::workflow_edits::{PUSH_HELD, since_release};
 use super::{EventRow, Store, StoreError};
-use crate::types::TicketId;
+use crate::values::ids::TicketId;
 
 /// The state of a ticket's open park, as the owner's card draws it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -92,7 +92,7 @@ impl ParkOffer {
                     "It cannot simply continue: the close's save changes a workflow, which \
                      needs the workflows permission. A holder of it pushes the commit to {} \
                      and then unparks.",
-                    crate::ports::git::closed_ref(ticket)
+                    crate::values::git::closed_ref(ticket)
                 ),
                 hand,
             ]),

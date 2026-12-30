@@ -310,8 +310,10 @@ once its owning design exists; do not depend on a speculative crate name.
 First, land the event interpretation extraction (t-2661) in its own PR, then
 the one-event transition and prefix-equivalence proof (t-2662) in its own PR,
 also ahead of migration. t-2662 retains the prior full fold only in tests;
-unit-test folds compare every prefix, including the all-event corpus and
-legacy rows whose clocks move backwards. Preserve independent round and guard literals,
+unit-test folds compare every prefix of a history's first 200 events, then only
+the whole history, because the reference replays it all each time. The all-event
+corpus and the legacy rows whose clocks move backwards must stay within 200
+events, so every prefix of them is compared. Preserve independent round and guard literals,
 strict malformed-event errors and the outside `review_epoch` input. These
 preparatory changes add no tables or stored values, and callers still load
 the history.
@@ -348,7 +350,7 @@ t-2632; the physical split follows its separately agreed plan.
 
 A projection removes a refold of one ticket; it does not make a scan of all
 tickets or jobs bounded. t-2434 (closed-ticket scheduling scans), t-2436
-(ended-job scans), t-2614 (activity name filtering), t-2615 (statistics scans)
+(ended-job scans), t-2614 (activity name filtering)
 and t-2616 (other history scans) keep their own scopes and cost exceptions.
 
 System lane/running/merging rows use these per-ticket summaries, but global

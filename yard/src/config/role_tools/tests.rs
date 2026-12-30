@@ -8,8 +8,12 @@ use super::*;
 const SOL: &str = "{ model = \"model-a\", effort = \"medium\", family = \"family-a\" }";
 const GROK: &str = "{ model = \"grok-x\", effort = \"medium\", family = \"family-b\" }";
 
-/// A config whose coordinator has `model` and, on the tools `claude` and
-/// `grok`, no activations: a test turns them on in what it parsed.
+const AGY: &str = "{ model = \"gemini-x\", effort = \"medium\", family = \"family-b\" }";
+const HARNESSES: &str = "[harness.grok]\nprogram = \"grok\"\nmodels = [\"grok-\"]\n\
+    [harness.antigravity]\nprogram = \"agy\"\nmodels = [\"gemini-\"]\n";
+
+/// A config whose coordinator has `model` and, on the tools `claude`, `grok`
+/// and `antigravity`, no activations: a test turns them on in what it parsed.
 fn config(model: &str) -> Config {
     let dir = crate::testing::TempDir::new("role-tools", "config");
     std::fs::write(
@@ -18,7 +22,7 @@ fn config(model: &str) -> Config {
     )
     .unwrap();
     let text = format!(
-        "{}\n[harness.grok]\nprogram = \"grok\"\nmodels = [\"grok-\"]\n\
+        "{}\n{HARNESSES}\
          [roles.coordinator]\ncharter = \"charter.md\"\nmodel = {model}\nactivations = false\n",
         testing::full("yard.db")
     );
@@ -40,7 +44,7 @@ fn load(dir: &Path, table: &str) -> Result<Config, String> {
     testing::authority_file(dir);
     testing::rules_file(dir);
     let text = format!(
-        "{}\n[harness.grok]\nprogram = \"grok\"\nmodels = [\"grok-\"]\n\
+        "{}\n{HARNESSES}\
          [roles]\nauthority = \"authority.md\"\nauto_mode_rules = \"auto-mode.json\"\n\
          [roles.coordinator]\ncharter = \"charter.md\"\nactivations = true\n{table}",
         testing::full("yard.db")
@@ -73,10 +77,10 @@ fn unreviewed(name: &str) -> Option<RoleCapabilities> {
 
 #[test]
 fn a_tool_that_cannot_run_a_role_is_refused_for_a_fallback_model_too() {
-    for model in [GROK.to_string(), format!("[{SOL}, {GROK}]")] {
+    for model in [AGY.to_string(), format!("[{SOL}, {AGY}]")] {
         assert_eq!(
             check(&config(&model), &declared).unwrap_err(),
-            "[roles.coordinator]: model \"grok-x\" runs on grok, which can't run a role yet: \
+            "[roles.coordinator]: model \"gemini-x\" runs on antigravity, which can't run a role yet: \
              yard can't start it without your own connectors. Pick a model served by another \
              tool."
         );
@@ -141,14 +145,15 @@ fn an_account_shared_with_yardd_or_another_role_is_not_the_roles_own() {
 #[test]
 fn config_load_refuses_a_role_whose_fallback_is_on_a_tool_that_cannot_hold_it() {
     let dir = crate::testing::TempDir::new("role-tools", "load");
-    let error = load(dir.path(), &format!("model = [{SOL}, {GROK}]\n")).unwrap_err();
+    let error = load(dir.path(), &format!("model = [{SOL}, {AGY}]\n")).unwrap_err();
     assert!(
         error.contains(
-            "[roles.coordinator]: model \"grok-x\" runs on grok, which can't run a role yet"
+            "[roles.coordinator]: model \"gemini-x\" runs on antigravity, which can't run a role yet"
         ),
         "{error}"
     );
-    load(dir.path(), &format!("model = {SOL}\n")).unwrap();
+    // Grok Build's own reviewer counts: no account, enforce off.
+    load(dir.path(), &format!("model = [{SOL}, {GROK}]\n")).unwrap();
 }
 
 #[test]
@@ -159,14 +164,14 @@ fn an_owner_thread_model_is_reached_like_any_other() {
         "model = {SOL}\n[roles.coordinator.owner_threads]\nstart = \"sonnet\"\nsonnet = {thread}\n"
     );
     let mut config = load(dir.path(), &table).unwrap();
-    // The owner-thread model is now served by grok alone.
+    // The owner-thread model is now served by antigravity alone.
     let claude = config.harness.get_mut("claude").unwrap();
     claude.models.retain(|model| model != "claude-");
-    let grok = config.harness.get_mut("grok").unwrap();
-    grok.models.push("claude-".to_string());
+    let agy = config.harness.get_mut("antigravity").unwrap();
+    agy.models.push("claude-".to_string());
     let error = check(&config, &declared).unwrap_err();
     assert!(
-        error.contains("model \"claude-thread\" runs on grok"),
+        error.contains("model \"claude-thread\" runs on antigravity"),
         "{error}"
     );
 }

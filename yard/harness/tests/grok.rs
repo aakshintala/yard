@@ -146,6 +146,25 @@ fn a_non_zero_exit_and_a_failed_call_are_both_failures() {
     );
 }
 
+/// Recorded from the role launch with no person present: the reviewer holds
+/// the call, and rejects the retry that asks for an approval.
+#[test]
+fn a_role_launchs_refused_call_is_not_run() {
+    let (out, events, _) = replay("role-refusal", true, None);
+    assert_eq!(out.is_error, Some(false));
+    // The call that asked for approval fails; the held one has no result.
+    let no_one = "No one can approve this action in a non-interactive session, so it was not run. Do not retry it.";
+    let mut calls = tools(&events);
+    calls.sort_by_key(|call| call.1);
+    assert_eq!(
+        calls,
+        [
+            ("run_terminal_command", false, ""),
+            ("run_terminal_command", true, no_one),
+        ]
+    );
+}
+
 #[test]
 fn a_run_stopped_mid_tool_has_no_result() {
     let (out, events, in_tool) = replay("cancel-mid-tool", false, None);
@@ -158,6 +177,17 @@ fn a_run_stopped_mid_tool_has_no_result() {
     // The unanswered call is flushed with an empty result.
     let last = tools(&events).pop().unwrap();
     assert_eq!(last, ("run_terminal_command", false, ""));
+}
+
+#[test]
+fn an_out_of_usage_error_is_a_limit() {
+    let message = "Increase limits for faster responses: You're out of usage. Switch to Auto, or increase your limit to continue.";
+    let mut parser = Parser::new(None);
+    parser.line(&serde_json::json!({"type": "error", "message": message}).to_string());
+    let out = parser.finish(false, String::new(), None);
+    assert_eq!(out.error.as_deref(), Some(message));
+    assert_eq!(out.is_error, Some(true));
+    assert!(out.limit);
 }
 
 #[test]

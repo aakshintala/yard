@@ -4,6 +4,7 @@
   canary.py run [--driver NAME ...] [--task NAME | --full] [--date YYYY-MM-DD]
                 [--turns N] [--max-tokens N] [--deadline-secs N]
                 [--series FILE] [--config FILE] [--runner PROGRAM] [--keep]
+  canary.py role DRIVER [--program FILE] [--deadline-secs N] [--config FILE]\n                        [--runner PROGRAM]
   canary.py report [--days N] [--series FILE] [--config FILE] [--baseline NAME]
 
 `run` gives one small coding task to each driver of yard's harness crate
@@ -19,6 +20,9 @@ a watchdog, or nothing graded passed) or `unavailable` (a usage limit, a
 rate limit or a provider outage). `run` prints one line per driver and exits
 1 when any driver failed, naming each; an unavailable driver does not fail
 the run. Exit 2 is bad input, 3 another run holding the lock.
+
+`role` is the activation check (role_check.py): whether a role's session
+works on one tool, step by step, as JSON.
 
 `report` prints, per task and driver over the last --days days: the latest
 score, the score's mean and the latest's delta from it, the latest main
@@ -38,6 +42,9 @@ import subprocess
 import sys
 import tempfile
 import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import role_check  # noqa: E402  (beside this file; -I leaves it off the path)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TASKS_DIR = os.path.join(HERE, "canary")
@@ -346,6 +353,12 @@ def main(argv=None):
     r.add_argument("--deadline-secs", type=int)
     r.add_argument("--runner")
     r.add_argument("--keep", action="store_true")
+    a = sub.add_parser("role")
+    a.add_argument("driver")
+    a.add_argument("--deadline-secs", type=int)
+    a.add_argument("--runner")
+    a.add_argument("--program", help="the tool's program, over the config's")
+    a.add_argument("--config", default=CONFIG)
     q = sub.add_parser("report")
     q.add_argument("--days", type=int, default=14)
     q.add_argument("--baseline")
@@ -354,6 +367,8 @@ def main(argv=None):
         s.add_argument("--series", default=default_series())
         s.add_argument("--config", default=CONFIG)
     args = p.parse_args(argv)
+    if args.cmd == "role":
+        return role_check.command(args, load_config(args.config))
     return cmd_run(args) if args.cmd == "run" else cmd_report(args)
 
 

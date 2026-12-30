@@ -380,8 +380,15 @@ impl Dispatcher {
                     .map(|(entry, why)| format!("{entry} ({why})"))
                     .collect();
                 match entries.is_empty() {
-                    true => format!("{host}: {step}: no entry it can run"),
-                    false => format!("{host}: {step}: {}", entries.join(", ")),
+                    true => format!(
+                        "{host}: {step}: no entry it can run",
+                        host = crate::config::shown_host(host)
+                    ),
+                    false => format!(
+                        "{host}: {step}: {}",
+                        entries.join(", "),
+                        host = crate::config::shown_host(host)
+                    ),
                 }
             })
             .collect()

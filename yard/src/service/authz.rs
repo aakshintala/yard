@@ -201,6 +201,10 @@ pub(crate) fn authorize(
     };
     let role = matches!(who, Who::Role(_));
     match command {
+        Command::Outside { .. } => match who {
+            Who::Role(_) => Ok(()),
+            _ => refuse("ask for an outside GitHub post: only a role may"),
+        },
         Command::Guide { .. } => Ok(()),
         Command::Ticket { command } => match command {
             TicketCommand::Show(_)
@@ -256,7 +260,7 @@ pub(crate) fn authorize(
             // Any role edits any open ticket, whoever filed it: the event
             // keeps the text it replaced (descriptions.md D3, D-88-1).
             TicketCommand::Edit(crate::cli::EditArgs { .. }) => match who {
-                Admin => Ok(()),
+                Owner | Admin => Ok(()),
                 _ if role => Ok(()),
                 _ => refuse("edit a ticket: only a role or admin may"),
             },
@@ -997,6 +1001,11 @@ pub(crate) fn authorize(
             },
             _ => refuse("get a GitHub token"),
         },
+        // What a role's `yard gh` reports for the call log.
+        Command::Gh(_) => match who {
+            Who::Role(_) | Admin => Ok(()),
+            _ => refuse("record `gh` requests"),
+        },
         Command::Credential(_) => Err(Refusal(
             "credential is git's helper and runs in the client; ask for gh-token".to_string(),
         )),
@@ -1187,7 +1196,7 @@ pub(crate) fn owner_token_may(command: &Command) -> bool {
 /// What a job's or a worker's token is refused `yard work edit` with, after
 /// its name and "may not" (console-api.md, Channels).
 pub(crate) const CHANNEL_EDITORS: &str =
-    "edit a channel: only the owner, or a role that opened or keeps it, may";
+    "edit a channel: only the owner, or a role that opened it, may";
 
 /// Whether `command` is `yard work edit`.
 pub(crate) fn edits_a_channel(command: &Command) -> bool {
@@ -1266,7 +1275,8 @@ pub(crate) fn always_applied(command: &Command) -> bool {
     }
     matches!(
         command,
-        Command::Token { .. }
+        Command::Outside { .. }
+            | Command::Token { .. }
             | Command::Owner { .. }
             | Command::Edit(_)
             | Command::Push { .. }
@@ -1294,6 +1304,7 @@ pub(crate) fn always_applied(command: &Command) -> bool {
                 ..
             })
             | Command::GhToken(_)
+            | Command::Gh(_)
             | Command::Credential(_)
             | Command::Ticket {
                 command: TicketCommand::Edit(crate::cli::EditArgs { .. }) | TicketCommand::Mark(crate::cli::MarkArgs { .. })

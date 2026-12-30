@@ -19,7 +19,9 @@ mod escape;
 mod files;
 mod images;
 mod read;
+mod recipients;
 mod saves;
+mod select;
 mod send;
 
 pub(crate) use images::{image_open, with_files};
@@ -430,6 +432,38 @@ fn notes(count: u64, edit: impl Fn(u64, &mut serde_json::Value)) -> String {
         .collect();
     thread["posts"] = posts.into();
     thread.to_string()
+}
+
+#[test]
+fn closing_long_post_after_opening_short_post_releases_foot_alignment() {
+    let fake = Arc::new(Fake::console());
+    fake.serve(
+        "/api/topics/10",
+        notes(2, |n, post| {
+            if n == 1 {
+                post["text"] = "A line of the post.\n".repeat(110).into();
+            }
+        }),
+    );
+    let mut rt = opened(&fake, PHONE, 10);
+    rt.update(|st, _| show(find(st, 10).unwrap(), 900));
+    rt.frame(1.0 / 60.0);
+    rt.update(|_, tx| tx.scroll_into_view("more-901"));
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
+    rt.click("more-901");
+    rt.frame(1.0 / 60.0);
+    rt.update(|_, tx| tx.scroll_into_view("more-901"));
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
+    rt.click("more-901");
+    rt.frame(1.0 / 60.0);
+    assert!(
+        read(&mut rt, |st| shown(st).unwrap().blank.is_none()),
+        "closing the only long post must restore foot alignment"
+    );
 }
 
 #[test]

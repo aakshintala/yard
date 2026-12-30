@@ -177,8 +177,7 @@ pub(in crate::ui) fn open_row_at(
 /// The thread `id`'s read, when it is open and read.
 fn ready(st: &State, id: u64) -> Option<&client::Thread> {
     let open = st.nav.entries();
-    st.screens
-        .iter()
+    st.conversation_screens()
         .filter(|(i, _)| open.contains(i))
         .find_map(|(_, s)| match s {
             Screen::Thread(t) if t.id == id => match &t.read {
@@ -222,8 +221,7 @@ fn unread(st: &State, id: u64) -> Option<u64> {
     }
     let open = st.nav.entries();
     let screen = st
-        .screens
-        .iter()
+        .conversation_screens()
         .filter(|(i, _)| open.contains(i))
         .find_map(|(_, s)| match s {
             Screen::Thread(t) if t.id == id => match &t.read {
@@ -243,7 +241,7 @@ fn unread(st: &State, id: u64) -> Option<u64> {
 /// here on, and closes once the console takes the mark (`After::Unread`).
 pub(in crate::ui) fn mark_unread(st: &mut State, id: u64) {
     st.acts.thread.close();
-    if let Screen::Thread(t) = st.top_mut()
+    if let Screen::Thread(t) = st.conversation_top_mut()
         && t.id == id
     {
         t.left = true;
@@ -284,7 +282,7 @@ pub(in crate::ui) fn mark_read_listed(st: &mut State, id: u64, post: Option<u64>
 /// A Mark unread that was not taken: the screen reads as before.
 fn stayed(st: &mut State, id: u64) {
     crate::ui::places::unread_stayed(st, id);
-    for (_, s) in &mut st.screens {
+    for (_, s) in st.conversation_screens_mut() {
         if let Screen::Thread(t) = s
             && t.id == id
         {
@@ -578,7 +576,7 @@ fn rename(st: &State, id: u64, k: &Kit, layer: &mut Vec<El>) {
 
 /// Every open screen of thread `id` shows `title`.
 fn retitle(st: &mut State, id: u64, title: &str) {
-    for (_, s) in &mut st.screens {
+    for (_, s) in st.conversation_screens_mut() {
         if let Screen::Thread(t) = s
             && t.id == id
         {
@@ -643,7 +641,7 @@ enum After {
 fn set_followed(st: &mut State, id: u64, on: bool) {
     let was = known(st, id);
     let (direct, marked) = (was.is_some_and(|f| f.direct), was.and_then(|f| f.marked));
-    for (_, s) in &mut st.screens {
+    for (_, s) in st.conversation_screens_mut() {
         if let Screen::Thread(t) = s
             && t.id == id
             && let super::Read::Ready(th) = &mut t.read
@@ -722,7 +720,7 @@ fn send(
                         if let Some(post) = body.get("post").and_then(Value::as_u64) {
                             crate::ui::recent::written(st, &origin, id, Some((post, true)));
                         }
-                        for (_, s) in &mut st.screens {
+                        for (_, s) in st.conversation_screens_mut() {
                             if let Screen::Thread(t) = s
                                 && t.id == id
                                 && let super::Read::Ready(th) = &mut t.read
@@ -931,8 +929,7 @@ mod tests {
 
     fn title(rt: &mut Runtime<State>) -> String {
         read(rt, |st| {
-            st.screens
-                .iter()
+            st.conversation_screens()
                 .find_map(|(_, s)| match s {
                     Screen::Thread(t) => Some(t.title.clone()),
                     _ => None,

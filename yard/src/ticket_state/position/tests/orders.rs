@@ -833,12 +833,19 @@ impl Random {
 
 #[test]
 fn every_order_of_events_keeps_the_safety_rules() {
-    let walked = crate::ticket_state::position::kept::memory::without(orders);
     // The kept state takes each walk as the full fold does.
-    for events in walked {
-        Facts::fold(&events);
+    for events in orders() {
+        let mut whole = EventState::default();
+        let mut kept = kept_memory::Beside::new();
+        for event in &events {
+            whole.advance(event);
+            kept.step(event, &whole, true);
+        }
     }
 }
+
+#[path = "../../../../values/src/values/position/kept/memory.rs"]
+mod kept_memory;
 
 /// Checks every order, and gives the random walks.
 fn orders() -> Vec<Vec<Event>> {

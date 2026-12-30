@@ -15,8 +15,8 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 
 use super::{Store, StoreError, TicketState};
-use crate::ports::job_runner::JobKind;
-use crate::types::{CommitSha, LockWatch, TicketId, Timestamp};
+use crate::values::ids::{CommitSha, LockWatch, TicketId, Timestamp};
+use crate::values::runner::JobKind;
 
 /// Process-local turn order, shared by every connection to the same store.
 #[derive(Default)]
@@ -378,13 +378,13 @@ impl Store {
     pub(crate) fn claimed_at(
         &self,
         ticket: TicketId,
-    ) -> Result<Option<crate::types::Timestamp>, StoreError> {
+    ) -> Result<Option<crate::values::ids::Timestamp>, StoreError> {
         Ok(self
             .conn
             .query_row(
                 "SELECT claimed_at FROM claims WHERE ticket_id = ?1",
                 [ticket.0],
-                |row| row.get(0).map(crate::types::Timestamp),
+                |row| row.get(0).map(crate::values::ids::Timestamp),
             )
             .optional()?)
     }

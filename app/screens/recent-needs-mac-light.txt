@@ -1,0 +1,92 @@
+home "" 0 28 300 692 bg=#e0e0e0 ink=#202020
+home-title "Yard" 16 40 30 21 bg=#e0e0e0 ink=#202020
+home-health "" 54 44 14 14 bg=#008020 ink=#e0e0e0 label="Yard running"
+side-search "" 16 69 268 32 bg=#e0e0e0 ink=#606060 label="Search"
+- "Search" 28 75 216 20 bg=#e0e0e0 ink=#606060
+- "⌘K" 254 79 18 12 bg=#e0e0e0 ink=#808080
+home-list "" 0 109 300 567 bg=#e0e0e0 ink=#202020
+recent "" 0 109 300 36 bg=#e0e0e0 ink=#202020 label="Recent, 4"
+- "Recent" 16 117 251 20 bg=#e0e0e0 ink=#202020
+- "4" 277 121 7 12 bg=#e0e0e0 ink=#806000
+- "Channels" 0 145 300 32 bg=#e0e0e0 ink=#808080
+- "General" 48 185 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 189 5 12 bg=#e0e0e0 ink=#202020
+- "Eval" 48 221 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 225 5 12 bg=#e0e0e0 ink=#202020
+- "Identities" 48 257 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 261 5 12 bg=#e0e0e0 ink=#202020
+- "Fiber cutover" 48 293 236 20 bg=#e0e0e0 ink=#202020
+- "Release notes" 48 329 236 20 bg=#e0e0e0 ink=#202020
+- "Flaky tests" 48 365 236 20 bg=#e0e0e0 ink=#202020
+- "Direct" 0 393 300 32 bg=#e0e0e0 ink=#808080
+working-coordinator "" 30 447 11 11 bg=#e0e0e0 ink=#008020
+- "Coordinator" 48 434 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 438 5 12 bg=#e0e0e0 ink=#202020
+idle-surveyor "" 30 485 11 11 bg=#e0e0e0 ink=#208040
+- "Surveyor" 48 472 236 20 bg=#e0e0e0 ink=#202020
+working-flywheel "" 30 523 11 11 bg=#e0e0e0 ink=#008020
+- "Flywheel" 48 510 236 20 bg=#e0e0e0 ink=#202020
+stuck-switchyard "" 30 561 11 11 bg=#e0e0e0 ink=#008060
+- "Switchyard" 48 548 236 20 bg=#e0e0e0 ink=#202020
+- "Design" 48 586 236 20 bg=#e0e0e0 ink=#202020
+- "Yard" 0 615 300 32 bg=#e0e0e0 ink=#808080
+home-tickets "" 0 647 300 36 bg=#e0e0e0 ink=#202020 label="Tickets"
+- "Tickets" 16 655 249 20 bg=#e0e0e0 ink=#202020
+- "11" 275 659 9 12 bg=#e0e0e0 ink=#606060
+home-system "" 0 683 300 36 bg=#e0e0e0 ink=#202020 label="System"
+- "System" 16 691 268 20 bg=#e0e0e0 ink=#202020
+side-settings "" 5 676 44 44 bg=#e0e0e0 ink=#202020 label="Settings"
+side-glance "" 49 676 44 44 bg=#e0e0e0 ink=#202020 label="System at a glance"
+main "" 300 28 800 692 bg=#e0e0e0 ink=#202020
+recent-page "" 300 36 792 676 bg=#e0e0e0 ink=#202020
+recent-title "Recent" 316 52 57 21 bg=#e0e0e0 ink=#202020
+recent-filters "" 381 40 222 44 bg=#e0e0e0 ink=#202020
+recent-filter-all "" 381 40 37 44 bg=#e0e0e0 ink=#202020 label="All"
+- "All" 393 56 13 12 bg=#e0e0e0 ink=#202020
+recent-filter-unread "" 426 40 75 44 bg=#e0e0e0 ink=#202020 label="Unread 7"
+- "Unread" 438 56 38 12 bg=#e0e0e0 ink=#202020
+- "7" 482 56 6 12 bg=#e0e0e0 ink=#202020
+recent-filter-needs "" 509 40 94 44 bg=#202020 ink=#e0e0e0 label="Needs you 4"
+- "Needs you" 521 56 56 12 bg=#202020 ink=#e0e0e0
+- "4" 583 56 7 12 bg=#202020 ink=#e0e0e0
+needs-select "" 1013 50 63 24 bg=#e0e0e0 ink=#202020 label="Select"
+- "Select" 1025 52 39 20 bg=#e0e0e0 ink=#202020
+recent-needs-list "" 300 89 792 623 bg=#e0e0e0 ink=#202020
+confirm-D-131-1 "" 316 97 759 190 bg=#e0e0e0 ink=#202020
+- "May I rotate the deploy key for the docs repo?" 328 109 735 20 bg=#e0e0e0 ink=#202020
+- "Yes, rotate the deploy key." 328 137 735 22 bg=#e0e0e0 ink=#202020
+- "Covers" 328 167 96 20 bg=#e0e0e0 ink=#606060
+- "rotating the docs repo's deploy key, once. Keep list: credentials." 436 167 627 20 bg=#e0e0e0 ink=#202020
+- "Lasts" 328 195 96 20 bg=#e0e0e0 ink=#606060
+- "Once" 436 195 627 20 bg=#e0e0e0 ink=#202020
+- "Recorded by" 328 223 96 20 bg=#e0e0e0 ink=#606060
+- "Coordinator, said 2 Dec 11:30" 436 223 627 20 bg=#e0e0e0 ink=#202020
+confirm-D-131-1-yes "" 328 251 74 24 bg=#e0e0e0 ink=#202020 label="Confirm: Yes, rotate the deploy key."
+- "Confirm" 340 253 50 20 bg=#e0e0e0 ink=#202020
+confirm-D-131-1-no "" 410 251 116 24 bg=#e0e0e0 ink=#202020 label="Not what I said: Yes, rotate the deploy key."
+- "Not what I said" 422 253 92 20 bg=#e0e0e0 ink=#202020
+- "Dismiss" 1032 339 41 12 bg=#e0e0e0 ink=#e0e0e0
+- "Switchyard" 362 313 69 20 bg=#e0e0e0 ink=#202020
+- "Direct" 435 318 467 12 bg=#e0e0e0 ink=#606060
+- "needs you" 912 318 55 12 bg=#e0e0e0 ink=#806000
+- "2 Dec 05:40" 977 318 64 12 bg=#e0e0e0 ink=#808080
+- "May I install yardd as a systemd service on the box, so it starts at boot with no login?" 362 339 679 20 bg=#e0e0e0 ink=#202020
+- "Replying to: May I install yardd as a systemd service on the box, so it starts at boot with no login?" 362 365 679 12 bg=#e0e0e0 ink=#606060
+- "Dismiss" 1032 459 41 12 bg=#e0e0e0 ink=#e0e0e0
+- "Surveyor" 362 414 56 20 bg=#e0e0e0 ink=#202020
+- "Direct" 422 419 483 12 bg=#e0e0e0 ink=#606060
+- "needs you" 915 419 55 12 bg=#e0e0e0 ink=#806000
+- "2 Dec 13:35" 980 419 61 12 bg=#e0e0e0 ink=#808080
+- "While it runs: t-49 keeps the tooltip as it is today, the command and its start time. Once it exits the tooltip shows the exit code." 362 440 679 40 bg=#e0e0e0 ink=#202020
+- "Replying to: When a pane is renamed, should its tab show the new name only, or the name plus the running command?" 362 486 679 12 bg=#e0e0e0 ink=#606060
+- "About t-49: Renamed panes" 362 504 679 12 bg=#e0e0e0 ink=#606060
+- "Dismiss" 1032 588 41 12 bg=#e0e0e0 ink=#e0e0e0
+swipe-215-content "" 300 535 791 118 bg=#e0e0e0 ink=#202020
+- "Flywheel" 362 553 56 20 bg=#e0e0e0 ink=#202020
+- "Direct" 422 558 484 12 bg=#e0e0e0 ink=#606060
+recent-needs-you-215 "" 909 557 67 14 bg=#e0e0e0 ink=#806000
+- "needs you" 915 558 55 12 bg=#e0e0e0 ink=#806000
+- "2 Dec 13:55" 980 558 61 12 bg=#e0e0e0 ink=#808080
+- "t-38 parked twice on the same step: merge conflict after updating from main." 362 579 679 20 bg=#e0e0e0 ink=#202020
+- "Replying to: t-38 parked twice on the same step: merge conflict after updating from main." 362 605 679 12 bg=#e0e0e0 ink=#606060
+- "About t-38: Split the panes" 362 623 679 12 bg=#e0e0e0 ink=#606060

@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use super::posts::{COLUMNS, Post, row_post};
 use super::{NewPost, NewTicket, Store, StoreError, TicketKind, TicketState, parsed};
-use crate::types::{TicketId, Tier};
+use crate::values::ids::{TicketId, Tier};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -647,7 +647,10 @@ pub(crate) mod tests {
             .id;
         let before = (
             tickets(&store),
-            store.posts_since(crate::types::Timestamp(0)).unwrap().len(),
+            store
+                .posts_since(crate::values::ids::Timestamp(0))
+                .unwrap()
+                .len(),
         );
         let cases: Vec<(Option<TicketId>, NewReach)> = vec![
             (
@@ -717,7 +720,10 @@ pub(crate) mod tests {
         ));
         let after = (
             tickets(&store),
-            store.posts_since(crate::types::Timestamp(0)).unwrap().len(),
+            store
+                .posts_since(crate::values::ids::Timestamp(0))
+                .unwrap()
+                .len(),
         );
         assert_eq!(before, after);
     }
