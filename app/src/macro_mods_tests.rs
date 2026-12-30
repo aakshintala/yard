@@ -41,15 +41,22 @@ fn a_module_declared_in_a_macro_body_is_found_under_a_literal_name() {
     assert_eq!(macro_mod_lines(source), vec![3]);
 }
 
-/// The 1-based lines of `source` that declare a module inside a `macro_rules!` body, whether the
-/// name is a metavariable or a literal. A body runs from its `macro_rules!` line to the brace that
-/// closes it; a line in it that has the word `mod` is a declaration.
+#[test]
+fn a_module_supplied_to_a_passthrough_macro_is_found() {
+    let source = "macro_rules! items {\n    ($($i:item)*) => {$($i)*};\n}\nitems! {\n    pub mod child;\n}\n";
+    assert_eq!(macro_mod_lines(source), vec![5]);
+}
+
+/// The 1-based lines of `source` that declare a module inside a `macro_rules!` body, or inside
+/// the body of a macro invocation (a passthrough macro given `mod` items), whether the name is a
+/// metavariable or a literal. A body runs from its opening line to the bracket that closes it; a
+/// line in it that has the word `mod` is a declaration.
 fn macro_mod_lines(source: &str) -> Vec<usize> {
     let mut found = Vec::new();
-    // Brace depth inside the current body, and whether its first brace has been seen.
+    // Bracket depth inside the current body, and whether its first bracket has been seen.
     let mut body: Option<(i64, bool)> = None;
     for (index, line) in source.lines().enumerate() {
-        if body.is_none() && line.contains("macro_rules!") {
+        if body.is_none() && (line.contains("macro_rules!") || opens_invocation(line)) {
             body = Some((0, false));
         }
         let Some((depth, opened)) = body.as_mut() else {
@@ -63,11 +70,11 @@ fn macro_mod_lines(source: &str) -> Vec<usize> {
         }
         for c in line.chars() {
             match c {
-                '{' => {
+                '{' | '(' | '[' => {
                     *depth += 1;
                     *opened = true;
                 }
-                '}' => *depth -= 1,
+                '}' | ')' | ']' => *depth -= 1,
                 _ => {}
             }
         }
@@ -76,6 +83,21 @@ fn macro_mod_lines(source: &str) -> Vec<usize> {
         }
     }
     found
+}
+
+/// Whether `line` opens a macro invocation's body: a name, `!`, then an opening bracket, as in
+/// `items! {`. `macro_rules!` is a definition and is handled apart.
+fn opens_invocation(line: &str) -> bool {
+    line.match_indices('!').any(|(at, _)| {
+        let name = line[..at]
+            .rsplit(|c: char| !(c.is_alphanumeric() || c == '_'))
+            .next()
+            .unwrap_or("");
+        let after = line[at + 1..].trim_start();
+        !name.is_empty()
+            && name != "macro_rules"
+            && (after.starts_with('{') || after.starts_with('(') || after.starts_with('['))
+    })
 }
 
 fn walk(dir: &Path, files: &mut Vec<PathBuf>) {
