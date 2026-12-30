@@ -41,7 +41,7 @@ pub(crate) fn watched(name: &str) -> bool {
 }
 
 /// The events that merge main into a branch or start its repair.
-const MERGES: [&str; 3] = [
+pub(super) const MERGES: [&str; 3] = [
     "wait_ci.merged_main",
     "wait_ci.merged_main_before_rerun",
     "merge.repair_started",
@@ -95,7 +95,7 @@ pub(super) fn reconcile_ticket_prs(
 ) -> Result<(), StoreError> {
     use crate::ports::github::PrState;
     for ticket in store.open_tickets()? {
-        let events = store.events_named(ticket.id, &PR_RECORDS)?;
+        let events = store.newest_named(ticket.id, &PR_RECORDS, i64::MAX)?;
         let Some(at) = events.iter().rposition(|e| e.name == "open_pr.done") else {
             continue;
         };
@@ -322,25 +322,36 @@ pub(super) fn merge_held(wait: Option<&OpenWait>) -> bool {
     })
 }
 
-/// Events which record a new local or pushed head.
+/// The events which record a new local or pushed head.
+pub(super) const HEAD_EVENTS: [&str; 14] = [
+    "build.main_refreshed",
+    "build.done",
+    "check.ceilings_raised",
+    "check.fixed",
+    "check.repaired",
+    "fix.done",
+    "worktree.moved",
+    "push.done",
+    "push.rebuilt",
+    "head.adopted",
+    "merge.head_moved",
+    "wait_ci.merged_main",
+    "wait_ci.merged_main_before_rerun",
+    "merge.repaired",
+];
+
+/// The events churn counts a head's test failures from.
+pub(super) const CHURN_FAILURES: [&str; 6] = [
+    "wait_ci.failed",
+    "wait_ci.rerun",
+    "ci_fix.sent",
+    "ci_failed.seen",
+    "ci.tests_failed",
+    "check.failed",
+];
+
 fn head_event(event: &EventRow) -> bool {
-    matches!(
-        event.name.as_str(),
-        "build.main_refreshed"
-            | "build.done"
-            | "check.ceilings_raised"
-            | "check.fixed"
-            | "check.repaired"
-            | "fix.done"
-            | "worktree.moved"
-            | "push.done"
-            | "push.rebuilt"
-            | "head.adopted"
-            | "merge.head_moved"
-            | "wait_ci.merged_main"
-            | "wait_ci.merged_main_before_rerun"
-            | "merge.repaired"
-    )
+    HEAD_EVENTS.contains(&event.name.as_str())
 }
 
 /// The churn detail and the last contributing event for acknowledgment.
@@ -382,15 +393,7 @@ pub(super) fn churn(
     let mut heads: Vec<(String, BTreeMap<String, i64>)> = Vec::new();
     for event in &events[green..] {
         let is_head = head_event(event);
-        let is_failure = matches!(
-            event.name.as_str(),
-            "wait_ci.failed"
-                | "wait_ci.rerun"
-                | "ci_fix.sent"
-                | "ci_failed.seen"
-                | "ci.tests_failed"
-                | "check.failed"
-        );
+        let is_failure = CHURN_FAILURES.contains(&event.name.as_str());
         if !(is_head || is_failure) {
             continue;
         }
@@ -572,9 +575,11 @@ impl Dispatcher {
             if ticket.state != TicketState::Open {
                 continue;
             }
-            let events = self
-                .store
-                .events_named(wait.ticket, &["second_review.due", "open_pr.done"])?;
+            let events = self.store.newest_named(
+                wait.ticket,
+                &["second_review.due", "open_pr.done"],
+                i64::MAX,
+            )?;
             let Some(due) = events
                 .iter()
                 .rev()
@@ -788,8 +793,7 @@ impl Dispatcher {
             let id = ticket.id;
             let sighting = self.store.check_sighting(id)?;
             let latest_head = events.iter().rev().find(|event| head_event(event));
-            let folded =
-                crate::conductor::Facts::fold(&crate::conductor::event_read::lenient(events));
+            let folded = crate::conductor::event_read::lenient_facts(&self.store, id)?;
             let current_head = folded
                 .head
                 .as_ref()

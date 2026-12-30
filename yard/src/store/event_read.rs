@@ -83,10 +83,11 @@ pub(crate) fn lenient_one(row: &EventRow) -> Option<Event> {
     }
 }
 
-/// `ticket`'s facts from its kept state, or with each row that does not
-/// parse logged, counted and left out: what [`lenient`] rows fold to.
+/// `ticket`'s facts as far as where it stands needs them
+/// ([`Store::facts_at_head`]), or with each row that does not parse logged,
+/// counted and left out: what [`lenient`] rows fold to.
 pub(crate) fn lenient_facts(store: &Store, ticket: TicketId) -> Result<Facts, StoreError> {
-    match store.facts(ticket) {
+    match store.facts_at_head(ticket) {
         Err(StoreError::BadEvent { .. } | StoreError::StateNotReady { .. }) => {
             Ok(Facts::fold(&lenient(&store.history(ticket)?)))
         }

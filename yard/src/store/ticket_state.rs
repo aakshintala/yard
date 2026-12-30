@@ -636,17 +636,20 @@ impl Store {
             [ticket.0],
             &mut members,
         )?;
-        if reach == Reach::Head
-            && let Some(head) = scalar["facts"]["head"].as_str()
-        {
+        // The pushed head counts as well: a second review's approval is of it,
+        // and a commit not yet pushed may be ahead of it.
+        let head = scalar["facts"]["head"].as_str();
+        let pushed = scalar["facts"]["pushed"].as_str();
+        if reach == Reach::Head && (head.is_some() || pushed.is_some()) {
             for name in kept::AT_HEAD {
                 if only.is_empty() || only.contains(name) {
                     self.members_where(
                         // The planner prefers the primary key, which visits every
                         // head's members.
                         "INDEXED BY ticket_state_members_key
-                         WHERE ticket = ?1 AND collection = ?2 AND key = ?3 ORDER BY +ordinal",
-                        (ticket.0, name, head),
+                         WHERE ticket = ?1 AND collection = ?2 AND key IN (?3, ?4)
+                         ORDER BY +ordinal",
+                        (ticket.0, name, head, pushed),
                         &mut members,
                     )?;
                 }

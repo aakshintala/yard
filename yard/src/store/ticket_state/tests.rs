@@ -537,8 +537,13 @@ fn growing_collections_cost_an_append_and_a_read_nothing() {
             let counted = count_operation(&mut store);
             store.facts_at_head(id).unwrap();
             let read = counted.taken();
+            drop(counted);
+            // What the scheduler's standing reads go through.
+            let counted = count_operation(&mut store);
+            crate::conductor::event_read::lenient_facts(&store, id).unwrap();
+            let scheduler = counted.taken();
             assert_eq!(differs(&store, id), Vec::<String>::new());
-            [append, read]
+            [append, read, scheduler]
         });
         for (small, large) in small.into_iter().zip(large) {
             assert!(

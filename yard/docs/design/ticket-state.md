@@ -89,14 +89,19 @@ A commit is published, and a role approves a head, once. A command keeps one
 member a node and commit, with its count of passes. A node keeps its newest
 placement, which is owed every review an older one is. Plan verdicts are kept
 as runs of one verdict. A read of where the ticket stands (schedulers, pages,
-the round alert) takes the commands and approvals keyed by the head alone and
-no published commit; the conductor's steps, which ask about older heads, read
+the round alert) takes the commands and approvals keyed by the head and the
+pushed head alone and no published commit; the conductor's steps, which ask about older heads, read
 every member. Plan verdicts, parks, retries, captures, repairs, reruns, check
 results and finding records are read whole. Each gains a member only when a job,
 check or stop ends, never per event, and the walk of the graph uses them. On the
 live store on 12-29 one ticket had at most 7 plan verifies and 22 merge repairs.
 If one grows into the hundreds on a real ticket, key it then: the rows are
 derived, so that is a version raise and a rebuild.
+
+The watch's rules read events, not this state: of each name they use the newest
+alone, plus what churn counts since the last green head, which is the merges of
+main, the CI and check failures and, once there are three, the heads between
+them. A push or a PR observation before that costs a pass nothing.
 
 ### Standing is not all event state
 

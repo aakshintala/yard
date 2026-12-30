@@ -400,11 +400,24 @@ impl Store {
         ticket: TicketId,
         names: &[&str],
     ) -> Result<Vec<EventRow>, StoreError> {
+        self.events_named_between(ticket, names, i64::MIN, i64::MAX)
+    }
+
+    /// [`Store::events_named`] of those after `after` and before `before`.
+    pub(crate) fn events_named_between(
+        &self,
+        ticket: TicketId,
+        names: &[&str],
+        after: i64,
+        before: i64,
+    ) -> Result<Vec<EventRow>, StoreError> {
         let mut statement = self.conn.prepare_cached(
             "SELECT seq, name, payload, at FROM events INDEXED BY events_ticket_name
-             WHERE ticket_id = ?1 AND name IN (SELECT value FROM json_each(?2)) ORDER BY seq",
+             WHERE ticket_id = ?1 AND name IN (SELECT value FROM json_each(?2))
+             AND seq > ?3 AND seq < ?4 ORDER BY seq",
         )?;
-        let mut rows = statement.query(params![ticket.0, serde_json::to_string(names)?])?;
+        let names = serde_json::to_string(names)?;
+        let mut rows = statement.query(params![ticket.0, names, after, before])?;
         let mut events = Vec::new();
         while let Some(row) = rows.next()? {
             events.push(EventRow {
@@ -470,17 +483,25 @@ impl Store {
         Ok(events)
     }
 
-    /// `ticket`'s last event not called one of `names`: it reads back past
-    /// those that are, so name only events that do not pile up.
+    /// `ticket`'s last event not called one of `names`: one index seek a
+    /// name its events have, however many of `names` follow it.
     pub(crate) fn last_event_but(
         &self,
         ticket: TicketId,
         names: &[&str],
     ) -> Result<Option<EventRow>, StoreError> {
         let mut statement = self.conn.prepare_cached(
-            "SELECT seq, name, payload, at FROM events
-             WHERE ticket_id = ?1 AND name NOT IN (SELECT value FROM json_each(?2))
-             ORDER BY seq DESC LIMIT 1",
+            "WITH RECURSIVE used(name) AS (
+                 SELECT MIN(name) FROM events WHERE ticket_id = ?1
+                 UNION ALL
+                 SELECT (SELECT MIN(e.name) FROM events e
+                         WHERE e.ticket_id = ?1 AND e.name > used.name)
+                 FROM used WHERE used.name IS NOT NULL)
+             SELECT seq, name, payload, at FROM events WHERE seq = (
+                 SELECT MAX((SELECT seq FROM events INDEXED BY events_ticket_name
+                             WHERE ticket_id = ?1 AND name = used.name
+                             ORDER BY seq DESC LIMIT 1))
+                 FROM used WHERE used.name NOT IN (SELECT value FROM json_each(?2)))",
         )?;
         let mut rows = statement.query(params![ticket.0, serde_json::to_string(names)?])?;
         let Some(row) = rows.next()? else {

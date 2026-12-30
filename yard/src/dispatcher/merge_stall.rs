@@ -6,6 +6,7 @@
 
 use std::collections::BTreeMap;
 
+use super::watch::{CHURN_FAILURES, HEAD_EVENTS, MERGES};
 use super::*;
 use crate::conductor::{Step, overlap_open};
 use crate::store::{EventRow, OpenWait, Ticket};
@@ -15,7 +16,7 @@ const STALL_MINUTES: i64 = 30;
 
 /// The events the watch's rules look at: stops, the pull request, the merges
 /// of main, an overlap wait, and what begins a wait on checks.
-const WATCH_RECORDS: [&str; 30] = [
+const WATCH_RECORDS: [&str; 35] = [
     "parked",
     "spend.stopped",
     "unparked",
@@ -46,6 +47,11 @@ const WATCH_RECORDS: [&str; 30] = [
     "findings.settled",
     "ci.queued_seen",
     "ci.queued_gone",
+    "build.main_refreshed",
+    "build.done",
+    "check.ceilings_raised",
+    "worktree.moved",
+    "push.rebuilt",
 ];
 
 /// Each repo's ready tickets, with their open waits.
@@ -67,17 +73,30 @@ impl Dispatcher {
             .collect()
     }
 
-    /// `id`'s events the watch reads by name, and its last event but a PR
-    /// observation, which a stall is timed from.
+    /// The events of `id` the watch's rules read: the newest of each name,
+    /// its last event but a PR observation, which a stall is timed from, and
+    /// what churn counts: the park before a standing one, the merges and
+    /// failures since the last green head and, with failures enough for a test
+    /// to have failed on three heads, the heads between them. What older pushes
+    /// and PR observations left is not read (ticket-state.md section 1).
     fn watch_records(&self, id: TicketId) -> Result<Vec<EventRow>, StoreError> {
-        let mut events = self.store.events_named(id, &WATCH_RECORDS)?;
-        if let Some(last) = self
-            .store
-            .last_event_but(id, &["pr.observed_closed", "pr.observed_open"])?
-            && let Err(at) = events.binary_search_by_key(&last.seq, |event| event.seq)
-        {
-            events.insert(at, last);
+        let store = &self.store;
+        let mut events = store.newest_named(id, &WATCH_RECORDS, i64::MAX)?;
+        let newest = |name: &str| events.iter().find(|e| e.name == name).map(|e| e.seq);
+        let green = newest("wait_ci.done").unwrap_or(i64::MIN);
+        let park = newest("parked").filter(|park| Some(*park) > newest("unparked"));
+        if let Some(park) = park {
+            events.extend(store.newest_named(id, &["parked"], park)?);
         }
+        events.extend(store.events_named_between(id, &MERGES, green, i64::MAX)?);
+        let failures = store.events_named_between(id, &CHURN_FAILURES, green, i64::MAX)?;
+        if let [first, _, .., last] = failures.as_slice() {
+            events.extend(store.events_named_between(id, &HEAD_EVENTS, first.seq, last.seq)?);
+        }
+        events.extend(failures);
+        events.extend(store.last_event_but(id, &["pr.observed_closed", "pr.observed_open"])?);
+        events.sort_by_key(|event| event.seq);
+        events.dedup_by_key(|event| event.seq);
         Ok(events)
     }
 
