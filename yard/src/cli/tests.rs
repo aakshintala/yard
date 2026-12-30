@@ -687,9 +687,8 @@ fn git(dir: &Path, args: &[&str]) {
 /// GitHub for one ticket whose PR does not exist yet: it opens PR #1 and
 /// fails every other call.
 fn open_pr_router(line: &str) -> Reply {
-    let installation =
-        r#"{"id": 42, "app_id": 1, "app_slug": "agents", "account": {"login": "example"}}"#;
-    let token = r#"{"token": "tok-1", "expires_at": "2026-12-01T13:00:00Z"}"#;
+    let installation = r#"{"id": 42, "app_id": 1, "app_slug": "agents", "permissions": {"contents": "write"}, "account": {"login": "example"}}"#;
+    let token = r#"{"token": "tok-1", "expires_at": "2026-12-01T13:00:00Z", "permissions": {"metadata": "read"}}"#;
     let pull = r#"{"number": 1, "state": "open", "merged_at": null,
             "head": {"sha": "c1", "ref": "yard/t-1"}, "base": {"ref": "main"}}"#;
     match line {

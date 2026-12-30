@@ -504,7 +504,7 @@ impl Store {
             }
             _ => detail,
         };
-        let detail = self.keeping_hosts_of(&post.sender, || self.redacted(&detail));
+        let detail = self.keeping_hosts_of(&post.sender, || self.redacted(&detail))?;
         self.conn.execute(
             "UPDATE posts SET detail = ?2 WHERE id = ?1",
             params![post.id, detail],

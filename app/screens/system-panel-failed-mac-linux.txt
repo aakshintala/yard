@@ -69,8 +69,8 @@ new-replies "" 571 101 137 24 bg=#e0e0e0 ink=#202020 label="1 unread thread"
 compose "" 313 563 766 138 bg=#e0e0e0 ink=#202020
 compose-text "" 315 609 762 34 bg=#e0e0e0 ink=#808080
 compose-send "" 1021 642 44 44 bg=#a0a0a0 ink=#e0e0e0 label="Send"
-glance-panel "" 61 523 336 137 bg=#e0e0e0 ink=#202020 label="System"
-- "System" 61 523 50 21 bg=#e0e0e0 ink=#202020
+glance-panel "" 61 520 336 140 bg=#e0e0e0 ink=#202020 label="System"
+- "System" 61 520 65 24 bg=#e0e0e0 ink=#202020
 panel-failed "Could not read System" 61 560 336 20 bg=#e0e0e0 ink=#606060
 panel-retry "" 61 596 57 24 bg=#e0e0e0 ink=#202020 label="Retry"
 - "Retry" 73 598 33 20 bg=#e0e0e0 ink=#202020
