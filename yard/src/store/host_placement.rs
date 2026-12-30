@@ -64,13 +64,25 @@ impl Store {
             "SELECT e.ticket_id, e.name, e.payload, e.at,
                     COALESCE(CASE WHEN e.name = 'job.ended' THEN COALESCE(j.host, r.host) END,
                         CASE p.name WHEN 'placed' THEN json_extract(p.payload, '$.host')
-                            ELSE json_extract(p.payload, '$.to') END, ?1)
+                            ELSE json_extract(p.payload, '$.to') END,
+                        CASE WHEN p.seq IS NULL AND EXISTS (
+                            SELECT 1 FROM events c WHERE c.ticket_id = e.ticket_id
+                              AND c.name = 'claim.done' AND c.seq < e.seq
+                              AND NOT EXISTS (SELECT 1 FROM events lost
+                                  WHERE lost.ticket_id = e.ticket_id AND lost.name = 'parked'
+                                    AND json_extract(lost.payload, '$.reason') = 'host_lost'
+                                    AND lost.seq > c.seq AND lost.seq < e.seq)
+                        ) THEN ?1 END)
              FROM events e INDEXED BY events_placement_faults
              LEFT JOIN jobs j ON e.name = 'job.ended' AND j.id = json_extract(e.payload, '$.job')
              LEFT JOIN runs r ON r.id = j.run_id
              LEFT JOIN events p ON p.seq = (SELECT MAX(seq) FROM events
                  WHERE ticket_id = e.ticket_id AND seq < e.seq
                    AND name IN ('placed', 'placement.moved'))
+                 AND NOT EXISTS (SELECT 1 FROM events lost
+                     WHERE lost.ticket_id = e.ticket_id AND lost.name = 'parked'
+                       AND json_extract(lost.payload, '$.reason') = 'host_lost'
+                       AND lost.seq > p.seq AND lost.seq < e.seq)
              WHERE ((e.name = 'parked' AND json_extract(e.payload, '$.reason') IN ('environment', 'pass_failed'))
                 OR (e.name = 'job.ended' AND json_extract(e.payload, '$.outcome') IN ('done', 'approved', 'findings'))
                 OR (e.name = 'unparked' AND COALESCE(json_extract(e.payload, '$.by'), '') NOT IN ('', 'yardd')))
@@ -83,11 +95,12 @@ impl Store {
                 row.get::<_, String>(1)?,
                 row.get::<_, String>(2)?,
                 row.get::<_, i64>(3)?,
-                row.get::<_, String>(4)?,
+                row.get::<_, Option<String>>(4)?,
             ))
         })?;
         for row in rows {
             let (ticket, name, payload, at, host) = row?;
+            let Some(host) = host else { continue };
             if name != "parked" {
                 self.conn.execute(
                     "DELETE FROM placement_fault_windows WHERE host = ?1",

@@ -180,7 +180,8 @@ fn alert_body(name: &str, minutes: i64, tickets: usize, detail: Option<&str>) ->
             Some((host, "placement")) => format!(
                 "Recurring machine faults on {host} hold new unmarked placement for {minutes} minutes; \
                  marked and already-placed tickets can still run, and placement falls back to held hosts \
-                 when every eligible host with a free lane is held."
+                 when every eligible host with a free lane is held.",
+                host = crate::config::shown_host(host)
             ),
             Some((host, "harness")) => format!(
                 "{host} can run no harness entry of the step a ticket marked for it is at, \
@@ -278,7 +279,10 @@ fn clearing_note(name: &str, minutes: i64) -> String {
         "github" => format!("The GitHub outage on {what}"),
         "host" => match what.rsplit_once(':') {
             Some((host, "placement")) => {
-                format!("The machine-fault hold on new unmarked placement on {host}")
+                format!(
+                    "The machine-fault hold on new unmarked placement on {}",
+                    crate::config::shown_host(host)
+                )
             }
             Some((host, "harness")) => {
                 format!(
@@ -1431,6 +1435,9 @@ mod tests {
             "{alert}"
         );
         assert!(alert.contains("disk fault"), "{alert}");
+        assert!(!alert.contains("floor"), "{alert}");
+        assert!(!alert.contains("taking no ticket"), "{alert}");
+        assert!(!alert.contains("starting no build"), "{alert}");
         assert!(store.condition_release(name, t).unwrap());
         let posts = posts_to(&store, "ops");
         assert_eq!(posts.len(), 2);
@@ -1701,7 +1708,11 @@ mod tests {
     #[test]
     fn host_alerts_and_their_clearing_name_the_host_as_people_see_it() {
         crate::config::name_for_test("alert-host", "roundhouse-8");
-        for name in ["host:alert-host", "host:alert-host:harness"] {
+        for name in [
+            "host:alert-host",
+            "host:alert-host:harness",
+            "host:alert-host:placement",
+        ] {
             let alert = alert_body(name, 5, 1, None);
             let cleared = clearing_note(name, 5);
             // The `Wait <name>:` line keeps the condition's own name.

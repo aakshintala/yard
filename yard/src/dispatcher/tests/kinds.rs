@@ -332,6 +332,112 @@ fn recurring_machine_fault_holds_new_work_until_success_or_role_unpark() {
 }
 
 #[test]
+fn unplaced_and_forgotten_tickets_do_not_clear_fault_holds() {
+    let rig = placement_rig("kind-forgotten-fault");
+    for host in ["host-a", "host-b"] {
+        for _ in 0..3 {
+            let t = rig.ticket(&[]);
+            rig.store
+                .append_event(t.id, "placed", &serde_json::json!({"host": host}))
+                .unwrap();
+            rig.store
+                .append_event(
+                    t.id,
+                    "parked",
+                    &serde_json::json!({
+                        "step": "build", "reason": "environment", "seen": "broken clone"
+                    }),
+                )
+                .unwrap();
+        }
+    }
+    let held = || rig.store.placement_faults("host-a").unwrap();
+    assert_eq!(held().len(), 2);
+    let forgotten = rig.ticket(&[]);
+    rig.store
+        .append_event(
+            forgotten.id,
+            "placed",
+            &serde_json::json!({"host": "host-b"}),
+        )
+        .unwrap();
+    rig.store
+        .append_event(
+            forgotten.id,
+            "parked",
+            &serde_json::json!({"reason": "host_lost"}),
+        )
+        .unwrap();
+    rig.store
+        .append_event(
+            forgotten.id,
+            "unparked",
+            &serde_json::json!({"by": "surveyor"}),
+        )
+        .unwrap();
+    let unplaced = rig.ticket(&[]);
+    rig.store
+        .append_event(
+            unplaced.id,
+            "unparked",
+            &serde_json::json!({"by": "surveyor"}),
+        )
+        .unwrap();
+    assert_eq!(held().len(), 2, "neither unpark identifies a host");
+    rig.store
+        .append_event(
+            forgotten.id,
+            "placed",
+            &serde_json::json!({"host": "host-b"}),
+        )
+        .unwrap();
+    rig.store
+        .append_event(
+            forgotten.id,
+            "unparked",
+            &serde_json::json!({"by": "surveyor"}),
+        )
+        .unwrap();
+    let holds = held();
+    assert!(holds.contains_key("host-a"));
+    assert!(
+        !holds.contains_key("host-b"),
+        "a new placement identifies the host again"
+    );
+    let legacy = rig.ticket(&[]);
+    rig.store
+        .append_event(legacy.id, "claim.done", &serde_json::json!({}))
+        .unwrap();
+    rig.store
+        .append_event(
+            legacy.id,
+            "unparked",
+            &serde_json::json!({"by": "surveyor"}),
+        )
+        .unwrap();
+    assert!(
+        held().is_empty(),
+        "a legacy claim identifies the service host"
+    );
+    for _ in 0..3 {
+        let t = rig.ticket(&[]);
+        rig.store
+            .append_event(
+                t.id,
+                "parked",
+                &serde_json::json!({
+                    "reason": "environment", "seen": "broken clone"
+                }),
+            )
+            .unwrap();
+    }
+    assert!(
+        held().is_empty(),
+        "parks without a host do not create a hold"
+    );
+}
+
+#[test]
 fn different_faults_repeated_tickets_and_old_parks_do_not_hold_a_host() {
     for spaced in [false, true] {
         let rig = placement_rig("kind-different-faults");
