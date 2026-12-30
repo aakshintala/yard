@@ -1244,6 +1244,7 @@ fn the_red_main_alert_waits_for_a_read_of_its_failed_checks() {
     dispatcher.tick().unwrap();
     fake.advance(Duration::from_secs(31 * 60));
     dispatcher.tick().unwrap();
+    dispatcher.finish_main_reads();
     dispatcher.tick().unwrap();
     assert_eq!(store.open_conditions().unwrap().len(), 1);
     assert_eq!(alerts(), Vec::<String>::new());
@@ -1251,6 +1252,7 @@ fn the_red_main_alert_waits_for_a_read_of_its_failed_checks() {
     *main.down.lock().unwrap() = false;
     fake.advance(Duration::from_secs(60));
     dispatcher.tick().unwrap();
+    dispatcher.finish_main_reads();
     dispatcher.tick().unwrap();
     let alerts = alerts();
     assert_eq!(alerts.len(), 1, "{alerts:?}");
@@ -1475,6 +1477,7 @@ fn a_failed_red_main_close_is_retried_with_the_count_of_held_merges() {
     *main.ci.lock().unwrap() = BaseCi::Green;
     fake.advance(Duration::from_secs(60));
     dispatcher.tick().unwrap();
+    dispatcher.finish_main_reads();
     assert!(store.topic(root).unwrap().open);
 
     other.execute_batch("DROP TRIGGER no_green;").unwrap();

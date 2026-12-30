@@ -34,8 +34,8 @@ land. No fallback host or additional account access is granted.
   when the service host, account or runner configuration changes.
   Route account/socket fields
   are internal, never public labels. Existing local shared-account roles remain
-  supported. Remote lifecycle routing and moves are later work; the inactive
-  relay/grant foundation is described below.
+  supported. The inactive lifecycle transport foundation is described below;
+  scheduling remote placements and moves remain later work.
 
 ## Provisioned target role runners
 
@@ -120,6 +120,53 @@ legacy local and shared-account launches do not use them.
   no mutating request is replayed after reconnect. Revocation prevents future
   commands, not proof of process death. Neither socket is a shell or a general
   proxy, and no session receives the worker credential.
+
+## Route-bound role lifecycle transport
+
+Ticket t-3024 adds slice 1 of the lifecycle work in `design/role-machines.md`
+sections 2 and 5. Remote placement is still disabled. The role router accepts
+explicit saved remote routes internally; the service does not populate these
+until the remaining recovery and rollout gates land. Local marks without a
+remote route retain their existing direct socket/shared-account behaviour.
+
+- `role_call {id, route, call}` is a separate worker namespace. `route` uses
+  the immutable relay route shape; the nested call must name that same role
+  job key. Only `role_launch`, `find`, `result`, `tokens`, `session`,
+  `hub_answers`, `stop_session`, `send`, bounded `fetch`, `events` and `cancel`
+  are accepted. Nested wrappers, lane keys, git and unscoped inventory are
+  refused. Cancellation kind must match the job key.
+- The worker requires its own host and the protected administrator mapping,
+  checks the role runner's peer uid, and forwards only to that socket, never
+  its lane runner. A worker-process route fence survives host-link reconnects
+  and refuses another route for an accepted key. It binds only after a successful
+  account-runner response, so a refused stale route cannot poison the worker
+  after restart; the runner below keeps its fence across process restarts.
+  Interleaved `ended` notifications are not lane completions.
+  Replies retain the outer call id. Calls close their account-runner connection
+  when that worker link is lost or replaced; no automatic host fallback is permitted.
+- Before dispatching a routed call, the provisioned account runner checks its
+  role/account/uid/socket and durably binds the entire route under the job key.
+  Identical retries survive runner restart; another host, generation or mapping
+  for that key is refused. Unwrapped lifecycle calls cannot access a bound job.
+  Launch uses the existing key-idempotent supervisor and protected policy digest
+  checks, not ordinary lane `launch`.
+- The service-side launch mark stores the remote route and policy digest before
+  launch. Later lifecycle calls use that mark rather than changed defaults.
+  A missing host link returns `HostDown`, never a local job or a delivery ack.
+  Resume requires the original host, role, account, runner, uid, mapping revision
+  and generation; both local-to-remote and remote-to-local transfers are refused.
+- Remote sends first validate the saved route with a routed `find`. The trusted
+  worker, not the role account runner, posts to the supervisor socket derived
+  from the protected mapping and checked key. The supervisor still accepts only
+  the service uid, never the role's own uid. Sends return only its explicit
+  `sent`, `held` or `ended` acknowledgement (a missing supervisor means `ended`).
+  The control RPC deadline does not limit this acknowledgement wait: turns and
+  tool calls may run longer. Losing/replacing the worker link or restarting
+  interrupts the wait without reporting delivery.
+- Separate reconnect inventory, CLI relay installation/reinstallation, durable
+  message acknowledgements and activation reconciliation remain later slices.
+  This transport alone does not enable remote starts or claim recovery/delivery
+  guarantees across disconnects.
 
 ## Shared values below storage
 
@@ -567,7 +614,7 @@ The CLI and HTTP routes, status codes and conflict payloads are in console-api.m
 - A merge hold that clears itself (move.md, Merge holds; t-1582, migration `202612241200_merge_hold_until`): `yard ticket hold <ticket> --merge-only --until <trigger>` keeps the trigger on the `merge_holds` row (`until_trigger`, `until_seq`, `until_post`, `until_met_at`, `until_never_at`). The dispatcher's tick judges it as a stop's `--until` and clears the hold, or posts to the setter once it can no longer fire. If the setter was removed, it marks the trigger impossible without posting, and continues with other holds. A `ci_ended` wait is in `Store::ci_waits` and a `main:` one is read with the commitments' waits.
 - A one-time timed reminder's reason (t-1581, migration `202612240000_no_event`): `yard commitment add` with `at:` or `in:` and no `--repeat` requires `--no-event <text>`, stored in `commitments.no_event`; its refusal lists the event triggers. `--no-event` is refused otherwise, with nothing stored.
 - Shared-sweep status timing (t-2204; roles.md section 3). `yard status` and `GET /api/status` give each `parks[]` entry a nullable `sweep_wait` of `{since, at}`, Unix milliseconds since the wait began and of the due boundary. An eligible stop keeps its boundary after freezing until launch; overdue times remain due, rather than moving on each read. A stop that starts immediately, lifts, closes, starts its run or exhausts its two clean runs has no sweep wait, nor does any stop with the sweep off. The text appends `waiting for sweep at <local time> (waiting <age>)` to that park's line. The app's ticket page reads the same field as `park.sweep_wait` (console-api.md).
-- The shared sweep (roles.md section 3, "The shared sweep"; t-2202, migration `202612261301_role_sweeps`; stopped tickets t-2203, migration `202612271201_stop_sweeps`). `[roles] sweep_minutes` (default 0, off; the shipped config sets 15) and `sweep_max_members` (default 10, at least 1) sit beside the roles' tables. `role_batches` and `role_batch_members` keep each part's frozen members, its boundary, member count and end, `fire_waits` the repeating event reminders' matches that wait, and `post_waits` answer-seeking role posts per recipient (t-2204, migration `202612271202_post_sweeps`), and `stop_waits` the stopped tickets that wait, one row a ticket. `role_batch_members.pass_why` records a role-post member's pass reason for its batch's recipient without declaring the run settled (t-2990, migration `202612292012_sweep_post_pass`). A part's run is a `due` activation with the subject `due:S-<part id>`; its cost is the sum of its activations' `cost_usd`. `yard activation hand-up --only <item>` hands single members to the role's `model`, and is refused outside such a run.
+- The shared sweep (roles.md section 3, "The shared sweep"; t-2202, migration `202612261301_role_sweeps`; stopped tickets t-2203, migration `202612271201_stop_sweeps`). `[roles] sweep_minutes` (default 0, off; the shipped config sets 15), `sweep_max_members` (default 10, at least 1) and `sweep_patient_minutes` (default 60; 0 makes no member patient) sit beside the roles' tables. A boundary with only patient members (timed reminders whose ticket is neither parked nor urgent, and the alerts `yardd:cpu` and `yardd:memory`, none left by an earlier run) queues nothing until the oldest has waited that long, and a patient `--normal-model` reminder starts no part of its own before then (t-3016). `role_batches` and `role_batch_members` keep each part's frozen members, its boundary, member count and end, `fire_waits` the repeating event reminders' matches that wait, and `post_waits` answer-seeking role posts per recipient (t-2204, migration `202612271202_post_sweeps`), and `stop_waits` the stopped tickets that wait, one row a ticket. `role_batch_members.pass_why` records a role-post member's pass reason for its batch's recipient without declaring the run settled (t-2990, migration `202612292012_sweep_post_pass`). A part's run is a `due` activation with the subject `due:S-<part id>`; its cost is the sum of its activations' `cost_usd`. `yard activation hand-up --only <item>` hands single members to the role's `model`, and is refused outside such a run.
 - Timed reminders (roles.md section 2a and section 3, Reminder sweeps; t-1476, migration `202612231936_reminder_sweeps`): `commitments` gains `on_time`, `waiting_since` and `clean_runs`, and `reminder_batches` and `reminder_batch_members` keep each sweep's frozen membership, less the reminders its brief has no room for, which leave it before the run starts and wait for the next sweep with the `waiting_since` their member row kept. A batch's run is a `due` activation with the subject `due:R-<batch id>`; an `--on-time` one keeps `due:<commitment id>`. `yard commitment add --on-time` is refused unless the trigger is `at:` or `in:`, with nothing stored. A batch run's tokens count in equal shares to its members. Rows that predate the migration have `on_time` 0, and one that had already fired is not run again. A timed reminder also keeps `commitments.about_ticket` (t-1477, migration `202612232235_reminder_ticket`): the adding run's ticket, or the one `yard commitment add --ticket <id>` names, which is refused on an event trigger or for an unknown ticket, with nothing stored. The brief of its sweep's or `--on-time` run gives that ticket's state, step and last event; it takes no part in firing or closing. Older rows have it NULL.
 - Count commitments (roles.md section 2a; t-2904, migration `202612291200_count_commitments`): `yard commitment add --when count:<n> --query <SELECT>` runs the SELECT once under the target role's `yard query` guard, stopped after 1 second, and stores it in the nullable columns `count_query`, `count_last`, `count_read_at`, `count_failures` and `count_armed` of `commitments`; earlier rows are unchanged. `commitment list` shows the SELECT, last number and read time, and its JSON adds `query`, `count` and `count_read_at`, absent on other commitments. `yardd` checks them at each boundary, each in a hidden `yard count-check <database> <role>` process that takes the SELECT on stdin and prints the number, or the reason on stderr with exit code 1 (roles.md section 2a).
 - A `question`'s body is a JSON object: `topic` (string), `keep_list` (bool), `title` (string), `context` (strings), `options` (objects with `key`, `label`, `recommended` (bool), `for` and `against` (strings)) and `recommendation` (string), and no other field. `yard post --kind question` refuses any other body, writing nothing. Every other kind's body is plain text.

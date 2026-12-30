@@ -134,13 +134,15 @@ impl Store {
             return Ok(config
                 .repos
                 .get(repo)
-                .map_or(crate::config::DEFAULT_SPLIT_LINES, |repo| repo.split_lines));
+                .map_or(crate::values::constants::DEFAULT_SPLIT_LINES, |repo| {
+                    repo.split_lines
+                }));
         }
         Ok(self
             .split_lines
             .get(repo)
             .copied()
-            .unwrap_or(crate::config::DEFAULT_SPLIT_LINES))
+            .unwrap_or(crate::values::constants::DEFAULT_SPLIT_LINES))
     }
 
     /// Whether `ticket` is a slice: a `ticket.split` on its record lists it

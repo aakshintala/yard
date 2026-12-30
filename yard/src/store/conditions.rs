@@ -48,9 +48,9 @@ use super::alerts::{AlertKind, Raise};
 use super::cards::{Card, github_card, queued_card, wait_cleared};
 use super::posts::{NewPost, OWNER, PostKind};
 use super::{Store, StoreError};
-use crate::config::RepoOf;
 use crate::ports::job_runner::JobKind;
 use crate::types::{TicketId, Tier, Timestamp};
+use crate::values::authority::RepoOf;
 
 /// An open wait condition, as `yard status` and a brief show it.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -10,8 +10,10 @@ pub(super) struct Measure {
     start: Instant,
     scrolling: bool,
     previous_ms: Option<f64>,
-    slowest_ms: f64,
-    intervals: usize,
+    previous_offset: Option<f32>,
+    requested: Option<f32>,
+    intervals: Vec<Value>,
+    disturbed: bool,
     done: bool,
     pub target: Option<f32>,
 }
@@ -23,8 +25,10 @@ impl Measure {
             start: Instant::now(),
             scrolling,
             previous_ms: None,
-            slowest_ms: 0.0,
-            intervals: 0,
+            previous_offset: None,
+            requested: None,
+            intervals: Vec::new(),
+            disturbed: false,
             done: false,
             target: None,
         }
@@ -36,6 +40,14 @@ impl Measure {
 
     pub fn active(&self) -> bool {
         !self.done
+    }
+
+    pub fn take_target(&mut self) -> Option<f32> {
+        let target = self.target.take();
+        if target.is_some() {
+            self.requested = target;
+        }
+        target
     }
 
     pub fn drawn(&mut self, pos: ScrollPos) {
@@ -50,24 +62,34 @@ impl Measure {
             return Vec::new();
         }
         let mut lines = Vec::new();
+        let offset = pos.offset[1];
         if let Some(previous) = self.previous_ms {
-            self.slowest_ms = self.slowest_ms.max(ms - previous);
-            self.intervals += 1;
+            self.intervals
+                .push(json!({"ms": ms - previous, "offset": offset}));
+            if self
+                .previous_offset
+                .is_some_and(|previous_offset| (offset - previous_offset).abs() > 0.5)
+                && self
+                    .requested
+                    .is_none_or(|target| (offset - target).abs() > 0.5)
+            {
+                self.disturbed = true;
+            }
         } else {
             lines.push(json!({"event": "first_draw", "ms": ms, "signal": "frame_drawn"}));
         }
         self.previous_ms = Some(ms);
+        self.previous_offset = Some(offset);
         if !self.scrolling {
             self.done = true;
         } else if pos.max[1] > 0.0 && pos.viewport[1] > 0.0 {
-            if pos.offset[1] >= pos.max[1] - 0.5 && self.intervals > 0 {
+            if offset >= pos.max[1] - 0.5 && !self.intervals.is_empty() {
                 self.done = true;
                 self.target = None;
-                lines.push(json!({"event": "scroll", "ms": self.slowest_ms,
-                    "intervals": self.intervals, "signal": "frame_drawn"}));
+                lines.push(json!({"event": "scroll", "intervals": self.intervals,
+                    "disturbed": self.disturbed, "signal": "frame_drawn"}));
             } else {
-                // Half a viewport per drawn frame, so every portion of the list is visited.
-                self.target = Some((pos.offset[1] + pos.viewport[1] * 0.5).min(pos.max[1]));
+                self.target = Some((offset + 40.0).min(pos.max[1]));
             }
         }
         lines
@@ -79,10 +101,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn reports_load_to_first_draw_and_slowest_interval_only_after_reaching_bottom() {
+    fn reports_every_interval_and_accepts_a_frame_at_previous_offset() {
         let mut m = Measure::new(true);
         let mut pos = ScrollPos::default();
-        pos.max = [0.0, 200.0];
+        pos.max = [0.0, 100.0];
         pos.viewport = [1100.0, 200.0];
         assert_eq!(
             m.drawn_at(42.0, pos),
@@ -90,21 +112,44 @@ mod tests {
                 "event": "first_draw", "ms": 42.0, "signal": "frame_drawn"
             })]
         );
-        assert_eq!(m.target, Some(100.0));
-        pos.offset[1] = 100.0;
+        assert_eq!(m.take_target(), Some(40.0));
         assert!(m.drawn_at(58.0, pos).is_empty());
-        assert_eq!(m.target, Some(200.0));
-        assert!(m.active());
-        pos.offset[1] = 200.0;
+        assert_eq!(m.take_target(), Some(40.0));
+        pos.offset[1] = 40.0;
+        assert!(m.drawn_at(90.0, pos).is_empty());
+        assert_eq!(m.take_target(), Some(80.0));
+        pos.offset[1] = 80.0;
+        assert!(m.drawn_at(100.0, pos).is_empty());
+        assert_eq!(m.take_target(), Some(100.0));
+        pos.offset[1] = 100.0;
         assert_eq!(
-            m.drawn_at(90.0, pos),
+            m.drawn_at(120.0, pos),
             vec![json!({
-                "event": "scroll", "ms": 32.0, "intervals": 2, "signal": "frame_drawn"
+                "event": "scroll", "intervals": [
+                    {"ms": 16.0, "offset": 0.0}, {"ms": 32.0, "offset": 40.0},
+                    {"ms": 10.0, "offset": 80.0}, {"ms": 20.0, "offset": 100.0}
+                ], "disturbed": false, "signal": "frame_drawn"
             })]
         );
         assert!(!m.active());
         assert!(m.drawn_at(200.0, pos).is_empty());
         assert_eq!(m.target, None);
+    }
+
+    #[test]
+    fn foreign_offset_marks_run_disturbed() {
+        let mut m = Measure::new(true);
+        let mut pos = ScrollPos::default();
+        pos.max = [0.0, 80.0];
+        pos.viewport = [1100.0, 200.0];
+        m.drawn_at(0.0, pos);
+        assert_eq!(m.take_target(), Some(40.0));
+        pos.offset[1] = 20.0;
+        m.drawn_at(16.0, pos);
+        pos.offset[1] = 60.0;
+        m.drawn_at(32.0, pos);
+        pos.offset[1] = 80.0;
+        assert_eq!(m.drawn_at(48.0, pos)[0]["disturbed"], true);
     }
 
     #[test]
