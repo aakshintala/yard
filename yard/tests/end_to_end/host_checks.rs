@@ -169,6 +169,46 @@ fn the_host_check_runs_during_the_ci_wait_and_the_merge_takes_its_receipt() {
     assert_eq!(mac.checks().len(), 1, "run again at the merge");
 }
 
+/// A ticket that is to move reaches no other host for a check that is due:
+/// its pass stops there for `yardd` to move it (parks.md section 3).
+#[test]
+fn a_yielding_ticket_starts_no_host_check() {
+    struct Moving;
+    impl OtherHosts for Moving {
+        fn on_host(
+            &self,
+            _host: &str,
+            _check: &str,
+            _run: &mut dyn FnMut(&dyn Git, &dyn JobRunner),
+        ) -> Result<(), PortError> {
+            panic!("the host check was started");
+        }
+
+        fn yields(&self, _ticket: TicketId) -> Result<bool, StoreError> {
+            Ok(true)
+        }
+    }
+    let world = World::new();
+    world.git.set_changed_paths(&["app/Sources/View.swift"]);
+    world.code_host.open_with(CheckState::Pending);
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    // To the CI wait with no host check, so the next pass has only that due.
+    world.run(ticket);
+    let mac = Mac::new();
+    let mut conductor = checked_on(&world, &mac, "test-host");
+    conductor.others = Some(&Moving);
+
+    let outcome = conductor.run(ticket).unwrap().outcome;
+
+    assert_eq!(
+        outcome,
+        Outcome::Wait {
+            step: Step::WaitCi,
+            on: Wait::Moving
+        }
+    );
+}
+
 /// Checks starting while a host check runs end the queue stretch in that
 /// same pass, before the fix can cancel another ticket's runs.
 #[test]

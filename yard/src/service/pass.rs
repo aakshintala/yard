@@ -221,6 +221,26 @@ struct Others<'a> {
 }
 
 impl crate::conductor::OtherHosts for Others<'_> {
+    /// The dispatcher noted the ticket, it has no job to finish, and its
+    /// move would give no work up.
+    fn yields(&self, ticket: TicketId) -> Result<bool, StoreError> {
+        if !self.shared.lock().yielding.contains(&ticket)
+            || !self.store.unfinished_jobs(ticket)?.is_empty()
+        {
+            return Ok(false);
+        }
+        let events = self.store.history(ticket)?;
+        let Some(from) = dispatcher::placed(&events) else {
+            return Ok(false);
+        };
+        let saved = self.store.lane_move_saved(ticket, from)?;
+        Ok(matches!(saved, crate::store::LaneMove::Ready))
+    }
+
+    fn hold_notes(&self) -> Option<std::sync::MutexGuard<'_, ()>> {
+        Some(self.shared.hold_notes())
+    }
+
     fn in_fleet(&self, host: &str) -> bool {
         self.config.hosts.contains_key(host)
     }
@@ -1171,3 +1191,6 @@ impl JobRunner for FreshJobs<'_> {
         self.fresh()?.resume_routed(key, from, spec, prompt, review)
     }
 }
+
+#[cfg(test)]
+mod tests;

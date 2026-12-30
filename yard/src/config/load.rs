@@ -1282,6 +1282,16 @@ impl Config {
                 )));
             }
         }
+        let service = &config.service;
+        if let Some(entry) = service
+            .backup_push_hourly
+            .iter()
+            .find(|entry| !service.backup_push.contains(entry))
+        {
+            return Err(serde::de::Error::custom(format!(
+                "[service] backup_push_hourly entry {entry:?} is not in backup_push"
+            )));
+        }
         if config.owner.once_days == 0 {
             return Err(serde::de::Error::custom(
                 "[owner] once_days is 0: it is at least 1",

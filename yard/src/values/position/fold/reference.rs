@@ -9,7 +9,7 @@ impl Facts {
         let mut repeated: Option<(&Event, u32)> = None;
         // The head the last check results ran on, and how many in a row, with
         // nothing but wip saves and job bookkeeping between (t-762).
-        let mut same_head: Option<(&crate::types::CommitSha, u32)> = None;
+        let mut same_head: Option<(&crate::values::ids::CommitSha, u32)> = None;
         // The reason of the last park, until an unpark releases it.
         let mut last_park = None;
         // The step of that park.
@@ -66,17 +66,17 @@ impl Facts {
                 // The review worker's receipts and the fence's notes are
                 // yardd's too. A lane capacity record is dispatch bookkeeping.
                 Event::Other { name, .. }
-                    if crate::ticket_state::values::is_wip(name)
+                    if crate::values::ticket::is_wip(name)
                         || matches!(
                             name.as_str(),
                             "check_machine.reserved"
                                 | "check_machine.started"
                                 | "check_machine.usage"
                         )
-                        || name == crate::ticket_state::values::BUILD_CLEARED
-                        || name == crate::ticket_state::values::LANE_OVER_CAP
-                        || crate::ticket_state::values::is_review_note(name)
-                        || crate::ticket_state::is_fix_first_note(name) => {}
+                        || name == crate::values::ticket::BUILD_CLEARED
+                        || name == crate::values::ticket::LANE_OVER_CAP
+                        || crate::values::ticket::is_review_note(name)
+                        || crate::values::is_fix_first_note(name) => {}
                 Event::JobEnded { .. } => {}
                 // The notes around a merge call: the same merge sent again
                 // is no step without progress (t-1847).
@@ -125,17 +125,17 @@ impl Facts {
                     }
                 }
                 Event::Other { name, .. }
-                    if crate::ticket_state::values::is_wip(name)
+                    if crate::values::ticket::is_wip(name)
                         || matches!(
                             name.as_str(),
                             "check_machine.reserved"
                                 | "check_machine.started"
                                 | "check_machine.usage"
                         )
-                        || name == crate::ticket_state::values::BUILD_CLEARED
-                        || name == crate::ticket_state::values::LANE_OVER_CAP
-                        || crate::ticket_state::values::is_review_note(name)
-                        || crate::ticket_state::is_fix_first_note(name) => {}
+                        || name == crate::values::ticket::BUILD_CLEARED
+                        || name == crate::values::ticket::LANE_OVER_CAP
+                        || crate::values::ticket::is_review_note(name)
+                        || crate::values::is_fix_first_note(name) => {}
                 Event::JobEnded { .. }
                 | Event::Parked(_)
                 | Event::JobModelPicked { .. }
@@ -1420,7 +1420,7 @@ impl Facts {
                     ..
                 } => {
                     // A plain reason is no decision the repair answers.
-                    let ruling = &ruling.clone().filter(|r| crate::ticket_state::names_decision(r));
+                    let ruling = &ruling.clone().filter(|r| crate::values::names_decision(r));
                     facts.member_parks.clear();
                     facts.ci_history_failures = None;
                     facts.lost.clear();
@@ -1644,12 +1644,12 @@ impl Facts {
                 | Event::CiFailedSeen { .. } => {}
                 // A run cancelled for a red main's fix gives no verdict: its
                 // requeue makes the next attempt (ci-throughput.md, section 6).
-                Event::Other { name, payload } if name == crate::ticket_state::CI_CANCELLED_RERUN => {
+                Event::Other { name, payload } if name == crate::values::CI_CANCELLED_RERUN => {
                     facts
                         .cancelled_reruns
-                        .extend(serde_json::from_value::<crate::ports::github::RunAttempt>(payload.clone()).ok());
+                        .extend(serde_json::from_value::<crate::values::github::RunAttempt>(payload.clone()).ok());
                 }
-                Event::Other { name, payload } if name == crate::ticket_state::CI_CANCELLED_FOR_FIX => {
+                Event::Other { name, payload } if name == crate::values::CI_CANCELLED_FOR_FIX => {
                     if let Ok(run) = serde_json::from_value::<super::CancelledRun>(payload.clone()) {
                         facts.cancelled_runs.retain(|known| known.run != run.run);
                         facts.cancelled_runs.push(run);
@@ -1658,7 +1658,7 @@ impl Facts {
                 // A confirmed refusal means the recorded attempt was never
                 // cancelled. Do not remove a later cancellation of the run.
                 Event::Other { name, payload }
-                    if name == crate::ticket_state::CI_REQUEUED
+                    if name == crate::values::CI_REQUEUED
                         && payload["reason"] == "cancel refused" =>
                 {
                     if let Ok(run) = serde_json::from_value::<super::CancelledRun>(payload.clone()) {
@@ -1670,7 +1670,7 @@ impl Facts {
                 // check on that host is the proof (D-823-11). A mark naming
                 // another host leaves the refusal as it is.
                 Event::Other { name, payload } => {
-                    if name == crate::ticket_state::values::TICKET_MARKED {
+                    if name == crate::values::ticket::TICKET_MARKED {
                         let marked = payload.get("host").and_then(|host| host.as_str());
                         let diagnosed = match &facts.verdict {
                             Some(Diagnosis::Confirmed {

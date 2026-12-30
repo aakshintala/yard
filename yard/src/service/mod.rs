@@ -97,6 +97,14 @@ pub struct Shared {
     /// Held across one admission's store reads, so admissions do not race
     /// each other while `state` stays free for everyone else.
     admission: Mutex<()>,
+    /// Held while a pass asks whether its ticket is to move and reserves the
+    /// next job, and while the dispatcher notes a ticket, so no note lands
+    /// between the two.
+    pub(crate) noting: Mutex<()>,
+    /// Told when [`Shared::hold_notes`] finds `noting` held, so a test knows
+    /// its caller is at the lock.
+    #[cfg(test)]
+    noting_waits: Mutex<Option<std::sync::mpsc::Sender<&'static str>>>,
     /// Which account each role runs in, held still: read from choosing the
     /// config a session or plain helper starts under until its job is
     /// recorded running, written by a reload from its look for running work
@@ -149,7 +157,7 @@ pub struct Shared {
     /// The dispatcher's wake signal: raised by what changes what a tick acts
     /// on, so the next tick need not wait out `tick_secs` (pipeline.md,
     /// "Tick cadence").
-    pub(crate) wake: dispatcher::Wake,
+    pub(crate) wake: Arc<dispatcher::Wake>,
     /// How long the dispatcher's tick has run and its step, for
     /// `yard status` to say when it is stuck.
     pub(crate) tick: dispatcher::TickProgress,
@@ -249,6 +257,9 @@ pub struct State {
     /// delays nor hastens it.
     #[serde(skip)]
     pub not_before: HashMap<TicketId, Duration>,
+    /// Only these retries may be brought forward by a free build slot.
+    #[serde(skip)]
+    pub(crate) build_slot_waits: BTreeSet<TicketId>,
     /// How many passes in a row over a ticket ended in an error, counted
     /// since the ticket's latest `unparked`, by its event seq.
     #[serde(skip)]
@@ -304,6 +315,11 @@ pub struct State {
     /// ticket's start does. Memory only.
     #[serde(skip)]
     pub(crate) harness_resumed: BTreeSet<TicketId>,
+    /// Tickets running where their host's own work waits, which another host
+    /// would take: each pass starts no further job, so the dispatcher can
+    /// move it (parks.md section 3). Set by each tick. Memory only.
+    #[serde(skip)]
+    pub(crate) yielding: BTreeSet<TicketId>,
     /// The repos with a ticket waiting for a lane, each with a host it could
     /// start on: a repo's
     /// held lanes on a host are lent while it is not here for that host
@@ -492,11 +508,39 @@ impl Shared {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(told);
     }
 
+    /// Take `noting`.
+    pub(crate) fn hold_notes(&self) -> std::sync::MutexGuard<'_, ()> {
+        #[cfg(test)]
+        if let Err(std::sync::TryLockError::WouldBlock) = self.noting.try_lock()
+            && let Some(told) = self
+                .noting_waits
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .as_ref()
+        {
+            let _ = told.send("waiting");
+        }
+        self.noting
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn tell_when_notes_wait(&self, told: std::sync::mpsc::Sender<&'static str>) {
+        *self
+            .noting_waits
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(told);
+    }
+
     pub fn new(build_cap: u32) -> Shared {
         Shared {
             milestones_told: Default::default(),
             state: Mutex::new(State::default()),
             admission: Mutex::new(()),
+            noting: Mutex::new(()),
+            #[cfg(test)]
+            noting_waits: Mutex::new(None),
             accounts: RwLock::new(()),
             #[cfg(test)]
             accounts_waiting: Mutex::new(None),
@@ -517,7 +561,7 @@ impl Shared {
             read_local_gauges: std::sync::atomic::AtomicBool::new(false),
             push: Arc::default(),
             drops: drops::Drops::default(),
-            wake: dispatcher::Wake::default(),
+            wake: Arc::new(dispatcher::Wake::default()),
             tick: dispatcher::TickProgress::default(),
             backups: dispatcher::BackupRuns::default(),
             issue_turns: Mutex::new(HashMap::new()),
@@ -665,6 +709,7 @@ impl Shared {
             .or_insert_with(|| {
                 let made = Arc::new(BuildSlots::new(self.first_cap));
                 made.set_host(host);
+                made.waking(self.wake.clone());
                 made.set_restoring(awaited);
                 if let Some(ledger) = ledger.as_ref() {
                     made.keep_in(host, ledger.clone());

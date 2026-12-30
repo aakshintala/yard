@@ -23,6 +23,56 @@ fn build_starts_on_main_that_moved_after_claim() {
 }
 
 #[test]
+fn build_refresh_keeps_a_merge_when_workflow_save_is_refused() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.git.keep_refused_saves();
+    world.git.fail_next_wip_saves(u32::MAX);
+    world
+        .git
+        .set_merge_main_after(1, MergeMain::Merged(sha("blocker-merge")));
+    let report = world.run(ticket);
+    assert!(!matches!(report.outcome, Outcome::Park(_)), "{report:?}");
+    let events = world.store.events(ticket).unwrap();
+    assert!(
+        events
+            .iter()
+            .any(|event| event.name == "build.main_refreshed"
+                && event.payload["commit"] == "blocker-merge")
+    );
+    assert!(events.iter().any(|event| event.name == "wip.saved"
+        && event.payload["kept"] == true
+        && event.payload["commit"] == "blocker-merge"));
+}
+
+#[test]
+fn build_refresh_resets_an_unsaved_merge_when_keeping_fails() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.git.fail_next_wip_saves(u32::MAX);
+    world
+        .git
+        .set_merge_main_after(1, MergeMain::Merged(sha("blocker-merge")));
+    assert!(world.conductor("lane-a").run(ticket).is_err());
+    let events = world.store.events(ticket).unwrap();
+    assert!(
+        !events
+            .iter()
+            .any(|event| event.name == "build.main_refreshed")
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|event| event.name == "wip.saved" && event.payload["kept"] == true)
+    );
+    let worktree = world.git.worktree(REPO, ticket).unwrap();
+    assert_ne!(
+        world.git.current_head(&worktree).unwrap(),
+        sha("blocker-merge")
+    );
+}
+
+#[test]
 fn a_claimed_ticket_starts_its_build_on_the_merged_blocker() {
     let world = World::new();
     let blocker = world.ticket(TicketKind::Task, &[]);

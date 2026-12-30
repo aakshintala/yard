@@ -201,11 +201,12 @@ impl Conductor<'_> {
                 }
                 // Blocked on main: no round is spent, and the check runs
                 // again once main is green and merged in.
-                // A job adopted as it ran was told by the pass that
-                // started it: main is read now to say whether it is red.
+                // An adopted job received its brief in the earlier pass;
+                // main may have changed since then.
                 if let (JobState::Failed, JobOutput::MainRed { what }) = (state, &result.output)
                     && !ticket.fixes_main
-                    && (self.told_main_red.load(Ordering::Relaxed)
+                    && (running && !left_running
+                        || self.told_main_red.load(Ordering::Relaxed)
                         || self.local_main_read(ticket)?.0.is_some())
                 {
                     let event = self.check_main_red(

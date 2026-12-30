@@ -92,7 +92,13 @@ fn close(socket: PathBuf, id: &str, deadline: Instant, seen: &Mutex<Seen>) -> st
             return Ok(());
         }
         line.clear();
-        reader.get_ref().set_read_timeout(Some(left()))?;
+        // macOS may reject a timeout change after the peer has hung up,
+        // even while the reader still has the close confirmation buffered.
+        if let Err(error) = reader.get_ref().set_read_timeout(Some(left()))
+            && error.kind() != std::io::ErrorKind::InvalidInput
+        {
+            return Err(error);
+        }
         if reader.read_line(&mut line)? == 0 {
             return Ok(());
         }
@@ -222,6 +228,34 @@ mod tests {
         assert_eq!(sent[1]["command"], "close");
         assert_eq!(sent[1]["args"]["now"], true);
         assert!(sent.iter().all(|c| c["session_id"] == "s_1"), "{sent:?}");
+    }
+
+    #[test]
+    fn a_close_confirmed_before_the_hub_hangs_up_is_stopped() {
+        let home = crate::hermetic::temp_path("stop-hangup");
+        std::fs::create_dir_all(home.join("run")).unwrap();
+        let listener = UnixListener::bind(home.join("run/hub")).unwrap();
+        let hub = std::thread::spawn(move || {
+            let (mut conn, _) = listener.accept().unwrap();
+            writeln!(conn, "{}", json!({"kind": "hub_hello"})).unwrap();
+            let mut lines = BufReader::new(conn.try_clone().unwrap()).lines();
+            for _ in 0..2 {
+                lines.next().unwrap().unwrap();
+            }
+            write!(
+                conn,
+                "{}\n{}\n{}\n",
+                accepted("stop-subscribe"),
+                accepted("stop-close"),
+                event("fiber_exited", json!({"exit_code": 0}))
+            )
+            .unwrap();
+            conn.shutdown(std::net::Shutdown::Both).unwrap();
+        });
+        let env = vec![("FIBER_HOME".to_string(), home.display().to_string())];
+        assert!(stop(&env, "s_1", WITHIN).stopped);
+        hub.join().unwrap();
+        std::fs::remove_dir_all(home).unwrap();
     }
 
     #[test]

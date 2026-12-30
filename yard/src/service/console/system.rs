@@ -329,7 +329,12 @@ impl Console {
         let destinations = &config.service.backup_push;
         let pushes = store.backup_pushes(destinations)?;
         let now = self.clock.now();
-        let pushed = super::super::backup_push::trouble(&pushes, destinations, now);
+        let pushed = super::super::backup_push::trouble(
+            &pushes,
+            destinations,
+            &config.service.backup_push_hourly,
+            now,
+        );
         if let Some((count, since)) = pushed.failing {
             trouble.push(json!({
                 "kind": "backup_push",

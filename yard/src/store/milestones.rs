@@ -65,6 +65,17 @@ impl Store {
         Ok(order)
     }
 
+    /// One repo's names in rank order, without scanning its tickets for counts.
+    pub(crate) fn milestone_names(&self, repo: &str) -> Result<Vec<String>, StoreError> {
+        let mut statement = self
+            .conn
+            .prepare("SELECT name FROM milestones WHERE repo = ?1 ORDER BY rank")?;
+        let names = statement
+            .query_map([repo], |row| row.get(0))?
+            .collect::<Result<_, _>>()?;
+        Ok(names)
+    }
+
     /// Milestone ranks without the ticket counts used by the milestone listing.
     pub(crate) fn milestone_ranks(&self) -> Result<Vec<(String, String, i64)>, StoreError> {
         let mut statement = self
