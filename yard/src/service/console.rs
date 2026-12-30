@@ -49,7 +49,7 @@ use http::{
 };
 #[cfg(test)]
 pub(crate) use http::{MAX_BODY, MAX_HEAD};
-use places::{MAX_COMMANDS, MAX_CONNECTIONS, MAX_REQUESTS, MAX_WAITS};
+use places::{MAX_COMMANDS, MAX_CONNECTIONS, MAX_REQUESTS, MAX_WAITS, MAX_WEB};
 
 /// The enrol page's own meta tag allows inline styles and data images, and
 /// the pages use inline styles; a stricter header would break them, as both
@@ -324,9 +324,12 @@ impl Console {
             })
         } else if path == "/app" || path.starts_with("/app/") {
             place = places.web.place();
-            place
-                .is_none()
-                .then(|| Answer::busy("too many web app requests at once, retry"))
+            place.is_none().then(|| {
+                dropped(&format!(
+                    "{MAX_WEB} web app requests are open: answered 503"
+                ));
+                Answer::busy("too many web app requests at once, retry")
+            })
         } else if !heavy {
             place = places.requests.place();
             place.is_none().then(|| {
@@ -375,6 +378,7 @@ impl Console {
         if path == "/app" || path.starts_with("/app/") {
             let mut out = Timed::new(stream, Duration::from_secs(60));
             if !host.as_ref().is_some_and(|host| names.hosts.contains(host)) {
+                dropped("421: its Host names no address of the console");
                 let _ = write(
                     &mut out,
                     &Answer::error(421, false),

@@ -31,10 +31,23 @@ fn web_route_keeps_other_pages_and_limits_separate() {
         b"GET /app/ HTTP/1.1\r\nHost: invalid.example\r\n\r\n",
     );
     assert!(bad_host.starts_with("HTTP/1.1 421"));
+    assert!(
+        world.shared.drops.lines().iter().any(|line| line
+            == "yardd: dropped 127.0.0.1: 421: its Host names no address of the console")
+    );
     let held: Vec<_> = (0..crate::service::console::places::MAX_WEB)
         .map(|_| world.shared.places.web.place().unwrap())
         .collect();
     assert!(get(world.addr, "/app/").starts_with("HTTP/1.1 503"));
+    assert!(
+        world
+            .shared
+            .drops
+            .lines()
+            .iter()
+            .any(|line| line
+                == "yardd: dropped 127.0.0.1: 24 web app requests are open: answered 503")
+    );
     assert!(get(world.addr, "/").starts_with("HTTP/1.1 200"));
     drop(held);
 }
