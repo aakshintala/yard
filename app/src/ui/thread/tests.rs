@@ -55,10 +55,12 @@ fn draft_text(rt: &mut Runtime<State>) -> String {
 #[test]
 fn recipients_on_adjacent_posts_keep_their_headers() {
     let fake = Arc::new(Fake::console());
-    let mut nav: serde_json::Value = serde_json::from_str(crate::fixtures::nav::serve("/api/nav").unwrap()).unwrap();
+    let mut nav: serde_json::Value =
+        serde_json::from_str(crate::fixtures::nav::serve("/api/nav").unwrap()).unwrap();
     nav["roles"]["flywheel"]["name"] = serde_json::json!("Nyx");
     fake.serve("/api/nav", nav.to_string());
-    let mut thread: serde_json::Value = serde_json::from_str(crate::fixtures::thread::serve("/api/topics/10").unwrap()).unwrap();
+    let mut thread: serde_json::Value =
+        serde_json::from_str(crate::fixtures::thread::serve("/api/topics/10").unwrap()).unwrap();
     let mut first = thread["posts"][0].clone();
     first["for"] = serde_json::json!(["unknown-role", "owner", "all"]);
     first["fyi"] = serde_json::json!(["flywheel"]);
@@ -77,9 +79,19 @@ fn recipients_on_adjacent_posts_keep_their_headers() {
             rt.set_system_dark(dark);
             rt.frame(1.0 / 60.0);
             let words = texts(&rt);
-            let label = element(&rt, "acts-10").and_then(|e| e.accessible_name).unwrap();
-            assert!(label.contains("to unknown-role, you, everyone") && label.contains("fyi Nyx"), "{label}");
-            assert!(words.iter().any(|w| w.contains("to unknown-role, you, everyone") && w.contains("fyi Nyx")), "{words:?}");
+            let label = element(&rt, "acts-10")
+                .and_then(|e| e.accessible_name)
+                .unwrap();
+            assert!(
+                label.contains("to unknown-role, you, everyone") && label.contains("fyi Nyx"),
+                "{label}"
+            );
+            assert!(
+                words
+                    .iter()
+                    .any(|w| w.contains("to unknown-role, you, everyone") && w.contains("fyi Nyx")),
+                "{words:?}"
+            );
             assert!(words.iter().any(|w| w == "to unknown-role"), "{words:?}");
             compare(&mut rt, &format!("recipients-{device}-{theme}"));
             if device == "phone" {
@@ -94,7 +106,8 @@ fn recipients_on_adjacent_posts_keep_their_headers() {
 #[test]
 fn direct_thread_hides_only_its_participants() {
     let fake = Arc::new(Fake::console());
-    let mut thread: serde_json::Value = serde_json::from_str(crate::fixtures::thread::serve("/api/topics/90").unwrap()).unwrap();
+    let mut thread: serde_json::Value =
+        serde_json::from_str(crate::fixtures::thread::serve("/api/topics/90").unwrap()).unwrap();
     thread["direct_role"] = serde_json::json!("coordinator");
     thread["posts"][0]["for"] = serde_json::json!(["owner"]);
     thread["posts"][0]["fyi"] = serde_json::json!(["coordinator"]);
@@ -102,27 +115,50 @@ fn direct_thread_hides_only_its_participants() {
     thread["posts"][1]["fyi"] = serde_json::json!(["coordinator"]);
     fake.serve("/api/topics/90", thread.to_string());
     let rt = opened(&fake, PHONE, 90);
-    let first = element(&rt, "acts-90").and_then(|e| e.accessible_name).unwrap();
-    let second = element(&rt, "acts-91").and_then(|e| e.accessible_name).unwrap();
-    assert!(!first.contains("to you") && !first.contains("fyi coordinator"), "{first}");
-    assert!(second.contains("to you, visitor") && second.contains("fyi coordinator"), "{second}");
+    let first = element(&rt, "acts-90")
+        .and_then(|e| e.accessible_name)
+        .unwrap();
+    let second = element(&rt, "acts-91")
+        .and_then(|e| e.accessible_name)
+        .unwrap();
+    assert!(
+        !first.contains("to you") && !first.contains("fyi coordinator"),
+        "{first}"
+    );
+    assert!(
+        second.contains("to you, visitor") && second.contains("fyi coordinator"),
+        "{second}"
+    );
     let words = texts(&rt);
-    assert!(words.iter().any(|w| w.contains("to you, visitor") && w.contains("fyi coordinator")), "{words:?}");
+    assert!(
+        words
+            .iter()
+            .any(|w| w.contains("to you, visitor") && w.contains("fyi coordinator")),
+        "{words:?}"
+    );
 }
 
 #[test]
 fn long_recipient_names_wrap_at_the_largest_text_size() {
     let fake = Arc::new(Fake::console());
-    let mut thread: serde_json::Value = serde_json::from_str(crate::fixtures::thread::serve("/api/topics/10").unwrap()).unwrap();
+    let mut thread: serde_json::Value =
+        serde_json::from_str(crate::fixtures::thread::serve("/api/topics/10").unwrap()).unwrap();
     thread["posts"][0]["for"] = serde_json::json!(["BartholomewChandlerABCDE"]);
     fake.serve("/api/topics/10", thread.to_string());
     let mut rt = opened(&fake, PHONE, 10);
     rt.set_system_text_scale(3.0);
     rt.frame(1.0 / 60.0);
     let elements = rt.elements();
-    let recipient = elements.iter().find(|e| e.text.as_deref() == Some("to BartholomewChandlerABCDE")).expect("recipient text");
+    let recipient = elements
+        .iter()
+        .find(|e| e.text.as_deref() == Some("to BartholomewChandlerABCDE"))
+        .expect("recipient text");
     let [width, _] = recipient.text_size.expect("measured recipient text");
-    assert!(width <= recipient.rect[2] + 0.5, "recipient width {width}, box {:?}", recipient.rect);
+    assert!(
+        width <= recipient.rect[2] + 0.5,
+        "recipient width {width}, box {:?}",
+        recipient.rect
+    );
     crate::access_tests::check(&mut rt, "long recipient name");
 }
 
@@ -130,9 +166,24 @@ fn long_recipient_names_wrap_at_the_largest_text_size() {
 fn direct_recipients_and_owner_question_cards_omit_only_redundant_names() {
     let names = |words: &[&str]| words.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
     use crate::ui::conversation::recipients;
-    assert_eq!(recipients(&names(&["owner", "flywheel"]), &[], Some("flywheel"), false), None);
-    assert_eq!(recipients(&names(&["owner", "flywheel", "other"]), &[], Some("flywheel"), false).as_deref(), Some("to you, flywheel, other"));
-    assert_eq!(recipients(&names(&["owner"]), &names(&["other"]), None, true).as_deref(), Some("fyi other"));
+    assert_eq!(
+        recipients(&names(&["owner", "flywheel"]), &[], Some("flywheel"), false),
+        None
+    );
+    assert_eq!(
+        recipients(
+            &names(&["owner", "flywheel", "other"]),
+            &[],
+            Some("flywheel"),
+            false
+        )
+        .as_deref(),
+        Some("to you, flywheel, other")
+    );
+    assert_eq!(
+        recipients(&names(&["owner"]), &names(&["other"]), None, true).as_deref(),
+        Some("fyi other")
+    );
     assert_eq!(recipients(&[], &[], None, false), None);
 }
 
@@ -519,23 +570,33 @@ fn notes(count: u64, edit: impl Fn(u64, &mut serde_json::Value)) -> String {
 #[test]
 fn closing_long_post_after_opening_short_post_releases_foot_alignment() {
     let fake = Arc::new(Fake::console());
-    fake.serve("/api/topics/10", notes(2, |n, post| {
-        if n == 1 {
-            post["text"] = "A line of the post.\n".repeat(110).into();
-        }
-    }));
+    fake.serve(
+        "/api/topics/10",
+        notes(2, |n, post| {
+            if n == 1 {
+                post["text"] = "A line of the post.\n".repeat(110).into();
+            }
+        }),
+    );
     let mut rt = opened(&fake, PHONE, 10);
     rt.update(|st, _| show(find(st, 10).unwrap(), 900));
     rt.frame(1.0 / 60.0);
     rt.update(|_, tx| tx.scroll_into_view("more-901"));
-    for _ in 0..30 { rt.frame(1.0 / 60.0); }
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
     rt.click("more-901");
     rt.frame(1.0 / 60.0);
     rt.update(|_, tx| tx.scroll_into_view("more-901"));
-    for _ in 0..30 { rt.frame(1.0 / 60.0); }
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
     rt.click("more-901");
     rt.frame(1.0 / 60.0);
-    assert!(read(&mut rt, |st| shown(st).unwrap().blank.is_none()), "closing the only long post must restore foot alignment");
+    assert!(
+        read(&mut rt, |st| shown(st).unwrap().blank.is_none()),
+        "closing the only long post must restore foot alignment"
+    );
 }
 
 #[test]

@@ -24,6 +24,7 @@ impl Worker {
                 source,
             })?;
         Ok(Worker {
+            relay: calls::relay::Pending::default(),
             sends: SendOrder::default(),
             token: Mutex::new(token.trim().to_string()),
             gate: rotate::TokenGate::default(),
@@ -376,6 +377,10 @@ impl Worker {
         while let Ok(Some(message)) = read(&mut reader) {
             let arrived = Instant::now();
             match message {
+                Message::RoleCommandReply { id, response } => {
+                    self.relay.reply(id, response);
+                    continue;
+                }
                 Message::Restart => {
                     self.restart.store(true, Ordering::SeqCst);
                     break;

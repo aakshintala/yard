@@ -154,7 +154,7 @@ pick-18-B "" 374 464 403 22 bg=#e0e0e0 ink=#202020 label="Keep the touch for app
 - "One touch per approval, which is what you objected to." 402 521 554 22 bg=#e0e0e0 ink=#202020
 - "Add a note" 374 570 67 20 bg=#e0e0e0 ink=#202020
 reply "" 318 675 656 51 bg=#e0e0e0 ink=#808080
-send "" 918 726 44 44 bg=#c0c0c0 ink=#e0e0e0 label="Send"
+send "" 918 726 44 44 bg=#a0a0a0 ink=#e0e0e0 label="Send"
 - "https://example.invalid/x.png" 600 -1559 192 23 empty label="https://example.invalid/x.png"
 - "run it" 362 -1444 34 23 empty label="run it"
 - "open it" 417 -1444 45 23 empty label="open it"

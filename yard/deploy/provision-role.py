@@ -249,7 +249,8 @@ def provision(args):
     text += '\n[role.target]\n' + '\n'.join(f'{key} = {q(value)}' for key, value in dict(
         name=role, account=name, home=str(home), policy=str(policy), protected=probes).items()) + '\n'
     write_root(config, text.encode(), account.pw_gid)
-    write_root(mapping_file, (json.dumps(mapping, indent=2) + '\n').encode())
+    # The trusted worker reads this mapping; keep writes administrator-only.
+    write_root(mapping_file, (json.dumps(mapping, indent=2) + '\n').encode(), service.pw_gid)
     if platform == "linux":
         run("usermod", "-aG", name, service.pw_name)
         unit = Path(__file__).parent / "systemd/yard-target-role-runner@.service"

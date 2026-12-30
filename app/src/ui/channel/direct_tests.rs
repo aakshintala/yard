@@ -105,19 +105,32 @@ fn direct_entries_show_recipients_only_when_they_add_information() {
         for (for_names, fyi, expected) in [
             (json!(["coordinator"]), json!([]), None),
             (json!(["owner"]), json!(["coordinator"]), None),
-            (json!(["owner", "visitor"]), json!(["coordinator"]), Some("to you, visitor · fyi coordinator")),
-            (json!(["owner"]), json!(["visitor"]), Some("to you · fyi visitor")),
+            (
+                json!(["owner", "visitor"]),
+                json!(["coordinator"]),
+                Some("to you, visitor · fyi coordinator"),
+            ),
+            (
+                json!(["owner"]),
+                json!(["visitor"]),
+                Some("to you · fyi visitor"),
+            ),
         ] {
             let fake = Arc::new(Fake::console());
             serve(&fake, THREE);
-            let body = fake.get(&format!("{KEPT}/api/direct/coordinator")).unwrap().body;
+            let body = fake
+                .get(&format!("{KEPT}/api/direct/coordinator"))
+                .unwrap()
+                .body;
             let mut page: Value = serde_json::from_str(&body).unwrap();
             page["topics"][1]["for"] = for_names;
             page["topics"][1]["fyi"] = fyi;
             fake.serve("/api/direct/coordinator", page.to_string());
             let rt = opened(&fake, size);
             let words = texts(&rt);
-            let actual = words.iter().find(|s| s.starts_with("to ") || s.starts_with("fyi "));
+            let actual = words
+                .iter()
+                .find(|s| s.starts_with("to ") || s.starts_with("fyi "));
             assert_eq!(actual.map(String::as_str), expected, "{words:?}");
         }
     }
@@ -1355,12 +1368,43 @@ fn on_the_iphone_a_short_quick_flick_replies() {
         (0, 0, false),
         "a vertical drag replied"
     );
-    // 20 points in 20 milliseconds: 1,000 points a second.
+    // A two-step flick catches the vertical coast, without enough speed history to reply.
+    assert_eq!(
+        swipe(&mut rt, 2, (10.0, 0.0), 0.01),
+        (0, 0, false),
+        "a two-step flick on a coasting list replied"
+    );
+    // Wait a bounded time for the message's offset to stop changing, not a fixed delay.
+    let mut stable = 0;
+    let mut offset = rect(&rt, "body-91")[1];
+    for _ in 0..600 {
+        frames(&mut rt, 1);
+        let next = rect(&rt, "body-91")[1];
+        stable = if next == offset { stable + 1 } else { 0 };
+        offset = next;
+        if stable == 10 {
+            break;
+        }
+    }
+    assert_eq!(stable, 10, "the list never came to rest");
+    // 20 points in 20 milliseconds: 1,000 points a second, with the list at rest.
     assert_eq!(
         swipe(&mut rt, 2, (10.0, 0.0), 0.01),
         (0, 1, true),
         "a 20-point flick did not reply"
     );
+    // Each probe starts a fresh vertical coast; neither inherits the reply above.
+    // Both a slow swipe past 64 points and an eight-step 20-point flick stop it, without reply.
+    for (moves, step, dt) in [(13, (5.0, 0.0), 0.1), (8, (2.5, 0.0), 0.0025)] {
+        let mut rt = opened(&fake, PHONE);
+        assert_eq!(swipe(&mut rt, 4, (10.0, 30.0), 0.01), (0, 0, false));
+        let result = swipe(&mut rt, moves, step, dt);
+        assert_eq!(
+            result,
+            (0, 0, false),
+            "coasting gesture: {moves} steps of {step:?}"
+        );
+    }
 }
 
 /// t-1007: the sheet's reaction row reacts to a message, and its chip draws under it.

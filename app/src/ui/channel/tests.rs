@@ -17,14 +17,19 @@ fn root_id(page: &Value) -> u64 {
 fn channel_entry_shows_names_from_its_root_on_both_devices() {
     let fake = Arc::new(Fake::console());
     let mut page: Value = serde_json::from_str(&crate::fixtures::topics::page(
-        crate::fixtures::topics::THREADS, "work=identities&order=started",
-    )).unwrap();
+        crate::fixtures::topics::THREADS,
+        "work=identities&order=started",
+    ))
+    .unwrap();
     let mut root = page["topics"].as_array().unwrap()[0].clone();
     root["for"] = json!(["owner", "unknown-role"]);
     root["fyi"] = json!(["flywheel"]);
     page["topics"] = json!([root]);
     page["next_before"] = Value::Null;
-    fake.serve("/api/topics?work=identities&state=any&order=started", page.to_string());
+    fake.serve(
+        "/api/topics?work=identities&state=any&order=started",
+        page.to_string(),
+    );
     for (size, device) in [(PHONE, "phone"), (WIDE, "mac")] {
         for (dark, theme) in [(false, "light"), (true, "dark")] {
             let mut rt = opened(&fake, size, "channel-identities");
@@ -33,9 +38,18 @@ fn channel_entry_shows_names_from_its_root_on_both_devices() {
             let words = texts(&rt);
             let id = root_id(&page);
             let label = crate::ui_tests::element(&rt, &format!("acts-entry-{id}"))
-                .and_then(|e| e.accessible_name).unwrap();
-            assert!(label.contains("to you, unknown-role") && label.contains("fyi flywheel"), "{label}");
-            assert!(words.iter().any(|w| w.contains("to you, unknown-role") && w.contains("fyi")), "{words:?}");
+                .and_then(|e| e.accessible_name)
+                .unwrap();
+            assert!(
+                label.contains("to you, unknown-role") && label.contains("fyi flywheel"),
+                "{label}"
+            );
+            assert!(
+                words
+                    .iter()
+                    .any(|w| w.contains("to you, unknown-role") && w.contains("fyi")),
+                "{words:?}"
+            );
             compare(&mut rt, &format!("recipients-channel-{device}-{theme}"));
         }
     }

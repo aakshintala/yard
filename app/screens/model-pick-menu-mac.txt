@@ -75,7 +75,7 @@ compose "" 313 475 294 226 bg=#e0e0e0 ink=#202020
 compose-text "" 315 565 290 34 bg=#e0e0e0 ink=#808080
 compose-model "" 480 652 69 24 bg=#e0e0e0 ink=#202020 label="Model: Auto, effort: Auto"
 - "Auto" 492 654 29 20 bg=#e0e0e0 ink=#202020
-compose-send "" 549 642 44 44 bg=#c0c0c0 ink=#e0e0e0 label="Send"
+compose-send "" 549 642 44 44 bg=#a0a0a0 ink=#e0e0e0 label="Send"
 rail "" 628 28 472 692 bg=#e0e0e0 ink=#202020
 thread "" 628 36 464 676 bg=#e0e0e0 ink=#202020
 thread-bar "" 628 36 464 52 bg=#e0e0e0 ink=#202020

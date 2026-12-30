@@ -73,7 +73,7 @@ new-replies "" 335 101 137 24 bg=#e0e0e0 ink=#202020 label="1 unread thread"
 - "Mark all read" 492 103 81 20 bg=#e0e0e0 ink=#202020
 compose "" 313 2199 294 182 bg=#e0e0e0 ink=#202020
 compose-text "" 315 2289 290 34 bg=#e0e0e0 ink=#808080
-compose-send "" 549 2322 44 44 bg=#c0c0c0 ink=#e0e0e0 label="Send"
+compose-send "" 549 2322 44 44 bg=#a0a0a0 ink=#e0e0e0 label="Send"
 rail "" 628 28 472 2372 bg=#e0e0e0 ink=#202020
 thread "" 628 36 464 2356 bg=#e0e0e0 ink=#202020
 thread-bar "" 628 36 464 52 bg=#e0e0e0 ink=#202020
@@ -179,7 +179,7 @@ pick-18-without "" 702 2042 171 22 bg=#e0e0e0 ink=#202020 label="Carry on withou
 - "One touch per approval, which is what you objected to." 730 2098 326 45 bg=#e0e0e0 ink=#202020
 - "Add a note" 702 2170 67 20 bg=#e0e0e0 ink=#202020
 reply "" 646 2275 428 51 bg=#e0e0e0 ink=#808080
-send "" 1018 2326 44 44 bg=#c0c0c0 ink=#e0e0e0 label="Send"
+send "" 1018 2326 44 44 bg=#a0a0a0 ink=#e0e0e0 label="Send"
 - "https://example.invalid/x.png" 718 -234 192 23 empty label="https://example.invalid/x.png"
 - "run it" 690 -97 34 23 empty label="run it"
 - "open it" 745 -97 45 23 empty label="open it"

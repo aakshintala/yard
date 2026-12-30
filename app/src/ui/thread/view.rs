@@ -266,10 +266,18 @@ fn post(t: &Thread, p: &Post, first: bool, k: &Kit, phone: bool) -> El {
         p.text.lines().next().unwrap_or_default()
     );
     let recipients = match &t.read {
-        Read::Ready(thread) => conversation::recipients(&p.for_names, &p.fyi, thread.direct_role(), p.question.is_some() && p.to.as_deref() == Some("owner")),
+        Read::Ready(thread) => conversation::recipients(
+            &p.for_names,
+            &p.fyi,
+            thread.direct_role(),
+            p.question.is_some() && p.to.as_deref() == Some("owner"),
+        ),
         _ => None,
     };
-    let label = match &recipients { Some(words) => format!("{label}, {words}"), None => label };
+    let label = match &recipients {
+        Some(words) => format!("{label}, {words}"),
+        None => label,
+    };
     let row = conversation::post(p, t.nav.as_ref(), first, extra, recipients, said, k);
     let row = post_link::dress(t, p.id, row, k);
     post_actions::wrap(at, label, row, k)
@@ -670,19 +678,21 @@ pub(crate) fn view(t: &Thread, k: &Kit, back: bool, device: &Device) -> El {
         Read::Ready(thread) => Some(&**thread),
         _ => None,
     };
-    conversation::Conversation::thread(t, k, device).mount(col()
-        .key("thread")
-        .w_full()
-        .h_full()
-        // Escape closes the thread as its bar's Close does. A menu, a list or an edit that is
-        // open takes Escape first (console-api.md, The thread beside its channel, Closing).
-        .on_escape(|st: &mut State, _: &mut Tx| crate::ui::places::close_thread(st))
-        .child(bar::bar(
-            t,
-            ready,
-            back,
-            device.pane[0] >= crate::ui::WIDE,
-            k,
-            device,
-        )))
+    conversation::Conversation::thread(t, k, device).mount(
+        col()
+            .key("thread")
+            .w_full()
+            .h_full()
+            // Escape closes the thread as its bar's Close does. A menu, a list or an edit that is
+            // open takes Escape first (console-api.md, The thread beside its channel, Closing).
+            .on_escape(|st: &mut State, _: &mut Tx| crate::ui::places::close_thread(st))
+            .child(bar::bar(
+                t,
+                ready,
+                back,
+                device.pane[0] >= crate::ui::WIDE,
+                k,
+                device,
+            )),
+    )
 }
