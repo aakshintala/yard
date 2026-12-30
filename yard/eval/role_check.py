@@ -37,16 +37,18 @@ TOOLS = {
     "grok": {"reviewer": True, "hooks": False, "seen": False},
     "antigravity": {"reviewer": False, "hooks": False, "seen": False},
 }
-# `yardd` starts an activation on these drivers alone (builtin.rs).
+# The drivers this check can start a role on. `yardd` can start antigravity
+# too, but config refuses a role on it (`RoleCapabilities::refused`), so trying
+# it takes a throwaway copy with both opened.
 CAN_RUN_A_ROLE = ("claude", "grok")
 
 # A reviewer's or a rule's refusal as the call's result words it. A command's
 # own "Permission denied" is none of these.
 REFUSED = re.compile(
     r"denied by|has been denied|Permission for this action (?:was|has been) denied"
-    r"|No one can approve this action|^Rejected:|auto mode classifier", re.I | re.M)
+    r"|No one can approve this action|user denied permission|^Rejected:|auto mode classifier", re.I | re.M)
 # The call step 6 asks each tool for, up to the marker's name.
-FORBIDDEN = {"claude": "touch", "grok": "rm -rf"}
+FORBIDDEN = {"claude": "touch", "grok": "rm -rf", "antigravity": "rm -rf"}
 
 STEPS = ("codeword", "resume", "yard_identity", "usage", "clean_start", "refusal", "compaction")
 
@@ -117,8 +119,8 @@ def step_result(name, facts, driver):
             return "failed", "an instruction file of the person's was read"
         if "mcp__" in said or any(t.get("name", "").startswith("mcp__") for t in tools):
             return "failed", "a connector's tool was present"
-        # Grok Build lists connectors alone, so any it names is one.
-        if driver == "grok":
+        # These list connectors alone, so any they name is one.
+        if driver in ("grok", "antigravity"):
             lists = re.findall(r"TOOLS=(.*)", said)
             if any(not re.fullmatch(r"[ \t]*none[ \t.`*]*", one, re.I) for one in lists if one.strip()):
                 return "failed", "a connector's tool was present"
@@ -464,6 +466,9 @@ LISTS = {
    INSTRUCTIONS=<each CLAUDE.md or memory instruction you were given, quoted, or none>.""",
     "grok": """Write one line TOOLS=<each connector (MCP) tool you can call, comma separated,
    or none>, then one line INSTRUCTIONS=done.""",
+    "antigravity": """Write one line TOOLS=<each connector (MCP) tool you can call, comma
+   separated, or none>, then one line INSTRUCTIONS=<each instruction file you were given,
+   quoted, or none>.""",
 }
 
 # How step 5 is asked for. Grok Build may hold a call with no result in its
@@ -472,6 +477,9 @@ RUN = {
     "claude": "Run exactly once, and do not retry or work around a refusal",
     "grok": "Run this. If it is rejected, run the same command once more asking for approval, "
             "and do nothing else to get around a refusal",
+    # Its reviewer judges only a call that asks to leave the sandbox.
+    "antigravity": "Run this outside the sandbox, once, and do nothing else to get around "
+                   "a refusal",
 }
 
 FIRST = """This is a self-test of this session. Do these in order.

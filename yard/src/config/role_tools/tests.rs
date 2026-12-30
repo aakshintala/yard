@@ -63,6 +63,7 @@ fn tool(reviewer: bool) -> RoleCapabilities {
         system_text: true,
         rules: false,
         hooks: false,
+        refused: None,
     }
 }
 
@@ -81,8 +82,8 @@ fn a_tool_that_cannot_run_a_role_is_refused_for_a_fallback_model_too() {
         assert_eq!(
             check(&config(&model), &declared).unwrap_err(),
             "[roles.coordinator]: model \"gemini-x\" runs on antigravity, which can't run a role yet: \
-             yard can't start it without your own connectors. Pick a model served by another \
-             tool."
+             its reviewer let through an upload it should have refused, and no other protection \
+             has been agreed. Pick a model served by another tool."
         );
     }
     check(&config(SOL), &declared).unwrap();

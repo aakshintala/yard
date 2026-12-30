@@ -195,6 +195,13 @@ pub(crate) trait Stream {
     fn flush(&mut self) -> Vec<Event>;
     /// The stdout reader could not decode or read a record.
     fn unreadable(&mut self) {}
+    /// The kept tail of stderr, each time more of it arrives.
+    fn stderr(&mut self, _: &str) {}
+    /// The stream showed something the run must be stopped for, now. The
+    /// stream's own outcome says why.
+    fn halted(&self) -> bool {
+        false
+    }
     /// Messages the stream showed the session was given.
     fn take_given(&mut self) -> Vec<String> {
         Vec::new()
@@ -322,6 +329,12 @@ pub(crate) fn watch(
             std::thread::sleep(TICK);
             Err(mpsc::RecvTimeoutError::Timeout)
         };
+        // Before the exit check: a run that ended by itself is judged too.
+        if stream.halted() && killed.is_none() {
+            killed = Some(clock.now());
+            // Asked first, as at a stop: the program ends what it started.
+            signal(pid, libc::SIGTERM);
+        }
         match got {
             Ok(Pipe::Line(line)) => {
                 last = clock.now();
@@ -340,7 +353,11 @@ pub(crate) fn watch(
                 }
             }
             Ok(Pipe::Unreadable) => stream.unreadable(),
-            Ok(Pipe::Stderr) => last = clock.now(),
+            Ok(Pipe::Stderr) => {
+                last = clock.now();
+                let tail = kept.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                stream.stderr(&String::from_utf8_lossy(&tail));
+            }
             Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => open = false,
         }
