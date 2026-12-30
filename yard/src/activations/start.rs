@@ -12,7 +12,7 @@ use crate::service::actor::Kind;
 use crate::session_age::Verdict;
 use crate::store::{EndReason, Started, Subject, SubjectKind, TicketKind, Wake};
 use crate::types::{TicketId, Tier};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// Record whether run `id` is on a cheaper model, as it starts, and take
 /// the brief's note of one out when it moved to the normal model.
@@ -399,6 +399,25 @@ pub(super) fn start(
     start_bound(store, config, jobs, row)
 }
 
+/// Writes the hooks a tool takes into `worktree` and returns the reviewer's
+/// settings, `None` for a tool that takes no rules.
+fn tool_settings(
+    config: &Config,
+    worktree: &Path,
+    compaction_hooks: bool,
+    tool: Option<harness::RoleCapabilities>,
+) -> Result<Option<String>, String> {
+    let hooks = compaction_hooks && tool.is_none_or(|tool| tool.hooks);
+    hook_settings(worktree, hooks)?;
+    // Every reviewer that takes rules is given the owner's auto-mode rules
+    // and the authority file, read now, so an owner's edit is in the next
+    // launch (roles.md section 1). Such an activation never starts without
+    // them.
+    tool.is_none_or(|tool| tool.rules)
+        .then(|| crate::config::auto_mode::settings(&config.authority))
+        .transpose()
+}
+
 /// Start an activation after its immutable route has been checked and recorded.
 fn start_bound(
     store: &Store,
@@ -725,16 +744,7 @@ fn start_bound(
     let worktree = activation_dir(charter_path, &row.role, &config.jobs.state);
     std::fs::create_dir_all(&worktree)
         .map_err(|error| format!("{}: {error}", worktree.display()))?;
-    let hooks = role.compaction_hooks && tool.is_none_or(|tool| tool.hooks);
-    hook_settings(&worktree, hooks)?;
-    // Every reviewer that takes rules is given the owner's auto-mode rules
-    // and the authority file, read now, so an owner's edit is in the next
-    // launch (roles.md section 1). Such an activation never starts without
-    // them.
-    let auto_mode_settings = tool
-        .is_none_or(|tool| tool.rules)
-        .then(|| crate::config::auto_mode::settings(&config.authority))
-        .transpose()?;
+    let auto_mode_settings = tool_settings(config, &worktree, role.compaction_hooks, tool)?;
     let mut spec = activation_spec(
         worktree,
         text,
