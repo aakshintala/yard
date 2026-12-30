@@ -449,11 +449,11 @@ pub struct Facts {
     pub(crate) close_save_released: bool,
     /// Each `command` node's passes, by node, with the commit each passed
     /// on: the node is done only on the head.
-    pub(crate) commands: Vec<(String, CommitSha)>,
+    pub(crate) commands: Vec<CommandPass>,
     /// How many of `commands` came before the last fix: a command with no
     /// receipt does not count those, since a fix that changed no file
     /// leaves the head as it was and the walk's laps are not kept.
-    pub(crate) commands_before_fix: usize,
+    pub(crate) command_fixes: u32,
     /// A fix ended and no check has passed since: a `group`'s check runs
     /// again after it, on a head the fix left as it was too.
     pub(crate) check_before_fix: bool,
@@ -495,7 +495,7 @@ pub struct Facts {
     /// Each plan verify's verdict, in order, `true` for `done`: the k-th
     /// visit of a `plan_verify` node is the k-th (`docs/design/pipeline.md`,
     /// section 1).
-    pub(crate) plan_verdicts: Vec<bool>,
+    pub(crate) plan_verdicts: Vec<(bool, u32)>,
     /// The plans and plan verifies on record at the last placement: a walk
     /// placed at a `plan` or `plan_verify` node counts results after them,
     /// so an old plan or verdict does not answer the new visit.
@@ -813,6 +813,18 @@ pub(crate) struct SecondReviewDue {
     /// The repo's `second_review.role` when it was found: only its approval
     /// of the head counts.
     pub(crate) role: String,
+}
+
+/// A command node's passes on one commit.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct CommandPass {
+    pub(crate) node: String,
+    pub(crate) commit: CommitSha,
+    pub(crate) passes: u32,
+    /// The [`Facts::command_fixes`] of the newest pass, and the passes made
+    /// at it.
+    pub(crate) fix: u32,
+    pub(crate) since: u32,
 }
 
 /// One `ticket.placed` and the reviews that answer it. Placements add up: a

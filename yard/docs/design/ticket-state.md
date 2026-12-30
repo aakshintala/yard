@@ -83,6 +83,15 @@ The stored state (t-2973) keeps its child rows through
 `ticket_state::position::kept`: it loads only the members an event can touch
 into `EventState`, advances that, and writes back the rows that changed.
 
+Collections that would grow with every head are kept bounded or read by key.
+A commit is published, and a role approves a head, once. A command keeps one
+member a node and commit, with its count of passes. A node keeps its newest
+placement, which is owed every review an older one is. Plan verdicts are kept
+as runs of one verdict. A read of where the ticket stands (schedulers, pages,
+the round alert) takes the commands and approvals keyed by the head alone and
+no published commit; the conductor's steps, which ask about older heads, read
+every member.
+
 ### Standing is not all event state
 
 A ticket's standing also depends on ticket fields, claims and their expiry,

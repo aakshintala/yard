@@ -188,7 +188,7 @@ impl Facts {
                     })
                 }
                 Event::PlanVerified { findings, .. } => {
-                facts.plan_verdicts.push(findings.is_empty());
+                facts.plan_verified(findings.is_empty());
                 facts.plan_findings = findings.clone();
             },
                 Event::TierRaised { to, .. } => facts.raised = Some(*to),
@@ -206,10 +206,10 @@ impl Facts {
                     });
                 }
                 Event::SecondReviewApproved { role, head } => {
-                    facts.approvals.push((role.clone(), head.clone()));
+                    facts.approved(role, head);
                 }
                 Event::SecondReviewCarried { role, to, .. } => {
-                    facts.approvals.push((role.clone(), to.clone()));
+                    facts.approved(role, to);
                 }
                 Event::Diagnosed {
                     report,
@@ -417,7 +417,7 @@ impl Facts {
                     }
                 }
                 Event::CommandPassed { commit, node, .. } => {
-                    facts.commands.push((node.clone(), commit.clone()));
+                    facts.command_passed(node, commit);
                     if facts.command_failed.as_ref() == Some(node) {
                         facts.check_failed = None;
                         facts.command_failed = None;
@@ -476,6 +476,9 @@ impl Facts {
                     // Findings open at a placement stay open: the review it
                     // runs again supersedes none of them.
                     facts.last_reviews.clear();
+                    // The newest placement of a node is owed every review an older
+                    // one of it is.
+                    facts.placed_reviews.retain(|placed| placed.node != *node);
                     facts.placed_reviews.push(PlacedReview {
                         node: node.clone(),
                         decision: decision.clone(),
@@ -498,13 +501,12 @@ impl Facts {
                     }
                     facts.placed_plan_base = (
                         facts.node_runs.get("plan").copied().unwrap_or(0),
-                        facts.plan_verdicts.len(),
+                        facts.plan_verdict_count(),
                     );
                     facts.last_done = None;
                     // A placement starts the walk afresh: a command it
                     // reaches runs again.
                     facts.commands.clear();
-                    facts.commands_before_fix = 0;
                     facts.park_releases = 0;
                     // A park at a `park` node the placement moves the ticket
                     // back past (a replan at `plan_review`, t-1260): the
@@ -625,7 +627,7 @@ impl Facts {
                 }
                 Event::Pushed { commit } => {
                     facts.pushed = Some(commit.clone());
-                    facts.pushed_all.push(commit.clone());
+                    facts.published(commit);
                     facts.head_past_merges(commit);
                 }
                 // The same tree as the head it replaced: the check and a
@@ -639,7 +641,7 @@ impl Facts {
                             *held = Some(commit.clone());
                         }
                     }
-                    for (_, passed) in &mut facts.commands {
+                    for passed in facts.commands.iter_mut().map(|pass| &mut pass.commit) {
                         if passed == replaced {
                             *passed = commit.clone();
                         }
@@ -658,7 +660,7 @@ impl Facts {
                     facts.checked = None;
                     facts.ci_passed = None;
                     facts.pushed = Some(commit.clone());
-                    facts.pushed_all.push(commit.clone());
+                    facts.published(commit);
                     facts.clear_reviews();
                     facts.end_repeats();
                     facts.head_past_merges(commit);
@@ -678,7 +680,7 @@ impl Facts {
                 // head: its own push puts it on this one.
                 Event::MergeHeadMoved { from, commit, .. } => {
                     facts.pushed = Some(commit.clone());
-                    facts.pushed_all.push(commit.clone());
+                    facts.published(commit);
                     facts.head_past_merges(commit);
                     if facts.head.as_ref() == Some(from) {
                         facts.head = Some(commit.clone());
@@ -1096,7 +1098,7 @@ impl Facts {
                     facts.head_job = Some(JobKind::Fix);
                     facts.repaired = false;
                     facts.check_failed = None;
-                    facts.commands_before_fix = facts.commands.len();
+                    facts.command_fixes += 1;
                 }
                 Event::Fixed {
                     commit,

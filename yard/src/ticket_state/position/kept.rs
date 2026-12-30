@@ -43,7 +43,6 @@ pub trait Rows {
     fn keyed(&self, collection: &str, keys: &[String]) -> Result<Vec<Row>, Self::Error>;
     /// The last member.
     fn tail(&self, collection: &str) -> Result<Option<Row>, Self::Error>;
-    fn count(&self, collection: &str) -> Result<usize, Self::Error>;
     /// Insert the member at its ordinal, or replace the one there.
     fn put(&mut self, collection: &str, row: &Row) -> Result<(), Self::Error>;
     fn remove(&mut self, collection: &str, ordinal: i64) -> Result<(), Self::Error>;
@@ -124,10 +123,10 @@ const COLLECTIONS: &[(&str, Key)] = &[
     ("repairs", Key::None),
     ("resolution", Key::None),
     ("check_worktrees_removed", Key::Whole),
-    ("approvals", Key::None),
+    ("approvals", Key::At(1)),
     ("retried", Key::None),
     ("stopped", Key::At(0)),
-    ("commands", Key::At(1)),
+    ("commands", Key::Field("commit")),
     ("node_runs", Key::Map),
     ("plan_verdicts", Key::None),
     ("plan_findings", Key::None),
@@ -183,6 +182,18 @@ impl Key {
     }
 }
 
+/// The collections that grow with a ticket's heads. No reader of where a
+/// ticket stands needs what they hold of an older head, so it reads the
+/// members keyed by the head alone ([`AT_HEAD`]) and none of [`PUBLISHED`].
+pub const AT_HEAD: &[&str] = &["commands", "approvals"];
+/// Every commit the ticket published: only the conductor's steps ask.
+pub const PUBLISHED: &str = "pushed_all";
+
+/// Every collection's name.
+pub fn names() -> impl Iterator<Item = &'static str> {
+    COLLECTIONS.iter().map(|(name, _)| *name)
+}
+
 /// What an event needs of one collection.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Load {
@@ -233,7 +244,7 @@ fn loads(event: &Event) -> Vec<(&'static str, Load)> {
             verdict: Some(crate::ports::job_runner::Diagnosis::NotFound { ruled_out }),
             ..
         } => vec![("ruled_out", Keyed(ruled_out.clone()))],
-        Event::PlanVerified { .. } => vec![("plan_findings", Replace)],
+        Event::PlanVerified { .. } => vec![("plan_findings", Replace), ("plan_verdicts", Tail)],
         Event::MemberParked { member, .. } => {
             vec![("member_parks", Moved(vec![member.clone()]))]
         }
@@ -241,6 +252,8 @@ fn loads(event: &Event) -> Vec<(&'static str, Load)> {
             ("member_parks", Replace),
             ("last_reviews", Replace),
             ("commands", Replace),
+            ("plan_verdicts", All),
+            ("placed_reviews", All),
             ("node_runs", Keyed(vec!["plan".to_string()])),
         ],
         Event::Checked { .. } | Event::CheckRerunPassed { .. } | Event::CheckFailed { .. } => {
@@ -256,9 +269,14 @@ fn loads(event: &Event) -> Vec<(&'static str, Load)> {
             ("lost", Replace),
             ("token_lost", Replace),
         ],
-        Event::CommandPassed { .. } | Event::CommandFailed { .. } => {
-            vec![("lost", Replace), ("token_lost", Replace)]
-        }
+        Event::CommandPassed { commit, .. } => vec![
+            ("commands", Keyed(sha(commit))),
+            ("lost", Replace),
+            ("token_lost", Replace),
+        ],
+        Event::CommandFailed { .. } => vec![("lost", Replace), ("token_lost", Replace)],
+        Event::SecondReviewApproved { head, .. } => vec![("approvals", Keyed(sha(head)))],
+        Event::SecondReviewCarried { to, .. } => vec![("approvals", Keyed(sha(to)))],
         Event::BuildMainRefreshed { .. }
         | Event::CeilingsRaised { .. }
         | Event::MainMerged { .. }
@@ -266,14 +284,16 @@ fn loads(event: &Event) -> Vec<(&'static str, Load)> {
         | Event::MergeRepaired { .. } => vec![],
         Event::PushRebuilt { replaced, .. } => vec![("commands", InPlace(sha(replaced)))],
         Event::Built { .. } => cleared_reviews(Replace),
-        Event::HeadAdopted { .. } => {
+        Event::HeadAdopted { commit, .. } => {
             let mut loads = cleared_reviews(Replace);
             loads.push(("merges_sent", All));
+            loads.push(("pushed_all", Keyed(sha(commit))));
             loads
         }
-        Event::MergeHeadMoved { .. } => {
+        Event::MergeHeadMoved { commit, .. } => {
             let mut loads = cleared_reviews(Tail);
             loads.push(("merges_sent", All));
+            loads.push(("pushed_all", Keyed(sha(commit))));
             loads
         }
         Event::WorktreeMoved { .. } => cleared_reviews(Tail),
@@ -288,7 +308,7 @@ fn loads(event: &Event) -> Vec<(&'static str, Load)> {
             }
             loads
         }
-        Event::Pushed { .. } => vec![("merges_sent", All)],
+        Event::Pushed { commit } => vec![("merges_sent", All), ("pushed_all", Keyed(sha(commit)))],
         Event::MergeAnswered { head, .. } => vec![("merges_sent", Keyed(sha(head)))],
         Event::Merged { .. } | Event::PrClosed { .. } => vec![("merges_sent", Replace)],
         Event::Parked(report) if report.reason == ParkReason::PrClosed => {
@@ -687,22 +707,7 @@ pub fn advance<R: Rows>(
         let before = before.map_or(&[][..], |(_, rows)| rows);
         write(rows, name, load, before, &after).map_err(KeptError::Rows)?;
     }
-    counts(next, rows, event).map_err(KeptError::Rows)
-}
-
-/// The scalars that count a collection's members, which the step saw only in
-/// part.
-fn counts<R: Rows>(mut scalar: Value, rows: &R, event: &Event) -> Result<Value, R::Error> {
-    match event {
-        Event::Fixed { .. } | Event::CheckFixed { .. } => {
-            scalar["facts"]["commands_before_fix"] = json!(rows.count("commands")?);
-        }
-        Event::TicketPlaced { .. } => {
-            scalar["facts"]["placed_plan_base"][1] = json!(rows.count("plan_verdicts")?);
-        }
-        _ => {}
-    }
-    Ok(scalar)
+    Ok(next)
 }
 
 /// The scalar value of a ticket with no event.

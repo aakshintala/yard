@@ -238,7 +238,7 @@ impl Dispatcher {
         if quota.is_clear() {
             return Ok(None);
         }
-        let facts = self.store.facts(ticket.id)?;
+        let facts = self.store.facts_at_head(ticket.id)?;
         Ok((|| {
             let step = match place(self.config.shape(ticket), &facts, None).position {
                 Position::Run(step) | Position::Wait { step, .. } => step,

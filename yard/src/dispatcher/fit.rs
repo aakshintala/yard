@@ -288,7 +288,7 @@ impl Dispatcher {
     }
 
     fn read_stop_target(&self, ticket: &Ticket) -> Result<Option<(JobKind, String)>, StoreError> {
-        let facts = self.store.facts(ticket.id)?;
+        let facts = self.store.facts_at_head(ticket.id)?;
         let shape = self.config.shape(ticket);
         let step = match place(shape, &facts, None).position {
             Position::Run(step) | Position::Wait { step, .. } => step,

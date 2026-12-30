@@ -283,7 +283,7 @@ pub fn admission(
     }
     // A row that does not parse is an error for the ticket, not a skipped
     // row: the brake must not read a partial record (t-1090).
-    let about = store.facts(id)?.ci_fix_note(&[]);
+    let about = store.facts_at_head(id)?.ci_fix_note(&[]);
     if brake_noting(
         store,
         id,

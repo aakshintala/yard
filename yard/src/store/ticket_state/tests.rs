@@ -462,6 +462,97 @@ fn an_append_costs_the_same_at_400_and_4000_events() {
     assert!(worst.is_empty(), "{}", worst.join("\n"));
 }
 
+/// Histories whose collections grow with every turn and that nothing resets:
+/// commits published, commands passed and second reviews approved on head
+/// after head, and plans rejected; then the same placement over and over.
+/// An unrelated append and a read of where the ticket stands cost the same
+/// after 400 events as after 4,000.
+#[test]
+fn growing_collections_cost_an_append_and_a_read_nothing() {
+    let commit = |turn: usize| crate::types::CommitSha(format!("head-{turn}"));
+    let job = crate::types::JobId(1);
+    let heads = |turn: usize| {
+        vec![
+            Event::Pushed {
+                commit: commit(turn),
+            },
+            Event::CommandPassed {
+                job,
+                commit: commit(turn),
+                node: "lint".into(),
+                receipt: None,
+            },
+            Event::CommandPassed {
+                job,
+                commit: commit(0),
+                node: "lint".into(),
+                receipt: None,
+            },
+            Event::SecondReviewApproved {
+                role: "role".into(),
+                head: commit(turn),
+            },
+            Event::PlanVerified {
+                job,
+                findings: vec!["again".into()],
+                node: None,
+            },
+        ]
+    };
+    let placed = corpus()
+        .into_iter()
+        .find(|event| matches!(event, Event::TicketPlaced { .. }))
+        .unwrap();
+    let placements = |_: usize| vec![placed.clone()];
+    let histories: [&dyn Fn(usize) -> Vec<Event>; 2] = [&heads, &placements];
+    for history in histories {
+        let [small, large] = [400, 4_000].map(|count| {
+            let mut store = crate::store::testing::store().0;
+            let id = store.new_ticket(&new_ticket("long", &[])).unwrap().id;
+            let events = (0..).flat_map(history).take(count);
+            // The head the ticket stands on, set last.
+            let adopted = corpus().into_iter().find_map(|event| match event {
+                Event::HeadAdopted { .. } => {
+                    let mut value = serde_json::to_value(event).unwrap();
+                    value["payload"]["commit"] = json!("head-0");
+                    Some(value)
+                }
+                _ => None,
+            });
+            let events = events.map(|event| serde_json::to_value(event).unwrap());
+            for value in events.chain(adopted) {
+                store
+                    .conn
+                    .execute(
+                        "INSERT INTO events (ticket_id, name, payload, at) VALUES (?1, ?2, ?3, 1)",
+                        params![id.0, value["name"].as_str(), value["payload"].to_string()],
+                    )
+                    .unwrap();
+            }
+            store.rebuild_states(None).unwrap();
+            let counted = count_operation(&mut store);
+            store.append_event(id, "ticket.edited", &json!({})).unwrap();
+            let append = counted.taken();
+            drop(counted);
+            let counted = count_operation(&mut store);
+            store.facts_at_head(id).unwrap();
+            let read = counted.taken();
+            assert_eq!(differs(&store, id), Vec::<String>::new());
+            [append, read]
+        });
+        for (small, large) in small.into_iter().zip(large) {
+            assert!(
+                large.steps * 5 <= small.steps * 6 && large.selects <= small.selects,
+                "steps {} -> {}, selects {} -> {}",
+                small.steps,
+                large.steps,
+                small.selects,
+                large.selects
+            );
+        }
+    }
+}
+
 /// The store file the two runs below work on.
 fn measured_store() -> std::path::PathBuf {
     let path = crate::testing::opt_in("YARD_FILL_STORE");

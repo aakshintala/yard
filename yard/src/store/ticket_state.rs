@@ -79,6 +79,13 @@ struct Members<'a> {
     ticket: TicketId,
 }
 
+/// How far a read of the kept members goes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reach {
+    Whole,
+    Head,
+}
+
 impl Members<'_> {
     fn rows(&self, sql: &str, parameters: impl rusqlite::Params) -> Result<Vec<Row>, StoreError> {
         let mut statement = self.store.conn.prepare_cached(sql)?;
@@ -116,8 +123,9 @@ impl Rows for Members<'_> {
     fn keyed(&self, collection: &str, keys: &[String]) -> Result<Vec<Row>, StoreError> {
         self.rows(
             "SELECT ordinal, key, value FROM ticket_state_members
+             INDEXED BY ticket_state_members_key
              WHERE ticket = ?1 AND collection = ?2
-               AND key IN (SELECT value FROM json_each(?3)) ORDER BY ordinal",
+               AND key IN (SELECT value FROM json_each(?3)) ORDER BY +ordinal",
             params![self.ticket.0, collection, serde_json::to_string(keys)?],
         )
     }
@@ -129,17 +137,6 @@ impl Rows for Members<'_> {
             params![self.ticket.0, collection],
         )?;
         Ok(rows.into_iter().next())
-    }
-
-    fn count(&self, collection: &str) -> Result<usize, StoreError> {
-        let count: i64 = self
-            .store
-            .conn
-            .prepare_cached(
-                "SELECT COUNT(*) FROM ticket_state_members WHERE ticket = ?1 AND collection = ?2",
-            )?
-            .query_row(params![self.ticket.0, collection], |row| row.get(0))?;
-        Ok(usize::try_from(count).unwrap_or(0))
     }
 
     fn put(&mut self, collection: &str, row: &Row) -> Result<(), StoreError> {
@@ -548,12 +545,17 @@ impl Store {
     /// it is not this build's or not up to the ticket's last event, so a
     /// state that is behind is never read as true.
     pub(crate) fn kept(&self, ticket: TicketId) -> Result<KeptTicket, StoreError> {
-        self.reading(|| self.kept_now(ticket, &[]))
+        self.reading(|| self.kept_now(ticket, &[], Reach::Whole))
     }
 
     /// `only` names the collections to read, none for every one: those left
     /// out come back empty.
-    fn kept_now(&self, ticket: TicketId, only: &[&str]) -> Result<KeptTicket, StoreError> {
+    fn kept_now(
+        &self,
+        ticket: TicketId,
+        only: &[&str],
+        reach: Reach,
+    ) -> Result<KeptTicket, StoreError> {
         let mut statement = self.conn.prepare_cached(
             "SELECT COALESCE(v.version = ?2, 0) AND COALESCE(s.rebuild, 0) = 0
                     AND COALESCE(s.seq, 0) = COALESCE(
@@ -595,7 +597,7 @@ impl Store {
                 },
             )?),
             (None, None) => Ok(EventState::default()),
-            (None, Some(scalar)) => self.restored(ticket, &scalar, only),
+            (None, Some(scalar)) => self.restored(ticket, &scalar, only, reach),
         };
         Ok(KeptTicket {
             seq: row.get(1)?,
@@ -612,17 +614,58 @@ impl Store {
         ticket: TicketId,
         scalar: &str,
         only: &[&str],
+        reach: Reach,
     ) -> Result<EventState, StoreError> {
-        let named = match only {
+        let named: Vec<&str> = match (reach, only) {
+            (Reach::Whole, []) => Vec::new(),
+            (Reach::Whole, names) => names.to_vec(),
+            // Named one by one, so that the rows left out are never visited.
+            (Reach::Head, only) => kept::names()
+                .filter(|name| only.is_empty() || only.contains(name))
+                .filter(|name| *name != kept::PUBLISHED && !kept::AT_HEAD.contains(name))
+                .collect(),
+        };
+        let named = match named.as_slice() {
             [] => String::new(),
             names => format!("AND collection IN ('{}')", names.join("', '")),
         };
-        let mut statement = self.conn.prepare_cached(&format!(
-            "SELECT collection, ordinal, key, value FROM ticket_state_members
-             WHERE ticket = ?1 {named} ORDER BY collection, ordinal"
-        ))?;
-        let mut found = statement.query([ticket.0])?;
+        let scalar: serde_json::Value = serde_json::from_str(scalar)?;
         let mut members = Vec::new();
+        self.members_where(
+            &format!("WHERE ticket = ?1 {named} ORDER BY collection, ordinal"),
+            [ticket.0],
+            &mut members,
+        )?;
+        if reach == Reach::Head
+            && let Some(head) = scalar["facts"]["head"].as_str()
+        {
+            for name in kept::AT_HEAD {
+                if only.is_empty() || only.contains(name) {
+                    self.members_where(
+                        // The planner prefers the primary key, which visits every
+                        // head's members.
+                        "INDEXED BY ticket_state_members_key
+                         WHERE ticket = ?1 AND collection = ?2 AND key = ?3 ORDER BY +ordinal",
+                        (ticket.0, name, head),
+                        &mut members,
+                    )?;
+                }
+            }
+        }
+        Ok(kept::restore(&scalar, members)?)
+    }
+
+    /// The member rows `filter` picks, added to `members`.
+    fn members_where(
+        &self,
+        filter: &str,
+        params: impl rusqlite::Params,
+        members: &mut Vec<(String, Row)>,
+    ) -> Result<(), StoreError> {
+        let mut statement = self.conn.prepare_cached(&format!(
+            "SELECT collection, ordinal, key, value FROM ticket_state_members {filter}"
+        ))?;
+        let mut found = statement.query(params)?;
         while let Some(row) = found.next()? {
             members.push((
                 row.get(0)?,
@@ -635,7 +678,7 @@ impl Store {
                 },
             ));
         }
-        Ok(kept::restore(&serde_json::from_str(scalar)?, members)?)
+        Ok(())
     }
 
     /// The error a strict fold of the history gives at `bad`.
@@ -676,8 +719,17 @@ impl Store {
         Ok(self.kept(ticket)?.state?.facts)
     }
 
+    /// [`Store::facts`] as far as where the ticket stands needs them: no
+    /// [`kept::PUBLISHED`], and of [`kept::AT_HEAD`] the head's members
+    /// alone. What a scheduler or a page reads.
+    pub(crate) fn facts_at_head(&self, ticket: TicketId) -> Result<Facts, StoreError> {
+        let kept = self.reading(|| self.kept_now(ticket, &[], Reach::Head))?;
+        Ok(kept.state?.facts)
+    }
+
     /// `ticket`'s facts with an event that does not read counted as one this
-    /// build does not know: what a page shows. Only a ticket that is
+    /// build does not know: what a page shows, so as far as
+    /// [`Store::facts_at_head`] reaches. Only a ticket that is
     /// unreadable, or waits to be rebuilt, has its history read for it.
     pub(crate) fn lenient(&self, ticket: TicketId) -> Result<Lenient, StoreError> {
         self.lenient_with(ticket, &[])
@@ -690,7 +742,7 @@ impl Store {
     }
 
     fn lenient_with(&self, ticket: TicketId, only: &[&str]) -> Result<Lenient, StoreError> {
-        match self.reading(|| self.kept_now(ticket, only)) {
+        match self.reading(|| self.kept_now(ticket, only, Reach::Head)) {
             Ok(KeptTicket {
                 last_at,
                 record,
@@ -749,7 +801,7 @@ impl Store {
     }
 
     fn state_differs(&self, ticket: TicketId) -> Result<Option<String>, StoreError> {
-        let kept = match self.kept_now(ticket, &[]) {
+        let kept = match self.kept_now(ticket, &[], Reach::Whole) {
             Ok(kept) => kept,
             Err(StoreError::StateNotReady { .. }) => {
                 return Ok(Some("its kept state waits to be rebuilt".to_string()));

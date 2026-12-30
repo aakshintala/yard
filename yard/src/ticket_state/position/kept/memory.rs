@@ -31,9 +31,6 @@ impl Rows for Memory {
     fn tail(&self, collection: &str) -> Result<Option<Row>, Infallible> {
         Ok(self.rows(collection).next_back().cloned())
     }
-    fn count(&self, collection: &str) -> Result<usize, Infallible> {
-        Ok(self.rows(collection).count())
-    }
     fn put(&mut self, collection: &str, row: &Row) -> Result<(), Infallible> {
         let rows = self.0.entry(collection.to_string()).or_default();
         rows.insert(row.ordinal, row.clone());
