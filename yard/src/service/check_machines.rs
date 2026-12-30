@@ -19,6 +19,7 @@ use crate::config::Config;
 use crate::config::rentals::CheckMachines;
 use crate::ports::PortError;
 use crate::ports::git::Git;
+use crate::ports::job_runner::live::CHECK_ENV;
 use crate::ports::job_runner::slots::{SlotPaths, fill_check_env};
 use crate::ports::job_runner::{JobHandle, JobKind, JobOutput, JobResult, JobSpec, JobState};
 use crate::ports::rental::boat::Boat;
@@ -191,10 +192,13 @@ impl<'a> Remote<'a> {
         {
             return Ok(false);
         }
-        let streak = store.check_machine_no_results().map_err(stored)?;
-        Ok(!streak.is_some_and(|streak| {
-            streak.count >= NO_RESULT_LIMIT && store.now().0 - streak.newest.0 < COOLDOWN_MS
-        }))
+        // A bare entry passes on the host's own value, which is never sent:
+        // such a check stays on its host. `run-check.sh` sets the built-ins.
+        let inherits = self
+            .check_env
+            .iter()
+            .any(|entry| !entry.contains('=') && !CHECK_ENV.contains(&entry.as_str()));
+        Ok(!inherits && !cooling(store)?)
     }
 
     /// Reserve a machine and the run's worst cost for the check `spec` under
@@ -242,9 +246,11 @@ impl<'a> Remote<'a> {
             Ok(_) => return stays("its head is not saved on the remote"),
             Err(error) => return stays(&error.to_string()),
         }
-        let base = match self.git.merge_base(&worktree, head) {
+        // What the check reads as `origin/main` here, not where the head
+        // left it.
+        let base = match self.git.main_head(&worktree) {
             Ok(Some(base)) => base,
-            Ok(None) => return stays("its head has no base on main"),
+            Ok(None) => return stays("its lane has no main"),
             Err(error) => return stays(&error.to_string()),
         };
         if let Err(error) = self.setup_script() {
@@ -256,6 +262,10 @@ impl<'a> Remote<'a> {
         };
         let limits = self.rental.limits();
         ready()?;
+        // Asked again here: a check may have waited since `wants`.
+        if cooling(store)? {
+            return Ok(Offer::No);
+        }
         for machine in free {
             let run = CheckMachineReservation {
                 key: key.to_string(),
@@ -553,6 +563,14 @@ impl<'a> Remote<'a> {
     }
 }
 
+/// Whether nothing is sent for now, after no-results in a row.
+fn cooling(store: &Store) -> Result<bool, PortError> {
+    let streak = store.check_machine_no_results().map_err(stored)?;
+    Ok(streak.is_some_and(|streak| {
+        streak.count >= NO_RESULT_LIMIT && store.now().0 - streak.newest.0 < COOLDOWN_MS
+    }))
+}
+
 fn load(store: &Store, key: &str) -> Result<CheckMachineRun, PortError> {
     store
         .check_machine_run(key)
@@ -604,13 +622,13 @@ fn stop_machine(rental: &dyn Rental, id: &str) -> Result<(), Failure> {
 }
 
 /// Let machine `id` go after a run and return the most seconds it is still
-/// billed for: idle for the next check when `clean`, else stopped now.
+/// billed for: idle for the next check when `clean`, none when stopped now.
 fn release(rental: &dyn Rental, store: &Store, id: &str, clean: bool) -> u64 {
     if clean && rental.set_deadline(id, seconds(store) + IDLE).is_ok() {
         return IDLE;
     }
     match stop_machine(rental, id) {
-        Ok(()) => IDLE,
+        Ok(()) => 0,
         Err(error) => {
             eprintln!("yardd: stopping check machine {id}: {error:?}; its deadline stops it");
             DEADLINE
@@ -619,7 +637,8 @@ fn release(rental: &dyn Rental, store: &Store, id: &str, clean: bool) -> u64 {
 }
 
 /// Write the run's bill: its time so far and `after` seconds more, at the
-/// rate it was reserved at. One already written stays.
+/// rate it was reserved at, less the idle time an earlier run on its machine
+/// already paid for. One already written stays.
 fn settle(
     store: &Store,
     run: &CheckMachineRun,
@@ -627,13 +646,22 @@ fn settle(
     result: CheckMachineResult,
 ) -> Result<(), PortError> {
     let reservation = &run.reservation;
-    let seconds = (elapsed(store, run) + after).clamp(1, reservation.max_seconds);
+    let paid_until = store
+        .check_machine_idle_until(&reservation.machine)
+        .map_err(stored)?;
+    let paid = paid_until.map_or(0, |until| {
+        u64::try_from((until.0 - run.reserved_at.0) / 1000).unwrap_or(0)
+    });
+    let seconds = (elapsed(store, run) + after)
+        .saturating_sub(paid)
+        .clamp(1, reservation.max_seconds);
     let settled = store.settle_check_machine(
         run.ticket,
         &CheckMachineUsage {
             key: reservation.key.clone(),
             machine: reservation.machine.clone(),
             seconds,
+            idle_seconds: after,
             dollars: seconds as f64 * reservation.hourly_dollars / 3600.0,
             result,
         },
@@ -692,7 +720,7 @@ pub(crate) fn stop(rental: Option<&dyn Rental>, store: &Store, key: &str) -> Res
                 stop_machine(rental, id).map_err(|error| {
                     failed(format!("stopping {}: {error:?}", run.reservation.machine))
                 })?;
-                IDLE
+                0
             }
         }
     };

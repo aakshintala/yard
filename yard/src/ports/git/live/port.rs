@@ -1036,6 +1036,13 @@ impl Git for LiveGit {
             .map(|(sha, _)| CommitSha(sha.to_string())))
     }
 
+    fn main_head(&self, worktree: &Worktree) -> Result<Option<CommitSha>, PortError> {
+        let main = format!("refs/remotes/{REMOTE}/{}^{{commit}}", self.main);
+        let output = self.run(&worktree.path, &["rev-parse", "-q", "--verify", &main])?;
+        let head = output.stdout.trim();
+        Ok((output.success && !head.is_empty()).then(|| CommitSha(head.to_string())))
+    }
+
     fn merge_base(
         &self,
         worktree: &Worktree,

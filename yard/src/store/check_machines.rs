@@ -21,7 +21,7 @@ pub const CHECK_MACHINE_RESERVED: &str = "check_machine.reserved";
 /// detached command is started and again with its process id after, so a crash
 /// between the two is an unknown start and is never repeated.
 pub const CHECK_MACHINE_STARTED: &str = "check_machine.started";
-/// `{key, machine, seconds, dollars, result}`. Seconds and dollars include
+/// `{key, machine, seconds, idle_seconds, dollars, result}`. Seconds and dollars include
 /// setup and idle time caused by the run. A missing bill leaves the reservation
 /// open; it must not be settled as zero. This event is not a check receipt.
 pub const CHECK_MACHINE_USAGE: &str = "check_machine.usage";
@@ -50,6 +50,10 @@ pub struct CheckMachineUsage {
     pub key: String,
     pub machine: String,
     pub seconds: u64,
+    /// Seconds after the run's end that the bill pays for ahead: the time the
+    /// machine may stand idle or still run.
+    #[serde(default)]
+    pub idle_seconds: u64,
     pub dollars: f64,
     pub result: CheckMachineResult,
 }
@@ -357,6 +361,23 @@ impl Store {
                 count,
                 newest: *newest,
             }))
+    }
+
+    /// Until when the newest bill on the machine labelled `label` has paid
+    /// for it.
+    pub fn check_machine_idle_until(&self, label: &str) -> Result<Option<Timestamp>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT at + 1000 * COALESCE(json_extract(payload, '$.idle_seconds'), 0)
+             FROM events WHERE
+             name IN ('check_machine.reserved', 'check_machine.started', 'check_machine.usage')
+             AND name = ?1 AND json_extract(payload, '$.machine') = ?2
+             ORDER BY seq DESC LIMIT 1",
+                params![CHECK_MACHINE_USAGE, label],
+                |r| r.get(0).map(Timestamp),
+            )
+            .optional()?)
     }
 
     /// Whether any run is reserved on the machine labelled `label` and not

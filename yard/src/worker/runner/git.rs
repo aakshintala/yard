@@ -206,6 +206,9 @@ impl Runner {
                 GitCall::SavedHead { worktree } => {
                     json(serde_json::to_value(git.saved_head(&worktree)?))
                 }
+                GitCall::MainHead { worktree } => {
+                    json(serde_json::to_value(git.main_head(&worktree)?))
+                }
                 GitCall::MergeBase { worktree, commit } => {
                     json(serde_json::to_value(git.merge_base(&worktree, &commit)?))
                 }

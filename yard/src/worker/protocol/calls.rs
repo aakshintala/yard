@@ -295,6 +295,9 @@ pub enum GitCall {
     SavedHead {
         worktree: Worktree,
     },
+    MainHead {
+        worktree: Worktree,
+    },
     MergeBase {
         worktree: Worktree,
         commit: CommitSha,
@@ -513,6 +516,7 @@ impl GitCall {
             | GitCall::Parents { worktree, .. }
             | GitCall::Tree { worktree, .. }
             | GitCall::SavedHead { worktree }
+            | GitCall::MainHead { worktree }
             | GitCall::MergeBase { worktree, .. }
             | GitCall::ConflictMarkers { worktree, .. }
             | GitCall::IsMainMerge { worktree, .. }

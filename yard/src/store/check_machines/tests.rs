@@ -17,6 +17,7 @@ fn run(key: &str, machine: &str) -> CheckMachineReservation {
 }
 fn bill(key: &str, machine: &str, dollars: f64) -> CheckMachineUsage {
     CheckMachineUsage {
+        idle_seconds: 0,
         key: key.into(),
         machine: machine.into(),
         seconds: 1800,
@@ -82,7 +83,7 @@ fn simultaneous_reservations_share_budget_and_never_share_a_machine() {
             recorded.payload,
             serde_json::json!({
                 "key": "job-0", "machine": "machine-0", "seconds": 1800,
-                "dollars": 0.25, "result": "pass"
+                "dollars": 0.25, "result": "pass", "idle_seconds": 0
             })
         );
     }

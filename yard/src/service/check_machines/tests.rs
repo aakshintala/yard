@@ -154,19 +154,17 @@ impl Rig {
 #[test]
 fn a_passed_check_is_billed_with_its_idle_time_and_no_secret_reaches_its_machine() {
     let rig = Rig::new(1);
+    // Main moved on since the head left it: the check reads main as the lane
+    // has it, as it would there.
+    rig.git.set_main_head(CommitSha("newer-main".into()));
     let (key, spec) = rig.running("abc");
-    let base = rig.git.merge_base(
-        &crate::ports::git::fake::located(spec.ticket),
-        &CommitSha("abc".into()),
-    );
-    let base = base.unwrap().unwrap().0;
     let sent = rig.rental.commands();
     let run = sent.last().unwrap();
     assert_eq!(
         run.command,
         format!(
             "'/opt/yard-check/run-check.sh' 'https://github.com/example/widgets.git' \
-             '{}' 'abc' '{base}' '32' '2400' 'sh check.sh '\\''all'\\''' \
+             '{}' 'abc' 'newer-main' '32' '2400' 'sh check.sh '\\''all'\\''' \
              'SLOT=/home/lane/slot' 'CARGO_TARGET_DIR=/home/lane/build' 'ONLY_ON_MACHINES=ci'",
             wip_ref(&format!("yard/{}", spec.ticket))
         )
@@ -301,6 +299,40 @@ fn only_a_listed_repos_whole_check_of_a_clean_saved_head_is_sent() {
     }
 }
 
+#[test]
+fn a_check_that_inherits_a_variable_from_its_host_stays_there() {
+    let rig = Rig::new(1);
+    let (_, spec) = rig.check("abc");
+    let mut remote = rig.remote();
+    remote.check_env = vec!["HOME".into(), "CARGO_HOME".into()];
+    assert!(remote.wants(&rig.store, &spec).unwrap());
+    remote.check_env.push("WHICH_TESTS".into());
+    assert!(!remote.wants(&rig.store, &spec).unwrap());
+}
+
+/// Idle time a later run uses is paid for once, and none after a stop.
+#[test]
+fn a_machines_time_is_billed_once() {
+    let rig = Rig::new(1);
+    let (first, _) = rig.running("one");
+    rig.pass_time(600);
+    rig.end(&first, 0, "# yard-check passed one");
+    rig.pass_time(60);
+    let (second, _) = rig.running("two");
+    rig.pass_time(600);
+    rig.end(&second, 0, "# yard-check passed two");
+    assert_eq!(rig.usage(&first).seconds, 900);
+    // 600 of work and 300 idle, 240 of which the first run paid for.
+    assert_eq!(rig.usage(&second).seconds, 660);
+
+    // Past its longest time its machine is stopped at once: no idle.
+    let rig = Rig::new(1);
+    let (key, _) = rig.running("abc");
+    rig.pass_time(70 * 60);
+    rig.drive(&key);
+    assert_eq!(rig.usage(&key).seconds, 70 * 60);
+}
+
 /// `yardd` keeps nothing of a run in memory, so each drive is as after a
 /// restart.
 #[test]
@@ -423,6 +455,9 @@ fn three_no_results_in_a_row_stop_sending_for_an_hour_and_tell_the_role_once() {
     rig.end(&key, 1, "# yard-check failed 1");
     no_result("d");
     no_result("e");
+    // Admitted before the third, and waiting for a machine since.
+    let (waiting, waiting_spec) = rig.check("w");
+    assert!(rig.remote().wants(&rig.store, &waiting_spec).unwrap());
     // Two at once: the fourth in a row must not tell the role again.
     let last = [rig.running("f").0, rig.running("g").0];
     assert!(alerts(&rig).is_empty());
@@ -432,6 +467,11 @@ fn three_no_results_in_a_row_stop_sending_for_an_hour_and_tell_the_role_once() {
     let told = alerts(&rig);
     assert_eq!(told.len(), 1);
     assert_eq!(told[0].addressee, "surveyor");
+
+    let offered = rig
+        .remote()
+        .offer(&rig.store, &waiting, &waiting_spec, &|| Ok(()));
+    assert_eq!(offered.unwrap(), Offer::No);
 
     let (key, spec) = rig.check("h");
     rig.pass_time(59 * 60);

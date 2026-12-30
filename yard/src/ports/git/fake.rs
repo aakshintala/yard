@@ -261,6 +261,8 @@ pub struct FakeGit {
     /// Where every commit left main: `c0`, the fake's base, until
     /// [`FakeGit::set_merge_base`] says otherwise.
     merge_base: RefCell<Option<CommitSha>>,
+    /// What `main_head` answers.
+    main_head: RefCell<CommitSha>,
     /// The diff `follow_up` gives up to each commit given one, whatever it
     /// starts from: the PR's diff at that head.
     branch_diffs: RefCell<HashMap<CommitSha, String>>,
@@ -430,6 +432,7 @@ impl FakeGit {
             on_push_saved: RefCell::new(None),
             trees: RefCell::new(HashMap::new()),
             merge_base: RefCell::new(Some(CommitSha(BASE.to_string()))),
+            main_head: RefCell::new(CommitSha(BASE.to_string())),
             branch_diffs: RefCell::new(HashMap::new()),
             branch_adds: RefCell::new(Vec::new()),
             dirty: Cell::new(None),
@@ -876,6 +879,11 @@ impl FakeGit {
     /// against main.
     pub fn set_changed_paths(&self, paths: &[&str]) {
         *self.changed_paths.borrow_mut() = paths.iter().map(|path| path.to_string()).collect();
+    }
+
+    /// Move main past what `merge_base` answers.
+    pub fn set_main_head(&self, commit: CommitSha) {
+        *self.main_head.borrow_mut() = commit;
     }
 
     /// Make `pushed_paths`, `merge_base` and `tree` fail on `path`.
@@ -2187,6 +2195,11 @@ impl Git for FakeGit {
     /// The last commit `save_wip` pushed.
     fn saved_head(&self, _worktree: &Worktree) -> Result<Option<CommitSha>, PortError> {
         Ok(self.saved.borrow().last().cloned())
+    }
+
+    fn main_head(&self, worktree: &Worktree) -> Result<Option<CommitSha>, PortError> {
+        self.read_on(worktree)?;
+        Ok(Some(self.main_head.borrow().clone()))
     }
 
     fn merge_base(
