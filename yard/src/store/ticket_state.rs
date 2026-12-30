@@ -492,6 +492,21 @@ impl Store {
     /// Fill `ticket`'s state again, or every ticket's, each in its own
     /// transaction: other writers get their turn between two tickets.
     pub(crate) fn rebuild_states(&self, ticket: Option<TicketId>) -> Result<usize, StoreError> {
+        self.rebuild_states_unless(ticket, &|| false)
+    }
+
+    /// [`Store::rebuild_states`] for a caller that can be cancelled: `stop`
+    /// is asked inside each ticket's write transaction, once it holds the
+    /// lock and again before it commits, and rolls that ticket back.
+    pub(crate) fn rebuild_states_unless(
+        &self,
+        ticket: Option<TicketId>,
+        stop: &dyn Fn() -> bool,
+    ) -> Result<usize, StoreError> {
+        let go_on = || match stop() {
+            true => Err(StoreError::StateCheckStopped),
+            false => Ok(()),
+        };
         if !self.state_version_current()? {
             return Err(StoreError::StateNotReady { ticket });
         }
@@ -504,8 +519,10 @@ impl Store {
         };
         for ticket in &tickets {
             self.joined(|| {
+                go_on()?;
                 self.fill_state(*ticket)?;
-                self.note_round_alert(*ticket)
+                self.note_round_alert(*ticket)?;
+                go_on()
             })?;
         }
         Ok(tickets.len())

@@ -382,31 +382,7 @@ impl Engine {
             }
             let missing = not_back(config, &self.shared, &deploy);
             let expired = self.clock.now() >= back_by(&deploy);
-            // A store that does not say is checked, and fails that check.
-            let verified = if store.state_unchecked().unwrap_or(true) {
-                if self.verification.is_none() {
-                    match super::verification::Task::start(
-                        &config.database,
-                        deploy.id,
-                        self.verify.clone(),
-                    ) {
-                        Ok(task) => self.verification = Some(task),
-                        Err(error) => {
-                            eprintln!(
-                                "yardd: {}: verification could not start: {error}",
-                                deploy.name()
-                            );
-                            store.choose_ending(deploy.id, DeployEnding::Undo)?;
-                            return Ok(());
-                        }
-                    }
-                }
-                self.verification
-                    .as_mut()
-                    .and_then(|task| task.poll(&config.database, expired))
-            } else {
-                Some(true)
-            };
+            let verified = self.verified(store, config, &deploy, expired);
             let ending = if verified == Some(false) {
                 DeployEnding::Undo
             } else if missing.is_empty() && verified == Some(true) {
@@ -425,13 +401,22 @@ impl Engine {
             if !store.choose_ending(deploy.id, ending)? {
                 return Ok(());
             }
-            if ending == DeployEnding::Keep {
-                store.note_state_checked()?;
-            }
             let Some(now) = store.deploy()?.filter(|now| now.id == deploy.id) else {
                 return Ok(());
             };
             deploy = now;
+        } else if deploy.ending == Some(DeployEnding::Keep) {
+            // The helper has not kept yet. A restarted yardd has not seen
+            // this state pass, so it checks again before it asks.
+            let expired = self.clock.now() >= back_by(&deploy);
+            match self.verified(store, config, &deploy, expired) {
+                Some(true) => {}
+                Some(false) => {
+                    store.undo_instead_of_keep(deploy.id)?;
+                    return Ok(());
+                }
+                None => return Ok(()),
+            }
         }
         let request = deploy.request_id();
         if last.id.as_deref() != Some(request.as_str()) {
@@ -444,9 +429,47 @@ impl Engine {
         Ok(())
     }
 
+    /// Whether the kept state this deploy owes a check of passed it, in
+    /// this process; `None` while the check runs.
+    fn verified(
+        &mut self,
+        store: &Store,
+        config: &Config,
+        deploy: &Deploy,
+        expired: bool,
+    ) -> Option<bool> {
+        // A store that does not say is checked, and fails that check.
+        if !store.state_unchecked().unwrap_or(true) {
+            return Some(true);
+        }
+        if self.verification.is_none() {
+            match super::verification::Task::start(
+                &config.database,
+                deploy.id,
+                self.verify.clone(),
+                self.clock.clone(),
+                back_by(deploy),
+            ) {
+                Ok(task) => self.verification = Some(task),
+                Err(error) => {
+                    eprintln!(
+                        "yardd: {}: verification could not start: {error}",
+                        deploy.name()
+                    );
+                    return Some(false);
+                }
+            }
+        }
+        self.verification
+            .as_mut()
+            .and_then(|task| task.poll(&config.database, expired))
+    }
+
     /// End a deploy whose build is kept: the caps go back and the chief gets
     /// the result.
     fn finish(&self, store: &Store, config: &Config, deploy: &Deploy) -> Result<(), StoreError> {
+        // Only a kept build settles the check: until here a restart owes it.
+        store.note_state_checked()?;
         let now = self.clock.now();
         let prefix = format!("{}-", deploy.name());
         let missing_reports = if deploy.without.iter().any(|left| left == REVIEW_WORKER) {

@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use crate::config::Live;
 use crate::ports::clock::Clock;
 use crate::store::{Store, StoreError};
+use crate::types::Timestamp;
 
 /// A verifier must stop writing when cancelled, including before a repair.
 /// Opening its own store connection and doing check/repair/check belongs to it.
@@ -54,7 +55,7 @@ fn check_states(store: &Store, stop: &dyn Fn() -> bool) -> Result<Report, String
             found.ticket, found.why
         );
         store
-            .rebuild_states(Some(found.ticket))
+            .rebuild_states_unless(Some(found.ticket), stop)
             .map_err(|error| format!("{} was not rebuilt: {error}", found.ticket))?;
         rebuilt.push(found.ticket.to_string());
     }
@@ -141,9 +142,17 @@ pub(super) fn describe(result: &ResultState) -> String {
     }
 }
 
+const LATE: &str = "did not finish within the workers deadline";
+
+/// A check's result, and whether it was done only at or after the deadline.
+struct Done {
+    late: bool,
+    result: Result<Report, String>,
+}
+
 pub(super) struct Task {
     deploy: i64,
-    receive: mpsc::Receiver<Result<Report, String>>,
+    receive: mpsc::Receiver<Done>,
     cancelled: Arc<AtomicBool>,
     result: Option<bool>,
 }
@@ -156,7 +165,13 @@ impl Drop for Task {
 
 impl Task {
     /// A fresh engine always starts a fresh check, never trusts an old pass.
-    pub fn start(database: &Path, deploy: i64, verify: Verify) -> Result<Self, String> {
+    pub fn start(
+        database: &Path,
+        deploy: i64,
+        verify: Verify,
+        clock: Arc<dyn Clock>,
+        by: Timestamp,
+    ) -> Result<Self, String> {
         write(database, deploy, ResultState::Waiting)?;
         let (send, receive) = mpsc::channel();
         let cancelled = Arc::new(AtomicBool::new(false));
@@ -164,7 +179,10 @@ impl Task {
         std::thread::Builder::new()
             .name("deploy-verification".into())
             .spawn(move || {
-                let _ = send.send(verify(stop));
+                let result = verify(stop);
+                // Timed here, not at the poll, which may come much later.
+                let late = clock.now() >= by;
+                let _ = send.send(Done { late, result });
             })
             .map_err(|e| e.to_string())?;
         Ok(Self {
@@ -175,17 +193,21 @@ impl Task {
         })
     }
 
-    /// Consume a ready result before enforcing the deadline, just as a host
-    /// already back is accepted on a late engine turn. Never joins a slow task.
+    /// A check done in time is accepted however late the engine's turn, as a
+    /// host already back is; one done late failed. Never joins a slow task.
     pub fn poll(&mut self, database: &Path, expired: bool) -> Option<bool> {
         if self.result.is_some() {
             return self.result;
         }
         let result = match self.receive.try_recv() {
-            Ok(result) => result,
+            Ok(Done {
+                late: false,
+                result,
+            }) => result,
+            Ok(Done { late: true, .. }) => Err(LATE.to_string()),
             Err(mpsc::TryRecvError::Empty) if expired => {
                 self.cancelled.store(true, Ordering::Release);
-                Err("did not finish within the workers deadline".to_string())
+                Err(LATE.to_string())
             }
             Err(mpsc::TryRecvError::Empty) => return None,
             Err(mpsc::TryRecvError::Disconnected) => {
@@ -215,7 +237,7 @@ impl Task {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::store::testing::{execute, store, ticket};
+    use crate::store::testing::{execute, store, ticket, value};
     use crate::types::TicketId;
 
     const NEVER: &dyn Fn() -> bool = &|| false;
@@ -281,6 +303,39 @@ mod tests {
         assert_eq!(still.len(), 1);
     }
 
+    /// Cancelled once the rebuild has written, before it commits.
+    #[test]
+    fn a_check_cancelled_during_a_rebuild_commits_nothing() {
+        let (store, ids) = two();
+        spoil(&store, ids[0]);
+        let sql = "SELECT record IS NOT NULL FROM ticket_state WHERE ticket = ?1";
+        let written = || -> bool { value(&store, sql, [ids[0].0]) };
+        assert!(check_states(&store, &written).is_err());
+        assert_eq!(store.check_states(None, NEVER).unwrap().differs.len(), 1);
+    }
+
+    #[test]
+    fn a_check_done_after_the_deadline_fails_even_when_it_is_ready() {
+        let dir = crate::testing::TempDir::new("deploy-verification", "done-late");
+        let database = dir.path().join("yard.db");
+        let clock = store().1;
+        let by = clock.now();
+        let verify: Verify = Arc::new(|_| {
+            Ok(Report {
+                checked: 1,
+                rebuilt: Vec::new(),
+            })
+        });
+        let mut task = Task::start(&database, 1, verify, clock, by).unwrap();
+        let passed = loop {
+            if let Some(passed) = task.poll(&database, false) {
+                break passed;
+            }
+            std::thread::yield_now();
+        };
+        assert!(!passed);
+    }
+
     /// A late engine turn must not undo a build whose verification has
     /// already passed, nor turn an actual failure into a timeout report.
     #[test]
@@ -315,7 +370,11 @@ mod tests {
                 result: None,
             };
             // Queue completion before the first poll, with no scheduling race.
-            send.send(result).unwrap();
+            send.send(Done {
+                late: false,
+                result,
+            })
+            .unwrap();
             assert_eq!(task.poll(&database, true), Some(expected));
             assert_eq!(read(&database, 1).unwrap(), Some(state));
             assert!(!task.cancelled.load(Ordering::Acquire));

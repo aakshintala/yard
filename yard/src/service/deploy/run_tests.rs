@@ -30,6 +30,7 @@ fn workers_deadline_keeps_a_reconnected_fallback_but_undoes_a_missing_host() {
         (true, "panic", DeployEnding::Undo),
         (true, "timeout", DeployEnding::Undo),
         (true, "restart", DeployEnding::Keep),
+        (true, "keep_restart", DeployEnding::Keep),
     ] {
         let dir = TempDir::new("deploy-run", if connected { "back" } else { "missing" });
         let mut config =
@@ -169,7 +170,31 @@ fn workers_deadline_keeps_a_reconnected_fallback_but_undoes_a_missing_host() {
                 .unwrap()
                 .unwrap();
             let report = super::super::verification::describe(&result);
-            if expected == DeployEnding::Keep {
+            if mode == "keep_restart" {
+                // yardd stops before the helper has acted on the keep.
+                drop(engine);
+                engine = Engine::new(
+                    Live::from(config.clone()),
+                    dir.path().join("yard.toml"),
+                    clock.clone(),
+                    shared.clone(),
+                );
+                engine.verify = Arc::new(|_| Err("t-42 differs now".to_string()));
+                let limit = std::time::Instant::now() + Duration::from_secs(5);
+                while store.deploy().unwrap().unwrap().ending == Some(DeployEnding::Keep) {
+                    assert!(
+                        std::time::Instant::now() < limit,
+                        "keep was not checked again"
+                    );
+                    engine
+                        .workers(&store, &config, &store.deploy().unwrap().unwrap())
+                        .unwrap();
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                let now = store.deploy().unwrap().unwrap();
+                assert_eq!(now.ending, Some(DeployEnding::Undo));
+                assert!(store.state_unchecked().unwrap());
+            } else if expected == DeployEnding::Keep {
                 assert_eq!(
                     report,
                     "State verification passed: 7 checked; rebuilt: t-42."
