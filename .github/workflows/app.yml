@@ -118,6 +118,9 @@ jobs:
         uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
         with:
           tool: cargo-nextest@0.9.152
+      # Build the live-test programs outside any one test's timeout.
+      - if: steps.scope.outputs.skip != 'true'
+        run: time python3 .config/live-build.py
       # The suite runs under cargo-nextest, one process per test, with the `ci` profile in
       # .config/nextest.toml: no fail-fast, and a JUnit report with each test's time, uploaded
       # below. nextest runs no doc tests, and the app has none to run. Tests in
@@ -262,6 +265,8 @@ jobs:
       - uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
         with:
           tool: cargo-nextest@0.9.152
+      # Build the live-test programs outside any one test's timeout.
+      - run: time python3 .config/live-build.py
       # The whole suite on macOS, so the Apple-only code paths are tested before merge. Under
       # cargo-nextest, as in `app`.
       - run: cargo nextest run --locked --profile ci -E "$(bash ../yard/scripts/quarantine-skips.sh app --nextest)"
