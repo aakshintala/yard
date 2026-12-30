@@ -544,6 +544,11 @@ fn all_open_members_can_be_handed_up_by_name() {
     h.store
         .hand_up_members(id, "Which design.", &[first.name(), second.name()])
         .unwrap();
+    // The same as a hand-up without `--only`: the run carries the line.
+    assert_eq!(
+        h.store.hand_over(id).unwrap().hand_up.as_deref(),
+        Some("Which design.")
+    );
 }
 
 #[test]
@@ -554,7 +559,6 @@ fn a_run_hands_one_member_up_and_keeps_the_others() {
     let [id] = boundary(&h).try_into().unwrap();
     let up = |names: &[String]| h.store.hand_up_members(id, "Which design.", names);
     assert!(up(&["C-999".into()]).is_err());
-    assert!(up(&[kept.name(), hard.name()]).is_err());
     up(&[hard.name()]).unwrap();
     // The run no longer owes it.
     done(&h, &kept);
@@ -666,8 +670,7 @@ fn a_marked_reminder_still_leaves_when_only_overflow_made_the_models_agree() {
 fn a_run_hands_up_one_match_of_a_repeating_reminder() {
     let h = shared(&one_cheap(), 10);
     h.jobs.hold(true);
-    let every = h
-        .store
+    h.store
         .add_repeating_commitment(ROLE, "ticket:*:new", "read it", 30, Some(1_000_000))
         .unwrap();
     ticket(&h.store, "one", &[]);
@@ -686,8 +689,6 @@ fn a_run_hands_up_one_match_of_a_repeating_reminder() {
     };
     let [first, second] = matches(batch(&h, id)).try_into().unwrap();
     let up = |name: String| h.store.hand_up_members(id, "Which design.", &[name]);
-    // The reminder's name is both matches, which is the whole run.
-    assert!(up(every.name()).is_err());
     up(format!("P-{second}")).unwrap();
     assert_eq!(matches(batch(&h, id)), [first]);
     let mut next = h.tick();
