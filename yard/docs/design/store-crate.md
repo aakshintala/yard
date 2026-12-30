@@ -69,6 +69,24 @@ upward references and 1,484 `crate::` references in store; this worktree has
 347 and 1,468. The moved rules and tests import only values and external
 libraries, including relative imports. Packaging `yard-values` waits for the
 remaining history-interpretation slices and their reverse-import audit.
+The history slice (t-2998) now lowers `position` (including Facts/fold and
+`members_at`), ordered member operations, review supersession, group park
+interpretation and the pipeline history walk into `values`. The fold and walk
+remain one implementation with their schema and round semantics; former
+`ticket_state` and conductor paths re-export the same definitions. Shape takes
+the already-lowered Limits, labels, kind and pipeline values, and placement
+reads only folded facts and passive PR values. Event decoding already lives
+in `values::event::Event::from_row`; strict StoreError conversion and lenient
+logging/drop counts remain in `conductor::event_read`, unchanged. Pure fold,
+member, supersession and walk tests move with their rules; the placement tests
+stay at their existing paths, including the store-backed verify scenario.
+The t-2998 inventory repeated on fetched main `581f8f886` finds 373 named
+upward references and 1,507 `crate::` references in store; this worktree has
+373 and 1,506. The moved history closure, tests included, imports only values
+and external libraries, including relative imports. The wider values audit
+still finds two pre-existing `crate::config::shown_host` references in
+`values/port.rs`; packaging remains for the final slice, along with failure
+identity and workflow assessment. No checks or test selections change.
 No crate split has yet been built or measured. [compile-memory.md](compile-memory.md)
 retains the supplied Linux baseline and explicitly marks the unbuilt comparison. This design
 supersedes only the single-store preparation step of that study, not the

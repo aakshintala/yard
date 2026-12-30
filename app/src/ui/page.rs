@@ -15,7 +15,9 @@ use crate::profile::Zone;
 use crate::time::format_local;
 use crate::ui::theme::select_tree;
 
+mod donut;
 mod graph;
+mod stacked;
 mod table;
 
 /// Under this width, in points, bars lie flat.
@@ -241,14 +243,34 @@ where
                 label,
                 horizontal,
                 bars,
+                labels,
+                series,
                 format,
                 error,
                 ..
-            } => match (bars, error) {
-                (_, Some(error)) => titled(label, failed(error, k), k),
-                (None, None) => titled(label, unfilled(k), k),
-                (Some(bars), None) if bars.is_empty() => titled(label, weak("No figures", k), k),
-                (Some(bars), None) => 'chart: {
+            } => match (bars, labels.as_ref().zip(series.as_ref()), error) {
+                (_, _, Some(error)) => titled(label, failed(error, k), k),
+                (_, Some((labels, _)), None) if labels.is_empty() => {
+                    titled(label, weak("No figures", k), k)
+                }
+                (_, Some((labels, series)), None) => titled(
+                    label,
+                    stacked::draw(
+                        (labels, series),
+                        *format,
+                        self.zone,
+                        horizontal == &Some(true) || self.width < NARROW,
+                        self.width,
+                        &at,
+                        k,
+                    ),
+                    k,
+                ),
+                (None, None, None) => titled(label, unfilled(k), k),
+                (Some(bars), None, None) if bars.is_empty() => {
+                    titled(label, weak("No figures", k), k)
+                }
+                (Some(bars), None, None) => 'chart: {
                     let Some(format) = self.formatter(*format, bars.iter().map(|b| b.value)) else {
                         break 'chart titled(label, failed(TOO_CLOSE, k), k);
                     };
@@ -263,6 +285,19 @@ where
                     }
                     // Rune's chart only speaks its label.
                     titled(label, chart.build(k), k)
+                }
+            },
+            Part::DonutChart {
+                label,
+                slices,
+                format,
+                error,
+                ..
+            } => match (slices, error) {
+                (_, Some(error)) => titled(label, failed(error, k), k),
+                (None, None) => titled(label, unfilled(k), k),
+                (Some(slices), None) => {
+                    titled(label, donut::draw(slices, *format, self.zone, k), k)
                 }
             },
             Part::LineChart {

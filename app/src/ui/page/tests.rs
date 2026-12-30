@@ -224,6 +224,73 @@ fn every_part_draws_at_both_sizes_and_themes_with_errors_in_their_places() {
 }
 
 #[test]
+fn donut_legend_empty_and_validation() {
+    let page = r#"{"v":1,"title":"Shares","filled_at":1,"parts":[{"type":"donut_chart","id":"share","format":"money","slices":[{"name":"Used","value":3},{"name":"Left","value":1}]},{"type":"donut_chart","id":"empty","slices":[]},{"type":"donut_chart","id":"zero","slices":[{"name":"None","value":0}]}]}"#;
+    for dark in [false, true] {
+        let rt = drawn(page, PHONE, dark);
+        let seen = texts(&rt);
+        assert!(seen.contains("Used: $3.00 (75%)"), "{seen}");
+        assert!(seen.contains("Left: $1.00 (25%)"), "{seen}");
+        assert_eq!(seen.matches("No figures").count(), 2);
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| e.label.as_deref() == Some("Used: $3.00 (75%); Left: $1.00 (25%)"))
+        );
+        assert!(overflowing(&rt).is_empty(), "{:?}", overflowing(&rt));
+    }
+    let eight = page_of(
+        serde_json::json!({"type":"donut_chart","id":"eight","slices":[
+            {"name":"A","value":1},{"name":"B","value":1},{"name":"C","value":1},{"name":"D","value":1},
+            {"name":"E","value":1},{"name":"F","value":1},{"name":"G","value":1},{"name":"H","value":1}
+        ]}),
+    );
+    let rt = drawn(&eight, PHONE, false);
+    let seen = texts(&rt);
+    for name in ["A", "B", "C", "D", "E", "F", "G", "H"] {
+        assert!(seen.contains(&format!("{name}: 1 (12.5%)")), "{seen}");
+    }
+
+    // A single nonzero share must paint a full ring, not just a legend or half a ring.
+    let single = page_of(
+        serde_json::json!({"type":"donut_chart","id":"single","slices":[{"name":"All","value":7}]}),
+    );
+    let mut rt = drawn(&single, PHONE, false);
+    let rect = rt
+        .elements()
+        .iter()
+        .find(|e| e.label.as_deref() == Some("All: 7 (100%)"))
+        .unwrap()
+        .rect;
+    let (width, _height, rgba) = rt
+        .capture_subtree_pixels("kit-root")
+        .unwrap()
+        .to_rgba()
+        .unwrap();
+    let scale = width as f32 / PHONE.0;
+    let pixel = |x: f32, y: f32| {
+        let index = (((rect[1] + y * rect[3]) * scale) as usize * width as usize
+            + ((rect[0] + x * rect[2]) * scale) as usize)
+            * 4;
+        &rgba[index..index + 4]
+    };
+    let center = pixel(0.5, 0.5);
+    for (x, y) in [(0.5, 0.12), (0.88, 0.5), (0.5, 0.88), (0.12, 0.5)] {
+        assert_ne!(pixel(x, y), center, "missing ring at {x}, {y}");
+    }
+
+    for slices in [
+        r#"[{"name":"bad","value":-1}]"#.to_string(),
+        format!("[{}]", [r#"{"name":"x","value":1}"#; 9].join(",")),
+    ] {
+        let bad = format!(
+            r#"{{"v":1,"title":"T","parts":[{{"type":"donut_chart","id":"x","slices":{slices}}}]}}"#
+        );
+        assert!(check(bad.as_bytes()).is_err());
+    }
+}
+
+#[test]
 fn empty_state_is_drawn_and_read_on_a_phone() {
     let page = r#"{"v":1,"title":"Report","parts":[{"type":"empty","title":"No runs yet","text":"Try again later"}]}"#;
     let rt = drawn(page, PHONE, false);
@@ -269,6 +336,56 @@ fn bars_lie_flat_only_under_500_points() {
     assert!(second > first, "one bar under the other");
     let (first, second) = tops(MAC);
     assert_eq!(first, second, "bars side by side");
+}
+
+#[test]
+fn stacked_bars_show_scaled_segments_legend_and_figures_at_both_widths() {
+    let page = r#"{"v":1,"title":"T","parts":[{"type":"bar_chart","id":"a","labels":["Mon","Tue"],"series":[{"name":"Build","values":[1,2]},{"name":"Review","values":[3,2]}]}]}"#;
+    for size in [PHONE, MAC] {
+        let rt = drawn(page, size, false);
+        assert_eq!(overflowing(&rt), Vec::<String>::new());
+        let elements = rt.elements();
+        let segment = |key: &str| {
+            elements
+                .iter()
+                .find(|e| e.key.as_deref() == Some(key))
+                .unwrap()
+                .rect
+        };
+        let a = segment("page.0.segment.0.0");
+        let b = segment("page.0.segment.0.1");
+        let axis = if size == PHONE { 2 } else { 3 };
+        assert!((b[axis] - 3.0 * a[axis]).abs() < 1.0, "{a:?} {b:?}");
+        let seen = texts(&rt);
+        assert!(seen.contains("Build") && seen.contains("Review"));
+        assert!(
+            elements
+                .iter()
+                .any(|e| e.label.as_deref() == Some("Mon: Build 1, Review 3"))
+        );
+        let mon = elements
+            .iter()
+            .find(|e| e.text.as_deref() == Some("Mon"))
+            .unwrap()
+            .rect;
+        let tue = elements
+            .iter()
+            .find(|e| e.text.as_deref() == Some("Tue"))
+            .unwrap()
+            .rect;
+        if size == PHONE {
+            assert!(tue[1] > mon[1]);
+        } else {
+            assert_eq!(tue[1], mon[1]);
+        }
+    }
+    let negative = page.replace("[1,2]", "[-1,2]");
+    assert!(check(negative.as_bytes()).is_err());
+    let mixed = page.replace(
+        "\"labels\":[",
+        "\"bars\":[{\"name\":\"x\",\"value\":1}],\"labels\":[",
+    );
+    assert!(check(mixed.as_bytes()).is_err());
 }
 
 #[test]
@@ -326,6 +443,32 @@ fn invalid_pages_are_refused_with_their_reason() {
         let refused = check(page(parts).as_bytes()).unwrap_err();
         assert!(refused.contains(reason), "{refused}");
     }
+    // The app repeats the service's limits: otherwise it can draw misleading figures.
+    let make_page = |part: serde_json::Value| {
+        serde_json::json!({"v":1,"title":"T","queries":{"q":"SELECT 1"},"parts":[part]}).to_string()
+    };
+    let mut written = serde_json::json!({"type":"bar_chart","id":"a","labels":vec!["d"; 64],"series":[{"name":"A","values":vec![1;64]}]});
+    assert!(check(make_page(written.clone()).as_bytes()).is_ok());
+    written["labels"] = serde_json::json!(vec!["d"; 65]);
+    written["series"][0]["values"] = serde_json::json!(vec![1; 65]);
+    assert_eq!(
+        check(make_page(written.clone()).as_bytes()).unwrap_err(),
+        "parts[0].labels: must contain 0 to 64 items"
+    );
+    written["labels"] = serde_json::json!(vec!["d"; 64]);
+    assert_eq!(
+        check(make_page(written).as_bytes()).unwrap_err(),
+        "parts[0].series[0].values: must contain 0 to 64 items"
+    );
+    let mut queried = serde_json::json!({"type":"bar_chart","id":"a","from":{"query":"q","label":"day","series":vec![serde_json::json!({"name":"A","column":"a"}); 8]}});
+    assert!(check(make_page(queried.clone()).as_bytes()).is_ok());
+    queried["from"]["series"] =
+        serde_json::json!(vec![serde_json::json!({"name":"A","column":"a"}); 9]);
+    assert_eq!(
+        check(make_page(queried).as_bytes()).unwrap_err(),
+        "parts[0].from.series: must contain 1 to 8 items"
+    );
+
     // A filled page holds figures, never where they come from.
     for (part, reason) in [
         (
