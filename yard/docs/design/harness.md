@@ -2,7 +2,7 @@
 
 Status: proposal, 2026-12-05. Changes spec 4.4 ("started through the `delegate` binary"), roles.md sections 3, 7 and 10, and worker.md section 9, as listed in "Where this shows elsewhere". Items marked UNVERIFIED are claims nobody has checked.
 
-Codex and Pi are planned again since 2026-12-30. `yard/harness/src/codex.rs` reads Codex output streams, but no driver a config can name exists yet; there is no Pi driver. What is built stays true.
+Codex is planned again since 2026-12-30. `yard/harness/src/codex.rs` reads Codex output streams, but no driver a config can name exists yet. Pi has a lane driver tested offline; role support and live runs remain unverified. What is built stays true.
 
 ## The problem
 
@@ -66,6 +66,9 @@ A `[harness.<name>]` names one of these; any other name fails config load (`harn
 | `fiber` | Fiber's hub, over its socket | The hub's steer | `harness/tests/fiber.rs` |
 | `grok` | Grok Build's `grok -p` | None: held | `harness/tests/contract.rs`, the shared suite, `grok.rs` and `send.rs` |
 | `antigravity` | Antigravity's `agy -p` | None: held | `harness/tests/contract.rs` and `antigravity.rs` |
+| `pi` | Pi's `-p --mode json` | None: held | `harness/tests/contract.rs` and `pi.rs` |
+
+Pi lane start, resume, held messages, stop, usage and failure reporting are **UNVERIFIED live, tested on recorded output**. Pi uses the host's existing login; no Pi job runs unless configured. The driver ports switchyard delegate at `06aa6f2`, keeping JSON mode, session IDs, stdin prompts, assistant usage, stop reasons and private temporary spill directories. Yard adds events, watchdog and strict output failure handling, and estimates known prices; delegate's bookkeeping and progress snapshots are left out because yard owns them. Role support and the live canary are separate work.
 
 The shared suite in `contract.rs` replays each listed driver's recorded streams (a clean end, a resumed session, a harness error, a limit, a stream cut short) and holds each to the same result. A driver joins it when its streams are recorded.
 
@@ -715,14 +718,14 @@ Then one per tool. Each fills its UNVERIFIED cells here from real runs, adds its
 | Fiber | Passes the job's environment; tries the reviewer, the sandbox and a private home in an activation. | `harness/src/fiber/` |
 | Grok Build | Tries the rows a role needs live (the lane driver is t-1824's, the role t-1825's). | `harness/src/grok.rs` |
 | Codex | A new driver, ported from delegate. | new `harness/src/codex.rs`, `harness/src/lib.rs`, `harness/src/pricing.rs`, `yard.example.toml` |
-| Pi | A new driver, ported from delegate, with the extension that blocks calls and restores state. | new `harness/src/pi.rs`, `harness/src/lib.rs`, `harness/src/pricing.rs`, `yard.example.toml` |
+| Pi | Lane driver in `harness/src/pi.rs`, tested on recorded output; role launch and its extension remain to be built. Live lane runs and the canary are t-2085. | `harness/src/pi.rs`, `harness/src/lib.rs`, `harness/src/pricing.rs`, `yard.example.toml` |
 | Antigravity | Lane driver in `harness/src/antigravity.rs`, exposed as `antigravity`; role launch remains to be built. | `harness/src/antigravity.rs`, `harness/src/lib.rs`, `harness/src/pricing.rs`, `yard.example.toml` |
 
-The driver half of the Codex, Pi and Antigravity tickets, enough for lane jobs, needs none of the shared work and can start at once. The role half of every tool ticket waits for "Roles on any tool".
+The lane driver halves need none of the shared work; Pi and Antigravity have them, while Codex's remains. The role half of every tool ticket waits for "Roles on any tool".
 
 ## A daily canary
 
-The harness crate's drivers are checked once a day with one real session each by the canary of `docs/design/eval.md`, section 12. What a role needs beyond that is checked by the activation check ("When a tool updates"), run by `yardd` on a new version when `[jobs] activation_check` names it, and by hand.
+The harness crate's live-verified drivers are checked once a day with one real session each by the canary of `docs/design/eval.md`, section 12; Pi's is t-2085. What a role needs beyond that is checked by the activation check ("When a tool updates"), run by `yardd` on a new version when `[jobs] activation_check` names it, and by hand.
 
 ## Cost
 
