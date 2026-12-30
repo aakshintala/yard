@@ -77,7 +77,7 @@ pub(super) fn write(
             }
             None => {
                 new.addressee = Some(role.to_string());
-                let post = store.new_post_files(&new, &files, &tags, OWNER, seen)?;
+                let post = store.new_post_files(&new, &tags, &files, OWNER, seen)?;
                 store.open_comment_thread(ticket, post.id, role)?;
                 pick.set(store, post.id)?;
                 Ok((post.id, post, None))

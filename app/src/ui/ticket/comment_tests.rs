@@ -240,9 +240,9 @@ fn reopening_a_ticket_during_send_cannot_send_it_twice_or_keep_an_already_sent_d
 
 #[test]
 fn ticket_model_picks_apply_to_the_first_and_later_comment() {
-    for n in [0, 2] {
+    for (n, size) in [(0, PHONE), (0, MAC), (2, PHONE), (2, MAC)] {
         let f = fixture(n);
-        let mut rt = open(&f, MAC);
+        let mut rt = open(&f, size);
         type_comment(&mut rt, "Use my chosen model");
         crate::ui_tests::click(&mut rt, "reply-model");
         crate::ui_tests::click(&mut rt, "model-sonnet");
