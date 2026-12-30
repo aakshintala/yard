@@ -551,6 +551,40 @@ impl Store {
             .collect()
     }
 
+    /// Owner ticket field changes and close requests, selected by the Activity index.
+    pub(crate) fn owner_ticket_changes_since(
+        &self,
+        since: Timestamp,
+    ) -> Result<Vec<EventRow>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT seq, ticket_id, name, payload, at FROM events INDEXED BY owner_ticket_changes_at \
+             WHERE name IN ('ticket.owner_change', 'ticket.priority', 'ticket.merge_hold', 'close.requested') \
+             AND json_extract(payload, '$.by') = 'owner' AND at >= ?1 ORDER BY seq",
+        )?;
+        let rows = statement
+            .query_map([since.0], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    TicketId(row.get(1)?),
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    Timestamp(row.get(4)?),
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        rows.into_iter()
+            .map(|(seq, ticket, name, payload, at)| {
+                Ok(EventRow {
+                    seq,
+                    ticket,
+                    name,
+                    payload: serde_json::from_str(&payload)?,
+                    at,
+                })
+            })
+            .collect()
+    }
+
     /// Owner ticket edits since `since`, selected by the partial Activity index.
     pub(crate) fn owner_ticket_edits_since(
         &self,
@@ -670,6 +704,39 @@ mod tests {
 
     use super::*;
     use crate::store::testing::{store, ticket};
+
+    #[test]
+    fn owner_ticket_changes_exclude_other_actors_and_old_events() {
+        let (store, clock) = store();
+        let id = ticket(&store, "one", &[]).id;
+        store
+            .append_event(id, "close.requested", &json!({"by":"owner"}))
+            .unwrap();
+        clock.advance(Duration::from_millis(1));
+        let mut expected = Vec::new();
+        for name in [
+            "ticket.owner_change",
+            "ticket.priority",
+            "ticket.merge_hold",
+            "close.requested",
+        ] {
+            store
+                .append_event(id, name, &json!({"by":"flywheel"}))
+                .unwrap();
+            expected.push(
+                store
+                    .append_event(id, name, &json!({"by":"owner"}))
+                    .unwrap(),
+            );
+        }
+        store
+            .append_event(id, "other", &json!({"by":"owner"}))
+            .unwrap();
+        assert_eq!(
+            store.owner_ticket_changes_since(Timestamp(1_001)).unwrap(),
+            expected
+        );
+    }
 
     #[test]
     fn named_events_keep_record_order_and_exclude_other_names_and_older_rows() {
