@@ -44,6 +44,35 @@ UNVERIFIED: the mean check time; only the median and the 90th percentile were me
 
 ## 2. Settings a repo owns
 
+### Role access without factory work
+
+`access_only = true` on a repo's table grants its role the same tokens and
+board access, but switches off all factory automation for that repo. The
+file-only key defaults to false; a role cannot set it. Required keys remain
+required, and loading never depends on what is in the store.
+
+No main, issue, PR, release or workflow poll runs for it, no fix is filed,
+no alert is raised and no new job starts. A job already running finishes
+and saves its work. At the next boundary its pass ends and returns its
+claim, lane and slot wait; the open ticket stays at its step with its
+worktree and branch kept. Its wait reason is `paused`, with the repo and
+`access_only` in the text. A requested close follows the unconfigured-repo
+close path without GitHub calls. Existing repo alerts and wait conditions
+resolve on the first tick; retained main and release state holds nothing,
+files nothing and is not displayed. A separate repo pause stays in place.
+
+`yard ticket new` and GitHub issue import refuse, naming the repo and
+`access_only`. Existing tickets remain in every ticket list. `yard status`
+lists the repo once as `<repo>: access only`, with `access_only_repos[]` in
+JSON. Main lines, including factory briefs, and release rows omit it rather
+than showing stale or green state. Work in progress includes it only while
+it has open tickets. No app change is needed.
+
+Turning the key off through the normal settings reload resumes tickets
+from their saved step and reads main and issues afresh. Token minting and
+posts to and from the role are unchanged. This is separate from the unbuilt
+repo-add switch `on = false` (repo-add.md section 3).
+
 Yard's CI nextest profiles stop a test after five 60-second slow periods and report it as a failure in JUnit, so a stalled test cannot pass the check. They continue running the other tests and retain the existing priorities and quarantine skips. An app live-build override is warranted when measured CI times for that group reach half the limit, since its first test may wait for a cold Cargo build. The local check uses `cargo test`, not nextest.
 
 The built rules for role-owned repo settings, including groups and decision checks, are in settings.md (Repo settings). A role sets or clears most keys of its own repo alone, with a preview. The two draft keys and removals of previously added `deep_paths` entries need a ratified major post for the exact preview line; file entries cannot be dropped. Chief-set overrides are protected from roles.
@@ -54,6 +83,7 @@ Yard's own repo is to set `open_pr_limit = 25` through its operating setting aft
 
 | Key | Default | Use |
 |---|---|---|
+| `access_only` | `false` | File only: role access without factory automation, as above; never set by `yard set` |
 | `open_pr_limit` | none | Positive cap on open ticket PRs before new tickets stop starting; the effective limit is the lower of this and the connected serving hosts' lane count. Unset uses the lane count; live changes apply at the next tick (order.md section 3) |
 | `role` | none: required | The role that owns the repo (the 12-19 ruling: one role per repo). It takes the repo's parks no fixed route or `parks` list takes (parks.md section 2) and triages its imported issues unless `[repos.<name>.import] triage` names another. Config load fails when a repo has none, or names a role that is not configured, and names the repo (D-1064-1) |
 | `pipeline` | `"default"` | The pipeline the repo's tickets run, one name or one per kind: `"fiber"` or `{ task = "fiber", bug = "default" }` (pipeline.md section 1). A pipeline's `job` node may run for some tickets only with `when`: `"bug"`, `"diagnose_first"` or `{ label = "<label>" }`, a ticket carrying the label (t-1150); config load refuses an empty label. Fiber's plan step, `plan` and `plan_verify` gated on `when = { label = "needs-plan" }`, is the worked example in pipeline.md section 1 |

@@ -213,6 +213,13 @@ pub(super) fn ticket_command(
                 let names: Vec<&str> = config.repos.keys().map(String::as_str).collect();
                 return Err(CliError::NewTicketRepo(new.repo.clone(), names.join(", ")));
             }
+            if config
+                .repos
+                .get(&new.repo)
+                .is_some_and(|repo| repo.access_only)
+            {
+                return Err(CliError::Usage(format!("{} is access_only", new.repo)));
+            }
             // The host mark's refusals read the workers yardd hears
             // (identities.md section 3): yardd files it and sets the mark.
             if new.host.is_some() {

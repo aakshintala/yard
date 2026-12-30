@@ -201,6 +201,15 @@ impl Server {
             Command::Ticket {
                 command: TicketCommand::New(new),
             } => {
+                if self
+                    .config
+                    .get()
+                    .repos
+                    .get(&new.repo)
+                    .is_some_and(|repo| repo.access_only)
+                {
+                    return Err(CliError::Usage(format!("{} is access_only", new.repo)));
+                }
                 let made = match &new.host {
                     None => execute_store_on(
                         command,

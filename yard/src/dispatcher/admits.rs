@@ -684,7 +684,13 @@ fn refused(
 ) -> Option<Refusal> {
     if state.paused {
         Some(Refusal::Paused)
-    } else if let Some(repo) = repo.filter(|repo| state.paused_repos.contains_key(*repo)) {
+    } else if let Some(repo) = repo.filter(|repo| {
+        state.paused_repos.contains_key(*repo)
+            || config
+                .repos
+                .get(*repo)
+                .is_some_and(|settings| settings.access_only)
+    }) {
         Some(Refusal::RepoPaused(repo.to_string()))
     } else if state.running.contains(&id) {
         Some(Refusal::PassRunning(id))

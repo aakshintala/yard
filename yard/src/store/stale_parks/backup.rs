@@ -366,6 +366,15 @@ impl Store {
         key: &str,
         sent: i64,
     ) -> Result<Option<&'static str>, StoreError> {
+        let repo = self.ticket(ticket)?.repo;
+        if self
+            .split_config
+            .as_ref()
+            .and_then(|config| config.repos.get(&repo))
+            .is_some_and(|repo| repo.access_only)
+        {
+            return Ok(Some("The repo is access_only."));
+        }
         if self.ticket(ticket)?.state == TicketState::Closed {
             return Ok(Some("The ticket closed."));
         }
@@ -470,6 +479,15 @@ impl Store {
 
     /// The key and start of `park`'s stretch, when its 24-hour alert is due.
     fn day_due(&self, park: &Park) -> Result<Option<(String, i64)>, StoreError> {
+        let repo = self.ticket(park.ticket)?.repo;
+        if self
+            .split_config
+            .as_ref()
+            .and_then(|config| config.repos.get(&repo))
+            .is_some_and(|repo| repo.access_only)
+        {
+            return Ok(None);
+        }
         if park.taker == OWNER {
             return Ok(None);
         }

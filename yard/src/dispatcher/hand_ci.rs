@@ -31,7 +31,8 @@ impl Dispatcher {
             .repos
             .iter()
             .filter(|(repo, settings)| {
-                settings.ci_verdict.is_some()
+                !settings.access_only
+                    && settings.ci_verdict.is_some()
                     && self
                         .hand_reads
                         .get(*repo)

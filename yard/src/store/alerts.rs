@@ -164,6 +164,17 @@ impl Store {
     /// what the card is about or cannot be reached. Nothing when an alert
     /// for the same cause is open. Returns the post written.
     pub(crate) fn raise_alert(&self, raise: Raise) -> Result<Option<Post>, StoreError> {
+        if let Some(ticket) = raise.ticket {
+            let repo = self.ticket(ticket)?.repo;
+            if self
+                .split_config
+                .as_ref()
+                .and_then(|config| config.repos.get(&repo))
+                .is_some_and(|repo| repo.access_only)
+            {
+                return Ok(None);
+            }
+        }
         self.joined(|| {
             if raise.kind == AlertKind::ActivationFailed && self.activations_held()? {
                 return Ok(None);
@@ -321,6 +332,50 @@ impl Store {
         }
         self.conn
             .execute("DELETE FROM alert_copies WHERE key = ?1", [key])?;
+        Ok(())
+    }
+
+    /// End repo automation alerts, including cards retained on closed tickets.
+    pub(crate) fn end_repo_alerts(&self, repo: &str, text: &str) -> Result<(), StoreError> {
+        let tickets = self
+            .conn
+            .prepare(
+                "SELECT DISTINCT t.id FROM tickets t
+                 WHERE t.repo = ?1 AND (
+                   EXISTS (SELECT 1 FROM role_alerts a WHERE a.ticket = t.id AND a.ended_at IS NULL)
+                   OR EXISTS (SELECT 1 FROM posts p WHERE p.ticket = t.id AND p.sender = 'yardd'
+                              AND p.kind = 'alert' AND (p.topic IS NULL OR p.topic = p.id)))",
+            )?
+            .query_map([repo], |row| row.get::<_, i64>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        for ticket in tickets {
+            self.end_ticket_alerts(TicketId(ticket), text)?;
+        }
+        Ok(())
+    }
+
+    /// End ticket-bound automation alerts without changing the retained ticket.
+    pub(crate) fn end_ticket_alerts(&self, ticket: TicketId, text: &str) -> Result<(), StoreError> {
+        let keys = self
+            .conn
+            .prepare("SELECT DISTINCT key FROM role_alerts WHERE ticket = ?1 AND ended_at IS NULL")?
+            .query_map([ticket.0], |row| row.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        for key in keys {
+            self.end_alerts(&key, text)?;
+        }
+        self.resolve_second_reviews(ticket, None, text)?;
+        let roots = self
+            .conn
+            .prepare(
+                "SELECT id FROM posts WHERE ticket = ?1 AND sender = 'yardd' AND kind = 'alert'
+             AND (topic IS NULL OR topic = id)",
+            )?
+            .query_map([ticket.0], |row| row.get::<_, i64>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        for root in roots {
+            self.close_if_open(root, text)?;
+        }
         Ok(())
     }
 

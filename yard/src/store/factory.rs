@@ -148,6 +148,14 @@ impl Store {
             Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
         })? {
             let (repo, state) = row?;
+            if self
+                .split_config
+                .as_ref()
+                .and_then(|config| config.repos.get(&repo))
+                .is_some_and(|settings| settings.access_only)
+            {
+                continue;
+            }
             // A red main names its failed checks as its condition's alert
             // does, and so when no ticket waits on it and no condition is open.
             let red = state == "red";

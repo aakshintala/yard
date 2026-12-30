@@ -28,8 +28,8 @@ pub(super) const RED: [&str; 3] = ["failure", "timed_out", "startup_failure"];
 /// and the jobs of each completed run attempt it has read.
 #[derive(Default)]
 pub(crate) struct Reads {
-    last: HashMap<String, Duration>,
-    jobs: HashMap<(String, i64, u32), Vec<RunJob>>,
+    pub(super) last: HashMap<String, Duration>,
+    pub(super) jobs: HashMap<(String, i64, u32), Vec<RunJob>>,
 }
 
 /// The run that decides, and whether it is red.
@@ -140,7 +140,7 @@ impl Dispatcher {
     pub(super) fn start_releases(&self) {
         let mut state = self.shared.lock();
         for (repo, settings) in &self.config.repos {
-            if settings.release_hold.is_some() {
+            if !settings.access_only && settings.release_hold.is_some() {
                 state.release.entry(repo.clone()).or_insert(Release::Unread);
             }
         }

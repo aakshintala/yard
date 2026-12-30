@@ -238,6 +238,9 @@ pub struct State {
     /// pause for one repo"). Independent of `paused`: each is lifted alone.
     #[serde(skip)]
     pub(crate) paused_repos: BTreeMap<String, crate::store::Pause>,
+    /// Repos configured for role access without factory work.
+    #[serde(skip)]
+    pub(crate) access_only_repos: BTreeSet<String>,
     /// Repos whose main is red: nothing new launches there and merges wait.
     pub red: BTreeSet<String>,
     /// What the release run of each repo with a `release_hold` reads
@@ -369,7 +372,7 @@ impl State {
     /// Whether launching is paused for `repo`'s tickets: the global pause,
     /// or the repo's own.
     pub(crate) fn launch_paused(&self, repo: &str) -> bool {
-        self.paused || self.paused_repos.contains_key(repo)
+        self.paused || self.paused_repos.contains_key(repo) || self.access_only_repos.contains(repo)
     }
 
     /// The repos paused on their own as `yard status` and `/api/system`

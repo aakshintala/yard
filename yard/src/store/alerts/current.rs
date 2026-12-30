@@ -117,6 +117,15 @@ impl Store {
         let Some((ticket, reason)) = event else {
             return Ok(false);
         };
+        let ticket_repo = self.ticket(ticket)?.repo;
+        if self
+            .split_config
+            .as_ref()
+            .and_then(|config| config.repos.get(&ticket_repo))
+            .is_some_and(|repo| repo.access_only)
+        {
+            return Ok(false);
+        }
         if !self.park_still_parked(ticket, seq)? {
             return Ok(false);
         }
@@ -205,6 +214,18 @@ impl Store {
         let root = self.post(post.topic.unwrap_or(post.id))?;
         if !matches!(root.kind, PostKind::Alert | PostKind::Park) {
             return Ok(true);
+        }
+        if let Some(ticket) = root.ticket {
+            let repo = self.ticket(ticket)?.repo;
+            if self
+                .split_config
+                .as_ref()
+                .and_then(|config| config.repos.get(&repo))
+                .is_some_and(|repo| repo.access_only)
+            {
+                self.close_if_open(root.id, "The repo is access_only.")?;
+                return Ok(false);
+            }
         }
         match self.refuse_settled(root.id) {
             Ok(()) => {}
