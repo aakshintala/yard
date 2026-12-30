@@ -382,8 +382,8 @@ impl Channel {
 /// one, but for a role's page opened over its sheet on a narrow window ([`open_over`]).
 fn find(st: &mut State) -> Option<&mut Channel> {
     let mut open = st.nav.entries().iter().rev().copied();
-    let last = open.find(|id| matches!(st.screen(*id), Screen::Channel(_)))?;
-    st.screens.iter_mut().find_map(|(id, s)| match s {
+    let last = open.find(|id| matches!(st.conversation_at(*id), Screen::Channel(_)))?;
+    st.conversation_screens_mut().find_map(|(id, s)| match s {
         Screen::Channel(c) if *id == last => Some(c),
         _ => None,
     })
@@ -401,7 +401,7 @@ pub(in crate::ui) fn toggle_tick(st: &mut State, post: u64) {
 /// Shows a channel's new settings on its page, if it is open: the name at the top and the box,
 /// and what the box's panels and More read from the nav.
 pub(super) fn edited(st: &mut State, slug: &str, change: &Change) {
-    for (_, s) in &mut st.screens {
+    for (_, s) in st.conversation_screens_mut() {
         let Screen::Channel(c) = s else { continue };
         let Place::Channel(topics::Channel::Work(of), name) = &mut c.place else {
             continue;
@@ -531,7 +531,7 @@ pub(super) fn open_over(st: &mut State, place: Place) {
 }
 
 /// The page of `place`, with the draft and files it was left with.
-fn build(st: &mut State, place: Place, bare: bool) -> Channel {
+pub(in crate::ui) fn build(st: &mut State, place: Place, bare: bool) -> Channel {
     let nav = home::nav(st).cloned();
     let saved = crate::prefs::get::<Saved>(&st.prefs, &place.key());
     let mut c = Channel::new(place, nav, saved);
@@ -768,7 +768,7 @@ fn landed(
     let now = st.clock;
     let Some(c) = find(st).filter(|c| c.place.key() == asked.key()) else {
         // A page under another one takes no answer: it reads again once it is on top.
-        for (_, s) in &mut st.screens {
+        for (_, s) in st.conversation_screens_mut() {
             if let Screen::Channel(c) = s
                 && c.place.key() == asked.key()
             {
@@ -988,6 +988,10 @@ fn landed(
     if before.is_none() {
         direct::settled(st);
     }
+}
+
+pub(in crate::ui) fn refresh_host(st: &mut State) {
+    load(st, None);
 }
 
 fn reload(st: &mut State) {

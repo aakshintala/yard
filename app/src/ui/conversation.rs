@@ -3,6 +3,10 @@
 //! callers mount the whole conversation rather than rebuilding its rows or send controls.
 //! The author layout and field/box primitives also serve the existing ticket comments.
 
+mod host;
+#[cfg(test)]
+mod tests;
+
 use super::model_pick;
 use rune::{Align, El, TextEdit, col, el, row, text};
 use rune_kit::{Kit, TextArea};
