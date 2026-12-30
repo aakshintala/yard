@@ -33,6 +33,7 @@ fn a_real_role_runner_recovers_sessions_helpers_and_empty_ended_logs_after_an_ou
         store: home.join("no-store"),
         app_keys: vec![],
         worker_tokens: vec![],
+        target: None,
     });
     let keys = [
         "t-0-activation-1000-1",

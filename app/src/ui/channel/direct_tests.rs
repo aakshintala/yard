@@ -1359,7 +1359,11 @@ fn on_the_iphone_a_short_quick_flick_replies() {
         let mut rt = opened(&fake, PHONE);
         assert_eq!(swipe(&mut rt, 4, (10.0, 30.0), 0.01), (0, 0, false));
         let result = swipe(&mut rt, moves, step, dt);
-        assert_eq!(result, (0, 0, false), "coasting gesture: {moves} steps of {step:?}");
+        assert_eq!(
+            result,
+            (0, 0, false),
+            "coasting gesture: {moves} steps of {step:?}"
+        );
     }
 }
 
