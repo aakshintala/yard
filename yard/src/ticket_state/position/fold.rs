@@ -355,7 +355,7 @@ impl EventState {
                 if crate::ticket_state::values::is_wip(name)
                     || matches!(
                         name.as_str(),
-                        "check_machine.reserved" | "check_machine.usage"
+                        "check_machine.reserved" | "check_machine.started" | "check_machine.usage"
                     )
                     || name == crate::ticket_state::values::BUILD_CLEARED
                     || name == crate::ticket_state::values::LANE_OVER_CAP
@@ -412,7 +412,7 @@ impl EventState {
                 if crate::ticket_state::values::is_wip(name)
                     || matches!(
                         name.as_str(),
-                        "check_machine.reserved" | "check_machine.usage"
+                        "check_machine.reserved" | "check_machine.started" | "check_machine.usage"
                     )
                     || name == crate::ticket_state::values::BUILD_CLEARED
                     || name == crate::ticket_state::values::LANE_OVER_CAP

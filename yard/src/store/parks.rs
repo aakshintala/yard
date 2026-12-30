@@ -188,6 +188,7 @@ pub fn is_annotation(name: &str) -> bool {
         WIP_FAILED,
         PARKED_SAVE_FAILED,
         super::CHECK_MACHINE_RESERVED,
+        super::CHECK_MACHINE_STARTED,
         super::CHECK_MACHINE_USAGE,
         BUILD_CLEARED,
         super::REVIEW_RECEIPT,

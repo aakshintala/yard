@@ -139,6 +139,10 @@ pub fn run_pass_reaching(
             .contains_key(&repo)
             .then(|| repo.clone())
     };
+    let rental = check_machines::rental_of(config);
+    let remote = rental
+        .as_ref()
+        .and_then(|rental| check_machines::Remote::of(config, &repo, rental, ports.git));
     let jobs = Gated {
         jobs: ports.jobs,
         slots: &slots,
@@ -155,6 +159,7 @@ pub fn run_pass_reaching(
         spend_factor: config.limits.spend_factor,
         paused: &paused,
         host_check: None,
+        remote: remote.as_ref(),
     };
     let others = hosts.map(|ports_of| Others {
         store: ports.store,
@@ -259,6 +264,7 @@ impl crate::conductor::OtherHosts for Others<'_> {
             spend_factor: self.config.limits.spend_factor,
             paused: self.paused,
             host_check: Some((check, host)),
+            remote: None,
         };
         run(&*git, &gated);
         Ok(())
@@ -423,6 +429,19 @@ pub fn reserve_unfinished(
         if job.to_review_worker {
             continue;
         }
+        // One on a check machine holds no slot here, and the ticket's pass
+        // goes on with it. A stopped ticket has no pass: the sweep of failed
+        // stops ends its run.
+        if store.check_machine_run(&job.key)?.is_some() {
+            if dispatcher::stopped(&store.events(job.ticket)?).is_some() {
+                let error = PortError::Failed {
+                    port: "check machine",
+                    message: "its ticket stopped while its check ran on a machine".into(),
+                };
+                shared.stop_failed(job.key, job.ticket, host, &error, store.now());
+            }
+            continue;
+        }
         let ended = if dispatcher::stopped(&store.events(job.ticket)?).is_some() {
             STOPPED
         } else if lost(&job.key)
@@ -548,6 +567,9 @@ fn end_lost_jobs(
             continue;
         }
         if job.handle.is_none() && store.is_claimed(job.ticket)? {
+            continue;
+        }
+        if store.check_machine_run(&job.key)?.is_some() {
             continue;
         }
         shared.slots(host).free_key(&job.key);
@@ -892,6 +914,10 @@ pub(super) fn stop_listed(
             continue;
         }
         seen.push(job.key.clone());
+        // `Lanes::stop_jobs` ends these with the rental.
+        if store.check_machine_run(&job.key)?.is_some() {
+            continue;
+        }
         match slots
             .stop(jobs, &job.key)
             .and_then(|()| spent_by(jobs, &job))

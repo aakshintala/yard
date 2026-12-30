@@ -3738,3 +3738,39 @@ fn start_hold_until_a_ticket_closes_names_the_block_command() {
     let text = error.to_string();
     assert!(text.contains("yard ticket block t-1 --by t-2"), "{text}");
 }
+
+/// A check run on a rented machine must say so and what it cost, or the owner
+/// cannot tell what the machines are worth.
+#[test]
+fn ticket_show_says_which_machine_ran_a_check_and_its_cost() {
+    let world = World::new("show-check-machine");
+    world.new_ticket("Typo", &["--by", "surveyor"]);
+    let head = "0123456789abcdef";
+    let reserved = |key: &str| {
+        let payload = serde_json::json!({
+            "key": key, "machine": "yard-check-1", "head": head, "base": "b",
+            "max_seconds": 5400, "hourly_dollars": 0.036, "dollars": 0.054,
+        });
+        let name = "check_machine.reserved";
+        world
+            .store
+            .append_event(TicketId(1), name, &payload)
+            .unwrap();
+    };
+    reserved("t-1-check-1");
+    let usage = serde_json::json!({
+        "key": "t-1-check-1", "machine": "yard-check-1",
+        "seconds": 900, "dollars": 0.12, "result": "pass",
+    });
+    let name = "check_machine.usage";
+    world.store.append_event(TicketId(1), name, &usage).unwrap();
+    reserved("t-1-check-2");
+    let shown = world.yard(&["ticket", "show", "t-1"]).unwrap().text;
+    assert!(
+        shown.contains(
+            "\ncheck of 012345678 on yard-check-1: pass, 900 s, $0.12\
+             \ncheck of 012345678 on yard-check-1: running"
+        ),
+        "{shown}"
+    );
+}

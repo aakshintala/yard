@@ -2157,6 +2157,11 @@ impl Git for FakeGit {
             .unwrap_or_else(|| format!("tree-{}", commit.0)))
     }
 
+    /// The last commit `save_wip` pushed.
+    fn saved_head(&self, _worktree: &Worktree) -> Result<Option<CommitSha>, PortError> {
+        Ok(self.saved.borrow().last().cloned())
+    }
+
     fn merge_base(
         &self,
         worktree: &Worktree,

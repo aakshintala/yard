@@ -9,6 +9,8 @@ fn run(key: &str, machine: &str) -> CheckMachineReservation {
     CheckMachineReservation {
         key: key.into(),
         machine: machine.into(),
+        head: CommitSha("head".into()),
+        base: CommitSha("base".into()),
         max_seconds: 3600,
         hourly_dollars: 1.0,
     }

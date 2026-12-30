@@ -1,18 +1,26 @@
 //! Durable check-machine spending reservations and usage, in ticket events.
-//! No dispatch: callers reserve before renting and settle only after all setup,
-//! check and idle charges are known. Outstanding reservations never expire.
+//! Callers (`service::check_machines`) reserve before renting and settle only
+//! after all setup, check and idle charges are known. Outstanding reservations
+//! never expire. What a run is doing is read back from these events alone.
 
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 use super::{Store, StoreError};
 use crate::ports::rental::{self, Limits};
-use crate::types::TicketId;
+use crate::types::{CommitSha, TicketId, Timestamp};
+use crate::values::git::Worktree;
 
-/// `{key, machine, max_seconds, hourly_dollars, dollars}`. The key is a job
-/// key, globally unique. Dollars cover the entire possible rental lifetime,
-/// including setup, idle and the last deadline after a service crash.
+/// `{key, machine, head, base, max_seconds, hourly_dollars, dollars}`. The key
+/// is a job key, globally unique; `machine` is the machine's label; `head` and
+/// `base` are the commits checked and used as `origin/main`. Dollars cover the
+/// entire possible rental lifetime, including setup, idle and the last deadline
+/// after a service crash.
 pub const CHECK_MACHINE_RESERVED: &str = "check_machine.reserved";
+/// `{key, machine_id, process}`. Written with a null process just before the
+/// detached command is started and again with its process id after, so a crash
+/// between the two is an unknown start and is never repeated.
+pub const CHECK_MACHINE_STARTED: &str = "check_machine.started";
 /// `{key, machine, seconds, dollars, result}`. Seconds and dollars include
 /// setup and idle time caused by the run. A missing bill leaves the reservation
 /// open; it must not be settled as zero. This event is not a check receipt.
@@ -22,6 +30,8 @@ pub const CHECK_MACHINE_USAGE: &str = "check_machine.usage";
 pub struct CheckMachineReservation {
     pub key: String,
     pub machine: String,
+    pub head: CommitSha,
+    pub base: CommitSha,
     pub max_seconds: u64,
     pub hourly_dollars: f64,
 }
@@ -43,6 +53,35 @@ pub struct CheckMachineUsage {
     pub dollars: f64,
     pub result: CheckMachineResult,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CheckMachineStart {
+    pub key: String,
+    /// The rental's own id for the machine.
+    pub machine_id: String,
+    pub process: Option<u64>,
+}
+
+/// Everything recorded of one job key's run on a check machine.
+#[derive(Debug, Clone)]
+pub struct CheckMachineRun {
+    pub ticket: TicketId,
+    pub reserved_at: Timestamp,
+    pub reservation: CheckMachineReservation,
+    /// The newest start recorded.
+    pub start: Option<CheckMachineStart>,
+    pub usage: Option<CheckMachineUsage>,
+}
+
+/// The run of no-results that ends at the newest settled check, stopped runs
+/// left out, counted to [`NO_RESULT_LIMIT`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NoResultStreak {
+    pub count: usize,
+    pub newest: Timestamp,
+}
+/// No-results in a row after which nothing is sent for a while.
+pub const NO_RESULT_LIMIT: usize = 3;
 
 // Round charges up and the budget down to millionths of a dollar, rather
 // than letting many floating-point additions round a charge out of the limit.
@@ -99,7 +138,8 @@ impl Store {
         }
         let tx = self.transaction()?;
         let used_key: bool = self.conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM events WHERE name = ?1 AND json_extract(payload, '$.key') = ?2)",
+            "SELECT EXISTS(SELECT 1 FROM events WHERE name IN ('check_machine.reserved', 'check_machine.started', 'check_machine.usage')
+             AND name = ?1 AND json_extract(payload, '$.key') = ?2)",
             params![CHECK_MACHINE_RESERVED, run.key], |r| r.get(0))?;
         if used_key {
             return Ok(false);
@@ -108,10 +148,13 @@ impl Store {
         // ticket's history to calculate a month's spend.
         let mut stmt = self.conn.prepare(
             "SELECT name, payload FROM events e WHERE
-             (name = ?1 AND strftime('%Y-%m', at / 1000, 'unixepoch') =
+             name IN ('check_machine.reserved', 'check_machine.started', 'check_machine.usage') AND
+             ((name = ?1 AND strftime('%Y-%m', at / 1000, 'unixepoch') =
                  strftime('%Y-%m', ?3 / 1000, 'unixepoch')) OR
-             (name = ?2 AND NOT EXISTS (SELECT 1 FROM events u WHERE u.name = ?1
-                 AND json_extract(u.payload, '$.key') = json_extract(e.payload, '$.key')))",
+             (name = ?2 AND NOT EXISTS (SELECT 1 FROM events u WHERE u.name IN
+                 ('check_machine.reserved', 'check_machine.started', 'check_machine.usage')
+                 AND u.name = ?1
+                 AND json_extract(u.payload, '$.key') = json_extract(e.payload, '$.key'))))",
         )?;
         let rows = stmt.query_map(
             params![CHECK_MACHINE_USAGE, CHECK_MACHINE_RESERVED, self.now().0],
@@ -158,8 +201,9 @@ impl Store {
         }
         let tx = self.transaction()?;
         let mut stmt = self.conn.prepare(
-            "SELECT ticket_id, name, payload FROM events WHERE name IN (?1, ?2)
-             AND json_extract(payload, '$.key') = ?3 ORDER BY seq",
+            "SELECT ticket_id, name, payload FROM events WHERE
+             name IN ('check_machine.reserved', 'check_machine.started', 'check_machine.usage')
+             AND name IN (?1, ?2) AND json_extract(payload, '$.key') = ?3 ORDER BY seq",
         )?;
         let rows = stmt.query_map(
             params![CHECK_MACHINE_RESERVED, CHECK_MACHINE_USAGE, usage.key],
@@ -201,6 +245,145 @@ impl Store {
         tx.commit()?;
         Ok(())
     }
+
+    /// Record that `start`'s command is about to be started, or has been.
+    /// Refused once the run is settled.
+    pub fn start_check_machine(&self, start: &CheckMachineStart) -> Result<(), StoreError> {
+        let tx = self.transaction()?;
+        let run = self.check_machine_run(&start.key)?;
+        let Some(run) = run.filter(|run| run.usage.is_none()) else {
+            return Err(refused(
+                key_ticket(&start.key).unwrap_or(TicketId(0)),
+                "check-machine run is not open",
+            ));
+        };
+        self.append_event(
+            run.ticket,
+            CHECK_MACHINE_STARTED,
+            &serde_json::to_value(start)?,
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// The run a job key has on a check machine, open or settled. `None` for
+    /// a job that never left the lanes' own hosts.
+    pub fn check_machine_run(&self, key: &str) -> Result<Option<CheckMachineRun>, StoreError> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT ticket_id, at, name, payload FROM events WHERE
+             name IN ('check_machine.reserved', 'check_machine.started', 'check_machine.usage')
+             AND json_extract(payload, '$.key') = ?1
+             AND (?2 IS NULL OR ticket_id = ?2) ORDER BY seq",
+        )?;
+        let rows = stmt.query_map(params![key, key_ticket(key).map(|t| t.0)], |r| {
+            Ok((
+                TicketId(r.get(0)?),
+                Timestamp(r.get(1)?),
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+            ))
+        })?;
+        let mut run: Option<CheckMachineRun> = None;
+        for row in rows {
+            let (ticket, reserved_at, name, text) = row?;
+            match (name.as_str(), &mut run) {
+                (CHECK_MACHINE_RESERVED, _) => {
+                    run = Some(CheckMachineRun {
+                        ticket,
+                        reserved_at,
+                        reservation: serde_json::from_str(&text)?,
+                        start: None,
+                        usage: None,
+                    });
+                }
+                (CHECK_MACHINE_STARTED, Some(run)) => run.start = serde_json::from_str(&text)?,
+                (CHECK_MACHINE_USAGE, Some(run)) => run.usage = serde_json::from_str(&text)?,
+                _ => {}
+            }
+        }
+        Ok(run)
+    }
+
+    /// Whether `head` was ever sent to a check machine for `ticket`: one head
+    /// is sent once.
+    pub fn check_machine_head_sent(
+        &self,
+        ticket: TicketId,
+        head: &CommitSha,
+    ) -> Result<bool, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM events WHERE ticket_id = ?1 AND name = ?2
+             AND json_extract(payload, '$.head') = ?3)",
+            params![ticket.0, CHECK_MACHINE_RESERVED, head.0],
+            |r| r.get(0),
+        )?)
+    }
+
+    /// The worktree and branch the ticket's newest claim or move recorded,
+    /// without folding its history.
+    pub fn recorded_worktree(&self, ticket: TicketId) -> Result<Option<Worktree>, StoreError> {
+        let found: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT json_extract(payload, '$.worktree') FROM events WHERE ticket_id = ?1
+                 AND json_extract(payload, '$.worktree.branch') IS NOT NULL
+                 ORDER BY seq DESC LIMIT 1",
+                [ticket.0],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(found.map(|text| serde_json::from_str(&text)).transpose()?)
+    }
+
+    /// The no-results at the end of the settled runs of every ticket.
+    pub fn check_machine_no_results(&self) -> Result<Option<NoResultStreak>, StoreError> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT at, json_extract(payload, '$.result') FROM events WHERE
+             name IN ('check_machine.reserved', 'check_machine.started', 'check_machine.usage')
+             AND name = ?1 AND json_extract(payload, '$.result') <> 'stopped'
+             ORDER BY seq DESC LIMIT ?2",
+        )?;
+        let rows = stmt
+            .query_map(
+                params![CHECK_MACHINE_USAGE, NO_RESULT_LIMIT as i64 + 1],
+                |r| Ok((Timestamp(r.get(0)?), r.get::<_, String>(1)?)),
+            )?
+            .collect::<Result<Vec<_>, _>>()?;
+        let count = rows.iter().take_while(|(_, r)| r == "no_result").count();
+        Ok(rows
+            .first()
+            .filter(|_| count > 0)
+            .map(|(newest, _)| NoResultStreak {
+                count,
+                newest: *newest,
+            }))
+    }
+
+    /// Whether any run is reserved on the machine labelled `label` and not
+    /// settled.
+    pub fn check_machine_busy(&self, label: &str) -> Result<bool, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT 1 FROM events e WHERE
+             name IN ('check_machine.reserved', 'check_machine.started', 'check_machine.usage')
+             AND name = ?1 AND json_extract(payload, '$.machine') = ?3
+             AND NOT EXISTS (SELECT 1 FROM events u WHERE u.name IN
+                 ('check_machine.reserved', 'check_machine.started', 'check_machine.usage')
+                 AND u.name = ?2
+                 AND json_extract(u.payload, '$.key') = json_extract(e.payload, '$.key'))
+             LIMIT 1",
+                params![CHECK_MACHINE_RESERVED, CHECK_MACHINE_USAGE, label],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some())
+    }
+}
+
+/// The ticket a job key names, so its run is looked up by ticket.
+fn key_ticket(key: &str) -> Option<TicketId> {
+    crate::values::job_key::key_ticket(key)?.parse().ok()
 }
 
 #[cfg(test)]

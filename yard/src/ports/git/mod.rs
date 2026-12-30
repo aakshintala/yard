@@ -271,6 +271,13 @@ pub trait Git {
         commit: &CommitSha,
     ) -> Result<Option<CommitSha>, PortError>;
 
+    /// The commit the branch's wip ref holds on the remote now, asked of the
+    /// remote itself. `None` when it holds none, or where this cannot be
+    /// asked. No fetch.
+    fn saved_head(&self, _worktree: &Worktree) -> Result<Option<CommitSha>, PortError> {
+        Ok(None)
+    }
+
     /// The parents of `commit`, first parent first.
     fn parents(&self, worktree: &Worktree, commit: &CommitSha)
     -> Result<Vec<CommitSha>, PortError>;
