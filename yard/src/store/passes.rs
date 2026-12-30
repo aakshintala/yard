@@ -1,9 +1,10 @@
 //! A role's pass on a post it was woken on (roles.md section 3, "How an
 //! activation ends"; D-1142-1): `yard topic pass <post> --why <line>`
 //! records on the caller's activation that it read the post and has
-//! nothing to add: an alias of `yard activation end --settled`, the same
-//! declaration with the post it was made on. The pass is a column of the
-//! activation, never a row on the topic.
+//! nothing to add. On a post or topic it declares the activation settled;
+//! in a shared sweep it handles one role-post member without ending the run.
+//! The sweep member stores the pass reason for its recipient; a post or topic
+//! pass is a column of the activation, never a row on the topic.
 //!
 //! Holds: the pass and its refusals.
 //!
@@ -13,7 +14,7 @@ use serde::Serialize;
 
 use super::lessons::SubjectKind;
 use super::posts::OWNER;
-use super::{ActivationState, Store, StoreError};
+use super::{ActivationState, PostKind, Store, StoreError, SweepItem, Wake};
 
 /// The longest `--why` taken, in bytes after trimming.
 pub(crate) const PASS_WHY_MAX_BYTES: usize = 200;
@@ -53,6 +54,38 @@ impl Store {
             return refuse(format!("activation A-{id} is not running"));
         }
         let subject = row.subject()?;
+        if subject.kind == SubjectKind::Due && subject.wake == Some(Wake::Sweep) {
+            let batch = subject
+                .id
+                .ok_or_else(|| StoreError::Activation("sweep has no batch".into()))?;
+            let member = self
+                .current_sweep_items(batch)?
+                .into_iter()
+                .any(|item| matches!(item, SweepItem::Post(p) if p == post));
+            if !member {
+                return refuse(format!(
+                    "P-{post} is not an open role post in this sweep; alerts, reminders and stopped tickets have their own commands"
+                ));
+            }
+            let passed = self.post(post)?;
+            if passed.sender == OWNER
+                || passed.kind != PostKind::Post
+                || !self.is_role(&passed.sender)
+            {
+                return refuse(format!(
+                    "post {post} is not a role post: owner posts and alerts need their own handling"
+                ));
+            }
+            self.conn.execute("UPDATE role_batch_members SET pass_why = ?3 WHERE batch = ?1 AND kind = 'post' AND item = ?2", rusqlite::params![batch, post, why])?;
+            if let Some(tx) = tx {
+                tx.commit()?;
+            }
+            return Ok(Pass {
+                post,
+                why: why.to_string(),
+                unsubscribe: None,
+            });
+        }
         // The posts that woke it: for a post subject that post; for a topic
         // subject the topic's posts by others since the role last posted
         // there. The pass must be on one of them, and an owner post to the

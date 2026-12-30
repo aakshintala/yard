@@ -349,6 +349,15 @@ pub(crate) fn run(
     }
     File::create(dir.join("stdout"))?;
     File::create(dir.join("stderr"))?;
+    // In the job's own log, so that a variable it lacks is easy to find.
+    let dropped = harness::env::dropped(spec.driver, &spec.env);
+    if !dropped.is_empty() {
+        let note = format!(
+            "yard: environment variables not passed to the harness: {}\n",
+            dropped.join(", ")
+        );
+        supervise::append(&dir.join("stderr"), &note)?;
+    }
     let mut events = OpenOptions::new()
         .append(true)
         .create(true)

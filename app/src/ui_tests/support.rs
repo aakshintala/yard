@@ -1079,3 +1079,15 @@ pub(crate) fn first_difference(kept: &str, now: &str) -> Option<String> {
         }
     }
 }
+
+/// The space from post `id`'s row top to its own writer's name: the padding above its header.
+/// The name is the nearest one at or below the row's top.
+pub(crate) fn header_space(rt: &Runtime<State>, name: &str, id: u64) -> f32 {
+    let row = crate::ui_tests::rect(rt, &format!("post-{id}"));
+    let name_top = crate::ui_tests::on_screen(rt)
+        .into_iter()
+        .filter(|e| !e.exiting && e.text.as_deref() == Some(name) && e.rect[1] >= row[1] - 0.5)
+        .map(|e| e.rect[1])
+        .fold(f32::MAX, f32::min);
+    name_top - row[1]
+}

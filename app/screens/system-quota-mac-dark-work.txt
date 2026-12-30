@@ -65,7 +65,7 @@ system-tab-fuel "" 557 152 55 32 bg=#000000 ink=#e0e0e0 label="Fuel 6"
 system-tab-reports "" 615 152 60 32 bg=#000000 ink=#e0e0e0 label="Reports"
 - "Reports" 625 162 40 12 bg=#000000 ink=#e0e0e0
 system-list "" 300 192 892 600 bg=#000000 ink=#e0e0e0
-system-panel "" 300 192 892 210 bg=#000000 ink=#e0e0e0 label="Work"
+system-panel "" 300 192 892 395 bg=#000000 ink=#e0e0e0 label="Work"
 - "Work" 332 214 35 21 bg=#000000 ink=#e0e0e0
 - "2 running, 0 parked, 0 waiting" 375 218 524 12 bg=#000000 ink=#e0e0e0
 - "Running 2" 920 214 63 20 bg=#202020 ink=#e0e0e0
@@ -81,5 +81,25 @@ system-panel "" 300 192 892 210 bg=#000000 ink=#e0e0e0 label="Work"
 - "0 min" 1131 296 29 12 bg=#000000 ink=#e0e0e0
 - "in review" 386 314 46 12 bg=#000000 ink=#e0e0e0
 - "box" 442 314 19 12 bg=#000000 ink=#e0e0e0
-rounds-fold "" 332 346 828 32 bg=#000000 ink=#e0e0e0 label="Rounds and waits"
-- "Rounds and waits" 332 352 118 21 bg=#000000 ink=#e0e0e0
+- "Phases" 332 346 49 21 bg=#000000 ink=#e0e0e0
+- "0 stopped" 389 351 771 12 bg=#000000 ink=#e0e0e0
+- "Lane or next job" 332 375 99 20 bg=#000000 ink=#e0e0e0
+- "0" 441 375 7 20 bg=#000000 ink=#e0e0e0
+- "0 waiting" 458 375 47 20 bg=#000000 ink=#e0e0e0
+- "Writing and fixing" 332 399 108 20 bg=#000000 ink=#e0e0e0
+- "2" 450 399 7 20 bg=#000000 ink=#e0e0e0
+- "0 waiting" 466 399 47 20 bg=#000000 ink=#e0e0e0
+- "Review" 332 423 44 20 bg=#000000 ink=#e0e0e0
+- "0" 386 423 7 20 bg=#000000 ink=#e0e0e0
+- "0 waiting" 403 423 47 20 bg=#000000 ink=#e0e0e0
+- "Checks" 332 447 46 20 bg=#000000 ink=#e0e0e0
+- "0" 388 447 7 20 bg=#000000 ink=#e0e0e0
+- "0 waiting" 405 447 47 20 bg=#000000 ink=#e0e0e0
+- "GitHub tests" 332 471 76 20 bg=#000000 ink=#e0e0e0
+- "0" 418 471 7 20 bg=#000000 ink=#e0e0e0
+- "0 waiting" 435 471 47 20 bg=#000000 ink=#e0e0e0
+- "Waiting to merge" 332 495 104 20 bg=#000000 ink=#e0e0e0
+- "0" 446 495 7 20 bg=#000000 ink=#e0e0e0
+- "0 waiting" 463 495 47 20 bg=#000000 ink=#e0e0e0
+rounds-fold "" 332 531 828 32 bg=#000000 ink=#e0e0e0 label="Rounds and waits"
+- "Rounds and waits" 332 537 118 21 bg=#000000 ink=#e0e0e0

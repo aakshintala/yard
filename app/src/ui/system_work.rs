@@ -219,3 +219,55 @@ pub(super) fn work(
         k,
     )
 }
+
+/// Phases, under Work: how many started tickets of every repo are in each, and how long the
+/// waiting ones have waited. `None` from a server that does not count them.
+pub(super) fn phases(sys: &client::System, down: Option<i64>, k: &Kit) -> Option<El> {
+    if sys.phases.is_empty() {
+        return None;
+    }
+    let mut body = col().w_full().gap(4.0);
+    for p in &sys.phases {
+        let name = match p.phase.as_str() {
+            "lane" => "Lane or next job",
+            "writing" => "Writing and fixing",
+            "review" => "Review",
+            "checks" => "Checks",
+            "github" => "GitHub tests",
+            "merge" => "Waiting to merge",
+            other => other,
+        };
+        let mut line = row()
+            .key(format!("phase-{}", p.phase))
+            .w_full()
+            .gap(10.0)
+            .flex_wrap()
+            .child(text(name.to_owned()).font(k.ty.ui).color(k.c.text_base))
+            .child(
+                text(p.tickets.to_string())
+                    .font(k.ty.small_medium)
+                    .color(k.c.text_base),
+            );
+        let mut waiting = format!("{} waiting", p.waiting);
+        if let (Some(median), Some(longest)) = (p.median_ms, p.longest_ms) {
+            waiting += &format!(", median {}, longest {}", span(median), span(longest));
+        }
+        line = line.child(text(waiting).font(k.ty.small).color(k.c.text_muted).wrap());
+        body = body.child(line);
+    }
+    let out = section(
+        "system-phases",
+        "Phases",
+        format!("{} stopped", sys.stopped),
+        None,
+        None,
+        body,
+        k,
+    );
+    // The Work header above already says when a kept read is from: this only dims with it.
+    Some(if down.is_some() {
+        out.opacity(0.55)
+    } else {
+        out
+    })
+}

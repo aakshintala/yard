@@ -19,6 +19,7 @@ mod console;
 pub(crate) mod diff;
 pub(crate) mod glob;
 mod host_checks;
+mod host_names;
 mod hosts;
 pub(crate) mod limits;
 pub(crate) mod live;
@@ -36,6 +37,9 @@ pub(crate) mod sweep;
 pub use console::*;
 pub use glob::Glob;
 pub use host_checks::HostCheck;
+#[cfg(test)]
+pub(crate) use host_names::name_for_test;
+pub(crate) use host_names::{publish as publish_host_names, shown_condition, shown_host};
 pub use hosts::*;
 pub use limits::{DEFAULT_STUCK_MINUTES, Limits};
 pub use live::Live;

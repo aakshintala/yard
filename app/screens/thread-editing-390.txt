@@ -5,20 +5,20 @@ thread-heading "Thread" 68 14 48 21 bg=#e0e0e0 ink=#202020
 thread-place "Design" 124 14 43 20 bg=#e0e0e0 ink=#606060 label="Design"
 thread-more "" 330 2 44 44 bg=#e0e0e0 ink=#202020 label="Thread actions"
 thread-posts "" 0 48 390 598 bg=#e0e0e0 ink=#202020
-thread-top "" 16 373 358 16 bg=#e0e0e0 ink=#e0e0e0
-- "Wed 2 Dec 2026" 151 401 88 12 bg=#e0e0e0 ink=#606060
-- "Reply" 39 440 29 12 bg=#e0e0e0 ink=#202020
-mark-owner "" 16 429 28 28 bg=#e0e0e0 ink=#202020
-- "Y" 26 437 8 12 bg=#e0e0e0 ink=#202020
-- "You" 54 429 24 20 bg=#e0e0e0 ink=#202020
-- "11:10" 84 433 24 12 bg=#e0e0e0 ink=#808080
-- "The first wording\u{a0}\u{e000}" 54 451 320 22 bg=#e0e0e0 ink=#202020
-tick-10 "" 171 459 8 8 bg=#e0e0e0 ink=#606060 label="Sent"
-- "Reply" 39 496 29 12 bg=#e0e0e0 ink=#202020
-- "Design" 54 485 43 20 bg=#e0e0e0 ink=#202020
-- "11:11" 103 489 21 12 bg=#e0e0e0 ink=#808080
-- "A role's answer" 54 507 320 22 bg=#e0e0e0 ink=#202020
-- "Reply" 39 577 29 12 bg=#e0e0e0 ink=#202020
+thread-top "" 16 361 358 16 bg=#e0e0e0 ink=#e0e0e0
+- "Wed 2 Dec 2026" 151 389 88 12 bg=#e0e0e0 ink=#606060
+- "Reply" 39 428 29 12 bg=#e0e0e0 ink=#202020
+mark-owner "" 16 417 28 28 bg=#e0e0e0 ink=#202020
+- "Y" 26 425 8 12 bg=#e0e0e0 ink=#202020
+- "You" 54 417 24 20 bg=#e0e0e0 ink=#202020
+- "11:10" 84 421 24 12 bg=#e0e0e0 ink=#808080
+- "The first wording\u{a0}\u{e000}" 54 439 320 22 bg=#e0e0e0 ink=#202020
+tick-10 "" 171 447 8 8 bg=#e0e0e0 ink=#606060 label="Sent"
+- "Reply" 39 487 29 12 bg=#e0e0e0 ink=#202020
+- "Design" 54 479 43 20 bg=#e0e0e0 ink=#202020
+- "11:11" 103 483 21 12 bg=#e0e0e0 ink=#808080
+- "A role's answer" 54 501 320 22 bg=#e0e0e0 ink=#202020
+- "Reply" 39 574 29 12 bg=#e0e0e0 ink=#202020
 mark-owner "" 16 542 28 28 bg=#e0e0e0 ink=#202020
 - "Y" 26 550 8 12 bg=#e0e0e0 ink=#202020
 - "You" 54 542 24 20 bg=#e0e0e0 ink=#202020
