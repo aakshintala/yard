@@ -164,7 +164,6 @@ impl Dispatcher {
     /// stays for a later tick, and a parked ticket is open, so its
     /// directories stay.
     pub(super) fn keep_session_log(&self) {
-        self.keep_role_logs();
         let state = &self.config.jobs.state;
         if let Ok(dirs) = std::fs::read_dir(state) {
             for dir in dirs.flatten() {
@@ -196,6 +195,8 @@ impl Dispatcher {
                 }
             }
         }
+        // Evaluate missing logs only after local jobs have their completion receipts.
+        self.keep_role_logs();
         if let Err(error) = self
             .store
             .prune_session_log(self.config.session_log.keep_days)

@@ -291,6 +291,34 @@ fn ending_during_a_read_then_restarting_keeps_the_tail_without_duplicates() {
 }
 
 #[test]
+fn startup_completes_local_role_logs_before_checking_alerts() {
+    let (config, _dir) = config("local-role-log-first-sweep");
+    let key = "t-0-activation-1000-1";
+    let local = config.jobs.state.join(key);
+    std::fs::create_dir_all(&local).unwrap();
+    std::fs::write(local.join("exit"), "ended").unwrap();
+    std::fs::write(
+        local.join("events.jsonl"),
+        "{\"kind\":\"said\",\"at\":1000,\"text\":\"local work\"}\n",
+    )
+    .unwrap();
+    let clock = Arc::new(FakeClock::new(Timestamp(2_000_000)));
+    let store = Store::open(&config.database, clock.clone()).unwrap();
+    let id =
+        crate::store::testing::ended_activation(&store, "switchyard", (1000, 2000), [None; 5], "h");
+    crate::store::testing::execute(
+        &store,
+        "UPDATE activations SET key = ?1 WHERE id = ?2",
+        rusqlite::params![key, id],
+    );
+    let dispatcher =
+        Dispatcher::new(config, clock, Arc::new(Failing), Arc::new(Shared::new(1))).unwrap();
+    dispatcher.keep_session_log();
+    assert!(store.session_log_whole(key).unwrap());
+    assert!(store.open_conditions().unwrap().is_empty());
+}
+
+#[test]
 fn startup_waits_for_the_first_sweep_before_alerting() {
     use std::io::{BufRead, BufReader, Write};
     use std::os::unix::net::UnixListener;
