@@ -178,6 +178,18 @@ fn needs(fake: &Arc<Fake>, size: (f32, f32)) -> Runtime<State> {
     opened(fake, size)
 }
 
+/// The Inbox's read holding each thread of `needs_you` as `needs[]`, as yardd gives it: with the
+/// newest post's writer, which `GET /api/needs-you` does not name.
+fn inbox_holds(fake: &Fake, needs_you: &Value) {
+    let mut inbox: Value = serde_json::from_str(crate::fixtures::inbox::INBOX).unwrap();
+    let mut threads = needs_you["topics"].clone();
+    for t in threads.as_array_mut().unwrap() {
+        t["last_from"] = t["asked_by"].clone();
+    }
+    inbox["needs"] = threads;
+    fake.serve("/api/inbox", inbox.to_string());
+}
+
 /// `needs` over the list the fake already serves.
 fn opened(fake: &Arc<Fake>, size: (f32, f32)) -> Runtime<State> {
     fake.set_token(KEPT, Some("tok".into()));
@@ -755,6 +767,7 @@ fn select_dismisses_the_chosen_rows_in_one_write() {
     let tall = (WIDE.0, 1100.0);
     for (size, name) in [(PHONE, "needs-select"), (tall, "needs-select-mac")] {
         let fake = Arc::new(Fake::console());
+        inbox_holds(&fake, &three());
         let mut rt = needs(&fake, size);
         click(&mut rt, "needs-select");
         // A question has a circle as an alert does; only a park is inert.
@@ -1129,10 +1142,11 @@ fn a_standing_topic_in_needs_you_reads_direct_and_the_role_never_the_root_post()
     let mut needs_you = three();
     needs_you["topics"].as_array_mut().unwrap().push(serde_json::json!({
         "id": 77, "kind": "question", "title": "design", "label": "Which row first?", "asked_by": "design",
-        "last_at": 1796219000000i64, "work": null, "last_id": 86,
+        "last_at": 1796219000000i64, "work": null, "last_id": 86, "last": "Which row first?",
         "direct_role": "design", "direct_thread": null}));
     let mut rt = needs(&fake, PHONE);
     fake.serve("/api/needs-you", needs_you.to_string());
+    inbox_holds(&fake, &needs_you);
     reread_home(&mut rt);
     let shown = texts(&rt);
     assert!(shown.contains(&"Design".to_owned()), "{shown:?}");
@@ -1170,6 +1184,7 @@ fn unread_and_needs_you_rows_read_with_the_display_name() {
         nav["roles"][role]["name"] = json!(name);
     }
     fake.serve("/api/nav", nav.to_string());
+    inbox_holds(&fake, &three());
     let mut rt = needs(&fake, PHONE);
     rt.frame(1.0 / 60.0);
     let mut seen = texts(&rt);

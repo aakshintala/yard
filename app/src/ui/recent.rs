@@ -1365,6 +1365,28 @@ mod tests {
     }
 
     #[test]
+    fn a_needs_you_row_without_the_inbox_read_names_no_writer_and_is_not_muted() {
+        let fake = Arc::new(Fake::console());
+        fake.fail_reads("/api/inbox", Some(500));
+        let mut rt = open_page(&fake, PHONE, rune::ColorScheme::Light);
+        click(&mut rt, "recent-filter-needs");
+        let elements = rt.elements();
+        // Thread 2 of the fixture was asked by switchyard, who may not have written last.
+        assert!(!elements.iter().any(|e| e.path.contains("unread-2/")
+            && e.text.as_deref().is_some_and(|t| t.contains("Switchyard"))));
+        let colour = |found: &dyn Fn(&str, Option<&str>) -> bool| {
+            elements
+                .iter()
+                .find(|e| found(&e.path, e.text.as_deref()))
+                .and_then(|e| e.text_color)
+                .unwrap()
+                .hex()
+        };
+        let preview = colour(&|path, _| path.ends_with("unread-latest-2"));
+        assert_eq!(preview, colour(&|_, text| text == Some("Recent")));
+    }
+
+    #[test]
     fn a_long_name_and_place_with_the_tag_keep_the_time_whole() {
         const AT: i64 = 1_700_000_000_000;
         let fake = Arc::new(Fake::console());

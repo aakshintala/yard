@@ -70,19 +70,20 @@ pub(crate) struct Owed {
 }
 
 impl Owed {
-    /// This thread as Recent's row draws it, for when the Inbox's read does not hold it.
+    /// This thread as Recent's row draws it, for when the Inbox's read does not hold it. This
+    /// read says neither who wrote the newest post nor whether it is unread: the writer is left
+    /// empty (unknown), and the row claims no unread dot.
     pub(crate) fn thread(&self) -> super::inbox::Unread {
         super::inbox::Unread {
             id: self.id,
             title: self.title.clone(),
             mark: 0,
-            read: !self.unread,
+            read: true,
             place: self.place.clone(),
             root_text: String::new(),
             last_at: self.last_at,
             last: super::inbox::Last {
-                // The asker stands in: this read names no sender of the newest post.
-                by: self.asked_by.clone(),
+                by: String::new(),
                 line: self.last.clone(),
             },
             last_id: self.last_id,

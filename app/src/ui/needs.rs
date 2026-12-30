@@ -689,6 +689,9 @@ fn latest_parts(
     } else {
         None
     };
+    // No writer: the row came from `GET /api/needs-you` alone ([`Owed::thread`]), so whether it
+    // is read is unknown too, and its preview is not muted as a read one is.
+    let unknown = u.last.by.is_empty();
     let writer = if u.last.by == "owner" {
         "You".to_owned()
     } else {
@@ -769,7 +772,7 @@ fn latest_parts(
         .child(two_lines(
             text(latest.text.clone())
                 .font(if unread { k.ty.ui_medium } else { k.ty.ui })
-                .color(if unread {
+                .color(if unread || unknown {
                     k.c.text_base
                 } else {
                     k.c.text_muted
