@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use rusqlite::{OptionalExtension, params};
 
 use super::{Store, StoreError, TicketState, text};
-use crate::types::{TicketId, Timestamp};
+use crate::values::ids::{TicketId, Timestamp};
 
 /// A row of `ticket_blocks`: `(ticket, blocked_by, started_at, ended_at)`.
 #[cfg(test)]

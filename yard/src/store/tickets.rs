@@ -13,10 +13,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::{EventRow, OWNER, Store, StoreError, parsed, text};
-use crate::ticket_state::pipeline::Pipeline;
-use crate::ticket_state::position::Shape;
-use crate::types::{IssueNumber, Priority, TicketId, Tier, Timestamp};
+use crate::values::ids::{IssueNumber, Priority, TicketId, Tier, Timestamp};
 use crate::values::limits::Limits;
+use crate::values::pipeline::Pipeline;
+use crate::values::position::Shape;
 
 mod close;
 mod external;
@@ -33,7 +33,7 @@ pub enum TicketState {
     Closed,
 }
 
-pub use crate::ticket_state::values::TicketKind;
+pub use crate::values::ticket::TicketKind;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Ticket {
@@ -47,7 +47,7 @@ pub struct Ticket {
     /// An internal ticket is never published to GitHub.
     pub(crate) internal: bool,
     /// The tier a role set. The effective tier also takes any raise the
-    /// conductor recorded; see [`crate::conductor::Facts`].
+    /// conductor recorded; see [`crate::values::position::Facts`].
     pub tier: Tier,
     pub(crate) created_at: Timestamp,
     /// Labels carried for the repo (move.md section 2), sorted. Yard gives
@@ -220,7 +220,7 @@ pub const TICKET_BODY_CHANGED: &str = "ticket.body_changed";
 /// another is dated one later. The import sets it from a `fixes_main_labels`
 /// label with `by` `import` and `why` `label <name>`.
 pub const TICKET_FIXES_MAIN: &str = "ticket.fixes_main";
-pub use crate::ticket_state::values::TICKET_MARKED;
+pub use crate::values::ticket::TICKET_MARKED;
 
 /// Appended by `yard ticket mark` for a `not-harness:` mark: `{by, not_harness,
 /// cleared}`, `not_harness` the harness name. It added or removed one of the
@@ -1349,7 +1349,7 @@ impl From<&Ticket> for Shape {
             kind: ticket.kind,
             diagnose_first: ticket.diagnose_first,
             rounds_before: ticket.rounds_before,
-            labels: crate::ticket_state::pipeline::Labels::of(&ticket.labels),
+            labels: crate::values::pipeline::Labels::of(&ticket.labels),
             pipeline: Pipeline::default_pipeline(),
             limits: Limits::DEFAULT,
         }

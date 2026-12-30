@@ -1026,6 +1026,23 @@ impl Git for LiveGit {
         Ok(line.trim().to_string())
     }
 
+    fn saved_head(&self, worktree: &Worktree) -> Result<Option<CommitSha>, PortError> {
+        let reference = wip_ref(&worktree.branch);
+        let listed = self.git(&worktree.path, &["ls-remote", REMOTE, &reference])?;
+        Ok(listed
+            .lines()
+            .filter_map(|line| line.split_once('\t'))
+            .find(|(_, name)| *name == reference)
+            .map(|(sha, _)| CommitSha(sha.to_string())))
+    }
+
+    fn main_head(&self, worktree: &Worktree) -> Result<Option<CommitSha>, PortError> {
+        let main = format!("refs/remotes/{REMOTE}/{}^{{commit}}", self.main);
+        let output = self.run(&worktree.path, &["rev-parse", "-q", "--verify", &main])?;
+        let head = output.stdout.trim();
+        Ok((output.success && !head.is_empty()).then(|| CommitSha(head.to_string())))
+    }
+
     fn merge_base(
         &self,
         worktree: &Worktree,

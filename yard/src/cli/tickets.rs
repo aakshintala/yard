@@ -1157,6 +1157,11 @@ pub(super) fn show(store: &Store, id: TicketId) -> Result<Output, CliError> {
     }
     text += &format!("\nvisible: {}", if ticket.visible { "yes" } else { "no" });
     let events = store.events(id)?;
+    let remote_checks = crate::service::check_machines::lines(
+        events
+            .iter()
+            .map(|event| (event.name.as_str(), &event.payload)),
+    );
     let events = events
         .iter()
         .map(Event::from_row)
@@ -1309,6 +1314,9 @@ pub(super) fn show(store: &Store, id: TicketId) -> Result<Output, CliError> {
     let spent = Spent::of(&jobs);
     if spent.jobs > 0 {
         text += &format!("\nspent: {}", spent.line());
+    }
+    for line in remote_checks {
+        text += &format!("\n{line}");
     }
     let on_author = on_author_family(&jobs, &events);
     for (job, model, wrote) in &on_author {

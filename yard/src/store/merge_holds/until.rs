@@ -18,7 +18,7 @@ use crate::store::lessons::{Subject, SubjectKind};
 use crate::store::park_until::{Pending, Stands, Until, When};
 use crate::store::posts::{OWNER, PostKind};
 use crate::store::{NewPost, Store, StoreError, Trigger};
-use crate::types::TicketId;
+use crate::values::ids::TicketId;
 
 impl Store {
     /// [`Store::set_merge_hold`] that clears itself when `written`, a

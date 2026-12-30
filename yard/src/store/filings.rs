@@ -8,7 +8,7 @@ use rusqlite::{OptionalExtension, ToSql, params};
 use serde_json::{Value, json};
 
 use super::{Held, NewTicket, Store, StoreError, TicketState};
-use crate::types::{CommitSha, TicketId, Timestamp};
+use crate::values::ids::{CommitSha, TicketId, Timestamp};
 
 /// The title of a flake ticket, before the test's name as the parser prints
 /// it. One filed by hand is matched to its test only by this exact title.
@@ -419,7 +419,7 @@ impl Store {
             let mut again = Vec::new();
             let repo = self.ticket(held.ticket)?.repo;
             for (test, ticket) in file {
-                let identity = crate::conductor::test_identity(test);
+                let identity = crate::values::failure_identity::identity(test);
                 if lacks.iter().any(|name| name == identity) {
                     if let Some(known) = self.flake_ticket_in(&repo, identity)? {
                         self.note_lacks_fix(known, identity, held.ticket, commit)?;

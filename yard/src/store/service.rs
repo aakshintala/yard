@@ -8,8 +8,8 @@ use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
 
 use super::{Held, Store, StoreError};
-use crate::ports::job_runner::{JobKind, JobState, Usage};
-use crate::types::{JobId, TicketId, Tier, Timestamp};
+use crate::values::ids::{JobId, TicketId, Tier, Timestamp};
+use crate::values::runner::{JobKind, JobState, Usage};
 
 /// What a ticket has spent so far: tokens (input plus output) over all its
 /// jobs, wall clock over all its finished conductor passes, in milliseconds,
@@ -121,7 +121,7 @@ const TIER_COLUMNS: &str = "tickets.tier, (SELECT json_extract(events.payload, '
      ORDER BY events.seq DESC LIMIT 1)";
 
 /// The effective tier from [`TIER_COLUMNS`] at `index`: the set tier, or the
-/// raise when that is higher, as [`crate::conductor::Facts::tier`] reads it.
+/// raise when that is higher, as [`crate::values::position::Facts::tier`] reads it.
 fn effective_tier(row: &rusqlite::Row<'_>, index: usize) -> rusqlite::Result<Tier> {
     let set: Tier = super::parsed(row, index)?;
     let raised: Option<String> = row.get(index + 1)?;

@@ -3,7 +3,7 @@
 use rusqlite::params;
 
 use super::{Store, StoreError};
-use crate::types::{TicketId, Timestamp};
+use crate::values::ids::{TicketId, Timestamp};
 
 /// One request to the GitHub API. The store stamps the time.
 #[derive(Debug, Clone, PartialEq, Eq)]

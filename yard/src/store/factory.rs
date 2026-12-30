@@ -8,7 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{OpenCondition, Store, StoreError};
-use crate::types::TicketId;
+use crate::values::ids::TicketId;
 
 /// Everything the factory lines are picked from, each line written.
 struct Factory {

@@ -16,7 +16,7 @@ use crate::store::commitments::{Trigger, YARDD};
 use crate::store::lessons::{Subject, SubjectKind, Wake};
 use crate::store::posts::OWNER;
 use crate::store::{EventRow, Post, PostKind, Store, StoreError, Ticket, text};
-use crate::types::TicketId;
+use crate::values::ids::TicketId;
 
 /// What the store needs of a role with `activations` on.
 #[derive(Debug, Clone, PartialEq, Eq)]

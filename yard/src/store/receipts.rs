@@ -7,7 +7,7 @@ use std::time::Duration;
 use rusqlite::{OptionalExtension, params};
 
 use super::{Store, StoreError};
-use crate::types::{JobId, TicketId};
+use crate::values::ids::{JobId, TicketId};
 
 /// What a receipt is keyed by.
 #[derive(Debug, Clone, PartialEq, Eq)]

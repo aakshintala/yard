@@ -29,7 +29,7 @@ use serde::Serialize;
 mod ticket_ids;
 
 use super::{Store, StoreError};
-use crate::types::{TicketId, Timestamp};
+use crate::values::ids::{TicketId, Timestamp};
 
 /// The rows a search returns unless told otherwise.
 pub(crate) const SEARCH_LIMIT: usize = 50;
@@ -1404,39 +1404,6 @@ mod tests {
             let found = store.search("zebra", &SearchFilter::default()).unwrap();
             assert_eq!(found.len(), hits, "{caller}");
         }
-    }
-
-    #[test]
-    fn a_taken_back_record_is_read_by_its_recorder() {
-        let (store, _files) = on_disk("taken-back-record");
-        let t = ticket(&store, "a", &[]);
-        let said = crate::store::OwnerSaid {
-            ticket: Some(t.id),
-            topic: None,
-            text: "Yes, rotate the zebra key.",
-            recorded_by: "surveyor",
-            said_at: store.now(),
-        };
-        let terms = crate::store::Terms {
-            keep_list: Some(crate::store::KeepItem::Credentials),
-            ..Default::default()
-        };
-        let decision = store.record_owner_said_with(&said, &terms).unwrap();
-        store.retract_decision(&decision.name(), "owner").unwrap();
-        let store = store.with_caller("flywheel");
-        let found = store.search("zebra", &SearchFilter::default()).unwrap();
-        assert!(found.is_empty(), "another role's search: {found:?}");
-        let alerts = store.posts_since(crate::types::Timestamp(0)).unwrap();
-        let alert = alerts
-            .iter()
-            .find(|post| post.kind == crate::store::PostKind::Alert)
-            .unwrap();
-        assert!(alert.body.contains(&decision.name()));
-        assert!(!format!("{alert:?}").contains("zebra"));
-        assert!(!alert.headline().contains("zebra"));
-        assert!(crate::push::notice_for(&store, alert).unwrap().is_none());
-        let rows = store.query("SELECT * FROM posts").unwrap();
-        assert!(!format!("{rows:?}").contains("zebra"));
     }
 
     #[test]

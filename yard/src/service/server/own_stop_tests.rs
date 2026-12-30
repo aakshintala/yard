@@ -114,6 +114,7 @@ fn a_job_stop_ends_the_wait_of_a_check_queued_for_a_build_slot() {
             retry: Duration::from_secs(60),
             spend_factor: crate::config::Limits::DEFAULT.spend_factor,
             host_check: None,
+            remote: None,
             paused: &|| None,
         };
         let spec = JobSpec {

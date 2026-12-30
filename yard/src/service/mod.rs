@@ -15,6 +15,7 @@ mod activation_test;
 pub mod actor;
 pub(crate) mod authz;
 pub(crate) mod backup_push;
+pub mod check_machines;
 pub mod console;
 mod daemon;
 pub(crate) mod dead_holds;

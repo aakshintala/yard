@@ -566,6 +566,8 @@ pub(crate) fn authorize(
         // a reviewer job for itself; yardd checks the job is the caller's.
         Command::Build(BuildCommand::Slot { .. }) => match who {
             Lane(_) | Who::Reviewer | Who::Helper => Ok(()),
+            // `slot::caller` takes a placed role session's only.
+            _ if role => Ok(()),
             _ => refuse("take a build slot: only a lane or a reviewer job does, for its own job"),
         },
         Command::Build(BuildCommand::Cache { .. }) => match who {

@@ -23,7 +23,7 @@ use super::cards::{Card, POST_MAX_BYTES, cap, duration_words};
 use super::commitments::YARDD;
 use super::posts::{OWNER, Post, PostKind};
 use super::{Labels, Store, StoreError};
-use crate::types::TicketId;
+use crate::values::ids::TicketId;
 
 /// How long after a `yard wait` returns its name still counts as connected
 /// (parks.md section 4).

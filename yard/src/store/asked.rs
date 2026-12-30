@@ -9,8 +9,8 @@ use rusqlite::params;
 
 use super::decisions::open_park_report;
 use super::{EventRow, Store, StoreError};
-use crate::conductor::ParkReason;
-use crate::types::TicketId;
+use crate::values::ids::TicketId;
+use crate::values::step::ParkReason;
 
 impl Store {
     /// The question each of `ticket`'s decisions answered, by the decision's

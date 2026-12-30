@@ -11,7 +11,7 @@
 use std::sync::Mutex;
 
 use crate::store::{EventRow, StoreError};
-use crate::types::TicketId;
+use crate::values::ids::TicketId;
 
 use crate::values::Event;
 

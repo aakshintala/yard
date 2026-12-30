@@ -13,7 +13,7 @@ use super::failures::Repeat;
 use super::{LINE_MAX, WEEK_MS, one_line, park_says};
 use crate::store::parks::{Park, run_start, stop_reason};
 use crate::store::{CommitmentState, OWNER, Store, StoreError, Subject, SubjectKind};
-use crate::types::Timestamp;
+use crate::values::ids::Timestamp;
 use crate::values::text::when;
 
 /// One preparation run: `by` is who the note is for, and `note` the

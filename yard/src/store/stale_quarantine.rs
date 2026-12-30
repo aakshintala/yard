@@ -7,7 +7,7 @@ use rusqlite::params;
 use serde::Serialize;
 
 use super::{Store, StoreError};
-use crate::types::{TicketId, Timestamp};
+use crate::values::ids::{TicketId, Timestamp};
 
 /// One entry file on main whose first line names a closed ticket.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

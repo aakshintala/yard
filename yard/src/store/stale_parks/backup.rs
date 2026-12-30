@@ -16,7 +16,7 @@ use crate::store::cards::{Card, duration_words};
 use crate::store::parks::{PARK_MOVED, stop_reason};
 use crate::store::posts::{OWNER, PostKind};
 use crate::store::{EventRow, Labels, Park, Post, Store, StoreError, TicketState};
-use crate::types::TicketId;
+use crate::values::ids::TicketId;
 
 /// How long the backup has before the owner gets the card.
 const BACKUP_MINUTES: i64 = 60;

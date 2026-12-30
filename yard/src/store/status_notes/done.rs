@@ -12,7 +12,7 @@ use super::trim::{Kind, Line, Section, Why};
 use super::{LINE_MAX, Through, one_line};
 use crate::store::merge_holds::TICKET_MERGE_HOLD;
 use crate::store::{Store, StoreError};
-use crate::types::{TicketId, Timestamp};
+use crate::values::ids::{TicketId, Timestamp};
 use crate::values::text::when;
 
 /// Where the pack starts counting: after the last settled note's marks, or

@@ -15,7 +15,7 @@ use serde_json::json;
 
 use super::posts::{NewPost, Post, PostKind};
 use super::{Store, StoreError, TicketState};
-use crate::types::{CommitSha, TicketId, Timestamp};
+use crate::values::ids::{CommitSha, TicketId, Timestamp};
 
 /// One failure of a test: its ticket, when it was recorded and the head it
 /// failed on, when the event names one.
@@ -79,7 +79,7 @@ impl Store {
     /// a test of a `wait_ci.failed`'s `new` or `tests` (a `ci.tests_failed`'s
     /// `tests`, on a pipeline with no `fix_ci` job), so one main's own red
     /// forgave does not count. A failure that names only its job or check (a
-    /// name [`crate::conductor::names_no_test`] tells, or an entry its event
+    /// name [`crate::values::failure_identity::names_no_test`] tells, or an entry its event
     /// lists in `jobs`) and a stale quarantine entry are none. A repo's `failed_test_pattern` can name the cause a job with no
     /// tests prints, which then groups as a test does.
     /// Returns the posts written. No head is known to hold a flake fix:
@@ -225,13 +225,16 @@ impl Store {
         for (test, sighting) in rows {
             // A job's name alone shows no shared cause: a job that checks each
             // branch's own diff fails for each branch's own reason (t-1720).
-            let test = test.filter(|test| !crate::conductor::names_no_test(test));
+            let test = test.filter(|test| !crate::values::failure_identity::names_no_test(test));
             // The verdict spells a test in full and marks a `fixes_main`
             // target; both are the one test a sighting names.
             // A stale quarantine entry is the branch's own file, never a test
             // failing on two tickets (t-1252).
-            let test = test.as_deref().map(crate::conductor::test_identity);
-            let test = test.filter(|test| !crate::conductor::is_stale_quarantine(test));
+            let test = test
+                .as_deref()
+                .map(crate::values::failure_identity::identity);
+            let test =
+                test.filter(|test| !crate::values::failure_identity::is_stale_quarantine(test));
             if let Some(test) = test.filter(|test| !test.is_empty()) {
                 tests.entry(test.to_string()).or_default().push(sighting);
             }
@@ -407,7 +410,7 @@ impl Store {
         Ok(self
             .main_fixes(repo)?
             .into_iter()
-            .find(|fix| fix.open && crate::conductor::is_main_fix_target(&fix.tests, test))
+            .find(|fix| fix.open && crate::values::failure_identity::is_target(&fix.tests, test))
             .map(|fix| (fix.ticket, "it is an open fix for red main")))
     }
 }
