@@ -113,6 +113,8 @@ New figures for an open page keep search text, filters, sort, open folds and scr
 
 ## What the tests showed
 
+The test viewer's Mac measurement runner is `app/measure-viewer-mac.sh <report-file>`, run from a logged-in screen. It builds release with `page-viewer`, opens both bundled samples separately, then zero and ten pages, and records device, OS and RSS after 15 seconds for each process. It writes only the report and build output, uses no sign-in or ordinary app preferences, and stops only its own windows. RSS without verified presentation is not proof of the 30 MB target. First draw per sample and slowest frame scrolling ten pages remain explicitly unmeasured until a reliable presentation observer is available. The iPhone simulator's after-presented callback did not fire; its first draw is likewise unmeasured, not inferred from launch time.
+
 The earlier results below were taken on a Linux server with no graphics chip, with other builds running, so they are not frame rates and do not measure Apple device presentation.
 
 | | Result |

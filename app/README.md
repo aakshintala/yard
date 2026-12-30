@@ -29,6 +29,8 @@ It builds for the simulator, wraps the binary in `target/ios/Yard.app`, and inst
 
 For the page inspection build, add `PAGE_VIEWER=1` and pass `--show-page-samples` to the simulator launcher. `PROFILE=release` makes its release build. `YARD_PAGE_COUNT` in the app's environment repeats its bundled fixtures up to 100 pages, or draws none at zero, for measurements; on the simulator pass it with the `SIMCTL_CHILD_` prefix.
 
+For a logged-in Mac measurement run, use `bash app/measure-viewer-mac.sh <report-file>`. It builds the release viewer in a build slot, opens each bundled sample and zero- and ten-page windows, and writes the device, OS and process RSS to that file. It touches no ordinary app session or settings. First draw and slowest scrolling frame are explicitly unmeasured: there is no reliable presentation observer yet. A running process and its RSS do not prove that pages were presented, so the report does not claim the performance targets passed.
+
 The app asks for the console's address at first launch and keeps its origin. Settings live in `prefs.json` under `~/Library/Application Support/dev.yard.app`; delete the file to see the first launch again.
 
 ## Web
