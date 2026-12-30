@@ -207,8 +207,24 @@ pub(super) fn head(t: &Ticket, d: &Detail, at: u64, k: &Kit) -> El {
                     .key("ticket-stop"),
             );
         }
+        if super::edit::allowed(d) {
+            block = block.child(
+                crate::ui::icons::glyph(&crate::ui::icons::MORE, "More")
+                    .on_press(toggle_more(at))
+                    .build(k)
+                    .key("ticket-more"),
+            );
+        }
     }
     out = out.child(block);
+    if t.more && super::edit::allowed(d) {
+        out = out.child(
+            Button::new("Edit title and text")
+                .on_press(move |st: &mut crate::ui::State| super::edit::open(st, at))
+                .build(k)
+                .key("ticket-edit"),
+        );
+    }
     if t.more && kind == Kind::Parked {
         out = out.child(
             row()

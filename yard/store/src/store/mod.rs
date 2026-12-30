@@ -23,6 +23,7 @@ mod board_search;
 pub mod event_read;
 mod role_moves;
 mod role_placements;
+mod role_reads;
 pub use board_search::{
     BoardHit, BoardKey, BoardPlace, BoardQuery, TicketHit, TopicHit, board_words,
 };

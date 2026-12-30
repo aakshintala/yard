@@ -145,7 +145,10 @@ pub(super) fn needs_confirmed(command: &Command) -> bool {
             LedgerCommand::Measure { .. } | LedgerCommand::Outcome { .. } => false,
         },
         Command::Job { command } => match command {
-            JobCommand::Log { .. } | JobCommand::Show { .. } | JobCommand::Output { .. } => true,
+            JobCommand::List { .. }
+            | JobCommand::Log { .. }
+            | JobCommand::Show { .. }
+            | JobCommand::Output { .. } => true,
             JobCommand::Stop { .. }
             | JobCommand::Retool { .. }
             | JobCommand::End { .. }
@@ -215,6 +218,7 @@ pub(super) fn needs_confirmed(command: &Command) -> bool {
             FindingCommand::Cause { .. } => false,
         },
         Command::Role { command } => match command {
+            RoleCommand::List | RoleCommand::Show { .. } => true,
             RoleCommand::Mark {
                 glyph,
                 colour,

@@ -4,6 +4,8 @@ mod backup;
 mod gh_record;
 mod github;
 use crate::StoreConfig;
+#[cfg(test)]
+mod machine_tests;
 pub(super) use gh_record::gh_record;
 use github::{github_status, insert_github_status};
 
@@ -506,10 +508,15 @@ pub(crate) fn status(
             true => None,
             false => super::super::workers::token_state(&store, name)?,
         };
+        let role_members = store.role_machine_members(name)?;
         hosts.push(json!({
             "name": name,
             "display_name": crate::config::shown_host(name),
             "connected": connected,
+            "role_hold": store.role_host_hold(name)?,
+            "role_members": role_members,
+            "last_seen": shared.workers.last_ack(name),
+            "role_readiness": if name != &config.service.host { "remote placement disabled" } else { "local; see role holds and tool checks" },
             "in_process": in_process,
             "slot_dirs": slot_dirs.iter().map(|size| json!({
                 "repo": size.repo, "dir": size.dir, "slot_dir_gb": size.gb,
@@ -557,6 +564,37 @@ pub(crate) fn status(
             caps.builds,
             test_threads.map_or("unknown".to_string(), |n| n.to_string()),
             past.concat(), name = crate::config::shown_host(name)));
+        for member in role_members["roles"].as_array().into_iter().flatten() {
+            host_lines.push(format!(
+                "; role {} A-{}: {}",
+                member["role"].as_str().unwrap_or("unknown"),
+                member["activation"].as_i64().unwrap_or_default(),
+                member["machines"]["state"].as_str().unwrap_or("unknown")
+            ));
+        }
+        for helper in role_members["helpers"].as_array().into_iter().flatten() {
+            host_lines.push(format!(
+                "; helper job {}: {}",
+                helper["job"].as_i64().unwrap_or_default(),
+                helper["status"].as_str().unwrap_or("unknown")
+            ));
+        }
+        let role_hold = store.role_host_hold(name)?;
+        host_lines.push(format!(
+            "; role startup hold: {}; failures {}",
+            role_hold["held"], role_hold["failures"]
+        ));
+        if let Some(remedy) = role_hold["remedy"].as_str() {
+            host_lines.push(format!("; resume: {remedy}"));
+        }
+        host_lines.push(format!(
+            "; role readiness: {}",
+            if name != &config.service.host {
+                "remote placement disabled"
+            } else {
+                "local; see role holds and tool checks"
+            }
+        ));
         host_lines.push(format!("; waiting for a lane {lane_cap_waiting}"));
         host_lines.push(format!("; on checks without a lane {released}"));
         host_lines.push(at_merge);
@@ -728,7 +766,13 @@ pub(crate) fn status(
     let (github_usage, github_text) = github_status(&store)?;
     let outage = store.outage()?;
 
+    let role_machines = config
+        .role_names()
+        .iter()
+        .map(|name| Ok(json!({"role": name, "machines": store.role_machines(name)?})))
+        .collect::<Result<Vec<_>, StoreError>>()?;
     let mut value = json!({
+        "role_machines": role_machines,
         "host": config.service.host,
         "paused": state.paused,
         "pause_reason": state.pause_reason,

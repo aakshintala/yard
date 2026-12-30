@@ -31,6 +31,7 @@ pub(crate) mod signed;
 pub(crate) mod system;
 pub(crate) mod thread;
 pub(crate) mod ticket;
+pub(crate) mod ticket_edit;
 pub(crate) mod tickets;
 pub(crate) mod topics;
 pub(crate) mod updating;

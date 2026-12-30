@@ -40,7 +40,7 @@ pub struct SessionRun {
     pub events: i64,
     /// When its events were deleted by age; the row stays.
     pub pruned_at: Option<Timestamp>,
-    /// The host its job ran on; none for an activation or an unplaced helper.
+    /// The immutable host its job ran on; none when no route was recorded.
     pub host: Option<String>,
     /// What its job cost, estimated or not; none until the job gave one, and
     /// for an activation.
@@ -63,8 +63,11 @@ pub struct SessionEvent {
 
 pub(super) const RUN_COLUMNS: &str = "id, job, session_id, ticket, role, kind, side, outside, harness, model, \
      started_at, ended_at, removed, events, pruned_at, \
-     (SELECT COALESCE(jobs.slot_host, jobs.host, runs.host) FROM jobs \
+     COALESCE((SELECT COALESCE(jobs.slot_host, jobs.host, runs.host, \
+       (SELECT role_routes.host FROM role_routes WHERE role_routes.activation = jobs.parent)) FROM jobs \
       LEFT JOIN runs ON runs.id = jobs.run_id WHERE jobs.key = session_runs.job), \
+      (SELECT role_routes.host FROM role_routes JOIN activations ON activations.id = role_routes.activation \
+       WHERE role_routes.key = session_runs.job AND activations.started_at IS NOT NULL)), \
      (SELECT jobs.cost_usd FROM jobs WHERE jobs.key = session_runs.job), \
      (SELECT jobs.state FROM jobs WHERE jobs.key = session_runs.job), \
      (SELECT jobs.reason FROM jobs WHERE jobs.key = session_runs.job)";

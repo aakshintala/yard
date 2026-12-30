@@ -38,6 +38,47 @@ land. No fallback host or additional account access is granted.
   supported. The inactive lifecycle transport foundation is described below;
   scheduling remote placements remains later work.
 
+### Role machine reads
+
+Ticket t-3059 adds read-only machine projections without enabling remote
+placement. Existing JSON envelopes and fields remain; `machines` is additive.
+Role list/detail and `yard role list/show` separate `default_host`, saved
+`placements` and queued/running `active` activations. `placements` includes only
+threads with queued/running work or a pending move, looked up from that current
+work through indexed reads, never by scanning historical placements. An idle
+thread's saved override remains available in its thread read. Host members use
+the running and per-role queued indexes, and status reads members once per host.
+Human commands print placement, route and member words rather than JSON; session
+machine words are omitted entirely for job readers. Thread reads separately
+report the default, saved override, selected host/generation and active sessions.
+
+An activation's `machines` contains `selected_host`, `generation`, `actual_host`,
+`actual_generation`, `account_label`, `state`, `blocking_reason`, `delivery_state`,
+`deliveries` and `last_seen`. Missing legacy snapshots stay null. A bound route
+alone is not running: actual fields require a recorded start. Ended rows retain
+their immutable route, never today's default. Labels say `role account` or
+`legacy shared account`, never the account name or socket. Session and log reads
+use the same immutable projection, but an author-side job reader receives null
+machine metadata (including both host fields), with empty deliveries, in JSON
+and human command output. Thread activity and Needs you summaries carry per-role
+machine state; Activity post rows carry their thread's selections and sessions.
+Failed-twice alerts name the execution machine, including work appended to an
+existing alert. Helpers use their own explicit host before
+an inherited parent route, and have no actual host until a handle is recorded.
+
+Queued remote work says `waiting for machine`, with no fallback, unless a
+recorded preflight/tool/login hold already supplies a more specific blocking
+reason: that row says `blocked` and retains the recorded reason. A pending move
+blocks queued work; a requested stop remains `stop pending` until confirmed.
+A disconnected remote running session says `unknown`. Pending sends remain
+pending; an unresolved in-flight send says `uncertain`, not delivered. Host
+startup holds are independent, with the host-specific resume command as remedy.
+System and status expose `role_members`, `role_hold`, `role_readiness` and the
+runtime host `last_seen` acknowledgement. Historical projection `last_seen` is
+null when no heartbeat is available; connectivity never proves harness readiness.
+`yard doctor --role <role> --host <host>` reports runtime connectivity/holds and
+configured account labels, explicitly marking unverified readiness unknown.
+
 ### Placement commands and moves
 
 Ticket t-3058. Each needs the owner or admin under every `enforce` value; the

@@ -699,6 +699,9 @@ fn every_row_of_the_table_for_every_column() {
     // A lane may not move its own job to other tools.
     row(&["job", "retool", "4", "--why", "W"], &facts, "-yyyy----");
     row(&["job", "show", "4"], &facts, "-yyyy----");
+    row(&["job", "list"], &facts, "yyyyy----");
+    row(&["role", "list"], &facts, "yyyyy----");
+    row(&["role", "show", "flywheel"], &facts, "yyyyy----");
     row(&["tools", "deploy", "abc123"], &facts, "-yyyy----");
     assert!(always_applied(&command(&["tools", "deploy", "abc123"])));
     row(&["deploy", "pick"], &facts, "-yyyy----");

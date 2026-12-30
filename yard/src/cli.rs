@@ -524,7 +524,8 @@ pub(crate) fn reads_only(command: &Command) -> bool {
         Command::Job { command } => {
             matches!(
                 command,
-                JobCommand::Show { .. }
+                JobCommand::List { .. }
+                    | JobCommand::Show { .. }
                     | JobCommand::Log { .. }
                     | JobCommand::Wait { .. }
                     | JobCommand::Output { .. }
@@ -532,6 +533,9 @@ pub(crate) fn reads_only(command: &Command) -> bool {
         }
         Command::Milestone { command } => matches!(command, MilestoneCommand::List { .. }),
         Command::Lesson { command } => matches!(command, LessonCommand::List { .. }),
+        Command::Role {
+            command: RoleCommand::List | RoleCommand::Show { .. },
+        } => true,
         Command::Role {
             command: RoleCommand::Mark { glyph, colour, .. },
         } => glyph.is_none() && colour.is_none(),

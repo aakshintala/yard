@@ -18,7 +18,19 @@
     "host": null,
     "cost_usd": null,
     "outcome": null,
-    "repo": null
+    "repo": null,
+    "machines": {
+      "account_label": null,
+      "actual_generation": null,
+      "actual_host": null,
+      "blocking_reason": null,
+      "deliveries": [],
+      "delivery_state": null,
+      "generation": null,
+      "last_seen": null,
+      "selected_host": null,
+      "state": null
+    }
   },
   "events": [
     {
