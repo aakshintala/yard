@@ -74,6 +74,8 @@ pub struct FakeJobRunner {
     unreachable: std::cell::Cell<bool>,
     /// What its runner on another machine says of a tool.
     target: RefCell<Option<TargetTool>>,
+    /// Why that runner cannot be asked, when it cannot.
+    unaskable: RefCell<Option<String>>,
     /// How many more waits answer before one finds the host gone.
     host_drop: std::cell::Cell<Option<u32>>,
     models: RefCell<HashMap<JobKind, JobModel>>,
@@ -202,6 +204,7 @@ impl FakeJobRunner {
             fail_start: std::cell::Cell::new(None),
             unreachable: std::cell::Cell::new(false),
             target: RefCell::default(),
+            unaskable: RefCell::default(),
             host_drop: std::cell::Cell::new(None),
             models: RefCell::new(HashMap::new()),
             lists: RefCell::new(HashMap::new()),
@@ -493,6 +496,12 @@ impl FakeJobRunner {
     #[cfg(test)]
     pub(crate) fn place_on(&self, target: TargetTool) {
         *self.target.borrow_mut() = Some(target);
+    }
+
+    /// Make every ask of another machine's runner fail with `why`.
+    #[cfg(test)]
+    pub(crate) fn unaskable(&self, why: &str) {
+        *self.unaskable.borrow_mut() = Some(why.to_string());
     }
 
     /// Say whether the host of a new job cannot be reached.
@@ -834,7 +843,13 @@ impl JobRunner for FakeJobRunner {
     }
 
     fn target_tool(&self, _: &str, _: &str, _: &str) -> Result<Option<TargetTool>, PortError> {
-        Ok(self.target.borrow().clone())
+        match self.unaskable.borrow().clone() {
+            Some(message) => Err(PortError::Failed {
+                port: "job runner",
+                message,
+            }),
+            None => Ok(self.target.borrow().clone()),
+        }
     }
 
     fn awaits_test(&self, job: &JobHandle) -> bool {

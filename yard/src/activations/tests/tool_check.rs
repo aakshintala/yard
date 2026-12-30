@@ -374,8 +374,77 @@ fn a_role_placed_elsewhere_needs_its_account_logged_in_and_a_pass_kept_for_it() 
         "whether claude is logged in cannot be checked for account yard-role on second"
     );
 
+    // A runner that cannot be asked holds, though yardd's own tool passed.
+    tool.h.jobs.unaskable("the link is down");
+    assert_eq!(tool.h.tick(), Vec::<i64>::new());
+    assert_eq!(
+        tool.held(id).unwrap(),
+        "claude cannot be asked about: job runner: the link is down"
+    );
+}
+
+#[test]
+fn no_activation_check_still_holds_a_role_whose_account_is_not_ready() {
+    use crate::ports::job_runner::TargetTool;
+    use crate::worker::protocol::ToolReport;
+    let mut tool = Tool::new();
+    tool.h.config.jobs.activation_check = Some(Vec::new());
+    let target = |found, signed_in| TargetTool {
+        host: "second".to_string(),
+        account: "yard-role".to_string(),
+        policy_digest: "a".repeat(64),
+        report: ToolReport {
+            found,
+            signed_in,
+            login_unread: false,
+            version: None,
+        },
+    };
+    tool.h.jobs.place_on(target(false, None));
+    let id = tool.queue();
+
+    assert_eq!(tool.h.tick(), Vec::<i64>::new());
+    assert_eq!(
+        tool.held(id).unwrap(),
+        "claude is not installed for account yard-role on second"
+    );
+
+    tool.h.jobs.place_on(target(true, Some(false)));
+    assert_eq!(tool.h.tick(), Vec::<i64>::new());
+    assert_eq!(
+        tool.held(id).unwrap(),
+        "claude is not logged in for account yard-role on second"
+    );
+
+    // Ready, with no version and no pass anywhere: it starts.
+    tool.h.jobs.place_on(target(true, Some(true)));
+    Tool::starts(tool.h.tick(), &[id]);
+}
+
+#[test]
+fn a_placed_role_starts_when_its_tool_has_no_way_to_ask_for_a_login() {
+    use crate::ports::job_runner::TargetTool;
+    use crate::worker::protocol::ToolReport;
+    let tool = Tool::new();
+    let digest = "a".repeat(64);
+    tool.h
+        .store
+        .tool_passed(&format!("second/yard-role/{digest}"), "claude", "1.0")
+        .unwrap();
+    tool.h.jobs.place_on(TargetTool {
+        host: "second".to_string(),
+        account: "yard-role".to_string(),
+        policy_digest: digest,
+        report: ToolReport {
+            found: true,
+            signed_in: None,
+            login_unread: false,
+            version: Some("1.0".to_string()),
+        },
+    });
+    let id = tool.queue();
+
     // A tool with no way to ask reports the same `None`, and starts.
-    tool.h.jobs.place_on(target(None));
     Tool::starts(tool.h.tick(), &[id]);
     assert_eq!(tool.runs(), 0);
 }
