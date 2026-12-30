@@ -493,11 +493,11 @@ impl Conductor<'_> {
             log_text.push_str("\nGitHub gave no log for these checks.\n");
         }
         for FailedLog { job, log, .. } in &logs {
-            let tail = match log.trim().is_empty() {
-                true => "(GitHub no longer has this log)".to_string(),
-                false => last_lines(log, CI_LOG_LINES),
+            let output = match log.trim().is_empty() {
+                true => "(GitHub no longer has this log)",
+                false => log.as_str(),
             };
-            log_text.push_str(&format!("\n### {job}\n\n```text\n{tail}\n```\n"));
+            log_text.push_str(&format!("\n### {job}\n\n```text\n{output}\n```\n"));
         }
         let round = round.to_string();
         let commit = failure.commit.to_string();

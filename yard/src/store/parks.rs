@@ -231,6 +231,17 @@ pub fn last_record(rows: &[EventRow]) -> Option<&EventRow> {
     rows.iter().rev().find(|row| !is_annotation(&row.name))
 }
 
+/// A ticket's open stop, from [`Store::kept_stop`].
+pub(crate) struct KeptStop {
+    /// The stop event.
+    pub row: EventRow,
+    /// Its `parked` reason, or `spend.stopped`.
+    pub reason: String,
+    /// The stop that began the run of stops with that reason, and its time.
+    pub since_seq: i64,
+    pub since: Timestamp,
+}
+
 /// A parked ticket as `yard status` lists it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Park {
@@ -539,10 +550,59 @@ impl Store {
         Ok(last.and_then(|stop| stop_reason(&stop.name, &stop.payload)))
     }
 
+    /// The ticket's open stop, as kept beside its events: what
+    /// [`open_stop`] and [`run_start`] give over its whole history, in one
+    /// keyed read.
+    pub(crate) fn kept_stop(&self, ticket: TicketId) -> Result<Option<KeptStop>, StoreError> {
+        if self.stops_unkept {
+            return self.stop_from_history(ticket);
+        }
+        let mut statement = self.conn.prepare_cached(
+            "SELECT e.seq, e.name, e.payload, e.at, s.reason, s.since_seq, s.since_at
+             FROM ticket_stops s JOIN events e ON e.seq = s.seq WHERE s.ticket = ?1",
+        )?;
+        let mut rows = statement.query([ticket.0])?;
+        let Some(row) = rows.next()? else {
+            return Ok(None);
+        };
+        Ok(Some(KeptStop {
+            row: EventRow {
+                seq: row.get(0)?,
+                ticket,
+                name: row.get(1)?,
+                payload: serde_json::from_str(
+                    row.get_ref(2)?.as_str().map_err(rusqlite::Error::from)?,
+                )?,
+                at: Timestamp(row.get(3)?),
+            },
+            reason: row.get(4)?,
+            since_seq: row.get(5)?,
+            since: Timestamp(row.get(6)?),
+        }))
+    }
+
+    /// [`Store::kept_stop`] of a store without `ticket_stops`: a copy made
+    /// before the migration that added it, which is read as it stands.
+    fn stop_from_history(&self, ticket: TicketId) -> Result<Option<KeptStop>, StoreError> {
+        let mut events = self.events_named(ticket, &STOP_RECORDS)?;
+        let Some(at) = open_stop(&events) else {
+            return Ok(None);
+        };
+        let stop = &events[at];
+        let reason = stop_reason(&stop.name, &stop.payload).unwrap_or_default();
+        let start = run_start(&events, stop, &reason);
+        let (since_seq, since) = (start.seq, start.at);
+        Ok(Some(KeptStop {
+            row: events.swap_remove(at),
+            reason,
+            since_seq,
+            since,
+        }))
+    }
+
     /// Whether the ticket's last stop has no release after it.
     fn stop_open(&self, ticket: TicketId) -> Result<bool, StoreError> {
-        let newest = self.newest_named(ticket, &STOP_RECORDS, i64::MAX)?;
-        Ok(open_stop(&newest).is_some())
+        Ok(self.kept_stop(ticket)?.is_some())
     }
 
     /// The ticket's filer, when one was recorded.
@@ -560,10 +620,11 @@ impl Store {
     /// topics no ticket is parked in ([`Store::resolve_stale_parks`]).
     pub(super) fn route_backfilled(&self) -> Result<(), StoreError> {
         self.resolve_stale_parks()?;
-        // The pattern is in the text, not bound, so that the index of the
-        // same condition serves it: it holds only the parks to route.
+        // The maintained open-root list excludes settled backfills, including
+        // ones resolved by the stale-park pass just above.
         let marked = format!(
-            "SELECT {COLUMNS} FROM posts r INDEXED BY posts_backfilled
+            "SELECT {COLUMNS} FROM open_park_roots o
+             CROSS JOIN posts r ON r.id = o.root
              WHERE r.kind = 'park' AND r.body LIKE '%{BACKFILLED}'
                AND NOT EXISTS (SELECT 1 FROM posts c
                                WHERE c.topic = r.id AND {CLOSES})"
@@ -1104,7 +1165,7 @@ impl Store {
         let tickets: Vec<i64> = self
             .conn
             .prepare(
-                "SELECT t.id FROM tickets t
+                "SELECT t.id FROM ticket_stops s JOIN tickets t ON t.id = s.ticket
                  WHERE t.state <> 'closed' AND EXISTS
                    (SELECT 1 FROM posts p WHERE p.kind = 'park' AND p.ticket = t.id)
                  ORDER BY t.id",
@@ -1141,21 +1202,15 @@ impl Store {
         let mut parks = Vec::new();
         for root in roots {
             let Some(ticket) = root.ticket else { continue };
-            let events = self.events_named(ticket, &STOP_RECORDS)?;
-            let Some(stop) = open_stop(&events) else {
+            let Some(stop) = self.kept_stop(ticket)? else {
                 continue;
             };
-            let last = &events[stop];
-            let Some(reason) = stop_reason(&last.name, &last.payload) else {
-                continue;
-            };
-            let since = run_since(&events, last, &reason);
-            let cause = self.stop_cause(last, &reason)?;
+            let cause = self.stop_cause(&stop.row, &stop.reason)?;
             parks.push(Park {
                 ticket,
-                reason,
+                reason: stop.reason,
                 taker: root.addressee,
-                since,
+                since: stop.since,
                 topic: root.id,
                 cause,
             });

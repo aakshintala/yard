@@ -1,8 +1,8 @@
-# The Yard app: Mac and iPhone
+# The Yard app: Mac, iPhone and planned Linux desktop
 
-The unbuilt web version comes later and is not being built yet; the Linux app remains not planned. What is built stays true.
+The Linux desktop app is planned again since 2026-12-30. The unbuilt web version comes later and is not being built yet; what is built stays true.
 
-`console-api.md` is the console's contract and stands. This page adds a client of it: a native app for the Mac and the iPhone, in one Rust codebase. The page in the browser takes no new work and is deleted once the app covers it, except three break-glass pages (console-api.md, The page's end).
+`console-api.md` is the console's contract and stands. This page adds a client of it: a native app for the Mac and the iPhone, with a Linux desktop app planned, in one Rust codebase. The page in the browser takes no new work and is deleted once the app covers it, except three break-glass pages (console-api.md, The page's end).
 
 ## Decisions
 
@@ -289,16 +289,16 @@ Sizes: S, one small change; M, a ticket with new platform code; L, a design firs
 
 ### Linux desktop
 
-Linux needs the libraries `app/README.md` lists and fonts for the scripts it draws.
+Linux needs the libraries `app/README.md` lists and fonts for the scripts it draws. Compared with the current code, all six gaps below remain; the trial observations are not a new desktop test.
 
 | Gap | Cause | Size |
 |---|---|---|
-| Sign-in: "this device cannot use a passkey" | The passkey is Apple only (`platform.rs`, `NoPasskey`). Designed, not built: the owner approves the app in their browser (Sign-in, On Linux) | L |
-| No notifications and no badge | Both are Apple only, and the server pushes to APNs only | L |
-| Ctrl+K does nothing, and labels show ⌘ | On Linux Ctrl+letter arrives as a command key, and `ui.rs` matches the text key | S |
-| Formatting shortcuts and plain paste are dead (read in code, not pressed) | `ui/rich.rs` and `ui/mac_box.rs` refuse a press with Ctrl held, which is Linux's command key | S |
-| The emoji button does nothing | `character_palette` is a no-op off the Mac | S |
-| No package or installer | `install.py` is for the Mac | M |
+| Sign-in: "this device cannot use a passkey" | Still open: `platform.rs` uses `NoPasskey` off Apple platforms. The browser approval is designed, not built (Sign-in, On Linux) | L |
+| No notifications and no badge | Still open: `platform/notify.rs` supports Apple devices, `platform.rs` sets badges only there, and the server pushes to APNs only | L |
+| Ctrl+K does nothing, and labels show ⌘ | Still open: `ui.rs` matches a command-modified text key; Linux Ctrl+letter arrives as a command key | S |
+| Formatting shortcuts and plain paste are dead (read in code, not pressed) | Still open: `ui/rich.rs` and `ui/mac_box.rs` refuse a press with Ctrl held, Linux's command key | S |
+| The emoji button does nothing | Still open: `platform.rs` calls `character_palette` only on the Mac | S |
+| No package or installer | Still open: `install.py` installs the Mac and iPhone builds, not Linux | M |
 
 Untested on a real Linux desktop: opening a file or picture, saving a picture, dragging and dropping files, and opening links. Also untested: the kept session token (Rune uses the Secret Service over D-Bus, and the trial had neither), input methods and dead keys, a device time zone other than UTC, a console certificate from a private authority (`ureq` trusts only the public roots it ships). OS threads, and calls over `http` on localhost, worked.
 

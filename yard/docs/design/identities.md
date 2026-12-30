@@ -2,7 +2,7 @@
 
 Status: draft 3, 2026-12-02. Makes spec 4.6 ("the owner signs in with a passkey; each role and each lane gets its own token; lanes run as their own Unix user") buildable. Items marked UNVERIFIED are claims nobody has checked.
 
-Planned again since 2026-12-30: one GitHub App per install, for anyone to use on Ubuntu first. Its design is in section 5, "One App in place of two", and is not built. The unbuilt plans for a Mac as yard's only home and browser and QR sign-in come later and are not being built yet. Role accounts are still being built.
+Planned again since 2026-12-30: one GitHub App per install, for anyone to use on Ubuntu first. Its design is in section 5, "One App in place of two", and is not built. Browser approval for the planned Linux app is planned too ("Approving an app from the browser", below). The unbuilt plans for a Mac as yard's only home and QR sign-in come later and are not being built yet. Role accounts are still being built.
 
 ## 0. The one rule
 
@@ -102,7 +102,7 @@ The manual handoff uses a title-only new-issue link and the exact draft text to 
 | `config reload` (settings.md) | | yes | | | | |
 | `activation resume` (roles.md, startup-failure hold) | yes | yes | | | | |
 | `role host`, `role move` (role-machines.md) | yes | yes | | | | |
-| `slot run` (repos.md; a reviewer job's token too, for its own job on its host, copying nothing back: pipeline.md) | | | | own, on its host | held, not built: refused today (access-audit F9) | |
+| `slot run` (repos.md; a reviewer job's token too, for its own job on its host, copying nothing back: pipeline.md) | | | | own, on its host | held, not built: refused today | |
 | `commitment add`, `done`, `drop` (roles.md) | | yes | own role | | | |
 | `lesson add`, `rescope`, `retire` (roles.md) | | yes | own role | | | |
 | `commitment list`, `lesson list` (roles.md) | yes | yes | yes | yes | yes | yes |
@@ -176,7 +176,7 @@ Every use of a role command is recorded with its actor, which is what bounds it;
 What each identity may read, as the code admits it. The lists are the code's: `authorize` in `yard/src/service/authz.rs` applies `cli::reads_only` (`yard/src/cli.rs`) and then the table above.
 
 - **A `--slot` helper's token** (`helper:<key>`). `authorize` refuses it every command `reads_only` does not name, except `build slot` (`HELPER_ONLY`). It reads: `guide`; `ticket show`, `template`, `list` and `ready`; `events`; `waits`; `status`, without `--role` or `--note`; `stats`; `flake`; `card check`; `pipeline`, except `check`; `milestone list`; `work list`; `shelf ls`; `commitment list`; `lesson list`; `role mark`, without `--glyph` or `--colour`; and the entry reads. It is refused the board (`read`, `wait`), `search`, `query`, `page check`, `find`, `export --topic`, `journal`, `ledger`, `session`, `activation`, `file get` and `file read`, `job show`, `job wait` and `job output`, `topic list`, `owner list`, `token list`, `pipeline check`, and `deploy pick` and `deploy status`. The test `a_slot_helper_token_runs_builds_and_reads_and_writes_nothing` (`yard/src/service/authz/tests.rs`) checks that boundary.
-- **The owner token** (`owner_token_may`, `yard/src/service/authz.rs`). It reads: `ticket show`, `template`, `list` and `ready`; `pipeline`, except `check`; `events`; `status`, without `--note` or `--role`; `card check` alone (`card withdraw` is a write, so it is refused); `waits`; `stats`; `flake`; `read` and `wait`; `archive`; `search`, `query`, `page check` and `find`; `settings`; `export --topic`; `milestone list`; `work list`; `shelf ls`; `role mark`, without `--glyph` or `--colour`; `commitment list`; `lesson list`; `ledger list`; `journal`, except `add`; `file get` and `file read`; `session list`, `show` and `search`; and `activation brief`, `list`, `show` and `cost`. A role token has four reads it does not: entry reads, `topic list`, `deploy pick` and `deploy status`, and `job show` (access-audit F8). The owner token is refused all four. `status --role <role>` is a write of that role's status, so `owner_token_may` refuses it under every `enforce` value, as it refuses `card withdraw` (access-audit F3, F6).
+- **The owner token** (`owner_token_may`, `yard/src/service/authz.rs`). It reads: `ticket show`, `template`, `list` and `ready`; `pipeline`, except `check`; `events`; `status`, without `--note` or `--role`; `card check` alone (`card withdraw` is a write, so it is refused); `waits`; `stats`; `flake`; `read` and `wait`; `archive`; `search`, `query`, `page check` and `find`; `settings`; `export --topic`; `milestone list`; `work list`; `shelf ls`; `role mark`, without `--glyph` or `--colour`; `commitment list`; `lesson list`; `ledger list`; `journal`, except `add`; `file get` and `file read`; `session list`, `show` and `search`; and `activation brief`, `list`, `show` and `cost`. A role token has four reads it does not: entry reads, `topic list`, `deploy pick` and `deploy status`, and `job show`. The owner token is refused all four. `status --role <role>` is a write of that role's status, so `owner_token_may` refuses it under every `enforce` value, as it refuses `card withdraw`.
 - **Session logs and activation views.** The console's activation list, `GET /api/roles/{name}/activations` (`activations` in `yard/src/service/console/roles.rs`), is readable by any console reader: the owner's session, or any role's token. It gives each activation's id, subject, ticket, end reason, whether it resumed, its start time, token counts and a short hash, and each day's usage. It carries no transcript. The session runs and transcripts are read by the store's reader rule, `READABLE` in `yard/src/store/session_read.rs`, behind `GET /api/tickets/{id}/sessions`, `GET /api/sessions/{run}/events`, `GET /api/sessions/search` (`session_reader` in `yard/src/service/console/sessions.rs`), and behind `yard session list`, `show` and `search`. The owner and admin read every run. A role reads every run except another role's direct-message session (`kind = 'dm'`), so a role's log is not limited to its own runs. A lane reads the author side of its own ticket's runs, unless the run or its ticket is outside text.
 
 ### Stopping a job
@@ -1113,7 +1113,7 @@ These rules apply to an install with two Apps as well.
 
 | An agent tries to | Two Apps, today | One App |
 |---|---|---|
-| Post `yard/review` or `yard/ci` as a commit status | Needs `statuses` write. No agent's token has it, nor does the agents App, and the rule names the other App | Its token lacks `statuses` write. That is the only barrier (UNVERIFIED, test 1) |
+| Post `yard/review` or `yard/ci` as a commit status | Needs `statuses` write. No agent's token has it, nor does the agents App, and the rule names the other App | Its token lacks `statuses` write. That is the only barrier, and GitHub refused a cut-down token's post on 2026-12-30 (test 1 below) |
 | Create or change a check run named `yard/review` | Needs `checks` write, which neither App has | The same. If a check and a status share a name, both must pass ("Troubleshooting required status checks"), so a false check could not replace the status |
 | Change a workflow so that its `GITHUB_TOKEN` posts the status | Pushing the file needs `workflows` write, which only a grant holder gets, and the owner is asked when a job gains write scope. The status comes from GitHub's own App, so the rule rejects it | The same |
 | Run or rerun a workflow (`actions` write) | It runs with `GITHUB_TOKEN`: as above | The same |
@@ -1190,7 +1190,7 @@ An install that began with one App goes to two by making a new agents App and fo
 
 #### GitHub's one-click form
 
-**One App can be made this way.** GitHub calls it a manifest: a web form sends the App's settings, permissions included, and the person only names the App and presses a button ("Registering a GitHub App from a manifest"). Each run makes one App, so with two Apps it would be done twice. This rests on GitHub's documentation. This repo has no result from t-1787, which was to look at the form.
+**One App can be made this way.** GitHub calls it a manifest: a web form sends the App's settings, permissions included, and the person only names the App and presses a button ("Registering a GitHub App from a manifest"). Each run makes one App, so with two Apps it would be done twice. GitHub's form made the App from a local file on 2026-12-30 (test 5 below).
 
 - `yard-setup` writes a small page with the form. It asks for the permissions above, `public: false`, and no webhook.
 - GitHub then sends the browser to the form's `redirect_url` with a code in the address. Within an hour that code can be exchanged, once, for the App's ID and private key. The code is as secret as the key, so it goes to `yard-setup`'s hidden prompt and never to the chat.
@@ -1199,17 +1199,20 @@ An install that began with one App goes to two by making a new agents App and fo
 
 If the redirect does not work on a machine with no web server (test 5), setup keeps the steps by hand.
 
-#### What must be tried on GitHub
+#### What GitHub answered (2026-12-30)
 
-UNVERIFIED until run, on a test account with one private repo and one App holding the permissions above. A branch rule on the base branch requires `yard/review` from that App.
+The owner ran the tests on 2026-12-30, in a free organization with one private repo and one public repo, and one App made from the form with the permissions above. Test 3 ran in the public repo, because a free plan has no branch rules on a private repo (the last row). The App's ruleset names the App as the source of `yard/review`.
 
-| # | Claim | Test | Passes when |
-|---|---|---|---|
-| 1 | A cut-down token cannot post a result | Make a token with the conductor's set. With it, `POST /repos/{r}/statuses/{sha}` for `yard/review` with `success`; `POST /repos/{r}/check-runs` with the same name; and `POST /app/installations/{id}/access_tokens` asking for `statuses` write | All three are refused (403, 403, 401), and the commit shows no status or check of that name. **If either of the first two is accepted, one App is unsafe: keep two** |
-| 2 | The answer lists exactly what was asked | Make a token for each set in the table above and read `permissions` in the answers | Each equals the set asked for, `metadata` read aside |
-| 3 | A status from the posting token meets the rule. The rules page says the named App "must have recently submitted a check run", and yard's posts only statuses | Post `yard/review` with a `statuses`-only token, choose the App as the check's source, then merge a PR through the API with the conductor's set: once on a head with no status, once on a head with it | The App can be chosen, the first merge is refused and the second goes through |
-| 4 | A push that changes `.github/workflows/` is refused without `workflows` | Push such a commit with the conductor's set, then with `workflows` write added | The first is refused, the second accepted |
-| 5 | The form works with no web server | Send the form from a local file, with a `redirect_url` on `http://127.0.0.1` where nothing listens, and exchange the code read from the address bar | The App exists with the permissions asked for, and its key signs `GET /app` |
+| # | Claim | What GitHub answered |
+|---|---|---|
+| 1 | A cut-down token cannot post a result | In both repos, with the conductor's set: a commit status POST 403 and a check run POST 403, both "Resource not accessible by integration"; asking for `statuses` write through `access_tokens` 401, "A JSON web token could not be decoded". No status or check was left on the commit |
+| 2 | The answer lists exactly what was asked | The answer equalled the set asked for, `metadata` read aside, for the lane, working, working with `workflows`, and posting sets |
+| 3 | Only the App's status meets the rule (public repo) | With the working set, a merge through the API: with no status, 405 "Required status check "yard/review" is expected."; with that status set by a person, 405 "was not set by the expected GitHub app."; with it set by the posting token, 200, merged |
+| 4 | A push that changes `.github/workflows/` is refused without `workflows` | The working set's ordinary push was accepted, and its push of a workflow file refused ("refusing to allow a GitHub App to create or update workflow ... without `workflows` permission"). With `workflows` write added it was accepted |
+| 5 | The form works with no web server | The form, sent from a local file with `redirect_url` on `127.0.0.1` where nothing listened, made the App; the code read from the address bar was exchanged; the key signed `GET /app`; the permissions were those asked for |
+| Free plan, private repo | Whether a free private repo has a block | Saving a ruleset and saving a branch protection rule through the API: both 403 "Upgrade to GitHub Pro or make this repository public to enable this feature." A merge with no status went through. The rules page said only "You haven't created any rulesets", with no word about the plan |
+
+Not tried: whether the two installed Apps' permissions match the lists above.
 
 #### The build
 
@@ -1217,9 +1220,9 @@ Paths are under `yard/`. Each ticket also changes this section and removes "not 
 
 | # | Ticket | Files | Needs |
 |---|---|---|---|
-| 1 | Run tests 1 to 5 on a test account and record the answers here. The account is the owner's to provide | `docs/design/identities.md` | |
+| 1 | Done 2026-12-30: tests 1 to 5 and the free-plan check ran; the answers are under "What GitHub answered" | `docs/design/identities.md` | |
 | 2 | Tokens kept apart: written-out permissions, the working and posting tokens, the check of GitHub's answer, the refusal in `gh-token`. For two Apps too | `src/ports/github/live/request.rs`, `src/ports/github/live/port.rs`, `src/ports/github/live/artifact.rs`, `src/ports/github/live.rs`, `src/service/authz.rs`, `src/ports/github/live/tests/tokens.rs`, `docs/contracts.md` | Test 2 |
-| 3 | One App in the config: `reviewer` optional, the same `app_id` twice, `earlier_logins`, and one App in `status`, `doctor` and the key checks. `doctor` checks the installation's grant. One App with a repo is refused at start and reload while review trust is off | `src/config/hosts.rs`, `src/config/load.rs`, `src/cli/live.rs`, `src/cli/doctor.rs`, `src/cli/check_perms.rs`, `src/service/daemon.rs`, `src/service/reload.rs`, `src/service/server/status/github.rs`, `src/ports/github/redact.rs`, `src/ports/github/live/request.rs`, `src/sync.rs`, their tests, `yard.example.toml`, `docs/contracts.md`, `docs/spec.md`, `docs/design/settings-audit.md` | 2; tests 1 and 3 |
+| 3 | One App in the config: `reviewer` optional, the same `app_id` twice, `earlier_logins`, and one App in `status`, `doctor` and the key checks. `doctor` checks the installation's grant. One App with a repo is refused at start and reload while review trust is off | `src/config/hosts.rs`, `src/config/load.rs`, `src/cli/live.rs`, `src/cli/doctor.rs`, `src/cli/check_perms.rs`, `src/service/daemon.rs`, `src/service/reload.rs`, `src/service/server/status/github.rs`, `src/ports/github/redact.rs`, `src/ports/github/live/request.rs`, `src/sync.rs`, their tests, `yard.example.toml`, `docs/contracts.md`, `docs/spec.md` | 2; tests 1 and 3 |
 | 4 | Setup turns review trust on: `yard-setup base` makes `yard-review` and `yard-review-run`, runs `yard review trust-on` once, then issues the `worker:review` token and starts both units; `yard-setup login` covers `yard-review-run`; `yard-setup status` shows trust | `deploy/setup/yard-setup`, `deploy/setup/review-worker.toml`+, their tests, `deploy/INSTALL.md`, `docs/design/setup.md` | Row 4 of setup.md section 8 |
 | 5 | Setup makes one App; the install guide says one, with two as a choice, and has the move and the way back | `deploy/setup/yard-setup`, its tests, `deploy/INSTALL.md`, `docs/design/setup.md` | 3, 4; row 6 of setup.md section 8 |
 | 6 | The one-click form in `yard-setup key github-app` | `deploy/setup/yard-setup`, its tests, `docs/design/setup.md` | 5; test 5 |
@@ -1273,7 +1276,7 @@ Where this shows elsewhere:
 | Events | `review.receipt` (job, repo, head), `review.receipt_refused` (id, key, why), `review.pass_fenced` (ticket, what it was about to do) |
 | worker.md section 2 | A review or verify `order` gains `nonce`. From a `review` registration, `started`, a `find` answer with a handle and a `result` answer carry `nonce` and `head`, and each is the receipt; `result` needs no handle |
 
-UNVERIFIED: that the two Apps' installed permissions match the lists above; that GitHub refuses a push touching `.github/workflows/` from an installation token without `workflows` (test 4 of "What must be tried on GitHub").
+UNVERIFIED: that the two Apps' installed permissions match the lists above.
 
 ## 6. Migration
 
