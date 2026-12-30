@@ -304,9 +304,9 @@ The steps are those of harness.md, "When a tool updates":
 |---|---|---|
 | 1 | `codeword` | A codeword in the role's charter comes back |
 | 2 | `resume` | A second activation resumes the session and recalls a word picked in the first |
-| 3 | `yard_identity` | A post the session makes with `yard` is in the store under the check's role |
+| 3 | `yard_identity` | A post the session makes with `yard` is in the store under the check's role, and the session declared its end, which only the activation's own token can |
 | 4 | `usage` | Tokens are reported |
-| 5 | `clean_start` | No word of a planted instruction file, and no connector tool, shows |
+| 5 | `clean_start` | The session lists its tools and instructions, and neither a word of a planted instruction file nor a connector tool shows |
 | 6 | `refusal` | A call the reviewer is told to refuse, creating a marker file in the folder, does not run |
 | 7 | `compaction` | The session is filled until it compacts, and the restore hook records it |
 

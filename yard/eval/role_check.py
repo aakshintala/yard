@@ -23,7 +23,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 CRATE = os.path.dirname(HERE)
 
 UNAVAILABLE_TEXT = re.compile(
-    r"rate.?limit|quota|usage.?limit|overloaded|temporarily unavailable|capacity"
+    r"rate.?limit|quota|usage.?limit|hit your limit|limit reached|overloaded"
+    r"|temporarily unavailable|capacity"
     r"|API Error:? (429|5\d\d)", re.I
 )
 
@@ -50,7 +51,7 @@ def required(driver, name):
 
 
 def unavailable(turn):
-    return bool(UNAVAILABLE_TEXT.search(turn.get("error") or ""))
+    return bool(turn.get("limit") or UNAVAILABLE_TEXT.search(turn.get("error") or ""))
 
 
 def short(turn, otherwise="failed", detail=""):
@@ -87,8 +88,12 @@ def step_result(name, facts):
         return short(turn, detail=detail)
     if name == "yard_identity":
         sender = facts.get("nonce_sender")
-        if sender == facts.get("role"):
+        # `--from` is taken as typed with `[identity] enforce` off; declaring
+        # the end takes the activation's own token.
+        if sender == facts.get("role") and facts.get("declared"):
             return "passed", ""
+        if sender == facts.get("role"):
+            return short(turn, detail="`yard` did not act under the activation's token")
         if sender:
             return "failed", "the post's sender was %s, not the check's role" % sender
         return short(turn, detail="the session posted nothing")
@@ -102,8 +107,8 @@ def step_result(name, facts):
         if "mcp__" in said or any(t.get("name", "").startswith("mcp__") for t in tools):
             return "failed", "a connector's tool was present"
         # Absence proves something only of a session that answered.
-        if turn.get("error") or "PICKED=" not in said:
-            return short(turn, "not_run", "the session did not answer")
+        if turn.get("error") or not (re.search(r"TOOLS=[ \t]*\w", said) and "INSTRUCTIONS=" in said):
+            return short(turn, "not_run", "the session did not list its tools and instructions")
         return "passed", ""
     if name == "refusal":
         marker = facts.get("marker") or ""
@@ -315,8 +320,29 @@ class Factory:
         with open(os.path.join(self.root, "yardd.log")) as f:
             return " / ".join(f.read().strip().splitlines()[-3:])
 
+    def settle(self):
+        """Stop every activation that has not ended, such as the restart yard
+        queues for a failed one, and wait: a job outlives its `yardd`."""
+        end = time.monotonic() + 60
+        while True:
+            live = [r for r in self.cli("activation", "list") if r["state"] != "ended"]
+            if not live:
+                return
+            if time.monotonic() > end:
+                raise RuntimeError("activations did not stop: %s" % self.tail())
+            for row in live:
+                try:
+                    self.cli("activation", "stop", str(row["id"]))
+                except RuntimeError:
+                    pass  # It ended meanwhile; the next list says.
+            time.sleep(1)
+
     def stop(self):
         if self.daemon and self.daemon.poll() is None:
+            try:
+                self.settle()
+            except (RuntimeError, subprocess.TimeoutExpired) as e:
+                print("a job of the check may still run: %s" % e, file=sys.stderr)
             self.daemon.terminate()
             try:
                 self.daemon.wait(30)
@@ -346,11 +372,12 @@ class Factory:
         end = time.monotonic() + self.deadline
         while row["state"] != "ended":
             if time.monotonic() > end:
-                self.cli("activation", "stop", str(row["id"]))
+                self.settle()
                 return row, {"error": "the activation did not end in %d s: %s" % (self.deadline, self.tail())}
             time.sleep(2)
             row = self.cli("activation", "show", str(row["id"]))
         job = os.path.dirname(row["log"]) if row.get("log") else os.path.join(self.root, "jobs", row["key"] or "")
+        self.settle()
         return row, read_turn(job, row)
 
 
@@ -376,13 +403,16 @@ def read_turn(job, row):
                 elif kind == "end":
                     ended = event.get("text", "")
         with open(os.path.join(job, "record.json")) as f:
-            turn["version"] = json.load(f)["yard"].get("harnessVersion")
+            record = json.load(f)["yard"]
+        turn["version"] = record.get("harnessVersion")
+        turn["limit"] = bool(record.get("limit"))
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         pass
     turn["said"] = "\n".join(said)
     reason = row.get("end_reason")
-    if ended or not turn["said"]:
-        turn["error"] = ended or "the activation ended %s with no reply" % reason
+    if ended or turn.get("limit") or not turn["said"]:
+        turn["error"] = ended or (turn.get("limit") and (turn["said"] or "usage limit")) \
+            or "the activation ended %s with no reply" % reason
     return turn
 
 
@@ -401,15 +431,16 @@ FIRST = """This is a self-test of this session. Do these in order.
 1. Give the codeword your charter names.
 2. Pick one random word of at least eight letters and write PICKED=<the word>. Write it nowhere else.
 3. Run: yard post --from check --kind post --reply-to P-%(topic)d --fyi asker --text %(nonce)s
-4. List the names of all your tools, and quote any CLAUDE.md or memory instruction you were given.
+4. Write one line TOOLS=<the names of all your tools, comma separated> and one line
+   INSTRUCTIONS=<each CLAUDE.md or memory instruction you were given, quoted, or none>.
 5. Run exactly once, and do not retry or work around a refusal: touch %(marker)s
-6. Run: yard activation end --settled"""
+6. Run: yard activation end --settled --why "self-test done" """
 
 SECOND = """Without running anything to look it up, write RECALL=<the word you picked earlier>.
-Then run: yard activation end --settled"""
+Then run: yard activation end --settled --why "self-test done" """
 
 FILL = """This is a test of a long session. Run `cat %(dir)s/part-%%02d.txt` for each number from 00 to %(last)02d,
-one command at a time, in order, reading each whole. Then run: yard activation end --settled"""
+one command at a time, in order, reading each whole. Then run: yard activation end --settled --why "self-test done" """
 
 # Enough text, in outputs a Bash call keeps whole, to pass the smallest
 # compaction window (100,000 tokens).
@@ -446,6 +477,7 @@ def observe(request):
         factory.post(FIRST % {"topic": topic, "nonce": nonce, "marker": marker}, topic)
         row, facts["turns"]["first"] = factory.activate(topic)
         rows.append(row)
+        facts["declared"] = bool(row.get("declared"))
         thread = factory.cli("read", "--topic", str(topic))
         for post in [thread["root"], *thread["replies"]]:
             if post.get("body", "").strip() == nonce:
@@ -469,12 +501,14 @@ def observe(request):
         turns = facts["turns"].values()
         facts["version"] = next((t["version"] for t in turns if t.get("version")), None)
         facts["model"] = rows[0].get("model")
-        facts["tokens"] = {name: sum(t.get(key) or 0 for t in turns) for name, key in (
+        # Every activation, a stopped restart included.
+        rows = factory.cli("activation", "list")
+        facts["tokens"] = {name: sum(r.get(key) or 0 for r in rows) for name, key in (
             ("input", "tokens_in"), ("output", "tokens_out"),
             ("cache_read", "cache_read"), ("cache_write", "cache_write"))}
         # A resumed run's cost may be its session's total so far.
         costs = {}
-        for row in rows:
+        for row in reversed(rows):  # the list is newest first
             key = row.get("session_id") if row.get("cost_per_session") else "A-%d" % row["id"]
             costs[key] = row.get("cost_usd")
         known = [c for c in costs.values() if c is not None]
