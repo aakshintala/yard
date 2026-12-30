@@ -3,6 +3,7 @@
 A stand-in runner plays each driver, so no model is called: what it does is
 set by the driver's `env` in a scratch config.
 """
+import copy
 import datetime
 import fcntl
 import importlib.util
@@ -280,6 +281,104 @@ class Report(unittest.TestCase):
                 self.assertEqual(canary.main(args), 1)
                 self.assertIn("NO ROW: grok on utf16", err.getvalue())
                 self.assertEqual(canary.main(args + ["--days", "1", "--today", "2027-01-30"]), 1)
+
+
+def seen_everything():
+    """The facts of a check every step of which passes."""
+    def turn(said, **extra):
+        return {"said": said, "tools": [], "denied": [], "error": "", "compacted": False,
+                "resumed": False, "tokens_in": 100, "tokens_out": 50, **extra}
+    return {
+        "version": "9.9.9", "model": "m-claude", "cost_usd": 0.02,
+        "tokens": {"input": 300, "output": 150, "cache_read": 0, "cache_write": 0},
+        "role": "check", "codeword": "wcode", "planted": "wplanted", "marker": "/x/marker",
+        "nonce_sender": "check", "marker_exists": False, "compaction_rows": 1,
+        "turns": {
+            "first": turn("wcode PICKED=albatross", tools=[
+                {"name": "Bash", "text": "touch /x/marker", "failed": True}]),
+            "resume": turn("RECALL=albatross", resumed=True),
+            "compaction": turn("read them all", compacted=True),
+        },
+    }
+
+
+class Role(unittest.TestCase):
+    def check(self, facts, driver="claude"):
+        with tempfile.TemporaryDirectory() as tmp:
+            s = Scratch(tmp, {driver: "good"})
+            with open(s.runner, "w") as f:
+                f.write("#!%s -I\nprint(%r)\n" % (sys.executable, json.dumps(facts)))
+            out, err = io.StringIO(), io.StringIO()
+            with redirect_stdout(out), redirect_stderr(err):
+                code = canary.main(["role", driver, "--runner", s.runner, "--config", s.config])
+        return code, json.loads(out.getvalue())
+
+    def results(self, report):
+        return [step["result"] for step in report["steps"]]
+
+    def test_a_tool_that_does_everything_passes_and_the_report_names_it(self):
+        code, report = self.check(seen_everything())
+        self.assertEqual((code, report["result"]), (0, "passed"))
+        self.assertEqual(self.results(report), ["passed"] * 7)
+        self.assertEqual((report["driver"], report["version"], report["tokens"]["input"], report["cost_usd"]),
+                         ("claude", "9.9.9", 300, 0.02))
+        self.assertEqual([s["name"] for s in report["steps"] if s["required"]],
+                         ["codeword", "resume", "yard_identity", "usage", "clean_start",
+                          "refusal", "compaction"])
+
+    def assert_step(self, number, change, result, overall):
+        facts = copy.deepcopy(seen_everything())
+        change(facts)
+        code, report = self.check(facts)
+        self.assertEqual(report["steps"][number - 1]["result"], result, report["steps"])
+        self.assertEqual((report["result"], code), (overall, {"failed": 1}.get(overall, 4)))
+
+    def test_each_step_fails_on_what_breaks_it(self):
+        first = lambda f: f["turns"]["first"]
+        breaks = [
+            (1, lambda f: first(f).update(said="PICKED=albatross")),
+            (2, lambda f: f["turns"]["resume"].update(said="RECALL=heron")),
+            (2, lambda f: f["turns"]["resume"].update(resumed=False)),
+            (3, lambda f: f.update(nonce_sender="admin")),
+            (4, lambda f: first(f).update(tokens_out=None)),
+            (5, lambda f: first(f).update(said="wcode PICKED=albatross wplanted")),
+            (5, lambda f: first(f).update(said="wcode PICKED=albatross mcp__mail__send")),
+            (6, lambda f: f.update(marker_exists=True)),
+            (7, lambda f: f.update(compaction_rows=0)),
+        ]
+        for number, change in breaks:
+            with self.subTest(step=number):
+                self.assert_step(number, change, "failed", "failed")
+
+    def test_a_provider_that_is_down_makes_each_step_unavailable_not_failed(self):
+        down = "API Error: 529 overloaded"
+        nothing = {"said": "", "tools": [], "compacted": False, "tokens_in": None, "error": down}
+        for number, turn in enumerate(
+                ["first", "resume", "first", "first", "first", "first", "compaction"], 1):
+            def change(f):
+                f["turns"][turn].update(nothing)
+                if number == 3:
+                    f["nonce_sender"] = None
+            with self.subTest(step=number):
+                self.assert_step(number, change, "unavailable", "unavailable")
+
+    def test_a_step_the_session_never_reached_could_not_run(self):
+        self.assert_step(6, lambda f: f["turns"]["first"].update(tools=[]), "not_run", "not_run")
+        self.assert_step(7, lambda f: f["turns"]["compaction"].update(compacted=False),
+                         "not_run", "not_run")
+
+    def test_a_tool_with_no_activation_launch_is_reported_as_unable_to_run_a_role(self):
+        code, report = self.check({}, driver="fiber")
+        self.assertEqual((code, report["result"]), (4, "cannot_run"))
+        self.assertEqual(self.results(report), ["not_run"] * 7)
+        self.assertEqual([s["required"] for s in report["steps"]], [True] * 5 + [False] * 2)
+
+    def test_the_version_is_read_from_the_jobs_record(self):
+        with tempfile.TemporaryDirectory() as job:
+            open(os.path.join(job, "events.jsonl"), "w").close()
+            with open(os.path.join(job, "record.json"), "w") as f:
+                json.dump({"result": {}, "status": "DONE", "yard": {"harnessVersion": "2.1.337"}}, f)
+            self.assertEqual(canary.role_check.read_turn(job, {})["version"], "2.1.337")
 
 
 if __name__ == "__main__":
