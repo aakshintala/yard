@@ -291,8 +291,12 @@ mod tests {
     fn a_request_without_a_field_or_with_an_unknown_driver_is_refused() {
         let dir = fake("clean-end");
         let mut bad = request(&dir);
-        bad["driver"] = json!("codex");
-        assert!(canary(&bad).unwrap_err().contains("no driver named codex"));
+        bad["driver"] = json!("not-a-driver");
+        assert!(
+            canary(&bad)
+                .unwrap_err()
+                .contains("no driver named not-a-driver")
+        );
         let mut bad = request(&dir);
         bad.as_object_mut().unwrap().remove("max_turns");
         assert!(canary(&bad).unwrap_err().contains("max_turns"));

@@ -3,6 +3,7 @@
  "drivers": {
   "claude": {"program": "claude", "model": "claude-haiku-5-5"},
   "fiber": {"program": "fiber", "model": "fiber/codex/gpt-6-luna"},
+  "codex": {"program": "codex", "model": "gpt-6-luna"},
   "grok": {"program": "grok", "model": "grok-4.7"},
   "antigravity": {"program": "agy", "model": "gemini-4-neon-medium"}
  },

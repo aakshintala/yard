@@ -118,7 +118,7 @@ class Run(unittest.TestCase):
 
     def test_each_driver_gets_a_graded_row_and_a_clean_run_exits_0(self):
         with open(canary.CONFIG) as f:
-            self.assertEqual(list(json.load(f)["drivers"]), ["claude", "fiber", "grok", "antigravity"])
+            self.assertEqual(list(json.load(f)["drivers"]), ["claude", "fiber", "codex", "grok", "antigravity"])
         s = Scratch(self.tmp.name, {"claude": "good", "fiber": "good", "grok": "good", "antigravity": "good"})
         code, out, err = s.run()
         self.assertEqual(code, 0, out + err)

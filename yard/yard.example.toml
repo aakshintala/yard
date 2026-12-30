@@ -388,6 +388,12 @@ program = "fiber"
 models = ["fiber/"]
 carries_env = false
 
+# Codex lane jobs use the lane account's existing login. Enable only when
+# these prefixes do not overlap another harness's models.
+# [harness.codex]
+# program = "codex"
+# models = ["gpt-"]
+
 # Antigravity telemetry is an account choice; yard cannot switch it off.
 # Enable this table only when these models do not overlap another harness.
 # Set Gemini entries' provider to "antigravity" and use the same family as

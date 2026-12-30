@@ -254,9 +254,9 @@ A scored, trended benchmark of yard's harness crate (`harness/`, `docs/design/ha
 
 | Part | Rule |
 |---|---|
-| Drivers | `claude`, `fiber`, `grok` and `antigravity`, each with one fixed model in `eval/canary/config.json` |
+| Drivers | `claude`, `fiber`, `grok`, `antigravity` and `codex`, each with one fixed model in `eval/canary/config.json` |
 | Tasks | Three small fixed tasks in `eval/canary/<task>/`: `json_unescape` (decode a JSON string body), `float_print` (shortest round-trip digits, no exponent) and `utf16` (code units to and from a string). Each has `task.md`, the prompt, and `cases.json`, the hidden graded cases. One task a day, in turn by day number; `--full` runs all three |
-| A session | `harness/examples/canary_run.rs` runs it through `harness::run`, in a fresh scratch directory, with no status line. The session writes `solution.py`; what the harness kept of the session is deleted after it |
+| A session | `harness/examples/canary_run.rs` runs it through `harness::run`, in a fresh scratch directory, with no status line. The session writes `solution.py`; the runner deletes what the harness exposes for deletion. Codex session cleanup is UNVERIFIED: its driver does not locate or remove its own session files |
 | Caps | A turn cap, default 10, 1 to 60 (`--turns`); a turn is counted per tool call the stream shows, the nearest every driver's stream gives. A token cap on input plus output (default 300,000) and a deadline (default 900 s). At a cap the session is stopped and what it wrote is still graded |
 | Grade | `score` is the number of the task's cases `solution.py` passes, run by `python3 -I` with a 60 s limit |
 | A lock | `run.lock` beside the default series file, one per host whatever `--series` names, so two runs never overlap: a second exits 3 |
@@ -274,7 +274,7 @@ Each driver's run appends one JSON line to the series file (`--series`, default 
 
 The daily run makes real calls, on the subscriptions: one session per driver, about one task's worth of turns, capped as above, with its cost on each line and in the total. CI and the tests never call a model: `eval/test_canary.py` plays each driver with a stand-in runner, and the runner's own tests (`cargo test -p harness --example canary_run`) play recorded streams.
 
-No one model runs in all four drivers on the subscriptions. So each driver keeps its own fixed model, a driver's trend is read against itself, and the ratio to the baseline compares harness and model together. UNVERIFIED: the configured Fiber and Grok Build model names are served on the host the canary runs on.
+No one model runs in all five drivers on the subscriptions. So each driver keeps its own fixed model, a driver's trend is read against itself, and the ratio to the baseline compares harness and model together. UNVERIFIED: the configured Fiber, Grok Build and Codex model names are served on the host the canary runs on.
 
 ### From the old canary
 
@@ -283,7 +283,7 @@ No one model runs in all four drivers on the subscriptions. So each driver keeps
 | A daily parity benchmark of one fixed model through each harness | Changed: one fixed model per driver, since no one model runs in all three on the subscriptions |
 | Three fixed bench tasks: JSON unescape, float printing, UTF-16 transcoding | Changed: three equivalent small tasks of the same names, written for this eval with their own cases; the old tasks and grading live outside this repo |
 | One task a day by date; `--full` all three | Carried over |
-| Harnesses codex, fiber, pi | Changed: claude, fiber, grok and antigravity; codex and pi dropped (owner, 2026-12-20). Codex and Pi join with their drivers (harness.md, "The tickets", t-1780) |
+| Harnesses codex, fiber, pi | Changed: claude, fiber, grok, antigravity and codex; Pi joins with its driver (harness.md, "The tickets") |
 | A turn cap, default 10, 1 to 60 | Carried over, with a turn counted per tool call; a token cap and a deadline added |
 | A run lock | Carried over |
 | A series row: date, host, harness and version, task, model, score, input, output and cache tokens, cost, wall time, failed attempts, exit code | Carried over |

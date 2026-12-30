@@ -2,7 +2,7 @@
 
 Status: proposal, 2026-12-05. Changes spec 4.4 ("started through the `delegate` binary"), roles.md sections 3, 7 and 10, and worker.md section 9, as listed in "Where this shows elsewhere". Items marked UNVERIFIED are claims nobody has checked.
 
-Codex and Pi are planned again since 2026-12-30. `yard/harness/src/codex.rs` reads Codex output streams, but no driver a config can name exists yet; there is no Pi driver. What is built stays true.
+Codex lane jobs are built; a real job and resume await the owner's plain yes and a chief-run check before merge. Pi is planned again since 2026-12-30 and has no driver.
 
 ## The problem
 
@@ -66,8 +66,11 @@ A `[harness.<name>]` names one of these; any other name fails config load (`harn
 | `fiber` | Fiber's hub, over its socket | The hub's steer | `harness/tests/fiber.rs` |
 | `grok` | Grok Build's `grok -p` | None: held | `harness/tests/contract.rs`, the shared suite, `grok.rs` and `send.rs` |
 | `antigravity` | Antigravity's `agy -p` | None: held | `harness/tests/contract.rs` and `antigravity.rs` |
+| `codex` | Codex `exec --json` | None: held | `harness/tests/codex.rs`; full shared recorded suite awaits recordings |
 
 The shared suite in `contract.rs` replays each listed driver's recorded streams (a clean end, a resumed session, a harness error, a limit, a stream cut short) and holds each to the same result. A driver joins it when its streams are recorded.
+
+Codex uses the lane account's existing login, checked with `codex login status`, and removes `OPENAI_API_KEY` rather than billing a separate key. Missing program or login fails naming the host; yard never signs in. Start and resume use delegate's `exec -s workspace-write -C <worktree>` and `resume <id>` arguments, JSON output and a prompt on stdin. Effort is passed as `model_reasoning_effort`. A message is held for a resumed turn. Token counts are per turn; prices are estimates, unknown when no price is known. No role capabilities are declared. The live command, login check, tool events, stop and resume are UNVERIFIED on this host; a chief must run a real job and resume after the owner's plain yes before merge. The shared contract's Codex lane rows are not included: only a published success recording is available; resume, error, limit and interrupted recordings are not yet available. Lifecycle stand-ins replay the published recording, not a model.
 
 The Grok Build driver (t-1824) drives `grok`, the program that replaced Cursor's `cursor-agent`; yard drives `cursor-agent` no longer. It was read and run at `grok 2.0.25 (d45bc0d81417, public 1.0.116)`, installed by `https://x.ai/cli/unified/install.sh` ([docs.grok.com/build/whats-new][grok-new]). yard runs it as `grok`, never `agent`, a name the old and new installers both link.
 
@@ -650,7 +653,7 @@ Config load checks every role that can activate, against **every** model its `mo
 
 | Case | What it says |
 |---|---|
-| yard has no driver for the tool | As today: `[harness.codex]: yard has no driver for harness "codex" (it drives claude, fiber, grok, antigravity)` |
+| yard has no driver for the tool | For example: `[harness.pi]: yard has no driver for harness "pi"` |
 | The driver can't yet run a role: no resume, run total, clean start or environment | `[roles.coordinator]: model "gemini-4-neon-high" runs on antigravity, which can't run a role yet: yard can't start it without your own connectors. Pick a model served by another tool.` |
 | No reviewer, and the account or the access rules are missing | `[roles.coordinator]: model "gpt-6.1-terra" runs on codex, which has no permission reviewer yard can use. Such a role needs its own account and [identity] enforce = "on". Missing: its own account; enforce is "warn". Set these, or pick a model served by a tool with a reviewer (claude).` |
 | The role runs on Claude Code and `auto_mode_rules` is unset | As today, but only for a role that can reach Claude Code. |
@@ -714,11 +717,11 @@ Then one per tool. Each fills its UNVERIFIED cells here from real runs, adds its
 | Claude Code | Declares what it already does; behaviour stays the same. | `harness/src/claude.rs` |
 | Fiber | Passes the job's environment; tries the reviewer, the sandbox and a private home in an activation. | `harness/src/fiber/` |
 | Grok Build | Tries the rows a role needs live (the lane driver is t-1824's, the role t-1825's). | `harness/src/grok.rs` |
-| Codex | A new driver, ported from delegate. | new `harness/src/codex.rs`, `harness/src/lib.rs`, `harness/src/pricing.rs`, `yard.example.toml` |
+| Codex | Lane driver ported from delegate; role support not yet built. | `harness/src/codex.rs`, `harness/src/lib.rs`, `harness/src/pricing.rs`, `yard.example.toml` |
 | Pi | A new driver, ported from delegate, with the extension that blocks calls and restores state. | new `harness/src/pi.rs`, `harness/src/lib.rs`, `harness/src/pricing.rs`, `yard.example.toml` |
 | Antigravity | Lane driver in `harness/src/antigravity.rs`, exposed as `antigravity`; role launch remains to be built. | `harness/src/antigravity.rs`, `harness/src/lib.rs`, `harness/src/pricing.rs`, `yard.example.toml` |
 
-The driver half of the Codex, Pi and Antigravity tickets, enough for lane jobs, needs none of the shared work and can start at once. The role half of every tool ticket waits for "Roles on any tool".
+The driver half of the Pi ticket, enough for lane jobs, needs none of the shared work and can start at once. The role half of every tool ticket waits for "Roles on any tool".
 
 ## A daily canary
 

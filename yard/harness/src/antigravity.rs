@@ -273,7 +273,7 @@ impl Stream for Parser {
     }
 }
 
-fn host_name() -> String {
+pub(crate) fn host_name() -> String {
     let mut name = [0_u8; 256];
     // gethostname writes a bounded, NUL-terminated machine name on both
     // supported platforms; retain a safe fallback if it cannot be read.
