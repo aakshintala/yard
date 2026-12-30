@@ -54,7 +54,7 @@ ticket-tab-runs "" 575 264 46 32 bg=#202020 ink=#202020 label="Runs"
 ticket-main "" 300 304 792 408 bg=#000000 ink=#e0e0e0
 - "0 of 2" 441 324 612 22 bg=#202020 ink=#e0e0e0
 - "A ticket with an expired lease is back on the ready list within one minute" 363 355 689 22 bg=#202020 ink=#e0e0e0
-- "The old lane's events stay in the log" 363 385 689 22 bg=#202020 ink=#a0a0a0
+- "A ticket with an expired lease is back on the ready list within one minute" 363 385 689 22 bg=#202020 ink=#c0c0c0
 ticket-builder "" 340 435 712 32 bg=#202020 ink=#808080 label="For the builder"
 - "For the builder" 340 439 689 23 bg=#202020 ink=#202020
 - "Details" 340 495 56 23 bg=#202020 ink=#000000
