@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use super::cards::Card;
 use super::posts::{OWNER, PostKind};
 use super::{Store, StoreError};
+use crate::types::Timestamp;
 use crate::values::runner::JobKind;
 
 /// The source of the figures `yardd` computes itself.
@@ -39,15 +40,6 @@ const BASE: i64 = 14;
 
 /// How much worse the recent median must be.
 const WORSE: f64 = 1.25;
-
-/// Commands whose time to answer is the time they wait for something.
-const WAITING: [&str; 5] = [
-    "command wait",
-    "command run",
-    "command job ",
-    "command slot ",
-    "command backup ",
-];
 
 /// Times to answer are counted in buckets, each this much wider than the one
 /// before, so a percentile is at most this much over the true one.
@@ -106,6 +98,9 @@ impl RequestTally {
         None
     }
 }
+
+/// Requests not yet written, by the time they completed (ms) and kind.
+pub(crate) type RequestTallies = BTreeMap<(i64, String), RequestTally>;
 
 /// One figure of one day.
 struct Figure {
@@ -187,26 +182,20 @@ fn floor(name: &str) -> Option<f64> {
     if rest.starts_with("job.") {
         return Some(60.0);
     }
-    let kind = rest.strip_prefix("request.")?;
+    rest.strip_prefix("request.")?;
     if figure == "cpu_ms" {
         // Compared as CPU per request, so more requests are no slowdown.
         return Some(10.0);
     }
-    let waits = WAITING
-        .iter()
-        .any(|w| kind == w.trim_end() || (w.ends_with(' ') && kind.starts_with(w)));
-    (!waits).then_some(50.0)
+    Some(50.0)
 }
 
 impl Store {
-    /// Add `tallies`, by request kind, to today's.
-    pub(crate) fn add_request_tallies(
-        &self,
-        tallies: &BTreeMap<String, RequestTally>,
-    ) -> Result<(), StoreError> {
-        let day = self.today().date();
+    /// Add `tallies`, each to the day its requests completed in.
+    pub(crate) fn add_request_tallies(&self, tallies: &RequestTallies) -> Result<(), StoreError> {
         self.joined(|| {
-            for (kind, more) in tallies {
+            for ((at, kind), more) in tallies {
+                let day = self.day_of(Timestamp(*at)).date();
                 let kept: Option<String> = self
                     .conn
                     .query_row(
@@ -229,32 +218,30 @@ impl Store {
         })
     }
 
-    /// Save the figures of the last whole day unless they are saved, drop what
-    /// is past keeping, and tell yard's role of a slowdown: in one
-    /// transaction, so at most one post a day.
+    /// Save the figures of each whole day since the last one saved (the last
+    /// whole day when none ever was, or the first that has requests), drop
+    /// what is past keeping, and tell yard's role of a slowdown: in one
+    /// transaction, so at most one post a day. The saved rows are what marks a
+    /// day done.
     pub(crate) fn save_speed_figures(&self) -> Result<(), StoreError> {
         let today = self.today().number;
-        let day = self.day_numbered(today - 1);
-        let date = day.date();
         self.joined(|| {
-            let saved: bool = self.conn.query_row(
-                "SELECT EXISTS (SELECT 1 FROM speed_figures WHERE day = ?1 AND source = ?2)",
-                params![date, SERVICE],
-                |row| row.get(0),
-            )?;
-            if saved {
+            let day_of = |sql: &str| -> Result<Option<i64>, StoreError> {
+                let date: Option<String> = self.conn.query_row(sql, [], |row| row.get(0))?;
+                Ok(date.and_then(|d| self.day_named(&d)).map(|d| d.number))
+            };
+            let saved = day_of("SELECT MAX(day) FROM speed_figures WHERE source = 'service'")?;
+            let first = match saved {
+                Some(number) => number + 1,
+                None => day_of("SELECT MIN(day) FROM request_days")?
+                    .map_or(today - 1, |number| number.min(today - 1)),
+            }
+            .max(today - KEPT_DAYS);
+            if first >= today {
                 return Ok(());
             }
-            let mut figures = Vec::new();
-            self.service_figures(day.start.0, day.next.0, &mut figures)?;
-            self.request_figures(&date, &mut figures)?;
-            self.job_figures(day.start.0, day.next.0, &mut figures)?;
-            for f in &figures {
-                self.conn.execute(
-                    "INSERT INTO speed_figures (day, source, name, value, samples, few)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                    params![date, SERVICE, f.name, f.value, f.samples as i64, f.few],
-                )?;
+            for number in first..today {
+                self.save_day(number)?;
             }
             self.conn.execute(
                 "DELETE FROM speed_figures WHERE day < ?1",
@@ -266,6 +253,23 @@ impl Store {
             )?;
             self.tell_slowdown(today - 1)
         })
+    }
+
+    fn save_day(&self, number: i64) -> Result<(), StoreError> {
+        let day = self.day_numbered(number);
+        let date = day.date();
+        let mut figures = Vec::new();
+        self.service_figures(day.start.0, day.next.0, &mut figures)?;
+        self.request_figures(&date, &mut figures)?;
+        self.job_figures(day.start.0, day.next.0, &mut figures)?;
+        for f in &figures {
+            self.conn.execute(
+                "INSERT INTO speed_figures (day, source, name, value, samples, few)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![date, SERVICE, f.name, f.value, f.samples as i64, f.few],
+            )?;
+        }
+        Ok(())
     }
 
     fn service_figures(

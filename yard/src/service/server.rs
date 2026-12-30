@@ -197,7 +197,7 @@ impl Server {
             }
             Ok(line) => match (serde_json::from_str::<Request>(&line), uid) {
                 (Ok(request), Ok(uid)) => {
-                    let guard = measured.insert(self.shared.requests.socket_guard());
+                    let guard = measured.insert(self.shared.requests.socket_guard(&*self.clock));
                     guard.kind(format!(
                         "command {}",
                         command_words_for_metrics(&request.command)

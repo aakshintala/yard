@@ -383,7 +383,7 @@ pub(crate) use sends::{LANE, author_side, frame, takes_decisions};
 pub(crate) use service::{BrakeSpend, RepoSpends, UnfinishedJob};
 pub(crate) use severity::{Marks, Severity};
 pub use slots::{Caps, SlotHold, SlotWait};
-pub(crate) use speed_figures::RequestTally;
+pub(crate) use speed_figures::RequestTallies;
 pub(crate) use stale_quarantine::entry_ticket;
 pub use tickets::{
     Effective, ExternalHold, HOLD_MAIN, HOLD_RELEASE, Hold, Milestones, Moved, NewExternalHold,

@@ -11,13 +11,18 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use crate::store::RequestTally;
+use crate::ports::clock::Clock;
+use crate::store::RequestTallies;
+
+/// Unsaved requests are kept apart by the quarter hour they completed in:
+/// every zone's midnight starts one.
+const SLOT_MS: i64 = 900_000;
 
 pub(super) struct Requests {
     since: i64,
     totals: Mutex<BTreeMap<String, Total>>,
     /// What the dispatcher has not written to the store yet.
-    unsaved: Mutex<BTreeMap<String, RequestTally>>,
+    unsaved: Mutex<RequestTallies>,
 }
 
 #[derive(Clone, Default)]
@@ -29,7 +34,6 @@ struct Total {
 
 impl Default for Requests {
     fn default() -> Self {
-        use crate::ports::clock::Clock;
         Self {
             since: crate::ports::clock::SystemClock.now().0,
             totals: Mutex::default(),
@@ -39,8 +43,10 @@ impl Default for Requests {
 }
 
 impl Requests {
-    pub(super) fn guard(&self) -> Guard<'_> {
+    /// Measure a request; `time` says when it completed.
+    pub(super) fn guard<'a>(&'a self, time: &'a dyn Clock) -> Guard<'a> {
         Guard {
+            time,
             totals: self,
             start: crate::cpu_time::thread(),
             clock: crate::cpu_time::thread,
@@ -52,22 +58,22 @@ impl Requests {
 
     /// A guard for a Unix socket command: kept in the daily figures, not in
     /// the console totals of `yard status --history`.
-    pub(super) fn socket_guard(&self) -> Guard<'_> {
-        let mut guard = self.guard();
+    pub(super) fn socket_guard<'a>(&'a self, time: &'a dyn Clock) -> Guard<'a> {
+        let mut guard = self.guard(time);
         guard.in_history = false;
         guard
     }
 
     /// The tallies since the last take.
-    pub(super) fn take_unsaved(&self) -> BTreeMap<String, RequestTally> {
+    pub(super) fn take_unsaved(&self) -> RequestTallies {
         std::mem::take(&mut *lock(&self.unsaved))
     }
 
     /// Give back tallies that could not be written.
-    pub(super) fn keep_unsaved(&self, tallies: BTreeMap<String, RequestTally>) {
+    pub(super) fn keep_unsaved(&self, tallies: RequestTallies) {
         let mut unsaved = lock(&self.unsaved);
-        for (kind, tally) in tallies {
-            unsaved.entry(kind).or_default().merge(&tally);
+        for (when, tally) in tallies {
+            unsaved.entry(when).or_default().merge(&tally);
         }
     }
 
@@ -100,6 +106,7 @@ pub(super) struct Guard<'a> {
     kind: String,
     began: Instant,
     in_history: bool,
+    time: &'a dyn Clock,
 }
 
 impl Guard<'_> {
@@ -115,8 +122,10 @@ impl Drop for Guard<'_> {
             .zip((self.clock)())
             .and_then(|(start, end)| end.checked_sub(start));
         let kind = std::mem::take(&mut self.kind);
+        // By when it completed, so a flush after midnight keeps the days apart.
+        let slot = self.time.now().0.div_euclid(SLOT_MS) * SLOT_MS;
         lock(&self.totals.unsaved)
-            .entry(kind.clone())
+            .entry((slot, kind.clone()))
             .or_default()
             .add(self.began.elapsed(), elapsed);
         if !self.in_history {
@@ -144,6 +153,9 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ports::clock::SystemClock;
+    use crate::ports::clock::fake::FakeClock;
+    use crate::types::Timestamp;
 
     #[test]
     fn history_sorts_known_cpu_and_keeps_unavailable_time_null() {
@@ -217,7 +229,7 @@ mod tests {
 
         let requests = Requests::default();
         {
-            let mut guard = requests.guard();
+            let mut guard = requests.guard(&SystemClock);
             guard.kind("command status".into());
             let request: Value =
                 serde_json::from_str(r#"{"command":"status","stdin":""}"#).unwrap();
@@ -234,7 +246,7 @@ mod tests {
     fn completed_request_adds_its_processor_time() {
         let requests = Requests::default();
         {
-            let mut guard = requests.guard();
+            let mut guard = requests.guard(&SystemClock);
             guard.kind("GET /api/tickets/{id}".into());
             guard.start = Some(Duration::from_millis(10));
             guard.clock = || Some(Duration::from_millis(13));
@@ -253,7 +265,7 @@ mod tests {
     fn a_panicking_request_is_counted_only_after_it_ends() {
         let requests = Requests::default();
         let result = std::panic::catch_unwind(|| {
-            let mut guard = requests.guard();
+            let mut guard = requests.guard(&SystemClock);
             guard.kind("GET /api/tickets/{id}".into());
             assert_eq!(requests.snapshot().0["kinds"], json!([]));
             panic!("request failed");
@@ -265,12 +277,29 @@ mod tests {
     }
 
     #[test]
+    fn a_tally_keeps_when_its_request_completed() {
+        let clock = FakeClock::new(Timestamp(86_399_000));
+        let requests = Requests::default();
+        requests.guard(&clock).kind("command status".into());
+        clock.advance(Duration::from_secs(5));
+        let times: Vec<_> = requests.take_unsaved().into_keys().map(|k| k.0).collect();
+        // The last quarter hour of the first day.
+        assert_eq!(times, [85_500_000]);
+    }
+
+    #[test]
     fn a_socket_command_is_tallied_but_not_in_history() {
         let requests = Requests::default();
-        requests.socket_guard().kind("command status".into());
+        requests
+            .socket_guard(&SystemClock)
+            .kind("command status".into());
         assert_eq!(requests.snapshot().0["kinds"], json!([]));
         assert_eq!(
-            requests.take_unsaved().into_keys().collect::<Vec<_>>(),
+            requests
+                .take_unsaved()
+                .into_keys()
+                .map(|(_, kind)| kind)
+                .collect::<Vec<_>>(),
             ["command status"]
         );
         assert!(requests.take_unsaved().is_empty());

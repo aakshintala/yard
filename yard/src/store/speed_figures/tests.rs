@@ -45,6 +45,11 @@ impl Rig {
     }
 
     fn requests(&self, kind: &str, n: u64, ms: u64, cpu_ms: u64) {
+        self.requests_done(self.store.now().0, kind, n, ms, cpu_ms);
+    }
+
+    /// Requests that completed at `at`, written now.
+    fn requests_done(&self, at: i64, kind: &str, n: u64, ms: u64, cpu_ms: u64) {
         let mut tally = RequestTally::default();
         for _ in 0..n {
             tally.add(
@@ -53,7 +58,7 @@ impl Rig {
             );
         }
         self.store
-            .add_request_tallies(&BTreeMap::from([(kind.to_string(), tally)]))
+            .add_request_tallies(&BTreeMap::from([((at, kind.to_string()), tally)]))
             .unwrap();
     }
 
@@ -110,8 +115,9 @@ fn a_days_requests_survive_a_restart() {
     let mut rig = Rig::new();
     rig.requests("command status", 18, 10, 2);
     rig.restart();
-    rig.requests("command status", 2, 1000, 2);
+    // Completed before midnight, written after it: still that day's.
     rig.pass(DAY_MS);
+    rig.requests_done(START + DAY_MS - 1, "command status", 2, 1000, 2);
     rig.store.save_speed_figures().unwrap();
 
     let value = |name: &str| rig.figure(name).unwrap().0.unwrap();
@@ -147,6 +153,62 @@ fn a_missed_night_is_taken_once_at_the_next_start() {
 }
 
 #[test]
+fn every_day_missed_while_down_is_taken() {
+    let mut rig = Rig::new();
+    rig.samples(3, 7.0);
+    rig.pass(DAY_MS);
+    rig.samples(3, 9.0);
+    rig.requests("command status", 20, 10, 2);
+    // The first day is saved; then down across two midnights.
+    rig.store.save_speed_figures().unwrap();
+    rig.pass(2 * DAY_MS);
+    rig.restart();
+    rig.store.save_speed_figures().unwrap();
+
+    let trends = rig.store.speed_trends().unwrap();
+    let days = |name: &str| -> Vec<Option<f64>> {
+        let trend = trends.iter().find(|t| t.name == name).unwrap();
+        trend.days.iter().map(|d| d.value).collect()
+    };
+    assert_eq!(
+        days("service.cpu_percent.median"),
+        [Some(7.0), Some(9.0), None]
+    );
+    assert_eq!(days("request.command status.count"), [Some(20.0)]);
+}
+
+#[test]
+fn jobs_are_counted_and_timed_by_kind_on_the_day_they_ended() {
+    let rig = Rig::new();
+    let job = |key: &str, kind: &str, ended: i64, secs: i64| {
+        rig.store
+            .conn
+            .execute(
+                "INSERT INTO jobs (kind, key, started_at, ended_at, caller)
+                 VALUES (?1, ?2, ?3, ?4, 'flywheel')",
+                params![kind, key, ended - secs * 1000, ended],
+            )
+            .unwrap();
+    };
+    for (i, secs) in [10, 20, 30, 40, 500].into_iter().enumerate() {
+        job(&format!("c{i}"), "check", START + 3_600_000, secs);
+    }
+    job("b", "build", START + 3_600_000, 60);
+    // Started the day before, ended this one; the next ends the day after.
+    job("over", "build", START + 1000, 120);
+    job("later", "build", START + DAY_MS, 9000);
+    rig.pass(DAY_MS);
+    rig.store.save_speed_figures().unwrap();
+
+    let figure = |name: &str| rig.figure(name).unwrap();
+    assert_eq!(figure("job.check.count"), (Some(5.0), 5, false));
+    assert_eq!(figure("job.check.secs_median"), (Some(30.0), 5, false));
+    assert_eq!(figure("job.check.secs_p90"), (Some(500.0), 5, false));
+    assert_eq!(figure("job.build.count"), (Some(2.0), 2, true));
+    assert_eq!(figure("job.build.secs_median"), (Some(90.0), 2, true));
+}
+
+#[test]
 fn a_day_with_too_few_readings_is_marked() {
     let rig = Rig::new();
     rig.samples(143, 7.0);
@@ -174,7 +236,7 @@ fn posts_after(read: bool) -> Vec<Post> {
         rig.night(ago, "job.check.secs_median", pick(100.0, 125.0), 9);
         // Tripled, under the floor of 50 ms.
         rig.night(ago, "request.command status.ms_p90", pick(10.0, 30.0), 40);
-        // Waits are not slowness, and counts are not compared.
+        // A command that waits is compared like any other; counts are not.
         rig.night(ago, "request.command wait.ms_p90", pick(100.0, 900.0), 40);
         rig.night(ago, "job.build.count", pick(10.0, 90.0), 9);
         // Twice the requests at twice the CPU is the same CPU per request.
@@ -203,13 +265,11 @@ fn a_slowdown_past_its_floor_is_posted_once_after_17_nights() {
         posts[0].detail.as_deref().unwrap_or_default()
     );
     assert!(text.contains("job.build.secs_median: 100 to 126"), "{text}");
-    for quiet in [
-        "job.check",
-        "command status",
-        "command wait",
-        "count",
-        "board",
-    ] {
+    assert!(
+        text.contains("request.command wait.ms_p90: 100 to 900"),
+        "{text}"
+    );
+    for quiet in ["job.check", "command status", "count", "board"] {
         assert!(!text.contains(quiet), "{quiet}: {text}");
     }
 }
