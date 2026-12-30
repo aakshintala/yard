@@ -276,7 +276,7 @@ pub use backup_copy::{
     COMPRESS_ARG, COPY_SUFFIXES, PRE_MIGRATION_KEEP, compress_copy, compress_in_a_child,
     compress_main, copy_reader, copy_stem, hourly_copy_time, is_compressed, unpack_copy,
 };
-pub(crate) use backup_copy::{copy_schema, pre_migration_copy_time};
+pub(crate) use backup_copy::{copy_schema, own_binary, pre_migration_copy_time};
 pub(crate) use backup_events::BackupPushed;
 pub(crate) use brief_facts::EarlierActivation;
 pub(crate) use builds::{Pair, RepoHostBuilds};

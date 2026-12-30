@@ -44,6 +44,11 @@ UNVERIFIED: the mean check time; only the median and the 90th percentile were me
 
 ## 2. Settings a repo owns
 
+A host check reuses its registered scratch checkout. If its scratch path is
+present but is not a registered worktree, yard removes that path and makes a
+fresh checkout at the requested commit; a symlink at the path is removed,
+not followed, and nothing outside the scratch path is removed (t-3253).
+
 ### Role access without factory work
 
 `access_only = true` on a repo's table grants its role the same tokens and
@@ -430,6 +435,7 @@ Choosing a model by quota. Lanes on the large repo are paced by quota across sev
 | contracts.md Service | Main is red by `main_checks`; the host guards as wait conditions, `host:<name>:cpu` included; `yard caps`; `yard cache clear` |
 | `src/conductor/event.rs`, `check.started` | Adds `slot` |
 | contracts.md Config and Service (t-917) | `[[repos.<name>.host_checks]]`; the `merge` wait cause `host_check`; `yard status` `host_check[]` |
+| `src/ports/git/mod.rs`, `Git::scratch_checkout` (t-3253) | Reuse a registered scratch checkout; replace an unregistered path without following a symlink |
 | contracts.md Config and Service (t-1228) | `merge_check` refuses an added or changed quarantine entry naming a closed ticket or its own; `yard status` `stale_quarantine[]` |
 | contracts.md Config (t-1065) | The close removes a host check's worktrees on its host, `after_merge.check_worktree_removed`; the sweep at registration and at start |
 | contracts.md Config (t-1121) | The in-process sweep starts at the first tick, at most 20 removals a tick |

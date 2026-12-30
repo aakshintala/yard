@@ -32,6 +32,7 @@ mod outside;
 pub mod owner;
 pub(crate) mod pass;
 pub mod quick_check;
+pub mod rehearse;
 pub(crate) mod reload;
 mod requests;
 mod role_hosts;
