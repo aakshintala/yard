@@ -1,8 +1,23 @@
 //! Yard-side conversion of configuration into passive storage inputs.
-//! Compatibility Store builders stay here; SQL checks and backfills stay in store.
+//! Compatibility Store builders and the role mapping stay here; opening a
+//! configured store is in `settings/opening.rs`; SQL checks and backfills stay in store.
 
 use super::Config;
-use crate::store::{FormInputs, Store};
+use crate::store::{FormInputs, RoleMapping, Store};
+
+impl Config {
+    /// The account mapping of role `name`, as a role route is held to it.
+    pub(crate) fn role_mapping(&self, name: &str) -> RoleMapping {
+        let role = self.role(name);
+        RoleMapping {
+            runner: role
+                .runner_socket()
+                .map(|path| path.to_string_lossy().into_owned()),
+            account: role.account,
+            granted: self.grants(name).is_some(),
+        }
+    }
+}
 
 impl Store {
     /// The store with each configured repo's environment hints.

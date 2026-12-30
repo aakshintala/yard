@@ -621,6 +621,20 @@ impl Lanes for LiveLanes {
         Ok(self.git(&host, live.git)?.delete_closed(&repo, ticket)?)
     }
 
+    fn send_durable(
+        &self,
+        ticket: Option<TicketId>,
+        job: &crate::ports::job_runner::JobHandle,
+        delivery: i64,
+        text: &str,
+    ) -> Result<harness::Sent, PortError> {
+        if ticket.is_none() {
+            self.activation_jobs()?.send_durable(job, delivery, text)
+        } else {
+            self.send(ticket, job, text)
+        }
+    }
+
     fn send(
         &self,
         ticket: Option<TicketId>,

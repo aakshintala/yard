@@ -68,6 +68,28 @@ fn config() -> &'static Config {
 }
 
 #[test]
+fn outside_ask_is_role_only_even_before_identity_enforcement() {
+    let args = [
+        "outside",
+        "ask",
+        "--from",
+        "surveyor",
+        "--repo",
+        "other/project",
+        "--login",
+        "posting-owner",
+        "--issue",
+        "1",
+        "--text-file",
+        "-",
+    ];
+    row(&args, &Fixed::default(), "--yyy----");
+    let cmd = command(&args);
+    assert!(always_applied(&cmd));
+    assert!(!owner_token_may(&cmd));
+}
+
+#[test]
 fn page_check_is_for_roles_owner_and_admin_only() {
     for args in [
         ["page", "check", "page.json"],

@@ -920,3 +920,35 @@ fn keep_cache_warm_minutes_is_off_unless_set_and_refuses_zero() {
         "{error}"
     );
 }
+
+#[test]
+fn config_accepts_local_defaults_and_refuses_unknown_or_remote_hosts() {
+    let base = crate::config::testing::only("yard.db", "flywheel");
+    for host in [None, Some("lane-host")] {
+        let key = host
+            .map(|host| format!("host = {host:?}\n"))
+            .unwrap_or_default();
+        Config::parse(&format!("{base}\n[roles.flywheel]\n{key}"), Path::new("")).unwrap();
+    }
+    let unknown = Config::parse(
+        &format!("{base}\n[roles.flywheel]\nhost = \"unknown\"\n"),
+        Path::new(""),
+    )
+    .unwrap_err();
+    assert!(unknown.to_string().contains("names no configured host"));
+    let remote = base.replace(
+        "[hosts.lane-host]",
+        "[hosts.remote]\nlanes = 0\nbuilds = 0\n\n[hosts.lane-host]",
+    );
+    let refused = Config::parse(
+        &format!("{remote}\n[roles.flywheel]\nhost = \"remote\"\n"),
+        Path::new(""),
+    )
+    .unwrap_err();
+    assert!(
+        refused
+            .to_string()
+            .contains("remote placement is not enabled"),
+        "{refused}"
+    );
+}

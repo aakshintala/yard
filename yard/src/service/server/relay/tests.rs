@@ -33,7 +33,11 @@ fn world(helper: bool) -> World {
         rusqlite::params![activation, config.service.host],
     );
     store
-        .bind_role_route(&store.activation(activation).unwrap(), &config)
+        .bind_role_route(
+            &store.activation(activation).unwrap(),
+            &config.role_mapping("flywheel"),
+            &config.service.host,
+        )
         .unwrap();
     let saved = store.role_route(activation).unwrap().unwrap();
     let mut route = RelayRoute {
@@ -56,7 +60,13 @@ fn world(helper: bool) -> World {
         route.key = job.key;
     }
     store
-        .issue_relay_token(&config, &route, &actor::hash(TOKEN), Timestamp(i64::MAX))
+        .issue_relay_token(
+            config.identity.enforce == crate::config::Enforce::On,
+            &config.role_mapping(&route.role),
+            &route,
+            &actor::hash(TOKEN),
+            Timestamp(i64::MAX),
+        )
         .unwrap();
     World {
         _dir: dir,

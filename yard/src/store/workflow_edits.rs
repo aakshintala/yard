@@ -635,7 +635,7 @@ pub(super) fn pushed_commit(events: &[(String, Value)]) -> Option<String> {
 /// The rows after the last release of the ticket.
 pub(super) fn since_release(rows: &[EventRow]) -> &[EventRow] {
     rows.iter()
-        .rposition(|row| crate::dispatcher::RELEASES.contains(&row.name.as_str()))
+        .rposition(|row| crate::values::constants::RELEASES.contains(&row.name.as_str()))
         .map_or(rows, |at| &rows[at + 1..])
 }
 

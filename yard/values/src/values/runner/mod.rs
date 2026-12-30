@@ -1,4 +1,5 @@
-//! Passive runner identities, model picks and result records. Execution stays in the port.
+//! Passive runner identities, shared JobKind classifications, model picks and result
+//! records. Execution and slot acquisition stay in the port and service.
 
 use super::ids::FindingId;
 use serde::{Deserialize, Serialize};
@@ -43,6 +44,45 @@ pub enum JobKind {
     /// the activation, its parent, and writes nothing to the store. A row
     /// in `jobs` with no run.
     Helper,
+}
+
+/// The kinds that take a build slot: a check, which is a build (repos.md
+/// section 3). A slot is a build, not a session: a build or fix job takes
+/// one for each build it runs through `yard slot run`, not for its session,
+/// and a diagnose, review or verify job takes none.
+pub fn takes_a_slot(kind: JobKind) -> bool {
+    matches!(kind, JobKind::Check)
+}
+
+/// The kinds that run a model session for a ticket, and so take a job slot
+/// (worker.md section 6a). A check runs no model; a role's activation is
+/// not a ticket's job and runs under its own limits, as do the helper jobs
+/// it starts, which count against its role's day; the console's summary
+/// is outside the cap too (D-340-1): the owner waits for it, it is short,
+/// and its own daily cap bounds what it spends.
+pub fn takes_a_job(kind: JobKind) -> bool {
+    !matches!(kind, JobKind::Check | JobKind::Activation | JobKind::Helper)
+}
+
+/// Whether a `kind` job is a reviewer's: a review, a behaviour review or a
+/// verify, which ends with its findings in its form.
+pub fn is_reviewer(kind: JobKind) -> bool {
+    matches!(kind, JobKind::Review | JobKind::Behaviour | JobKind::Verify)
+}
+
+impl JobKind {
+    /// Whether this job ends with reviewer findings.
+    pub fn is_reviewer(self) -> bool {
+        is_reviewer(self)
+    }
+    /// Whether this job itself takes a build slot.
+    pub fn takes_a_slot(self) -> bool {
+        takes_a_slot(self)
+    }
+    /// Whether this job counts against ticket model-session slots.
+    pub fn takes_a_job(self) -> bool {
+        takes_a_job(self)
+    }
 }
 
 impl fmt::Display for JobKind {

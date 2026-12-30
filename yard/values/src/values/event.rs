@@ -709,7 +709,8 @@ pub enum Event {
     /// not match and which the pushed head of `behind`, an open ticket ahead of
     /// this one, also changes against main. The merge was dropped and no repair
     /// starts: the ticket waits with cause `overlap` for `behind` to merge,
-    /// close or park, or for `[repos.<name>] overlap_wait_minutes`, until
+    /// close, park or have stale failed checks after this ticket's reviews, or
+    /// for `[repos.<name>] overlap_wait_minutes`, until
     /// `merge.overlap_done` (conductor-holes.md section 4, "Overlap waits for
     /// the ticket ahead"; t-948). Which ticket is ahead is decided here, once.
     #[serde(rename = "merge.overlap_wait")]
@@ -718,7 +719,8 @@ pub enum Event {
         files: Vec<String>,
     },
     /// The last `merge.overlap_wait` ended, for `reason`: `merged`, `closed` or
-    /// `parked` when its ticket ahead did so, `timeout` when `[repos.<name>]
+    /// `parked` when its ticket ahead did so, `failed` for stale failed checks
+    /// after this ticket's reviews, `timeout` when `[repos.<name>]
     /// overlap_wait_minutes` passed. Whatever the reason, the merge of main
     /// that follows repairs as any conflict does; one that conflicts again
     /// after its repair started is judged afresh.
@@ -1711,6 +1713,8 @@ pub enum OverlapDone {
     Closed,
     /// The ticket ahead parked.
     Parked,
+    /// The ticket ahead has stale failed checks.
+    Failed,
     /// `overlap_wait_minutes` passed with the ticket ahead still open.
     Timeout,
 }
@@ -1721,6 +1725,7 @@ impl OverlapDone {
             OverlapDone::Merged => "merged",
             OverlapDone::Closed => "closed",
             OverlapDone::Parked => "parked",
+            OverlapDone::Failed => "failed",
             OverlapDone::Timeout => "timeout",
         }
     }

@@ -20,6 +20,7 @@ mod escape;
 mod files;
 mod images;
 mod read;
+mod recipients;
 mod saves;
 mod select;
 mod send;
