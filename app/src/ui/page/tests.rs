@@ -105,6 +105,59 @@ fn overflowing(rt: &Runtime<Shown>) -> Vec<String> {
 }
 
 #[test]
+fn trends_draw_and_expose_figures_on_phone() {
+    let page = r#"{"v":1,"title":"Trends","parts":[{"type":"stats","items":[{"label":"Runs","value":3,"trend":[1,2,3]},{"label":"Once","value":1,"trend":[1]}]}]}"#;
+    let mut rt = drawn(page, PHONE, false);
+    assert!(overflowing(&rt).is_empty());
+    let elements = rt.elements();
+    assert!(
+        elements
+            .iter()
+            .any(|e| e.key.as_deref() == Some("trend-Runs"))
+    );
+    assert!(
+        !elements
+            .iter()
+            .any(|e| e.key.as_deref() == Some("trend-Once"))
+    );
+    let rect = elements
+        .iter()
+        .find(|e| e.key.as_deref() == Some("trend-Runs"))
+        .unwrap()
+        .rect;
+    let root = elements
+        .iter()
+        .find(|e| e.key.as_deref() == Some("kit-root"))
+        .unwrap()
+        .rect;
+    let (width, _, pixels) = rt
+        .capture_subtree_pixels("kit-root")
+        .unwrap()
+        .to_rgba()
+        .unwrap();
+    let scale = width as f32 / root[2];
+    let x0 = ((rect[0] - root[0]) * scale).round() as usize;
+    let y0 = ((rect[1] - root[1]) * scale).round() as usize;
+    let w = (rect[2] * scale).round() as usize;
+    let h = (rect[3] * scale).round() as usize;
+    let pixel = |x: usize, y: usize| &pixels[((y0 + y) * width as usize + x0 + x) * 4..][..3];
+    let background = pixel(0, 0);
+    assert!(
+        (0..h).any(|y| (0..w).any(|x| pixel(x, y) != background)),
+        "trend has no visible ink"
+    );
+    assert!(
+        rt.accessibility_json()
+            .to_string()
+            .contains("Runs trend: 1, 2, 3")
+    );
+    let too_many = serde_json::json!({"v":1,"title":"x","parts":[{"type":"stats","items":[{"label":"x","value":1,"trend":vec![1;65]}]}]});
+    assert!(check(too_many.to_string().as_bytes()).is_err());
+    let query = r#"{"v":1,"title":"x","queries":{"q":"SELECT 1"},"parts":[{"type":"stats","items":[{"label":"x","value":1,"trend":{"query":"q","column":"x"}}]}]}"#;
+    assert!(check(query.as_bytes()).is_ok());
+}
+
+#[test]
 fn every_part_draws_at_both_sizes_and_themes_with_errors_in_their_places() {
     let good = Path::new(env!("CARGO_MANIFEST_DIR")).join("../yard/tests/pages/good");
     let mut pages: Vec<String> = std::fs::read_dir(good)
