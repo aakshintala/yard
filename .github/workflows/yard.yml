@@ -338,15 +338,6 @@ jobs:
       - &toolchain
         if: ${{ !cancelled() && steps.scope.outputs.code == 'true' }}
         run: rustup toolchain install && cargo --version
-      - &cache
-        if: ${{ !cancelled() && steps.scope.outputs.code == 'true' }}
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        timeout-minutes: 5
-        with:
-          workspaces: yard
-          # Only build saves the test cache on main; PRs restore it.
-          shared-key: check
-          save-if: ${{ github.event_name == 'push' }}
       - &console_check
         if: ${{ !cancelled() && steps.scope.outputs.code == 'true' }}
         run: bash console/check.sh
@@ -482,9 +473,10 @@ jobs:
           me="$(id -un)"
           skips=(); while IFS= read -r arg; do skips+=("$arg"); done < <(bash scripts/quarantine-skips.sh yard)
           status=0
+          set -o pipefail
           sudo env "PATH=$PATH" "CARGO_MANIFEST_DIR=$PWD" CARGO_PKG_NAME=yard \
             YARD_TEST_BINARY_BUILT=1 \
-            "$LIB_TEST" cli::doctor:: ports::job_runner::live:: "${skips[@]}" || status=$?
+            "$LIB_TEST" cli::doctor:: ports::job_runner::live:: "${skips[@]}" 2>&1 | tee "$RUNNER_TEMP/yard-root-tests.log" || status=$?
           sudo chown -R "$me" target
           exit "$status"
       # tests/lane_uid.rs (identities.md ticket 5) needs a lane user, a
@@ -514,7 +506,7 @@ jobs:
           # `-E` or not, and a test that does not get them only says it
           # skipped. So a skip fails the step, as a failed binary does.
           set -o pipefail
-          log="$(mktemp)"
+          log="$RUNNER_TEMP/yard-root-tests.log"
           status=0
           sudo -u "$me" env "PATH=$PATH" \
             YARD_TEST_LANE_USER=yard-test-lane \
@@ -534,6 +526,18 @@ jobs:
             status=1
           fi
           exit "$status"
+      # Forward root's failed-test lines from this attempt into the counted log.
+      - if: ${{ !cancelled() && github.event_name == 'push' && needs.root.result == 'failure' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        timeout-minutes: 5
+        with:
+          pattern: yard-root-log-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/root-log
+      - if: ${{ !cancelled() && github.event_name == 'push' && needs.root.result == 'failure' }}
+        run: |
+          if [ -d "$RUNNER_TEMP/root-log" ]; then
+            find "$RUNNER_TEMP/root-log" -name yard-root-tests.log -exec grep -hE 'test [^ ]+ \.\.\. FAILED$' {} + || true
+          fi
       # Each split job must have passed, on either event.
       - if: ${{ always() }}
         env:
@@ -569,7 +573,13 @@ jobs:
       - *scope
       - *nextest
       - *toolchain
-      - *cache
+      - if: ${{ !cancelled() && steps.scope.outputs.code == 'true' }}
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        timeout-minutes: 5
+        with:
+          workspaces: yard
+          shared-key: check
+          save-if: ${{ github.event_name == 'push' }}
       - if: ${{ !cancelled() && steps.scope.outputs.code == 'true' }}
         run: cargo nextest archive --archive-file "$RUNNER_TEMP/yard-tests.tar.zst"
       # Compressed already. Kept past the run for a later rerun of a failed part.
@@ -720,4 +730,10 @@ jobs:
           printf '%s\n' "LIB_TEST=$lib" "LANE_UID_TEST=$lane_uid" >> "$GITHUB_ENV"
       - *as_root
       - *two_users
+      - if: ${{ !cancelled() && github.event_name == 'push' && steps.scope.outputs.code == 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: yard-root-log-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/yard-root-tests.log
+          overwrite: true
       - *warn

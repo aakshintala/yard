@@ -98,20 +98,7 @@ fn exactly_one_job_saves_each_cache_on_push() {
             }
         }
     }
-    // check's cache anchor is present but its scope skips it on both events.
-    assert_eq!(
-        saves,
-        [("check", "check"), ("build", "check"), ("lint", "lint")]
-    );
-    let scope = workflow["jobs"]["check"]["steps"]
-        .as_vec()
-        .unwrap()
-        .iter()
-        .find(|s| s["id"].as_str() == Some("scope"))
-        .unwrap()["run"]
-        .as_str()
-        .unwrap();
-    assert!(scope.contains("if [ \"$GITHUB_JOB\" = check ]; then checks=false; fi"));
+    assert_eq!(saves, [("build", "check"), ("lint", "lint")]);
 }
 
 #[test]
@@ -155,6 +142,79 @@ fn arm_parts_use_the_archive_and_the_same_report_validator() {
             }
         }
     }
+}
+
+/// Root-only failures must reach the counted check without making an older
+/// attempt's log look current.
+#[test]
+fn check_forwards_the_current_root_attempts_failed_test_names() {
+    let workflow = workflow();
+    let jobs = &workflow["jobs"];
+    let root = jobs["root"]["steps"].as_vec().unwrap();
+    let commands: String = root
+        .iter()
+        .filter_map(|step| step["run"].as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(commands.contains("tee \"$RUNNER_TEMP/yard-root-tests.log\""));
+    assert!(commands.contains("log=\"$RUNNER_TEMP/yard-root-tests.log\""));
+    let upload = root
+        .iter()
+        .find(|step| {
+            step["with"]["name"].as_str() == Some("yard-root-log-${{ github.run_attempt }}")
+        })
+        .unwrap();
+    assert!(
+        upload["if"]
+            .as_str()
+            .unwrap()
+            .contains("github.event_name == 'push'")
+    );
+    assert_eq!(
+        upload["with"]["path"].as_str(),
+        Some("${{ runner.temp }}/yard-root-tests.log")
+    );
+    let check = jobs["check"]["steps"].as_vec().unwrap();
+    let download = check
+        .iter()
+        .find(|step| {
+            step["with"]["pattern"].as_str() == Some("yard-root-log-${{ github.run_attempt }}")
+        })
+        .unwrap();
+    assert!(
+        download["if"]
+            .as_str()
+            .unwrap()
+            .contains("needs.root.result == 'failure'")
+    );
+    let forward = check
+        .iter()
+        .find(|step| {
+            step["run"]
+                .as_str()
+                .unwrap_or("")
+                .contains("-name yard-root-tests.log")
+        })
+        .unwrap();
+    assert_eq!(forward["if"].as_str(), download["if"].as_str());
+    let temp = hermetic::temp_path("root-failure-log");
+    let folder = temp.join("root-log/yard-root-log-2");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(
+        folder.join("yard-root-tests.log"),
+        "test worker::ok ... ok\ntest worker::root_only ... FAILED\n",
+    )
+    .unwrap();
+    let result = hermetic::command("bash")
+        .args(["-ec", forward["run"].as_str().unwrap()])
+        .env("RUNNER_TEMP", &temp)
+        .output()
+        .unwrap();
+    assert!(result.status.success());
+    assert_eq!(
+        String::from_utf8(result.stdout).unwrap(),
+        "test worker::root_only ... FAILED\n"
+    );
 }
 
 /// Each part of the split runs its share of the suite from the one archive,
@@ -346,7 +406,7 @@ fn the_parts_reports_become_one_with_every_result_once() {
     assert!(ok, "{said}");
     assert_eq!(
         said,
-        "merge-parts: 3 results from 2 parts, 3 tests listed\n"
+        "test b ... FAILED\nmerge-parts: 3 results from 2 parts, 3 tests listed\n"
     );
     let report = std::fs::read_to_string(root.join("out/junit.xml")).unwrap();
     assert_eq!(report.matches("<testsuite name=\"yard\"").count(), 1);
@@ -360,7 +420,11 @@ fn the_parts_reports_become_one_with_every_result_once() {
 fn refused(root: &Path, count: usize, why: &str) {
     let (ok, said) = merge_parts(root, count);
     assert!(!ok, "{said}");
-    assert_eq!(said, format!("merge-parts: error: {why}\n"));
+    assert!(
+        said.lines()
+            .any(|line| line == format!("merge-parts: error: {why}")),
+        "{said}"
+    );
     assert!(!root.join("out").exists());
 }
 
@@ -436,7 +500,8 @@ fn a_report_cut_short_fails() {
     let (ok, said) = merge(&root);
     assert!(!ok);
     let why = "merge-parts: error: tests (2) left a report that cannot be read";
-    assert!(said.starts_with(why), "{said}");
+    assert!(said.contains(why), "{said}");
+    assert!(said.contains("test b ... FAILED\n"), "{said}");
     assert!(!root.join("out").exists());
 }
 

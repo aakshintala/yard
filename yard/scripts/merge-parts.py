@@ -23,7 +23,8 @@ reach yardd's verdict, which reads the report, so each is also written into the
 list as a binary with a test to run and no result, which the verdict fails by
 name.
 
-A failed test is no problem here: its own part is already red.
+A failed test is no problem here: its own part is already red. Its name is
+also printed in libtest's format so the counted join's log names failures.
 
 Usage: merge-parts.py PARTS OUT COUNT ATTEMPT
 """
@@ -110,6 +111,9 @@ def main():
             broken = True
         else:
             reports.append(report)
+            for case in report.iter("testcase"):
+                if case.find("failure") is not None or case.find("error") is not None:
+                    print(f"test {case.get('name')} ... FAILED")
     if broken:
         return 1
     merged = merge(reports)
