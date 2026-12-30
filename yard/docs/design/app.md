@@ -703,6 +703,8 @@ An iPhone app that ends with no system crash report leaves nothing to diagnose, 
 
 ## The box on iPhone
 
+A thread reply draft shows a quiet, wrapping “Goes to …” line once it holds text, a tag, a quote or a file. It names the tagged roles, else the quoted role, else the server's `reply_goes_to.lead`, followed by distinct `waiting` roles identified as waiting on the owner; `all` says “Goes to everyone”. Labels follow Role names. Tags and Reply update it immediately, and the thread's refresh updates the server's part; the server decides again on send. Without `reply_goes_to`, only tags and quoted roles are shown. The line is hidden during edits, on card notes, in stand-ups, and when no name is available. New-thread boxes are unchanged (t-3020).
+
 The app builds the author, time and content layout of conversation rows and the message field and platform box from shared conversation controls (`app/src/ui/conversation.rs`). The screen supplies the post content, its actions, draft and send handling; sharing the controls does not change how a thread keeps or sends a draft.
 
 The reply box and the new-thread box on iPhone take the whole width, so the text has room. Its controls are icons, and Photo and File sit in a + menu.
