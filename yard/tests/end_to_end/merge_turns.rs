@@ -5,7 +5,7 @@ use super::*;
 /// temporary merge, before its result was collected.
 #[test]
 fn a_temporary_merge_check_is_collected_without_remerging_unless_the_base_moved() {
-    for moved in [false, true] {
+    for (moved, reset) in [(false, false), (true, false), (false, true), (true, true)] {
         let world = World::new();
         let blocker = world.ticket(TicketKind::Task, &[]);
         let ticket = world.ticket(TicketKind::Task, &[]);
@@ -60,6 +60,12 @@ fn a_temporary_merge_check_is_collected_without_remerging_unless_the_base_moved(
             sha("temporary-merge")
         );
         assert_eq!(merge_checks(&world).len(), 1);
+        // Model interruption after the successful check reset the worktree,
+        // before its deferred end was committed.
+        if reset {
+            world.git.reset(&worktree, &sha(&pushed)).unwrap();
+            world.git.track_changes();
+        }
 
         let base = if moved { "base-after" } else { "base-before" };
         world.code_host.queue_base_heads(&[base, base]);
