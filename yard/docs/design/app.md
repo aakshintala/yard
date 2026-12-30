@@ -273,6 +273,7 @@ Every fenced or indented code block and every diff block drawn from Markdown, wh
 - `app/` at the root of the repository, a Cargo workspace of its own, so building `yardd` never builds Rune.
 - `app/src/platform/` holds every call to an Apple API the app makes itself (the passkey and the Mac's character palette) and the calls to Rune's pickers. The rest of the app is plain Rust and builds on Linux and on the Mac, so an app ticket runs on any lane host.
 - The app speaks JSON to `yardd` and shares no crate with it. The contract is the document.
+- The app is one crate today. The layers it is to become, the crates that follow from them and the order of the steps are in `app-crates.md`.
 - Nothing that names a person, a team, a device or a host is committed. The console's address is typed at first launch (Setting up the address). Signing settings are a file outside the repository (Install).
 
 ## How it is checked
