@@ -3,6 +3,7 @@
 //! Edit this module when a role run is started or its session is selected.
 
 use super::brief::{run_before, session_age, start_brief, start_text};
+use super::tool_check;
 use super::*;
 use crate::brief::Owners;
 use crate::config::{Model, Role};
@@ -392,19 +393,7 @@ pub(super) fn start(
     config: &Config,
     jobs: &dyn JobRunner,
     row: &Activation,
-) -> Result<bool, String> {
-    store
-        .bind_role_route(row, config)
-        .map_err(|error| error.to_string())?;
-    start_bound(store, config, jobs, row)
-}
-
-/// Start an activation after its immutable route has been checked and recorded.
-fn start_bound(
-    store: &Store,
-    config: &Config,
-    jobs: &dyn JobRunner,
-    row: &Activation,
+    versions: &mut tool_check::Versions,
 ) -> Result<bool, String> {
     let role = config.role(&row.role);
     let charter_path = role
@@ -423,9 +412,6 @@ fn start_bound(
     // and none is skipped (section 10, `shown_seq`).
     let shown_seq = store.write_seq().map_err(|error| error.to_string())?;
     let shown_action = store.action_seq().map_err(|error| error.to_string())?;
-    // Before the brief reads the decisions: one recorded while it is built is
-    // stamped after `seen_at`, so the activation is refused until it reads it.
-    store.mark_seen(row.id).map_err(|error| error.to_string())?;
     let key = row.job_key();
     // A Claude Code activation records its role's prompt cache lifetime, `1h`
     // when the role sets none; another harness records none (roles.md section 1).
@@ -459,6 +445,23 @@ fn start_bound(
     let choice = wake_model::choose(store, &role, row, subject, sessions, normal)?;
     let (model, mut wake_key) = (choice.model, choice.key);
     let name = model.recorded();
+    // The tool of the model this run takes must have passed its check.
+    let held = tool_check::holds(store, config, &name, versions)
+        .and_then(|held| {
+            store.hold_activation(row.id, held.as_deref())?;
+            Ok(held)
+        })
+        .map_err(|error| error.to_string())?;
+    if held.is_some() {
+        return Ok(false);
+    }
+    // Its route is bound only now, so a held run binds none.
+    store
+        .bind_role_route(row, config)
+        .map_err(|error| error.to_string())?;
+    // Before the brief reads the decisions: one recorded while it is built is
+    // stamped after `seen_at`, so the activation is refused until it reads it.
+    store.mark_seen(row.id).map_err(|error| error.to_string())?;
     let reason = wake_model::run_reason(store, row, subject)?;
     let owner_cache = choice.thread.and_then(|_| {
         role.owner_threads

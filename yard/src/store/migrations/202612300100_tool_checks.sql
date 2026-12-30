@@ -4,6 +4,7 @@ CREATE TABLE tool_checks (
     host TEXT NOT NULL,
     tool TEXT NOT NULL,
     passed TEXT,
+    unchecked TEXT,
     failed TEXT,
     failed_why TEXT,
     tried TEXT,

@@ -14,7 +14,14 @@ struct Tool {
 
 impl Tool {
     fn new() -> Tool {
-        let mut h = harness("max_parallel = 3\nimprove_every_hours = 0");
+        Tool::with("")
+    }
+
+    /// [`Tool::new`] with `role` added to the role's table.
+    fn with(role: &str) -> Tool {
+        let mut h = harness(&format!(
+            "max_parallel = 3\nimprove_every_hours = 0\n{role}"
+        ));
         let dir = h._dir.path().to_path_buf();
         let program = dir.join("claude");
         let version = dir.join("version");
@@ -24,7 +31,7 @@ impl Tool {
         h.config.harness.get_mut("claude").unwrap().models = vec!["model-a".to_string()];
         // Each run of the check adds a line to `runs`.
         let script = format!(
-            "echo \"$0\" >> {:?}; cat {:?}",
+            "echo \"$0 $2\" >> {:?}; cat {:?}",
             dir.join("runs"),
             dir.join("report")
         );
@@ -43,13 +50,18 @@ impl Tool {
     /// The check's report: its result, the required refusal step's and the
     /// optional compaction step's.
     fn report(&self, result: &str, refusal: &str, compaction: &str) {
-        let report = json!({"result": result, "steps": [
+        let version = std::fs::read_to_string(self.h._dir.path().join("version")).unwrap();
+        let report = json!({"driver": "claude", "version": version, "result": result, "steps": [
             {"step": 6, "name": "refusal", "required": true,
              "result": refusal, "detail": "the call ran"},
             {"step": 7, "name": "compaction", "required": false,
              "result": compaction, "detail": "no state"},
         ]});
         std::fs::write(self.h._dir.path().join("report"), report.to_string()).unwrap();
+    }
+
+    fn open(&self, key: &str) -> bool {
+        self.h.store.open_card(key).unwrap().is_some()
     }
 
     fn runs(&self) -> usize {
@@ -146,6 +158,104 @@ fn an_optional_failure_alerts_and_lets_roles_start() {
     let alerts = tool.h.alerts();
     assert_eq!(alerts.len(), 1, "{alerts:?}");
     assert!(alerts[0].contains("Failed: step 7 compaction: no state"));
+    assert!(tool.open("tool-check-optional:claude:1.0"));
+
+    // A later version that passes whole ends it.
+    tool.version("2.0");
+    tool.report("passed", "passed", "passed");
+    let next = tool.queue();
+    Tool::starts(tool.check(), &[next]);
+    assert!(!tool.open("tool-check-optional:claude:1.0"));
+}
+
+#[test]
+fn a_report_of_another_version_is_no_pass() {
+    let tool = Tool::new();
+    tool.report("passed", "passed", "passed");
+    tool.version("2.0");
+    let id = tool.queue();
+
+    assert_eq!(tool.check(), Vec::<i64>::new());
+
+    assert_eq!(
+        tool.held(id).unwrap(),
+        "claude 2.0 is not checked: the check reported claude 1.0, not this version"
+    );
+    // The check was given the program the version was read from.
+    let program = tool.h._dir.path().join("claude").display().to_string();
+    let runs = std::fs::read_to_string(tool.h._dir.path().join("runs")).unwrap();
+    assert_eq!(runs, format!("claude {program}\n"));
+}
+
+#[test]
+fn a_version_command_that_hangs_holds_the_role_and_says_why() {
+    let tool = Tool::new();
+    let program = tool.h._dir.path().join("claude");
+    std::fs::write(&program, "#!/bin/sh\nsleep 600\n").unwrap();
+    let id = tool.queue();
+
+    assert_eq!(tool.h.tick(), Vec::<i64>::new());
+
+    assert_eq!(
+        tool.held(id).unwrap(),
+        "the version of claude cannot be read: --version did not end in 2 s"
+    );
+}
+
+#[test]
+fn with_no_check_set_the_version_in_use_goes_on_and_the_next_is_held() {
+    let mut tool = Tool::new();
+    tool.h.config.jobs.activation_check = None;
+    let first = tool.queue();
+
+    Tool::starts(tool.h.tick(), &[first]);
+    assert!(tool.open("tool-check-unset:claude:1.0"));
+
+    tool.version("2.0");
+    let id = tool.queue();
+    assert_eq!(tool.h.tick(), Vec::<i64>::new());
+    assert_eq!(
+        tool.held(id).unwrap(),
+        "claude 2.0 has no activation check: [jobs] activation_check is not set"
+    );
+    assert!(tool.open("tool-check-unset:claude:2.0"));
+}
+
+#[test]
+fn a_run_is_held_on_the_tool_of_the_model_it_takes() {
+    let mut tool = Tool::with(
+        "wake_models.alert = { model = \"model-b\", effort = \"low\", family = \"family-a\" }",
+    );
+    let mut other = tool.h.config.harness["claude"].clone();
+    other.program = "/no/such/tool".to_string();
+    other.models = vec!["model-b".to_string()];
+    tool.h.config.harness.insert("fiber".to_string(), other);
+    let ticket = ticket(&tool.h.store, "t", &[]).id;
+    tool.h
+        .store
+        .new_post(&NewPost {
+            sender: "yardd".into(),
+            addressee: Some(ROLE.into()),
+            kind: PostKind::Alert,
+            ticket: Some(ticket),
+            reply_to: None,
+            body: format!("{ticket} stalled"),
+        })
+        .unwrap();
+
+    // Alerts are swept up on the quarter hour.
+    assert_eq!(super::role_sweeps::boundary(&tool.h), Vec::<i64>::new());
+    settle(&tool.h.config.jobs.state);
+    assert_eq!(tool.h.tick(), Vec::<i64>::new());
+
+    let id = tool.h.rows().last().unwrap().id;
+    let why = tool.held(id).unwrap();
+    assert!(
+        why.starts_with("the version of fiber cannot be read"),
+        "{why}"
+    );
+    // Claude, which serves the role's own model, was never asked.
+    assert_eq!(tool.runs(), 0);
 }
 
 #[test]

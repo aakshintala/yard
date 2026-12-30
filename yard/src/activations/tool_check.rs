@@ -10,16 +10,19 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Mutex, MutexGuard, PoisonError};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 
 use crate::config::Config;
-use crate::store::{Activation, Store, StoreError};
-use crate::types::Tier;
+use crate::store::{Store, StoreError, ToolCheck};
 
 /// A check still running after this is killed and counts as unavailable.
 const TIMEOUT_SECS: u64 = 3600;
+/// A `--version` still running after this is killed: it holds the tick.
+const PROBE_LIMIT: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 10 });
+/// How long a program whose `--version` hung is not asked again.
+const PROBE_AGAIN_MS: i64 = 60_000;
 /// How long after a check that could not say, and after one that failed,
 /// the same version is checked again.
 pub(super) const RETRY_UNAVAILABLE_MS: i64 = 30 * 60_000;
@@ -36,12 +39,19 @@ struct Running {
 /// The running checks, one per tool, by the job state dir of this `yardd`.
 static RUNNING: Mutex<BTreeMap<(PathBuf, String), Running>> = Mutex::new(BTreeMap::new());
 
+/// The programs whose `--version` hung: when, and what was said.
+static HUNG: Mutex<BTreeMap<PathBuf, (i64, String)>> = Mutex::new(BTreeMap::new());
+
 fn running() -> MutexGuard<'static, BTreeMap<(PathBuf, String), Running>> {
     RUNNING.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 #[derive(Deserialize)]
 struct Report {
+    #[serde(default)]
+    driver: String,
+    #[serde(default)]
+    version: Option<String>,
     result: String,
     #[serde(default)]
     steps: Vec<Step>,
@@ -57,35 +67,33 @@ struct Step {
     detail: String,
 }
 
-/// The installed versions read in one tick, by tool.
-pub(super) type Versions = HashMap<String, Result<String, String>>;
+/// The installed versions read in one tick, with the file each was read
+/// from, by tool.
+pub(super) type Versions = HashMap<String, Result<(String, PathBuf), String>>;
 
-/// Why `row` may not start yet, or `None` when its tool lets it. Starts the
-/// check of a version that has no pass, when none of the tool's is running.
+/// Why a run of `model` may not start yet, or `None` when its tool lets it.
+/// Starts the check of a version that has no pass, when none of the tool's is
+/// running.
 pub(super) fn holds(
     store: &Store,
     config: &Config,
-    row: &Activation,
+    model: &str,
     versions: &mut Versions,
 ) -> Result<Option<String>, StoreError> {
-    let Some(check) = &config.jobs.activation_check else {
+    let check = config.jobs.activation_check.as_deref();
+    // `[]` turns the hold off.
+    if check.is_some_and(<[String]>::is_empty) {
+        return Ok(None);
+    }
+    // A model no tool serves is refused by the start itself.
+    let Some((tool, harness)) = config.harness_for(model) else {
         return Ok(None);
     };
-    let tool = config
-        .role(&row.role)
-        .model
-        .as_ref()
-        .and_then(|step| step.get(Tier::Normal).first())
-        .and_then(|entry| config.harness_for(&entry.model));
-    // A role with no model or tool is refused by the start itself.
-    let Some((tool, harness)) = tool else {
-        return Ok(None);
-    };
-    let version = versions
+    let installed = versions
         .entry(tool.to_string())
-        .or_insert_with(|| installed(tool, &harness.program, &config.jobs.path));
-    let version = match version {
-        Ok(version) => version.clone(),
+        .or_insert_with(|| installed(store, config, tool, &harness.program));
+    let (version, program) = match installed {
+        Ok((version, program)) => (version.clone(), program.clone()),
         Err(why) => {
             return Ok(Some(format!("the version of {tool} cannot be read: {why}")));
         }
@@ -95,6 +103,9 @@ pub(super) fn holds(
     if kept.passed.as_ref() == Some(&version) {
         return Ok(None);
     }
+    let Some(check) = check else {
+        return unchecked(store, host, tool, &kept, &version);
+    };
     let failed = kept.failed.filter(|(failed, _)| *failed == version);
     let tried = kept.tried.filter(|(tried, _, _)| *tried == version);
     let due = tried.as_ref().is_none_or(|(_, _, at)| {
@@ -107,7 +118,7 @@ pub(super) fn holds(
     let key = (config.jobs.state.clone(), tool.to_string());
     let mut running = running();
     if due && !running.contains_key(&key) {
-        match spawn(check, tool, &version, &config.jobs.state) {
+        match spawn(check, tool, &program, &version, &config.jobs.state) {
             Ok(check) => {
                 running.insert(key.clone(), check);
             }
@@ -125,6 +136,29 @@ pub(super) fn holds(
         _ if running.contains_key(&key) => format!("{tool} {version} is being checked"),
         (None, Some((_, why, _))) => format!("{tool} {version} is not checked: {why}"),
         (None, None) => format!("{tool} {version} waits for its activation check"),
+    }))
+}
+
+/// With no check set: the first version seen goes on unchecked, so that
+/// gaining the hold stops no role, and any other version is held. The owner
+/// is told either way.
+fn unchecked(
+    store: &Store,
+    host: &str,
+    tool: &str,
+    kept: &ToolCheck,
+    version: &str,
+) -> Result<Option<String>, StoreError> {
+    let first = match (&kept.passed, &kept.unchecked) {
+        (None, None) => {
+            store.tool_unchecked(host, tool, version)?;
+            true
+        }
+        (_, seen) => seen.as_deref() == Some(version),
+    };
+    store.tool_unset_alert(tool, version, !first)?;
+    Ok((!first).then(|| {
+        format!("{tool} {version} has no activation check: [jobs] activation_check is not set")
     }))
 }
 
@@ -165,7 +199,8 @@ fn record(store: &Store, config: &Config, tool: &str, check: &Running) -> Result
     let Some((_, harness)) = config.harness.iter().find(|(name, _)| *name == tool) else {
         return Ok(());
     };
-    if installed(tool, &harness.program, &config.jobs.path).as_ref() != Ok(&check.version) {
+    let now = installed(store, config, tool, &harness.program);
+    if now.map(|(version, _)| version).as_ref() != Ok(&check.version) {
         return Ok(());
     }
     let host = &config.service.host;
@@ -176,6 +211,20 @@ fn record(store: &Store, config: &Config, tool: &str, check: &Running) -> Result
     let Some(report) = report else {
         return store.tool_not_passed(host, tool, version, "the check gave no report", false);
     };
+    // A report of another tool or version says nothing of this one. A run
+    // that reached no session reports no version, and passes nothing.
+    let same =
+        |said: &String| version == said || version.split_whitespace().next() == Some(said.as_str());
+    let ran = report.version.as_ref();
+    let other = report.driver != tool || ran.is_some_and(|said| !same(said));
+    if other || (report.result == "passed" && ran.is_none()) {
+        let why = format!(
+            "the check reported {} {}, not this version",
+            report.driver,
+            ran.map_or("of no version", String::as_str)
+        );
+        return store.tool_not_passed(host, tool, version, &why, false);
+    }
     let said = |step: &Step| format!("step {} {}: {}", step.step, step.name, step.detail);
     let failed: Vec<String> = report
         .steps
@@ -183,15 +232,24 @@ fn record(store: &Store, config: &Config, tool: &str, check: &Running) -> Result
         .filter(|step| step.result == "failed")
         .map(said)
         .collect();
-    let holds = report.result == "failed";
-    if !failed.is_empty() {
-        let before = store.tool_check(host, tool)?.passed;
-        store.tool_alert(tool, before.as_deref(), version, &failed.join("; "), holds)?;
-    }
+    let failed = failed.join("; ");
+    let before = store.tool_check(host, tool)?.passed;
+    let alert = |holds| match failed.is_empty() {
+        true => Ok(()),
+        false => store.tool_alert(tool, before.as_deref(), version, &failed, holds),
+    };
     match report.result.as_str() {
-        "passed" => store.tool_passed(host, tool, version),
-        "failed" => store.tool_not_passed(host, tool, version, &failed.join("; "), true),
+        // The pass ends the earlier alerts, so this one is raised after it.
+        "passed" => {
+            store.tool_passed(host, tool, version)?;
+            alert(false)
+        }
+        "failed" => {
+            alert(true)?;
+            store.tool_not_passed(host, tool, version, &failed, true)
+        }
         other => {
+            alert(false)?;
             let why = report
                 .steps
                 .iter()
@@ -205,26 +263,87 @@ fn record(store: &Store, config: &Config, tool: &str, check: &Running) -> Result
     }
 }
 
-/// The version `program` reports, looked up on the jobs' `PATH` when bare.
-fn installed(tool: &str, program: &str, path: &str) -> Result<String, String> {
+/// The version `program` reports and the file it is, looked up on the jobs'
+/// `PATH` when bare.
+fn installed(
+    store: &Store,
+    config: &Config,
+    tool: &str,
+    program: &str,
+) -> Result<(String, PathBuf), String> {
     let file = match Path::new(program).components().count() > 1 {
         true => PathBuf::from(program),
-        false => std::env::split_paths(path)
+        false => std::env::split_paths(&config.jobs.path)
             .map(|dir| dir.join(program))
             .find(|file| file.is_file())
             .ok_or_else(|| format!("{program} is not on [jobs] path"))?,
     };
+    let now = store.now().0;
+    let mut hung = HUNG.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some((at, why)) = hung.get(&file)
+        && now - at < PROBE_AGAIN_MS
+    {
+        return Err(why.clone());
+    }
     let driver = harness::Driver::named(tool).unwrap_or(harness::Driver::Claude);
-    let version = harness::version(driver, &file.to_string_lossy())?;
-    match version.is_empty() {
-        true => Err("--version printed nothing".to_string()),
-        false => Ok(version),
+    let out = config.jobs.state.join("tool-check");
+    std::fs::create_dir_all(&out).map_err(|error| error.to_string())?;
+    let out = out.join(format!("{tool}.version"));
+    match probe(driver, &file, &out)? {
+        Some(version) if version.is_empty() => Err("--version printed nothing".to_string()),
+        Some(version) => Ok((version, file)),
+        None => {
+            let why = format!("--version did not end in {} s", PROBE_LIMIT.as_secs());
+            hung.insert(file, (now, why.clone()));
+            Err(why)
+        }
     }
 }
 
-/// Start `check` with `tool` as its last argument, its report and log kept
-/// under `state`.
-fn spawn(check: &[String], tool: &str, version: &str, state: &Path) -> Result<Running, String> {
+/// The first line `file --version` prints, or `None` when it had to be
+/// killed. It writes to `out`, so what it starts cannot keep a pipe open.
+fn probe(driver: harness::Driver, file: &Path, out: &Path) -> Result<Option<String>, String> {
+    let text = |error: std::io::Error| error.to_string();
+    let mut command = Command::new(file);
+    harness::env::clean(driver, &mut command);
+    if driver == harness::Driver::Grok {
+        command.arg("--no-auto-update");
+    }
+    let mut child = command
+        .arg("--version")
+        .stdin(Stdio::null())
+        .stdout(std::fs::File::create(out).map_err(text)?)
+        .stderr(Stdio::null())
+        .process_group(0)
+        .spawn()
+        .map_err(text)?;
+    let since = Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait().map_err(text)? {
+            break status;
+        }
+        if since.elapsed() >= PROBE_LIMIT {
+            kill(&mut child);
+            return Ok(None);
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    if !status.success() {
+        return Err(format!("--version exited {status}"));
+    }
+    let said = std::fs::read_to_string(out).map_err(text)?;
+    Ok(Some(said.lines().next().unwrap_or("").trim().to_string()))
+}
+
+/// Start `check` with the tool and the program it is to run added, its report
+/// and log kept under `state`.
+fn spawn(
+    check: &[String],
+    tool: &str,
+    file: &Path,
+    version: &str,
+    state: &Path,
+) -> Result<Running, String> {
     let (program, args) = check
         .split_first()
         .ok_or_else(|| "[jobs] activation_check is empty".to_string())?;
@@ -235,6 +354,8 @@ fn spawn(check: &[String], tool: &str, version: &str, state: &Path) -> Result<Ru
     let child = Command::new(program)
         .args(args)
         .arg(tool)
+        .arg("--program")
+        .arg(file)
         .stdin(Stdio::null())
         .stdout(create(&report)?)
         .stderr(create(&dir.join(format!("{tool}.log")))?)

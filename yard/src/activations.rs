@@ -111,12 +111,7 @@ pub(crate) fn tick(
         if store.activations_held()? {
             break;
         }
-        let held = tool_check::holds(store, config, &row, &mut versions)?;
-        store.hold_activation(row.id, held.as_deref())?;
-        if held.is_some() {
-            continue;
-        }
-        match start(store, config, jobs, &row) {
+        match start(store, config, jobs, &row, &mut versions) {
             Ok(true) => started.push(row.id),
             Ok(false) => {}
             Err(error) => {

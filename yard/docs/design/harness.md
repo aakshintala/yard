@@ -634,7 +634,7 @@ A failure alerts the operator and names the tool, the old and new versions, and 
 
 A held role shows its reason like any other hold.
 
-**Built (t-1821):** the hold is on when `[jobs] activation_check` names the check; unset, nothing is held, so a `yardd` that gains this holds no role until the operator sets it. Once set, the version in use is checked like a new one, and its roles wait that one run. `yard activation list` and `show` give a held run's reason, and a failed step raises one alert to the owner per tool and version. A version that did not pass is checked again after 30 minutes when the check could not say, and after 6 hours when it failed. A check running over an hour is killed and counts as unavailable.
+**Built (t-1821):** `[jobs] activation_check` names the check, and `yardd` runs it on the program the version was read from; a report of another tool or version passes nothing. With no check set, the version first seen on a host goes on unchecked, so that gaining the hold stops no role, and any later version is held until a check is set and passes it; the owner is alerted of both. `[]` turns the hold off. Once a check is set, the version in use is checked like a new one, and its roles wait that one run. The hold follows the tool of the model the run takes. A `--version` still running after 10 seconds is killed and holds the run. `yard activation list` and `show` give a held run's reason, and a failed step raises one alert to the owner per tool and version. A version that did not pass is checked again after 30 minutes when the check could not say, and after 6 hours when it failed. A check running over an hour is killed and counts as unavailable.
 
 The recorded streams in `harness/tests/contract.rs` catch a change of ours that breaks a parser. They can't catch a new version of the tool.
 
@@ -666,7 +666,7 @@ The driver half of the Codex, Pi and Antigravity tickets, enough for lane jobs, 
 
 ## A daily canary
 
-The harness crate's drivers are checked once a day with one real session each by the canary of `docs/design/eval.md`, section 12. What a role needs beyond that is checked by the activation check ("When a tool updates"), run by `yardd` on a new version when `[jobs] activation_check` is set, and by hand.
+The harness crate's drivers are checked once a day with one real session each by the canary of `docs/design/eval.md`, section 12. What a role needs beyond that is checked by the activation check ("When a tool updates"), run by `yardd` on a new version when `[jobs] activation_check` names it, and by hand.
 
 ## Cost
 
