@@ -78,7 +78,9 @@ fn rig(name: &str, workers: &[(&str, &str)]) -> Rig {
         .host_for_label
         .insert(LABEL.to_string(), HostKind::Mac);
     let clock = Arc::new(FakeClock::new(Timestamp(1_000_000)));
-    let store = Store::open(&config.database, clock.clone()).unwrap();
+    let store = Store::open(&config.database, clock.clone())
+        .unwrap()
+        .with_routing(config.park_routing());
     let shared = Arc::new(Shared::new(4));
     let mut peers = Vec::new();
     for (host, os) in workers {
@@ -142,6 +144,332 @@ impl Rig {
             Fit::Fits
         })
         .unwrap()
+    }
+}
+
+fn placement_rig(name: &str) -> Rig {
+    let mut rig = rig(name, &[("host-a", "mac"), ("host-b", "linux")]);
+    rig.config
+        .repos
+        .get_mut(&rig.repo)
+        .unwrap()
+        .host_for_label
+        .clear();
+    rig
+}
+
+#[test]
+fn parked_tickets_are_counted_when_placing_new_work() {
+    let rig = placement_rig("kind-parked-placement");
+    let mut on_a = Vec::new();
+    let mut on_b = None;
+    for host in ["host-a", "host-a", "host-a", "host-b"] {
+        let parked = rig.ticket(&[]);
+        rig.store
+            .append_event(parked.id, "placed", &serde_json::json!({"host": host}))
+            .unwrap();
+        rig.store
+            .claim(parked.id, &holder(host), Duration::from_secs(3600))
+            .unwrap();
+        rig.store
+            .append_event(
+                parked.id,
+                "parked",
+                &serde_json::json!({"step": "build", "reason": "environment"}),
+            )
+            .unwrap();
+        if host == "host-a" {
+            on_a.push(parked.id);
+        } else {
+            on_b = Some(parked.id);
+        }
+    }
+    let ready = rig.ticket(&[]);
+    assert_eq!(rig.place(&ready), Ok("host-b".to_string()));
+    assert!(
+        in_flight(&rig.store, &rig.config, &rig.shared, None)
+            .unwrap()
+            .is_empty()
+    );
+    // Closed and unparked work is not charged as returning parked work.
+    rig.store.close_ticket(on_a[0]).unwrap();
+    rig.store
+        .append_event(on_a[1], "unparked", &serde_json::json!({"by": "surveyor"}))
+        .unwrap();
+    // Release its claim too: otherwise it is now active work, not backlog.
+    rig.store.release_claim(on_a[1], &holder("host-a")).unwrap();
+    assert_eq!(
+        rig.place(&ready),
+        Ok("host-a".to_string()),
+        "equal total load ties in config order"
+    );
+    rig.store.close_ticket(on_b.unwrap()).unwrap();
+    assert_eq!(rig.place(&ready), Ok("host-b".to_string()));
+    for reason in ["host_lost", "stopped"] {
+        rig.store
+            .append_event(
+                on_a[2],
+                "parked",
+                &serde_json::json!({"step": "build", "reason": reason}),
+            )
+            .unwrap();
+    }
+    assert_eq!(
+        rig.place(&ready),
+        Ok("host-a".to_string()),
+        "a forgotten worktree will not return, even after another stop"
+    );
+}
+
+#[test]
+fn recurring_machine_fault_holds_new_work_until_success_or_role_unpark() {
+    for (outcome, reason) in [
+        ("done", "pass_failed"),
+        ("approved", "environment"),
+        ("findings", "environment"),
+        ("role", "pass_failed"),
+    ] {
+        let mut rig = placement_rig("kind-machine-fault");
+        let ready = rig.ticket(&[]);
+        let mut last = ready.id;
+        for number in 0..3 {
+            let parked = rig.ticket(&[]);
+            last = parked.id;
+            rig.store
+                .append_event(parked.id, "placed", &serde_json::json!({"host": "host-a"}))
+                .unwrap();
+            rig.store.append_event(parked.id, "parked", &serde_json::json!({
+                "step": "build", "reason": reason,
+                "seen": format!("git clone damaged for t-{number}\nhost: host-a\njob: {number}")
+            })).unwrap();
+            // No returning work to bias the score: this checks the fault
+            // hold itself rather than the parked-pressure regression.
+            rig.store
+                .append_event(parked.id, "close.requested", &serde_json::json!({}))
+                .unwrap();
+            assert_eq!(
+                rig.place(&ready),
+                Ok(if number < 2 { "host-a" } else { "host-b" }.to_string())
+            );
+            if number < 2 {
+                rig.clock.advance(Duration::from_secs(15 * 60));
+            }
+        }
+        let hold = rig
+            .store
+            .open_conditions()
+            .unwrap()
+            .into_iter()
+            .find(|condition| condition.name == "host:host-a:placement")
+            .unwrap();
+        assert_eq!(hold.role, rig.config.alerts.host.first());
+        assert!(hold.alerted);
+        assert!(hold.detail.unwrap().contains("git clone damaged"));
+        // A hold does not simply time out, and survives a fresh store read.
+        rig.store = Store::open(&rig.config.database, rig.clock.clone())
+            .unwrap()
+            .with_routing(rig.config.park_routing());
+        let elsewhere = rig.ticket(&[]);
+        rig.store
+            .append_event(
+                elsewhere.id,
+                "placed",
+                &serde_json::json!({"host": "host-b"}),
+            )
+            .unwrap();
+        rig.store
+            .append_event(
+                elsewhere.id,
+                "job.ended",
+                &serde_json::json!({"job": 0, "outcome": "done"}),
+            )
+            .unwrap();
+        rig.clock.advance(Duration::from_secs(3600));
+        assert_eq!(rig.place(&ready), Ok("host-b".to_string()));
+        let mut marked = ready.clone();
+        marked.host_mark = Some("host-a".to_string());
+        assert_eq!(rig.place(&marked), Ok("host-a".to_string()));
+        rig.fill("host-b");
+        assert_eq!(
+            rig.place(&ready),
+            Ok("host-a".to_string()),
+            "all free hosts held: fall back"
+        );
+        for id in rig.store.held_by(&holder("host-b")).unwrap() {
+            rig.store.release_claim(id, &holder("host-b")).unwrap();
+        }
+        assert_eq!(rig.place(&ready), Ok("host-b".to_string()));
+        if outcome != "role" {
+            // A job on this host clears it even when its ticket and run
+            // belong to another host (as for a remote check).
+            let run = rig.store.start_run(elsewhere.id, "host-b").unwrap();
+            let job = rig
+                .store
+                .new_job(run, elsewhere.id, crate::ports::job_runner::JobKind::Build)
+                .unwrap();
+            rig.store.set_job_host(job.id, "host-a").unwrap();
+            rig.store
+                .append_event(
+                    elsewhere.id,
+                    "job.ended",
+                    &serde_json::json!({"job": job.id, "outcome": outcome}),
+                )
+                .unwrap();
+        } else {
+            rig.store
+                .append_event(last, "unparked", &serde_json::json!({"by": "surveyor"}))
+                .unwrap();
+        }
+        assert_eq!(rig.place(&ready), Ok("host-a".to_string()));
+        assert!(
+            !rig.store
+                .open_conditions()
+                .unwrap()
+                .iter()
+                .any(|condition| condition.name == "host:host-a:placement")
+        );
+    }
+}
+
+#[test]
+fn unplaced_and_forgotten_tickets_do_not_clear_fault_holds() {
+    let rig = placement_rig("kind-forgotten-fault");
+    for host in ["host-a", "host-b"] {
+        for _ in 0..3 {
+            let t = rig.ticket(&[]);
+            rig.store
+                .append_event(t.id, "placed", &serde_json::json!({"host": host}))
+                .unwrap();
+            rig.store
+                .append_event(
+                    t.id,
+                    "parked",
+                    &serde_json::json!({
+                        "step": "build", "reason": "environment", "seen": "broken clone"
+                    }),
+                )
+                .unwrap();
+        }
+    }
+    let held = || rig.store.placement_faults("host-a").unwrap();
+    assert_eq!(held().len(), 2);
+    let forgotten = rig.ticket(&[]);
+    rig.store
+        .append_event(
+            forgotten.id,
+            "placed",
+            &serde_json::json!({"host": "host-b"}),
+        )
+        .unwrap();
+    rig.store
+        .append_event(
+            forgotten.id,
+            "parked",
+            &serde_json::json!({"reason": "host_lost"}),
+        )
+        .unwrap();
+    rig.store
+        .append_event(
+            forgotten.id,
+            "unparked",
+            &serde_json::json!({"by": "surveyor"}),
+        )
+        .unwrap();
+    let unplaced = rig.ticket(&[]);
+    rig.store
+        .append_event(
+            unplaced.id,
+            "unparked",
+            &serde_json::json!({"by": "surveyor"}),
+        )
+        .unwrap();
+    assert_eq!(held().len(), 2, "neither unpark identifies a host");
+    rig.store
+        .append_event(
+            forgotten.id,
+            "placed",
+            &serde_json::json!({"host": "host-b"}),
+        )
+        .unwrap();
+    rig.store
+        .append_event(
+            forgotten.id,
+            "unparked",
+            &serde_json::json!({"by": "surveyor"}),
+        )
+        .unwrap();
+    let holds = held();
+    assert!(holds.contains_key("host-a"));
+    assert!(
+        !holds.contains_key("host-b"),
+        "a new placement identifies the host again"
+    );
+    let legacy = rig.ticket(&[]);
+    rig.store
+        .append_event(legacy.id, "claim.done", &serde_json::json!({}))
+        .unwrap();
+    rig.store
+        .append_event(
+            legacy.id,
+            "unparked",
+            &serde_json::json!({"by": "surveyor"}),
+        )
+        .unwrap();
+    assert!(
+        held().is_empty(),
+        "a legacy claim identifies the service host"
+    );
+    for _ in 0..3 {
+        let t = rig.ticket(&[]);
+        rig.store
+            .append_event(
+                t.id,
+                "parked",
+                &serde_json::json!({
+                    "reason": "environment", "seen": "broken clone"
+                }),
+            )
+            .unwrap();
+    }
+    assert!(
+        held().is_empty(),
+        "parks without a host do not create a hold"
+    );
+}
+
+#[test]
+fn different_faults_repeated_tickets_and_old_parks_do_not_hold_a_host() {
+    for spaced in [false, true] {
+        let rig = placement_rig("kind-different-faults");
+        let ready = rig.ticket(&[]);
+        let faults = if spaced {
+            ["clone damaged"; 3]
+        } else {
+            ["clone damaged", "disk full", "permission refused"]
+        };
+        for fault in faults {
+            let parked = rig.ticket(&[]);
+            rig.store
+                .append_event(parked.id, "placed", &serde_json::json!({"host": "host-a"}))
+                .unwrap();
+            for _ in 0..3 {
+                rig.store.append_event(parked.id, "parked", &serde_json::json!({"step": "build", "reason": "environment", "seen": fault})).unwrap();
+            }
+            rig.store
+                .append_event(parked.id, "close.requested", &serde_json::json!({}))
+                .unwrap();
+            assert_eq!(rig.place(&ready), Ok("host-a".to_string()));
+            if spaced {
+                rig.clock.advance(Duration::from_secs(31 * 60));
+            }
+        }
+        assert!(
+            !rig.store
+                .open_conditions()
+                .unwrap()
+                .iter()
+                .any(|condition| condition.name == "host:host-a:placement")
+        );
     }
 }
 
