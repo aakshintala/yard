@@ -159,10 +159,35 @@ remote route retain their existing direct socket/shared-account behaviour.
   worker, not the role account runner, posts to the supervisor socket derived
   from the protected mapping and checked key. The supervisor still accepts only
   the service uid, never the role's own uid. Sends return only its explicit
-  `sent`, `held` or `ended` acknowledgement (a missing supervisor means `ended`).
+  `sent`, `held` or `ended` acknowledgement. Under `role_call`, `send.text`
+  is a JSON-encoded `[delivery_id, text]` envelope; the positive delivery ID is
+  the store send row ID, scoped to the immutable job key. Unidentified remote
+  sends are refused. Lane and local socket send framing is unchanged.
+  Ticket t-3026 adds worker receipts under `role-deliveries/<job-key>/`:
+  `<delivery-id>.json` durably binds the full route and exact text before any
+  supervisor post; the service link is checked before creating that claim,
+  not between the claim and its post. A claimed send completes the post even
+  if the service link drops or is replaced. `<delivery-id>.ack` is atomically
+  published and synced before the service reply. Another message or route for
+  an existing ID is refused.
+  Retries return the saved acknowledgement without a second post. An unfinished
+  claim returns uncertainty, never `ended` or permission to repost. A missing
+  supervisor before any post gives a durable `ended` receipt.
   The control RPC deadline does not limit this acknowledgement wait: turns and
-  tool calls may run longer. Losing/replacing the worker link or restarting
-  interrupts the wait without reporting delivery.
+  tool calls may run longer. Losing/replacing the service link does not cancel
+  an already posted send's acknowledgement collection; its receipt remains
+  recoverable after reconnect or worker restart. A requested worker restart
+  interrupts the acknowledgement wait so an unbounded model turn cannot hold
+  the restart drain; without a receipt the delivery remains uncertain. A worker
+  crash without a receipt likewise leaves the send pending/uncertain, not
+  automatically replayed. yardd retains the existing `sending` marker across a
+  lost reply only for remote role deliveries with a saved route and reconciles
+  even after job completion; stale-send cleanup and activation end cannot turn
+  that unknown outcome into `ended` and rearm it. Lane and local activation
+  sends still clear `sending` on `HostDown`; completion answers them `ended`,
+  leaving undelivered notes for the next author-side brief. Public delivery
+  stays pending until a receipt is available; richer machine/uncertainty labels
+  remain ticket 6 work. Remote placement remains disabled.
 - Ticket t-3025 adds route-scoped reconnect inventory. `role_inventory {id,
   key}` is nested in `role_call` and returns one `JobEntry` or null; it cannot
   enumerate another route or the lane runner. The service recovers each known
@@ -182,10 +207,11 @@ remote route retain their existing direct socket/shared-account behaviour.
   not held, and running work is still reconciled. Existing explicit resume,
   successful reload and service restart clear the holds; host-selective user
   controls remain in the later placement-controls ticket.
-- CLI relay installation/reinstallation and durable message acknowledgement
-  reconciliation remain the final slice. Remote scheduling and user-visible
-  placement controls remain disabled; these internal recovery paths do not
-  enable remote starts or claim exactly-once message delivery.
+- Durable message acknowledgement reconciliation is built by t-3026 as
+  described above. CLI relay installation/reinstallation remains outstanding.
+  Remote scheduling and user-visible placement controls remain disabled until
+  the remaining prerequisites land; these internal recovery paths do not
+  enable remote starts.
 
 ## Shared values below storage
 
@@ -222,6 +248,18 @@ names into a passive lower map; error formatting uses that map, never config.
 The build-specific VERSION stays in yard. Application-owned extension traits
 assemble configured pipelines, redactors and park hints on the shared values;
 the values crate contains no callback into these owners.
+
+The admission/history rules are shared below scheduling too: runner values own
+reviewer/build-slot/job-slot classification; `values::admission` owns lane
+standing and wait classification, and `values::admission_history` owns ordered
+placement, saved-work, rerooting, resume-age and stop/release readers. The
+store-backed admission reader supplies facts without changing query order or
+short circuits; dispatcher retains its former public reader paths as exports.
+`store::event_read` owns strict StoreError conversion and lenient logging/drop
+accounting, re-exported through the conductor's old path. Passive decisions and
+amendments and their pure conversion live in `values::decision`, with the old
+store and conductor paths retained. SQL, transaction boundaries, refusal text,
+release-time checks and scheduling remain in their original layers.
 
 Runner request assembly and port traits remain upstairs. Configured park hints
 stay in `ticket_state::step`, and merge measurement stays in

@@ -1006,7 +1006,7 @@ impl Store {
         for ticket in tickets {
             let events = self.events(TicketId(ticket))?;
             for (at, ruling) in events.iter().enumerate() {
-                let ours = ruling.name == crate::dispatcher::UNPARKED
+                let ours = ruling.name == crate::values::constants::UNPARKED
                     && ruling.payload["by"].as_str() == Some(role)
                     && self.date_of(ruling.at) == day;
                 if !ours {
