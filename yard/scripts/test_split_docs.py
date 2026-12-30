@@ -28,6 +28,8 @@ First line. Second line. See [two](#two) and [other](design/other.md).
 echo a.  Not split.
 ```
 
+[far]: https://example.test/far
+
 ## Kept
 
 - The address. Its second sentence.
@@ -36,9 +38,13 @@ echo a.  Not split.
 
 | a | b. C |
 |---|---|
-| 1 | 2 |
+| 1 | [one](#one) |
 
-The last word.
+```md
+[x](old)
+```
+
+The last word, [cited][far] and [Far].
 """
 
 
@@ -110,6 +116,9 @@ class Split(unittest.TestCase):
         self.assertIn("[two](two.md#two) and [other](../design/other.md).", one)
         self.assertIn("echo a.  Not split.", one)
         self.assertIn("[one](../big/one.md#one)", self.read(OTHER))
+        two = self.read("yard/docs/big/two.md")
+        self.assertIn("| 1 | [one](one.md#one) |", two)
+        self.assertTrue(two.endswith("\n[far]: https://example.test/far\n"), two)
         self.assertEqual(self.run_script("split"), (0, ""))
 
     def test_verify_passes_a_split_and_fails_a_changed_word(self):
@@ -121,6 +130,16 @@ class Split(unittest.TestCase):
         code, out = self.run_script("verify", "HEAD")
         self.assertEqual(code, 1, out)
         self.assertIn("words differ", out)
+
+    def test_verify_fails_a_changed_link_target_in_a_kept_block_or_a_copy(self):
+        self.run_script("split")
+        part = "yard/docs/big/two.md"
+        text = self.read(part)
+        for change in (("[x](old)", "[x](new)"), ("(one.md#one) |", "(one.md#other) |"),
+                       ("test/far", "test/near")):
+            split_docs.write(self.root, part, text.replace(*change))
+            code, out = self.run_script("verify", "HEAD")
+            self.assertEqual(code, 1, f"{change}: {out}")
 
     def carry(self, branch_edit, main_edit=None):
         """Splits on main, edits the old file on a branch, merges main and carries."""
@@ -139,17 +158,17 @@ class Split(unittest.TestCase):
         return self.run_script("carry")
 
     def test_carry_moves_a_branch_edit_into_its_part(self):
-        code, out = self.carry(("The last word.", "The last word. A branch sentence."))
+        code, out = self.carry(("The last word,", "A branch sentence. The last word,"))
         self.assertEqual(code, 0, out)
-        self.assertIn("The last word.\nA branch sentence.\n", self.read("yard/docs/big/two.md"))
+        self.assertIn("A branch sentence.\nThe last word,", self.read("yard/docs/big/two.md"))
         self.assertEqual(self.read(DOC), self.git("show", f"main:{DOC}"))
         self.assertEqual(self.git("diff", "--name-only", "--diff-filter=U"), "")
 
     def test_carry_leaves_a_clash_as_conflict_markers(self):
-        code, out = self.carry(("The last word.", "The branch word."), ("The last word.", "The main word."))
+        code, out = self.carry(("The last word,", "The branch word,"), ("The last word,", "The main word,"))
         self.assertEqual(code, 1, out)
         part = self.read("yard/docs/big/two.md")
-        self.assertIn("<<<<<<< main\nThe main word.\n=======\nThe branch word.\n>>>>>>> branch\n", part)
+        self.assertIn("<<<<<<< main\nThe main word, [cited][far] and [Far].\n=======\nThe branch word, [cited][far] and [Far].\n>>>>>>> branch\n", part)
 
 
 if __name__ == "__main__":

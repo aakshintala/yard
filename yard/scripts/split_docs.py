@@ -14,6 +14,11 @@ A branch that edited an old file before the split merged: merge main, then run
 table and three-way merges them onto main's parts; a real clash is left as
 conflict markers.
 
+A reference-style link keeps working: a file that uses a definition held by
+another part gets a copy of it under a comment at its end. A table, quote, HTML
+block or heading changes only in a link target the split would otherwise break;
+fences, indented code and definitions do not change at all.
+
 The branch that makes the migration does the opposite when main moves: take
 main's version of the old files and run `split` again.
 """
@@ -29,6 +34,7 @@ DOCS = "yard/docs"
 MOCKS = "yard/docs/design/mocks/"
 MARKER = ("<!-- Index made by yard/scripts/split_docs.py. A branch that conflicts here runs "
           "`python3 yard/scripts/split_docs.py carry`. -->")
+COPIED = "\n\n<!-- Link definitions copied by split_docs.py. -->\n"
 
 # For each split document: (part name, the heading line the part starts at), in
 # document order. A part runs to the next start, so a new section joins the part
@@ -145,6 +151,7 @@ DELIMITER = re.compile(r"^\s*\|?\s*:?-+:?\s*(\|\s*:?-*:?\s*)*$")
 CODE = re.compile(r"(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)", re.S)
 LINK = re.compile(r"(\]\()([^()\s]+(?:\([^()\s]*\)[^()\s]*)*)((?:\s+\"[^\"]*\")?\))")
 ABBREVIATION = re.compile(r"(?i)(^|[(\[\"'])(e\.g|i\.e|vs|cf|viz|approx)\.$")
+REFERENCE = re.compile(r"\[([^\[\]]+)\]\[\]|\[([^\[\]]+)\](?![(\[])")
 ENDS = re.compile(r"[.!?][)\]\"'*_`”’]*$")
 # What a new line must not open with: it would start a block of its own.
 BLOCK_START = re.compile(r"^([-+*](\s|$)|\d{1,9}[.)](\s|$)|#|>|\||```|~~~|<|=|---|:-)")
@@ -341,6 +348,24 @@ def rewrite(text, old, new, anchors):
     return "\n".join(out)
 
 
+def definitions(text):
+    """{label: line} of the reference definitions outside fences and comments."""
+    return {line[line.index("[") + 1:line.index("]:")].lower(): line
+            for kind, lines in parse(text) if kind == "linkdef" for line in lines}
+
+
+def with_definitions(text, defined):
+    """`text` with a copy of each definition it uses and does not hold."""
+    used = set()
+    for kind, lines in parse(text):
+        if kind not in ("fence", "code", "linkdef"):
+            prose = CODE.sub("", "\n".join(lines))
+            used.update((m.group(1) or m.group(2)).lower() for m in REFERENCE.finditer(prose))
+    wanted = used - set(definitions(text))
+    copies = [line for label, line in defined.items() if label in wanted]
+    return text.rstrip("\n") + COPIED + "\n".join(copies) + "\n" if copies else text
+
+
 def transform(files):
     """{path: text} of the documents before, to {path: text} after. Pure."""
     out, origin, anchors, indexes = {}, {}, {}, {}
@@ -388,6 +413,9 @@ def transform(files):
         if listed:
             pieces.append("\n".join(listed))
         out[path] = "\n\n".join(pieces) + "\n"
+        defined = definitions(files[path])
+        for dest in {dest for _, dest, _, _, _ in order}:
+            out[dest] = with_definitions(out[dest], defined)
     return out
 
 
@@ -396,6 +424,7 @@ def assemble(path, files):
     text = files[path]
     if not is_index(text):
         return text
+    text = text.split(COPIED)[0]
     folder = posixpath.basename(path)[:-len(".md")]
     part = re.compile(r"^- \[(%s/[^\]]+\.md)\]\(\1\): " % re.escape(folder))
     out = []
@@ -405,7 +434,7 @@ def assemble(path, files):
             name = posixpath.join(posixpath.dirname(path), match.group(1))
             if name not in files:
                 raise ValueError(f"{name} is listed in {path} and missing")
-            out.append(files[name])
+            out.append(files[name].split(COPIED)[0])
         else:
             out.append(line)
     return "\n".join(out)
@@ -415,10 +444,19 @@ def unlinked(text):
     return LINK.sub(r"\1\3", text)
 
 
-def fixed_blocks(text):
-    """The blocks that must not change at all, apart from link targets."""
-    kinds = ("fence", "code", "table", "heading", "html", "linkdef", "quote", "rule")
-    return [unlinked("\n".join(lines).rstrip("\n")) for kind, lines in parse(text) if kind in kinds]
+def blocks_of(text, *kinds):
+    return ["\n".join(lines).rstrip("\n") for kind, lines in parse(text) if kind in kinds]
+
+
+def changed_block(was, expected, now):
+    """Whether a block that must be kept changed between `was` and `now`."""
+    exact = ("fence", "code", "linkdef")
+    kept = (*exact, "table", "heading", "html", "quote", "rule")
+    # `expected` is what `split` makes of the old file: it holds the only link
+    # targets that may differ, and `was` holds every other byte.
+    return (blocks_of(was, *exact) != blocks_of(now, *exact)
+            or blocks_of(expected, *kept) != blocks_of(now, *kept)
+            or list(map(unlinked, blocks_of(was, *kept))) != list(map(unlinked, blocks_of(now, *kept))))
 
 
 def git(root, *args):
@@ -457,6 +495,7 @@ def split(root):
 
 def verify(root, commit):
     old, new = at_commit(root, commit), on_disk(root)
+    expected = transform(old)
     parts = tuple(doc[:-len(".md")] + "/" for doc in TABLE)
     failed, checked = False, 0
     for path in old:
@@ -464,6 +503,7 @@ def verify(root, commit):
             continue  # read through its index
         try:
             was, now = assemble(path, old), assemble(path, new)
+            wanted = assemble(path, expected)
         except (KeyError, ValueError) as error:
             print(f"FAIL {path}: missing {error}")
             failed = True
@@ -474,8 +514,13 @@ def verify(root, commit):
             at = next((i for i, (x, y) in enumerate(zip(a, b)) if x != y), min(len(a), len(b)))
             print(f"FAIL {path}: words differ at word {at}: {a[at:at + 8]} became {b[at:at + 8]}")
             failed = True
-        elif fixed_blocks(was) != fixed_blocks(now):
+        elif changed_block(was, wanted, now):
             print(f"FAIL {path}: a fence, table, heading, HTML, quote or link definition changed")
+            failed = True
+        elif any(text.partition(COPIED)[2] != new.get(name, "").partition(COPIED)[2]
+                 for name, text in expected.items()
+                 if name == path or name.startswith(path[:-len(".md")] + "/")):
+            print(f"FAIL {path}: a copied link definition changed")
             failed = True
         elif path in TABLE and is_index(new[path]):
             folder = path[:-len(".md")] + "/"
