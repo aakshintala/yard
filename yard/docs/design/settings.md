@@ -2,7 +2,7 @@
 
 Status: operating settings, reload and repo settings are built. Later proposals and unchecked claims are marked below.
 
-Which keys are in use, might change or can be fixed: `docs/design/settings-audit.md`.
+Unresolved observations about settings are tracked in `docs/design/open-findings.md`.
 
 ## The problem
 

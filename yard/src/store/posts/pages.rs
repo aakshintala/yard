@@ -26,6 +26,8 @@ pub(crate) struct DirectTopic {
     pub(crate) read: Option<(i64, i64)>,
     pub(crate) reacted: Option<i64>,
     pub(crate) triage_note: bool,
+    pub(crate) split_role: Option<String>,
+    pub(crate) standup: Option<crate::store::StandupState>,
 }
 
 impl Store {
@@ -73,8 +75,11 @@ impl Store {
             .conn
             .prepare(&format!(
                 "SELECT p.id, p.title, p.key, d.post, d.at,
-            EXISTS (SELECT 1 FROM triage_notes n WHERE n.post = p.id)
-            FROM posts p LEFT JOIN reads d ON d.topic = p.id WHERE p.id IN ({select})"
+            EXISTS (SELECT 1 FROM triage_notes n WHERE n.post = p.id),
+            s.role, u.topic, u.summary, u.closed_at IS NOT NULL
+            FROM posts p LEFT JOIN reads d ON d.topic = p.id
+            LEFT JOIN direct_splits s ON s.root = p.id AND p.work IS NULL
+            LEFT JOIN standups u ON u.topic = p.id WHERE p.id IN ({select})"
             ))?
             .query_map([&ids], |row| {
                 Ok((
@@ -84,11 +89,23 @@ impl Store {
                     row.get::<_, Option<i64>>(3)?,
                     row.get::<_, Option<i64>>(4)?,
                     row.get::<_, bool>(5)?,
+                    row.get::<_, Option<String>>(6)?,
+                    row.get::<_, Option<i64>>(7)?
+                        .map(|_| {
+                            Ok::<_, rusqlite::Error>(crate::store::StandupState {
+                                summary: row.get(8)?,
+                                closed: row.get(9)?,
+                            })
+                        })
+                        .transpose()?,
                 ))
             })?
         {
-            let (root, title, key, post, at, triage) = row?;
-            facts.insert(root, (title, key, post.zip(at), triage));
+            let (root, title, key, post, at, triage, split_role, standup) = row?;
+            facts.insert(
+                root,
+                (title, key, post.zip(at), triage, split_role, standup),
+            );
         }
         let named: Vec<i64> = root_posts
             .iter()
@@ -123,7 +140,7 @@ impl Store {
             .filter_map(|root| {
                 let id = root.id;
                 let ticket = root.ticket;
-                let (title, key, read, triage_note) = facts.remove(&id)?;
+                let (title, key, read, triage_note, split_role, standup) = facts.remove(&id)?;
                 let mut topic = Topic::new(
                     root,
                     replies_by_root.remove(&id).unwrap_or_default(),
@@ -137,6 +154,8 @@ impl Store {
                     read,
                     reacted: reacted.remove(&id),
                     triage_note,
+                    split_role,
+                    standup,
                 })
             })
             .collect())

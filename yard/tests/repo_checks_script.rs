@@ -823,3 +823,18 @@ fn the_features_check_sees_a_masked_or_other_platform_change() {
     assert!(!passed, "{text}");
     assert!(text.contains("shared v0.1.0 ("), "{text}");
 }
+
+/// The tool that splits and reflows `docs/` loses no words (t-3132).
+#[test]
+fn split_docs_tests_pass() {
+    let output = hermetic::command("python3")
+        .args(["-B", "scripts/test_split_docs.py"])
+        .current_dir(CRATE)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}

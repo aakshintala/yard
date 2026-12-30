@@ -1,8 +1,6 @@
 # Design: how yard uses a rented machine
 
-Status: design. Check machines are built and off by default (Check machines, below); rented lane hosts and their orchestration are not. Written against `cae4c95de964`. The services were checked against their public documentation on 2026-12-24. A boat.dev trial ran on 2026-12-24 and ended early on 2026-12-25, when rented machines were dropped.
-
-Not planned since 2026-12-25: yard is built only for its owner. What is not built here is kept for reference; what is built stays true. The rented machines design is not planned.
+Status: rented lane hosts and their orchestration are planned again since 2026-12-30, but not built. Check machines are built and off by default (Check machines, below). The services were checked against their public documentation on 2026-12-24. A boat.dev trial ran on 2026-12-24 and ended early on 2026-12-25, when rented lane hosts were taken out of plan.
 
 Someone with only a laptop can rent a machine from a service such as boat.dev and have yard use it as a lane host. This document says what yard asks of such a service, how a rented machine joins, sleeps, wakes and leaves, and what it may cost.
 
@@ -56,7 +54,7 @@ env = ["FIBER_CHECK_DISK_FLOORS=ci"]
 need_free_gb = 32
 ```
 
-Both tables are optional. With no settings, checks stay local. `enabled` defaults to false, `machines` to 1, `size` to `default`, and `timeout_mins` to 40. `env` defaults to an empty list of `NAME=value` entries; it is added to the repo's `check_env` only on a check machine, never to a local check. Names must be shell environment identifiers. `need_free_gb` defaults to 32 decimal GB and must be nonzero; it is the prepare script's free-space argument. For Fiber the intended machine-only value is `FIBER_CHECK_DISK_FLOORS=ci`; Fiber refuses other values with exit 2. The script is optional and names a file beside `yard.toml`, not `prepare-check.sh`. A rental uses exactly one nonempty `key_path` or file-name `key_credential`, and the key is not read at load. Load refuses unknown keys or rental kinds, an unknown rental, an unlisted repo, a nonpositive or nonfinite limit, zero machines or timeout, an empty size, and an enabled configuration without a rental or limit. Nothing is sent without a `setup_script`.
+Both tables are optional. Rented lane hosts and check machines use the same `[rentals]` account settings and `Rental` port and adapter and may select the same account; a host's `monthly_limit_usd` and `[check_machines] monthly_limit_usd` are separate spending limits, not a shared budget. The lane-host use is planned, not built. With no settings, checks stay local. `enabled` defaults to false, `machines` to 1, `size` to `default`, and `timeout_mins` to 40. `env` defaults to an empty list of `NAME=value` entries; it is added to the repo's `check_env` only on a check machine, never to a local check. Names must be shell environment identifiers. `need_free_gb` defaults to 32 decimal GB and must be nonzero; it is the prepare script's free-space argument. For Fiber the intended machine-only value is `FIBER_CHECK_DISK_FLOORS=ci`; Fiber refuses other values with exit 2. The script is optional and names a file beside `yard.toml`, not `prepare-check.sh`. A rental uses exactly one nonempty `key_path` or file-name `key_credential`, and the key is not read at load. Load refuses unknown keys or rental kinds, an unknown rental, an unlisted repo, a nonpositive or nonfinite limit, zero machines or timeout, an empty size, and an enabled configuration without a rental or limit. Nothing is sent without a `setup_script`.
 
 ### Check-machine spending
 
@@ -428,7 +426,7 @@ A Sprites adapter cannot be shipped under this contract until a hard stop is fou
 
 ### What the boat.dev trial must answer
 
-Before any code, by hand, once the owner has an account. Questions 1, 2 and 9 come first; a no to 1 or 2, or no price to read in 9, stops the work.
+The first trial is recorded below. The unanswered portions still need checking before the affected lane-host work is relied on; questions 1, 2 and 9 come first for a new service, since a no to 1 or 2, or no price to read in 9, stops that work.
 
 1. Can a machine join a tailnet as an ordinary network interface, so that a plain TCP connection to `yardd`'s address works? The client's proxy mode, for machines without one, is not enough: the worker does not speak it.
 2. After a stop of over an hour, does it rejoin with no key, as the same device with the same tailnet address? And after 10 days?
@@ -458,23 +456,23 @@ Trial findings (2026-12-24 to 2026-12-25):
 
 ## 7. The tickets
 
-Paths are relative to `yard/`. A path marked new does not exist yet. Each ticket carries its own tests; 2 to 9 use the fakes and need no account.
+Paths are relative to `yard/`; `new` marks a path that does not exist yet. Status is compared with the current tree: check-machine work is built, but does not itself implement rented lane hosts. Each remaining ticket carries its own tests; 2 to 9 use the fakes and need no account.
 
-| # | Ticket | Needs | Files |
+| # | Ticket and status | Needs | Files |
 |---|---|---|---|
-| 1 | Try boat.dev by hand and write the answers into section 6 | The owner's account | `docs/design/machines.md` |
-| 2 | The two ports with their fakes, and shared redaction | 1 | `src/ports/mod.rs`; new `src/ports/rental/mod.rs`, `rental/fake.rs`, `src/ports/network/mod.rs`, `network/fake.rs`; `src/ports/github/redact.rs`; `docs/contracts.md` |
-| 3 | Config: `[rentals]`, `[network]`, `rented` | 1 | `src/config.rs`, `src/config/hosts.rs`, `src/config/load.rs`; new `src/config/rentals.rs`; `yard.example.toml`; `docs/contracts.md` |
-| 4 | The store: machines, their operations, their runs and cost | 2 | New `src/store/machines.rs`, one migration in `src/store/migrations/`; `src/store/mod.rs`, `src/store/host_workers.rs` (last lanes, repos and system) |
-| 5 | `yard host rent`, `sleep`, `delete`, `list` and the two questions | 3, 4 | `src/cli/args.rs`, `src/cli/roles.rs`, `src/service/authz.rs`; new `src/service/machines.rs`, `src/service/machines/asks.rs`; `docs/design/identities.md` |
-| 6 | Sleep, wake and the deadline, and an asleep host is not down | 5 | New `src/service/machines/pass.rs`; `src/service/mod.rs`, `src/service/hosts.rs`, `src/service/server/status.rs`, `src/dispatcher/hosts.rs`, `src/dispatcher/waits.rs`, `src/dispatcher/wake.rs`; `docs/design/worker.md` |
-| 7 | The cost count and the limit | 6 | New `src/service/machines/cost.rs`; `src/service/machines/pass.rs`, `src/dispatcher/admits.rs`, `src/dispatcher/hosts.rs`, `src/dispatcher/waits.rs`; `docs/design/worker.md` |
-| 8 | Setup, joining and leaving | 5 | New `src/service/machines/setup.rs`, `src/service/machines/leave.rs`, step scripts in `deploy/rented/`; `src/service/tokens.rs`, `src/service/hosts.rs`; `deploy/install-update-helper.sh`, `deploy/INSTALL.md` |
-| 9 | A deploy leaves asleep hosts out, and a waking one updates | 6 | `src/service/deploy/run.rs`, `src/service/deploy/helpers.rs`, `src/service/workers/register.rs`; `docs/design/worker.md` |
-| 10 | The Tailscale adapter | 2, 3 | New `src/ports/network/tailscale.rs`; `src/service/mod.rs` |
-| 11 | The boat.dev adapter | 2, 3 | New `src/ports/rental/boat.rs`; `src/service/mod.rs` |
-| 12 | The console and app show an asleep host, its cost and its limit | 7 | `docs/design/console-api.md` first, which names the files |
-| 13 | Rent one for real: one ticket from claim to merge, a sleep, a wake, a limit reached, a delete | 6 to 11 | `deploy/INSTALL.md`, `docs/design/machines.md` |
+| 1 | **Partly built:** the trial and findings are recorded in section 6; the unanswered portions still need a trial | The owner's account | `docs/design/machines.md` |
+| 2 | **Partly built:** the rental port and fake exist for checks. Add delete and any lane-host contract gaps, the private network port and fake, and shared redaction | 1 | `src/ports/mod.rs`, `src/ports/rental/mod.rs`, `src/ports/rental/fake.rs`, new `src/ports/network/mod.rs` and `src/ports/network/fake.rs`, `src/ports/github/redact.rs`, `docs/contracts.md` |
+| 3 | **Partly built:** `[rentals]` and its credentials exist for checks. Add `[network]`, `rented` host settings and their validation | 1 | `src/config.rs`, `src/config/hosts.rs`, `src/config/load.rs`, `src/config/rentals.rs`, `yard.example.toml`, `docs/contracts.md` |
+| 4 | **Not built:** add rented-host machine records, operations, runs and cost | 2 | New `src/store/machines.rs` and a new migration in `src/store/migrations/`; `src/store/mod.rs`, `src/store/host_workers.rs` |
+| 5 | **Not built:** add `yard host rent`, `sleep`, `delete`, `list` and the two questions | 3, 4 | `src/cli/args.rs`, `src/cli/roles.rs`, `src/service/authz.rs`; new `src/service/machines.rs` and `src/service/machines/asks.rs`; `docs/design/identities.md` |
+| 6 | **Not built:** add sleep, wake, deadline and asleep-host handling | 5 | New `src/service/machines/pass.rs`; `src/service/mod.rs`, `src/service/hosts.rs`, `src/service/server/status.rs`, `src/dispatcher/hosts.rs`, `src/dispatcher/waits.rs`, `src/dispatcher/wake.rs`, `docs/design/worker.md` |
+| 7 | **Not built:** add the lane-host cost count and limit, separate from checks | 6 | New `src/service/machines/cost.rs` and `src/service/machines/pass.rs`; `src/dispatcher/admits.rs`, `src/dispatcher/hosts.rs`, `src/dispatcher/waits.rs`, `docs/design/worker.md` |
+| 8 | **Not built:** add lane-host setup, joining and leaving | 5 | New `src/service/machines/setup.rs`, `src/service/machines/leave.rs` and scripts in `deploy/rented/`; `src/service/tokens.rs`, `src/service/hosts.rs`, `deploy/install-update-helper.sh`, `deploy/INSTALL.md` |
+| 9 | **Not built:** leave asleep hosts out of deploys and update them on waking | 6 | `src/service/deploy/run.rs`, `src/service/deploy/helpers.rs`, `src/service/workers/register.rs`, `docs/design/worker.md` |
+| 10 | **Not built:** add the Tailscale adapter | 2, 3 | New `src/ports/network/tailscale.rs`; `src/service/mod.rs` |
+| 11 | **Partly built:** the boat.dev adapter exists for checks. Add delete, lane-host contract gaps and their tests, including price and lost-answer cases | 2, 3 | `src/ports/rental/boat.rs`, `src/service/mod.rs` |
+| 12 | **Not built:** show an asleep host, its cost and limit in the console and app | 7 | `docs/design/console-api.md` first, which names the files |
+| 13 | **Not built:** rent one for a ticket from claim to merge, sleep, wake, reach a limit and delete | 6 to 11 | `deploy/INSTALL.md`, `docs/design/machines.md` |
 
 Ticket 7's tests count a first run from the send of `make`, its answer lost. Ticket 11's tests price a `small` and a `large` machine from one rate, take no running time from the service's seconds, and start nothing when the rate is missing.
 
@@ -493,10 +491,12 @@ Adding another service later is ticket 11 again, plus its row in section 6. Its 
 
 ## 9. Open
 
-- UNVERIFIED: that boat.dev gives a scoped key the price on every plan (section 6, question 9).
+- UNVERIFIED: that boat.dev gives a scoped key the price on every plan, and whether its cost figure includes start charges (section 6, question 9).
+- UNVERIFIED: whether the tailnet clashes with boat.dev's own network, and whether an exact stop keeps a large build cache whole (section 6, questions 3 and 4).
+- UNVERIFIED: the plan needed for a deadline over two hours and the scopes needed by each call (section 6, question 10).
+- UNVERIFIED: disk retention on day 13 and whether a short wake restarts the 14 days (section 6, question 11).
 - OPEN: whether a second person on the same yard could rent. This design has one person, who owns the account, the network and the yes.
-- UNVERIFIED: that a machine on either service can join a tailnet and rejoin (section 6).
-- UNVERIFIED: that a port blocked by the network's rules times out rather than being refused, which the check in setup step 3 relies on.
+- UNVERIFIED: tailnet join and rejoin on Sprites, and boat.dev rejoin after 10 days (section 6). The boat.dev trial did join and rejoin after 71 minutes.
 - UNVERIFIED: that an OAuth client limited to one tag can remove only devices with that tag. If it can remove others, the question must say so.
 - UNVERIFIED: that a lane of each configured repo builds on the Linux machines these services rent. A ticket that needs a Mac still needs one.
 
