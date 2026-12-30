@@ -1681,18 +1681,151 @@ fn three_main_merges_with_no_green_head_are_alerted_as_churn() {
 fn merge_churn_does_not_alert_while_a_job_is_running() {
     let (mut watched, _dir) = Watched::new("watch-running-merge-churn");
     let id = ticket(&watched.store, "a", &[]).id;
-    watched.store.append_event(id, "wait_ci.done", &json!({"commit": "abc"})).unwrap();
+    watched
+        .store
+        .append_event(id, "wait_ci.done", &json!({"commit": "abc"}))
+        .unwrap();
     for (name, payload) in [
         ("wait_ci.merged_main", json!({"commit": "c1"})),
-        ("merge.repair_started", json!({"main": "c2", "files": ["a"]})),
+        (
+            "merge.repair_started",
+            json!({"main": "c2", "files": ["a"]}),
+        ),
         ("wait_ci.merged_main_before_rerun", json!({"commit": "c3"})),
     ] {
         watched.store.append_event(id, name, &payload).unwrap();
     }
     watched.run_job(id);
-    assert!(crate::dispatcher::hosts::running_jobs(&watched.dispatcher.config, &watched.dispatcher.shared).contains(&id));
+    assert!(
+        crate::dispatcher::hosts::running_jobs(
+            &watched.dispatcher.config,
+            &watched.dispatcher.shared
+        )
+        .contains(&id)
+    );
     watched.tick_after(0);
-    assert!(!watched.open().contains(&format!("churn:{id}")), "{:?}", watched.open());
+    assert!(
+        !watched.open().contains(&format!("churn:{id}")),
+        "{:?}",
+        watched.open()
+    );
+}
+
+/// CI in progress suppresses merge churn, but a recurring test does not.
+#[test]
+fn ci_running_suppresses_merges_but_not_repeated_test_failures() {
+    let (mut watched, _dir) = Watched::new("watch-ci-churn");
+    let id = ticket(&watched.store, "a", &[]).id;
+    watched
+        .store
+        .append_event(id, "wait_ci.done", &json!({"commit":"base"}))
+        .unwrap();
+    for commit in ["c1", "c2", "c3"] {
+        watched
+            .store
+            .append_event(id, "wait_ci.merged_main", &json!({"commit":commit}))
+            .unwrap();
+    }
+    watched.store.see_checks(id, true).unwrap();
+    watched.tick_after(0);
+    assert!(!watched.open().contains(&format!("churn:{id}")));
+    for commit in ["c4", "c5"] {
+        watched
+            .store
+            .append_event(id, "push.done", &json!({"commit":commit}))
+            .unwrap();
+        watched
+            .store
+            .append_event(
+                id,
+                "ci_failed.seen",
+                &json!({"commit":commit,"tests":["same_test"]}),
+            )
+            .unwrap();
+    }
+    watched.store.see_checks(id, true).unwrap();
+    watched.tick_after(2);
+    assert!(
+        !watched.open().contains(&format!("churn:{id}")),
+        "two heads must not alert"
+    );
+    watched
+        .store
+        .append_event(id, "push.done", &json!({"commit":"c6"}))
+        .unwrap();
+    watched
+        .store
+        .append_event(
+            id,
+            "ci_failed.seen",
+            &json!({"commit":"c6", "tests":["same_test"]}),
+        )
+        .unwrap();
+    watched
+        .store
+        .append_event(id, "push.done", &json!({"commit":"c7"}))
+        .unwrap();
+    watched.store.see_checks(id, true).unwrap();
+    watched.tick_after(2);
+    assert!(watched.open().contains(&format!("churn:{id}")));
+}
+
+/// A running local check is work, not evidence that the ticket is stuck.
+#[test]
+fn merge_churn_waits_for_a_running_local_check() {
+    let (mut watched, _dir) = Watched::new("watch-local-check-churn");
+    let id = ticket(&watched.store, "a", &[]).id;
+    watched
+        .store
+        .append_event(id, "wait_ci.done", &json!({"commit":"base"}))
+        .unwrap();
+    for commit in ["c1", "c2", "c3"] {
+        watched
+            .store
+            .append_event(id, "wait_ci.merged_main", &json!({"commit":commit}))
+            .unwrap();
+    }
+    let host = watched.dispatcher.config.hosts.keys().next().unwrap();
+    let run = watched.store.start_run(id, host).unwrap();
+    let check = watched
+        .store
+        .new_job(run, id, crate::ports::job_runner::JobKind::Check)
+        .unwrap();
+    watched
+        .store
+        .set_job_commit(check.id, &crate::types::CommitSha("c3".into()))
+        .unwrap();
+    watched
+        .store
+        .set_job_handle(check.id, "check-running")
+        .unwrap();
+    watched.tick_after(0);
+    assert!(!watched.open().contains(&format!("churn:{id}")));
+}
+
+/// Only merges made during red main are excluded, even after main recovers.
+#[test]
+fn merges_during_red_main_do_not_count_as_churn() {
+    let (mut watched, _dir) = Watched::new("watch-red-main-churn");
+    let id = ticket(&watched.store, "a", &[]).id;
+    let repo = watched.store.ticket(id).unwrap().repo;
+    watched
+        .store
+        .append_event(id, "wait_ci.done", &json!({"commit":"base"}))
+        .unwrap();
+    watched.fake.advance(Duration::from_secs(1));
+    watched.store.record_main(&repo, true).unwrap();
+    watched.fake.advance(Duration::from_secs(1));
+    for commit in ["c1", "c2", "c3"] {
+        watched
+            .store
+            .append_event(id, "wait_ci.merged_main", &json!({"commit":commit}))
+            .unwrap();
+    }
+    watched.fake.advance(Duration::from_secs(1));
+    watched.store.record_main(&repo, false).unwrap();
+    watched.tick_after(0);
+    assert!(!watched.open().contains(&format!("churn:{id}")));
 }
 
 /// t-1267: a churn alert on a ticket a role has ruled on since its last

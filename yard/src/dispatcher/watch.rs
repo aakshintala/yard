@@ -5,7 +5,7 @@
 //! | Condition | Holds while |
 //! |---|---|
 //! | `stall:<ticket>` | the open ticket, not stopped, held by no other wait condition, with no hold, and not waiting with no running job at its merge on a merge hold, an overlap, a blocker or a second review's approval (nor with an open overlap under any stored wait, or a merge hold or open blocker with the merge next; nor on a `lane_cap` wait on a connected host with no lane or job slot free, its window counting from when one frees; t-2774), has a running job whose own activity (its job dir's last `events.jsonl` write, or its stored session log) is [`STALL_MINUTES`] old, whatever its ticket events (a job whose supervisor is gone has no activity, so its ticket events decide), or an open PR with no running job, no ticket event inside [`STALL_MINUTES`] and, inside the same time, no read of its head's checks that showed one running (a check still running once the wait is `[waits] ci_minutes` old holds nothing back) |
-//! | `churn:<ticket>` | the open ticket's last two parks share a reason, or [`CHURN_MERGES`] main merges or repairs came since its last green head |
+//! | `churn:<ticket>` | repeated parks, three green-main merges while no work runs, or a test failing on three successive heads |
 //! | `build-blockage:<host>` | the same holders fill all build slots for two hours |
 //! | `idle:<host>` | the connected host has had a lane free [`IDLE_MINUTES`] while a ticket it may take has waited on a lane as long |
 //!
@@ -310,9 +310,13 @@ pub(super) fn merge_held(wait: Option<&OpenWait>) -> bool {
 }
 
 /// The churn's detail when `events` churn: the last two parks share a
-/// reason, or [`CHURN_MERGES`] merges of main or repairs came since the last
-/// `wait_ci.done`.
-pub(super) fn churn(events: &[EventRow]) -> Option<String> {
+/// reason, three green-main merges or repairs came since the last `wait_ci.done`
+/// while nothing runs, or a test failed on three successive heads.
+pub(super) fn churn(
+    events: &[EventRow],
+    moving: bool,
+    red_at: impl Fn(&EventRow) -> bool,
+) -> Option<String> {
     // Only a park still standing: an unpark since it ends that episode, so
     // the condition clears and a later recurrence opens afresh.
     let parked = events
@@ -337,16 +341,63 @@ pub(super) fn churn(events: &[EventRow]) -> Option<String> {
         .map_or(0, |at| at + 1);
     let merges = events[green..]
         .iter()
-        .filter(|event| MERGES.contains(&event.name.as_str()))
+        .filter(|event| MERGES.contains(&event.name.as_str()) && !red_at(event))
         .count();
+    // Collect each recorded head once, including heads with no known failure:
+    // such a head breaks a streak instead of silently skipping it.
+    let mut heads: Vec<(String, BTreeSet<String>)> = Vec::new();
+    for event in &events[green..] {
+        let is_head = matches!(
+            event.name.as_str(),
+            "push.done"
+                | "wait_ci.merged_main"
+                | "wait_ci.merged_main_before_rerun"
+                | "merge.repaired"
+        );
+        let is_failure = matches!(
+            event.name.as_str(),
+            "wait_ci.failed" | "wait_ci.rerun" | "ci_fix.sent" | "ci_failed.seen"
+        );
+        if !(is_head || is_failure) {
+            continue;
+        }
+        let Some(commit) = event.payload["commit"].as_str() else {
+            continue;
+        };
+        if heads.last().is_none_or(|(head, _)| head != commit) {
+            heads.push((commit.to_owned(), BTreeSet::new()));
+        }
+        if is_failure && let Some((_, failures)) = heads.last_mut() {
+            for key in ["tests", "new"] {
+                if let Some(tests) = event.payload[key].as_array() {
+                    failures.extend(
+                        tests
+                            .iter()
+                            .filter_map(|test| test.as_str())
+                            .filter(|test| !test.starts_with("job:"))
+                            .map(str::to_owned),
+                    );
+                }
+            }
+        }
+    }
+    let repeated_test = heads.windows(3).find_map(|tail| {
+        tail[0]
+            .1
+            .iter()
+            .find(|test| tail[1].1.contains(*test) && tail[2].1.contains(*test))
+    });
     let mut lines = Vec::new();
     if let Some(why) = repeated {
         lines.push(format!("its last two parks were both {why}."));
     }
-    if merges >= CHURN_MERGES {
+    if merges >= CHURN_MERGES && !moving {
         lines.push(format!(
             "main was merged into it or a merge repaired {merges} times since its last green head."
         ));
+    }
+    if let Some(test) = repeated_test {
+        lines.push(format!("test {test} failed on three successive heads."));
     }
     (!lines.is_empty()).then(|| lines.join(" "))
 }
@@ -669,7 +720,43 @@ impl Dispatcher {
         let waits = self.store.open_waits()?;
         for (ticket, events) in tickets {
             let id = ticket.id;
-            if let Some(detail) = churn(events)
+            let sighting = self.store.check_sighting(id)?;
+            let latest_head = events.iter().rev().find(|event| {
+                matches!(
+                    event.name.as_str(),
+                    "push.done"
+                        | "wait_ci.merged_main"
+                        | "wait_ci.merged_main_before_rerun"
+                        | "merge.repaired"
+                )
+            });
+            let ci_running = sighting.is_some_and(|seen| {
+                seen.still_running && latest_head.is_none_or(|head| seen.running_at >= head.at)
+            });
+            let check_running = self.store.unfinished_jobs(id)?.iter().any(|job| {
+                job.kind == crate::ports::job_runner::JobKind::Check
+                    && job.handle.is_some()
+                    && job.commit.as_ref().is_none_or(|commit| {
+                        latest_head
+                            .and_then(|head| head.payload["commit"].as_str())
+                            .is_none_or(|head| commit.0 == head)
+                    })
+            });
+            let moving = running.contains(&id) || check_running || ci_running;
+            let mut red_merges = BTreeSet::new();
+            let green = events
+                .iter()
+                .rposition(|event| event.name == "wait_ci.done")
+                .map_or(0, |at| at + 1);
+            for event in events[green..]
+                .iter()
+                .filter(|event| MERGES.contains(&event.name.as_str()))
+            {
+                if self.store.main_red_at(&ticket.repo, event.at)? {
+                    red_merges.insert(event.seq);
+                }
+            }
+            if let Some(detail) = churn(events, moving, |event| red_merges.contains(&event.seq))
                 && !self.store.churn_acknowledged(id, events)?
             {
                 holds.insert(format!("churn:{id}"), detail);
@@ -839,6 +926,10 @@ impl Dispatcher {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn churn(events: &[EventRow]) -> Option<String> {
+        super::churn(events, false, |_| false)
+    }
 
     const MIN: i64 = 60_000;
 
