@@ -658,3 +658,206 @@ fn a_ticket_in_an_overlap_wait_does_not_park_ci_missing() {
     assert_eq!(done_reasons(&world, b), ["merged"]);
     assert_eq!(times(&world, b, "merge.repair_started"), 1);
 }
+
+/// A ticket waiting before its reviews does not gain the stale-failure shortcut.
+#[test]
+fn a_waiter_before_review_does_not_end_for_stale_failure() {
+    let world = World::new();
+    let a = ahead(&world, &["src/widget.rs"]);
+    let b = world.ticket(TicketKind::Task, &[]);
+    world.git.set_merge_main_after(
+        1,
+        MergeMain::Conflict {
+            main: sha("main1"),
+            paths: vec!["src/widget.rs".to_string()],
+        },
+    );
+    append(
+        &world,
+        a,
+        &Event::CiFailed {
+            commit: pushed(&world, a),
+            checks: vec!["ci".into()],
+            rerun_failed: false,
+            new: vec![],
+            jobs: vec![],
+            build_failed: vec![],
+            tests: vec![],
+        },
+    );
+    assert!(overlap_detail(&world.run(b)).is_some());
+    world.clock.advance(Duration::from_secs(60 * 60));
+    assert!(overlap_detail(&world.run(b)).is_some());
+    assert!(done_reasons(&world, b).is_empty());
+    world.clock.advance(Duration::from_secs(180 * 60));
+    world.run(b);
+    assert_eq!(done_reasons(&world, b), ["timeout"]);
+}
+
+/// A stale failure takes precedence over the timeout when both apply.
+#[test]
+fn failed_reason_precedes_timeout() {
+    let world = World::new();
+    let a = ahead(&world, &["src/widget.rs"]);
+    let b = behind(&world, &["src/widget.rs"]);
+    assert!(overlap_detail(&world.run(b)).is_some());
+    world.clock.advance(Duration::from_secs(180 * 60));
+    append(
+        &world,
+        a,
+        &Event::CiFailed {
+            commit: pushed(&world, a),
+            checks: vec!["ci".into()],
+            rerun_failed: false,
+            new: vec![],
+            jobs: vec![],
+            build_failed: vec![],
+            tests: vec![],
+        },
+    );
+    world.clock.advance(Duration::from_secs(60 * 60));
+    assert!(overlap_detail(&world.run(b)).is_none());
+    assert_eq!(done_reasons(&world, b), ["failed"]);
+}
+
+/// A stale failure must not hold reviewed work, but a fresh failure must.
+#[test]
+fn stale_failed_checks_end_a_reviewed_tickets_wait() {
+    let world = World::new();
+    let a = ahead(&world, &["src/widget.rs"]);
+    let b = behind(&world, &["src/widget.rs"]);
+    append(
+        &world,
+        a,
+        &Event::CiFailed {
+            commit: pushed(&world, a),
+            checks: vec!["ci".into()],
+            rerun_failed: false,
+            new: vec![],
+            jobs: vec![],
+            build_failed: vec![],
+            tests: vec![],
+        },
+    );
+    assert!(overlap_detail(&world.run(b)).is_some());
+    world.clock.advance(Duration::from_secs(59 * 60));
+    assert!(overlap_detail(&world.run(b)).is_some());
+    world.clock.advance(Duration::from_secs(60));
+    assert!(overlap_detail(&world.run(b)).is_none());
+    assert_eq!(done_reasons(&world, b), ["failed"]);
+    assert_eq!(times(&world, b, "merge.repair_started"), 1);
+}
+
+/// Before review B still waits on an already-stale ticket ahead.
+#[test]
+fn an_unreviewed_ticket_waits_on_an_already_stale_candidate() {
+    let world = World::new();
+    let a = ahead(&world, &["src/widget.rs"]);
+    append(
+        &world,
+        a,
+        &Event::CiFailed {
+            commit: pushed(&world, a),
+            checks: vec!["ci".into()],
+            rerun_failed: false,
+            new: vec![],
+            jobs: vec![],
+            build_failed: vec![],
+            tests: vec![],
+        },
+    );
+    world.clock.advance(Duration::from_secs(60 * 60));
+    let b = world.ticket(TicketKind::Task, &[]);
+    world.git.set_merge_main_after(
+        1,
+        MergeMain::Conflict {
+            main: sha("main1"),
+            paths: vec!["src/widget.rs".to_string()],
+        },
+    );
+    let report = world.run(b);
+    assert_eq!(
+        overlap_detail(&report),
+        Some(format!("waits for {a} (src/widget.rs)").as_str())
+    );
+    assert_eq!(times(&world, b, "merge.overlap_wait"), 1);
+    assert_eq!(times(&world, b, "merge.repair_started"), 0);
+    assert_eq!(times(&world, b, "review.done"), 0);
+}
+
+/// After review a stale earlier ticket is skipped in favour of the next
+/// live overlapping ticket.
+#[test]
+fn stale_candidates_obey_the_waiters_review_state() {
+    let world = World::new();
+    let a = ahead(&world, &["src/widget.rs"]);
+    let next = ahead(&world, &["src/widget.rs"]);
+    append(
+        &world,
+        a,
+        &Event::CiFailed {
+            commit: pushed(&world, a),
+            checks: vec!["ci".into()],
+            rerun_failed: false,
+            new: vec![],
+            jobs: vec![],
+            build_failed: vec![],
+            tests: vec![],
+        },
+    );
+    world.clock.advance(Duration::from_secs(60 * 60));
+    let b = world.ticket(TicketKind::Task, &[]);
+    world.code_host.open_with(CheckState::Pending);
+    world.run(b);
+    conflicting(&world, b, 3, &["src/widget.rs"]);
+    let report = world.run(b);
+    assert_eq!(
+        overlap_detail(&report),
+        Some(format!("waits for {next} (src/widget.rs)").as_str())
+    );
+}
+
+/// A later push, rerun, or CI pass clears the stale-failure clock.
+#[test]
+fn activity_after_a_failure_keeps_the_wait_open() {
+    for clear in 0..3 {
+        let world = World::new();
+        let a = ahead(&world, &["src/widget.rs"]);
+        let b = behind(&world, &["src/widget.rs"]);
+        let head = pushed(&world, a);
+        let failed = Event::CiFailed {
+            commit: head.clone(),
+            checks: vec!["ci".into()],
+            rerun_failed: false,
+            new: vec![],
+            jobs: vec![],
+            build_failed: vec![],
+            tests: vec![],
+        };
+        append(&world, a, &failed);
+        assert!(overlap_detail(&world.run(b)).is_some());
+        world.clock.advance(Duration::from_secs(60 * 60));
+        let event = match clear {
+            0 => Event::Pushed {
+                commit: head.clone(),
+            },
+            1 => Event::RerunRequested {
+                commit: head.clone(),
+                tests: vec![],
+                checks: vec![],
+                runs: vec![],
+            },
+            _ => Event::CiPassed {
+                commit: head.clone(),
+            },
+        };
+        append(&world, a, &event);
+        assert!(overlap_detail(&world.run(b)).is_some());
+        append(&world, a, &failed);
+        world.clock.advance(Duration::from_secs(59 * 60));
+        assert!(overlap_detail(&world.run(b)).is_some());
+        world.clock.advance(Duration::from_secs(60));
+        assert!(overlap_detail(&world.run(b)).is_none());
+        assert_eq!(done_reasons(&world, b), ["failed"]);
+    }
+}
