@@ -680,7 +680,8 @@ Fixture: `fixtures/system*.json`: `system.json` a busy day, with a host whose ti
 
 | Field | Type | Meaning | Source |
 |---|---|---|---|
-| `hosts[].name` | string | Lane host | slots.host |
+| `hosts[].name` | string | Lane host: its key, which `conditions[]` names | slots.host |
+| `hosts[].display_name` | string | What the app calls the host: `[hosts.<name>] display_name`, else the key. Every other field that only shows a host (`host`, `on`, `why.host`, `repo_hosts[].host`, `held[].host` of `GET /api/rounds`, the host in a `waits[].condition` there, and text `yardd` words) already carries it (contracts.md, Config) | configuration |
 | `hosts[].lanes` | integer | Lane cap | slots.lane_cap |
 | `hosts[].lanes_busy` | integer | Lanes in use | the lane cap's own count (contracts.md Service): running tickets and held ones neither parked nor unparked and waiting for a run |
 | `hosts[].lanes_held_parked` | integer | Held tickets that take no lane | live claims on that host stopped by `parked` or `spend.stopped`, or unparked with no run started since |

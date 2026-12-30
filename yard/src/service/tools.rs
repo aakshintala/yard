@@ -111,7 +111,8 @@ impl Deployer {
                     Message::ToolsFailed { n, sha, reason } => {
                         let body = format!(
                             "Tools deploy {n} ({sha}) failed on {host}: {reason}. \
-                             Its jobs keep the version they started with."
+                             Its jobs keep the version they started with.",
+                            host = crate::config::shown_host(&host)
                         );
                         for role in &notify {
                             post(store, PostKind::Alert, role, None, &body)?;

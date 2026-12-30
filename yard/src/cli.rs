@@ -429,7 +429,13 @@ pub(crate) fn host_resume(
     let ended = store.resume_dispatch(host, step, by)?;
     let text = ended
         .iter()
-        .map(|stop| format!("{} resumed on {host}", stop.step()))
+        .map(|stop| {
+            format!(
+                "{} resumed on {host}",
+                stop.step(),
+                host = crate::config::shown_host(host)
+            )
+        })
         .collect::<Vec<_>>()
         .join("\n");
     Output::new(json!({ "host": host, "resumed": ended, "by": by }), text)
@@ -1235,6 +1241,7 @@ fn request_with_input(command: &Command, input: &mut dyn Read) -> Result<Request
 fn run_live(cli: &Cli, yard: &Path) -> Result<Output, CliError> {
     let config = Config::load(config_path(cli)?)?;
     set_command_zone(&config)?;
+    crate::config::publish_host_names(None, &config.hosts);
     let store = Store::open_configured(&config, Arc::new(SystemClock))?;
     let repo = live_repo(&cli.command, &store)?;
     // The ports read the config in force, as yardd's do: a `yard set` value

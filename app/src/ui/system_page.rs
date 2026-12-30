@@ -231,7 +231,7 @@ fn trouble(sys: &client::System, now: i64) -> Vec<Row> {
                 mark: Mark::Bad,
                 says: format!(
                     "{} is not connected since {}",
-                    h.name,
+                    h.shown(),
                     h.since.map_or(String::new(), super::when)
                 ),
                 line: match h.lanes {
@@ -248,7 +248,7 @@ fn trouble(sys: &client::System, now: i64) -> Vec<Row> {
                 mark: Mark::Bad,
                 says: format!(
                     "{} is past its {guards} guard{}",
-                    h.name,
+                    h.shown(),
                     if h.past.len() > 1 { "s" } else { "" }
                 ),
                 line: "No new lane starts there until it is back under.".into(),
