@@ -652,7 +652,7 @@ The **activation check** is one short run per tool on a cheap model. It is a com
 - for a tool with a reviewer, a call that must be refused is refused;
 - for a tool with hooks, the state is back after a compaction.
 
-A failure alerts the operator and names the tool, the old and new versions, and the step that failed. Then:
+A failure alerts the chief, except an explicitly identified owner sign-in failure alerts the owner and asks them to sign in. An ambiguous report goes to the chief. The alert names the tool, the old and new versions, the step that failed, and the roles that can use the tool, including models reached through wake and owner-thread choices. It says whether those roles are held or can carry on. Then:
 
 - **A required step failed**, the reviewer's included: its roles don't activate until the check passes. A tool whose reviewer broke is not a tool with no reviewer: a role's own account and access rules don't let it run without the reviewer it had (D-1780-1), Claude Code's auto mode above all.
 - **An optional step failed**: its fallback applies.
@@ -660,7 +660,7 @@ A failure alerts the operator and names the tool, the old and new versions, and 
 
 A held role shows its reason like any other hold.
 
-**Built (t-1821):** `[jobs] activation_check` names the check, and `yardd` runs it on the program the version was read from; a report of another tool or version passes nothing. With no check set, the version first seen on a host goes on unchecked, so that gaining the hold stops no role, and any later version is held until a check is set and passes it; the owner is alerted of both. `[]` turns the hold off. Once a check is set, the version in use is checked like a new one, and its roles wait that one run. The hold follows the tool of the model the run takes. A `--version` still running after 10 seconds is killed and holds the run. `yard activation list` and `show` give a held run's reason, and a failed step raises one alert to the owner per tool and version. A version that did not pass is checked again after 30 minutes when the check could not say, and after 6 hours when it failed. A check running over an hour is killed and counts as unavailable.
+**Built (t-1821):** `[jobs] activation_check` names the check, and `yardd` runs it on the program the version was read from; a report of another tool or version passes nothing. With no check set, the version first seen on a host goes on unchecked, so that gaining the hold stops no role, and any later version is held until a check is set and passes it; the chief is alerted of both, with the roles affected and the hold on a later update. The chief sets up the check. `[]` turns the hold off. Once a check is set, the version in use is checked like a new one, and its roles wait that one run. The hold follows the tool of the model the run takes. A `--version` still running after 10 seconds is killed and holds the run. `yard activation list` and `show` give a held run's reason, and a failed step raises one alert per tool and version, to the chief or, for an explicit owner sign-in failure, to the owner. Existing alerts are not rewritten; a later pass resolves them. A version that did not pass is checked again after 30 minutes when the check could not say, and after 6 hours when it failed. A check running over an hour is killed and counts as unavailable.
 
 The recorded streams in `harness/tests/contract.rs` catch a change of ours that breaks a parser. They can't catch a new version of the tool.
 
