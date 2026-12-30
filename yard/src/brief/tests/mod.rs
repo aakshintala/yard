@@ -887,11 +887,10 @@ fn the_guide_says_a_reply_in_a_shared_thread_carries_seen() {
 #[test]
 fn the_guide_says_how_to_give_gh_a_token() {
     for said in [
-        "`GH_TOKEN=$(yard gh-token --repo <owner/name>) gh ...` per `gh`",
+        "`yard gh --repo <owner/name> -- ...` runs each `gh`",
         "1-hour token",
         "for repos naming the role",
         "(chief: all; identities.md §5)",
-        "Never print or write it to a post, log or file.",
         "No git token.",
     ] {
         assert!(GUIDES.contains(said), "{said}");

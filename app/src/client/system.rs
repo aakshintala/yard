@@ -400,6 +400,9 @@ pub(crate) struct Host {
     pub(crate) lanes_at_merge: u32,
     #[serde(default)]
     pub(crate) name: String,
+    /// What to call it: absent on older servers.
+    #[serde(default)]
+    pub(crate) display_name: Option<String>,
     #[serde(default)]
     pub(crate) builds: u32,
     #[serde(default)]
@@ -428,6 +431,13 @@ pub(crate) struct Host {
     /// Why it can run none of a repo's tickets, in words.
     #[serde(default)]
     pub(crate) serves_none: Option<String>,
+}
+
+impl Host {
+    /// Its name as people see it. `name` stays the key conditions are matched by.
+    pub(crate) fn shown(&self) -> &str {
+        self.display_name.as_deref().unwrap_or(&self.name)
+    }
 }
 
 fn yes() -> bool {

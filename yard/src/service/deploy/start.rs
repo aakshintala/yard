@@ -220,7 +220,8 @@ fn with_hosts(mut text: String, hosts: &serde_json::Map<String, serde_json::Valu
     for (host, build) in hosts {
         text.push_str(&format!(
             "\n{host}: build {}",
-            build.as_str().unwrap_or_default()
+            build.as_str().unwrap_or_default(),
+            host = crate::config::shown_host(host)
         ));
     }
     text
@@ -263,7 +264,14 @@ fn waits_on(
             let limit = until(drained_by(config, deploy));
             running_jobs(store, config, shared, deploy)?
                 .iter()
-                .map(|(host, job)| format!("{} of {} on {host}, {limit}", job.key, job.ticket))
+                .map(|(host, job)| {
+                    format!(
+                        "{} of {} on {host}, {limit}",
+                        job.key,
+                        job.ticket,
+                        host = crate::config::shown_host(host)
+                    )
+                })
                 .collect()
         }
         (DeployStep::Workers, None) => {

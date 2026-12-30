@@ -163,6 +163,29 @@ fn every_part_draws_at_both_sizes_and_themes_with_errors_in_their_places() {
 }
 
 #[test]
+fn empty_state_is_drawn_and_read_on_a_phone() {
+    let page = r#"{"v":1,"title":"Report","parts":[{"type":"empty","title":"No runs yet","text":"Try again later"}]}"#;
+    let rt = drawn(page, PHONE, false);
+    let seen = texts(&rt);
+    assert!(seen.contains("No runs yet"));
+    assert!(seen.contains("Try again later"));
+    assert!(overflowing(&rt).is_empty());
+    let tree = rt.accessibility_tree();
+    assert!(
+        tree.nodes
+            .iter()
+            .any(|(_, n)| n.label() == Some("No runs yet. Try again later"))
+    );
+    for part in [
+        r#"{"type":"empty","text":"Missing title"}"#,
+        r#"{"type":"empty","title":"No runs","query":"q"}"#,
+    ] {
+        let input = format!(r#"{{"v":1,"title":"Report","parts":[{part}]}}"#);
+        assert!(check(input.as_bytes()).is_err());
+    }
+}
+
+#[test]
 fn a_fold_opens_when_pressed() {
     let mut rt = drawn(FILLED, PHONE, false);
     rt.click_by_role("button", "Details");

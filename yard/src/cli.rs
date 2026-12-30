@@ -54,6 +54,8 @@ mod entry;
 mod execute;
 pub(crate) mod file;
 mod find;
+mod gh;
+pub(crate) use gh::GhRequest;
 mod form_path;
 mod guide;
 mod job_end;
@@ -429,7 +431,13 @@ pub(crate) fn host_resume(
     let ended = store.resume_dispatch(host, step, by)?;
     let text = ended
         .iter()
-        .map(|stop| format!("{} resumed on {host}", stop.step()))
+        .map(|stop| {
+            format!(
+                "{} resumed on {host}",
+                stop.step(),
+                host = crate::config::shown_host(host)
+            )
+        })
         .collect::<Vec<_>>()
         .join("\n");
     Output::new(json!({ "host": host, "resumed": ended, "by": by }), text)
@@ -638,6 +646,10 @@ fn run_in_inner(cli: &Cli, env: &dyn Fn(&str) -> Option<String>) -> Result<Outpu
             &env_git_token,
             &mut std::io::stdin(),
         );
+    }
+    if let Command::Gh(args) = &cli.command {
+        let config = cli.config.as_deref().map(Config::load).transpose()?;
+        return gh::gh_command(args, config.as_ref(), env);
     }
     // Built into this binary: no store or yardd is needed to print it or
     // check a file. A check against the open tickets reads the store, so
@@ -1235,6 +1247,7 @@ fn request_with_input(command: &Command, input: &mut dyn Read) -> Result<Request
 fn run_live(cli: &Cli, yard: &Path) -> Result<Output, CliError> {
     let config = Config::load(config_path(cli)?)?;
     set_command_zone(&config)?;
+    crate::config::publish_host_names(None, &config.hosts);
     let store = Store::open_configured(&config, Arc::new(SystemClock))?;
     let repo = live_repo(&cli.command, &store)?;
     // The ports read the config in force, as yardd's do: a `yard set` value
