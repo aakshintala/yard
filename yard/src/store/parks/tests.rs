@@ -26,6 +26,10 @@ fn annotations_leave_the_last_park_answerable() {
             }),
         ),
         (
+            crate::store::CHECK_MACHINE_STARTED,
+            json!({"key": "check-job", "machine_id": "m1", "process": 7}),
+        ),
+        (
             crate::store::CHECK_MACHINE_USAGE,
             json!({
                 "key": "check-job", "machine": "check-machine", "seconds": 1800,

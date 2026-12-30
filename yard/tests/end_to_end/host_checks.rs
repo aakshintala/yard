@@ -1776,6 +1776,7 @@ impl OtherHosts for GatedMac<'_> {
                 retry: LEASE,
                 spend_factor: yard::config::Limits::DEFAULT.spend_factor,
                 paused: &|| None,
+                remote: None,
                 host_check: Some((check, host)),
                 need: &|_| yard::service::gate::Need::default(),
             };

@@ -229,6 +229,7 @@ fn a_member_queued_for_a_build_slot_does_not_hold_back_the_others() {
         spend_factor: yard::config::Limits::DEFAULT.spend_factor,
         host_check: None,
         paused: &|| None,
+        remote: None,
     };
 
     let (report, in_time) = std::thread::scope(|scope| {

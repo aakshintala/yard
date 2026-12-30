@@ -1042,6 +1042,7 @@ fn a_check_started_before_the_hosts_holds_are_restored_does_not_pass_the_cap() {
         retry: Duration::from_secs(60),
         spend_factor: crate::config::Limits::DEFAULT.spend_factor,
         host_check: None,
+        remote: None,
         paused: &|| None,
     };
     let spec = crate::ports::job_runner::JobSpec {

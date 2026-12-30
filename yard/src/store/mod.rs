@@ -34,8 +34,8 @@ pub mod cards;
 mod check_machines;
 mod check_sightings;
 pub use check_machines::{
-    CHECK_MACHINE_RESERVED, CHECK_MACHINE_USAGE, CheckMachineReservation, CheckMachineResult,
-    CheckMachineUsage,
+    CHECK_MACHINE_RESERVED, CHECK_MACHINE_STARTED, CHECK_MACHINE_USAGE, CheckMachineReservation,
+    CheckMachineResult, CheckMachineRun, CheckMachineStart, CheckMachineUsage, NO_RESULT_LIMIT,
 };
 mod claims;
 mod close_note;

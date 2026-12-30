@@ -19,7 +19,8 @@ use crate::ports::github::redact::{Redacting, Redactor};
 use crate::ports::github::{BaseCi, Check, GitHub};
 use crate::ports::job_runner::live::LiveJobRunner;
 use crate::ports::job_runner::remote::{LaneToken, RemoteJobRunner, ReviewRouter, Workers};
-use crate::ports::job_runner::{JobHandle, JobKind, JobRunner};
+use crate::ports::job_runner::{JobHandle, JobKind, JobRunner, Usage};
+use crate::ports::rental::Rental;
 use crate::store::{EventRow, Store, StoreError};
 use crate::types::TicketId;
 
@@ -104,6 +105,7 @@ impl Lanes for LiveLanes {
         // yardd opened the store configured, which migrated it with a copy
         // first; the plain open only refuses a store with a migration pending.
         let store = Store::open(&self.config.get().database, Arc::new(SystemClock))?;
+        self.stop_on_machines(&store, ticket, keys, shared)?;
         let repo = store.ticket(ticket)?.repo;
         // With its repo gone the ticket is only closing (t-1776): each job
         // is stopped where it was placed, not on the ticket's host.
@@ -702,6 +704,11 @@ impl Lanes for LiveLanes {
     fn stop_job(&self, ticket: TicketId, key: &str) -> Result<crate::cli::JobStop, ConductorError> {
         let store = Store::open_configured(&self.config.get(), Arc::new(SystemClock))?
             .with_held_tokens(self.tokens.clone());
+        if store.check_machine_run(key)?.is_some() {
+            let rental = check_machines::rental_of(&self.config.get());
+            check_machines::stop(rental.as_ref().map(|r| r as &dyn Rental), &store, key)?;
+            return Ok(crate::cli::JobStop::Stopped);
+        }
         let repo = store.ticket(ticket)?.repo;
         let live = live_ports(&self.config.get(), &self.yard, Some(&repo), &self.tokens)?;
         let host = store
@@ -830,6 +837,40 @@ pub(super) fn live_ports(
 }
 
 impl LiveLanes {
+    /// Stop `ticket`'s checks that run on check machines, before its jobs on
+    /// hosts: no host has them. One that would not stop is tried again.
+    fn stop_on_machines(
+        &self,
+        store: &Store,
+        ticket: TicketId,
+        keys: Option<&[String]>,
+        shared: &Shared,
+    ) -> Result<(), ServiceError> {
+        let config = self.config.get();
+        let rental = check_machines::rental_of(&config);
+        check_machines::stop_ticket(
+            rental.as_ref().map(|rental| rental as &dyn Rental),
+            store,
+            ticket,
+            &|key| keys.is_none_or(|keys| keys.iter().any(|wanted| wanted == key)),
+            &mut |key| {
+                store.end_job_unfenced(key, pass::STOPPED, (None, Usage::default()))?;
+                shared.stopped(key);
+                Ok(())
+            },
+            &mut |key, error| {
+                eprintln!("yardd: stopping {key} on its check machine: {error}");
+                let error = PortError::Failed {
+                    port: "check machine",
+                    message: error.to_string(),
+                };
+                let host = &config.service.host;
+                shared.stop_failed(key.to_string(), ticket, host, &error, store.now());
+            },
+        )?;
+        Ok(())
+    }
+
     /// The git of `host` for `repo`, with no lane token: the ticket is no
     /// longer this host's.
     fn git_on(&self, host: &str, repo: &str) -> Result<Box<dyn Git>, PortError> {
