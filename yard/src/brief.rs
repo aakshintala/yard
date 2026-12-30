@@ -36,6 +36,7 @@ pub(crate) use decisions::{
     new_repo_decision_lines, repo_decision_lines, role_decision_line, ticket_decision_lines,
     topic_decision_lines,
 };
+#[allow(unused_imports)] // Preserve the existing rendering path.
 pub(crate) use decisions::{repo_entry, shown_decision_posts};
 use fixed::ALWAYS_PART;
 use headlines::{Since, first_and_newest, headlines};
@@ -92,10 +93,10 @@ const CORRECTION_MAX: usize = 400;
 /// The part of the full brief and of a boundary prompt that holds the
 /// headlines.
 pub(crate) const HEADLINES: &str = "What your other sessions wrote";
+pub(crate) use crate::values::text::FIXED_CLOSE;
 /// The lines the fixed part sits between, at a session's start and after
 /// each compaction (section 10, Two kinds of state).
-pub(crate) const FIXED_OPEN: &str = "<yard-fixed>\n";
-pub(crate) const FIXED_CLOSE: &str = "</yard-fixed>\n\n";
+pub(crate) use crate::values::text::FIXED_OPEN;
 /// The subject header `restore` puts in place of part 6 (section 10).
 pub(crate) const SUBJECT_HEADER_MAX: usize = 4000;
 /// What `yard activation compact-note` prints: the harness's instruction
@@ -552,32 +553,7 @@ fn first_bytes(text: &str, max: usize) -> String {
 /// pass for the head of a post entry, which [`shown_posts`] counts a post
 /// as shown by alone, nor for a line the fixed part sits between, which
 /// [`COMPACT_NOTE`] tells the summariser to leave out what is between.
-pub(crate) fn plain(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for line in text.split_inclusive('\n') {
-        let bare = line.trim_start();
-        let marker = [FIXED_OPEN, FIXED_CLOSE]
-            .map(str::trim_end)
-            .into_iter()
-            .find(|marker| bare.starts_with(marker));
-        if let Some(marker) = marker {
-            // Both ends escaped, so no copy of the marker is left in the
-            // text, not even after the backslash.
-            let at = line.len() - bare.len();
-            out.push_str(&line[..at]);
-            out.push('\\');
-            out.push_str(&marker[..marker.len() - 1]);
-            out.push_str("\\>");
-            out.push_str(&bare[marker.len()..]);
-            continue;
-        }
-        if line.starts_with("### P-") {
-            out.push('\\');
-        }
-        out.push_str(line);
-    }
-    out
-}
+pub(crate) use crate::values::text::plain;
 
 /// `part` cut to its budget at a character boundary, whatever its text
 /// holds: the brief's cap is hard. Config load keeps every budget above
@@ -641,9 +617,7 @@ pub(crate) fn park_event(store: &Store, seq: i64) -> Result<crate::store::EventR
         .ok_or_else(|| StoreError::NoParkEvent(seq).into())
 }
 
-pub(crate) fn heading(name: &str) -> String {
-    format!("## {name}\n\n")
-}
+pub(crate) use crate::values::text::heading;
 
 /// A fixed text part: the heading and the text, cut at `budget` only by
 /// the caller's check.
@@ -695,21 +669,9 @@ pub(crate) fn fit(
 
 /// `text` cut to at most `max` bytes at a character boundary, marked when
 /// cut.
-pub(crate) fn cut(text: &str, max: usize) -> String {
-    if text.len() <= max {
-        return text.to_string();
-    }
-    let mark = " [cut]";
-    let mut end = max.saturating_sub(mark.len());
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    format!("{}{mark}", &text[..end])
-}
+pub(crate) use crate::values::text::cut;
 
-pub(crate) fn when(at: Timestamp) -> String {
-    crate::store::shown_at(at)
-}
+pub(crate) use crate::values::text::when;
 
 pub(crate) fn post_head(post: &Post, revision: i64, mark: &str) -> String {
     format!(

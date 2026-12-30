@@ -38,6 +38,8 @@ use std::sync::Arc;
 
 mod policy;
 mod resume;
+#[cfg(test)]
+mod tests;
 use policy::policy_files;
 
 const PORT: &str = "job_runner";
@@ -222,6 +224,26 @@ impl RoleAccount {
         stream
             .write_all(call.with_id(id).line().as_bytes())
             .map_err(io)?;
+        self.read_answer(stream, deadline, id)
+    }
+
+    fn read_answer(
+        &self,
+        mut stream: UnixStream,
+        deadline: Instant,
+        id: u64,
+    ) -> Result<Message, (bool, PortError)> {
+        let io = |error: std::io::Error| {
+            (
+                true,
+                match error.kind() {
+                    ErrorKind::WouldBlock | ErrorKind::TimedOut => {
+                        self.unreachable(format!("no answer within {} s", ANSWER.as_secs()))
+                    }
+                    _ => self.unreachable(error),
+                },
+            )
+        };
         let mut held = Vec::new();
         let mut chunk = vec![0; 1 << 16];
         loop {
@@ -229,7 +251,13 @@ impl RoleAccount {
             if left.is_zero() {
                 return Err(io(ErrorKind::TimedOut.into()));
             }
-            stream.set_read_timeout(Some(left)).map_err(io)?;
+            // macOS may reject a timeout on a peer-closed socket with EINVAL;
+            // its buffered answer is still readable, and EOF cannot block.
+            match stream.set_read_timeout(Some(left)) {
+                Ok(()) => {}
+                Err(error) if error.kind() == ErrorKind::InvalidInput => {}
+                Err(error) => return Err(io(error)),
+            }
             let read = match stream.read(&mut chunk) {
                 Ok(0) => {
                     return Err((

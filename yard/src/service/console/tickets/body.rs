@@ -6,40 +6,15 @@ use serde_json::{Value, json};
 /// The body's text before its `## Done when` heading, all of it without
 /// one; `None` when that is blank. The page shows it when the body has
 /// no Problem, After this or Done when heading.
-pub(crate) fn intro(body: &str) -> Option<String> {
-    let text: Vec<&str> = body
-        .lines()
-        .take_while(|line| {
-            !line
-                .trim()
-                .strip_prefix("## ")
-                .is_some_and(|title| title.trim().eq_ignore_ascii_case("done when"))
-        })
-        .collect();
-    let text = text.join("\n").trim().to_string();
-    (!text.is_empty()).then_some(text)
-}
+pub(crate) use crate::values::markdown::intro;
 
 /// The text under the body's `## <name>` heading, up to the next heading of
 /// its level or above; `None` when the body has no such heading.
-pub(crate) fn section(body: &str, name: &str) -> Option<String> {
-    let mut lines = body.lines();
-    lines.by_ref().find(|line| {
-        line.trim()
-            .strip_prefix("## ")
-            .is_some_and(|title| title.trim().eq_ignore_ascii_case(name))
-    })?;
-    let text: Vec<&str> = lines.take_while(|line| heading(line).is_none()).collect();
-    Some(text.join("\n").trim().to_string())
-}
+pub(crate) use crate::values::markdown::section;
 
 /// The line from its `#` on when it is a first or second level heading, which
 /// Markdown lets stand behind up to three spaces.
-pub(crate) fn heading(line: &str) -> Option<&str> {
-    let text = line.trim_start_matches(' ');
-    let opens = text.starts_with("# ") || text.starts_with("## ");
-    (opens && line.len() - text.len() <= 3).then_some(text)
-}
+pub(crate) use crate::values::markdown::heading;
 
 /// An open code fence: its character, how many of them opened it, and how
 /// far the line was indented.
