@@ -472,7 +472,7 @@ A resumed session already holds the ticket, the code it read and what it did. It
 
 1. One line naming the node and what is asked: "Fix the findings below", "The local check failed", "Your question is answered".
 2. What is new since the session's last prompt: decisions on the ticket, the ticket's body if it was edited, notes to the lane.
-3. The node's own input: the open findings with their causes, or the failed tests and the last 200 lines of the check's log (including any supervisor diagnostics appended to it), or the conflicted files.
+3. The node's own input: the open findings with their causes, or the failed tests and the last 200 lines of the check's log, or the conflicted files.
 4. The lines on how to end, with the node's form.
 
 A fix job is not sent the diff. It wrote it.

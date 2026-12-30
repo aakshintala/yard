@@ -24,7 +24,24 @@ fn a_repair_brief_names_the_failed_tests_and_quotes_the_last_200_lines_of_the_ch
     );
     let saved = fs::read_to_string(&log).unwrap();
     assert!(!saved.contains(key), "{saved}");
-    assert!(saved.contains("example FAILED"), "{saved}");
+    assert!(
+        saved.starts_with(&format!(
+            "{}\nexample FAILED: [secret removed]\n",
+            lines.join("\n")
+        )),
+        "{saved}"
+    );
+    // Supervisor cleanup can append diagnostics after the command's output.
+    // Use a known log with one such note so the tail boundary is independent
+    // of diagnostics the real check happened to produce on this host.
+    fs::write(
+        &log,
+        format!(
+            "{}\nexample FAILED: [secret removed]\n\nyard: cleanup diagnostic\n",
+            lines.join("\n")
+        ),
+    )
+    .unwrap();
     let spec = JobSpec {
         models: None,
         head: None,
@@ -43,10 +60,11 @@ fn a_repair_brief_names_the_failed_tests_and_quotes_the_last_200_lines_of_the_ch
     assert!(prompt.contains("## The local check failed"));
     assert!(prompt.contains("- `widgets::holds_three`\n"));
     assert!(
-        prompt.contains("line 52\n") && prompt.contains("line 250"),
+        prompt.contains("line 54\n") && prompt.contains("line 250"),
         "saved check log:\n{saved}\nrepair brief:\n{prompt}"
     );
-    assert!(!prompt.contains("line 51\n"));
+    assert!(!prompt.contains("line 53\n"));
+    assert!(prompt.contains("yard: cleanup diagnostic"));
     assert!(
         prompt.contains("example FAILED: [secret removed]"),
         "{prompt}"
