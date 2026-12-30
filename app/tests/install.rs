@@ -1359,7 +1359,7 @@ fn the_run_scripts_record_the_commit_in_the_bundle() {
         std::fs::create_dir_all(dir.join(binary).parent().unwrap()).unwrap();
         std::fs::write(dir.join(binary), "").unwrap();
         let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
-        let out = Command::new("bash")
+        let out = Command::new("/bin/bash")
             .arg(dir.join(script))
             // The fake build output lives in this test's target, not the build slot's.
             .env_remove("CARGO_TARGET_DIR")

@@ -8,7 +8,7 @@ PROFILE="${PROFILE:-debug}"
 args=()
 if [ "$PROFILE" = release ]; then args+=(--release); fi
 if [ "${PAGE_VIEWER:-0}" = 1 ]; then args+=(--features page-viewer); fi
-cargo build "${args[@]}"
+cargo build ${args[@]+"${args[@]}"}
 # The commit About shows, as install.py writes it.
 COMMIT=$(git rev-parse --short=12 HEAD 2>/dev/null || echo unknown)
 [ -z "$(git status --porcelain -- . 2>/dev/null)" ] || COMMIT="$COMMIT with changes"
