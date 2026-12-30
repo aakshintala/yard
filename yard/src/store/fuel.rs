@@ -123,6 +123,11 @@ fn length_rank(quota_key: &str) -> usize {
 }
 
 impl Fuel {
+    /// Session limits above the warning threshold are omitted only from the system read.
+    pub(crate) fn visible_in_system(&self) -> bool {
+        length_rank(&self.quota_key) != 0 || self.left <= 10
+    }
+
     /// The subscription's name on the page: its provider and its quota.
     pub(crate) fn name(&self) -> String {
         format!("{} {}", self.provider, self.quota_key)

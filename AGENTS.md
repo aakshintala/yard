@@ -2,7 +2,7 @@
 
 Yard is the software factory that builds every project the owner runs, yard itself included: `yardd` runs tickets from claim to merge through model jobs, with a message board and a native app on top. Two Cargo workspaces: `yard/` (service, CLI, console) and `app/` (Mac and iPhone app). Before changing code in either, read its own `AGENTS.md`.
 
-Yard is planned as a general purpose software factory for anyone, on Ubuntu first. The machines are the owner's own and yard rents none; rented machines remain unplanned.
+Yard is planned as a general purpose software factory for anyone, on Ubuntu first. The machines are the owner's own and yard rents none today; rented lane hosts are planned again since 2026-12-30.
 
 ## This repo is public
 
@@ -28,6 +28,7 @@ A wording change skips the ticket and the lane: when a change touches only the w
 Each rule has one owning doc. Read it before changing what it decides; where a mock or the code disagrees with it, the doc wins. In any doc, OPEN marks an undecided point and UNVERIFIED a claim nobody has checked. When a doc you change ends with "Where this shows elsewhere", update the docs it names in the same PR.
 
 - Purpose, constraints, vocabulary or build order: `yard/docs/spec.md`.
+- Which layer owns a job, what a layer may depend on, or the order spread jobs are redesigned: `yard/docs/design/layers.md`.
 - What a module holds and may be edited for: its file's `//!` header. An event's payload: its doc comment, in `yard/src/conductor/event.rs` or where it is named.
 - A port, the rules every event shares, the config, or another contract between modules: `yard/docs/contracts.md`.
 - A ticket's steps, how a job ends, or lane sessions: `yard/docs/design/pipeline.md`.
@@ -47,11 +48,12 @@ Each rule has one owning doc. Read it before changing what it decides; where a m
 - Setting up yard for a new person: the install script, the chief's own session, or the interview: `yard/docs/design/setup.md`.
 - What a release must pass, its number and notes, data kept across updates, or the published guides: `yard/docs/design/release.md`.
 - `yard worker` and running jobs on a machine: `yard/docs/design/worker.md`.
-- Renting a machine, or what yard asks of a service that rents them (not planned): `yard/docs/design/machines.md`.
+- Renting a machine, or what yard asks of a service that rents them: `yard/docs/design/machines.md`.
 - Operator settings changed without a release (not built): `yard/docs/design/settings.md`.
 - Picking a job's model: `yard/docs/design/models.md`.
 - Starting, resuming or logging harness sessions: `yard/docs/design/harness.md`.
 - Anything the console or app reads, writes or shows: `yard/docs/design/console-api.md`, then `console-cards.md` for cards and `app.md` for the app.
+- The app's layers, its crates, or the order it is split in (not built): `yard/docs/design/app-crates.md`.
 - The look of a screen: `yard/docs/design/mocks/README.md`.
 - Measuring yard or model picks: `yard/docs/design/eval.md`, `yard/docs/design/bench.md`.
 - What to test, how thoroughly and with which kind of test, or deleting tests: `yard/docs/journeys.md`; which tests cover each line now: `yard/docs/journey-tests.md`.

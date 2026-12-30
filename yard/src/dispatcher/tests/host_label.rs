@@ -79,7 +79,7 @@ fn import(store: &Store, config: &Config, author: &str) -> TicketId {
         milestone: None,
         author: author.to_string(),
     });
-    let keep = |text: &str| text.to_string();
+    let keep = |text: &str| Ok(text.to_string());
     let polled = crate::sync::poll(store, config, &github, REPO, &keep, &|| true).unwrap();
     let id = polled.made[0];
     store

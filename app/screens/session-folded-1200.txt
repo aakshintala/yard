@@ -44,24 +44,25 @@ back "" 316 38 44 44 bg=#e0e0e0 ink=#202020 label="Back"
 session-events "" 386 84 720 708 bg=#e0e0e0 ink=#202020
 session-totals "" 402 84 688 24 bg=#e0e0e0 ink=#202020
 - "2 h 37 min · 6 commands, 1 failed" 402 88 688 20 bg=#e0e0e0 ink=#202020
-session-facts "" 402 120 688 24 bg=#e0e0e0 ink=#202020
+session-facts "" 402 120 688 42 bg=#e0e0e0 ink=#202020
 session-ticket "t-49" 402 124 27 20 bg=#e0e0e0 ink=#202020 label="Ticket t-49"
 - "review · codex/gpt-6-luna on fiber · started 10 Dec 15:30 · ended 10 Dec 18:06 · 3 events" 435 124 655 20 bg=#e0e0e0 ink=#606060
-- "10 Dec 15:30" 402 156 66 12 bg=#e0e0e0 ink=#808080
-- "A line of the log." 402 172 688 22 bg=#e0e0e0 ink=#202020
-group-1 "" 402 206 688 32 bg=#e0e0e0 ink=#202020 label="3 commands, 1 failed, 4 min"
-- "3 commands" 402 212 80 20 bg=#e0e0e0 ink=#202020
-- "1 failed" 490 212 43 20 bg=#e0e0e0 ink=#a04040
-- "4 min" 541 212 34 20 bg=#e0e0e0 ink=#606060
-- "10 Dec 15:35" 402 250 66 12 bg=#e0e0e0 ink=#808080
-- "A line of the log." 402 266 688 22 bg=#e0e0e0 ink=#202020
-command-6 "" 402 301 688 32 bg=#e0e0e0 ink=#202020 label="Read src/parser.rs"
-- "10 Dec 15:36" 402 311 66 12 bg=#e0e0e0 ink=#808080
-- "Read src/parser.rs" 476 307 593 20 bg=#e0e0e0 ink=#202020
-- "10 Dec 15:37" 402 345 65 12 bg=#e0e0e0 ink=#808080
-- "A line of the log." 402 361 688 22 bg=#e0e0e0 ink=#202020
-group-8 "" 402 395 688 32 bg=#e0e0e0 ink=#202020 label="2 commands, 2 min"
-- "2 commands" 402 401 80 20 bg=#e0e0e0 ink=#202020
-- "2 min" 490 401 34 20 bg=#e0e0e0 ink=#606060
-- "10 Dec 15:40" 402 439 66 12 bg=#e0e0e0 ink=#808080
-- "A line of the log." 402 455 688 22 bg=#e0e0e0 ink=#202020
+- "selected machine box · actual machine unknown · no pending delivery · generation unknown · account unknown" 402 150 688 12 bg=#e0e0e0 ink=#606060
+- "10 Dec 15:30" 402 174 66 12 bg=#e0e0e0 ink=#808080
+- "A line of the log." 402 190 688 22 bg=#e0e0e0 ink=#202020
+group-1 "" 402 224 688 32 bg=#e0e0e0 ink=#202020 label="3 commands, 1 failed, 4 min"
+- "3 commands" 402 230 80 20 bg=#e0e0e0 ink=#202020
+- "1 failed" 490 230 43 20 bg=#e0e0e0 ink=#a04040
+- "4 min" 541 230 34 20 bg=#e0e0e0 ink=#606060
+- "10 Dec 15:35" 402 268 66 12 bg=#e0e0e0 ink=#808080
+- "A line of the log." 402 284 688 22 bg=#e0e0e0 ink=#202020
+command-6 "" 402 319 688 32 bg=#e0e0e0 ink=#202020 label="Read src/parser.rs"
+- "10 Dec 15:36" 402 329 66 12 bg=#e0e0e0 ink=#808080
+- "Read src/parser.rs" 476 325 593 20 bg=#e0e0e0 ink=#202020
+- "10 Dec 15:37" 402 363 65 12 bg=#e0e0e0 ink=#808080
+- "A line of the log." 402 379 688 22 bg=#e0e0e0 ink=#202020
+group-8 "" 402 413 688 32 bg=#e0e0e0 ink=#202020 label="2 commands, 2 min"
+- "2 commands" 402 419 80 20 bg=#e0e0e0 ink=#202020
+- "2 min" 490 419 34 20 bg=#e0e0e0 ink=#606060
+- "10 Dec 15:40" 402 457 66 12 bg=#e0e0e0 ink=#808080
+- "A line of the log." 402 473 688 22 bg=#e0e0e0 ink=#202020

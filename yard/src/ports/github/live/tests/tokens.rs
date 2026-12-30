@@ -4,7 +4,7 @@ use super::*;
 
 #[test]
 fn a_scoped_token_names_its_one_repo_and_permissions_and_is_logged_with_the_actor() {
-    let stub = Stub::start(vec![installation(), token(1), token(2)]);
+    let stub = Stub::start(vec![installation(), token(1)]);
     let (store, clock) = store();
     let store = Rc::new(store);
     let logger = store.clone();
@@ -18,8 +18,6 @@ fn a_scoped_token_names_its_one_repo_and_permissions_and_is_logged_with_the_acto
     let permissions = serde_json::json!({ "contents": "read" });
 
     let issued = github.scoped_token(REPO, &permissions).unwrap();
-    // Never cached: each call makes a new one.
-    let again = github.scoped_token(REPO, &permissions).unwrap();
 
     assert_eq!(
         issued,
@@ -28,19 +26,59 @@ fn a_scoped_token_names_its_one_repo_and_permissions_and_is_logged_with_the_acto
             expires_at: "2026-12-01T13:00:00Z".to_string(),
         }
     );
-    assert_eq!(again.token, "tok-2");
     let sent: Value = serde_json::from_str(&stub.sent()[1].body).unwrap();
     assert_eq!(
         sent,
         serde_json::json!({ "repositories": ["widgets"], "permissions": { "contents": "read" } })
     );
     let calls = store.github_calls(Timestamp(0)).unwrap();
-    assert_eq!(calls.len(), 3);
+    assert_eq!(calls.len(), 2);
     assert!(
         calls
             .iter()
             .all(|(_, call)| call.actor.as_deref() == Some("lane:t-1"))
     );
+}
+
+#[test]
+fn a_scoped_token_is_reused_until_near_expiry_for_the_same_role_repo_and_permissions() {
+    let mut other_repo = installation();
+    other_repo.expect = other_repo.expect.replace(REPO, "example/gadgets");
+    let stub = Stub::start(vec![
+        installation(),
+        token(1),
+        token(2),
+        token(3),
+        other_repo,
+        token(4),
+        token(5),
+    ]);
+    let h = harness(&stub, "scoped-reuse");
+    let cache = TokenCache::default();
+    // Each `gh` call has an adapter of its own, on the shared cache.
+    let call = |actor: &str, repo: &str, access: &str| {
+        LiveGitHub::new(
+            live_config(&stub, h.key.to_path_buf()),
+            h.clock.clone(),
+            Box::new(|_| Ok(())),
+        )
+        .with_cache(cache.clone())
+        .with_actor(actor.to_string())
+        .scoped_token(repo, &serde_json::json!({ "contents": access }))
+        .unwrap()
+        .token
+    };
+
+    assert_eq!(call("chief", REPO, "read"), "tok-1");
+    assert_eq!(call("chief", REPO, "read"), "tok-1");
+    assert_eq!(call("chief", REPO, "write"), "tok-2");
+    assert_eq!(call("surveyor", REPO, "read"), "tok-3");
+    assert_eq!(call("chief", "example/gadgets", "read"), "tok-4");
+
+    h.clock.advance(Duration::from_secs(50 * 60 - 1));
+    assert_eq!(call("chief", REPO, "read"), "tok-1");
+    h.clock.advance(Duration::from_secs(1));
+    assert_eq!(call("chief", REPO, "read"), "tok-5");
 }
 
 #[test]
@@ -209,6 +247,7 @@ fn text_holding_an_installation_token_the_adapter_holds_is_redacted_before_it_is
     let github = crate::ports::github::redact::Redacting {
         code_host: &h.code_host,
         redactor: &redactor,
+        failed: &|| {},
     };
     // The first call makes the token; the second carries it in its text.
     github.set_pr_body(REPO, PrNumber(7), "first").unwrap();
@@ -258,10 +297,12 @@ fn a_renewed_token_and_a_dropped_one_are_held_until_their_hour_and_slack_pass() 
         Vec::new(),
     );
     let cleaned = || {
-        redactor.redact_with(
-            "later-shape-1 later-shape-2 later-shape-3",
-            &cache.held(h.clock.now()),
-        )
+        redactor
+            .redact_with(
+                "later-shape-1 later-shape-2 later-shape-3",
+                &cache.held(h.clock.now()),
+            )
+            .unwrap()
     };
 
     code_host.set_pr_body(REPO, PrNumber(7), "first").unwrap();

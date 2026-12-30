@@ -103,7 +103,23 @@ it contains a read-only GitHub token (contents, actions and checks read access).
 
 ## Fetch
 
-The configured account writes `request/request.json` by rename, mode 0600:
+Root's helper config may set `"source": "release"` to fetch a published release
+from its configured `repo` without a token. `"source": "ci"` or an absent
+`source` keeps the existing CI fetch. A release fetch request omits `token`:
+
+```json
+{"id":"deploy-42-1","action":"fetch","commit":"0123456789abcdef0123456789abcdef01234567"}
+```
+
+The helper finds exactly one published release whose tag resolves to that full
+commit, downloads its platform archive and `SHA256SUMS` without credentials,
+and verifies the sum before extracting the programs and briefs. Drafts,
+ambiguous or missing releases and assets, network errors, rate limits, unsafe
+redirects and oversized downloads are refused. Redirects are limited to HTTPS
+on GitHub's download hosts. This config enables the helper only; `yard deploy`
+does not yet pick or send release fetches.
+
+For the CI source, the configured account writes `request/request.json` by rename, mode 0600:
 
 ```json
 {"id":"deploy-42-1","action":"fetch","commit":"0123456789abcdef0123456789abcdef01234567","token":"github_pat_example"}
@@ -118,7 +134,7 @@ path, command, URL or download origin. Unknown, missing, duplicate and
 action-inapplicable JSON fields are refused. Repeating the id in the last result
 does not repeat work. A lock on the file `lock` serializes invocations.
 
-The helper independently reads main's last 50 commits, all push runs at the
+For CI, the helper independently reads main's last 50 commits, all push runs at the
 requested full hash, the commit's checks, the identity of the `yard` workflow,
 and the selected run's artifact provenance. Every push run must have completed
 successfully. Checks must be complete and successful, neutral or skipped, as in
@@ -127,7 +143,7 @@ match GitHub's artifact digest. The token is sent only to the fixed GitHub API,
 not to its signed download redirect. HTTP proxies from the environment are not
 used, and redirects cannot downgrade to HTTP.
 
-A checked archive contains exactly `yard`, `yardd` and `briefs/*.md`, matching
+A checked CI archive contains exactly `yard`, `yardd` and `briefs/*.md`, matching
 the release producer in t-1351. Extraction rejects links, special files,
 traversal, duplicate paths, unexpected files and excessive sizes. The helper
 executes the staged `yard --version` with a five-minute limit and a
@@ -142,7 +158,7 @@ is running. A crash after publication but before the result is written leaves a
 whole checked build; a retry with a different id refuses to overwrite it, and it
 can be installed as it is.
 
-`verified.json` in the build records the full commit, run and artifact ids,
+`verified.json` in a CI build records the full commit, run and artifact ids,
 GitHub digest and fetch time, which `install` checks. A fetch, refused or not,
 leaves the installed files, the store and all services untouched.
 
@@ -235,19 +251,35 @@ service that already runs, so after a helper was killed, run it again soon.
 ## Release producer and tests
 
 From a checkout with the named commit and an authenticated `gh`, make and review
-a draft, then publish it (or discard it). Supply the token from `yard gh-token`
+a candidate's draft and publish it (or discard it). Once it has passed its
+checks, make the final release on the same commit and publish that. Supply the token from `yard gh-token`
 through `GH_TOKEN` in the environment, not on a command line:
 
 ```sh
 export GH_TOKEN="$(yard gh-token --repo owner/name)"
-sh yard/deploy/release.sh <commit> <tag>
-sh yard/deploy/release.sh --publish <tag>
-# Or, instead of publishing:
+sh yard/deploy/release.sh <commit> v1.0.0-rc.1
+sh yard/deploy/release.sh --publish v1.0.0-rc.1
+# After the checks:
+sh yard/deploy/release.sh <commit> v1.0.0
+sh yard/deploy/release.sh --publish v1.0.0
+# Or, instead of publishing a draft:
 sh yard/deploy/release.sh --discard <tag>
 ```
 
-The producer checks the green push run and its artifact digests before making a
-draft. Publish checks its complete asset set against `SHA256SUMS`; discard never
+The number must match the three `Cargo.toml` files, and the notes are
+`yard/deploy/releases/<number>.md` at that commit (design/release.md, section 2).
+A script adds a check record with `add_line` in `deploy/checks_record.py`; by
+hand, from the repo root:
+
+```sh
+python3 -c 'import sys; sys.path.insert(0, "yard/deploy"); import checks_record as c; c.add_line("checks.jsonl", "<full commit>", "interview-ubuntu", "passed", {"ubuntu": "24.04"})'
+```
+
+The fields, the file the command reads (`--checks`) and the owner's yes are in
+design/setup.md, section 1.
+
+The producer checks the green push run, and for a candidate its artifact digests,
+before making a draft. Publish checks its complete asset set against `SHA256SUMS`; discard never
 removes a published release. These public releases are separate from the CI
 files described below. Until the setup installer is built, no `install.sh` is
 included; ARM is omitted if that commit has no ARM build.

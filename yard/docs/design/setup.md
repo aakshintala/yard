@@ -1,8 +1,8 @@
 # Design: from one command to a chief who sets up yard
 
-Status: design, 2026-12-25. `yard-setup base` installs a separate chief account, charter, desk, role and UID-bound token, with a one-way sudoers rule for opening its Claude Code session. The `yard-chief` command starts or resumes that session without `yardd` or `yard`; `yard-setup token chief` replaces its token and `yard-setup login yard-chief claude` logs the tool in. Starting without GitHub (section 8), the public release producer and Linux ARM artifacts (section 1), and the rest of `yard-setup base` are built. The interview and status command remain unbuilt. OPEN marks an undecided point. UNVERIFIED marks a claim nobody has checked.
+Status: design. Built: starting without GitHub (section 8), the public release producer with candidates, numbers, notes and check records, Linux ARM artifacts (section 1), and `yard-setup base`, `status`, and Claude Code login for the lane and chief. Base installs a separate chief account, charter, desk, role and UID-bound token, with a one-way sudoers rule. `yard-chief` starts or resumes that session without `yardd` or `yard`; `yard-setup token chief` replaces its token. The interview and remaining setup design are not built. OPEN marks an undecided point. UNVERIFIED marks a claim nobody has checked.
 
-Planned again since 2026-12-30: this setup design is for anyone to use, on Ubuntu first. What is built stays true.
+Planned again since 2026-12-30: this setup design is for anyone to use, on Ubuntu first, with a Mac as a possible sole home. The Mac setup is not built as a whole: the account installer and sleep advice are built (identities.md section 3). What is built stays true.
 
 A person runs one command. A short script installs yard, asks for admin rights once, asks which agent tool to use and logs it in. Then it opens a chat with the chief of staff, who interviews the person and finishes the setup with them. The same chief is there afterwards, for as long as yard is.
 
@@ -16,7 +16,7 @@ What is settled:
 - Each role has its own account and its own login.
 - The chief asks before extra spend, permanent deletion, touching logins or keys, and loosening a permission.
 - A new repo starts with tests, review and the owner's approval before a merge all on.
-- Yard's home is one Linux machine or one Mac. The owner ruled the Mac in (P-12828) after D-1785-1 had said Linux only, so that part of D-1785-1 no longer holds: identities.md section 3, "yardd's host (a Mac)", records the ruling.
+- Yard's home is one Linux machine or one Mac (identities.md section 3, "yardd's host (a Mac)").
 - One model family is enough. Yard running with no repo is a finished, valid stage.
 
 Words used here:
@@ -43,9 +43,43 @@ Today the release producer can make public release drafts from CI artifacts; it 
 
 ### How a release is made
 
-A person makes a release from a commit on main with a successful main push run whose build files have not expired. The producer refuses an existing tag or release, a commit off main, a red run, missing files, a digest mismatch or a runnable program reporting a different commit. It takes programs and briefs from that run and the units, plists, helper, starter and setup files from that commit, not the checkout. Each available system has an archive. The release has a checksum file naming every other asset; when the installer exists it is filled with the commit and checksums. Missing ARM builds and the installer are reported.
+A person makes a release with `release.sh`, which starts `deploy/release.py`. The number and the notes are release.md section 2.
 
-All checks happen before a draft is created. The checksum file is uploaded last, so an interrupted upload cannot be published unnoticed. Publishing lists releases to find exactly one matching draft, verifies the exact set of files and their checksums, and refuses an existing git tag. Discard also finds exactly one matching draft and never deletes a published release. A draft is not the latest public release.
+```sh
+sh yard/deploy/release.sh <commit> vX.Y.Z-rc.N     # a candidate's draft
+sh yard/deploy/release.sh --publish vX.Y.Z-rc.N    # published as a pre-release
+sh yard/deploy/release.sh <commit> vX.Y.Z          # the final draft, on the last candidate's commit
+sh yard/deploy/release.sh --publish vX.Y.Z [--owner-yes "Codex=P-12"]...
+sh yard/deploy/release.sh --discard <tag>
+```
+
+`--checks <file>` names the local record file; without it, `checks.jsonl` in the current directory.
+
+Both kinds of release need a commit on main with a green main push run and a passing `check-macos`. The producer refuses a tag that is not `vX.Y.Z` or `vX.Y.Z-rc.N`; an existing tag or release; a commit off main; a red run; a number that is not the one in `yard/Cargo.toml`, `yard/harness/Cargo.toml` and `app/Cargo.toml` at that commit; and missing notes or a missing part of them. All checks happen before a draft is created.
+
+A candidate's programs and briefs come from that run's build files, which must not have expired, and its units, plists, helper, starter and setup files from that commit, not the checkout. It refuses a digest mismatch or a runnable program reporting a different commit. Each available system has an archive. Missing ARM builds and the installer are reported; when the installer exists it is filled with the commit and checksums.
+
+A final release takes no file from CI. It fetches the files of the highest-numbered candidate, which must be published and on the same commit, checks them against its `SHA256SUMS`, and puts them up unchanged.
+
+`SHA256SUMS` names every other file but `checks.jsonl`, which grows until publishing. It is uploaded after the files it names, so an interrupted upload cannot be published. Publishing lists releases to find exactly one matching draft, verifies the exact set of files and their checksums, refuses an existing git tag, and for a final release refuses files that are not the last candidate's. It writes the release's text again, from the notes and the newest records. Discard also finds exactly one matching draft and never deletes a published release. A draft is not the latest public release.
+
+### Check records
+
+`checks.jsonl` holds one JSON object per line and per check. `deploy/checks_record.py` owns the format; a script that runs a check adds its line with `add_line(path, commit, gate, result, versions, tool=None)`.
+
+| Field | Holds |
+|---|---|
+| `commit` | The full commit, 40 hexadecimal digits |
+| `gate` | `suite`, `interview-ubuntu`, `interview-mac`, `update-ubuntu`, `update-mac`, `tools` or `round` |
+| `tool` | On a `tools` line only: `Claude Code`, `Codex`, `Fiber`, `Pi`, `Grok Build` or `Antigravity` |
+| `result` | `passed`, `failed` or `not tested` |
+| `date` | UTC, as `2026-12-30T12:00:00Z` |
+| `versions` | An object, empty or with keys among `yard`, `ubuntu`, `macos`, `claude`, `codex`, `fiber`, `pi`, `grok`, `antigravity`, each a version that starts with a digit |
+| `owner`, `post` | Both or neither, on a `tools` line: `owner said yes` and the post the yes was given in, as `P-12` |
+
+The file is public, so a line names no machine, account or person, and a line with any other field or value is refused. For each gate, and each tool, the line with the newest date for the commit is the result.
+
+`release.sh` writes `suite` itself. It reads the local file and the `checks.jsonl` already on the draft (for a final release, the candidate's too), puts the commit's lines back on the draft, and adds to the local file what it did not hold. A candidate publishes with `suite` alone. What a final release needs is release.md sections 2 and 3.
 
 ### Which machines
 
@@ -89,7 +123,7 @@ It also stops, with nothing changed, when it is run as root (the person's own ac
 The `yard.toml` it writes:
 
 - `[repos]` with no entry, which config load takes (checked: `config ok: 0 routes`). Without the table at all, load fails.
-- `[identity] enforce = "on"`, from the first start. Checked on a scratch `yardd`: with `enforce = "on"` and a `worker_token` configured whose file did not exist yet, it started, and `admin` issued the worker's and the chief's tokens. So there is no later switch to forget.
+- `[identity] enforce = "on"`, from the first start, so there is no later switch to forget. `yardd` starts with a configured worker token whose file does not yet exist, and `admin` can issue the worker's and the chief's tokens.
 - `[models]` with the tool's own models, and `review_family = "prefer_different"`. `[models]` is required, and with one family and `"different"` load fails, so `yardd` could not start with a single login. This is a value to start with, not the person's answer. Nothing can be reviewed under it: there is no repo and launching is paused. The interview asks (section 4, step 3), and the first repo waits for the answer.
 - `[alerts]` with `host`, `github_repo`, `ci_queued`, `activation_failed`, `token_cap`, `quota`, `idle` and `github` set to `chief`. `[tickets] unknown_filer` names `chief`. `base` never overwrites `yard.toml`, so an install made before this keeps its stand-in until its file is edited.
 - `[service] worker_listen`, `[hosts.<name>] worker_token` and `[console] listen`, all on loopback.
@@ -155,11 +189,11 @@ A script stopped in the middle, by Ctrl-C or a power cut, leaves whole steps and
 | | Pinned tools (`[tools]`) and the harness settings that allow them | Not needed: only for a repo that pins tools |
 | | A lane host with `yardd` elsewhere | Not needed: the home is its own first lane host. Another machine joins later (section 2, "Other machines") |
 
-INSTALL.md stays as the guide for doing it by hand and for what the script does not cover. Its section 10 (`check-perms`) is run by the script. Sections 11 to 13 are no part of setup: a separate Mac lane host, the review worker and moving tickets.
+INSTALL.md stays as the guide for doing it by hand and for what the script does not cover. Its section 10 (`check-perms`) is run by the script. Sections 11 and 13 are no part of setup: a separate Mac lane host and moving tickets. Section 12, the review worker, is to become part of it (section 4, step 7); until then it is done by hand.
 
 ### Linux and a Mac
 
-Every step that differs is in this table and nowhere else in this document. How the Mac side works is identities.md section 3, "yardd's host (a Mac)". Commands elsewhere here are the Linux form.
+Every step that differs is in this table and nowhere else in this document. The Mac half is planned, not built as a whole; the account installer and sleep advice already exist. How the Mac side works is identities.md section 3, "yardd's host (a Mac)". Commands elsewhere here are the Linux form.
 
 | What | Linux | A Mac |
 |---|---|---|
@@ -278,7 +312,7 @@ Three things, and one that follows from the account:
 3. A resume of one named conversation.
 4. The login kept in a file or read from the environment, not only in a desktop's keyring.
 
-`chief-session` holds these four per tool and nothing else about them. This is not the harness layer (harness.md): the chief's chat is a person at a terminal, not a job. A tool may host the chief before yard has a driver for its jobs.
+`chief-session` holds these four per tool and nothing else about them. This is not the harness layer (harness.md): the chief's chat is a person at a terminal, not a job. A tool may host the chief before yard has a driver for its jobs. Codex, Pi and the other tool integrations in rows 9 to 13 of section 8 are planned, not built.
 
 **Help** means read in the installed program's own `--help` on 2026-12-24. **UNVERIFIED** means read in its documentation only, or elsewhere where said. No tool has hosted a chief yet, so every row is UNVERIFIED as a whole until its ticket has done it.
 
@@ -319,6 +353,8 @@ The chief leads and one step is open at a time. Each step ends when a command sa
 | 8 | The first repo | Which repo. Below | `yard doctor` shows the repo with no failure, and `yard status` lists it |
 | 9 | Start | "May I let yard start work?" | `yard status` no longer says launching is paused |
 
+The built Linux `yard-setup status` checks steps 1 and 2 on each run; it stores nothing. Steps 3 through 9 say `not built`. `--json` prints the same nine numbered steps and statuses. Without root it checks yard as the caller where the config and program are accessible, and marks the lane login inaccessible rather than claiming it failed; an inaccessible config or program is likewise marked. An unsuccessful available check says `ask`. The built `login` accepts only `yard-lane claude`, requires a terminal and root, refuses `SUDO_USER=yard-chief`, runs Claude's own interactive login as the lane, and says `Logged in.` only after its own status check succeeds. Tool status output is discarded, never printed.
+
 A step the person skips is recorded as skipped and listed at the end, with the words that bring it back. Steps 4 to 7 can be skipped. Step 8 needs 2, 3 and 7. Step 9 is the end of step 8, asked by itself. **Stopping after step 3 is a finished install**: yard runs, holds no repo and starts nothing.
 
 Changes to `yard.toml` go one way. The chief writes a proposed file in `notes/`, and the person runs `sudo yard-setup config <file>`, which shows the difference, asks, checks it and installs it (section 5). Operator settings that `yard set` takes need neither.
@@ -334,7 +370,7 @@ cp /etc/yard/yard.toml notes/families.toml        # then set review_family = "di
 yard --config notes/families.toml config check
 ```
 
-With `"different"`, exit 0 means there are two families: some review entry is of a family that builds nothing. With one family it exits 1, with `[models] review at tier small has no entry of a family outside the build and fix lists`. (The refusal was run. `"prefer_different"` was read in the code and its tests, not run: the installed build was older than the setting.) The copy sits in another folder than `yard.toml`, so relative paths in it, the charter's among them, must be absolute first; `yard-setup families` does all of this in place and prints `one family` or `two families`.
+With `"different"`, exit 0 means there are two families: some review entry is of a family that builds nothing. With one family it exits 1, with `[models] review at tier small has no entry of a family outside the build and fix lists`. The copy sits in another folder than `yard.toml`, so relative paths in it, the charter's among them, must be absolute first; `yard-setup families` does all of this in place and prints `one family` or `two families`.
 
 | Case | The chief says | Then |
 |---|---|---|
@@ -346,9 +382,11 @@ With `"different"`, exit 0 means there are two families: some review entry is of
 
 One App, the person's own, made once. The chief gives the page's address and the exact permissions, one screen at a time. The App's ID is not a secret and may be typed in the chat. The key file goes to `yard-setup key github-app`, never to the chat. If the browser is on another machine, the person pastes the file's text at the hidden prompt.
 
-Yard needs two Apps today, one for agents and one that alone may write the review's result (identities.md section 5). With one App the split must hold in another way: `yardd` alone holds the key, and hands out tokens cut down so that no agent's token can write a commit status. Ticket 3 decides and builds that. Until it lands this step makes two Apps.
+Yard needs two Apps today, one for agents and one that alone may write the review's result (identities.md section 5). One App can do both jobs: `yardd` alone holds the key, and hands out tokens cut down so that no agent's token can write a commit status or a check result. The design, the exact permissions and what is lost are in identities.md section 5, "One App in place of two". It is not built: until row 3 of section 8 lands this step makes two Apps.
 
-GitHub can also make an App from a prepared form in one click. That would replace most of this step. UNVERIFIED, and left for later.
+With one App or two, no agent can pass its own work only while review trust is on (identities.md section 5, "Review trust comes first"). So setup is to turn it on before the first repo: `yard-setup base` sets up the review worker and its accounts and runs `yard review trust-on`, and step 2 also logs the tool in for `yard-review-run`. Not built, and part of row 3. Until it is, INSTALL.md section 12 does it by hand, and the chief does not claim the guarantee before that is done. This step makes one App only once setup does it, and `yardd` refuses one App with a repo while trust is off. A person who wants the stronger split between tokens may keep two Apps after that.
+
+GitHub can also make an App from a prepared form in one click, and its documentation allows one App to be made that way. That would replace most of this step; installing the App and setting the branch rule stay. The person pastes the code GitHub gives at `yard-setup`'s hidden prompt, never in the chat. Not built, and UNVERIFIED on a machine with no web server (identities.md section 5, "GitHub's one-click form").
 
 ### Step 8, the first repo
 
@@ -356,7 +394,7 @@ It calls the same commands that add any later repo: `yard repo look`, `add`, `tr
 
 | | |
 |---|---|
-| Setup hands over | `yardd` answering; the App connected; at least one login for lanes; models and `review_family` settled; the person at a second terminal |
+| Setup hands over | `yardd` answering; the App connected; review trust on (step 7); at least one login for lanes; models and `review_family` settled; the person at a second terminal |
 | The commands do | The App on the repo, its ruleset, clones, checks and their tools, the repo's table, its role with its own account, charter and login |
 | They report back | The repo's `owner/name`; per part, done or not with the reason; what the person must still run. As JSON, so `yard-setup status` can show it |
 
@@ -629,13 +667,13 @@ In the order they are built. Paths are under `yard/` unless they start with `.gi
 
 | # | Ticket | Files | Needs |
 |---|---|---|---|
-| 1 | **Not built in full.** The public release producer and ARM artifacts are built; the installer and updates from releases are not. t-1912: release programs, briefs, units, helper, `install.sh` and sums. t-1913: `yard deploy` and the helper take builds from it when `own_repo` is not set | `deploy/release.sh`, `deploy/release.py`, `deploy/test_release.py`, `deploy/yard-update.py`, `deploy/install-update-helper.sh`, their tests, `deploy/UPDATE.md`, `src/service/deploy_pick.rs`, `src/service/deploy/`, `src/config/load.rs`, `docs/design/worker.md` | |
+| 1 | **Not built in full.** The public release producer, its numbers, notes and check records, and ARM artifacts are built; the installer and updates from releases are not. t-1912: release programs, briefs, units, helper, `install.sh` and sums. t-1913: `yard deploy` and the helper take builds from it when `own_repo` is not set | `deploy/release.sh`, `deploy/release.py`, `deploy/checks_record.py`, `deploy/test_release.py`, `deploy/yard-update.py`, `deploy/install-update-helper.sh`, their tests, `deploy/UPDATE.md`, `src/service/deploy_pick.rs`, `src/service/deploy/`, `src/config/load.rs`, `docs/design/worker.md` | |
 | 2 | **Built.** `yardd` starts with no GitHub App. Below | `src/config.rs`, `src/config/hosts.rs`, `src/config/load.rs`, `src/service/daemon.rs`, `src/cli/doctor.rs`, `src/cli/check_perms.rs`, `deploy/systemd/yardd.service`, `docs/contracts.md` | |
-| 3 | **Not built.** One GitHub App in place of two, with cut-down tokens. Design first | `docs/design/identities.md` section 5, `docs/design/code-hosts.md`; then the GitHub adapter and `src/config/hosts.rs` | 2 |
-| 4 | **Not built in full.** `yard-setup base`, its templates and the chief's Claude Code login are built; the public installer, status and other logins are not. Accounts, config, services, tokens, spare file | `deploy/setup/install.sh`+, `deploy/setup/yard-setup`, `deploy/setup/yard.toml`, `deploy/setup/worker.toml`, their tests, `deploy/INSTALL.md` | 1, 2. `yard-setup base` does not wait for t-1913's part of row 1; the public script does. For a Mac, t-1804's tickets |
+| 3 | **Not built.** One GitHub App in place of two, with cut-down tokens. Designed; its six tickets are in identities.md section 5, "The build" | As listed there: the GitHub adapter, `src/config/hosts.rs`, then `deploy/setup/yard-setup` | 2; 4 for its ticket 4; 6 for its tickets 5 and 6 |
+| 4 | **Not built in full.** `yard-setup base`, its templates, status and the chief's and lane's Claude Code logins are built; the public installer and other logins are not. Accounts, config, services, tokens, spare file | `deploy/setup/install.sh`+, `deploy/setup/yard-setup`, `deploy/setup/yard.toml`, `deploy/setup/worker.toml`, their tests, `deploy/INSTALL.md` | 1, 2. `yard-setup base` does not wait for t-1913's part of row 1; the public script does. For a Mac, t-1804's tickets |
 | 5 | **Built.** The chief on Claude Code: `yard-chief`, `chief-session`, the sudoers rule, the folder, its starter charter and role table | `deploy/setup/yard-chief`+, `deploy/setup/chief-session`+, `deploy/setup/desk/`+, `deploy/starter/chief.md`+ | 4 |
 | 6 | **Not built in full.** `yard-setup token chief` is built. `key`, `config`, `families`, `answer`, other tokens and `report` remain, with the key search as a test | `deploy/setup/yard-setup`, its tests | 4 |
-| 7 | **Not built.** The interview: its text, the checks behind `status`, resume. Calls the add-a-repo commands | `deploy/setup/interview.md`+, `deploy/setup/yard-setup`, `deploy/starter/chief.md`+ | 5, 6; 3 for one App; rows 11 and 12 of repo-policy.md section 5 for step 8; the t-1727 tickets for a role's own account on Linux |
+| 7 | **Not built.** The interview: its text, the checks behind `status`, resume. Calls the add-a-repo commands | `deploy/setup/interview.md`+, `deploy/setup/yard-setup`, `deploy/starter/chief.md`+ | 5, 6; 3 for one App and for review trust, which step 8 waits for; rows 11 and 12 of repo-policy.md section 5 for step 8; the t-1727 tickets for a role's own account on Linux |
 | 8 | **Not built.** The unattended run on clean Ubuntu, the three failures included; then on a clean Mac | `deploy/setup/test/`+, `.github/workflows/` for the parts with no model | 7; t-1804's tickets for the Mac |
 | 9 | **Not built.** Codex hosts the chief | `deploy/setup/chief-session`+, `deploy/setup/yard-setup`, section 3 here | 8 |
 | 10 | **Not built.** Fiber | The same | 8 |
@@ -643,7 +681,7 @@ In the order they are built. Paths are under `yard/` unless they start with `.gi
 | 12 | **Not built.** Grok Build | The same | 8 |
 | 13 | **Not built.** Antigravity | The same | 8 |
 
-Rows 9 to 13 each try the four needs of section 3 on Ubuntu and on a Mac, correct that tool's row, and add the tool to the script's list for the systems where it worked.
+Rows 9 to 13 are planned and not built. Each tries the four needs of section 3 on Ubuntu and on a Mac, corrects that tool's row, and adds the tool to the script's list for the systems where it worked.
 
 ### Starting `yardd` without GitHub
 

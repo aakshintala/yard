@@ -208,6 +208,12 @@ fn a_picture_in_a_direct_message_opens() {
 fn a_picture_on_a_thread_s_post_opens() {
     for size in SIZES {
         let fake = pictured();
+        // Without the machines at its foot, which scroll the picture off the phone.
+        let mut t: serde_json::Value =
+            serde_json::from_str(crate::fixtures::thread::serve("/api/topics/10").unwrap())
+                .unwrap();
+        t["role_machines"] = serde_json::json!([]);
+        fake.serve("/api/topics/10", t.to_string());
         let mut rt = at_home(&fake, size, true);
         rt.update(|st, _| thread::open(st, KEPT.into(), 10, "Opened".into()));
         until(

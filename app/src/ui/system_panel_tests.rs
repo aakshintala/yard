@@ -306,7 +306,7 @@ fn needs_attention_shows_only_when_there_is_any() {
     assert!(super::system_page::attention(&sys, NOW).is_empty());
     let (_, rt) = panel(&quiet, WIDE);
     assert!(!has(&rt, "panel-attention") && !says(&rt, "Needs attention"));
-    assert!(says(&rt, "running") && says(&rt, "Not known"));
+    assert!(says(&rt, "Running") && says(&rt, "Not known"));
     let body = edited(&fuel(), |v| {
         v["hosts"][0]["lanes_busy"] = v["hosts"][0]["lanes"].clone();
         v["hosts"][0]["waiting"]["lanes"] = 72.into();
@@ -317,9 +317,9 @@ fn needs_attention_shows_only_when_there_is_any() {
     });
     let (_, rt) = panel(&body, WIDE);
     assert!(!has(&rt, "panel-attention") && !says(&rt, "Needs attention"));
-    assert!(says(&rt, "runs out Fri afternoon"));
+    assert!(says(&rt, ", runs out Fri afternoon"));
     let (_, rt) = panel(PAUSED, WIDE);
-    assert!(says(&rt, "paused"));
+    assert!(says(&rt, "Paused"));
 }
 
 /// Quota lines with every form of time to reset, one of them running out first.
@@ -336,7 +336,7 @@ fn fuel() -> String {
                 "Claude",
                 "Weekly",
                 90,
-                1.0.into(),
+                1.5.into(),
                 (NOW + 6 * DAY + HOUR).into()
             ),
             line(
@@ -365,18 +365,48 @@ fn fuel_is_grouped_by_service_and_each_line_is_one_sentence() {
     assert_eq!(
         heard(&rt, "panel-limit-"),
         [
-            "Claude Weekly, 90 percent left, resets in 6 days",
+            "Claude Weekly, 90 percent left, resets in 6 days, 1.5% a day",
             "Claude Session, 40 percent left, resets in 3 hours",
-            "Codex Weekly, 20 percent left, resets in 5 days, runs out Fri afternoon",
+            "Codex Weekly, 20 percent left, resets in 5 days, 10% a day, runs out Fri afternoon",
             "Codex Session, 7 percent left, resets in 40 minutes",
             "Muse Monthly, 88 percent left",
         ]
     );
     let drawn = texts(&rt);
-    for words in ["90% left", "6d", "3h", "40m", "runs out Fri afternoon"] {
+    for words in [
+        "90% left",
+        "6d",
+        "3h",
+        "40m",
+        "1.5% a day",
+        "10% a day",
+        ", runs out Fri afternoon",
+    ] {
         assert!(says(&rt, words), "{words}: {drawn:?}");
     }
     let panel = rect(&rt, "panel-fuel");
+    let heading = on_screen(&rt)
+        .into_iter()
+        .find(|e| e.role == "heading" && e.text.as_deref() == Some("Claude"))
+        .unwrap()
+        .rect;
+    for n in [0, 1, 2, 3] {
+        assert!((rect(&rt, &format!("panel-limit-{n}"))[0] - heading[0] - 12.0).abs() < 1.0);
+    }
+    for n in [0, 1, 2, 3] {
+        let row = rect(&rt, &format!("panel-limit-{n}"));
+        let name = if n % 2 == 0 { "Weekly" } else { "Session" };
+        let item = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.text.as_deref() == Some(name) && (e.rect[1] - row[1]).abs() < 1.0)
+            .expect("limit name");
+        assert!(
+            (item.rect[0] - heading[0] - 12.0).abs() < 1.0,
+            "{name}: {:?}",
+            item.rect
+        );
+    }
     for service in ["Claude", "Codex", "Muse"] {
         let heads = on_screen(&rt)
             .into_iter()
@@ -412,8 +442,9 @@ fn a_console_without_service_and_limit_shows_the_name_with_no_groups() {
 fn machines_say_what_is_in_use_off_and_not_connected() {
     let body = edited(SYSTEM, |v| {
         v["hosts"] = json!([
-            {"name": "box", "lanes": 4, "lanes_busy": 2, "builds": 2, "builds_busy": 1},
-            {"name": "mac", "lanes": 0, "lanes_busy": 0, "builds": 1, "builds_busy": 0},
+            {"name": "box", "display_name": "Main box", "lanes": 4, "lanes_busy": 2, "builds": 2, "builds_busy": 1},
+            {"name": "mac", "past": ["disk"], "lanes": 0, "lanes_busy": 0, "builds": 1, "builds_busy": 0},
+            {"name": "extra", "serves_none": "no slot", "lanes": 1, "lanes_busy": 0, "builds": 1, "builds_busy": 0},
             {"name": "spare", "lanes": 3, "lanes_busy": 0, "builds": 1, "builds_busy": 0,
              "connected": false},
         ]);
@@ -422,15 +453,112 @@ fn machines_say_what_is_in_use_off_and_not_connected() {
     assert_eq!(
         heard(&rt, "panel-machine-"),
         [
-            "box, 2 lanes in use, limit 4, 1 build in use, limit 2",
-            "mac, lanes off, 0 builds in use, limit 1",
+            "Main box, 2 lanes in use, limit 4, 1 build in use, limit 2",
+            "mac, needs watching, lanes off, 0 builds in use, limit 1",
+            "extra, needs watching, 0 lanes in use, limit 1, 0 builds in use, limit 1",
             "spare, not connected",
         ]
     );
-    for words in ["lanes", "builds", "2/4", "1/2", "Off", "Not connected"] {
+    for words in [
+        "Lanes",
+        "Builds",
+        "Main box",
+        "2/4",
+        "1/2",
+        "Off",
+        "Not connected",
+    ] {
         assert!(says(&rt, words), "{words}: {:?}", texts(&rt));
     }
     assert!(!says(&rt, "0/3"), "no figures for a machine not connected");
+    for (n, expected) in [(0, "Fine"), (1, "Watch"), (2, "Watch"), (3, "Down")] {
+        let frame = rect(&rt, &format!("panel-machine-{n}"));
+        assert!(
+            rt.elements().iter().any(|e| e.role == "img"
+                && e.label.as_deref() == Some(expected)
+                && e.rect[1] >= frame[1]
+                && e.rect[1] < frame[1] + frame[3]),
+            "missing {expected}"
+        );
+    }
+}
+
+#[test]
+fn panel_boxes_headings_and_state_inks() {
+    let k = super::theme::kit(false);
+    let stalled = edited(QUIET, |v| {
+        v["stalled"] = json!({"since": NOW, "step": "build"})
+    });
+    for (body, word, ink) in [
+        (QUIET, "Running", k.c.success.fg),
+        (PAUSED, "Paused", k.c.warning.fg),
+        (stalled.as_str(), "Stalled", k.c.danger.fg),
+    ] {
+        let (_, rt) = panel(body, WIDE);
+        let state = element(&rt, "panel-word").unwrap();
+        assert_eq!(state.text.as_deref(), Some(word));
+        assert_eq!(state.text_color, Some(ink));
+        for key in ["panel-fuel", "panel-machines"] {
+            let box_ = element(&rt, key).unwrap();
+            assert_eq!(box_.radius, 10.0);
+            assert_eq!(box_.border_color, Some(k.c.border_muted));
+        }
+    }
+    let (_, rt) = panel(&fuel(), WIDE);
+    let info = |s: &str| {
+        rt.elements()
+            .into_iter()
+            .find(|e| e.text.as_deref() == Some(s) && e.path.contains("panel-body"))
+            .unwrap()
+    };
+    let size = |s| info(s).rect[3];
+    assert!(size("System") > size("Fuel") && size("Fuel") > size("Claude"));
+    assert_eq!(size("Machines"), size("Fuel"));
+    for (key, title) in [("panel-fuel", "Fuel"), ("panel-machines", "Machines")] {
+        let frame = rect(&rt, key);
+        assert!((info(title).rect[0] - frame[0] - 12.0).abs() < 1.0);
+    }
+    let (_, trouble) = panel(TROUBLE, WIDE);
+    let title = trouble
+        .elements()
+        .into_iter()
+        .find(|e| e.text.as_deref() == Some("Needs attention") && e.path.contains("panel-body"))
+        .unwrap();
+    assert_eq!(title.rect[3], size("Fuel"));
+    let no_content = edited(QUIET, |v| {
+        v["quota"] = json!([]);
+        v["hosts"] = json!([]);
+    });
+    let (_, rt) = panel(&no_content, WIDE);
+    for key in ["panel-fuel", "panel-machines"] {
+        assert!(element(&rt, key).unwrap().border_color.is_some());
+    }
+}
+
+#[test]
+fn panel_fuel_figures_use_runway_and_critical_threshold() {
+    let k = super::theme::kit(false);
+    for (left, outcome, expected) in [
+        (50, "lasts", k.c.success.fg),
+        (11, "out", k.c.warning.fg),
+        (10, "out", k.c.danger.fg),
+        (0, "out", k.c.danger.fg),
+        (0, "lasts", k.c.danger.fg),
+        (0, "unknown", k.c.text_base),
+    ] {
+        let body = edited(QUIET, |v| {
+            v["quota"] = json!([{"name":"a", "service":"A", "limit":"Weekly", "left":left, "reset":"", "resets_at": NOW + DAY, "rate_per_day":1.0,
+            "at_reset": if outcome == "lasts" { Some(1) } else { None }, "runs_out_at": if outcome == "out" { Some(NOW + HOUR) } else { None }}])
+        });
+        let (_, rt) = panel(&body, WIDE);
+        let words = format!("{left}% left");
+        let figure = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.text.as_deref() == Some(&words))
+            .unwrap();
+        assert_eq!(figure.text_color, Some(expected), "{left} {outcome}");
+    }
 }
 
 #[test]
@@ -478,13 +606,13 @@ fn an_answer_to_an_earlier_opening_is_dropped() {
     settle(&mut rt);
     press(&mut rt, Key::Escape);
     open(&mut rt, "side-glance");
-    assert!(says(&rt, "running"));
+    assert!(says(&rt, "Running"));
     let ran = read(&mut rt, |st| st.ran);
     fake.release_next_read();
     // The held answer has been taken in, so what is drawn next is what it left.
     until(&mut rt, move |st| st.ran > ran);
     settle(&mut rt);
-    assert!(says(&rt, "running") && !says(&rt, "paused"));
+    assert!(says(&rt, "Running") && !says(&rt, "Paused"));
 }
 
 #[test]
@@ -512,7 +640,14 @@ fn the_panel_is_drawn_on_the_phone_and_the_mac_light_and_dark() {
                 let (_, mut rt) = panel(&body, size);
                 rt.set_system_dark(dark);
                 settle(&mut rt);
-                compare(&mut rt, &format!("system-panel-{name}-{on}-{shade}"));
+                // The dimmed background samples differently on macOS behind this popover.
+                let drawing =
+                    if size == MAC && name == "running" && dark && cfg!(target_os = "macos") {
+                        "system-panel-running-mac-dark-macos".to_owned()
+                    } else {
+                        format!("system-panel-{name}-{on}-{shade}")
+                    };
+                compare(&mut rt, &drawing);
             }
         }
         let fake = console(SYSTEM);

@@ -7,7 +7,8 @@
 # The folder holds `yard`, `yardd`, `briefs/*.md`, `deploy/...` and, unless
 # `claude` is installed already, `tools/claude`. `base` makes the packages, accounts, folders, programs,
 # config files, services, the worker's and chief's tokens, the update helper,
-# the chief's sudoers rule and the spare file. `status` is not built yet.
+# the chief's sudoers rule and the spare file. `status [--json]` checks progress;
+# `login yard-lane claude` and `login yard-chief claude` start login.
 #
 # It can be run again: each step looks before it acts. A right thing is left,
 # one with another owner or mode stops the program, which names it. A file in
@@ -332,6 +333,67 @@ helper_is_installed() {
   "$R/usr/local/sbin/yard-update" --check >/dev/null 2>&1
 }
 
+# The tool runs in the lane's account with its own home, never root's.
+lane_claude() {
+  if [ -x "$R/usr/local/bin/claude" ]; then
+    tool=$R/usr/local/bin/claude
+  else
+    tool=$R/usr/bin/claude
+  fi
+  if [ -n "$R" ]; then
+    (cd / && runuser -u yard-lane -- env HOME="$R/var/lib/yard-lane" "$tool" "$@")
+  else
+    (cd / && runuser -u yard-lane -- env -i HOME=/var/lib/yard-lane \
+      PATH=/usr/local/bin:/usr/bin:/bin USER=yard-lane LOGNAME=yard-lane \
+      TERM="${TERM:-dumb}" "$tool" "$@")
+  fi
+}
+
+setup_status() {
+  format=${1:-text}
+  yard_state=ask
+  login_state=ask
+  if [ "$(id -u)" = 0 ]; then
+    if worker_connected && as_yard config check >/dev/null 2>&1; then
+      yard_state='done'
+    fi
+    if lane_claude auth status >/dev/null 2>&1; then
+      login_state='done'
+    fi
+  else
+    # Check what the caller can read without assuming it can change accounts.
+    if [ -r "$R/etc/yard/yard.toml" ] && [ -x "$R/usr/local/bin/yard" ]; then
+      yard_output=$(YARD_CONFIG="$R/etc/yard/yard.toml" "$R/usr/local/bin/yard" status 2>&1) || {
+        case $yard_output in
+          *'Permission denied'*|*'permission denied'*) yard_state=inaccessible ;;
+        esac
+      }
+      if [ "$yard_state" != inaccessible ] &&
+        printf '%s\n' "$yard_output" | grep '^host home: connected;' >/dev/null; then
+        # shellcheck disable=SC2015 # An assignment always succeeds.
+        config_output=$(YARD_CONFIG="$R/etc/yard/yard.toml" "$R/usr/local/bin/yard" config check 2>&1) &&
+          yard_state='done' || {
+            case $config_output in
+              *'Permission denied'*|*'permission denied'*) yard_state=inaccessible ;;
+            esac
+          }
+      fi
+    else
+      yard_state=inaccessible
+    fi
+    login_state=inaccessible
+  fi
+  if [ "$format" = --json ]; then
+    printf '{"steps":[{"number":1,"name":"Yard runs","status":"%s"},{"number":2,"name":"The lanes\u0027 login: Claude Code","status":"%s"}' "$yard_state" "$login_state"
+    printf ',{"number":3,"name":"Models and review","status":"not built"},{"number":4,"name":"Spending","status":"not built"},{"number":5,"name":"Console and phone","status":"not built"},{"number":6,"name":"Backups","status":"not built"},{"number":7,"name":"Connect GitHub","status":"not built"},{"number":8,"name":"The first repo","status":"not built"},{"number":9,"name":"Start","status":"not built"}]}\n'
+  else
+    printf '[%s] 1 Yard runs\n[%s] 2 The lanes\047 login: Claude Code\n' "$yard_state" "$login_state"
+    printf '%s\n' '[not built] 3 Models and review' '[not built] 4 Spending' \
+      '[not built] 5 Console and phone' '[not built] 6 Backups' \
+      '[not built] 7 Connect GitHub' '[not built] 8 The first repo' '[not built] 9 Start'
+  fi
+}
+
 # Refusals, all before the first change.
 
 case ${1:-} in
@@ -341,18 +403,31 @@ case ${1:-} in
     [ "$(id -u)" = 0 ] || die "run it as root (sudo)"
     chief_token replace
     exit ;;
+  status)
+    [ $# = 1 ] || { [ $# = 2 ] && [ "$2" = --json ]; } || die 'usage: yard-setup status [--json]'
+    setup_status "${2:-text}"
+    exit 0 ;;
   login)
-    [ "$#" = 3 ] && [ "$2" = yard-chief ] && [ "$3" = claude ] || die "usage: yard-setup login yard-chief claude"
-    [ "$(id -u)" = 0 ] || die "run it as root (sudo)"
-    [ "${SUDO_USER:-}" != yard-chief ] && [ -t 0 ] || die "login needs the person's terminal"
-    login_path=/usr/local/bin:/usr/bin:/bin
-    [ -z "$R" ] || login_path=$PATH
-    runuser -u yard-chief -- env -i HOME="$R/var/lib/yard-chief" PATH="$login_path" TERM="${TERM:-xterm-256color}" claude auth login || die "Claude Code login failed"
-    runuser -u yard-chief -- env -i HOME="$R/var/lib/yard-chief" PATH="$login_path" TERM="${TERM:-xterm-256color}" claude auth status >/dev/null || die "Claude Code is not logged in"
+    [ $# = 3 ] || die 'usage: yard-setup login yard-lane|yard-chief claude'
+    case $2 in yard-lane|yard-chief) ;; *) die "unsupported account $2" ;; esac
+    [ "$3" = claude ] || die "unsupported tool $3"
+    if [ "$2" = yard-chief ]; then
+      [ "$(id -u)" = 0 ] || die "run it as root (sudo)"
+      [ "${SUDO_USER:-}" != yard-chief ] && [ -t 0 ] || die "login needs the person's terminal"
+      login_path=/usr/local/bin:/usr/bin:/bin
+      [ -z "$R" ] || login_path=$PATH
+      runuser -u yard-chief -- env -i HOME="$R/var/lib/yard-chief" PATH="$login_path" TERM="${TERM:-xterm-256color}" claude auth login || die "Claude Code login failed"
+      runuser -u yard-chief -- env -i HOME="$R/var/lib/yard-chief" PATH="$login_path" TERM="${TERM:-xterm-256color}" claude auth status >/dev/null || die "Claude Code is not logged in"
+    else
+      [ -t 0 ] || die 'login requires a terminal on standard input'
+      [ "${SUDO_USER:-}" != yard-chief ] || die 'yard-chief cannot start login'
+      [ "$(id -u)" = 0 ] || die 'run login as root (sudo)'
+      lane_claude auth login || die 'Claude Code login failed'
+      lane_claude auth status >/dev/null 2>&1 || die 'Claude Code did not confirm login'
+    fi
     echo 'Logged in.'
-    exit ;;
-  status) die "$1 is not built yet" ;;
-  "") die "usage: yard-setup base <folder>" ;;
+    exit 0 ;;
+  "") die "usage: yard-setup base <folder> | status [--json] | login yard-lane|yard-chief claude | token chief" ;;
   *) die "there is no subcommand $1" ;;
 esac
 [ $# = 2 ] || die "usage: yard-setup base <folder>"
