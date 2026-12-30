@@ -37,6 +37,7 @@ use crate::worker::runner::peer_ids;
 use std::sync::Arc;
 
 mod policy;
+mod resume;
 use policy::policy_files;
 
 const PORT: &str = "job_runner";
@@ -643,43 +644,7 @@ impl JobRunner for RoleRouter {
         spec: &JobSpec,
         prompt: &str,
     ) -> Result<JobHandle, PortError> {
-        match self.at(key)? {
-            Place::Home(home) => home.resume(key, from, spec, prompt),
-            Place::Role(role) => {
-                let session = match self.at(&from.0)? {
-                    Place::Home(home) => {
-                        if role.remote.is_some() {
-                            return Err(failed(
-                                "cannot resume a local session on a remote route".into(),
-                            ));
-                        }
-                        builtin::session(&home.state().join(&from.0))
-                    }
-                    Place::Role(previous) => {
-                        if let Some(remote) = &role.remote {
-                            let same = previous.remote.as_ref().is_some_and(|old| {
-                                let a = &old.route;
-                                let b = &remote.route;
-                                a.host == b.host
-                                    && a.role == b.role
-                                    && a.account == b.account
-                                    && a.runner == b.runner
-                                    && a.uid == b.uid
-                                    && a.mapping_revision == b.mapping_revision
-                                    && a.generation == b.generation
-                            });
-                            if !same {
-                                return Err(failed(
-                                    "cannot resume a role session on another route".into(),
-                                ));
-                            }
-                        }
-                        None
-                    }
-                };
-                role.resume_as(key, from, session, spec, prompt)
-            }
-        }
+        self.resume_on_route(key, from, spec, prompt)
     }
 
     fn find(&self, key: &str) -> Result<Option<JobHandle>, PortError> {

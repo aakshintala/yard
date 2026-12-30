@@ -138,8 +138,10 @@ remote route retain their existing direct socket/shared-account behaviour.
 - The worker requires its own host and the protected administrator mapping,
   checks the role runner's peer uid, and forwards only to that socket, never
   its lane runner. A worker-process route fence survives host-link reconnects
-  and refuses another route for a seen key; the runner below keeps that fence
-  across process restarts. Interleaved `ended` notifications are not lane completions.
+  and refuses another route for an accepted key. It binds only after a successful
+  account-runner response, so a refused stale route cannot poison the worker
+  after restart; the runner below keeps its fence across process restarts.
+  Interleaved `ended` notifications are not lane completions.
   Replies retain the outer call id. Calls close their account-runner connection
   when that worker link is lost or replaced; no automatic host fallback is permitted.
 - Before dispatching a routed call, the provisioned account runner checks its
@@ -151,9 +153,16 @@ remote route retain their existing direct socket/shared-account behaviour.
 - The service-side launch mark stores the remote route and policy digest before
   launch. Later lifecycle calls use that mark rather than changed defaults.
   A missing host link returns `HostDown`, never a local job or a delivery ack.
-  Remote sends return only the runner's explicit `sent`, `held` or `ended`
-  acknowledgement. Resume refuses a different host/account/mapping/generation
-  or a local-to-remote conversation transfer.
+  Resume requires the original host, role, account, runner, uid, mapping revision
+  and generation; both local-to-remote and remote-to-local transfers are refused.
+- Remote sends first validate the saved route with a routed `find`. The trusted
+  worker, not the role account runner, posts to the supervisor socket derived
+  from the protected mapping and checked key. The supervisor still accepts only
+  the service uid, never the role's own uid. Sends return only its explicit
+  `sent`, `held` or `ended` acknowledgement (a missing supervisor means `ended`).
+  The control RPC deadline does not limit this acknowledgement wait: turns and
+  tool calls may run longer. Losing/replacing the worker link or restarting
+  interrupts the wait without reporting delivery.
 - Separate reconnect inventory, CLI relay installation/reinstallation, durable
   message acknowledgements and activation reconciliation remain later slices.
   This transport alone does not enable remote starts or claim recovery/delivery

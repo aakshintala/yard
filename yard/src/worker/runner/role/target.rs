@@ -31,7 +31,6 @@ impl TargetAccount {
         let key = match message {
             Message::OpenRoleRelay { route, .. } => Some(&route.key),
             Message::RoleLaunch { key, .. }
-            | Message::Send { key, .. }
             | Message::Find { key, .. }
             | Message::Result { key, .. }
             | Message::Tokens { key, .. }

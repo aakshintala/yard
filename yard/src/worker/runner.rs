@@ -386,23 +386,6 @@ impl Runner {
                 order,
                 token,
             } => (id, self.launch(peer, &key, &order, token, arrived)),
-            Message::Send { id, key, text } => {
-                let socket = self.config.runner.with_extension("send").join(&key);
-                let answer = check_key(&key)
-                    .and_then(|()| {
-                        builtin::post(&socket, &text)
-                            .and_then(builtin::Posted::answer)
-                            .map_err(|e| failed(e.to_string()))
-                    })
-                    .map(|sent| {
-                        Answer::Value(serde_json::json!(match sent {
-                            harness::Sent::Sent => "sent",
-                            harness::Sent::Held => "held",
-                            harness::Sent::Ended => "ended",
-                        }))
-                    });
-                (id, answer)
-            }
             Message::Find { id, key } => (id, self.find(&key)),
             Message::ToolsOf { id, key } => (id, self.tools_of(&key)),
             Message::Result { id, key } => (id, self.result(&key)),

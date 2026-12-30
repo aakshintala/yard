@@ -149,6 +149,111 @@ fn remote_calls_keep_the_saved_route_and_launch_only_once() {
     );
 }
 
+#[test]
+fn remote_resume_stays_on_the_original_route() {
+    use crate::ports::job_runner::remote::{Connection, Workers};
+    use crate::ports::job_runner::role::RemoteRole;
+    use crate::worker::protocol::RelayRoute;
+    let hosts = Hosts::new("remote-resume");
+    let mut jobs = hosts.router();
+    let workers = Arc::new(Workers::default());
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let remote = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    remote.set_read_timeout(Some(wait::bound())).unwrap();
+    let (writer, _) = listener.accept().unwrap();
+    let connection = Arc::new(Connection::new("remote", writer));
+    workers.insert(connection.clone());
+    jobs.workers = Some(workers);
+    let route = RelayRoute {
+        role: "surveyor".into(),
+        activation: 1,
+        key: SESSION.into(),
+        host: "remote".into(),
+        generation: 1,
+        uid: own_uid(),
+        account: "yard-role-surveyor".into(),
+        runner: "configured-role.sock".into(),
+        mapping_revision: "mapping-1".into(),
+    };
+    let saved = |route| RemoteRole {
+        route,
+        policy_digest: "a".repeat(64),
+    };
+    jobs.remote.insert(SESSION.into(), saved(route.clone()));
+    let responses = connection.clone();
+    let fake = std::thread::spawn(move || {
+        let mut reader = BufReader::new(remote);
+        for _ in 0..4 {
+            let Message::RoleCall { id, route, call } = read(&mut reader).unwrap().unwrap() else {
+                panic!("not a role call")
+            };
+            match *call {
+                Message::Find { .. } => responses.receive(Message::Reply {
+                    id,
+                    ok: serde_json::Value::Null,
+                }),
+                Message::RoleLaunch { key, order, .. } => {
+                    if key != SESSION {
+                        assert_eq!(order.resume.as_deref(), Some(SESSION));
+                        assert_eq!(order.prompt.as_deref(), Some("continue"));
+                        assert_eq!(route.activation, 2);
+                    }
+                    responses.receive(Message::Started {
+                        id,
+                        handle: key.clone(),
+                        key,
+                        tools: None,
+                        nonce: None,
+                        head: None,
+                    });
+                }
+                other => panic!("unexpected call {other:?}"),
+            }
+        }
+    });
+    let session = spec(JobKind::Activation, hosts.charter());
+    let from = jobs.start(SESSION, &session).unwrap();
+    // Restarted routing must use the launch mark, even with no configured source.
+    jobs.remote.remove(SESSION);
+    let next = "t-0-activation-1000-2";
+    let refused = |jobs: &RoleRouter, key: &str, from: &JobHandle| {
+        let error = jobs.resume(key, from, &session, "continue").unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("cannot resume a role session on another route"),
+            "{error}"
+        );
+    };
+    refused(&jobs, next, &from); // remote -> local account
+    refused(&jobs, OTHER, &from); // remote -> service home
+    let mut same = route.clone();
+    same.key = next.into();
+    same.activation = 2;
+    for field in 0..7 {
+        let mut changed = same.clone();
+        match field {
+            0 => changed.host = "other".into(),
+            1 => changed.role = "other".into(),
+            2 => changed.account = "other".into(),
+            3 => changed.runner = "other.sock".into(),
+            4 => changed.uid += 1,
+            5 => changed.mapping_revision = "mapping-2".into(),
+            _ => changed.generation += 1,
+        }
+        jobs.remote.insert(next.into(), saved(changed));
+        refused(&jobs, next, &from);
+    }
+    jobs.remote.insert(next.into(), saved(same));
+    refused(&jobs, next, &JobHandle(OTHER.into())); // home -> remote
+    refused(&jobs, next, &JobHandle("t-0-activation-1000-4".into())); // account -> remote
+    assert_eq!(
+        jobs.resume(next, &from, &session, "continue").unwrap(),
+        JobHandle(next.into())
+    );
+    fake.join().unwrap();
+}
+
 const SESSION: &str = "t-0-activation-1000-1";
 const HELPER: &str = "t-0-helper-1000-2";
 /// A job of a role with no account.

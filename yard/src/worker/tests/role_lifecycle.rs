@@ -59,9 +59,20 @@ fn saved_route_survives_runner_restart_and_refuses_redirected_or_unscoped_calls(
             matches!(call(&config, saved.clone(), find()), Message::Reply { id: 42, ok } if ok.is_null())
         );
     }
-    assert!(matches!(call(&config, saved.clone(), Message::Send {
-        id: 0, key: saved.key.clone(), text: "hello".into()
-    }), Message::Reply { id: 42, ok } if ok == serde_json::json!("ended")));
+    // The account uid must never be allowed to send. The trusted worker
+    // validates with Find and posts on the supervisor socket itself.
+    assert!(matches!(
+        call(
+            &config,
+            saved.clone(),
+            Message::Send {
+                id: 0,
+                key: saved.key.clone(),
+                text: "hello".into()
+            }
+        ),
+        Message::Error { id: 42, .. }
+    ));
     runner.stop();
     let runner = Serving::start(&config);
     assert!(

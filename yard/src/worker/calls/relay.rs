@@ -23,6 +23,14 @@ pub(crate) struct Pending {
     routes: Mutex<HashMap<String, RelayRoute>>,
 }
 impl Pending {
+    pub(crate) fn check_role_route(&self, route: &RelayRoute) -> Result<(), String> {
+        let routes = self.routes.lock().unwrap_or_else(PoisonError::into_inner);
+        if routes.get(&route.key).is_some_and(|saved| saved != route) {
+            return Err("worker job key belongs to another saved role route".into());
+        }
+        Ok(())
+    }
+
     pub(crate) fn bind_role_route(&self, route: &RelayRoute) -> Result<(), String> {
         let mut routes = self.routes.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(saved) = routes.get(&route.key) {

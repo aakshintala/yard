@@ -35,7 +35,11 @@ route and policy digest; worker mapping/peer checks and durable runner route
 bindings refuse redirection, including stale generations. The existing supervisor
 keeps launches idempotent by key. Local direct sockets and shared-account roles
 remain unchanged. Focused fake-link and runner tests cover routing, retry,
-restart and refusals. The activation service still supplies no remote routes:
+restart and refusals, including same-route resume and both directions of refused
+local/remote conversation transfer. Worker route fences bind only after runner
+acceptance. Remote sends validate at the runner but post as the trusted worker
+uid; supervisor acknowledgement waits have no turn-length deadline and close
+on link loss. The activation service still supplies no remote routes:
 remote placement remains disabled. Reconnect inventory, relay installation,
 message acknowledgement/reconciliation and per-host holds remain later slices
 of ticket 4; tickets 5–7 remain unbuilt. No target placement is enabled. The chief's outside-yard repair session
