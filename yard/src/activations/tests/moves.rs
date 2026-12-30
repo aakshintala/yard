@@ -5,7 +5,7 @@
 use super::*;
 use crate::activations::moves::drive;
 use crate::ports::job_runner::{JobRunner, fake::FakeJobRunner};
-use crate::store::{MoveAnswer, MoveAsk, Subject};
+use crate::store::{Helper, MoveAnswer, MoveAsk, Subject};
 use crate::values::authority::Actor;
 
 /// The machine `yardd` runs on now.
@@ -59,6 +59,75 @@ fn thread_text(h: &Harness, root: i64) -> String {
     bodies.join("\n")
 }
 
+/// A slot helper of the running session.
+fn slot_helper(h: &Harness) -> Helper {
+    let ready = |_: TicketId| -> Result<(std::path::PathBuf, Box<dyn JobRunner>), String> {
+        // Its handle must not be one `h.jobs` gave another job, so that a
+        // test can hold it alone: `h.jobs` answers for it too, so it is
+        // padded to have a job of that handle.
+        let runner = FakeJobRunner::new();
+        for n in 0..9 {
+            runner
+                .start(&format!("earlier-{n}"), &h.jobs.started()[0])
+                .unwrap();
+        }
+        Ok(("/tmp/checkout".into(), Box::new(runner)))
+    };
+    let place = SlotPlace {
+        outputs: None,
+        repo: "example/widgets".to_string(),
+        host: "box".to_string(),
+        ready: &ready,
+    };
+    let spec = h.jobs.started()[0].clone();
+    for n in h.jobs.started().len()..10 {
+        h.jobs.start(&format!("same-handle-{n}"), &spec).unwrap();
+    }
+    run_slot_helper(&h.store, &h.config, &place, "model-a", "Walk.", false).unwrap()
+}
+
+#[test]
+fn a_person_s_stop_or_restart_of_a_moving_session_ends_its_slot_helper() {
+    for restart in [false, true] {
+        let (h, root, id) = placed();
+        let h = Harness {
+            store: h.store.with_activation(id, ROLE),
+            ..h
+        };
+        let slot = slot_helper(&h);
+        let h = on_new_box(h);
+        moved(&h, root, false);
+        if restart {
+            h.store.restart_role_activations(ROLE).unwrap();
+        } else {
+            h.store.stop_activation(id).unwrap();
+        }
+        h.tick();
+        assert_eq!(h.row(id).state, ActivationState::Ended);
+        assert!(h.jobs.stopped().contains(&slot.key), "restart: {restart}");
+        let token = &h.store.tokens_of(&format!("helper:{}", slot.key)).unwrap()[0];
+        assert!(h.store.usable_token_identity(token.id).unwrap().is_none());
+    }
+}
+
+#[test]
+fn a_default_chosen_by_command_stands_until_the_config_s_own_changes() {
+    let mut h = on_new_box(harness(""));
+    let configured = |h: &mut Harness, host: &str| {
+        let mut routing = h.config.park_routing();
+        routing.role_host = HERE.to_string();
+        routing
+            .role_hosts
+            .insert(ROLE.to_string(), host.to_string());
+        h.store.set_routing(routing).unwrap();
+        h.store.role_default_host(ROLE).unwrap()
+    };
+    assert_eq!(configured(&mut h, "config-box"), "config-box");
+    h.store.set_role_host(&Actor::Owner, ROLE, HERE).unwrap();
+    assert_eq!(configured(&mut h, "config-box"), HERE);
+    assert_eq!(configured(&mut h, "other-box"), "other-box");
+}
+
 #[test]
 fn an_unconfirmed_request_says_what_it_does_and_changes_nothing() {
     let (h, root, id) = placed();
@@ -89,7 +158,15 @@ fn a_move_is_stop_pending_until_the_stop_is_confirmed_then_starts_afresh() {
     assert!(again.contains("stop pending"), "{again}");
     assert!(!thread_text(&h, root).contains("moved from"));
 
+    // The stop is accepted and the session still runs.
+    assert_eq!(h.tick(), Vec::<i64>::new());
+    assert!(h.jobs.stopped().contains(&h.row(id).job_key()));
+    assert_eq!(h.row(id).state, ActivationState::Running);
+    assert_eq!(h.store.pending_role_moves().unwrap().len(), 1);
+
+    h.jobs.hold(false);
     let mut started = h.tick();
+    h.jobs.hold(true);
     started.extend(h.tick());
     let [next] = started.try_into().unwrap();
     assert_eq!(h.row(id).state, ActivationState::Ended);
@@ -150,16 +227,7 @@ fn a_move_waits_for_a_plain_helper_to_end_and_leaves_a_slot_helper_running() {
         &h.store, &h.config, &h.jobs, "model-a", "Test it.", None, false,
     )
     .unwrap();
-    let ready = |_: TicketId| -> Result<(std::path::PathBuf, Box<dyn JobRunner>), String> {
-        Ok(("/tmp/checkout".into(), Box::new(FakeJobRunner::new())))
-    };
-    let place = SlotPlace {
-        outputs: None,
-        repo: "example/widgets".to_string(),
-        host: "box".to_string(),
-        ready: &ready,
-    };
-    let slot = run_slot_helper(&h.store, &h.config, &place, "model-a", "Walk.", false).unwrap();
+    let slot = slot_helper(&h);
 
     let h = on_new_box(h);
     moved(&h, root, false);

@@ -226,6 +226,21 @@ fn end_if_over(
     if matches!(exit, Exit::Stopped | Exit::Timeout | Exit::Compacted) || handle.is_none() {
         jobs.stop(&key).map_err(|error| error.to_string())?;
     }
+    // A move waits for a confirmed end: an accepted stop is not one.
+    if let Some(handle) = &handle
+        && store
+            .stopped_by_move(row.id)
+            .map_err(|error| error.to_string())?
+        && jobs
+            .wait_for(handle, Duration::ZERO)
+            .map_err(|error| error.to_string())?
+            .is_none()
+    {
+        return Err(format!(
+            "session job of A-{} is not confirmed ended",
+            row.id
+        ));
+    }
     let (ended, seen) = match (ended, &handle) {
         (Some(ended), _) => ended,
         (None, Some(handle)) => read(jobs, handle)?,
