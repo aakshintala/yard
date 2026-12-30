@@ -572,27 +572,7 @@ pub(crate) mod tests {
     use crate::store::PostKind;
     use crate::store::testing::{store, ticket};
 
-    pub(crate) const REPO: &str = "example/widgets";
-
-    pub(crate) fn decision(ticket: Option<TicketId>, body: &str) -> NewPost {
-        NewPost {
-            sender: "surveyor".to_string(),
-            addressee: Some("flywheel".to_string()),
-            kind: PostKind::Decision,
-            ticket,
-            reply_to: None,
-            body: body.to_string(),
-        }
-    }
-
-    pub(crate) fn repo_reach(doc: &str) -> NewReach {
-        NewReach {
-            reach: Some(ReachKind::Repo),
-            doc: Some(doc.to_string()),
-            repos: vec![REPO.to_string(), "example/other".to_string()],
-            ..NewReach::default()
-        }
-    }
+    pub(crate) use crate::store::testing::{REPO, decision, repo_reach};
 
     fn tickets(store: &Store) -> usize {
         store.list_tickets().unwrap().len()

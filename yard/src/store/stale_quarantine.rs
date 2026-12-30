@@ -90,7 +90,7 @@ mod tests {
 
     fn store() -> Store {
         Store::in_memory(std::sync::Arc::new(
-            crate::ports::clock::fake::FakeClock::new(Timestamp(1)),
+            crate::values::clock::fake::FakeClock::new(Timestamp(1)),
         ))
         .unwrap()
     }

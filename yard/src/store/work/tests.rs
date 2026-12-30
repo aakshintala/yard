@@ -6,11 +6,11 @@ use std::sync::{Arc, Barrier};
 use rusqlite::Connection;
 
 use super::Taken;
-use crate::ports::clock::fake::FakeClock;
 use crate::store::Store;
+use crate::store::testing::TempDir;
 use crate::store::testing::count_operation;
-use crate::testing::TempDir;
-use crate::types::Timestamp;
+use crate::values::clock::fake::FakeClock;
+use crate::values::ids::Timestamp;
 
 fn open(path: &Path) -> Store {
     Store::bare(

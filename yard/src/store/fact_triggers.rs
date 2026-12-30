@@ -505,9 +505,9 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::ports::job_runner::{JobKind, JobState};
     use crate::store::testing::{new_ticket, store, ticket};
     use crate::store::{Post, PostFilter, PostKind};
+    use crate::values::runner::{JobKind, JobState};
 
     const CAP: u32 = 30;
 

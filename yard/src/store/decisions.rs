@@ -1126,7 +1126,7 @@ mod tests {
     /// other, with or without a ruling (parks.md section 3a).
     #[test]
     fn a_recheck_answers_only_a_job_failed_park_at_the_check_step() {
-        use crate::conductor::{ParkReport, Step};
+        use crate::values::step::{ParkReport, Step};
         let (store, _) = store();
         let id = ticket(&store, "one", &[]).id;
         let park = |reason, step| {
@@ -1191,8 +1191,8 @@ mod tests {
 
     #[test]
     fn host_fit_after_failed_check_can_be_rechecked() {
-        use crate::conductor::{ParkReport, Step};
-        use crate::types::{CommitSha, JobId};
+        use crate::values::ids::{CommitSha, JobId};
+        use crate::values::step::{ParkReport, Step};
         let (store, _) = store();
         let id = ticket(&store, "one", &[]).id;
         let commit = CommitSha("c1".to_string());
@@ -1228,8 +1228,8 @@ mod tests {
     /// A host-fit park can be rechecked only for a current failed check.
     #[test]
     fn host_fit_recheck_requires_a_failed_check_on_the_head() {
-        use crate::conductor::{ParkReport, Step};
-        use crate::types::{CommitSha, JobId};
+        use crate::values::ids::{CommitSha, JobId};
+        use crate::values::step::{ParkReport, Step};
         let (store, _) = store();
         let id = ticket(&store, "one", &[]).id;
         let append = |event: Event| {
@@ -1365,7 +1365,7 @@ mod tests {
         let id = ticket(&store, "one", &[]).id;
         let seen = format!(
             "round 5 {} 4: no unpark admits another round",
-            crate::conductor::rounds::PAST_MAX_ROUND
+            crate::values::rounds::PAST_MAX_ROUND
         );
         let park =
             serde_json::json!({"step": "fix", "reason": "round_limit", "seen": seen, "logs": []});
@@ -1391,7 +1391,7 @@ mod tests {
     /// (parks.md, "Lift a brake"): the refusal reads the limit now in force.
     #[test]
     fn raising_max_round_releases_a_park_past_the_old_one() {
-        use crate::conductor::pipeline_load::{PipelineSetting, load, tests::DEFAULT};
+        use crate::values::pipeline_load::{PipelineSetting, fixtures::DEFAULT, load};
         let (mut store, _) = store();
         let id = ticket(&store, "one", &[]).id;
         let repo = store.ticket(id).unwrap().repo;
@@ -1406,7 +1406,7 @@ mod tests {
         };
         let seen = format!(
             "round 5 {} 4: no unpark admits another round",
-            crate::conductor::rounds::PAST_MAX_ROUND
+            crate::values::rounds::PAST_MAX_ROUND
         );
         let park =
             serde_json::json!({"step": "fix", "reason": "round_limit", "seen": seen, "logs": []});
@@ -1426,11 +1426,11 @@ mod tests {
     fn spec_gap_park(
         filer: Option<&str>,
         asked: bool,
-    ) -> (Store, TicketId, Vec<crate::types::FindingId>) {
-        use crate::ports::job_runner::JobKind;
+    ) -> (Store, TicketId, Vec<crate::values::ids::FindingId>) {
         use crate::store::testing::new_ticket;
         use crate::store::{Cause, Held, ParkRouting, ReviewKind};
-        use crate::types::{CommitSha, JobId};
+        use crate::values::ids::{CommitSha, JobId};
+        use crate::values::runner::JobKind;
 
         let (store, _) = store();
         let routing = ParkRouting {
@@ -1636,9 +1636,9 @@ mod tests {
     fn held_park(
         bodies: [&str; 2],
         reason: &str,
-    ) -> (Store, TicketId, Vec<crate::types::FindingId>) {
+    ) -> (Store, TicketId, Vec<crate::values::ids::FindingId>) {
         use crate::store::Cause;
-        use crate::types::{CommitSha, JobId};
+        use crate::values::ids::{CommitSha, JobId};
 
         let (store, id, findings) = spec_gap_park(Some("flywheel"), true);
         for (finding, body) in findings.iter().zip(bodies) {
@@ -1671,7 +1671,7 @@ mod tests {
         (store, id, findings)
     }
 
-    fn open_ids(store: &Store, id: TicketId) -> Vec<crate::types::FindingId> {
+    fn open_ids(store: &Store, id: TicketId) -> Vec<crate::values::ids::FindingId> {
         store
             .open_findings(id)
             .unwrap()
@@ -1720,8 +1720,8 @@ mod tests {
             warning: None,
             node: None,
             reading: None,
-            job: crate::types::JobId(10),
-            commit: crate::types::CommitSha("c1".to_string()),
+            job: crate::values::ids::JobId(10),
+            commit: crate::values::ids::CommitSha("c1".to_string()),
             open: findings.clone(),
             surveyor: vec![findings[0]],
             causes: findings
@@ -1768,8 +1768,8 @@ mod tests {
             warning: None,
             node: None,
             reading: None,
-            job: crate::types::JobId(10),
-            commit: crate::types::CommitSha("c1".to_string()),
+            job: crate::values::ids::JobId(10),
+            commit: crate::values::ids::CommitSha("c1".to_string()),
             open: findings.clone(),
             surveyor: findings.clone(),
             causes: findings

@@ -450,10 +450,10 @@ fn a_budget_given_while_activations_are_off_forgets_the_history_for_good() {
 
 #[test]
 fn a_failed_forgetting_is_an_error_not_a_budget_that_forgot() {
-    let dir = crate::testing::TempDir::new("forget", "routing");
+    let dir = crate::store::testing::TempDir::new("forget", "routing");
     let path = dir.join("yard.db");
     let _ = std::fs::remove_file(&path);
-    let clock = std::sync::Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+    let clock = std::sync::Arc::new(crate::values::clock::fake::FakeClock::new(Timestamp(1_000)));
     let store = Store::open(&path, clock.clone())
         .unwrap()
         .with_routing(routing());

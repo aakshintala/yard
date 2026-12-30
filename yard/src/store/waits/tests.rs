@@ -8,7 +8,7 @@ fn secs(n: u64) -> Duration {
 }
 
 /// A store whose first run of `yardd` has ticked.
-fn running() -> (Store, std::sync::Arc<crate::ports::clock::fake::FakeClock>) {
+fn running() -> (Store, std::sync::Arc<crate::values::clock::fake::FakeClock>) {
     let (store, clock) = store();
     store.start_yardd_run().unwrap();
     store.yardd_ticked().unwrap();
@@ -409,7 +409,7 @@ fn a_run_records_its_version_and_the_deploy_is_the_first_run_of_it() {
     let run = store.yardd_run_now().unwrap().unwrap();
     assert_eq!(
         run.version.as_deref(),
-        Some(crate::worker::protocol::VERSION)
+        Some(crate::values::constants::VERSION)
     );
     assert_eq!(run.started_at, store.now());
     assert!(run.deployed_at <= run.started_at && run.deployed_at >= old);

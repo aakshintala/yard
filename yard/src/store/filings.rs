@@ -1061,7 +1061,7 @@ mod tests {
         store
             .append_event(fixed, "close.requested", &json!({"reason": "fixed"}))
             .unwrap();
-        let expected = Some((fixed, crate::types::CommitSha("fix".to_string())));
+        let expected = Some((fixed, crate::values::ids::CommitSha("fix".to_string())));
         assert_eq!(store.merged_fix(&repo, "a").unwrap(), expected);
         store.close_ticket(fixed).unwrap();
         assert_eq!(store.merged_fix(&repo, "a").unwrap(), expected);
@@ -1071,7 +1071,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             store.merged_fix(&repo, "a").unwrap(),
-            Some((fixed, crate::types::CommitSha("new-fix".to_string())))
+            Some((fixed, crate::values::ids::CommitSha("new-fix".to_string())))
         );
         store
             .append_event(fixed, "close.requested", &json!({"reason": "quiet"}))
@@ -1287,7 +1287,7 @@ mod tests {
     /// Notes `a` as failed on `on`, excepted from reopening.
     fn except(store: &Store, on: TicketId) {
         let failed = ["a".to_string()];
-        let commit = crate::types::CommitSha("c9".to_string());
+        let commit = crate::values::ids::CommitSha("c9".to_string());
         let opened = store
             .reopen_failed_flakes_with_lacks(on, &failed, &commit, &[], &failed)
             .unwrap();
@@ -1795,10 +1795,10 @@ mod tests {
         use std::sync::atomic::{AtomicBool, Ordering};
         use std::sync::{Arc, mpsc};
 
-        use crate::ports::clock::SystemClock;
+        use crate::values::clock::SystemClock;
 
         static WAITING: AtomicBool = AtomicBool::new(false);
-        let path = crate::testing::temp_path("filings-race.db");
+        let path = crate::store::testing::temp_path("filings-race.db");
         let _ = std::fs::remove_file(&path);
         let earlier = Store::open(&path, Arc::new(SystemClock)).unwrap();
         let one = ticket(&earlier, "one", &[]).id;

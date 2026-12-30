@@ -102,7 +102,7 @@ mod tests {
     #[test]
     fn the_since_time_is_kept_until_cleared() {
         let store = Store::in_memory(std::sync::Arc::new(
-            crate::ports::clock::fake::FakeClock::new(Timestamp(1)),
+            crate::values::clock::fake::FakeClock::new(Timestamp(1)),
         ))
         .unwrap();
         assert_eq!(

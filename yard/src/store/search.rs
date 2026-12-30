@@ -944,10 +944,10 @@ mod tests {
     use std::sync::Arc;
 
     use super::*;
-    use crate::ports::clock::fake::FakeClock;
     use crate::store::journal_tests::{running, writing};
     use crate::store::testing::{store, ticket};
     use crate::store::{NewPost, PostKind};
+    use crate::values::clock::fake::FakeClock;
 
     /// Removes a store's files when dropped.
     struct Files(PathBuf);
@@ -963,7 +963,7 @@ mod tests {
     /// A store in a file of its own, which a query's read-only connection
     /// can open; its files are removed when the guard drops.
     fn on_disk(name: &str) -> (Store, Files) {
-        let path = crate::testing::temp_path(&format!("search-{name}.db"));
+        let path = crate::store::testing::temp_path(&format!("search-{name}.db"));
         let files = Files(path.clone());
         drop(Files(path.clone()));
         let store = Store::open(&path, Arc::new(FakeClock::new(Timestamp(1_000)))).unwrap();
@@ -993,7 +993,7 @@ mod tests {
 
     /// A ticket with two decisions on it: one plain, one recorder-only.
     /// Returns the ticket's id.
-    fn ticket_with_two_decisions(store: &Store) -> crate::types::TicketId {
+    fn ticket_with_two_decisions(store: &Store) -> crate::values::ids::TicketId {
         let t = ticket(store, "a", &[]);
         let plain = crate::store::OwnerSaid {
             ticket: Some(t.id),
@@ -1874,7 +1874,7 @@ mod tests {
     /// query`; a job that succeeded has none.
     #[test]
     fn a_query_counts_failed_jobs_by_reason() {
-        use crate::ports::job_runner::{JobKind, JobState, Usage};
+        use crate::values::runner::{JobKind, JobState, Usage};
         let (store, _files) = on_disk("reasons");
         let id = ticket(&store, "work", &[]).id;
         let run = store.start_run(id, "test-host").unwrap();

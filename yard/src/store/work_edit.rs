@@ -176,9 +176,9 @@ mod tests {
     use std::sync::{Arc, mpsc};
 
     use super::*;
-    use crate::ports::clock::fake::FakeClock;
     use crate::store::NewWork;
-    use crate::types::Timestamp;
+    use crate::values::clock::fake::FakeClock;
+    use crate::values::ids::Timestamp;
 
     fn new(slug: &str, name: &str) -> NewWork {
         NewWork {
@@ -224,7 +224,7 @@ mod tests {
         test: &str,
         second: impl FnOnce(&Store) -> Result<(), StoreError> + Send + 'static,
     ) {
-        let dir = crate::testing::TempDir::new("work-edit", test);
+        let dir = crate::store::testing::TempDir::new("work-edit", test);
         let path = dir.join("yard.db");
         let clock = Arc::new(FakeClock::new(Timestamp(1_000)));
         let store = Store::open(&path, clock.clone()).unwrap();

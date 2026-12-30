@@ -7,9 +7,9 @@ use std::sync::Arc;
 use rusqlite::params;
 
 use super::*;
-use crate::ports::clock::fake::FakeClock;
 use crate::store::testing::{new_ticket, routing};
-use crate::types::TicketId;
+use crate::values::clock::fake::FakeClock;
+use crate::values::ids::TicketId;
 
 const HOUR: i64 = 60 * 60 * 1000;
 /// 2026-12-22 12:00 UTC.

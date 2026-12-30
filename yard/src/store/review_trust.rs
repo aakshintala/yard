@@ -711,7 +711,7 @@ mod tests {
         }
     }
 
-    use crate::ports::job_runner::{JobKind, JobState};
+    use crate::values::runner::{JobKind, JobState};
 
     /// A ticket with trust on and one `kind` job ordered from the review
     /// worker on `head`: the store, the job, its nonce and the repo.

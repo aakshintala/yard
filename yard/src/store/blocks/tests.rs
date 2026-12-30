@@ -192,9 +192,9 @@ fn a_reopened_ticket_opens_its_edges_again() {
 
 #[test]
 fn a_prune_committed_between_the_reads_of_a_report_changes_nothing_in_it() {
-    let dir = crate::testing::TempDir::new("blocks", "snapshot");
+    let dir = crate::store::testing::TempDir::new("blocks", "snapshot");
     let path = dir.join("yard.db");
-    let clock = std::sync::Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+    let clock = std::sync::Arc::new(crate::values::clock::fake::FakeClock::new(Timestamp(1_000)));
     let store = Store::open(&path, clock.clone()).unwrap();
     let other = Store::open(&path, clock.clone()).unwrap();
     let old = ticket(&store, "old", &[]).id;
