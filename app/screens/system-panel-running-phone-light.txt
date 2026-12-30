@@ -6,10 +6,10 @@ home-glance "" 278 2 44 44 bg=#a0a0a0 ink=#202020 label="System at a glance"
 home-settings "" 330 2 44 44 bg=#c0c0c0 ink=#202020 label="Settings"
 - "Channels" 0 54 390 32 bg=#e0e0e0 ink=#a0a0a0
 working-coordinator "" 30 356 11 11 bg=#e0e0e0 ink=#e0e0e0
-idle-surveyor "" 30 394 11 11 bg=#e0e0e0 ink=#606060
+idle-surveyor "" 30 394 11 11 bg=#e0e0e0 ink=#e0e0e0
 working-flywheel "" 30 432 11 11 bg=#e0e0e0 ink=#e0e0e0
 stuck-switchyard "" 30 470 11 11 bg=#e0e0e0 ink=#e0e0e0
-home-tickets "" 0 556 390 36 bg=#e0e0e0 ink=#e0e0e0 label="Tickets"
+home-tickets "" 0 556 390 36 bg=#e0e0e0 ink=#202020 label="Tickets"
 home-system "" 0 592 390 36 bg=#e0e0e0 ink=#e0e0e0 label="System"
 home-new "" 322 718 52 52 bg=#e0e0e0 ink=#e0e0e0 label="New thread"
 home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#e0e0e0
@@ -19,47 +19,47 @@ bar-recent-icon "" 139 791 22 22 bg=#e0e0e0 ink=#e0e0e0
 bar-recent-count "" 161 785 16 16 bg=#e0e0e0 ink=#e0e0e0
 bar-tickets "" 195 786 90 44 bg=#e0e0e0 ink=#e0e0e0 label="Tickets"
 bar-search "" 285 786 90 44 bg=#e0e0e0 ink=#e0e0e0 label="Search"
-glance-panel "" 16 96 358 417 bg=#e0e0e0 ink=#202020 label="System"
-- "System" 32 96 50 21 bg=#e0e0e0 ink=#202020
-panel-word "running" 90 96 47 20 bg=#e0e0e0 ink=#606060
-panel-fuel "" 32 133 326 244 bg=#e0e0e0 ink=#202020
-- "Fuel" 32 133 326 12 bg=#e0e0e0 ink=#606060
-- "Claude" 32 151 326 20 bg=#e0e0e0 ink=#202020
-- "Claude Weekly, 90 percent left, resets in 6 days, 1.5% a day" 44 177 314 32 bg=#e0e0e0 ink=#202020 label="Claude Weekly, 90 percent left, resets in 6 days, 1.5% a day"
-- "Weekly" 44 177 45 20 bg=#e0e0e0 ink=#202020
-- "90% left" 265 177 53 20 bg=#e0e0e0 ink=#202020
-- "6d" 342 177 16 20 bg=#e0e0e0 ink=#606060
-- "1.5% a day" 44 197 56 12 bg=#e0e0e0 ink=#606060
-- "Claude Session, 40 percent left, resets in 3 hours" 44 215 314 20 bg=#e0e0e0 ink=#202020 label="Claude Session, 40 percent left, resets in 3 hours"
-- "Session" 44 215 48 20 bg=#e0e0e0 ink=#202020
-- "40% left" 265 215 53 20 bg=#e0e0e0 ink=#202020
-- "3h" 342 215 16 20 bg=#e0e0e0 ink=#606060
-- "Codex" 32 241 326 20 bg=#e0e0e0 ink=#202020
-- "Codex Weekly, 20 percent left, resets in 5 days, 10% a day, runs out Fri afternoon" 44 267 314 32 bg=#e0e0e0 ink=#202020 label="Codex Weekly, 20 percent left, resets in 5 days, 10% a day, runs out Fri afternoon"
-- "Weekly" 44 267 45 20 bg=#e0e0e0 ink=#202020
-- "20% left" 265 267 53 20 bg=#e0e0e0 ink=#806000
-- "5d" 342 267 16 20 bg=#e0e0e0 ink=#606060
-- "10% a day" 44 287 54 12 bg=#e0e0e0 ink=#606060
-- ", runs out Fri afternoon" 98 287 119 12 bg=#e0e0e0 ink=#806000
-- "Codex Session, 7 percent left, resets in 40 minutes" 44 305 314 20 bg=#e0e0e0 ink=#202020 label="Codex Session, 7 percent left, resets in 40 minutes"
-- "Session" 44 305 48 20 bg=#e0e0e0 ink=#202020
-- "7% left" 274 305 44 20 bg=#e0e0e0 ink=#202020
-- "40m" 330 305 28 20 bg=#e0e0e0 ink=#606060
-- "Muse" 32 331 326 20 bg=#e0e0e0 ink=#202020
-- "Muse Monthly, 88 percent left" 44 357 314 20 bg=#e0e0e0 ink=#202020 label="Muse Monthly, 88 percent left"
-- "Monthly" 44 357 50 20 bg=#e0e0e0 ink=#202020
-- "88% left" 265 357 53 20 bg=#e0e0e0 ink=#202020
-panel-machines "" 32 393 326 64 bg=#e0e0e0 ink=#202020
-- "Machines" 32 393 51 12 bg=#e0e0e0 ink=#606060
-- "lanes" 278 393 28 12 bg=#e0e0e0 ink=#606060
-- "builds" 327 393 31 12 bg=#e0e0e0 ink=#606060
-- "box, 2 lanes in use, limit 4, 1 build in use, limit 2" 32 411 326 20 bg=#e0e0e0 ink=#202020 label="box, 2 lanes in use, limit 4, 1 build in use, limit 2"
-- "box" 32 411 23 20 bg=#e0e0e0 ink=#202020
-- "2/4" 285 411 21 20 bg=#e0e0e0 ink=#202020
-- "1/2" 340 411 18 20 bg=#e0e0e0 ink=#202020
-- "mac, lanes off, builds off" 32 437 326 20 bg=#e0e0e0 ink=#202020 label="mac, lanes off, builds off"
-- "mac" 32 437 26 20 bg=#e0e0e0 ink=#202020
-- "Off" 290 441 16 12 bg=#e0e0e0 ink=#808080
-- "Off" 342 441 16 12 bg=#e0e0e0 ink=#808080
-panel-full "" 32 473 115 24 bg=#e0e0e0 ink=#202020 label="Open full page"
-- "Open full page" 44 475 91 20 bg=#e0e0e0 ink=#202020
+glance-panel "" 16 96 358 486 bg=#e0e0e0 ink=#202020 label="System"
+- "System" 32 96 65 24 bg=#e0e0e0 ink=#202020
+panel-word "Running" 105 98 50 20 bg=#e0e0e0 ink=#008020
+panel-fuel "" 32 136 326 277 bg=#e0e0e0 ink=#202020
+- "Fuel" 44 148 302 21 bg=#e0e0e0 ink=#202020
+- "Claude" 44 175 302 20 bg=#e0e0e0 ink=#202020
+- "Claude Weekly, 90 percent left, resets in 6 days, 1.5% a day" 56 201 290 32 bg=#e0e0e0 ink=#202020 label="Claude Weekly, 90 percent left, resets in 6 days, 1.5% a day"
+- "Weekly" 56 201 45 20 bg=#e0e0e0 ink=#202020
+- "90% left" 253 201 53 20 bg=#e0e0e0 ink=#202020
+- "6d" 330 201 16 20 bg=#e0e0e0 ink=#606060
+- "1.5% a day" 56 221 56 12 bg=#e0e0e0 ink=#606060
+- "Claude Session, 40 percent left, resets in 3 hours" 56 239 290 20 bg=#e0e0e0 ink=#202020 label="Claude Session, 40 percent left, resets in 3 hours"
+- "Session" 56 239 48 20 bg=#e0e0e0 ink=#202020
+- "40% left" 253 239 53 20 bg=#e0e0e0 ink=#202020
+- "3h" 330 239 16 20 bg=#e0e0e0 ink=#606060
+- "Codex" 44 265 302 20 bg=#e0e0e0 ink=#202020
+- "Codex Weekly, 20 percent left, resets in 5 days, 10% a day, runs out Fri afternoon" 56 291 290 32 bg=#e0e0e0 ink=#202020 label="Codex Weekly, 20 percent left, resets in 5 days, 10% a day, runs out Fri afternoon"
+- "Weekly" 56 291 45 20 bg=#e0e0e0 ink=#202020
+- "20% left" 253 291 53 20 bg=#e0e0e0 ink=#806000
+- "5d" 330 291 16 20 bg=#e0e0e0 ink=#606060
+- "10% a day" 56 311 54 12 bg=#e0e0e0 ink=#606060
+- ", runs out Fri afternoon" 110 311 119 12 bg=#e0e0e0 ink=#806000
+- "Codex Session, 7 percent left, resets in 40 minutes" 56 329 290 20 bg=#e0e0e0 ink=#202020 label="Codex Session, 7 percent left, resets in 40 minutes"
+- "Session" 56 329 48 20 bg=#e0e0e0 ink=#202020
+- "7% left" 262 329 44 20 bg=#e0e0e0 ink=#202020
+- "40m" 318 329 28 20 bg=#e0e0e0 ink=#606060
+- "Muse" 44 355 302 20 bg=#e0e0e0 ink=#202020
+- "Muse Monthly, 88 percent left" 56 381 290 20 bg=#e0e0e0 ink=#202020 label="Muse Monthly, 88 percent left"
+- "Monthly" 56 381 50 20 bg=#e0e0e0 ink=#202020
+- "88% left" 253 381 53 20 bg=#e0e0e0 ink=#202020
+panel-machines "" 32 429 326 97 bg=#e0e0e0 ink=#202020
+- "Machines" 44 441 65 21 bg=#e0e0e0 ink=#202020
+- "Lanes" 263 445 31 12 bg=#e0e0e0 ink=#606060
+- "Builds" 314 445 32 12 bg=#e0e0e0 ink=#606060
+- "box, 2 lanes in use, limit 4, 1 build in use, limit 2" 44 468 302 20 bg=#e0e0e0 ink=#202020 label="box, 2 lanes in use, limit 4, 1 build in use, limit 2"
+- "box" 44 468 23 20 bg=#e0e0e0 ink=#202020
+- "2/4" 273 468 21 20 bg=#e0e0e0 ink=#202020
+- "1/2" 328 468 18 20 bg=#e0e0e0 ink=#202020
+- "mac, lanes off, builds off" 44 494 302 20 bg=#e0e0e0 ink=#202020 label="mac, lanes off, builds off"
+- "mac" 44 494 26 20 bg=#e0e0e0 ink=#202020
+- "Off" 278 498 16 12 bg=#e0e0e0 ink=#808080
+- "Off" 330 498 16 12 bg=#e0e0e0 ink=#808080
+panel-full "" 32 542 115 24 bg=#e0e0e0 ink=#202020 label="Open full page"
+- "Open full page" 44 544 91 20 bg=#e0e0e0 ink=#202020

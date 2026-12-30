@@ -30,7 +30,7 @@ system-panel "" 0 177 390 543 bg=#e0e0e0 ink=#202020 label="Fuel"
 - "Claude" 16 226 358 12 bg=#e0e0e0 ink=#606060
 - "Weekly" 28 250 46 20 bg=#e0e0e0 ink=#202020
 - "resets Mon 09:00" 84 254 92 12 bg=#e0e0e0 ink=#606060
-- "58% left" 28 286 44 12 bg=#e0e0e0 ink=#202020
+- "58% left" 28 286 44 12 bg=#e0e0e0 ink=#008020
 - "9% a day" 82 286 49 12 bg=#e0e0e0 ink=#606060
 - "lasts, 18% to spare" 141 286 98 12 bg=#e0e0e0 ink=#606060
 - "Codex" 16 310 358 12 bg=#e0e0e0 ink=#606060
@@ -48,17 +48,17 @@ system-panel "" 0 177 390 543 bg=#e0e0e0 ink=#202020 label="Fuel"
 - "OpenCode Go" 16 504 358 12 bg=#e0e0e0 ink=#606060
 - "Session" 28 528 49 20 bg=#e0e0e0 ink=#202020
 - "resets in 3 h" 87 532 64 12 bg=#e0e0e0 ink=#606060
-- "74% left" 28 564 43 12 bg=#e0e0e0 ink=#202020
+- "74% left" 28 564 43 12 bg=#e0e0e0 ink=#008020
 - "20% a day" 81 564 56 12 bg=#e0e0e0 ink=#606060
 - "lasts, 72% to spare" 147 564 99 12 bg=#e0e0e0 ink=#606060
 - "Weekly" 28 588 46 20 bg=#e0e0e0 ink=#202020
 - "resets Mon 09:00" 84 592 92 12 bg=#e0e0e0 ink=#606060
-- "61% left" 28 624 42 12 bg=#e0e0e0 ink=#202020
+- "61% left" 28 624 42 12 bg=#e0e0e0 ink=#008020
 - "5% a day" 80 624 49 12 bg=#e0e0e0 ink=#606060
 - "lasts, 38% to spare" 138 624 100 12 bg=#e0e0e0 ink=#606060
 - "Monthly" 28 648 51 20 bg=#e0e0e0 ink=#202020
 - "resets Dec 14" 89 652 70 12 bg=#e0e0e0 ink=#606060
-- "83% left" 28 684 44 12 bg=#e0e0e0 ink=#202020
+- "83% left" 28 684 44 12 bg=#e0e0e0 ink=#008020
 - "2% a day" 82 684 49 12 bg=#e0e0e0 ink=#606060
 - "lasts, 59% to spare" 141 684 100 12 bg=#e0e0e0 ink=#606060
 home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#806000

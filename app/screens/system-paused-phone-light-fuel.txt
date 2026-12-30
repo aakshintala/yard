@@ -30,13 +30,13 @@ system-panel "" 0 219 390 229 bg=#e0e0e0 ink=#202020 label="Fuel"
 - "Claude" 16 268 358 12 bg=#e0e0e0 ink=#606060
 - "Weekly" 28 292 46 20 bg=#e0e0e0 ink=#202020
 - "resets Mon 09:00" 84 296 92 12 bg=#e0e0e0 ink=#606060
-- "58% left" 28 328 44 12 bg=#e0e0e0 ink=#202020
+- "58% left" 28 328 44 12 bg=#e0e0e0 ink=#008020
 - "9% a day" 82 328 49 12 bg=#e0e0e0 ink=#606060
 - "lasts, 18% to spare" 141 328 98 12 bg=#e0e0e0 ink=#606060
 - "Codex" 16 352 358 12 bg=#e0e0e0 ink=#606060
 - "Weekly" 28 376 46 20 bg=#e0e0e0 ink=#202020
 - "resets Fri 00:00" 84 380 82 12 bg=#e0e0e0 ink=#606060
-- "44% left" 28 412 44 12 bg=#e0e0e0 ink=#202020
+- "44% left" 28 412 44 12 bg=#e0e0e0 ink=#008020
 - "6% a day" 82 412 49 12 bg=#e0e0e0 ink=#606060
 - "lasts, 32% to spare" 141 412 100 12 bg=#e0e0e0 ink=#606060
 home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#806000

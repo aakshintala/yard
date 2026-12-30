@@ -6,7 +6,7 @@
 use rune::{Cx, El, ScrollSpec, Tx, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, Kit, Placement, Popover, Sheet, SheetDetent, SheetState};
 
-use super::system_fuel::{Runway, rate_words, runway};
+use super::system_fuel::{Runway, figure_ink, rate_words, runway};
 use super::system_page::{
     self, DAY, Mark, Opens, attention, attention_row, counted, day_part, mark,
 };
@@ -190,8 +190,8 @@ fn until(ms: i64) -> Option<(i64, &'static str, &'static str)> {
 
 fn heading(words: impl rune::IntoTextStr, k: &Kit) -> El {
     text(words)
-        .font(k.ty.small_medium)
-        .color(k.c.text_muted)
+        .font(k.ty.body_medium)
+        .color(k.c.text_base)
         .wrap()
         .role("heading")
 }
@@ -216,10 +216,7 @@ fn limit(n: usize, q: &Quota, now: i64, k: &Kit) -> El {
     if let Some(out) = &out {
         said += &format!(", {out}");
     }
-    let ink = match out {
-        Some(_) => k.c.warning.fg,
-        None => k.c.text_base,
-    };
+    let ink = figure_ink(&runway(q, now), q.left, k);
     let figures = row()
         .grow(1.0)
         .justify_end()
@@ -277,6 +274,10 @@ fn fuel(quota: &[Quota], now: i64, k: &Kit) -> El {
     let mut out = col()
         .key("panel-fuel")
         .w_full()
+        .border(1.0, k.c.border_muted)
+        .radius(10.0)
+        .px(12.0)
+        .py(12.0)
         .gap(6.0)
         .child(heading("Fuel", k));
     if quota.is_empty() {
@@ -328,11 +329,13 @@ fn column(k: &Kit) -> El {
 }
 
 fn machine(n: usize, h: &Host, k: &Kit) -> El {
+    let watch = !h.past.is_empty() || h.serves_none.is_some();
     let (said, state) = if h.connected {
         (
             format!(
-                "{}, {}, {}",
-                h.name,
+                "{}{}, {}, {}",
+                h.shown(),
+                if watch { ", needs watching" } else { "" },
                 used_said(h.lanes_busy, h.lanes, "lane"),
                 used_said(h.builds_busy, h.builds, "build")
             ),
@@ -343,7 +346,7 @@ fn machine(n: usize, h: &Host, k: &Kit) -> El {
         )
     } else {
         (
-            format!("{}, not connected", h.name),
+            format!("{}, not connected", h.shown()),
             row()
                 .gap(5.0)
                 .center_y()
@@ -364,10 +367,15 @@ fn machine(n: usize, h: &Host, k: &Kit) -> El {
                 .gap(8.0)
                 .a11y_hidden()
                 .child(
-                    text(h.name.clone())
+                    text(h.shown().to_owned())
                         .font(k.ty.ui)
                         .color(k.c.text_base)
                         .wrap(),
+                )
+                .children(
+                    h.connected.then(|| {
+                        mark(if watch { Mark::Watch } else { Mark::Good }, k).shrink_by(0.0)
+                    }),
                 )
                 .child(row().grow(1.0).justify_end().child(state)),
         )
@@ -388,7 +396,14 @@ fn machines(hosts: &[Host], k: &Kit) -> El {
         .center_y()
         .gap(8.0)
         .child(heading("Machines", k));
-    let out = col().key("panel-machines").w_full().gap(6.0);
+    let out = col()
+        .key("panel-machines")
+        .w_full()
+        .border(1.0, k.c.border_muted)
+        .radius(10.0)
+        .px(12.0)
+        .py(12.0)
+        .gap(6.0);
     if hosts.is_empty() {
         return out.child(head).child(quiet("No machines.", k));
     }
@@ -398,8 +413,8 @@ fn machines(hosts: &[Host], k: &Kit) -> El {
                 .grow(1.0)
                 .justify_end()
                 .gap(8.0)
-                .child(named("lanes"))
-                .child(named("builds")),
+                .child(named("Lanes"))
+                .child(named("Builds")),
         ),
     )
     .children(hosts.iter().enumerate().map(|(n, h)| machine(n, h, k)))
@@ -450,17 +465,17 @@ fn needs(sys: &client::System, now: i64, k: &Kit) -> Option<El> {
 fn body(read: &Read, now: i64, k: &Kit) -> El {
     let mut head = row().w_full().flex_wrap().center_y().gap(8.0).child(
         text("System")
-            .font(k.ty.body_medium)
+            .font(super::theme::page_heading(k))
             .color(k.c.text_base)
             .role("heading"),
     );
     if let Read::Ready(sys) = read {
-        head = head.child(
-            text(system_page::word(sys, false))
-                .font(k.ty.ui)
-                .color(k.c.text_muted)
-                .key("panel-word"),
-        );
+        let (word, ink) = match system_page::word(sys, false) {
+            "paused" => ("Paused", k.c.warning.fg),
+            "stalled" => ("Stalled", k.c.danger.fg),
+            _ => ("Running", k.c.success.fg),
+        };
+        head = head.child(text(word).font(k.ty.ui).color(ink).key("panel-word"));
     }
     let out = col().key("panel-body").w_full().gap(16.0).child(head);
     let out = match read {

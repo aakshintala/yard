@@ -376,7 +376,7 @@ fn a_fuel_bar_fills_from_empty_to_full_in_the_colour_of_its_outcome() {
         // In the order of `rates`.
         let outcomes = [k.c.success.fg, k.c.warning.fg, k.c.text_faint];
         for (rate, colour) in rates.into_iter().zip(outcomes) {
-            for left in [0, 1, 48, 100] {
+            for left in [0, 1, 10, 11, 48, 100] {
                 let body = edited(SYSTEM, |v| {
                     v["quota"][0]["left"] = left.into();
                     v["quota"][0]["rate_per_day"] = rate.into();
@@ -395,6 +395,19 @@ fn a_fuel_bar_fills_from_empty_to_full_in_the_colour_of_its_outcome() {
                 rt.frame(1.0 / 60.0);
                 tab(&mut rt, "fuel");
                 scrolled(&mut rt, &format!("fuel-{name}"));
+                let expected_figure = if rate.is_none() {
+                    k.c.text_base
+                } else if left == 0 || (rate == Some(1000.0) && left <= 10) {
+                    k.c.danger.fg
+                } else {
+                    colour
+                };
+                let figure = rt
+                    .elements()
+                    .into_iter()
+                    .find(|e| e.text.as_deref() == Some(&format!("{left}% left")))
+                    .unwrap();
+                assert_eq!(figure.text_color, Some(expected_figure), "{left} {rate:?}");
                 let whole = rect(&rt, &track)[2];
                 if left == 0 {
                     // With nothing left a rate above zero still runs out: no fill either way.
@@ -407,7 +420,12 @@ fn a_fuel_bar_fills_from_empty_to_full_in_the_colour_of_its_outcome() {
                     (share - left as f32 / 100.0).abs() < 0.005 && filled >= 2.0,
                     "{size:?} {rate:?}: {left}% fills {filled} of {whole}"
                 );
-                if left == 48 {
+                if [1, 10, 11, 48].contains(&left) {
+                    let colour = if rate == Some(1000.0) && left <= 10 {
+                        k.c.danger.fg
+                    } else {
+                        colour
+                    };
                     let (w, _, rgba) = rt
                         .capture_subtree_pixels(&fill)
                         .expect("the fill renders")

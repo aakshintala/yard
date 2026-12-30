@@ -50,14 +50,25 @@ pub(super) fn early_words(early: i64) -> String {
     }
 }
 
+/// The figure's ink; unknown projections are neutral even at zero.
+pub(super) fn figure_ink(r: &Runway, left: u32, k: &Kit) -> rune::Color {
+    match r {
+        Runway::Unknown => k.c.text_base,
+        _ if left == 0 => k.c.danger.fg,
+        Runway::RunsOut { .. } if left <= 10 => k.c.danger.fg,
+        Runway::RunsOut { .. } => k.c.warning.fg,
+        Runway::Lasts { .. } => k.c.success.fg,
+    }
+}
+
 /// The runway, `w` wide: the percent left over the empty track, in the good colour where it lasts,
 /// the watch colour where it runs out and a neutral one where it cannot be told. The fill is
 /// keyed `key`.
 fn bar(r: &Runway, left: f32, w: f32, key: String, k: &Kit) -> El {
-    let colour = match r {
-        Runway::Lasts { .. } => k.c.success.fg,
-        Runway::RunsOut { .. } => k.c.warning.fg,
-        Runway::Unknown => k.c.text_faint,
+    let colour = if matches!(r, Runway::Unknown) {
+        k.c.text_faint
+    } else {
+        figure_ink(r, left as u32, k)
     };
     let mut track = row().w(w).h(8.0).radius(4.0).fill(k.c.border_muted);
     let left = left.clamp(0.0, 100.0);
@@ -122,13 +133,9 @@ pub(super) fn fuel(
                     .wrap(),
             );
         let mut foot = row().w_full().gap(10.0).center_y().flex_wrap().child(
-            text(format!("{}% left", q.left)).font(k.ty.small).color(
-                if matches!(r, Runway::RunsOut { .. }) {
-                    k.c.warning.fg
-                } else {
-                    k.c.text_base
-                },
-            ),
+            text(format!("{}% left", q.left))
+                .font(k.ty.small)
+                .color(figure_ink(&r, q.left, k)),
         );
         if let Some(rate) = q.rate {
             foot = foot.child(
