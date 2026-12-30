@@ -101,6 +101,8 @@ pub(crate) mod major;
 mod marks;
 mod merge_holds;
 mod migrate;
+use crate::ports::github::redact::KnownConfig;
+
 #[cfg(test)]
 use migrate::back_up_before_folding;
 pub(crate) use migrate::check_backup;

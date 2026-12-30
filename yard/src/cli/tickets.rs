@@ -4,6 +4,8 @@
 //!
 //! Edit it for: A change to what a ticket command does or prints.
 
+use crate::ports::github::redact::RedactorConfig;
+
 use super::*;
 
 mod external;
