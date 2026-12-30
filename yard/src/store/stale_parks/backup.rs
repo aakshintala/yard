@@ -13,7 +13,7 @@ use rusqlite::{OptionalExtension, params};
 use super::{OwnerWait, STALE_PARK_PREFIX};
 use crate::store::alerts::{AlertKind, Raise, RoleAlert};
 use crate::store::cards::{Card, duration_words};
-use crate::store::parks::{PARK_MOVED, stop_reason};
+use crate::store::parks::PARK_MOVED;
 use crate::store::posts::{OWNER, PostKind};
 use crate::store::{EventRow, Labels, Park, Post, Store, StoreError, TicketState};
 use crate::values::ids::TicketId;
@@ -347,14 +347,17 @@ impl Store {
     /// sequence and time: the first since its last release, across moves and
     /// changes of reason.
     fn parked_from(&self, ticket: TicketId) -> Result<Option<(i64, i64)>, StoreError> {
-        let events = self.events(ticket)?;
-        let released = events
-            .iter()
-            .rposition(|event| crate::values::constants::RELEASES.contains(&event.name.as_str()));
-        Ok(events[released.map_or(0, |at| at + 1)..]
-            .iter()
-            .find(|event| stop_reason(&event.name, &event.payload).is_some())
-            .map(|event| (event.seq, event.at.0)))
+        let released = self
+            .newest_named(ticket, &crate::values::constants::RELEASES, i64::MAX)?
+            .last()
+            .map_or(i64::MIN, |event| event.seq);
+        let stops = self.events_named_between(
+            ticket,
+            &crate::values::constants::STOPS,
+            released,
+            i64::MAX,
+        )?;
+        Ok(stops.first().map(|event| (event.seq, event.at.0)))
     }
 
     /// Why the open 24-hour card for `ticket`, sent at `sent` for the stretch
@@ -387,9 +390,9 @@ impl Store {
             return Ok(Some("The park ended."));
         }
         let moved = self
-            .events(ticket)?
+            .events_named(ticket, &[PARK_MOVED])?
             .iter()
-            .any(|event| event.name == PARK_MOVED && event.at.0 >= sent);
+            .any(|event| event.at.0 >= sent);
         Ok(if moved {
             Some("The park moved.")
         } else if self.is_held(ticket)? {

@@ -252,6 +252,14 @@ Document and test restore/downgrade before shipping the migration.
 - The dispatcher, the console's ticket, thread and phase readers, parks, round
   alerts and the conductor's drive read it. Section 1's other readers still
   load the history, and move in steps 4 and 5.
+- The open stop is kept apart (t-3081), in `ticket_stops`: its event, reason,
+  and the stop that began its run of that reason. Insert triggers on the events
+  keep it, so every append and rollback covers it, an unreadable ticket has it
+  too, direct commands read the same rows, and it has no version to raise.
+  `Store::kept_stop` reads it. The stopped-ticket list, `yard status prep`'s
+  waits, `--until`, park bundles, the imported and owner-stop checks and the
+  factory's parked lines use it, or a name-filtered read where they need a
+  record beside the stop.
 - To time a fill, from `yard/`, on a copy of a store file with `yardd` not
   using that copy. The test migrates and fills the copy, and prints the fill's
   time, the process's peak memory and the time of a check:
