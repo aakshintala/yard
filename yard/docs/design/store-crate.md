@@ -389,7 +389,11 @@ All test-only references listed below are now cleared: store-local fixtures
 use the lower definitions directly; 13 orchestration/parser scenarios moved
 to yard's `store_integration`. Rental tests use literal limits with unchanged
 fake defaults. Shared decision/reach fixtures live in `store::testing`, with
-compatibility exports from the old store test-helper path.
+compatibility exports from the old store test-helper path. Compiling `test-support`
+alone preserves production durability, process-wide dropped-event counts and
+uninstrumented connections: store unit tests or explicit store/scratch fixtures
+opt the test process into templates, synchronous OFF and work hooks; child
+binaries start opted out.
 
 Store support includes the dependency-free `src/testing/hermetic.rs` source
 directly; callers use `store::testing`, never yard's `testing`. Yard's own

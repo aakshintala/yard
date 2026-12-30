@@ -2,8 +2,10 @@
 //!
 //! Edit this file when changing these shared test helpers.
 
-#[path = "../testing/hermetic.rs"]
+#[path = "testing_hermetic.rs"]
 pub mod hermetic;
+#[path = "../testing/hermetic.rs"]
+pub mod hermetic_core;
 pub use hermetic::*;
 
 use std::sync::Arc;
@@ -289,6 +291,7 @@ pub fn copy_store(source: &Store) -> Store {
 }
 
 pub fn store() -> (Store, Arc<FakeClock>) {
+    super::test_runtime::enable();
     let clock = Arc::new(FakeClock::new(Timestamp(1_000)));
     let store = Store::in_memory(clock.clone())
         .unwrap()

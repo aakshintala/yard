@@ -180,6 +180,8 @@ mod severity;
 mod supersede;
 #[cfg(any(test, feature = "test-support"))]
 mod template;
+#[cfg(any(test, feature = "test-support"))]
+mod test_runtime;
 pub use session_log::{SessionEvent, SessionRun};
 pub use session_read::RunFilter;
 mod lane_sessions;
@@ -578,7 +580,9 @@ impl Store {
     /// is promised (deploy/INSTALL.md).
     pub fn open(path: &Path, clock: Arc<dyn Clock>) -> Result<Store, StoreError> {
         #[cfg(any(test, feature = "test-support"))]
-        template::seed(path, clock.now());
+        if test_runtime::enabled() {
+            template::seed(path, clock.now());
+        }
         if migrate::pending_at(path)? {
             return Err(StoreError::MigrationPending(path.to_path_buf()));
         }
@@ -610,7 +614,9 @@ impl Store {
         roles: Vec<String>,
     ) -> Result<Store, StoreError> {
         #[cfg(any(test, feature = "test-support"))]
-        template::seed(path, clock.now());
+        if test_runtime::enabled() {
+            template::seed(path, clock.now());
+        }
         let conn = Store::connect(path)?;
         if copy_name(&conn, MIGRATIONS, &baseline::squashes())?.is_none() {
             return Store::prepare_for(conn, clock, roles);
@@ -695,14 +701,18 @@ impl Store {
         wal::into_wal(&conn)?;
         // A test store never outlives an OS crash (template.rs).
         #[cfg(any(test, feature = "test-support"))]
-        conn.pragma_update(None, "synchronous", "OFF")?;
+        if test_runtime::enabled() {
+            conn.pragma_update(None, "synchronous", "OFF")?;
+        }
         Ok(conn)
     }
 
     /// A private database in memory, for tests.
     pub fn in_memory(clock: Arc<dyn Clock>) -> Result<Store, StoreError> {
         #[cfg(any(test, feature = "test-support"))]
-        if let Some(store) = template::in_memory(&clock) {
+        if test_runtime::enabled()
+            && let Some(store) = template::in_memory(&clock)
+        {
             return store;
         }
         Store::prepare(Connection::open_in_memory()?, clock)
@@ -732,7 +742,9 @@ impl Store {
         #[cfg(any(test, feature = "test-support"))]
         let mut conn = conn;
         #[cfg(any(test, feature = "test-support"))]
-        work::install(&mut conn);
+        if test_runtime::enabled() {
+            work::install(&mut conn);
+        }
         let instance = next_instance();
         let merge_waiters = claims::merge_waiters(&conn, instance);
         let store = Store {
