@@ -1785,6 +1785,10 @@ fn merge_churn_waits_for_a_running_local_check() {
             .append_event(id, "wait_ci.merged_main", &json!({"commit":commit}))
             .unwrap();
     }
+    watched
+        .store
+        .append_event(id, "build.done", &json!({"job": 1, "commit": "c4"}))
+        .unwrap();
     let host = watched.dispatcher.config.hosts.keys().next().unwrap();
     let run = watched.store.start_run(id, host).unwrap();
     let check = watched
@@ -1793,7 +1797,7 @@ fn merge_churn_waits_for_a_running_local_check() {
         .unwrap();
     watched
         .store
-        .set_job_commit(check.id, &crate::types::CommitSha("c3".into()))
+        .set_job_commit(check.id, &crate::types::CommitSha("c4".into()))
         .unwrap();
     watched
         .store
@@ -1801,6 +1805,62 @@ fn merge_churn_waits_for_a_running_local_check() {
         .unwrap();
     watched.tick_after(0);
     assert!(!watched.open().contains(&format!("churn:{id}")));
+}
+
+/// Merge history must not add a SQL query for each merge in the watch.
+#[test]
+fn merge_history_does_not_add_watch_selects() {
+    fn selects(count: usize) -> usize {
+        let (mut watched, _dir) = Watched::new("watch-merge-query-cost");
+        let id = ticket(&watched.store, "a", &[]).id;
+        watched
+            .store
+            .append_event(id, "wait_ci.done", &json!({"commit":"base"}))
+            .unwrap();
+        for n in 0..count {
+            watched
+                .store
+                .append_event(
+                    id,
+                    "wait_ci.merged_main",
+                    &json!({"commit":format!("c{n}")}),
+                )
+                .unwrap();
+        }
+        let work = crate::store::testing::count_operation(&mut watched.store);
+        watched.dispatcher.watch_now().unwrap();
+        work.taken().selects
+    }
+    assert_eq!(selects(3), selects(30));
+}
+
+/// An adopted head is not covered by an earlier head's running CI.
+#[test]
+fn adopted_head_invalidates_old_ci_sighting() {
+    let (mut watched, _dir) = Watched::new("watch-adopted-ci-churn");
+    let id = ticket(&watched.store, "a", &[]).id;
+    watched
+        .store
+        .append_event(id, "wait_ci.done", &json!({"commit":"base"}))
+        .unwrap();
+    for commit in ["c1", "c2", "c3"] {
+        watched
+            .store
+            .append_event(id, "wait_ci.merged_main", &json!({"commit":commit}))
+            .unwrap();
+    }
+    watched.store.see_checks(id, true).unwrap();
+    watched.fake.advance(Duration::from_secs(1));
+    watched
+        .store
+        .append_event(
+            id,
+            "head.adopted",
+            &json!({"from":"c3", "commit":"c4", "by":"owner", "note":"new head"}),
+        )
+        .unwrap();
+    watched.tick_after(0);
+    assert!(watched.open().contains(&format!("churn:{id}")));
 }
 
 /// Only merges made during red main are excluded, even after main recovers.

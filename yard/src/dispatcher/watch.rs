@@ -309,14 +309,34 @@ pub(super) fn merge_held(wait: Option<&OpenWait>) -> bool {
     })
 }
 
-/// The churn's detail when `events` churn: the last two parks share a
-/// reason, three green-main merges or repairs came since the last `wait_ci.done`
-/// while nothing runs, or a test failed on three successive heads.
+/// Events which record a new local or pushed head.
+fn head_event(event: &EventRow) -> bool {
+    matches!(
+        event.name.as_str(),
+        "build.main_refreshed"
+            | "build.done"
+            | "check.ceilings_raised"
+            | "check.fixed"
+            | "fix.done"
+            | "worktree.moved"
+            | "push.done"
+            | "push.rebuilt"
+            | "head.adopted"
+            | "merge.head_moved"
+            | "wait_ci.merged_main"
+            | "wait_ci.merged_main_before_rerun"
+            | "merge.repaired"
+    )
+}
+
+/// The churn detail and the last contributing event for acknowledgment.
+/// Repeated parks, green-main merges while nothing runs, or a test failing on
+/// three successive heads independently hold the condition.
 pub(super) fn churn(
     events: &[EventRow],
     moving: bool,
     red_at: impl Fn(&EventRow) -> bool,
-) -> Option<String> {
+) -> Option<(String, i64)> {
     // Only a park still standing: an unpark since it ends that episode, so
     // the condition clears and a later recurrence opens afresh.
     let parked = events
@@ -339,24 +359,23 @@ pub(super) fn churn(
         .iter()
         .rposition(|event| event.name == "wait_ci.done")
         .map_or(0, |at| at + 1);
-    let merges = events[green..]
+    let merges: Vec<_> = events[green..]
         .iter()
         .filter(|event| MERGES.contains(&event.name.as_str()) && !red_at(event))
-        .count();
+        .collect();
     // Collect each recorded head once, including heads with no known failure:
     // such a head breaks a streak instead of silently skipping it.
-    let mut heads: Vec<(String, BTreeSet<String>)> = Vec::new();
+    let mut heads: Vec<(String, BTreeMap<String, i64>)> = Vec::new();
     for event in &events[green..] {
-        let is_head = matches!(
-            event.name.as_str(),
-            "push.done"
-                | "wait_ci.merged_main"
-                | "wait_ci.merged_main_before_rerun"
-                | "merge.repaired"
-        );
+        let is_head = head_event(event);
         let is_failure = matches!(
             event.name.as_str(),
-            "wait_ci.failed" | "wait_ci.rerun" | "ci_fix.sent" | "ci_failed.seen"
+            "wait_ci.failed"
+                | "wait_ci.rerun"
+                | "ci_fix.sent"
+                | "ci_failed.seen"
+                | "ci.tests_failed"
+                | "check.failed"
         );
         if !(is_head || is_failure) {
             continue;
@@ -365,41 +384,58 @@ pub(super) fn churn(
             continue;
         };
         if heads.last().is_none_or(|(head, _)| head != commit) {
-            heads.push((commit.to_owned(), BTreeSet::new()));
+            heads.push((commit.to_owned(), BTreeMap::new()));
         }
         if is_failure && let Some((_, failures)) = heads.last_mut() {
             for key in ["tests", "new"] {
                 if let Some(tests) = event.payload[key].as_array() {
-                    failures.extend(
-                        tests
-                            .iter()
-                            .filter_map(|test| test.as_str())
-                            .filter(|test| !test.starts_with("job:"))
-                            .map(str::to_owned),
-                    );
+                    let jobs = event.payload["jobs"].as_array();
+                    for test in tests.iter().filter_map(|test| test.as_str()) {
+                        if !test.starts_with("job:")
+                            && !jobs.is_some_and(|jobs| {
+                                jobs.iter().any(|job| job.as_str() == Some(test))
+                            })
+                        {
+                            failures.insert(test.to_owned(), event.seq);
+                        }
+                    }
                 }
             }
         }
     }
-    let repeated_test = heads.windows(3).find_map(|tail| {
-        tail[0]
-            .1
-            .iter()
-            .find(|test| tail[1].1.contains(*test) && tail[2].1.contains(*test))
-    });
+    let repeated_test = heads
+        .windows(3)
+        .flat_map(|tail| {
+            tail[0].1.keys().filter_map(move |test| {
+                tail[1]
+                    .1
+                    .contains_key(test)
+                    .then_some((test, *tail[2].1.get(test)?))
+            })
+        })
+        .max_by_key(|(_, seq)| *seq);
     let mut lines = Vec::new();
+    let mut last = 0;
     if let Some(why) = repeated {
         lines.push(format!("its last two parks were both {why}."));
+        last = events
+            .iter()
+            .rev()
+            .find(|event| event.name == "parked")
+            .map_or(last, |event| event.seq);
     }
-    if merges >= CHURN_MERGES && !moving {
+    if merges.len() >= CHURN_MERGES && !moving {
         lines.push(format!(
-            "main was merged into it or a merge repaired {merges} times since its last green head."
+            "main was merged into it or a merge repaired {} times since its last green head.",
+            merges.len()
         ));
+        last = last.max(merges.last().map_or(0, |event| event.seq));
     }
-    if let Some(test) = repeated_test {
+    if let Some((test, seq)) = repeated_test {
         lines.push(format!("test {test} failed on three successive heads."));
+        last = last.max(seq);
     }
-    (!lines.is_empty()).then(|| lines.join(" "))
+    (!lines.is_empty()).then(|| (lines.join(" "), last))
 }
 
 /// The idle detail for a host with `free` lanes, free since `free_since`
@@ -717,47 +753,55 @@ impl Dispatcher {
         // alone proves no job runs, as a hand run, a run mark or a lapsed
         // claim leaves one.
         let running = running_jobs(&self.config, &self.shared);
+        let mut main_states: BTreeMap<String, Vec<(i64, bool)>> = BTreeMap::new();
+        for change in self.store.main_changes_since(Timestamp(0))? {
+            main_states
+                .entry(change.repo)
+                .or_default()
+                .push((change.at.0, change.red));
+        }
+        for states in main_states.values_mut() {
+            states.sort_by_key(|(at, _)| *at);
+        }
         let waits = self.store.open_waits()?;
         for (ticket, events) in tickets {
             let id = ticket.id;
             let sighting = self.store.check_sighting(id)?;
-            let latest_head = events.iter().rev().find(|event| {
-                matches!(
-                    event.name.as_str(),
-                    "push.done"
-                        | "wait_ci.merged_main"
-                        | "wait_ci.merged_main_before_rerun"
-                        | "merge.repaired"
-                )
-            });
+            let latest_head = events.iter().rev().find(|event| head_event(event));
+            let folded =
+                crate::conductor::Facts::fold(&crate::conductor::event_read::lenient(events));
+            let current_head = folded
+                .head
+                .as_ref()
+                .or(folded.pushed.as_ref())
+                .map(|head| head.0.as_str())
+                .or_else(|| latest_head.and_then(|head| head.payload["commit"].as_str()));
             let ci_running = sighting.is_some_and(|seen| {
                 seen.still_running && latest_head.is_none_or(|head| seen.running_at >= head.at)
             });
             let check_running = self.store.unfinished_jobs(id)?.iter().any(|job| {
                 job.kind == crate::ports::job_runner::JobKind::Check
                     && job.handle.is_some()
-                    && job.commit.as_ref().is_none_or(|commit| {
-                        latest_head
-                            .and_then(|head| head.payload["commit"].as_str())
-                            .is_none_or(|head| commit.0 == head)
-                    })
+                    && job
+                        .commit
+                        .as_ref()
+                        .is_none_or(|commit| current_head.is_none_or(|head| commit.0 == head))
             });
             let moving = running.contains(&id) || check_running || ci_running;
-            let mut red_merges = BTreeSet::new();
-            let green = events
+            let states = main_states.get(&ticket.repo);
+            let red_at = |event: &EventRow| {
+                states.is_some_and(|states| {
+                    let at = states.partition_point(|(at, _)| *at <= event.at.0);
+                    at > 0 && states[at - 1].1
+                })
+            };
+            let green_seq = events
                 .iter()
-                .rposition(|event| event.name == "wait_ci.done")
-                .map_or(0, |at| at + 1);
-            for event in events[green..]
-                .iter()
-                .filter(|event| MERGES.contains(&event.name.as_str()))
-            {
-                if self.store.main_red_at(&ticket.repo, event.at)? {
-                    red_merges.insert(event.seq);
-                }
-            }
-            if let Some(detail) = churn(events, moving, |event| red_merges.contains(&event.seq))
-                && !self.store.churn_acknowledged(id, events)?
+                .rev()
+                .find(|event| event.name == "wait_ci.done")
+                .map_or(0, |event| event.seq);
+            if let Some((detail, last)) = churn(events, moving, red_at)
+                && !self.store.churn_acknowledged_through(id, green_seq, last)?
             {
                 holds.insert(format!("churn:{id}"), detail);
             }
@@ -928,7 +972,7 @@ mod tests {
     use serde_json::json;
 
     fn churn(events: &[EventRow]) -> Option<String> {
-        super::churn(events, false, |_| false)
+        super::churn(events, false, |_| false).map(|(detail, _)| detail)
     }
 
     const MIN: i64 = 60_000;
@@ -953,6 +997,38 @@ mod tests {
 
     fn park(seq: i64, reason: &str) -> EventRow {
         event(seq, "parked", json!({"step": "build", "reason": reason}), 0)
+    }
+
+    #[test]
+    fn repeated_test_churn_uses_local_and_ci_failures_but_not_verdict_jobs() {
+        let events = vec![
+            event(
+                1,
+                "check.failed",
+                json!({"commit":"c1", "tests":["test_a"]}),
+                0,
+            ),
+            event(
+                2,
+                "ci.tests_failed",
+                json!({"commit":"c2", "tests":["test_a"]}),
+                0,
+            ),
+            event(
+                3,
+                "wait_ci.failed",
+                json!({"commit":"c3", "new":["test_a", "ci/build ended failure"], "jobs":["ci/build ended failure"]}),
+                0,
+            ),
+        ];
+        let (detail, last) = super::churn(&events, true, |_| false).unwrap();
+        assert!(detail.contains("test_a"));
+        assert_eq!(last, 3);
+        let job_only: Vec<_> = (1..=3).map(|seq| event(seq, "wait_ci.failed", json!({"commit":seq.to_string(), "new":["ci/build ended failure"], "jobs":["ci/build ended failure"]}), 0)).collect();
+        assert_eq!(super::churn(&job_only, true, |_| false), None);
+        let mut interrupted = events.clone();
+        interrupted.insert(2, event(4, "head.adopted", json!({"commit":"other"}), 0));
+        assert_eq!(super::churn(&interrupted, true, |_| false), None);
     }
 
     #[test]

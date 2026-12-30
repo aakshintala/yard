@@ -642,16 +642,6 @@ impl Store {
             .optional()?)
     }
 
-    /// Whether main was recorded red at `at`; before its first record it is green.
-    pub(crate) fn main_red_at(&self, repo: &str, at: Timestamp) -> Result<bool, StoreError> {
-        let state: Option<String> = self.conn.query_row(
-            "SELECT state FROM main_states WHERE repo = ?1 AND at <= ?2 ORDER BY at DESC, seq DESC LIMIT 1",
-            params![repo, at.0],
-            |row| row.get(0),
-        ).optional()?;
-        Ok(state.as_deref() == Some("red"))
-    }
-
     /// Every change of a main from `since` on, oldest first.
     pub(crate) fn main_changes_since(
         &self,
