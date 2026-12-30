@@ -261,19 +261,19 @@ pub fn mark_bar(ticket: &Ticket, host: &str, only_marked: bool, draining: bool) 
     match ticket.host_mark.as_deref() {
         Some(marked) if marked != host => Some(format!(
             "{id} is marked for host {marked}, not {host}",
-            marked = crate::config::shown_host(marked),
-            host = crate::config::shown_host(host)
+            marked = crate::values::host_names::shown_host(marked),
+            host = crate::values::host_names::shown_host(host)
         )),
         _ if !only_marked => None,
         None if draining => None,
         None => Some(format!(
             "{} takes only tickets marked host:{host}",
-            crate::config::shown_host(host)
+            crate::values::host_names::shown_host(host)
         )),
         Some(_) => ticket.outside.then(|| {
             format!(
                 "{host} takes only marked tickets, and {id}'s text came from outside the team",
-                host = crate::config::shown_host(host)
+                host = crate::values::host_names::shown_host(host)
             )
         }),
     }

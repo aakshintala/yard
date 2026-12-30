@@ -69,7 +69,7 @@ impl Store {
         let card = Card {
             first: format!(
                 "Activations on {host} are held after three zero-token startup failures.",
-                host = crate::config::shown_host(&host)
+                host = crate::values::host_names::shown_host(&host)
             ),
             means: "All roles' queued activations wait; lanes are unaffected.".to_string(),
             act: vec![
@@ -79,7 +79,7 @@ impl Store {
             evidence: vec![last],
             detail: Some(format!(
                 "Activation host: {host}\nResume: yard activation resume\nA yardd restart or config reload also clears the hold. No timed retry.",
-                host = crate::config::shown_host(&host)
+                host = crate::values::host_names::shown_host(&host)
             )),
             key: Some(KEY.to_string()),
         };
@@ -93,24 +93,12 @@ impl Store {
 mod tests {
     use super::*;
     use crate::ports::clock::fake::FakeClock;
+    use crate::store::testing::activation_failed_to_start as failed;
     use crate::types::Timestamp;
     use std::sync::Arc;
 
     fn store() -> Store {
         Store::in_memory(Arc::new(FakeClock::new(Timestamp(1000)))).unwrap()
-    }
-
-    fn failed(store: &Store) {
-        store
-            .activation_host_ended(
-                EndReason::Failed,
-                &Ended {
-                    tokens: Some(0),
-                    startup_error: Some("claude: Permission denied (os error 13)".to_string()),
-                    ..Ended::default()
-                },
-            )
-            .unwrap();
     }
 
     #[test]
@@ -196,54 +184,6 @@ mod tests {
         failed(&store);
         assert!(store.activations_held().unwrap());
         store.start_yardd_run().unwrap();
-        assert!(!store.activations_held().unwrap());
-        failed(&store);
-        assert!(!store.activations_held().unwrap());
-    }
-
-    #[test]
-    fn activation_resume_command_clears_the_streak_and_hold() {
-        let store = store();
-        let config = crate::config::Config::parse(
-            &crate::config::testing::full("yard.db"),
-            std::path::Path::new(""),
-        )
-        .unwrap();
-        let command = crate::cli::Command::Activation {
-            command: crate::cli::ActivationCommand::Resume,
-        };
-        failed(&store);
-        failed(&store);
-        let output =
-            crate::cli::execute_store(&command, &store, &config, &mut "".as_bytes()).unwrap();
-        assert_eq!(output.value, serde_json::json!({"resumed": true}));
-        assert_eq!(output.text, "Activations resumed");
-        failed(&store);
-        assert!(!store.activations_held().unwrap());
-        failed(&store);
-        failed(&store);
-        assert!(store.activations_held().unwrap());
-        crate::cli::execute_store(&command, &store, &config, &mut "".as_bytes()).unwrap();
-        assert!(!store.activations_held().unwrap());
-    }
-
-    #[test]
-    fn successful_reload_clears_hold_but_a_refused_reload_does_not() {
-        use crate::service::reload;
-        use crate::service::reload::tests::{live, write};
-        let dir = crate::testing::TempDir::new("activation-host", "reload");
-        let path = write(&dir, |text| text);
-        let live = live(&path);
-        let store =
-            Store::open_configured(&live.get(), Arc::new(FakeClock::new(Timestamp(1000)))).unwrap();
-        for _ in 0..3 {
-            failed(&store);
-        }
-        std::fs::write(&path, "not valid toml").unwrap();
-        assert!(reload::reload(&live, &store, &crate::service::Shared::new(1), "admin").is_err());
-        assert!(store.activations_held().unwrap());
-        write(&dir, |text| text);
-        reload::reload(&live, &store, &crate::service::Shared::new(1), "admin").unwrap();
         assert!(!store.activations_held().unwrap());
         failed(&store);
         assert!(!store.activations_held().unwrap());

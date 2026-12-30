@@ -5,8 +5,9 @@ use rusqlite::Connection;
 
 use super::*;
 use crate::ports::clock::SystemClock;
+use crate::store::testing::store_from_before;
 use crate::store::testing::{dump, dump_conn, store};
-use crate::store::tests::{backups, known, names, recorded, store_from_before, unpacked_copy};
+use crate::store::tests::{backups, known, names, recorded, unpacked_copy};
 use crate::store::{MIGRATIONS, Store};
 use crate::types::Timestamp;
 

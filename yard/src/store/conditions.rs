@@ -2,7 +2,7 @@
 //! that clears by itself and holds tickets while it lasts. One record per
 //! condition, not per ticket; each ticket that waits on it is a holder. Its
 //! alert and the note that clears it are `yardd`'s posts to the role that
-//! can act, named by `[alerts]` (`config::Alerts::condition`).
+//! can act, named by `[alerts]` (`values::routing::Alerts::condition`).
 //!
 //! | Name | Waits on | Reaches |
 //! |---|---|---|
@@ -181,22 +181,22 @@ fn alert_body(name: &str, minutes: i64, tickets: usize, detail: Option<&str>) ->
                 "Recurring machine faults on {host} hold new unmarked placement for {minutes} minutes; \
                  marked and already-placed tickets can still run, and placement falls back to held hosts \
                  when every eligible host with a free lane is held.",
-                host = crate::config::shown_host(host)
+                host = crate::values::host_names::shown_host(host)
             ),
             Some((host, "harness")) => format!(
                 "{host} can run no harness entry of the step a ticket marked for it is at, \
                  for {minutes} minutes; {tickets} tickets wait on it. Steps with no entry:",
-                host = crate::config::shown_host(host)
+                host = crate::values::host_names::shown_host(host)
             ),
             Some((host, limit)) => format!(
                 "{host} has been past its {limit} floor for {minutes} minutes, \
                  taking no ticket and starting no build; {tickets} tickets wait on it.",
-                host = crate::config::shown_host(host)
+                host = crate::values::host_names::shown_host(host)
             ),
             None => format!(
                 "The worker for {what} has not been connected for {minutes} minutes; \
                  {tickets} tickets wait on it.",
-                what = crate::config::shown_host(what)
+                what = crate::values::host_names::shown_host(what)
             ),
         },
         "merge-stall" => {
@@ -281,22 +281,22 @@ fn clearing_note(name: &str, minutes: i64) -> String {
             Some((host, "placement")) => {
                 format!(
                     "The machine-fault hold on new unmarked placement on {}",
-                    crate::config::shown_host(host)
+                    crate::values::host_names::shown_host(host)
                 )
             }
             Some((host, "harness")) => {
                 format!(
                     "Every ticket marked for {host} has a harness entry it can run: the wait",
-                    host = crate::config::shown_host(host)
+                    host = crate::values::host_names::shown_host(host)
                 )
             }
             Some((host, limit)) => format!(
                 "{host} is back within its {limit} floor: the wait",
-                host = crate::config::shown_host(host)
+                host = crate::values::host_names::shown_host(host)
             ),
             None => format!(
                 "The worker for {what} is connected again: its absence",
-                what = crate::config::shown_host(what)
+                what = crate::values::host_names::shown_host(what)
             ),
         },
         "main" => format!("Main of {what} is green again: the red main"),
@@ -1384,16 +1384,17 @@ mod tests {
             .collect()
     }
 
-    /// The routing of a config with roles `ops`, `pace` and `design` added,
-    /// and `[alerts]` set by `alerts`.
+    /// The routing of a team of `ops`, `pace` and `design`, with `alerts` as
+    /// its `[alerts]`, and `surveyor` taking what that leaves out.
     fn routed(alerts: &str) -> crate::store::ParkRouting {
-        let text = format!(
-            "{}\n[roles]\nstandup_chair = \"ops\"\n\n[roles.ops]\n\n[roles.pace]\n\n[roles.design]\n\n[alerts]\n{alerts}\n",
-            crate::config::testing::full("yard.db")
-        );
-        crate::config::testing::parse(&text, std::path::Path::new(""))
-            .unwrap()
-            .park_routing()
+        let mut alerts: crate::values::routing::Alerts = toml::from_str(alerts).unwrap();
+        alerts.fill("surveyor");
+        let mut routing = crate::store::testing::routing();
+        for role in ["ops", "pace", "design"] {
+            routing.roles.push(role.to_string());
+            routing.set_up.push(role.to_string());
+        }
+        crate::store::ParkRouting { alerts, ..routing }
     }
 
     fn open_alerts(store: &Store, roles: &[&str]) -> Vec<bool> {
@@ -1707,7 +1708,7 @@ mod tests {
 
     #[test]
     fn host_alerts_and_their_clearing_name_the_host_as_people_see_it() {
-        crate::config::name_for_test("alert-host", "roundhouse-8");
+        crate::store::testing::name_host("alert-host", "roundhouse-8");
         for name in [
             "host:alert-host",
             "host:alert-host:harness",

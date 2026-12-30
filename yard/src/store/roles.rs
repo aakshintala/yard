@@ -117,9 +117,10 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
-    use crate::config::testing::ROLES;
     use crate::store::NewPost;
     use crate::store::testing::store;
+
+    const ROLES: [&str; 3] = ["surveyor", "flywheel", "switchyard"];
 
     fn waiting(items: &[&str]) -> Vec<String> {
         items.iter().map(|item| item.to_string()).collect()

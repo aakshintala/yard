@@ -404,7 +404,7 @@ pub(super) fn start(
     row: &Activation,
 ) -> Result<bool, String> {
     store
-        .bind_role_route(row, config)
+        .bind_role_route(row, &config.role_mapping(&row.role), &config.service.host)
         .map_err(|error| error.to_string())?;
     start_bound(store, config, jobs, row)
 }

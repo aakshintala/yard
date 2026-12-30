@@ -11,7 +11,6 @@
 //! applied, refused or backed up. The schema itself lives in `migrations/`.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior};
 
@@ -19,8 +18,6 @@ use super::{
     MIGRATIONS, Store, StoreError, baseline, blocks, commitments, compress_copy,
     pre_migration_copy_time, wal,
 };
-use crate::config::Config;
-use crate::ports::clock::Clock;
 use crate::types::Timestamp;
 
 /// The marker's name, beside the store file. The deploy helper looks for this
@@ -41,7 +38,7 @@ pub(super) fn pending_at(path: &Path) -> Result<bool, StoreError> {
 
 /// Run `open` with the marker beside `database` when a migration is pending,
 /// and leave no marker, not even an earlier start's, however it ends.
-pub(super) fn marking<T>(
+pub(crate) fn marking<T>(
     database: &Path,
     open: impl FnOnce() -> Result<T, StoreError>,
 ) -> Result<T, StoreError> {
@@ -64,17 +61,6 @@ pub(super) fn marking<T>(
 }
 
 impl Store {
-    /// [`Store::open_configured`] as `yardd` starts: while it runs a pending
-    /// migration, the file `migrating` stands beside the store, so that the
-    /// deploy helper waits for the migration and not for a `yardd` that hangs
-    /// (`docs/design/worker.md`, section 9a). Called before the socket opens.
-    pub(crate) fn open_marking_migration(
-        config: &Config,
-        clock: Arc<dyn Clock>,
-    ) -> Result<Store, StoreError> {
-        marking(&config.database, || Store::open_configured(config, clock))
-    }
-
     pub(super) fn migrate(&self) -> Result<(), StoreError> {
         self.migrate_with(MIGRATIONS)
     }

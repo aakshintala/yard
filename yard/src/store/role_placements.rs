@@ -7,7 +7,6 @@ use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
 
 use super::{Activation, Store, StoreError, Subject, SubjectKind};
-use crate::config::Config;
 use crate::service::actor::Actor;
 
 /// A selected machine, not evidence that a process runs there.
@@ -27,6 +26,24 @@ pub(crate) struct RoleRoute {
     pub mapping_revision: String,
 }
 
+/// A role as the administrator's config maps it now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RoleMapping {
+    pub account: Option<String>,
+    /// The path of the account's runner socket.
+    pub runner: Option<String>,
+    /// Whether the config grants the role anything.
+    pub granted: bool,
+}
+
+impl RoleMapping {
+    /// A content revision of the account mapping. No uid lookup here:
+    /// account provisioning/preflight owns that check.
+    pub(super) fn revision(&self) -> Result<String, StoreError> {
+        Ok(serde_json::to_string(&(&self.account, &self.runner))?)
+    }
+}
+
 fn authorized(actor: &Actor) -> Result<(), StoreError> {
     match actor {
         Actor::Owner | Actor::Admin => Ok(()),
@@ -37,7 +54,7 @@ fn authorized(actor: &Actor) -> Result<(), StoreError> {
 }
 
 impl Store {
-    /// Config is administrator-owned. Reload changes defaults, never saved
+    /// The routing is administrator-owned. Reload changes defaults, never saved
     /// subjects or queued activation snapshots.
     pub(super) fn sync_role_defaults(
         &self,
@@ -218,34 +235,29 @@ impl Store {
         ).optional()?)
     }
 
-    /// Bind before any runner call. A changed config cannot redirect the key.
+    /// Bind before any runner call, to the row's role as `mapping` has it.
+    /// A changed mapping cannot redirect the key.
     pub(crate) fn bind_role_route(
         &self,
         row: &Activation,
-        config: &Config,
+        mapping: &RoleMapping,
+        service_host: &str,
     ) -> Result<(), StoreError> {
-        let role = config.role(&row.role);
         let placement = self.activation_placement(row.id)?;
         // Existing local routes remain observable after the service default
         // changes. Only a new binding must be local to the current service;
         // the full saved-route comparison below still refuses redirection.
-        if self.role_route(row.id)?.is_none() && placement.host != config.service.host {
+        if self.role_route(row.id)?.is_none() && placement.host != service_host {
             return Err(StoreError::Activation(
                 "saved role placement is not local; remote execution is not enabled".into(),
             ));
         }
-        let runner = role
-            .runner_socket()
-            .map(|path| path.to_string_lossy().into_owned());
-        // A content revision of the currently supported account mapping. No
-        // uid lookup here: account provisioning/preflight owns that check.
-        let mapping_revision = serde_json::to_string(&(&role.account, &runner))?;
         let route = RoleRoute {
             key: row.job_key(),
             placement,
-            account: role.account,
-            runner,
-            mapping_revision,
+            account: mapping.account.clone(),
+            runner: mapping.runner.clone(),
+            mapping_revision: mapping.revision()?,
         };
         self.joined(|| {
             if let Some(saved) = self.role_route(row.id)? {
