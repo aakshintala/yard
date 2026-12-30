@@ -655,13 +655,15 @@ fn thread_and_channel_reads_name_recipients_without_the_reply_default() {
     decision.addressee = "switchyard".into();
     let topic = store.topic(root.id).unwrap();
     let decision_json = show::post_json(
+        &store,
         &decision,
         &[],
         &topic,
         &Default::default(),
         &[],
         &Default::default(),
-    );
+    )
+    .unwrap();
     let thread = one(&store, &ROLES, root.id).unwrap().unwrap();
     let posts = thread["posts"].as_array().unwrap();
     let read = |id| posts.iter().find(|p| p["id"] == id).unwrap();
