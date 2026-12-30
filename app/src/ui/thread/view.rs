@@ -267,7 +267,11 @@ fn post(t: &Thread, p: &Post, first: bool, k: &Kit, phone: bool) -> El {
     );
     let row = conversation::post(p, t.nav.as_ref(), first, extra, said, k);
     let row = post_link::dress(t, p.id, row, k);
-    post_actions::wrap(at, label, row, k)
+    let row = post_actions::wrap(at, label, row, k);
+    if t.comment.is_some() {
+        let (id, post) = (t.id, p.id);
+        row.on_visible(move |st: &mut State, shown: bool, _: &mut Tx| { if shown { comments::visible(st, id, post); } })
+    } else { row }
 }
 
 /// Post `p` of thread `t`, for its actions.
@@ -276,7 +280,7 @@ pub(in crate::ui) fn at(t: &Thread, p: &Post) -> post_actions::At {
         thread: t.id,
         post: p.id,
         entry: false,
-        root: matches!(&t.read, Read::Ready(th) if th.is_root(p.id)),
+        root: t.comment.is_some() || matches!(&t.read, Read::Ready(th) if th.is_root(p.id)),
         direct: false,
     }
 }
@@ -443,13 +447,16 @@ fn picker(t: &Thread, device: &Device, k: &Kit) -> Option<El> {
 
 /// The reply box: two lines growing with its text, and Send. Return sends on a hardware keyboard and
 /// makes a new line on a touch one, where Send sends.
-fn reply(t: &Thread, k: &Kit, device: &Device) -> El {
+pub(super) fn reply(t: &Thread, k: &Kit, device: &Device) -> El {
     let id = t.id;
     let to = Target::Reply(id);
     let editing = t.editing.is_some();
     let (placeholder, label) = match editing {
         true => ("Edit your post".to_owned(), "Edit your post"),
-        false => (bar::placeholder(t, device.phone), "Reply"),
+        false => match &t.comment {
+            Some(c) => (format!("Comment to {}", home::name(&c.role)), "Comment"),
+            None => (bar::placeholder(t, device.phone), "Reply"),
+        },
     };
     let field = conversation::field(&t.draft, placeholder, label, k)
         .on_edit(edits(id))

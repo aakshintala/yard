@@ -58,12 +58,16 @@ fn the_first_comment_opens_a_direct_thread_and_starts_the_repos_role() {
         read(&world, id),
         json!({"topic": null, "to": "flywheel", "count": 0})
     );
+    let first_file =
+        super::files::uploaded(&world, &phone.session, "first.txt", b"First attachment");
+    let later_file =
+        super::files::uploaded(&world, &phone.session, "later.txt", b"Later attachment");
     let sent = ok(
         &world,
         &phone,
         &path(id),
         json!({
-            "text": "Why this?", "model": "sonnet", "effort": "high"
+            "text": "Why this?", "model": "sonnet", "effort": "high", "files": [first_file]
         }),
     );
     let root = sent["topic"].as_i64().unwrap();
@@ -76,7 +80,7 @@ fn the_first_comment_opens_a_direct_thread_and_starts_the_repos_role() {
         &phone,
         &path(id),
         json!({
-            "text": "Use less effort.", "model": "haiku", "effort": "low"
+            "text": "Use less effort.", "model": "haiku", "effort": "low", "files": [later_file]
         }),
     );
     assert_eq!(
@@ -99,6 +103,8 @@ fn the_first_comment_opens_a_direct_thread_and_starts_the_repos_role() {
     );
     let thread = json_of(&world, &format!("/api/topics/{root}"));
     assert_eq!(thread["direct_role"], "flywheel", "{thread}");
+    assert_eq!(thread["posts"][0]["files"][0]["id"], first_file);
+    assert_eq!(thread["posts"][1]["files"][0]["id"], later_file);
     assert_eq!(
         world.store.stored_title(root).unwrap(),
         format!("{id}: Carries things")

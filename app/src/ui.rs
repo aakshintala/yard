@@ -355,7 +355,6 @@ pub struct State {
     /// The tab open on each ticket's page, by the ticket's id (`ticket/tabs.rs`).
     ticket_tabs: HashMap<String, ticket::Tab>,
     /// Ticket comments on their way, also before their thread exists.
-    comment_sends: HashSet<(String, String)>,
     /// System's open tab and fold.
     system_kept: system_tabs::Kept,
     /// Bumped by each reply sent.
@@ -571,7 +570,6 @@ impl State {
             going: HashMap::new(),
             card_writes: HashMap::new(),
             ticket_tabs: HashMap::new(),
-            comment_sends: HashSet::new(),
             system_kept: system_tabs::Kept::default(),
             sends: 0,
             saving: HashSet::new(),

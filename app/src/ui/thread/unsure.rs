@@ -49,7 +49,11 @@ pub(super) enum Check {
 
 /// Where the draft of thread `id` of the console at `origin` is kept between visits and launches.
 pub(super) fn draft_key(origin: &str, id: u64) -> String {
-    format!("draft:thread:{origin}:{id}")
+    if id > i64::MAX as u64 {
+        format!("draft:ticket:{origin}:t-{}", u64::MAX - id)
+    } else {
+        format!("draft:thread:{origin}:{id}")
+    }
 }
 
 /// Where the reply of thread `id` that got no answer is kept until a read says whether it went

@@ -133,6 +133,8 @@ fn send_as(st: &mut State, id: u64, send: Sending, again: bool) {
     }
     let Some(t) = find(st, id) else { return };
     let (uid, origin) = (t.uid, t.origin.clone());
+    let comment = t.comment.clone();
+    let picks = t.pending.clone();
     let files = t.files.clone();
     let quoting = t.quoting;
     // Inside a Direct conversation a reply is to its role (t-1147).
@@ -193,6 +195,10 @@ fn send_as(st: &mut State, id: u64, send: Sending, again: bool) {
                 &sent,
                 &up.all(),
             )),
+            (None, None) if comment.is_some() => {
+                let c = comment.as_ref().unwrap();
+                Some(crate::client::ticket::comment_body(fetch, &origin, &c.ticket, &sent, picks.model.as_deref(), picks.effort.as_deref(), &up.all(), &tags))
+            }
             (None, None) => Some(client::reply(
                 fetch,
                 &origin,

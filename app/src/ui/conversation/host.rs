@@ -11,7 +11,18 @@ impl State {
     pub(in crate::ui) fn conversation_screens(
         &self,
     ) -> impl DoubleEndedIterator<Item = &(u64, Screen)> {
-        self.hosted_conversations.iter().chain(self.screens.iter())
+        self.hosted_conversations
+            .iter()
+            .chain(self.screens.iter())
+            .map(|entry| {
+                if let Screen::Ticket(t) = &entry.1
+                    && let Some(c) = &t.comments.conversation
+                {
+                    c.as_ref()
+                } else {
+                    entry
+                }
+            })
     }
 
     pub(in crate::ui) fn conversation_screens_mut(
@@ -20,13 +31,32 @@ impl State {
         self.hosted_conversations
             .iter_mut()
             .chain(self.screens.iter_mut())
+            .map(|entry| {
+                if matches!(&entry.1, Screen::Ticket(t) if t.comments.conversation.is_some()) {
+                    let Screen::Ticket(t) = &mut entry.1 else {
+                        unreachable!()
+                    };
+                    t.comments.conversation.as_deref_mut().unwrap()
+                } else {
+                    entry
+                }
+            })
     }
 
     pub(in crate::ui) fn conversation_at(&self, host: u64) -> &Screen {
-        self.hosted_conversations
+        let screen = self
+            .hosted_conversations
             .iter()
             .find(|(i, _)| *i == host)
-            .map_or_else(|| self.screen(host), |(_, s)| s)
+            .map_or_else(|| self.screen(host), |(_, s)| s);
+        if let Screen::Ticket(t) = screen
+            && t.tab == crate::ui::ticket::Tab::Overview
+            && let Some(c) = &t.comments.conversation
+        {
+            &c.1
+        } else {
+            screen
+        }
     }
 
     pub(in crate::ui) fn conversation_top(&self) -> &Screen {
@@ -42,7 +72,16 @@ impl State {
         {
             &mut self.hosted_conversations[i].1
         } else {
-            self.top_mut()
+            let screen = self.top_mut();
+            if matches!(&*screen, Screen::Ticket(t) if t.tab == crate::ui::ticket::Tab::Overview && t.comments.conversation.is_some())
+            {
+                let Screen::Ticket(t) = screen else {
+                    unreachable!()
+                };
+                &mut t.comments.conversation.as_deref_mut().unwrap().1
+            } else {
+                screen
+            }
         }
     }
 

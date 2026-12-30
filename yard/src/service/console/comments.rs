@@ -20,6 +20,10 @@ struct Comment {
     model: Option<String>,
     #[serde(default)]
     effort: Option<String>,
+    #[serde(default)]
+    files: Vec<i64>,
+    #[serde(default)]
+    tags: Vec<String>,
 }
 
 pub(super) fn write(
@@ -33,6 +37,8 @@ pub(super) fn write(
         seen,
         model,
         effort,
+        files,
+        tags,
     } = writes::parse(body)?;
     let pick = Pick { model, effort };
     pick.check()?;
@@ -61,17 +67,17 @@ pub(super) fn write(
                 new.reply_to = Some(root);
                 // A thread the owner moved to a channel is no longer
                 // Direct, so the role is tagged to be sent the post.
-                let tags = match store.split_direct_role(root)? {
-                    Some(_) => Vec::new(),
-                    None => vec![role.to_string()],
-                };
+                let mut tags = tags;
+                if store.split_direct_role(root)?.is_none() && !tags.iter().any(|t| t == role) {
+                    tags.push(role.to_string());
+                }
                 let (post, answered) =
-                    writes::send_reply(store, by, root, new, &tags, &[], seen, None, &pick)?;
+                    writes::send_reply(store, by, root, new, &tags, &files, seen, None, &pick)?;
                 Ok((root, post, answered))
             }
             None => {
                 new.addressee = Some(role.to_string());
-                let post = store.new_post_files(&new, &[], &[], OWNER, seen)?;
+                let post = store.new_post_files(&new, &files, &tags, OWNER, seen)?;
                 store.open_comment_thread(ticket, post.id, role)?;
                 pick.set(store, post.id)?;
                 Ok((post.id, post, None))

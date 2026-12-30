@@ -17,7 +17,7 @@ fn detail(topic: Option<u64>, count: usize) -> Value {
 
 fn posts(n: usize) -> String {
     json!({"id":800,"title":"Comments","state":"open","mark":7,
-        "members":["owner","design"],
+        "members":["owner","design"], "model_pick":"auto", "effort_pick":"auto", "to":"design",
         "posts": (0..n).map(|i| json!({"id":800+i,"at":1742200000000_i64+i as i64*60000,
             "sender":if i%2==0 {"owner"} else {"design"},"kind":"post",
             "text":if i==0 {"First comment".to_owned()} else {format!("Reply {i}")}})).collect::<Vec<_>>()
@@ -26,13 +26,16 @@ fn posts(n: usize) -> String {
 
 fn fixture(n: usize) -> Arc<Fake> {
     let f = Arc::new(Fake::console());
+    let mut nav: Value = serde_json::from_str(include_str!("../../../../yard/console/fixtures/nav.json")).unwrap();
+    for role in nav["direct"].as_array_mut().unwrap() { role["models"] = json!(["haiku","sonnet","opus"]); role["efforts"] = json!(["low","medium","high"]); }
+    f.serve("/api/nav", nav.to_string());
     f.serve("/api/tickets/t-1", detail((n>0).then_some(800), n).to_string());
     f.serve("/api/topics/800", posts(n));
     f
 }
 
 fn ready(st: &State) -> bool {
-    matches!(st.top(), Screen::Ticket(t) if matches!(&t.read, Read::Ready(_)) && !t.comments.reading && !t.comments.sending)
+    matches!(st.top(), Screen::Ticket(t) if matches!(&t.read, Read::Ready(_)) && t.comments.thread().is_some_and(|c| !c.reading && !c.sending && !matches!(c.read, thread::Read::Loading)))
 }
 
 fn open(f: &Arc<Fake>, size: (f32,f32)) -> Runtime<State> {
@@ -42,19 +45,19 @@ fn open(f: &Arc<Fake>, size: (f32,f32)) -> Runtime<State> {
 }
 
 fn type_comment(rt: &mut Runtime<State>, words: &str) {
-    rt.update(|_, tx| tx.scroll_into_view("ticket-comment"));
+    rt.update(|_, tx| tx.scroll_into_view("reply"));
     for _ in 0..30 { rt.frame(1.0/60.0); }
-    crate::ui_tests::tap(rt, "ticket-comment");
+    crate::ui_tests::tap(rt, "reply");
     rt.frame(1.0/60.0);
     for c in words.chars() { crate::ui_tests::press(rt, rune::Key::Text(c.to_string())); }
 }
 
 fn draft(st: &State) -> String {
-    match st.top() { Screen::Ticket(t) => t.comments.draft.text.clone(), _ => panic!("not a ticket") }
+    match st.top() { Screen::Ticket(t) => t.comments.thread().unwrap().draft.text.clone(), _ => panic!("not a ticket") }
 }
 
 fn send(rt: &mut Runtime<State>) {
-    crate::ui_tests::click(rt, "ticket-comment-send");
+    crate::ui_tests::click(rt, "send");
     until(rt, ready);
 }
 
@@ -63,9 +66,9 @@ fn empty_and_closed_tickets_offer_the_shared_box_but_old_servers_and_no_role_do_
     let f = fixture(0);
     let mut rt = open(&f, MAC);
     assert!(has(&rt, "ticket-comments-heading"));
-    assert!(has(&rt, "ticket-comment"));
+    assert!(has(&rt, "reply"));
     assert!(!has(&rt, "post-800"));
-    assert!(!has(&rt, "attach"), "ticket comments do not carry files");
+    assert!(has(&rt, "attach"), "the shared composer accepts files");
     for metadata in [Value::Null, json!({"topic":null,"to":null,"count":0})] {
         let mut d = detail(None, 0);
         if metadata.is_null() { d.as_object_mut().unwrap().remove("comments"); }
@@ -86,7 +89,7 @@ fn comments_are_in_order_and_only_the_newest_twenty_show_with_a_route_to_the_res
     assert!(has(&rt, "post-822"));
     let drawn = texts(&rt);
     let a = drawn.iter().position(|s| s == "Reply 3").unwrap();
-    let b = drawn.iter().position(|s| s == "Reply 22").unwrap();
+    let b = drawn.iter().position(|s| s.starts_with("Reply 22")).unwrap();
     assert!(a < b);
     assert!(has(&rt,"ticket-comments-earlier"));
     crate::ui_tests::click(&mut rt,"ticket-comments-earlier");
@@ -101,7 +104,7 @@ fn sending_reads_the_new_row_and_a_refusal_keeps_the_draft_across_tabs_and_navig
     let mut rt = open(&f,MAC);
     type_comment(&mut rt,"First **comment**");
     send(&mut rt);
-    until(&mut rt, |st| matches!(st.top(),Screen::Ticket(t) if t.comments.thread.is_some()));
+    until(&mut rt, |st| matches!(st.top(),Screen::Ticket(t) if matches!(&t.comments.thread().unwrap().read, thread::Read::Ready(r) if !r.posts.is_empty())));
     assert!(has(&rt,"post-800"));
     assert_eq!(read(&mut rt,draft),"");
     let wrote: Vec<_> = f.written().into_iter().filter(|(_,p,_)| p.ends_with("/comments")).collect();
@@ -125,7 +128,7 @@ fn cancelling_sign_in_keeps_the_comment_and_explains_why_it_was_not_sent() {
     f.answer_each("/api/tickets/t-1/comments", &[(401, r#"{"ok":false,"error":"sign_in"}"#)]);
     let mut rt = open(&f, MAC);
     type_comment(&mut rt, "Keep my comment");
-    crate::ui_tests::click(&mut rt, "ticket-comment-send");
+    crate::ui_tests::click(&mut rt, "send");
     until(&mut rt, |st| st.signin.open);
     crate::ui_tests::tap(&mut rt, "signin-cancel");
     assert_eq!(read(&mut rt, draft), "Keep my comment");
@@ -156,7 +159,7 @@ fn replies_and_working_state_arrive_on_the_thread_schedule_without_manual_refres
     reply["activity"] = json!([{"role":"design","state":"working","since":1742200000000_i64}]);
     f.serve("/api/topics/800",reply.to_string());
     for _ in 0..330 { rt.frame(1.0/60.0); }
-    until(&mut rt,|st| matches!(st.top(),Screen::Ticket(t) if t.comments.thread.as_ref().is_some_and(|t|t.posts.len()==2)));
+    until(&mut rt,|st| matches!(st.top(),Screen::Ticket(t) if t.comments.thread().is_some_and(|c| matches!(&c.read, thread::Read::Ready(r) if r.posts.len()==2))));
     assert!(has(&rt,"post-801"));
     assert!(has(&rt,"thread-working"));
     assert!(texts(&rt).iter().any(|s|s.contains("is working")));
@@ -176,7 +179,7 @@ fn heading_opens_the_thread_and_seen_receipts_wait_until_the_comments_are_visibl
     turn(&mut rt,Tab::Overview);
     rt.update(|_,tx|tx.scroll_into_view("post-801"));
     for _ in 0..60 {rt.frame(1.0/60.0);}
-    until(&mut rt,|st| matches!(st.top(),Screen::Ticket(t) if t.comments.seen==801));
+    until(&mut rt,|_| f.written().iter().any(|(_,p,b)| p.ends_with("/seen") && serde_json::from_slice::<Value>(b).unwrap()["post"] == 801));
     let seen: Vec<_> = f.written().into_iter().filter(|(_,p,_)|p.ends_with("/seen")).collect();
     assert!(seen.iter().any(|(_,_,b)|serde_json::from_slice::<Value>(b).unwrap()["post"]==801));
     assert_eq!(serde_json::from_slice::<Value>(&seen[0].2).unwrap()["mark"],7);
@@ -192,9 +195,9 @@ fn phone_keyboard_leaves_the_focused_box_and_send_visible() {
     type_comment(&mut rt,"A reply from the phone");
     rt.set_keyboard_inset(312.0);
     for _ in 0..60 { rt.frame(1.0/60.0); }
-    let [_,y,_,h] = crate::ui_tests::rect(&rt,"ticket-comment-send");
+    let [_,y,_,h] = crate::ui_tests::rect(&rt,"send");
     assert!(y >= 0.0 && y+h <= PHONE.1-312.0, "send is behind keyboard: {y} + {h}; main {:?}; area {:?}; box {:?}; focus {:?}", crate::ui_tests::rect(&rt,"ticket-main"), crate::ui_tests::rect(&rt,"ticket-area"), crate::ui_tests::rect(&rt,"phone-box"),read(&mut rt,|st|st.boxed));
-    assert!(!has(&rt,"attach-plus"));
+    assert!(has(&rt,"attach-plus"));
     assert_eq!(read(&mut rt,draft),"A reply from the phone");
 }
 
@@ -204,9 +207,9 @@ fn an_inflight_send_is_not_repeated_and_settles_the_kept_draft_after_leaving() {
     let mut rt = open(&f,MAC);
     type_comment(&mut rt,"Send once");
     f.hold_writes();
-    crate::ui_tests::click(&mut rt,"ticket-comment-send");
-    until(&mut rt,|st|matches!(st.top(),Screen::Ticket(t) if t.comments.sending));
-    crate::ui_tests::click(&mut rt,"ticket-comment-send");
+    crate::ui_tests::click(&mut rt,"send");
+    until(&mut rt,|st|matches!(st.top(),Screen::Ticket(t) if t.comments.thread().is_some_and(|c| c.sending)));
+    crate::ui_tests::click(&mut rt,"send");
     rt.update(|st,_|crate::ui::back(st));
     f.release_writes();
     until(&mut rt,|st| crate::prefs::get::<String>(&st.prefs,&format!("draft:ticket:{}:t-1",crate::ui_tests::KEPT)).is_none());
@@ -223,16 +226,66 @@ fn reopening_a_ticket_during_send_cannot_send_it_twice_or_keep_an_already_sent_d
     let mut rt = open(&f,MAC);
     type_comment(&mut rt,"Only once after reopening");
     f.hold_writes();
-    crate::ui_tests::click(&mut rt,"ticket-comment-send");
-    until(&mut rt,|st|matches!(st.top(),Screen::Ticket(t) if t.comments.sending));
+    crate::ui_tests::click(&mut rt,"send");
+    until(&mut rt,|st|matches!(st.top(),Screen::Ticket(t) if t.comments.thread().is_some_and(|c| c.sending)));
     rt.update(|st,_| {crate::ui::back(st); super::open(st,"t-1".into());});
     until(&mut rt,|st|matches!(st.top(),Screen::Ticket(t) if matches!(t.read,Read::Ready(_))));
-    assert!(read(&mut rt,|st|matches!(st.top(),Screen::Ticket(t) if t.comments.sending)));
-    crate::ui_tests::click(&mut rt,"ticket-comment-send");
+    assert!(read(&mut rt,|st|matches!(st.top(),Screen::Ticket(t) if t.comments.thread().is_some_and(|c| c.sending))));
+    crate::ui_tests::click(&mut rt,"send");
     f.release_writes();
     until(&mut rt,ready);
     assert_eq!(read(&mut rt,draft),"");
     assert_eq!(f.written().iter().filter(|(_,p,_)|p.ends_with("/comments")).count(),1);
+}
+
+#[test]
+fn ticket_model_picks_apply_to_the_first_and_later_comment() {
+    for n in [0, 2] {
+        let f = fixture(n);
+        let mut rt = open(&f, MAC);
+        type_comment(&mut rt, "Use my chosen model");
+        crate::ui_tests::click(&mut rt, "reply-model");
+        crate::ui_tests::click(&mut rt, "model-sonnet");
+        crate::ui_tests::click(&mut rt, "reply-model");
+        crate::ui_tests::click(&mut rt, "effort-high");
+        send(&mut rt);
+        let writes: Vec<_> = f.written().into_iter().filter(|(_,p,_)| p.ends_with("/comments")).collect();
+        assert_eq!(writes.len(), 1);
+        let body: Value = serde_json::from_slice(&writes[0].2).unwrap();
+        assert_eq!(body["model"], "sonnet");
+        assert_eq!(body["effort"], "high");
+    }
+}
+
+#[test]
+fn ticket_message_menu_and_reactions_work_without_reply_in_thread() {
+    for size in [PHONE, MAC] {
+        let f = fixture(2);
+        let mut rt = open(&f, size);
+        rt.update(|_,tx| tx.scroll_into_view("acts-801"));
+        for _ in 0..30 { rt.frame(1.0/60.0); }
+        let [x,y,w,h] = crate::ui_tests::rect(&rt, "acts-801");
+        let (x,y) = (x+w/2.0,y+h/2.0);
+        if size == PHONE {
+            rt.touch(1, rune::TouchPhase::Started,x,y,0.0);
+            for _ in 0..45 { rt.frame(1.0/60.0); }
+            rt.touch(1, rune::TouchPhase::Ended,x,y,0.8);
+        } else { rt.secondary_down(x,y); rt.secondary_up(x,y); }
+        rt.frame(1.0/60.0);
+        assert!(has(&rt,"menu-copy"));
+        assert!(!has(&rt,"menu-reply"));
+        crate::ui_tests::tap(&mut rt,"menu-copy");
+        rt.update(|st,tx| {
+            let Screen::Thread(t) = st.conversation_top() else { panic!("no conversation") };
+            crate::ui::post_actions::react(st, crate::ui::post_actions::At {thread:t.id,post:801,entry:false,root:true,direct:false}, "👍".into(),tx);
+        });
+        until(&mut rt, |_| f.written().iter().any(|(_,p,_)| p.ends_with("/api/posts/801/reactions")));
+        assert!(has(&rt,"acts-801-chip-0"));
+        crate::ui_tests::tap(&mut rt,"acts-801-chip-0");
+        until(&mut rt, |_| f.written().iter().any(|(m,p,_)| *m == crate::client::Method::Delete && p.ends_with("/api/posts/801/reactions")));
+        assert!(!has(&rt,"acts-801-chip-0"));
+        assert!(texts(&rt).iter().any(|s| s.starts_with("First comment")));
+    }
 }
 
 #[test]
