@@ -748,8 +748,45 @@ fn stale_failed_checks_end_a_reviewed_tickets_wait() {
     assert_eq!(times(&world, b, "merge.repair_started"), 1);
 }
 
-/// A ticket before review still waits, and a stale earlier ticket is skipped
-/// in favour of the next live overlapping ticket after review.
+/// Before review B still waits on an already-stale ticket ahead.
+#[test]
+fn an_unreviewed_ticket_waits_on_an_already_stale_candidate() {
+    let world = World::new();
+    let a = ahead(&world, &["src/widget.rs"]);
+    append(
+        &world,
+        a,
+        &Event::CiFailed {
+            commit: pushed(&world, a),
+            checks: vec!["ci".into()],
+            rerun_failed: false,
+            new: vec![],
+            jobs: vec![],
+            build_failed: vec![],
+            tests: vec![],
+        },
+    );
+    world.clock.advance(Duration::from_secs(60 * 60));
+    let b = world.ticket(TicketKind::Task, &[]);
+    world.git.set_merge_main_after(
+        1,
+        MergeMain::Conflict {
+            main: sha("main1"),
+            paths: vec!["src/widget.rs".to_string()],
+        },
+    );
+    let report = world.run(b);
+    assert_eq!(
+        overlap_detail(&report),
+        Some(format!("waits for {a} (src/widget.rs)").as_str())
+    );
+    assert_eq!(times(&world, b, "merge.overlap_wait"), 1);
+    assert_eq!(times(&world, b, "merge.repair_started"), 0);
+    assert_eq!(times(&world, b, "review.done"), 0);
+}
+
+/// After review a stale earlier ticket is skipped in favour of the next
+/// live overlapping ticket.
 #[test]
 fn stale_candidates_obey_the_waiters_review_state() {
     let world = World::new();

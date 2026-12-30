@@ -56,13 +56,13 @@ pub(crate) fn overlap_stands(
         return Ok(false);
     };
     let me = store.ticket(ticket)?;
-    let mine = crate::conductor::event_read::strict(&rows)?;
+    let mine = crate::conductor::event_read::lenient(&rows);
     let passed = config
         .repo_pipelines(&me.repo)
         .for_kind(me.kind)
         .reviews_passed(&Facts::fold(&mine));
     let rows = store.counting(store.events(open.behind)?)?;
-    let ahead = crate::conductor::event_read::strict(&rows)?;
+    let ahead = crate::conductor::event_read::lenient(&rows);
     Ok(end_reason(store, &open, &Facts::fold(&ahead), &rows, passed, wait)?.is_none())
 }
 

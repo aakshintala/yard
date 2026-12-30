@@ -93,6 +93,39 @@ fn a_held_or_overlapping_ticket_frees_its_lane_and_resumes_before_new_work() {
     }
 }
 
+/// A row from a newer yardd on either side of an overlap must not prevent
+/// unrelated tickets from being dispatched.
+#[test]
+fn unparseable_overlap_history_does_not_stop_other_tickets() {
+    for bad_ahead in [false, true] {
+        let mut rig = rig_with(&format!("merge-released-bad-{bad_ahead}"), 2, |_| {});
+        let ahead = rig.filler("ahead");
+        let id = ticket(&rig.store, "waiting", &[]).id;
+        rig.store
+            .append_event(
+                id,
+                "merge.overlap_wait",
+                &json!({"behind": ahead.to_string(), "files": ["src/x"]}),
+            )
+            .unwrap();
+        rig.script(id, vec![wait(Wait::Overlap("waits".into())); 9]);
+        rig.tick();
+        assert_eq!(lanes(&rig), (vec![ahead], vec![id]));
+        rig.store
+            .append_event(
+                if bad_ahead { ahead } else { id },
+                "review.done",
+                &json!({"invalid": true}),
+            )
+            .unwrap();
+        let next = ticket(&rig.store, "next", &[]).id;
+        rig.script(next, vec![job_cap(); 9]);
+        rig.advance(120);
+        rig.tick();
+        assert_eq!(lanes(&rig), (vec![ahead, next], vec![id]));
+    }
+}
+
 #[test]
 fn stale_failure_returns_a_reviewed_waiter_to_a_lane() {
     let mut rig = rig_with("merge-released-failed", 2, |_| {});
