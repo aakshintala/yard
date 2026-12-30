@@ -1064,9 +1064,19 @@ The `workflows` permission: roles, not lanes.
 
 ### One App in place of two (not built)
 
-**One App can hold the guarantee, with one loss.** The guarantee: nobody but yard can make a review count as passed. With two Apps, GitHub's rule tells the agents App from the reviewer App. With one App the rule cannot, so the split moves to the tokens: `yardd` alone holds the App's key, and no token it hands out can write a commit status or a check result. GitHub enforces what a token may do. What is lost is a second barrier ("What is lost", below). An install with two Apps keeps working and need not move.
+**One App can hold the guarantee, with one loss, once review trust is on.** The guarantee: nobody but yard can make a review count as passed. With two Apps, GitHub's rule tells the agents App from the reviewer App. With one App the rule cannot, so the split moves to the tokens: `yardd` alone holds the App's key, and no token it hands out can write a commit status or a check result. GitHub enforces what a token may do. What is lost is a second barrier ("What is lost", below). An install with two Apps keeps working and need not move.
 
-Until tickets 1 to 3 below land, make two Apps. Today's config accepts the same App in both tables, but nothing yet checks the tokens as this design asks.
+Until tickets 1 to 4 below land, make two Apps. Today's config accepts the same App in both tables, but nothing yet checks the tokens as this design asks.
+
+#### Review trust comes first
+
+**The guarantee holds only while review trust is on, with one App or two.** Before `yard review trust-on`, `yardd` posts `yard/review` from every review record, and a lane can tamper with those (section 7). It then posts the false pass itself, so neither GitHub's rule nor a cut-down token stops it. Two Apps do not close this gap.
+
+So one App needs review trust, and what trust needs: `enforce = "on"`, jobs run by a worker and not by `yardd`, and the review worker and its runner under their own accounts (section 6, steps 5 to 7).
+
+- `yardd` refuses to start, or to load a config, with one App and any repo configured while review trust is off. The error names `yard review trust-on`. With no repo it starts, so trust can be turned on first. `yard doctor` reports the same.
+- Setup turns trust on before the first repo (ticket 4). Setup makes one App only once that is built.
+- An install with two Apps and trust off keeps running as today. It does not have the guarantee until it turns trust on, and it cannot move to one App before that.
 
 #### What GitHub's rule can still tell apart
 
@@ -1118,7 +1128,7 @@ These rules apply to an install with two Apps as well.
 | Take the App's key | Only root and the running `yardd` can read it (above). The agents key alone cannot post a result | The same protection, but the one key can post a result |
 | Take a token from `yardd`'s memory or from text it sends | Tokens are masked in outbound text. The working token cannot post | The same, because of the two tokens above |
 | Get a user token, by having a person authorize the App | It has what both the App and the person may do ("Generating a user access token for a GitHub App"). The reviewer App could give one that writes statuses | Treated as if its status would count. Making one needs the App's client secret or its device flow, so yard keeps no client secret and the device flow stays off |
-| Write a false review record, so that `yardd` posts the pass itself | The receipt rules below | The same |
+| Write a false review record, so that `yardd` posts the pass itself | The receipt rules below, **once review trust is on**. Before that nothing stops it | The receipt rules. `yardd` does not run one App with a repo while trust is off |
 
 #### What is lost
 
@@ -1161,7 +1171,7 @@ GitHub adds `metadata` read to an App. Nobody gets `checks` write or `administra
 
 To move:
 
-1. Run a `yardd` that has tickets 2 and 3.
+1. Run a `yardd` that has tickets 2 and 3, with review trust on (`deploy/INSTALL.md` section 12).
 2. On the reviewer App's page, add the permissions listed above. Accept them on each installation: until then it keeps its old ones ("Approving updated permissions for a GitHub App"). Check that it is installed on every repo and that its device flow is off.
 3. In the config, put the reviewer App's `app_id` and `key_credential = "reviewer.pem"` under `[github.agents]`, and remove `[github.reviewer]`. Add the old agents App's login to `earlier_logins`, and the kept App's login to each repo's `team_logins`.
 4. Restart `yardd`. A reload is not enough: tokens of the old App can stay cached for 50 minutes.
@@ -1173,6 +1183,8 @@ To go back:
 1. Install the agents App again if it was removed, with a new key if the old one was deleted.
 2. Restore both tables, and put the kept App's login in `earlier_logins`. Restart `yardd` and run `yard doctor`.
 3. After an hour, take every permission but `statuses` write off the reviewer App. A removal takes effect at once ("Modifying a GitHub App registration").
+
+Review trust stays on when going back.
 
 An install that began with one App goes to two by making a new agents App and following steps 2 and 3. The App it has becomes the reviewer, so its rules stay as they are.
 
@@ -1207,11 +1219,12 @@ Paths are under `yard/`. Each ticket also changes this section and removes "not 
 |---|---|---|---|
 | 1 | Run tests 1 to 5 on a test account and record the answers here. The account is the owner's to provide | `docs/design/identities.md` | |
 | 2 | Tokens kept apart: written-out permissions, the working and posting tokens, the check of GitHub's answer, the refusal in `gh-token`. For two Apps too | `src/ports/github/live/request.rs`, `src/ports/github/live/port.rs`, `src/ports/github/live/artifact.rs`, `src/ports/github/live.rs`, `src/service/authz.rs`, `src/ports/github/live/tests/tokens.rs`, `docs/contracts.md` | Test 2 |
-| 3 | One App in the config: `reviewer` optional, the same `app_id` twice, `earlier_logins`, and one App in `status`, `doctor` and the key checks. `doctor` checks the installation's grant | `src/config/hosts.rs`, `src/config/load.rs`, `src/cli/live.rs`, `src/cli/doctor.rs`, `src/cli/check_perms.rs`, `src/service/daemon.rs`, `src/service/server/status/github.rs`, `src/ports/github/redact.rs`, `src/ports/github/live/request.rs`, `src/sync.rs`, their tests, `yard.example.toml`, `docs/contracts.md`, `docs/spec.md`, `docs/design/settings-audit.md` | 2; tests 1 and 3 |
-| 4 | Setup makes one App; the install guide says one, with two as a choice, and has the move and the way back | `deploy/setup/yard-setup`, its tests, `deploy/INSTALL.md`, `docs/design/setup.md` | 3; row 6 of setup.md section 8 |
-| 5 | The one-click form in `yard-setup key github-app` | `deploy/setup/yard-setup`, its tests, `docs/design/setup.md` | 4; test 5 |
+| 3 | One App in the config: `reviewer` optional, the same `app_id` twice, `earlier_logins`, and one App in `status`, `doctor` and the key checks. `doctor` checks the installation's grant. One App with a repo is refused at start and reload while review trust is off | `src/config/hosts.rs`, `src/config/load.rs`, `src/cli/live.rs`, `src/cli/doctor.rs`, `src/cli/check_perms.rs`, `src/service/daemon.rs`, `src/service/reload.rs`, `src/service/server/status/github.rs`, `src/ports/github/redact.rs`, `src/ports/github/live/request.rs`, `src/sync.rs`, their tests, `yard.example.toml`, `docs/contracts.md`, `docs/spec.md`, `docs/design/settings-audit.md` | 2; tests 1 and 3 |
+| 4 | Setup turns review trust on: `yard-setup base` makes `yard-review` and `yard-review-run`, runs `yard review trust-on` once, then issues the `worker:review` token and starts both units; `yard-setup login` covers `yard-review-run`; `yard-setup status` shows trust | `deploy/setup/yard-setup`, `deploy/setup/review-worker.toml`+, their tests, `deploy/INSTALL.md`, `docs/design/setup.md` | Row 4 of setup.md section 8 |
+| 5 | Setup makes one App; the install guide says one, with two as a choice, and has the move and the way back | `deploy/setup/yard-setup`, its tests, `deploy/INSTALL.md`, `docs/design/setup.md` | 3, 4; row 6 of setup.md section 8 |
+| 6 | The one-click form in `yard-setup key github-app` | `deploy/setup/yard-setup`, its tests, `docs/design/setup.md` | 5; test 5 |
 
-Ticket 2 needs a test that fails if any token is asked for without permissions, and one where GitHub's answer lists more than was asked. Ticket 3 needs a test that a config with two Apps behaves as before.
+A `+` marks a new file. Ticket 2 needs a test that fails if any token is asked for without permissions, and one where GitHub's answer lists more than was asked. Ticket 3 needs a test that a config with two Apps behaves as before, and one that one App with a repo is refused while review trust is off. Ticket 4 needs a test that a second run of `base` neither runs `trust-on` nor issues the token again.
 
 ### Review trust comes from the worker's receipt
 
