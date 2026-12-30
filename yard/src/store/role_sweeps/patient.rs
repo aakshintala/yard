@@ -79,8 +79,8 @@ impl Store {
         Ok(self.ticket(ticket)?.priority == Priority::Urgent || self.parked(ticket)?)
     }
 
-    /// Whether an earlier part's run left the item, or handed it up. A
-    /// repeating reminder's clean run delivered the fire it had.
+    /// Whether an earlier run left the item, or an earlier part's handed it
+    /// up. A repeating reminder's clean run delivered the fire it had.
     fn returned(&self, kind: &str, item: i64, repeat: bool) -> Result<bool, StoreError> {
         let clean: Option<Option<bool>> = self
             .conn
@@ -92,6 +92,34 @@ impl Store {
                 |row| row.get(0),
             )
             .optional()?;
+        let clean = match clean {
+            None if kind == "reminder" => {
+                // An `--on-time` one waits only once its own run has left it.
+                let on_time: bool = self.conn.query_row(
+                    "SELECT on_time FROM commitments WHERE id = ?1",
+                    [item],
+                    |row| row.get(0),
+                )?;
+                if on_time {
+                    return Ok(true);
+                }
+                // A reminder batch keeps no `clean`: its run's end says it.
+                self.conn
+                    .query_row(
+                        "SELECT (SELECT a.end_reason IN ('settled', 'waiting', 'unsettled')
+                                 FROM activations a
+                                 WHERE a.subject_kind = 'due' AND a.subject_id = 'R-' || b.id
+                                 ORDER BY a.id DESC LIMIT 1)
+                         FROM reminder_batch_members m JOIN reminder_batches b ON b.id = m.batch
+                         WHERE m.commitment = ?1 AND b.ended_at IS NOT NULL
+                         ORDER BY b.id DESC LIMIT 1",
+                        [item],
+                        |row| row.get(0),
+                    )
+                    .optional()?
+            }
+            clean => clean,
+        };
         Ok(clean.is_some_and(|clean| !repeat || clean != Some(true)))
     }
 

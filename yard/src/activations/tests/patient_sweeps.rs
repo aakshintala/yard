@@ -212,6 +212,32 @@ fn a_member_a_run_left_is_prompt() {
 }
 
 #[test]
+fn an_on_time_reminder_its_run_left_is_prompt() {
+    let h = patient("", 60);
+    h.store
+        .add_commitment_on_time(ROLE, "in:1m", "the deadline", 30, false)
+        .unwrap();
+    h.clock.advance(MINUTE);
+    h.store.fire_due().unwrap();
+    assert_eq!(h.tick().len(), 1);
+    h.tick();
+    starts_after(&h, 0);
+}
+
+#[test]
+fn a_reminder_a_reminder_batchs_run_left_is_prompt() {
+    let h = patient("", 60);
+    remind(&h, "water");
+    assert!(next(&h).is_empty());
+    // As before the upgrade: a batch of its own, on a ten-minute boundary.
+    h.clock.advance(5 * MINUTE);
+    h.store.sweep_reminders().unwrap();
+    assert_eq!(h.tick().len(), 1);
+    h.tick();
+    starts_after(&h, 0);
+}
+
+#[test]
 fn zero_and_a_wait_shorter_than_a_boundary_start_it_at_once() {
     for minutes in [0, 5] {
         let h = patient("", minutes);
