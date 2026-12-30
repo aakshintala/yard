@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Joins the test reports of a split CI run into one (t-2306).
 
-A pull request's suite runs in parts, each on a machine of its own (`tests` in
+The suite runs in parts, each on a machine of its own (`tests` in
 .github/workflows/yard.yml). This reads what they uploaded, under PARTS: the
 full test list `build` made (`binaries.json`) and each part's `junit.xml`. It
 writes both to OUT, as one job running the whole suite would have, for yardd's

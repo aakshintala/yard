@@ -1,7 +1,5 @@
-//! A pull request's checks split over several jobs (t-2306): what `check`
-//! needs of them in `.github/workflows/yard.yml`, and
-//! `scripts/merge-parts.py`, which joins the parts' reports into one and fails
-//! unless every listed test has exactly one result.
+//! Push and pull request checks split over several jobs: what the joins need
+//! and `scripts/merge-parts.py`, which validates the parts' reports.
 
 use crate::hermetic;
 use std::path::{Path, PathBuf};
@@ -16,73 +14,147 @@ fn workflow() -> yaml_rust2::Yaml {
         .remove(0)
 }
 
-/// A pull request's checks are split over several jobs and `check` is the one
-/// GitHub requires (t-2306): it needs each of them, runs whatever they ended
-/// as, since GitHub takes a skipped required check as passed, and fails unless
-/// each succeeded. Each has a time limit, as a hung job gives no verdict.
+/// Both joins run even when a dependency fails, and refuse every non-success.
 #[test]
 fn check_needs_every_job_of_the_split_and_each_has_a_time_limit() {
     let workflow = workflow();
     let jobs = &workflow["jobs"];
-    let mut split: Vec<&str> = Vec::new();
-    for (name, job) in jobs.as_hash().unwrap() {
-        if job["if"].as_str() == Some("github.event_name == 'pull_request'") {
-            split.push(name.as_str().unwrap());
-        }
-    }
-    assert_eq!(split, ["build", "tests", "lint", "root"]);
-    let check = &jobs["check"];
-    let needs: Vec<&str> = check["needs"]
-        .as_vec()
-        .unwrap()
-        .iter()
-        .map(|job| job.as_str().unwrap())
-        .collect();
-    assert_eq!(needs, split);
-    assert_eq!(check["if"].as_str(), Some("${{ always() }}"));
-    // The Linux suite outgrew 25 minutes on one machine (t-1527), as it still
-    // runs on main.
-    assert_eq!(check["timeout-minutes"].as_i64(), Some(35));
+    let split = ["build", "tests", "lint", "root"];
     for name in split {
         let job = &jobs[name];
-        assert!(
-            job["timeout-minutes"].as_i64().is_some_and(|m| m <= 30),
-            "{name}"
-        );
-        assert_eq!(job["runs-on"].as_str(), Some("ubuntu-latest"), "{name}");
-        assert!(job["permissions"].is_badvalue(), "{name}");
-        assert!(job["continue-on-error"].is_badvalue(), "{name}");
+        assert!(job["if"].is_badvalue(), "{name} must run on both events");
+        assert!(job["timeout-minutes"].as_i64().is_some_and(|m| m <= 30));
+        assert_eq!(job["runs-on"].as_str(), Some("ubuntu-latest"));
+        assert!(job["permissions"].is_badvalue());
+        assert!(job["continue-on-error"].is_badvalue());
     }
+    for (name, expected) in [
+        ("check", &split[..]),
+        ("check-linux-arm64", &["arm-build", "arm-tests"][..]),
+    ] {
+        let check = &jobs[name];
+        let needs: Vec<&str> = check["needs"]
+            .as_vec()
+            .unwrap()
+            .iter()
+            .map(|job| job.as_str().unwrap())
+            .collect();
+        assert_eq!(needs, expected);
+        assert!(check["if"].as_str().unwrap().contains("always()"));
+        let judge = check["steps"]
+            .as_vec()
+            .unwrap()
+            .iter()
+            .find(|step| step["env"]["NEEDS"].as_str() == Some("${{ toJSON(needs) }}"))
+            .expect("a step that reads needs");
+        assert_eq!(judge["if"].as_str(), Some("${{ always() }}"));
+        let passes = |needs: &str| {
+            hermetic::command("bash")
+                .args(["-ec", judge["run"].as_str().unwrap()])
+                .env("NEEDS", needs)
+                .output()
+                .unwrap()
+                .status
+                .success()
+        };
+        let all: serde_json::Map<String, serde_json::Value> = expected
+            .iter()
+            .map(|key| (key.to_string(), serde_json::json!({"result":"success"})))
+            .collect();
+        assert!(passes(&serde_json::to_string(&all).unwrap()));
+        for key in expected {
+            for result in ["failure", "skipped", "cancelled"] {
+                let mut bad = all.clone();
+                bad.insert(key.to_string(), serde_json::json!({"result":result}));
+                assert!(
+                    !passes(&serde_json::to_string(&bad).unwrap()),
+                    "{name} {key} {result}"
+                );
+            }
+        }
+        assert!(!passes("{}"));
+    }
+    for name in ["arm-build", "arm-tests", "check-linux-arm64"] {
+        let job = &jobs[name];
+        let condition = job["if"].as_str().unwrap();
+        assert!(condition.contains("github.event_name == 'push'"));
+        assert!(condition.contains("github.ref == 'refs/heads/main'"));
+        assert_eq!(job["runs-on"].as_str(), Some("ubuntu-22.04-arm"));
+    }
+}
 
-    // The step that judges them, run on what GitHub would hand it.
-    let judge = check["steps"]
+#[test]
+fn exactly_one_job_saves_each_cache_on_push() {
+    let workflow = workflow();
+    let mut saves = Vec::new();
+    for (name, job) in workflow["jobs"].as_hash().unwrap() {
+        for step in job["steps"].as_vec().into_iter().flatten() {
+            if let Some(key) = step["with"]["shared-key"].as_str() {
+                assert_eq!(
+                    step["with"]["save-if"].as_str(),
+                    Some("${{ github.event_name == 'push' }}")
+                );
+                saves.push((name.as_str().unwrap(), key));
+            }
+        }
+    }
+    // check's cache anchor is present but its scope skips it on both events.
+    assert_eq!(
+        saves,
+        [("check", "check"), ("build", "check"), ("lint", "lint")]
+    );
+    let scope = workflow["jobs"]["check"]["steps"]
         .as_vec()
         .unwrap()
         .iter()
-        .find(|step| step["env"]["NEEDS"].as_str() == Some("${{ toJSON(needs) }}"))
-        .expect("a step that reads `needs`");
-    assert_eq!(
-        judge["if"].as_str(),
-        Some("${{ always() && github.event_name == 'pull_request' }}")
-    );
-    let passes = |needs: &str| {
-        hermetic::command("bash")
-            .args(["-ec", judge["run"].as_str().unwrap()])
-            .env("NEEDS", needs)
-            .output()
+        .find(|s| s["id"].as_str() == Some("scope"))
+        .unwrap()["run"]
+        .as_str()
+        .unwrap();
+    assert!(scope.contains("if [ \"$GITHUB_JOB\" = check ]; then checks=false; fi"));
+}
+
+#[test]
+fn arm_parts_use_the_archive_and_the_same_report_validator() {
+    let workflow = workflow();
+    let jobs = &workflow["jobs"];
+    let build = &jobs["arm-build"];
+    let tests = &jobs["arm-tests"];
+    let join = &jobs["check-linux-arm64"];
+    assert_eq!(tests["needs"].as_str(), Some("arm-build"));
+    assert_eq!(tests["strategy"]["fail-fast"].as_bool(), Some(false));
+    let parts: Vec<i64> = tests["strategy"]["matrix"]["part"]
+        .as_vec()
+        .unwrap()
+        .iter()
+        .map(|part| part.as_i64().unwrap())
+        .collect();
+    assert_eq!(parts, [1, 2, 3, 4]);
+    let runs = |job: &yaml_rust2::Yaml| -> String {
+        job["steps"]
+            .as_vec()
             .unwrap()
-            .status
-            .success()
+            .iter()
+            .filter_map(|step| step["run"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n")
     };
-    assert!(passes(
-        r#"{"build":{"result":"success"},"tests":{"result":"success"}}"#
-    ));
-    for result in ["failure", "skipped", "cancelled"] {
-        let needs =
-            format!(r#"{{"build":{{"result":"success"}},"tests":{{"result":"{result}"}}}}"#);
-        assert!(!passes(&needs), "{result}");
+    let built = runs(build);
+    assert!(built.contains("cargo nextest archive"));
+    assert!(built.contains("cargo nextest list --profile ci"));
+    let ran = runs(tests);
+    assert!(ran.contains("--archive-file"));
+    assert!(ran.contains("--partition"));
+    assert!(ran.contains("quarantine-skips.sh yard --nextest"));
+    assert!(!ran.contains("CHROME_HEADLESS_SHELL"));
+    assert!(runs(join).contains("python3 scripts/merge-parts.py"));
+    for job in [build, tests, join] {
+        for step in job["steps"].as_vec().unwrap() {
+            if let Some(name) = step["with"]["name"].as_str() {
+                assert!(!name.starts_with("yard-part-") && name != "yard-tests");
+            }
+        }
     }
-    assert!(!passes("{}"));
 }
 
 /// Each part of the split runs its share of the suite from the one archive,
