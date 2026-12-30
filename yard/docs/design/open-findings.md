@@ -21,8 +21,8 @@ review, spend, recovery and data-loss safeguards when addressing any item.
   seconds (`yard/src/ports/git/live/plumbing.rs`,
   `yard/src/ports/github/live.rs`). Apply the configured values while preserving
   the review gate's bounded-call guarantees (`yard/docs/design/identities.md`).
-- **Settings: repo docs by step.** The config accepts `check`, `activation`,
-  `helper` and `summarise` selectors, but the corresponding jobs are not named
+- **Settings: repo docs by step.** The config accepts `check`, `activation` and
+  `helper` selectors, but the corresponding jobs are not named
   repo docs (`yard/src/config/repo.rs`, `yard/src/conductor/drive/model_pin.rs`,
   `yard/src/activations/`). Decide whether to reject the ineffective selectors
   or deliver the docs where appropriate, without widening permissions.
