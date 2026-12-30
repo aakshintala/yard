@@ -43,6 +43,7 @@ impl Server {
         let github = Redacting {
             code_host: &*github,
             redactor: &redactor,
+            failed: &|| store.remover_failed(),
         };
         crate::cli::move_out(&request.command, &store, &self.config.get(), &*git, &github)
     }

@@ -11,6 +11,7 @@ pub(crate) mod direct;
 pub(crate) mod edits;
 pub(crate) mod files;
 pub(crate) mod inbox;
+pub(crate) mod machines;
 pub(crate) mod nav;
 pub(crate) mod needs_you;
 // Nothing reachable draws a page yet.

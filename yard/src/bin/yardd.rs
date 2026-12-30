@@ -32,10 +32,23 @@ fn main() -> ExitCode {
     {
         return ExitCode::from(yard::store::compress_main(&args[1..]));
     }
+    // A start on a copy of the newest backup, and the process it runs in.
+    if args
+        .first()
+        .is_some_and(|arg| arg == yard::service::rehearse::ARG)
+    {
+        return ExitCode::from(yard::service::rehearse::main(&args[1..]));
+    }
     yard::memory::give_back_freed();
     if let Err(error) = yard::store::compress_in_a_child() {
         let _ = writeln!(std::io::stderr(), "yardd: finding its own binary: {error}");
         return ExitCode::FAILURE;
+    }
+    if args
+        .first()
+        .is_some_and(|arg| arg == yard::service::rehearse::CHILD_ARG)
+    {
+        return ExitCode::from(yard::service::rehearse::child_main(&args[1..]));
     }
     match yard::service::main() {
         Ok(()) => ExitCode::SUCCESS,

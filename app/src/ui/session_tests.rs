@@ -873,3 +873,28 @@ fn the_last_events_of_a_run_are_followed_only_when_the_end_was_in_view() {
         assert_eq!(inside(&rt, "event-10"), higher);
     }
 }
+
+#[test]
+fn a_run_shows_the_machine_it_ran_on_apart_from_the_selected_one() {
+    let fake = Arc::new(Fake::console());
+    let mut log: Value = serde_json::from_str(crate::fixtures::sessions::RUNS[2].1).unwrap();
+    log["run"]["machines"] = json!({"selected_host": "mac", "actual_host": "box",
+        "generation": 1, "account_label": "role account", "state": "unknown",
+        "blocking_reason": "machine unreachable; session state unknown",
+        "delivery_state": "uncertain"});
+    fake.serve("/api/sessions/14/events", log.to_string());
+    let rt = opened(&fake, PHONE, 14, true);
+    assert!(
+        shows(
+            &rt,
+            "selected machine mac · actual machine box · state unknown: machine unreachable; session state unknown · delivery uncertain · generation 1 · role account"
+        ),
+        "{:?}",
+        texts(&rt)
+    );
+    assert!(
+        !texts(&rt).iter().any(|t| t.contains("· running")),
+        "{:?}",
+        texts(&rt)
+    );
+}

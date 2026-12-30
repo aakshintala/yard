@@ -10,6 +10,7 @@
 //! "No ticket t-<n>" page. The Unpark and Move to a role sheets are in `ticket_sheet.rs`; the
 //! Tickets list is `tickets.rs`.
 
+pub(super) mod actions;
 mod activity;
 pub(super) mod comments;
 mod decisions;
@@ -49,6 +50,7 @@ pub(crate) struct Ticket {
     more: bool,
     edit: Option<edit::Editor>,
     picks: Option<picks::Picker>,
+    actions: Option<actions::Form>,
     /// What the last write from the page's sheets said.
     pub(crate) line: Option<String>,
     /// A Stop was accepted and the read still shows the ticket running: "Stopping…" until a read
@@ -155,6 +157,7 @@ fn open_as(st: &mut State, id: String, card: bool, decision: Option<String>) {
         more: false,
         edit: None,
         picks: None,
+        actions: None,
         line: None,
         stopping: false,
         warning: None,

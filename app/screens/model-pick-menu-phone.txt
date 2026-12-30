@@ -5,26 +5,27 @@ thread-heading "Thread" 68 14 48 21 bg=#e0e0e0 ink=#202020
 thread-place "#identities" 124 14 64 20 bg=#e0e0e0 ink=#606060 label="#identities"
 thread-more "" 330 2 44 44 bg=#e0e0e0 ink=#202020 label="Thread actions"
 thread-posts "" 0 48 390 680 bg=#e0e0e0 ink=#202020
-thread-top "" 16 428 358 16 bg=#e0e0e0 ink=#e0e0e0
-- "Wed 2 Dec 2026" 151 456 88 12 bg=#e0e0e0 ink=#606060
-- "Coordinator" 54 484 74 20 bg=#e0e0e0 ink=#202020
-- "11:10" 134 488 24 12 bg=#e0e0e0 ink=#808080
-- "· Sonnet" 163 488 43 12 under the menu ink=#606369ff
-- "Reply 1" 54 506 320 22 under the menu ink=#1a1c1fff
-- "Reply" 39 555 29 12 bg=#e0e0e0 ink=#202020
-- "Coordinator" 54 546 74 20 bg=#e0e0e0 ink=#202020
-- "11:10" 134 550 24 12 bg=#e0e0e0 ink=#808080
-- "· Opus" 163 550 34 12 under the menu ink=#606369ff
-- "Reply 2" 54 568 320 22 under the menu ink=#1a1c1fff
-- "Reply" 39 617 29 12 bg=#e0e0e0 ink=#202020
-- "Coordinator" 54 609 74 20 bg=#e0e0e0 ink=#202020
-- "11:10" 134 613 24 12 bg=#e0e0e0 ink=#808080
-- "· Opus" 163 613 34 12 under the menu ink=#606369ff
-- "Reply 3" 54 631 320 22 under the menu ink=#1a1c1fff
-- "Reply" 39 679 29 12 bg=#e0e0e0 ink=#202020
-- "Coordinator" 54 671 74 20 bg=#e0e0e0 ink=#202020
-- "11:10" 134 675 24 12 bg=#e0e0e0 ink=#808080
-- "Reply 4" 54 693 320 22 under the menu ink=#1a1c1fff
+thread-top "" 16 395 358 16 bg=#e0e0e0 ink=#e0e0e0
+- "Wed 2 Dec 2026" 151 423 88 12 bg=#e0e0e0 ink=#606060
+- "Coordinator" 54 451 74 20 bg=#e0e0e0 ink=#202020
+- "11:10" 134 455 24 12 bg=#e0e0e0 ink=#808080
+- "· Sonnet" 163 455 43 12 bg=#e0e0e0 ink=#606060
+- "Reply 1" 54 473 320 22 under the menu ink=#1a1c1fff
+- "Reply" 39 522 29 12 bg=#e0e0e0 ink=#202020
+- "Coordinator" 54 513 74 20 bg=#e0e0e0 ink=#202020
+- "11:10" 134 517 24 12 bg=#e0e0e0 ink=#808080
+- "· Opus" 163 517 34 12 under the menu ink=#606369ff
+- "Reply 2" 54 535 320 22 under the menu ink=#1a1c1fff
+- "Reply" 39 584 29 12 bg=#e0e0e0 ink=#202020
+- "Coordinator" 54 576 74 20 bg=#e0e0e0 ink=#202020
+- "11:10" 134 580 24 12 bg=#e0e0e0 ink=#808080
+- "· Opus" 163 580 34 12 under the menu ink=#606369ff
+- "Reply 3" 54 598 320 22 under the menu ink=#1a1c1fff
+- "Reply" 39 646 29 12 bg=#e0e0e0 ink=#202020
+- "Coordinator" 54 638 74 20 bg=#e0e0e0 ink=#202020
+- "11:10" 134 642 24 12 bg=#e0e0e0 ink=#808080
+- "Reply 4" 54 660 320 22 under the menu ink=#1a1c1fff
+- "Selected machine for Surveyor, Switchyard, Flywheel: lane-host" 16 704 358 12 under the menu ink=#606369ff
 phone-shell "" 16 741 358 96 bg=#e0e0e0 ink=#202020
 reply "" 28 751 334 34 under the menu ink=none
 attach-plus "" 28 788 44 44 bg=#e0e0e0 ink=#202020 label="Attach"
