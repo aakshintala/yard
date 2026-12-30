@@ -136,6 +136,10 @@
   "park_offer": null,
   "continued_in": [],
   "shelf": [],
+  "reply_goes_to": {
+    "lead": ["coordinator"],
+    "waiting": []
+  },
   "refs": [],
   "reading": [],
   "root_text": "If I answer in two places, which counts?",

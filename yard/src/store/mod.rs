@@ -330,8 +330,8 @@ pub use owner_said::{
 pub(crate) use park_until::Until;
 pub(crate) use park_waits::TicketWait;
 pub use parks::{
-    BUILD_CLEARED, LaneMove, MoveWhy, PARK_BUNDLED, PARK_MOVED, PARKED_SAVE_FAILED, Park,
-    ParkMoves, ParkRouting, WIP_FAILED, WIP_SAVED, is_annotation, is_stop_event, is_wip,
+    BUILD_CLEARED, FormInputs, LaneMove, MoveWhy, PARK_BUNDLED, PARK_MOVED, PARKED_SAVE_FAILED,
+    Park, ParkMoves, ParkRouting, WIP_FAILED, WIP_SAVED, is_annotation, is_stop_event, is_wip,
     last_record, open_stop,
 };
 pub(crate) use pause::Pause;
@@ -434,6 +434,8 @@ pub struct Store {
     /// The asker, while the post being written is the note that closes its
     /// question ([`Store::close_with_note`]).
     closing_note: std::cell::RefCell<Option<String>>,
+    /// The post that the one being written quotes ([`Store::with_quote`]).
+    quoting: std::cell::Cell<Option<i64>>,
     /// The pick the post being written came with ([`Store::with_pick`]).
     // Boxed: callers hold a `Store` on the stack, up to clippy's frame limit.
     pending_pick: std::cell::RefCell<Option<thread_picks::PendingPick>>,
@@ -448,7 +450,7 @@ pub struct Store {
         std::collections::BTreeMap<String, Vec<crate::values::environment_hint::EnvironmentHint>>,
     /// The `[forms.<name>]` of config: what a job node's configured form
     /// checks a `yard job end` against.
-    forms: std::collections::BTreeMap<String, crate::conductor::pipeline_load::FormSpec>,
+    forms: std::collections::BTreeMap<String, crate::values::pipeline_load::FormSpec>,
     /// Each repo's `split_lines`: what a questions job's `estimate` is held
     /// against at `yard job end` (pipeline.md, "Splitting a big ticket").
     split_lines: std::collections::BTreeMap<String, u32>,
@@ -458,11 +460,8 @@ pub struct Store {
     /// an unpark of a park past `max_round` reads the limit now in force
     /// from. Empty in a store opened without config.
     pipelines: Option<(
-        crate::conductor::pipeline_load::Loaded,
-        std::collections::BTreeMap<
-            String,
-            Option<crate::conductor::pipeline_load::PipelineSetting>,
-        >,
+        crate::values::pipeline_load::Loaded,
+        std::collections::BTreeMap<String, Option<crate::values::pipeline_load::PipelineSetting>>,
     )>,
     /// The redactor every board post's body and headline go through on
     /// write (descriptions.md, section 4): from config in `yardd` and the
@@ -740,6 +739,7 @@ impl Store {
             no_standing: std::cell::Cell::new(false),
             answer_follows: Default::default(),
             closing_note: Default::default(),
+            quoting: Default::default(),
             pending_pick: Default::default(),
             owner_wake: Default::default(),
             post_wake: Default::default(),

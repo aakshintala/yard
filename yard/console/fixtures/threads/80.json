@@ -138,6 +138,10 @@
     }
   ],
   "shelf": [],
+  "reply_goes_to": {
+    "lead": ["design"],
+    "waiting": []
+  },
   "refs": [],
   "reading": [],
   "root_text": "The sign-in page reads like a legal notice.",
