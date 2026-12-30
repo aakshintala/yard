@@ -196,10 +196,13 @@ shown as such until reconciled. Each delivery uses its durable store send ID,
 scoped to the immutable job route; retries must carry the identical message.
 The trusted worker durably claims that ID before posting and records the
 supervisor's `sent`, `held` or `ended` acknowledgement before replying to yardd.
-It continues collecting that acknowledgement after the service link drops.
-A retry returns a recorded acknowledgement without posting again, including
-after worker restart. A claim without a receipt (for example a worker crash
-after posting) remains uncertain rather than being automatically replayed or
+The service link is checked before claiming; a claimed send proceeds to its
+post even if that link drops. It continues collecting the acknowledgement
+after service-link loss, but a requested worker restart interrupts the wait
+so an unbounded model turn cannot block the restart. A retry returns a recorded
+acknowledgement without posting again, including after worker restart. A claim
+without a receipt (for example a worker restart or crash while waiting for an
+acknowledgement) remains uncertain rather than being automatically replayed or
 reported delivered; reconnect alone cannot resolve an absent acknowledgement.
 Job completion does not settle an in-flight or uncertain send as undelivered.
 No second session for the subject starts while

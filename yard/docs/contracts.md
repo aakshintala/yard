@@ -165,19 +165,27 @@ remote route retain their existing direct socket/shared-account behaviour.
   sends are refused. Lane and local socket send framing is unchanged.
   Ticket t-3026 adds worker receipts under `role-deliveries/<job-key>/`:
   `<delivery-id>.json` durably binds the full route and exact text before any
-  supervisor post; `<delivery-id>.ack` is atomically published and synced before
-  the service reply. Another message or route for an existing ID is refused.
+  supervisor post; the service link is checked before creating that claim,
+  not between the claim and its post. A claimed send completes the post even
+  if the service link drops or is replaced. `<delivery-id>.ack` is atomically
+  published and synced before the service reply. Another message or route for
+  an existing ID is refused.
   Retries return the saved acknowledgement without a second post. An unfinished
   claim returns uncertainty, never `ended` or permission to repost. A missing
   supervisor before any post gives a durable `ended` receipt.
   The control RPC deadline does not limit this acknowledgement wait: turns and
   tool calls may run longer. Losing/replacing the service link does not cancel
   an already posted send's acknowledgement collection; its receipt remains
-  recoverable after reconnect or worker restart. A worker crash without a
-  receipt leaves the send pending/uncertain, not automatically replayed.
-  yardd retains the existing `sending` marker across a lost remote reply and
-  reconciles even after job completion; stale-send cleanup and activation end
-  cannot turn that unknown outcome into `ended` and rearm it. Public delivery
+  recoverable after reconnect or worker restart. A requested worker restart
+  interrupts the acknowledgement wait so an unbounded model turn cannot hold
+  the restart drain; without a receipt the delivery remains uncertain. A worker
+  crash without a receipt likewise leaves the send pending/uncertain, not
+  automatically replayed. yardd retains the existing `sending` marker across a
+  lost reply only for remote role deliveries with a saved route and reconciles
+  even after job completion; stale-send cleanup and activation end cannot turn
+  that unknown outcome into `ended` and rearm it. Lane and local activation
+  sends still clear `sending` on `HostDown`; completion answers them `ended`,
+  leaving undelivered notes for the next author-side brief. Public delivery
   stays pending until a receipt is available; richer machine/uncertainty labels
   remain ticket 6 work. Remote placement remains disabled.
 - Ticket t-3025 adds route-scoped reconnect inventory. `role_inventory {id,
@@ -199,10 +207,11 @@ remote route retain their existing direct socket/shared-account behaviour.
   not held, and running work is still reconciled. Existing explicit resume,
   successful reload and service restart clear the holds; host-selective user
   controls remain in the later placement-controls ticket.
-- CLI relay installation/reinstallation and durable message acknowledgement
-  reconciliation remain the final slice. Remote scheduling and user-visible
-  placement controls remain disabled; these internal recovery paths do not
-  enable remote starts or claim exactly-once message delivery.
+- Durable message acknowledgement reconciliation is built by t-3026 as
+  described above. CLI relay installation/reinstallation remains outstanding.
+  Remote scheduling and user-visible placement controls remain disabled until
+  the remaining prerequisites land; these internal recovery paths do not
+  enable remote starts.
 
 ## Shared values below storage
 

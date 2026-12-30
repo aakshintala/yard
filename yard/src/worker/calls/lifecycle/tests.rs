@@ -319,6 +319,153 @@ fn disconnect_after_delivery_reconciles_one_message() {
 }
 
 #[test]
+fn link_loss_after_claim_still_posts_and_records_the_acknowledgement() {
+    let (_dir, worker, _replies, _runner, route) = fixture("role-claimed-send");
+    let socket = PathBuf::from(&route.runner)
+        .with_extension("send")
+        .join(&route.key);
+    fs::create_dir_all(socket.parent().unwrap()).unwrap();
+    let supervisor = UnixListener::bind(socket).unwrap();
+    let model = std::thread::spawn(move || {
+        let (mut stream, _) = supervisor.accept().unwrap();
+        stream
+            .set_read_timeout(Some(crate::testing::wait::bound()))
+            .unwrap();
+        let mut line = String::new();
+        BufReader::new(stream.try_clone().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        assert_eq!(line, "send \"claimed message\"\n");
+        writeln!(stream, "sent").unwrap();
+        supervisor.set_nonblocking(true).unwrap();
+        supervisor
+    });
+    let envelope = serde_json::to_string(&(41, "claimed message")).unwrap();
+    let receipt = delivery::deliver(&worker.config.state, &route, &envelope, |text| {
+        // This callback begins only after the durable claim. Lose the link
+        // at that boundary, before connecting or writing to the supervisor.
+        worker.live.store(0, std::sync::atomic::Ordering::SeqCst);
+        let Message::Reply { ok, .. } = worker.send_role_message(
+            20,
+            &route,
+            std::path::Path::new(&route.runner),
+            text,
+            crate::testing::wait::bound(),
+        )?
+        else {
+            panic!("not a delivery reply")
+        };
+        serde_json::from_value(ok).map_err(|e| e.to_string())
+    })
+    .unwrap();
+    assert_eq!(receipt, "sent");
+    assert_eq!(
+        delivery::deliver(&worker.config.state, &route, &envelope, |_| panic!(
+            "must use saved acknowledgement"
+        ))
+        .unwrap(),
+        "sent"
+    );
+    let supervisor = model.join().unwrap();
+    assert_eq!(
+        supervisor.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+}
+
+#[test]
+fn worker_restart_interrupts_a_remote_delivery_without_reposting() {
+    let (_dir, worker, mut replies, runner, route) = fixture("role-send-restart");
+    let socket = PathBuf::from(&route.runner)
+        .with_extension("send")
+        .join(&route.key);
+    fs::create_dir_all(socket.parent().unwrap()).unwrap();
+    let supervisor = UnixListener::bind(socket).unwrap();
+    let fake = std::thread::spawn(move || {
+        let (mut stream, _) = runner.accept().unwrap();
+        let Message::RoleCall { id, route, .. } =
+            read(&mut BufReader::new(stream.try_clone().unwrap()))
+                .unwrap()
+                .unwrap()
+        else {
+            panic!("not routed")
+        };
+        stream
+            .write_all(
+                Message::Reply {
+                    id,
+                    ok: serde_json::json!(route.key),
+                }
+                .line()
+                .as_bytes(),
+            )
+            .unwrap();
+    });
+    let (posted, received) = std::sync::mpsc::channel();
+    let (release, close) = std::sync::mpsc::channel();
+    let model = std::thread::spawn(move || {
+        let (stream, _) = supervisor.accept().unwrap();
+        let mut line = String::new();
+        BufReader::new(stream.try_clone().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        assert_eq!(line, "send \"unacknowledged message\"\n");
+        posted.send(()).unwrap();
+        // Keep the turn open without acknowledging until the test cleans up.
+        close.recv().unwrap();
+        drop(stream);
+    });
+    let envelope = serde_json::to_string(&(41, "unacknowledged message")).unwrap();
+    let (finished, interrupted) = std::sync::mpsc::channel();
+    let stopped = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            worker.role_call_at(
+                1,
+                20,
+                route.clone(),
+                Message::Send {
+                    id: 0,
+                    key: route.key.clone(),
+                    text: envelope.clone(),
+                },
+                |_| Ok(PathBuf::from(&route.runner)),
+            );
+            finished.send(()).unwrap();
+        });
+        received
+            .recv_timeout(crate::testing::wait::bound())
+            .unwrap();
+        worker
+            .restart
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let stopped = interrupted
+            .recv_timeout(crate::testing::wait::bound())
+            .is_ok();
+        // Release the fake even on failure so a broken unbounded read does
+        // not turn this regression into a hung test process.
+        release.send(()).unwrap();
+        stopped
+    });
+    model.join().unwrap();
+    fake.join().unwrap();
+    assert!(
+        stopped,
+        "worker restart must not wait for the model acknowledgement"
+    );
+    assert!(matches!(
+        read(&mut replies).unwrap(),
+        Some(Message::Error { id: 20, .. })
+    ));
+    assert!(
+        delivery::deliver(&worker.config.state, &route, &envelope, |_| panic!(
+            "must not repost an interrupted delivery"
+        ))
+        .unwrap_err()
+        .contains("uncertain")
+    );
+}
+
+#[test]
 fn an_uncertain_delivery_never_reposts_or_accepts_a_changed_binding() {
     let (dir, _worker, _replies, _runner, route) = fixture("role-delivery-uncertain");
     let envelope = serde_json::to_string(&(41, "one message")).unwrap();

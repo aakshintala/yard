@@ -125,7 +125,8 @@ fn deliver_durable_job(store: &Store, job: &str, send: &SendFn<'_>) -> Result<()
             return Ok(());
         };
         done.insert(next.id);
-        if !store.send_uncertain(next.id)? && !store.send_target_runs(&next)? {
+        let reconciles = store.remote_role_send(&next)?;
+        if !(reconciles && store.send_uncertain(next.id)?) && !store.send_target_runs(&next)? {
             store.answer_send(next.id, harness::Sent::Ended)?;
             continue;
         }
@@ -134,8 +135,11 @@ fn deliver_durable_job(store: &Store, job: &str, send: &SendFn<'_>) -> Result<()
         match send(next.ticket, &handle, next.id, &next.text) {
             Ok(answer) => store.answer_send(next.id, answer)?,
             Err(PortError::HostDown { .. }) => {
-                // The worker may already have posted it. Retain the in-flight
-                // marker so completion cannot rearm it before reconciliation.
+                // Only remote role sends have receipts to reconcile. Lane
+                // and local sends must remain available to the next brief.
+                if !reconciles {
+                    store.mark_sending(next.id, false)?;
+                }
                 return Ok(());
             }
             Err(error) => {
@@ -832,15 +836,15 @@ mod tests {
         assert_eq!(store.lane_notes_waiting(t).unwrap().len(), 1);
     }
 
-    /// The pass to a job stops at a host that is not connected and sends
-    /// the rest when it is again; a job that ended is answered `ended`.
+    /// A lane send has no durable receipt. Link loss must leave its note for
+    /// the next author-side brief if the job ends before another send pass.
     #[test]
-    fn a_host_that_is_down_keeps_the_message_for_when_it_is_back() {
+    fn a_lane_disconnect_keeps_the_note_for_the_next_brief() {
         let (store, clock) = store();
         let t = ticket(&store, "one", &[]).id;
         let build = running(&store, t, JobKind::Build);
         clock.advance(Duration::from_secs(1));
-        store.new_post(&decision(t, "Keep the old crate.")).unwrap();
+        store.new_post(&note(t, "Keep the old crate.")).unwrap();
         queue_ticket_sends(&store).unwrap();
         let id = store.sends_for(&build.key).unwrap()[0].id;
         deliver_durable_job(&store, &build.key, &|_, _, delivery, _| {
@@ -851,21 +855,16 @@ mod tests {
         })
         .unwrap();
         assert_eq!(store.sends_for(&build.key).unwrap()[0].state, "pending");
-        // A lost reply must not become `ended` and be included again in a
-        // new brief, even when completion arrives before reconciliation.
+        assert!(!store.send_uncertain(id).unwrap());
+        assert_eq!(store.lane_notes_waiting(t).unwrap().len(), 1);
         execute(
             &store,
             "UPDATE jobs SET state = 'done' WHERE key = ?1",
             [&build.key],
         );
         store.end_stale_sends(&|_| false).unwrap();
-        assert_eq!(store.sends_for(&build.key).unwrap()[0].state, "pending");
-        deliver_durable_job(&store, &build.key, &|_, _, delivery, _| {
-            assert_eq!(delivery, id);
-            Ok(harness::Sent::Sent)
-        })
-        .unwrap();
-        assert_eq!(store.sends_for(&build.key).unwrap()[0].state, "sent");
+        assert_eq!(store.sends_for(&build.key).unwrap()[0].state, "ended");
+        assert_eq!(store.lane_notes_waiting(t).unwrap().len(), 1);
     }
 
     /// A major ticket decision posted while a job runs is not sent as
