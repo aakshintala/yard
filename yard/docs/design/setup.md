@@ -1,6 +1,6 @@
 # Design: from one command to a chief who sets up yard
 
-Status: design. Built: starting without GitHub (section 8), the public release producer and Linux ARM artifacts (section 1), and, in `yard-setup` (`deploy/setup/yard-setup`), `base` steps 5a to 5f and the spare file of 5g without the chief's parts, plus `status` and lane Claude Code `login` as described below. The remaining setup design is not built. OPEN marks an undecided point. UNVERIFIED marks a claim nobody has checked.
+Status: design. Built: starting without GitHub (section 8), the public release producer and Linux ARM artifacts (section 1), and, in `yard-setup` (`deploy/setup/yard-setup`), `base` steps 5a to 5f and the spare file of 5g without the chief's parts, plus `status`, lane Claude Code `login`, and the handovers in section 5. The remaining setup design is not built. OPEN marks an undecided point. UNVERIFIED marks a claim nobody has checked.
 
 Planned again since 2026-12-30: this setup design is for anyone to use, on Ubuntu first, with a Mac as a possible sole home. The Mac setup is not built as a whole: the account installer and sleep advice are built (identities.md section 3). What is built stays true.
 
@@ -315,11 +315,11 @@ The chief leads and one step is open at a time. Each step ends when a command sa
 | 4 | Spending | What yard may use in a day. It gives the default and what it means | `yard config check`, and the key in `yard.toml` |
 | 5 | Console and phone | Whether to use yard from a browser or phone. It needs a private network (Tailscale) and a passkey. May be skipped | `yard doctor` shows no failure on the console, and `yard owner list` shows the passkey (admin only, so `sudo yard-setup status` runs it) |
 | 6 | Backups | Where the copies go: a second disk or another machine. With neither, the chief says that a dead disk loses everything, and goes on | `yard backup now` exits 0 |
-| 7 | Connect GitHub | To make one GitHub App of their own. Once per install | `yard-setup key github-app` checks the key against GitHub before it stores it; `yard doctor` shows the App |
+| 7 | Connect GitHub | To make two GitHub Apps of their own today. Once per install | `yard-setup key github-app <app-id>` checks each key against GitHub before it stores it; `yard doctor` shows the Apps |
 | 8 | The first repo | Which repo. Below | `yard doctor` shows the repo with no failure, and `yard status` lists it |
 | 9 | Start | "May I let yard start work?" | `yard status` no longer says launching is paused |
 
-The built Linux `yard-setup status` checks steps 1 and 2 on each run; it stores nothing. Steps 3 through 9 say `not built`. `--json` prints the same nine numbered steps and statuses. Without root it checks yard as the caller where the config and program are accessible, and marks the lane login inaccessible rather than claiming it failed; an inaccessible config or program is likewise marked. An unsuccessful available check says `ask`. The built `login` accepts only `yard-lane claude`, requires a terminal and root, refuses `SUDO_USER=yard-chief`, runs Claude's own interactive login as the lane, and says `Logged in.` only after its own status check succeeds. Tool status output is discarded, never printed.
+The built Linux `yard-setup status` checks steps 1 and 2 on each run; steps 3 through 9 say `not built`. `--json` prints the same nine numbered steps and statuses. It also shows each GitHub key's name, whether stored, when it was stored and whether its check passed, without the key or its length. Without root it checks yard as the caller where the config and program are accessible, and marks the lane login inaccessible rather than claiming it failed; an inaccessible config or program is likewise marked. An unsuccessful available check says `ask`. The built `login` accepts only `yard-lane claude`, requires a terminal and root, refuses `SUDO_USER=yard-chief`, runs Claude's own interactive login as the lane, and says `Logged in.` only after its own status check succeeds. Tool status output is discarded, never printed.
 
 A step the person skips is recorded as skipped and listed at the end, with the words that bring it back. Steps 4 to 7 can be skipped. Step 8 needs 2, 3 and 7. Step 9 is the end of step 8, asked by itself. **Stopping after step 3 is a finished install**: yard runs, holds no repo and starts nothing.
 
@@ -336,7 +336,7 @@ cp /etc/yard/yard.toml notes/families.toml        # then set review_family = "di
 yard --config notes/families.toml config check
 ```
 
-With `"different"`, exit 0 means there are two families: some review entry is of a family that builds nothing. With one family it exits 1, with `[models] review at tier small has no entry of a family outside the build and fix lists`. The copy sits in another folder than `yard.toml`, so relative paths in it, the charter's among them, must be absolute first; `yard-setup families` does all of this in place and prints `one family` or `two families`.
+With `"different"`, exit 0 means there are two families: some review entry is of a family that builds nothing. With one family it exits 1, with `[models] review at tier small has no entry of a family outside the build and fix lists`. The example copy sits in another folder than `yard.toml`, so relative paths in it, the charter's among them, must be absolute first. `yard-setup families` instead checks a temporary copy beside `yard.toml`, so its relative paths and included directories stay valid; it prints `one family` or `two families` and leaves the original unchanged.
 
 | Case | The chief says | Then |
 |---|---|---|
@@ -346,7 +346,7 @@ With `"different"`, exit 0 means there are two families: some review entry is of
 
 ### Step 7, GitHub
 
-One App, the person's own, made once. The chief gives the page's address and the exact permissions, one screen at a time. The App's ID is not a secret and may be typed in the chat. The key file goes to `yard-setup key github-app`, never to the chat. If the browser is on another machine, the person pastes the file's text at the hidden prompt.
+Today there are two Apps: the person's agents App and reviewer App. The chief gives the page's address and exact permissions, one screen at a time. The App's ID is not a secret and may be typed in the chat. The key file goes to `yard-setup key github-app <app-id>`, never to the chat; the command asks which App it is for. If the browser is on another machine, the person pastes the file's text at the hidden prompt. A downloaded file can instead be given by path; the command says to delete it and does not delete it itself. Once the one-App change is built this step changes with it.
 
 Yard needs two Apps today, one for agents and one that alone may write the review's result (identities.md section 5). One App can do both jobs: `yardd` alone holds the key, and hands out tokens cut down so that no agent's token can write a commit status or a check result. The design, the exact permissions and what is lost are in identities.md section 5, "One App in place of two". It is not built: until row 3 of section 8 lands this step makes two Apps.
 
@@ -407,11 +407,15 @@ A shell program, root's, at `/usr/local/sbin/yard-setup`. The person runs it wit
 
 `/etc/yard/yard.toml.good` is the last config a running `yardd` accepted: a copy `yard-setup` makes after the script's first start and after each reload that passed. A repo's own file is not part of it: `yardd` checks it before it is put in force and keeps the one before in `repos.d/previous` (repo-policy.md section 2). Both files are `root:yard-clients`, 0640, so the chief can compare them.
 
-A file the chief proposes is read as data from someone else. `config` opens it without following links, and prints it with control characters made visible, so the difference the person reads is the file that is installed.
+A file the chief proposes is read as data from someone else. `config` opens it without following links, copies it to a root-controlled file, and prints its difference with control characters made visible; the exact bytes shown are those checked and installed. `--good` goes through the same review. If the running service refuses the reload, the old file is restored; if the service is down the checked file is installed and the person is told to start it. The last accepted copy is changed only after a successful reload.
+
+`answer` takes `3 yes`, or `4` through `7` with `skip` or `restore`; it refuses other steps and answers, and requires a terminal. `families` checks a temporary copy beside the real file so that its relative paths and included directories retain their meaning, and does not change `yard.toml`.
+
+`report` redacts each service journal before writing it for the chief. It removes the exact contents and lines of files in `/etc/yard/credentials`, the worker token and chief role token, and values in any `harness.env` file that `yard-setup login` wrote. It also removes PEM private-key blocks, GitHub and `sk-` tokens, JWTs, and Authorization and Bearer values. Missing listed files are skipped; an unreadable or unparseable listed file omits the logs with the reason. Provider-managed tool login files are not searched, and those logins and other shapes of arbitrary error text are not covered by exact matching (D-3106-1, D-3106-2). The current login delegates to Claude and writes no `harness.env`.
 
 ### How a key goes in
 
-1. The chief says, in the chat: `In your second terminal run: sudo yard-setup key github-app`. It says what the key is and where on the page to find it.
+1. The chief says, in the chat: `In your second terminal run: sudo yard-setup key github-app <app-id>`. It says what the key is and where on the page to find it.
 2. The person runs it. The prompt says `Paste the key. Nothing will show. Then press Ctrl-D on an empty line.` The terminal's echo is off, and is put back on any exit, Ctrl-C included.
 3. The key is held in memory, never in an argument or the environment of another program. It is checked: a well-formed private key, then a signed `GET /app` to GitHub that must name the App.
 4. It is written to `/etc/yard/credentials/`, 0400, in a folder only root can enter, by a rename. `yardd` is restarted if it reads the key only at its start.
@@ -432,7 +436,7 @@ The first weak point was that a chief can run commands and read their output. Th
 
 - The prompt is not in the chat. It is in another terminal, under another account. The tool sees no keystroke of it.
 - The chief runs as `yard-chief`. No command it runs can open the folder, `sudo`, or read another account's process memory or terminal. That holds for a tool with no permission questions, such as Pi, and for a shell line the person types into the chat with `!`, which also runs as `yard-chief`.
-- `yard-setup key` and `login` refuse to run when standard input is not a terminal or when `SUDO_USER` is `yard-chief`. That stops an honest mistake by a chief that was granted admin rights. It does not stop a misled one, which is why the cost is said before the grant.
+- `yard-setup key` and `login` refuse to run when standard input is not a terminal or when `SUDO_USER` is `yard-chief`; `answer` also requires a terminal. That stops an honest mistake by a chief that was granted admin rights. It does not stop a misled one, which is why the cost is said before the grant.
 
 What is left:
 
@@ -638,7 +642,7 @@ In the order they are built. Paths are under `yard/` unless they start with `.gi
 | 3 | **Not built.** One GitHub App in place of two, with cut-down tokens. Designed; its six tickets are in identities.md section 5, "The build" | As listed there: the GitHub adapter, `src/config/hosts.rs`, then `deploy/setup/yard-setup` | 2; 4 for its ticket 4; 6 for its tickets 5 and 6 |
 | 4 | **Not built in full.** `yard-setup base` and its templates are built; the public installer, status and login are not. Accounts, config, services, tokens, spare file | `deploy/setup/install.sh`+, `deploy/setup/yard-setup`, `deploy/setup/yard.toml`, `deploy/setup/worker.toml`, their tests, `deploy/INSTALL.md` | 1, 2. `yard-setup base` does not wait for t-1913's part of row 1; the public script does. For a Mac, t-1804's tickets |
 | 5 | **Not built.** The chief on Claude Code: `yard-chief`, `chief-session`, the sudoers rule, the folder, its starter charter and role table | `deploy/setup/yard-chief`+, `deploy/setup/chief-session`+, `deploy/setup/desk/`+, `deploy/starter/chief.md`+ | 4 |
-| 6 | **Not built.** `yard-setup key`, `config`, `families`, `answer`, `token`, `report`, with the key search as a test | `deploy/setup/yard-setup`, its tests | 4 |
+| 6 | **Built in part.** `yard-setup key`, `config`, `families`, `answer` and `report`, with the key search as a test. `token chief` is separate | `deploy/setup/yard-setup`, its tests | 4 |
 | 7 | **Not built.** The interview: its text, the checks behind `status`, resume. Calls the add-a-repo commands | `deploy/setup/interview.md`+, `deploy/setup/yard-setup`, `deploy/starter/chief.md`+ | 5, 6; 3 for one App and for review trust, which step 8 waits for; rows 11 and 12 of repo-policy.md section 5 for step 8; the t-1727 tickets for a role's own account on Linux |
 | 8 | **Not built.** The unattended run on clean Ubuntu, the three failures included; then on a clean Mac | `deploy/setup/test/`+, `.github/workflows/` for the parts with no model | 7; t-1804's tickets for the Mac |
 | 9 | **Not built.** Codex hosts the chief | `deploy/setup/chief-session`+, `deploy/setup/yard-setup`, section 3 here | 8 |

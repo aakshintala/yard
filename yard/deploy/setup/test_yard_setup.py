@@ -304,6 +304,7 @@ class SetupTests(unittest.TestCase):
         for folder in ("setup", "starter", "systemd"):
             shutil.copytree(HERE.parent / folder, self.release / "deploy" / folder,
                             ignore=shutil.ignore_patterns("*.py", "__pycache__"))
+        shutil.copy(HERE / "setup_handover.py", self.release / "deploy/setup/setup_handover.py")
         (self.release / "deploy/install-update-helper.sh").write_text(INSTALLER)
         (self.release / "deploy/yard-update.py").write_text("#!/bin/sh\nexit 0\n")
         (self.release / "tools").mkdir()

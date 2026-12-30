@@ -359,12 +359,15 @@ setup_status() {
   fi
   if [ "$format" = --json ]; then
     printf '{"steps":[{"number":1,"name":"Yard runs","status":"%s"},{"number":2,"name":"The lanes\u0027 login: Claude Code","status":"%s"}' "$yard_state" "$login_state"
-    printf ',{"number":3,"name":"Models and review","status":"not built"},{"number":4,"name":"Spending","status":"not built"},{"number":5,"name":"Console and phone","status":"not built"},{"number":6,"name":"Backups","status":"not built"},{"number":7,"name":"Connect GitHub","status":"not built"},{"number":8,"name":"The first repo","status":"not built"},{"number":9,"name":"Start","status":"not built"}]}\n'
+    printf ',{"number":3,"name":"Models and review","status":"not built"},{"number":4,"name":"Spending","status":"not built"},{"number":5,"name":"Console and phone","status":"not built"},{"number":6,"name":"Backups","status":"not built"},{"number":7,"name":"Connect GitHub","status":"not built"},{"number":8,"name":"The first repo","status":"not built"},{"number":9,"name":"Start","status":"not built"}],"keys":'
+    python3 "$(dirname "$0")/setup_handover.py" status-keys --json
+    printf '}\n'
   else
     printf '[%s] 1 Yard runs\n[%s] 2 The lanes\047 login: Claude Code\n' "$yard_state" "$login_state"
     printf '%s\n' '[not built] 3 Models and review' '[not built] 4 Spending' \
       '[not built] 5 Console and phone' '[not built] 6 Backups' \
       '[not built] 7 Connect GitHub' '[not built] 8 The first repo' '[not built] 9 Start'
+    python3 "$(dirname "$0")/setup_handover.py" status-keys
   fi
 }
 
@@ -376,6 +379,9 @@ case ${1:-} in
     [ $# = 1 ] || { [ $# = 2 ] && [ "$2" = --json ]; } || die 'usage: yard-setup status [--json]'
     setup_status "${2:-text}"
     exit 0 ;;
+  config|families|answer|key|report)
+    [ "$(id -u)" = 0 ] || die "run $1 as root (sudo)"
+    exec python3 "$(dirname "$0")/setup_handover.py" "$@" ;;
   login)
     [ $# = 3 ] || die 'usage: yard-setup login yard-lane claude'
     [ "$2" = yard-lane ] || die "unsupported account $2"
@@ -399,7 +405,7 @@ for name in yard yardd; do
 done
 set -- "$release"/briefs/*.md
 [ -f "$1" ] || die "the folder has no briefs/*.md"
-for name in setup/yard.toml setup/worker.toml starter/authority.md starter/auto-mode.json \
+for name in setup/yard.toml setup/worker.toml setup/yard-setup setup/setup_handover.py starter/authority.md starter/auto-mode.json \
   systemd/yardd.service systemd/yardd.service.d/socket-group.conf systemd/yard-lanes.slice \
   systemd/yard-runner.service systemd/yard-worker.service yard-update.py \
   install-update-helper.sh; do
@@ -494,6 +500,9 @@ git_identity yard-worker /var/lib/yard-worker
 # 5c: the programs, the briefs and the agent tool.
 put "$release/yard" /usr/local/bin/yard 755
 put "$release/yardd" /usr/local/bin/yardd 755
+folder /usr/local/sbin root root 755
+put "$release/deploy/setup/yard-setup" /usr/local/sbin/yard-setup 755
+put "$release/deploy/setup/setup_handover.py" /usr/local/sbin/setup_handover.py 644
 folder /usr/local/share/yard root root 755
 folder "$briefs" root root 755
 for brief in "$release"/briefs/*.md; do
