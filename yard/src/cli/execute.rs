@@ -1,6 +1,8 @@
 //! Executes commands against the store and their execution-only helpers.
 //! Edit it for store command execution and direct execution dispatch.
 
+use crate::ports::github::redact::RedactorConfig;
+
 use super::*;
 
 /// Run a command and return what it prints. `stdin` is read only for a body
