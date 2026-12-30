@@ -519,6 +519,13 @@ fn the_panel_is_drawn_on_the_phone_and_the_mac_light_and_dark() {
         fake.fail_reads("/api/system", Some(500));
         let mut rt = home_on(&fake, size);
         open(&mut rt, glyph(size));
-        compare(&mut rt, &format!("system-panel-failed-{on}"));
+        // Rune bundles unhinted Inter off macOS (beab7b75). The dimmed
+        // Surveyor glyph samples a different ink shade; keep both exact drawings.
+        let host = if size == MAC && cfg!(target_os = "linux") {
+            "mac-linux"
+        } else {
+            on
+        };
+        compare(&mut rt, &format!("system-panel-failed-{host}"));
     }
 }
