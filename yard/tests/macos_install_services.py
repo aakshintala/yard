@@ -77,12 +77,24 @@ class Services(unittest.TestCase):
             # specified to install, without needing root or Mac accounts.
             stub = bin_dir / 'stub'
             stub.write_text('''#!/usr/bin/env python3
-import json, os, pathlib, shutil, sys
+import json, os, pathlib, shutil, subprocess, sys
 name = pathlib.Path(sys.argv[0]).name
 a = sys.argv[1:]
 state = pathlib.Path(os.environ['FAKE_STATE'])
 data = json.loads(state.read_text()) if state.exists() else {}
 if name == 'id': print('0')
+elif name == 'sudo':
+    user = a[1]
+    env = dict(os.environ, FAKE_USER=user)
+    if os.environ.get('RACE_PATH') == a[-1]:
+        p = pathlib.Path(a[-1])
+        if p.exists(): p.rmdir()
+        p.symlink_to(os.environ['RACE_TARGET'])
+    sys.exit(subprocess.run(a[2:], env=env).returncode)
+elif name == 'mkdir':
+    p = pathlib.Path(a[-1]); p.mkdir()
+    user = os.environ['FAKE_USER']
+    data[str(p)] = dict(owner=user, group=user, mode=a[1].lstrip('0'))
 elif name == 'dscl':
     if a[-1].endswith('/' + os.environ.get('MISSING', 'NEVER')): sys.exit(1)
 elif name == 'stat':
@@ -97,14 +109,18 @@ elif name == 'install':
     targets = args if directory else args[1:]
     for target in targets:
         p = pathlib.Path(target)
+        if directory and '/var/lib/' in str(p):
+            print('root must not install inside account homes', file=sys.stderr); sys.exit(1)
         if directory: p.mkdir(parents=True, exist_ok=True)
         else: p.parent.mkdir(parents=True, exist_ok=True); shutil.copyfile(args[0], p)
         data[str(p)] = dict(owner=owner, group=group, mode=mode.lstrip('0'))
 state.write_text(json.dumps(data))
 ''')
             stub.chmod(0o755)
-            for name in ('id', 'dscl', 'install', 'stat', 'chown', 'chgrp', 'chmod'):
+            for name in ('id', 'dscl', 'install', 'stat', 'chown', 'chgrp', 'chmod', 'sudo', 'mkdir'):
                 (bin_dir / name).symlink_to(stub)
+            for user in ('yard', 'yard-review', 'yard-review-run', 'yard-role-alpha', 'yard-role-beta'):
+                (root / 'var/lib' / user).mkdir(parents=True)
             env = dict(os.environ, PATH=f'{bin_dir}:/usr/bin:/bin', FAKE_STATE=str(root / 'state'), TMPDIR=str(root))
             args = ['/bin/sh', str(script), '--role', 'alpha', '--role', 'beta', '--fiber', 'beta']
             def run(*extra, **kwargs):
@@ -119,6 +135,17 @@ state.write_text(json.dumps(data))
             import json
             state = json.loads((root / 'state').read_text())
             self.assertEqual(state[str(credentials)], dict(owner='yard', group='yard', mode='700'))
+            rule = root / 'etc/newsyslog.d/yard-home.conf'
+            self.assertEqual(state[str(rule)], dict(owner='root', group='wheel', mode='644'))
+            self.assertEqual(rule.read_text().splitlines(), [
+                '# yard Mac home logs: owner:group mode count size(KB) when flags',
+                f'{root}/var/lib/yard/log/yardd.log yard:yard 600 7 10240 * JN',
+                f'{root}/var/lib/yard-review/log/review-worker.log yard-review:yard-review 600 7 10240 * JN',
+                f'{root}/var/lib/yard-review-run/log/review-runner.log yard-review-run:yard-review-run 600 7 10240 * JN',
+                f'{root}/var/lib/yard-role-alpha/log/role.log yard-role-alpha:yard-role-alpha 600 7 10240 * JN',
+                f'{root}/var/lib/yard-role-beta/log/role.log yard-role-beta:yard-role-beta 600 7 10240 * JN',
+                f'{root}/var/lib/yard-role-beta/log/fiber-hub.log yard-role-beta:yard-role-beta 600 7 10240 * JN',
+            ])
             before = {p.name: p.read_bytes() for p in dest.iterdir()}
             self.assertEqual(run().returncode, 0)
             self.assertEqual(before, {p.name: p.read_bytes() for p in dest.iterdir()})
@@ -134,6 +161,16 @@ state.write_text(json.dumps(data))
             (root / 'state').write_text(json.dumps(state))
             self.assertEqual(run().returncode, 0)
             self.assertEqual(json.loads((root / 'state').read_text())[str(credentials)]['owner'], 'yard')
+            # Replace an account's log directory at the privilege boundary.
+            # The installer must refuse it without changing the keys directory.
+            raced = root / 'var/lib/yard-role-beta/log'
+            env['RACE_PATH'], env['RACE_TARGET'] = str(raced), str(credentials)
+            result = run()
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('not a directory', result.stderr)
+            self.assertEqual(json.loads((root / 'state').read_text())[str(credentials)]['owner'], 'yard')
+            raced.unlink()
+            del env['RACE_PATH'], env['RACE_TARGET']
             env['MISSING'] = 'yard-role-beta'
             result = run()
             self.assertNotEqual(result.returncode, 0)

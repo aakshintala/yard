@@ -41,25 +41,33 @@ done
 src=$(CDPATH='' cd -- "$(dirname -- "$0")/../launchd" && pwd)
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/yard-services.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT HUP INT TERM
-# Refuse symlinks rather than applying permissions to an unintended directory.
-for dir in /etc/yard/credentials /var/lib/yard/log /var/lib/yard-review/log /var/lib/yard-review-run/log; do
-  if [ -L "$dir" ] || { [ -e "$dir" ] && [ ! -d "$dir" ]; }; then
-    echo "install-services.sh: not a directory: $dir" >&2; exit 1
-  fi
-done
-for role in $roles; do
-  for dir in "/var/lib/yard-role-$role/log" "/var/lib/yard-role-$role/tmp"; do
-    if [ -L "$dir" ] || { [ -e "$dir" ] && [ ! -d "$dir" ]; }; then
-      echo "install-services.sh: not a directory: $dir" >&2; exit 1
+# Root must not modify paths below an account-owned home: the account can
+# replace a checked path with a symlink before a privileged operation uses it.
+account_folder() {
+  sudo -u "$1" sh -c '
+    set -eu
+    user=$1 group=$2 mode=$3 path=$4
+    if [ -L "$path" ] || { [ -e "$path" ] && [ ! -d "$path" ]; }; then
+      echo "install-services.sh: not a directory: $path" >&2; exit 1
     fi
-  done
-done
+    if [ ! -d "$path" ]; then mkdir -m "$mode" "$path"; fi
+    if [ "$(stat -f %Su "$path")" != "$user" ]; then
+      echo "install-services.sh: wrong owner: $path" >&2; exit 1
+    fi
+    if [ "$(stat -f %Sg "$path")" != "$group" ]; then chgrp "$group" "$path"; fi
+    if [ "$(stat -f %Lp "$path")" != "${mode#0}" ]; then chmod "$mode" "$path"; fi
+  ' sh "$1" "$1" 0700 "$2"
+}
+if [ -L /etc/yard/credentials ] || { [ -e /etc/yard/credentials ] && [ ! -d /etc/yard/credentials ]; }; then
+  echo 'install-services.sh: not a directory: /etc/yard/credentials' >&2; exit 1
+fi
 install -d -o yard -g yard -m 0700 /etc/yard/credentials
-install -d -o yard -g yard -m 0700 /var/lib/yard/log
-install -d -o yard-review -g yard-review -m 0700 /var/lib/yard-review/log
-install -d -o yard-review-run -g yard-review-run -m 0700 /var/lib/yard-review-run/log
+account_folder yard /var/lib/yard/log
+account_folder yard-review /var/lib/yard-review/log
+account_folder yard-review-run /var/lib/yard-review-run/log
 for role in $roles; do
-  install -d -o "yard-role-$role" -g "yard-role-$role" -m 0700 "/var/lib/yard-role-$role/log" "/var/lib/yard-role-$role/tmp"
+  account_folder "yard-role-$role" "/var/lib/yard-role-$role/log"
+  account_folder "yard-role-$role" "/var/lib/yard-role-$role/tmp"
 done
 install -d -o root -g wheel -m 0755 /Library/LaunchDaemons /etc/newsyslog.d
 
