@@ -317,6 +317,7 @@ fn head_event(event: &EventRow) -> bool {
             | "build.done"
             | "check.ceilings_raised"
             | "check.fixed"
+            | "check.repaired"
             | "fix.done"
             | "worktree.moved"
             | "push.done"
@@ -1026,9 +1027,11 @@ mod tests {
         assert_eq!(last, 3);
         let job_only: Vec<_> = (1..=3).map(|seq| event(seq, "wait_ci.failed", json!({"commit":seq.to_string(), "new":["ci/build ended failure"], "jobs":["ci/build ended failure"]}), 0)).collect();
         assert_eq!(super::churn(&job_only, true, |_| false), None);
-        let mut interrupted = events.clone();
-        interrupted.insert(2, event(4, "head.adopted", json!({"commit":"other"}), 0));
-        assert_eq!(super::churn(&interrupted, true, |_| false), None);
+        for name in ["head.adopted", "check.repaired"] {
+            let mut interrupted = events.clone();
+            interrupted.insert(2, event(4, name, json!({"commit":"other"}), 0));
+            assert_eq!(super::churn(&interrupted, true, |_| false), None, "{name}");
+        }
     }
 
     #[test]

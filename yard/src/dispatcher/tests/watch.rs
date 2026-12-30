@@ -1834,33 +1834,34 @@ fn merge_history_does_not_add_watch_selects() {
     assert_eq!(selects(3), selects(30));
 }
 
-/// An adopted head is not covered by an earlier head's running CI.
+/// A new adopted or repaired head is not covered by an earlier head's CI.
 #[test]
 fn adopted_head_invalidates_old_ci_sighting() {
-    let (mut watched, _dir) = Watched::new("watch-adopted-ci-churn");
-    let id = ticket(&watched.store, "a", &[]).id;
-    watched
-        .store
-        .append_event(id, "wait_ci.done", &json!({"commit":"base"}))
-        .unwrap();
-    for commit in ["c1", "c2", "c3"] {
+    for (name, payload) in [
+        (
+            "head.adopted",
+            json!({"from":"c3", "commit":"c4", "by":"owner", "note":"new head"}),
+        ),
+        ("check.repaired", json!({"job":1, "commit":"c4"})),
+    ] {
+        let (mut watched, _dir) = Watched::new("watch-adopted-ci-churn");
+        let id = ticket(&watched.store, "a", &[]).id;
         watched
             .store
-            .append_event(id, "wait_ci.merged_main", &json!({"commit":commit}))
+            .append_event(id, "wait_ci.done", &json!({"commit":"base"}))
             .unwrap();
+        for commit in ["c1", "c2", "c3"] {
+            watched
+                .store
+                .append_event(id, "wait_ci.merged_main", &json!({"commit":commit}))
+                .unwrap();
+        }
+        watched.store.see_checks(id, true).unwrap();
+        watched.fake.advance(Duration::from_secs(1));
+        watched.store.append_event(id, name, &payload).unwrap();
+        watched.tick_after(0);
+        assert!(watched.open().contains(&format!("churn:{id}")), "{name}");
     }
-    watched.store.see_checks(id, true).unwrap();
-    watched.fake.advance(Duration::from_secs(1));
-    watched
-        .store
-        .append_event(
-            id,
-            "head.adopted",
-            &json!({"from":"c3", "commit":"c4", "by":"owner", "note":"new head"}),
-        )
-        .unwrap();
-    watched.tick_after(0);
-    assert!(watched.open().contains(&format!("churn:{id}")));
 }
 
 /// Only merges made during red main are excluded, even after main recovers.
