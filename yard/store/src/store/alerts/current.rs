@@ -67,12 +67,7 @@ impl Store {
 
     /// Bind a notice to the record it reports, in the writer's transaction.
     /// Several findings may underlie one alert: any still open keeps it live.
-    pub fn alert_record(
-        &self,
-        post: i64,
-        kind: &str,
-        record: i64,
-    ) -> Result<(), StoreError> {
+    pub fn alert_record(&self, post: i64, kind: &str, record: i64) -> Result<(), StoreError> {
         self.conn.execute(
             "INSERT OR IGNORE INTO alert_records (post, kind, record) VALUES (?1, ?2, ?3)",
             params![post, kind, record],

@@ -221,10 +221,7 @@ impl Store {
     }
 
     /// The runs the caller may read, newest first, held to `filter`.
-    pub fn list_session_runs(
-        &self,
-        filter: &RunFilter,
-    ) -> Result<Vec<SessionRun>, StoreError> {
+    pub fn list_session_runs(&self, filter: &RunFilter) -> Result<Vec<SessionRun>, StoreError> {
         let reader = self.session_reader()?;
         self.ticket_filter_allowed(&reader, filter)?;
         let readable = Readable::of(&reader);

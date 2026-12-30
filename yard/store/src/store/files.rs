@@ -819,10 +819,7 @@ impl Store {
     }
 
     /// The files on each of `posts`, in the order they were added.
-    pub fn post_files(
-        &self,
-        posts: &[i64],
-    ) -> Result<BTreeMap<i64, Vec<FileRow>>, StoreError> {
+    pub fn post_files(&self, posts: &[i64]) -> Result<BTreeMap<i64, Vec<FileRow>>, StoreError> {
         let mut files: BTreeMap<i64, Vec<FileRow>> = BTreeMap::new();
         if posts.is_empty() {
             return Ok(files);

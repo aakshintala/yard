@@ -245,12 +245,7 @@ impl Store {
 
     /// A job of `node` on `model` on `host` succeeded, or failed after a
     /// model turn: the run of instant failures ends.
-    pub fn dispatch_went_on(
-        &self,
-        host: &str,
-        node: &str,
-        model: &str,
-    ) -> Result<(), StoreError> {
+    pub fn dispatch_went_on(&self, host: &str, node: &str, model: &str) -> Result<(), StoreError> {
         self.conn.execute(
             "DELETE FROM dispatch_streaks WHERE host = ?1 AND node = ?2 AND model = ?3",
             params![host, node, model],

@@ -31,11 +31,7 @@ pub fn serves_none_host(name: &str) -> Option<&str> {
 impl Store {
     /// Since when `host` has served none of the ready repos: `now` when it
     /// had not been marked, else the time kept, which survives a restart.
-    pub fn serves_none_since(
-        &self,
-        host: &str,
-        now: Timestamp,
-    ) -> Result<Timestamp, StoreError> {
+    pub fn serves_none_since(&self, host: &str, now: Timestamp) -> Result<Timestamp, StoreError> {
         let conn = &self.conn;
         conn.execute(
             "INSERT OR IGNORE INTO host_serves_none_since (host, since) VALUES (?1, ?2)",

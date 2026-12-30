@@ -1,5 +1,5 @@
-use crate::StoreConfig;
 use super::*;
+use crate::StoreConfig;
 use crate::conductor::Conductor;
 use crate::conductor::OtherHosts;
 use crate::ports::clock::{Clock, SystemClock};

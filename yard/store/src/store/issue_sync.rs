@@ -187,11 +187,7 @@ impl Store {
         }))
     }
 
-    pub fn set_published(
-        &self,
-        ticket: TicketId,
-        published: &Published,
-    ) -> Result<(), StoreError> {
+    pub fn set_published(&self, ticket: TicketId, published: &Published) -> Result<(), StoreError> {
         let labels = serde_json::to_string(&published.labels).unwrap_or_else(|_| "[]".into());
         self.conn.execute(
             "INSERT INTO issue_published (ticket_id, title, body, labels, milestone)
@@ -238,11 +234,7 @@ impl Store {
     /// Take the claim on filing `ticket`'s issue for `lease`: true for one
     /// caller at a time, in any connection, until the claim runs out or the
     /// issue is recorded. A claim that is not taken is another sync's.
-    pub fn claim_filing(
-        &self,
-        ticket: TicketId,
-        lease: Duration,
-    ) -> Result<bool, StoreError> {
+    pub fn claim_filing(&self, ticket: TicketId, lease: Duration) -> Result<bool, StoreError> {
         let now = self.now();
         let claimed = self.conn.execute(
             "UPDATE issue_published SET claimed_until = ?2
@@ -288,11 +280,7 @@ impl Store {
 
     /// The ticket of `repo` that wants an issue and whose filing word is
     /// `word`.
-    pub fn wanted_by_filing(
-        &self,
-        repo: &str,
-        word: &str,
-    ) -> Result<Option<TicketId>, StoreError> {
+    pub fn wanted_by_filing(&self, repo: &str, word: &str) -> Result<Option<TicketId>, StoreError> {
         for id in self.issues_wanted(repo)? {
             if self.filing(id)?.as_deref() == Some(word) {
                 return Ok(Some(id));

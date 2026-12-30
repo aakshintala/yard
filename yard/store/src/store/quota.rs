@@ -224,10 +224,7 @@ impl Store {
     /// the provider's `min_left`), those `critical`, and those known to
     /// have room, with the paces of their limits. A feed reading older than
     /// `max_age_minutes` is `unknown`, as is any status but the four.
-    pub fn quota_view(
-        &self,
-        quota: &crate::values::quota::Quota,
-    ) -> Result<QuotaView, StoreError> {
+    pub fn quota_view(&self, quota: &crate::values::quota::Quota) -> Result<QuotaView, StoreError> {
         let now = self.now();
         let mut view = QuotaView::default();
         for reading in self.quota_readings()? {
@@ -330,10 +327,7 @@ pub(super) fn is_fallback(payload: &serde_json::Value) -> bool {
 impl Store {
     /// Per provider, the picks, fallbacks, tokens and limit failures of the
     /// jobs started since `since`, by provider name.
-    pub fn provider_measures(
-        &self,
-        since: Timestamp,
-    ) -> Result<Vec<ProviderMeasure>, StoreError> {
+    pub fn provider_measures(&self, since: Timestamp) -> Result<Vec<ProviderMeasure>, StoreError> {
         use std::collections::BTreeMap;
         let mut statement = self.conn.prepare(
             "SELECT events.payload, jobs.tokens FROM events
@@ -395,10 +389,7 @@ impl Store {
     /// before the window counts from its start, and one still open to now.
     /// Nothing counts before `condition_spans` was added or last pruned,
     /// as in [`Store::wait_report`].
-    pub fn quota_waited_minutes(
-        &self,
-        since: Timestamp,
-    ) -> Result<Vec<(String, i64)>, StoreError> {
+    pub fn quota_waited_minutes(&self, since: Timestamp) -> Result<Vec<(String, i64)>, StoreError> {
         let added: i64 = self.conn.query_row(
             "SELECT applied_at FROM migrations WHERE name = ?1",
             [super::conditions::SPANS_MIGRATION],

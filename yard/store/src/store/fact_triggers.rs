@@ -435,11 +435,7 @@ impl Store {
     /// brief on the subject names, from the first. Those whose end started
     /// an activation come first, the latest started leading, then the other
     /// ended ones, whose end still starts one, then the running ones.
-    pub fn kept_for(
-        &self,
-        role: &str,
-        subject: Subject,
-    ) -> Result<Vec<super::Helper>, StoreError> {
+    pub fn kept_for(&self, role: &str, subject: Subject) -> Result<Vec<super::Helper>, StoreError> {
         let mut statement = self.conn.prepare(
             "SELECT jobs.id FROM jobs JOIN commitments
                  ON commitments.trigger = 'job:' || jobs.id || ':ended'

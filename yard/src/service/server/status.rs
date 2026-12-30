@@ -3,8 +3,8 @@
 mod backup;
 mod gh_record;
 mod github;
-pub(super) use gh_record::gh_record;
 use crate::StoreConfig;
+pub(super) use gh_record::gh_record;
 use github::{github_status, insert_github_status};
 
 use std::collections::BTreeSet;

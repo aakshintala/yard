@@ -1,8 +1,8 @@
 //! A verify of a red main's fix may mark a new finding `blocks_main`, as a
 //! review may (t-683): it then gets a fix round instead of being deferred.
 
-use crate::StoreConfig;
 use super::*;
+use crate::StoreConfig;
 
 /// t-683: a verify of a red main's fix is told main is red, and a new
 /// finding it marks `blocks_main` gets a fix round of its own instead of

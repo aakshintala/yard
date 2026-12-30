@@ -43,7 +43,7 @@ use super::{
     parsed, text,
 };
 use crate::values::ids::{TicketId, Timestamp};
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 use crate::values::step::ParkReason;
 
 /// The most bytes a commitment's text, or a `done` or `drop` text, may have.
@@ -578,11 +578,7 @@ impl Store {
 
     /// Mark an open or fired commitment as needing the role's normal model,
     /// or clear the mark. Refused, writing nothing, on a closed one.
-    pub fn mark_commitment(
-        &self,
-        id: i64,
-        normal_model: bool,
-    ) -> Result<Commitment, StoreError> {
+    pub fn mark_commitment(&self, id: i64, normal_model: bool) -> Result<Commitment, StoreError> {
         self.joined(|| {
             let commitment = self.commitment(id)?;
             if !matches!(
@@ -913,11 +909,7 @@ impl Store {
     }
 
     /// Record that the text activation `id` was given lists `commitments`.
-    pub fn record_met_listings(
-        &self,
-        id: i64,
-        commitments: &[i64],
-    ) -> Result<(), StoreError> {
+    pub fn record_met_listings(&self, id: i64, commitments: &[i64]) -> Result<(), StoreError> {
         for commitment in commitments {
             self.conn.execute(
                 "INSERT OR IGNORE INTO commitment_listings (activation, commitment)

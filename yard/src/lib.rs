@@ -41,9 +41,9 @@ pub(crate) mod session_log;
 pub mod settings;
 pub(crate) mod standup;
 pub(crate) mod status_note;
-pub use yard_store::store;
 pub use config::store_inputs::StoreForms;
 pub use settings::opening::StoreConfig;
+pub use yard_store::store;
 #[cfg(test)]
 mod store_integration;
 pub mod subjects;

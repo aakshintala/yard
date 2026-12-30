@@ -133,11 +133,7 @@ impl Store {
     /// Record that edit job `id`'s worktree was removed (`failure` `None`),
     /// or why it was not, in the result's `error`; the removal is then
     /// tried again at the next claim.
-    pub fn set_edit_removal(
-        &self,
-        id: JobId,
-        failure: Option<&str>,
-    ) -> Result<(), StoreError> {
+    pub fn set_edit_removal(&self, id: JobId, failure: Option<&str>) -> Result<(), StoreError> {
         let (_, Some(mut result)) = self.job_edit(id)? else {
             return Ok(());
         };
@@ -165,10 +161,7 @@ impl Store {
     }
 
     /// Edit job `id`'s ask and result, as its row holds them.
-    pub fn job_edit(
-        &self,
-        id: JobId,
-    ) -> Result<(Option<EditJob>, Option<EditResult>), StoreError> {
+    pub fn job_edit(&self, id: JobId) -> Result<(Option<EditJob>, Option<EditResult>), StoreError> {
         let row: Option<(Option<String>, Option<String>)> = self
             .conn
             .query_row(

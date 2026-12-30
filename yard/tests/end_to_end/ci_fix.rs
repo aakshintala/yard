@@ -1,8 +1,8 @@
 //! Yardd's own CI fix round after a failed rerun (repos.md,
 //! `rerun_failed_checks`; t-847, D-847-1).
 
-use crate::StoreConfig;
 use super::*;
+use yard::StoreConfig;
 
 const TEST: &str = "widget::holds_three";
 

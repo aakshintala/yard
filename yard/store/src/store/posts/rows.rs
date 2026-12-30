@@ -96,10 +96,7 @@ impl Store {
 
     /// The store with the GitHub tokens in `tokens` removed from every post
     /// too: those yardd holds now, which no config file names.
-    pub fn with_held_tokens<S>(
-        mut self,
-        tokens: crate::values::tokens::TokenCache<S>,
-    ) -> Store {
+    pub fn with_held_tokens<S>(mut self, tokens: crate::values::tokens::TokenCache<S>) -> Store {
         self.held = Some(tokens.holdings);
         self
     }
@@ -767,11 +764,7 @@ impl Store {
 
     /// Put `answer`, the `card_answer` of the owner's press, on answer
     /// `post` just written, in the caller's transaction.
-    pub fn put_card_answer(
-        &self,
-        post: i64,
-        answer: serde_json::Value,
-    ) -> Result<(), StoreError> {
+    pub fn put_card_answer(&self, post: i64, answer: serde_json::Value) -> Result<(), StoreError> {
         let answer = self.redacted_strings(answer);
         self.conn.execute(
             "UPDATE posts SET card_answer = ?2 WHERE id = ?1",

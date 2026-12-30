@@ -71,10 +71,7 @@ impl Store {
 
     /// What each open ticket's host labels ask for. `role` says whether a
     /// setter's name is a role of the config.
-    pub fn host_asks(
-        &self,
-        role: impl Fn(&str) -> bool,
-    ) -> Result<Vec<HostAsk>, StoreError> {
+    pub fn host_asks(&self, role: impl Fn(&str) -> bool) -> Result<Vec<HostAsk>, StoreError> {
         let mut asks = Vec::new();
         for ticket in self.open_tickets()? {
             asks.extend(self.host_ask(ticket, &role)?);
@@ -241,11 +238,7 @@ impl Store {
     }
 
     /// Why the ticket's host labels did not mark it, or `None`.
-    pub fn set_host_label_why(
-        &self,
-        id: TicketId,
-        why: Option<&str>,
-    ) -> Result<(), StoreError> {
+    pub fn set_host_label_why(&self, id: TicketId, why: Option<&str>) -> Result<(), StoreError> {
         self.conn.execute(
             "INSERT INTO host_labels (ticket, why) VALUES (?1, ?2)
              ON CONFLICT (ticket) DO UPDATE SET why = ?2",

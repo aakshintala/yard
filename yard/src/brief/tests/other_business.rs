@@ -2,8 +2,8 @@
 //! subject on one line, headlines of the subject alone, and the factory's
 //! state about the subject's ticket.
 
-use crate::StoreConfig;
 use super::*;
+use crate::StoreConfig;
 use crate::store::journal_tests::running;
 
 /// The store as another activation of the role on `ticket` writes in it.

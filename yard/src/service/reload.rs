@@ -8,6 +8,7 @@
 //!
 //! Edit it for: What a reload checks, refuses or records.
 
+#[cfg(test)]
 use crate::StoreConfig;
 use std::sync::{Mutex, MutexGuard};
 

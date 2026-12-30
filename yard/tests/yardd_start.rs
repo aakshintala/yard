@@ -2,9 +2,9 @@
 //! is ended as not started, so the next pass runs it again and the ticket
 //! does not park for it.
 
-use crate::StoreConfig;
 use crate::hermetic;
 use crate::roles_d;
+use yard::StoreConfig;
 
 use std::path::PathBuf;
 use std::process::{Child, Stdio};

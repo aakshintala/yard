@@ -109,7 +109,7 @@ mod merge_holds;
 mod migrate;
 pub mod render;
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 use migrate::back_up_before_folding;
 use migrate::{back_up_before_migrating, copy_name};
 pub use migrate::{check_backup, marking};
@@ -303,8 +303,8 @@ pub use flakes::{ISSUE_REOPENED, TICKET_REOPENED};
 pub use fuel::reset_words;
 pub use github_calls::GithubCall;
 pub use handoffs::{
-    CONFIGURED_FORM, Handoff, JobEnd, QUESTION_KINDS, REVIEWER_CLAIMS, earlier_handoffs_section,
-    finding_key, form, reviewer_claims,
+    CONFIGURED_FORM, Handoff, JobEnd, MAX_FORM_BYTES, QUESTION_KINDS, REVIEWER_CLAIMS,
+    earlier_handoffs_section, finding_key, form, reviewer_claims,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use handoffs::{node_of, validate};

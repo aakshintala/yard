@@ -137,10 +137,7 @@ impl Store {
     /// The closed tickets a host check made a checkout of on `host`, as
     /// [`Store::check_hosts`] reads them and no `after_merge.check_worktree_removed`
     /// for `host` says are gone, oldest first, each with its repo.
-    pub fn closed_checked_on(
-        &self,
-        host: &str,
-    ) -> Result<Vec<(TicketId, String)>, StoreError> {
+    pub fn closed_checked_on(&self, host: &str) -> Result<Vec<(TicketId, String)>, StoreError> {
         let mut statement = self.conn.prepare(
             "SELECT tickets.id, tickets.repo FROM tickets
              WHERE tickets.state = 'closed' AND NOT EXISTS (

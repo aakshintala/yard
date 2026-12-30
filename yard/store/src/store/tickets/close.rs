@@ -68,10 +68,7 @@ impl Store {
     /// from the close, not from the save, which can come days earlier, and
     /// from the latest close: a ticket reopened and closed again has the
     /// whole time again for the work it saved the second time.
-    pub fn closed_saves_before(
-        &self,
-        before: Timestamp,
-    ) -> Result<Vec<TicketId>, StoreError> {
+    pub fn closed_saves_before(&self, before: Timestamp) -> Result<Vec<TicketId>, StoreError> {
         let mut statement = self.conn.prepare(
             "SELECT tickets.id FROM tickets
              WHERE tickets.state = ?1

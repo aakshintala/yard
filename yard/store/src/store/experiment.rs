@@ -475,11 +475,7 @@ impl Store {
     }
 
     /// A role's recorded usage for a day, if any.
-    pub fn session_day(
-        &self,
-        role: &str,
-        day: &str,
-    ) -> Result<Option<SessionDay>, StoreError> {
+    pub fn session_day(&self, role: &str, day: &str) -> Result<Option<SessionDay>, StoreError> {
         Ok(self
             .conn
             .query_row(

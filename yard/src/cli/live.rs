@@ -5,8 +5,8 @@
 //! Edit it for: A new port the command line builds, or a change to how one is
 //! built from the config.
 
-use crate::StoreConfig;
 use super::*;
+use crate::StoreConfig;
 
 /// The name records written with `--direct` carry: `direct:<uid>`.
 pub(crate) fn direct_name() -> String {

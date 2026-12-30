@@ -95,10 +95,7 @@ impl Store {
     }
 
     /// The commit each merged ticket of `repo` made on main, by ticket.
-    pub fn merge_commits(
-        &self,
-        repo: &str,
-    ) -> Result<BTreeMap<TicketId, String>, StoreError> {
+    pub fn merge_commits(&self, repo: &str) -> Result<BTreeMap<TicketId, String>, StoreError> {
         let mut statement = self.conn.prepare(
             "SELECT t.id, json_extract(e.payload, '$.commit')
              FROM events e JOIN tickets t ON t.id = e.ticket_id

@@ -1,8 +1,8 @@
 //! The console system table and its shared recorded-answer rows.
 //! Edit this module when the system response is assembled or its rows change.
 
-use crate::StoreConfig;
 use super::*;
+use crate::StoreConfig;
 
 /// How far back `recorded_answers` on `GET /api/system` reaches, by when
 /// each answer was recorded.

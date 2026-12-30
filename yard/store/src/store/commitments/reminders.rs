@@ -269,11 +269,7 @@ impl Store {
     /// room for them: they wait for the next sweep with the wait they came
     /// with, so ahead of all that began waiting later however long this batch
     /// was queued, and this run is not counted as theirs.
-    pub fn leave_to_next_sweep(
-        &self,
-        batch: i64,
-        reminders: &[i64],
-    ) -> Result<(), StoreError> {
+    pub fn leave_to_next_sweep(&self, batch: i64, reminders: &[i64]) -> Result<(), StoreError> {
         self.joined(|| {
             for id in reminders {
                 self.conn.execute(

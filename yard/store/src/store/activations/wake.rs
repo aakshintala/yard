@@ -666,10 +666,7 @@ impl Store {
     }
 
     /// The ticket and text of the record a `wake_on` trigger matched.
-    pub fn woken_by(
-        &self,
-        subject: Subject,
-    ) -> Result<(Option<TicketId>, String), StoreError> {
+    pub fn woken_by(&self, subject: Subject) -> Result<(Option<TicketId>, String), StoreError> {
         let id = subject
             .id
             .ok_or_else(|| StoreError::BadSubject(subject.to_string()))?;

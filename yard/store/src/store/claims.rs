@@ -513,11 +513,7 @@ impl Store {
     /// Extend `claim` to `lease` from now, only while it is still live and
     /// still the ticket's claim: the same holder and generation. False, and
     /// nothing changed, when it lapsed or another claim replaced it.
-    pub fn renew_own_claim(
-        &self,
-        claim: &Claim,
-        lease: Duration,
-    ) -> Result<bool, StoreError> {
+    pub fn renew_own_claim(&self, claim: &Claim, lease: Duration) -> Result<bool, StoreError> {
         let now = self.now();
         let changed = self.conn.execute(
             "UPDATE claims SET expires_at = ?5
@@ -880,11 +876,7 @@ impl Store {
     /// When a ticket of `repo` last merged.
     /// Since when `repo` has had a ticket ready to merge: `now` when nothing
     /// is kept, and then kept, across restarts, until it is forgotten.
-    pub fn merge_ready_since(
-        &self,
-        repo: &str,
-        now: Timestamp,
-    ) -> Result<Timestamp, StoreError> {
+    pub fn merge_ready_since(&self, repo: &str, now: Timestamp) -> Result<Timestamp, StoreError> {
         self.conn.execute(
             "INSERT OR IGNORE INTO merge_ready (repo, since) VALUES (?1, ?2)",
             params![repo, now.0],

@@ -1,6 +1,6 @@
 # What Yard's library tests cost to compile (t-2576)
 
-Compiling `rustc --crate-name yard --test` peaks near 7 GiB, so a few such builds reach the lane user's memory limit. The aim is under 3 GB, without a one-line rebuild becoming more than 20% slower. No setting reaches it. A split is proposed, but not yet measured. t-2932 delivered the permitted [reference-by-reference cut design and pieces](store-crate.md), not an extraction: store's upward dependency work does not fit one reviewable change.
+Compiling `rustc --crate-name yard --test` peaks near 7 GiB, so a few such builds reach the lane user's memory limit. No compiler setting reaches the under-3-GB aim. The store extraction is now partially tested and measured: store fits below 3 GB, but repeated rebuilds miss the amended t-3057 limits below. The branch remains unfinished, awaiting yard's role's decision.
 
 ## Before and after
 
@@ -17,8 +17,8 @@ Linux, `/usr/bin/time -v` peak of the largest process, dependencies already buil
 | Target / revision | Cold test compile peak / time | One line in library root | One line in store |
 |---|---|---|---|
 | Unsplit yard, supplied Linux `82b4d5eb3` baseline | 6.93 GiB / 260 s | 5.19 GiB / 36 s | Not measured |
-| Store crate, t-3057 partial split | 1.946 GiB / 22.315 s | Not applicable | Standalone edit not measured; dependent path below |
-| Remaining yard, t-3057 partial split | Prepared cold not measured; preparation 5.747 GiB / 161.695 s includes external dependencies | 3.962 GiB / 13.714 s | 3.945 GiB / 27.138 s including dependent rebuild; 1.624x, gate missed |
+| Store crate, latest t-3057 split | 1.956 GiB / 47.343 s | Not applicable | Store-only edit 35.508 s, report-only feature-resolution change |
+| Remaining yard / whole workspace, latest t-3057 split | Largest yard test rustc 5.735 GiB; whole build 150.551 s and aggregate peak 6.565 GB | 20.344 / 26.073 s; both miss 1.20x | 24.222 / 41.583 s, median 2.000x; misses amended 1.75x |
 
 The design fallback at `80a0b52d2` makes no before/after saving claim. No
 compilation was run for this docs-only dependency audit. Configured opening,
@@ -80,7 +80,7 @@ access-only repo names as plain opening data and moves daemon-version
 assembly to yard. Both standalone store and yard library test executables
 now compile. This is still an unfinished extraction, not a merge candidate.
 
-### Partial split measurements and missed gate
+### First split measurements and original gate (superseded by D-3057-4 below)
 
 Measured on the same box, compiler, target and unchanged profile as above,
 source HEAD `500968c864701d65c01f4a05b99da03e1436b45c` plus the uncommitted
@@ -121,15 +121,71 @@ seconds. Shared-host noise and incremental invalidation remain material;
 these are observations, not a diagnosis of which compiler phase regressed.
 Both measurement comments were removed.
 
-Per the ticket, stop as blocked for yard's role to decide whether to land
-this missed limit or cut elsewhere. No repeated split pair, store-only edit,
-prepared cold yard, full whole-workspace-with-tests peak or capped build was
-measured after that stop. The exploratory path exceeds 7 GB, so the future
-whole-build measurement/cap obligation is not waived. No cap is selected
-from these partial library-only samples. Test execution, complete identity
-map, filter checks and discovery changes remain unfinished; no savings or
-final compatibility claim is made. No CI selection, profile or concurrency
-cap was changed.
+Per the original ticket this first result stopped for yard's role. D-3057-4
+accepted that 1.624x result for memory saved and authorized completion with
+a revised **1.75x median store-edit** limit; yard-root stays **1.20x** and
+store tests stay below **3,000,000,000 bytes**. The repeated measurements
+below supersede the first observation for the current gate. Ports still
+needs its own decision; undo is reverting the PR.
+
+### Repeated amended-gate measurements (t-3057, D-3057-4)
+
+Same box, compiler, target, profile, default Cargo jobs and sampler as the
+saved unsplit baseline above. Source: `6c56c79a2` (main merged into the
+saved extraction) plus uncommitted extraction follow-ups, on 30 December
+2026. The commands still run inside `yard slot run`, using a private target,
+`CARGO_INCREMENTAL=1` and the per-process `/usr/bin/time -v` wrapper.
+External dependencies were prepared by the full all-targets compile;
+`cargo clean -p yard -p yard-store -p yard-values -p harness` removed only
+workspace artifacts before each cold case. Test execution and slot wait
+are excluded; linking and workspace dependencies are included. RSS sampling
+sums Cargo's descendants every 0.5 seconds, as for baseline.
+
+| Case / command | Largest rustc RSS, bytes | That rustc wall, s | Cargo path wall, s | Sampled aggregate peak, bytes |
+|---|---|---|---|---|
+| Store cold: `cargo test -p yard-store --lib --no-run --locked` | 2,100,518,912 (1.956 GiB), store test | 36.94 | 47.343 | 2,139,529,216 |
+| Whole cold: `cargo test --all-targets --no-run --locked` | 6,157,844,480 (5.735 GiB), yard test | 114.48 | 150.551 | 6,565,208,064 |
+| Root append 1: `cargo test -p yard --lib --no-run --locked` | 4,309,934,080, yard test | 19.93 | 20.344 | 4,227,944,448 |
+| Root append 2: same command | 4,193,697,792, yard test | 25.57 | 26.073 | 4,236,451,840 |
+| Store append 1, dependent yard included: same command | 4,221,702,144, yard test | 21.17 | 24.222 | 4,249,812,992 |
+| Store append 2, dependent yard included: same command | 4,222,869,504, yard test | 36.22 | 41.583 | 4,238,761,984 |
+| Store-only append: `cargo test -p yard-store --lib --no-run --locked` | 2,101,989,376, store test | 27.75 | 35.508 | 2,042,884,096 |
+| Root top insertion: `cargo test -p yard --lib --no-run --locked` | 7,110,946,816, yard test | 64.40 | 64.930 | 7,184,740,352 |
+| Store top insertion, dependent yard included: same command | 5,087,580,160, yard test | 23.06 | 28.385 | 4,990,455,808 |
+
+Append observations modify `src/lib.rs` or `store/src/store/events.rs` by one
+comment at the end; each is removed and the unchanged build warmed before
+the next. Top insertion uses one comment before the first line, then the
+same restore/warm protocol. Every temporary comment was removed. The
+store-only case follows a yard build and changes feature resolution back
+to store alone: it includes workspace yard-values (7.20 s) and harness
+(1.80 s), not only the test rustc. It is report-only, not a gate comparison.
+
+**The amended gates are missed.** Root observations are 1.382x and 1.777x
+the corresponding saved 14.726 / 14.673 seconds, both above 1.20x.
+Store's median is 32.9025 seconds versus the unsplit 16.4505: **2.000x**,
+above 1.75x. Its allowed median would be 28.788375 seconds. Store library
+rustc takes 2.59 / 4.64 seconds, peaking at 847,151,104 / 823,709,696 bytes;
+yard's dependent test rustc takes 21.17 / 36.22. No external dependency
+recompiled in the combined edit observations. Time remains concentrated
+in yard's test rebuild. Variation is substantial; no cause of shared-host
+noise or compiler-phase regression has been established.
+
+Store's own cold test rustc passes the 3 GB limit. The complete cold
+workspace-with-tests sample is below 7 GB, so that run requires no crate
+cap; no profile or Cargo parallelism was changed. The report-only root
+insertion exceeds 7 GB even in one rustc; it is not a cold whole-build cap
+measurement or an edit-time gate. No unsplit insertion pair was measured:
+the renewed gate miss stops further implementation/measurement under
+D-3057-4. No capped-build result is claimed.
+
+Before that stop, 1,437 standalone store tests and 415 focused yard tests
+passed, including all 44 store integration tests. All-target clippy passed
+before the latest discovery/build-fixture edits, and the full workspace's
+compiled test list includes yard-store. The complete identity map/filter
+audit, unsplit insertion pair, remaining focused tests and final lint are
+unfinished. No test or assertion was intentionally removed or weakened;
+the branch is not ready to merge.
 
 
 ## Settings tried
@@ -176,7 +232,7 @@ Crates, bottom first, with lines of code and tests as they are today:
 
 Steps, each its own ticket, measured before the next:
 
-1. Cut store's upward references in the separately reviewable pieces in [store-crate.md](store-crate.md), including test-only and build-time dependencies. Then extract and measure store and the remaining library, cold and after a library edit and a store edit. Retain the move only if store's tests compile below 3 GB and no one-line path is more than 20% slower than its same-host baseline.
+1. Cut store's upward references in the separately reviewable pieces in [store-crate.md](store-crate.md), including test-only and build-time dependencies. Then extract and measure store and remaining yard cold and after one-line edits. D-3057-4 accepts the first 1.624x store-edit result for memory saved (cold yard test rustc 7.251 to 5.747 GiB, store edit 5.325 to 3.945 GiB at about ten seconds' cost), because memory limits concurrent builds and no other cut is known to avoid dependent yard test recompilation. Store tests must stay below 3 GB; yard-root edits stay within 1.20x; the median of at least two store edits, dependent yard included, must stay within 1.75x its same-host unsplit median. The repeats above miss both edit limits, so stop for yard's role rather than silently relaxing them. The full cold workspace sample is 6.565 GB; top-insert and store-only probes are report-only. Ports still needs its own decision. Undo: revert the PR.
 2. **Ports is not worth an extraction ticket yet:** first require the measured store experiment to pass those limits and identify the remaining memory bottleneck. Its estimated peak alone is not a reason. If justified, audit and cut ports' upward closure before extraction, then reassess conductor.
 3. Cut the top: `service` and `cli` use each other today.
 

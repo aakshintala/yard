@@ -45,11 +45,7 @@ impl Store {
     }
 
     /// `host`'s worker sent a `capacity` with `threads`.
-    pub fn worker_threads(
-        &self,
-        host: &str,
-        threads: Option<u32>,
-    ) -> Result<(), StoreError> {
+    pub fn worker_threads(&self, host: &str, threads: Option<u32>) -> Result<(), StoreError> {
         self.conn.execute(
             "UPDATE host_workers SET threads = ?2 WHERE host = ?1",
             params![host, threads],

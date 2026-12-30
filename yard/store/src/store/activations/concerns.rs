@@ -42,10 +42,7 @@ impl Store {
     /// the writer of the quoted post, then the thread's lead
     /// ([`Store::reply_lead`]; the chair in a stand-up). Outside a stand-up
     /// each subscriber waiting on the owner is added.
-    pub fn owner_reply_goes_to(
-        &self,
-        post: &Post,
-    ) -> Result<Option<Vec<String>>, StoreError> {
+    pub fn owner_reply_goes_to(&self, post: &Post) -> Result<Option<Vec<String>>, StoreError> {
         let Some(root) = post.topic else {
             return Ok(None);
         };
@@ -95,11 +92,7 @@ impl Store {
     /// its tick waits for. A stand-up's thread records no row, so the rule
     /// is read again there; elsewhere the roles left out have a "For your
     /// information" row.
-    pub fn keep_gone_to(
-        &self,
-        post: &Post,
-        names: &mut Vec<String>,
-    ) -> Result<(), StoreError> {
+    pub fn keep_gone_to(&self, post: &Post, names: &mut Vec<String>) -> Result<(), StoreError> {
         let Some(root) = post.topic else {
             return Ok(());
         };

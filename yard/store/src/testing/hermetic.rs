@@ -445,6 +445,9 @@ pub fn build_args(yard: &Path) -> Vec<OsString> {
         .collect();
     args.push(
         Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .find(|dir| dir.join("src/bin/yardd.rs").is_file())
+            .expect("yard workspace containing the shared test helper")
             .join("Cargo.toml")
             .into(),
     );

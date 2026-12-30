@@ -1,8 +1,8 @@
 //! The CLI transport on an already authenticated, live worker connection.
 //! It reuses the normal command admission and audit path, not bearer auth.
 
-use crate::StoreConfig;
 use super::*;
+use crate::StoreConfig;
 use crate::ports::job_runner::remote::Connection;
 use crate::worker::protocol::RelayCommand;
 

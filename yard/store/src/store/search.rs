@@ -460,11 +460,7 @@ impl Store {
 
     /// The records whose text holds every word of `words`, newest first,
     /// held to `filter`. A role's caller finds only its own journal lines.
-    pub fn search(
-        &self,
-        words: &str,
-        filter: &SearchFilter,
-    ) -> Result<Vec<SearchHit>, StoreError> {
+    pub fn search(&self, words: &str, filter: &SearchFilter) -> Result<Vec<SearchHit>, StoreError> {
         let reader = self.lookup_reader("search")?;
         let result = self.search_as(reader, words, filter);
         // A search that fails is counted too, as one that found nothing.

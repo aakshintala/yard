@@ -67,8 +67,12 @@ impl StoreConfig for Store {
             config.role_names().into_iter().map(String::from).collect(),
         )?
         .with_access_only(
-            config.repos.iter().filter(|(_, repo)| repo.access_only)
-                .map(|(name, _)| name.clone()).collect(),
+            config
+                .repos
+                .iter()
+                .filter(|(_, repo)| repo.access_only)
+                .map(|(name, _)| name.clone())
+                .collect(),
         );
         store.kept_by_opener(|kept: &mut Kept| kept.file = Some(Arc::new(config.clone())));
         // Who gets each alert, as `yard set` left it
@@ -113,10 +117,7 @@ impl StoreConfig for Store {
     /// migration, the file `migrating` stands beside the store, so that the
     /// deploy helper waits for the migration and not for a `yardd` that hangs
     /// (`docs/design/worker.md`, section 9a). Called before the socket opens.
-    fn open_marking_migration(
-        config: &Config,
-        clock: Arc<dyn Clock>,
-    ) -> Result<Store, StoreError> {
+    fn open_marking_migration(config: &Config, clock: Arc<dyn Clock>) -> Result<Store, StoreError> {
         crate::store::marking(&config.database, || Store::open_configured(config, clock))
     }
 

@@ -53,11 +53,7 @@ impl Store {
     }
 
     /// Forget the verdicts of `repo`'s PRs not in `open`.
-    pub fn forget_hand_verdicts(
-        &self,
-        repo: &str,
-        open: &[PrNumber],
-    ) -> Result<(), StoreError> {
+    pub fn forget_hand_verdicts(&self, repo: &str, open: &[PrNumber]) -> Result<(), StoreError> {
         let kept: Vec<i64> = open.iter().map(|pr| pr.0).collect();
         let kept = serde_json::to_string(&kept)?;
         self.conn.execute(

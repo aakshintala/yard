@@ -1,8 +1,8 @@
 //! Failed activations: the one retry, the "failed twice" alert, its key,
 //! and what closes or answers the subject before it is raised (D-1075, t-1114).
 
-use crate::StoreConfig;
 use super::*;
+use crate::StoreConfig;
 
 #[test]
 fn failed_closed_ticket_commitment_restarts() {

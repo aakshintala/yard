@@ -924,12 +924,11 @@ pub fn earlier_handoffs_section(handoffs: &[Handoff], why: &str) -> String {
 
 /// The author nodes whose handoffs a new author session is sent, including
 /// the question pass's state for the build.
-pub const SESSION_NODES: &[&str] =
-    &["questions", "diagnose", "build", "repair", "merge", "fix"];
+pub const SESSION_NODES: &[&str] = &["questions", "diagnose", "build", "repair", "merge", "fix"];
 
 /// The nodes whose handoffs describe the branch: the PR's description reads
 /// the newest of them.
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 pub const AUTHOR_NODES: &[&str] = &["build", "fix", "repair"];
 
 const HANDOFF_COLUMNS: &str = "id, job, ticket, node, outcome, form, at";
@@ -1224,10 +1223,7 @@ impl Store {
     }
 
     /// The newest `done` handoff of a build whose job did not fail.
-    pub fn newest_build_handoff(
-        &self,
-        ticket: TicketId,
-    ) -> Result<Option<Handoff>, StoreError> {
+    pub fn newest_build_handoff(&self, ticket: TicketId) -> Result<Option<Handoff>, StoreError> {
         Ok(self
             .conn
             .query_row(
@@ -1271,11 +1267,7 @@ impl Store {
     }
 
     /// The ticket's newest handoff from `node` that ended `done`.
-    pub fn newest_done(
-        &self,
-        ticket: TicketId,
-        node: &str,
-    ) -> Result<Option<Handoff>, StoreError> {
+    pub fn newest_done(&self, ticket: TicketId, node: &str) -> Result<Option<Handoff>, StoreError> {
         Ok(self
             .conn
             .query_row(
@@ -1310,10 +1302,7 @@ impl Store {
     /// The ticket's newest handoff from a `node` node that ended `done`.
     /// The newest handoff of each of [`SESSION_NODES`] on `ticket`, whatever
     /// its outcome, oldest first.
-    pub fn newest_session_handoffs(
-        &self,
-        ticket: TicketId,
-    ) -> Result<Vec<Handoff>, StoreError> {
+    pub fn newest_session_handoffs(&self, ticket: TicketId) -> Result<Vec<Handoff>, StoreError> {
         let mut statement = self.conn.prepare(&format!(
             "SELECT {HANDOFF_COLUMNS} FROM handoffs
              WHERE id IN (SELECT MAX(id) FROM handoffs WHERE ticket = ?1 GROUP BY node)
@@ -1373,35 +1362,6 @@ mod tests {
     use super::*;
     use crate::store::testing::{store, ticket};
     use crate::values::redact::Known;
-
-    #[test]
-    fn every_job_form_brief_states_the_actual_size_limit() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-        let limit = format!("{},{:03}", MAX_FORM_BYTES / 1000, MAX_FORM_BYTES % 1000);
-        let sentence = format!("must be at most {limit} bytes");
-        for name in [
-            "build",
-            "fix",
-            "questions",
-            "diagnose",
-            "plan",
-            "plan-verify",
-            "merge",
-            "repair",
-            "review",
-            "review-behaviour",
-            "review-merge",
-            "verify",
-        ] {
-            let path = root.join("briefs").join(format!("{name}.md"));
-            let text = std::fs::read_to_string(&path).unwrap();
-            assert!(
-                text.contains(&sentence),
-                "{}: missing {sentence}",
-                path.display()
-            );
-        }
-    }
 
     const GOOD: &str = r#"{
         "changed": "- A full widget refuses a fourth item.",

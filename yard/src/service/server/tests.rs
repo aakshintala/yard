@@ -1,5 +1,5 @@
-use crate::StoreConfig;
 use super::*;
+use crate::StoreConfig;
 use crate::ports::github::redact::RedactorConfig;
 
 use crate::config::Config;

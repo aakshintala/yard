@@ -825,10 +825,7 @@ impl Store {
     /// conversation as it was (section 7). None for
     /// the first of a session, which an `improve` run and a firing of a
     /// commitment or `wake_on` match with no ticket always are.
-    pub fn session_before(
-        &self,
-        row: &Activation,
-    ) -> Result<Option<Activation>, StoreError> {
+    pub fn session_before(&self, row: &Activation) -> Result<Option<Activation>, StoreError> {
         let Some(session) = row.session_id else {
             return Ok(None);
         };

@@ -365,7 +365,7 @@ impl Store {
     }
 
     /// Every thread [`Store::search_page`] matches.
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(test)]
     fn search_topics(
         &self,
         words: &[String],
@@ -390,7 +390,7 @@ impl Store {
     }
 
     /// Every ticket [`Store::search_page`] matches.
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(test)]
     fn search_tickets(&self, words: &[String]) -> Result<Vec<TicketHit>, StoreError> {
         let hits = self.search_page(&BoardQuery {
             words,
@@ -412,11 +412,7 @@ impl Store {
 
     /// The words of post `post` around the first of `words` it holds;
     /// none when it holds none.
-    pub fn match_line(
-        &self,
-        post: i64,
-        words: &[String],
-    ) -> Result<Option<String>, StoreError> {
+    pub fn match_line(&self, post: i64, words: &[String]) -> Result<Option<String>, StoreError> {
         if words.is_empty() {
             return Ok(None);
         }
@@ -433,11 +429,7 @@ impl Store {
     }
 
     /// Of `posts`, those that hold any of `words`, oldest first.
-    pub fn matching_posts(
-        &self,
-        posts: &[i64],
-        words: &[String],
-    ) -> Result<Vec<i64>, StoreError> {
+    pub fn matching_posts(&self, posts: &[i64], words: &[String]) -> Result<Vec<i64>, StoreError> {
         if words.is_empty() || posts.is_empty() {
             return Ok(Vec::new());
         }

@@ -2,11 +2,11 @@
 //! merge, for a ticket built elsewhere whose diff touches given paths
 //! (repos.md section 2, t-917).
 
-use crate::StoreConfig;
 use super::check_failures::local_failure;
 use super::receipts::jobs_of;
 use super::*;
 use crate::hermetic;
+use yard::StoreConfig;
 use yard::conductor::OtherHosts;
 use yard::config::HostCheck;
 use yard::store::StoreError;

@@ -79,9 +79,7 @@ impl Store {
     }
 
     /// Each paused repo with its stored pause, by repo name.
-    pub fn repo_pauses(
-        &self,
-    ) -> Result<std::collections::BTreeMap<String, Pause>, StoreError> {
+    pub fn repo_pauses(&self) -> Result<std::collections::BTreeMap<String, Pause>, StoreError> {
         let mut statement = self
             .conn
             .prepare("SELECT repo, paused_by, reason, since FROM repo_pauses")?;

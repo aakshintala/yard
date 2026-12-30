@@ -378,11 +378,7 @@ impl Store {
     /// older send kept no revision and counts as the first. A post of the
     /// owner's that was `held` for a further turn is unread when the run did
     /// not end cleanly, since `held` is answered before that turn.
-    pub fn record_sent_posts(
-        &self,
-        session: i64,
-        activation: i64,
-    ) -> Result<(), StoreError> {
+    pub fn record_sent_posts(&self, session: i64, activation: i64) -> Result<(), StoreError> {
         self.conn.execute(
             "INSERT INTO session_posts (session, post, revision, unread)
              SELECT ?1, p.id, COALESCE(s.revision, 1),
@@ -400,10 +396,7 @@ impl Store {
     }
 
     /// The posts the conversation of `session` was given.
-    pub fn posts_given(
-        &self,
-        session: i64,
-    ) -> Result<std::collections::BTreeSet<i64>, StoreError> {
+    pub fn posts_given(&self, session: i64) -> Result<std::collections::BTreeSet<i64>, StoreError> {
         self.session_posts(session, false)
     }
 
@@ -443,10 +436,7 @@ impl Store {
 
     /// Latest text of each delivered post edited since that delivery.
     /// Multiple edits coalesce; merely reading this list acknowledges nothing.
-    pub fn edited_session_posts(
-        &self,
-        session: i64,
-    ) -> Result<Vec<super::Post>, StoreError> {
+    pub fn edited_session_posts(&self, session: i64) -> Result<Vec<super::Post>, StoreError> {
         let mut statement = self.conn.prepare(
             "SELECT p.id FROM posts p JOIN session_posts s ON s.post = p.id
              WHERE s.session = ?1 AND s.unread = 0 AND p.revision > s.revision
@@ -610,12 +600,7 @@ impl Store {
 
     /// `yard session reset`: the session's next activation starts a new
     /// conversation from a full brief. Its cursor and record stay.
-    pub fn reset_session(
-        &self,
-        id: i64,
-        by: &str,
-        why: &str,
-    ) -> Result<RoleSession, StoreError> {
+    pub fn reset_session(&self, id: i64, by: &str, why: &str) -> Result<RoleSession, StoreError> {
         if why.trim().is_empty() {
             return Err(StoreError::Activation("--why is blank".to_string()));
         }
@@ -729,10 +714,7 @@ impl Store {
 
     /// Each (`kind`, `ref`) written after `after`: a post, a decision row,
     /// a lesson and the rest, by table name.
-    pub fn written_after(
-        &self,
-        after: i64,
-    ) -> Result<Vec<(String, i64, String)>, StoreError> {
+    pub fn written_after(&self, after: i64) -> Result<Vec<(String, i64, String)>, StoreError> {
         let mut statement = self
             .conn
             .prepare("SELECT kind, ref, op FROM writes WHERE seq > ?1 ORDER BY seq")?;
@@ -744,11 +726,7 @@ impl Store {
     /// The decisions recorded after `after` that correct session
     /// `session`'s own: a decision post that replaces one of its posts or
     /// replies to one, written by any other session or writer.
-    pub fn corrections(
-        &self,
-        session: i64,
-        after: i64,
-    ) -> Result<Vec<Correction>, StoreError> {
+    pub fn corrections(&self, session: i64, after: i64) -> Result<Vec<Correction>, StoreError> {
         // `own`: the posts the session's activations wrote.
         let mut statement = self.conn.prepare(
             "WITH own AS (SELECT p.id FROM posts AS p

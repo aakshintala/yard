@@ -5,10 +5,10 @@
 //!
 //! Edit it for: a case for what a yardd in a deploy may or may not do.
 
-use crate::StoreConfig;
 use std::fs;
 use std::process::Output;
 use std::sync::Arc;
+use yard::StoreConfig;
 
 use yard::config::Config;
 use yard::ports::clock::SystemClock;

@@ -1,8 +1,8 @@
 //! A repo's lane share in `ticket ready` and `milestone list` through yardd
 //! (order.md section 3), counted over the sets it holds in memory.
 
-use crate::StoreConfig;
 use super::*;
+use crate::StoreConfig;
 use crate::cli::Cli;
 use crate::conductor::ConductorError;
 use crate::config::Config;

@@ -5,8 +5,8 @@
 //!
 //! Edit it for: a test of a fix's or a check repair's form and claims.
 
-use crate::StoreConfig;
 use serde_json::json;
+use yard::StoreConfig;
 use yard::conductor::{Outcome, ParkReason, Wait};
 use yard::ports::github::fake::FakeCodeHost;
 use yard::ports::github::{CheckState, PrWait};

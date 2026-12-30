@@ -47,8 +47,7 @@ use super::workflow_question::APPROVE;
 
 /// Reads the head of `branch` of `repo` on the remote, as yardd with its own
 /// token: `None` when the branch is not there.
-pub type BranchHeads =
-    Arc<dyn Fn(&str, &str) -> Result<Option<CommitSha>, String> + Send + Sync>;
+pub type BranchHeads = Arc<dyn Fn(&str, &str) -> Result<Option<CommitSha>, String> + Send + Sync>;
 
 /// The ticket record and remote head observed before a release transaction.
 pub type WorkflowSnapshot = (Vec<EventRow>, Option<Result<Option<String>, String>>);
@@ -237,10 +236,7 @@ impl Store {
     }
 
     /// Capture the ticket record and its remote head before starting a write.
-    pub fn workflow_snapshot(
-        &self,
-        ticket: TicketId,
-    ) -> Result<WorkflowSnapshot, StoreError> {
+    pub fn workflow_snapshot(&self, ticket: TicketId) -> Result<WorkflowSnapshot, StoreError> {
         let rows = self.events(ticket)?;
         let head = self.workflow_heads(ticket, &rows);
         Ok((rows, head))

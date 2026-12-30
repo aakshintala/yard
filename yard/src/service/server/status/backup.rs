@@ -42,8 +42,8 @@ pub(super) fn text(
 
 #[cfg(test)]
 mod tests {
-    use crate::StoreConfig;
     use super::super::status;
+    use crate::StoreConfig;
     use crate::config::Config;
     use crate::ports::clock::{Clock, fake::FakeClock};
     use crate::service::Shared;

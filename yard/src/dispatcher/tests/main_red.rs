@@ -1,8 +1,8 @@
 //! Reading main's CI: a red main, its alerts and checks, and the tickets it
 //! holds.
 
-use crate::StoreConfig;
 use super::*;
+use crate::StoreConfig;
 
 #[test]
 fn a_later_blocked_main_read_does_not_hold_the_tick() {

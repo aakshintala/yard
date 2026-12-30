@@ -267,12 +267,7 @@ impl Store {
     /// `show`, and the console's `POST /api/works/{slug}/hidden`. Only the
     /// owner, or admin, the owner over SSH, may. General is no work and
     /// cannot be hidden. Refused, writing nothing, for a slug no work has.
-    pub fn set_hidden(
-        &self,
-        slug: &str,
-        hidden: bool,
-        by: &str,
-    ) -> Result<Work, StoreError> {
+    pub fn set_hidden(&self, slug: &str, hidden: bool, by: &str) -> Result<Work, StoreError> {
         if by != OWNER && by != super::ADMIN {
             return Err(StoreError::Board(format!(
                 "{by} may not hide or show a channel: only the owner may"
@@ -343,12 +338,7 @@ impl Store {
     /// writing nothing, for anyone else, on a thread
     /// already there, and on a keyed thread whose key the target channel
     /// holds open already. Returns the event.
-    pub fn place_topic(
-        &self,
-        id: i64,
-        work: Option<&str>,
-        by: &str,
-    ) -> Result<Post, StoreError> {
+    pub fn place_topic(&self, id: i64, work: Option<&str>, by: &str) -> Result<Post, StoreError> {
         if by != OWNER && !self.is_role(by) {
             return Err(StoreError::Board(format!(
                 "{by} may not place a thread: only a configured role or the owner may"

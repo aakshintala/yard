@@ -61,11 +61,7 @@ impl Store {
 
     /// [`Store::flake_ticket`] among the tickets of `repo` only: the same
     /// test name in another repo is another repo's flake.
-    pub fn flake_ticket_in(
-        &self,
-        repo: &str,
-        test: &str,
-    ) -> Result<Option<TicketId>, StoreError> {
+    pub fn flake_ticket_in(&self, repo: &str, test: &str) -> Result<Option<TicketId>, StoreError> {
         self.flake_ticket_where(test, Some(repo))
     }
 
@@ -151,10 +147,7 @@ impl Store {
     /// that ticket, by name, each once. Only a ticket titled
     /// `Host fails test: <name>` counts: the one filed for a check timing
     /// out names no test (order.md section 4, main's known failing tests).
-    pub fn open_host_failures(
-        &self,
-        repo: &str,
-    ) -> Result<Vec<(String, TicketId)>, StoreError> {
+    pub fn open_host_failures(&self, repo: &str) -> Result<Vec<(String, TicketId)>, StoreError> {
         let open = super::text(&TicketState::Open)?;
         let mut statement = self.conn.prepare(
             "SELECT json_extract(e.payload, '$.test'), t.id FROM events e

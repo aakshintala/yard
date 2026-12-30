@@ -412,11 +412,7 @@ impl Topic {
     /// oldest post sent to `name` that is not cleared. A silent role's
     /// check clears every post older than the role's last act anywhere
     /// (t-832).
-    pub fn waiting_after(
-        &self,
-        name: &str,
-        cleared: impl Fn(&Post) -> bool,
-    ) -> Option<&Post> {
+    pub fn waiting_after(&self, name: &str, cleared: impl Fn(&Post) -> bool) -> Option<&Post> {
         if !self.open {
             return None;
         }
@@ -995,11 +991,7 @@ impl Store {
     /// When `repo`'s main is green: write "Main is green again; <held>
     /// merges were held" into `yardd`'s unresolved red-main thread for it,
     /// and resolve its alert. Does nothing when no such thread is open.
-    pub fn close_red_main(
-        &self,
-        repo: &str,
-        held: usize,
-    ) -> Result<Option<Post>, StoreError> {
+    pub fn close_red_main(&self, repo: &str, held: usize) -> Result<Option<Post>, StoreError> {
         let tx = self.join()?;
         // A title past the template's 70 characters is cut in the body and
         // opens the detail whole.

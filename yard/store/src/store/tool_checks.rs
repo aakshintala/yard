@@ -64,12 +64,7 @@ impl Store {
     }
 
     /// Keep the version that goes on with no check set.
-    pub fn tool_unchecked(
-        &self,
-        host: &str,
-        tool: &str,
-        version: &str,
-    ) -> Result<(), StoreError> {
+    pub fn tool_unchecked(&self, host: &str, tool: &str, version: &str) -> Result<(), StoreError> {
         self.conn.execute(
             "INSERT INTO tool_checks (host, tool, unchecked) VALUES (?1, ?2, ?3)
              ON CONFLICT (host, tool) DO UPDATE SET unchecked = ?3",
@@ -80,12 +75,7 @@ impl Store {
 
     /// `version` passed: the tool's roles start on it, and the alerts about
     /// it and about the versions before it are over.
-    pub fn tool_passed(
-        &self,
-        host: &str,
-        tool: &str,
-        version: &str,
-    ) -> Result<(), StoreError> {
+    pub fn tool_passed(&self, host: &str, tool: &str, version: &str) -> Result<(), StoreError> {
         self.joined(|| {
             let kept = self.tool_check(host, tool)?;
             let failed = kept.failed.map(|(version, _)| version);

@@ -598,13 +598,20 @@ fn a_host_read_in_test_code_fails_the_lint_naming_the_file_and_line() {
     );
     // hermetic.sh reads the workspace members from the root's Cargo.toml.
     tree.write("Cargo.toml", "[workspace]\nmembers = [\".\"]\n");
-    tree.write(
-        "src/lib.rs",
-        "#[cfg(test)]\nmod tests {\n    fn t() { std::env::var(\"YARD_TOKEN\"); }\n}\n",
-    );
-    let (passed, text) = script(&tree.0, &["hermetic"]);
-    assert!(!passed, "{text}");
-    assert!(text.contains("yard/src/lib.rs:3: `env::var`"), "{text}");
+    for attribute in [
+        "#[cfg(test)]",
+        "#[cfg(any(test, feature = \"test-support\"))]",
+    ] {
+        tree.write(
+            "src/lib.rs",
+            &format!(
+                "{attribute}\nmod tests {{\n    fn t() {{ std::env::var(\"YARD_TOKEN\"); }}\n}}\n"
+            ),
+        );
+        let (passed, text) = script(&tree.0, &["hermetic"]);
+        assert!(!passed, "{text}");
+        assert!(text.contains("yard/src/lib.rs:3: `env::var`"), "{text}");
+    }
 }
 
 /// A check the script does not have is a usage error, and runs nothing.

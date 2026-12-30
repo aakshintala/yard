@@ -1,5 +1,5 @@
-use crate::StoreConfig;
 use super::*;
+use yard::StoreConfig;
 
 // Holes H4: a conflict with main is repaired every time.
 

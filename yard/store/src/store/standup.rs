@@ -593,11 +593,7 @@ impl Store {
 
     /// The changes of `role` dropped from `since` on, each one line, for
     /// its next `improve` brief (section 4, step 6).
-    pub fn dropped_changes(
-        &self,
-        role: &str,
-        since: Timestamp,
-    ) -> Result<Vec<String>, StoreError> {
+    pub fn dropped_changes(&self, role: &str, since: Timestamp) -> Result<Vec<String>, StoreError> {
         let dropped = self.changes_where(
             "role = ?1 AND state = 'dropped' AND closed_at >= ?2",
             params![role, since.0],
@@ -1646,11 +1642,7 @@ impl Store {
     /// Ledger entries, oldest first: with `due` only those past their
     /// `check_after` with no outcome yet, or due again after `--too-few`;
     /// with `role` only those it made.
-    pub fn ledger(
-        &self,
-        due: bool,
-        role: Option<&str>,
-    ) -> Result<Vec<LedgerEntry>, StoreError> {
+    pub fn ledger(&self, due: bool, role: Option<&str>) -> Result<Vec<LedgerEntry>, StoreError> {
         let mut statement = self.conn.prepare(&format!(
             "SELECT {LEDGER_COLUMNS} FROM ledger
              WHERE (?1 IS NULL OR by = ?1)

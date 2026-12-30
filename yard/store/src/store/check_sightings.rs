@@ -41,10 +41,7 @@ impl Store {
     }
 
     /// `None` when no read of `ticket`'s checks has shown one running.
-    pub fn check_sighting(
-        &self,
-        ticket: TicketId,
-    ) -> Result<Option<CheckSighting>, StoreError> {
+    pub fn check_sighting(&self, ticket: TicketId) -> Result<Option<CheckSighting>, StoreError> {
         Ok(self
             .conn
             .query_row(

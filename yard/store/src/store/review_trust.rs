@@ -226,10 +226,7 @@ impl Store {
     /// review worker, as its row keeps them; `None` when it was never
     /// ordered there. What an answer is matched against; never a grant.
     #[cfg(any(test, feature = "test-support"))]
-    pub fn review_order_of(
-        &self,
-        key: &str,
-    ) -> Result<Option<(String, String)>, StoreError> {
+    pub fn review_order_of(&self, key: &str) -> Result<Option<(String, String)>, StoreError> {
         Ok(self
             .conn
             .query_row(

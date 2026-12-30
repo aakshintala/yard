@@ -618,11 +618,7 @@ impl QuestionCard {
     }
 
     /// The owner's press of button `source` with `values`, checked.
-    pub fn answer(
-        &self,
-        source: &str,
-        values: &Map<String, Value>,
-    ) -> Result<CardAnswer, String> {
+    pub fn answer(&self, source: &str, values: &Map<String, Value>) -> Result<CardAnswer, String> {
         let button = self
             .buttons
             .iter()

@@ -96,6 +96,11 @@ map_yard() {
       else
         choose all
       fi ;;
+    yard/store/src/store/*)
+      # Default workspace members include yard-store. Keep its test prefix
+      # and the application-owned integration tests in the library selection.
+      choose "lib store::"
+      choose "lib store_integration::" ;;
     yard/harness/*)
       choose harness ;;
     yard/console/*)

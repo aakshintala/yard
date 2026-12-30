@@ -510,10 +510,7 @@ impl Store {
 
     /// The live decisions by one role, without decoding its historical
     /// recorded or replaced decisions.
-    pub fn live_role_repo_decisions(
-        &self,
-        role: &str,
-    ) -> Result<Vec<RepoDecision>, StoreError> {
+    pub fn live_role_repo_decisions(&self, role: &str) -> Result<Vec<RepoDecision>, StoreError> {
         Ok(self
             .repo_decisions_matching(None, Some(role), None, None, true)?
             .into_iter()
@@ -526,10 +523,7 @@ impl Store {
     /// replaced, and a live `repo` decision recorded on the ticket. A major
     /// decision is among them only once its ratifier ratified it, and the
     /// decision it replaces stays until then (roles.md section 2b).
-    pub fn amending_decision_posts(
-        &self,
-        ticket: TicketId,
-    ) -> Result<Vec<Post>, StoreError> {
+    pub fn amending_decision_posts(&self, ticket: TicketId) -> Result<Vec<Post>, StoreError> {
         let mut posts = Vec::new();
         for post in self.ticket_decision_posts(ticket)? {
             if self.decision_standing(&post)? == super::DecisionStanding::Stands {

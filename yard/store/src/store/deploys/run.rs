@@ -54,11 +54,7 @@ impl Store {
     /// set none, since the drain leaves the lanes. A review worker the deploy
     /// began with stays in its caps: it has none of its own to drain. `false`,
     /// and nothing changed, when it is not in its fetch.
-    pub fn begin_drain(
-        &self,
-        id: i64,
-        hosts: &[(String, Caps)],
-    ) -> Result<bool, StoreError> {
+    pub fn begin_drain(&self, id: i64, hosts: &[(String, Caps)]) -> Result<bool, StoreError> {
         self.atomically(|| {
             let mut names: Vec<String> = hosts.iter().map(|(host, _)| host.clone()).collect();
             if self
@@ -143,9 +139,7 @@ impl Store {
     /// The newest ended deploy that changed the hosts' build, with its
     /// outcome: `done` or `rolled back`. One that failed or was stopped
     /// before that says nothing about the build they should run.
-    pub fn deploy_that_changed_builds(
-        &self,
-    ) -> Result<Option<(Deploy, String)>, StoreError> {
+    pub fn deploy_that_changed_builds(&self) -> Result<Option<(Deploy, String)>, StoreError> {
         let last = self.last_deploy("outcome IN ('done', 'rolled back')")?;
         Ok(last.and_then(|(deploy, outcome)| Some((deploy, outcome?))))
     }

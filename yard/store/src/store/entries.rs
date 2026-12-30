@@ -340,11 +340,7 @@ impl Store {
 
     /// Every entry at its newest version, by scope then name: live ones
     /// only unless `all`, which adds ended ones. `scope` keeps one scope's.
-    pub fn entries(
-        &self,
-        scope: Option<&EntryScope>,
-        all: bool,
-    ) -> Result<Vec<Entry>, StoreError> {
+    pub fn entries(&self, scope: Option<&EntryScope>, all: bool) -> Result<Vec<Entry>, StoreError> {
         let mut statement = self.conn.prepare(
             "SELECT DISTINCT scope, name FROM entry_rows
              WHERE ?1 IS NULL OR scope = ?1 ORDER BY scope, name",

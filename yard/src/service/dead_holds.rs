@@ -1,9 +1,9 @@
 //! A worker host's dead build holds, given back when its worker names its
 //! running guards, at `register` or `heartbeat`.
 
-use crate::StoreConfig;
 use super::Shared;
 use super::slot;
+use crate::StoreConfig;
 use crate::ports::clock::SystemClock;
 use crate::store::{Store, StoreError};
 use std::sync::Arc;

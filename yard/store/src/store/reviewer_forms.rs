@@ -560,43 +560,6 @@ mod tests {
         assert!(review_findings(&unknown).is_err());
     }
 
-    /// Every review brief defines the two severities as the ticket does, and
-    /// its example form, with a blocking finding and a note, parses into one
-    /// finding and one note (review-rounds.md, section 1j).
-    #[test]
-    fn the_review_briefs_define_the_two_severities() {
-        let blocks = "- `blocks`: the change breaks something it claims or touches, loses data, \
-            opens a security hole, or has a claim for which no test, at any layer, would fail if the claim were false.";
-        let note = "- `note`: anything else (naming, structure, style, a better way).";
-        for brief in ["review", "review-behaviour", "review-merge"] {
-            let path =
-                std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("briefs/{brief}.md"));
-            let text = std::fs::read_to_string(path).unwrap();
-            assert!(text.contains(blocks), "{brief}");
-            assert!(text.contains(note), "{brief}");
-            assert!(
-                text.contains("A finding with no severity counts as blocking."),
-                "{brief}"
-            );
-            let example = text
-                .split("```json\n")
-                .nth(1)
-                .and_then(|rest| rest.split("\n```").next())
-                .unwrap();
-            let form: Value = serde_json::from_str(example).unwrap();
-            assert!(
-                faults("review", "findings", &form, &[]).is_empty(),
-                "{brief}"
-            );
-            match review_output(&form).unwrap() {
-                JobOutput::Review {
-                    findings, notes, ..
-                } => assert_eq!((findings.len(), notes.len()), (1, 1), "{brief}"),
-                other => panic!("{other:?}"),
-            }
-        }
-    }
-
     /// What the `yard-review` block refused, the form refuses, naming its
     /// field: a bare string, a missing cause, a cause a review may not give,
     /// a field that is not one.

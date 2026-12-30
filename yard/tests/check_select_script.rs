@@ -54,6 +54,10 @@ fn a_module_maps_to_its_lib_tests_and_its_test_binary() {
         ["test end_to_end", "test job_end"]
     );
     assert_eq!(chosen(&["yard/harness/src/lib.rs"]), ["harness"]);
+    assert_eq!(
+        chosen(&["yard/store/src/store/commitments.rs"]),
+        ["lib store::", "lib store_integration::"]
+    );
 }
 
 #[test]
@@ -84,8 +88,8 @@ fn a_path_it_cannot_map_selects_every_test() {
 /// any module chooses it beside the module's own tests.
 #[test]
 fn a_source_change_also_chooses_the_literal_main_scan() {
-    let lines = chosen(&["yard/src/store/commitments.rs"]);
-    for line in ["lib base_branch::", "lib store::"] {
+    let lines = chosen(&["yard/src/conductor/drive/checks.rs"]);
+    for line in ["lib base_branch::", "lib conductor::"] {
         assert!(lines.contains(&line.to_string()), "{line}: {lines:?}");
     }
 }

@@ -71,11 +71,7 @@ impl Store {
     /// Store what a check of commitment `id` read, and fire it: when the
     /// number is at `n` and the last one seen was below, or when this is the
     /// third failure in a row. One no longer open is left alone.
-    pub fn record_count(
-        &self,
-        id: i64,
-        read: Result<i64, String>,
-    ) -> Result<(), StoreError> {
+    pub fn record_count(&self, id: i64, read: Result<i64, String>) -> Result<(), StoreError> {
         self.joined(|| {
             let commitment = self.commitment(id)?;
             if commitment.state != CommitmentState::Open {

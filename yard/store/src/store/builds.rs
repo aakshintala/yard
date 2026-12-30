@@ -198,11 +198,7 @@ impl Store {
 
     /// Keep what the latest build under `key` measured; a field not measured
     /// leaves what is kept.
-    pub fn note_build_measure(
-        &self,
-        key: &str,
-        measure: &BuildMeasure,
-    ) -> Result<(), StoreError> {
+    pub fn note_build_measure(&self, key: &str, measure: &BuildMeasure) -> Result<(), StoreError> {
         if *measure == BuildMeasure::default() {
             return Ok(());
         }

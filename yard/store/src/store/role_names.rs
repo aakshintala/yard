@@ -183,12 +183,7 @@ impl Store {
     /// compared without case. A name kept for a role that is configured no
     /// longer is free to take, and that role loses it, so no two roles ever
     /// hold one name. Writes `role.name_set` to the audit.
-    pub fn set_role_name(
-        &self,
-        role: &str,
-        name: &str,
-        roles: &[&str],
-    ) -> Result<(), StoreError> {
+    pub fn set_role_name(&self, role: &str, name: &str, roles: &[&str]) -> Result<(), StoreError> {
         if let Some(reason) = bad_form(name) {
             return Err(StoreError::Board(reason));
         }

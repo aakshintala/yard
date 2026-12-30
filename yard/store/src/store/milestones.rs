@@ -89,10 +89,7 @@ impl Store {
 
     /// Every milestone in order, of `repo` when given: by repo, then rank,
     /// with its open and done ticket counts.
-    pub fn milestone_list(
-        &self,
-        repo: Option<&str>,
-    ) -> Result<Vec<MilestoneRow>, StoreError> {
+    pub fn milestone_list(&self, repo: Option<&str>) -> Result<Vec<MilestoneRow>, StoreError> {
         let mut statement = self.conn.prepare(
             "SELECT m.repo, m.name, m.rank,
                     (SELECT COUNT(*) FROM tickets t

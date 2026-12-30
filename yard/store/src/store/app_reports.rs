@@ -22,12 +22,7 @@ impl Store {
     /// Posts the report `id` to `role` as a thread of its own, and returns
     /// the thread's root. An id already posted returns that root again and
     /// writes nothing.
-    pub fn post_app_report(
-        &self,
-        id: &str,
-        text: &str,
-        role: &str,
-    ) -> Result<i64, StoreError> {
+    pub fn post_app_report(&self, id: &str, text: &str, role: &str) -> Result<i64, StoreError> {
         self.joined(|| {
             let taken: Option<i64> = self
                 .conn

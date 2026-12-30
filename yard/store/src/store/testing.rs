@@ -18,24 +18,38 @@ pub const REPO: &str = "example/widgets";
 
 pub trait StoreTestEnd {
     fn end_job_with_form(
-        &self, lane: TicketId, token_job: Option<&str>, key: &str,
-        outcome: &str, form_text: &str,
+        &self,
+        lane: TicketId,
+        token_job: Option<&str>,
+        key: &str,
+        outcome: &str,
+        form_text: &str,
     ) -> Result<super::Handoff, super::StoreError>;
 }
 
 impl StoreTestEnd for Store {
     /// Finish an unconfigured fixture job with its held split limit.
     fn end_job_with_form(
-        &self, lane: TicketId, token_job: Option<&str>, key: &str,
-        outcome: &str, form_text: &str,
+        &self,
+        lane: TicketId,
+        token_job: Option<&str>,
+        key: &str,
+        outcome: &str,
+        form_text: &str,
     ) -> Result<super::Handoff, super::StoreError> {
-        match self.end_job_within(lane, token_job, key, outcome, form_text, &super::SplitLimit::Held)? {
+        match self.end_job_within(
+            lane,
+            token_job,
+            key,
+            outcome,
+            form_text,
+            &super::SplitLimit::Held,
+        )? {
             super::JobEnd::Ended(handoff) => Ok(handoff),
             super::JobEnd::NeedsSplitLimit { .. } => unreachable!("held fixture split limit"),
         }
     }
 }
-
 
 pub fn decision(ticket: Option<TicketId>, body: &str) -> super::NewPost {
     super::NewPost {

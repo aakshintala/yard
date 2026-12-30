@@ -18,12 +18,7 @@ pub struct StandingReport {
 
 impl Store {
     /// Keeps `body` as `repo`'s report, written by `by` now.
-    pub fn write_report(
-        &self,
-        repo: &str,
-        by: &str,
-        body: &Value,
-    ) -> Result<(), StoreError> {
+    pub fn write_report(&self, repo: &str, by: &str, body: &Value) -> Result<(), StoreError> {
         self.conn.execute(
             "INSERT INTO reports (repo, \"by\", at, body) VALUES (?1, ?2, ?3, ?4)",
             rusqlite::params![repo, by, self.now().0, body.to_string()],

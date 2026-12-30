@@ -227,11 +227,7 @@ impl Store {
     /// Whether [`Store::move_off`] would give no work up for
     /// `ticket`: [`LaneMove::Ready`], or [`LaneMove::NoSave`]. Writes nothing,
     /// so the dispatcher can say why a ticket stays before any host is chosen.
-    pub fn lane_move_saved(
-        &self,
-        ticket: TicketId,
-        from: &str,
-    ) -> Result<LaneMove, StoreError> {
+    pub fn lane_move_saved(&self, ticket: TicketId, from: &str) -> Result<LaneMove, StoreError> {
         let why = MoveWhy::LaneWait;
         let mover = Mover::Wait { why, dry: true };
         self.move_ticket(ticket, from, "", YARDD, mover)

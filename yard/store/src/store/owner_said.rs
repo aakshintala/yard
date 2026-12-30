@@ -671,10 +671,7 @@ impl Store {
     /// The console answers the owner gave on `decision`'s subject after the
     /// time it records, and that no later live answer in session replaces:
     /// the answers that hold over it, oldest first.
-    pub fn later_console_answers(
-        &self,
-        decision: &Decision,
-    ) -> Result<Vec<Post>, StoreError> {
+    pub fn later_console_answers(&self, decision: &Decision) -> Result<Vec<Post>, StoreError> {
         let said = match (decision.said_at, decision.kind) {
             (Some(said), _) => said,
             (None, DecisionKind::Owner) => decision.at,
@@ -856,10 +853,7 @@ impl Store {
     /// whether it holds: the console answers to questions that name it, and
     /// the live answers recorded in session. What `yard read --decisions
     /// --ticket` lists beside the ticket's other decisions.
-    pub fn ticket_owner_answers(
-        &self,
-        ticket: TicketId,
-    ) -> Result<TicketOwnerAnswers, StoreError> {
+    pub fn ticket_owner_answers(&self, ticket: TicketId) -> Result<TicketOwnerAnswers, StoreError> {
         let columns = super::posts::COLUMNS
             .split(", ")
             .map(|column| format!("a.{column}"))
@@ -983,10 +977,7 @@ impl Store {
     /// and those recorded at or after `since` in any other state, retracted
     /// ones included; newest recorded first, with no cap: a record the
     /// owner can still act on is never left off the list.
-    pub fn recorded_answers(
-        &self,
-        since: Timestamp,
-    ) -> Result<Vec<SessionAnswer>, StoreError> {
+    pub fn recorded_answers(&self, since: Timestamp) -> Result<Vec<SessionAnswer>, StoreError> {
         let all = self.select_decisions(
             "WHERE kind = 'owner_session' AND (at >= ?1 OR retracted_at IS NULL)
              ORDER BY at DESC, id DESC",

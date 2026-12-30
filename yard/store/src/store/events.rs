@@ -553,10 +553,7 @@ impl Store {
     }
 
     /// Owner ticket edits since `since`, selected by the partial Activity index.
-    pub fn owner_ticket_edits_since(
-        &self,
-        since: Timestamp,
-    ) -> Result<Vec<EventRow>, StoreError> {
+    pub fn owner_ticket_edits_since(&self, since: Timestamp) -> Result<Vec<EventRow>, StoreError> {
         let mut statement = self.conn.prepare(
             "SELECT seq, ticket_id, payload, at FROM events INDEXED BY owner_ticket_edits_at WHERE name = 'ticket.edited' AND json_extract(payload, '$.by') = 'owner' AND at >= ?1 ORDER BY seq",
         )?;

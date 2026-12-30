@@ -3,7 +3,12 @@
 
 #![cfg_attr(
     not(any(test, feature = "test-support")),
-    deny(clippy::unwrap_used, clippy::expect_used, clippy::todo, clippy::unimplemented)
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::todo,
+        clippy::unimplemented
+    )
 )]
 #![warn(clippy::large_stack_frames)]
 

@@ -670,10 +670,7 @@ impl Store {
 
     /// The member count and cost of the part `row` ran, None for a run of
     /// anything else.
-    pub fn activation_sweep_cost(
-        &self,
-        row: &Activation,
-    ) -> Result<Option<SweepCost>, StoreError> {
+    pub fn activation_sweep_cost(&self, row: &Activation) -> Result<Option<SweepCost>, StoreError> {
         let subject = row.subject()?;
         match (subject.wake, subject.id) {
             (Some(Wake::Sweep), Some(batch)) => self.sweep_cost(batch),

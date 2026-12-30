@@ -34,7 +34,6 @@ impl StoreHints for Store {
                 .collect(),
         )
     }
-
 }
 
 /// Application-owned conversion of configured forms into storage inputs.

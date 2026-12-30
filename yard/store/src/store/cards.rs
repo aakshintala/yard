@@ -952,12 +952,7 @@ pub fn github_card(repo: &str, open_ms: i64, waiting: usize, detail: Option<&str
 }
 
 /// A required check has been queued past the limit on a ticket's head.
-pub fn queued_card(
-    id: TicketId,
-    open_ms: i64,
-    waiting: usize,
-    detail: Option<&str>,
-) -> Card {
+pub fn queued_card(id: TicketId, open_ms: i64, waiting: usize, detail: Option<&str>) -> Card {
     Card {
         first: first_line(&[
             words(format!("{id}: CI has been queued for ")),
@@ -1090,9 +1085,12 @@ pub fn failed_twice_card(
 
 #[cfg(any(test, feature = "test-support"))]
 pub mod tests {
+    #[cfg(test)]
     use super::*;
+    #[cfg(test)]
+    use crate::store::OWNER;
     use crate::store::{
-        OWNER, TEMPLATE_HEADLINE_CHARS, TEMPLATE_LINE_CHARS, TEMPLATE_LINES, TEMPLATE_TEXT_BYTES,
+        TEMPLATE_HEADLINE_CHARS, TEMPLATE_LINE_CHARS, TEMPLATE_LINES, TEMPLATE_TEXT_BYTES,
     };
 
     /// `text` keeps the one template: a headline of at most 70 characters,
@@ -1245,12 +1243,17 @@ pub mod tests {
         );
     }
 
+    #[cfg(test)]
     const NOW: Timestamp = Timestamp(1_796_216_400_000);
+    #[cfg(test)]
     const HOUR: i64 = 3_600_000;
+    #[cfg(test)]
     const SHA: &str = "3f9c2a1b4d5e6f708192a3b4c5d6e7f8091a2b3c";
+    #[cfg(test)]
     const SEEN: &str = "error[E0425]: cannot find value `seen_marker` in this scope";
 
     /// A `ci_failed` stop of t-5 in the ci step.
+    #[cfg(test)]
     fn stop() -> Stop {
         Stop {
             id: TicketId(5),
@@ -1262,6 +1265,7 @@ pub mod tests {
         }
     }
 
+    #[cfg(test)]
     fn moved() -> Moved {
         Moved {
             by: "flywheel".into(),
@@ -1272,6 +1276,7 @@ pub mod tests {
 
     /// Every card each builder makes, by name, fed the `seen` text, a full
     /// commit id and command lines wherever it takes them.
+    #[cfg(test)]
     fn every_card() -> Vec<(&'static str, Card)> {
         let detail =
             format!("reason: ci_failed\nstep: ci\nseen: {SEEN}\nhead {SHA}\nyard unpark t-5");

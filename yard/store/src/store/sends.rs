@@ -470,10 +470,7 @@ impl Store {
 
     /// The items delivered to activation `activation`: `P-<post>` and
     /// decision names.
-    pub fn delivered_to_activation(
-        &self,
-        activation: i64,
-    ) -> Result<Vec<String>, StoreError> {
+    pub fn delivered_to_activation(&self, activation: i64) -> Result<Vec<String>, StoreError> {
         let mut statement = self.conn.prepare(
             "SELECT item FROM sends WHERE activation = ?1 AND state IN ('sent', 'held')
              ORDER BY id",

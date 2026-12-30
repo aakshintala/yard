@@ -27,12 +27,7 @@ impl Store {
     /// Writes no answer and no decision. `NotAQuestion` for another post,
     /// `Settled` for a question already answered, dismissed, withdrawn or
     /// closed, `BlankPost` for a blank note, whatever `files` holds.
-    pub fn close_with_note(
-        &self,
-        id: i64,
-        text: &str,
-        files: &[i64],
-    ) -> Result<Post, StoreError> {
+    pub fn close_with_note(&self, id: i64, text: &str, files: &[i64]) -> Result<Post, StoreError> {
         if text.trim().is_empty() {
             return Err(StoreError::BlankPost);
         }

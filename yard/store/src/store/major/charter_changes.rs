@@ -52,10 +52,7 @@ impl Store {
 
     /// The `old` and `new` text of the newest `charter.applying` for
     /// `decision`: what a cut short apply was replacing, and with what.
-    pub fn charter_applying(
-        &self,
-        decision: i64,
-    ) -> Result<Option<(String, String)>, StoreError> {
+    pub fn charter_applying(&self, decision: i64) -> Result<Option<(String, String)>, StoreError> {
         let text = |change: &serde_json::Value, key: &str| change[key].as_str().map(str::to_string);
         Ok(self
             .audit_payloads(CHARTER_APPLYING)?

@@ -83,12 +83,7 @@ impl Store {
     /// one [`WORK_EDITED`] event when anything changed, and posts nothing.
     /// Fails for another writer, General, a missing slug, invalid name or
     /// scope, or a name another place shows.
-    pub fn edit_work(
-        &self,
-        slug: &str,
-        edit: &WorkEdit,
-        by: &str,
-    ) -> Result<Edited, StoreError> {
+    pub fn edit_work(&self, slug: &str, edit: &WorkEdit, by: &str) -> Result<Edited, StoreError> {
         let owner = by == OWNER || by == super::ADMIN;
         if !owner && !self.is_role(by) {
             return Err(StoreError::Board(format!(

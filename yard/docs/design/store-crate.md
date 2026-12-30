@@ -646,7 +646,7 @@ retain those yard binaries and recheck quarantine and executable discovery.
 | `store::tokens::tests::a_stop_revokes_the_lanes_tokens_and_keeps_the_claim` | `store_integration::tokens::a_stop_revokes_the_lanes_tokens_and_keeps_the_claim` |
 | `store::workflow_question::tests::owner_card_names_each_risk_from_the_workflow_comparison` | `store_integration::workflow_question::owner_card_names_each_risk_from_the_workflow_comparison` |
 
-## Extraction measurement stop (t-3057, after D-3057-3)
+## Extraction results and renewed measurement stop (t-3057, D-3057-4)
 
 The same-host unsplit baseline at `500968c864701d65c01f4a05b99da03e1436b45c`
 remains recorded in [compile-memory.md](compile-memory.md). D-3057-1 permits
@@ -662,7 +662,7 @@ build-script separation and public exports were added before the first
 standalone compile. The marks asset now belongs to store, with the old console
 path retained as a symlink for existing consumers. Yard keeps version, host
 environment and stamp generation; its source-hash inputs now include store.
-These are unfinished extraction edits, not a fully validated result.
+These extraction edits remain unfinished; the latest validation is below.
 
 D-3057-3 resolves the access-only boundary: Store holds an empty-by-default
 private set of repo names, with `with_access_only` and an inherent
@@ -677,35 +677,48 @@ Unconfigured job-ending fixtures use `testing::StoreTestEnd`, which calls
 `end_job_within` with `SplitLimit::Held`; this is a trait, not an inherent
 method that could shadow the configured application's method.
 
-Both `cargo test -p yard-store --lib --no-run` and
-`cargo test -p yard --lib --no-run` now compile in a build slot. Missing
-external dependencies and the malformed quoted cfg fixtures were fixed;
-several test-support gates were narrowed, while shared journal/card helpers
-were exposed to application tests. These are compile results only, not test
-execution or a complete all-targets compatibility check.
+All targets passed `cargo clippy --all-targets -- -D warnings` before the
+latest discovery/build-fixture edits. Standalone store execution passes
+1,437 tests; focused yard execution passes 415 tests, including all 44
+`store_integration` tests and configured access-only true/false/unknown
+coverage. Five source/brief contract tests found during standalone execution
+now live in `store_integration::source_contracts`, preserving their assertions;
+the source scan includes `store/src` as well as `src` and `console`.
+Harness test programs include the shared hermetic helper directly, avoiding
+a harness-to-store dependency cycle. Its binary build locates the enclosing
+yard manifest. Hermetic discovery recognizes `cfg(any(test, ...))` and the
+shared helper's moved location. Local store-file discovery selects `store::`
+and the application-owned `store_integration::` through workspace libraries.
+Those latest discovery/build-fixture test edits still need execution.
 
-**Stop at the measured rebuild gate.** On the same box/toolchain/profile as
-the saved unsplit baseline, store's cold test rustc peaks at 2,089,349,120
-bytes (1.946 GiB), below 3 GB. The matching append-only yard-root probe
-takes 13.714 seconds versus 14.726 seconds unsplit (0.931x), but an appended
-comment in `store/src/store/events.rs`, including dependent yard rebuilding,
-takes 27.138 seconds versus 16.707 seconds unsplit (1.624x; permitted 1.20x).
-The storage library rustc takes 4.08 seconds and yard's test rustc takes
-22.31 seconds; the latter peaks at 4,235,915,264 bytes. See
-[compile-memory.md](compile-memory.md) for commands, settings and the
-measurement table. Both temporary probes were removed. An earlier 61.924
-second root probe inserted a line near the top, shifting source spans; it
-is not comparable to the appended-comment baseline and is not gate evidence.
+D-3057-4 accepts the original 1.624x store-edit result for memory saved:
+cold yard test rustc 7.251 to 5.747 GiB, root edit 14.7 to 13.7 seconds,
+and store edit 5.325 to 3.945 GiB at a cost of about ten seconds. Memory
+limits build concurrency; no other cut is known to avoid rebuilding yard's
+tests after a store edit. The store-edit limit is now a **median of 1.75x**;
+the yard-root limit remains **1.20x** and store tests remain below **3 GB**.
 
-Per the ticket, further extraction work stops for yard's role to decide on
-this missed gate. Test execution, the access-only configured-opening test,
-the complete identity map and filter checks, test discovery/privileged/
-quarantine updates, remaining cold/repeated/edit measurements and the
-whole-build cap measurement are not complete. Shared hermetic build paths,
-helper gates/warnings and all-target caller imports still need finishing.
-No test or assertion was intentionally dropped or weakened; the moved
-binary-version assertion has not yet been executed. No CI selection,
-profile or concurrency cap was changed, and the branch is not ready to merge.
+**Stop again on the repeated measurements.** Source `6c56c79a2` plus the
+saved extraction/follow-up edits, same box/compiler/profile and appended
+comments: root 20.344 / 26.073 seconds (unsplit 14.726 / 14.673), store
+including yard 24.222 / 41.583 seconds (unsplit 16.707 / 16.194).
+The root observations both miss 1.20x; the store median is 32.9025 seconds
+versus 16.4505, **2.000x**, above 1.75x. Yard's test rustc accounts for
+19.93 / 25.57 seconds after root edits and 21.17 / 36.22 after store edits;
+store's library adds 2.59 / 4.64 seconds. No external dependencies rebuilt
+in these combined edit paths. Store's cold test rustc is 2,100,518,912 bytes.
+The prepared whole build with all test programs takes 150.551 seconds and
+peaks at 6,565,208,064 bytes sampled every 0.5 seconds, below 7 GB; that
+case does not require a cap. Report-only top insertions are separate from
+the gate; see [compile-memory.md](compile-memory.md) for all figures.
+
+Per D-3057-4, further implementation and measurement stop for yard's role.
+All temporary comments were removed. The full old/new identity map and
+filter audit, unsplit top-insert pair, remaining focused tests, and final
+lint are unfinished. The compiled full workspace list includes yard-store,
+but is not a complete identity-map verification. No assertion or test was
+intentionally removed or weakened. No CI selection, profile or concurrency
+cap changed. Ports still needs its own decision. Undo: revert this PR.
 
 ## Measurement protocol and decision gate
 
@@ -731,13 +744,20 @@ show shared-host noise; report individual observations, not just a best run.
 Run tests separately from `--no-run` compile timing so execution isn't counted.
 
 Require store's own test compile below **3 GB** (3,000,000,000 bytes; also
-report GiB), and no measured one-line path over **1.20 times** its same-host
-unsplit wall time. A store edit must include recompilation of dependants:
-measuring only store would conceal the likely regression. Also report the
-remaining library's peak even if it still exceeds the budget. If either gate
-fails, publish the figures and ask yard's role to choose different cuts; it
-does not cancel the owner-approved split. No automatic ports extraction. All tests
-remain mandatory regardless of the benchmark result.
+report GiB), and yard-root one-line paths at most **1.20 times** their
+same-host unsplit wall time. D-3057-4 changes the store-edit gate alone:
+the median of at least two appended-comment observations must be at most
+**1.75 times** the same-host unsplit median, including dependent yard
+recompilation. The accepted initial 1.624x buys the cold and edit memory
+savings described above; do not hide dependant cost by timing only store.
+Report store-only edits and top-insert comments in both trees separately,
+without applying an edit-time gate to them. Also report remaining yard's
+peak. Sample whole-build-with-tests aggregate RSS at least once a second;
+above 7 GB, measure and apply a crate-concurrency cap and report its peak
+and full-build time before merge. If a gate fails, publish figures and stop
+for yard's role to decide. This does not cancel the owner-approved split.
+Ports still needs its own decision. All tests remain mandatory regardless
+of the benchmark result. Undo: revert the PR.
 
 **Ports decision now: do not file an extraction ticket yet.** There is no
 measured split gain. Reconsider only after piece 5 passes both limits and

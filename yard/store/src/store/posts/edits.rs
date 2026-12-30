@@ -40,13 +40,7 @@ fn refused(code: &'static str, reason: &str) -> StoreError {
 impl Store {
     /// Replace only the text of an eligible post, authored by `by`, at the
     /// revision the caller read. All checks and history share a write lock.
-    pub fn edit_post(
-        &self,
-        id: i64,
-        at: i64,
-        by: &str,
-        text: &str,
-    ) -> Result<Post, StoreError> {
+    pub fn edit_post(&self, id: i64, at: i64, by: &str, text: &str) -> Result<Post, StoreError> {
         self.joined(|| {
             let post = self.post(id)?;
             if post.sender != by {

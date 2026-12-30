@@ -170,11 +170,7 @@ impl Store {
 
     /// An activation failure uses its immutable execution host, not a role's
     /// default which may have changed since it was queued.
-    pub fn raise_alert_on(
-        &self,
-        raise: Raise,
-        host: &str,
-    ) -> Result<Option<Post>, StoreError> {
+    pub fn raise_alert_on(&self, raise: Raise, host: &str) -> Result<Option<Post>, StoreError> {
         if let Some(ticket) = raise.ticket {
             let repo = self.ticket(ticket)?.repo;
             if self.repo_access_only(&repo) {

@@ -1,5 +1,5 @@
-use crate::StoreConfig;
 use super::*;
+use crate::StoreConfig;
 
 #[test]
 fn sighting_hold_refuses_unreachable_issues_and_missing_logins_without_writes() {

@@ -225,11 +225,7 @@ impl Store {
     /// no close request of any reason is open. A close already asked for is
     /// left alone, so a close of another reason keeps its reason and a
     /// request is made once. Returns whether it asked.
-    pub fn close_quiet(
-        &self,
-        ticket: TicketId,
-        since: Timestamp,
-    ) -> Result<bool, StoreError> {
+    pub fn close_quiet(&self, ticket: TicketId, since: Timestamp) -> Result<bool, StoreError> {
         let tx = self.transaction()?;
         let set_at: Option<i64> = self
             .conn
@@ -253,10 +249,7 @@ impl Store {
     }
 
     /// When `ticket`'s `sighting` hold was set, when it has one.
-    pub fn sighting_set_at(
-        &self,
-        ticket: TicketId,
-    ) -> Result<Option<Timestamp>, StoreError> {
+    pub fn sighting_set_at(&self, ticket: TicketId) -> Result<Option<Timestamp>, StoreError> {
         Ok(self
             .conn
             .query_row(
@@ -271,10 +264,7 @@ impl Store {
     /// close was [`QUIET`]: a comment posted after it is a sighting that
     /// opens the ticket again, whether or not the poll saw it before the
     /// close finished.
-    pub fn quiet_closed_at(
-        &self,
-        ticket: TicketId,
-    ) -> Result<Option<Timestamp>, StoreError> {
+    pub fn quiet_closed_at(&self, ticket: TicketId) -> Result<Option<Timestamp>, StoreError> {
         if !self.closed_quiet(ticket)? {
             return Ok(None);
         }

@@ -1,5 +1,5 @@
-use crate::StoreConfig;
 use super::*;
+use yard::StoreConfig;
 
 // ci-throughput.md, section 3: a CI failure that stands after wait_ci's
 // rerun starts a fix_ci job at once, with only the new failures, a rerun for

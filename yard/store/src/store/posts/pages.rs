@@ -31,10 +31,7 @@ pub struct DirectTopic {
 impl Store {
     /// The current title of each of `tickets`, by its number, in one
     /// statement; none is run when it names none.
-    pub fn ticket_titles(
-        &self,
-        tickets: &[i64],
-    ) -> Result<HashMap<i64, String>, StoreError> {
+    pub fn ticket_titles(&self, tickets: &[i64]) -> Result<HashMap<i64, String>, StoreError> {
         if tickets.is_empty() {
             return Ok(HashMap::new());
         }

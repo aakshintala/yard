@@ -2,8 +2,8 @@
 //! socket, admission, network API and `yard credential` that git runs. A
 //! test has one Unix user, so the socket is told which uid its peer has.
 
-use crate::StoreConfig;
 use super::*;
+use crate::StoreConfig;
 use crate::config::Config;
 use crate::ports::clock::SystemClock;
 use crate::ports::git::live::LiveGit;

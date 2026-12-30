@@ -129,11 +129,7 @@ impl Store {
     /// [`Store::new_post`], with tags: [`Store::new_post_with`] with no
     /// reach.
     #[cfg(any(test, feature = "test-support"))]
-    pub fn new_post_tagged(
-        &self,
-        new: &NewPost,
-        tags: &[String],
-    ) -> Result<Post, StoreError> {
+    pub fn new_post_tagged(&self, new: &NewPost, tags: &[String]) -> Result<Post, StoreError> {
         self.new_post_with(new, tags, (None, None), None)
     }
 

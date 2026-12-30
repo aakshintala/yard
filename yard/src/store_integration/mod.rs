@@ -12,6 +12,7 @@ mod posts;
 mod search;
 mod sends;
 mod session_log_complete;
+mod source_contracts;
 
 mod commitments;
 mod failure_groups;

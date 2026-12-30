@@ -1,5 +1,5 @@
-use crate::StoreConfig;
 use super::*;
+use yard::StoreConfig;
 
 /// A world with two hosts: `lane-host`, in yardd, with one lane, and
 /// `far-host`, through a worker, with one lane. `edit` changes the config

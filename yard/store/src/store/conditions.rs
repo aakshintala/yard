@@ -375,11 +375,7 @@ impl Store {
 
     /// Record that `ticket` waits on condition `name`, opening it if it is
     /// not open. Returns when it opened.
-    pub fn condition_hold(
-        &self,
-        name: &str,
-        ticket: TicketId,
-    ) -> Result<Timestamp, StoreError> {
+    pub fn condition_hold(&self, name: &str, ticket: TicketId) -> Result<Timestamp, StoreError> {
         let tx = self.join()?;
         let key = self.condition_key(name)?;
         let opened = self.open_condition(&key, name)?;
@@ -575,11 +571,7 @@ impl Store {
     /// `detail` as what its alert names. For a condition `yardd` opens on
     /// what it reads and that holds whether or not a ticket waits on it: a
     /// red release run (order.md, Amendment 2026-12-09).
-    pub fn condition_open(
-        &self,
-        name: &str,
-        detail: Option<&str>,
-    ) -> Result<(), StoreError> {
+    pub fn condition_open(&self, name: &str, detail: Option<&str>) -> Result<(), StoreError> {
         let tx = self.join()?;
         let key = self.condition_key(name)?;
         self.open_condition(&key, name)?;
@@ -861,11 +853,7 @@ impl Store {
     /// release closes it; one closed after its alert writes the clearing
     /// note to the same role, replying to the alert. Returns whether it
     /// closed.
-    pub fn condition_release(
-        &self,
-        name: &str,
-        ticket: TicketId,
-    ) -> Result<bool, StoreError> {
+    pub fn condition_release(&self, name: &str, ticket: TicketId) -> Result<bool, StoreError> {
         let tx = self.join()?;
         let key = self.condition_key(name)?;
         self.conn.execute(
@@ -920,11 +908,7 @@ impl Store {
 
     /// Set what open condition `name` names: its alert's detail, and the line
     /// a brief shows. Nothing when it is not open.
-    pub fn condition_detail(
-        &self,
-        name: &str,
-        detail: Option<&str>,
-    ) -> Result<(), StoreError> {
+    pub fn condition_detail(&self, name: &str, detail: Option<&str>) -> Result<(), StoreError> {
         let key = self.condition_key(name)?;
         self.conn.execute(
             "UPDATE conditions SET detail = ?2 WHERE key = ?1",
@@ -1084,10 +1068,7 @@ impl Store {
     /// close or now, and the most tickets one of them held at once. A span
     /// that opened before the window is not counted and nothing is clipped.
     /// Longest open first.
-    pub fn wait_report(
-        &self,
-        since: Timestamp,
-    ) -> Result<(Vec<WaitStat>, Timestamp), StoreError> {
+    pub fn wait_report(&self, since: Timestamp) -> Result<(Vec<WaitStat>, Timestamp), StoreError> {
         let added: i64 = self.conn.query_row(
             "SELECT applied_at FROM migrations WHERE name = ?1",
             [SPANS_MIGRATION],

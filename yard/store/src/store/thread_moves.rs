@@ -73,12 +73,7 @@ impl Store {
 
     /// Record that run `id` is in the owner's thread of root `root`, with
     /// the role's `model` then, `normal`.
-    pub fn set_owner_thread(
-        &self,
-        id: i64,
-        root: i64,
-        normal: &str,
-    ) -> Result<(), StoreError> {
+    pub fn set_owner_thread(&self, id: i64, root: i64, normal: &str) -> Result<(), StoreError> {
         self.conn.execute(
             "UPDATE activations SET owner_thread = ?2, owner_normal = ?3 WHERE id = ?1",
             params![id, root, normal],

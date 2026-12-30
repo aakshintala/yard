@@ -239,8 +239,10 @@ or cheaper, which the preflight's test-time figures cannot show:
 
 For the memory route, keep every CI test and measure store and the remaining
 library on the same host, cold and after one-line edits in each. Stop if
-store's test compile is not below 3 GB or a combined one-line rebuild is more
-than 20% slower than its unsplit baseline. A temporary store crate is allowed
+store's test compile is not below 3 GB, a yard-root edit exceeds **1.20x**
+its unsplit baseline, or the median of at least two store edits, including
+dependent yard, exceeds **1.75x** its same-host unsplit median (D-3057-4).
+A temporary store crate is allowed
 only as that full-test experiment, not as the permanent selection umbrella
 forbidden in section 2. No ports extraction ticket is justified yet: require
 store's measured pass and a remaining bottleneck first. The reference audit
@@ -252,21 +254,35 @@ extension traits for Config-taking methods and preserves the same type/module
 definitions; the former inherent-impl compatibility stop is resolved.
 After resuming the saved move, D-3057-3 closed access-only lookup with a
 plain set of repo names supplied at opening; daemon-version assembly also
-stays in a yard-owned extension trait. Both yard-store and yard library
-test executables compile. Store's independent cold test compile peaks at
-2,089,349,120 bytes (1.946 GiB), below 3 GB. The paired append-only yard-root
-edit takes 13.714 seconds versus 14.726 seconds unsplit, but a store edit
-including the dependent yard rebuild takes 27.138 seconds versus 16.707
-seconds unsplit: **1.624x**, above the **1.20x** gate. Storage's library
-rustc takes 4.08 seconds, then yard's test rustc takes 22.31 seconds.
+stays in a yard-owned extension trait. D-3057-4 accepts the first 1.624x
+store-edit result for memory saved: cold yard test rustc 7.251 to 5.747 GiB,
+root edit 14.7 to 13.7 seconds, and store edit 5.325 to 3.945 GiB at about
+ten seconds' cost. Memory limits concurrent builds; no other cut is known
+to avoid rebuilding yard's tests after a store edit. Only that store-edit
+gate changes to 1.75x median; yard-root remains 1.20x and store remains
+below 3,000,000,000 bytes. Ports still needs its own decision. Undo: revert
+the PR.
 
-The ticket therefore stops as blocked before merge for yard's role to decide
-whether to land or cut elsewhere. See [compile-memory.md](compile-memory.md)
-for the partial figures, commands, settings and excluded exploratory probe,
-and [store-crate.md](store-crate.md) for the resolved boundaries and work
-remaining. No test execution, full identity/filter audit, complete whole-build
-peak or cap result is claimed. The extraction edits are unfinished; no later
-extraction or reduced test-selection change is authorized by these figures.
+On `6c56c79a2` plus the resumed edits, store's cold test rustc is
+2,100,518,912 bytes (1.956 GiB); the complete cold build with all test
+programs takes 150.551 seconds and samples a 6,565,208,064-byte peak every
+0.5 seconds, below 7 GB. No concurrency cap is required by that measured
+case. But the repeated root append paths take 20.344 / 26.073 seconds
+against the saved unsplit 14.726 / 14.673; both miss 1.20x. Store append
+paths take 24.222 / 41.583 seconds, median 32.9025 against 16.4505,
+**2.000x**, above the amended 1.75x. Yard's test rustc takes 21.17 / 36.22
+seconds after store edits; store's library takes 2.59 / 4.64. The dependent
+yard test compile remains the time bottleneck.
+
+The ticket stops again as blocked under D-3057-4 for yard's role. See
+[compile-memory.md](compile-memory.md) for commands, profile and individual
+figures, and [store-crate.md](store-crate.md) for resolved boundaries and
+remaining work. Standalone store's 1,437 tests and 415 focused yard tests
+pass, including all 44 application-owned store integration tests. The full
+identity/filter audit, unsplit top-insert comparison, remaining focused
+tests and final lint are unfinished. No assertion or test was intentionally
+removed or weakened. The extraction is not ready to merge; these figures
+authorize no later extraction or reduced checks.
 
 Tickets 2 to 12 remain unfiled on the preflight's evidence. Reconsider a move
 only with the applicable measured result above; do not treat the unmeasured

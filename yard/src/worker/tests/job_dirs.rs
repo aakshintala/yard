@@ -2,8 +2,8 @@
 //! and its ticket is closed, merged or not; a parked ticket's stay, and so
 //! does a job whose log yardd has not stored (D-350-1, D21; t-620).
 
-use crate::StoreConfig;
 use super::*;
+use crate::StoreConfig;
 
 /// A job dir as the supervisor leaves it once its job ended: `kind`, an
 /// `exit` and, for a model job, a log of two events.

@@ -1,7 +1,7 @@
 //! Running one pass, recording its wait, parks, and the spend brake.
 
-use crate::StoreConfig;
 use super::*;
+use crate::StoreConfig;
 
 /// Run one pass over a ticket [`admit`] let in, then stop counting it as
 /// running and note when it may run again: after the time GitHub asked for

@@ -105,11 +105,7 @@ impl Store {
     }
 
     /// The gate ticket an import made for `title` in `repo`, open or closed.
-    pub fn gate_ticket(
-        &self,
-        repo: &str,
-        title: &str,
-    ) -> Result<Option<TicketId>, StoreError> {
+    pub fn gate_ticket(&self, repo: &str, title: &str) -> Result<Option<TicketId>, StoreError> {
         Ok(self
             .conn
             .query_row(
@@ -236,11 +232,7 @@ impl Store {
     /// its normal event with `by` [`IMPORT_BY`] and `why` naming the label
     /// (D-137-1). Labels are read once, when the ticket is made: nothing
     /// calls this on a ticket that already exists.
-    pub fn set_from_labels(
-        &self,
-        id: TicketId,
-        from: &FromLabels,
-    ) -> Result<(), StoreError> {
+    pub fn set_from_labels(&self, id: TicketId, from: &FromLabels) -> Result<(), StoreError> {
         if let Some(label) = &from.low {
             self.set_priority(id, Priority::Low, IMPORT_BY, Some(&label_why(label)))?;
         }

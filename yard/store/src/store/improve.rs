@@ -436,11 +436,7 @@ impl Store {
     /// reason; median and 90th percentile tokens per activation by subject
     /// kind against the previous period of the same length; and the 10
     /// costliest activations.
-    pub fn improve_cost(
-        &self,
-        role: &str,
-        period: &ImprovePeriod,
-    ) -> Result<String, StoreError> {
+    pub fn improve_cost(&self, role: &str, period: &ImprovePeriod) -> Result<String, StoreError> {
         let length = period.now.0 - period.since.0;
         // id, subject kind, end reason, tokens, brief bytes
         type Row = (i64, String, String, i64, i64);

@@ -6,8 +6,8 @@
 //!
 //! Edit it for: a test of a diagnosis, a question or a `blocked` form.
 
-use crate::StoreConfig;
 use std::sync::Arc;
+use yard::{StoreConfig, StoreForms};
 
 use serde_json::json;
 use yard::conductor::{Event, Outcome, ParkReason, Report, Step};

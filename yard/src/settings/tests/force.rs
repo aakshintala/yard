@@ -1,7 +1,7 @@
 //! Settings force tests; edit when that settings behavior changes.
 
-use crate::StoreConfig;
 use super::*;
+use crate::StoreConfig;
 
 #[test]
 fn a_set_value_is_in_force_and_a_clear_puts_the_files_back() {

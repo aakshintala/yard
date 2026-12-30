@@ -691,11 +691,7 @@ impl Store {
     }
 
     /// Lessons by id: of `role` when given; retired ones too with `history`.
-    pub fn lessons(
-        &self,
-        role: Option<&str>,
-        history: bool,
-    ) -> Result<Vec<Lesson>, StoreError> {
+    pub fn lessons(&self, role: Option<&str>, history: bool) -> Result<Vec<Lesson>, StoreError> {
         let mut statement = self.conn.prepare(&format!(
             "SELECT {COLUMNS} FROM lessons
              WHERE (?1 IS NULL OR role = ?1) AND (?2 OR retired_at IS NULL)
@@ -826,11 +822,7 @@ impl Store {
     /// How many of `role`'s lessons were added, rescoped or retired at or
     /// after `since`. A replacement counts once: its new row, not the
     /// retirement it caused.
-    pub fn lessons_changed_since(
-        &self,
-        role: &str,
-        since: Timestamp,
-    ) -> Result<i64, StoreError> {
+    pub fn lessons_changed_since(&self, role: &str, since: Timestamp) -> Result<i64, StoreError> {
         Ok(self.conn.query_row(
             "SELECT (SELECT count(*) FROM lessons WHERE role = ?1 AND created_at >= ?2)
                   + (SELECT count(*) FROM lessons AS old

@@ -420,9 +420,7 @@ impl Store {
     /// as $0, by step: those whose repo has no costed job of their step to
     /// take a median from. Unlike [`Store::jobs_without_cost`], a job counted
     /// at a median is left out.
-    pub fn jobs_at_zero(
-        &self,
-    ) -> Result<std::collections::BTreeMap<String, i64>, StoreError> {
+    pub fn jobs_at_zero(&self) -> Result<std::collections::BTreeMap<String, i64>, StoreError> {
         // Match the same partial index as jobs_without_cost.
         let mut statement = self.conn.prepare(
             "SELECT DISTINCT tickets.repo FROM jobs
@@ -468,10 +466,7 @@ impl Store {
     /// The jobs placed on `host` that have not ended, oldest first: the host
     /// each job was started on, else its run's (a host check keeps its
     /// lane's run).
-    pub fn unfinished_jobs_placed_on(
-        &self,
-        host: &str,
-    ) -> Result<Vec<UnfinishedJob>, StoreError> {
+    pub fn unfinished_jobs_placed_on(&self, host: &str) -> Result<Vec<UnfinishedJob>, StoreError> {
         self.unfinished_where("1 = 1", [])?
             .into_iter()
             .try_fold(Vec::new(), |mut jobs, job| {
@@ -612,11 +607,7 @@ impl Store {
 
     /// Keep what a red main's failed checks read as, or forget it with
     /// `None`, for the brief to name (parks.md section 1).
-    pub fn set_main_failed(
-        &self,
-        repo: &str,
-        detail: Option<&str>,
-    ) -> Result<(), StoreError> {
+    pub fn set_main_failed(&self, repo: &str, detail: Option<&str>) -> Result<(), StoreError> {
         match detail {
             Some(detail) => self.conn.execute(
                 "INSERT INTO main_failed (repo, detail) VALUES (?1, ?2)
@@ -643,10 +634,7 @@ impl Store {
     }
 
     /// Every change of a main from `since` on, oldest first.
-    pub fn main_changes_since(
-        &self,
-        since: Timestamp,
-    ) -> Result<Vec<MainChange>, StoreError> {
+    pub fn main_changes_since(&self, since: Timestamp) -> Result<Vec<MainChange>, StoreError> {
         let mut statement = self
             .conn
             .prepare("SELECT repo, state, at FROM main_states WHERE at >= ?1 ORDER BY seq")?;

@@ -1,5 +1,5 @@
-use crate::StoreConfig;
 use super::*;
+use crate::StoreConfig;
 
 #[test]
 fn short_ticket_keeps_json_and_shows_wait_and_activity() {

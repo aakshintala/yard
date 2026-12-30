@@ -265,10 +265,7 @@ impl Store {
     }
 
     /// The shelves that hold `ticket`, in the order it was put on them.
-    pub fn shelves_of_ticket(
-        &self,
-        ticket: TicketId,
-    ) -> Result<Vec<ShelfColumns>, StoreError> {
+    pub fn shelves_of_ticket(&self, ticket: TicketId) -> Result<Vec<ShelfColumns>, StoreError> {
         let mut statement = self.conn.prepare(
             "SELECT work, direct FROM shelf_items WHERE kind = 'ticket' AND ref = ?1
              ORDER BY at, id",
@@ -368,12 +365,7 @@ impl Store {
     /// Pin item `id` as `by`, or unpin it. Pinning a pinned item keeps its
     /// first `pinned_by` and `pinned_at`; unpinning an unpinned one changes
     /// nothing. `Shelf` `missing` for an id no shelf holds.
-    pub fn pin_shelf_item(
-        &self,
-        id: i64,
-        pinned: bool,
-        by: &str,
-    ) -> Result<ShelfItem, StoreError> {
+    pub fn pin_shelf_item(&self, id: i64, pinned: bool, by: &str) -> Result<ShelfItem, StoreError> {
         // Guarded updates: a first pin is never overwritten by a racing one.
         match pinned {
             true => self.conn.execute(

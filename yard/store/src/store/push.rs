@@ -200,12 +200,7 @@ impl Store {
     }
 
     /// Remove device `id`; false when no device has it.
-    pub fn remove_push_device(
-        &self,
-        id: i64,
-        by: &str,
-        why: &str,
-    ) -> Result<bool, StoreError> {
+    pub fn remove_push_device(&self, id: i64, by: &str, why: &str) -> Result<bool, StoreError> {
         let removed = self
             .conn
             .execute("DELETE FROM push_subscriptions WHERE id = ?1", [id])?

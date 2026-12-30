@@ -352,12 +352,7 @@ impl Store {
     /// alert to it whose cause `yardd` does not see. Every other resolution
     /// is refused, and so is one of a thread already settled, writing
     /// nothing.
-    pub fn resolve_topic(
-        &self,
-        id: i64,
-        by: &str,
-        text: Option<&str>,
-    ) -> Result<Post, StoreError> {
+    pub fn resolve_topic(&self, id: i64, by: &str, text: Option<&str>) -> Result<Post, StoreError> {
         self.resolve_topic_seen(id, by, text, None)
     }
 
@@ -966,11 +961,7 @@ impl Store {
     /// holds a waiting question from another ticket or none is left as it is,
     /// as one event would settle that question too. Returns the roots
     /// withdrawn.
-    pub fn withdraw_questions(
-        &self,
-        ticket: TicketId,
-        text: &str,
-    ) -> Result<Vec<i64>, StoreError> {
+    pub fn withdraw_questions(&self, ticket: TicketId, text: &str) -> Result<Vec<i64>, StoreError> {
         let roots: Vec<i64> = self
             .conn
             .prepare(
@@ -1010,12 +1001,7 @@ impl Store {
     /// `Board` when the root is not a question to the owner that `by`
     /// asked, or `why` is empty; [`StoreError::Settled`] when it is already
     /// answered or withdrawn.
-    pub fn withdraw_question(
-        &self,
-        id: i64,
-        by: &str,
-        why: &str,
-    ) -> Result<Post, StoreError> {
+    pub fn withdraw_question(&self, id: i64, by: &str, why: &str) -> Result<Post, StoreError> {
         check_sender(by)?;
         let why = why.trim();
         if why.is_empty() {

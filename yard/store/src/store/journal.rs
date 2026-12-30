@@ -87,11 +87,7 @@ fn row_line(row: &Row<'_>) -> rusqlite::Result<JournalLine> {
 /// The session a subject's activations share, by the table of section 10,
 /// when it has one beyond the activation itself: the ticket, else the
 /// topic, else the post.
-pub fn session_of(
-    ticket: Option<TicketId>,
-    kind: SubjectKind,
-    id: Option<i64>,
-) -> Option<String> {
+pub fn session_of(ticket: Option<TicketId>, kind: SubjectKind, id: Option<i64>) -> Option<String> {
     match (ticket, kind, id) {
         (Some(ticket), _, _) => Some(format!("ticket:{}", ticket.0)),
         (None, SubjectKind::Topic, Some(id)) => Some(format!("topic:{id}")),
@@ -135,11 +131,7 @@ impl Store {
     /// nothing, for any other caller with no activation, on a blank text or
     /// one over [`JOURNAL_TEXT_MAX`] bytes, and when `closes` names a line
     /// that does not exist, is another role's or is already closed.
-    pub fn add_journal(
-        &self,
-        text: &str,
-        closes: Option<i64>,
-    ) -> Result<JournalLine, StoreError> {
+    pub fn add_journal(&self, text: &str, closes: Option<i64>) -> Result<JournalLine, StoreError> {
         let chief = self
             .chief
             .as_ref()
@@ -266,10 +258,7 @@ impl Store {
     /// The lines `filter` names, newest first; open ones only unless
     /// `filter.all`. A role's caller reads only its own: a filter naming
     /// another role is refused, and one naming none reads the caller's.
-    pub fn journal_lines(
-        &self,
-        filter: &JournalFilter,
-    ) -> Result<Vec<JournalLine>, StoreError> {
+    pub fn journal_lines(&self, filter: &JournalFilter) -> Result<Vec<JournalLine>, StoreError> {
         let role = match (self.journal_reader(), &filter.role) {
             (Some(reader), Some(named)) if reader != named => {
                 return Err(StoreError::Journal(format!(
@@ -327,6 +316,7 @@ impl Store {
 #[cfg(any(test, feature = "test-support"))]
 pub mod tests {
     use super::*;
+    #[cfg(test)]
     use crate::store::testing::{store, ticket};
 
     /// An activation row of `role` on `subject`, written as the start would
@@ -360,6 +350,7 @@ pub mod tests {
     }
 
     /// A note with no ticket: the root of a topic.
+    #[cfg(test)]
     fn root(store: &Store) -> i64 {
         store
             .new_post(&crate::store::NewPost {

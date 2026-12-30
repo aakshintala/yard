@@ -472,10 +472,7 @@ impl Store {
 
     /// Why no ticket moves on `decision`, when it is a recorder-only record:
     /// jobs and yardd are not its recorder (D-1452-1).
-    pub fn not_for_a_ticket(
-        &self,
-        decision: &Decision,
-    ) -> Result<Option<String>, StoreError> {
+    pub fn not_for_a_ticket(&self, decision: &Decision) -> Result<Option<String>, StoreError> {
         if !self.recorder_only(decision)? {
             return Ok(None);
         }
@@ -554,11 +551,7 @@ impl Store {
     /// not its recorder. Outside draft topics instead require the owner's
     /// exact Post it option; session records cannot approve them. Every consumer
     /// asks here; none reads a record's words.
-    pub fn approves(
-        &self,
-        subject: AnswerSubject,
-        item: KeepItem,
-    ) -> Result<bool, StoreError> {
+    pub fn approves(&self, subject: AnswerSubject, item: KeepItem) -> Result<bool, StoreError> {
         if let AnswerSubject::Topic(root) = subject
             && super::outside::outside_question(&self.post(root)?.body)
         {
@@ -634,12 +627,7 @@ impl Store {
     /// `name`. Refused for another life, for a role it is not for when it
     /// names roles, for any role but the recorder of a recorder-only record,
     /// for a second use by one role, and for a record that does not hold.
-    pub fn use_decision(
-        &self,
-        name: &str,
-        role: &str,
-        did: &str,
-    ) -> Result<LifeEvent, StoreError> {
+    pub fn use_decision(&self, name: &str, role: &str, did: &str) -> Result<LifeEvent, StoreError> {
         if did.trim().is_empty() {
             return Err(StoreError::OwnerSaid("say what you did, with --did".into()));
         }
@@ -695,12 +683,7 @@ impl Store {
 
     /// `yard decision end <id> --why <text>`: any role ends a record that
     /// holds or is replaced.
-    pub fn end_decision(
-        &self,
-        name: &str,
-        by: &str,
-        why: &str,
-    ) -> Result<LifeEvent, StoreError> {
+    pub fn end_decision(&self, name: &str, by: &str, why: &str) -> Result<LifeEvent, StoreError> {
         if why.trim().is_empty() {
             return Err(StoreError::BlankWhy);
         }

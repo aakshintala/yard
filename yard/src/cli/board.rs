@@ -4,8 +4,8 @@
 //! Edit it for: A change to how a post is written, read, answered or waited on
 //! from the command line, or how a post prints.
 
-use crate::StoreConfig;
 use super::*;
+use crate::StoreConfig;
 
 pub(super) fn post_command(
     command: &Command,
