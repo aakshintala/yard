@@ -340,7 +340,8 @@ class SetupTests(unittest.TestCase):
     def run_setup(self, *args, **env):
         args = args or ("base", str(self.release))
         return subprocess.run(
-            ["sh", str(SCRIPT), *args], capture_output=True, text=True, cwd=self.temp,
+            ["sh", str(SCRIPT), *args], stdin=subprocess.DEVNULL,
+            capture_output=True, text=True, cwd=self.temp,
             env={"PATH": f"{self.fakes}:/usr/bin:/bin", "YARD_SETUP_TEST_ROOT": str(self.root),
                  "FAKE_STORE": str(self.store), "FAKE_LOG": str(self.log),
                  "FAKE_YARD": str(self.fakes / "yard-cli"), "SUDO_USER": "person", **env})
