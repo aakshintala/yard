@@ -646,7 +646,7 @@ impl Store {
         let later = self.select_decisions(
             "WHERE kind = 'owner_session' AND retracted_at IS NULL AND id != ?4
                AND (said_at > ?3 OR (said_at = ?3 AND id > ?4))
-               AND ((?1 IS NOT NULL AND ticket_id = ?1) OR (?2 IS NOT NULL AND topic = ?2))",
+               AND (ticket_id = ?1 OR topic = ?2)",
             params![ticket, decision.topic, said.0, own_id],
         )?;
         for later in later {
