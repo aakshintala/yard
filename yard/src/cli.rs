@@ -54,6 +54,8 @@ mod entry;
 mod execute;
 pub(crate) mod file;
 mod find;
+mod gh;
+pub(crate) use gh::GhRequest;
 mod form_path;
 mod guide;
 mod job_end;
@@ -644,6 +646,10 @@ fn run_in_inner(cli: &Cli, env: &dyn Fn(&str) -> Option<String>) -> Result<Outpu
             &env_git_token,
             &mut std::io::stdin(),
         );
+    }
+    if let Command::Gh(args) = &cli.command {
+        let config = cli.config.as_deref().map(Config::load).transpose()?;
+        return gh::gh_command(args, config.as_ref(), env);
     }
     // Built into this binary: no store or yardd is needed to print it or
     // check a file. A check against the open tickets reads the store, so
