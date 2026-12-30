@@ -2,7 +2,7 @@
 
 Yard is the software factory that builds every project the owner runs, yard itself included: `yardd` runs tickets from claim to merge through model jobs, with a message board and a native app on top. Two Cargo workspaces: `yard/` (service, CLI, console) and `app/` (Mac and iPhone app). Before changing code in either, read its own `AGENTS.md`.
 
-Yard is planned as a general purpose software factory for anyone, on Ubuntu first. The machines are the owner's own and yard rents none; rented machines remain unplanned.
+Yard is planned as a general purpose software factory for anyone, on Ubuntu first. The machines are the owner's own and yard rents none today; rented lane hosts are planned again since 2026-12-30.
 
 ## This repo is public
 
@@ -48,7 +48,7 @@ Each rule has one owning doc. Read it before changing what it decides; where a m
 - Setting up yard for a new person: the install script, the chief's own session, or the interview: `yard/docs/design/setup.md`.
 - What a release must pass, its number and notes, data kept across updates, or the published guides: `yard/docs/design/release.md`.
 - `yard worker` and running jobs on a machine: `yard/docs/design/worker.md`.
-- Renting a machine, or what yard asks of a service that rents them (not planned): `yard/docs/design/machines.md`.
+- Renting a machine, or what yard asks of a service that rents them: `yard/docs/design/machines.md`.
 - Operator settings changed without a release (not built): `yard/docs/design/settings.md`.
 - Picking a job's model: `yard/docs/design/models.md`.
 - Starting, resuming or logging harness sessions: `yard/docs/design/harness.md`.
