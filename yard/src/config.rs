@@ -27,6 +27,7 @@ mod load;
 pub(crate) mod park_clean;
 pub(crate) mod rentals;
 mod repo;
+mod repos_d;
 mod role;
 pub(crate) mod role_tools;
 pub(crate) mod route_check;

@@ -3,6 +3,7 @@
 
 use std::sync::LazyLock;
 
+use aho_corasick::{AhoCorasick, AhoCorasickBuilder, MatchKind};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
@@ -82,8 +83,8 @@ const SHAPES: &[(&str, &str, bool)] = &[
 /// Removes secrets from a text.
 #[derive(Debug, Clone)]
 pub struct Redactor {
-    /// Every exact secret, as one alternation, the longest first.
-    secrets: Option<Regex>,
+    /// Every exact secret, matched leftmost and longest first.
+    secrets: Option<AhoCorasick>,
     /// Kind, pattern, and whether only its first group is removed.
     patterns: Vec<(String, Regex, bool)>,
     home: Option<String>,
@@ -121,19 +122,19 @@ impl Redactor {
             })
             .filter(|s| !s.is_empty())
             .collect();
-        // The longest first, so a value that holds another is removed whole
-        // (an alternation takes the first that matches).
-        secrets.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+        // The matcher takes the longest of the values that start at one
+        // place, so a value that holds another is removed whole. It has no
+        // size limit a regular expression would have (t-3202).
+        secrets.sort();
         secrets.dedup();
         let secrets = match secrets.is_empty() {
             true => None,
-            false => Some(Regex::new(
-                &secrets
-                    .iter()
-                    .map(|s| regex::escape(s))
-                    .collect::<Vec<_>>()
-                    .join("|"),
-            )?),
+            false => Some(
+                AhoCorasickBuilder::new()
+                    .match_kind(MatchKind::LeftmostLongest)
+                    .build(&secrets)
+                    .map_err(|error| regex::Error::Syntax(format!("secret matcher: {error}")))?,
+            ),
         };
         let home = home
             .map(|h| h.trim_end_matches('/').to_string())

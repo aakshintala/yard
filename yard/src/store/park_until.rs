@@ -16,7 +16,6 @@ use rusqlite::{OptionalExtension, params};
 
 use super::commitments::{TRIGGER_FORMS, YARDD, due_refused, resolve_in};
 use super::lessons::{Subject, SubjectKind};
-use super::parks::{open_stop, stop_reason};
 use super::posts::{OWNER, PostKind};
 use super::{NewPost, Store, StoreError, TicketState, Trigger};
 use crate::values::ids::TicketId;
@@ -472,11 +471,11 @@ impl Store {
             return self.end_until(ticket, "dropped");
         }
         // The pass parks the ticket after the stop: until then, wait.
-        let events = self.events(ticket)?;
-        let Some(stop) = open_stop(&events).map(|at| &events[at]) else {
+        let Some(kept) = self.kept_stop(ticket)? else {
             return Ok(());
         };
-        if stop_reason(&stop.name, &stop.payload).as_deref() != Some("stopped") {
+        let stop = &kept.row;
+        if kept.reason != "stopped" {
             return match stop.seq > row.until.set_seq {
                 true => self.end_until(ticket, "dropped"),
                 false => Ok(()),

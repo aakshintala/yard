@@ -462,7 +462,7 @@ impl Conductor<'_> {
     ) -> Result<(JobId, JobResult), Halt> {
         match self.job_read(step, run, spec, on, None, None)? {
             Some(done) => Ok(done),
-            None => Err(Halt::Error(ConductorError::Missing("a job to run"))),
+            None => Err(Halt::Superseded),
         }
     }
 
