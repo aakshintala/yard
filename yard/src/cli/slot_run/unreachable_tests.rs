@@ -74,6 +74,25 @@ fn a_locked_store_is_retried_at_take_and_claim() {
 
 #[test]
 fn deploying_take_past_the_cap_exits_75() {
+    const CHILD: &str = "YARD_TEST_DEPLOY_TAKE_CHILD";
+    // hermetic: CHILD is set by this test for the child it starts.
+    if std::env::var_os(CHILD).is_none() {
+        let module = module_path!().split_once("::").unwrap().1;
+        let name = format!("{module}::deploying_take_past_the_cap_exits_75");
+        let output = crate::testing::command(std::env::current_exe().unwrap())
+            .args([name.as_str(), "--exact", "--nocapture"])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.success(),
+            "{}\n{stderr}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        assert!(stderr.lines().any(|line| line == "yard: no build slot within 1 s; the machine is fine, run the same command again (still waiting: deploy-26 is not finished)"), "{stderr}");
+        return;
+    }
     let (result, asks) = run_capped(|ask| {
         let at = if ask == 1 {
             NEARLY
