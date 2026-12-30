@@ -512,11 +512,12 @@ impl Store {
         // `subject_id` is text: `4`, or `E-9` for a `due` subject.
         let posts: Vec<String> = posts.iter().map(ToString::to_string).collect();
         let posts = serde_json::to_string(&posts)?;
+        // Search subjects first, then their tickets, rather than scanning tickets.
         let rows = self
             .conn
             .prepare(
                 "SELECT t.id, CASE a.subject_kind WHEN 'park' THEN CAST(a.subject_id AS INTEGER) END
-                 FROM tickets t JOIN activations a ON a.id = t.activation
+                 FROM activations a CROSS JOIN tickets t ON a.id = t.activation
                  WHERE (a.subject_kind IN ('post', 'topic')
                         AND a.subject_id IN (SELECT value FROM json_each(?1)))
                     OR (a.subject_kind = 'park' AND ?2 IS NOT NULL
