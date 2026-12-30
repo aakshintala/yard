@@ -520,9 +520,6 @@ impl Store {
         &self,
         host: Option<&str>,
     ) -> Result<Vec<Activation>, StoreError> {
-        if self.activations_held()? {
-            return Ok(Vec::new());
-        }
         let tx = self.transaction()?;
         let mut statement = self.conn.prepare(&format!(
             "SELECT {COLUMNS} FROM activations WHERE state IN ('queued', 'running')
@@ -541,6 +538,11 @@ impl Store {
         let mut beside = std::collections::BTreeMap::<String, u32>::new();
         let mut startable = Vec::new();
         for row in rows {
+            if row.state == ActivationState::Queued
+                && self.activations_held_on(&self.activation_placement(row.id)?.host)?
+            {
+                continue;
+            }
             if row.state == ActivationState::Queued
                 && let Some(host) = host
                 && self.activation_placement(row.id)?.host != host
