@@ -13,7 +13,7 @@ use rune_kit::{BarChart, Callout, Collapsible, Kit, LineChart, Markdown, ZoomPan
 use crate::client::page::{Figure, Format, Page, Part, Stat, Trend};
 use crate::profile::Zone;
 use crate::time::format_local;
-use crate::ui::theme::select_tree;
+use crate::ui::theme::{page_heading, page_number, page_title, select_tree};
 
 mod donut;
 mod graph;
@@ -122,6 +122,7 @@ impl PageView {
         F: for<'a> Fn(&'a S) -> &'a PageView + Copy + 'static,
         G: for<'a> Fn(&'a mut S) -> &'a mut PageView + Copy + 'static,
     {
+        let width = width.min(760.0);
         let draw = Draw {
             s,
             get,
@@ -131,15 +132,15 @@ impl PageView {
             zone,
         };
         let page = &get(s).page;
-        let mut root = col().w_full().min_w(0.0).gap(12.0);
+        let mut root = col().w_full().max_w(760.0).min_w(0.0);
         root = root.child(
             wrapped(page.title.clone())
-                .font(k.ty.ui_medium)
+                .font(page_title(k))
                 .color(k.c.text_base)
                 .role("heading"),
         );
         if let Some(note) = &page.note {
-            root = root.child(weak(note, k));
+            root = root.child(col().pt(6.0).child(weak(note, k)));
         }
         root.children(draw.parts(&page.parts, &get(s).root))
     }
@@ -192,11 +193,52 @@ where
     G: for<'a> Fn(&'a mut S) -> &'a mut PageView + Copy + 'static,
 {
     fn parts(&self, parts: &[Part], at: &str) -> Vec<El> {
-        parts
-            .iter()
-            .enumerate()
-            .map(|(i, part)| self.part(part, format!("{at}.{i}")))
-            .collect()
+        let mut result = Vec::new();
+        let mut i = 0;
+        while i < parts.len() {
+            let part = &parts[i];
+            let before = if matches!(part, Part::Heading { .. }) {
+                24.0
+            } else if i > 0 && matches!(parts[i - 1], Part::Heading { .. }) {
+                6.0
+            } else {
+                12.0
+            };
+            let chart = |p: &Part| {
+                matches!(
+                    p,
+                    Part::BarChart { .. } | Part::LineChart { .. } | Part::DonutChart { .. }
+                )
+            };
+            let paired = self.width >= 696.0 && chart(part) && parts.get(i + 1).is_some_and(chart);
+            let content = if paired {
+                let width = (self.width - 16.0) / 2.0;
+                let draw = Draw { width, ..*self };
+                let pair = row()
+                    .w_full()
+                    .min_w(0.0)
+                    .gap(16.0)
+                    .child(
+                        col()
+                            .w(width)
+                            .min_w(0.0)
+                            .child(draw.part(part, format!("{at}.{i}"))),
+                    )
+                    .child(
+                        col()
+                            .w(width)
+                            .min_w(0.0)
+                            .child(draw.part(&parts[i + 1], format!("{at}.{}", i + 1))),
+                    );
+                i += 2;
+                pair
+            } else {
+                i += 1;
+                self.part(part, format!("{at}.{}", i - 1))
+            };
+            result.push(col().w_full().min_w(0.0).pt(before).child(content));
+        }
+        result
     }
 
     fn part(&self, part: &Part, at: String) -> El {
@@ -224,7 +266,7 @@ where
                 body
             }
             Part::Heading { text: t } => wrapped(t.clone())
-                .font(k.ty.ui_medium)
+                .font(page_heading(k))
                 .color(k.c.text_base)
                 .role("heading"),
             Part::Text { text: t } => wrapped(t.clone()).font(k.ty.body).color(k.c.text_base),
@@ -406,7 +448,7 @@ where
                 get_mut(s).open.insert(pressed.clone(), !open);
             });
         if open {
-            let inner = col().w_full().min_w(0.0).gap(12.0);
+            let inner = col().w_full().min_w(0.0);
             fold = fold.child(inner.children(self.parts(parts, at)));
         }
         fold.build(self.k)
@@ -415,6 +457,8 @@ where
     fn stats(&self, items: &[Stat]) -> El {
         let k = self.k;
         let mut all = row().w_full().flex_wrap().gap(12.0);
+        let columns = ((self.width + 12.0) / 180.0).floor().clamp(1.0, 4.0);
+        let column_width = ((self.width - (columns - 1.0) * 12.0) / columns).max(0.0);
         for item in items {
             let value = match &item.value {
                 Figure::Text(t) => t.clone(),
@@ -422,15 +466,15 @@ where
                 Figure::Query(_) => "not filled".into(),
             };
             let mut stat = col()
+                .w(column_width)
                 .min_w(0.0)
-                .grow(1.0)
                 .gap(2.0)
                 .child(weak(&item.label, k));
             let mut number = row()
                 .min_w(0.0)
                 .flex_wrap()
                 .gap(8.0)
-                .child(wrapped(value).font(k.ty.ui_medium).color(k.c.text_base));
+                .child(wrapped(value).font(page_number(k)).color(k.c.text_base));
             if let Some(Trend::Values(values)) = &item.trend
                 && values.len() >= 2
             {

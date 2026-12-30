@@ -86,7 +86,7 @@ def main(binary):
     print("60 Hz poll requests. Slowest successive drawn-callback interval includes scheduling.")
     print("The 16.667 ms comparison is a 60 Hz budget, not proof of zero physical dropped frames.")
     print("RSS is process resident memory, not a GPU allocation measure.", flush=True)
-    for start, name in enumerate(("written.json", "spending.json")):
+    for start, name in enumerate(("report.json", "spending.json")):
         _, output = run(binary, 1, start)
         report(f"First draw {name}", figure(output, "first_draw"), 100.0)
     empty, empty_output = run(binary, 0)
