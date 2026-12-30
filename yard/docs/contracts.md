@@ -85,7 +85,8 @@ under `types`, `ports`, `config`, `worker`, `dispatcher` and the other former
 owners re-export the same definitions, not copies. Stored and wire shapes,
 error text, reference names and clock behaviour do not change. Configured
 pipeline selection, model-family validation and store-backed checks stay
-upstairs, as does the history walk. Release-time maximum-round checks still
+upstairs; the pure history walk lives in `src/values/pipeline_history.rs`
+with facts, placement and group membership. Release-time maximum-round checks still
 read the ticket's current configured pipeline, not a captured old limit.
 
 Runner request assembly and port traits remain upstairs. Configured park hints
