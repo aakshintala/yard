@@ -1163,6 +1163,8 @@ To back out while the old tools are still installed (`move.md` section 8 names w
 
 The tables of `deploy/rehearsal.toml`, with every difference the three roles' reads found fixed. They are the first repo's, with its logins left as placeholders; another repo's labels differ. A test fails when this block and the file differ.
 
+For a repo whose CI reports sightings through GitHub Actions, set `sighting_logins = ["github-actions[bot]"]` in its repo settings. Without `sighting_logins`, manually setting a sighting hold is refused.
+
 ```toml
 [repos."<owner>/<name>"]
 base_branch = "main"

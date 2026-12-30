@@ -108,6 +108,78 @@ fn a_ruling_after_the_churn_alert_closes_it_before_activation() {
 }
 
 #[test]
+fn notes_acknowledge_only_counted_churn_including_later_repeated_failures() {
+    let (mut watched, _dir) = Watched::new("watch-churn-note-failures");
+    let id = ticket(&watched.store, "churn", &[]).id;
+    watched
+        .store
+        .append_event(id, "wait_ci.done", &json!({"commit":"base"}))
+        .unwrap();
+    watched
+        .store
+        .note(id, "coordinator", "Earlier work is expected", None)
+        .unwrap();
+    for commit in ["c1", "c2", "c3"] {
+        watched
+            .store
+            .append_event(
+                id,
+                "ci.tests_failed",
+                &json!({"commit":commit,"tests":["test_a"]}),
+            )
+            .unwrap();
+    }
+    watched.dispatcher.watch_now().unwrap();
+    assert!(watched.open().contains(&format!("churn:{id}")));
+    watched
+        .store
+        .note(id, "coordinator", "These failures are expected", None)
+        .unwrap();
+    watched.dispatcher.recheck_watch().unwrap();
+    assert!(!watched.open().contains(&format!("churn:{id}")));
+    watched
+        .store
+        .append_event(
+            id,
+            "check.failed",
+            &json!({"job":1,"commit":"c4","tests":["test_a"],"log":"failed"}),
+        )
+        .unwrap();
+    watched.dispatcher.watch_now().unwrap();
+    assert!(watched.open().contains(&format!("churn:{id}")));
+}
+
+#[test]
+fn red_main_merge_does_not_invalidate_a_note() {
+    let (mut watched, _dir) = Watched::new("watch-red-churn-note");
+    let id = ticket(&watched.store, "churn", &[]).id;
+    let repo = watched.store.ticket(id).unwrap().repo;
+    watched
+        .store
+        .append_event(id, "wait_ci.done", &json!({"commit":"base"}))
+        .unwrap();
+    for commit in ["c1", "c2", "c3"] {
+        watched
+            .store
+            .append_event(id, "wait_ci.merged_main", &json!({"commit":commit}))
+            .unwrap();
+    }
+    watched
+        .store
+        .note(id, "coordinator", "These merges are expected", None)
+        .unwrap();
+    watched.fake.advance(Duration::from_secs(1));
+    watched.store.record_main(&repo, true).unwrap();
+    watched.fake.advance(Duration::from_secs(1));
+    watched
+        .store
+        .append_event(id, "wait_ci.merged_main", &json!({"commit":"c4"}))
+        .unwrap();
+    watched.dispatcher.watch_now().unwrap();
+    assert!(!watched.open().contains(&format!("churn:{id}")));
+}
+
+#[test]
 fn a_roles_note_acknowledges_only_churn_before_the_note() {
     let (mut watched, _dir) = Watched::new("watch-churn-note");
     let id = ticket(&watched.store, "churn", &[]).id;

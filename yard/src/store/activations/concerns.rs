@@ -88,13 +88,23 @@ impl Store {
         Ok(self
             .conn
             .query_row(
-                "SELECT a.end_reason = 'waiting' AND a.declared_on IS ?3 FROM activations a
+                "WITH thread_posts AS MATERIALIZED (
+                     SELECT id, activation FROM posts
+                     WHERE (id = ?2 AND topic IS NULL) OR topic = ?2
+                 ), candidates AS (
+                     SELECT a.id FROM activations a INDEXED BY activations_subject
+                     WHERE a.role = ?1 AND a.subject_kind IN ('topic', 'post')
+                       AND a.subject_id = ?4
+                     UNION
+                     SELECT a.id FROM thread_posts s CROSS JOIN activations a INDEXED BY activations_subject
+                     WHERE a.role = ?1 AND a.subject_kind IN ('topic', 'post')
+                       AND a.subject_id = CAST(s.id AS TEXT)
+                     UNION
+                     SELECT activation FROM thread_posts WHERE activation IS NOT NULL
+                 )
+                 SELECT a.end_reason = 'waiting' AND a.declared_on IS ?3
+                 FROM candidates c CROSS JOIN activations a ON a.id = c.id
                  WHERE a.role = ?1 AND a.ended_at IS NOT NULL
-                   AND (a.subject_kind IN ('topic', 'post') AND (a.subject_id = ?4
-                        OR EXISTS (SELECT 1 FROM posts s WHERE CAST(s.id AS TEXT) = a.subject_id
-                                   AND coalesce(s.topic, s.id) = ?2))
-                        OR EXISTS (SELECT 1 FROM posts p WHERE p.activation = a.id
-                                   AND coalesce(p.topic, p.id) = ?2))
                  ORDER BY a.ended_at DESC, a.id DESC LIMIT 1",
                 params![role, thread, on, thread.to_string()],
                 |row| row.get(0),

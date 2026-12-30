@@ -118,8 +118,9 @@ check_tests = "cargo test -- --exact"
 # An older yardd refuses `after`; set it only after deploying the new yardd.
 # host_checks = []
 # Optional: GitHub logins whose comment on a ticket's issue is a sighting:
-# it ends the ticket's `sighting` hold. Default none.
-# sighting_logins = ["tester"]
+# it ends the ticket's `sighting` hold. Default none; a manual sighting hold
+# is refused without one. For CI comments from GitHub Actions use:
+# sighting_logins = ["github-actions[bot]"]
 # Optional: path prefixes relative to the repo root. A change to any file
 # under one, tests and fakes included, raises a ticket's review tier to
 # deep for review, behaviour review and verify, not build or fix. Default
