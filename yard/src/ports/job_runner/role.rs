@@ -131,9 +131,14 @@ impl RoleAccount {
         from: u64,
     ) -> Result<(crate::worker::protocol::EventLines, bool), PortError> {
         check_key(key)?;
-        let runner = read_mark(&dir.join(MARK))?
-            .ok_or_else(|| failed("the job has no runner mark".to_string()))?
-            .to;
+        let mark = read_mark(&dir.join(MARK))?
+            .ok_or_else(|| failed("the job has no runner mark".to_string()))?;
+        if mark.remote.is_some() {
+            return Err(failed(
+                "remote runner session logs require a worker route".to_string(),
+            ));
+        }
+        let runner = mark.to;
         let value = |call| match runner.ask(call)? {
             Message::Reply { ok, .. } => Ok(ok),
             other => Err(failed(format!("unexpected reply: {other:?}"))),
@@ -189,20 +194,6 @@ impl RoleAccount {
     /// The reply to `call`, on a connection of its own. The runner is the
     /// role's, so its answer is bounded in time and length.
     fn ask(&self, call: Message) -> Result<Message, PortError> {
-        if let Some(remote) = &self.remote {
-            crate::worker::protocol::lifecycle::role_call(&remote.route, &call).map_err(failed)?;
-            let connection = self
-                .workers
-                .and_then(|workers| workers.get(&remote.route.host))
-                .ok_or_else(|| PortError::HostDown {
-                    host: remote.route.host.clone(),
-                })?;
-            return connection.call(|id| Message::RoleCall {
-                id,
-                route: Box::new(remote.route.clone()),
-                call: Box::new(call.with_id(id)),
-            });
-        }
         let mut stream = self.connect()?;
         let deadline = Instant::now() + ANSWER;
         let id = 1;
@@ -260,6 +251,20 @@ impl RoleJobRunner<'_> {
     }
 
     fn ask(&self, call: Message) -> Result<Message, PortError> {
+        if let Some(remote) = &self.remote {
+            crate::worker::protocol::lifecycle::role_call(&remote.route, &call).map_err(failed)?;
+            let connection = self
+                .workers
+                .and_then(|workers| workers.get(&remote.route.host))
+                .ok_or_else(|| PortError::HostDown {
+                    host: remote.route.host.clone(),
+                })?;
+            return connection.call(|id| Message::RoleCall {
+                id,
+                route: Box::new(remote.route.clone()),
+                call: Box::new(call.with_id(id)),
+            });
+        }
         self.to.ask(call)
     }
 
