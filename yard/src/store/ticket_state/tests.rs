@@ -624,8 +624,10 @@ fn seed_a_store_of_live_size() {
 fn time_a_fill() {
     let path = measured_store();
     assert!(path.exists(), "a copied store file");
+    // A migration writes its pre-migration copy here, not beside the store.
+    let backups = TempDir::new("time-a-fill", "backups");
     let started = std::time::Instant::now();
-    let store = Store::open(&path, Arc::new(SystemClock)).unwrap();
+    let store = Store::open_backed_up(&path, Arc::new(SystemClock), &backups).unwrap();
     let migrated = started.elapsed();
     let filled = store.fill_states().unwrap();
     let all = started.elapsed();
