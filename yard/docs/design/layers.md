@@ -14,7 +14,7 @@ nobody has checked.
 ## 1. The short version
 
 - 39% of merged changes to the service's code touch three or more parts. Of 20
-  recent ones read, 11 were wide because of how the code is laid out and 9
+  recent ones read, 12 were wide because of how the code is laid out and 8
   because the change was wide, 4 of those being moves that prepare the crates.
 - The worst spreads are a command's rules (nine places), the wrappers around
   the job runner (eight copies of one interface), and permission checks (one
@@ -86,34 +86,36 @@ conductor 224, dispatcher 145, config 116, activations 84, worker 76, brief 60.
 ### Twenty wide changes, and why each was wide
 
 Rule: the 20 most recent landings that touch three or more parts, none left
-out. All 20 were classed from their description and file list; the code was
-opened where the class was in doubt. "Files" counts non-test Rust in `yard/src`.
+out. Each one's diff was opened and read, and is classed by what its code does,
+not by its description. The functions that show it are in
+[layers-changes.md](layers-changes.md), one entry per change. "Files" counts
+non-test Rust in `yard/src`.
 
-| Change | Files | Parts | Why it spread |
-|---|---:|---:|---|
-| #4916 keep the ticket's state, move its readers | 71 | 7 | One rule in several places; this change was the repair |
-| #4925 show where a role runs and what holds it | 25 | 3 | Wiring: a command, its handler and its text |
-| #4919 post approved GitHub drafts | 9 | 4 | Really wide: a new feature with a setting and a check |
-| #4911 move a role between machines | 27 | 4 | Wiring: commands and console writes |
-| #4914 a placed role's build keeps its slot | 10 | 4 | Really wide: both ends of a protocol |
-| #4913 rerun named failures on another machine | 15 | 3 | A type passed through every runner wrapper |
-| #4907 `access_only` on a repo | 44 | 7 | One rule in several places |
-| #4899 role machines check their tools | 13 | 5 | A type passed through every runner wrapper |
-| #4828 checks run on check machines | 18 | 7 | Really wide |
-| #4888 ticket comments go to the ticket's thread | 3 | 3 | One rule in several places |
-| #4901 cut the store's effect edges | 172 | 16 | Really wide: a move |
-| #4893 lower shared text helpers | 19 | 7 | Really wide: a move |
-| #4887 lower admission rules | 31 | 4 | Really wide: a move |
-| #4886 confirm messages to a remote role | 11 | 5 | A type passed through every runner wrapper |
-| #4873 ask the owner before an outside post | 16 | 3 | Wiring: a command |
-| #4870 take tickets out of channels | 6 | 3 | Really wide: a removal |
-| #4877 move the configured opening | 29 | 5 | Really wide: a move |
-| #4840 role sessions reach the session log | 9 | 4 | Wiring: a feature through config, dispatcher and store |
-| #4874 settle role sessions after a lost link | 12 | 3 | Really wide |
-| #4856 hold a tool's roles until it is checked | 9 | 4 | One rule in several places |
+| Change | Files | Parts | Why it spread | What in the code shows it |
+|---|---:|---:|---|---|
+| #4916 | 71 | 7 | One rule in several places | About 30 callers each folded the event history; this change was the repair |
+| #4925 | 25 | 3 | Wiring | `role list`, `role show` and `job list` pass six command lists; the read itself is one file |
+| #4919 | 9 | 4 | Really wide | A new poster (`service/outside.rs`) with claim and finish states in the store |
+| #4911 | 27 | 4 | Wiring | Two commands and an option listed in the CLI, authz, checks, deploy gate and console writes |
+| #4914 | 10 | 4 | One rule in several places | "A hold with no repo is a role session's" is tested in three files |
+| #4913 | 15 | 3 | A type passed through | `rerun_check` is forwarded by four wrappers and decided in two files |
+| #4907 | 44 | 7 | One rule in several places | The same `access_only` test at callers in six parts |
+| #4899 | 13 | 5 | A type passed through | `target_tool` is forwarded by the routers to one caller |
+| #4828 | 18 | 7 | Really wide | A new kind of machine: start, stop, result, bill and retry |
+| #4888 | 3 | 3 | One rule in several places | "A comment thread counts" is added to two separate thread rules |
+| #4901 | 172 | 16 | Really wide: a move | Over half the removed lines are imports |
+| #4893 | 19 | 7 | Really wide: a move | 489 of 518 removed lines come back unchanged elsewhere |
+| #4887 | 31 | 4 | Really wide: a move | 230 of 315 removed lines come back unchanged elsewhere |
+| #4886 | 11 | 5 | A type passed through | `send_durable` has a default and is forwarded by the routers and the pass |
+| #4873 | 16 | 3 | Wiring | One command in six CLI and service lists; seven store files also ask if a post is such a question |
+| #4870 | 6 | 3 | Wiring | One option removed from the form, two argument structs, the handler and the store |
+| #4877 | 29 | 5 | Really wide: a move | Opening with a config leaves the store; its inputs become small types |
+| #4840 | 9 | 4 | Really wide | A new reader (`dispatcher/role_logs.rs`) with a store state and an alert |
+| #4874 | 12 | 3 | Really wide | A hold becomes one per machine, and the worker gains a message |
+| #4856 | 9 | 4 | Wiring | One new check needs a config key, a row, a hold and a status line |
 
-Totals: one rule in several places 4, a passed-through type 3, wiring 4, really
-wide 9 (4 of them moves).
+Totals: one rule in several places 4, a passed-through type 3, wiring 5, really
+wide 8 (4 of them moves).
 
 ### How often each spread bites
 
@@ -137,20 +139,29 @@ A lower layer never names a higher one. "Never know" is the test in review.
 
 | Layer | Holds | May depend on | May never know |
 |---|---|---|---|
-| 1. Contracts | Ids, events, rows, options, wire types, the clock's type | Nothing of yard's | Any rule, any wording, how anything is stored |
+| 1. Contracts | Ids, events, rows, options, wire types, the clock's type; parsing a value and checking it is well formed | Nothing of yard's | Any rule about what a ticket, role or machine does next, any wording, how anything is stored |
 | 2. Rules | Pure decisions: ticket rules and role rules, each given facts | Contracts | The store, a file, the time now, a runner, GitHub, a CLI command |
-| 2. Words | Text for people, from typed values | Contracts | Where the value came from, who asked |
+| 2. Words | Text for people, from typed values and rules' answers | Contracts, rules | Where the value came from, who asked |
 | 2. Commands | What can be asked of yardd, what each command is allowed and does to a deploy | Contracts, rules | How it runs, its SQL, the console |
-| 3. Config | The file, each setting's row, defaults, bounds | Contracts, rules | The store, the CLI, a running service |
+| 3. Config | The file, each setting's row, defaults, bounds | Contracts | Any rule, the store, the CLI, a running service |
 | 3. Store | SQL, transactions, loading the facts a rule needs | Contracts, rules, words (saved text only) | Runners, GitHub, commands, config's file, who may ask |
 | 3. Ports | The interfaces to git, the code host, runners and workers | Contracts | The store, config, any rule |
-| 4. Adapters | Live and remote forms of the ports | Ports, config, contracts, `harness` | The store, tickets' next steps |
+| 4. Adapters | Live and remote forms of the ports | Ports, config, contracts, `harness` | Any rule, the store |
 | 5. Engine | Conductor and dispatcher: load facts, ask a rule, do it, record it | Store, ports, config, rules, words | Service, commands, the console, a concrete adapter |
 | 5. Roles | Starts, briefs, sends: the same shape | Same as engine | Service, commands, the console, engine |
 | 6. Service | Socket and console: who is calling, call the owner, answer | Engine, roles, store, ports, config, commands, rules, words | The CLI's parsing or printing, a concrete adapter |
 | 6. CLI | Parse, send, print | Commands, words, config, ports | The store, engine, roles, service |
 | 6. Worker | A machine's own process | Adapters, ports, config, commands (the wire type) | The store, service |
 | 7. Yard | Builds the live parts and joins them | All | Nothing depends on it |
+
+**Config, ports and adapters never depend on rules.** Rules change often, and
+these three do not need them. What they take from today's code is types, value
+formats and checks that a value is well formed: `config` uses `Shape`,
+`ParkReason::ALL`, `TicketKind`, the pipeline file's loader, `parse_since` and
+the authority and routing options; `ports` uses timestamps, `redact`, `scans`
+and the job kinds. All of these go to `contracts`. Config checks that a pipeline
+file is valid; it does not decide which step comes next. A rule that needs a
+setting gets its value as a fact from the engine, roles, store or service.
 
 **Deciding is apart from doing.** Every engine, role and service operation has
 the same three steps: load facts, call a pure rule, act and record. A rule
@@ -169,11 +180,17 @@ it splits in two when crates are made.
 Its target graph stands, with three additions for t-3192 to take up:
 
 1. **`rules`** above `contracts`. crates.md puts pure rules in `contracts`,
-   which every crate depends on. Rules change often, so there they would
-   rebuild everything, `config` and `adapters` included. Start with one crate
-   holding `ticket` and `role` modules that do not name each other; two crates
-   only if a measurement asks for it.
-2. **`words`** above `contracts`, for the same reason.
+   which every crate depends on, so there an edit to a rule would rebuild
+   everything. Above it, an edit to a rule rebuilds `rules`, `words`,
+   `commands`, `store`, `engine`, `roles`, `service`, `cli`, `worker` and
+   `yard`. It leaves `contracts`, `config`, `ports`, `adapters` and `harness`
+   alone. That is the whole saving, and it holds only while no crate in the
+   second list names `rules`. The worker and the CLI are in the first list only
+   through `commands`. Start with one crate holding `ticket` and `role` modules
+   that do not name each other; two crates only if a measurement asks for it.
+2. **`words`** above `contracts` and `rules`, since it words a rule's answer
+   (`Hold`). An edit to it rebuilds `words`, `store`, `engine`, `roles`,
+   `service`, `cli` and `yard`, and not the rules, commands or worker.
 3. **`commands`** above `contracts` and `rules`. crates.md has the CLI own its
    arguments and `contracts` own the wire types, but the wire type *is* the
    parsed command (`Request { command: Command, .. }`,
@@ -363,7 +380,7 @@ pub fn may_start(facts: &StartFacts) -> StartVerdict;          // Start | Held(H
 pub fn model_need(reason: StartReason, facts: &WakeFacts) -> ModelNeed;
 ```
 
-`Hold` is one enum: limit, machine, tool, move, pause. The status text and
+`Hold` is one enum in `rules`: limit, machine, tool, move, pause. The status text and
 `yard activation` read it instead of working it out again. The store loads the
 facts, calls the rule and records the answer in the transaction it has today.
 
@@ -462,7 +479,8 @@ impl Config {
 ```
 
 Sweeps loop over `factory_repos()`, so a new sweep is right without knowing the
-switch exists. A pause becomes a typed `PauseReason::AccessOnly`.
+switch exists. A pause becomes a typed `rules::PauseReason::AccessOnly`; the
+engine makes it from the mode, so `config` does not name `rules`.
 
 **Deleted:** the direct reads of the field outside config, and the sentence
 test. The callers that differ on `NotConfigured` keep today's answer, now in
@@ -510,12 +528,17 @@ intended here.
 
 ### 4.9 A ticket's next step (inventory I)
 
-Designed in its own ticket, and not here. OPEN: its ticket and document are
-not named in the repo yet; link them here when they are. What that design can
-count on: the selector is `position::next_step` in `yard/values`; six files call
-it; the facts it needs come from the kept ticket state
-([ticket-state.md](ticket-state.md)); its rules sit in `rules::ticket` and the
-engine acts on its answer.
+Designed in t-3205
+([#5056](https://github.com/aakshintala/yard/issues/5056)), and not here. That
+ticket designs one function that is given everything known about a ticket and
+returns its next step, and names its crate and layer. Its document will be
+`yard/docs/design/next-step.md`; t-3192 reads it beside this one.
+
+What that design can count on: the selector today is `position::next_step` in
+`yard/values`; six files call it; the facts it needs come from the kept ticket
+state ([ticket-state.md](ticket-state.md)). The layers here leave it room as a
+rule in `rules::ticket` whose answer the engine acts on. Where t-3205 decides
+otherwise, t-3205 wins.
 
 ## 5. Five common changes, today and after
 
@@ -525,19 +548,99 @@ recompiles that crate first. "After" assumes both the redesign and the crates.
 It is **projected** from the dependency table and not measured. File counts for
 today are from the named change, and are not a promise for the next one.
 
-| Change | Touched today | Touched after | Rebuilt after |
-|---|---|---|---|
-| 1. A command that saves something new | #4873: 16 files in cli, service, store | The variant with its rules and permission arm (commands), one store file, one handler, its printing | commands, that store library and what uses it (engine, roles), service, cli, worker, yard. Not contracts, rules, config, ports, adapters or the other store libraries |
-| 2. A repo setting that turns something off | #4907: 44 files in 7 parts | The field and its row (config), and its one reader | config, adapters, engine, roles, worker, cli, service, yard. Not the store, rules or commands |
-| 3. A new reason to hold or start a role | #4856: 9 files in 4 parts | The rule and its enum (rules), the fact's loader (store), its words | rules or words and all above them. Not contracts or ports |
-| 4. A new thing asked of a job's machine | #4913: 15 files in ports, service, worker | The interface, its live and remote forms, the worker's end, the caller | ports, adapters, engine, roles, worker, cli, service, yard. Not the store, rules or words |
-| 5. Changed words on a screen | #4925: 25 files in cli, service, store (it also added data) | One file in service or cli; or one in words | service or cli, and yard. If in words: words, the store and all above |
+| Change | Touched today, in the one crate `yard` | Touched after, by crate | Rebuilt after | Not rebuilt |
+|---|---|---|---|---|
+| 1. A command that saves something new | #4873: 16 files | 5 to 6 files: commands, store, service, cli | commands, store, engine, roles, service, cli, worker, yard | contracts, rules, words, config, ports, adapters |
+| 2. A repo setting that turns something off | #4907: 44 files | 7 files: config, rules, words, engine, service | config, rules, and all that depend on either: words, commands, store, adapters, engine, roles, service, cli, worker, yard | contracts, ports |
+| 3. A new reason to hold a role | #4856: 9 files | 7 files: config, rules, words, store, roles | as 2 | contracts, ports |
+| 3b. The same with no new setting | none in the 20 | the same less config | rules, words, commands, store, engine, roles, service, cli, worker, yard | contracts, config, ports, adapters |
+| 4. A new thing asked of a job's machine | #4913: 15 files | 7 files: contracts, ports, adapters, worker, service | all others, as the wire message is in contracts | harness |
+| 5. Changed words on one screen | #4925: 25 files, with new data | 1 file: service or cli | service or cli, and yard | the rest |
+| 5b. Changed words said in several places | | 1 file: words | words, store, engine, roles, service, cli, yard | contracts, rules, commands, config, ports, adapters, worker |
 
-Three things to read from this. First, the gain in 2 and 4 is mostly in
-files, not in crates: config and ports sit low, so they must change rarely.
-Second, 3 rebuilds almost everything, because the store calls the rules inside
-its transactions. That is the price of a start that cannot be lost. Third, 5
-is the cheapest only when text for one screen stays in that screen's crate;
+### The files, today and after
+
+Today's paths are under `yard/src/` and are the change's non-test files. Paths
+after are **planned**: the crate, then the file in its `src/`. t-3192 may rename
+them. They show which owner in section 4 takes the edit.
+
+**1. A command that saves something new (#4873)**
+
+- Today, 16: `cli.rs`, `cli/{command,execute,outside}.rs`, `service/authz.rs`,
+  `service/server/{checks,deploy_gate}.rs`, `store/{commitments,decision_life,mod,outside,sends,typed_answer}.rs`,
+  `store/posts/{edits,rows,write}.rs`.
+- After: `commands/outside.rs` (the variant and its arguments),
+  `commands/rules.rs` (its arm: access, file field, deploy gate, permission),
+  `store/outside.rs` (the SQL), `service/handlers/outside.rs` (the handler),
+  `cli/print/outside.rs` (its output). A sixth, `store/posts/write.rs`, only
+  when, as here, the command makes a new kind of question.
+- Gone: the lists in `checks.rs`, `deploy_gate.rs`, `authz.rs` and `execute.rs`.
+  The tests for this kind of question in the other store files go only if the
+  kind is saved as a typed value; that is not one of the redesigns in section 7,
+  so until then this example keeps up to six more store files.
+
+**2. A repo setting that turns something off (#4907)**
+
+- Today, 44: `cli/{execute,tickets}.rs`; `conductor/{drive,settings}.rs`,
+  `conductor/drive/conditions.rs`; `config/repo.rs`; `dispatcher.rs`,
+  `dispatcher/{admits,builds,ci_ends,fit,fix_first,gone_close,hand_ci,host_label,launch,main_read,main_waits,merge_stall,quarantine_read,release,reserve,run_waits,serving,shipped,upkeep,watch,workflow_alerts}.rs`;
+  `service/{live_lanes,mod,pass,server}.rs`, `service/console/system.rs`,
+  `service/gate/gated.rs`, `service/server/{commands,status}.rs`;
+  `settings/opening.rs`; `store/{alerts,factory,filings,stale_parks,tickets}.rs`,
+  `store/alerts/current.rs`, `store/stale_parks/backup.rs`.
+- After: `config/repo.rs` (the field, `repo_mode`, `factory_repos`),
+  `config/keys.rs` (its row), `rules/pause.rs` (its `PauseReason`),
+  `words/pause.rs` (how it reads), `engine/dispatcher.rs` (the pass turns the
+  mode into a pause), `service/handlers/ticket.rs` (refuses a new ticket),
+  `service/status.rs` (shows the mode). The store is given the list of repos it
+  may act on when it is opened, as `settings/opening.rs` gives it settings now.
+- A setting that only sets a limit needs the first two and its one reader.
+
+**3. A new reason to hold a role (#4856)**
+
+- Today, 9: `activations.rs`, `activations/{start,tool_check}.rs`,
+  `cli/activation.rs`, `config.rs`, `config/hosts.rs`,
+  `store/{activations,mod,tool_checks}.rs`.
+- After: `config/hosts.rs` (the key), `rules/role/start.rs` (the `Hold` variant
+  and its arm in `may_start`), `words/hold.rs` (its line), `store/tool_checks.rs`
+  (the rows), `store/activations.rs` (loads the new fact), `roles/tool_check.rs`
+  (runs the check), `roles/tick.rs` (calls it).
+
+**4. A new thing asked of a job's machine (#4913)**
+
+- Today, 15: `ports/job_runner/{live,mod,placed,remote,role,test_report}.rs`,
+  `ports/job_runner/live/{job_runner,launch,runner}.rs`,
+  `service/{check_machines,pass}.rs`, `service/check_machines/evidence.rs`,
+  `service/gate/gated.rs`, `worker/mod.rs`, `worker/runner/watch.rs`.
+- After: `contracts/worker.rs` (the message), `ports/job_runner.rs` (the
+  method), `adapters/job_runner/live.rs` and `adapters/job_runner/remote.rs`
+  (its two real forms), `worker/runner/watch.rs` (the far end),
+  `service/check_machines/evidence.rs` and `service/gate.rs` (the callers).
+- Gone: the copies in `placed.rs`, `role.rs`, `pass.rs`, `gated.rs` and the
+  review router in `remote.rs`, which only pass the call on.
+
+**5. Changed words on a screen (#4925)**
+
+- Today, 25: `cli.rs`, `cli/{activation,args,doctor,execute,lessons,roles}.rs`,
+  `cli/doctor/role_machines.rs`; `service/{authz,tools}.rs`,
+  `service/tools/reads.rs`, `service/console/{activity,roles,sessions,system,topics}.rs`,
+  `service/server/{checks,deploy_gate,status}.rs`;
+  `store/{activation_host,cards,mod,role_reads,session_log}.rs`,
+  `store/activations/end.rs`.
+- After, words on one screen: `service/console/roles.rs`, or
+  `cli/print/roles.rs` for the terminal. Words said in several places, such as
+  "remote placement disabled": `words/machines.rs`.
+- After, #4925's new data as well: `commands/roles.rs`, `commands/rules.rs`,
+  `store/role_reads.rs`, `service/handlers/roles.rs` and each screen that shows
+  it (`service/console/{roles,sessions,system}.rs`, `cli/print/roles.rs`).
+
+Three things to read from this. First, the gain in 2, 3 and 4 is in files, not
+in crates: contracts, config and ports sit low, so they must change rarely.
+Second, an edit to a rule alone (3b) still rebuilds ten crates of the fifteen,
+because the store calls the rules inside its transactions and the wire type
+carries them to the CLI and worker. That is the price of a start that cannot be
+lost; what it saves is contracts, config, ports, adapters and `harness`. Third,
+5 is the cheapest only when text for one screen stays in that screen's crate;
 `words` is for text said in more than one place.
 
 | Sits low, should change rarely | Sits high, may change daily |

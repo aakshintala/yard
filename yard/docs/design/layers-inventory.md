@@ -636,7 +636,8 @@ search: \b(PlacedRouter|RoleJobRunner|RoleRouter|ReviewRouter|RemoteJobRunner|Fr
 
 ## I. A ticket's next step
 
-**Callers of the selector (designed in its own ticket)** (6 files).
+**Callers of the selector, designed in t-3205
+([#5056](https://github.com/aakshintala/yard/issues/5056))** (6 files).
 
 ```text
 search: position::next_step|[^_a-z.]next_step\(
