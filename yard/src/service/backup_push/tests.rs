@@ -2,24 +2,32 @@
 //! local path), as contracts.md's "Off-host push" lists.
 
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use super::*;
 use crate::store::{compress_copy, unpack_copy};
 use crate::testing::TempDir;
 
-thread_local! {
-    // Replace only this thread's attachment copy with a command that succeeds
-    // without copying anything; other tests continue to use real rsync.
-    pub(super) static OMIT_FILE_COPY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
+/// A test's hook on the pushes to targets under one of its own scratch paths,
+/// on whichever thread they run.
+pub(super) struct Hook(Mutex<Vec<String>>);
 
-struct OmitFileCopy;
-impl Drop for OmitFileCopy {
-    fn drop(&mut self) {
-        OMIT_FILE_COPY.with(|omit| omit.set(false));
+impl Hook {
+    fn set(&self, under: String) {
+        self.0.lock().unwrap().push(under);
+    }
+
+    pub(super) fn holds(&self, target: &str) -> bool {
+        let set = self.0.lock().unwrap();
+        set.iter().any(|under| target.contains(under.as_str()))
     }
 }
+
+/// The attachment copy succeeds without copying anything.
+pub(super) static OMIT_FILE_COPY: Hook = Hook(Mutex::new(Vec::new()));
+/// A copy hangs.
+pub(super) static STALL: Hook = Hook(Mutex::new(Vec::new()));
 
 const DAY: i64 = 24 * HOUR_MS;
 /// Thursday 1970-01-01, 00:16:40 UTC.
@@ -275,8 +283,7 @@ fn successful_copy_missing_attachment_does_not_publish_database() {
     let written = copy(&local, THURSDAY, b"database");
     let (store, _) = crate::store::testing::store();
     let destinations = [path(&to)];
-    OMIT_FILE_COPY.with(|omit| omit.set(true));
-    let _reset = OmitFileCopy;
+    OMIT_FILE_COPY.set(path(&to));
     push(
         &store,
         &destinations,
@@ -386,7 +393,9 @@ fn a_failed_destination_is_retried_and_one_that_worked_is_not() {
         first,
         LIMITS,
     );
-    let pushes = store.backup_pushes(&destinations).unwrap();
+    let mut pushes = store.backup_pushes(&destinations).unwrap();
+    // Recorded as each ends, in either order.
+    pushes.sort_by_key(|push| !push.ok);
     assert_eq!(pushes.len(), 2);
     assert!(pushes[0].ok && !pushes[1].ok);
     assert!(pushes[1].error.is_some());
@@ -613,4 +622,36 @@ fn an_hourly_push_that_fails_is_trouble_the_daily_one_cannot_clear() {
     assert_eq!(found(&destinations), Some((1, Timestamp(1))));
     // Taken off the hourly list, its old failure is no longer trouble.
     assert_eq!(found(&[]), None);
+}
+
+#[test]
+fn a_stalled_hourly_push_holds_back_no_other_copy() {
+    let dir = TempDir::new("backup-push", "stall");
+    let local = dir.join("local");
+    std::fs::create_dir_all(&local).unwrap();
+    let (slow, other) = (dir.join("slow"), dir.join("other"));
+    let written = copy(&local, THURSDAY, b"copy");
+    let (store, _) = crate::store::testing::store();
+    let daily = [path(&slow), path(&other)];
+    STALL.set(path(&slow.join("hourly")));
+    let limits = Limits {
+        each: Duration::from_secs(3),
+        ..LIMITS
+    };
+    push(
+        &store,
+        &daily,
+        &daily[..1],
+        &written,
+        &local.join("files"),
+        Timestamp(THURSDAY),
+        limits,
+    );
+    let name = format!("yard-{THURSDAY}.db.zst");
+    assert_eq!(names(&slow.join("daily")), std::slice::from_ref(&name));
+    assert_eq!(names(&other.join("daily")), [name]);
+    // The others are recorded without waiting for the stalled one.
+    let pushes = store.backup_pushes(&daily).unwrap();
+    let ended: Vec<_> = pushes.iter().map(|p| (p.hourly, p.ok)).collect();
+    assert_eq!(ended, [(false, true), (false, true), (true, false)]);
 }

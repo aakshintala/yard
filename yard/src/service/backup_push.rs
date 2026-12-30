@@ -105,11 +105,12 @@ pub(crate) fn sunday(at: Timestamp) -> bool {
 
 /// Push `copy` (a `yard-<ms>.db.zst`) and the post files in `files`: to
 /// `daily/` of each of `daily` and to `hourly/` of each of `hourly`,
-/// recording one `backup_pushed` for each, `at` as its time, and return
-/// those rows. The `hourly` destinations go first, so no other holds them
-/// back. A destination that errs or runs past `limits.each` counts as failed
-/// and does not stop the others; so does one whose push cannot be recorded,
-/// since it will not count.
+/// recording one `backup_pushed` for each as it ends, `at` as its time, and
+/// return those rows. The destinations run beside each other, and so do the
+/// daily and hourly copies of one, so none waits for or uses up the time of
+/// another: each destination ends within `limits.each`. A push that errs or
+/// runs past it counts as failed; so does one that cannot be recorded, since
+/// it will not count.
 pub(crate) fn push(
     store: &Store,
     daily: &[String],
@@ -119,27 +120,53 @@ pub(crate) fn push(
     at: Timestamp,
     limits: Limits,
 ) -> Vec<BackupPushed> {
-    let mut rows = Vec::new();
     let file = file_name(copy);
+    let file = file.as_str();
     let others = daily.iter().filter(|d| !hourly.contains(d));
-    for destination in hourly.iter().chain(others) {
-        let to = Remote {
-            destination: Destination::parse(destination),
-            deadline: Instant::now() + limits.each,
-            seconds: limits.each.as_secs(),
-        };
-        let sent = to.send_files(files);
-        // Each is recorded on its own: one failing leaves the other be.
-        if hourly.contains(destination) {
-            let pushed = sent.clone().and_then(|()| to.push_hourly(copy, &file));
-            rows.push(recorded(store, destination, &file, true, at, pushed));
+    let (ended, results) = std::sync::mpsc::channel();
+    let mut rows: Vec<(usize, BackupPushed)> = std::thread::scope(|scope| {
+        for (place, destination) in hourly.iter().chain(others).enumerate() {
+            let to = Remote {
+                destination: Destination::parse(destination),
+                deadline: Instant::now() + limits.each,
+                seconds: limits.each.as_secs(),
+            };
+            let ended = ended.clone();
+            scope.spawn(move || {
+                let sent = to.send_files(files);
+                let report = |is_hourly: bool, pushed: Result<(), String>| {
+                    // The receiver outlives every sender.
+                    let _ = ended.send((place * 2 + usize::from(!is_hourly), destination, pushed));
+                };
+                std::thread::scope(|both| {
+                    if hourly.contains(destination) {
+                        both.spawn(|| {
+                            let pushed = sent.clone().and_then(|()| to.push_hourly(copy, file));
+                            report(true, pushed);
+                        });
+                    }
+                    if daily.contains(destination) {
+                        let pushed = sent
+                            .clone()
+                            .and_then(|()| to.push_daily(copy, file, at, limits));
+                        report(false, pushed);
+                    }
+                });
+            });
         }
-        if daily.contains(destination) {
-            let pushed = sent.and_then(|()| to.push_daily(copy, &file, at, limits));
-            rows.push(recorded(store, destination, &file, false, at, pushed));
-        }
-    }
-    rows
+        drop(ended);
+        // Recorded here, on the thread with the store, as each ends.
+        results
+            .iter()
+            .map(|(order, destination, pushed)| {
+                let is_hourly = order % 2 == 0;
+                let row = recorded(store, destination, file, is_hourly, at, pushed);
+                (order, row)
+            })
+            .collect()
+    });
+    rows.sort_by_key(|(order, _)| *order);
+    rows.into_iter().map(|(_, row)| row).collect()
 }
 
 /// Record a failed push of `copy` to each of `daily` and `hourly`, none of
@@ -278,6 +305,11 @@ impl Remote {
     fn put(&self, copy: &Path, sub: &str, name: &str) -> Result<(), String> {
         let partial = format!("{}/{name}.partial", self.at(sub));
         let whole = format!("{}/{name}", self.at(sub));
+        #[cfg(test)]
+        if tests::STALL.holds(&partial) {
+            let mut hang = crate::testing::command("sleep");
+            return self.run(hang.arg("60")).map(drop);
+        }
         match &self.destination {
             Destination::Rclone(_) => {
                 self.run(Command::new("rclone").arg("copyto").arg(copy).arg(&partial))?;
@@ -392,7 +424,7 @@ impl Remote {
             Destination::Ssh { .. } | Destination::Local(_) => {
                 self.check_files(files, false)?;
                 #[cfg(test)]
-                let program = if tests::OMIT_FILE_COPY.with(|omit| omit.get()) {
+                let program = if tests::OMIT_FILE_COPY.holds(&self.at("files")) {
                     "true"
                 } else {
                     "rsync"
