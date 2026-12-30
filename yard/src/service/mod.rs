@@ -33,6 +33,7 @@ pub(crate) mod pass;
 pub mod quick_check;
 pub(crate) mod reload;
 mod requests;
+mod role_hosts;
 pub(crate) mod roles_d;
 pub mod server;
 pub(crate) mod slot;

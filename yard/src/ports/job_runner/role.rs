@@ -104,6 +104,17 @@ struct Mark {
 /// The variable naming a placed role session to its own `yard slot run`.
 pub(crate) const SLOT_JOB: &str = "YARD_SLOT_JOB";
 
+/// The folder a placed role session's slot guard records itself under: its
+/// account runner's state folder, set by that runner as it launches.
+pub(crate) const SLOT_GUARDS: &str = "YARD_SLOT_GUARDS";
+
+/// The saved route of the job in `dir`; `None` for a job not placed.
+pub(crate) fn marked_route(dir: &Path) -> Result<Option<RelayRoute>, PortError> {
+    Ok(read_mark(&dir.join(MARK))?
+        .and_then(|mark| mark.remote)
+        .map(|remote| remote.route))
+}
+
 /// A trusted saved route and the administrator-installed policy for its launch.
 /// Placement remains disabled; lifecycle callers supply only persisted routes.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -816,6 +827,15 @@ impl JobRunner for RoleRouter {
 
     fn start(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError> {
         self.at(key)?.runner().start(key, spec)
+    }
+
+    fn rerun_check(
+        &self,
+        key: &str,
+        spec: &JobSpec,
+        first: &super::CheckRerun,
+    ) -> Result<JobHandle, PortError> {
+        self.at(key)?.runner().rerun_check(key, spec, first)
     }
 
     /// A session the account's runner never ran is resumed by its harness

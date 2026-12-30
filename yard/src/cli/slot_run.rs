@@ -430,7 +430,7 @@ fn run_with_exe(
         });
     guard.env_remove("YARD_SLOT_EXECUTABLE_FD");
     #[cfg(target_os = "macos")]
-    guard.env(STAGED_EXECUTABLE_ENV, &exe);
+    guard.env(STAGED_EXECUTABLE_ENV, exe);
     // SAFETY: setsid, dup2 and fcntl take plain integers and are
     // async-signal-safe.
     unsafe {
@@ -663,7 +663,9 @@ pub(crate) use guard::guard;
 pub use guard::guard_main;
 pub(crate) use guard::guard_with;
 #[cfg(test)]
-use guard::{Claimed, Steps, claim_waiting, leader_exited, record_guard, run_guarded, within};
+use guard::{
+    Claimed, Steps, claim_waiting, guard_root, leader_exited, record_guard, run_guarded, within,
+};
 
 /// Call `yard slot <verb> <key>` under `config`, when it names one, as this
 /// process: with the lane's token it inherited.

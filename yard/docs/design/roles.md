@@ -1106,6 +1106,8 @@ Commands:
 | `yard activation brief --role <r> --subject <kind>:<id>` | Prints the brief it would send, starting nothing and recording nothing |
 | `yard activation start --role <r> --subject <kind>:<id>` | Starts one by hand (the owner, admin or any role) |
 | `yard activation stop <id>` | Cancels its job and its helpers, kept ones too; end reason `stopped`, which starts no restart and no alert (section 3) |
+| `yard activation resume [--host <host>]` | Clears the startup-failure hold of every machine, or of one (section 7; the owner or admin) |
+| `yard role host <role> <host> [--subject <kind>:<id>]`, `yard role move <role> --subject <kind>:<id> --host <host>` | Choose or change where a role runs (the owner or admin; [role machines](role-machines.md)) |
 | `yard activation end --waiting-on <ticket> --why <line>` | From a park activation: the park stays parked until that ticket merges or closes; a clean exit ends `waiting`, and the merge or close wakes the role on the park (section 3) |
 | `yard activation cost [--role <r>] [--days <n>]` | The per-day table of section 6 |
 | `yard activation cost --role <r> --threads [--days <n>] [--day <d>]` | Section 6's view by owner thread |

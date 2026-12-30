@@ -1449,6 +1449,7 @@ mod push;
 mod readers;
 mod refs;
 mod reports;
+mod role_hosts;
 mod role_sheet;
 mod roles;
 mod rounds;

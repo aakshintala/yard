@@ -1092,6 +1092,14 @@ impl JobRunner for FreshJobs<'_> {
     fn start(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError> {
         self.fresh()?.start(key, spec)
     }
+    fn rerun_check(
+        &self,
+        key: &str,
+        spec: &JobSpec,
+        first: &crate::ports::job_runner::CheckRerun,
+    ) -> Result<JobHandle, PortError> {
+        self.fresh()?.rerun_check(key, spec, first)
+    }
     fn start_routed(
         &self,
         key: &str,

@@ -506,6 +506,7 @@ impl Store {
             None if answered => {}
             unread => self.end_owner_messages(id, unread)?,
         }
+        self.keep_placed_helpers(id)?;
         self.revoke_activation_tokens(id)?;
         // A stop stops the kept helpers too, so nothing waits for them.
         if reason == EndReason::Stopped {

@@ -396,12 +396,19 @@ pub(crate) fn write_tombstone(path: &Path, contents: &[u8]) -> std::io::Result<V
 /// Where the job file `name`, one of [`FILES`], of the job under `key` is.
 pub(crate) fn job_file(state: &Path, key: &str, name: &str) -> Option<PathBuf> {
     let key = &files_key(state, key);
-    match name {
-        "base/stdout" => Some(state.join(format!("{key}-base")).join("stdout")),
-        RERUN_LOG => Some(rerun_log(state, key)),
-        name if FILES.contains(&name) => Some(state.join(key).join(name)),
-        _ => None,
+    let path = match name {
+        "base/stdout" => state.join(format!("{key}-base")).join("stdout"),
+        RERUN_LOG => rerun_log(state, key),
+        name if FILES.contains(&name) => state.join(key).join(name),
+        _ => return None,
+    };
+    if matches!(name, "stdout" | RERUN_LOG) {
+        let combined = path.with_file_name(crate::ports::job_runner::live::MACHINE_LOG);
+        if combined.is_file() {
+            return Some(combined);
+        }
     }
+    Some(path)
 }
 
 /// The log of the rerun of the check whose files are under `key`.

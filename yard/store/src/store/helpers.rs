@@ -238,11 +238,7 @@ impl Store {
     /// Record a job `caller` (the chief's role name, or `owner`) runs
     /// outside any activation, on `model`, before the runner is asked to
     /// start it (t-1211). Who may be a caller is the service's rule.
-    pub fn new_caller_helper(
-        &self,
-        caller: &str,
-        model: &str,
-    ) -> Result<Helper, StoreError> {
+    pub fn new_caller_helper(&self, caller: &str, model: &str) -> Result<Helper, StoreError> {
         let tx = self.join()?;
         let helper = self.insert_helper(None, Some(caller), model, false)?;
         if let Some(tx) = tx {
@@ -305,11 +301,7 @@ impl Store {
 
     /// The helper jobs of `activation`, oldest first; only those still
     /// running when `running`.
-    pub fn helpers(
-        &self,
-        activation: i64,
-        running: bool,
-    ) -> Result<Vec<Helper>, StoreError> {
+    pub fn helpers(&self, activation: i64, running: bool) -> Result<Vec<Helper>, StoreError> {
         let mut statement = self.conn.prepare(&format!(
             "SELECT {COLUMNS} FROM jobs JOIN activations ON activations.id = jobs.parent
              WHERE jobs.parent = ?1 AND jobs.kind = ?2 AND (NOT ?3 OR jobs.state IS NULL)
@@ -323,14 +315,15 @@ impl Store {
     }
 
     /// The running jobs no running activation stands behind, oldest first:
-    /// those callers ran outside any activation, and kept helpers whose
-    /// activation has ended. The tick records each as it ends.
+    /// those callers ran outside any activation, and kept, slot and edit
+    /// helpers whose activation has ended. The tick records each as it ends.
     pub fn running_caller_helpers(&self) -> Result<Vec<Helper>, StoreError> {
         let mut statement = self.conn.prepare(&format!(
             "SELECT {COLUMNS} FROM jobs LEFT JOIN activations ON activations.id = jobs.parent
              WHERE jobs.kind = ?1 AND jobs.state IS NULL
                AND ((jobs.parent IS NULL AND jobs.caller IS NOT NULL)
-                    OR (jobs.keep = 1 AND activations.state <> 'running'))
+                    OR ((jobs.keep = 1 OR jobs.slot_repo IS NOT NULL OR jobs.edit IS NOT NULL)
+                        AND activations.state <> 'running'))
              ORDER BY jobs.id"
         ))?;
         let rows = statement.query_map(params![text(&JobKind::Helper)?], helper_from)?;

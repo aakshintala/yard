@@ -130,7 +130,7 @@ pub(super) fn needs_confirmed(command: &Command) -> bool {
             | ActivationCommand::Cost { .. }
             | ActivationCommand::CompactNote
             | ActivationCommand::Restore => true,
-            ActivationCommand::Resume
+            ActivationCommand::Resume { .. }
             | ActivationCommand::Start { .. }
             | ActivationCommand::Stop { .. }
             | ActivationCommand::HandUp { .. }
@@ -224,7 +224,9 @@ pub(super) fn needs_confirmed(command: &Command) -> bool {
             RoleCommand::Picture { .. }
             | RoleCommand::Name { .. }
             | RoleCommand::Add { .. }
-            | RoleCommand::Remove { .. } => false,
+            | RoleCommand::Remove { .. }
+            | RoleCommand::Host { .. }
+            | RoleCommand::Move { .. } => false,
             RoleCommand::Charter { command } => match command {
                 CharterCommand::Apply { .. } => false,
             },

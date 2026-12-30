@@ -139,6 +139,13 @@ pub fn check_log_line(path: &str) -> String {
     format!("The full log is at `{path}`.")
 }
 
+/// A failed check-machine run used as the first run of a local check.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CheckRerun {
+    pub log: String,
+    pub report: String,
+}
+
 /// What a job is started with. A job gets this and nothing else: never an
 /// earlier job's context.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -336,6 +343,18 @@ pub trait JobRunner {
     /// caller records the key before it calls, so a handle lost in a crash
     /// can be had again from [`JobRunner::find`].
     fn start(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError>;
+
+    /// Start at the existing local rerun of a named remote failure. Runners
+    /// without this support safely fall back to the ordinary whole check.
+    fn rerun_check(
+        &self,
+        key: &str,
+        spec: &JobSpec,
+        first: &CheckRerun,
+    ) -> Result<JobHandle, PortError> {
+        let _ = first;
+        self.start(key, spec)
+    }
 
     /// [`JobRunner::start`], waiting at most `bound` in the caller's thread
     /// for a build slot: one thread runs every member of a group, so a check

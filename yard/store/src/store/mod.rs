@@ -21,12 +21,14 @@ mod baseline;
 mod blocks;
 mod board_search;
 pub mod event_read;
+mod role_moves;
 mod role_placements;
 pub use board_search::{
     BoardHit, BoardKey, BoardPlace, BoardQuery, TicketHit, TopicHit, board_words,
 };
 pub use posts::{BetweenFilter, TopicNav, TopicPage};
 pub use pr_written::PrWritten;
+pub use role_moves::{MoveAnswer, MoveAsk, RoleMove};
 pub use role_placements::RoleMapping;
 mod brief_facts;
 mod builds;
@@ -817,10 +819,7 @@ impl Store {
 
     /// [`Store::atomically`], or inside the caller's transaction when one is
     /// open, which then commits or rolls back `f`'s work with its own.
-    pub fn joined<T, E: From<StoreError>>(
-        &self,
-        f: impl FnOnce() -> Result<T, E>,
-    ) -> Result<T, E> {
+    pub fn joined<T, E: From<StoreError>>(&self, f: impl FnOnce() -> Result<T, E>) -> Result<T, E> {
         let tx = self.join()?;
         let value = f()?;
         if let Some(tx) = tx {

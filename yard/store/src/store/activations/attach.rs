@@ -43,7 +43,7 @@ impl Store {
 
     /// Whether a live session is attached to the thread `subject` of `role`
     /// is about.
-    pub(super) fn subject_attached(
+    pub(in crate::store) fn subject_attached(
         &self,
         role: &str,
         subject: Subject,

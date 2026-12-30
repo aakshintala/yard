@@ -2,6 +2,7 @@
 //! (role-machines.md section 1). Remote execution remains disabled.
 //!
 //! Edit for: placement resolution, owner/admin gates and route snapshots.
+//! Moves are in `role_moves.rs`.
 
 use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
@@ -44,7 +45,7 @@ impl RoleMapping {
     }
 }
 
-fn authorized(actor: &Actor) -> Result<(), StoreError> {
+pub(super) fn authorized(actor: &Actor) -> Result<(), StoreError> {
     match actor {
         Actor::Owner | Actor::Admin => Ok(()),
         _ => Err(StoreError::Activation(
@@ -55,7 +56,8 @@ fn authorized(actor: &Actor) -> Result<(), StoreError> {
 
 impl Store {
     /// The routing is administrator-owned. Reload changes defaults, never saved
-    /// subjects or queued activation snapshots.
+    /// subjects or queued activation snapshots. A default chosen with
+    /// `yard role host` stands until the config's own value changes.
     pub(super) fn sync_role_defaults(
         &self,
         routing: &super::ParkRouting,
@@ -71,11 +73,12 @@ impl Store {
             let saved: Option<String> = self
                 .conn
                 .query_row(
-                    "SELECT host FROM role_defaults WHERE role = ?1",
+                    "SELECT configured FROM role_defaults WHERE role = ?1",
                     [role],
                     |row| row.get(0),
                 )
-                .optional()?;
+                .optional()?
+                .flatten();
             changed |= saved.as_ref() != Some(host);
         }
         if !changed {
@@ -87,9 +90,10 @@ impl Store {
             }
             for (role, host) in &routing.role_hosts {
                 self.conn.execute(
-                    "INSERT INTO role_defaults (role, host) VALUES (?1, ?2)
-                     ON CONFLICT(role) DO UPDATE SET host = excluded.host
-                     WHERE host != excluded.host",
+                    "INSERT INTO role_defaults (role, host, configured) VALUES (?1, ?2, ?2)
+                     ON CONFLICT(role) DO UPDATE
+                     SET host = excluded.host, configured = excluded.configured
+                     WHERE configured IS NOT excluded.configured",
                     params![role, host],
                 )?;
             }
@@ -97,7 +101,14 @@ impl Store {
         })
     }
 
-    fn local_placement_host(&self, host: &str) -> Result<(), StoreError> {
+    pub(super) fn known_role(&self, role: &str) -> Result<(), StoreError> {
+        if !self.routing.roles.iter().any(|name| name == role) {
+            return Err(StoreError::Activation(format!("unknown role {role}")));
+        }
+        Ok(())
+    }
+
+    pub(super) fn local_placement_host(&self, host: &str) -> Result<(), StoreError> {
         if host.is_empty() || host != self.routing.role_host {
             return Err(StoreError::Activation(
                 "remote role placement is not enabled; no fallback host is chosen".into(),
@@ -106,19 +117,12 @@ impl Store {
         Ok(())
     }
 
-    /// Storage gate for future owner controls. No role grant bypasses it.
-    #[allow(dead_code)] // User-facing controls land in the later placement ticket.
-    pub fn set_role_host(
-        &self,
-        actor: &Actor,
-        role: &str,
-        host: &str,
-    ) -> Result<(), StoreError> {
+    /// `yard role host`: the machine for subjects with no saved placement.
+    /// No role grant bypasses the gate.
+    pub fn set_role_host(&self, actor: &Actor, role: &str, host: &str) -> Result<(), StoreError> {
         authorized(actor)?;
         self.local_placement_host(host)?;
-        if !self.routing.roles.iter().any(|name| name == role) {
-            return Err(StoreError::Activation(format!("unknown role {role}")));
-        }
+        self.known_role(role)?;
         self.conn.execute(
             "INSERT INTO role_defaults (role, host) VALUES (?1, ?2)
              ON CONFLICT(role) DO UPDATE SET host = excluded.host",
@@ -141,8 +145,7 @@ impl Store {
     }
 
     /// Only an unqueued, never-launched subject can receive an override here.
-    /// Moving live/returning work needs the later stop-and-confirm protocol.
-    #[allow(dead_code)]
+    /// Moving live/returning work is `Store::move_role`.
     pub fn set_role_subject_host(
         &self,
         actor: &Actor,
@@ -152,9 +155,7 @@ impl Store {
     ) -> Result<(), StoreError> {
         authorized(actor)?;
         self.local_placement_host(host)?;
-        if !self.routing.roles.iter().any(|name| name == role) {
-            return Err(StoreError::Activation(format!("unknown role {role}")));
-        }
+        self.known_role(role)?;
         let subject = self.placement_subject(subject)?.ok_or_else(|| {
             StoreError::Activation("only threads have placement overrides".into())
         })?;
@@ -165,7 +166,7 @@ impl Store {
             )?;
             if saved {
                 return Err(StoreError::Activation(
-                    "subject already has a placement; moving it requires confirmed stop and cleanup".into(),
+                    "subject already has a placement; `yard role move` moves it after a confirmed stop".into(),
                 ));
             }
             self.conn.execute(
