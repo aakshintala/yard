@@ -230,8 +230,9 @@ This live-state correction uses the t-2632 measurement report; the deployed
 configuration is not a tracked file in this repository.
 
 The `hermetic` repo-check also runs the literal-main scan directly on the
-current checkout's `yard/src`, before any compiled test can read a path from a
-previous build. It keeps the old test's exclusions and exceptions; the Rust
+current checkout's `yard/src` and `yard/values/src` (the `yard-values`
+crate; `yard/harness` is not scanned), before any compiled test can read a path
+from a previous build. It keeps the old test's exclusions and exceptions; the Rust
 test calls the same scanner. A rejected source file fails the lane check as
 `scan:hermetic`, and CI and merge checks run that same scan. This adds no
 server-test selection. The old source-test selection in the historical script

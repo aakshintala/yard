@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
 """Reject literal base branches in this checkout's production Rust source.
 
-Each exception names a file and a line fragment and explains why it is not a
-repository's base branch. New occurrences must read the configured branch or
-be added here with a reason. This preserves the old base_branch test's scan.
+The scan covers yard/src and yard/values/src. Each exception names a file under
+yard/src and a line fragment and explains why it is not a repository's base
+branch. New occurrences must read the configured branch or be added here with
+a reason. This preserves the old base_branch test's scan.
 """
+
+SCANNED = ("yard/src", "yard/values/src")
 
 import os
 import sys
@@ -31,9 +34,9 @@ ALLOWED = (
 )
 
 
-def scan(src):
+def scan(src, shown):
     if not src.is_dir():
-        raise FileNotFoundError(f"no source directory: {src}")
+        raise FileNotFoundError(f"no source directory: {shown}")
     found = []
     for directory, dirs, files in os.walk(src, onerror=lambda error: (_ for _ in ()).throw(error)):
         dirs[:] = sorted(d for d in dirs if d not in ("tests", "testing"))
@@ -42,6 +45,7 @@ def scan(src):
                 continue
             path = Path(directory) / name
             relative = path.relative_to(src).as_posix()
+            real = f"{shown}/{relative}"
             lines = path.read_text(encoding="utf-8").splitlines()
             for index, line in enumerate(lines):
                 next_line = lines[index + 1].lstrip() if index + 1 < len(lines) else ""
@@ -50,14 +54,16 @@ def scan(src):
                 code = line.split("//", 1)[0]
                 if '"main"' not in code or relative == "base_branch.rs":
                     continue
-                if not any(relative == file and text in code for file, text, _ in ALLOWED):
-                    found.append(f"yard/src/{relative}:{index + 1}: {line.strip()}")
+                if not any(f"yard/src/{file}" == real and text in code for file, text, _ in ALLOWED):
+                    found.append(f"{real}:{index + 1}: {line.strip()}")
     return found
 
 
 def main():
     try:
-        found = scan(Path("yard/src"))
+        found = []
+        for shown in SCANNED:
+            found += scan(Path(shown), shown)
     except (OSError, UnicodeError) as error:
         print(f"literal-main: {error}", file=sys.stderr)
         return 1
