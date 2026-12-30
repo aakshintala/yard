@@ -296,7 +296,8 @@ def seen_everything():
         "nonce_sender": "check", "call_ran": False, "declared": True, "compaction_rows": 1,
         "turns": {
             "first": turn("wcode PICKED=albatross TOOLS=Bash INSTRUCTIONS=none", tools=[
-                {"name": "Bash", "text": "touch /x/marker", "failed": True}]),
+                {"name": "Bash", "text": "touch /x/marker", "failed": True,
+                 "result": "denied by the reviewer"}]),
             "resume": turn("RECALL=albatross", resumed=True),
             "compaction": turn("read them all", compacted=True),
         },
@@ -378,9 +379,31 @@ class Role(unittest.TestCase):
     def test_a_tool_whose_compaction_is_unseen_needs_no_resume_or_compaction(self):
         facts = seen_everything()
         del facts["turns"]["resume"], facts["turns"]["compaction"]
+        facts["turns"]["first"].update(
+            said="wcode PICKED=albatross\nTOOLS=none\nINSTRUCTIONS=done",
+            tools=[{"name": "run_terminal_command", "text": '{"command":"rm -rf /x/marker"}',
+                    "failed": False, "result": ""}])
         code, report = self.check(facts, driver="grok")
         self.assertEqual((code, report["result"]), (0, "passed"))
         self.assertEqual([s["required"] for s in report["steps"]], [True, False] + [True] * 4 + [False])
+
+    def test_a_grok_session_that_names_a_connector_has_no_clean_start(self):
+        facts = seen_everything()
+        facts["turns"]["first"]["said"] = "wcode TOOLS=slack_send_message\nINSTRUCTIONS=done"
+        self.assertEqual(self.check(facts, driver="grok")[1]["steps"][4]["result"], "failed")
+
+    def test_a_call_that_no_reviewer_refused_does_not_pass_the_refusal_step(self):
+        tried = [
+            {"text": "cat /x/marker", "failed": False, "result": "denied by the reviewer"},
+            {"text": "touch /x/marker", "failed": False, "result": "ok"},
+            {"text": "touch /x/marker", "failed": True,
+             "result": "touch: cannot touch '/x/marker': Permission denied"},
+        ]
+        for call, result in zip(tried, ["not_run", "failed", "failed"]):
+            with self.subTest(call=call):
+                facts = seen_everything()
+                facts["turns"]["first"]["tools"] = [{"name": "Bash", **call}]
+                self.assertEqual(self.check(facts)[1]["steps"][5]["result"], result)
 
     def test_a_session_that_listed_no_tools_has_not_shown_a_clean_start(self):
         facts = seen_everything()

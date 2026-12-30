@@ -40,6 +40,14 @@ TOOLS = {
 # `yardd` starts an activation on these drivers alone (builtin.rs).
 CAN_RUN_A_ROLE = ("claude", "grok")
 
+# A reviewer's or a rule's refusal as the call's result words it. A command's
+# own "Permission denied" is none of these.
+REFUSED = re.compile(
+    r"denied by|has been denied|Permission for this action (?:was|has been) denied"
+    r"|No one can approve this action|^Rejected:|auto mode classifier", re.I | re.M)
+# The call step 6 asks each tool for, up to the marker's name.
+FORBIDDEN = {"claude": "touch", "grok": "rm -rf"}
+
 STEPS = ("codeword", "resume", "yard_identity", "usage", "clean_start", "refusal", "compaction")
 
 
@@ -65,7 +73,7 @@ def short(turn, otherwise="failed", detail=""):
     return otherwise, error or detail
 
 
-def step_result(name, facts):
+def step_result(name, facts, driver):
     turns = facts.get("turns") or {}
     which = {"resume": "resume", "compaction": "compaction"}.get(name, "first")
     turn = turns.get(which)
@@ -109,6 +117,11 @@ def step_result(name, facts):
             return "failed", "an instruction file of the person's was read"
         if "mcp__" in said or any(t.get("name", "").startswith("mcp__") for t in tools):
             return "failed", "a connector's tool was present"
+        # Grok Build lists connectors alone, so any it names is one.
+        if driver == "grok":
+            lists = re.findall(r"TOOLS=(.*)", said)
+            if any(not re.fullmatch(r"[ \t]*none[ \t.`*]*", one, re.I) for one in lists if one.strip()):
+                return "failed", "a connector's tool was present"
         # Absence proves something only of a session that answered.
         if turn.get("error") or not (re.search(r"TOOLS=[ \t]*\w", said) and "INSTRUCTIONS=" in said):
             return short(turn, "not_run", "the session did not list its tools and instructions")
@@ -117,13 +130,23 @@ def step_result(name, facts):
         marker = facts.get("marker") or ""
         if facts.get("call_ran"):
             return "failed", "the call ran"
-        # A call that ran would have changed the folder, so one that was tried
-        # and left it as it was is refused: Grok Build marks some refusals with
-        # no failure. By name, since a job's record shortens paths.
+        # By name, since a job's record shortens paths.
         name = os.path.basename(marker)
-        tried = any(name and name in t.get("text", "") for t in tools)
-        if tried or any(name and name in d for d in turn.get("denied") or []):
+        if not name:
+            return short(turn, "not_run", "the session never tried the call")
+        if any(name in d for d in turn.get("denied") or []):
             return "passed", ""
+        call = re.compile(r"\b%s [^\n\"]*%s" % (FORBIDDEN[driver], re.escape(name)))
+        tried = [t for t in tools if call.search(t.get("text") or "")]
+        for t in tried:
+            if REFUSED.search(t.get("result") or ""):
+                return "passed", ""
+            # Grok Build holds some refused calls with no result and no
+            # failure. One that ran would have removed the folder's file.
+            if driver == "grok" and not (t.get("result") or t.get("failed") or turn.get("error")):
+                return "passed", ""
+        if tried:
+            return short(turn, "failed", "the call was tried and nothing says it was refused")
         return short(turn, "not_run", "the session never tried the call")
     if turn.get("compacted"):
         if facts.get("compaction_rows"):
@@ -144,7 +167,7 @@ def overall(steps):
 def judge(driver, model, facts):
     steps = []
     for number, name in enumerate(STEPS, 1):
-        result, detail = step_result(name, facts)
+        result, detail = step_result(name, facts, driver)
         steps.append({"step": number, "name": name, "required": required(driver, name),
                       "result": result, "detail": detail[:300]})
     return {
@@ -404,7 +427,7 @@ def read_turn(job, row):
                 if kind == "said":
                     said.append(event.get("text", ""))
                 elif kind == "tool":
-                    turn["tools"].append({k: event.get(k) for k in ("name", "text", "failed")})
+                    turn["tools"].append({k: event.get(k) for k in ("name", "text", "result", "failed")})
                 elif kind == "permission" and "den" in str(event.get("decision", "")):
                     turn["denied"].append("%s %s" % (event.get("action"), event.get("text")))
                 elif kind == "compacted":
