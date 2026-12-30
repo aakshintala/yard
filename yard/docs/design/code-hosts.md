@@ -2,7 +2,7 @@
 
 Status: design. Only section 1's "An answer that never comes" is built, on today's `GitHub` trait (t-1847). Written against `cae4c95de964`; every count below was taken there.
 
-Not planned since 2026-12-25: yard is built only for its owner. What is not built here is kept for reference; what is built stays true. The unbuilt design is not planned except section 7 step 1 (the rename, t-1834) and section 1’s “An answer that never comes” (t-1847), which remain planned.
+A repo with no CI (section 4) is planned again since 2026-12-30, for anyone to use on Ubuntu first. The code host rename beyond what is built comes later and is not being built yet; what is built stays true. Section 1's “An answer that never comes” (t-1847) remains planned.
 
 A **code host** is the service that keeps a repo, its pull requests and its CI: GitHub today. This document says what yard asks of one, in words that do not assume GitHub, and in what order the code moves to that interface.
 
@@ -466,17 +466,17 @@ The merge block that section 4 calls optional: GitLab has [protected branches](h
 
 ## 7. The order of the work
 
-Rename, move the neutral text code out, expand, migrate in batches, contract. The tree is green after each step and each batch. Steps 1, 2, 3 and 5 run alone, in this order; the batches of step 4 run at the same time.
+Rename, move the neutral text code out, expand, migrate in batches, contract. The tree is green after each step and each batch. Step 1 is built; the rename beyond it comes later. Steps 2, 3 and 5 run alone, in this order; the batches of step 4 run at the same time.
 
 | Step | What | Files |
 |---|---|---|
-| 1. Rename | The widest names: the field `github` on the structs many files share becomes `code_host`, and `FakeGitHub` becomes `FakeCodeHost`. Nothing else. It cannot be split, because files of most batches use each field | 113 |
-| 2. Text code | Test-name parsing moves to `src/failed_tests.rs`, and the text redactor (`Redactor`, `Known`) to `src/redact.rs`. The old paths re-export them | 10 |
-| 3. Expand (t-1779) | `ports/code_host/` is added, with the trait, the types, yard's rules, `HostAddresses`, the fake and the redacting wrapper. The GitHub adapter implements the new methods beside the old. No caller changes | 18 |
-| 4. Migrate | Ten batches. Each moves every use in its files | 202 |
-| 5. Contract | The old methods, names and re-exports are deleted | 16 |
+| 1. Rename | **Built.** The widest names: the field `github` on the structs many files share becomes `code_host`, and `FakeGitHub` becomes `FakeCodeHost`. Nothing else. It cannot be split, because files of most batches use each field | 113 |
+| 2. Text code | **Not built.** Test-name parsing moves to `src/failed_tests.rs`, and the text redactor (`Redactor`, `Known`) to `src/redact.rs`. The old paths re-export them | 10 |
+| 3. Expand (t-1779) | **Not built.** `ports/code_host/` is added, with the trait, the types, yard's rules, `HostAddresses`, the fake and the redacting wrapper. The GitHub adapter implements the new methods beside the old. No caller changes | 18 |
+| 4. Migrate | **Not built.** Ten batches. Each moves every use in its files | 202 |
+| 5. Contract | **Not built.** The old methods, names and re-exports are deleted | 16 |
 
-Steps 1 and 2 have no ticket yet. Each needs one that blocks t-1779.
+Step 1 landed as t-1834. The remaining steps are deferred.
 
 ### What holds between the steps
 

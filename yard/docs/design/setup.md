@@ -1,8 +1,8 @@
 # Design: from one command to a chief who sets up yard
 
-Status: design, 2026-12-25. Nothing here is built, but for starting without GitHub (section 8, its last part) and, in `yard-setup base` (`deploy/setup/yard-setup`), steps 5a to 5f and the spare file of 5g, all without the chief's parts. Written against `cae4c95de964`. OPEN marks an undecided point. UNVERIFIED marks a claim nobody has checked.
+Status: design, 2026-12-25. Built: starting without GitHub (section 8), the public release producer and Linux ARM artifacts (section 1), and, in `yard-setup base` (`deploy/setup/yard-setup`), steps 5a to 5f and the spare file of 5g, without the chief's parts. The remaining setup design is not built. OPEN marks an undecided point. UNVERIFIED marks a claim nobody has checked.
 
-Not planned since 2026-12-25: yard is built only for its owner. What is not built here is kept for reference; what is built stays true. The unbuilt setup design is not planned.
+Planned again since 2026-12-30: this setup design is for anyone to use, on Ubuntu first. What is built stays true.
 
 A person runs one command. A short script installs yard, asks for admin rights once, asks which agent tool to use and logs it in. Then it opens a chat with the chief of staff, who interviews the person and finishes the setup with them. The same chief is there afterwards, for as long as yard is.
 
@@ -39,7 +39,7 @@ curl -fsSL https://github.com/<yard's repo>/releases/latest/download/install.sh 
 
 The script is an asset of a public release. It names its own release's commit and the SHA-256 of every file it downloads, so the script and the build cannot come from two releases. Its whole body is one function called on the last line, so a download cut short runs nothing. It reads answers from `/dev/tty`, since its standard input is the script itself.
 
-Today there is no such release: builds are CI artifacts kept 30 days, and downloading one takes a GitHub login. Ticket 1 publishes releases.
+Today the release producer can make public release drafts from CI artifacts; it reports that the installer is not built. The updater still downloads CI artifacts, not public releases.
 
 ### How a release is made
 
@@ -54,14 +54,14 @@ This is checked first, before a question, a download to keep, or `sudo`:
 | `uname -s`, `uname -m` | Also needed | Then |
 |---|---|---|
 | `Linux`, `x86_64` | `/etc/os-release` says Ubuntu 24.04; systemd is running | Goes on |
-| `Linux`, `aarch64` | The same, and a release with an ARM build (t-1807). Without one it stops as below | Goes on |
+| `Linux`, `aarch64` | The same, and a release with an ARM build. Without one it stops as below | Goes on |
 | `Darwin`, `arm64` | Not under Rosetta; the person is an administrator of this Mac | Goes on |
 | Anything else | | Stops with exit 1, having changed nothing |
 
 An Intel Mac and a Mac shell under Rosetta both say `x86_64`. `sysctl -n hw.optional.arm64` prints `1` on an Apple chip, which tells them apart; under Rosetta the script says to open a native terminal. Windows people reach the script only through a Unix shell such as WSL or Git Bash. WSL is refused too: its kernel release holds `microsoft`.
 
 > Yard can't be installed on this machine: it is an Intel Mac. Nothing was changed.
-> Yard needs Ubuntu 24.04, or a Mac with an Apple chip. A Linux machine of your own or a rented one will do: run this same command there.
+> Yard needs Ubuntu 24.04, or a Mac with an Apple chip. A Linux machine of your own will do: run this same command there.
 
 It also stops, with nothing changed, when it is run as root (the person's own account is needed for `sudo` and to open the chief), when there is no terminal, or when less than 20 GB is free.
 
@@ -176,7 +176,7 @@ Every step that differs is in this table and nowhere else in this document. How 
 | The chief's Claude Code login | `claude auth login`, in its account | `claude setup-token`, run by the person as themselves; the token is typed at a hidden prompt and kept in the account's `harness.env` (0600). A service account has no Keychain. The same for the lanes and each role |
 | Told before installing | Nothing more | Sleep, the lid, FileVault, automatic restarts |
 | The spare file | `sudo fallocate -l 1G /var/lib/yard-setup/spare` | `sudo mkfile 1g /var/lib/yard-setup/spare` |
-| Update helper | Runs today on x86-64; ARM is t-1807 | t-1804's tickets |
+| Update helper | Runs today on x86-64 and 64-bit ARM Linux | t-1804's tickets |
 | Role accounts | t-1727's tickets | Set from the first start (t-1804) |
 
 ## 2. The chief's session
@@ -625,36 +625,36 @@ On a Mac, a virtual machine shows neither sleep nor FileVault: those are tried b
 
 ## 8. The tickets
 
-In the order they are built. Paths are under `yard/` unless they start with `.github`. "Needs" names what must be merged first; numbers are rows of this table.
+In the order they are built. Paths are under `yard/` unless they start with `.github`. `+` marks a new path. "Needs" names what must be merged first; numbers are rows of this table. A row is built only when its full behaviour is built.
 
 | # | Ticket | Files | Needs |
 |---|---|---|---|
-| 1 | t-1912: make a public release of programs, briefs, units, helper, `install.sh` and sums. t-1913: `yard deploy` and the helper take builds from it when `own_repo` is not set | `deploy/release.sh`, `deploy/release.py`, `deploy/test_release.py`, `deploy/yard-update.py`, `deploy/install-update-helper.sh`, their tests, `deploy/UPDATE.md`, `src/service/deploy_pick.rs`, `src/service/deploy/`, `src/config/load.rs`, `docs/design/worker.md` | t-1807 for ARM |
-| 2 | `yardd` starts with no GitHub App. Below | `src/config.rs`, `src/config/hosts.rs`, `src/config/load.rs`, `src/service/daemon.rs`, `src/cli/doctor.rs`, `src/cli/check_perms.rs`, `deploy/systemd/yardd.service`, `docs/contracts.md` | |
-| 3 | One GitHub App in place of two, with cut-down tokens. Design first | `docs/design/identities.md` section 5, `docs/design/code-hosts.md`; then the GitHub adapter and `src/config/hosts.rs` | 2 |
-| 4 | The script and `yard-setup base`, `status`, `login`: accounts, config, services, tokens, spare file | `deploy/setup/install.sh`, `deploy/setup/yard-setup`, `deploy/setup/yard.toml`, `deploy/setup/worker.toml`, their tests, `deploy/INSTALL.md` | 1, 2. `yard-setup base` does not wait for t-1913's part of row 1; the public script does. For a Mac, t-1804's tickets |
-| 5 | The chief on Claude Code: `yard-chief`, `chief-session`, the sudoers rule, the folder, its starter charter and role table | `deploy/setup/yard-chief`, `deploy/setup/chief-session`, `deploy/setup/desk/`, `deploy/starter/chief.md` | 4 |
-| 6 | `yard-setup key`, `config`, `families`, `answer`, `token`, `report`, with the key search as a test | `deploy/setup/yard-setup`, its tests | 4 |
-| 7 | The interview: its text, the checks behind `status`, resume. Calls the add-a-repo commands | `deploy/setup/interview.md`, `deploy/setup/yard-setup`, `deploy/starter/chief.md` | 5, 6; 3 for one App; rows 11 and 12 of repo-policy.md section 5 for step 8; the t-1727 tickets for a role's own account on Linux |
-| 8 | The unattended run on clean Ubuntu, the three failures included; then on a clean Mac | `deploy/setup/test/`, `.github/workflows/` for the parts with no model | 7; t-1804's tickets for the Mac |
-| 9 | Codex hosts the chief | `deploy/setup/chief-session`, `deploy/setup/yard-setup`, section 3 here | 8 |
-| 10 | Fiber | The same | 8 |
-| 11 | Pi | The same | 8 |
-| 12 | Grok Build | The same | 8 |
-| 13 | Antigravity | The same | 8 |
+| 1 | **Not built in full.** The public release producer and ARM artifacts are built; the installer and updates from releases are not. t-1912: release programs, briefs, units, helper, `install.sh` and sums. t-1913: `yard deploy` and the helper take builds from it when `own_repo` is not set | `deploy/release.sh`, `deploy/release.py`, `deploy/test_release.py`, `deploy/yard-update.py`, `deploy/install-update-helper.sh`, their tests, `deploy/UPDATE.md`, `src/service/deploy_pick.rs`, `src/service/deploy/`, `src/config/load.rs`, `docs/design/worker.md` | |
+| 2 | **Built.** `yardd` starts with no GitHub App. Below | `src/config.rs`, `src/config/hosts.rs`, `src/config/load.rs`, `src/service/daemon.rs`, `src/cli/doctor.rs`, `src/cli/check_perms.rs`, `deploy/systemd/yardd.service`, `docs/contracts.md` | |
+| 3 | **Not built.** One GitHub App in place of two, with cut-down tokens. Design first | `docs/design/identities.md` section 5, `docs/design/code-hosts.md`; then the GitHub adapter and `src/config/hosts.rs` | 2 |
+| 4 | **Not built in full.** `yard-setup base` and its templates are built; the public installer, status and login are not. Accounts, config, services, tokens, spare file | `deploy/setup/install.sh`+, `deploy/setup/yard-setup`, `deploy/setup/yard.toml`, `deploy/setup/worker.toml`, their tests, `deploy/INSTALL.md` | 1, 2. `yard-setup base` does not wait for t-1913's part of row 1; the public script does. For a Mac, t-1804's tickets |
+| 5 | **Not built.** The chief on Claude Code: `yard-chief`, `chief-session`, the sudoers rule, the folder, its starter charter and role table | `deploy/setup/yard-chief`+, `deploy/setup/chief-session`+, `deploy/setup/desk/`+, `deploy/starter/chief.md`+ | 4 |
+| 6 | **Not built.** `yard-setup key`, `config`, `families`, `answer`, `token`, `report`, with the key search as a test | `deploy/setup/yard-setup`, its tests | 4 |
+| 7 | **Not built.** The interview: its text, the checks behind `status`, resume. Calls the add-a-repo commands | `deploy/setup/interview.md`+, `deploy/setup/yard-setup`, `deploy/starter/chief.md`+ | 5, 6; 3 for one App; rows 11 and 12 of repo-policy.md section 5 for step 8; the t-1727 tickets for a role's own account on Linux |
+| 8 | **Not built.** The unattended run on clean Ubuntu, the three failures included; then on a clean Mac | `deploy/setup/test/`+, `.github/workflows/` for the parts with no model | 7; t-1804's tickets for the Mac |
+| 9 | **Not built.** Codex hosts the chief | `deploy/setup/chief-session`+, `deploy/setup/yard-setup`, section 3 here | 8 |
+| 10 | **Not built.** Fiber | The same | 8 |
+| 11 | **Not built.** Pi | The same | 8 |
+| 12 | **Not built.** Grok Build | The same | 8 |
+| 13 | **Not built.** Antigravity | The same | 8 |
 
 Rows 9 to 13 each try the four needs of section 3 on Ubuntu and on a Mac, correct that tool's row, and add the tool to the script's list for the systems where it worked.
 
-### What stops `yardd` from starting without GitHub
+### Starting `yardd` without GitHub
 
-Checked in the code and with a scratch `yardd`:
+Built:
 
 | Case | Today |
 |---|---|
 | `[repos]` empty, App keys as `key_path` to files that do not exist | Starts and serves |
-| `[repos]` empty, App keys as `key_credential` and no such file | Exits 1, saying the key file is missing. This is the form a real install uses |
+| `[repos]` empty, App keys as `key_credential` and no such file | Exits 1, saying the key file is missing |
 | No `[github]` table | Starts and serves while `[repos]` is empty. With any repo, config load fails |
-| The unit `yardd.service` with a key file missing, or the folder empty | systemd starts it, loading `not-connected` in the file's place; `yardd` exits 1 when the config names that key |
+| The unit `yardd.service` with a key file missing, or the folder empty | systemd supplies `not-connected` for a missing key; `yardd` exits 1 if the config names that key |
 
 So an install runs with no App and no repo. `[github]` may be left out while `[repos]` is empty; a repo without it is a config error, at start and at a reload, naming what is missing. With no `[github]` nothing calls GitHub: no polling, and no wait condition, alert or repeated log line about it. A command that needs it (`yard gh-token`, and `yard deploy` when it would read yard's own repo) says GitHub is not connected. `yard doctor` and `check-perms` say `GitHub: not connected yet` as a note and not a failure.
 
