@@ -13,6 +13,7 @@ pub(crate) mod output;
 pub(crate) mod peak_mem;
 pub(crate) mod pin;
 pub(crate) mod placed;
+pub(crate) mod reach;
 pub(crate) mod reading;
 pub mod remote;
 pub(crate) mod role;
