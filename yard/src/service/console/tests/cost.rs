@@ -39,7 +39,7 @@ fn system_cost_ignores_closed_ticket_history() {
         big_steps * 5 <= steps.max(1) * 6,
         "system SQL steps: {steps}k versus {big_steps}k"
     );
-    for field in ["merging", "stuck", "waiting"] {
+    for field in ["merging", "phases", "stopped", "stuck", "waiting"] {
         assert_eq!(small[field], big[field], "system {field}");
     }
 }

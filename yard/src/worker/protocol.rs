@@ -331,6 +331,17 @@ pub enum Message {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         token: Option<String>,
     },
+    /// Trusted service: start on a provisioned target role runner, using an
+    /// administrator-installed policy identified by its SHA-256 digest.
+    RoleLaunch {
+        id: u64,
+        key: String,
+        role: String,
+        policy_digest: String,
+        order: Box<Order>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        token: Option<String>,
+    },
     /// Worker: the reply to `launch`; the job runs.
     Started {
         id: u64,
@@ -628,7 +639,8 @@ impl Message {
     /// The id of a call or of the reply to one; `None` for any other line.
     pub fn id(&self) -> Option<u64> {
         match self {
-            Message::Launch { id, .. }
+            Message::RoleLaunch { id, .. }
+            | Message::Launch { id, .. }
             | Message::Started { id, .. }
             | Message::Find { id, .. }
             | Message::Result { id, .. }
@@ -665,7 +677,8 @@ impl Message {
     /// The same call or reply under the id `to`; any other line unchanged.
     pub(crate) fn with_id(mut self, to: u64) -> Message {
         match &mut self {
-            Message::Launch { id, .. }
+            Message::RoleLaunch { id, .. }
+            | Message::Launch { id, .. }
             | Message::Started { id, .. }
             | Message::Find { id, .. }
             | Message::Result { id, .. }

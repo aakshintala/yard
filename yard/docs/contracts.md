@@ -36,6 +36,40 @@ land. No fallback host or additional account access is granted.
   are internal, never public labels. Existing local shared-account roles remain
   supported. Remote mapping, relay, moves and lifecycle routing are later work.
 
+## Provisioned target role runners
+
+Ticket t-2833 adds an opt-in `[role.target]` boundary; absent keeps the existing
+local runner and shared-account paths unchanged. Remote placement is still
+refused until the remaining role-machine tickets and chosen harness support land.
+
+- `deploy/provision-role.py` runs only as machine administrator. It creates a
+  fresh `yard-role-<name>` account and private 0700 home/job/temp/session/clone/
+  worktree directories, never adopts an existing account, copies a login or
+  installs a tool. Linux uses a distinct systemd unit; macOS installs a system
+  LaunchDaemon with a hidden account and private group, not staff/admin.
+- The root-owned mapping records role, uid/gid, home, socket and service peer uid.
+  The runner checks its own uid/home/groups and protected config, and accepts
+  only the configured service uid. Account checks try actual reads of protected
+  owner homes, store, keys, worker tokens and other-role homes with the role's
+  uid and a clean environment. Missing evidence, readable locations, sudo or
+  shared directories fail the administrator's check. This is an OS boundary;
+  unrelated world-readable files are not made secret.
+- Target startup discards the inherited environment and sets only its mapped
+  HOME/PATH before normal runtime setup. No owner home, Keychain, browser,
+  connector or SSH-agent environment is copied. An unavailable desktop or
+  Keychain login is not permission to run in the owner's account.
+- `role_launch` carries `id`, `key`, stable `role`, `policy_digest`, `order` and
+  optional activation `token`. Only activation/plain-helper keys under `t-0`
+  are accepted. Ordinary `launch`, lane/git/cache and unscoped calls are refused
+  by a target runner. This adds no worker role routing or remote CLI relay.
+- A separate root provisioner installs immutable bundles under the protected
+  policy root, in `<digest>/settings.json` and `<digest>/system.md`. Digest is
+  lowercase SHA-256 of each file's u64 big-endian byte length then bytes, settings
+  first. The runner requires root-owned, non-group/world-writable, non-symlink
+  files and ancestors and checks the bytes against the ordered digest at launch.
+  It replaces caller-supplied inline policy/paths with those protected files.
+  Policy updates add a bundle; they never overwrite one a job may still read.
+
 ## Shared values below storage
 
 `src/values/` owns shared identities, clocks (including the fake), passive
@@ -43,12 +77,16 @@ runner/git/GitHub records, port errors, reference names, role and permission
 vocabulary, job-key parsing, limits and shared protocol constants. It also
 owns event and step payloads (`event`, `step`), passive evidence notes,
 merge-review reset reasons (`merge_measure::Full`), and shared ticket records
-(`ticket`, including `EventRow` and `ReviewKind`). These
+(`ticket`, including `EventRow` and `ReviewKind`), plus pipeline schema/defaults,
+pure pipeline/form loading and validation, and round values/rules. These
 modules depend only on each other and external libraries, including in tests;
 they do not import storage, config, adapters or orchestration. Existing paths
 under `types`, `ports`, `config`, `worker`, `dispatcher` and the other former
 owners re-export the same definitions, not copies. Stored and wire shapes,
-error text, reference names and clock behaviour do not change.
+error text, reference names and clock behaviour do not change. Configured
+pipeline selection, model-family validation and store-backed checks stay
+upstairs, as does the history walk. Release-time maximum-round checks still
+read the ticket's current configured pipeline, not a captured old limit.
 
 Runner request assembly and port traits remain upstairs. Configured park hints
 stay in `ticket_state::step`, and merge measurement stays in
@@ -462,7 +500,7 @@ The CLI and HTTP routes, status codes and conflict payloads are in console-api.m
 - A merge hold that clears itself (move.md, Merge holds; t-1582, migration `202612241200_merge_hold_until`): `yard ticket hold <ticket> --merge-only --until <trigger>` keeps the trigger on the `merge_holds` row (`until_trigger`, `until_seq`, `until_post`, `until_met_at`, `until_never_at`). The dispatcher's tick judges it as a stop's `--until` and clears the hold, or posts to the setter once it can no longer fire. If the setter was removed, it marks the trigger impossible without posting, and continues with other holds. A `ci_ended` wait is in `Store::ci_waits` and a `main:` one is read with the commitments' waits.
 - A one-time timed reminder's reason (t-1581, migration `202612240000_no_event`): `yard commitment add` with `at:` or `in:` and no `--repeat` requires `--no-event <text>`, stored in `commitments.no_event`; its refusal lists the event triggers. `--no-event` is refused otherwise, with nothing stored.
 - Shared-sweep status timing (t-2204; roles.md section 3). `yard status` and `GET /api/status` give each `parks[]` entry a nullable `sweep_wait` of `{since, at}`, Unix milliseconds since the wait began and of the due boundary. An eligible stop keeps its boundary after freezing until launch; overdue times remain due, rather than moving on each read. A stop that starts immediately, lifts, closes, starts its run or exhausts its two clean runs has no sweep wait, nor does any stop with the sweep off. The text appends `waiting for sweep at <local time> (waiting <age>)` to that park's line. The app's ticket page reads the same field as `park.sweep_wait` (console-api.md).
-- The shared sweep (roles.md section 3, "The shared sweep"; t-2202, migration `202612261301_role_sweeps`; stopped tickets t-2203, migration `202612271201_stop_sweeps`). `[roles] sweep_minutes` (default 0, off; the shipped config sets 15) and `sweep_max_members` (default 10, at least 1) sit beside the roles' tables. `role_batches` and `role_batch_members` keep each part's frozen members, its boundary, member count and end, `fire_waits` the repeating event reminders' matches that wait, and `post_waits` answer-seeking role posts per recipient (t-2204, migration `202612271202_post_sweeps`), and `stop_waits` the stopped tickets that wait, one row a ticket. A part's run is a `due` activation with the subject `due:S-<part id>`; its cost is the sum of its activations' `cost_usd`. `yard activation hand-up --only <item>` hands single members to the role's `model`, and is refused outside such a run.
+- The shared sweep (roles.md section 3, "The shared sweep"; t-2202, migration `202612261301_role_sweeps`; stopped tickets t-2203, migration `202612271201_stop_sweeps`). `[roles] sweep_minutes` (default 0, off; the shipped config sets 15) and `sweep_max_members` (default 10, at least 1) sit beside the roles' tables. `role_batches` and `role_batch_members` keep each part's frozen members, its boundary, member count and end, `fire_waits` the repeating event reminders' matches that wait, and `post_waits` answer-seeking role posts per recipient (t-2204, migration `202612271202_post_sweeps`), and `stop_waits` the stopped tickets that wait, one row a ticket. `role_batch_members.pass_why` records a role-post member's pass reason for its batch's recipient without declaring the run settled (t-2990, migration `202612292012_sweep_post_pass`). A part's run is a `due` activation with the subject `due:S-<part id>`; its cost is the sum of its activations' `cost_usd`. `yard activation hand-up --only <item>` hands single members to the role's `model`, and is refused outside such a run.
 - Timed reminders (roles.md section 2a and section 3, Reminder sweeps; t-1476, migration `202612231936_reminder_sweeps`): `commitments` gains `on_time`, `waiting_since` and `clean_runs`, and `reminder_batches` and `reminder_batch_members` keep each sweep's frozen membership, less the reminders its brief has no room for, which leave it before the run starts and wait for the next sweep with the `waiting_since` their member row kept. A batch's run is a `due` activation with the subject `due:R-<batch id>`; an `--on-time` one keeps `due:<commitment id>`. `yard commitment add --on-time` is refused unless the trigger is `at:` or `in:`, with nothing stored. A batch run's tokens count in equal shares to its members. Rows that predate the migration have `on_time` 0, and one that had already fired is not run again. A timed reminder also keeps `commitments.about_ticket` (t-1477, migration `202612232235_reminder_ticket`): the adding run's ticket, or the one `yard commitment add --ticket <id>` names, which is refused on an event trigger or for an unknown ticket, with nothing stored. The brief of its sweep's or `--on-time` run gives that ticket's state, step and last event; it takes no part in firing or closing. Older rows have it NULL.
 - Count commitments (roles.md section 2a; t-2904, migration `202612291200_count_commitments`): `yard commitment add --when count:<n> --query <SELECT>` runs the SELECT once under the target role's `yard query` guard, stopped after 1 second, and stores it in the nullable columns `count_query`, `count_last`, `count_read_at`, `count_failures` and `count_armed` of `commitments`; earlier rows are unchanged. `commitment list` shows the SELECT, last number and read time, and its JSON adds `query`, `count` and `count_read_at`, absent on other commitments. `yardd` checks them at each boundary, each in a hidden `yard count-check <database> <role>` process that takes the SELECT on stdin and prints the number, or the reason on stderr with exit code 1 (roles.md section 2a).
 - A `question`'s body is a JSON object: `topic` (string), `keep_list` (bool), `title` (string), `context` (strings), `options` (objects with `key`, `label`, `recommended` (bool), `for` and `against` (strings)) and `recommendation` (string), and no other field. `yard post --kind question` refuses any other body, writing nothing. Every other kind's body is plain text.

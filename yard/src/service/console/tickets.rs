@@ -13,7 +13,7 @@ mod words;
 
 pub(crate) use detail::one;
 pub(super) use detail::threads;
-pub(crate) use list::{Filter, list, merging, waiting};
+pub(crate) use list::{Filter, list, open_figures, waiting};
 
 pub(super) use words::park_reason;
 use words::{derived, doing, park_words, position};

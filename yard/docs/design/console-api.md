@@ -722,6 +722,12 @@ Fixture: `fixtures/system*.json`: `system.json` a busy day, with a host whose ti
 | `merging.now` | integer | Tickets at the merge step | the events: in-flight tickets whose position, with no PR read, runs or waits at `merge` |
 | `merging.waiting` | integer | Tickets whose reviews all approve and that wait on CI before the merge step | the events: in-flight tickets at the CI wait whose position would be `merge` were CI green on their head |
 | `stuck` | integer | Running jobs that started longer ago than `console.stuck_minutes` in force (60 with no value) | jobs: no `state` yet, `started_at` more than `console.stuck_minutes` before now |
+| `phases[]` | array | The started, unmerged tickets of every repo that are not stopped, by phase ([Phases](#phases)): always the six, in the order `lane`, `writing`, `review`, `checks`, `github`, `merge` | open tickets' events and open `ticket_waits` rows |
+| `phases[].phase` | string | The phase | |
+| `phases[].tickets` | integer | Tickets in it now | |
+| `phases[].waiting` | integer | Those of them with an open `ticket_waits` row | |
+| `phases[].median_ms`, `phases[].longest_ms` | integer or null | How long the waiting ones have waited, from their open row's start to now: the middle one (the upper of two) and the longest; null with none waiting | |
+| `stopped` | integer | Started, unmerged tickets that are parked or stopped by the spend brake | the events: the last record |
 | `waiting[].ticket` | string | A ticket that waits on someone: parked, or open with a blocker that is not closed; or a ready ticket with no lane. A ticket parked and blocked appears once, as parked | parks, deps, the ready list |
 | `waiting[].title` | string | Its title | tickets.title |
 | `waiting[].kind` | `owner`, `role`, `blocker`, `ready` | `owner` when the park's taker is `owner`, `role` when it is a role, `blocker` for a ticket that is not parked and has an open blocker, `ready` for a ready ticket (open, no open blocker, no live claim, no hold) not parked. Ordered `owner` first, then `role`, then `blocker`, then `ready`, oldest first in each; the page counts the kinds itself | parks, deps |
@@ -2318,7 +2324,7 @@ System answers three things in order: is anything wrong, what is it doing, what 
 | The head | "System", the state in one word, and a ⋯ menu that holds "Pause Yard…", with the Pause sheet. The word and the status sentence come from the same read |
 | The head, block and tabs | Under the head, on every tab: the status block (the status sentence with Resume while paused, the vitals, and while `yardd` is not answering the "Start it on" line), then five tabs, "Overview", "Work", "Machines", "Fuel" and "Reports", drawn as the ticket page's ([The ticket page](#the-ticket-page)) and scrolling with the block as the ticket page's head does |
 | The tabs | System opens on Overview when the app starts. The open tab is kept while the app runs: through leaving System and coming back. Work, Machines and Fuel show a count beside the name, the tickets, machines and subscriptions each lists; a zero is left off. Reports shows none. A row of tabs wider than the page scrolls sideways. A link to a section opens the tab that holds it |
-| What each tab holds | Overview: Needs attention, then "At a glance" ([At a glance](#at-a-glance)), then "Version", the facts line (or "Version not known"). Work: Work, then the "Rounds and waits" fold. Machines: Machines, then the "Check times by repo" fold. Fuel: Fuel. Reports: [Reports](#reports) |
+| What each tab holds | Overview: Needs attention, then "At a glance" ([At a glance](#at-a-glance)), then "Version", the facts line (or "Version not known"). Work: Work, then "Phases" ([Phases](#phases)), then the "Rounds and waits" fold. Machines: Machines, then the "Check times by repo" fold. Fuel: Fuel. Reports: [Reports](#reports) |
 | A tab with nothing | It says so in one line: "Nothing is running.", "Nothing is parked." or "Nothing waits for a lane." in Work, "No machines." in Machines, "Not known" in Fuel |
 | The Pause sheet | Title "Pause Yard". The line "Nothing new starts; running jobs finish." One single-line field labelled "Why (optional)", 200 bytes at most; over the limit the line under it reads "At most 200 bytes" and Pause is off. Buttons "Cancel" and "Pause". The reason is optional, as `POST /api/actions/pause` and Resume's rule treat it. The console's Pause sheet and the app's are this one (D-304-1) |
 | The status sentence | One sentence led by its status mark. Running with no trouble: "Yard is running." With trouble: "Yard is running, with <n> things to watch", and with one, a colon and that one's sentence. Paused: "Yard is paused: <who> paused it <why>. Nothing new starts; running jobs finish.", with Resume beside it; with no reason, "Yard is paused: <who> paused it. Nothing new starts; running jobs finish." Stalled (`stalled` is not null), with the bad mark, in place of the running sentence: with no tick running, "Yard has stopped starting work. Its last check for work finished <time>."; with one running, "Yard's last full check for work finished <time>. The one running now is at: <step>." `yardd` not answering wins, then paused (D-2603-2) |
@@ -2352,6 +2358,20 @@ Overview's one line each for Work, Machines and Fuel, saying how each stands (D-
 | A missing reading | A connected machine missing either reading is never called fine. If the reading it has is past or near its limit, it is in trouble by that reading. Otherwise, with no trouble elsewhere, the line says "no reading from <machine>": the first by name, then ", and <n> more" for the others missing one |
 | Colour | The one the machine's block uses for that state: the bad or watch mark for a disk or memory, the bad mark and the bad ink for not connected, the faint ink for no reading |
 | Fuel | A subscription runs out when Fuel's heading counts it: "1 of 4 runs out before its reset" or "2 of 4 run out before their reset", with the watch mark and ink its rows use. One is unknown when it has no projection at reset (`at_reset` null: too few readings, or no reset), and "All" is never said over one. With none running out: "no estimate for 1 of 4" while any is unknown, else "All 4 last until they reset", or with one subscription "Lasts until it resets". With some running out, the unknown ones are not said: the tab shows them. With no subscription, "Not known" |
+
+### Phases
+
+A section of the Work tab headed "Phases", for all repos together: where tickets pile up (t-2911). One line each for "Lane or next job", "Writing and fixing", "Review", "Checks", "GitHub tests" and "Waiting to merge": the tickets in it now and "<m> waiting", followed with any waiting by ", median <time>, longest <time>". Under them "<n> stopped". A server without `phases` draws no section. It reads and shows; it limits nothing.
+
+| Item | Rule |
+|---|---|
+| Which tickets | Every open ticket the claim step has taken and that has not merged. A ticket never claimed is in no count, and neither is a closed one |
+| Stopped | One whose last record is a park or a spend stop. It is counted in `stopped` and in no phase |
+| Lane or next job | Its open wait's reason keeps its next job from starting: `lane_cap`, `outranked`, `repo_lanes`, `open_prs`, `job_cap`, `memory`, `disk`, `cpu`, `host`, `no_tools`, `paused`, `sweep`, `spend`, `backoff`, `no_model` or `dispatch_stopped` (worker.md 6b) |
+| Waiting on CI | A ticket whose open wait is `ci` or `ci_queued` is in GitHub tests, whatever its derived step: the events alone do not show that CI is still running |
+| The other five | Any other ticket is where its step is, derived as the ticket list derives it, with no PR read. Writing and fixing: questions, diagnose, plan, plan verify, build, fix, merge main. Review: review, verify. Checks: check, command, so the build-slot queue of a check is here, and that of a build or fix under writing. GitHub tests: push, open PR, wait CI, rerun CI. Waiting to merge: merge, after merge. Where a pipeline runs checks beside reviews, the ticket is at the first of them with no result |
+| Waiting | The ticket has an open `ticket_waits` row. A ticket with a model job running has none |
+| The read | The same one pass over the open tickets' histories as `merging`, and the open waits read once for the host counts: no closed ticket's history, and nothing read twice for this |
 
 ### Rounds and waits
 
