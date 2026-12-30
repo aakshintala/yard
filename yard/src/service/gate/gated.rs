@@ -574,7 +574,10 @@ impl JobRunner for Gated<'_> {
             };
         }
         let begun = Instant::now();
-        let Some(state) = self.jobs.wait_for(job, timeout)? else {
+        // A worker's runner answers a wait with the error of a result it
+        // could not read.
+        let waited = self.store.heed_remover(self.jobs.wait_for(job, timeout))?;
+        let Some(state) = waited else {
             return Ok(None);
         };
         if self.renew_token(job, state)? {
