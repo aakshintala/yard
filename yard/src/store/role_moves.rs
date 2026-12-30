@@ -228,6 +228,14 @@ impl Store {
                 // its own meaning.
                 self.conn.execute(
                     &format!(
+                        "INSERT OR IGNORE INTO role_move_stops (activation)
+                         SELECT id FROM activations
+                         WHERE {OF_THREAD} AND state = 'running' AND stop_requested_at IS NULL"
+                    ),
+                    params![ask.role, asked.root()?],
+                )?;
+                self.conn.execute(
+                    &format!(
                         "UPDATE activations SET stop_requested_at = ?3, again = 1
                          WHERE {OF_THREAD} AND state = 'running' AND stop_requested_at IS NULL"
                     ),
@@ -358,6 +366,48 @@ impl Store {
              WHERE subject_kind IS NOT NULL AND trigger = ?1 AND state = 'open'",
             params![super::fact_triggers::job_ended(job), self.now().0, YARDD],
         )?;
+        Ok(())
+    }
+
+    /// Whether only a move asked running activation `id` to stop.
+    pub(crate) fn stopped_by_move(&self, id: i64) -> Result<bool, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM role_move_stops WHERE activation = ?1)",
+            [id],
+            |found| found.get(0),
+        )?)
+    }
+
+    /// Whether helper `id` is a slot or edit one, which a move leaves alone.
+    pub(crate) fn helper_placed(&self, id: JobId) -> Result<bool, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT slot_repo IS NOT NULL OR edit IS NOT NULL FROM jobs WHERE id = ?1",
+            [id.0],
+            |found| found.get(0),
+        )?)
+    }
+
+    /// Unbind helper `key`'s token from its activation, so that it stays
+    /// good when a move ends that activation.
+    pub(super) fn detach_helper_tokens(&self, key: &str) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE tokens SET activation_id = NULL WHERE identity = ?1",
+            [format!("helper:{key}")],
+        )?;
+        Ok(())
+    }
+
+    /// [`Store::detach_helper_tokens`] for each placed helper of `activation`,
+    /// when a move is what stops it.
+    pub(super) fn keep_placed_helpers(&self, activation: i64) -> Result<(), StoreError> {
+        if !self.stopped_by_move(activation)? {
+            return Ok(());
+        }
+        for helper in self.helpers(activation, true)? {
+            if self.helper_placed(helper.id)? {
+                self.detach_helper_tokens(&helper.key)?;
+            }
+        }
         Ok(())
     }
 
@@ -519,8 +569,9 @@ impl Store {
             let there = self
                 .slot_helper(helper.id)?
                 .is_none_or(|slot| slot.host == asked.from_host);
-            if there {
-                self.revoke_helper_tokens(&helper.key)?;
+            match there {
+                true => self.revoke_helper_tokens(&helper.key)?,
+                false => self.detach_helper_tokens(&helper.key)?,
             }
         }
         self.place_moved(asked, MoveState::Abandoned)?;

@@ -323,14 +323,15 @@ impl Store {
     }
 
     /// The running jobs no running activation stands behind, oldest first:
-    /// those callers ran outside any activation, and kept helpers whose
-    /// activation has ended. The tick records each as it ends.
+    /// those callers ran outside any activation, and kept, slot and edit
+    /// helpers whose activation has ended. The tick records each as it ends.
     pub(crate) fn running_caller_helpers(&self) -> Result<Vec<Helper>, StoreError> {
         let mut statement = self.conn.prepare(&format!(
             "SELECT {COLUMNS} FROM jobs LEFT JOIN activations ON activations.id = jobs.parent
              WHERE jobs.kind = ?1 AND jobs.state IS NULL
                AND ((jobs.parent IS NULL AND jobs.caller IS NOT NULL)
-                    OR (jobs.keep = 1 AND activations.state <> 'running'))
+                    OR ((jobs.keep = 1 OR jobs.slot_repo IS NOT NULL OR jobs.edit IS NOT NULL)
+                        AND activations.state <> 'running'))
              ORDER BY jobs.id"
         ))?;
         let rows = statement.query_map(params![text(&JobKind::Helper)?], helper_from)?;

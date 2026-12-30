@@ -416,7 +416,10 @@ impl Store {
         self.conn.execute(
             "UPDATE commitments SET state = ?2, closed_at = ?3, closed_by = ?4,
                  closed_text = 'its activation was stopped'
-             WHERE subject_kind IS NOT NULL AND activation = ?1 AND state = ?5",
+             WHERE subject_kind IS NOT NULL AND activation = ?1 AND state = ?5
+               AND NOT (EXISTS (SELECT 1 FROM role_move_stops WHERE activation = ?1)
+                        AND trigger IN (SELECT 'job:' || id || ':ended' FROM jobs
+                                        WHERE slot_repo IS NOT NULL OR edit IS NOT NULL))",
             params![
                 activation,
                 text_of(CommitmentState::Dropped)?,

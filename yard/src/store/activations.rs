@@ -876,6 +876,10 @@ impl Store {
         let mut count = 0;
         for row in rows.into_iter().filter(|row| row.role == role) {
             self.conn.execute(
+                "DELETE FROM role_move_stops WHERE activation = ?1",
+                [row.id],
+            )?;
+            self.conn.execute(
                 "UPDATE activations SET again = CASE WHEN stop_requested_at IS NULL THEN 0 ELSE again END,
                      stop_requested_at = COALESCE(stop_requested_at, ?2) WHERE id = ?1",
                 params![row.id, self.now().0],
@@ -898,6 +902,9 @@ impl Store {
     pub(crate) fn stop_activation(&self, id: i64) -> Result<Activation, StoreError> {
         let tx = self.transaction()?;
         let row = self.activation(id)?;
+        // A person's stop is an ordinary one, also after a move asked.
+        self.conn
+            .execute("DELETE FROM role_move_stops WHERE activation = ?1", [id])?;
         self.conn.execute(
             "DELETE FROM activation_role_restarts WHERE activation = ?1",
             [id],

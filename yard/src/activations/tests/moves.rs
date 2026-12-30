@@ -3,6 +3,8 @@
 //! its service ran on under another name.
 
 use super::*;
+use crate::activations::moves::drive;
+use crate::ports::job_runner::{JobRunner, fake::FakeJobRunner};
 use crate::store::{MoveAnswer, MoveAsk, Subject};
 use crate::values::authority::Actor;
 
@@ -125,14 +127,74 @@ fn a_kept_helper_holds_the_move_until_its_stop_is_confirmed() {
     h.jobs.fail_next_stop();
     h.tick();
     assert_eq!(h.store.pending_role_moves().unwrap().len(), 1);
+    // The stop is accepted and the helper still runs.
     h.tick();
     assert!(h.jobs.stopped().contains(&kept.key));
+    assert_eq!(h.store.pending_role_moves().unwrap().len(), 1);
+    assert_eq!(h.store.helper(kept.id).unwrap().state, None);
+    h.jobs.hold_job(kept.handle.as_ref().unwrap(), false);
+    h.jobs.hold(false);
+    h.tick();
+    h.tick();
     assert!(h.store.pending_role_moves().unwrap().is_empty());
+}
+
+#[test]
+fn a_move_waits_for_a_plain_helper_to_end_and_leaves_a_slot_helper_running() {
+    let (h, root, id) = placed();
+    let h = Harness {
+        store: h.store.with_activation(id, ROLE),
+        ..h
+    };
+    let plain = run_helper(
+        &h.store, &h.config, &h.jobs, "model-a", "Test it.", None, false,
+    )
+    .unwrap();
+    let ready = |_: TicketId| -> Result<(std::path::PathBuf, Box<dyn JobRunner>), String> {
+        Ok(("/tmp/checkout".into(), Box::new(FakeJobRunner::new())))
+    };
+    let place = SlotPlace {
+        outputs: None,
+        repo: "example/widgets".to_string(),
+        host: "box".to_string(),
+        ready: &ready,
+    };
+    let slot = run_slot_helper(&h.store, &h.config, &place, "model-a", "Walk.", false).unwrap();
+
+    let h = on_new_box(h);
+    moved(&h, root, false);
+    h.tick();
+    assert_eq!(h.row(id).state, ActivationState::Running);
+    assert_eq!(h.store.helper(plain.id).unwrap().state, None);
+    assert_eq!(h.store.pending_role_moves().unwrap().len(), 1);
+
+    h.jobs.hold_job(slot.handle.as_ref().unwrap(), true);
+    h.jobs.hold(false);
+    h.tick();
+    assert!(h.store.pending_role_moves().unwrap().is_empty());
+    assert_eq!(h.row(id).state, ActivationState::Ended);
+    assert_eq!(h.store.helper(slot.id).unwrap().state, None);
+    assert!(!h.jobs.stopped().contains(&slot.key));
+    let token = &h.store.tokens_of(&format!("helper:{}", slot.key)).unwrap()[0];
+    assert!(h.store.usable_token_identity(token.id).unwrap().is_some());
+
+    // Its end is still recorded, with its session long over.
+    h.jobs.hold_job(slot.handle.as_ref().unwrap(), false);
+    h.tick();
+    assert!(h.store.helper(slot.id).unwrap().state.is_some());
 }
 
 #[test]
 fn a_lost_machine_is_fenced_at_once_and_its_late_result_is_history() {
     let (h, root, id) = placed();
+    let h = Harness {
+        store: h.store.with_activation(id, ROLE),
+        ..h
+    };
+    let helper = run_helper(
+        &h.store, &h.config, &h.jobs, "model-a", "Test it.", None, false,
+    )
+    .unwrap();
     let h = on_new_box(h);
     h.jobs.fail_next_stop();
     let said = moved(&h, root, true);
@@ -145,11 +207,16 @@ fn a_lost_machine_is_fenced_at_once_and_its_late_result_is_history() {
     // The lost machine does not answer, and the thread goes on without it.
     let [next] = h.tick().try_into().unwrap();
     assert_eq!(h.store.activation_placement(next).unwrap().host, HERE);
-    assert_eq!(h.store.lost_jobs().unwrap().len(), 1);
+    assert_eq!(h.store.lost_jobs().unwrap().len(), 2);
 
-    // It answers again: its job is stopped and its end changes nothing here.
+    // It answers again and accepts the stops, but the jobs still run.
     assert_eq!(h.tick(), Vec::<i64>::new());
     assert!(h.jobs.stopped().contains(&h.row(id).job_key()));
+    assert!(h.jobs.stopped().contains(&helper.key));
+    assert_eq!(h.store.lost_jobs().unwrap().len(), 2);
+    // Once ended, their end changes nothing here.
+    h.jobs.hold(false);
+    drive(&h.store, &h.jobs).unwrap();
     assert!(h.store.lost_jobs().unwrap().is_empty());
     assert_eq!(h.row(id).end_reason, Some(EndReason::Stopped));
     assert_eq!(h.row(next).state, ActivationState::Running);

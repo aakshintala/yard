@@ -18,6 +18,11 @@ CREATE TABLE role_moves (
 ) STRICT;
 CREATE UNIQUE INDEX role_moves_pending ON role_moves (role, subject)
     WHERE state = 'pending';
+-- Running activations a move asked to stop. Such a stop leaves slot and edit
+-- helpers alone; a later stop or restart by a person removes the row.
+CREATE TABLE role_move_stops (
+    activation INTEGER PRIMARY KEY REFERENCES activations (id) ON DELETE CASCADE
+) STRICT;
 -- Jobs written off with a lost machine: each is stopped, and what it
 -- reported kept as history, once its runner answers again.
 CREATE TABLE role_lost_jobs (

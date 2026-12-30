@@ -56,8 +56,12 @@ store checks the actor again. Any host but `[service] host` is refused:
   one pending per role and thread. Asking again answers where it is, and may
   name another target. A pending move holds the thread's queued rows. The tick
   stops the running activation with its helpers, then the thread's kept plain
-  helpers, and changes the placement only when every stop is confirmed; an
-  unconfirmed stop is tried again each tick. The runner's reason goes to
+  helpers, and changes the placement only when every stop is confirmed (an
+  accepted stop of a job that still runs is not); an unconfirmed stop is tried
+  again each tick. `role_move_stops` marks the activations only a move asked to
+  stop: ending one leaves its slot and edit helpers, their tokens and their
+  commitments, and the tick records their end. A person's later stop or restart
+  removes the mark. The runner's reason goes to
   yardd's log and `last_error`, never to a command or the console.
 - A finished move raises the generation, resets the conversation, re-places
   queued rows and writes an event on the thread. Slot and edit helpers stay
@@ -65,7 +69,8 @@ store checks the actor again. Any host but `[service] host` is refused:
 - An abandoned machine's activations and plain helpers end in the store at
   once, their tokens and the relay grants of the old generation are refused,
   and the thread's event warns that the old code might still run.
-  `role_lost_jobs` keeps their job keys: each tick tries to stop them, and a
+  `role_lost_jobs` keeps their job keys: each tick tries to stop them until
+  each is confirmed ended, and a
   late result adds log and usage to the ended row and nothing else.
 - `yard activation resume --host <host>` clears one host's startup hold.
   `activation start` prints the saved host, `activation stop` the route's.

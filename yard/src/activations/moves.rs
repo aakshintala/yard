@@ -5,6 +5,8 @@
 //! Edit for: what stops before a thread's placement changes. What a move
 //! records is in `store/role_moves.rs`.
 
+use std::time::Duration;
+
 use crate::ports::job_runner::JobRunner;
 use crate::store::{Activation, RoleMove, Store, StoreError};
 
@@ -23,15 +25,24 @@ pub(super) fn drive(store: &Store, jobs: &dyn JobRunner) -> Result<(), StoreErro
         if jobs.stop(&lost.key).is_err() {
             continue;
         }
-        let ended = match lost.activation {
-            Some(_) => match jobs.find(&lost.key) {
-                Ok(Some(handle)) => match super::read(jobs, &handle) {
-                    Ok((ended, _)) => Some(ended),
-                    Err(_) => continue,
-                },
-                Ok(None) => None,
-                Err(_) => continue,
-            },
+        // A stop that was accepted is not an end: ask again until it is one.
+        let handle = match jobs.find(&lost.key) {
+            Ok(handle) => handle,
+            Err(_) => continue,
+        };
+        let ended = match handle {
+            Some(handle) => {
+                if !matches!(jobs.wait_for(&handle, Duration::ZERO), Ok(Some(_))) {
+                    continue;
+                }
+                match lost.activation {
+                    Some(_) => match super::read(jobs, &handle) {
+                        Ok((ended, _)) => Some(ended),
+                        Err(_) => continue,
+                    },
+                    None => None,
+                }
+            }
             None => None,
         };
         store.reconcile_lost_job(&lost, ended.as_ref())?;
@@ -42,8 +53,9 @@ pub(super) fn drive(store: &Store, jobs: &dyn JobRunner) -> Result<(), StoreErro
 fn finish(store: &Store, jobs: &dyn JobRunner, asked: &RoleMove) -> Result<(), String> {
     let words = |error: StoreError| error.to_string();
     for helper in store.kept_helpers_of_move(asked).map_err(words)? {
-        super::helpers::stop_helper(store, jobs, &helper, "its thread moves to another machine")?;
         store.drop_moved_helper(helper.id).map_err(words)?;
+        let why = "its thread moves to another machine";
+        super::helpers::stop_helper_confirmed(store, jobs, &helper, why)?;
     }
     store.finish_role_move(asked.id).map_err(words)?;
     Ok(())
