@@ -97,8 +97,23 @@ keeps late results as history. In-memory store, engine, permission and console
 tests cover these. contracts.md, "Placement commands and moves", has the rules
 as built. While remote placement is disabled the only target is the service's
 own machine, so a move brings back a thread placed when the service ran under
-another host name. Not built: the placement and actual-machine fields of the
-console reads and the app's views (ticket 6, slices 2 and 3).
+another host name.
+
+Ticket t-3059 (ticket 6, slice 2) adds the role/thread, activation and session
+read projections and human/JSON command reads, including `yard role list/show`
+and `yard job list`. Selected placements remain separate from started immutable
+routes, pending/uncertain delivery and stop-pending states are explicit, helpers
+retain their own routes, and System/status show per-host members and holds.
+Activity post rows and Needs you/thread activity summaries carry per-role
+machine/delivery/blocking state; failed-twice alerts name the execution host.
+A recorded login/tool hold takes precedence over a generic remote-machine wait.
+Session machine metadata stays redacted for author-side job readers.
+Doctor accepts role/host selectors and reports unknown readiness rather than
+assuming a connected machine passed its account checks. Historical heartbeat
+information remains null when unavailable. Contracts, "Role machine reads",
+and console-api.md own the fields. In-memory store/API/command tests cover
+intended versus actual routes, pending delivery and independent host holds.
+Not built: the app's views (ticket 6, slice 3). Remote placement stays disabled.
 
 ## 1. Placement
 
@@ -318,6 +333,15 @@ These are required surfaces, not a second set of placement rules. Read APIs
 return role default, saved override, effective host/account label, generation,
 actual job host, last seen, delivery state and blocking reason separately; an
 intended destination is never presented as where a process is running.
+
+Role-wide `placements` includes only threads with a queued/running activation
+or a pending move. Look these up from current work using its indexes, not by
+scanning historical placements. An idle thread retains its saved override in
+`thread_machines`. Host members use the running and per-role queued indexes;
+status reads members once per host. Human role, session and status commands
+print words, not machine JSON: sessions name selected host, actual host and
+state (no machine words for a job reader); status names each role, activation
+and state, and each helper job and state, omitting empty member lists.
 
 | Surface | Required information/control |
 |---|---|

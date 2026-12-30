@@ -231,6 +231,7 @@ mod tests {
                     key: "test-failure".to_string(),
                     card: super::super::cards::failed_twice_card(
                         "flywheel",
+                        "control-host",
                         vec![],
                         "failed",
                         Some("surveyor"),
