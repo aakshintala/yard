@@ -148,6 +148,20 @@ impl Store {
     fn hand_up(&self, id: i64, why: &str, corrected: bool) -> Result<(), StoreError> {
         let tx = self.transaction()?;
         let why = self.check_hand_up(id, why)?;
+        self.record_hand_up(id, &why, corrected)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Records a hand-up by run `id` whose `why` [`Store::check_hand_up`]
+    /// has checked: the line, and the run's move. Opens no transaction of
+    /// its own, so a caller's transaction holds it.
+    pub(in crate::store) fn record_hand_up(
+        &self,
+        id: i64,
+        why: &str,
+        corrected: bool,
+    ) -> Result<(), StoreError> {
         self.conn.execute(
             "UPDATE activations SET hand_up = ?2 WHERE id = ?1",
             params![id, why],
@@ -158,9 +172,7 @@ impl Store {
             true => "corrected",
             false => "asked",
         };
-        self.record_run_move(id, sign)?;
-        tx.commit()?;
-        Ok(())
+        self.record_run_move(id, sign)
     }
 
     /// The reason of a hand-up by run `id`, refused from one that may make

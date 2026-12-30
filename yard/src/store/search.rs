@@ -97,6 +97,7 @@ const QUERY_ALIASES: &[(&str, &str, &str)] = &[
     ("tickets", "issue", "github_issue"),
     ("decisions", "ticket", "ticket_id"),
     ("decisions", "body", "text"),
+    ("decisions", "created_at", "at"),
     ("findings", "text", "body"),
     ("findings", "status", "state"),
     ("reviews", "ticket", "ticket_id"),
@@ -1111,6 +1112,30 @@ mod tests {
                     .is_ok()
             );
             assert!(refusal(&store, "SELECT text FROM posts, tokens").contains("no such column"));
+        }
+    }
+
+    #[test]
+    fn a_decision_reads_its_time_as_created_at() {
+        let (store, _files) = on_disk("decision-created-at");
+        ticket_with_two_decisions(&store);
+        let mut store = store;
+        for caller in ["flywheel", "owner"] {
+            store = store.with_caller(caller);
+            let by_at = store
+                .query("SELECT at FROM decisions WHERE at >= 0 ORDER BY at")
+                .unwrap();
+            let by_created = store
+                .query("SELECT created_at FROM decisions WHERE created_at >= 0 ORDER BY created_at")
+                .unwrap();
+            // The role sees its own plain decision and not the owner's
+            // recorder-only one, whose time is withheld (`at` is NULL there).
+            let shown = match caller {
+                "owner" => 2,
+                _ => 1,
+            };
+            assert_eq!(by_created.rows.len(), shown, "{caller}");
+            assert_eq!(by_created.rows, by_at.rows, "{caller}");
         }
     }
 
