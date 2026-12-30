@@ -28,6 +28,7 @@ pub mod hosts;
 mod job_log;
 mod lines;
 mod live_lanes;
+mod outside;
 pub mod owner;
 pub(crate) mod pass;
 pub mod quick_check;

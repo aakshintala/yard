@@ -190,6 +190,27 @@ yardd will not start when a key a `key_credential` names is missing, unreadable 
 
 yardd can also run before the Apps exist. With no repo, leave the `[github]` tables out of `yard.toml` and the folder empty: yardd starts, calls nothing on GitHub, and `yard doctor` and `yard check-perms` say `GitHub: not connected yet`. When the Apps are made, store both keys, add `[github]` and the repos, and restart yardd; `yard config reload` refuses a file that adds or removes the `[github]` table.
 
+### Optional outside GitHub posting key
+
+To allow yard to publish an outside issue or comment after the owner's explicit **Post it** approval, make a personal access token under the intended posting account's GitHub Settings, Developer settings, Personal access tokens. Give it permission to create issues and issue comments on the intended outside repositories (a classic token's `public_repo` scope works for public repositories). Prefer a short expiry and the smallest repository selection GitHub permits; GitHub's organization policy may still refuse the token. This is not either App's private key. Only the owner makes and installs it.
+
+Store it without putting its value in a shell command or shell history: save it in a private file, then install that file:
+
+```sh
+sudo install -o root -g root -m 0400 <private-token-file> /etc/yard/credentials/outside.token
+```
+
+Add to `yard.toml`:
+
+```toml
+[github.outside]
+key_credential = "outside.token"
+```
+
+Install the updated `yardd.service` (it has `LoadCredential=outside.token:...` and the `not-connected` default), run `sudo systemctl daemon-reload`, and restart `yardd`. `yard doctor` reports whether yardd loaded this optional key, never its value. Missing, unreadable or rejected keys leave manual posting available and do not stop yardd. `--login` on the ask must match the token's account. The only writes yard makes with it are create issue and create issue comment; uncertain outcomes are not retried. Neither `gh-token` nor a worker receives this token.
+
+To disconnect, remove `/etc/yard/credentials/outside.token`, restart yardd, and revoke the token on GitHub; remove `[github.outside]` if no longer wanted. A sent or uncertain draft is never retried when a key is installed or replaced: ask again only after checking GitHub. Delete the original private token file once installed.
+
 ## 6. Clone, push credential and git identity
 
 yardd fetches, commits and pushes in one clone per repo at `<clones>/owner/name`, with `git` from the system `PATH`. Git never prompts (`GIT_TERMINAL_PROMPT=0`), so a missing credential fails at once.
