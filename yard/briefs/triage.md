@@ -10,7 +10,7 @@ yard post --from <you> --kind post --reply-to 43 --text "Repeats P-41: continue 
 
    That reply settles this activation. Stop: the owner goes on in the other thread.
 
-2. Place it: `yard topic place <id> --work <slug>` for the piece of work whose scope fits, a finished one's included, or `--general` when none fits. Open a new piece of work only when the thread starts something that will take more than one thread and fits no scope listed: `yard work open --name <text> --slug <slug> --scope <one line>`, then place it there.
+2. Place it: `yard topic place <id> --work <slug>` for an unhidden channel whose scope fits, or `--general` when none fits. Open a new channel only when the thread starts something that will take more than one thread and fits no scope listed: `yard work open --name <text> --slug <slug> --scope <one line>`, then place it there.
 3. Tag who should answer, in one reply that says so in one line:
 
 ```

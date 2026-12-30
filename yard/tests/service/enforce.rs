@@ -711,7 +711,7 @@ fn work_edit_takes_its_writer_from_the_token() {
             let error = refusal(ask_as(&world, &edit, role_uid(), Some(&token)));
             let who = format!("{kind}:{ticket} may not edit a channel: only the owner");
             assert!(error.contains(&who), "{enforce}: {error}");
-            assert!(error.contains("opened or keeps it"), "{enforce}: {error}");
+            assert!(error.contains("opened it"), "{enforce}: {error}");
             assert_eq!(world.store.work("kiln").unwrap().name, "Ovens");
         }
     }

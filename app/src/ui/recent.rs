@@ -306,6 +306,36 @@ pub(super) fn written(st: &mut State, origin: &str, id: u64, change: Option<(u64
     }
 }
 
+/// A taken "Mark all read" up to `post`: All's rows it covered are read in every copy. A thread
+/// that needs the owner is not touched, and a marked row stays unless `unmarked` names it.
+pub(super) fn all_read(st: &mut State, origin: &str, post: u64, unmarked: &[u64]) {
+    let kept = st.last.recent(origin);
+    let mut pages: Vec<&recent::Recent> = kept.iter().collect();
+    let mut needs = Vec::new();
+    for (_, screen) in &st.screens {
+        if let Screen::Recent(r) = screen
+            && r.origin == origin
+        {
+            pages.extend([&r.page, &r.pending].into_iter().flatten());
+            needs.extend(r.needs_threads.iter().map(|u| u.id));
+        }
+    }
+    let rows = || pages.iter().flat_map(|page| &page.topics);
+    needs.extend(
+        rows()
+            .filter(|row| row.owes.iter().any(|o| o == "owner"))
+            .map(|row| row.thread.id),
+    );
+    let covered: std::collections::BTreeSet<u64> = rows()
+        .filter(|row| row.unread && row.thread.last_id.is_some_and(|last| last <= post))
+        .map(|row| row.thread.id)
+        .filter(|id| !needs.contains(id))
+        .collect();
+    for id in covered {
+        written(st, origin, id, Some((post, unmarked.contains(&id))));
+    }
+}
+
 fn refresh_unread_rows(r: &mut Recent, page: &recent::Recent, generation: u64) {
     // Recent's page and Home's unread list are separate reads. Only remove an existing row
     // when this page is at least as new as that row; do not introduce or reorder rows here.

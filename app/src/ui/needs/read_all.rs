@@ -91,6 +91,8 @@ fn settled(st: &mut State, through: Through, answer: Result<(), WriteError>) {
         Ok(()) => {
             // A read that landed while the write was out may hold a later post.
             let later = |u: &Unread| u.last_id.is_some_and(|id| id > through.post);
+            // The marked threads the write clears: listed by a read no newer than the mark sent.
+            let mut unmarked = Vec::new();
             for (_, s) in &mut st.screens {
                 let held = match s {
                     Screen::Home(Home {
@@ -100,10 +102,15 @@ fn settled(st: &mut State, through: Through, answer: Result<(), WriteError>) {
                     _ => None,
                 };
                 if let Some(rows) = held {
+                    let taken = rows.iter().filter(|u| !later(u) && u.mark <= through.mark);
+                    unmarked.extend(taken.map(|u| u.id));
                     rows.retain(later);
                 }
             }
             super::super::recent::sync_inbox(st);
+            if let Some(origin) = st.kept() {
+                super::super::recent::all_read(st, &origin, through.post, &unmarked);
+            }
             home::refresh(st);
         }
         Err(e) => st.dismissals.read_all_line = Some(e.line()),

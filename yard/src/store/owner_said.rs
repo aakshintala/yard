@@ -1550,7 +1550,7 @@ mod tests {
             .repos
             .get_mut("example/widgets")
             .unwrap()
-            .environment_hints = vec![crate::config::EnvironmentHint {
+            .environment_hints = vec![crate::values::environment_hint::EnvironmentHint {
             pattern: "retracted".to_string(),
             hint: "ask the owner what changed".to_string(),
         }];

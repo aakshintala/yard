@@ -159,6 +159,36 @@ fn a_thread_that_got_a_later_post_while_the_write_was_out_stays() {
 }
 
 #[test]
+fn a_taken_write_draws_alls_covered_rows_as_read_before_recent_reads_again() {
+    let fake = Arc::new(Fake::console());
+    fake.answer_writes(200, TAKEN);
+    let mut page: Value =
+        serde_json::from_str(crate::fixtures::recent::serve("/api/recent").unwrap()).unwrap();
+    // 13 and the marked 50, which the Inbox's read lists, are covered; 11 has a later post, and
+    // 12's mark is not one that read saw.
+    page["topics"][0]["id"] = 50.into();
+    for (row, marked) in [(0, true), (1, false), (2, true), (3, false)] {
+        page["topics"][row]["unread"] = true.into();
+        page["topics"][row]["marked"] = marked.into();
+    }
+    page["topics"][3]["last_id"] = 90.into();
+    fake.serve("/api/recent", page.to_string());
+    let mut rt = inbox(&fake, PHONE);
+    click(&mut rt, "recent-filter-all");
+    until(&mut rt, home_settled);
+    rt.frame(1.0 / 60.0);
+    let dots =
+        |rt: &Runtime<State>| [50, 13, 12, 11].map(|id| has(rt, &format!("recent-unread-{id}")));
+    assert_eq!(dots(&rt), [true; 4], "{:?}", texts(&rt));
+    fake.hold_reads("/api/recent");
+    click(&mut rt, BUTTON);
+    until(&mut rt, |st| !st.dismissals.reading_all);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(dots(&rt), [false, false, true, true], "{:?}", texts(&rt));
+    fake.release_reads();
+}
+
+#[test]
 fn a_failed_write_keeps_the_rows_and_says_why_until_the_next_press() {
     let fake = Arc::new(Fake::console());
     fake.answer_writes(500, r#"{"ok":false,"error":"the store is busy"}"#);
