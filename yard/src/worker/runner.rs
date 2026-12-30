@@ -716,29 +716,64 @@ impl Runner {
         // Otherwise a head already pushed is fetched by its sha, and the
         // review fails when the remote has none; a head not pushed fails
         // below, whatever the remote still holds by its sha (D-859-9).
-        let saved = match review.wip_ref.as_deref() {
-            Some(wip)
-                if wip.starts_with("refs/yard/wip/")
-                    && !wip.contains("..")
-                    && !wip.contains(':')
-                    && git(
-                        &dir,
-                        &[
-                            "fetch",
-                            "--quiet",
-                            "--no-tags",
-                            &url,
-                            &format!("+{wip}:refs/yard/review/head"),
-                            &base_ref,
-                        ],
-                        &env,
-                    )
-                    .is_ok() =>
-            {
-                git_out(&dir, &["rev-parse", "refs/yard/review/head"])
-                    .is_ok_and(|tip| tip.trim() == commit.as_str())
+        let saved = if let Some(bundle) = &review.bundle {
+            // The base must be present before a thin bundle can be read.
+            git(
+                &dir,
+                &["fetch", "--quiet", "--no-tags", &url, &base_ref],
+                &env,
+            )?;
+            let bytes = STANDARD
+                .decode(bundle)
+                .map_err(|error| failed(format!("review bundle: {error}")))?;
+            let path = dir.join(".git/yard-review.bundle");
+            fs::write(&path, bytes).map_err(|error| io(&path, error))?;
+            let source = format!(
+                "+refs/yard/bundle/{}:refs/yard/review/head",
+                order.key_ticket()
+            );
+            let path_text = path
+                .to_str()
+                .ok_or_else(|| failed("review bundle path is not UTF-8".to_string()))?;
+            let fetched = git(
+                &dir,
+                &["fetch", "--quiet", "--no-tags", path_text, &source],
+                &[],
+            );
+            let _ = fs::remove_file(&path);
+            fetched?;
+            let tip = git_out(&dir, &["rev-parse", "refs/yard/review/head"])?;
+            if tip.trim() != commit.as_str() {
+                return Err(failed(format!(
+                    "review bundle does not hold ordered head {commit}"
+                )));
             }
-            _ => false,
+            true
+        } else {
+            match review.wip_ref.as_deref() {
+                Some(wip)
+                    if wip.starts_with("refs/yard/wip/")
+                        && !wip.contains("..")
+                        && !wip.contains(':')
+                        && git(
+                            &dir,
+                            &[
+                                "fetch",
+                                "--quiet",
+                                "--no-tags",
+                                &url,
+                                &format!("+{wip}:refs/yard/review/head"),
+                                &base_ref,
+                            ],
+                            &env,
+                        )
+                        .is_ok() =>
+                {
+                    git_out(&dir, &["rev-parse", "refs/yard/review/head"])
+                        .is_ok_and(|tip| tip.trim() == commit.as_str())
+                }
+                _ => false,
+            }
         };
         // A head no push has carried to its branch is only on its wip ref:
         // when the ref did not give it, the sha is not fetched in its place.
