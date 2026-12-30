@@ -97,7 +97,7 @@ fn cli_frames_cross_only_the_installed_account_relay() {
 fn cli_relay_waits_for_a_request_on_an_inherited_nonblocking_stream() {
     let (ours, mut theirs) = UnixStream::pair().unwrap();
     theirs
-        .set_read_timeout(Some(Duration::from_secs(2)))
+        .set_read_timeout(Some(crate::testing::wait::bound()))
         .unwrap();
     let peer = Arc::new(Peer {
         fd: ours.as_raw_fd(),
@@ -118,18 +118,24 @@ fn cli_relay_waits_for_a_request_on_an_inherited_nonblocking_stream() {
     };
     let (mut caller, accepted) = UnixStream::pair().unwrap();
     accepted.set_nonblocking(true).unwrap();
+    // A clone shares the accepted socket's file status flags.
+    let observed = accepted.try_clone().unwrap();
     caller
-        .set_read_timeout(Some(Duration::from_secs(2)))
+        .set_read_timeout(Some(crate::testing::wait::bound()))
         .unwrap();
     let serving = peer.clone();
-    let (started, ready) = mpsc::channel();
-    let handler = std::thread::spawn(move || {
-        started.send(()).unwrap();
-        serve_cli(&serving, accepted, route);
+    let handler = std::thread::spawn(move || serve_cli(&serving, accepted, route));
+    let is_blocking = || {
+        // SAFETY: observed owns a valid socket descriptor for this entire wait.
+        let flags = unsafe { libc::fcntl(observed.as_raw_fd(), libc::F_GETFL) };
+        assert_ne!(flags, -1, "cannot read socket flags");
+        flags & libc::O_NONBLOCK == 0
+    };
+    crate::testing::wait::wait_until("the relay to enable blocking or close", || {
+        is_blocking() || handler.is_finished()
     });
-    ready.recv().unwrap();
-    // Send only after the handler has had time to encounter an empty socket.
-    std::thread::sleep(Duration::from_millis(100));
+    assert!(is_blocking(), "the relay closed without enabling blocking");
+    drop(observed);
     caller.write_all(b"request\n").unwrap();
     let Message::RoleCommand { id, command } =
         read(&mut BufReader::new(&mut theirs)).unwrap().unwrap()
