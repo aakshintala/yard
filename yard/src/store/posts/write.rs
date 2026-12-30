@@ -265,6 +265,7 @@ impl Store {
         seen: Option<i64>,
         files: &[i64],
     ) -> Result<Post, StoreError> {
+        self.check_outside(new)?;
         let fyi = self.check_fyi(new, tags, fyi)?;
         check_sender(&new.sender)?;
         // Leading blank lines carry nothing: dropped, so the first
@@ -649,6 +650,7 @@ impl Store {
         // (D-891-1, 2).
         self.record_recipients(&post)?;
         self.fire_on_post(&post)?;
+        self.outside_handoff(&post)?;
         if let Some(tx) = tx {
             tx.commit()?;
         }
@@ -706,6 +708,9 @@ impl Store {
             (false, PostKind::Question) => root.clone(),
             (false, _) => return Err(StoreError::NotAQuestion(id)),
         };
+        if super::super::outside::outside_question(&question.body) && !self.topic(root.id)?.open {
+            return Err(StoreError::Settled(root.id));
+        }
         if inner {
             let answered: bool = self.conn.query_row(
                 "SELECT EXISTS (SELECT 1 FROM posts WHERE kind = 'answer' AND reply_to = ?1)",
