@@ -250,6 +250,11 @@ impl Conductor<'_> {
         host_check: Option<&str>,
     ) -> Result<Option<Box<Running>>, Halt> {
         let now = member.is_some() || (step == Step::Merge && spec.kind == JobKind::Check);
+        if let Some(others) = self.others
+            && others.yields(spec.ticket)?
+        {
+            return Err(Halt::Wait(step, Wait::Moving));
+        }
         let turn = self.continue_slot_wait(step, spec, now)?;
         let kind = spec.kind;
         let node = member.filter(|_| matches!(kind, JobKind::Review | JobKind::Behaviour));
@@ -328,11 +333,21 @@ impl Conductor<'_> {
                 // read, and no other starts, a retry included.
                 let blockable = step != Step::AfterMerge;
                 let held = self.held(spec.ticket);
-                let reserved = match read {
-                    Some(read) => self
-                        .store
-                        .reserve_review_job(held, run, kind, node, read, blockable),
-                    None => self.store.reserve_job(held, run, kind, blockable).map(Some),
+                // Asked again here, with no note made until the job is
+                // reserved: one made since the ask above would be missed.
+                let reserved = {
+                    let _noting = self.others.and_then(|others| others.hold_notes());
+                    if let Some(others) = self.others
+                        && others.yields(spec.ticket)?
+                    {
+                        return Err(Halt::Wait(step, Wait::Moving));
+                    }
+                    match read {
+                        Some(read) => self
+                            .store
+                            .reserve_review_job(held, run, kind, node, read, blockable),
+                        None => self.store.reserve_job(held, run, kind, blockable).map(Some),
+                    }
                 };
                 let reserved = match reserved {
                     Err(StoreError::Blocked { by, .. }) => {
