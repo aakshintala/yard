@@ -113,13 +113,13 @@ fn settings(size: (f32, f32)) -> Pane {
     }
 }
 
-/// Inbox: on the Mac the main pane, opened from Home's Inbox row.
-fn inbox(size: (f32, f32)) -> Pane {
+/// Recent on Needs you: on the Mac the main pane.
+fn recent(size: (f32, f32)) -> Pane {
     let mut rt = home_ready(size);
     crate::ui_tests::inbox(&mut rt);
     frames(&mut rt, 30);
     Pane {
-        name: "inbox",
+        name: "recent",
         rt,
         card: "main-card",
         rule: "main-rule",
@@ -134,7 +134,7 @@ fn panes(size: (f32, f32)) -> Vec<Pane> {
         tickets(size),
         system(size),
         settings(size),
-        inbox(size),
+        recent(size),
     ]
 }
 
@@ -804,19 +804,19 @@ fn ink(px: &(u32, Vec<u8>, f32), r: [f32; 4], bg: Rgb) -> i32 {
     best
 }
 
-/// t-1035: Inbox's title and its quiet line are painted, not just present, in light and dark,
-/// on the card's own background, while the Inbox is the main pane and while Home's read is out.
+/// t-1035: Recent's title and its pills are painted, not just present, in light and dark,
+/// on the card's own background, while Recent is the main pane.
 #[test]
-fn inbox_header_text_is_inked_in_light_and_dark() {
+fn recent_header_text_is_inked_in_light_and_dark() {
     for dark in [false, true] {
-        let mut pane = inbox(WIDE);
+        let mut pane = recent(WIDE);
         pane.rt.set_system_dark(dark);
         frames(&mut pane.rt, 3);
         let card = info(&pane.rt, pane.card);
         let px = pixels(&mut pane.rt);
         // The card's background, from a point of its header clear of any text.
         let bg = at(&px, card.rect[0] + card.rect[2] / 2.0, card.rect[1] + 4.0);
-        for key in ["inbox-title", "inbox-counts"] {
+        for key in ["recent-title", "recent-filter-all"] {
             let r = info(&pane.rt, key).rect;
             assert!(ink(&px, r, bg) > 120, "{key} is painted (dark {dark})");
         }

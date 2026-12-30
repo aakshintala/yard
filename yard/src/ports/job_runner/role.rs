@@ -116,12 +116,66 @@ pub(crate) struct RoleJobRunner<'a> {
     workers: Option<&'a Workers>,
 }
 
-impl RoleJobRunner<'_> {
+impl RoleAccount {
+    /// The socket recorded for a job, independent of current configuration.
+    pub(crate) fn marked_socket(dir: &Path) -> Result<PathBuf, PortError> {
+        read_mark(&dir.join(MARK))?
+            .map(|mark| mark.to.socket)
+            .ok_or_else(|| failed("the job has no runner mark".to_string()))
+    }
+
+    /// Read one batch through the job's immutable runner mark.
+    pub(crate) fn marked_events(
+        dir: &Path,
+        key: &str,
+        from: u64,
+    ) -> Result<(crate::worker::protocol::EventLines, bool), (bool, String)> {
+        let job_error = |error: PortError| (false, error.to_string());
+        check_key(key).map_err(job_error)?;
+        let mark = read_mark(&dir.join(MARK))
+            .map_err(job_error)?
+            .ok_or_else(|| job_error(failed("the job has no runner mark".to_string())))?;
+        if mark.remote.is_some() {
+            return Err(job_error(failed(
+                "remote runner session logs require a worker route".to_string(),
+            )));
+        }
+        let runner = mark.to;
+        let value = |call| match runner
+            .ask_classified(call)
+            .map_err(|(unreachable, error)| (unreachable, error.to_string()))?
+        {
+            Message::Reply { ok, .. } => Ok(ok),
+            other => Err(job_error(failed(format!("unexpected reply: {other:?}")))),
+        };
+        // Observe the end before reading EOF. Otherwise a job could append
+        // its last lines and end between the read and the end check, and we
+        // would certify a log that is missing those lines.
+        let ended = if dir.join("exit").is_file() {
+            true
+        } else {
+            let end: Option<Ended> = serde_json::from_value(value(Message::Result {
+                id: 0,
+                key: key.to_string(),
+            })?)
+            .map_err(|error| job_error(failed(format!("runner result: {error}"))))?;
+            end.is_some()
+        };
+        let lines = serde_json::from_value(value(Message::Events {
+            id: 0,
+            key: key.to_string(),
+            from,
+            max: crate::worker::LOG_BATCH,
+        })?)
+        .map_err(|error| job_error(failed(format!("runner events: {error}"))))?;
+        Ok((lines, ended))
+    }
+
     fn name(&self) -> String {
         format!(
             "the runner of account {} at {}",
-            self.to.account,
-            self.to.socket.display()
+            self.account,
+            self.socket.display()
         )
     }
 
@@ -132,11 +186,10 @@ impl RoleJobRunner<'_> {
     /// A connection to the runner, once its process is seen to be the
     /// account's.
     fn connect(&self) -> Result<UnixStream, PortError> {
-        let Some((uid, _)) = crate::accounts::user(&self.to.account) else {
+        let Some((uid, _)) = crate::accounts::user(&self.account) else {
             return Err(self.unreachable("this host has no such user"));
         };
-        let stream =
-            UnixStream::connect(&self.to.socket).map_err(|error| self.unreachable(error))?;
+        let stream = UnixStream::connect(&self.socket).map_err(|error| self.unreachable(error))?;
         match peer_ids(stream.as_raw_fd()) {
             Some((peer, _)) if peer == uid => Ok(stream),
             _ => Err(self.unreachable("another user listens on the socket")),
@@ -145,6 +198,81 @@ impl RoleJobRunner<'_> {
 
     /// The reply to `call`, on a connection of its own. The runner is the
     /// role's, so its answer is bounded in time and length.
+    fn ask(&self, call: Message) -> Result<Message, PortError> {
+        self.ask_classified(call).map_err(|(_, error)| error)
+    }
+
+    // Only connection and wire failures make other jobs on this socket wait.
+    fn ask_classified(&self, call: Message) -> Result<Message, (bool, PortError)> {
+        let mut stream = self.connect().map_err(|error| (true, error))?;
+        let deadline = Instant::now() + ANSWER;
+        let id = 1;
+        let io = |error: std::io::Error| {
+            (
+                true,
+                match error.kind() {
+                    ErrorKind::WouldBlock | ErrorKind::TimedOut => {
+                        self.unreachable(format!("no answer within {} s", ANSWER.as_secs()))
+                    }
+                    _ => self.unreachable(error),
+                },
+            )
+        };
+        stream.set_write_timeout(Some(ANSWER)).map_err(io)?;
+        stream
+            .write_all(call.with_id(id).line().as_bytes())
+            .map_err(io)?;
+        let mut held = Vec::new();
+        let mut chunk = vec![0; 1 << 16];
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(io(ErrorKind::TimedOut.into()));
+            }
+            stream.set_read_timeout(Some(left)).map_err(io)?;
+            let read = match stream.read(&mut chunk) {
+                Ok(0) => {
+                    return Err((
+                        true,
+                        self.unreachable("it closed the connection unanswered"),
+                    ));
+                }
+                Ok(read) => read,
+                Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+                Err(error) => return Err(io(error)),
+            };
+            let mut searched = held.len();
+            held.extend_from_slice(&chunk[..read]);
+            while let Some(at) = held[searched..].iter().position(|byte| *byte == b'\n') {
+                let line: Vec<u8> = held.drain(..=searched + at).collect();
+                searched = 0;
+                // What the runner sends unasked is some other job's.
+                match serde_json::from_slice::<Message>(&line) {
+                    Ok(Message::Error { id: got, error }) if got == id => {
+                        return Err((false, error.into_port(PORT)));
+                    }
+                    Ok(message) if message.id() == Some(id) => return Ok(message),
+                    Ok(_) => {}
+                    Err(error) => {
+                        return Err((
+                            true,
+                            self.unreachable(format!("it answered no message: {error}")),
+                        ));
+                    }
+                }
+            }
+            if held.len() > LINE_MAX {
+                return Err((true, self.unreachable("its answer is too long")));
+            }
+        }
+    }
+}
+
+impl RoleJobRunner<'_> {
+    fn name(&self) -> String {
+        self.to.name()
+    }
+
     fn ask(&self, call: Message) -> Result<Message, PortError> {
         if let Some(remote) = &self.remote {
             crate::worker::protocol::lifecycle::role_call(&remote.route, &call).map_err(failed)?;
@@ -160,54 +288,7 @@ impl RoleJobRunner<'_> {
                 call: Box::new(call.with_id(id)),
             });
         }
-        let mut stream = self.connect()?;
-        let deadline = Instant::now() + ANSWER;
-        let id = 1;
-        let io = |error: std::io::Error| match error.kind() {
-            ErrorKind::WouldBlock | ErrorKind::TimedOut => {
-                self.unreachable(format!("no answer within {} s", ANSWER.as_secs()))
-            }
-            _ => self.unreachable(error),
-        };
-        stream.set_write_timeout(Some(ANSWER)).map_err(io)?;
-        stream
-            .write_all(call.with_id(id).line().as_bytes())
-            .map_err(io)?;
-        let mut held = Vec::new();
-        let mut chunk = vec![0; 1 << 16];
-        loop {
-            let left = deadline.saturating_duration_since(Instant::now());
-            if left.is_zero() {
-                return Err(io(ErrorKind::TimedOut.into()));
-            }
-            stream.set_read_timeout(Some(left)).map_err(io)?;
-            let read = match stream.read(&mut chunk) {
-                Ok(0) => return Err(self.unreachable("it closed the connection unanswered")),
-                Ok(read) => read,
-                Err(error) if error.kind() == ErrorKind::Interrupted => continue,
-                Err(error) => return Err(io(error)),
-            };
-            let mut searched = held.len();
-            held.extend_from_slice(&chunk[..read]);
-            while let Some(at) = held[searched..].iter().position(|byte| *byte == b'\n') {
-                let line: Vec<u8> = held.drain(..=searched + at).collect();
-                searched = 0;
-                // What the runner sends unasked is some other job's.
-                match serde_json::from_slice::<Message>(&line) {
-                    Ok(Message::Error { id: got, error }) if got == id => {
-                        return Err(error.into_port(PORT));
-                    }
-                    Ok(message) if message.id() == Some(id) => return Ok(message),
-                    Ok(_) => {}
-                    Err(error) => {
-                        return Err(self.unreachable(format!("it answered no message: {error}")));
-                    }
-                }
-            }
-            if held.len() > LINE_MAX {
-                return Err(self.unreachable("its answer is too long"));
-            }
-        }
+        self.to.ask(call)
     }
 
     /// The value a plain reply to `call` carries.
@@ -536,7 +617,7 @@ impl JobRunner for RoleJobRunner<'_> {
         }
         let socket = self.to.socket.with_extension("send").join(&job.0);
         if !socket.exists() {
-            self.connect()?;
+            self.to.connect()?;
         }
         builtin::post(&socket, text)
             .and_then(builtin::Posted::answer)

@@ -175,7 +175,7 @@ impl Alerts {
             "ci-queued" => &self.ci_queued,
             "host" => &self.host,
             "fit" => self.fit.as_ref().unwrap_or(&self.host),
-            "yardd" => self.yardd.as_ref().unwrap_or(&self.host),
+            "yardd" | "session-log" => self.yardd.as_ref().unwrap_or(&self.host),
             "ci" => return Some(of_repo(&self.ci, || repo_role(RepoOf::Repo(rest)))),
             "main" => return Some(of_repo(&self.main, || repo_role(RepoOf::Repo(rest)))),
             "release" => return Some(of_repo(&self.release, || repo_role(RepoOf::Repo(rest)))),

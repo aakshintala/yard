@@ -1,6 +1,6 @@
 //! Operating settings as `yard set` stores them (`docs/design/settings.md`):
 //! one row per key, and the store-wide `setting.changed` and
-//! `setting.ignored` events. What a value may be is `crate::settings`'s;
+//! `setting.ignored` events. What a value may be is the caller's;
 //! the store keeps the rows, the rule that admin's value is admin's, and
 //! the events, each written in the transaction that changes the row.
 //!

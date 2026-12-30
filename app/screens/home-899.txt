@@ -33,14 +33,14 @@ home-system "" 0 620 899 36 bg=#e0e0e0 ink=#202020 label="System"
 - "System" 16 628 867 20 bg=#e0e0e0 ink=#202020
 home-new "" 831 674 52 52 bg=#e0e0e0 ink=#202020 label="New thread"
 home-bar "" 0 734 899 66 bg=#e0e0e0 ink=#806000
-bar-home "" 16 742 173 44 bg=#e0e0e0 ink=#2080e0 label="Home"
-- "Home" 87 769 31 12 bg=#e0e0e0 ink=#2080e0
-bar-inbox "" 189 742 173 44 bg=#e0e0e0 ink=#806000 label="Inbox, 4 need you"
-- "4" 291 743 7 12 bg=#e0e0e0 ink=#806000
-- "Inbox" 262 769 29 12 bg=#e0e0e0 ink=#606060
-bar-recent "" 363 742 173 44 bg=#e0e0e0 ink=#606060 label="Recent"
-- "Recent" 431 769 36 12 bg=#e0e0e0 ink=#606060
-bar-tickets "" 536 742 173 44 bg=#e0e0e0 ink=#606060 label="Tickets"
-- "Tickets" 604 769 38 12 bg=#e0e0e0 ink=#606060
-bar-search "" 710 742 173 44 bg=#e0e0e0 ink=#606060 label="Search"
-- "Search" 778 769 37 12 bg=#e0e0e0 ink=#606060
+bar-home "" 16 742 217 44 bg=#e0e0e0 ink=#2080e0 label="Home"
+- "Home" 109 769 31 12 bg=#e0e0e0 ink=#2080e0
+bar-recent "" 233 742 217 44 bg=#e0e0e0 ink=#806000 label="Recent, 4 need you"
+bar-recent-icon "" 330 747 22 22 bg=#e0e0e0 ink=#606060
+bar-recent-count "" 352 741 16 16 bg=#e0e0e0 ink=#806000
+- "4" 357 743 7 12 bg=#e0e0e0 ink=#806000
+- "Recent" 323 769 36 12 bg=#e0e0e0 ink=#606060
+bar-tickets "" 450 742 217 44 bg=#e0e0e0 ink=#606060 label="Tickets"
+- "Tickets" 539 769 38 12 bg=#e0e0e0 ink=#606060
+bar-search "" 666 742 217 44 bg=#e0e0e0 ink=#606060 label="Search"
+- "Search" 756 769 37 12 bg=#e0e0e0 ink=#606060
