@@ -32,7 +32,7 @@ class ProvisionTests(unittest.TestCase):
                             gid=self.account.pw_gid, home=str(self.home),
                             protected=[str(self.home)])
 
-    def check(self, platform, groups=None, probe_result=0):
+    def check(self, platform, groups=None, probe_result=0, sudo=None):
         actual_lstat = Path.lstat
         def role_stat(path):
             info = actual_lstat(path)
@@ -41,14 +41,18 @@ class ProvisionTests(unittest.TestCase):
             if args[0] == "getent":
                 return "yard-role-alpha:!:1:0:99999:7:::\n"
             return args[-1] + (": *\n" if args[-1] == "Password" else ": 1\n")
+        def child_result(args, **kwargs):
+            if args[0] == "sudo":
+                return SimpleNamespace(returncode=sudo[0], stdout=sudo[1], stderr=sudo[2])
+            return SimpleNamespace(returncode=probe_result)
         with mock.patch.object(p.sys, "platform", platform), \
              mock.patch.object(p.pwd, "getpwnam", return_value=self.account), \
              mock.patch.object(p.grp, "getgrgid", return_value=SimpleNamespace(gr_name=self.account.pw_name)), \
              mock.patch.object(p.os, "getgrouplist", return_value=groups or [self.account.pw_gid]), \
              mock.patch.object(Path, "lstat", role_stat), \
              mock.patch.object(p, "run", side_effect=output), \
-             mock.patch.object(p.shutil, "which", return_value=None), \
-             mock.patch.object(p.subprocess, "run", return_value=SimpleNamespace(returncode=probe_result)) as child:
+             mock.patch.object(p.shutil, "which", return_value="sudo" if sudo is not None else None), \
+             mock.patch.object(p.subprocess, "run", side_effect=child_result) as child:
             result = p.check_account(self.mapping)
             # The actual read helper starts in an isolated interpreter with
             # only the role's HOME/PATH, not the administrator's login/agent.
@@ -62,6 +66,19 @@ class ProvisionTests(unittest.TestCase):
         for platform in ("linux", "darwin"):
             with self.subTest(platform=platform):
                 self.assertEqual(self.check(platform), self.account)
+
+    def test_linux_and_mac_refuse_sudo_permissions_and_unverified_denial(self):
+        for platform in ("linux", "darwin"):
+            for result in ((0, b"User may run (ALL) ALL", b""),
+                           (1, b"", b"sudo: policy plugin failed"),
+                           (2, b"", b""), (-1, b"", b"")):
+                with self.subTest(platform=platform, result=result):
+                    with self.assertRaisesRegex(ValueError, "sudo permissions or sudo denial"):
+                        self.check(platform, sudo=result)
+            for denial in (b"User is not allowed to run sudo on this machine.",
+                           b"User may not run sudo on this machine."):
+                with self.subTest(platform=platform, denial=denial):
+                    self.assertEqual(self.check(platform, sudo=(1, b"", denial)), self.account)
 
     def test_linux_and_mac_refuse_inherited_groups_or_readable_owner_files(self):
         for platform in ("linux", "darwin"):
