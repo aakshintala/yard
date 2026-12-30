@@ -429,6 +429,9 @@ pub struct Store {
     /// dispatcher last said: an alert to a role it cannot start is not
     /// reachable through an activation ([`Store::set_runner_up`]).
     runner_up: std::cell::Cell<bool>,
+    /// Set on a read-only open of a store with no `ticket_stops` table:
+    /// a stop is then read from the ticket's events.
+    stops_unkept: bool,
     /// Whether the post being written keeps configured host names: set
     /// around an alert whose subject is the hosts.
     keep_hosts: std::cell::Cell<bool>,
@@ -746,6 +749,7 @@ impl Store {
             ending: Default::default(),
             seen_running: Default::default(),
             runner_up: std::cell::Cell::new(true),
+            stops_unkept: false,
             keep_hosts: std::cell::Cell::new(false),
             masks: Default::default(),
             no_standing: std::cell::Cell::new(false),

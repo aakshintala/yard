@@ -601,3 +601,37 @@ fn a_cut_off_copy_is_refused_and_leaves_no_scratch() {
     assert!(why.contains("unpacking it"), "{why}");
     assert!(entries(&scratch).is_empty(), "{:?}", entries(&scratch));
 }
+
+/// A copy made before the migration that keeps open stops has no
+/// `ticket_stops` table, and is read as it stands: the stop comes from the
+/// ticket's events.
+#[test]
+fn ticket_show_reads_a_parked_ticket_in_a_copy_without_kept_stops() {
+    let live = live("old-stops");
+    let store = Store::open(&live.dir.join("live.db"), Arc::new(SystemClock)).unwrap();
+    let parked = json!({"step": "check", "reason": "ci_failed", "seen": "red", "logs": []});
+    store.append_event(live.ticket, "parked", &parked).unwrap();
+    drop(store);
+    let copy = live.copy("yard-1000.db");
+    let ticket = live.ticket.to_string();
+    let show = || {
+        over(
+            &copy,
+            Some(&live.flywheel),
+            &live.scratch(),
+            &["ticket", "show", &ticket],
+        )
+        .unwrap()
+    };
+    let kept = show();
+    rusqlite::Connection::open(&copy)
+        .unwrap()
+        .execute_batch(
+            "DROP TRIGGER ticket_stop_opened; DROP TRIGGER ticket_stop_released;
+             DROP TABLE ticket_stops;",
+        )
+        .unwrap();
+    let before = std::fs::read(&copy).unwrap();
+    assert_eq!(show(), kept);
+    assert_eq!(std::fs::read(&copy).unwrap(), before);
+}

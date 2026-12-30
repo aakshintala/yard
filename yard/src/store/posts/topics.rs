@@ -669,6 +669,15 @@ impl Store {
     /// by what they show, not by how many topics have closed (t-1189).
     /// Oldest first.
     pub(crate) fn live_topics(&self) -> Result<Vec<Topic>, StoreError> {
+        self.live_topics_for(None)
+    }
+
+    /// Direct only needs live topics recorded for that role.
+    pub(crate) fn live_direct_topics(&self, role: &str) -> Result<Vec<Topic>, StoreError> {
+        self.live_topics_for(Some(role))
+    }
+
+    fn live_topics_for(&self, role: Option<&str>) -> Result<Vec<Topic>, StoreError> {
         let snapshot = match self.conn.is_autocommit() {
             true => Some(rusqlite::Transaction::new_unchecked(
                 &self.conn,
@@ -683,9 +692,10 @@ impl Store {
             .prepare(&format!(
                 "SELECT {COLUMNS} FROM live_roots l CROSS JOIN posts r ON r.id = l.root
                  WHERE r.topic IS NULL AND {listable}
+                   AND (?2 IS NULL OR EXISTS (SELECT 1 FROM topic_last t WHERE t.root = r.id AND t.direct_role = ?2))
                  ORDER BY r.id"
             ))?
-            .query_map([OWNER], row_post)?
+            .query_map(params![OWNER, role], row_post)?
             .collect::<Result<_, _>>()?;
         let topics = roots
             .into_iter()
