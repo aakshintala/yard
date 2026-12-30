@@ -1,4 +1,6 @@
 use super::*;
+use crate::ports::github::redact::RedactorConfig;
+
 use crate::config::Config;
 use crate::ports::github::live::TokenCache;
 use serde_json::Value;

@@ -15,7 +15,9 @@ fn is_zero(value: &u64) -> bool {
 }
 
 mod calls;
+mod relay;
 pub use calls::{CacheCall, CallError, GitCall, JobGitCall, TestCall};
+pub use relay::{RelayCommand, RelayRoute};
 
 pub use crate::values::constants::VERSION;
 
@@ -223,6 +225,12 @@ pub struct Scope {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Message {
+    /// Trusted service installs a job-specific CLI relay on a configured role runner.
+    OpenRoleRelay { id: u64, route: Box<RelayRoute> },
+    /// Runner/worker: an existing CLI frame, attested by the account runner.
+    RoleCommand { id: u64, command: Box<RelayCommand> },
+    /// Service/worker: the existing CLI response frame.
+    RoleCommandReply { id: u64, response: String },
     /// Worker: the first line on every connection.
     Register {
         host: String,
@@ -639,7 +647,10 @@ impl Message {
     /// The id of a call or of the reply to one; `None` for any other line.
     pub fn id(&self) -> Option<u64> {
         match self {
-            Message::RoleLaunch { id, .. }
+            Message::OpenRoleRelay { id, .. }
+            | Message::RoleCommand { id, .. }
+            | Message::RoleCommandReply { id, .. }
+            | Message::RoleLaunch { id, .. }
             | Message::Launch { id, .. }
             | Message::Started { id, .. }
             | Message::Find { id, .. }
@@ -677,7 +688,10 @@ impl Message {
     /// The same call or reply under the id `to`; any other line unchanged.
     pub(crate) fn with_id(mut self, to: u64) -> Message {
         match &mut self {
-            Message::RoleLaunch { id, .. }
+            Message::OpenRoleRelay { id, .. }
+            | Message::RoleCommand { id, .. }
+            | Message::RoleCommandReply { id, .. }
+            | Message::RoleLaunch { id, .. }
             | Message::Launch { id, .. }
             | Message::Started { id, .. }
             | Message::Find { id, .. }

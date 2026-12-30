@@ -15,6 +15,8 @@ use super::{Store, StoreError};
 use crate::config::BARE_TOKEN_ROLES;
 use crate::types::{TicketId, Timestamp};
 
+mod relay;
+
 /// A token's row, without its hash.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Token {
