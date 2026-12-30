@@ -5,7 +5,7 @@
 use rusqlite::params;
 
 use super::{Cause, Store, StoreError};
-use crate::types::{TicketId, Timestamp};
+use crate::values::ids::{TicketId, Timestamp};
 
 /// Fix rounds over a window. A fix round is a `fix.done`, as the position
 /// fold counts them.

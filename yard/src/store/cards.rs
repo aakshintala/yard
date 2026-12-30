@@ -17,7 +17,7 @@ use super::posts::{
 };
 use super::role_names::is_marked;
 use super::{Labels, Store, StoreError};
-use crate::types::{TicketId, Timestamp};
+use crate::values::ids::{TicketId, Timestamp};
 
 /// The most bytes a post's text and detail hold together: what a post sent
 /// through the console may hold.

@@ -1464,15 +1464,8 @@ impl Repo {
     }
 }
 
-/// The hints whose `pattern` is a case-sensitive substring of a park's text,
-/// in config order.
-pub(crate) fn environment_hints<'a>(hints: &'a [EnvironmentHint], text: &str) -> Vec<&'a str> {
-    hints
-        .iter()
-        .filter(|hint| text.contains(&hint.pattern))
-        .map(|hint| hint.hint.as_str())
-        .collect()
-}
+#[allow(unused_imports)] // Keep the former pure hint-selection path.
+pub(crate) use crate::values::environment_hint::environment_hints;
 
 /// Whether any of `paths` is under one of `deep_paths`. A prefix matches
 /// whole path components: `yard/src/store` covers `yard/src/store/mod.rs`,

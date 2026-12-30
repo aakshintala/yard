@@ -208,6 +208,28 @@ relative imports, depend only on values and external libraries. File-space,
 transcript and open-count edges remain for the last piece-4 slice; cross-layer
 test references remain for piece 5.
 
+The final effect/compatibility slice (t-3047) puts free-space observation,
+process uid, the unchanged token hash and transcript file observation in
+`local_effects`, below both storage and application adapters. Passive transcript
+accounting, allocator samples, rental limits/failures, relay routes and model-name
+parsing live in values. Store imports all shared records, event vocabulary and
+limits directly from their lower owners; the old paths re-export the same items,
+including `sends::REPICKED` (U+001F). Pure park-hint matching and assembly take
+explicit lower EnvironmentHint inputs in values; config keeps parsing and input
+assembly, with its former matching path retained. Authorization, SQL freshness
+checks and disk-floor refusals stay in store. The thread-local connection counter
+belongs to store; dispatcher diagnostics read it, and tests can explicitly add
+an observation. There is no production instrumentation callback upward.
+Branch-head observation still precedes the transaction; the held-head/history
+recheck remains inside it, with no network work in the transaction. Existing
+file-floor, session, report, workflow-release and caller tests remain unchanged.
+The repeated scans on fetched main `7111ddef5` find 238 named upward references
+and 1,529 all-`crate::` lines. Before formatting this slice finds 159 and 1,532:
+all remaining upward paths are in test code, listed below. Production imports
+only store, values, local_effects and external libraries. Grouped imports,
+relative imports, and production code following test-module declarations were
+also inspected; no blanket Store trait or higher-layer callback was added.
+
 No store crate split has yet been built or measured. [compile-memory.md](compile-memory.md)
 retains the supplied Linux baseline and explicitly marks the unbuilt comparison. This design
 supersedes only the single-store preparation step of that study, not the
@@ -290,7 +312,7 @@ Prove this leaf has no reverse imports before packaging it.
 | `placed`, `stopped`, `saved_given_up` (also `forgotten`, `unrooted_move`, `waited_since`, `HOST_LOST`) | `parks/moves.rs`, `factory.rs`: shared ordered readers in `values::admission_history` (t-3045), preserving ordering, release and saved-work boundaries. Dispatcher retains compatibility exports. |
 | `takes_lane` | `factory.rs`: `store::admission` supplies persisted facts to the shared pure `values::admission` classification (t-3045). Dispatcher re-exports the reader; scheduling stays upstairs. Query order and short circuits are unchanged. |
 | `park_here`, `park_stopped` | tests in `split.rs`, `park_until/`, `tokens.rs`, `commitments/tests/repeating.rs`, `merge_holds.rs`: keep orchestration scenarios in yard; use store's actual transactional park API for genuinely store-local fixtures. Never replace an asserted orchestration path with a fabricated event. |
-| `counts::store_opened` | `mod.rs::connect`: place the test instrumentation with store's open counter and make yard's history/open-count tests consume explicit test support. Do not add a production callback to dispatcher for a counter. |
+| `counts::store_opened` | Done in t-3047: store owns the thread-local connection counter; dispatcher reads it for its unchanged diagnostic totals. Explicit test support simulates observations. Store's per-path opening test counter stays beside it; no production callback upward. |
 
 ### Ports
 
@@ -337,16 +359,87 @@ same source tree and must be assigned before claiming independence.
 | `brief::{cut, plain, when, repo_entry, heading, met_line}`, `cli::word` | Shared pure text/time and enum formatting now live in `values::text` (t-3046); record renderers live in `store::render`. Old paths re-export the same definitions; store imports lower owners. Existing output and budget tests stay. |
 | `service::console::{intro, section, doing_of, step_of}`, `ticket_body::opening_fault` | `split.rs`, `status_notes/failures.rs`: shared `values::{markdown,ticket_body,position_labels}` definitions (t-3046), with old-path re-exports. Console request handling stays upstairs. |
 | `service::gate::takes_a_slot` (also `takes_a_job`) | `factory.rs`: shared runner classification below both, with compatible service function exports (t-3045), not service access from SQL. |
-| `service::actor::{hash, own_uid}` | `posts/rows.rs`, `workflow_edits.rs`, `testing.rs`, park tests: lower token hashing and process identity primitives, retaining authorization checks in store and using the same token hash algorithm. No new cryptographic design. |
-| `worker::{key_kind, key_ticket}`, `worker::protocol::VERSION` | `session_log.rs`, `session_read.rs`, `review_trust.rs`, `waits.rs` and tests: lower job-key parsing and protocol version values with unchanged formats; worker re-exports them. |
-| `session_age::{TranscriptSize, transcript_bytes}` and `TranscriptSize::of_run` | `sessions.rs`, `lane_sessions.rs`, `activations/end.rs`: lower transcript data/accounting; keep filesystem observation explicitly separate from the passive record. |
-| `session_log::{KEEP_AFTER_CLOSE_DAYS, GITHUB_TOKEN}` | store `session_log.rs` and redactor's closure: lower retention/token-pattern constants with the shared policy/parser, not the session-log orchestration. |
-| `memory::{PASS_HISTORY_LIMIT_BYTES, NOW_LIMIT_MB}`, `cpu_time::CPU_LIMIT_PERCENT`, `status_note::PACK_MAX_BYTES` | `events.rs`, `yardd_samples.rs`, `status_notes.rs`/pack tests: lower shared limits, no copies that drift. `backup_copy.rs`'s memory reference is documentation. |
-| `gauges::{free_bytes, LANES_DISK_MIN_FREE_GB}` | `files.rs` and files tests: lower filesystem-space primitive/default, not gauges' collection loop; store keeps its disk-floor refusal. |
+| `service::actor::{hash, own_uid}` | Done in t-3047: `local_effects` owns the unchanged token hash and process uid; actor re-exports them. Authorization stays in store. |
+| `worker::{key_kind, key_ticket}`, `worker::protocol::VERSION` | Done: production store imports job-key parsing and protocol values directly from values, with unchanged formats and worker re-exports. Remaining test compatibility paths are listed below. |
+| `session_age::{TranscriptSize, transcript_bytes}` and `TranscriptSize::of_run` | Done in t-3047: passive accounting lives in `values::transcript`; file observation lives separately in `local_effects`. Session-age paths re-export the same implementations. |
+| `session_log::{KEEP_AFTER_CLOSE_DAYS, GITHUB_TOKEN}` | Done: production store uses values constants and secret-removal patterns, not session-log orchestration. Old paths re-export the same definitions. |
+| `memory::{PASS_HISTORY_LIMIT_BYTES, NOW_LIMIT_MB}`, `cpu_time::CPU_LIMIT_PERCENT`, `status_note::PACK_MAX_BYTES` | Done: production store uses shared values limits directly, without copies. Former owners retain exports; the backup comment points to the lower peak limit. |
+| `gauges::{free_bytes, LANES_DISK_MIN_FREE_GB}` | Done in t-3047: filesystem observation lives in `local_effects`, default in values; gauges re-exports them. Store keeps its disk-floor refusal; tests retain their existing compatibility-path references. |
 | `settings::in_force` | `mod.rs::routed`: assembly resolves effective config from store settings; do not hide config inside a callback to settings. Done in t-3034 (`settings/opening.rs`). |
 | `improve::input_text`, `push::notice_for`, `service::{State, Shared}`, `service::hosts::{forgotten_on, moved_from}`, `service::reload` and its `tests::{live, write}`, `service::console::topics`, `sends::queue_ticket_sends`, `cli::{JobStop, UntilArg, stop_jobs, CliError, Command, ActivationCommand, execute_store}` | tests in `parks/`, `search.rs`, `pause.rs`, `work/`, `activation_host.rs`, `board_memory_tests.rs`, `park_until/`: relocate cross-layer scenarios to yard, preserving assertions, fixtures and read-count instrumentation. Keep separate store invariant tests in the extracted crate. |
 | `testing::{TempDir, temp_path, command, opt_in}` | store tests and `standing.rs`'s relative import: dev-only support independent of yard, or local helpers; never a dev-dependency on the assembled library. |
-| `activations`, `improve`, `push::{PushKey, binding}`, `service::console::shelf`, `settings`, `session_age` documentation links | Retarget links to the owning docs or application APIs. SQL comments mentioning push binding are not Rust dependencies. |
+| `activations`, `improve`, `push::{PushKey, binding}`, `service::console::shelf`, `settings`, `session_age` documentation links | Done: retargeted links to owning docs or lower definitions. SQL comments mentioning push binding are not Rust dependencies. |
+| `memory::Allocator`, rental `Limits`/`Failure`, worker `RelayRoute`, runner `model_id`, `sends::REPICKED` | Done in t-3047: passive records and pure parsing/constants live in values; old paths re-export the same definitions. Store imports their lower owners. |
+
+### Remaining test-only references after t-3047
+
+Paths here are relative to `yard/src/store/`. These references are deliberately
+retained for piece 5, with their assertions and fixtures intact; files without a
+`tests` suffix use the paths only inside test modules or test-only support.
+The two scans above reproduce exact lines. Also scan `crate::` for the owners
+outside the named inventory pattern. Compatibility references are not production
+dependencies, but must be redirected or moved before crate extraction.
+
+- `cli`: `park_until/tests.rs`.
+- `conductor`: `decisions.rs`, `finding_causes.rs`, `handoffs.rs`, `lessons.rs`,
+  `merge_holds.rs`, `park_until/tests.rs`, `parks/tests.rs`, `reviews.rs`,
+  `split.rs`, `status_notes/{pack_tests,tests}.rs`, `tokens.rs`,
+  `workflow_question.rs`.
+- `config`: `session_log_complete.rs`.
+- `dispatcher`: `commitments/tests/repeating.rs`, `merge_holds.rs`,
+  `park_until/tests.rs`, `parks/tests.rs`, `split.rs`, `tokens.rs`.
+- `gauges`: `files/tests.rs`; `memory`: `events.rs`;
+  `session_age`: `role_placements/tests.rs`; `worker`: `waits/tests.rs`.
+- `improve`: `parks/tests.rs`; `push`: `search.rs`;
+  `sends`: `board_memory_tests.rs`, `sends.rs`.
+- `service`: `board_memory_tests.rs`, `parks/tests.rs`, `pause.rs`,
+  `posts/tests.rs`, `testing.rs`, `work/tests.rs`.
+- `ports`: `activation_host.rs`, `activations/reply_tests.rs`,
+  `alerts/{batches/tests,writes_list}.rs`, `baseline/tests.rs`, `blocks/tests.rs`,
+  `board_memory_tests.rs`, `builds/tests.rs`, `check_machines/tests.rs`,
+  `claim_merge_turns_tests.rs`, `claims.rs`, `commitments/count.rs`,
+  `conditions.rs`, `days/tests.rs`, `decisions.rs`, `fact_triggers.rs`,
+  `factory.rs`, `failure_groups.rs`, `files/tests.rs`, `filings.rs`,
+  `finding_causes.rs`, `finds/tests.rs`, `github_calls.rs`, `handoffs.rs`,
+  `handoffs/sent_tests.rs`, `helpers.rs`, `host_serving.rs`, `improve.rs`,
+  `lessons.rs`, `major.rs`, `merge_holds.rs`, `milestones/tests.rs`,
+  `park_until/tests.rs`, `parks/tests.rs`, `pipeline_stats/tests.rs`,
+  `posts/{edits/tests,subscription_tests,tests,thread_tests}.rs`, `quota.rs`,
+  `reactions/tests.rs`, `read_only/tests.rs`, `receipts.rs`,
+  `report_figures/tests.rs`, `review_trust.rs`, `reviews.rs`,
+  `role_names/tests.rs`, `role_sheet/tests.rs`, `rounds.rs`, `runs.rs`,
+  `search.rs`, `sends.rs`, `service.rs`, `session_log.rs`,
+  `session_log_complete.rs`, `severity.rs`, `shelf/tests.rs`, `stale_parks.rs`,
+  `stale_parks/backup/tests.rs`, `stale_quarantine.rs`, `standing_reports.rs`,
+  `status_notes/{pack_tests,prep_tests,tests}.rs`, `stop_notice/tests.rs`,
+  `testing.rs`, `tests.rs`, `tickets/tests.rs`, `waits/tests.rs`, `work/tests.rs`,
+  `work_edit.rs`, `workflow_edits/tests.rs`, `workflow_question.rs`.
+- `types`: `activation_host.rs`, `alerts/batches/tests.rs`, `baseline/tests.rs`,
+  `board_memory_tests.rs`, `builds/tests.rs`, `check_machines/tests.rs`,
+  `claim_merge_turns_tests.rs`, `commitments/count.rs`, `conditions.rs`,
+  `decisions.rs`, `files/tests.rs`, `filings.rs`, `finding_causes.rs`,
+  `finds/tests.rs`, `handoffs.rs`, `handoffs/sent_tests.rs`, `helpers.rs`,
+  `improve.rs`, `major.rs`, `milestones/tests.rs`, `park_offers.rs`,
+  `park_until/tests.rs`, `parks/tests.rs`, `pipeline_stats/tests.rs`,
+  `posts/tests.rs`, `quota.rs`, `report_figures/tests.rs`,
+  `role_placements/tests.rs`, `rounds.rs`, `search.rs`, `service.rs`,
+  `session_log_complete.rs`, `severity.rs`, `shelf/{place/tests,tests}.rs`,
+  `slots.rs`, `stale_parks.rs`, `stale_parks/backup/tests.rs`,
+  `status_notes/tests.rs`, `stop_notice/tests.rs`, `testing.rs`, `work/tests.rs`,
+  `work_edit.rs`, `works.rs`.
+- Library `testing`: `activation_host.rs`, `alerts/batches/tests.rs`,
+  `backup_copy.rs`, `baseline/tests.rs`, `blocks/tests.rs`,
+  `check_machines/tests.rs`, `claims.rs`, `commitments/count.rs`,
+  `days/tests.rs`, `factory.rs`, `files/tests.rs`, `filings.rs`, `improve.rs`,
+  `lessons.rs`, `major/repo_rule_tests.rs`, `milestones/tests.rs`,
+  `posts/{edits/tests,subscription_tests,tests}.rs`, `quota.rs`,
+  `read_only/tests.rs`, `role_names/tests.rs`, `runs.rs`, `search.rs`,
+  `service.rs`, `session_log_complete.rs`, `severity.rs`, `shelf/tests.rs`,
+  `stale_parks.rs`, `stale_parks/backup/tests.rs`, `standing_reports.rs`,
+  `status_notes/pack_tests.rs`, `store_lock/tests.rs`, `template.rs`, `tests.rs`,
+  `tickets/order.rs`, `wal.rs`, `work/tests.rs`, `work_edit.rs`,
+  `workflow_edits/tests.rs`. `standing.rs` also reaches it through
+  `super::super::testing` rather than a `crate::` path.
 
 Build-time inputs also cross the proposed directory boundary:
 `mod.rs` includes generated `OUT_DIR/migrations.rs`; `baseline.rs` includes

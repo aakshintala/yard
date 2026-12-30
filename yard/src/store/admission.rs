@@ -2,10 +2,10 @@
 //! Preserve query order and short circuits: no scheduling or effects belong here.
 
 use super::{Store, StoreError};
-use crate::types::TicketId;
 use crate::values::admission::{LaneFacts, Standing};
 use crate::values::admission_history::stopped;
 use crate::values::constants::{STOPS, UNPARKED};
+use crate::values::ids::TicketId;
 
 pub(crate) fn standing(store: &Store, id: TicketId) -> Result<Standing, StoreError> {
     let events = store.events(id)?;

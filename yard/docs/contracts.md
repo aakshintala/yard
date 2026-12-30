@@ -246,8 +246,10 @@ remain in store and conductor. No dependency, including a dev-dependency, points
 back from yard-values to yard. Configuration publishes explicit host display
 names into a passive lower map; error formatting uses that map, never config.
 The build-specific VERSION stays in yard. Application-owned extension traits
-assemble configured pipelines, redactors and park hints on the shared values;
-the values crate contains no callback into these owners.
+assemble configured pipelines and redactors on the shared values;
+pure park-hint assembly lives in `values::step`, with matching and hint inputs
+in `values::environment_hint`. The values crate contains no callback into
+application owners.
 
 The admission/history rules are shared below scheduling too: runner values own
 reviewer/build-slot/job-slot classification; `values::admission` owns lane
@@ -261,9 +263,11 @@ amendments and their pure conversion live in `values::decision`, with the old
 store and conductor paths retained. SQL, transaction boundaries, refusal text,
 release-time checks and scheduling remain in their original layers.
 
-Runner request assembly and port traits remain upstairs. Configured park hints
-stay in `ticket_state::step`, and merge measurement stays in
-`ticket_state::measure`; only their passive records move down. Existing
+Runner request assembly and port traits remain upstairs. Pure park-hint assembly
+lives in `values::step`, with matching and hint inputs in
+`values::environment_hint`; `ticket_state::step` keeps the compatibility
+re-export. Configured hint inputs are assembled upstairs. Merge measurement
+stays in `ticket_state::measure`; its passive records live below. Existing
 `ticket_state` and conductor paths re-export the same payload definitions;
 event names, defaults, serialized histories and decode errors are unchanged.
 The redaction core (`values::redact`) and shared secret remover/log rules
@@ -400,7 +404,10 @@ placement, group membership, review supersession and the pure pipeline walk
 and round rules. They take shared values only: no Store, Config or execution
 callback. `src/ticket_state/` and the conductor retain their existing paths as
 re-exports of the same definitions; persistence adapts tickets into `Shape`.
-Configured park hints and merge measurement stay in `ticket_state`; strict
+Pure park-hint assembly lives in `values::step`, with matching and hint inputs
+in `values::environment_hint`; `ticket_state::step` is a compatibility re-export.
+Configured hint inputs are assembled upstairs; merge measurement stays in
+`ticket_state`. Strict
 read errors and lenient drop reporting stay in the conductor's event reader.
 This boundary changes neither event payloads nor stored state.
 

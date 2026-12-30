@@ -4,7 +4,7 @@
 
 use super::*;
 use crate::store::RoleMapping;
-use crate::worker::protocol::RelayRoute;
+use crate::values::relay::RelayRoute;
 
 impl Store {
     /// Stop revokes relay credentials immediately, before process death is
