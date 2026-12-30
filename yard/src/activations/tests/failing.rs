@@ -1,6 +1,7 @@
 //! One alert for a role that keeps failing (console-api.md, Alerts a role
 //! acts on): what it gathers, when it ends and its reminder.
 
+use crate::StoreConfig;
 use super::*;
 use crate::push::notice_for;
 use crate::store::Post;

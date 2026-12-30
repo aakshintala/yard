@@ -1,4 +1,5 @@
 //! Server wiring from helper requests to worker orders.
+use crate::StoreConfig;
 use super::slot_host_tests;
 use super::*;
 use crate::conductor::ConductorError;

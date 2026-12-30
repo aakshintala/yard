@@ -1,3 +1,4 @@
+use crate::StoreConfig;
 use super::*;
 
 /// A world with two hosts: `lane-host`, in yardd, with one lane, and

@@ -2,6 +2,20 @@
 //! lock, its migration marker and its old records.
 
 use std::sync::Arc;
+use crate::StoreConfig;
+
+#[test]
+fn a_binary_run_records_its_version_and_deploy_time() {
+    let (store, clock) = crate::store::testing::store();
+    store.start_yardd_run_of("0.9.0").unwrap();
+    let old = store.now();
+    clock.advance(std::time::Duration::from_secs(60));
+    store.start_yardd_run().unwrap();
+    let run = store.yardd_run_now().unwrap().unwrap();
+    assert_eq!(run.version.as_deref(), Some(crate::values::constants::VERSION));
+    assert_eq!(run.started_at, store.now());
+    assert!(run.deployed_at <= run.started_at && run.deployed_at >= old);
+}
 
 use serde_json::json;
 

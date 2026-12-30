@@ -2,6 +2,7 @@
 //! (repos.md section 5, "Lanes held for a repo"), and the build slot kept
 //! for a ticket (worker.md section 6).
 
+use crate::StoreConfig;
 use super::*;
 use crate::cli::CapsArgs;
 use crate::conductor::ConductorError;

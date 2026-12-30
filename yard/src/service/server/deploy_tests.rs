@@ -1,6 +1,7 @@
 //! What a yardd whose deploy is not confirmed answers and what it refuses
 //! (worker.md, section 9a).
 
+use crate::StoreConfig;
 use super::*;
 use crate::conductor::ConductorError;
 use crate::config::Config;

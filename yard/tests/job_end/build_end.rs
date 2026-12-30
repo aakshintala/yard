@@ -7,6 +7,7 @@
 //! Edit it for: a test of how a build ends through `yard job end` or of the
 //! description its form writes.
 
+use crate::StoreConfig;
 use std::path::PathBuf;
 use std::time::Duration;
 

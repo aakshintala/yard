@@ -1,5 +1,6 @@
 //! Status work-in-progress reporting and its live setting.
 
+use crate::StoreConfig;
 use super::*;
 use crate::config::Config;
 use crate::ports::clock::{Clock, fake::FakeClock};

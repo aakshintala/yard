@@ -246,6 +246,28 @@ forbidden in section 2. No ports extraction ticket is justified yet: require
 store's measured pass and a remaining bottleneck first. The reference audit
 and preparation do not authorize reduced checks or waive second-role approval.
 
+The t-3057 extraction captured an unsplit same-host baseline at
+`500968c864701d65c01f4a05b99da03e1436b45c`. D-3057-1 permits yard-owned
+extension traits for Config-taking methods and preserves the same type/module
+definitions; the former inherent-impl compatibility stop is resolved.
+After resuming the saved move, D-3057-3 closed access-only lookup with a
+plain set of repo names supplied at opening; daemon-version assembly also
+stays in a yard-owned extension trait. Both yard-store and yard library
+test executables compile. Store's independent cold test compile peaks at
+2,089,349,120 bytes (1.946 GiB), below 3 GB. The paired append-only yard-root
+edit takes 13.714 seconds versus 14.726 seconds unsplit, but a store edit
+including the dependent yard rebuild takes 27.138 seconds versus 16.707
+seconds unsplit: **1.624x**, above the **1.20x** gate. Storage's library
+rustc takes 4.08 seconds, then yard's test rustc takes 22.31 seconds.
+
+The ticket therefore stops as blocked before merge for yard's role to decide
+whether to land or cut elsewhere. See [compile-memory.md](compile-memory.md)
+for the partial figures, commands, settings and excluded exploratory probe,
+and [store-crate.md](store-crate.md) for the resolved boundaries and work
+remaining. No test execution, full identity/filter audit, complete whole-build
+peak or cap result is claimed. The extraction edits are unfinished; no later
+extraction or reduced test-selection change is authorized by these figures.
+
 Tickets 2 to 12 remain unfiled on the preflight's evidence. Reconsider a move
 only with the applicable measured result above; do not treat the unmeasured
 memory estimates as a passing profitability or memory gate.

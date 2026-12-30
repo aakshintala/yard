@@ -3,6 +3,7 @@
 //! for tests of `workers.rs` and the helpers they share; a subject with its
 //! own file goes in `tests/`.
 
+use crate::StoreConfig;
 use super::*;
 use crate::config::Config;
 use crate::testing::wait::{self, wait_until};

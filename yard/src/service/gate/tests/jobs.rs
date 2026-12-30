@@ -1,5 +1,6 @@
 //! The job cap: model jobs over the cap, their order, and holds.
 
+use crate::StoreConfig;
 use super::*;
 
 /// A store holding `count` tickets, each claimed by the gate's holder a

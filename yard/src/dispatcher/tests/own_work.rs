@@ -1,4 +1,5 @@
 //! Placement protection prevents ordinary jobs delaying host-only work.
+use crate::StoreConfig;
 use super::*;
 
 fn waiting_rig(name: &str) -> Rig {

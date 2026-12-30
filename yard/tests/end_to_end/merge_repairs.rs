@@ -1,3 +1,4 @@
+use crate::StoreConfig;
 use super::*;
 
 // Holes H4: a conflict with main is repaired every time.

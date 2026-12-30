@@ -29,6 +29,7 @@
 //! [`Console::timeout`] to send its whole request, then as long again to
 //! read the whole answer, however it spaces its bytes.
 
+use crate::StoreConfig;
 use std::io::Read;
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::Path;

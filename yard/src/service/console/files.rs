@@ -4,6 +4,7 @@
 //! that frames a text kind, a text file's contents as JSON, and the
 //! browser's report of a load the frame's policy blocked.
 
+use crate::StoreConfig;
 use serde_json::{Value, json};
 
 use super::{

@@ -4,6 +4,7 @@
 //! from `owner` to `all`: in the press's transaction, except restart-workers,
 //! whose post follows its sends.
 
+use crate::StoreConfig;
 use serde::Deserialize;
 use serde_json::{Value, json};
 

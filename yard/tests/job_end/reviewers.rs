@@ -6,6 +6,7 @@
 //!
 //! Edit it for: a test of how a review, behaviour review or verify ends.
 
+use crate::StoreConfig;
 use serde_json::json;
 use yard::conductor::{Outcome, ParkReason, Report, Wait};
 use yard::ports::github::fake::FakeCodeHost;

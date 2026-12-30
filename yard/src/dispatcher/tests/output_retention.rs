@@ -1,4 +1,5 @@
 //! Output retention uses job end times and survives a dispatcher restart.
+use crate::StoreConfig;
 use super::*;
 
 #[test]

@@ -2,6 +2,7 @@
 //! Amendment 2026-12-05 (9), ticket 36): the devices, the three switches and
 //! "Send a test". The sending is [`crate::push`].
 
+use crate::StoreConfig;
 use serde::Deserialize;
 use serde_json::{Value, json};
 

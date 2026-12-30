@@ -17,6 +17,7 @@
 //! /api/sessions/{run}/events`, `GET /api/sessions/search`
 //! (`docs/design/harness.md`, section 3).
 
+use crate::StoreConfig;
 use serde_json::{Value, json};
 
 use super::passkey::sign_in;

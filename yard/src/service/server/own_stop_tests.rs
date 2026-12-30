@@ -1,6 +1,7 @@
 //! A role's own `yard job stop` or `yard lane stop` starts no run of it
 //! (`docs/design/parks.md`, section 2).
 
+use crate::StoreConfig;
 use std::time::Duration;
 
 use super::*;

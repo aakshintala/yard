@@ -2,6 +2,7 @@
 //! event triggers reaches the role `[alerts]` routes it to, once, and a
 //! quiet watch writes nothing.
 
+use crate::StoreConfig;
 use std::time::Duration;
 
 use serde_json::json;

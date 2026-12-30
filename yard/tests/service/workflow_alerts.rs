@@ -1,3 +1,4 @@
+use crate::StoreConfig;
 use super::*;
 use yard::ports::github::{RunAttempt, WorkflowRun};
 use yard::store::PostKind;

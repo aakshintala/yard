@@ -3,6 +3,7 @@
 //! written again at every push, closing references and the redaction at the
 //! GitHub port.
 
+use crate::StoreConfig;
 use crate::hermetic;
 
 use std::path::Path;

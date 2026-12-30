@@ -1,3 +1,4 @@
+use crate::StoreConfig;
 use super::*;
 
 // ci-throughput.md, section 3: a CI failure that stands after wait_ci's

@@ -1,6 +1,7 @@
 //! A worker host's dead build holds, freed at a `register` or a heartbeat
 //! that names its guards.
 
+use crate::StoreConfig;
 use super::*;
 
 /// t-718: yardd starts with a worker host awaited and a claimed hold in its

@@ -2,6 +2,7 @@
 //! its build is kept, or that the deploy ended without it (worker.md,
 //! section 9a).
 
+use crate::StoreConfig;
 use super::*;
 use crate::config::CiVerdict;
 use crate::ports::clock::fake::FakeClock;

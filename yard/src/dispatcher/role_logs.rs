@@ -2,6 +2,7 @@
 //! state. All socket I/O runs off the tick, including a runner's 60s timeout.
 //! Edit for: role-runner ingestion, retry and completion.
 
+use crate::StoreConfig;
 use super::*;
 use crate::ports::job_runner::role::RoleAccount;
 

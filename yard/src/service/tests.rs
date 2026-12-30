@@ -1,3 +1,4 @@
+use crate::StoreConfig;
 use super::daemon::{bind_new, load_keys_in};
 use super::tokens::LaneTokens;
 use super::*;

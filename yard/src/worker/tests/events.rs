@@ -1,5 +1,6 @@
 //! Session events and logs across restarts, and sends to a supervisor.
 
+use crate::StoreConfig;
 use super::*;
 
 /// Stand in for yardd's side of the session log: store each `log.append`

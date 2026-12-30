@@ -1,5 +1,6 @@
 //! Settings force tests; edit when that settings behavior changes.
 
+use crate::StoreConfig;
 use super::*;
 
 #[test]

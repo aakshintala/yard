@@ -646,6 +646,67 @@ retain those yard binaries and recheck quarantine and executable discovery.
 | `store::tokens::tests::a_stop_revokes_the_lanes_tokens_and_keeps_the_claim` | `store_integration::tokens::a_stop_revokes_the_lanes_tokens_and_keeps_the_claim` |
 | `store::workflow_question::tests::owner_card_names_each_risk_from_the_workflow_comparison` | `store_integration::workflow_question::owner_card_names_each_risk_from_the_workflow_comparison` |
 
+## Extraction measurement stop (t-3057, after D-3057-3)
+
+The same-host unsplit baseline at `500968c864701d65c01f4a05b99da03e1436b45c`
+remains recorded in [compile-memory.md](compile-memory.md). D-3057-1 permits
+application-owned extension traits: `StoreConfig` holds configured opening,
+migration marking, opened config, split reads, daemon-run start and job end;
+`StoreForms` holds `with_forms`, and crate-visible `StoreHints` holds
+`with_environment_hints`. Type/module compatibility means the same re-exported
+definitions, not inherent Config-taking methods. No Config/settings code may
+move into yard-store, and no wrapper or callback may replace this boundary.
+
+D-3057-2's saved move was retained. Workspace/dependency wiring, migration
+build-script separation and public exports were added before the first
+standalone compile. The marks asset now belongs to store, with the old console
+path retained as a symlink for existing consumers. Yard keeps version, host
+environment and stamp generation; its source-hash inputs now include store.
+These are unfinished extraction edits, not a fully validated result.
+
+D-3057-3 resolves the access-only boundary: Store holds an empty-by-default
+private set of repo names, with `with_access_only` and an inherent
+`repo_access_only` membership lookup. Configured opening supplies that set
+immediately after `open_shared`, before routing and settling. Reload still
+reopens the store; no Config or file reading moved into storage. The eleven
+production callers retain their names and exclusions. `start_yardd_run` is
+now application-owned and passes yard's VERSION to `start_yardd_run_of`;
+store-local tests pass a literal version. The binary-version assertion moved
+from the waits test into `store_integration::configured_opening`.
+Unconfigured job-ending fixtures use `testing::StoreTestEnd`, which calls
+`end_job_within` with `SplitLimit::Held`; this is a trait, not an inherent
+method that could shadow the configured application's method.
+
+Both `cargo test -p yard-store --lib --no-run` and
+`cargo test -p yard --lib --no-run` now compile in a build slot. Missing
+external dependencies and the malformed quoted cfg fixtures were fixed;
+several test-support gates were narrowed, while shared journal/card helpers
+were exposed to application tests. These are compile results only, not test
+execution or a complete all-targets compatibility check.
+
+**Stop at the measured rebuild gate.** On the same box/toolchain/profile as
+the saved unsplit baseline, store's cold test rustc peaks at 2,089,349,120
+bytes (1.946 GiB), below 3 GB. The matching append-only yard-root probe
+takes 13.714 seconds versus 14.726 seconds unsplit (0.931x), but an appended
+comment in `store/src/store/events.rs`, including dependent yard rebuilding,
+takes 27.138 seconds versus 16.707 seconds unsplit (1.624x; permitted 1.20x).
+The storage library rustc takes 4.08 seconds and yard's test rustc takes
+22.31 seconds; the latter peaks at 4,235,915,264 bytes. See
+[compile-memory.md](compile-memory.md) for commands, settings and the
+measurement table. Both temporary probes were removed. An earlier 61.924
+second root probe inserted a line near the top, shifting source spans; it
+is not comparable to the appended-comment baseline and is not gate evidence.
+
+Per the ticket, further extraction work stops for yard's role to decide on
+this missed gate. Test execution, the access-only configured-opening test,
+the complete identity map and filter checks, test discovery/privileged/
+quarantine updates, remaining cold/repeated/edit measurements and the
+whole-build cap measurement are not complete. Shared hermetic build paths,
+helper gates/warnings and all-target caller imports still need finishing.
+No test or assertion was intentionally dropped or weakened; the moved
+binary-version assertion has not yet been executed. No CI selection,
+profile or concurrency cap was changed, and the branch is not ready to merge.
+
 ## Measurement protocol and decision gate
 
 Run the experiment on one host/toolchain/profile before and after; the

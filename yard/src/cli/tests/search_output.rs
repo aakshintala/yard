@@ -1,3 +1,4 @@
+use crate::StoreConfig;
 use super::*;
 
 #[test]

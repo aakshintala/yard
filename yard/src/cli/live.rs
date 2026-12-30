@@ -5,6 +5,7 @@
 //! Edit it for: A new port the command line builds, or a change to how one is
 //! built from the config.
 
+use crate::StoreConfig;
 use super::*;
 
 /// The name records written with `--direct` carry: `direct:<uid>`.

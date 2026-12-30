@@ -1,5 +1,6 @@
 //! Access-only repos must not spend requests or start factory work.
 
+use crate::StoreConfig;
 use super::*;
 use std::sync::atomic::{AtomicUsize, Ordering};
 

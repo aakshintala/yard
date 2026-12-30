@@ -2,6 +2,7 @@
 //! `yard` run waits for the run before it is pending, not green; its failed
 //! run makes main red and holds merges; a later passing run turns it green.
 
+use crate::StoreConfig;
 use std::time::Duration;
 
 use super::*;

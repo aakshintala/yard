@@ -6,6 +6,7 @@
 //!
 //! Edit it for: a test of a diagnosis, a question or a `blocked` form.
 
+use crate::StoreConfig;
 use std::sync::Arc;
 
 use serde_json::json;

@@ -1,0 +1,30 @@
+[package]
+name = "yard-store"
+version = "0.1.0"
+edition = "2024"
+description = "SQLite storage, migrations and local storage effects for yard"
+license = "MIT"
+publish = false
+
+[features]
+# Application tests use the same fixtures and accounting as store-local tests.
+test-support = []
+
+[dependencies]
+yard-values = { path = "../values" }
+libc = "0.2"
+ring = "0.17"
+rusqlite = { version = "0.43", features = ["bundled", "hooks", "backup", "functions", "column_metadata"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+regex = "1"
+zstd = { version = "0.13", features = ["zstdmt"] }
+flate2 = "1"
+unicode-segmentation = "1.13"
+harness = { path = "../harness" }
+url = "2"
+yaml-rust2 = "0.11"
+
+[dev-dependencies]
+toml = { version = "1", default-features = false, features = ["parse", "serde"] }

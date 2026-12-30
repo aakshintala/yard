@@ -8,6 +8,7 @@
 //!
 //! Edit it for: What a reload checks, refuses or records.
 
+use crate::StoreConfig;
 use std::sync::{Mutex, MutexGuard};
 
 use super::Shared;

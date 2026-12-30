@@ -1,5 +1,6 @@
 //! Tests of expiry, guard liveness and survivors. Edit when those behaviors change.
 
+use crate::StoreConfig;
 use super::*;
 
 /// A guard killed outright leaves its hold claimed, past its end, with no

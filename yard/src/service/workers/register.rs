@@ -10,6 +10,7 @@
 //! [`REGISTER_TIMEOUT`], at most [`MAX_UNREGISTERED`](super::MAX_UNREGISTERED)
 //! such connections are open at once, and a refusal says only `refused`.
 
+use crate::StoreConfig;
 use std::io::{BufRead, BufReader, Read};
 use std::net::TcpStream;
 use std::sync::atomic::{AtomicUsize, Ordering};

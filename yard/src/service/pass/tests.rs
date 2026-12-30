@@ -1,3 +1,4 @@
+use crate::StoreConfig;
 use super::*;
 use crate::conductor::Conductor;
 use crate::conductor::OtherHosts;

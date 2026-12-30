@@ -2,6 +2,7 @@
 //! `ci_released`, and takes it back when its pass goes on to work (worker.md
 //! section 6a).
 
+use crate::StoreConfig;
 use std::sync::Barrier;
 use std::sync::mpsc::{Sender, channel};
 

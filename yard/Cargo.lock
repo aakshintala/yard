@@ -3445,6 +3445,28 @@ dependencies = [
  "webauthn-rs",
  "webpki-roots",
  "yaml-rust2",
+ "yard-store",
+ "yard-values",
+ "zstd",
+]
+
+[[package]]
+name = "yard-store"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "harness",
+ "libc",
+ "regex",
+ "ring",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "toml",
+ "unicode-segmentation",
+ "url",
+ "yaml-rust2",
  "yard-values",
  "zstd",
 ]

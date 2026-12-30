@@ -1,6 +1,7 @@
 //! Identities 22: the worker rotates its issued token with fewer than seven
 //! days left, and recovers from a rotate cut short at any step.
 
+use crate::StoreConfig;
 use std::os::unix::fs::PermissionsExt;
 use std::sync::atomic::AtomicUsize;
 

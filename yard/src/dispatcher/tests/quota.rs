@@ -1,5 +1,6 @@
 //! Quota and no-model waits, and admission with blockers and unparks.
 
+use crate::StoreConfig;
 use super::*;
 
 /// A terminal build still needs a conductor pass to close its job row even

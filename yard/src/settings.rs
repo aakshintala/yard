@@ -29,7 +29,7 @@ mod approval;
 mod force;
 mod keys;
 mod limits;
-mod opening;
+pub mod opening;
 mod repo;
 mod view;
 

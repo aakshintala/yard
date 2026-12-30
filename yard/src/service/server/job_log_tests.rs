@@ -1,6 +1,7 @@
 //! `yard job log`: who reads a check's log, from `yardd`'s host and from a
 //! worker host, and each refusal.
 
+use crate::StoreConfig;
 use std::io::{BufRead, BufReader};
 use std::net::TcpStream;
 

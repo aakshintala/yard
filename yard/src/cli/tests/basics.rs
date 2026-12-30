@@ -1,3 +1,4 @@
+use crate::StoreConfig;
 use super::*;
 
 /// A helper's `YARD_DELEGATED` makes the CLI refuse writes and allow reads.

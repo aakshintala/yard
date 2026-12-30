@@ -2,6 +2,7 @@
 //! (t-1776, D-1776-1): its jobs are stopped and recorded, or ended lost when
 //! their host has left the config, and then the ticket closes.
 
+use crate::StoreConfig;
 use super::*;
 use crate::ports::job_runner::{JobKind, JobState, Usage};
 use crate::store::testing::ticket;

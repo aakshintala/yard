@@ -1,5 +1,6 @@
 //! The merge stall (pipeline.md, "The watch"; t-2825).
 
+use crate::StoreConfig;
 use super::*;
 use crate::ports::HeldBy;
 

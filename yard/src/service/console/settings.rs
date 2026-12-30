@@ -6,6 +6,7 @@
 //! name (D-324-1): the script hosts, the push services and where backups
 //! go. Never a secret: no key or token, and no path to a key or token file.
 
+use crate::StoreConfig;
 use serde::Deserialize;
 use serde_json::{Value, json};
 

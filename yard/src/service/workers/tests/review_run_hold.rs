@@ -1,6 +1,7 @@
 //! The review worker's kept `yard slot run` holds, taken up again at its
 //! register.
 
+use crate::StoreConfig;
 use super::*;
 
 /// t-797: a `yard slot run` of a review job still runs when yardd

@@ -13,6 +13,7 @@
 //! library's: signature, origin, relying party, user verification and the
 //! counter.
 
+use crate::StoreConfig;
 use std::time::Duration;
 
 use base64::Engine;

@@ -1,3 +1,4 @@
+use crate::StoreConfig;
 use super::job_retries::{count, refused, retries, unpark};
 use super::*;
 use yard::ports::job_runner::SessionStop;

@@ -1,5 +1,6 @@
 //! Running one pass, recording its wait, parks, and the spend brake.
 
+use crate::StoreConfig;
 use super::*;
 
 /// Run one pass over a ticket [`admit`] let in, then stop counting it as

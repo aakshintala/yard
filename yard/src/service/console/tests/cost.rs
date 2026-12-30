@@ -1,6 +1,7 @@
 //! Whole GET requests, on the router's exhaustive inventory, at 1x and 10x history.
 //! Keep live work, pages and cursors fixed; never call an individual read helper.
 
+use crate::StoreConfig;
 use super::super::get::Route;
 use super::*;
 use crate::ports::job_runner::{JobKind, JobState};

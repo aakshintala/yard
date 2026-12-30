@@ -4,6 +4,7 @@
 //!
 //! Edit it for: a helper more than one area of `job_end` uses.
 
+use crate::StoreConfig;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;

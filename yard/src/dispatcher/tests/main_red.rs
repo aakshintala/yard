@@ -1,6 +1,7 @@
 //! Reading main's CI: a red main, its alerts and checks, and the tickets it
 //! holds.
 
+use crate::StoreConfig;
 use super::*;
 
 #[test]

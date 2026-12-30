@@ -1,5 +1,6 @@
 //! Picking a job's model and lane, and the job's brief and docs.
 
+use crate::StoreConfig;
 use super::*;
 use crate::session_age::{LastTurn, NextTurn, Verdict};
 

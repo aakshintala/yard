@@ -2,6 +2,7 @@
 //! subject on one line, headlines of the subject alone, and the factory's
 //! state about the subject's ticket.
 
+use crate::StoreConfig;
 use super::*;
 use crate::store::journal_tests::running;
 

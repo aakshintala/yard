@@ -3,6 +3,7 @@
 //! in-process [`LiveJobRunner`] picks the model and fills the brief
 //! ([`LiveJobRunner::prepare`]); the worker launches the resulting order.
 
+use crate::StoreConfig;
 use std::collections::HashMap;
 use std::fs;
 use std::io::Write;

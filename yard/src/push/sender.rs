@@ -1,5 +1,6 @@
 //! Durable notification progress and delivery to each device.
 
+use crate::StoreConfig;
 use super::*;
 use serde::{Deserialize, Serialize};
 

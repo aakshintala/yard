@@ -3,6 +3,7 @@
 //! writes, whether the park holds a push or a close, by the socket's path or
 //! over the network API.
 
+use crate::StoreConfig;
 use std::time::Duration;
 
 use super::*;

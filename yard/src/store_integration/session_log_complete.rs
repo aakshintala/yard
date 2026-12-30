@@ -1,3 +1,4 @@
+use crate::StoreConfig;
 use crate::ports::clock::fake::FakeClock;
 use crate::store::Store;
 use crate::types::Timestamp;
