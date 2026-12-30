@@ -549,7 +549,7 @@ fn stored_title(place: &Place) -> String {
 }
 
 fn said(st: &State, at: At) -> Option<Said> {
-    for s in st.open() {
+    for s in st.open_conversations() {
         match s {
             Screen::Thread(t) if !at.entry && t.id == at.thread => {
                 let Read::Ready(thread) = &t.read else {
@@ -653,7 +653,7 @@ fn said(st: &State, at: At) -> Option<Said> {
 
 /// Every post `post` drawn, in a thread, as an entry or as a Direct message, shows `add` of the owner's `emoji`.
 fn mark(st: &mut State, post: u64, emoji: &str, add: bool) {
-    for (_, s) in &mut st.screens {
+    for (_, s) in st.conversation_screens_mut() {
         match s {
             Screen::Thread(t) => {
                 if let Read::Ready(thread) = &mut t.read {
@@ -944,7 +944,7 @@ fn listed(st: &State, at: At) -> Option<(u64, bool, Option<u64>)> {
     if !(at.entry || at.direct) {
         return None;
     }
-    st.open().find_map(|s| {
+    st.open_conversations().find_map(|s| {
         let Screen::Channel(c) = s else {
             return None;
         };
@@ -1485,7 +1485,7 @@ fn forward(st: &mut State, at: At, place: Place, tx: &mut Tx) {
             super::back(st);
         }
         super::channel::open_bare(st, place);
-        for (_, s) in &mut st.screens {
+        for (_, s) in st.conversation_screens_mut() {
             if let Screen::Channel(c) = s {
                 c.draft.append(&line);
             }
