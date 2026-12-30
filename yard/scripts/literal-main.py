@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Reject literal base branches in this checkout's production Rust source.
 
-The scan covers yard/src and yard/values/src. Each exception names a file by
+The scan covers yard/src, yard/values/src and yard/store/src. Each exception names a file by
 its repo path and a line fragment and explains why it is not a repository's base
 branch. New occurrences must read the configured branch or be added here with
 a reason. This preserves the old base_branch test's scan.
@@ -11,7 +11,7 @@ import os
 import sys
 from pathlib import Path
 
-SCANNED = ("yard/src", "yard/values/src")
+SCANNED = ("yard/src", "yard/values/src", "yard/store/src")
 
 ALLOWED = (
     ("yard/src/ports/git/live/plumbing.rs", 'main: "main".to_string()', "adapter default"),
@@ -19,18 +19,18 @@ ALLOWED = (
     ("yard/src/worker/config.rs", 'base_branch: "main".to_string()', "order supplies branch"),
     ("yard/src/service/workers.rs", 'base_branch: "main".to_string()', "unread on removal"),
     ("yard/src/conductor/drive/steps.rs", 'start.payload["main"]', "event payload key"),
-    ("yard/src/store/search.rs", '*db != "main"', "SQLite database"),
-    ("yard/src/store/work.rs", 'context.database_name == Some("main")', "SQLite database"),
-    ("yard/src/store/work.rs", 'c"main",', "SQLite database"),
-    ("yard/src/store/tickets.rs", 'HOLD_MAIN: &str = "main"', "hold kind"),
-    ("yard/src/store/conditions.rs", '"main" |', "condition kind"),
-    ("yard/src/store/conditions.rs", '"main" =>', "condition kind"),
-    ("yard/src/store/factory.rs", '["github", "main", "release"', "condition kind"),
+    ("yard/store/src/store/search.rs", '*db != "main"', "SQLite database"),
+    ("yard/store/src/store/work.rs", 'context.database_name == Some("main")', "SQLite database"),
+    ("yard/store/src/store/work.rs", 'c"main",', "SQLite database"),
+    ("yard/store/src/store/tickets.rs", 'HOLD_MAIN: &str = "main"', "hold kind"),
+    ("yard/store/src/store/conditions.rs", '"main" |', "condition kind"),
+    ("yard/store/src/store/conditions.rs", '"main" =>', "condition kind"),
+    ("yard/store/src/store/factory.rs", '["github", "main", "release"', "condition kind"),
     ("yard/values/src/values/routing.rs", '("main", &self.main)', "config key"),
     ("yard/values/src/values/routing.rs", '"main" => return Some(of_repo(&self.main,', "config key"),
     ("yard/src/service/console/activity.rs", 'yardd(change.at, "main"', "activity label"),
     ("yard/src/service/console/activity.rs", '(HOLD_PASSED, "main", false)', "activity label"),
-    ("yard/src/store/commitments/trigger.rs", '(Some("main"), (Some("green")', "trigger word"),
+    ("yard/store/src/store/commitments/trigger.rs", '(Some("main"), (Some("green")', "trigger word"),
 )
 
 

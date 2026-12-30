@@ -699,13 +699,13 @@ fn two_migrations_at_one_version_fail_the_merge_check() {
         &std::fs::read_to_string(Path::new(CRATE).join("scripts/merge-check.sh")).unwrap(),
     );
     tree.write(
-        "src/store/migration_checks.rs",
+        "store/src/store/migration_checks.rs",
         "const SHARED_VERSIONS: &[(&str, &[&str], &str)] = &[\n];\n",
     );
-    tree.write("src/store/migrations/202601010000_a.sql", "-- a\n");
+    tree.write("store/src/store/migrations/202601010000_a.sql", "-- a\n");
     let (passed, text) = script(&tree.0, &["merge-check"]);
     assert!(passed, "{text}");
-    tree.write("src/store/migrations/202601010000_b.sql", "-- b\n");
+    tree.write("store/src/store/migrations/202601010000_b.sql", "-- b\n");
     let (passed, text) = script(&tree.0, &["merge-check"]);
     assert!(!passed, "{text}");
     assert!(text.contains("migration version 202601010000"), "{text}");

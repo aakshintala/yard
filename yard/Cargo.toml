@@ -17,7 +17,9 @@ default-members = [".", "harness", "values", "store"]
 app-live-tests = []
 
 [dependencies]
-yard-store = { path = "store" }
+# Keep build/test feature resolution identical (t-851); fixtures stay inert
+# unless a test calls them.
+yard-store = { path = "store", features = ["test-support"] }
 yard-values = { path = "values" }
 base64 = "0.22"
 clap = { version = "4.6", features = ["derive", "env"] }

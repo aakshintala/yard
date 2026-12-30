@@ -22,11 +22,11 @@ impl Crate {
     fn with(name: &str, names: &[&str]) -> Crate {
         let root = hermetic::temp_path(&format!("merge-check-{name}"));
         let _ = std::fs::remove_dir_all(&root);
-        let migrations = root.join("src/store/migrations");
+        let migrations = root.join("store/src/store/migrations");
         std::fs::create_dir_all(&migrations).unwrap();
         std::fs::copy(
-            Path::new(CRATE).join("src/store/migration_checks.rs"),
-            root.join("src/store/migration_checks.rs"),
+            Path::new(CRATE).join("store/src/store/migration_checks.rs"),
+            root.join("store/src/store/migration_checks.rs"),
         )
         .unwrap();
         for name in names {
@@ -79,7 +79,11 @@ const LISTED_CHECKS: &str = r#"const SHARED_VERSIONS: &[(&str, &[&str], &str)] =
 
 fn listed_crate(name: &str, names: &[&str]) -> Crate {
     let tree = Crate::with(name, names);
-    std::fs::write(tree.0.join("src/store/migration_checks.rs"), LISTED_CHECKS).unwrap();
+    std::fs::write(
+        tree.0.join("store/src/store/migration_checks.rs"),
+        LISTED_CHECKS,
+    )
+    .unwrap();
     tree
 }
 
