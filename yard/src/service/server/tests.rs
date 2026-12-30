@@ -87,12 +87,12 @@ fn gh_token_answers_a_scoped_token_and_logs_its_calls_with_the_actor() {
         reply(
             "GET /repos/example/widgets/installation",
             200,
-            r#"{"id": 42, "app_slug": "agents"}"#,
+            r#"{"id": 42, "app_slug": "agents", "permissions": {"contents": "write"}}"#,
         ),
         reply(
             "POST /app/installations/42/access_tokens",
             201,
-            r#"{"token": "ghs_1", "expires_at": "2026-12-01T13:00:00Z"}"#,
+            r#"{"token": "ghs_1", "expires_at": "2026-12-01T13:00:00Z", "permissions": {"metadata": "read"}}"#,
         ),
     ]);
     let dir = crate::testing::temp_path("gh-token");
@@ -175,12 +175,12 @@ fn yard_gh_records_a_role_sessions_requests_through_the_service() {
         reply(
             "GET /repos/example/widgets/installation",
             200,
-            r#"{"id": 42, "app_slug": "agents"}"#,
+            r#"{"id": 42, "app_slug": "agents", "permissions": {"contents": "write"}}"#,
         ),
         reply(
             "POST /app/installations/42/access_tokens",
             201,
-            r#"{"token": "ghs_1", "expires_at": "2026-12-01T13:00:00Z"}"#,
+            r#"{"token": "ghs_1", "expires_at": "2026-12-01T13:00:00Z", "permissions": {"metadata": "read"}}"#,
         ),
     ]);
     let dir = crate::testing::temp_path("gh-served");
@@ -272,17 +272,17 @@ fn a_workers_read_only_gh_token_is_contents_read_and_nothing_wider() {
         reply(
             "GET /repos/example/widgets/installation",
             200,
-            r#"{"id": 42, "app_slug": "agents"}"#,
+            r#"{"id": 42, "app_slug": "agents", "permissions": {"contents": "write"}}"#,
         ),
         reply(
             "POST /app/installations/42/access_tokens",
             201,
-            r#"{"token": "ghs_1", "expires_at": "2026-12-01T13:00:00Z"}"#,
+            r#"{"token": "ghs_1", "expires_at": "2026-12-01T13:00:00Z", "permissions": {"metadata": "read"}}"#,
         ),
         reply(
             "POST /app/installations/42/access_tokens",
             201,
-            r#"{"token": "ghs_2", "expires_at": "2026-12-01T13:00:00Z"}"#,
+            r#"{"token": "ghs_2", "expires_at": "2026-12-01T13:00:00Z", "permissions": {"metadata": "read"}}"#,
         ),
     ]);
     let dir = crate::testing::temp_path("gh-token-ro");
@@ -403,11 +403,13 @@ fn a_lane_token_lists_its_repo_and_a_push_with_it_is_refused() {
     use crate::ports::github::live::tests::key_file;
     const TOKEN: &str = "ghs_laneTokenForTheRefusalTest0123456789";
     let api = Stub::serve(|line| match line {
-        "GET /repos/example/widgets/installation" => {
-            reply("", 200, r#"{"id": 42, "app_slug": "agents"}"#)
-        }
+        "GET /repos/example/widgets/installation" => reply(
+            "",
+            200,
+            r#"{"id": 42, "app_slug": "agents", "permissions": {"contents": "write"}}"#,
+        ),
         "POST /app/installations/42/access_tokens" => {
-            let body = json!({"token": TOKEN, "expires_at": "2099-01-01T00:00:00Z"});
+            let body = json!({"token": TOKEN, "expires_at": "2099-01-01T00:00:00Z", "permissions": {"metadata": "read"}});
             reply("", 201, &body.to_string())
         }
         _ => reply("", 404, "{}"),
@@ -498,15 +500,17 @@ fn a_token_gh_token_issued_is_redacted_from_a_pr_body_the_conductor_sends() {
     // The first token is the scoped one; the conductor's own is another.
     let minted = AtomicUsize::new(0);
     let stub = Stub::serve(move |line| match line {
-        "GET /repos/example/widgets/installation" => {
-            reply("", 200, r#"{"id": 42, "app_slug": "agents"}"#)
-        }
+        "GET /repos/example/widgets/installation" => reply(
+            "",
+            200,
+            r#"{"id": 42, "app_slug": "agents", "permissions": {"contents": "write"}}"#,
+        ),
         "POST /app/installations/42/access_tokens" => {
             let token = match minted.fetch_add(1, Ordering::SeqCst) {
                 0 => SCOPED,
                 _ => "ghs_theConductorsOwnToken0123456789",
             };
-            let body = json!({"token": token, "expires_at": "2099-01-01T00:00:00Z"});
+            let body = json!({"token": token, "expires_at": "2099-01-01T00:00:00Z", "permissions": {"metadata": "read"}});
             reply("", 201, &body.to_string())
         }
         _ => reply("", 200, "{}"),
@@ -536,6 +540,7 @@ fn a_token_gh_token_issued_is_redacted_from_a_pr_body_the_conductor_sends() {
     let github = Redacting {
         code_host: &conductor,
         redactor: &redactor,
+        failed: &|| {},
     };
     github
         .set_pr_body(

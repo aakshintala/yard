@@ -154,6 +154,26 @@ fn a_split_check_whose_post_exit_wait_fails_can_be_removed() {
     assert!(!parent.exists() && !test.exists());
 }
 
+/// A check whose own supervisor could not build the remover is an error to
+/// yardd, not a failed check, so that the chief is alerted.
+#[test]
+fn a_checks_failed_remover_is_the_results_error() {
+    let dir = temp_dir("remover-failed-result");
+    let config = worker_config(&dir, "127.0.0.1:1", RIGHT);
+    let job = config.state.join(KEY);
+    fs::create_dir_all(&job).unwrap();
+    fs::write(job.join("kind"), "check").unwrap();
+    let order = r#"{"kind":"check","worktree":"/","findings":[]}"#;
+    fs::write(job.join("order.json"), order).unwrap();
+    fs::write(job.join("lock"), "1").unwrap();
+    fs::write(job.join("exit"), "exit 127").unwrap();
+    fs::write(job.join("remover-failed"), "").unwrap();
+    let runner = runner::Runner::new(config);
+    let error = runner.result(KEY).err().expect("an error, not a result");
+    let failed = crate::values::redact::RemoverFailed.to_string();
+    assert!(error.to_string().contains(&failed), "{error}");
+}
+
 /// On restart, an ended test half's marker alone causes the parent to be
 /// watched again and both directories become removable.
 #[test]

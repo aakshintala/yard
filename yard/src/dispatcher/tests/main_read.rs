@@ -170,14 +170,14 @@ fn answer(repo: &str, phase: Phase, line: &str) -> Reply {
         return reply(
             "",
             200,
-            r#"{"id": 42, "app_id": 1, "app_slug": "agents", "account": {"login": "example"}}"#,
+            r#"{"id": 42, "app_id": 1, "app_slug": "agents", "permissions": {"contents": "write"}, "account": {"login": "example"}}"#,
         );
     }
     if line == "POST /app/installations/42/access_tokens" {
         return reply(
             "",
             201,
-            r#"{"token": "tok-1", "expires_at": "2099-12-01T13:00:00Z"}"#,
+            r#"{"token": "tok-1", "expires_at": "2099-12-01T13:00:00Z", "permissions": {"metadata": "read"}}"#,
         );
     }
     if line
@@ -505,14 +505,14 @@ fn ticket_pr_refresh_lists_once_per_repo_and_reads_only_missing_states() {
             return reply(
                 "",
                 200,
-                r#"{"id":1,"app_id":1,"app_slug":"agents","account":{"login":"example"}}"#,
+                r#"{"id":1,"app_id":1,"app_slug":"agents", "permissions": {"contents": "write"},"account":{"login":"example"}}"#,
             );
         }
         if line.starts_with("POST /app/installations/") {
             return reply(
                 "",
                 201,
-                r#"{"token":"test-token","expires_at":"2099-01-01T00:00:00Z"}"#,
+                r#"{"token":"test-token","expires_at":"2099-01-01T00:00:00Z", "permissions": {"metadata": "read"}}"#,
             );
         }
         if line.contains("/pulls?") {

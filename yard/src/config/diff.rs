@@ -68,8 +68,17 @@ pub(crate) fn read_live(path: &Path) -> Result<Table, ConfigError> {
             source: Box::new(source),
         })
     };
-    let mut table = read(path)?;
-    let dir = path.parent().unwrap_or(Path::new(""));
+    let text = std::fs::read_to_string(path).map_err(|source| ConfigError::Read {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    let base = path.parent().unwrap_or(Path::new(""));
+    let text = super::repos_d::join(&text, path, &base.join("repos.d"))?;
+    let mut table: Table = text.parse().map_err(|source| ConfigError::Parse {
+        path: path.to_path_buf(),
+        source: Box::new(source),
+    })?;
+    let dir = base;
     let dir = dir.join(ROLES_DIR);
     let files = role_files(&dir).map_err(|source| ConfigError::Read { path: dir, source })?;
     for (name, file) in files {

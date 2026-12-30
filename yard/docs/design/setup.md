@@ -1,8 +1,8 @@
 # Design: from one command to a chief who sets up yard
 
-Status: design. Built: starting without GitHub (section 8), the public release producer and Linux ARM artifacts (section 1), and, in `yard-setup base` (`deploy/setup/yard-setup`), steps 5a to 5f and the spare file of 5g, without the chief's parts. The remaining setup design is not built. OPEN marks an undecided point. UNVERIFIED marks a claim nobody has checked.
+Status: design. Built: starting without GitHub (section 8), the public release producer with candidates, numbers, notes and check records, and Linux ARM artifacts (section 1), and, in `yard-setup` (`deploy/setup/yard-setup`), `base` steps 5a to 5f and the spare file of 5g without the chief's parts, plus `status` and lane Claude Code `login` as described below. The remaining setup design is not built. OPEN marks an undecided point. UNVERIFIED marks a claim nobody has checked.
 
-Planned again since 2026-12-30: this setup design is for anyone to use, on Ubuntu first. What is built stays true.
+Planned again since 2026-12-30: this setup design is for anyone to use, on Ubuntu first, with a Mac as a possible sole home. The Mac setup is not built as a whole: the account installer and sleep advice are built (identities.md section 3). What is built stays true.
 
 A person runs one command. A short script installs yard, asks for admin rights once, asks which agent tool to use and logs it in. Then it opens a chat with the chief of staff, who interviews the person and finishes the setup with them. The same chief is there afterwards, for as long as yard is.
 
@@ -43,9 +43,43 @@ Today the release producer can make public release drafts from CI artifacts; it 
 
 ### How a release is made
 
-A person makes a release from a commit on main with a successful main push run whose build files have not expired. The producer refuses an existing tag or release, a commit off main, a red run, missing files, a digest mismatch or a runnable program reporting a different commit. It takes programs and briefs from that run and the units, plists, helper, starter and setup files from that commit, not the checkout. Each available system has an archive. The release has a checksum file naming every other asset; when the installer exists it is filled with the commit and checksums. Missing ARM builds and the installer are reported.
+A person makes a release with `release.sh`, which starts `deploy/release.py`. The number and the notes are release.md section 2.
 
-All checks happen before a draft is created. The checksum file is uploaded last, so an interrupted upload cannot be published unnoticed. Publishing lists releases to find exactly one matching draft, verifies the exact set of files and their checksums, and refuses an existing git tag. Discard also finds exactly one matching draft and never deletes a published release. A draft is not the latest public release.
+```sh
+sh yard/deploy/release.sh <commit> vX.Y.Z-rc.N     # a candidate's draft
+sh yard/deploy/release.sh --publish vX.Y.Z-rc.N    # published as a pre-release
+sh yard/deploy/release.sh <commit> vX.Y.Z          # the final draft, on the last candidate's commit
+sh yard/deploy/release.sh --publish vX.Y.Z [--owner-yes "Codex=P-12"]...
+sh yard/deploy/release.sh --discard <tag>
+```
+
+`--checks <file>` names the local record file; without it, `checks.jsonl` in the current directory.
+
+Both kinds of release need a commit on main with a green main push run and a passing `check-macos`. The producer refuses a tag that is not `vX.Y.Z` or `vX.Y.Z-rc.N`; an existing tag or release; a commit off main; a red run; a number that is not the one in `yard/Cargo.toml`, `yard/harness/Cargo.toml` and `app/Cargo.toml` at that commit; and missing notes or a missing part of them. All checks happen before a draft is created.
+
+A candidate's programs and briefs come from that run's build files, which must not have expired, and its units, plists, helper, starter and setup files from that commit, not the checkout. It refuses a digest mismatch or a runnable program reporting a different commit. Each available system has an archive. Missing ARM builds and the installer are reported; when the installer exists it is filled with the commit and checksums.
+
+A final release takes no file from CI. It fetches the files of the highest-numbered candidate, which must be published and on the same commit, checks them against its `SHA256SUMS`, and puts them up unchanged.
+
+`SHA256SUMS` names every other file but `checks.jsonl`, which grows until publishing. It is uploaded after the files it names, so an interrupted upload cannot be published. Publishing lists releases to find exactly one matching draft, verifies the exact set of files and their checksums, refuses an existing git tag, and for a final release refuses files that are not the last candidate's. It writes the release's text again, from the notes and the newest records. Discard also finds exactly one matching draft and never deletes a published release. A draft is not the latest public release.
+
+### Check records
+
+`checks.jsonl` holds one JSON object per line and per check. `deploy/checks_record.py` owns the format; a script that runs a check adds its line with `add_line(path, commit, gate, result, versions, tool=None)`.
+
+| Field | Holds |
+|---|---|
+| `commit` | The full commit, 40 hexadecimal digits |
+| `gate` | `suite`, `interview-ubuntu`, `interview-mac`, `update-ubuntu`, `update-mac`, `tools` or `round` |
+| `tool` | On a `tools` line only: `Claude Code`, `Codex`, `Fiber`, `Pi`, `Grok Build` or `Antigravity` |
+| `result` | `passed`, `failed` or `not tested` |
+| `date` | UTC, as `2026-12-30T12:00:00Z` |
+| `versions` | An object, empty or with keys among `yard`, `ubuntu`, `macos`, `claude`, `codex`, `fiber`, `pi`, `grok`, `antigravity`, each a version that starts with a digit |
+| `owner`, `post` | Both or neither, on a `tools` line: `owner said yes` and the post the yes was given in, as `P-12` |
+
+The file is public, so a line names no machine, account or person, and a line with any other field or value is refused. For each gate, and each tool, the line with the newest date for the commit is the result.
+
+`release.sh` writes `suite` itself. It reads the local file and the `checks.jsonl` already on the draft (for a final release, the candidate's too), puts the commit's lines back on the draft, and adds to the local file what it did not hold. A candidate publishes with `suite` alone. What a final release needs is release.md sections 2 and 3.
 
 ### Which machines
 
@@ -159,7 +193,7 @@ INSTALL.md stays as the guide for doing it by hand and for what the script does 
 
 ### Linux and a Mac
 
-Every step that differs is in this table and nowhere else in this document. How the Mac side works is identities.md section 3, "yardd's host (a Mac)". Commands elsewhere here are the Linux form.
+Every step that differs is in this table and nowhere else in this document. The Mac half is planned, not built as a whole; the account installer and sleep advice already exist. How the Mac side works is identities.md section 3, "yardd's host (a Mac)". Commands elsewhere here are the Linux form.
 
 | What | Linux | A Mac |
 |---|---|---|
@@ -278,7 +312,7 @@ Three things, and one that follows from the account:
 3. A resume of one named conversation.
 4. The login kept in a file or read from the environment, not only in a desktop's keyring.
 
-`chief-session` holds these four per tool and nothing else about them. This is not the harness layer (harness.md): the chief's chat is a person at a terminal, not a job. A tool may host the chief before yard has a driver for its jobs.
+`chief-session` holds these four per tool and nothing else about them. This is not the harness layer (harness.md): the chief's chat is a person at a terminal, not a job. A tool may host the chief before yard has a driver for its jobs. Codex, Pi and the other tool integrations in rows 9 to 13 of section 8 are planned, not built.
 
 **Help** means read in the installed program's own `--help` on 2026-12-24. **UNVERIFIED** means read in its documentation only, or elsewhere where said. No tool has hosted a chief yet, so every row is UNVERIFIED as a whole until its ticket has done it.
 
@@ -318,6 +352,8 @@ The chief leads and one step is open at a time. Each step ends when a command sa
 | 7 | Connect GitHub | To make one GitHub App of their own. Once per install | `yard-setup key github-app` checks the key against GitHub before it stores it; `yard doctor` shows the App |
 | 8 | The first repo | Which repo. Below | `yard doctor` shows the repo with no failure, and `yard status` lists it |
 | 9 | Start | "May I let yard start work?" | `yard status` no longer says launching is paused |
+
+The built Linux `yard-setup status` checks steps 1 and 2 on each run; it stores nothing. Steps 3 through 9 say `not built`. `--json` prints the same nine numbered steps and statuses. Without root it checks yard as the caller where the config and program are accessible, and marks the lane login inaccessible rather than claiming it failed; an inaccessible config or program is likewise marked. An unsuccessful available check says `ask`. The built `login` accepts only `yard-lane claude`, requires a terminal and root, refuses `SUDO_USER=yard-chief`, runs Claude's own interactive login as the lane, and says `Logged in.` only after its own status check succeeds. Tool status output is discarded, never printed.
 
 A step the person skips is recorded as skipped and listed at the end, with the words that bring it back. Steps 4 to 7 can be skipped. Step 8 needs 2, 3 and 7. Step 9 is the end of step 8, asked by itself. **Stopping after step 3 is a finished install**: yard runs, holds no repo and starts nothing.
 
@@ -631,7 +667,7 @@ In the order they are built. Paths are under `yard/` unless they start with `.gi
 
 | # | Ticket | Files | Needs |
 |---|---|---|---|
-| 1 | **Not built in full.** The public release producer and ARM artifacts are built; the installer and updates from releases are not. t-1912: release programs, briefs, units, helper, `install.sh` and sums. t-1913: `yard deploy` and the helper take builds from it when `own_repo` is not set | `deploy/release.sh`, `deploy/release.py`, `deploy/test_release.py`, `deploy/yard-update.py`, `deploy/install-update-helper.sh`, their tests, `deploy/UPDATE.md`, `src/service/deploy_pick.rs`, `src/service/deploy/`, `src/config/load.rs`, `docs/design/worker.md` | |
+| 1 | **Not built in full.** The public release producer, its numbers, notes and check records, and ARM artifacts are built; the installer and updates from releases are not. t-1912: release programs, briefs, units, helper, `install.sh` and sums. t-1913: `yard deploy` and the helper take builds from it when `own_repo` is not set | `deploy/release.sh`, `deploy/release.py`, `deploy/checks_record.py`, `deploy/test_release.py`, `deploy/yard-update.py`, `deploy/install-update-helper.sh`, their tests, `deploy/UPDATE.md`, `src/service/deploy_pick.rs`, `src/service/deploy/`, `src/config/load.rs`, `docs/design/worker.md` | |
 | 2 | **Built.** `yardd` starts with no GitHub App. Below | `src/config.rs`, `src/config/hosts.rs`, `src/config/load.rs`, `src/service/daemon.rs`, `src/cli/doctor.rs`, `src/cli/check_perms.rs`, `deploy/systemd/yardd.service`, `docs/contracts.md` | |
 | 3 | **Not built.** One GitHub App in place of two, with cut-down tokens. Designed; its six tickets are in identities.md section 5, "The build" | As listed there: the GitHub adapter, `src/config/hosts.rs`, then `deploy/setup/yard-setup` | 2; 4 for its ticket 4; 6 for its tickets 5 and 6 |
 | 4 | **Not built in full.** `yard-setup base` and its templates are built; the public installer, status and login are not. Accounts, config, services, tokens, spare file | `deploy/setup/install.sh`+, `deploy/setup/yard-setup`, `deploy/setup/yard.toml`, `deploy/setup/worker.toml`, their tests, `deploy/INSTALL.md` | 1, 2. `yard-setup base` does not wait for t-1913's part of row 1; the public script does. For a Mac, t-1804's tickets |
@@ -645,7 +681,7 @@ In the order they are built. Paths are under `yard/` unless they start with `.gi
 | 12 | **Not built.** Grok Build | The same | 8 |
 | 13 | **Not built.** Antigravity | The same | 8 |
 
-Rows 9 to 13 each try the four needs of section 3 on Ubuntu and on a Mac, correct that tool's row, and add the tool to the script's list for the systems where it worked.
+Rows 9 to 13 are planned and not built. Each tries the four needs of section 3 on Ubuntu and on a Mac, corrects that tool's row, and adds the tool to the script's list for the systems where it worked.
 
 ### Starting `yardd` without GitHub
 

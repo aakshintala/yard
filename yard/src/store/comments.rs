@@ -38,7 +38,7 @@ impl Store {
         role: &str,
     ) -> Result<(), StoreError> {
         let mut title = format!("{ticket}: {}", self.ticket(ticket)?.title);
-        title = self.redacted(&title);
+        title = self.redacted(&title)?;
         let mut end = title.len().min(TITLE_MAX);
         while !title.is_char_boundary(end) {
             end -= 1;
