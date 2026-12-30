@@ -259,6 +259,15 @@ pub(crate) struct Detail {
     pub(crate) blocks: Vec<Edge>,
     #[serde(default)]
     pub(crate) closed_at: Option<i64>,
+    /// Holds are kept separately: clearing one must not remove the other.
+    #[serde(default)]
+    pub(crate) merge_hold: Option<Value>,
+    #[serde(default)]
+    pub(crate) hold: Option<Value>,
+    #[serde(default)]
+    pub(crate) holds: Vec<Value>,
+    #[serde(default)]
+    pub(crate) external: Vec<Value>,
     #[serde(default)]
     pub(crate) filed: Option<i64>,
     /// The shelves it is on (console-api.md, `shelves[]`).
@@ -598,6 +607,38 @@ pub(crate) enum Unparked {
     Done(String),
     /// Blockers are still open: the console names them and asks to confirm.
     Confirm(Vec<String>),
+}
+
+/// A signed hold or close, preserving the server's confirmation reasons.
+pub(crate) fn owner_action(
+    fetch: &dyn Fetch,
+    passkey: &dyn Signer,
+    origin: &str,
+    id: &str,
+    action: &str,
+    body: &Value,
+) -> Result<Unparked, WriteError> {
+    if !is_id(id) || !matches!(action, "hold" | "close") {
+        return Err(WriteError::Refused("no such ticket".into()));
+    }
+    let path = format!("/api/tickets/{id}/{action}");
+    let answer = signed::write_answer(fetch, passkey, origin, &path, body.to_string().as_bytes())?;
+    if answer.status == 409
+        && let Ok(v) = serde_json::from_str::<Value>(&answer.body)
+        && v["error"] == "confirm"
+    {
+        let reasons = match &v["detail"] {
+            Value::Array(a) => a
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect(),
+            Value::String(s) => vec![s.clone()],
+            _ => Vec::new(),
+        };
+        return Ok(Unparked::Confirm(reasons));
+    }
+    read_reply(answer).map(|w| Unparked::Done(w.text))
 }
 
 /// `POST <origin>/api/tickets/<id>/unpark`, signed: `{}` or `{"note"}`, with `"confirm": true`
