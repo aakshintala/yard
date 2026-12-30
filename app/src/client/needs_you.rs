@@ -55,6 +55,8 @@ pub(crate) struct Owed {
     /// The newest post's first line.
     #[serde(default)]
     pub(crate) last: String,
+    #[serde(default)]
+    pub(crate) activity: Vec<super::thread::Activity>,
     /// The newest post's sender, empty with an older server.
     #[serde(default)]
     pub(crate) last_from: String,
@@ -84,6 +86,7 @@ impl Owed {
             place: self.place.clone(),
             root_text: String::new(),
             last_at: self.last_at,
+            activity: self.activity.clone(),
             last: super::inbox::Last {
                 by: self.last_from.clone(),
                 line: self.last.clone(),
