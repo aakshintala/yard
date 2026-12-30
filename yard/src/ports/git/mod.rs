@@ -45,7 +45,30 @@ pub(crate) fn saved_workflow_refusal(
     })
 }
 
+/// Saved-work refs use ticket ids, not arbitrary Git refspecs from a body.
+pub(crate) fn named_saved_refs(body: &str) -> Vec<String> {
+    const PREFIX: &str = "refs/yard/closed/t-";
+    let mut refs = Vec::new();
+    for tail in body.split(PREFIX).skip(1) {
+        let digits: String = tail.chars().take_while(char::is_ascii_digit).collect();
+        if digits.is_empty()
+            || tail[digits.len()..]
+                .starts_with(|c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        {
+            continue;
+        }
+        let reference = format!("{PREFIX}{digits}");
+        if !refs.contains(&reference) {
+            refs.push(reference);
+        }
+    }
+    refs
+}
+
 pub trait Git {
+    /// Fetch saved-work refs named in a build's ticket body into this host's
+    /// clone. Return refs no longer on the remote; other failures are errors.
+    fn fetch_named_saved(&self, worktree: &Worktree, body: &str) -> Result<Vec<String>, PortError>;
     /// Create the ticket's worktree and branch, or return the ones that exist.
     fn worktree(&self, repo: &str, ticket: TicketId) -> Result<Worktree, PortError>;
 
@@ -189,6 +212,10 @@ pub trait Git {
     /// [`Git::move_branch`] does that. [`PortError::BranchMissing`] when the
     /// branch is not on the remote; it is never made again.
     fn push_empty(&self, worktree: &Worktree, on: &CommitSha) -> Result<EmptyPush, PortError>;
+
+    /// Calculate the tree a WIP save would contain, including deferred work,
+    /// without pushing a ref or changing the worktree, index or branch.
+    fn wip_tree(&self, worktree: &Worktree) -> Result<String, PortError>;
 
     /// Save the worktree's work to [`wip_ref`] of its branch on the remote,
     /// and return the commit pushed: the head when nothing is uncommitted,

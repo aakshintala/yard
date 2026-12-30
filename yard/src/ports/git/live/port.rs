@@ -134,6 +134,39 @@ impl LiveGit {
 }
 
 impl Git for LiveGit {
+    fn fetch_named_saved(&self, worktree: &Worktree, body: &str) -> Result<Vec<String>, PortError> {
+        let refs = super::super::named_saved_refs(body);
+        if refs.is_empty() {
+            return Ok(Vec::new());
+        }
+        let _clone = self.lock_clone_of(worktree)?;
+        let path = &worktree.path;
+        let mut missing = Vec::new();
+        for reference in refs {
+            let listed = self.git(path, &["ls-remote", REMOTE, &reference])?;
+            if !listed.lines().any(|line| {
+                line.split_once('\t')
+                    .is_some_and(|(_, name)| name == reference)
+            }) {
+                missing.push(reference);
+                continue;
+            }
+            let refspec = format!("+{reference}:{reference}");
+            if let Err(error) = self.git(path, &["fetch", "--quiet", "--no-tags", REMOTE, &refspec])
+            {
+                // A close's expiry can delete the ref between listing and fetch.
+                let listed = self.git(path, &["ls-remote", REMOTE, &reference])?;
+                if listed.lines().any(|line| {
+                    line.split_once('\t')
+                        .is_some_and(|(_, name)| name == reference)
+                }) {
+                    return Err(error);
+                }
+                missing.push(reference);
+            }
+        }
+        Ok(missing)
+    }
     fn park_bundle(
         &self,
         repo: &str,
@@ -597,6 +630,11 @@ impl Git for LiveGit {
 
     fn current_head(&self, worktree: &Worktree) -> Result<CommitSha, PortError> {
         self.head(&worktree.path)
+    }
+
+    fn wip_tree(&self, worktree: &Worktree) -> Result<String, PortError> {
+        let commit = self.wip_commit(worktree)?;
+        self.tree(worktree, &commit)
     }
 
     fn save_wip(&self, worktree: &Worktree) -> Result<CommitSha, PortError> {
