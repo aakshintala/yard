@@ -1054,6 +1054,7 @@ pub(crate) use pages::TopicPage;
 mod recent;
 mod rows;
 mod topics;
+pub(super) use topics::role_name;
 mod unstarted;
 mod write;
 

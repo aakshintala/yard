@@ -149,6 +149,11 @@ pub(crate) struct Comments {
 pub(crate) struct Detail {
     pub(crate) id: String,
     pub(crate) title: String,
+    /// Whole Markdown source; absent on servers without ticket editing.
+    #[serde(default)]
+    pub(crate) body: Option<String>,
+    #[serde(default)]
+    pub(crate) revision: Option<i64>,
     /// The comment thread, absent when the server predates ticket comments.
     #[serde(default)]
     pub(crate) comments: Option<Comments>,

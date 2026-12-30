@@ -317,6 +317,7 @@ impl Config {
             }
         }
         crate::store::ParkRouting {
+            outside_posts: self.github.as_ref().is_some_and(|g| g.outside.is_some()),
             role_host: self.service.host.clone(),
             role_hosts: roles
                 .iter()
@@ -983,6 +984,18 @@ impl Config {
         }
         match &mut config.github {
             Some(github) => {
+                if let Some(outside) = &github.outside {
+                    let name = &outside.key_credential;
+                    if name.is_empty()
+                        || name == "."
+                        || name == ".."
+                        || Path::new(name).file_name() != Some(name.as_ref())
+                    {
+                        return Err(serde::de::Error::custom(
+                            "[github.outside] key_credential must be a file name",
+                        ));
+                    }
+                }
                 for (table, app) in [
                     ("agents", &mut github.agents),
                     ("reviewer", &mut github.reviewer),

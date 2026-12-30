@@ -10,6 +10,8 @@ use super::super::{Activating, OWNER};
 /// `workflows` grant in config order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParkRouting {
+    /// Whether approved outside drafts queue a service-only posting attempt.
+    pub outside_posts: bool,
     /// Local role runner and each role's configured default placement.
     pub role_host: String,
     pub role_hosts: BTreeMap<String, String>,
@@ -82,6 +84,7 @@ impl Default for ParkRouting {
     /// nothing in it is sent to one.
     fn default() -> ParkRouting {
         ParkRouting {
+            outside_posts: false,
             role_host: String::new(),
             role_hosts: BTreeMap::new(),
             roles: Vec::new(),

@@ -1319,6 +1319,42 @@ pub enum RoleCommand {
         /// The role.
         name: String,
     },
+    /// Choose the machine a role's new threads run on, or one thread's with
+    /// `--subject` before its first session (docs/design/role-machines.md).
+    /// A thread that has a machine moves with `yard role move`. Only this
+    /// service's machine is taken: remote placement is not enabled. Owner or
+    /// admin only.
+    Host {
+        /// The role.
+        role: String,
+        /// The machine's key in the config.
+        host: String,
+        /// topic:<root>: only this thread.
+        #[arg(long)]
+        subject: Option<String>,
+    },
+    /// Move a thread's role session to another machine: its old session and
+    /// plain helpers stop, and once every stop is confirmed it goes on in a
+    /// fresh conversation there. Until then it is `stop pending`; run it
+    /// again to see where it is. Prints what it does and changes nothing
+    /// without `--confirm`. Owner or admin only.
+    Move {
+        /// The role.
+        role: String,
+        /// topic:<root>: the thread.
+        #[arg(long)]
+        subject: String,
+        /// The machine to move it to.
+        #[arg(long)]
+        host: String,
+        /// The old machine is lost: do not wait for its confirmed stop. Its
+        /// old code might still run there.
+        #[arg(long)]
+        abandon_lost: bool,
+        /// Make the move.
+        #[arg(long)]
+        confirm: bool,
+    },
     /// A role's charter (docs/design/roles.md, section 1).
     Charter {
         #[command(subcommand)]
@@ -1598,8 +1634,13 @@ pub enum ImproveCommand {
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ActivationCommand {
-    /// Clear the activation host's startup-failure hold and streak.
-    Resume,
+    /// Clear the startup-failure hold and streak of every machine, or of
+    /// `--host` alone. Nothing moves.
+    Resume {
+        /// Only this machine.
+        #[arg(long)]
+        host: Option<String>,
+    },
     /// Print the brief an activation of the role would get for the subject,
     /// starting nothing and recording nothing.
     Brief {

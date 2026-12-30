@@ -339,6 +339,14 @@ pub(crate) fn drawing(rt: &mut Runtime<State>) -> String {
     /// How far under the picker's foot, in points, its shadow still shades a text's background.
     const SHADOW: f32 = 16.0;
     const KEYS: &[&str] = &[
+        "ticket-edit-title",
+        "ticket-edit-body",
+        "ticket-edit-running",
+        "ticket-edit-stale",
+        "ticket-edit-see-new",
+        "ticket-edit-save",
+        "ticket-edit-cancel",
+        "ticket-edit-line",
         "reply-model",
         "compose-model",
         "model-auto",

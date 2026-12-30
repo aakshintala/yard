@@ -597,6 +597,8 @@ Rejected: holding a deploy until no lane is between two steps. With twelve lanes
 
 ## 9a. Deploying yardd and workers
 
+A job's `yard slot run` waits through a short unanswered yardd restart or deploy. If yardd gives no answer to slot takes for 30 continuous minutes, measured across calls in the job's own state, it exits 3 and reports an unreachable yardd as a host fault instead of telling the job to retry a full host. Any yardd answer resets that interval, including a refusal or a held slot. The usual per-call wait cap still applies before the bound; a full host whose yardd answers still tells the job to run the same command again without limit. A job that cannot record its outage also reports a host fault rather than retrying indefinitely.
+
 The chief deploys `yardd` and the worker binaries with one command (below); the hand steps in deploy/INSTALL.md are for when that cannot run. With the full suite off the pull request gate (the light-gate trial), main's head can hold code no full run has passed, so that commit is never simply main's head: it is the one `yard deploy pick` prints. Tools deploys (section 9) are of another repo, whose own merge rule and CI decide them, and are not gated here.
 
 `yard deploy pick [<sha>] [--repo <owner/name>]` is read-only. It prints a commit and deploys nothing. `--repo` defaults to yard's own repo (below).

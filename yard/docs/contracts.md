@@ -21,12 +21,13 @@ land. No fallback host or additional account access is granted.
 - Store placement mutation gates require the resolved owner/admin actor,
   independently of identity-enforcement mode. A role cannot change its own
   default or override. The initial override gate refuses an already placed
-  subject; moving it awaits the confirmed-stop protocol in the later ticket.
-  These gates have no new CLI or console surface yet.
+  subject, which only a move changes (below). A default chosen by command
+  (t-3058) outlives reloads and restarts until `[roles.<name>] host` itself
+  changes: `role_defaults.configured` holds the config's last value.
 - Before calling the runner, the engine records `role_routes`: job key, host,
   generation, account, runner identity (the local socket) and a content revision
-  of that account mapping. Routes and queued placement snapshots cannot be
-  updated. New launches refuse a changed account/runner or a saved
+  of that account mapping. A route, and the placement snapshot of a row that
+  has one, cannot be updated; a finished move re-places queued rows. New launches refuse a changed account/runner or a saved
   nonlocal host rather than redirecting the job. Queued work whose saved host
   is not the current service host stays queued until that host is local again;
   it does not fail or retry, or reserve local parallel, ticket or session slots.
@@ -35,7 +36,46 @@ land. No fallback host or additional account access is granted.
   Route account/socket fields
   are internal, never public labels. Existing local shared-account roles remain
   supported. The inactive lifecycle transport foundation is described below;
-  scheduling remote placements and moves remain later work.
+  scheduling remote placements remains later work.
+
+### Placement commands and moves
+
+Ticket t-3058. Each needs the owner or admin under every `enforce` value; the
+store checks the actor again. Any host but `[service] host` is refused:
+"remote role placement is not enabled; no fallback host is chosen".
+
+- `yard role host <role> <host>` sets the default for threads with no saved
+  placement. With `--subject topic:<root>` it places that one thread, and is
+  refused once the thread has a placement.
+- `yard role move <role> --subject topic:<root> --host <host>` changes nothing
+  without `--confirm`: it fails with what the move would do. Before that it
+  refuses a remote target, a target held after startup failures, a thread with
+  no placement and one already there. `--abandon-lost` writes the old machine
+  off; it is refused for the service's own machine.
+- `role_moves` keeps each request: `pending`, `done` or `abandoned`, at most
+  one pending per role and thread. Asking again answers where it is, and may
+  name another target. A pending move holds the thread's queued rows. The tick
+  stops the running activation with its helpers, then the thread's kept plain
+  helpers, and changes the placement only when every stop is confirmed (an
+  accepted stop of a job that still runs is not); an unconfirmed stop is tried
+  again each tick. `role_move_stops` marks the activations only a move asked to
+  stop: ending one leaves its slot and edit helpers, their tokens and their
+  commitments, and the tick records their end. A person's later stop or restart
+  removes the mark. The runner's reason goes to
+  yardd's log and `last_error`, never to a command or the console.
+- A finished move raises the generation, resets the conversation, re-places
+  queued rows and writes an event on the thread. Slot and edit helpers stay
+  with their machine and are listed in the confirmation.
+- An abandoned machine's activations and plain helpers end in the store at
+  once, their tokens and the relay grants of the old generation are refused,
+  and the thread's event warns that the old code might still run.
+  `role_lost_jobs` keeps their job keys: each tick tries to stop them until
+  each is confirmed ended, and a
+  late result adds log and usage to the ended row and nothing else.
+- `yard activation resume --host <host>` clears one host's startup hold.
+  `activation start` prints the saved host, `activation stop` the route's.
+- The console's `POST /api/roles/{name}/host` and `/move` call the same code
+  (`design/console-api.md`, Write endpoints).
 
 ## Provisioned target role runners
 
@@ -229,8 +269,8 @@ remote route retain their existing direct socket/shared-account behaviour.
   `activation_hosts`, migrated from the former singleton. Only known-zero
   failed starts advance that host's streak. Queued work on another host is
   not held, and running work is still reconciled. Existing explicit resume,
-  successful reload and service restart clear the holds; host-selective user
-  controls remain in the later placement-controls ticket.
+  successful reload and service restart clear the holds; `yard activation
+  resume --host` clears one.
 - Durable message acknowledgement reconciliation is built by t-3026 as
   described above. CLI relay installation/reinstallation remains outstanding.
   Remote scheduling and user-visible placement controls remain disabled until
@@ -328,7 +368,7 @@ Check-machine accounting lives in `src/store/check_machines.rs`. `check_machine.
 - A migration is one file in `src/store/migrations/`, named `<YYYYMMDDHHMM>_<slug>.sql`: the UTC date and time it was written, then lowercase letters, digits and `_`. The first is `0000_baseline.sql`, which sorts before every dated name.
 - `build.rs` lists the directory in name order at compile time. There is no list to edit, so two branches that each add a migration do not conflict.
 - The store records each applied migration by name in the `migrations` table (`name`, `applied_at`). At open it applies, in name order, every known migration not recorded, each in its own transaction with its record. A migration that merges after one that sorts later has been applied still runs.
-- The ticket edit read's repo label choices are kept in `repo_ticket_labels`, counts of tickets using each `(repo, label)`, seeded from existing tickets and maintained by ticket insert, label or repo change, and deletion triggers (migration `202612292013_ticket_edit_reads`). The owner ticket-edit Activity read has a partial event index in the same migration; neither read scans unrelated ticket history.
+- The ticket edit read's repo label choices are kept in `repo_ticket_labels`, counts of tickets using each `(repo, label)`, seeded from existing tickets and maintained by ticket insert, label or repo change, and deletion triggers (migration `202612292013_ticket_edit_reads`). Owner ticket edits and other owner ticket changes in Activity use partial event indexes (`202612292013_ticket_edit_reads` and `202612301201_owner_ticket_activity`); these reads do not scan unrelated ticket history.
 - Alert event causes (t-1267, migration `202612210100_alert_records`) are stored as `(post, kind, record)`, where `kind` is `park`, `job` or `finding` and `record` is its stable id (a park's event seq). Activation start compares those ids with current records; it never parses a card's prose. Multiple findings keep the alert current while any is open; different cause kinds must all remain current. `ticket_note_sequences(post, after_seq)` orders a role's `yard note` against churn, including writes in the same millisecond.
 - The start-to-finish upgrade test opens a historical-schema store with the new `yardd` and reads its ticket, post and decision through `yard`, so an upgrade must leave that history accessible.
 - A recorded name this build does not know is refused at open: the binary is older than the store.
@@ -409,6 +449,8 @@ After merge runs in sub-steps, each appended after its work: for a close request
 ## Reviews
 
 A ticket has a `revision`, 1 when filed and raised by each `yard ticket edit <id> --at <revision> [--title <text>] [--body-file <path>] [--running]`, which changes an open ticket's title or body and appends `ticket.edited` holding the text it replaced. Every configured role and admin may edit any open ticket, whoever filed it; the console owner may edit title and body through the session route, but a lane and a worker may not. `filed_by` decides only who hears first of a missing part. An edit whose `--at` is missing or is not the ticket's revision is refused, naming the current revision, so two edits from one revision cannot both win. While a job of the ticket has not ended an edit is refused, naming the job and `--running`; with `--running` it goes through, the running job keeps the brief it started with, and the next job reads the new text. An edit changes text only: blockers, tiers, holds and marks keep their own commands. Tickets belong to no channel; `yard post --work` and `yard topic place --work` place threads, not tickets. Migration `202612301102_remove_ticket_work` removes the old assignment without removing tickets or channel data. `yard ticket show` prints `revision:` and its JSON and `GET /api/tickets/{id}` carry `revision`.
+
+A console owner may also change priority, milestone and labels and may hold or close an open ticket under the role commands' limits, as `owner`; lanes and workers gain no permissions. These writes and their Activity entries are atomic, a no-op writes nothing, and a closed ticket refuses them. Milestones must already exist and a label batch is all-or-nothing. Hold and close take a one-use action challenge; confirmation, hold-clear notices and close preservation are in console-api.md. The socket still refuses `owner` as actor.
 
 A ticket's body opens with two parts, before `## Done when`: `## Problem`, what goes wrong today, and `## After this`, what is different after it merges (`docs/design/descriptions.md`, sections 2 and 3). Nothing parks, refuses or holds a ticket on their absence. The question pass checks every ticket for them (`briefs/questions.md`) and gives a `DESCRIPTION:` line; when it names a missing part, the conductor writes one `note` post from `yardd` naming the ticket and the part, to the ticket's `filed_by` when that is a configured role, else to the role `[tickets] unknown_filer` names (a required key that must name a configured role, or config load fails), and goes on. A ticket filed by `yardd` gets none. `GET /api/rounds?days=<n>` (default 7, at most 90) returns `description_notes[]`, each `{filer, notes}`, the notes of the window per filer as the ticket stores it, most first; a filer that is not a configured role is counted under its own name though its note went to `unknown_filer`.
 

@@ -353,7 +353,7 @@ pub(super) fn data_step(
             baseline::set_generation(tx, baseline::squashes().len())?;
             blocks::start_record(tx, now)
         }
-        "202612301104_ticket_state" => ticket_state::start_version(tx),
+        "202612301202_ticket_state" => ticket_state::start_version(tx),
         _ => Ok(()),
     }
 }

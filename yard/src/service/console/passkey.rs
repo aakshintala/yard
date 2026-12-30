@@ -362,6 +362,9 @@ impl Console {
                 // A comment is talk on a ticket and approves nothing.
                 | Target::Comment(_)
                 | Target::TicketEdit(_)
+                | Target::TicketPriority(_)
+                | Target::TicketMilestone(_)
+                | Target::TicketLabels(_)
                 | Target::Retract(_)
                 | Target::End(_)
                 | Target::Open
@@ -401,7 +404,16 @@ impl Console {
             ) => return Ok(false),
             // Confirming a pending record approves a keep-list item: the
             // tier of an answer to a keep-list question.
-            Some(Target::Unpark(_) | Target::ParkMove(_) | Target::Confirm(_)) => return Ok(true),
+            // Where a role runs is the owner's choice, and a move stops work.
+            Some(
+                Target::Unpark(_)
+                | Target::ParkMove(_)
+                | Target::Confirm(_)
+                | Target::RoleHost(_)
+                | Target::RoleMove(_)
+                | Target::TicketHold(_)
+                | Target::TicketClose(_),
+            ) => return Ok(true),
             Some(Target::Answer(id)) => id,
             None => return Ok(true),
         };

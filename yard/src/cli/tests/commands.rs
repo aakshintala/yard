@@ -1308,7 +1308,7 @@ fn activation_resume_command_clears_the_streak_and_hold() {
     )
     .unwrap();
     let command = crate::cli::Command::Activation {
-        command: crate::cli::ActivationCommand::Resume,
+        command: crate::cli::ActivationCommand::Resume { host: None },
     };
     crate::store::testing::activation_failed_to_start(&store);
     crate::store::testing::activation_failed_to_start(&store);

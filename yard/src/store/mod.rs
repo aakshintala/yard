@@ -21,12 +21,14 @@ mod baseline;
 mod blocks;
 mod board_search;
 pub(crate) mod event_read;
+mod role_moves;
 mod role_placements;
 pub(crate) use board_search::{
     BoardHit, BoardKey, BoardPlace, BoardQuery, TicketHit, TopicHit, board_words,
 };
 pub(crate) use posts::{BetweenFilter, TopicNav, TopicPage};
 pub use pr_written::PrWritten;
+pub(crate) use role_moves::{MoveAnswer, MoveAsk, RoleMove};
 pub(crate) use role_placements::RoleMapping;
 mod brief_facts;
 mod builds;

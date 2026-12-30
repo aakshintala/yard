@@ -59,10 +59,21 @@ pub(crate) enum Target {
     Note(String),
     Unpark(String),
     ParkMove(String),
+    /// `POST /api/roles/{id}/host`: the machine a role, or one of its
+    /// threads not yet started, runs on ([`super::role_hosts`]). Signed.
+    RoleHost(String),
+    /// `POST /api/roles/{id}/move`: a thread's move to another machine
+    /// ([`super::role_hosts`]). Signed.
+    RoleMove(String),
     /// `POST /api/tickets/{id}/comments` ([`super::comments`]).
     Comment(String),
     /// Owner's revision-checked ticket text edit.
     TicketEdit(String),
+    TicketPriority(String),
+    TicketMilestone(String),
+    TicketLabels(String),
+    TicketHold(String),
+    TicketClose(String),
     /// `POST /api/decisions/{id}/retract`: `id` is the decision's name.
     Retract(String),
     /// `POST /api/decisions/{id}/confirm`: the owner confirms a pending
@@ -155,10 +166,17 @@ impl Target {
             ("questions", "answer") => Some(Target::Answer(id)),
             ("questions", "close") => Some(Target::Close(id)),
             ("roles", "notes") => Some(Target::Note(id)),
+            ("roles", "host") => Some(Target::RoleHost(id)),
+            ("roles", "move") => Some(Target::RoleMove(id)),
             ("tickets", "unpark") => Some(Target::Unpark(id)),
             ("tickets", "park-move") => Some(Target::ParkMove(id)),
             ("tickets", "comments") => Some(Target::Comment(id)),
             ("tickets", "edit") => Some(Target::TicketEdit(id)),
+            ("tickets", "priority") => Some(Target::TicketPriority(id)),
+            ("tickets", "milestone") => Some(Target::TicketMilestone(id)),
+            ("tickets", "labels") => Some(Target::TicketLabels(id)),
+            ("tickets", "hold") => Some(Target::TicketHold(id)),
+            ("tickets", "close") => Some(Target::TicketClose(id)),
             ("decisions", "retract") => Some(Target::Retract(id)),
             ("decisions", "confirm") => Some(Target::Confirm(id)),
             ("decisions", "end") => Some(Target::End(id)),
@@ -291,6 +309,9 @@ impl From<StoreError> for Refusal {
             // A board rule refused it: a tag of a name that is no role, say.
             StoreError::Board(_) | StoreError::BadName(_) => 400,
             StoreError::NoTicket(_) => 404,
+            StoreError::Closed(_) => return Refusal::coded(409, "closed", "The ticket is closed"),
+            StoreError::Refused { reason, .. } => return Refusal::new(400, reason),
+            StoreError::AlreadyClaimed { .. } => 409,
             // A picture refused: `type`, `size` or `dimensions`.
             StoreError::Picture { code, reason } => return Refusal::coded(400, code, reason),
             // The session log's readers refused it (harness.md section 3).
@@ -894,6 +915,8 @@ pub(crate) fn run(
         Target::Reply(id) => reply_write(store, roles, id, body, by),
         Target::Answer(id) => answer_write(store, id, body, by.signed),
         Target::Close(id) => close_write(store, id, body),
+        Target::RoleHost(role) => super::role_hosts::choose(store, role, body),
+        Target::RoleMove(role) => super::role_hosts::move_thread(store, role, body),
         Target::Note(name) => {
             let Text { text } = parse(body)?;
             if !roles.contains(&name.as_str()) {
@@ -917,6 +940,13 @@ pub(crate) fn run(
         Target::Unpark(id) => unpark_write(store, id, body),
         Target::Comment(id) => super::comments::write(store, id, body, by),
         Target::TicketEdit(id) => super::tickets::edit(store, id, body),
+        Target::TicketPriority(id) => super::tickets::changes::priority(store, id, body),
+        Target::TicketMilestone(id) => super::tickets::changes::milestone(store, id, body),
+        Target::TicketLabels(id) => super::tickets::changes::labels(store, id, body),
+        Target::TicketHold(id) => super::tickets::changes::hold(store, id, body),
+        Target::TicketClose(id) => store.with_write_history(ticket_id(id)?, || {
+            super::tickets::changes::close(store, id, body)
+        }),
         Target::ParkMove(id) => {
             let ParkMove { to, why, topic } = parse(body)?;
             let ticket = ticket_id(id)?;
