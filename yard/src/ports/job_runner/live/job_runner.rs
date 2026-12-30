@@ -27,6 +27,24 @@ impl JobRunner for LiveJobRunner {
         self.launch(key, &order)
     }
 
+    fn rerun_check(
+        &self,
+        key: &str,
+        spec: &JobSpec,
+        first: &super::super::CheckRerun,
+    ) -> Result<JobHandle, PortError> {
+        check_key(key)?;
+        if let Some(started) = self.find(key)? {
+            return Ok(started);
+        }
+        let mut order = self.prepare(spec)?;
+        if let Some(check) = &mut order.check {
+            check.first = Some(first.clone());
+            check.phase = None;
+        }
+        self.launch(key, &order)
+    }
+
     /// A job exists once its supervisor, or a stop, has taken the job dir's
     /// lock.
     fn ends_through_tool(&self, _kind: JobKind) -> bool {
@@ -356,6 +374,24 @@ impl JobRunner for LiveJobRunner {
                 flaky,
                 log,
             } = self.after_rerun(key)?;
+            let log = match self
+                .recorded_order(key)?
+                .and_then(|order| order.check)
+                .and_then(|check| check.first)
+            {
+                Some(first) => {
+                    let local =
+                        read(&self.dir(&rerun_key(key)).join("stdout"))?.unwrap_or_default();
+                    let combined = format!(
+                        "=== Check machine ===\n{}\n\n=== Local rerun ===\n{local}",
+                        first.log
+                    );
+                    let path = log.with_file_name(MACHINE_LOG);
+                    supervise::write_atomic(&path, &combined).map_err(io_failed(&path))?;
+                    path
+                }
+                None => log,
+            };
             failed.extend(self.check_scans(key)?);
             let running = self.check_named(key)?.1;
             // With no `check_tests` there is no base run, so none fails there.

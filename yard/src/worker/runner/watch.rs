@@ -179,6 +179,9 @@ impl Runner {
         if job_file(&self.config.state, key, RERUN_LOG).as_deref() == Some(path) {
             return Some(RERUN_LOG);
         }
+        if job_file(&self.config.state, key, "stdout").as_deref() == Some(path) {
+            return Some("stdout");
+        }
         let name = path.file_name()?.to_str()?;
         FILES.into_iter().find(|file| *file == name)
     }

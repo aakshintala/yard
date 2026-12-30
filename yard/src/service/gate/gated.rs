@@ -380,7 +380,7 @@ impl JobRunner for Gated<'_> {
         bound: Duration,
     ) -> Result<JobHandle, PortError> {
         self.launch(key, spec, bound.min(self.queue), &filled, |spec, route| {
-            self.jobs.start_routed(key, spec, route)
+            self.start_here(key, spec, route)
         })
     }
 
@@ -393,7 +393,7 @@ impl JobRunner for Gated<'_> {
     ) -> Result<JobHandle, PortError> {
         let bound = bound.map_or(self.queue, |bound| bound.min(self.queue));
         self.launch(key, spec, bound, fill, |spec, route| {
-            self.jobs.start_routed(key, spec, route)
+            self.start_here(key, spec, route)
         })
     }
 
@@ -721,6 +721,7 @@ impl Gated<'_> {
             && self.slots.test_cap() > 0
             && self.jobs.splits_checks();
         if slot {
+            check_machines::restore_wait(self.store, self.slots, spec)?;
             // Slots made after the stop, as by a restart, do not know it: the
             // record is read before the key queues. A stop recorded after
             // this read withdraws the key from these slots itself.
@@ -986,6 +987,20 @@ impl Gated<'_> {
         }
     }
 
+    /// A named machine failure reuses the local check's rerun machinery,
+    /// only after the gate has obtained its ordinary local build slot.
+    fn start_here(
+        &self,
+        key: &str,
+        spec: &JobSpec,
+        route: Option<bool>,
+    ) -> Result<JobHandle, PortError> {
+        match check_machines::rerun(self.store, spec)? {
+            Some(first) => self.jobs.rerun_check(key, spec, &first),
+            None => self.jobs.start_routed(key, spec, route),
+        }
+    }
+
     /// Offer the waiting check `spec` to `machines`. One that is sent leaves
     /// the queue for a build slot, holds none, and waits on nothing. It gets
     /// no lane token: nothing on the machine may write to the ticket.
@@ -1011,6 +1026,7 @@ impl Gated<'_> {
                 false => Ok(()),
             }
         };
+        check_machines::remember_wait(self.store, self.slots, key, &spec)?;
         let offer = machines.offer(self.store, key, &spec, &ready);
         drop(fence);
         let offer = offer.inspect_err(|_| self.slots.free_build(key))?;
