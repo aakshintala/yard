@@ -143,6 +143,66 @@ fn lost_machine_answers_and_secrets() {
 }
 
 #[test]
+fn fake_clock_controls_deadlines_without_resurrecting_terminal_states() {
+    let fake = Fake::default();
+    fake.set_time(10);
+    let mut request = request();
+    request.deadline = 20;
+    let machine = fake.make(&request).unwrap();
+    fake.set_state(&machine.id, State::Stopped);
+    assert_eq!(fake.start(&machine.id, 20).unwrap().state, State::Starting);
+    assert_eq!(
+        fake.set_deadline(&machine.id, 30)
+            .unwrap()
+            .deadline
+            .as_deref(),
+        Some("30")
+    );
+    fake.set_time(30);
+    assert_eq!(fake.read(&machine.id).unwrap().state, State::Stopped);
+    assert!(matches!(
+        fake.start(&machine.id, 30),
+        Err(Failure::Refused(_))
+    ));
+    assert!(matches!(
+        fake.set_deadline(&machine.id, 30),
+        Err(Failure::Refused(_))
+    ));
+    fake.set_time(5_000_000_000);
+    assert!(matches!(
+        fake.start(&machine.id, 4_000_000_000),
+        Err(Failure::Refused(_))
+    ));
+    assert!(matches!(
+        fake.set_deadline(&machine.id, 4_000_000_000),
+        Err(Failure::Refused(_))
+    ));
+    for state in [State::Failed, State::Deleting] {
+        fake.set_state(&machine.id, state);
+        fake.set_time(5_000_000_001);
+        assert_eq!(fake.read(&machine.id).unwrap().state, state);
+    }
+    for state in [State::Starting, State::Up, State::Stopping] {
+        fake.set_state(&machine.id, state);
+        fake.set_time(5_000_000_002);
+        assert_eq!(fake.read(&machine.id).unwrap().state, State::Stopped);
+    }
+}
+
+#[test]
+fn fake_delete_requires_confirmation_and_removes_machine() {
+    let fake = Fake::default();
+    let machine = fake.make(&request()).unwrap();
+    assert!(matches!(
+        fake.delete(&machine.id, "wrong"),
+        Err(Failure::Refused(_))
+    ));
+    assert_eq!(fake.read(&machine.id).unwrap().id, machine.id);
+    assert_eq!(fake.delete(&machine.id, &machine.id), Ok(State::Deleting));
+    assert_eq!(fake.read(&machine.id), Err(Failure::Gone));
+}
+
+#[test]
 fn boat_contract_and_failures() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();

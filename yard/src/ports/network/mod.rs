@@ -44,15 +44,28 @@ pub trait PrivateNetwork: Send + Sync {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn shared(port: &dyn PrivateNetwork) {
+    fn shared(port: &dyn PrivateNetwork, setup: impl FnOnce() -> Device) {
         let key = port.join_key().unwrap();
         assert!(!format!("{key:?} {key}").contains(key.expose()));
         assert!(port.find("missing").unwrap().is_empty());
+        assert_eq!(port.remove("missing"), Err(Failure::Gone));
+        let device = setup();
+        assert!(port.find(&device.name).unwrap().contains(&device));
+        assert_eq!(port.remove(&device.id), Ok(()));
+        assert!(!port.find(&device.name).unwrap().contains(&device));
+        assert_eq!(port.remove(&device.id), Err(Failure::Gone));
     }
     #[test]
     fn fake_contract() {
         let fake = fake::Fake::default();
-        shared(&fake);
+        shared(&fake, || {
+            let device = Device {
+                id: "shared-one".into(),
+                name: "shared-host".into(),
+            };
+            fake.insert(device.clone());
+            device
+        });
         fake.insert(Device {
             id: "one".into(),
             name: "host".into(),

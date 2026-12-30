@@ -47,6 +47,17 @@ impl std::fmt::Debug for Sent {
 pub struct Fake {
     data: Mutex<Data>,
 }
+impl Data {
+    fn remaining(&self, deadline: u64) -> Result<u64> {
+        match self.now {
+            Some(now) => deadline
+                .checked_sub(now)
+                .filter(|n| *n > 0)
+                .ok_or_else(|| Failure::Refused("Deadline has passed".into())),
+            None => remaining(deadline),
+        }
+    }
+}
 impl Fake {
     /// Simulate a create that took effect but whose response was lost.
     pub fn lose_next_make_answer(&self) {
@@ -75,11 +86,12 @@ impl Fake {
         let mut d = self.lock();
         d.now = Some(now);
         for (_, machine) in d.machines.values_mut() {
-            if machine
-                .deadline
-                .as_ref()
-                .and_then(|s| s.parse::<u64>().ok())
-                .is_some_and(|t| t <= now)
+            if matches!(machine.state, State::Starting | State::Up | State::Stopping)
+                && machine
+                    .deadline
+                    .as_ref()
+                    .and_then(|s| s.parse::<u64>().ok())
+                    .is_some_and(|t| t <= now)
             {
                 machine.state = State::Stopped;
             }
@@ -205,24 +217,31 @@ impl Rental for Fake {
             .ok_or(Failure::Gone)
     }
     fn start(&self, id: &str, deadline: u64) -> Result<Machine> {
-        if let Some(wait) = self.lock().busy.take() {
+        let mut d = self.lock();
+        if let Some(wait) = d.busy.take() {
             return Err(Failure::Busy(Some(wait)));
         }
-        let m = self.read(id)?;
-        match m.state {
+        let state = d.machines.get(id).ok_or(Failure::Gone)?.1.state;
+        match state {
             State::Stopping => Err(Failure::Busy(None)),
             State::Stopped => {
-                remaining(deadline)?;
-                let up = self.lock().up_at_once;
-                self.set_state(id, if up { State::Up } else { State::Starting });
-                let result = self.set_deadline(id, deadline)?;
-                if std::mem::take(&mut self.lock().lose_machine_start_answer) {
+                d.remaining(deadline)?;
+                let state = if d.up_at_once {
+                    State::Up
+                } else {
+                    State::Starting
+                };
+                let m = &mut d.machines.get_mut(id).ok_or(Failure::Gone)?.1;
+                m.state = state;
+                m.deadline = Some(deadline.to_string());
+                let result = m.clone();
+                if std::mem::take(&mut d.lose_machine_start_answer) {
                     Err(Failure::NoAnswer)
                 } else {
                     Ok(result)
                 }
             }
-            State::Up | State::Starting => Ok(m),
+            State::Up | State::Starting => Ok(d.machines.get(id).ok_or(Failure::Gone)?.1.clone()),
             _ => Err(Failure::Refused("Machine is not stopped".into())),
         }
     }
@@ -259,9 +278,11 @@ impl Rental for Fake {
         }
     }
     fn set_deadline(&self, id: &str, ttl: u64) -> Result<Machine> {
-        self.read(id)?;
-        remaining(ttl)?;
         let mut d = self.lock();
+        if !d.machines.contains_key(id) {
+            return Err(Failure::Gone);
+        }
+        d.remaining(ttl)?;
         let m = &mut d.machines.get_mut(id).ok_or(Failure::Gone)?.1;
         m.deadline = Some(ttl.to_string());
         Ok(m.clone())

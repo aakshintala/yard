@@ -1,6 +1,6 @@
 # Design: how yard uses a rented machine
 
-Status: rented lane hosts and their orchestration are planned again since 2026-12-30, but not built. Check machines are built and off by default (Check machines, below). The services were checked against their public documentation on 2026-12-24. A boat.dev trial ran on 2026-12-24 and ended early on 2026-12-25, when rented lane hosts were taken out of plan.
+Status: rented lane hosts and their orchestration are planned again since 2026-12-30, but not built. The `Rental` port and fake cover check-machine operations and lane-host deletion; `PrivateNetwork` and its fake provide join keys, lookup and removal, with shared redaction in `src/ports/redact.rs`. The boat.dev deletion and Tailscale adapters are not built. Check machines are built and off by default (Check machines, below). The services were checked against their public documentation on 2026-12-24. A boat.dev trial ran on 2026-12-24 and ended early on 2026-12-25, when rented lane hosts were taken out of plan.
 
 Someone with only a laptop can rent a machine from a service such as boat.dev and have yard use it as a lane host. This document says what yard asks of such a service, how a rented machine joins, sleeps, wakes and leaves, and what it may cost.
 
@@ -426,7 +426,7 @@ A Sprites adapter cannot be shipped under this contract until a hard stop is fou
 
 ### What the boat.dev trial must answer
 
-The `Rental` port and fake cover the check-machine operations and lane-host deletion; `PrivateNetwork` and its fake provide join keys, lookup and removal. Shared redaction lives in `src/ports/redact.rs`. The boat.dev deletion adapter, Tailscale adapter and rented lane-host orchestration are not built. The unanswered portions below remain open; the owner permits building without waiting for the ten-day test and assumes a machine rejoins after a long stop.
+The first trial is recorded below. The unanswered portions still need checking before the affected lane-host work is relied on; questions 1, 2 and 9 come first for a new service, since a no to 1 or 2, or no price to read in 9, stops that work. The owner permits building without waiting for the ten-day test and assumes a machine rejoins after a long stop.
 
 1. Can a machine join a tailnet as an ordinary network interface, so that a plain TCP connection to `yardd`'s address works? The client's proxy mode, for machines without one, is not enough: the worker does not speak it.
 2. After a stop of over an hour, does it rejoin with no key, as the same device with the same tailnet address? And after 10 days?
@@ -461,7 +461,7 @@ Paths are relative to `yard/`; `new` marks a path that does not exist yet. Statu
 | # | Ticket and status | Needs | Files |
 |---|---|---|---|
 | 1 | **Partly built:** the trial and findings are recorded in section 6; the unanswered portions still need a trial | The owner's account | `docs/design/machines.md` |
-| 2 | **Partly built:** the rental and private-network ports, their fakes and shared redaction exist; boat.dev's lane-host operations remain in ticket 11 | 1 | `src/ports/mod.rs`, `src/ports/rental/`, `src/ports/network/`, `src/ports/redact.rs`, `docs/contracts.md` | `src/ports/mod.rs`, `src/ports/rental/mod.rs`, `src/ports/rental/fake.rs`, new `src/ports/network/mod.rs` and `src/ports/network/fake.rs`, `src/ports/github/redact.rs`, `docs/contracts.md` |
+| 2 | **Partly built:** the rental and private-network ports, their fakes and shared redaction exist; boat.dev's lane-host operations remain in ticket 11 | 1 | `src/ports/mod.rs`, `src/ports/rental/`, `src/ports/network/`, `src/ports/redact.rs`, `docs/contracts.md` |
 | 3 | **Partly built:** `[rentals]` and its credentials exist for checks. Add `[network]`, `rented` host settings and their validation | 1 | `src/config.rs`, `src/config/hosts.rs`, `src/config/load.rs`, `src/config/rentals.rs`, `yard.example.toml`, `docs/contracts.md` |
 | 4 | **Not built:** add rented-host machine records, operations, runs and cost | 2 | New `src/store/machines.rs` and a new migration in `src/store/migrations/`; `src/store/mod.rs`, `src/store/host_workers.rs` |
 | 5 | **Not built:** add `yard host rent`, `sleep`, `delete`, `list` and the two questions | 3, 4 | `src/cli/args.rs`, `src/cli/roles.rs`, `src/service/authz.rs`; new `src/service/machines.rs` and `src/service/machines/asks.rs`; `docs/design/identities.md` |
