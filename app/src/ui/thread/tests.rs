@@ -100,7 +100,7 @@ fn recipients_on_adjacent_posts_keep_their_headers() {
             if device == "phone" {
                 rt.set_system_text_scale(3.0);
                 rt.frame(1.0 / 60.0);
-                let platform = if !cfg!(target_os = "macos") && !dark {
+                let platform = if !cfg!(target_os = "macos") {
                     "-linux"
                 } else {
                     ""
