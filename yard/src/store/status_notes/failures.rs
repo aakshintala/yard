@@ -313,7 +313,7 @@ impl Store {
                 .way
                 .strip_prefix("parked `")
                 .and_then(|rest| rest.strip_suffix('`'));
-            let spent = repeat.way == crate::dispatcher::SPEND_STOPPED;
+            let spent = repeat.way == crate::values::constants::SPEND_STOPPED;
             repeat.marks = match parked {
                 Some(reason) => self.park_marks(repeat.ticket, reason, true, role)?,
                 None if spent => self.park_marks(repeat.ticket, "", false, role)?,

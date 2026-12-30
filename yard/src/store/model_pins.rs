@@ -71,7 +71,7 @@ impl Store {
                  ORDER BY seq DESC LIMIT 1",
                 params![
                     ticket.0,
-                    crate::dispatcher::UNPARKED,
+                    crate::values::constants::UNPARKED,
                     text(&step)?,
                     super::TICKET_REOPENED
                 ],

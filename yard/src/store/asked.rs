@@ -61,7 +61,7 @@ fn park_answered(rows: &[EventRow], after: i64, name: &str) -> Option<String> {
     let next = since.first()?;
     let answers = match next.name.as_str() {
         "questions.answered" | "question.answered" => true,
-        crate::dispatcher::UNPARKED => next.payload["ruling"] == name,
+        crate::values::constants::UNPARKED => next.payload["ruling"] == name,
         _ => false,
     };
     if !answers {

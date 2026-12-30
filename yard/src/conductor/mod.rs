@@ -37,9 +37,10 @@ pub use drive::{
     ends_by_form, ends_only_through_tool, first_containing, is_reviewer, log_failures, main_since,
     run_end_line, run_outcome, run_unreadable_line,
 };
-pub(crate) use drive::{
-    ParkedJob, amendment_items, decision_amendment, overlap_open, overlap_stands, parked_job,
-};
+pub(crate) use drive::{ParkedJob, amendment_items, overlap_open, overlap_stands, parked_job};
+// Compatibility path for branches still sending amendments through the conductor.
+#[allow(unused_imports)]
+pub(crate) use drive::decision_amendment;
 pub use event::{
     CI_CANCELLED_FOR_FIX, CI_CANCELLED_RERUN, CI_REQUEUED, Event, OverlapDone, TICKET_EVICTED,
     default_review_node, is_fix_first_note, names_decision,

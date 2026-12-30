@@ -164,7 +164,7 @@ impl Store {
         // An unreadable event is logged, counted and skipped, as a park
         // after failed passes does: the line is a summary, not the
         // conductor's decision.
-        let events = crate::conductor::event_read::lenient(&self.events(ticket)?);
+        let events = crate::store::event_read::lenient(&self.events(ticket)?);
         let shape = Shape::from(&self.ticket(ticket)?);
         let step = match place(shape, &Facts::fold(&events), None).position {
             Position::Run(step) | Position::Wait { step, .. } => step,

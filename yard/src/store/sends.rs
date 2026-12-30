@@ -549,7 +549,7 @@ impl Store {
         if !decision.settled() {
             return Ok(());
         }
-        let item = crate::conductor::decision_amendment(decision);
+        let item = crate::values::decision::decision_amendment(decision);
         for job in self.running_ticket_jobs()? {
             if self.decision_sources(job.ticket)?.contains(&ticket)
                 && item.in_force_at >= job.briefed_at
