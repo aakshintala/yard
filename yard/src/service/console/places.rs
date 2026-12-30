@@ -17,6 +17,8 @@ pub(crate) const MAX_CONNECTIONS: usize = 128;
 /// `/v1/command` requests answered at once. A lane waiting for a build slot
 /// holds one for up to 30 seconds, so this is well over the number of lanes.
 pub(crate) const MAX_COMMANDS: usize = 64;
+/// The public web bundle's concurrent downloads.
+pub(crate) const MAX_WEB: usize = 24;
 /// Every other request answered at once, the large reads
 /// ([`super::heavy::MAX_OPEN`]) apart: the app's reads and writes, sign-in,
 /// files and pages.
@@ -30,6 +32,7 @@ pub(crate) struct Places {
     pub(super) connections: Count,
     pub(super) commands: Count,
     pub(super) requests: Count,
+    pub(super) web: Count,
     pub(super) waits: Count,
 }
 
@@ -39,6 +42,7 @@ impl Default for Places {
             connections: Count::new(MAX_CONNECTIONS),
             commands: Count::new(MAX_COMMANDS),
             requests: Count::new(MAX_REQUESTS),
+            web: Count::new(MAX_WEB),
             waits: Count::new(MAX_WAITS),
         }
     }

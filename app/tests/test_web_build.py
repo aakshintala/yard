@@ -182,6 +182,7 @@ class WebBuild(unittest.TestCase):
             for name, body in {
                 'build-web.sh': 'printf "build:%s target:%s\\n" "$*" "${CARGO_TARGET_DIR:-default}" >> "$LOG"',
                 'node': 'printf "node:%s chrome:%s\\n" "$*" "$CHROME" >> "$LOG"',
+                'cargo': 'printf "cargo:%s web:%s chrome:%s\\n" "$*" "$YARD_WEB_DIR" "$CHROME" >> "$LOG"',
             }.items():
                 script = tmp / name
                 script.write_text('#!/bin/sh\n' + body + '\n')
@@ -197,7 +198,8 @@ class WebBuild(unittest.TestCase):
                 env.pop('CARGO_TARGET_DIR', None)
                 command = web.replace('${{ steps.scope.outputs.release }}', value)
                 subprocess.run(['bash', '-e', '-c', command], cwd=tmp, env=env, check=True)
-                self.assertEqual(log.read_text().splitlines(), [expected, 'node:web-test.mjs out/web chrome:google-chrome'])
+                self.assertEqual(log.read_text().splitlines(), [expected, 'node:web-test.mjs out/web chrome:google-chrome',
+                    'cargo:test --locked --lib live_tests::web_bundle_from_yardd -- --ignored --exact web:out/web chrome:google-chrome'])
 
     def test_web_artifact(self):
         workflow = (ROOT / '.github/workflows/app.yml').read_text()
@@ -210,12 +212,12 @@ class WebBuild(unittest.TestCase):
             "      - if: ${{ github.event_name == 'push' && steps.scope.outputs.skip != 'true' }}",
             '        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2',
             '        with:',
-            '          name: yard-web',
+            '          name: yard-release-web',
             '          path: ${{ runner.temp }}/web',
             '          retention-days: 30',
             '          if-no-files-found: error',
         ])
-        self.assertEqual(workflow.count('name: yard-web'), 1)
+        self.assertEqual(workflow.count('name: yard-release-web'), 1)
 
 
 if __name__ == '__main__':

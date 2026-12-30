@@ -216,6 +216,7 @@ fn world_from(
     }
     config.console = origin.map(|origin| crate::config::Console {
         listen: "127.0.0.1:7878".parse().unwrap(),
+        web_dir: dir.join("web"),
         origin: Some(origin.to_string()),
         rp_id: None,
         session_days: 7,
@@ -266,6 +267,7 @@ fn world_from(
     if let Some(signed_writes) = passkeys {
         config.console = Some(crate::config::Console {
             listen: addr,
+            web_dir: dir.join("web"),
             rp_id: Some("localhost".to_string()),
             origin: Some(format!("http://localhost:{}", addr.port())),
             session_days: 7,
@@ -1469,6 +1471,7 @@ mod tickets;
 mod topics;
 mod typed_answer;
 mod unread_marks;
+mod web;
 mod works;
 mod writes;
 

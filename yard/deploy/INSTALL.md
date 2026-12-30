@@ -43,6 +43,18 @@ Another user cannot enter your home directory, and `git` among others fails with
 
 ## 1. Binaries and briefs
 
+**Optional web app.** Build a bundle with `app/build-web.sh` or take the `yard-release-web` artifact from the app workflow. Install it root-owned at `/usr/local/share/yard/web`; `yardd` reads files on each request. Prepare a new directory beside the installed one and swap it in (the old directory can be removed afterwards). For example, from the repo root after building to `app/target/web`:
+
+```sh
+sudo install -d -m 755 /usr/local/share/yard/web-new
+sudo cp -a app/target/web/. /usr/local/share/yard/web-new/
+sudo chown -R root:root /usr/local/share/yard/web-new
+sudo mv /usr/local/share/yard/web /usr/local/share/yard/web-old  # omit on first install
+sudo mv /usr/local/share/yard/web-new /usr/local/share/yard/web
+```
+
+The app opens at `/app/` on the console address, on showcase data.
+
 Each successful main push of the `yard` workflow keeps `yard-release-linux` (Linux x86-64), `yard-release-linux-arm64` (Linux 64-bit ARM), and `yard-release-macos` (macOS arm64) for 30 days. Each artifact contains both binaries and their briefs. The Linux binaries target `x86_64-unknown-linux-gnu` and `aarch64-unknown-linux-gnu`, respectively, on Ubuntu 22.04. CI checks that neither binary needs a glibc symbol version above 2.35, so they run on any host with glibc 2.35 or newer, and the job fails and names the version if one does. The manual install below still builds the picked commit.
 
 Build a commit a full run has passed, never main's head as it stands (`docs/design/worker.md`, section 9a).

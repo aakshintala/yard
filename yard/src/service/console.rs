@@ -226,6 +226,7 @@ impl Console {
             host,
             origin,
             (fetch_dest, fetch_site, file_name, visible),
+            (encoding, condition),
         ) = match read_request(&mut request, || self.file_max_bytes()) {
             Incoming::Request {
                 method,
@@ -240,6 +241,7 @@ impl Console {
                 rest,
                 host,
                 origin,
+                web_headers,
             } => (
                 method,
                 target,
@@ -251,6 +253,7 @@ impl Console {
                 host,
                 origin,
                 fetch,
+                web_headers,
             ),
             Incoming::Refuse(status, head_only) => {
                 dropped(&format!("{status}: {}", refused_head(status)));
@@ -319,6 +322,11 @@ impl Console {
                     ..Answer::new(503, "text/plain; charset=utf-8", "")
                 }
             })
+        } else if path == "/app" || path.starts_with("/app/") {
+            place = places.web.place();
+            place
+                .is_none()
+                .then(|| Answer::busy("too many web app requests at once, retry"))
         } else if !heavy {
             place = places.requests.place();
             place.is_none().then(|| {
@@ -364,6 +372,35 @@ impl Console {
             return;
         }
         let api = path.starts_with("/api/") || path.starts_with("/auth/");
+        if path == "/app" || path.starts_with("/app/") {
+            let mut out = Timed::new(stream, Duration::from_secs(60));
+            if !host.as_ref().is_some_and(|host| names.hosts.contains(host)) {
+                let _ = write(
+                    &mut out,
+                    &Answer::error(421, false),
+                    method == "HEAD",
+                    false,
+                );
+            } else {
+                let config = self.config.get();
+                let root = config
+                    .console
+                    .as_ref()
+                    .map(|c| c.web_dir.as_path())
+                    .unwrap_or(Path::new("/usr/local/share/yard/web"));
+                if let Err(error) = web::serve(
+                    &mut out,
+                    root,
+                    &method,
+                    path,
+                    encoding.as_deref().unwrap_or(""),
+                    condition.as_deref().unwrap_or(""),
+                ) {
+                    dropped(&format!("its answer could not be written: {error}"));
+                }
+            }
+            return;
+        }
         // A request with a bearer token is that token's alone: the cookie
         // is not read, and a token that is no live session is 401 whatever
         // cookie came with it. A live one is not held to the `Origin` rule,
@@ -1034,6 +1071,7 @@ pub(crate) use tickets::{doing_of, step_of};
 #[allow(unused_imports)] // Compatibility paths for shared markdown readers.
 pub(crate) use tickets::{heading, intro, section};
 pub(crate) mod topics;
+mod web;
 mod writes;
 
 #[cfg(test)]

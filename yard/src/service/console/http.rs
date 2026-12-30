@@ -178,6 +178,7 @@ pub(super) enum Incoming {
         rest: usize,
         host: Option<String>,
         origin: Option<String>,
+        web_headers: (Option<String>, Option<String>),
     },
     /// Answer with this status and close; the flag is whether the request
     /// was a `HEAD`, which gets no body.
@@ -349,6 +350,7 @@ pub(super) fn read_request(stream: &mut impl Read, file_max: impl FnOnce() -> u6
     let (mut fetch_dest, mut fetch_site, mut file_name) = (None, None, None);
     let mut visible = None;
     let (mut host, mut origin) = (None, None);
+    let (mut encoding, mut condition) = (None, None);
     for line in lines {
         let Some((name, value)) = line.split_once(':') else {
             return refuse(400, &head);
@@ -383,6 +385,10 @@ pub(super) fn read_request(stream: &mut impl Read, file_max: impl FnOnce() -> u6
             file_name = Some(value.to_string());
         } else if name.eq_ignore_ascii_case(push::VISIBLE_HEADER) {
             visible = Some(value.to_string());
+        } else if name.eq_ignore_ascii_case("accept-encoding") {
+            encoding = Some(value.to_string());
+        } else if name.eq_ignore_ascii_case("if-none-match") {
+            condition = Some(value.to_string());
         } else if name.eq_ignore_ascii_case("transfer-encoding") {
             // The app sends a length, so no chunked reader.
             return refuse(400, &head);
@@ -450,6 +456,7 @@ pub(super) fn read_request(stream: &mut impl Read, file_max: impl FnOnce() -> u6
         rest: body.saturating_sub(already),
         host,
         origin,
+        web_headers: (encoding, condition),
     }
 }
 
