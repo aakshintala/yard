@@ -2,7 +2,7 @@
 
 Yard is the software factory that builds every project the owner runs, yard itself included: `yardd` runs tickets from claim to merge through model jobs, with a message board and a native app on top. Two Cargo workspaces: `yard/` (service, CLI, console) and `app/` (Mac and iPhone app). Before changing code in either, read its own `AGENTS.md`.
 
-Yard is planned as a general purpose software factory for anyone, on Ubuntu first. The machines are the owner's own and yard rents none; rented machines remain unplanned.
+Yard is planned as a general purpose software factory for anyone, on Ubuntu first. The machines are the owner's own and yard rents none today; rented lane hosts are planned again since 2026-12-30.
 
 ## This repo is public
 
