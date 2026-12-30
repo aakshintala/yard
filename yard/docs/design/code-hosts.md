@@ -1,8 +1,8 @@
 # Design: what yard needs from a code host
 
-Status: design. Only section 1's "An answer that never comes" is built, on today's `GitHub` trait (t-1847). Written against `cae4c95de964`; every count below was taken there.
+Status: design. Section 1's "An answer that never comes" is built on today's `GitHub` trait (t-1847), as is the shared-field and fake rename in section 7 step 1 (t-1834). Written against `cae4c95de964`; every count below was taken there.
 
-A repo with no CI (section 4) is planned again since 2026-12-30, for anyone to use on Ubuntu first. The code host rename beyond what is built comes later and is not being built yet; what is built stays true. Section 1's “An answer that never comes” (t-1847) remains planned.
+A repo with no CI (section 4) is planned again since 2026-12-30, for anyone to use on Ubuntu first. The code host rename beyond what is built comes later and is not being built yet; what is built stays true. Section 1's “An answer that never comes” (t-1847) is built.
 
 A **code host** is the service that keeps a repo, its pull requests and its CI: GitHub today. This document says what yard asks of one, in words that do not assume GitHub, and in what order the code moves to that interface.
 
