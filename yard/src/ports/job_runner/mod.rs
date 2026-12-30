@@ -450,6 +450,19 @@ pub trait JobRunner {
         Ok(harness::Sent::Ended)
     }
 
+    /// Retry one durable delivery without posting it twice on a remote route.
+    /// The positive store send ID is scoped to the immutable job key and must
+    /// always name the same text. Local adapters retain ordinary send semantics.
+    fn send_durable(
+        &self,
+        job: &JobHandle,
+        delivery: i64,
+        text: &str,
+    ) -> Result<harness::Sent, PortError> {
+        let _ = delivery;
+        self.send(job, text)
+    }
+
     /// The tools version the started job `job` runs with, and the harnesses
     /// on its host whose skills it does not pin, when its runner pins tools
     /// (`docs/design/worker.md`, section 9); `None` for an unpinned job.

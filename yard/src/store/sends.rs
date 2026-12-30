@@ -298,7 +298,10 @@ impl Store {
     /// send in `busy`'s jobs is on its way and is left to its answer.
     pub(crate) fn end_stale_sends(&self, busy: &dyn Fn(&str) -> bool) -> Result<(), StoreError> {
         for send in self.pending_sends()? {
-            if busy(&send.job) || self.send_target_runs(&send)? {
+            if busy(&send.job)
+                || (self.remote_role_send(&send)? && self.send_uncertain(send.id)?)
+                || self.send_target_runs(&send)?
+            {
                 continue;
             }
             self.answer_send(send.id, harness::Sent::Ended)?;
@@ -306,8 +309,28 @@ impl Store {
         Ok(())
     }
 
-    /// Note that send `id` is with the supervisor (its answer to come), or
-    /// is not.
+    /// Only routed remote role sends have durable worker receipts. Lane and
+    /// local activation sends retain the ordinary next-brief behaviour.
+    pub(crate) fn remote_role_send(&self, send: &QueuedSend) -> Result<bool, StoreError> {
+        let Some(activation) = send.activation else {
+            return Ok(false);
+        };
+        Ok(self
+            .role_route(activation)?
+            .is_some_and(|route| route.placement.host != self.routing.role_host))
+    }
+
+    /// A lost remote reply may already have reached the model. Keep it out
+    /// of end-of-job rearming until the worker reconciles its durable receipt.
+    pub(crate) fn send_uncertain(&self, id: i64) -> Result<bool, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT sending != 0 FROM sends WHERE id = ?1",
+            [id],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// Note that send `id` is with the supervisor (its answer to come), or is not.
     pub(crate) fn mark_sending(&self, id: i64, sending: bool) -> Result<(), StoreError> {
         self.conn.execute(
             "UPDATE sends SET sending = ?2 WHERE id = ?1",
@@ -1162,59 +1185,88 @@ mod tests {
     /// activation; one with no send in flight is answered `ended` as before.
     #[test]
     fn an_activation_ending_with_a_send_in_flight_keeps_its_answer() {
-        let (store, clock) = store();
-        let store = store.with_routing(activating());
-        let t = ticket(&store, "one", &[]).id;
-        let root = post(&store, "surveyor", ROLE, PostKind::Post, None);
-        let activation = running(&store, &format!("topic:{}", root.id));
-        store
-            .conn
-            .execute(
-                "UPDATE activations SET ticket = ?2 WHERE id = ?1",
-                params![activation.id, t.0],
-            )
-            .unwrap();
-        clock.advance(std::time::Duration::from_secs(1));
-        post(&store, "surveyor", "", PostKind::Post, Some(root.id));
-        let [send] = store
-            .sends_for(&activation.job_key())
-            .unwrap()
-            .try_into()
-            .unwrap();
-        store.mark_sending(send.id, true).unwrap();
-        store
-            .end_activation(
-                activation.id,
-                Exit::Job { succeeded: true },
-                &Default::default(),
-            )
-            .unwrap();
-        assert_eq!(
-            store.sends_for(&activation.job_key()).unwrap()[0].state,
-            "pending"
-        );
-        store.answer_send(send.id, harness::Sent::Sent).unwrap();
-        assert_eq!(
-            store.sends_for(&activation.job_key()).unwrap()[0].state,
-            "sent"
-        );
-        assert_eq!(
-            store.delivered_to_activation(activation.id).unwrap(),
-            [format!("P-{}", send.item.trim_start_matches("P-"))]
-        );
-        // The delivery is in the record.
-        let delivered: Vec<_> = store
-            .events(t)
-            .unwrap()
-            .into_iter()
-            .filter(|row| row.name == MESSAGE_DELIVERED)
-            .collect();
-        assert_eq!(delivered.len(), 1);
-        assert_eq!(
-            delivered[0].payload,
-            json!({"job": activation.job_key(), "how": "mid_run",
+        for remote in [false, true] {
+            let (store, clock) = store();
+            let store = store.with_routing(activating());
+            let t = ticket(&store, "one", &[]).id;
+            let root = post(&store, "surveyor", ROLE, PostKind::Post, None);
+            let activation = running(&store, &format!("topic:{}", root.id));
+            store
+                .conn
+                .execute(
+                    "UPDATE activations SET ticket = ?2 WHERE id = ?1",
+                    params![activation.id, t.0],
+                )
+                .unwrap();
+            clock.advance(std::time::Duration::from_secs(1));
+            post(&store, "surveyor", "", PostKind::Post, Some(root.id));
+            let [send] = store
+                .sends_for(&activation.job_key())
+                .unwrap()
+                .try_into()
+                .unwrap();
+            if remote {
+                // Remote placement remains gated. Seed only its immutable route,
+                // as the later activation wiring will record before sending.
+                store.conn.execute(
+                "INSERT INTO role_routes (activation, key, host, generation, account, runner, mapping_revision)
+                 VALUES (?1, ?2, 'remote', 1, 'role-account', 'role.sock', 'mapping-1')",
+                params![activation.id, activation.job_key()],
+            ).unwrap();
+            }
+            store.mark_sending(send.id, true).unwrap();
+            store
+                .end_activation(
+                    activation.id,
+                    Exit::Job { succeeded: true },
+                    &Default::default(),
+                )
+                .unwrap();
+            assert_eq!(
+                store.sends_for(&activation.job_key()).unwrap()[0].state,
+                "pending"
+            );
+            if remote {
+                crate::sends::deliver_job(&store, &activation.job_key(), &|_, _, _| {
+                    Err(crate::ports::PortError::HostDown {
+                        host: "remote".into(),
+                    })
+                })
+                .unwrap();
+                store.end_stale_sends(&|_| false).unwrap();
+                assert_eq!(
+                    store.sends_for(&activation.job_key()).unwrap()[0].state,
+                    "pending"
+                );
+                crate::sends::deliver_job(&store, &activation.job_key(), &|_, _, _| {
+                    Ok(harness::Sent::Sent)
+                })
+                .unwrap();
+            } else {
+                store.answer_send(send.id, harness::Sent::Sent).unwrap();
+            }
+            assert_eq!(
+                store.sends_for(&activation.job_key()).unwrap()[0].state,
+                "sent"
+            );
+            assert_eq!(
+                store.delivered_to_activation(activation.id).unwrap(),
+                [format!("P-{}", send.item.trim_start_matches("P-"))]
+            );
+            // The delivery is in the record.
+            let delivered: Vec<_> = store
+                .events(t)
+                .unwrap()
+                .into_iter()
+                .filter(|row| row.name == MESSAGE_DELIVERED)
+                .collect();
+            assert_eq!(delivered.len(), 1);
+            assert_eq!(
+                delivered[0].payload,
+                json!({"job": activation.job_key(), "how": "mid_run",
                    "activation": activation.id, "post": post_id(&send.item)})
-        );
+            );
+        }
     }
 
     /// The deliverer asks these for each running job every 2 s, so the cost
