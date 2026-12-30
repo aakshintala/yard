@@ -369,7 +369,11 @@ fn already_stopped(
             );
             // A new `--until` is for a ticket that stop still holds.
             let line = if let Some(new) = new {
-                let rows = store.events(ticket)?;
+                let rows = store.newest_named(
+                    ticket,
+                    &["job.stopped", "unparked", "close.requested"],
+                    i64::MAX,
+                )?;
                 let stopped = rows.iter().rposition(|row| row.name == "job.stopped");
                 if stopped.is_none_or(|at| {
                     rows[at..]

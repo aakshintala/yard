@@ -831,11 +831,11 @@ pub(crate) fn execute_store_on(
             let by = named(by)?;
             let again = Event::DiagnoseAgain { by: by.to_string() }.to_row()?;
             let unparked = (crate::dispatcher::UNPARKED.to_string(), json!({ "by": by }));
-            let check = |rows: &[EventRow]| {
+            let check = || {
                 guard()?;
-                diagnose_again_refusal(store, config, *ticket, rows)
+                diagnose_again_refusal(store, config, *ticket)
             };
-            let rows = store.append_events_if(*ticket, check, &[again, unparked])?;
+            let rows = store.append_events_checked(*ticket, check, &[again, unparked])?;
             let text = format!(
                 "{ticket} diagnoses again on the deep list; {}",
                 rows.iter().map(event_line).collect::<Vec<_>>().join("; ")

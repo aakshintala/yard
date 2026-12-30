@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::severity::{Marks, Severity};
-use super::{Decision, DecisionKind, EventRow, Held, NewTicket, Store, StoreError, parsed, text};
+use super::{Decision, DecisionKind, Held, NewTicket, Store, StoreError, parsed, text};
 use crate::values::ids::{CommitSha, FindingId, JobId, ReviewId, TicketId};
 
 pub use crate::values::ticket::ReviewKind;
@@ -559,8 +559,8 @@ impl Store {
 
     /// [`Store::settle_findings`], recording `ruling`, if any, as `by`'s
     /// decision in the same transaction, so the briefs' amendments carry it.
-    /// Any open finding of the ticket may be settled. `stop` reads the record
-    /// in the transaction, before the settle, and whether an open finding is
+    /// Any open finding of the ticket may be settled. `stop` runs inside the
+    /// transaction, before the settle, with whether an open finding is
     /// left after it; the row it returns, if any, is appended after `name`:
     /// the stop again, so a stop the settle does not lift stays the last
     /// record, or `unparked`, which releases one it does. A finding not open
@@ -569,7 +569,7 @@ impl Store {
         &self,
         ticket: TicketId,
         findings: &[FindingId],
-        stop: impl FnOnce(&[EventRow], bool) -> Result<Option<(String, Value)>, String>,
+        stop: impl FnOnce(bool) -> Result<Option<(String, Value)>, String>,
         ruling: Option<&str>,
         by: &str,
         (name, payload): &(String, Value),
@@ -579,8 +579,7 @@ impl Store {
             .open_findings(ticket)?
             .iter()
             .any(|finding| !findings.contains(&finding.id));
-        let kept = stop(&self.events(ticket)?, left)
-            .map_err(|reason| StoreError::Refused { ticket, reason })?;
+        let kept = stop(left).map_err(|reason| StoreError::Refused { ticket, reason })?;
         self.settle(ticket, findings, name, payload)?;
         if let Some((name, payload)) = kept {
             self.append_event(ticket, &name, &payload)?;
@@ -1359,7 +1358,7 @@ mod tests {
             .settle_findings_with_ruling(
                 id,
                 &[findings[1]],
-                |_, _| Ok(None),
+                |_| Ok(None),
                 Some("not a gap"),
                 "surveyor",
                 &ruled,

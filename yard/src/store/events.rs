@@ -338,6 +338,23 @@ impl Store {
         Ok(rows)
     }
 
+    /// Append under a transaction after a guard reads its own kept state.
+    pub(crate) fn append_events_checked(
+        &self,
+        ticket: TicketId,
+        check: impl FnOnce() -> Result<(), String>,
+        events: &[(String, Value)],
+    ) -> Result<Vec<EventRow>, StoreError> {
+        let tx = self.transaction()?;
+        check().map_err(|reason| StoreError::Refused { ticket, reason })?;
+        let rows = events
+            .iter()
+            .map(|(name, payload)| self.append_event(ticket, name, payload))
+            .collect::<Result<Vec<_>, _>>()?;
+        tx.commit()?;
+        Ok(rows)
+    }
+
     /// A ticket's events, oldest first.
     pub fn events(&self, ticket: TicketId) -> Result<Vec<EventRow>, StoreError> {
         self.history(ticket).map(Arc::unwrap_or_clone)
@@ -393,6 +410,38 @@ impl Store {
             histories.too_large.insert(ticket);
         }
         Ok(events)
+    }
+
+    /// The event at a globally unique sequence, if one exists.
+    pub(crate) fn event_at(&self, seq: i64) -> Result<Option<EventRow>, StoreError> {
+        let found: Option<(i64, String, String, i64)> = self
+            .conn
+            .query_row(
+                "SELECT ticket_id, name, payload, at FROM events WHERE seq = ?1",
+                [seq],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .optional()?;
+        found
+            .map(|(ticket, name, payload, at)| {
+                Ok(EventRow {
+                    seq,
+                    ticket: TicketId(ticket),
+                    name,
+                    payload: serde_json::from_str(&payload)?,
+                    at: Timestamp(at),
+                })
+            })
+            .transpose()
+    }
+
+    /// Ticket events after a sequence, in order, for a history excerpt.
+    pub(crate) fn ticket_events_after(
+        &self,
+        ticket: TicketId,
+        seq: i64,
+    ) -> Result<Vec<EventRow>, StoreError> {
+        Ok(self.events_after(ticket, seq)?.0)
     }
 
     /// A ticket's events past `seq`, and about the memory they hold.
@@ -611,6 +660,22 @@ impl Store {
     /// it turns on alone: the dispatcher asks on every tick, so the read may
     /// not grow with the rest of the ticket's history.
     pub(crate) fn placed_on(&self, ticket: TicketId) -> Result<Option<String>, StoreError> {
+        Ok(self
+            .placement_status(ticket)?
+            .and_then(|(host, forgotten)| (!forgotten).then_some(host)))
+    }
+
+    /// The last placement's host, only when a later host-loss park took it.
+    pub(crate) fn forgotten_placement(
+        &self,
+        ticket: TicketId,
+    ) -> Result<Option<String>, StoreError> {
+        Ok(self
+            .placement_status(ticket)?
+            .and_then(|(host, forgotten)| forgotten.then_some(host)))
+    }
+
+    fn placement_status(&self, ticket: TicketId) -> Result<Option<(String, bool)>, StoreError> {
         use crate::values::admission_history::HOST_LOST;
         use crate::values::constants::{PLACED, PLACEMENT_MOVED};
         let mut latest = self.conn.prepare_cached(
@@ -634,8 +699,7 @@ impl Store {
         let field = if name == PLACED { "host" } else { "to" };
         Ok(payload[field]
             .as_str()
-            .filter(|_| !forgotten)
-            .map(str::to_owned))
+            .map(|host| (host.to_string(), forgotten)))
     }
 
     /// The last `most` of a ticket's events, oldest first.
@@ -976,6 +1040,36 @@ mod tests {
     }
 
     #[test]
+    fn placement_lookup_keeps_a_forgotten_worktree_off_its_old_host() {
+        let (mut store, _) = store();
+        let id = ticket(&store, "placed", &[]).id;
+        store
+            .append_event(id, "placed", &json!({"host": "first"}))
+            .unwrap();
+        assert_eq!(store.placed_on(id).unwrap().as_deref(), Some("first"));
+        assert_eq!(store.forgotten_placement(id).unwrap(), None);
+        store
+            .append_event(id, "parked", &json!({"reason": "host_lost"}))
+            .unwrap();
+        for _ in 0..100 {
+            store.append_event(id, "padding", &json!({})).unwrap();
+        }
+        let operation = crate::store::testing::count_operation(&mut store);
+        assert_eq!(store.placed_on(id).unwrap(), None);
+        assert_eq!(
+            store.forgotten_placement(id).unwrap().as_deref(),
+            Some("first")
+        );
+        assert!(operation.taken().event_rows <= 2);
+        drop(operation);
+        store
+            .append_event(id, "placement.moved", &json!({"to": "second"}))
+            .unwrap();
+        assert_eq!(store.placed_on(id).unwrap().as_deref(), Some("second"));
+        assert_eq!(store.forgotten_placement(id).unwrap(), None);
+    }
+
+    #[test]
     fn events_read_back_in_order_for_their_ticket_only() {
         let (store, clock) = store();
         let one = ticket(&store, "one", &[]).id;
@@ -993,6 +1087,11 @@ mod tests {
         assert_eq!(first.at, Timestamp(1_000));
         assert_eq!(third.at, Timestamp(1_005));
         assert!(first.seq < third.seq);
+        assert_eq!(store.event_at(first.seq).unwrap(), Some(first.clone()));
+        assert_eq!(
+            store.ticket_events_after(one, first.seq).unwrap(),
+            vec![third.clone()]
+        );
         assert_eq!(store.events(one).unwrap(), vec![first, third]);
     }
 

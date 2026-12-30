@@ -51,7 +51,7 @@ impl Facts for Store {
 
     fn last_park(&self, ticket: TicketId) -> Result<Option<ParkReason>, StoreError> {
         Ok(
-            match crate::store::last_record(&self.events(ticket)?).map(Event::from_row) {
+            match self.lenient(ticket)?.record.as_ref().map(Event::from_row) {
                 Some(Ok(Event::Parked(report))) => Some(report.reason),
                 _ => None,
             },
@@ -59,8 +59,10 @@ impl Facts for Store {
     }
 
     fn merged(&self, ticket: TicketId) -> Result<bool, StoreError> {
-        let merged = |row| matches!(Event::from_row(row), Ok(Event::Merged { .. }));
-        Ok(self.events(ticket)?.iter().any(merged))
+        Ok(self
+            .events_named(ticket, &["merge.done"])?
+            .iter()
+            .any(|row| matches!(Event::from_row(row), Ok(Event::Merged { .. }))))
     }
 
     fn repo(&self, ticket: TicketId) -> Result<String, StoreError> {

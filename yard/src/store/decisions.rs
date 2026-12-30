@@ -394,6 +394,22 @@ impl Store {
         ends_checks: bool,
         check: impl FnOnce(&[EventRow]) -> Result<(), String>,
     ) -> Result<Vec<EventRow>, StoreError> {
+        self.place_ticket_ending_checks_kept(ticket, node, by, decision, ends_checks, || {
+            let rows = self.events(ticket).map_err(|error| error.to_string())?;
+            check(&rows)
+        })
+    }
+
+    /// As above, with a guard that reads its own kept state in the transaction.
+    pub(crate) fn place_ticket_ending_checks_kept(
+        &self,
+        ticket: TicketId,
+        node: &str,
+        by: &str,
+        decision: &str,
+        ends_checks: bool,
+        check: impl FnOnce() -> Result<(), String>,
+    ) -> Result<Vec<EventRow>, StoreError> {
         let tx = self.join()?;
         let refused = |reason: &str| StoreError::Refused {
             ticket,
@@ -404,7 +420,17 @@ impl Store {
                 "the merge call is under way; place the ticket when it ends, if it did not merge",
             ));
         }
-        let rows = self.events(ticket)?;
+        let rows = self.newest_named(
+            ticket,
+            &[
+                "merge.done",
+                "ticket.reopened",
+                "parked",
+                "unparked",
+                "close.requested",
+            ],
+            i64::MAX,
+        )?;
         let last = rows
             .iter()
             .rev()
@@ -414,7 +440,7 @@ impl Store {
                 "the ticket has merged, so no node of its pipeline runs",
             ));
         }
-        check(&rows).map_err(|reason| StoreError::Refused { ticket, reason })?;
+        check().map_err(|reason| StoreError::Refused { ticket, reason })?;
         self.refuse_recorder_only(ticket, decision)?;
         let placed = Event::TicketPlaced {
             node: node.to_string(),

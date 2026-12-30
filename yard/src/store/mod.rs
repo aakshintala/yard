@@ -277,7 +277,6 @@ pub(crate) use backup_copy::{copy_schema, pre_migration_copy_time};
 pub(crate) use backup_events::BackupPushed;
 pub(crate) use brief_facts::EarlierActivation;
 pub(crate) use builds::{Pair, RepoHostBuilds};
-pub(crate) use claims::blocker_allows_pass;
 pub use claims::{Claim, Held, MergeLockKeeper};
 pub use commitments::{
     CiEnd, Commitment, CommitmentState, Counts, ReleaseTarget, ReleaseWait, TEXT_MAX_BYTES,

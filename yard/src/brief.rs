@@ -606,14 +606,9 @@ fn about(store: &Store, subject: Subject) -> Result<About, BriefError> {
 }
 
 pub(crate) fn park_event(store: &Store, seq: i64) -> Result<crate::store::EventRow, BriefError> {
-    let ticket: Option<i64> = store.event_ticket(seq)?;
-    let Some(ticket) = ticket else {
-        return Err(StoreError::NoParkEvent(seq).into());
-    };
     store
-        .events(TicketId(ticket))?
-        .into_iter()
-        .find(|event| event.seq == seq && crate::store::is_stop_event(&event.name))
+        .event_at(seq)?
+        .filter(|event| crate::store::is_stop_event(&event.name))
         .ok_or_else(|| StoreError::NoParkEvent(seq).into())
 }
 
