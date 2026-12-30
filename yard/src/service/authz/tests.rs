@@ -491,6 +491,7 @@ fn every_row_of_the_table_for_every_column() {
         "yyyyy-y--",
     );
     row(&["ticket", "tier", "t-1", "deep"], &facts, "-yyyy----");
+    row(&["ticket", "mark", "t-1", "run"], &facts, "-yyyy----");
     row(&["ticket", "reopen", "t-1"], &facts, "-yyyy----");
     // Order O1: any role sets any level; a lane sets none, at creation
     // or after.

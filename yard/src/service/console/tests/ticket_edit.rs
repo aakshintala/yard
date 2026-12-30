@@ -164,6 +164,14 @@ fn owner_changes_ticket_fields_atomically_and_closed_tickets_refuse() {
         &path("priority"),
         json!({"level":"urgent", "why":"needed now"}),
     );
+    let before = world.store.events(id).unwrap().len();
+    ok(
+        &world,
+        &phone,
+        &path("priority"),
+        json!({"level":"urgent", "why":"needed now"}),
+    );
+    assert_eq!(world.store.events(id).unwrap().len(), before);
     assert_eq!(
         world.store.ticket(id).unwrap().priority_by.as_deref(),
         Some("owner")
@@ -188,6 +196,14 @@ fn owner_changes_ticket_fields_atomically_and_closed_tickets_refuse() {
         &path("milestone"),
         json!({"milestone":"Release"}),
     );
+    let before = world.store.events(id).unwrap().len();
+    ok(
+        &world,
+        &phone,
+        &path("milestone"),
+        json!({"milestone":"Release"}),
+    );
+    assert_eq!(world.store.events(id).unwrap().len(), before);
     let (code, _) = write(
         &world,
         &phone,
@@ -260,7 +276,30 @@ fn clearing_holds_confirms_reasons_and_notifies_the_right_roles() {
         .store
         .set_merge_hold(id, true, "surveyor", Some("migration guard"))
         .unwrap();
+    world
+        .store
+        .hold_why(
+            id,
+            &Hold::Date {
+                until: Timestamp(2_000_000_000_000),
+            },
+            Some("start guard"),
+        )
+        .unwrap();
     let (code, value) = pressed(&world, &phone, &path, &body.to_string());
+    assert_eq!(code, "409");
+    assert!(value["detail"].to_string().contains("start guard"));
+    assert!(!value["detail"].to_string().contains("migration guard"));
+    let (code, value) = pressed(
+        &world,
+        &phone,
+        &path,
+        &json!({"clear":true,"confirm":true}).to_string(),
+    );
+    assert_eq!(code, "200", "{value}");
+    assert!(world.store.merge_hold(id).unwrap().is_some());
+    let merge_clear = json!({"clear":true,"merge_only":true});
+    let (code, value) = pressed(&world, &phone, &path, &merge_clear.to_string());
     assert_eq!(code, "409");
     assert!(value["detail"].to_string().contains("migration guard"));
     let before = world.store.posts_after(0).unwrap().len();
@@ -268,7 +307,7 @@ fn clearing_holds_confirms_reasons_and_notifies_the_right_roles() {
         &world,
         &phone,
         &path,
-        &json!({"clear":true,"confirm":true}).to_string(),
+        &json!({"clear":true,"merge_only":true,"confirm":true}).to_string(),
     );
     assert_eq!(code, "200", "{value}");
     let posts = world.store.posts_after(0).unwrap();
@@ -281,12 +320,99 @@ fn clearing_holds_confirms_reasons_and_notifies_the_right_roles() {
         &json!({"until":"2027-01-01"}).to_string(),
     );
     assert_eq!(code, "200", "{value}");
+    let before = world.store.events(id).unwrap().len();
+    let (code, value) = pressed(
+        &world,
+        &phone,
+        &path,
+        &json!({"until":"2027-01-01"}).to_string(),
+    );
+    assert_eq!(code, "200", "{value}");
+    assert_eq!(world.store.events(id).unwrap().len(), before);
     world.store.close_ticket(id).unwrap();
     let (code, value) = pressed(&world, &phone, &path, &body.to_string());
     assert_eq!(
         (code.as_str(), value["error"].as_str()),
         ("409", Some("closed"))
     );
+}
+
+#[test]
+fn clearing_external_holds_requires_confirmation_and_keeps_merge_hold() {
+    use crate::ports::github::ExternalState;
+    use crate::store::NewExternalHold;
+    use crate::types::IssueNumber;
+
+    let (world, phone) = enrolled_with("ticket-external-clear", false);
+    for with_start in [false, true] {
+        let id = ticket(&world, "example/widgets", "A", "", None);
+        let external = NewExternalHold {
+            repo: "other/tool".into(),
+            number: IssueNumber(7),
+            url: "https://github.com/other/tool/issues/7".into(),
+            state: ExternalState::Open,
+            checked_at: Timestamp(1_796_000_000_000),
+            comment: None,
+        };
+        let starts = if with_start {
+            vec![Hold::Sighting]
+        } else {
+            vec![]
+        };
+        world
+            .store
+            .hold_with_external(id, &starts, &[external], Some("upstream fix"))
+            .unwrap();
+        world
+            .store
+            .set_merge_hold(id, true, "surveyor", Some("merge guard"))
+            .unwrap();
+        let path = format!("/api/tickets/{id}/hold");
+        let (code, value) = pressed(&world, &phone, &path, &json!({"clear":true}).to_string());
+        assert_eq!(code, "409", "{value}");
+        assert!(value["detail"].to_string().contains("other/tool#7"));
+        assert!(value["detail"].to_string().contains("upstream fix"));
+        assert_eq!(world.store.external_holds(id).unwrap().len(), 1);
+        let before = world.store.posts_after(0).unwrap().len();
+        let (code, value) = pressed(
+            &world,
+            &phone,
+            &path,
+            &json!({"clear":true,"confirm":true}).to_string(),
+        );
+        assert_eq!(code, "200", "{value}");
+        assert!(world.store.external_holds(id).unwrap().is_empty());
+        assert!(world.store.holds(id).unwrap().is_empty());
+        assert!(world.store.merge_hold(id).unwrap().is_some());
+        let posts = world.store.posts_after(0).unwrap();
+        assert_eq!(posts.len(), before + 1);
+        assert_eq!(posts.last().unwrap().addressee, "flywheel");
+    }
+}
+
+#[test]
+fn merge_hold_write_validates_reason_and_date() {
+    let (world, phone) = enrolled_with("ticket-merge-hold", false);
+    let id = ticket(&world, "example/widgets", "A", "", None);
+    let path = format!("/api/tickets/{id}/hold");
+    for body in [
+        json!({"merge_only":true}),
+        json!({"merge_only":true,"why":"  "}),
+        json!({"merge_only":true,"why":"guard","until":"2027-01-01"}),
+    ] {
+        let (code, value) = pressed(&world, &phone, &path, &body.to_string());
+        assert_eq!(code, "400", "{value}");
+        assert!(world.store.merge_hold(id).unwrap().is_none());
+    }
+    let (code, value) = pressed(
+        &world,
+        &phone,
+        &path,
+        &json!({"merge_only":true,"why":"guard"}).to_string(),
+    );
+    assert_eq!(code, "200", "{value}");
+    let hold = world.store.merge_hold(id).unwrap().unwrap();
+    assert_eq!((hold.by.as_str(), hold.why.as_str()), ("owner", "guard"));
 }
 
 #[test]
@@ -323,6 +449,15 @@ fn closing_requires_a_challenge_and_confirmation_for_running_work() {
         .find(|row| row.name == "close.requested")
         .unwrap();
     assert_eq!(event.payload["by"], "owner");
+    let before = world.store.events(id).unwrap().len();
+    let (code, value) = pressed(
+        &world,
+        &phone,
+        &path,
+        &json!({"reason":"abandoned","confirm":true}).to_string(),
+    );
+    assert_eq!(code, "200", "{value}");
+    assert_eq!(world.store.events(id).unwrap().len(), before);
     world.store.close_ticket(id).unwrap();
     let (code, value) = pressed(&world, &phone, &path, &body.to_string());
     assert_eq!(

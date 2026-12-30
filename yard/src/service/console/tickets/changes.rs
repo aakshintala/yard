@@ -158,8 +158,17 @@ pub(in crate::service::console) fn hold(store: &Store, id: &str, body: &[u8]) ->
         } else {
             store.holds(ticket.id)?
         };
-        let merge = store.merge_hold(ticket.id)?;
-        if starts.is_empty() && merge.is_none() {
+        let external = if input.merge_only {
+            Vec::new()
+        } else {
+            store.external_hold_reasons(ticket.id)?
+        };
+        let merge = if input.merge_only {
+            store.merge_hold(ticket.id)?
+        } else {
+            None
+        };
+        if starts.is_empty() && external.is_empty() && merge.is_none() {
             return reply(store, ticket.id, "No changes");
         }
         if !input.confirm {
@@ -172,21 +181,24 @@ pub(in crate::service::console) fn hold(store: &Store, id: &str, body: &[u8]) ->
                     .map(|why| why.unwrap_or_else(|| "No reason was recorded".into()))
                     .collect()
             };
+            for (name, why) in &external {
+                reasons.push(format!(
+                    "{name}: {}",
+                    why.as_deref().unwrap_or("No reason was recorded")
+                ));
+            }
             if let Some(held) = &merge {
                 reasons.push(held.why.clone());
             }
             return Err(Refusal::confirm(reasons));
         }
         let mut recipients = std::collections::BTreeSet::new();
-        if !starts.is_empty() {
+        if !starts.is_empty() || !external.is_empty() {
             let role = store
                 .comment_role(&ticket.repo)
                 .ok_or_else(|| Refusal::new(409, "The repo has no role to notify"))?;
             recipients.insert(role.to_string());
-            // External holds are not represented by this route.
-            for held in &starts {
-                store.clear_hold(ticket.id, Some(held))?;
-            }
+            store.clear_hold(ticket.id, None)?;
         }
         if let Some(held) = &merge {
             store.set_merge_hold(ticket.id, false, OWNER, None)?;
