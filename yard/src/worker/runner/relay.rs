@@ -102,6 +102,10 @@ impl Runner {
 }
 
 fn serve_cli(peer: &Peer, mut stream: UnixStream, route: RelayRoute) {
+    // Accepted sockets can inherit the listener's nonblocking mode on macOS.
+    if stream.set_nonblocking(false).is_err() {
+        return;
+    }
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
     let Ok(reading) = stream.try_clone() else {

@@ -104,7 +104,9 @@ placement generation. yardd requires all of: that worker's live host identity,
 a live activation token explicitly bound to this relay route, and a matching
 running activation. Direct TCP use of that token is refused. The relay carries
 the existing CLI request and response framing, including waits and bounded
-file uploads; it is not a shell or a general network proxy.
+file uploads; it is not a shell or a general network proxy. Accepted CLI
+connections use blocking reads and writes, bounded by the existing five-second
+read and ten-second write timeouts on both Linux and macOS.
 
 Remote tokens are scoped and expire with the activation, are renewed only on
 the same live route, and are revoked at stop, move or account remapping. Helpers

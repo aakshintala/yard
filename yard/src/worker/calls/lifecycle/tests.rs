@@ -284,9 +284,10 @@ fn worker_uses_the_role_socket_and_refuses_wrong_host_uid_and_key() {
         // Both a wrong peer uid and a changed saved generation close unread.
         for _ in 0..2 {
             let (mut stream, _) = runner.accept().unwrap();
-            stream
-                .set_read_timeout(Some(crate::testing::wait::bound()))
-                .unwrap();
+            // macOS can report EINVAL if the peer closed before timeout setup.
+            if let Err(error) = stream.set_read_timeout(Some(crate::testing::wait::bound())) {
+                assert_eq!(error.raw_os_error(), Some(libc::EINVAL));
+            }
             assert_eq!(std::io::Read::read(&mut stream, &mut [0]).unwrap(), 0);
         }
         let (mut stream, _) = runner.accept().unwrap();

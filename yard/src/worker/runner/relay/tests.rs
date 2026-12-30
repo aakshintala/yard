@@ -92,3 +92,54 @@ fn cli_frames_cross_only_the_installed_account_relay() {
     }
     assert!(!socket.exists());
 }
+
+#[test]
+fn cli_relay_waits_for_a_request_on_an_inherited_nonblocking_stream() {
+    let (ours, mut theirs) = UnixStream::pair().unwrap();
+    theirs
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    let peer = Arc::new(Peer {
+        fd: ours.as_raw_fd(),
+        writer: Mutex::new(ours),
+        open: AtomicBool::new(true),
+        relay: Pending::default(),
+    });
+    let route = RelayRoute {
+        role: "role".into(),
+        activation: 1,
+        key: "activation".into(),
+        host: "role-host".into(),
+        generation: 1,
+        uid: 0,
+        account: "role-account".into(),
+        runner: "runner".into(),
+        mapping_revision: "mapping".into(),
+    };
+    let (mut caller, accepted) = UnixStream::pair().unwrap();
+    accepted.set_nonblocking(true).unwrap();
+    caller
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    let serving = peer.clone();
+    let (started, ready) = mpsc::channel();
+    let handler = std::thread::spawn(move || {
+        started.send(()).unwrap();
+        serve_cli(&serving, accepted, route);
+    });
+    ready.recv().unwrap();
+    // Send only after the handler has had time to encounter an empty socket.
+    std::thread::sleep(Duration::from_millis(100));
+    caller.write_all(b"request\n").unwrap();
+    let Message::RoleCommand { id, command } =
+        read(&mut BufReader::new(&mut theirs)).unwrap().unwrap()
+    else {
+        panic!("CLI frame")
+    };
+    assert_eq!(command.request, "request\n");
+    peer.relay.reply(id, "answer\n".into());
+    let mut answer = String::new();
+    BufReader::new(caller).read_line(&mut answer).unwrap();
+    assert_eq!(answer, "answer\n");
+    handler.join().unwrap();
+}
