@@ -1,5 +1,10 @@
 {
   "after": null,
+  "body": "\n\n## Done when\n\n- A ticket with an expired lease is back on the ready list within one minute\n- The old lane's events stay in the log\n",
+  "hold": null,
+  "holds": [],
+  "repo_milestones": [],
+  "repo_labels": [],
   "blocked_by": [],
   "blocks": [],
   "decisions": [

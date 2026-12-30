@@ -81,9 +81,9 @@ pub(crate) const PLACED: &str = "placed";
 
 /// Appended by `yard ticket mark <id> host:<name>` on a placed ticket, in one
 /// transaction with the mark and the release of every claim on the ticket; or
-/// by `yardd` after a wait for a lane (`by: "yardd"`, `why: "lane_wait"`, no
-/// mark, and never with work given up: parks.md section 3, "Moved after a lane
-/// wait"). `{from, to, by, saved}`: `to` is the host it runs on from then on
+/// by `yardd` (`by: "yardd"`, no mark, and never with work given up), after a
+/// wait for a lane (`why: "lane_wait"`) or for its host's own waiting work
+/// (`why: "own_work"`): parks.md section 3. `{from, to, by, saved}`: `to` is the host it runs on from then on
 /// (parks.md section 3, "Moving a placed ticket"). `saved` is the commit of the
 /// `wip.saved` that follows the last job's end, `none` when no job of the
 /// ticket has ended, or, with `--from-branch`, what the record shows saved:

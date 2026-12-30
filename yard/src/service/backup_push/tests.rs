@@ -2,24 +2,32 @@
 //! local path), as contracts.md's "Off-host push" lists.
 
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use super::*;
 use crate::store::{compress_copy, unpack_copy};
 use crate::testing::TempDir;
 
-thread_local! {
-    // Replace only this thread's attachment copy with a command that succeeds
-    // without copying anything; other tests continue to use real rsync.
-    pub(super) static OMIT_FILE_COPY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
+/// A test's hook on the pushes to targets under one of its own scratch paths,
+/// on whichever thread they run.
+pub(super) struct Hook(Mutex<Vec<String>>);
 
-struct OmitFileCopy;
-impl Drop for OmitFileCopy {
-    fn drop(&mut self) {
-        OMIT_FILE_COPY.with(|omit| omit.set(false));
+impl Hook {
+    fn set(&self, under: String) {
+        self.0.lock().unwrap().push(under);
+    }
+
+    pub(super) fn holds(&self, target: &str) -> bool {
+        let set = self.0.lock().unwrap();
+        set.iter().any(|under| target.contains(under.as_str()))
     }
 }
+
+/// The attachment copy succeeds without copying anything.
+pub(super) static OMIT_FILE_COPY: Hook = Hook(Mutex::new(Vec::new()));
+/// A copy hangs.
+pub(super) static STALL: Hook = Hook(Mutex::new(Vec::new()));
 
 const DAY: i64 = 24 * HOUR_MS;
 /// Thursday 1970-01-01, 00:16:40 UTC.
@@ -58,6 +66,7 @@ fn ok(destination: &str, at: i64) -> BackupPushed {
         ok: true,
         error: None,
         at: Timestamp(at),
+        hourly: false,
     }
 }
 
@@ -85,6 +94,7 @@ fn a_pushed_copy_unpacks_to_the_store_and_leaves_no_partial() {
     push(
         &store,
         &destinations,
+        &[],
         &written,
         &local.join("files"),
         Timestamp(THURSDAY),
@@ -130,6 +140,7 @@ fn a_partial_left_by_a_stopped_push_is_renamed_over_and_cleared() {
     push(
         &store,
         &[path(&to)],
+        &[],
         &written,
         &local.join("files"),
         Timestamp(THURSDAY),
@@ -153,6 +164,7 @@ fn a_sunday_push_also_writes_the_weekly_copy() {
     push(
         &store,
         &[path(&to)],
+        &[],
         &written,
         &local.join("files"),
         Timestamp(SUNDAY),
@@ -192,6 +204,7 @@ fn daily_and_weekly_are_pruned_across_endings_but_files_never() {
     push(
         &store,
         &[path(&to)],
+        &[],
         &written,
         &local.join("files"),
         Timestamp(SUNDAY),
@@ -227,6 +240,7 @@ fn failed_file_copy_does_not_publish_the_new_database() {
     push(
         &store,
         &destinations,
+        &[],
         &first,
         &local.join("files"),
         Timestamp(SUNDAY),
@@ -240,6 +254,7 @@ fn failed_file_copy_does_not_publish_the_new_database() {
     push(
         &store,
         &destinations,
+        &[],
         &second,
         &local.join("files"),
         Timestamp(next),
@@ -268,11 +283,11 @@ fn successful_copy_missing_attachment_does_not_publish_database() {
     let written = copy(&local, THURSDAY, b"database");
     let (store, _) = crate::store::testing::store();
     let destinations = [path(&to)];
-    OMIT_FILE_COPY.with(|omit| omit.set(true));
-    let _reset = OmitFileCopy;
+    OMIT_FILE_COPY.set(path(&to));
     push(
         &store,
         &destinations,
+        &[],
         &written,
         &local.join("files"),
         Timestamp(THURSDAY),
@@ -304,6 +319,7 @@ fn directory_at_attachment_name_fails_without_publishing_database() {
     push(
         &store,
         &destinations,
+        &[],
         &written,
         &local.join("files"),
         Timestamp(THURSDAY),
@@ -336,6 +352,7 @@ fn only_post_files_the_destination_lacks_are_copied() {
     push(
         &store,
         &[path(&to)],
+        &[],
         &written,
         &local.join("files"),
         Timestamp(THURSDAY),
@@ -370,12 +387,15 @@ fn a_failed_destination_is_retried_and_one_that_worked_is_not() {
     push(
         &store,
         &destinations,
+        &[],
         &written,
         &local.join("files"),
         first,
         LIMITS,
     );
-    let pushes = store.backup_pushes(&destinations).unwrap();
+    let mut pushes = store.backup_pushes(&destinations).unwrap();
+    // Recorded as each ends, in either order.
+    pushes.sort_by_key(|push| !push.ok);
     assert_eq!(pushes.len(), 2);
     assert!(pushes[0].ok && !pushes[1].ok);
     assert!(pushes[1].error.is_some());
@@ -393,6 +413,7 @@ fn a_failed_destination_is_retried_and_one_that_worked_is_not() {
     push(
         &store,
         std::slice::from_ref(&bad),
+        &[],
         &written,
         &local.join("files"),
         next,
@@ -420,7 +441,7 @@ fn a_failed_push_is_trouble_from_the_failure_until_a_push_there_works() {
     let at = |hours: i64| THURSDAY + hours * HOUR_MS;
     let mut pushes = vec![ok("a", at(0)), ok("b", at(0))];
     assert_eq!(
-        trouble(&pushes, &destinations, Timestamp(at(1))),
+        trouble(&pushes, &destinations, &[], Timestamp(at(1))),
         Trouble::default()
     );
 
@@ -430,14 +451,20 @@ fn a_failed_push_is_trouble_from_the_failure_until_a_push_there_works() {
         stale: None,
     };
     // At once, not after a wait.
-    assert_eq!(trouble(&pushes, &destinations, Timestamp(at(24))), failing);
+    assert_eq!(
+        trouble(&pushes, &destinations, &[], Timestamp(at(24))),
+        failing
+    );
     pushes.push(failed("b", at(25)));
     // Since the first failure, not the last.
-    assert_eq!(trouble(&pushes, &destinations, Timestamp(at(25))), failing);
+    assert_eq!(
+        trouble(&pushes, &destinations, &[], Timestamp(at(25))),
+        failing
+    );
 
     pushes.push(ok("b", at(26)));
     assert_eq!(
-        trouble(&pushes, &destinations, Timestamp(at(26))),
+        trouble(&pushes, &destinations, &[], Timestamp(at(26))),
         Trouble::default()
     );
     assert_eq!(
@@ -454,16 +481,16 @@ fn no_push_that_worked_anywhere_in_25_hours_is_trouble() {
     let destinations = ["a".to_string()];
     let pushes = [ok("a", THURSDAY)];
     let before = Timestamp(THURSDAY + STALE_MS - 1);
-    assert_eq!(trouble(&pushes, &destinations, before).stale, None);
+    assert_eq!(trouble(&pushes, &destinations, &[], before).stale, None);
     let after = Timestamp(THURSDAY + STALE_MS);
     assert_eq!(
-        trouble(&pushes, &destinations, after).stale,
+        trouble(&pushes, &destinations, &[], after).stale,
         Some(Timestamp(THURSDAY))
     );
 
     // None ever worked: since the first push.
     let pushes = [failed("a", THURSDAY), failed("a", THURSDAY + HOUR_MS)];
-    let found = trouble(&pushes, &destinations, after);
+    let found = trouble(&pushes, &destinations, &[], after);
     assert_eq!(found.stale, Some(Timestamp(THURSDAY)));
     assert_eq!(found.failing, Some((1, Timestamp(THURSDAY))));
     assert_eq!(
@@ -480,7 +507,7 @@ fn no_destination_shows_no_nightly_and_no_trouble() {
     assert_eq!(nightly(&[ok("a", 1)], &[]), Nightly::default());
     assert_eq!(nightly(&[], &["a".to_string()]), Nightly::default());
     assert_eq!(
-        trouble(&[], &["a".to_string()], Timestamp(10 * DAY)),
+        trouble(&[], &["a".to_string()], &[], Timestamp(10 * DAY)),
         Trouble::default()
     );
 }
@@ -552,4 +579,79 @@ fn destinations_read_by_their_form() {
         Destination::Local("/srv/backups".into())
     );
     assert_eq!(quote("it's"), r"'it'\''s'");
+}
+
+#[test]
+fn pruning_hourly_leaves_daily_and_weekly_alone() {
+    let dir = TempDir::new("backup-push", "hourly-prune");
+    let (local, to) = (dir.join("local"), dir.join("away"));
+    std::fs::create_dir_all(&local).unwrap();
+    let (store, _) = crate::store::testing::store();
+    let destinations = [path(&to)];
+    let mut sent = Vec::new();
+    for hour in 0..8 {
+        let at = SUNDAY + hour * HOUR_MS;
+        let written = copy(&local, at, b"copy");
+        // The first copy is the day's and the Sunday's.
+        let daily: &[String] = if hour == 0 { &destinations } else { &[] };
+        push(
+            &store,
+            daily,
+            &destinations,
+            &written,
+            &local.join("files"),
+            Timestamp(at),
+            LIMITS,
+        );
+        sent.push(format!("yard-{at}.db.zst"));
+    }
+    assert_eq!(names(&to.join("hourly")), sent[2..]);
+    assert_eq!(names(&to.join("daily")), sent[..1]);
+    assert_eq!(names(&to.join("weekly")), sent[..1]);
+}
+
+#[test]
+fn an_hourly_push_that_fails_is_trouble_the_daily_one_cannot_clear() {
+    let destinations = ["a".to_string()];
+    let lost = BackupPushed {
+        hourly: true,
+        ..failed("a", 1)
+    };
+    let pushes = [lost, ok("a", 2)];
+    let found = |hourly: &[String]| trouble(&pushes, &destinations, hourly, Timestamp(3)).failing;
+    assert_eq!(found(&destinations), Some((1, Timestamp(1))));
+    // Taken off the hourly list, its old failure is no longer trouble.
+    assert_eq!(found(&[]), None);
+}
+
+#[test]
+fn a_stalled_hourly_push_holds_back_no_other_copy() {
+    let dir = TempDir::new("backup-push", "stall");
+    let local = dir.join("local");
+    std::fs::create_dir_all(&local).unwrap();
+    let (slow, other) = (dir.join("slow"), dir.join("other"));
+    let written = copy(&local, THURSDAY, b"copy");
+    let (store, _) = crate::store::testing::store();
+    let daily = [path(&slow), path(&other)];
+    STALL.set(path(&slow.join("hourly")));
+    let limits = Limits {
+        each: Duration::from_secs(3),
+        ..LIMITS
+    };
+    push(
+        &store,
+        &daily,
+        &daily[..1],
+        &written,
+        &local.join("files"),
+        Timestamp(THURSDAY),
+        limits,
+    );
+    let name = format!("yard-{THURSDAY}.db.zst");
+    assert_eq!(names(&slow.join("daily")), std::slice::from_ref(&name));
+    assert_eq!(names(&other.join("daily")), [name]);
+    // The others are recorded without waiting for the stalled one.
+    let pushes = store.backup_pushes(&daily).unwrap();
+    let ended: Vec<_> = pushes.iter().map(|p| (p.hourly, p.ok)).collect();
+    assert_eq!(ended, [(false, true), (false, true), (true, false)]);
 }

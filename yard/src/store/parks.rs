@@ -5,7 +5,7 @@
 
 mod moves;
 mod routing;
-pub use moves::{LaneMove, PARK_MOVED, ParkMoves};
+pub use moves::{LaneMove, MoveWhy, PARK_MOVED, ParkMoves};
 pub use routing::ParkRouting;
 
 use rusqlite::{OptionalExtension, params};

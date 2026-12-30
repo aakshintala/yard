@@ -2,7 +2,7 @@
 //! Keep the event interpretation on the shared operations while the store and
 //! its readers continue using Facts' existing vectors.
 use super::*;
-use crate::ticket_state::members::{self, VectorMembers};
+use crate::values::members::{self, VectorMembers};
 
 impl Facts {
     /// Retain the first node that raised a finding.
@@ -34,7 +34,7 @@ impl Facts {
     pub(super) fn set_evidence(
         &mut self,
         finding: FindingId,
-        job: crate::types::JobId,
+        job: crate::values::ids::JobId,
         text: &str,
     ) {
         members::set(

@@ -4,17 +4,20 @@
 
 use std::collections::HashMap;
 
-use rune::{El, col, row, text};
+use rune::shape::Shape;
+use rune::{El, col, el, row, text};
 use rune_kit::diff::{DiffState, DiffView, FileDiff};
 use rune_kit::markdown::MissingImage;
 use rune_kit::{BarChart, Callout, Collapsible, Kit, LineChart, Markdown, ZoomPan};
 
-use crate::client::page::{Figure, Format, Page, Part, Stat};
+use crate::client::page::{Figure, Format, Page, Part, Stat, Trend};
 use crate::profile::Zone;
 use crate::time::format_local;
 use crate::ui::theme::select_tree;
 
+mod donut;
 mod graph;
+mod stacked;
 mod table;
 
 /// Under this width, in points, bars lie flat.
@@ -213,14 +216,34 @@ impl<S: 'static> Draw<'_, S> {
                 label,
                 horizontal,
                 bars,
+                labels,
+                series,
                 format,
                 error,
                 ..
-            } => match (bars, error) {
-                (_, Some(error)) => titled(label, failed(error, k), k),
-                (None, None) => titled(label, unfilled(k), k),
-                (Some(bars), None) if bars.is_empty() => titled(label, weak("No figures", k), k),
-                (Some(bars), None) => 'chart: {
+            } => match (bars, labels.as_ref().zip(series.as_ref()), error) {
+                (_, _, Some(error)) => titled(label, failed(error, k), k),
+                (_, Some((labels, _)), None) if labels.is_empty() => {
+                    titled(label, weak("No figures", k), k)
+                }
+                (_, Some((labels, series)), None) => titled(
+                    label,
+                    stacked::draw(
+                        (labels, series),
+                        *format,
+                        self.zone,
+                        horizontal == &Some(true) || self.width < NARROW,
+                        self.width,
+                        &at,
+                        k,
+                    ),
+                    k,
+                ),
+                (None, None, None) => titled(label, unfilled(k), k),
+                (Some(bars), None, None) if bars.is_empty() => {
+                    titled(label, weak("No figures", k), k)
+                }
+                (Some(bars), None, None) => 'chart: {
                     let Some(format) = self.formatter(*format, bars.iter().map(|b| b.value)) else {
                         break 'chart titled(label, failed(TOO_CLOSE, k), k);
                     };
@@ -235,6 +258,19 @@ impl<S: 'static> Draw<'_, S> {
                     }
                     // Rune's chart only speaks its label.
                     titled(label, chart.build(k), k)
+                }
+            },
+            Part::DonutChart {
+                label,
+                slices,
+                format,
+                error,
+                ..
+            } => match (slices, error) {
+                (_, Some(error)) => titled(label, failed(error, k), k),
+                (None, None) => titled(label, unfilled(k), k),
+                (Some(slices), None) => {
+                    titled(label, donut::draw(slices, *format, self.zone, k), k)
                 }
             },
             Part::LineChart {
@@ -362,8 +398,57 @@ impl<S: 'static> Draw<'_, S> {
                 .min_w(0.0)
                 .grow(1.0)
                 .gap(2.0)
-                .child(weak(&item.label, k))
+                .child(weak(&item.label, k));
+            let mut number = row()
+                .min_w(0.0)
+                .flex_wrap()
+                .gap(8.0)
                 .child(wrapped(value).font(k.ty.ui_medium).color(k.c.text_base));
+            if let Some(Trend::Values(values)) = &item.trend
+                && values.len() >= 2
+            {
+                let scale = values
+                    .iter()
+                    .fold(0.0_f64, |a, b| a.max(b.abs()))
+                    .max(f64::MIN_POSITIVE);
+                let scaled: Vec<f64> = values.iter().map(|v| v / scale).collect();
+                let min = scaled.iter().copied().fold(f64::INFINITY, f64::min);
+                let max = scaled.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+                let points: Vec<[f32; 2]> = scaled
+                    .iter()
+                    .enumerate()
+                    .map(|(i, v)| {
+                        let x = 2.0 + 76.0 * i as f32 / (scaled.len() - 1) as f32;
+                        let y = if min == max {
+                            12.0
+                        } else {
+                            22.0 - (20.0 * (v - min) / (max - min)) as f32
+                        };
+                        [x, y]
+                    })
+                    .collect();
+                let label = format!(
+                    "{} trend: {}",
+                    item.label,
+                    values
+                        .iter()
+                        .map(|v| figure(*v, item.format, self.zone))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                );
+                number = number.child(
+                    el().w(80.0)
+                        .h(24.0)
+                        .key(format!("trend-{}", item.label))
+                        .label(label)
+                        .shape(Shape::new().view_box(80.0, 24.0).stroke(
+                            points,
+                            2.0,
+                            k.c.text_base,
+                        )),
+                );
+            }
+            stat = stat.child(number);
             if let Some(hint) = &item.hint {
                 stat = stat.child(weak(hint, k));
             }

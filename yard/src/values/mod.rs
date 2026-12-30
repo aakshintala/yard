@@ -1,10 +1,12 @@
-//! Shared identities and passive records below storage and adapters.
+//! Shared values and pure ticket-history interpretation below storage and adapters.
 //!
 //! This group imports only itself and external libraries. Execution, configured
 //! assembly and token fetching stay with their existing owners. Event payloads,
 //! steps, pipeline schema/loading/validation, round rules and their passive
-//! supporting records live here; configured pipeline selection, hint and
-//! merge-measurement behaviour stays above this leaf.
+//! supporting records live here, together with event decoding, Facts/fold,
+//! placement, pipeline walking, membership and review supersession. Inputs are
+//! values, never a Store, Config or callback into execution. Configured pipeline
+//! selection, hint and merge-measurement behaviour stays above this leaf.
 
 pub mod authority;
 pub mod clock;
@@ -30,3 +32,13 @@ pub mod step;
 #[cfg(test)]
 mod tests;
 pub mod ticket;
+
+pub mod members;
+mod pipeline_history;
+pub mod position;
+pub(crate) mod supersede;
+
+pub use event::{
+    CI_CANCELLED_FOR_FIX, CI_CANCELLED_RERUN, CI_REQUEUED, Event, is_fix_first_note, names_decision,
+};
+pub use position::{Facts, Shape, place};

@@ -74,6 +74,7 @@ mod yardd_memory;
 mod yardd_push;
 mod yardd_standup_chair;
 mod yardd_start;
+mod yielding;
 
 /// A file in `tests/`, or in `harness/tests/`, that no program names would be
 /// built by nothing: `autotests` is off in both crates.

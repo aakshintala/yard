@@ -2,13 +2,13 @@
 
 use super::super::event::{Event, MainRedSnapshot};
 use super::super::evidence::Note as EvidenceNote;
-use super::super::measure::Full;
+use super::super::merge_measure::Full;
 use super::super::step::{ParkReason, ParkReport, Step};
-use crate::ports::git::Worktree;
-use crate::ports::github::RunAttempt;
-use crate::ports::job_runner::{Diagnosis, JobKind};
-use crate::ticket_state::values::{Cause, ReviewKind};
-use crate::types::{CommitSha, FindingId, JobId, PrNumber, Tier};
+use crate::values::git::Worktree;
+use crate::values::github::RunAttempt;
+use crate::values::ids::{CommitSha, FindingId, JobId, PrNumber, Tier};
+use crate::values::runner::{Diagnosis, JobKind};
+use crate::values::ticket::{Cause, ReviewKind};
 
 /// What failed in a local check that names nothing.
 pub(crate) const UNNAMED_CHECK: &str = "check";
@@ -47,7 +47,7 @@ impl CancelledRun {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Facts {
     /// Failed history comparisons for this head, in consecutive attempts.
-    pub ci_history_failures: Option<(CommitSha, u32, crate::types::RunId)>,
+    pub ci_history_failures: Option<(CommitSha, u32, crate::values::ids::RunId)>,
     /// The parks members of a `group` node recorded (`member.parked`) since
     /// the last unpark or placement, one per member.
     pub member_parks: Vec<MemberPark>,
@@ -81,7 +81,7 @@ pub struct Facts {
     pub(crate) diagnose_deep: bool,
     /// The capture tickets a role filed on the ticket's `cause_not_found`
     /// parks (`yard ticket capture`), oldest first.
-    pub(crate) captures: Vec<crate::types::TicketId>,
+    pub(crate) captures: Vec<crate::values::ids::TicketId>,
     /// Every cause a diagnosis that found none ruled out, oldest first,
     /// each once: the next diagnosis's brief carries them.
     pub(crate) ruled_out: Vec<String>,

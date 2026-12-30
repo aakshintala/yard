@@ -300,9 +300,7 @@ pub(super) fn details_label(st: &State, id: u64) -> Option<String> {
         return None;
     }
     let open = st.nav.entries();
-    let thread = st
-        .screens
-        .iter()
+    let thread = st.conversation_screens()
         .filter(|(i, _)| open.contains(i))
         .find_map(|(_, s)| match s {
             Screen::Thread(t) if t.id == id => match &t.read {
@@ -336,7 +334,7 @@ pub(super) fn details_item(st: &State, id: u64) -> Option<MenuItem> {
 
 /// Marks the thread screen `id` as showing its panel, so its glyph reads as expanded.
 fn set_open(st: &mut State, id: u64, open: bool) {
-    for (_, s) in &mut st.screens {
+    for (_, s) in st.conversation_screens_mut() {
         if let Screen::Thread(t) = s
             && t.id == id
         {
@@ -480,8 +478,7 @@ fn body(id: u64, rail: &Rail, k: &Kit) -> El {
 fn shown(st: &State) -> Option<(&Thread, &client::Thread)> {
     let id = st.rail.panel?;
     let open = st.nav.entries();
-    st.screens
-        .iter()
+    st.conversation_screens()
         .filter(|(i, _)| open.contains(i))
         .find_map(|(_, s)| match s {
             Screen::Thread(t) if t.id == id => match &t.read {

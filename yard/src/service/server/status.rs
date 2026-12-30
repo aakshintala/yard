@@ -963,7 +963,11 @@ pub(crate) fn status(
     for stop in &dispatch_stops {
         text += &format!("\n{}", stop.line());
     }
-    text += &backup::text(&store, &config.service.backup_push)?;
+    text += &backup::text(
+        &store,
+        &config.service.backup_push,
+        &config.service.backup_push_hourly,
+    )?;
     let (work_value, work_text) = work_status(config, &store, &parks)?;
     value["work_in_progress"] = work_value;
     text += &work_text;
