@@ -230,6 +230,9 @@ pub enum Message {
     OpenRoleRelay { id: u64, route: Box<RelayRoute> },
     /// Runner/worker: an existing CLI frame, attested by the account runner.
     RoleCommand { id: u64, command: Box<RelayCommand> },
+    /// Route-scoped reconnect inventory of one role job. Never mixed with
+    /// the lane runner's unscoped `jobs` inventory.
+    RoleInventory { id: u64, key: String },
     /// Service/worker: the existing CLI response frame.
     RoleCommandReply { id: u64, response: String },
     /// Worker: the first line on every connection.
@@ -654,7 +657,8 @@ impl Message {
     /// The id of a call or of the reply to one; `None` for any other line.
     pub fn id(&self) -> Option<u64> {
         match self {
-            Message::RoleCall { id, .. }
+            Message::RoleInventory { id, .. }
+            | Message::RoleCall { id, .. }
             | Message::OpenRoleRelay { id, .. }
             | Message::RoleCommand { id, .. }
             | Message::RoleCommandReply { id, .. }
@@ -696,7 +700,8 @@ impl Message {
     /// The same call or reply under the id `to`; any other line unchanged.
     pub(crate) fn with_id(mut self, to: u64) -> Message {
         match &mut self {
-            Message::RoleCall { id, .. }
+            Message::RoleInventory { id, .. }
+            | Message::RoleCall { id, .. }
             | Message::OpenRoleRelay { id, .. }
             | Message::RoleCommand { id, .. }
             | Message::RoleCommandReply { id, .. }

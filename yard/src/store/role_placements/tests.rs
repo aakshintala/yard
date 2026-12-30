@@ -277,6 +277,117 @@ fn a_job_keeps_its_route_until_withdrawn_and_shared_account_stays_local() {
 }
 
 #[test]
+fn stale_generation_keeps_history_without_settling_or_retrying_the_subject() {
+    use crate::store::{ActivationState, EndReason, Ended, Exit};
+    let (store, config) = setup();
+    let subject = thread(&store);
+    let old = store
+        .start_activation("flywheel", subject, "owner")
+        .unwrap();
+    store.bind_role_route(&old, &config).unwrap();
+    store
+        .mark_running(
+            old.id,
+            &Started {
+                key: old.job_key(),
+                ..Started::default()
+            },
+        )
+        .unwrap();
+    assert!(store.activation_placement_current(old.id).unwrap());
+    // Fixture for a future explicit owner/admin abandonment; no move control
+    // is enabled by this slice. The immutable old snapshot remains unchanged.
+    store
+        .conn
+        .execute("UPDATE role_placements SET generation = 2", [])
+        .unwrap();
+    assert!(!store.activation_placement_current(old.id).unwrap());
+    let ended = store
+        .end_activation(
+            old.id,
+            Exit::Job { succeeded: true },
+            &Ended {
+                tokens: Some(12),
+                log: Some("late log".into()),
+                ..Ended::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(ended.end_reason, Some(EndReason::Stopped));
+    assert_eq!(ended.tokens, Some(12));
+    assert_eq!(ended.log.as_deref(), Some("late log"));
+    assert!(
+        store.startable_activations().unwrap().is_empty(),
+        "late result must not retry"
+    );
+    let replacement = store
+        .start_activation("flywheel", subject, "owner")
+        .unwrap();
+    assert_eq!(
+        store
+            .activation_placement(replacement.id)
+            .unwrap()
+            .generation,
+        2
+    );
+    assert!(
+        store
+            .end_activation(old.id, Exit::Job { succeeded: true }, &Ended::default())
+            .is_err()
+    );
+    assert_eq!(
+        store.activation(replacement.id).unwrap().state,
+        ActivationState::Queued
+    );
+}
+
+#[test]
+fn a_broken_host_holds_only_its_queued_work_and_keeps_its_own_streak() {
+    use crate::store::{EndReason, Ended};
+    let (store, _) = setup();
+    let queued = store
+        .start_activation("flywheel", thread(&store), "owner")
+        .unwrap();
+    let failed = Ended {
+        tokens: Some(0),
+        ..Ended::default()
+    };
+    for _ in 0..3 {
+        store
+            .activation_host_ended_on("remote", EndReason::Failed, &failed)
+            .unwrap();
+        store
+            .activation_host_ended_on("lane-host", EndReason::Settled, &failed)
+            .unwrap();
+    }
+    assert!(store.activations_held_on("remote").unwrap());
+    assert!(!store.activations_held_on("lane-host").unwrap());
+    assert_eq!(
+        store
+            .startable_activations_on(Some("lane-host"))
+            .unwrap()
+            .iter()
+            .map(|row| row.id)
+            .collect::<Vec<_>>(),
+        vec![queued.id]
+    );
+    for _ in 0..3 {
+        store
+            .activation_host_ended_on("lane-host", EndReason::Failed, &failed)
+            .unwrap();
+    }
+    assert!(
+        store
+            .startable_activations_on(Some("lane-host"))
+            .unwrap()
+            .is_empty()
+    );
+    store.resume_activations().unwrap();
+    assert!(!store.activations_held_on("remote").unwrap());
+    assert!(!store.activations_held_on("lane-host").unwrap());
+}
+
+#[test]
 fn config_accepts_local_defaults_and_refuses_unknown_or_remote_hosts() {
     let base = crate::config::testing::only("yard.db", "flywheel");
     for host in [None, Some("lane-host")] {

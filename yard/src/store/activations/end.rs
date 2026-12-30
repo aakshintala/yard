@@ -440,21 +440,27 @@ impl Store {
         // A post still on its way when the session ended was not read in
         // it: it starts the activation again as it would have
         // (`docs/design/harness.md` section 2).
-        if self.activation(id)?.state != ActivationState::Ended {
+        let current = self.activation_placement_current(id)?;
+        if current && self.activation(id)?.state != ActivationState::Ended {
             self.end_pending_sends(id)?;
         }
         let row = self.activation(id)?;
         if row.state == ActivationState::Ended {
             return Err(StoreError::Activation(format!("A-{id} has already ended")));
         }
-        let reason = match exit {
-            Exit::Stopped => EndReason::Stopped,
-            Exit::Timeout => EndReason::Timeout,
-            Exit::Compacted => EndReason::Compacted,
-            Exit::Interrupted => EndReason::Interrupted,
-            Exit::Job { succeeded } => self.end_reason(&row, succeeded)?,
+        let reason = match (current, exit) {
+            (false, _) => EndReason::Stopped,
+            (true, exit) => match exit {
+                Exit::Stopped => EndReason::Stopped,
+                Exit::Timeout => EndReason::Timeout,
+                Exit::Compacted => EndReason::Compacted,
+                Exit::Interrupted => EndReason::Interrupted,
+                Exit::Job { succeeded } => self.end_reason(&row, succeeded)?,
+            },
         };
-        self.activation_host_ended(reason, ended)?;
+        if current {
+            self.activation_host_ended_on(&self.activation_placement(id)?.host, reason, ended)?;
+        }
         let now = self.now();
         let figure = |value: Option<u64>| value.map(|value| value as i64);
         self.conn.execute(
@@ -480,6 +486,14 @@ impl Store {
                 figure(ended.last_context),
             ],
         )?;
+        // Retain late usage/logs as history, but never settle messages, end
+        // the replacement's conversation, retry or publish an old outcome.
+        if !current {
+            self.revoke_activation_tokens(id)?;
+            let row = self.activation(id)?;
+            tx.commit()?;
+            return Ok(row);
+        }
         // A model answers only once it has every message it was started with,
         // so a run that used tokens or ended well took them all. Of any
         // other that did not say, none is known to be read.

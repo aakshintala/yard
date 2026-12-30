@@ -131,7 +131,7 @@ remote route retain their existing direct socket/shared-account behaviour.
 
 - `role_call {id, route, call}` is a separate worker namespace. `route` uses
   the immutable relay route shape; the nested call must name that same role
-  job key. Only `role_launch`, `find`, `result`, `tokens`, `session`,
+  job key. Only `role_launch`, `role_inventory`, `find`, `result`, `tokens`, `session`,
   `hub_answers`, `stop_session`, `send`, bounded `fetch`, `events` and `cancel`
   are accepted. Nested wrappers, lane keys, git and unscoped inventory are
   refused. Cancellation kind must match the job key.
@@ -163,10 +163,29 @@ remote route retain their existing direct socket/shared-account behaviour.
   The control RPC deadline does not limit this acknowledgement wait: turns and
   tool calls may run longer. Losing/replacing the worker link or restarting
   interrupts the wait without reporting delivery.
-- Separate reconnect inventory, CLI relay installation/reinstallation, durable
-  message acknowledgements and activation reconciliation remain later slices.
-  This transport alone does not enable remote starts or claim recovery/delivery
-  guarantees across disconnects.
+- Ticket t-3025 adds route-scoped reconnect inventory. `role_inventory {id,
+  key}` is nested in `role_call` and returns one `JobEntry` or null; it cannot
+  enumerate another route or the lane runner. The service recovers each known
+  job from its durable launch mark, including after a lost launch reply. A
+  missing host/runner is an error, never a null inventory or permission to
+  start a replacement. Repeated start finds the existing key before launch.
+  Results, usage and bounded log files are fetched over that same route;
+  disconnected running rows keep their reservations and stop requests remain
+  pending until termination is acknowledged and the result can be read.
+- Completion checks the immutable activation snapshot against the current
+  role/thread placement. An old generation's log and usage stay on its own
+  historical activation, ended as stopped; it cannot settle owner messages,
+  update the conversation, retry the subject or complete a replacement.
+- Startup failure streaks and holds are keyed by execution host in
+  `activation_hosts`, migrated from the former singleton. Only known-zero
+  failed starts advance that host's streak. Queued work on another host is
+  not held, and running work is still reconciled. Existing explicit resume,
+  successful reload and service restart clear the holds; host-selective user
+  controls remain in the later placement-controls ticket.
+- CLI relay installation/reinstallation and durable message acknowledgement
+  reconciliation remain the final slice. Remote scheduling and user-visible
+  placement controls remain disabled; these internal recovery paths do not
+  enable remote starts or claim exactly-once message delivery.
 
 ## Shared values below storage
 

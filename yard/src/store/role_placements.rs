@@ -45,7 +45,11 @@ impl Store {
     ) -> Result<(), StoreError> {
         // Read before taking a write lock: ordinary configured readers do
         // not write when defaults already match.
-        let mut changed = false;
+        let saved_host: String =
+            self.conn
+                .query_row("SELECT host FROM activation_host", [], |row| row.get(0))?;
+        let host_changed = !routing.role_host.is_empty() && saved_host != routing.role_host;
+        let mut changed = host_changed;
         for (role, host) in &routing.role_hosts {
             let saved: Option<String> = self
                 .conn
@@ -61,6 +65,9 @@ impl Store {
             return Ok(());
         }
         self.joined(|| {
+            if host_changed {
+                self.set_activation_host(&routing.role_host)?;
+            }
             for (role, host) in &routing.role_hosts {
                 self.conn.execute(
                     "INSERT INTO role_defaults (role, host) VALUES (?1, ?2)
@@ -204,6 +211,27 @@ impl Store {
                     generation: row.get(1)?,
                 })
             },
+        )?)
+    }
+
+    /// A late result belongs to its historical activation, never to a newer
+    /// placement of the same role/thread. Non-thread snapshots do not move.
+    pub(crate) fn activation_placement_current(&self, id: i64) -> Result<bool, StoreError> {
+        let row = self.activation(id)?;
+        let saved = self.activation_placement(id)?;
+        if let Some(route) = self.role_route(id)?
+            && route.placement != saved
+        {
+            return Ok(false);
+        }
+        let Some(subject) = self.placement_subject(row.subject()?)? else {
+            return Ok(true);
+        };
+        Ok(self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM role_placements
+             WHERE role = ?1 AND subject = ?2 AND host = ?3 AND generation = ?4)",
+            params![row.role, subject, saved.host, saved.generation],
+            |row| row.get(0),
         )?)
     }
 
