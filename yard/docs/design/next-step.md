@@ -165,7 +165,7 @@ Three rules cover every outside fact:
 |---|---|---|---|---|
 | Kept state | `Facts` and the park continuation, with the last event's number (`ticket-state.md`, section 1) | `Store::kept` | The strict read refuses; no decision, the ticket shows as unreadable as today | Cannot be used: the strict read refuses a state behind its events. A later event is caught by the guard (section 6) |
 | The ticket | Kind, tier, labels, milestone, pipeline, text version | Store, same database snapshot | No decision: a broken record | As above |
-| Claim | Holder, its generation, expiry | Store, same snapshot | "Not claimed": the answer is `Claim` | Expired against `now` is not claimed |
+| Claim | Holder, its generation, expiry | Store, same snapshot | "Not claimed": `Claim` once there is room (section 4.1) | Expired against `now` is not claimed |
 | Holds, blockers, merge hold, close and stop requests | Lists, each with who and why | Store, same snapshot | An empty list is a real answer; a failed read is no decision | Read again in the write |
 | Review trust | The current epoch and the head it trusts | `Store::review_epoch`, same snapshot | Nothing is trusted: no approval, no merge | Read again under the review gate |
 | Jobs | Each open or newly ended job: key, kind, node, commit, session, end and its form | Store, and the runner through the service | An open job whose runner has not answered is `NotRead`: read it, never start another | A result for another commit is set aside |
@@ -246,19 +246,46 @@ Notes on the list:
 
 ### 4.1 Order of the rules
 
-Today's precedence is spread over `drive`, `place` and `admission`. In `decide` it is one list, and the first rule that applies answers:
+Today's precedence is spread over `drive`, `place` and `admission`. In `decide` it is one list, in four stages. Each stage is a pure function of its own, and `decide` only calls them in turn. The first rule that applies answers.
+
+**Standing**: may this ticket act at all? It needs nothing from outside yard's own state.
 
 1. Finished, or access only.
-2. An open stop or park: `Unpark` if its condition is met, otherwise it stands.
-3. A merge sent with no answer: `ReadBackMerge`.
-4. A pull request already merged or closed, or a close asked for: stop jobs, then `Close`.
-5. A job under way or newly ended: take it up, read it, accept it, retry it, or park.
-6. No-progress and error limits.
-7. A head that moved, or a pipeline that changed.
-8. The step from `place`, with CI, local checks, red main, repairs and rounds worked in.
-9. What stops that step: pauses, holds, blockers, merge hold, second review, overlap.
-10. Model, then room.
-11. The act.
+2. Yard or the repo is paused, a deploy is unconfirmed, another holder has the claim, or a stopped job has not ended: `Wait`. A close waits for these too.
+3. **A close in force** goes on to the work stage, past rules 4 to 6.
+4. An open stop or park: `Unpark` if its condition is met, otherwise it stands. The error limit parks here.
+5. A hold, a mark that roles work the ticket by hand, or an open blocker on a ticket with no pushed head and no job under way.
+6. The time of the next try has not come.
+7. The spend limit. It binds a close too, as today.
+
+**Work**: what is the next act? It proposes; it carries nothing out.
+
+8. A merge sent with no answer: `ReadBackMerge`.
+9. A close in force, or a pull request already merged: stop jobs, then `Close`.
+10. A job under way or newly ended: take it up, read it, accept it, retry it, or park.
+11. No progress.
+12. A head that moved, or a pipeline that changed.
+13. The step from `place`, with CI, local checks, red main, repairs and rounds worked in. At the merge step this includes the merge hold, the second review, host checks and overlap.
+
+**Permit**: may the proposed act go now?
+
+14. An open blocker: no new job without a pushed head, and no merge.
+
+**Supply**: does it have what it needs?
+
+15. Model, then room, then the claim. A close needs a claim and its host, but passes the lane caps, reserved lanes, the open pull request limit, the work in progress limit and the host's guards.
+16. The act.
+
+**A close in force** is what `close_requested` (`store/tickets/close.rs`) returns today, and pipeline.md and parks.md (t-895) own the rule. A park from before the request, or a later park from ordinary work, does not end it: rule 3 comes before rule 4, so a parked ticket that is asked to close closes. These do end or suspend it, and then rule 4 applies:
+
+| After the request | Effect |
+|---|---|
+| The close's own park, at `after_merge` | Ends the request, even once unparked; a new request is needed |
+| The same with reason `workflow_edit` | Suspends it while the park is open; its unpark lets the close go on |
+| The owner's Stop | Ends the request, even once unparked |
+| The ticket is reopened | Ends the request of the earlier run |
+
+`Known` carries the request as one value, `Close::None`, `InForce` or `Suspended`, so no rule works it out again. Ticket 1 has a test for each row, and for a park before the request.
 
 The replay (section 8.1) tests this order. Where today's code has another order for a real ticket, today's order wins, unless a ticket is filed to change it.
 
@@ -365,7 +392,7 @@ What replay can prove is limited. The record keeps what yard did, not everything
 
 | Class | Example | Compared |
 |---|---|---|
-| The record is enough | After a build with a clean check; after findings; a retry | The full answer |
+| The record is enough | After a build with a clean check; after findings; a retry | Every field the record holds (section 8.2); a wait's deadline and lane are not in it, and are counted as not compared |
 | A fact can be rebuilt from a later event | CI failed, as the next event names the run | The answer, with that fact marked as rebuilt |
 | It cannot be known | Why a ticket waited 40 minutes for a lane | Not compared; counted and reported |
 
@@ -379,8 +406,25 @@ At each point where the old code settles on a step, wait, park or refusal, the p
 
 - The old answer is carried out. The new one is never acted on.
 - The shadow makes no outside read. If `decide` answers `Read(fact)` for a fact the old code did not read, that is recorded as its own kind of difference.
-- Old and new answers are compared after both are put in the same form: step, wait reason, park reason, job kind and node, head. Wording is ignored.
-- A difference is one row in a table of its own, **never a ticket event**, since an event would change the very state being compared. The row holds the ticket, event number, slice, both answers, the `because` rule and a digest of the facts. The same difference at the same event number raises a count.
+- Each stage of section 4.1 is compared with its own old counterpart, on the same facts and the live answer of the stage before. A stage the old code did not reach is counted as *not reached*, never as agreement.
+- The whole answers are compared too, where the facts for it were read. If every stage agrees and the whole does not, the stages are joined in the wrong order: that is a difference of its own, `order`, and it blocks every slice.
+- Old and new answers are put in one form, and every field that changes what yard does is compared:
+
+| Answer | Compared |
+|---|---|
+| `Read` | The fact asked for |
+| `Ask` | Every field of the need |
+| `StartJob` | Kind, nodes in order, **session** (fresh, new, or which one is resumed), **round** |
+| Any other `Act` | The act and all its fields: job, head, base, runs, which jobs are stopped and why |
+| `Wait` | Step, the reason with its values, **the deadline** (or that there is none), **whether the lane is kept** |
+| `Park` | Step and reason |
+| `Unpark` | What released it, and the step it goes on at |
+| Room (`assign`) | For each ticket: **the host**, the lane and slots granted, whether over the cap; or **the refusal** with its limit and host; or the host to leave for |
+
+- Only wording is ignored: a park's `seen` and `logs`, and the text inside a wait. `because` and `given` are recorded, not compared.
+- The old deadline and lane are read from what the old code does: the time its wait gives, and whether the ticket still counts as holding its lane after the pass. Both sides use the same `now`, so deadlines must be equal.
+- A field that cannot be had from the old side counts as a difference, not as agreement. The comparison names every field of `Next` with no catch-all, so a new field does not compile until someone decides how it is compared.
+- A difference is one row in a table of its own, **never a ticket event**, since an event would change the very state being compared. The row holds the ticket, event number, stage, slice, the fields that differ, both answers, the `because` rule and a digest of the facts. The same difference at the same event number raises a count.
 - Agreements are only counted, by slice and rule.
 - A panic or error in the shadow is caught and recorded, and never fails the pass.
 
@@ -395,22 +439,46 @@ Proposed; the owner may set other numbers. All must hold for the slice:
 | Replay, over the comparable points of the last 60 days | No unlabelled difference, and none labelled *new is wrong* |
 | Shadow | 7 days in a row, on the same code of the slice, with no unlabelled difference and none labelled *new is wrong* |
 | Enough seen | At least 1,000 compared decisions, and each rule of the slice seen 5 times live or covered by a named test |
-| Dangerous differences in those 7 days | None of any label, where new would merge, approve, push or start a job and old would not |
+| Dangerous differences in those 7 days | None of any label, where new would merge, approve, push or start a job and old would not; resume another session; or keep a lane that old gives up |
 | Guards | Every refusal in section 6 has a test that makes the facts old between decision and write |
 
 A percentage alone is not used: 99.9% agreement can hide the one wrong merge. Whether a slice reaches 1,000 decisions in 7 days is UNVERIFIED; the shadow's first week gives the rate, and a rare slice waits longer or relies on named tests.
 
 ### 8.4 The slices
 
-A slice is named by the step that `place` gives, which both sides share, so a decision is never in two slices.
+A slice is a **stage** of section 4.1, and the work stage is divided again by the step that `place` gives. The step alone could not divide them: a held build and a build waiting for a lane are both at the build step.
+
+| Stage | Slice |
+|---|---|
+| Standing, permit | 4 |
+| Work, at a job's step | 1 |
+| Work, from the push to CI | 2 |
+| Work, at the merge or `after_merge` | 3 |
+| Supply | 5 |
+
+Every `Rule` belongs to one stage, by a `match` with no catch-all. The work stage calls `place` first, before its other rules, and both versions use the same `place`, so they agree on the slice. A merge sent with no answer is at the merge step, and a close in force is at `after_merge`: both are slice 3. For example:
+
+| Ticket | Standing | Work | Permit | Supply |
+|---|---|---|---|---|
+| A held build | `Wait(Held)`: **slice 4 answers** | Not reached | Not reached | Not reached |
+| A build with no lane free | Goes on | Proposes `StartJob`: slice 1 | Goes on | `Wait` for a lane: **slice 5 answers** |
+| A merge with an open blocker | Goes on | Proposes `Merge`: slice 3 | `Wait`: **slice 4 answers** | Not reached |
+| A parked ticket asked to close | Goes on (rule 3) | Proposes `Close`: slice 3 | Goes on | A claim: slice 5 |
+
+**How the versions work together.** A stage hands the next one a plain value: go on, a proposed `Next`, or a final one. The old code of a stage is wrapped to give the same value, so either version can stand in each place. Until slice 5 is done, the pass calls the live version of each stage itself; after that, only `decide` does.
+
+- The old code asks some of slice 4's and slice 5's questions in `admission`, before a pass, and again inside it. Those checks stay where they are until their own slice switches. With slice 1 new and 4 and 5 old, `admission` lets the pass start, the new work stage proposes, and the old checks inside the pass may still stop the proposal.
+- This gives the same answer as `decide` because a proposal has no effect: nothing is done until every stage has let it through. The first stage that stops it gives the reason, and standing comes first in both.
+- When slice 4 is new and 5 is old, `admission` calls the new standing and permit stages, then its old room half. That room answer enters supply as `room`.
+- Slices switch in the order below, so the live versions are always new up to one slice and old after it. The setting refuses any other mix. Shadowing has no such limit, since each stage is compared on the live answer of the one before.
 
 | Order | Slice | Old code deleted with it |
 |---|---|---|
 | 1 | Jobs: questions, diagnose, plan, build, check, command, review, fix, verify, with their retries, rounds and parks | The deciding parts of `run_job.rs`, `steps/`, `gave_up.rs`, `context_full.rs`, `checks.rs`, `check_repeat.rs`, `questions.rs` |
 | 2 | Push to CI: push, open, wait, rerun, fix CI, merge main, red main | The deciding parts of `wait_ci.rs`, `ci_fix.rs`, `ci_repeat.rs`, `fix_ci.rs`, `repair.rs`, `cancelled_run.rs` |
 | 3 | Merge and close | The deciding parts of `step_as`'s merge arm, `overlap.rs`, `merge_readback.rs`, `close.rs` |
-| 4 | Whether a ticket may run: claim, holds, blockers, stops, unparks, backoff | `drive`'s changes around `place`; the ticket half of `admission`; `standing`; `count_error` |
-| 5 | Room: `assign` | The room half of `admission`; the choosing in `launch.rs`, `hosts.rs`, `moves.rs`, `reserve.rs`, `urgent.rs`, `wip.rs`, `fix_first.rs` |
+| 4 | Standing and permit: a claim held elsewhere, pauses, close in force, holds, blockers, stops, unparks, backoff, spend | `drive`'s changes around `place`; the ticket half of `admission`; `standing`; `count_error` |
+| 5 | Supply: the waits for a model, room (`assign`), taking the claim | The waits `drive` makes of `pick`'s answer; the room half of `admission`; the choosing in `launch.rs`, `hosts.rs`, `moves.rs`, `reserve.rs`, `urgent.rs`, `wip.rs`, `fix_first.rs` |
 
 Jobs go first: the record covers them best, and a wrong start costs a job, not a merge. Each slice's old code is deleted in a pull request of its own, after 7 days on the new code with no switch back. The next slice does not switch until that is merged, so at most one slice has two live versions.
 
@@ -508,20 +576,20 @@ Sizes are changed lines, tests included, and are estimates. Titles are what the 
 
 | # | Title | Scope | Blocked by | Done when | Lines |
 |---|---|---|---|---|---|
-| 1 | A ticket's next step can be asked of one pure function | `Known`, `Fact`, `Next`, `Act`, `Given`, `Rule` and `decide` over `place`, for facts in the record only. No caller | none | Every current `place` test passes through `decide`; each `Rule` has a test; the no-clock, no-file check runs; nothing calls it | 1,100 |
+| 1 | A ticket's next step can be asked of one pure function | `Known`, `Fact`, `Next`, `Act`, `Given`, `Rule` and `decide` over `place`, for facts in the record only, in the four stages of section 4.1. No caller | none | Every current `place` test passes through `decide`; each `Rule` has a test and one stage; a close goes past an earlier park, and each exception in section 4.1 is tested; the no-clock, no-file check runs; nothing calls it | 1,100 |
 | 2 | Past tickets can be replayed through the next-step function | The replay program, its three classes, the report | 1 | It runs on a store copy; prints compared, rebuilt and unknowable counts by step; writes no ticket data into the repo | 700 |
 | 3 | A failed pass's next try survives a restart | A row per ticket for the next try and for errors that left no stored run; the dispatcher reads it | none | After a restart the ticket is not tried before its time; errors with no run still count; `pass_failed` parks at the same limit; the migration is tested both ways | 300 |
 | 4 | Job results, retries and review rounds are decided by the function | Slice 1's rules moved into `decide` | 1, 2, and the retry facts from t-2659 | Replay has no unlabelled difference for slice 1; every retry rule and round limit has a test | 1,300 |
-| 5 | Yard records where the new function disagrees with the old code | `known.rs`, the shadow call, the differences table, the per-slice setting with `old` and `shadow` | 1 | A made difference gives one row and no ticket event; the shadow makes no outside call; a panic in it leaves the pass unharmed; its time is recorded | 1,000 |
+| 5 | Yard records where the new function disagrees with the old code | `known.rs`, the old code of each stage wrapped to give a comparable value, the shadow call, the differences table, the per-slice setting with `old` and `shadow` | 1 | A made difference in each field of section 8.2's table gives one row and no ticket event; a held build is compared under slice 4, not 1; the shadow makes no outside call; a panic in it leaves the pass unharmed; its time is recorded | 1,300 |
 | 6 | A decision made on old facts is refused when it is written | `given` checked in the job-start and park transactions, by deciding again; review and merge guards take `given` | 1, 5, and the write callbacks from t-2659 | For each guard in section 6, a test changes the facts between decision and write and sees nothing written; a label alone does not refuse | 800 |
 | 7 | Jobs follow the new function, and the old code goes | Slice 1 to `new`, going back by itself; then a second pull request deletes the old deciders | 4, 5, 6 | Section 8.3 holds and its figures are in the pull request; a switch back is tried on a running ticket; 7 days later the old code is gone | 1,200 |
 | 8 | CI failures, repairs and red main follow the new function | Slice 2: rules, shadow, switch, delete | 7 | As 7, for slice 2; port errors are mapped to waits in one place | 1,600 |
 | 9 | Merging and closing follow the new function | Slice 3: rules, shadow, switch, delete | 8 | As 7, for slice 3; an unanswered merge is read back by both versions; every merge guard still refuses alone | 1,400 |
-| 10 | Holds, blockers, stops and unparks follow the new function | Slice 4, and the ticket half of `admission` | 3, 9 | As 7, for slice 4; `standing` and `admission_history.rs` are deleted; blockers are judged in `decide` and the write guard only | 1,300 |
-| 11 | One pure function shares out machines between tickets | `assign`, its input, and the shadow over `launch`; no switch | 5 | Each rule of `order.md` section 3 has a test on plain values; differences are recorded; shadow reads nothing new | 1,500 |
-| 12 | Tickets get machines from the new function, and the old code goes | Slice 5: switch, delete; the console's "waiting for" text reads the same answer | 10, 11 | As 7, for slice 5; no ticket waits longer than its order allows in the shadow week; the `next_step.*` settings and the differences table are removed | 1,300 |
+| 10 | Holds, blockers, stops and unparks follow the new function | Slice 4 (standing and permit), and the ticket half of `admission` | 3, 9 | As 7, for slice 4; `standing` and `admission_history.rs` are deleted; blockers are judged in `decide` and the write guard only | 1,300 |
+| 11 | One pure function shares out machines between tickets | `assign`, its input, and the shadow over `launch`; no switch | 5 | Each rule of `order.md` section 3 has a test on plain values; a different host, refusal or grant is recorded; shadow reads nothing new | 1,500 |
+| 12 | Tickets get machines from the new function, and the old code goes | Slice 5 (supply): model waits, room and the claim; switch, delete; the console's "waiting for" text reads the same answer | 10, 11 | As 7, for slice 5; no ticket waits longer than its order allows in the shadow week; the `next_step.*` settings and the differences table are removed | 1,300 |
 
-About 13,500 changed lines, of which a large part is deletion and tests. Tickets 7 to 10 and 12 are each two pull requests or more, so triage may split them at the switch. Tickets 1, 3 and t-2659's facts can start together.
+About 13,800 changed lines, of which a large part is deletion and tests. Tickets 7 to 10 and 12 are each two pull requests or more, so triage may split them at the switch. Tickets 1, 3 and t-2659's facts can start together.
 
 ## 13. Open points
 
