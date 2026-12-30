@@ -1,5 +1,6 @@
 //! t-1350: a yardd that gives no answer before the command starts is asked
-//! again until the cap, and an error it answers ends the run.
+//! again until the cap, including during an unfinished deploy; other errors
+//! it answers end the run.
 
 use super::*;
 
@@ -68,6 +69,112 @@ fn a_locked_store_is_retried_at_take_and_claim() {
     assert_eq!(
         claim(false, true, |_| Err(locked())),
         (Claimed::OutOfTime, 1)
+    );
+}
+
+#[test]
+fn deploying_take_past_the_cap_exits_75() {
+    const CHILD: &str = "YARD_TEST_DEPLOY_TAKE_CHILD";
+    // hermetic: CHILD is set by this test for the child it starts.
+    if std::env::var_os(CHILD).is_none() {
+        let module = module_path!().split_once("::").unwrap().1;
+        let name = format!("{module}::deploying_take_past_the_cap_exits_75");
+        let output = crate::testing::command(std::env::current_exe().unwrap())
+            .args([name.as_str(), "--exact", "--nocapture"])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.success(),
+            "{}\n{stderr}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        assert!(stderr.lines().any(|line| line == "yard: no build slot within 1 s; the machine is fine, run the same command again (still waiting: deploy-26 is not finished)"), "{stderr}");
+        return;
+    }
+    let (result, asks) = run_capped(|ask| {
+        let at = if ask == 1 {
+            NEARLY
+        } else {
+            Duration::from_secs(1)
+        };
+        (at, CliError::Deploying("deploy-26 is not finished".into()))
+    });
+    assert_eq!(result.unwrap().code, 75);
+    assert_eq!(asks, 2);
+}
+
+#[test]
+fn deploying_take_then_grant_runs_the_command() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = crate::testing::TempDir::new("slot", "deploy-take");
+    let guard = dir.join("guard");
+    let marker = dir.join("ran");
+    std::fs::write(&guard, "#!/bin/sh\nshift 5\nexec \"$@\"\n").unwrap();
+    std::fs::set_permissions(&guard, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let base = Instant::now();
+    let at = std::cell::Cell::new(Duration::ZERO);
+    let mut asks = 0;
+    let mut ask = |_: Command, _: String, _: Option<Duration>| {
+        asks += 1;
+        at.set(NEARLY);
+        if asks <= 2 {
+            Err(CliError::Deploying("deploy-26 is not finished".into()))
+        } else {
+            Ok(Output {
+                value: serde_json::json!({"key": "slot-key", "slot": 1}),
+                text: String::new(),
+                code: 0,
+                raw: false,
+                notes: Vec::new(),
+            })
+        }
+    };
+    let command = vec!["touch".to_string(), marker.to_string_lossy().into_owned()];
+    let result = run_with_exe(
+        "job",
+        &command,
+        1,
+        None,
+        &mut ask,
+        &|| base + at.get(),
+        &|_, _| {},
+        None,
+        &guard,
+    )
+    .unwrap();
+    assert_eq!(result.code, 0);
+    assert!(marker.exists());
+    assert_eq!(asks, 3);
+}
+
+#[test]
+fn deploying_claim_then_succeeds_or_ends_at_cap() {
+    let deploying = || CliError::Deploying("deploy-26 is not finished".into());
+    assert_eq!(
+        claim(false, false, |n| if n < 3 {
+            Err(deploying())
+        } else {
+            Ok(())
+        }),
+        (Claimed::Taken, 3)
+    );
+    let reason = std::cell::RefCell::new(String::new());
+    let result = claim_waiting(
+        Duration::ZERO,
+        &|| false,
+        &|why| {
+            *reason.borrow_mut() = why.into();
+            true
+        },
+        &|| None,
+        || Err(deploying()),
+    );
+    assert_eq!(result, Claimed::OutOfTime);
+    assert_eq!(
+        no_slot_line(1, &reason.borrow()),
+        "yard: no build slot within 1 s; the machine is fine, run the same command again (still waiting: deploy-26 is not finished)"
     );
 }
 
