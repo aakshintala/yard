@@ -151,6 +151,28 @@ fn a_long_post_shows_its_first_part_and_show_more() {
 }
 
 #[test]
+fn a_long_post_keeps_a_link_across_the_cut() {
+    let fake = Arc::new(Fake::console());
+    let target = format!("https://example.com/{}", "a".repeat(2700));
+    let text = format!("Read this: [Open report]({target}) and more.");
+    let body = serde_json::json!({"id": 500, "title": "Long", "state": "open",
+        "posts": [{"id": 1, "at": 1_796_209_800_000_i64, "sender": "design",
+            "kind": "reply", "text": text}]});
+    fake.serve("/api/topics/500", body.to_string());
+    let mut rt = opened(&fake, PHONE, 500);
+    crate::ui_tests::tap(&mut rt, "more-1");
+    rt.frame(1.0 / 60.0);
+    let expanded = texts(&rt);
+    assert!(expanded.iter().any(|w| w.contains("Open report")), "{expanded:?}");
+    assert!(!expanded.iter().any(|w| w.contains("](")), "expanded: {expanded:?}");
+    crate::ui_tests::tap(&mut rt, "more-1");
+    rt.frame(1.0 / 60.0);
+    let words = texts(&rt);
+    assert!(words.iter().any(|w| w.contains("Open report")), "{words:?}");
+    assert!(!words.iter().any(|w| w.contains("](")), "raw link drawn: {words:?}");
+}
+
+#[test]
 fn a_long_body_is_cut_at_a_line_end() {
     assert_eq!(cut("short"), None);
     let body = format!("{}\n{}", "a".repeat(1990), "b".repeat(100));
