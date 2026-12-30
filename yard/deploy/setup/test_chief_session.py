@@ -89,6 +89,33 @@ class ChiefSessionTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertNotIn('Logged in.', result.stdout)
 
+    def test_low_disk_warns_before_starting_chat(self):
+        df = self.root / 'bin/df'
+        df.write_text('#!/bin/sh\nprintf "Filesystem 1024-blocks Used Available Capacity Mounted\\n/dev/fake 600000 200000 400000 34%% /\\n"\n')
+        df.chmod(0o755)
+        result = self.run_chief()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('disk is full', result.stdout)
+        self.assertIn('sudo rm /var/lib/yard-setup/spare', result.stdout)
+        self.assertIn('--session-id', self.log.read_text())
+
+    def test_failed_resume_starts_a_new_conversation(self):
+        first = self.run_chief()
+        self.assertEqual(first.returncode, 0, first.stderr)
+        claude = self.root / 'bin/claude'
+        claude.write_text('#!/bin/sh\necho "$*" >> "$TOOL_LOG"\n[ "$1" != --resume ]\n')
+        claude.chmod(0o755)
+        result = self.run_chief()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('Could not resume', result.stderr)
+        calls = self.log.read_text().splitlines()
+        old = calls[1].split()[1]
+        self.assertEqual(calls[3], f'--resume {old}')
+        self.assertEqual(calls[4].split()[0], '--session-id')
+        self.assertNotEqual(calls[4].split()[1], old)
+        self.assertEqual((self.root / 'var/lib/yard-chief/.config/yard-chief/session').read_text().strip(),
+                         calls[4].split()[1])
+
     def test_second_chat_is_refused(self):
         lock = self.root / 'var/lib/yard-chief/.config/yard-chief/lock'
         with lock.open('w') as held:

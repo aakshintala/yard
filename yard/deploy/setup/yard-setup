@@ -345,8 +345,10 @@ case ${1:-} in
     [ "$#" = 3 ] && [ "$2" = yard-chief ] && [ "$3" = claude ] || die "usage: yard-setup login yard-chief claude"
     [ "$(id -u)" = 0 ] || die "run it as root (sudo)"
     [ "${SUDO_USER:-}" != yard-chief ] && [ -t 0 ] || die "login needs the person's terminal"
-    runuser -u yard-chief -- env -i HOME="$R/var/lib/yard-chief" PATH=/usr/local/bin:/usr/bin:/bin TERM="${TERM:-xterm-256color}" claude auth login || die "Claude Code login failed"
-    runuser -u yard-chief -- env -i HOME="$R/var/lib/yard-chief" PATH=/usr/local/bin:/usr/bin:/bin TERM="${TERM:-xterm-256color}" claude auth status >/dev/null || die "Claude Code is not logged in"
+    login_path=/usr/local/bin:/usr/bin:/bin
+    [ -z "$R" ] || login_path=$PATH
+    runuser -u yard-chief -- env -i HOME="$R/var/lib/yard-chief" PATH="$login_path" TERM="${TERM:-xterm-256color}" claude auth login || die "Claude Code login failed"
+    runuser -u yard-chief -- env -i HOME="$R/var/lib/yard-chief" PATH="$login_path" TERM="${TERM:-xterm-256color}" claude auth status >/dev/null || die "Claude Code is not logged in"
     echo 'Logged in.'
     exit ;;
   status) die "$1 is not built yet" ;;
@@ -565,7 +567,14 @@ fi
 
 # 5g: the spare file (setup.md, section 6).
 # A narrowly scoped one-way rule: the chief itself gets no sudo rights.
-folder /etc/sudoers.d root root 755
+is_folder /etc/sudoers.d
+if [ -d "$R/etc/sudoers.d" ] && ! is_marked /etc/sudoers.d; then
+  is_right /etc/sudoers.d root root 750 || is_right /etc/sudoers.d root root 755 || \
+    die "/etc/sudoers.d is $found and should be root:root 750 or 755. It was left as it is"
+  had /etc/sudoers.d
+else
+  folder /etc/sudoers.d root root 750
+fi
 rule=$R$state/chief-sudoers
 printf 'Defaults:%s use_pty\n%s ALL=(yard-chief) NOPASSWD: /usr/local/libexec/yard/chief-session\n' "$person" "$person" >"$rule"
 installed /etc/sudoers.d/yard-chief 440

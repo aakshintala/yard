@@ -10,6 +10,7 @@ package or service is touched.
 import hashlib
 import json
 import os
+import pty
 from pathlib import Path
 import shutil
 import signal
@@ -114,6 +115,8 @@ elif name == "stat":
 elif name == "runuser":
     user, command = args[1], args[3:]
     group = data["users"][user]["group"]
+    if command[:2] == ["env", "-i"]:
+        record()
     code = subprocess.run(command, env={**os.environ, "FAKE_USER": user}).returncode
     if code == 0 and command[0] in ("mkdir", "sh"):
         record()
@@ -235,7 +238,7 @@ FOLDERS = {
     "/var/lib/yard-desk/notes": ("yard-chief:yard-chief", 0o700),
     "/usr/local/libexec": ("root:root", 0o755),
     "/usr/local/libexec/yard": ("root:root", 0o755),
-    "/etc/sudoers.d": ("root:root", 0o755),
+    "/etc/sudoers.d": ("root:root", 0o750),
     "/var/lib/yard": ("yard:yard", 0o700),
     "/var/lib/yard-worker": ("yard-worker:yard-worker", 0o750),
     "/var/lib/yard-lane": ("yard-lane:yard-worker", 0o710),
@@ -429,6 +432,25 @@ class SetupTests(unittest.TestCase):
         self.assertEqual(self.owner("/var/lib/yard-setup/spare"), ("root:root", 0o600))
         self.assertIn("fallocate -l 1G ", self.log.read_text())
         self.assertFalse(self.path("/var/lib/yard-setup/making").exists())
+
+    def test_sudoers_directory_modes_and_owner(self):
+        directory = self.path('/etc/sudoers.d')
+        directory.mkdir(mode=0o750)
+        self.base()
+        self.assertEqual(self.owner('/etc/sudoers.d'), ('root:root', 0o750))
+        directory.chmod(0o755)
+        self.base()
+        self.assertEqual(self.owner('/etc/sudoers.d'), ('root:root', 0o755))
+        directory.chmod(0o777)
+        self.assertIn('should be root:root 750 or 755', self.run_setup().stderr)
+        directory.chmod(0o750)
+        data = self.data()
+        data['owners'][str(directory.stat().st_ino)] = 'yard:yard'
+        self.store.write_text(json.dumps(data))
+        self.assertIn('should be root:root 750 or 755', self.run_setup().stderr)
+        directory.rename(directory.with_name('real-sudoers'))
+        directory.symlink_to(directory.with_name('real-sudoers'), target_is_directory=True)
+        self.assertIn('is a link', self.run_setup().stderr)
 
     def test_chief_token_replacement_revokes_old_without_printing_it(self):
         first = self.base()
@@ -637,9 +659,43 @@ class SetupTests(unittest.TestCase):
         result = self.run_setup('login', 'yard-chief', 'claude')
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("needs the person's terminal", result.stderr)
-        result = self.run_setup('login', 'yard-chief', 'claude', SUDO_USER='yard-chief')
+        result = self.login_with_terminal(SUDO_USER='yard-chief')
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("needs the person's terminal", result.stderr)
+
+    def login_with_terminal(self, **overrides):
+        master, slave = pty.openpty()
+        try:
+            return subprocess.run(
+                ['sh', str(SCRIPT), 'login', 'yard-chief', 'claude'],
+                stdin=slave, capture_output=True, text=True, cwd=self.temp,
+                env={'PATH': f'{self.fakes}:/usr/bin:/bin',
+                     'YARD_SETUP_TEST_ROOT': str(self.root), 'FAKE_STORE': str(self.store),
+                     'FAKE_LOG': str(self.log), 'SUDO_USER': 'person', **overrides})
+        finally:
+            os.close(master)
+            os.close(slave)
+
+    def test_setup_login_runs_as_chief_and_checks_status(self):
+        self.set_data(users={'yard-chief': {'group': 'yard-chief'}})
+        tool = self.fakes / 'claude'
+        calls = self.temp / 'claude-calls'
+        tool.write_text(f'#!/bin/sh\necho "$*:$HOME" >> "{calls}"\n'
+                        f'[ "$*" != "auth status" ] || [ ! -f "{self.temp}/fail" ]\n')
+        tool.chmod(0o755)
+        result = self.login_with_terminal()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('Logged in.', result.stdout)
+        self.assertEqual(sum('runuser -u yard-chief -- env -i ' in line
+                             for line in self.log.read_text().splitlines()), 2)
+        self.assertEqual(calls.read_text().splitlines(),
+                         [f'auth login:{self.root}/var/lib/yard-chief',
+                          f'auth status:{self.root}/var/lib/yard-chief'])
+        (self.temp / 'fail').touch()
+        result = self.login_with_terminal()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('not logged in', result.stderr)
+        self.assertNotIn('Logged in.', result.stdout)
 
     def test_a_release_without_a_deploy_file_is_refused(self):
         (self.release / "deploy/starter/authority.md").unlink()
