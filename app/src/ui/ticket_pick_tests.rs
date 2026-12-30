@@ -173,7 +173,12 @@ fn pickers_on_phone_and_mac_in_light_and_dark() {
                     if dark { "dark" } else { "light" }
                 );
                 // The dimmed tab's sampled ink differs between rasterizers.
-                if cfg!(target_os = "macos") && drawing == "ticket-pick-priority-phone-light" {
+                if cfg!(target_os = "macos")
+                    && matches!(
+                        drawing.as_str(),
+                        "ticket-pick-priority-phone-light" | "ticket-pick-priority-mac-dark"
+                    )
+                {
                     drawing.push_str("-macos");
                 }
                 compare(&mut rt, &drawing);
