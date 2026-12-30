@@ -2,7 +2,7 @@
 
 Status: proposal, 2026-12-05. Changes spec 4.4 ("started through the `delegate` binary"), roles.md sections 3, 7 and 10, and worker.md section 9, as listed in "Where this shows elsewhere". Items marked UNVERIFIED are claims nobody has checked.
 
-The unbuilt plans for Codex, Pi and Muse come later and are not being built yet. What is built stays true.
+Codex and Pi are planned again since 2026-12-30. `yard/harness/src/codex.rs` reads Codex output streams, but no driver a config can name exists yet; there is no Pi driver. What is built stays true.
 
 ## The problem
 

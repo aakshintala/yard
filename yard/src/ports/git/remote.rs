@@ -353,6 +353,10 @@ impl Git for RemoteGit {
         self.in_worktree(worktree, |worktree| GitCall::PushEmpty { worktree, on })
     }
 
+    fn wip_tree(&self, worktree: &Worktree) -> Result<String, PortError> {
+        self.in_worktree(worktree, |worktree| GitCall::WipTree { worktree })
+    }
+
     fn save_wip(&self, worktree: &Worktree) -> Result<CommitSha, PortError> {
         self.in_worktree(worktree, |worktree| GitCall::SaveWip { worktree })
     }

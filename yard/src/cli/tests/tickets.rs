@@ -811,6 +811,34 @@ fn show_prints_a_build_that_quit_and_where_it_moved() {
         shown.value["gave_up"],
         json!([{"job": job.key, "model": "a-1", "text": "not in this run", "next": "b-1"}])
     );
+    let event = Event::JobRetried {
+        job: job.id,
+        kind: JobKind::Fix,
+        rule: "unfinished".to_string(),
+        commit: None,
+        may_still_run: None,
+        model: Some("a-1".to_string()),
+        text: Some("done with code; tests remain".to_string()),
+        next: None,
+    };
+    let (name, payload) = event.to_row().unwrap();
+    world
+        .store
+        .append_event(TicketId(1), &name, &payload)
+        .unwrap();
+    let shown = world.yard(&["ticket", "show", "t-1"]).unwrap();
+    assert!(
+        shown.text.contains(&format!(
+            "job.retried unfinished: fix job {} on a-1 continued: done with code; tests remain",
+            job.key
+        )),
+        "{}",
+        shown.text
+    );
+    assert_eq!(
+        shown.value["unfinished"],
+        json!([{"job": job.key, "kind": "fix", "model": "a-1", "text": "done with code; tests remain"}])
+    );
 }
 
 #[test]

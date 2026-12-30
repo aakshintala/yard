@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>dev.yard.yardd</string>
+  <key>UserName</key><string>yard</string>
+  <key>GroupName</key><string>yard</string>
+  <key>ProgramArguments</key><array><string>/bin/sh</string><string>-c</string><string>if [ -e /usr/local/sbin/yard-update ]; then /usr/local/sbin/yard-update --gate || exit 1; fi; exec /usr/local/bin/yardd</string></array>
+  <key>EnvironmentVariables</key><dict>
+    <key>YARD_CONFIG</key><string>/etc/yard/yard.toml</string>
+    <key>CREDENTIALS_DIRECTORY</key><string>/etc/yard/credentials</string>
+    <key>HOME</key><string>/var/lib/yard</string>
+    <key>PATH</key><string>/usr/local/bin:/usr/sbin:/usr/bin:/bin</string>
+  </dict>
+  <key>WorkingDirectory</key><string>/var/lib/yard</string>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
+  <key>ThrottleInterval</key><integer>5</integer>
+  <key>AbandonProcessGroup</key><true/>
+  <key>ExitTimeOut</key><integer>90</integer>
+  <key>ProcessType</key><string>Interactive</string>
+  <key>Umask</key><integer>63</integer>
+  <key>StandardOutPath</key><string>/var/lib/yard/log/yardd.log</string>
+  <key>StandardErrorPath</key><string>/var/lib/yard/log/yardd.log</string>
+</dict></plist>

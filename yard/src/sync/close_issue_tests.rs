@@ -22,8 +22,8 @@ fn config(close_issue: &str) -> Config {
     Config::parse(&text, Path::new("etc")).unwrap()
 }
 
-fn same(text: &str) -> String {
-    text.to_string()
+fn same(text: &str) -> Result<String, crate::ports::PortError> {
+    Ok(text.to_string())
 }
 
 fn made_in_yard(store: &Store) -> TicketId {
