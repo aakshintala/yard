@@ -166,6 +166,12 @@ fn run_pages_remain_available_for_the_next_round() {
     for url in ["runs-a", "runs-b", "pr"] {
         assert!(caches.responses.get("one", url).is_some(), "missing {url}");
     }
+    for (url, answer) in [("runs-a", &large), ("runs-b", &large), ("pr", &small)] {
+        caches.responses.put("one", url, Some(url.into()), answer);
+    }
+    for url in ["runs-a", "runs-b", "pr"] {
+        assert!(caches.responses.get("one", url).is_some(), "missing {url}");
+    }
 }
 
 #[test]
