@@ -117,6 +117,78 @@ fn parked(report: Report) -> yard::conductor::ParkReport {
 }
 
 #[test]
+fn unfinished_commit_continues_when_starting_tree_cannot_be_read() {
+    let (world, ticket) = listed();
+    world.git.fail_next_wip_tree();
+    assert_eq!(
+        run(
+            &world,
+            ticket,
+            LIST,
+            &[Start::Unfinished("committed part", Some("new-head"))]
+        )
+        .unwrap(),
+        done()
+    );
+    let retries = payloads(&world, ticket, "job.retried");
+    assert_eq!(retries.len(), 1);
+    assert_eq!(retries[0]["rule"], "unfinished");
+    assert_eq!(built_on(&world, ticket).len(), 2);
+}
+
+#[test]
+fn unfinished_check_repair_keeps_its_report_through_a_refused_retry() {
+    let world = World::publish_first();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.jobs.script(
+        JobKind::Check,
+        JobState::Failed,
+        local_failure(&["widgets::holds_three"], &[]),
+    );
+    let builds = Cell::new(0);
+    let started = |kind| {
+        if kind == JobKind::Build {
+            let at = builds.replace(builds.get() + 1);
+            if at == 1 {
+                let job = world.store.jobs(ticket).unwrap().last().unwrap().id;
+                let form = serde_json::json!({"blocked":{"kind":"unfinished","details":"finish the repair"},"summary":"work remains"});
+                world
+                    .store
+                    .insert_handoff(job, ticket, "build", "blocked", &form)
+                    .unwrap();
+                world.git.set_head(sha("partial-repair"));
+                job_retries::refused(&world, JobKind::Build);
+            }
+        }
+        Ok(())
+    };
+    let jobs = Hooked {
+        inner: &world.jobs,
+        started: &started,
+        wait: &|| Ok(()),
+    };
+    let conductor = Conductor {
+        fresh: None,
+        hosts: None,
+        others: None,
+        jobs: &jobs,
+        ..world.conductor("lane-a")
+    };
+    assert_eq!(conductor.run(ticket).unwrap(), done());
+    let jobs = jobs_of(&world, JobKind::Build);
+    assert_eq!(jobs.len(), 4);
+    assert!(jobs[2].brief.contains("finish the repair"));
+    assert!(jobs[3].brief.contains("finish the repair"));
+    assert!(jobs[2].repair.is_some() && jobs[3].repair.is_some());
+    let record = world.record(ticket);
+    assert!(
+        !record.contains(&"worktree.moved".to_string()),
+        "{record:?}"
+    );
+    assert!(record.contains(&"check.repaired".to_string()));
+}
+
+#[test]
 fn unfinished_builds_continue_twice_then_park_with_all_reports() {
     let (world, ticket) = listed();
     let starts = [

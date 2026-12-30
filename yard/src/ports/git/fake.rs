@@ -171,6 +171,7 @@ pub struct FakeGit {
     fail_ancestry: Cell<u32>,
     /// Commits whose tree reads fail.
     unread_trees: RefCell<Vec<CommitSha>>,
+    fail_wip_tree: Cell<bool>,
     moves_on_ancestor: RefCell<Option<(u32, CommitSha)>>,
     /// Calls to `changed` left before the head moves, and where to.
     moves_on_changed: RefCell<Option<(u32, CommitSha)>>,
@@ -389,6 +390,7 @@ impl FakeGit {
             ancestry_error: RefCell::new(None),
             fail_ancestry: Cell::new(0),
             unread_trees: RefCell::new(Vec::new()),
+            fail_wip_tree: Cell::new(false),
             moves_on_ancestor: RefCell::new(None),
             moves_on_changed: RefCell::new(None),
             merging: RefCell::new(None),
@@ -584,6 +586,11 @@ impl FakeGit {
     /// Make the next `save_closed` fail, as a refused push.
     pub fn fail_next_save(&self) {
         self.fail_save.set(true);
+    }
+
+    /// Make the next pre-job WIP tree snapshot fail.
+    pub fn fail_next_wip_tree(&self) {
+        self.fail_wip_tree.set(true);
     }
 
     /// Make the next `state` fail, as a worktree git cannot read.
@@ -1835,6 +1842,19 @@ impl Git for FakeGit {
 
     /// The head, or the base before the first commit: a fake has no
     /// uncommitted files to save over it. The branch is not pushed.
+    fn wip_tree(&self, worktree: &Worktree) -> Result<String, PortError> {
+        if self.fail_wip_tree.replace(false) {
+            return Err(PortError::Failed {
+                port: "git",
+                message: "WIP tree snapshot failed".into(),
+            });
+        }
+        if let Some((git, real)) = self.real.borrow().as_ref() {
+            return git.wip_tree(real);
+        }
+        self.tree(worktree, &self.branch_head())
+    }
+
     fn save_wip(&self, _worktree: &Worktree) -> Result<CommitSha, PortError> {
         if self.fail_wip.get() > 0 {
             self.fail_wip.set(self.fail_wip.get() - 1);

@@ -56,16 +56,7 @@ impl Conductor<'_> {
                     && worktree.path == spec.worktree
                     && !self.others_review(spec.ticket, job)? =>
             {
-                let (name, saved) = self.wip_event(spec.ticket, job)?;
-                if name == WIP_SAVED {
-                    saved["commit"].as_str().and_then(|commit| {
-                        self.git
-                            .tree(&worktree, &CommitSha(commit.to_string()))
-                            .ok()
-                    })
-                } else {
-                    None
-                }
+                self.git.wip_tree(&worktree).ok()
             }
             _ => None,
         };
@@ -254,9 +245,7 @@ impl Conductor<'_> {
         let Some(start) = self.start_state(spec.ticket, job)? else {
             return Ok(None);
         };
-        let Some(old_tree) = start["tree"].as_str() else {
-            return Ok(None);
-        };
+        let old_tree = start["tree"].as_str();
         let Some(old_head) = start["head"].as_str() else {
             return Ok(None);
         };
@@ -278,15 +267,20 @@ impl Conductor<'_> {
         if worktree.path != spec.worktree {
             return Ok(None);
         }
-        let Ok(tree) = self.git.tree(&worktree, &CommitSha(commit.to_string())) else {
-            return Ok(None);
-        };
         let repo = self.store.ticket(spec.ticket)?.repo;
         let Some(end) = self.git.state(&repo, spec.ticket).ok().flatten() else {
             return Ok(None);
         };
-        if end.head.0 == old_head && tree == old_tree {
-            return Ok(None);
+        if end.head.0 == old_head {
+            let Some(old_tree) = old_tree else {
+                return Ok(None);
+            };
+            let Ok(tree) = self.git.tree(&worktree, &CommitSha(commit.to_string())) else {
+                return Ok(None);
+            };
+            if tree == old_tree {
+                return Ok(None);
+            }
         }
         let model = self
             .store
@@ -314,18 +308,51 @@ impl Conductor<'_> {
         spec: &JobSpec,
         job: JobId,
     ) -> Result<Option<String>, Halt> {
-        let Some((previous, text)) = self.unfinished_reports(spec.ticket, step)?.pop() else {
+        let Some((_, text)) = self.unfinished_pending(spec.ticket, step, spec.kind, Some(job))?
+        else {
             return Ok(None);
         };
-        let last = self
-            .store
-            .jobs(spec.ticket)?
-            .into_iter()
-            .rev()
-            .find(|row| row.kind == spec.kind && row.id < job && row.handle.is_some());
-        Ok(last.filter(|row| row.id == previous).map(|_| format!(
+        Ok(Some(format!(
             "\n\n## Continue unfinished work\n\nThe previous job saved its work and said:\n\n{text}\n\nContinue from the saved branch."
         )))
+    }
+
+    /// Whether the latest unfinished job is still being continued, including
+    /// intervening attempts that themselves were retried before finishing.
+    pub(super) fn unfinished_pending(
+        &self,
+        ticket: TicketId,
+        step: Step,
+        kind: JobKind,
+        before: Option<JobId>,
+    ) -> Result<Option<(JobId, String)>, Halt> {
+        let Some((previous, text)) = self.unfinished_reports(ticket, step)?.pop() else {
+            return Ok(None);
+        };
+        let retried: std::collections::BTreeSet<_> = self
+            .store
+            .events(ticket)?
+            .into_iter()
+            .filter(|row| row.name == "job.retried")
+            .filter_map(|row| row.payload["job"].as_i64().map(JobId))
+            .collect();
+        let jobs = self.store.jobs(ticket)?;
+        if !jobs
+            .iter()
+            .any(|row| row.id == previous && row.kind == kind)
+        {
+            return Ok(None);
+        }
+        let pending = jobs
+            .iter()
+            .filter(|row| {
+                row.kind == kind
+                    && row.id > previous
+                    && before.is_none_or(|id| row.id < id)
+                    && row.handle.is_some()
+            })
+            .all(|row| retried.contains(&row.id));
+        Ok(pending.then_some((previous, text)))
     }
 
     fn name_unfinished(&self, step: Step, spec: &JobSpec, seen: &mut String) -> Result<(), Halt> {
