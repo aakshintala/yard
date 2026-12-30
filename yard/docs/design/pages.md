@@ -101,7 +101,9 @@ A role gets a short guide, `briefs/pages.md`, with worked examples.
 
 The app checks a filled page by the rules under "Version 1 format and validation", repeated in `app/src/client/page.rs` because the app shares no crate with `yardd`. Unlike `yard page check`, it takes what filling adds: `filled_at`, `errors`, a part's `error` in place of its figures, and empty charts and timelines. A page that was never filled is taken too, and each part that waits for a query says so. A filled page that still holds a query or `from` where a figure belongs is refused.
 
-Heading, text, note, Markdown, code, fold, diff, big numbers, timeline and both charts draw in the app's theme. Rune's charts hold figures as 32-bit numbers, too coarse for a time, so a chart writes each figure from the page's own number; one whose figures read differently but are the same in 32 bits shows an error instead. Bars lie flat under 500 points wide, numbers wrap onto more rows and a diff wraps its lines. A link opens nothing until the app can show its address and ask. No screen shows a page yet.
+Heading, text, note, Markdown, code, fold, diff, big numbers, timeline and both charts draw in the app's theme. Rune's charts hold figures as 32-bit numbers, too coarse for a time, so a chart writes each figure from the page's own number; one whose figures read differently but are the same in 32 bits shows an error instead. Bars lie flat under 500 points wide, numbers wrap onto more rows and a diff wraps its lines. A link opens nothing until the app can show its address and ask. No ordinary screen shows a page yet.
+
+An explicitly built `page-viewer` copy can show one checked file, a scrolling folder of JSON pages, or bundled samples (including on an iPhone simulator). Each file is checked before drawing; a refused or unreadable file shows its error without hiding the other pages. The inspection window opens only when its launch flag is given. The ordinary build has no viewer entry point or bundled samples; no flag leaves the ordinary app unchanged. The flags are specified in `app.md`, The toolkit.
 
 A table draws only the rows in view, in a box of at most 420 points that scrolls both ways under its header. Search matches any cell as it is shown, without case. Each filter is a fold under the search field that holds its column to one value. A header press sorts, with empty cells last. Groups come in the order of their first row, and totals sum the rows that pass the search and filters.
 
@@ -111,7 +113,7 @@ New figures for an open page keep search text, filters, sort, open folds and scr
 
 ## What the tests showed
 
-On a Linux server with no graphics chip, with other builds running, so these are not frame rates. Nothing has run on a Mac or an iPhone.
+The earlier results below were taken on a Linux server with no graphics chip, with other builds running, so they are not frame rates and do not measure Apple device presentation.
 
 | | Result |
 |---|---|

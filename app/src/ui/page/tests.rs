@@ -107,10 +107,12 @@ fn overflowing(rt: &Runtime<Shown>) -> Vec<String> {
 #[test]
 fn every_part_draws_at_both_sizes_and_themes_with_errors_in_their_places() {
     let good = Path::new(env!("CARGO_MANIFEST_DIR")).join("../yard/tests/pages/good");
-    let mut pages: Vec<String> = std::fs::read_dir(good)
+    let pages: Vec<String> = std::fs::read_dir(good)
         .unwrap()
         .map(|f| std::fs::read_to_string(f.unwrap().path()).unwrap())
         .collect();
+    assert!(!pages.is_empty(), "no good page fixtures found");
+    let mut pages = pages;
     pages.push(FILLED.into());
     for size in [PHONE, MAC] {
         for dark in [false, true] {
@@ -205,12 +207,23 @@ fn a_chart_writes_each_time_exactly_or_says_it_cannot() {
 #[test]
 fn invalid_pages_are_refused_with_their_reason() {
     let bad = Path::new(env!("CARGO_MANIFEST_DIR")).join("../yard/tests/pages/bad");
-    for name in ["edge", "query"] {
-        let input = std::fs::read(bad.join(format!("{name}.json"))).unwrap();
-        let reason = std::fs::read_to_string(bad.join(format!("{name}.reason"))).unwrap();
+    let mut samples = 0;
+    for entry in std::fs::read_dir(&bad).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
+            continue;
+        }
+        samples += 1;
+        let input = std::fs::read(&path).unwrap();
+        let reason = std::fs::read_to_string(path.with_extension("reason")).unwrap();
         let refused = check(&input).unwrap_err();
-        assert!(refused.ends_with(reason.trim()), "{refused}");
+        assert!(
+            refused.ends_with(reason.trim()),
+            "{}: {refused}",
+            path.display()
+        );
     }
+    assert!(samples > 0, "no invalid page fixtures found");
     let page = |parts: &str| format!(r#"{{"v":1,"title":"T","parts":[{parts}]}}"#);
     for (parts, reason) in [
         (r#"{"type":"video"}"#, "unknown variant"),

@@ -120,10 +120,12 @@ mod nav;
 mod new_thread;
 mod notify;
 mod owner_cards;
-// Nothing reachable draws a page yet.
+// Only the feature-gated inspection window draws a page today.
 #[cfg_attr(not(test), allow(dead_code))]
 mod page;
 mod page_cache;
+#[cfg(all(feature = "page-viewer", not(target_arch = "wasm32")))]
+pub mod page_viewer;
 mod pause;
 mod phone_box;
 mod places;

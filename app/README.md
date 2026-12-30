@@ -27,6 +27,8 @@ bash app/run-ios.sh
 
 It builds for the simulator, wraps the binary in `target/ios/Yard.app`, and installs and launches it on a booted iPhone simulator, or the first available one. `UDID=<id>` picks one; `NO_GUI=1` leaves the Simulator window closed. Nothing can press a control in the simulator from a script.
 
+For the page inspection build, add `PAGE_VIEWER=1` and pass `--show-page-samples` to the simulator launcher. `PROFILE=release` makes its release build. `YARD_PAGE_COUNT` in the app's environment repeats its bundled fixtures up to 100 pages, or draws none at zero, for measurements; on the simulator pass it with the `SIMCTL_CHILD_` prefix.
+
 The app asks for the console's address at first launch and keeps its origin. Settings live in `prefs.json` under `~/Library/Application Support/dev.yard.app`; delete the file to see the first launch again.
 
 ## Web
