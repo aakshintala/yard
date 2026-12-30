@@ -93,7 +93,12 @@ The page's places are Chat (Recent, channels, Direct), Tickets and System. They 
 
 These fields are additive; remote placement remains disabled. Role list heads
 and role detail have `machines: {default_host, placements, active}`. A placement
-is `{subject, host, generation}`; an active row is `{activation, subject,
+is `{subject, host, generation}`; only threads with queued/running activations
+or pending moves appear in `placements`, looked up from indexed current work,
+not by scanning saved placement history. Idle thread overrides remain in the
+thread detail read. Host membership reads use running and per-role queued
+indexes, once per host in status. Human command output uses words, not machine
+JSON; session machine words are absent for job readers. An active row is `{activation, subject,
 machines}`. Topic/thread detail has `role_machines[]`: `{role, default_host,
 saved_override, selected_host, generation, sessions}`, with sessions carrying
 `{activation, machines}`. Direct and channel threads use their own root, not the

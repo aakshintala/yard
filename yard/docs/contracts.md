@@ -43,7 +43,13 @@ land. No fallback host or additional account access is granted.
 Ticket t-3059 adds read-only machine projections without enabling remote
 placement. Existing JSON envelopes and fields remain; `machines` is additive.
 Role list/detail and `yard role list/show` separate `default_host`, saved
-`placements` and queued/running `active` activations. Thread reads separately
+`placements` and queued/running `active` activations. `placements` includes only
+threads with queued/running work or a pending move, looked up from that current
+work through indexed reads, never by scanning historical placements. An idle
+thread's saved override remains available in its thread read. Host members use
+the running and per-role queued indexes, and status reads members once per host.
+Human commands print placement, route and member words rather than JSON; session
+machine words are omitted entirely for job readers. Thread reads separately
 report the default, saved override, selected host/generation and active sessions.
 
 An activation's `machines` contains `selected_host`, `generation`, `actual_host`,

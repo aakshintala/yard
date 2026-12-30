@@ -334,6 +334,15 @@ return role default, saved override, effective host/account label, generation,
 actual job host, last seen, delivery state and blocking reason separately; an
 intended destination is never presented as where a process is running.
 
+Role-wide `placements` includes only threads with a queued/running activation
+or a pending move. Look these up from current work using its indexes, not by
+scanning historical placements. An idle thread retains its saved override in
+`thread_machines`. Host members use the running and per-role queued indexes;
+status reads members once per host. Human role, session and status commands
+print words, not machine JSON: sessions name selected host, actual host and
+state (no machine words for a job reader); status names each role, activation
+and state, and each helper job and state, omitting empty member lists.
+
 | Surface | Required information/control |
 |---|---|
 | Role list/detail, role settings | Default machine, effective placements and active machines; owner/admin may change default |

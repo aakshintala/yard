@@ -322,9 +322,9 @@ fn session_log_command(command: &SessionCommand, store: &Store) -> Result<Output
             })?;
             let words = |run: &SessionRun| -> Result<String, StoreError> {
                 Ok(format!(
-                    "{}; machines {}",
+                    "{}{}",
                     run_line(run),
-                    store.session_machines(&run.job)?
+                    store.session_machine_words(&run.job)?
                 ))
             };
             let text = match runs.is_empty() {
@@ -368,9 +368,9 @@ fn session_log_command(command: &SessionCommand, store: &Store) -> Result<Output
                 return Err(CliError::Usage(format!("run {run} does not exist")));
             };
             let mut lines = vec![format!(
-                "{}; machines {}",
+                "{}{}",
                 run_line(&row),
-                store.session_machines(&row.job)?
+                store.session_machine_words(&row.job)?
             )];
             if let Some(at) = row.pruned_at {
                 lines.push(format!(

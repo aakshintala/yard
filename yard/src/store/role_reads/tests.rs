@@ -328,6 +328,9 @@ fn job_session_commands_do_not_restore_redacted_hosts() {
         )
         .unwrap();
         assert!(!output.text.contains("hidden-execution-host"));
+        assert!(!output.text.contains('{'));
+        assert!(!output.text.contains("selected "));
+        assert!(!output.text.contains("actual "));
         assert!(!output.value.to_string().contains("hidden-execution-host"));
         let row = if output.value.is_array() {
             &output.value[0]
@@ -388,4 +391,166 @@ fn activation_and_role_commands_show_selected_separately_from_actual() {
     .unwrap();
     assert_eq!(output.value[0]["machines"]["default_host"], "lane-host");
     assert!(output.text.contains("actual unknown"));
+    assert!(!output.text.contains('{'));
+}
+
+fn thread(store: &Store, body: &str) -> i64 {
+    store
+        .new_post(&super::super::NewPost {
+            sender: "flywheel".into(),
+            addressee: Some("owner".into()),
+            kind: super::super::PostKind::Alert,
+            ticket: None,
+            reply_to: None,
+            body: body.into(),
+        })
+        .unwrap()
+        .id
+}
+
+#[test]
+fn role_reads_bound_placements_to_current_work_and_keep_idle_thread_overrides() {
+    fn read(history: usize) -> ((usize, usize), Value, Value) {
+        let mut store = setup();
+        for n in 0..history {
+            let root = thread(&store, &format!("Ended {n}"));
+            store.conn.execute("INSERT INTO activations (role, subject_kind, subject_id, state, queued_at, ended_at, end_reason) VALUES ('flywheel', 'topic', ?1, 'ended', 1, 2, 'settled')", [root.to_string()]).unwrap();
+            store
+                .conn
+                .execute(
+                    "INSERT INTO role_placements VALUES ('flywheel', ?1, 'old-host', 2)",
+                    [format!("topic:{root}")],
+                )
+                .unwrap();
+        }
+        let root = thread(&store, "Current work");
+        store
+            .start_activation(
+                "flywheel",
+                Subject::parse(&format!("topic:{root}")).unwrap(),
+                "owner",
+            )
+            .unwrap();
+        let config = crate::config::Config::parse(
+            &crate::config::testing::full("test.db"),
+            std::path::Path::new("."),
+        )
+        .unwrap();
+        let counted = crate::store::testing::count_work(&mut store);
+        let listed = crate::cli::execute_store(
+            &crate::cli::Command::Role {
+                command: crate::cli::RoleCommand::List,
+            },
+            &store,
+            &config,
+            &mut std::io::empty(),
+        )
+        .unwrap();
+        assert!(!listed.text.contains('{'));
+        let role = store.role_machines("flywheel").unwrap();
+        let members = store.role_machine_members("lane-host").unwrap();
+        let cost = counted.taken();
+        assert_eq!(role["placements"].as_array().unwrap().len(), 1);
+        assert_eq!(role["placements"][0]["subject"], format!("topic:{root}"));
+        assert_eq!(members["roles"].as_array().unwrap().len(), 1);
+        (cost, role, members)
+    }
+    let (small, _, _) = read(100);
+    let (big, _, _) = read(1000);
+    eprintln!(
+        "100 versus 1000 ended threads: (SELECTs, SQL steps in thousands) {small:?} versus {big:?}"
+    );
+    assert_eq!(small.0, big.0, "statement count grows with history");
+    assert!(big.1 <= small.1 + 1, "SQL steps grew: {small:?} to {big:?}");
+
+    let store = setup();
+    let root = thread(&store, "Idle moved thread");
+    let subject = format!("topic:{root}");
+    store
+        .conn
+        .execute(
+            "INSERT INTO role_placements VALUES ('flywheel', ?1, 'previous-host', 2)",
+            [&subject],
+        )
+        .unwrap();
+    assert_eq!(
+        store.role_machines("flywheel").unwrap()["placements"],
+        json!([])
+    );
+    let detail = store.thread_machines(&["flywheel"], root).unwrap();
+    assert_eq!(detail[0]["saved_override"], "previous-host");
+    assert_eq!(detail[0]["generation"], 2);
+    store.conn.execute("INSERT INTO role_moves (role, subject, from_host, from_generation, to_host, requested_by, requested_at, state) VALUES ('flywheel', ?1, 'previous-host', 2, 'lane-host', 'owner', 1, 'pending')", [&subject]).unwrap();
+    assert_eq!(
+        store.role_machines("flywheel").unwrap()["placements"],
+        json!([{"subject":subject,"host":"previous-host","generation":2}])
+    );
+}
+
+#[test]
+fn session_and_role_commands_write_words_not_machine_json() {
+    use crate::cli::{Command, RoleCommand, SessionCommand};
+    let store = setup();
+    let root = thread(&store, "Queued thread");
+    let row = store
+        .start_activation(
+            "flywheel",
+            Subject::parse(&format!("topic:{root}")).unwrap(),
+            "owner",
+        )
+        .unwrap();
+    store
+        .conn
+        .execute(
+            "UPDATE activations SET key = ?1 WHERE id = ?2",
+            params![row.job_key(), row.id],
+        )
+        .unwrap();
+    store
+        .log_append(
+            &row.job_key(),
+            0,
+            &[json!({"kind":"said","at":1,"text":"hello"})],
+        )
+        .unwrap();
+    let config = crate::config::Config::parse(
+        &crate::config::testing::full("test.db"),
+        std::path::Path::new("."),
+    )
+    .unwrap();
+    for command in [
+        Command::Role {
+            command: RoleCommand::List,
+        },
+        Command::Role {
+            command: RoleCommand::Show {
+                role: "flywheel".into(),
+            },
+        },
+        Command::Session {
+            command: SessionCommand::List {
+                ticket: None,
+                role: Some("flywheel".into()),
+                since: None,
+            },
+        },
+        Command::Session {
+            command: SessionCommand::Show {
+                run: row.job_key(),
+                from: 0,
+                kind: None,
+            },
+        },
+    ] {
+        let output =
+            crate::cli::execute_store(&command, &store, &config, &mut std::io::empty()).unwrap();
+        assert!(!output.text.contains('{'), "{}", output.text);
+        assert!(
+            output.text.contains("selected lane-host"),
+            "{}",
+            output.text
+        );
+        assert!(output.text.contains("actual unknown"), "{}", output.text);
+        assert!(output.text.contains("queued"), "{}", output.text);
+    }
 }

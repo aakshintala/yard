@@ -3,6 +3,8 @@
 mod backup;
 mod gh_record;
 mod github;
+#[cfg(test)]
+mod machine_tests;
 pub(super) use gh_record::gh_record;
 use github::{github_status, insert_github_status};
 
@@ -505,12 +507,13 @@ pub(crate) fn status(
             true => None,
             false => super::super::workers::token_state(&store, name)?,
         };
+        let role_members = store.role_machine_members(name)?;
         hosts.push(json!({
             "name": name,
             "display_name": crate::config::shown_host(name),
             "connected": connected,
             "role_hold": store.role_host_hold(name)?,
-            "role_members": store.role_machine_members(name)?,
+            "role_members": role_members,
             "last_seen": shared.workers.last_ack(name),
             "role_readiness": if name != &config.service.host { "remote placement disabled" } else { "local; see role holds and tool checks" },
             "in_process": in_process,
@@ -560,10 +563,21 @@ pub(crate) fn status(
             caps.builds,
             test_threads.map_or("unknown".to_string(), |n| n.to_string()),
             past.concat(), name = crate::config::shown_host(name)));
-        host_lines.push(format!(
-            "; roles and helpers: {}",
-            store.role_machine_members(name)?
-        ));
+        for member in role_members["roles"].as_array().into_iter().flatten() {
+            host_lines.push(format!(
+                "; role {} A-{}: {}",
+                member["role"].as_str().unwrap_or("unknown"),
+                member["activation"].as_i64().unwrap_or_default(),
+                member["machines"]["state"].as_str().unwrap_or("unknown")
+            ));
+        }
+        for helper in role_members["helpers"].as_array().into_iter().flatten() {
+            host_lines.push(format!(
+                "; helper job {}: {}",
+                helper["job"].as_i64().unwrap_or_default(),
+                helper["status"].as_str().unwrap_or("unknown")
+            ));
+        }
         let role_hold = store.role_host_hold(name)?;
         host_lines.push(format!(
             "; role startup hold: {}; failures {}",

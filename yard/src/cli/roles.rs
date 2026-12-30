@@ -46,7 +46,16 @@ pub(crate) fn role_rest(
                         ));
                     }
                 }
-                lines.push(format!("  saved placements: {}", machines["placements"]));
+                for placement in machines["placements"].as_array().into_iter().flatten() {
+                    lines.push(format!(
+                        "  saved {}: selected {}; generation {}",
+                        placement["subject"].as_str().unwrap_or("unknown"),
+                        placement["host"].as_str().unwrap_or("unknown"),
+                        placement["generation"]
+                            .as_i64()
+                            .map_or("unknown".into(), |g| g.to_string())
+                    ));
+                }
                 rows.push(json!({"name": name, "machines": machines}));
             }
             Output::new(rows, lines.join("\n"))

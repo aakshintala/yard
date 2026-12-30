@@ -134,22 +134,37 @@ impl Store {
 
     /// Saved placements are distinct from the default, even when equal to it.
     pub(crate) fn role_machines(&self, role: &str) -> Result<Value, StoreError> {
+        let active_ids = self.role_active_ids(Some(role))?;
+        let mut subjects = std::collections::BTreeSet::new();
+        for id in &active_ids {
+            if let Some(subject) = self.placement_subject(self.activation(*id)?.subject()?)? {
+                subjects.insert(subject);
+            }
+        }
         let mut statement = self.conn.prepare(
-            "SELECT subject, host, generation FROM role_placements WHERE role = ?1 ORDER BY subject"
+            "SELECT subject FROM role_moves INDEXED BY role_moves_pending WHERE role = ?1 AND state = 'pending'"
         )?;
-        let placements = statement
-            .query_map([role], |r| {
-                Ok(json!({
-                    "subject": r.get::<_, String>(0)?,
-                    "host": shown_host(&r.get::<_, String>(1)?), "generation": r.get::<_, i64>(2)?,
-                }))
-            })?
-            .collect::<Result<Vec<_>, _>>()?;
-        let active = self.conn.prepare(
-            "SELECT id FROM activations WHERE role = ?1 AND state IN ('queued', 'running') ORDER BY id"
-        )?.query_map([role], |r| r.get::<_, i64>(0))?
-            .collect::<Result<Vec<_>, _>>()?;
-        let active = active.into_iter().map(|id| {
+        for subject in statement.query_map([role], |r| r.get::<_, String>(0))? {
+            subjects.insert(subject?);
+        }
+        let mut placements = Vec::new();
+        let mut statement = self.conn.prepare(
+            "SELECT host, generation FROM role_placements WHERE role = ?1 AND subject = ?2",
+        )?;
+        for subject in subjects {
+            if let Some(placement) = statement
+                .query_row(params![role, subject], |r| {
+                    Ok(
+                        json!({"subject": subject, "host": shown_host(&r.get::<_, String>(0)?),
+                    "generation": r.get::<_, i64>(1)?}),
+                    )
+                })
+                .optional()?
+            {
+                placements.push(placement);
+            }
+        }
+        let active = active_ids.into_iter().map(|id| {
             let row = self.activation(id)?;
             Ok(json!({"activation": id, "subject": row.subject, "machines": self.activation_machines(&row)?}))
         }).collect::<Result<Vec<_>, StoreError>>()?;
@@ -260,13 +275,68 @@ impl Store {
         Ok(value)
     }
 
+    /// Enumerate current work through the partial running and role-queued indexes.
+    fn role_active_ids(&self, role: Option<&str>) -> Result<Vec<i64>, StoreError> {
+        let mut ids = self.conn.prepare(
+            "SELECT id FROM activations INDEXED BY activations_running WHERE state = 'running' AND (?1 IS NULL OR role = ?1)"
+        )?.query_map([role], |r| r.get::<_, i64>(0))?.collect::<Result<Vec<_>, _>>()?;
+        let roles = match role {
+            Some(role) => vec![role.to_owned()],
+            None => self
+                .conn
+                .prepare("SELECT role FROM role_defaults")?
+                .query_map([], |r| r.get::<_, String>(0))?
+                .collect::<Result<Vec<_>, _>>()?,
+        };
+        let mut queued = self.conn.prepare(
+            "SELECT id FROM activations INDEXED BY activations_role_queued WHERE role = ?1 AND state = 'queued'"
+        )?;
+        for role in roles {
+            ids.extend(
+                queued
+                    .query_map([role], |r| r.get::<_, i64>(0))?
+                    .collect::<Result<Vec<_>, _>>()?,
+            );
+        }
+        ids.sort_unstable();
+        Ok(ids)
+    }
+
+    /// Human session routes omit all machine words for job readers.
+    pub(crate) fn session_machine_words(&self, job: &str) -> Result<String, StoreError> {
+        if matches!(
+            self.session_reader()?,
+            super::session_read::SessionReader::Job { .. }
+        ) {
+            return Ok(String::new());
+        }
+        let value = self.session_machines(job)?;
+        Ok(format!(
+            "; selected {}; actual {}; {}",
+            value["selected_host"].as_str().unwrap_or("unknown"),
+            value["actual_host"].as_str().unwrap_or("unknown"),
+            value["state"].as_str().unwrap_or("unknown")
+        ))
+    }
+
     /// Open roles and helpers, bounded by active work rather than history.
     pub(crate) fn role_machine_members(&self, host: &str) -> Result<Value, StoreError> {
-        let ids = self.conn.prepare(
-            "SELECT a.id FROM activations a LEFT JOIN role_routes r ON r.activation = a.id
-             LEFT JOIN activation_placements p ON p.activation = a.id
-             WHERE a.state IN ('queued', 'running') AND COALESCE(r.host, p.host) = ?1 ORDER BY a.id"
-        )?.query_map([host], |r| r.get::<_, i64>(0))?.collect::<Result<Vec<_>, _>>()?;
+        let mut ids = Vec::new();
+        for id in self.role_active_ids(None)? {
+            let selected: Option<String> = self
+                .conn
+                .query_row(
+                    "SELECT COALESCE(r.host, p.host) FROM activation_placements p
+                 LEFT JOIN role_routes r ON r.activation = p.activation WHERE p.activation = ?1",
+                    [id],
+                    |r| r.get(0),
+                )
+                .optional()?
+                .flatten();
+            if selected.as_deref() == Some(host) {
+                ids.push(id);
+            }
+        }
         let roles = ids.into_iter().map(|id| {
             let row = self.activation(id)?;
             Ok(json!({"role": row.role, "activation": id, "subject": row.subject, "machines": self.activation_machines(&row)?}))
