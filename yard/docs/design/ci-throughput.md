@@ -4,30 +4,7 @@ This design changes how a ticket meets CI: who decides a PR's CI, when the PR is
 
 ## The problem
 
-From 12-13 15:12Z to 12-15 19:18Z, 150 tickets merged with a median of 2.84 h from placement to merge. Their time went to:
-
-| Phase | Ticket-hours |
-|---|---|
-| Waiting on PR CI | 131.5 (median 0.47 h a ticket) |
-| Parked `ci_failed` | 77.4 (35 tickets) |
-| Build jobs | 72.4 |
-| Fix jobs | 72.4 |
-| Review jobs | 35.6 |
-| Waiting for a build slot | 34.7 |
-| Verify jobs | 22.2 |
-| Local check | 16.4 |
-
-Runners are not short: the median wait for a runner was 3 s. The CI time is failures. Of 617 failed PR run attempts (101 runner-hours) on 76 branches:
-
-| Class | Runs | Share |
-|---|---|---|
-| main's own failures, inherited by the PR | 374 | 61% |
-| the PR's own failure | 210 | 34% |
-| unknown, flake, infrastructure | 33 | 5% |
-
-So three things cost the most: a red main fails every PR that runs while it is red; a PR's own failures cost a CI round each, and a review that asks for changes costs another; and a failed run is followed by a park, not a fix.
-
-The 61% is run attempts, not tests: nobody has checked how many of main's inherited failures were test failures, which the verdict below forgives, and how many were a build, clippy or fmt failure, which it does not. Measure 1 of section 7 reads it.
+A red main can fail otherwise good PRs; a PR's own failures and changes after review each cost a CI round.
 
 ## What this design sets
 
@@ -278,8 +255,6 @@ Decisions made while building:
 - The base is `Git::merge_base`, the commit where the head left `origin/<main>` as the clone last fetched it. It joins the receipt's command hash as `base=<sha>` for the `check` node only. A `command` node and `merge_check` diff nothing, so their keys are unchanged.
 
 `yard/eval/check_measures.py` gives measures 5 and 6 of section 7 from a copy of the store.
-
-The first whole check, on t-861's own change, ran on yardd's host in a warm build slot. It chose every test, because the change touched `yard.example.toml`, which the tests read. It took 442 s: repo-checks 41, fmt 3, clippy 12, the test build 45, every test 297, eval 44. With the wait for the slot, it took 474 s end to end.
 
 ## 5. Builds and tests take separate slots
 
