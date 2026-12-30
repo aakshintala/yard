@@ -67,9 +67,10 @@ fn macro_mod_lines(source: &str) -> Vec<usize> {
     for (index, line) in source.lines().enumerate() {
         if body.is_none() {
             let trimmed = line.trim();
-            if line.contains("macro_rules!") || opens_invocation(line) {
-                body = Some((0, false));
-            } else if named && trimmed.starts_with(['{', '(', '[']) {
+            let opens = line.contains("macro_rules!")
+                || opens_invocation(line)
+                || (named && trimmed.starts_with(['{', '(', '[']));
+            if opens {
                 body = Some((0, false));
             } else {
                 if !trimmed.is_empty() {
