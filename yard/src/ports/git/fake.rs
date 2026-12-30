@@ -497,9 +497,8 @@ impl FakeGit {
         self.aside_copies.borrow().clone()
     }
 
-    /// Read `worktree_diff` and save `save_wip` from `worktree`, a real
-    /// checkout `git` works in, so a file a job wrote there is seen as live
-    /// git sees it.
+    /// A real checkout whose state, tree, diff and WIP save the fake reads
+    /// through live git, so a job's files are seen as live git sees them.
     pub fn use_real_worktree(&self, git: super::live::LiveGit, worktree: Worktree) {
         *self.real.borrow_mut() = Some((git, worktree));
     }
@@ -2178,6 +2177,9 @@ impl Git for FakeGit {
     }
 
     fn tree(&self, worktree: &Worktree, commit: &CommitSha) -> Result<String, PortError> {
+        if let Some((git, real)) = self.real.borrow().as_ref() {
+            return git.tree(real, commit);
+        }
         if self.unread_trees.borrow().contains(commit) {
             return Err(PortError::Failed {
                 port: "git",
@@ -2368,7 +2370,10 @@ impl Git for FakeGit {
         Ok(branch)
     }
 
-    fn state(&self, _repo: &str, ticket: TicketId) -> Result<Option<WorktreeState>, PortError> {
+    fn state(&self, repo: &str, ticket: TicketId) -> Result<Option<WorktreeState>, PortError> {
+        if let Some((git, _)) = self.real.borrow().as_ref() {
+            return git.state(repo, ticket);
+        }
         if self.fail_state.replace(false) {
             return Err(PortError::Failed {
                 port: "git",
