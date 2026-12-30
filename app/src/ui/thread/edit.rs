@@ -203,10 +203,11 @@ fn screens<'a>(
     origin: &'a str,
     id: u64,
 ) -> impl Iterator<Item = &'a mut Thread> + 'a {
-    st.conversation_screens_mut().filter_map(move |(_, s)| match s {
-        crate::ui::Screen::Thread(t) if t.id == id && t.origin == origin => Some(t),
-        _ => None,
-    })
+    st.conversation_screens_mut()
+        .filter_map(move |(_, s)| match s {
+            crate::ui::Screen::Thread(t) if t.id == id && t.origin == origin => Some(t),
+            _ => None,
+        })
 }
 
 /// Ends the edit: the draft goes back in the box, and nothing of the edit is kept. With the

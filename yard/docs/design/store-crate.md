@@ -15,7 +15,9 @@ cycle. Separating these responsibilities changes interfaces in independently
 sensitive paths (migration backup, redaction, park release and job completion).
 They need separate reviews before a mechanical crate move.
 
-No Cargo settings, test selection or CI changes are authorized by this design.
+No CI, check or test-selection changes are authorized by this design.
+Packaging the closed shared-values leaf adds its Cargo workspace member; normal
+workspace discovery continues to run its moved tests without a new filter.
 The first slice (t-2955) lowers shared identities, clocks, passive runner/git/
 GitHub records, port errors, reference names, role/permission vocabulary,
 job-key parsing and shared constants into `src/values/`, with old-path
@@ -87,7 +89,29 @@ and external libraries, including relative imports. The wider values audit
 still finds two pre-existing `crate::config::shown_host` references in
 `values/port.rs`; packaging remains for the final slice, along with failure
 identity and workflow assessment. No checks or test selections change.
-No crate split has yet been built or measured. [compile-memory.md](compile-memory.md)
+The final interpretation slice (t-2999) lowers canonical failure identity and
+matching and pure workflow assessment, including its existing tests. Old
+conductor paths re-export the same definitions. Permission questions, held-push
+transactions and execution remain in their original owners. Shared values now
+build as `yard-values` in `yard/values/`, with only external dependencies and no
+yard dependency, including dev-dependencies. `yard::values` and the older
+module paths remain compatibility exports; there is no copied interpretation.
+The audit covers absolute and relative imports, tests, build inputs and inherent
+implementations attached outside the leaf. Host display-name storage is passive
+and lower; config still publishes explicit name changes only when in force.
+The application build version remains in yard. Config-dependent pipeline,
+redactor and hint assembly use application-owned extension traits, rather than
+illegal inherent implementations on external types or callbacks into yard.
+Shared pipeline examples and fake-clock/token helpers remain available to the
+application's existing tests without a dev cycle or feature-selection change.
+The t-2999 inventory repeated on fetched main `445c816bd` finds 373 named
+upward references and 1,509 `crate::` references in store. This worktree finds
+375 and 1,511: the added edges import application assembly traits, not values
+back into yard. Every `crate::` reference under `yard/values/src/`, tests
+included, stays within the values leaf. Relative imports and Cargo dependencies
+were inspected too. Standalone validation copies only this crate outside the
+workspace and runs its tests without yard or its build script.
+No store crate split has yet been built or measured. [compile-memory.md](compile-memory.md)
 retains the supplied Linux baseline and explicitly marks the unbuilt comparison. This design
 supersedes only the single-store preparation step of that study, not the
 full test-selection design in [crates.md](crates.md).
