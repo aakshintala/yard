@@ -161,6 +161,17 @@ fn a_run_stopped_mid_tool_has_no_result() {
 }
 
 #[test]
+fn an_out_of_usage_error_is_a_limit() {
+    let message = "Increase limits for faster responses: You're out of usage. Switch to Auto, or increase your limit to continue.";
+    let mut parser = Parser::new(None);
+    parser.line(&serde_json::json!({"type": "error", "message": message}).to_string());
+    let out = parser.finish(false, String::new(), None);
+    assert_eq!(out.error.as_deref(), Some(message));
+    assert_eq!(out.is_error, Some(true));
+    assert!(out.limit);
+}
+
+#[test]
 fn a_bad_model_is_the_error_record_and_no_session() {
     let (out, events, _) = replay("error-bad-model", false, None);
     assert!(events.is_empty());
