@@ -403,6 +403,24 @@ impl JobRunner for BeforeReserve<'_> {
     }
 }
 
+#[test]
+fn placement_at_build_before_diagnose_reservation_starts_no_diagnose() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Bug, &[]);
+    let placed = Cell::new(false);
+    let hook = |kind| {
+        if kind == JobKind::Diagnose && !placed.replace(true) {
+            place_at(&world, ticket, "build", WHY);
+        }
+    };
+    let jobs = BeforeReserve { inner: &world.jobs, hook: &hook };
+    let _ = drive_with(&world, &world.conductor_over("lane-a", &jobs), ticket);
+    assert!(placed.get());
+    let kinds = world.job_kinds();
+    assert!(!kinds.contains(&JobKind::Diagnose), "{kinds:?}");
+    assert!(kinds.contains(&JobKind::Build), "{kinds:?}");
+}
+
 /// The placement lands after the review's order was written and before its job
 /// exists: that order is not sent, and the one that is carries the decision.
 #[test]
