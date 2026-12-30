@@ -63,7 +63,7 @@ system-tab-fuel "" 544 155 54 32 bg=#e0e0e0 ink=#202020 label="Fuel 2"
 system-tab-reports "" 603 155 60 32 bg=#e0e0e0 ink=#202020 label="Reports"
 - "Reports" 613 165 40 12 bg=#e0e0e0 ink=#202020
 system-list "" 300 195 892 597 bg=#e0e0e0 ink=#202020
-system-panel "" 300 195 892 435 bg=#e0e0e0 ink=#202020 label="Machines"
+system-panel "" 300 195 892 471 bg=#e0e0e0 ink=#202020 label="Machines"
 - "Machines" 332 215 65 21 bg=#e0e0e0 ink=#202020
 - "2 connected" 405 220 755 12 bg=#e0e0e0 ink=#606060
 - "box" 344 256 23 20 bg=#e0e0e0 ink=#202020
@@ -75,19 +75,23 @@ system-panel "" 300 195 892 435 bg=#e0e0e0 ink=#202020 label="Machines"
 - "180 GB free" 435 337 61 12 bg=#e0e0e0 ink=#202020
 - "Memory" 344 356 64 14 bg=#e0e0e0 ink=#808080
 - "39 GB free" 435 357 56 12 bg=#e0e0e0 ink=#202020
-- "mac" 344 406 26 20 bg=#e0e0e0 ink=#202020
-- "connected" 378 410 55 12 bg=#e0e0e0 ink=#606060
-- "Lanes" 344 432 64 12 bg=#e0e0e0 ink=#808080
-- "Off" 416 432 16 12 bg=#e0e0e0 ink=#808080
-- "Builds" 344 450 64 12 bg=#e0e0e0 ink=#808080
+- "Roles" 344 376 64 12 bg=#e0e0e0 ink=#808080
+- "remote role placement disabled" 416 376 644 12 bg=#e0e0e0 ink=#606060
+- "mac" 344 424 26 20 bg=#e0e0e0 ink=#202020
+- "connected" 378 428 55 12 bg=#e0e0e0 ink=#606060
+- "Lanes" 344 450 64 12 bg=#e0e0e0 ink=#808080
 - "Off" 416 450 16 12 bg=#e0e0e0 ink=#808080
-- "Jobs" 344 468 64 12 bg=#e0e0e0 ink=#808080
+- "Builds" 344 468 64 12 bg=#e0e0e0 ink=#808080
 - "Off" 416 468 16 12 bg=#e0e0e0 ink=#808080
-- "Disk" 344 486 64 12 bg=#e0e0e0 ink=#808080
-- "not known" 416 486 644 12 bg=#e0e0e0 ink=#808080
-- "Memory" 344 504 64 12 bg=#e0e0e0 ink=#808080
+- "Jobs" 344 486 64 12 bg=#e0e0e0 ink=#808080
+- "Off" 416 486 16 12 bg=#e0e0e0 ink=#808080
+- "Disk" 344 504 64 12 bg=#e0e0e0 ink=#808080
 - "not known" 416 504 644 12 bg=#e0e0e0 ink=#808080
-- "Worker" 344 522 64 28 bg=#e0e0e0 ink=#808080
-- "0.1.0, 2 threads" 416 522 644 12 bg=#e0e0e0 ink=#606060
-- "no token issued" 435 537 82 12 bg=#e0e0e0 ink=#202020
-- "Check times by repo" 332 580 137 21 bg=#e0e0e0 ink=#202020
+- "Memory" 344 522 64 12 bg=#e0e0e0 ink=#808080
+- "not known" 416 522 644 12 bg=#e0e0e0 ink=#808080
+- "Worker" 344 540 64 28 bg=#e0e0e0 ink=#808080
+- "0.1.0, 2 threads" 416 540 644 12 bg=#e0e0e0 ink=#606060
+- "no token issued" 435 555 82 12 bg=#e0e0e0 ink=#202020
+- "Roles" 344 574 64 12 bg=#e0e0e0 ink=#808080
+- "remote role placement disabled" 416 574 644 12 bg=#e0e0e0 ink=#606060
+- "Check times by repo" 332 616 137 21 bg=#e0e0e0 ink=#202020

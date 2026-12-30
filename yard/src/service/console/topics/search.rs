@@ -300,9 +300,12 @@ fn topic_json(
         None => (best, text),
     };
     let (text, _) = cut(&text, LINE_MAX);
+    let entries = super::activity_entries_with(store, topic, jobs)?;
+    let active: Vec<&str> = entries.iter().map(|(_, _, role)| role.as_str()).collect();
     Ok(json!({
         "kind": "topic",
-        "activity": super::activity_entries_with(store, topic, jobs)?.iter().map(super::entry_json).collect::<Vec<_>>(),
+        "activity": entries.iter().map(super::entry_json).collect::<Vec<_>>(),
+        "role_machines": store.thread_machines(&active, topic.root.id)?,
         "id": topic.root.id,
         "title": title,
         "place": place,

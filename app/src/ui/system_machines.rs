@@ -4,6 +4,8 @@
 use rune::{El, col, el, row, text};
 use rune_kit::Kit;
 
+mod roles;
+
 use super::State;
 use super::system::System;
 use super::system_page::{Mark, card_item, counted, mark, section, tickets};
@@ -212,8 +214,9 @@ fn line(
 }
 
 /// One machine's block: its name and whether it is connected, then Lanes, Builds, Jobs, Disk,
-/// Memory and, when it has something to say, Worker. A machine not connected keeps its one line,
-/// with the worker's row under it when that has something to say.
+/// Memory, when it has something to say Worker, and Roles. A machine not connected keeps its one
+/// line, with the worker's row under it when that has something to say, and Roles: what was
+/// running there may still be.
 fn block(h: &Host, yard: Option<&str>, width: f32, k: &Kit) -> El {
     let key = format!("machine-{}", h.name);
     let name = text(h.shown().to_owned())
@@ -240,7 +243,15 @@ fn block(h: &Host, yard: Option<&str>, width: f32, k: &Kit) -> El {
                 .color(k.c.danger.fg)
                 .wrap(),
         );
-        return block.child(head).children(worker);
+        return block.child(head).children(worker).child(line(
+            key,
+            "Roles",
+            roles::value(h, k),
+            0,
+            false,
+            stacked,
+            k,
+        ));
     }
     let head = head
         .child(name)
@@ -280,6 +291,7 @@ fn block(h: &Host, yard: Option<&str>, width: f32, k: &Kit) -> El {
         out = out.child(line(key.clone(), words, value, waiting, i < 3, stacked, k));
     }
     out.children(worker)
+        .child(line(key, "Roles", roles::value(h, k), 0, false, stacked, k))
 }
 
 /// Machines: a block per machine in one column, `width` wide, then the check times fold.

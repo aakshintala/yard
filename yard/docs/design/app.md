@@ -621,8 +621,8 @@ A thread whose root names a ticket says which, as "About t-1484: <title>". The t
 
 - In an open thread it is the first line of the first block, wraps, and the whole of it is a link that opens the ticket's page.
 - A channel's entry, and every entry of a role's Direct conversation whose root names a ticket, draws it on one quiet line under the starter's name, cut at the end with "…"; pressing it opens the ticket. A message of the conversation whose own post names a ticket draws the line too, with a thread or without one. A reply drawn under its root does not repeat it.
-- A thread's queued or working roles appear as quiet elapsed-time lines at its foot; a short reply leaves them there until the session ends. Recent's rows under each filter and thread search results show the first such line instead of their preview. Pick-ups alone draw no activity line (console-api.md, Whether anything is being done).
-- A Recent row draws the same quiet line, which is no link of its own: the row opens the thread. Home's Needs you rows and Search do not draw it.
+- A thread's queued or working roles appear as quiet elapsed-time lines at its foot; a short reply leaves them there until the session ends. Recent's rows under each filter and thread search results show the first such line instead of their preview. A role held up on its machine has other words (Role machines, below). Pick-ups alone draw no activity line (console-api.md, Whether anything is being done).
+- A Recent row draws the same quiet line, which is no link of its own: the row opens the thread. Home's Needs you rows do not draw it.
 
 At a text size over the plain one the quiet line wraps, as other cut lines do. Ticket ids inside a message stay links of their own.
 
@@ -773,15 +773,39 @@ A post's header is its author and time. A post by a role that lists models then 
 
 ## Role machines
 
-Decided, not built (t-2809): [role-machines.md](role-machines.md), section 9,
-lists every placement surface for Mac and iPhone: role sheets/settings,
-thread/Direct details, activation/session history, System running members,
-activity and delivery errors. Show selected machine separately from actual
-session machine, with waiting, unreachable and stop-pending states. Owner/admin
-placement and move controls must show the fresh-session/no-file-transfer warning
-and cannot imply an unreachable process has stopped. The placement-controls
-ticket supplies API fields, fixtures and view changes before remote placement
-is enabled. Current local sessions and screens are unchanged by this design.
+Built (t-3060), to read only: [role-machines.md](role-machines.md), section 9,
+lists the surfaces; console-api.md, "Role machine fields", owns the fields. The
+Mac and the iPhone draw the same words, from `app/src/client/machines.rs`. The
+selected machine and the actual one are always said apart, an unknown one as
+"unknown"; a selected machine never stands in for an actual one.
+
+- A role's sheet has Machines under Now: the default machine, each placement with
+  its generation, and each activation with its selected and actual machines, state,
+  reason, delivery, generation and account. An older server sends none, and the
+  section is not drawn.
+- An open thread's foot, Direct or channel, has a line per session: "Flywheel A-8 ·
+  selected machine box · actual machine box · stop pending: waiting for confirmed
+  termination · delivery pending". That route is the session's own and never
+  changes. Under them each machine the thread selects now has a line with its
+  roles, those with a session too: "Selected machine for Flywheel, Surveyor: mac, set
+  for this thread (default box)". A machine set for the thread is always said so,
+  one equal to the default too, since it stays when the default changes.
+- A role held up on its machine is never drawn as "is working" or "is waiting to
+  start". Held up means blocked, waiting for a machine, stop pending, state
+  unknown, running elsewhere than selected, or started with a message not known to
+  be delivered. Recent, its Needs you filter, a channel's entries and thread search
+  results then say the state first: "Flywheel: waiting for machine · …".
+- A session's page has the same words on a line under its facts, and says its state
+  in place of "running". A ticket's Sessions rows name both machines in place of
+  the one host. Where nothing is recorded there is no line.
+- System's Machines tab has a Roles row in every machine's block, connected or not:
+  readiness, when its worker was last seen, failed role starts or the hold with the
+  command that clears it, and each role activation and helper job placed there.
+
+The app has no control that changes a default, sets an override or moves a
+thread; the CLI does that. Such a control must show the fresh-session and
+no-file-transfer warning and cannot imply that an unreachable process has
+stopped. Remote placement stays disabled.
 
 ## Role names
 
