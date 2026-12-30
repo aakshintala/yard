@@ -346,18 +346,15 @@ impl Store {
     /// The stop that began this stretch of `ticket` standing parked, as its
     /// sequence and time: the first since its last release, across moves and
     /// changes of reason.
-    fn parked_from(&self, ticket: TicketId) -> Result<Option<(i64, i64)>, StoreError> {
+    pub(in crate::store) fn parked_from(
+        &self,
+        ticket: TicketId,
+    ) -> Result<Option<(i64, i64)>, StoreError> {
         let released = self
             .newest_named(ticket, &crate::values::constants::RELEASES, i64::MAX)?
             .last()
             .map_or(i64::MIN, |event| event.seq);
-        let stops = self.events_named_between(
-            ticket,
-            &crate::values::constants::STOPS,
-            released,
-            i64::MAX,
-        )?;
-        Ok(stops.first().map(|event| (event.seq, event.at.0)))
+        self.first_named(ticket, &crate::values::constants::STOPS, released)
     }
 
     /// Why the open 24-hour card for `ticket`, sent at `sent` for the stretch

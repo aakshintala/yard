@@ -1647,9 +1647,28 @@ fn parks_costs_the_same_however_long_the_ticket_has_lived() {
                 .append_event(id, crate::values::constants::UNPARKED, &json!({}))
                 .unwrap();
         }
-        park(&store, id, "job_failed", "again");
+        // Stops nothing released, and an `--until` set before all of them.
+        for _ in 0..cycles {
+            park(&store, id, "job_failed", "again");
+        }
+        let released = store
+            .newest_named(id, &[crate::values::constants::UNPARKED], i64::MAX)
+            .unwrap()[0]
+            .seq;
+        store
+            .conn
+            .execute(
+                "INSERT INTO park_untils (ticket_id, trigger, stopped_by, set_seq, set_post, set_at)
+                 VALUES (?1, 'in:1h', 'flywheel', ?2, 0, 0)",
+                [id.0, released],
+            )
+            .unwrap();
         let work = crate::store::work::count_operation(&mut store);
-        assert_eq!(store.parks().unwrap().len(), 1);
+        let open = store.parks().unwrap();
+        assert_eq!(open.len(), 1);
+        let (first, _) = store.parked_from(id).unwrap().unwrap();
+        assert!(first > released);
+        assert!(store.until_waits(&open[0]).unwrap());
         work.taken()
     };
     crate::testing::history_cost::hold(

@@ -554,6 +554,9 @@ impl Store {
     /// [`open_stop`] and [`run_start`] give over its whole history, in one
     /// keyed read.
     pub(crate) fn kept_stop(&self, ticket: TicketId) -> Result<Option<KeptStop>, StoreError> {
+        if self.stops_unkept {
+            return self.stop_from_history(ticket);
+        }
         let mut statement = self.conn.prepare_cached(
             "SELECT e.seq, e.name, e.payload, e.at, s.reason, s.since_seq, s.since_at
              FROM ticket_stops s JOIN events e ON e.seq = s.seq WHERE s.ticket = ?1",
@@ -575,6 +578,25 @@ impl Store {
             reason: row.get(4)?,
             since_seq: row.get(5)?,
             since: Timestamp(row.get(6)?),
+        }))
+    }
+
+    /// [`Store::kept_stop`] of a store without `ticket_stops`: a copy made
+    /// before the migration that added it, which is read as it stands.
+    fn stop_from_history(&self, ticket: TicketId) -> Result<Option<KeptStop>, StoreError> {
+        let mut events = self.events_named(ticket, &STOP_RECORDS)?;
+        let Some(at) = open_stop(&events) else {
+            return Ok(None);
+        };
+        let stop = &events[at];
+        let reason = stop_reason(&stop.name, &stop.payload).unwrap_or_default();
+        let start = run_start(&events, stop, &reason);
+        let (since_seq, since) = (start.seq, start.at);
+        Ok(Some(KeptStop {
+            row: events.swap_remove(at),
+            reason,
+            since_seq,
+            since,
         }))
     }
 

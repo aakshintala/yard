@@ -240,7 +240,7 @@ impl Store {
     /// or replaced by a stop with another reason: the stop it was set with
     /// (the first after `set_seq`, or else the newest one then) must be one
     /// of this park, with no release since.
-    fn until_waits(&self, park: &Park) -> Result<bool, StoreError> {
+    pub(in crate::store) fn until_waits(&self, park: &Park) -> Result<bool, StoreError> {
         let Some(set) = self.pending_until_seq(park.ticket)? else {
             return Ok(false);
         };
@@ -250,8 +250,8 @@ impl Store {
         let Some(stop) = self.kept_stop(park.ticket)? else {
             return Ok(true);
         };
-        let after = self.events_named_between(park.ticket, &STOPS, set, i64::MAX)?;
-        let with = after.first().map_or(stop.row.seq, |event| event.seq);
+        let after = self.first_named(park.ticket, &STOPS, set)?;
+        let with = after.map_or(stop.row.seq, |(seq, _)| seq);
         Ok(with >= stop.since_seq)
     }
 
