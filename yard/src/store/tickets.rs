@@ -487,7 +487,7 @@ impl Store {
         id: TicketId,
         milestone: Option<&str>,
     ) -> Result<Ticket, StoreError> {
-        let tx = self.transaction()?;
+        let tx = self.join()?;
         self.open_ticket(id)?;
         self.conn.execute(
             "UPDATE tickets SET milestone = ?2 WHERE id = ?1",
@@ -495,7 +495,9 @@ impl Store {
         )?;
         self.note_ticket_action(id, "milestone set")?;
         let ticket = self.ticket(id)?;
-        tx.commit()?;
+        if let Some(tx) = tx {
+            tx.commit()?;
+        }
         Ok(ticket)
     }
 

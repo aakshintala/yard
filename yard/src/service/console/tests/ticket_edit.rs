@@ -1,7 +1,7 @@
 //! Ticket read facts and owner text edits through the console.
 
-use super::passkey::{enrolled_with, request};
-use super::threads::{ok, write};
+use super::passkey::{enrolled_with, request, send_with};
+use super::threads::{ok, pressed, write};
 use super::tickets::{json_of, ticket};
 use super::*;
 use crate::store::Hold;
@@ -125,4 +125,291 @@ fn owner_edits_with_revision_and_noops_without_an_event() {
     let (status, closed) = write(&world, &phone, &edit, &json!({"at":3,"title":"No"}));
     assert_eq!(status, "409");
     assert_eq!(closed["error"], "closed");
+}
+
+#[test]
+fn owner_changes_ticket_fields_atomically_and_closed_tickets_refuse() {
+    let (world, phone) = enrolled_with("ticket-fields", false);
+    let id = ticket(&world, "example/widgets", "A", "", None);
+    let other = ticket(&world, "example/widgets", "B", "", None);
+    world.store.set_milestone(other, Some("Release")).unwrap();
+    let path = |part: &str| format!("/api/tickets/{id}/{part}");
+    for (part, body) in [
+        ("priority", json!({"level":"low"})),
+        ("milestone", json!({"milestone":"Release"})),
+        ("labels", json!({"add":["bug"]})),
+        ("hold", json!({"until":"2027-01-01"})),
+        ("close", json!({"reason":"abandoned"})),
+    ] {
+        let answer = request(
+            world.addr,
+            None,
+            "POST",
+            &path(part),
+            &body.to_string(),
+            None,
+        );
+        assert_eq!(status(&answer), "401", "{part}");
+    }
+    let (code, _) = write(
+        &world,
+        &phone,
+        &path("priority"),
+        &json!({"level":"urgent"}),
+    );
+    assert_eq!(code, "400");
+    ok(
+        &world,
+        &phone,
+        &path("priority"),
+        json!({"level":"urgent", "why":"needed now"}),
+    );
+    assert_eq!(
+        world.store.ticket(id).unwrap().priority_by.as_deref(),
+        Some("owner")
+    );
+    let (code, _) = write(
+        &world,
+        &phone,
+        &path("milestone"),
+        &json!({"milestone":"Typo"}),
+    );
+    assert_eq!(code, "400");
+    assert!(
+        !world
+            .store
+            .milestone_names("example/widgets")
+            .unwrap()
+            .contains(&"Typo".to_string())
+    );
+    ok(
+        &world,
+        &phone,
+        &path("milestone"),
+        json!({"milestone":"Release"}),
+    );
+    let (code, _) = write(
+        &world,
+        &phone,
+        &path("labels"),
+        &json!({"add":["bug", " "]}),
+    );
+    assert_eq!(code, "400");
+    assert!(world.store.ticket(id).unwrap().labels.is_empty());
+    ok(
+        &world,
+        &phone,
+        &path("labels"),
+        json!({"add":["bug", "ui"]}),
+    );
+    let before = world.store.events(id).unwrap().len();
+    ok(&world, &phone, &path("labels"), json!({"add":["bug"]}));
+    assert_eq!(world.store.events(id).unwrap().len(), before);
+    let activity = json_of(&world, "/api/activity");
+    assert!(
+        activity
+            .to_string()
+            .contains(&format!("{id} labels changed by owner"))
+    );
+    world.store.close_ticket(id).unwrap();
+    for (part, body) in [
+        ("priority", json!({"level":"low"})),
+        ("milestone", json!({"milestone":null})),
+        ("labels", json!({"add":["bug"]})),
+    ] {
+        let (code, value) = write(&world, &phone, &path(part), &body);
+        assert_eq!(
+            (code.as_str(), value["error"].as_str()),
+            ("409", Some("closed"))
+        );
+    }
+}
+
+#[test]
+fn clearing_holds_confirms_reasons_and_notifies_the_right_roles() {
+    let (world, phone) = enrolled_with("ticket-holds", false);
+    let id = ticket(&world, "example/widgets", "A", "", None);
+    let path = format!("/api/tickets/{id}/hold");
+    let body = json!({"clear":true});
+    let (code, value) = write(&world, &phone, &path, &body);
+    assert_eq!(code, "401", "{value}");
+    for why in [Some("migration"), None] {
+        world.store.hold_why(id, &Hold::Sighting, why).unwrap();
+        let (code, value) = pressed(&world, &phone, &path, &body.to_string());
+        assert_eq!(code, "409", "{value}");
+        assert_eq!(value["error"], "confirm");
+        assert!(
+            value["detail"]
+                .to_string()
+                .contains(why.unwrap_or("No reason was recorded"))
+        );
+        let before = world.store.posts_after(0).unwrap().len();
+        let (code, value) = pressed(
+            &world,
+            &phone,
+            &path,
+            &json!({"clear":true,"confirm":true}).to_string(),
+        );
+        assert_eq!(code, "200", "{value}");
+        let posts = world.store.posts_after(0).unwrap();
+        assert_eq!(posts.len(), before + 1);
+        assert_eq!(posts.last().unwrap().addressee, "flywheel");
+        assert!(posts.last().unwrap().body.contains(&id.to_string()));
+    }
+    world
+        .store
+        .set_merge_hold(id, true, "surveyor", Some("migration guard"))
+        .unwrap();
+    let (code, value) = pressed(&world, &phone, &path, &body.to_string());
+    assert_eq!(code, "409");
+    assert!(value["detail"].to_string().contains("migration guard"));
+    let before = world.store.posts_after(0).unwrap().len();
+    let (code, value) = pressed(
+        &world,
+        &phone,
+        &path,
+        &json!({"clear":true,"confirm":true}).to_string(),
+    );
+    assert_eq!(code, "200", "{value}");
+    let posts = world.store.posts_after(0).unwrap();
+    assert_eq!(posts.len(), before + 1);
+    assert_eq!(posts.last().unwrap().addressee, "surveyor");
+    let (code, value) = pressed(
+        &world,
+        &phone,
+        &path,
+        &json!({"until":"2027-01-01"}).to_string(),
+    );
+    assert_eq!(code, "200", "{value}");
+    world.store.close_ticket(id).unwrap();
+    let (code, value) = pressed(&world, &phone, &path, &body.to_string());
+    assert_eq!(
+        (code.as_str(), value["error"].as_str()),
+        ("409", Some("closed"))
+    );
+}
+
+#[test]
+fn closing_requires_a_challenge_and_confirmation_for_running_work() {
+    let (world, phone) = enrolled_with("ticket-close", false);
+    let id = ticket(&world, "example/widgets", "A", "", None);
+    let path = format!("/api/tickets/{id}/close");
+    let missing = json!({"reason":"duplicate"});
+    let (code, _) = write(&world, &phone, &path, &missing);
+    assert_eq!(code, "401");
+    let (code, _) = pressed(&world, &phone, &path, &missing.to_string());
+    assert_eq!(code, "400");
+    let run = world.store.start_run(id, "mac").unwrap();
+    world
+        .store
+        .new_job(run, id, crate::ports::job_runner::JobKind::Build)
+        .unwrap();
+    let body = json!({"reason":"abandoned"});
+    let (code, value) = pressed(&world, &phone, &path, &body.to_string());
+    assert_eq!(code, "409", "{value}");
+    assert!(value["detail"].to_string().contains("running job"));
+    let (code, value) = pressed(
+        &world,
+        &phone,
+        &path,
+        &json!({"reason":"abandoned","confirm":true}).to_string(),
+    );
+    assert_eq!(code, "200", "{value}");
+    let event = world
+        .store
+        .events(id)
+        .unwrap()
+        .into_iter()
+        .find(|row| row.name == "close.requested")
+        .unwrap();
+    assert_eq!(event.payload["by"], "owner");
+    world.store.close_ticket(id).unwrap();
+    let (code, value) = pressed(&world, &phone, &path, &body.to_string());
+    assert_eq!(
+        (code.as_str(), value["error"].as_str()),
+        ("409", Some("closed"))
+    );
+}
+
+#[test]
+fn closing_an_open_pr_asks_before_requesting_preserved_close() {
+    let (world, phone) = enrolled_with("ticket-close-pr", false);
+    let id = ticket(&world, "example/widgets", "A", "", None);
+    world
+        .store
+        .append_event(id, "open_pr.done", &json!({"pr":42}))
+        .unwrap();
+    let path = format!("/api/tickets/{id}/close");
+    let before = world.store.events(id).unwrap().len();
+    let (code, value) = pressed(
+        &world,
+        &phone,
+        &path,
+        &json!({"reason":"wont-do"}).to_string(),
+    );
+    assert_eq!(code, "409", "{value}");
+    assert!(value["detail"].to_string().contains("open PR"));
+    assert_eq!(world.store.events(id).unwrap().len(), before);
+    let (code, value) = pressed(
+        &world,
+        &phone,
+        &path,
+        &json!({"reason":"wont-do","confirm":true}).to_string(),
+    );
+    assert_eq!(code, "200", "{value}");
+    let events = world.store.events(id).unwrap();
+    assert!(
+        events
+            .iter()
+            .any(|row| row.name == "close.requested" && row.payload["by"] == "owner")
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|row| row.name == "merge.done" || row.name == "after_merge.done")
+    );
+}
+
+#[test]
+fn ticket_action_challenges_cannot_be_reused() {
+    let (world, phone) = enrolled_with("ticket-action-replay", false);
+    for (part, body) in [
+        ("hold", json!({"until":"2027-01-01"})),
+        ("close", json!({"reason":"abandoned"})),
+    ] {
+        let id = ticket(&world, "example/widgets", "A", "", None);
+        let path = format!("/api/tickets/{id}/{part}");
+        let body = body.to_string();
+        let (code, challenge) = write(
+            &world,
+            &phone,
+            "/auth/challenge",
+            &json!({"method":"POST", "path":path, "body":body}),
+        );
+        assert_eq!(code, "200");
+        let header = format!(
+            "X-Yard-Challenge: {}\r\n",
+            challenge["id"].as_str().unwrap()
+        );
+        let first = send_with(
+            world.addr,
+            Some(&phone.session),
+            "POST",
+            &path,
+            &body,
+            &header,
+        );
+        assert_eq!(status(&first), "200");
+        let count = world.store.events(id).unwrap().len();
+        let second = send_with(
+            world.addr,
+            Some(&phone.session),
+            "POST",
+            &path,
+            &body,
+            &header,
+        );
+        assert_eq!(status(&second), "401");
+        assert_eq!(world.store.events(id).unwrap().len(), count);
+    }
 }

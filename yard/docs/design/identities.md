@@ -53,11 +53,12 @@ The keep list has these names and no others. `--keep-list` refuses any other nam
 |---|---|---|---|---|---|---|
 | `ticket show`, `list`, `ready`, `events`, `status` | yes | yes | yes | yes | yes | yes |
 | `ticket new` | | yes | yes | yes | yes (flake and host tickets) | |
-| `ticket close` | | yes | yes | | held (after merge only) | |
+| `ticket close` | yes, console action | yes | yes | | held (after merge only) | |
 | `ticket tier` | | yes | yes | | | |
 | `ticket reopen` (move.md 4a) | | yes | yes | | | |
 | `ticket edit` (descriptions.md, section 7) | yes, console title and body | yes | yes, any ticket | | | |
-| `ticket priority`, `ticket new --priority` (order.md) | | yes | yes | | | |
+| `ticket priority`, `ticket new --priority` (order.md) | yes, priority only | yes | yes | | | |
+| `ticket hold`, `ticket milestone`, `ticket label` | yes, console | yes | yes | | | |
 | `ticket fixes-main`, `ticket new --fixes-main` (order.md) | yes | yes | yes | | | |
 | `ticket block`, `unblock` | | yes | yes | | | |
 | `ticket mark` | | yes | yes | | | |
@@ -713,8 +714,8 @@ Writes come in two tiers. The signed tier is off unless `[console] signed_writes
 
 | Tier | Writes | Needs |
 |---|---|---|
-| Session | A reply, a note, closing a topic or a question (the latter approves nothing), and an answer to a question whose `keep_list` field is empty. With `signed_writes` off, a reply that is only yes or no can also answer a keep-list question ("A typed yes or no", below) | A live session, and the `Host`, `Origin` and content-type checks of console-api.md |
-| Signed | An answer to a question whose `keep_list` field names an item; `pause` and `resume`; each action button | A live session and a fresh assertion over that action, as below |
+| Session | Ticket edit, priority, milestone and labels; a reply, a note, closing a topic or a question (the latter approves nothing), and an answer to a question whose `keep_list` field is empty. With `signed_writes` off, a reply that is only yes or no can also answer a keep-list question ("A typed yes or no", below) | A live session, and the `Host`, `Origin` and content-type checks of console-api.md |
+| Signed | Ticket hold and close; an answer to a question whose `keep_list` field names an item; `pause` and `resume`; each action button | A live session and a fresh assertion over that action, as below |
 
 The merge card and the card that changes a repo's rules (repo-policy.md; **not built**) are in the signed tier. Only a press answers them: no typed yes, no `yard answer --owner-said` and no `yard decision record --owner-said`. In a repo with `review = "off"` `yardd` posts `yard/review` from the repo's rules, with text that says so; everywhere else it still posts it only from a review worker's record.
 

@@ -54,6 +54,27 @@ pub(crate) fn list(store: &Store, all: bool) -> Result<Value, StoreError> {
         }
         items.push((row.at, yardd(row.at, kind, Some(row.ticket), &text)));
     }
+    for row in store.events_named_since(
+        today,
+        &[
+            "ticket.owner_change",
+            "ticket.priority",
+            "ticket.merge_hold",
+            "close.requested",
+        ],
+    )? {
+        if row.payload["by"] != OWNER {
+            continue;
+        }
+        let action = match row.name.as_str() {
+            "ticket.owner_change" => row.payload["action"].as_str().unwrap_or("changed"),
+            "ticket.priority" => "priority changed",
+            "ticket.merge_hold" => "merge hold changed",
+            _ => "close requested",
+        };
+        let text = format!("{} {action} by owner", row.ticket);
+        items.push((row.at, yardd(row.at, "ticket", Some(row.ticket), &text)));
+    }
     for row in store.owner_ticket_edits_since(today)? {
         let text = format!("{} edited by owner", row.ticket);
         items.push((row.at, yardd(row.at, "ticket", Some(row.ticket), &text)));

@@ -488,7 +488,7 @@ fn every_row_of_the_table_for_every_column() {
     row(
         &["ticket", "close", "t-1", "--note", "split"],
         &facts,
-        "-yyyy-y--",
+        "yyyyy-y--",
     );
     row(&["ticket", "tier", "t-1", "deep"], &facts, "-yyyy----");
     row(&["ticket", "reopen", "t-1"], &facts, "-yyyy----");
@@ -552,13 +552,14 @@ fn every_row_of_the_table_for_every_column() {
         &facts,
         "-yyyy----",
     );
-    // A role may set a hold, labels and a milestone, switchyard included.
+    // A role or the console owner may set holds, labels and a milestone.
     row(
         &["ticket", "hold", "t-1", "--until", "2026-12-25"],
         &facts,
-        "-yyyy----",
+        "yyyyy----",
     );
-    row(&["ticket", "hold", "t-1", "--clear"], &facts, "-yyyy----");
+    row(&["ticket", "hold", "t-1", "--clear"], &facts, "yyyyy----");
+    row(&["ticket", "label", "t-1", "bug"], &facts, "yyyyy----");
     // move.md section 4a: every role files a capture; no lane or worker.
     row(
         &[
@@ -578,7 +579,7 @@ fn every_row_of_the_table_for_every_column() {
     row(
         &["ticket", "milestone", "t-1", "--clear"],
         &facts,
-        "-yyyy----",
+        "yyyyy----",
     );
     row(&["claim", "t-1", "--lease-secs", "60"], &facts, "-y----y--");
     row(&["run", "t-1"], &facts, "-yyyyyy--");

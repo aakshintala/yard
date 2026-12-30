@@ -7,6 +7,7 @@
 //! `tickets/words.rs`. Edit this module for the remaining ticket reads.
 
 mod body;
+pub(super) mod changes;
 mod detail;
 mod list;
 mod words;
