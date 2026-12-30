@@ -170,6 +170,14 @@ pub(crate) fn reading(st: &State) -> bool {
         .any(|(_, s)| matches!(s, Screen::Home(h) if h.reading.is_some()))
 }
 
+/// Whether Home has drawn its first nav and the other first reads have finished.
+pub(super) fn first_lists_landed(st: &State) -> bool {
+    st.screens.iter().any(|(_, s)| {
+        matches!(s, Screen::Home(h)
+        if matches!(h.read, Read::Ready(_)) && !h.needs_pending && !h.unread_pending)
+    })
+}
+
 /// Whether every Home read in this pass has landed.
 #[cfg(any(test, target_arch = "wasm32"))]
 pub(crate) fn settled(st: &State) -> bool {
