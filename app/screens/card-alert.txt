@@ -10,6 +10,7 @@ thread-top "" 16 834 358 16 bg=#e0e0e0 ink=#e0e0e0
 - "Y" 26 898 8 12 bg=#e0e0e0 ink=#202020
 - "Yard" 54 890 28 20 bg=#e0e0e0 ink=#202020
 - "12:58" 88 894 28 12 bg=#e0e0e0 ink=#808080
+- "to you" 122 894 32 12 bg=#e0e0e0 ink=#606060
 dismiss-60 "Dismiss" 333 894 41 12 bg=#e0e0e0 ink=#2080e0 label="Dismiss"
 - "The failing check is the socket test on Linux. It started with the merge at 15:37." 54 912 320 45 bg=#e0e0e0 ink=#202020
 - "Show the detail" 66 963 96 20 bg=#e0e0e0 ink=#202020

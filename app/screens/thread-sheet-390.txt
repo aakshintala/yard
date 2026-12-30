@@ -11,6 +11,7 @@ mark-owner "" 16 121 28 28 bg=#a0a0a0 ink=#202020
 - "Y" 26 129 8 12 bg=#a0a0a0 ink=#202020
 - "You" 54 121 24 20 bg=#c0c0c0 ink=#202020
 - "12:20" 84 125 28 12 bg=#c0c0c0 ink=#606060
+- "to coordinator" 118 125 73 12 bg=#c0c0c0 ink=#404040
 - "How long until the Touch ID prompt is gone?" 54 143 320 22 bg=#c0c0c0 ink=#202020
 tick-90 "" 54 539 8 8 bg=#e0e0e0 ink=#e0e0e0 label="Picked up by Coordinator, 12:21"
 thread-working "Coordinator is working, 0 min" 16 662 358 12 bg=#e0e0e0 ink=#e0e0e0

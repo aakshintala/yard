@@ -49,6 +49,7 @@ channel-list "" 301 89 322 506 bg=#e0e0e0 ink=#202020
 - "Yard" 355 347 28 20 bg=#e0e0e0 ink=#202020
 - "needs you" 397 351 55 12 bg=#e0e0e0 ink=#806000
 - "12:58" 466 351 28 12 bg=#e0e0e0 ink=#808080
+- "to you" 501 351 32 12 bg=#e0e0e0 ink=#606060
 - "The failing check is the socket test on Linux. It started with the merge at 15:37." 355 371 252 67 bg=#e0e0e0 ink=#202020
 - "Y" 413 448 8 12 bg=#e0e0e0 ink=#202020
 - "2 replies" 431 448 44 12 bg=#e0e0e0 ink=#2080e0
@@ -58,6 +59,7 @@ mark-owner "" 317 482 28 28 bg=#e0e0e0 ink=#202020
 - "Y" 327 490 8 12 bg=#e0e0e0 ink=#202020
 - "You" 355 482 24 20 bg=#e0e0e0 ink=#202020
 - "12:30" 387 486 28 12 bg=#e0e0e0 ink=#808080
+- "to surveyor, flywheel" 423 486 108 12 bg=#e0e0e0 ink=#606060
 - "Nothing has merged since noon. What's stuck?\u{a0}\u{e000}" 355 506 252 45 bg=#e0e0e0 ink=#202020
 tick-70 "" 452 537 8 8 bg=#e0e0e0 ink=#2080e0 label="Picked up by Surveyor, 12:31"
 mark-owner "" 409 559 16 16 bg=#e0e0e0 ink=#202020
@@ -92,6 +94,7 @@ mark-owner "" 648 -434 28 28 empty
 - "Y" 658 -426 8 12 empty
 - "You" 686 -434 24 20 empty
 - "10:00" 716 -430 28 12 empty
+- "to surveyor" 750 -430 59 12 empty
 - "Can the merge queue run on the box now, or is the box still too small?\u{a0}\u{e000}" 686 -412 490 22 empty
 tick-30 "" 1149 -403 8 8 empty label="Picked up by Surveyor, 10:00"
 - "Surveyor put this in Fiber cutover and added flywheel." 648 -383 528 12 empty
@@ -103,6 +106,7 @@ tick-30 "" 1149 -403 8 8 empty label="Picked up by Surveyor, 10:00"
 - "Reply" 671 -163 29 12 empty
 - "Flywheel" 686 -218 56 20 empty
 - "10:15" 748 -214 26 12 empty
+- "to switchyard" 779 -214 70 12 empty
 question-34 "" 686 -196 490 117 empty
 - "Move the queue now, or after the third box worker?" 726 -184 200 40 empty
 - "A. Move now with 2 workers" 942 -170 147 12 empty
@@ -118,10 +122,12 @@ mark-owner "" 648 45 28 28 bg=#e0e0e0 ink=#202020
 - "Y" 658 53 8 12 bg=#e0e0e0 ink=#202020
 - "You" 686 45 24 20 bg=#e0e0e0 ink=#202020
 - "10:52" 716 49 28 12 bg=#e0e0e0 ink=#606060
+- "to flywheel, coordinator" 749 49 123 12 bg=#e0e0e0 ink=#202020
 - "A third slower is fine for a week. Go ahead, \u{2068}@flywheel\u{2069}.\u{a0}\u{e000}" 686 67 490 22 bg=#e0e0e0 ink=#202020
 - "Reply" 671 315 29 12 bg=#e0e0e0 ink=#806000
 - "Flywheel" 686 108 56 20 bg=#e0e0e0 ink=#202020
 - "10:15" 748 112 26 12 bg=#e0e0e0 ink=#808080
+- "to switchyard" 779 112 70 12 bg=#e0e0e0 ink=#606060
 - "Flywheel asks you" 706 150 450 12 bg=#e0e0e0 ink=#202020
 - "Keep the Mac's queue as a spare?\nIt costs one lane." 706 166 450 52 bg=#e0e0e0 ink=#202020
 - "The box has 2 workers to the Mac's 6." 706 230 450 22 bg=#e0e0e0 ink=#202020
