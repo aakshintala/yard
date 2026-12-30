@@ -56,7 +56,11 @@ fn recommendation_drops_only_a_key_followed_by_punctuation() {
             post(t, 18)["question"]["recommendation"] = input.into();
         });
         let rt = opened(&fake, TALL, 10);
-        assert!(shows(&rt, expected), "{input:?}: {:?}", texts(&rt));
+        let drawn = texts(&rt);
+        assert!(
+            drawn.iter().any(|text| text == expected),
+            "{input:?}: {drawn:?}"
+        );
     }
 }
 
