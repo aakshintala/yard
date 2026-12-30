@@ -34,6 +34,14 @@ pub(super) fn runway(q: &Quota, _now: i64) -> Runway {
     }
 }
 
+pub(super) fn rate_words(rate: f64) -> String {
+    let formatted = format!("{rate:.1}");
+    format!(
+        "{}% a day",
+        formatted.strip_suffix(".0").unwrap_or(&formatted)
+    )
+}
+
 pub(super) fn early_words(early: i64) -> String {
     if early == 0 {
         "less than a day early".into()
@@ -122,6 +130,14 @@ pub(super) fn fuel(
                 },
             ),
         );
+        if let Some(rate) = q.rate {
+            foot = foot.child(
+                text(rate_words(rate))
+                    .font(k.ty.small)
+                    .color(k.c.text_muted)
+                    .wrap(),
+            );
+        }
         match r {
             Runway::Lasts { spare } => {
                 foot = foot.child(
@@ -142,7 +158,10 @@ pub(super) fn fuel(
         let burn = q
             .rate
             .map(|r| format!("{r:.1}% a day over the last 24 hours"));
-        let rate = burn.as_ref().map_or(String::new(), |b| format!(", {b}"));
+        let rate = q
+            .rate
+            .map(rate_words)
+            .map_or(String::new(), |b| format!(", {b}"));
         let mut line = col()
             .key(format!("fuel-{}", q.name))
             .w_full()
@@ -151,14 +170,28 @@ pub(super) fn fuel(
             .child(head);
         let fill = format!("fuel-{}-fill", q.name);
         line = line.child(
-            bar(&r, q.left as f32, width.floor(), fill, k).key(format!("fuel-{}-runway", q.name)),
+            bar(
+                &r,
+                q.left as f32,
+                (width - if service.is_some() { 12.0 } else { 0.0 })
+                    .max(0.0)
+                    .floor(),
+                fill,
+                k,
+            )
+            .key(format!("fuel-{}-runway", q.name)),
         );
         line = line.child(foot);
         // Hover shows the burn rate, as the accessible name says it.
         if let Some(burn) = burn {
             line = line.help(burn);
         }
-        body = body.child(line);
+        body = body.child(
+            col()
+                .w_full()
+                .pl(if service.is_some() { 12.0 } else { 0.0 })
+                .child(line),
+        );
     }
     let summary = format!("{short} of {} run out before their reset", sys.quota.len());
     section(

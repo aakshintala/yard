@@ -6,7 +6,7 @@
 use rune::{Cx, El, ScrollSpec, Tx, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, Kit, Placement, Popover, Sheet, SheetDetent, SheetState};
 
-use super::system_fuel::{Runway, runway};
+use super::system_fuel::{Runway, rate_words, runway};
 use super::system_page::{
     self, DAY, Mark, Opens, attention, attention_row, counted, day_part, mark,
 };
@@ -210,6 +210,9 @@ fn limit(n: usize, q: &Quota, now: i64, k: &Kit) -> El {
         let s = if n == 1 { "" } else { "s" };
         said += &format!(", resets in {n} {unit}{s}");
     }
+    if let Some(rate) = q.rate {
+        said += &format!(", {}", rate_words(rate));
+    }
     if let Some(out) = &out {
         said += &format!(", {out}");
     }
@@ -245,17 +248,27 @@ fn limit(n: usize, q: &Quota, now: i64, k: &Kit) -> El {
                 .center_y()
                 .gap(6.0)
                 .a11y_hidden()
-                .children(out.is_some().then(|| mark(Mark::Watch, k).shrink_by(0.0)))
                 .child(text(name).font(k.ty.ui).color(k.c.text_base).wrap())
+                .children(out.is_some().then(|| mark(Mark::Watch, k).shrink_by(0.0)))
                 .child(figures),
         )
-        .children(out.map(|out| {
-            text(out)
-                .font(k.ty.small)
-                .color(k.c.warning.fg)
-                .wrap()
+        .children(q.rate.map(|rate| {
+            row()
                 .w_full()
+                .flex_wrap()
                 .a11y_hidden()
+                .child(
+                    text(rate_words(rate))
+                        .font(k.ty.small)
+                        .color(k.c.text_muted)
+                        .wrap(),
+                )
+                .children(out.map(|out| {
+                    text(format!(", {out}"))
+                        .font(k.ty.small)
+                        .color(k.c.warning.fg)
+                        .wrap()
+                }))
         }))
 }
 
@@ -282,7 +295,12 @@ fn fuel(quota: &[Quota], now: i64, k: &Kit) -> El {
             );
         }
         under = service;
-        out = out.child(limit(n, q, now, k));
+        out = out.child(
+            col()
+                .w_full()
+                .pl(if service.is_some() { 12.0 } else { 0.0 })
+                .child(limit(n, q, now, k)),
+        );
     }
     out
 }

@@ -61,33 +61,35 @@ new-replies "" 571 101 137 24 bg=#e0e0e0 ink=#202020 label="1 unread thread"
 compose "" 313 563 766 138 bg=#e0e0e0 ink=#202020
 compose-text "" 315 609 762 34 bg=#e0e0e0 ink=#808080
 compose-send "" 1021 642 44 44 bg=#a0a0a0 ink=#e0e0e0 label="Send"
-glance-panel "" 61 271 336 389 bg=#e0e0e0 ink=#202020 label="System"
-- "System" 61 271 50 21 bg=#e0e0e0 ink=#202020
-panel-word "running" 119 272 47 20 bg=#e0e0e0 ink=#606060
-panel-fuel "" 61 308 336 232 bg=#e0e0e0 ink=#202020
-- "Fuel" 61 308 336 12 bg=#e0e0e0 ink=#606060
-- "Claude" 61 326 336 20 bg=#e0e0e0 ink=#202020
-- "Claude Weekly, 90 percent left, resets in 6 days" 61 352 336 20 bg=#e0e0e0 ink=#202020 label="Claude Weekly, 90 percent left, resets in 6 days"
-- "Weekly" 61 352 45 20 bg=#e0e0e0 ink=#202020
-- "90% left" 304 352 53 20 bg=#e0e0e0 ink=#202020
-- "6d" 381 352 16 20 bg=#e0e0e0 ink=#606060
-- "Claude Session, 40 percent left, resets in 3 hours" 61 378 336 20 bg=#e0e0e0 ink=#202020 label="Claude Session, 40 percent left, resets in 3 hours"
-- "Session" 61 378 48 20 bg=#e0e0e0 ink=#202020
+glance-panel "" 61 259 336 401 bg=#e0e0e0 ink=#202020 label="System"
+- "System" 61 259 50 21 bg=#e0e0e0 ink=#202020
+panel-word "running" 119 260 47 20 bg=#e0e0e0 ink=#606060
+panel-fuel "" 61 296 336 244 bg=#e0e0e0 ink=#202020
+- "Fuel" 61 296 336 12 bg=#e0e0e0 ink=#606060
+- "Claude" 61 314 336 20 bg=#e0e0e0 ink=#202020
+- "Claude Weekly, 90 percent left, resets in 6 days, 1.5% a day" 73 340 324 32 bg=#e0e0e0 ink=#202020 label="Claude Weekly, 90 percent left, resets in 6 days, 1.5% a day"
+- "Weekly" 73 340 45 20 bg=#e0e0e0 ink=#202020
+- "90% left" 304 340 53 20 bg=#e0e0e0 ink=#202020
+- "6d" 381 340 16 20 bg=#e0e0e0 ink=#606060
+- "1.5% a day" 73 360 56 12 bg=#e0e0e0 ink=#606060
+- "Claude Session, 40 percent left, resets in 3 hours" 73 378 324 20 bg=#e0e0e0 ink=#202020 label="Claude Session, 40 percent left, resets in 3 hours"
+- "Session" 73 378 48 20 bg=#e0e0e0 ink=#202020
 - "40% left" 304 378 53 20 bg=#e0e0e0 ink=#202020
 - "3h" 381 378 16 20 bg=#e0e0e0 ink=#606060
 - "Codex" 61 404 336 20 bg=#e0e0e0 ink=#202020
-- "Codex Weekly, 20 percent left, resets in 5 days, runs out Fri afternoon" 61 430 336 32 bg=#e0e0e0 ink=#202020 label="Codex Weekly, 20 percent left, resets in 5 days, runs out Fri afternoon"
-- "Weekly" 81 430 45 20 bg=#e0e0e0 ink=#202020
+- "Codex Weekly, 20 percent left, resets in 5 days, 10% a day, runs out Fri afternoon" 73 430 324 32 bg=#e0e0e0 ink=#202020 label="Codex Weekly, 20 percent left, resets in 5 days, 10% a day, runs out Fri afternoon"
+- "Weekly" 73 430 45 20 bg=#e0e0e0 ink=#202020
 - "20% left" 304 430 53 20 bg=#e0e0e0 ink=#806000
 - "5d" 381 430 16 20 bg=#e0e0e0 ink=#606060
-- "runs out Fri afternoon" 61 450 336 12 bg=#e0e0e0 ink=#806000
-- "Codex Session, 7 percent left, resets in 40 minutes" 61 468 336 20 bg=#e0e0e0 ink=#202020 label="Codex Session, 7 percent left, resets in 40 minutes"
-- "Session" 61 468 48 20 bg=#e0e0e0 ink=#202020
+- "10% a day" 73 450 54 12 bg=#e0e0e0 ink=#606060
+- ", runs out Fri afternoon" 127 450 119 12 bg=#e0e0e0 ink=#806000
+- "Codex Session, 7 percent left, resets in 40 minutes" 73 468 324 20 bg=#e0e0e0 ink=#202020 label="Codex Session, 7 percent left, resets in 40 minutes"
+- "Session" 73 468 48 20 bg=#e0e0e0 ink=#202020
 - "7% left" 313 468 44 20 bg=#e0e0e0 ink=#202020
 - "40m" 369 468 28 20 bg=#e0e0e0 ink=#606060
 - "Muse" 61 494 336 20 bg=#e0e0e0 ink=#202020
-- "Muse Monthly, 88 percent left" 61 520 336 20 bg=#e0e0e0 ink=#202020 label="Muse Monthly, 88 percent left"
-- "Monthly" 61 520 50 20 bg=#e0e0e0 ink=#202020
+- "Muse Monthly, 88 percent left" 73 520 324 20 bg=#e0e0e0 ink=#202020 label="Muse Monthly, 88 percent left"
+- "Monthly" 73 520 50 20 bg=#e0e0e0 ink=#202020
 - "88% left" 304 520 53 20 bg=#e0e0e0 ink=#202020
 panel-machines "" 61 556 336 64 bg=#e0e0e0 ink=#202020
 - "Machines" 61 556 51 12 bg=#e0e0e0 ink=#606060

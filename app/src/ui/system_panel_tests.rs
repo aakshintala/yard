@@ -317,7 +317,7 @@ fn needs_attention_shows_only_when_there_is_any() {
     });
     let (_, rt) = panel(&body, WIDE);
     assert!(!has(&rt, "panel-attention") && !says(&rt, "Needs attention"));
-    assert!(says(&rt, "runs out Fri afternoon"));
+    assert!(says(&rt, ", runs out Fri afternoon"));
     let (_, rt) = panel(PAUSED, WIDE);
     assert!(says(&rt, "paused"));
 }
@@ -336,7 +336,7 @@ fn fuel() -> String {
                 "Claude",
                 "Weekly",
                 90,
-                1.0.into(),
+                1.5.into(),
                 (NOW + 6 * DAY + HOUR).into()
             ),
             line(
@@ -365,18 +365,48 @@ fn fuel_is_grouped_by_service_and_each_line_is_one_sentence() {
     assert_eq!(
         heard(&rt, "panel-limit-"),
         [
-            "Claude Weekly, 90 percent left, resets in 6 days",
+            "Claude Weekly, 90 percent left, resets in 6 days, 1.5% a day",
             "Claude Session, 40 percent left, resets in 3 hours",
-            "Codex Weekly, 20 percent left, resets in 5 days, runs out Fri afternoon",
+            "Codex Weekly, 20 percent left, resets in 5 days, 10% a day, runs out Fri afternoon",
             "Codex Session, 7 percent left, resets in 40 minutes",
             "Muse Monthly, 88 percent left",
         ]
     );
     let drawn = texts(&rt);
-    for words in ["90% left", "6d", "3h", "40m", "runs out Fri afternoon"] {
+    for words in [
+        "90% left",
+        "6d",
+        "3h",
+        "40m",
+        "1.5% a day",
+        "10% a day",
+        ", runs out Fri afternoon",
+    ] {
         assert!(says(&rt, words), "{words}: {drawn:?}");
     }
     let panel = rect(&rt, "panel-fuel");
+    let heading = on_screen(&rt)
+        .into_iter()
+        .find(|e| e.role == "heading" && e.text.as_deref() == Some("Claude"))
+        .unwrap()
+        .rect;
+    for n in [0, 1, 2, 3] {
+        assert!((rect(&rt, &format!("panel-limit-{n}"))[0] - heading[0] - 12.0).abs() < 1.0);
+    }
+    for n in [0, 1, 2, 3] {
+        let row = rect(&rt, &format!("panel-limit-{n}"));
+        let name = if n % 2 == 0 { "Weekly" } else { "Session" };
+        let item = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.text.as_deref() == Some(name) && (e.rect[1] - row[1]).abs() < 1.0)
+            .expect("limit name");
+        assert!(
+            (item.rect[0] - heading[0] - 12.0).abs() < 1.0,
+            "{name}: {:?}",
+            item.rect
+        );
+    }
     for service in ["Claude", "Codex", "Muse"] {
         let heads = on_screen(&rt)
             .into_iter()

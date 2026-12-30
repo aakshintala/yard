@@ -80,28 +80,30 @@ panel-attention "" 61 179 336 398 bg=#202020 ink=#e0e0e0
 - "3 posts to it since 2 Dec 09:50 started nothing." 85 507 312 12 bg=#202020 ink=#e0e0e0
 - "A topic waits for Surveyor to triage it" 85 535 312 20 bg=#202020 ink=#e0e0e0
 - "Since 2 Dec 10:06." 85 557 312 12 bg=#202020 ink=#e0e0e0
-panel-fuel "" 61 593 336 116 bg=#202020 ink=#e0e0e0
+panel-fuel "" 61 593 336 140 bg=#202020 ink=#e0e0e0
 - "Fuel" 61 593 336 12 bg=#202020 ink=#e0e0e0
 - "Claude" 61 611 336 20 bg=#202020 ink=#e0e0e0
-- "Claude Weekly, 58 percent left, resets in 4 days" 61 637 336 20 bg=#202020 ink=#e0e0e0 label="Claude Weekly, 58 percent left, resets in 4 days"
-- "Weekly" 61 637 45 20 bg=#202020 ink=#e0e0e0
+- "Claude Weekly, 58 percent left, resets in 4 days, 9% a day" 73 637 324 32 bg=#202020 ink=#e0e0e0 label="Claude Weekly, 58 percent left, resets in 4 days, 9% a day"
+- "Weekly" 73 637 45 20 bg=#202020 ink=#e0e0e0
 - "58% left" 305 637 52 20 bg=#202020 ink=#e0e0e0
 - "4d" 381 637 16 20 bg=#202020 ink=#e0e0e0
-- "Codex" 61 663 336 20 bg=#202020 ink=#e0e0e0
-- "Codex Weekly, 44 percent left, resets in 2 days" 61 689 336 20 bg=#000000 ink=#e0e0e0 label="Codex Weekly, 44 percent left, resets in 2 days"
-- "Weekly" 61 689 45 20 bg=#000000 ink=#e0e0e0
-- "44% left" 304 689 53 20 bg=#000000 ink=#202020
-- "2d" 381 689 16 20 bg=#000000 ink=#202020
-panel-machines "" 61 725 336 64 empty
-- "Machines" 61 725 51 12 empty
-- "lanes" 317 725 28 12 empty
-- "builds" 366 725 31 12 empty
-- "box, 4 lanes in use, limit 4, 2 builds in use, limit 2" 61 743 336 20 empty label="box, 4 lanes in use, limit 4, 2 builds in use, limit 2"
-- "box" 61 743 23 20 empty
-- "4/4" 324 743 21 20 empty
-- "2/2" 376 743 21 20 empty
-- "mac, not connected" 61 769 336 20 empty label="mac, not connected"
-- "mac" 61 769 26 20 empty
-- "Not connected" 320 773 77 12 empty
-panel-full "" 61 805 115 24 empty label="Open full page"
-- "Open full page" 73 807 91 20 empty
+- "9% a day" 73 657 49 12 bg=#202020 ink=#e0e0e0
+- "Codex" 61 675 336 20 bg=#000000 ink=#e0e0e0
+- "Codex Weekly, 44 percent left, resets in 2 days, 6% a day" 73 701 324 32 bg=#000000 ink=#e0e0e0 label="Codex Weekly, 44 percent left, resets in 2 days, 6% a day"
+- "Weekly" 73 701 45 20 bg=#000000 ink=#e0e0e0
+- "44% left" 304 701 53 20 bg=#000000 ink=#202020
+- "2d" 381 701 16 20 bg=#000000 ink=#202020
+- "6% a day" 73 721 49 12 empty
+panel-machines "" 61 749 336 64 empty
+- "Machines" 61 749 51 12 empty
+- "lanes" 317 749 28 12 empty
+- "builds" 366 749 31 12 empty
+- "box, 4 lanes in use, limit 4, 2 builds in use, limit 2" 61 767 336 20 empty label="box, 4 lanes in use, limit 4, 2 builds in use, limit 2"
+- "box" 61 767 23 20 empty
+- "4/4" 324 767 21 20 empty
+- "2/2" 376 767 21 20 empty
+- "mac, not connected" 61 793 336 20 empty label="mac, not connected"
+- "mac" 61 793 26 20 empty
+- "Not connected" 320 797 77 12 empty
+panel-full "" 61 829 115 24 empty label="Open full page"
+- "Open full page" 73 831 91 20 empty

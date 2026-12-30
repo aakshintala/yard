@@ -328,7 +328,9 @@ fn a_fuel_row_is_its_name_over_the_runway_over_what_is_left() {
         // The bar spans the row, which stops where the page's text does.
         let row = rect(&rt, &key);
         assert!((bar[2] - row[2]).abs() <= 1.0, "{size:?}: {bar:?} {row:?}");
-        assert!((row[2] - rect(&rt, "system-fuel")[2]).abs() <= 1.0);
+        assert!((row[2] + 12.0 - rect(&rt, "system-fuel")[2]).abs() <= 1.0);
+        let rate = word(&rt, &key, "5% a day");
+        assert!(rate[0] > rest[0] && level(rate, rest));
         assert!(row[2] <= 860.0);
         nothing_past(&rt, size.0);
     }
