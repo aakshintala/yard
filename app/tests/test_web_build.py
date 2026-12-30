@@ -142,7 +142,7 @@ class WebBuild(unittest.TestCase):
                 self.assertFalse(target.exists())
                 self.assertEqual(log.exists(), event == 'push' and hit == 'false')
                 if log.exists():
-                    self.assertEqual(log.read_text().strip(), 'clean --locked -p yard -p harness')
+                    self.assertEqual(log.read_text().strip(), 'clean --locked -p yard -p harness -p yard-values')
                     self.assertFalse((saved / 'run').exists())
                 subprocess.run(['rm', '-rf', str(saved)], check=True)
         warm = workflow.split('# Keep the quick profile separate', 1)[1].split('# A skipped job', 1)[0]

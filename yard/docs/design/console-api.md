@@ -300,9 +300,9 @@ Under `role=<name>` with `state=any` and no `work`, `ticket`, `general`, `needs`
 | `topics[].repliers` | string[] | Up to three configured roles that replied, latest first, each once | posts.sender |
 | `topics[].unread` | bool | The owner is subscribed, and it holds a post that is neither the owner's nor an `event` post newer than the owner's last look; with no `reads` row, any such post makes it unread, and a thread holding only the owner's post is not unread by its posts. A thread the owner marked unread is unread, followed or not (The board, Unread). A standing topic's root, `yardd`'s note that is never shown, never makes it unread | reads, posts |
 | `topics[].marked` | bool | The thread holds the owner's unread mark; for a standing topic, a thread inside it does (The board, Unread) | reads |
-| `topics[].activity` | array | One entry per role that is working on the thread or has it (The board, Whether anything is being done), `working` first, then the earliest `since`, a tie going to the role the owner's newest post names first; `[]` when no role is in either state | activations, post_pickups |
-| `topics[].activity[].role`, `topics[].activity[].since` | string, ms | The role, and when its state began: its job's start for `working`, its pick-up for `has_it` | as above |
-| `topics[].activity[].state` | `working` or `has_it` | `working` while a job of the role started by this thread runs; else `has_it` | as above |
+| `topics[].activity` | array | One entry per role that is working, queued or has the thread (The board, Whether anything is being done), ordered by that state and then the earliest `since`, a tie going to the role the owner's newest post names first | activations, post_pickups |
+| `topics[].activity[].role`, `topics[].activity[].since` | string, ms | The role, and when its state began: its job's start for `working`, its queue time for `queued`, its pick-up for `has_it` | as above |
+| `topics[].activity[].state` | `working`, `queued` or `has_it` | `working` while a job of the role started by this thread runs, else `queued` while one waits to start, else `has_it` | as above |
 | `next_before` | integer or null | The cursor for the next page, as above; `null` on the last page. A list that pages ends with "Show older" while it is set, and a press appends the page below it; polling refreshes only the first page, and the older pages held are read again from its cursor, so no thread is dropped or shown twice | as above |
 | `unread.count`, `unread.oldest` | integer, integer or null | Only under `work=<slug>` or `general=1`: a channel's read. `count` is every thread in the channel, open or closed and on any page, that is unread by `topics[].unread`'s rule; `oldest` is the root id of the oldest of them, null when none. It is computed over the whole channel, not the page returned, so it does not move as older pages load; a post arriving or a thread being read changes the next read's. An unknown slug gives 0 and null. The New replies pill reads it (t-937) | reads, posts |
 
@@ -385,7 +385,7 @@ The owner's Direct threads with one role: a row for every thread with no channel
 | `topics[].model_pick`, `topics[].effort_pick`, `topics[].model_now` | string or null | As in the thread read (Model picks) | thread_picks, activations |
 | `activity` | array | The entries of the `activity` of the role's Direct threads, one per role: `working` first, then the newest `since`, so the row shows the latest; `[]` when none | as a thread's |
 | `activity[].role`, `activity[].since` | string, ms | As a thread's | as a thread's |
-| `activity[].state` | `working` or `has_it` | As a thread's | as a thread's |
+| `activity[].state` | `working`, `queued` or `has_it` | As a thread's | as a thread's |
 | `next_before` | integer or null | Pass as `before` for the next page; `null` on the last. Rows come as `order=started` gives them, 30 to a page | posts.id |
 | `unread.count`, `unread.oldest` | integer, integer or null | As a channel's read gives them, over every thread this read lists on any page | reads, posts |
 | `threads[]` | array | Each message of the standing topic with a thread, oldest first; always `[]` since t-1974, and kept for the installed app (Direct; D-998-1 is replaced by P-13101) | posts.reply_to |
@@ -1380,11 +1380,11 @@ A thread's title is the stored title when one is set. `yard topic rename <post> 
 
 | Item | Rule |
 |---|---|
-| `activity` | A thread carries `activity`, a list of `{role, state, since}`, one per role that is working or has it, empty when none. `state` is `working` while `yardd` is running a job of that role started by this thread, and `has_it` when the role picked up the thread's newest post from the owner and has not posted in the thread since. A role that is `working` is not also listed as `has_it`. The list is ordered `working` first, then the earliest `since`; a tie goes to the role the owner's post names first |
-| On screen | One quiet line at the foot of the thread, and in place of the last line on the thread's row in a list: "<role> is working, 4 min" or "<role> has it, 4 min". It goes when the role posts |
-| A role that never answers | The line stays and its time grows. That is the truth, and it is what the owner needs to see |
+| `activity` | A thread carries `activity`, a list of `{role, state, since}`, one per role, empty when none. `working` means a job of that role started by this thread runs, since it started; `queued` means one waits to start, since it was queued. Otherwise `has_it` means the role picked up the thread's newest owner post and has not posted in the thread since, with the pick-up time. Working wins over queued, queued over has_it. The list is ordered by that precedence, then earliest `since`; a tie goes to the role the owner's post names first |
+| On screen | The app draws one quiet line per queued or working role at the foot of the thread, for example "<role> is waiting to start, 1 min" or "<role> is working, 12 min". In a thread list row the first entry's line replaces the last line, including Recent under every filter. `has_it` draws no line: the tick already says that. A first reply does not clear the line; the session ending does. The elapsed time advances while the thread is open |
+| A role that never answers | A queued or running session remains visible, and its time grows until it ends |
 
-A role run as a session, not as a job `yardd` starts, never shows `working`: `yardd` cannot see what a session is doing. It shows `has_it`. What a role is doing while it works is in its session ("Sessions").
+A role run as a session, not as a job `yardd` starts, shows neither a queued nor a working line: `yardd` cannot see what that session is doing. Its pick-up may still be recorded as `has_it`. What a role is doing while it works is in its session ("Sessions").
 
 ## What `yardd` posts
 
@@ -2129,7 +2129,7 @@ One row per thread, with its best matching line and a count of matches: a thread
 
 | Read | Rule |
 |---|---|
-| `GET /api/search?q=<words>&kind=<topic or ticket>&in=<work slug, "general" or "role:<name>">&from=<role or "owner">&before=<cursor>` | Returns `{"results": [...], "next_before": <cursor or null>}`. 400 `kind`, `in`, `from` or `before` for a value it does not know, and `q` past 200 bytes; the error names the parameter. With `from`, only that sender's posts are searched, not the title; with `in` or `from`, no tickets. A thread's `matches` counts its posts that hold a word of the query, and `line` is its post holding the most words, newest first on a tie, or the root when only the title matched |
+| `GET /api/search?q=<words>&kind=<topic or ticket>&in=<work slug, "general" or "role:<name>">&from=<role or "owner">&before=<cursor>` | Returns `{"results": [...], "next_before": <cursor or null>}`. 400 `kind`, `in`, `from` or `before` for a value it does not know, and `q` past 200 bytes; the error names the parameter. With `from`, only that sender's posts are searched, not the title; with `in` or `from`, no tickets. A thread's `matches` counts its posts that hold a word of the query, and `line` is its post holding the most words, newest first on a tie, or the root when only the title matched. Its `activity` is as in the thread list |
 | A `topic` result | `{"kind": "topic", "id", "title", "place": {"kind": "work", "general", "role" or "direct", "name", "slug", "hidden"}, "matches": <count>, "line": {"post", "sender", "text", "at"}, "last_at", "in_title": <bool>}`. `direct` is a role's Direct conversation itself: its place is `{"kind": "direct", "name": "Direct", "slug": null, "hidden": false}` and its `title` the role's id, which the app shows as the display name when there is one, with "Direct" under it; `line` holds the renamed title that matched. A message or a thread inside the conversation keeps the kind `role` |
 | A `ticket` result | `{"kind": "ticket", "id", "title", "state", "line": <text or null>, "last_at", "in_title"}` |
 | `GET /api/topics/{id}?q=<words>` | Adds `"matches": [<post id>, ...]`, oldest first |

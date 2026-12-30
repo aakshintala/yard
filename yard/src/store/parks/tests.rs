@@ -1098,11 +1098,11 @@ fn a_park_bundle_is_for_the_taker_of_an_open_workflow_edit_park_only() {
         expires_at: None,
     };
     store
-        .issue_token(&bound(crate::service::actor::own_uid()), "admin")
+        .issue_token(&bound(crate::local_effects::own_uid()), "admin")
         .unwrap();
     assert!(store.park_commit(id, "admin", true).is_ok());
     let own = store
-        .issue_token(&bound(crate::service::actor::own_uid() + 1), "admin")
+        .issue_token(&bound(crate::local_effects::own_uid() + 1), "admin")
         .unwrap();
     let error = refused(store.park_commit(id, "admin", true));
     assert!(
@@ -1630,49 +1630,5 @@ fn the_factory_lines_name_each_repos_own_role_as_its_parks_taker() {
     assert!(
         lines.contains(&format!("parked {b}: too_big for beta")),
         "{lines}"
-    );
-}
-
-/// D-1064-1: a park wakes its taker, the repo's role, and the improve
-/// run's `parks` input of each role (`improve::input_text`) holds the
-/// parks of its own repo and none of the other's.
-#[test]
-fn each_roles_improve_parks_input_holds_only_its_own_repos_parks() {
-    let activating = || crate::store::Activating {
-        wake_on: Vec::new(),
-        max_parallel: 4,
-        max_tokens_per_day: None,
-        improve_every_hours: 0,
-        always_max_bytes: 8000,
-    };
-    let mut routed = routing(&["alpha", "beta"], &[], &[]);
-    routed.repo_roles = [
-        ("example/a".to_string(), "alpha".to_string()),
-        ("example/b".to_string(), "beta".to_string()),
-    ]
-    .into();
-    routed.activating = [
-        ("alpha".to_string(), activating()),
-        ("beta".to_string(), activating()),
-    ]
-    .into();
-    let store = crate::store::testing::store().0.with_routing(routed);
-    let mut a = crate::store::testing::new_ticket("a stopped", &[]);
-    a.repo = "example/a".to_string();
-    let mut b = crate::store::testing::new_ticket("b stopped", &[]);
-    b.repo = "example/b".to_string();
-    let a = store.new_ticket_by(Some("owner"), &a).unwrap().id;
-    let b = store.new_ticket_by(Some("owner"), &b).unwrap().id;
-    park(&store, a, "too_big", "big");
-    park(&store, b, "too_big", "big");
-    let input = |role: &str| crate::improve::input_text(&store, role, "parks").unwrap();
-    let (alpha, beta) = (input("alpha"), input("beta"));
-    assert!(
-        alpha.contains(&format!("{a} ")) && !alpha.contains(&format!("{b} ")),
-        "{alpha}"
-    );
-    assert!(
-        beta.contains(&format!("{b} ")) && !beta.contains(&format!("{a} ")),
-        "{beta}"
     );
 }

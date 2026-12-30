@@ -23,6 +23,7 @@ pub(crate) mod split;
 pub mod supervise;
 pub(crate) mod test_report;
 
+use crate::worker::protocol::ToolReport;
 use std::fmt;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -296,6 +297,17 @@ pub struct LaneJob {
 /// ([`JobRunner::start_filled`]).
 pub type Fill<'a> = dyn Fn(&mut JobSpec) -> Result<(), PortError> + 'a;
 
+/// What the runner of a role placed on another machine says of a tool there,
+/// in the role's own account.
+#[derive(Debug, Clone)]
+pub struct TargetTool {
+    pub host: String,
+    pub account: String,
+    /// The digest of the policy installed for the role there.
+    pub policy_digest: String,
+    pub report: ToolReport,
+}
+
 pub trait JobRunner {
     /// The entry a job for `spec` starts on, picked from its step's list at
     /// the ticket's tier by the family rules, recorded on the job's row
@@ -312,6 +324,19 @@ pub trait JobRunner {
     fn ready(&self, key: &str) -> Result<(), PortError> {
         let _ = key;
         Ok(())
+    }
+
+    /// `harness`'s `program` as found where the job keyed `key` would run,
+    /// when that is another machine; `None` when it runs on this one, which
+    /// is the default.
+    fn target_tool(
+        &self,
+        key: &str,
+        harness: &str,
+        program: &str,
+    ) -> Result<Option<TargetTool>, PortError> {
+        let _ = (key, harness, program);
+        Ok(None)
     }
 
     /// Start a job under `key`, the caller's own name for this attempt. The

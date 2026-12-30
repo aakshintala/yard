@@ -652,6 +652,22 @@ fn api_system_reads_slots_claims_and_memory_with_the_fixtures_fields() {
 /// Order O7: `mains[].note` names a red release run, alone and with a red
 /// main.
 #[test]
+fn access_only_main_is_absent_even_with_retained_red_state() {
+    let world = world("system-access-only", Duration::from_secs(5));
+    world
+        .shared
+        .lock()
+        .red
+        .insert("example/widgets".to_string());
+    let mut config = world.config.clone();
+    config.repos.get_mut("example/widgets").unwrap().access_only = true;
+    world.live.replace(config, toml::Table::new());
+    let answer = owner_get(&world, "/api/system");
+    let value: Value = serde_json::from_str(body(&answer)).unwrap();
+    assert_eq!(value["mains"], json!([]));
+}
+
+#[test]
 fn api_system_mains_note_names_the_release_hold() {
     let world = world("system-release", Duration::from_secs(5));
     let note = || {

@@ -167,8 +167,9 @@ pub(super) fn entry(
     phone: bool,
     thumbs: bool,
     open: &HashSet<u64>,
+    now: i64,
 ) -> El {
-    entry_with(r, whole, origin, nav, k, phone, thumbs, open, None)
+    entry_with(r, whole, origin, nav, k, phone, thumbs, open, None, now)
 }
 
 /// "Show more" on a cut root reads the thread and draws its whole root, with "Show less" at its
@@ -264,6 +265,7 @@ pub(super) fn entry_with(
     thumbs: bool,
     open: &HashSet<u64>,
     root: Option<(El, bool)>,
+    now: i64,
 ) -> El {
     let from = r.text_sender().to_owned();
     let mut head = row().gap(8.0).center_y().child(
@@ -405,6 +407,13 @@ pub(super) fn entry_with(
     body = body.children(tick.and_then(|t| t.said(open, k)));
     if let Some(line) = replies(r, nav, k, phone) {
         body = body.child(line);
+    }
+    if let Some(line) = r
+        .activity
+        .first()
+        .and_then(|a| crate::ui::conversation::activity_line(a, now))
+    {
+        body = body.child(text(line).font(k.ty.small).color(k.c.text_muted).wrap());
     }
     let has_bubble = r.replies > 0 || r.needs_you() || r.marked;
     let entry = row()

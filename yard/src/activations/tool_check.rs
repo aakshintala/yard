@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 use serde::Deserialize;
 
 use crate::config::Config;
+use crate::ports::job_runner::{JobRunner, TargetTool};
 use crate::store::{Store, StoreError, ToolCheck};
 
 /// A check still running after this is killed and counts as unavailable.
@@ -71,24 +72,34 @@ struct Step {
 /// from, by tool.
 pub(super) type Versions = HashMap<String, Result<(String, PathBuf), String>>;
 
-/// Why a run of `model` may not start yet, or `None` when its tool lets it.
-/// Starts the check of a version that has no pass, when none of the tool's is
+/// Why the run keyed `key` of `model` may not start yet, or `None` when its
+/// tool lets it. A run placed on another machine is held by what that
+/// machine's runner finds in the role's account. For one on this host, starts
+/// the check of a version that has no pass, when none of the tool's is
 /// running.
 pub(super) fn holds(
     store: &Store,
     config: &Config,
+    jobs: &dyn JobRunner,
+    key: &str,
     model: &str,
     versions: &mut Versions,
 ) -> Result<Option<String>, StoreError> {
     let check = config.jobs.activation_check.as_deref();
-    // `[]` turns the hold off.
-    if check.is_some_and(<[String]>::is_empty) {
-        return Ok(None);
-    }
     // A model no tool serves is refused by the start itself.
     let Some((tool, harness)) = config.harness_for(model) else {
         return Ok(None);
     };
+    // `[]` turns the version hold off, not another machine's readiness.
+    let off = check.is_some_and(<[String]>::is_empty);
+    match jobs.target_tool(key, tool, &harness.program) {
+        Ok(Some(target)) => return target_holds(store, tool, &target, off),
+        Ok(None) => {}
+        Err(error) => return Ok(Some(format!("{tool} cannot be asked about: {error}"))),
+    }
+    if off {
+        return Ok(None);
+    }
     let installed = versions
         .entry(tool.to_string())
         .or_insert_with(|| installed(store, config, tool, &harness.program));
@@ -137,6 +148,46 @@ pub(super) fn holds(
         (None, Some((_, why, _))) => format!("{tool} {version} is not checked: {why}"),
         (None, None) => format!("{tool} {version} waits for its activation check"),
     }))
+}
+
+/// Why `target` does not let `tool` run. Its pass is the one kept for that
+/// machine, account and policy revision: a pass held anywhere else counts for
+/// nothing. Nothing here runs a check there.
+fn target_holds(
+    store: &Store,
+    tool: &str,
+    target: &TargetTool,
+    off: bool,
+) -> Result<Option<String>, StoreError> {
+    let TargetTool {
+        host,
+        account,
+        policy_digest,
+        report,
+    } = target;
+    let place = format!("for account {account} on {host}");
+    if !report.found {
+        return Ok(Some(format!("{tool} is not installed {place}")));
+    }
+    if report.signed_in == Some(false) {
+        return Ok(Some(format!("{tool} is not logged in {place}")));
+    }
+    if report.login_unread {
+        return Ok(Some(format!(
+            "whether {tool} is logged in cannot be checked {place}"
+        )));
+    }
+    if off {
+        return Ok(None);
+    }
+    let Some(version) = &report.version else {
+        return Ok(Some(format!(
+            "the version of {tool} cannot be read {place}"
+        )));
+    };
+    let kept = store.tool_check(&format!("{host}/{account}/{policy_digest}"), tool)?;
+    Ok((kept.passed.as_ref() != Some(version))
+        .then(|| format!("{tool} {version} has no activation check pass {place}")))
 }
 
 /// With no check set: the first version seen goes on unchecked, so that

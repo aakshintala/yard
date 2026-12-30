@@ -1057,6 +1057,9 @@ impl Store {
 
     /// Whether this repo's latest recorded main is red, without scanning other repos.
     pub(crate) fn red_main(&self, repo: &str) -> Result<bool, StoreError> {
+        if self.repo_access_only(repo) {
+            return Ok(false);
+        }
         Ok(self
             .conn
             .query_row(
@@ -1074,9 +1077,10 @@ impl Store {
             "SELECT repo FROM main_states m
              WHERE state = 'red' AND seq = (SELECT max(seq) FROM main_states WHERE repo = m.repo)",
         )?;
-        let repos = statement
+        let mut repos: BTreeSet<String> = statement
             .query_map([], |row| row.get(0))?
             .collect::<Result<_, _>>()?;
+        repos.retain(|repo| !self.repo_access_only(repo));
         Ok(repos)
     }
 

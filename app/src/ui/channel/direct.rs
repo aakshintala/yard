@@ -228,6 +228,7 @@ pub(in crate::ui) fn title(p: &Post) -> String {
 fn as_row(p: &Post, t: &DmThread) -> Row {
     Row {
         id: p.id,
+        activity: Vec::new(),
         reactions: p.reactions.clone(),
         title: title(p),
         state: "open".to_owned(),
@@ -265,6 +266,7 @@ fn as_row(p: &Post, t: &DmThread) -> Row {
 /// the thread rooted at it, whose box replies there (D-998-1), and a long press or a right click
 /// opens its menu. A message whose thread has a post (`fold`) is drawn as its thread's entry,
 /// with the fold, and a press opens the thread.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn message(
     p: &Post,
     fold: Option<&DmThread>,
@@ -273,6 +275,7 @@ pub(super) fn message(
     c: &Channel,
     k: &Kit,
     phone: bool,
+    now: i64,
 ) -> El {
     let (origin, nav) = (c.origin.as_str(), c.nav.as_ref());
     let out = match fold {
@@ -292,6 +295,7 @@ pub(super) fn message(
                 false,
                 &c.ticks,
                 Some(root),
+                now,
             ))
         }
         None => {

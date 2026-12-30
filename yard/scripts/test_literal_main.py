@@ -19,6 +19,7 @@ class LiteralMainCheck(unittest.TestCase):
             for name in ("repo-checks.sh", "literal-main.py"):
                 shutil.copyfile(SCRIPTS / name, scripts / name)
             (scripts / "hermetic.sh").write_text("#!/bin/sh\nexit 0\n")
+            (root / "yard/values/src").mkdir(parents=True)
             source = root / "yard/src/conductor/drive/steps.rs"
             source.parent.mkdir(parents=True)
             source.write_text('let branch = "main";\n')
@@ -41,6 +42,7 @@ class LiteralMainCheck(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             src = root / "yard/src"
+            (root / "yard/values/src").mkdir(parents=True)
             activity = src / "service/console/activity.rs"
             activity.parent.mkdir(parents=True)
             activity.write_text('(HOLD_PASSED, "main", false)\n#[cfg(test)]\nmod tests {\n"main"\n}\n')
@@ -52,6 +54,35 @@ class LiteralMainCheck(unittest.TestCase):
                 cwd=root, text=True, capture_output=True, check=False,
             )
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_values_source_is_scanned_by_its_real_path(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "yard/src").mkdir(parents=True)
+            values = root / "yard/values/src/values"
+            values.mkdir(parents=True)
+            (values / "git.rs").write_text('let branch = "main";\n')
+            result = subprocess.run(
+                ["python3", "-B", str(SCRIPTS / "literal-main.py")],
+                cwd=root, text=True, capture_output=True, check=False,
+            )
+            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+            self.assertIn("yard/values/src/values/git.rs:1: let branch", result.stdout)
+
+
+    def test_a_missing_scanned_folder_is_an_error(self):
+        for missing in ("yard/src", "yard/values/src"):
+            with self.subTest(missing=missing), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                for folder in ("yard/src", "yard/values/src"):
+                    if folder != missing:
+                        (root / folder).mkdir(parents=True)
+                result = subprocess.run(
+                    ["python3", "-B", str(SCRIPTS / "literal-main.py")],
+                    cwd=root, text=True, capture_output=True, check=False,
+                )
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn(f"no source directory: {missing}", result.stderr)
 
 
 if __name__ == "__main__":

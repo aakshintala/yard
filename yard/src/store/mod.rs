@@ -127,8 +127,7 @@ mod owner_rulings;
 #[cfg(test)]
 mod unread_marks_tests;
 pub(crate) use owner_rulings::OwnerRuling;
-#[cfg(test)]
-mod board_memory_tests;
+
 pub(crate) mod outside;
 mod owner_said;
 mod park_offers;

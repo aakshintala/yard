@@ -1579,6 +1579,77 @@ impl Lanes for Releases {
     }
 }
 
+#[test]
+fn disabling_access_only_holds_merges_until_release_read_succeeds() {
+    use crate::ports::github::{GitHub, OpenPr, ReviewStatus, Squash, fake::FakeCodeHost};
+    use crate::types::CommitSha;
+
+    let (mut config, _dir) = config("access-only-release-reload");
+    let repo = "example/widgets";
+    let settings = config.repos.get_mut(repo).unwrap();
+    settings.access_only = true;
+    settings.release_hold = Some(crate::config::ReleaseHold {
+        workflow: "release.yml".into(),
+        events: vec!["schedule".into()],
+        jobs: Vec::new(),
+    });
+    let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+    let clock: Arc<dyn Clock> = fake.clone();
+    let live = crate::config::Live::from(config.clone());
+    let lanes = Arc::new(Releases {
+        down: Mutex::new(true),
+    });
+    let shared = Arc::new(Shared::new(1));
+    let mut dispatcher = Dispatcher::new(&live, clock, lanes.clone(), shared.clone()).unwrap();
+    dispatcher.tick().unwrap();
+    assert!(!shared.lock().release_held(repo));
+
+    config.repos.get_mut(repo).unwrap().access_only = false;
+    live.replace(config.clone(), toml::Table::new());
+    dispatcher.take_config().unwrap();
+    let github = FakeCodeHost::new();
+    let hold = crate::service::hold::HoldMerges {
+        code_host: &github,
+        shared: &shared,
+        wait: Duration::from_secs(60),
+        pass: None,
+        red_main_holds: &|_| true,
+    };
+    let head = CommitSha("c1".into());
+    let pr = hold
+        .open_pr(&OpenPr {
+            draft: false,
+            labels: Vec::new(),
+            repo: repo.into(),
+            branch: "yard/t-1".into(),
+            head: head.clone(),
+            title: "t".into(),
+            body: String::new(),
+        })
+        .unwrap();
+    hold.post_status(repo, &head, ReviewStatus::Approved)
+        .unwrap();
+    let assert_held = || {
+        assert!(matches!(
+            hold.merge(repo, pr, &head, &Squash::default()),
+            Err(crate::ports::PortError::RateLimited {
+                held_by: crate::ports::HeldBy::ReleaseRed,
+                ..
+            })
+        ))
+    };
+    assert_held();
+    dispatcher.tick().unwrap();
+    assert_held();
+
+    *lanes.down.lock().unwrap() = false;
+    fake.advance(Duration::from_secs(6 * 60));
+    dispatcher.tick().unwrap();
+    live.replace(config, toml::Table::new());
+    dispatcher.take_config().unwrap();
+    assert!(hold.merge(repo, pr, &head, &Squash::default()).is_ok());
+}
+
 /// t-904: one unanswered GitHub read opens `github` and `github:<repo>`; a
 /// later answered read, even after `yardd` restarted, closes them.
 #[test]

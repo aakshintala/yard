@@ -60,6 +60,11 @@ impl<'a> Settings<'a> {
         self.config.repos.get(self.repo)
     }
 
+    /// Whether this repo grants access without factory automation.
+    pub(crate) fn access_only(&self) -> bool {
+        self.repo().is_some_and(|repo| repo.access_only)
+    }
+
     /// How long a claim lasts without renewal. Renewed at every step.
     pub(crate) fn lease(&self) -> Duration {
         self.config.lease()

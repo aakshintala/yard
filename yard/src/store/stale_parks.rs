@@ -186,7 +186,11 @@ impl Store {
         backup: Option<&str>,
     ) -> Result<Option<String>, StoreError> {
         let marks = super::Labels::marks();
-        if self.ticket(park.ticket)?.state == TicketState::Closed {
+        let ticket = self.ticket(park.ticket)?;
+        if self.repo_access_only(&ticket.repo) {
+            return Ok(Some("The repo is access_only.".to_string()));
+        }
+        if ticket.state == TicketState::Closed {
             return Ok(Some("The ticket closed.".to_string()));
         }
         if self.is_held(park.ticket)? {
@@ -286,8 +290,12 @@ impl Store {
         stale_hours: u32,
         absent_minutes: u32,
     ) -> Result<Option<StaleParkStatus>, StoreError> {
+        let ticket = self.ticket(park.ticket)?;
+        if self.repo_access_only(&ticket.repo) {
+            return Ok(None);
+        }
         if park.taker == OWNER
-            || self.ticket(park.ticket)?.state == TicketState::Closed
+            || ticket.state == TicketState::Closed
             || self.is_held(park.ticket)?
         {
             return Ok(None);

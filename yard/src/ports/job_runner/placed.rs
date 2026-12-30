@@ -10,7 +10,9 @@
 
 use std::time::Duration;
 
-use super::{JobHandle, JobKind, JobResult, JobRunner, JobSpec, JobState, Pick, SessionStop};
+use super::{
+    JobHandle, JobKind, JobResult, JobRunner, JobSpec, JobState, Pick, SessionStop, TargetTool,
+};
 use crate::ports::PortError;
 
 /// The activations' runner, `home`, with the runners of the hosts helper
@@ -58,6 +60,15 @@ impl JobRunner for PlacedRouter {
 
     fn ready(&self, key: &str) -> Result<(), PortError> {
         self.by_key(key)?.ready(key)
+    }
+
+    fn target_tool(
+        &self,
+        key: &str,
+        harness: &str,
+        program: &str,
+    ) -> Result<Option<TargetTool>, PortError> {
+        self.by_key(key)?.target_tool(key, harness, program)
     }
 
     fn start(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError> {
