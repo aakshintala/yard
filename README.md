@@ -40,7 +40,7 @@ A job is one agent session doing one step; a build is one compile and test run.
 | Part | What it does | Where |
 |---|---|---|
 | `yardd` | The service. It is the only process that writes the store | `yard/src/service/` |
-| Store | One SQLite database: tickets, events, decisions, the board | `yard/src/store/` |
+| Store | One SQLite database: tickets, events, decisions, the board | `yard/store/src/store/` |
 | Conductor | Runs one ticket from claim to merge | `yard/src/conductor/` |
 | Dispatcher | Starts conductors from the ready list, up to each machine's caps | `yard/src/dispatcher/` |
 | Worker | Runs jobs and builds on a machine and connects out to `yardd` | `yard/src/worker/` |

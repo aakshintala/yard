@@ -240,8 +240,8 @@ or cheaper, which the preflight's test-time figures cannot show:
 For the memory route, keep every CI test and measure store and the remaining
 library on the same host, cold and after one-line edits in each. Stop if
 store's test compile is not below 3 GB, a yard-root edit exceeds **1.20x**
-its unsplit baseline, or the median of at least two store edits, including
-dependent yard, exceeds **1.75x** its same-host unsplit median (D-3057-4).
+its unsplit baseline, or the median of at least five paired store edits, including
+dependent yard, exceeds **1.75x** its same-host unsplit median (D-3057-5).
 A temporary store crate is allowed
 only as that full-test experiment, not as the permanent selection umbrella
 forbidden in section 2. No ports extraction ticket is justified yet: require
@@ -274,15 +274,26 @@ paths take 24.222 / 41.583 seconds, median 32.9025 against 16.4505,
 seconds after store edits; store's library takes 2.59 / 4.64. The dependent
 yard test compile remains the time bottleneck.
 
-The ticket stops again as blocked under D-3057-4 for yard's role. See
-[compile-memory.md](compile-memory.md) for commands, profile and individual
-figures, and [store-crate.md](store-crate.md) for resolved boundaries and
-remaining work. Standalone store's 1,437 tests and 415 focused yard tests
-pass, including all 44 application-owned store integration tests. The full
-identity/filter audit, unsplit top-insert comparison, remaining focused
-tests and final lint are unfinished. No assertion or test was intentionally
-removed or weakened. The extraction is not ready to merge; these figures
-authorize no later extraction or reduced checks.
+D-3057-5 supersedes that historical stop: the old unpaired ratios cannot
+decide the gate. The completed compiled-inventory audit maps all 1,481
+current-main store/integration tests, retaining historical names in 1,494
+identity rows. Exact privileged and template-child filters still match;
+there are no quarantine entries. The focused helper, fixture, discovery and
+44 store integration tests pass, as does final all-target clippy. New paired
+measurements use main `e7476d657ac8` against split `838530cc5` plus these
+follow-ups, with five alternating pairs per case, one slot per pair, warmed
+private targets, individual wall/CPU/load records and median comparison.
+The unsplit top-insert comparison is no longer required. No assertion or test
+was removed or weakened; these figures authorize no later extraction or
+reduced checks.
+
+The five final pairs pass: root medians are 12.161 s split versus 18.735 s
+unsplit (**0.649x**, limit 1.20x); store including dependent yard is
+14.174 s versus 18.834 s (**0.753x**, limit 1.75x). The retained 2.10 GB
+store and 6.57 GB whole-build passes stand; no cap is needed. Every
+observation, start load and per-rustc CPU record is in
+[compile-memory.md](compile-memory.md). These results finish this memory
+experiment, not the separate approval or evidence needed for a ports cut.
 
 Tickets 2 to 12 remain unfiled on the preflight's evidence. Reconsider a move
 only with the applicable measured result above; do not treat the unmeasured

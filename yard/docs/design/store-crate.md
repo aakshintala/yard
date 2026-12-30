@@ -602,14 +602,14 @@ The 37 yard integration tests and 1,438 store-local tests pass separately.
 No production behaviour, CI selection or local-check selection changes here.
 Crate extraction, binary discovery changes and measurements belong to t-3057.
 
-[The full identity map](store-test-identities.tsv) records all 1,475 current
-store and store-integration tests, including unchanged identities, with old
-and new test programs. The 24 tests from t-3055 already had their new names
-at this slice's start; the preceding table preserves their earlier names.
-Every test still belongs to yard's `src/lib.rs` library test program. Only
-the following 13 identities change in this slice. During extraction t-3057
-must update the store rows' program and module prefixes and verify the map
-against both compiled inventories, not infer coverage from a module filter.
+[The full identity map](store-test-identities.tsv) originally recorded 1,475
+store and store-integration tests at t-3056. It now has 1,494 historical/current
+rows, checked against all 1,481 store/integration tests on merged main.
+The 24 t-3055 tests already had their new names at that slice's start;
+the preceding table preserves their earlier names. All programs were yard
+at t-3056; t-3057 changes store rows to yard-store and maps the five application
+contracts to their new names. Both compiled inventories were compared,
+not inferred from a module filter. The following 13 are historical t-3056 moves.
 
 Static source inspection found no platform-gated or `#[ignore]` tests under
 store or these integration modules: these same identities apply on Linux and
@@ -646,7 +646,34 @@ retain those yard binaries and recheck quarantine and executable discovery.
 | `store::tokens::tests::a_stop_revokes_the_lanes_tokens_and_keeps_the_claim` | `store_integration::tokens::a_stop_revokes_the_lanes_tokens_and_keeps_the_claim` |
 | `store::workflow_question::tests::owner_card_names_each_risk_from_the_workflow_comparison` | `store_integration::workflow_question::owner_card_names_each_risk_from_the_workflow_comparison` |
 
-## Extraction results and renewed measurement stop (t-3057, D-3057-4)
+## Extraction results and historical measurement stop (t-3057, D-3057-4)
+The stop below is historical: D-3057-5 requires completion followed by new
+paired measurements, not a decision based on the old unpaired ratios.
+
+### Completed discovery audit (D-3057-5)
+Against merged main `e7476d657ac8`, compiled Linux inventories contain
+7,398 unsplit and 7,400 split yard/store library tests. All 1,481 current-main
+store/integration identities map to compiled split tests in the 1,494-row
+`store-test-identities.tsv`, which retains earlier preparation-stage names.
+Five contracts moved to `store_integration::source_contracts`; 1,439 store
+tests retain names in yard-store and 44 application tests live in yard.
+Two additions cover configured access-only and application binary version;
+the store's literal-version assertion stays. No compiled test was lost.
+No store test is ignored or platform-gated; quarantine has no entries.
+Workspace-wide CI list/archive/run includes yard-store via default members.
+Exact template-child and both privileged worker filters each match once.
+`cli::doctor::` and `ports::job_runner::live::` match 77 and 427 tests;
+local `store::` and `store_integration::` select 1,439 and 44. Privileged
+execution remains CI's obligation; no host users were created here.
+All 37 helper, 36 build-script/selection/quarantine and 44 application
+integration tests pass, as does final all-target clippy. The fixture copies
+the shared build-environment rule; without it both build-script tests fail.
+No assertion was weakened. Five fresh pairs per case pass: root median
+12.161 / 18.735 s = **0.649x** (limit 1.20x), store including dependent yard
+14.174 / 18.834 s = **0.753x** (limit 1.75x). The retained 2.10 GB store and
+6.57 GB whole-build memory passes stand; no cap is needed. See
+[compile-memory.md](compile-memory.md) for every wall/CPU/load observation.
+
 
 The same-host unsplit baseline at `500968c864701d65c01f4a05b99da03e1436b45c`
 remains recorded in [compile-memory.md](compile-memory.md). D-3057-1 permits
@@ -712,13 +739,11 @@ peaks at 6,565,208,064 bytes sampled every 0.5 seconds, below 7 GB; that
 case does not require a cap. Report-only top insertions are separate from
 the gate; see [compile-memory.md](compile-memory.md) for all figures.
 
-Per D-3057-4, further implementation and measurement stop for yard's role.
-All temporary comments were removed. The full old/new identity map and
-filter audit, unsplit top-insert pair, remaining focused tests, and final
-lint are unfinished. The compiled full workspace list includes yard-store,
-but is not a complete identity-map verification. No assertion or test was
-intentionally removed or weakened. No CI selection, profile or concurrency
-cap changed. Ports still needs its own decision. Undo: revert this PR.
+D-3057-5 supersedes this historical stop: finish the audit and checks, then
+measure five fresh pairs per case. Old unpaired ratios decide nothing.
+The report-only unsplit insertion comparison is dropped. No test, assertion,
+CI selection, profile or concurrency cap changed. Ports still needs its own
+decision. Undo: revert this PR.
 
 ## Measurement protocol and decision gate
 
@@ -739,19 +764,28 @@ Before splitting, measure `yard --lib` cold and rebuild after a comment in
 measure store and remaining yard test compiles cold, then combined rebuilds
 after a comment in yard and after a comment in store. Restore each comment
 and return to a warm unchanged build before the next case. State whether
-linking and dependency recompilation are included. Repeat paired cases to
-show shared-host noise; report individual observations, not just a best run.
+linking and dependency recompilation are included. Under D-3057-5, use the
+main commit last merged into the branch as the unsplit copy outside the
+worktree, with its own target. Prepare dependencies and warm each unchanged
+side before every edit. Run at least five pairs per case, both sides back to
+back in one build slot per pair, alternating which side runs first. Use the
+same sampler, rustc time wrapper and incremental setting on both sides;
+compare the medians, recording every wall time, each rustc's user/system CPU
+seconds and load average at each start. D-3057-6 requires starting the slot
+in the worktree and changing to the copy inside its command. Old unpaired
+ratios are history, not gate evidence.
 Run tests separately from `--no-run` compile timing so execution isn't counted.
 
 Require store's own test compile below **3 GB** (3,000,000,000 bytes; also
 report GiB), and yard-root one-line paths at most **1.20 times** their
 same-host unsplit wall time. D-3057-4 changes the store-edit gate alone:
-the median of at least two appended-comment observations must be at most
+the median of at least five paired appended-comment observations must be at most
 **1.75 times** the same-host unsplit median, including dependent yard
 recompilation. The accepted initial 1.624x buys the cold and edit memory
 savings described above; do not hide dependant cost by timing only store.
-Report store-only edits and top-insert comments in both trees separately,
-without applying an edit-time gate to them. Also report remaining yard's
+Report store-only edits and split top-insert comments separately;
+D-3057-5 drops the report-only unsplit top-insertion comparison.
+Neither report-only probe has an edit-time gate. Also report remaining yard's
 peak. Sample whole-build-with-tests aggregate RSS at least once a second;
 above 7 GB, measure and apply a crate-concurrency cap and report its peak
 and full-build time before merge. If a gate fails, publish figures and stop

@@ -13,8 +13,10 @@ const CRATE: &str = env!("CARGO_MANIFEST_DIR");
 /// includes, and one migration, `migration`.
 fn checkout(root: &Path, migration: &str) {
     let testing = root.join("src/testing");
+    let store_testing = root.join("store/src/testing");
     let migrations = root.join("store/src/store/migrations");
     std::fs::create_dir_all(&testing).unwrap();
+    std::fs::create_dir_all(&store_testing).unwrap();
     std::fs::create_dir_all(&migrations).unwrap();
     std::fs::copy(Path::new(CRATE).join("build.rs"), root.join("build.rs")).unwrap();
     std::fs::copy(
@@ -25,6 +27,11 @@ fn checkout(root: &Path, migration: &str) {
     std::fs::copy(
         Path::new(CRATE).join("src/testing/build_env_allow.rs"),
         testing.join("build_env_allow.rs"),
+    )
+    .unwrap();
+    std::fs::copy(
+        Path::new(CRATE).join("store/src/testing/build_env_allow.rs"),
+        store_testing.join("build_env_allow.rs"),
     )
     .unwrap();
     std::fs::write(migrations.join(format!("{migration}.sql")), "SELECT 1;\n").unwrap();
