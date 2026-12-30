@@ -12,6 +12,16 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class WebBuild(unittest.TestCase):
+    def test_ci_nextest_stops_overlong_tests(self):
+        # A hung test must not make a broken check appear to pass.
+        for workspace in ('yard', 'app'):
+            with self.subTest(workspace=workspace):
+                config = tomllib.loads((ROOT / workspace / '.config/nextest.toml').read_text())
+                ci = config['profile']['ci']
+                self.assertEqual(ci['slow-timeout'], {'period': '60s', 'terminate-after': 5})
+                self.assertFalse(ci['fail-fast'])
+                self.assertEqual(ci['junit']['path'], 'junit.xml')
+
     def test_live_build_does_not_block_other_tests(self):
         config = tomllib.loads((ROOT / 'app/.config/nextest.toml').read_text())
         self.assertNotIn('scripts', config['profile']['ci'])

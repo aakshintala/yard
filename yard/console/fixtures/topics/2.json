@@ -138,6 +138,12 @@
   "refs": [],
   "repliers": [],
   "replies": 0,
+  "reply_goes_to": {
+    "lead": [
+      "switchyard"
+    ],
+    "waiting": []
+  },
   "resolution": null,
   "root_edited": false,
   "root_files": [],

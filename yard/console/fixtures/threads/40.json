@@ -171,6 +171,10 @@
     "recommendation": "Thursday, both machines: the queue is shortest then."
   },
   "shelf": [],
+  "reply_goes_to": {
+    "lead": ["coordinator"],
+    "waiting": []
+  },
   "refs": [],
   "reading": [],
   "repliers": [],

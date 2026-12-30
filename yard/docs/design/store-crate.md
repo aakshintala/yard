@@ -124,6 +124,24 @@ references and 1,522 `crate::` references in store; this slice finds 363 and
 is no reverse dependency on config or store. Existing config and store tests
 remain in their owners, unchanged apart from one hint type path.
 
+The routing/form slice (t-3033) moves Alerts, Questions, Standup and Sweep,
+including their defaults and pure fallback rules, into `yard-values::routing`.
+Config keeps its former type paths as re-exports and retains parsing, role
+validation and configured routing conversion. PipelineSetting and pure
+kind selection now live beside the lower pipeline loader; the former
+conductor paths and LoadedConfig method forward to those same definitions.
+Storage accepts FormInputs (loaded forms/pipelines, per-repo choices and split
+limits) and per-repo hint values. The compatible Store builders accepting
+Config are implemented in `config::store_inputs`, not in storage. Routing
+refusals, role-default synchronization, budgeted-post cleanup and backfills
+stay in store, as do SQL checks and transactions. Existing integration and
+invariant tests remain in place without weakened assertions. Configured
+opening and effective-settings caching remain for the final assembly slice.
+The repeated scans on fetched main `496cb9ded` and this worktree find
+363/1,524 and 340/1,524 named-upward/all-crate references respectively; the
+lower routing and pipeline definitions import no application modules.
+
+
 No store crate split has yet been built or measured. [compile-memory.md](compile-memory.md)
 retains the supplied Linux baseline and explicitly marks the unbuilt comparison. This design
 supersedes only the single-store preparation step of that study, not the

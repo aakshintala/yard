@@ -162,6 +162,10 @@
   "continued_in": [],
   "reading": [],
   "shelf": [],
+  "reply_goes_to": {
+    "lead": ["coordinator"],
+    "waiting": []
+  },
   "refs": [
     {
       "id": "t-12",
