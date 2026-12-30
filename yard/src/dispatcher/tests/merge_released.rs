@@ -93,6 +93,82 @@ fn a_held_or_overlapping_ticket_frees_its_lane_and_resumes_before_new_work() {
     }
 }
 
+/// A row from a newer yardd on either side of an overlap must not prevent
+/// unrelated tickets from being dispatched.
+#[test]
+fn unparseable_overlap_history_does_not_stop_other_tickets() {
+    for bad_ahead in [false, true] {
+        let mut rig = rig_with(&format!("merge-released-bad-{bad_ahead}"), 2, |_| {});
+        let ahead = rig.filler("ahead");
+        let id = ticket(&rig.store, "waiting", &[]).id;
+        rig.store
+            .append_event(
+                id,
+                "merge.overlap_wait",
+                &json!({"behind": ahead.to_string(), "files": ["src/x"]}),
+            )
+            .unwrap();
+        rig.script(id, vec![wait(Wait::Overlap("waits".into())); 9]);
+        rig.tick();
+        assert_eq!(lanes(&rig), (vec![ahead], vec![id]));
+        rig.store
+            .append_event(
+                if bad_ahead { ahead } else { id },
+                "review.done",
+                &json!({"invalid": true}),
+            )
+            .unwrap();
+        let next = ticket(&rig.store, "next", &[]).id;
+        rig.script(next, vec![job_cap(); 9]);
+        rig.advance(120);
+        rig.tick();
+        assert_eq!(lanes(&rig), (vec![ahead, next], vec![id]));
+    }
+}
+
+#[test]
+fn stale_failure_returns_a_reviewed_waiter_to_a_lane() {
+    let mut rig = rig_with("merge-released-failed", 2, |_| {});
+    let ahead = rig.filler("ahead");
+    let id = ticket(&rig.store, "a", &[]).id;
+    for (name, payload) in [
+        ("build.done", json!({"job": 2, "commit": "c1"})),
+        ("check.done", json!({"job": 3, "commit": "c1"})),
+        ("push.done", json!({"commit": "c1"})),
+        (
+            "review.done",
+            json!({"job": 4, "review": 4, "commit": "c1", "findings": [], "kind": "code"}),
+        ),
+        (
+            "review.done",
+            json!({"job": 5, "review": 5, "commit": "c1", "findings": [], "kind": "behaviour"}),
+        ),
+        (
+            "merge.overlap_wait",
+            json!({"behind": ahead.to_string(), "files": ["src/x"]}),
+        ),
+    ] {
+        rig.store.append_event(id, name, &payload).unwrap();
+    }
+    rig.store
+        .append_event(
+            ahead,
+            "wait_ci.failed",
+            &json!({"commit": "c1", "checks": ["ci"]}),
+        )
+        .unwrap();
+    rig.script(id, vec![wait(Wait::Overlap("waits".into())); 9]);
+    rig.tick();
+    assert_eq!(lanes(&rig), (vec![ahead], vec![id]));
+    rig.advance(59 * 60);
+    rig.tick();
+    assert_eq!(lanes(&rig), (vec![ahead], vec![id]));
+    rig.advance(60);
+    rig.script(id, vec![job_cap(); 9]);
+    rig.tick();
+    assert_eq!(lanes(&rig), (vec![ahead, id], vec![]));
+}
+
 #[test]
 fn a_held_ticket_whose_work_is_not_saved_keeps_its_lane() {
     let mut rig = rig_with("merge-released-unsaved", 1, |_| {});
