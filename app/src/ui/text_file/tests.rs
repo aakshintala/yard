@@ -10,8 +10,8 @@ use super::*;
 use crate::fixtures::Fake;
 use crate::ui::thread::tests::opened;
 use crate::ui_tests::{
-    KEPT, PHONE, WIDE, compare, has, home_settled, kept, on_screen, press, read, rect, runtime,
-    tap, texts, until,
+    KEPT, PHONE, WIDE, compare, element, has, home_settled, kept, on_screen, press, read, rect,
+    runtime, tap, texts, until,
 };
 
 /// Long enough to be wider than either window.
@@ -275,9 +275,15 @@ fn it_says_loading_then_that_a_read_failed_and_retry_reads_again() {
             "{:?}",
             texts(&rt)
         );
-        assert!(has(&rt, "file-save"), "the action is shown while loading");
+        assert!(
+            element(&rt, "file-save").is_some_and(|e| e.disabled),
+            "the action is disabled while loading"
+        );
         tap(&mut rt, "file-save");
-        assert!(rt.file_dialog().is_none(), "loading cannot open a picker");
+        assert!(
+            rt.core_mut().take_share(Arc::new(|| {})).is_none(),
+            "loading cannot open a share sheet"
+        );
         fake.release_reads();
         until(&mut rt, landed);
         frames(&mut rt, 1);
