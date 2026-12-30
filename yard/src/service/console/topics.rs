@@ -152,6 +152,12 @@ fn summary_with(
         None => title.clone(),
     };
     let closing = closing(topic);
+    let entries = match jobs {
+        Some(jobs) => activity_entries_with(store, topic, jobs)?,
+        None => activity_entries(store, topic)?,
+    };
+    let active_roles: Vec<&str> = entries.iter().map(|(_, _, role)| role.as_str()).collect();
+    let machines = store.thread_machines(&active_roles, root.id)?;
     Ok(json!({
         "id": root.id,
         "kind": first.kind.word(),
@@ -170,10 +176,8 @@ fn summary_with(
         "last": last,
         "closed_at": closing.map(|post| post.at.0),
         "closed_by": closing.map(|post| post.sender.clone()),
-        "activity": match jobs {
-            Some(jobs) => json!(activity_entries_with(store, topic, jobs)?.iter().map(entry_json).collect::<Vec<_>>()),
-            None => activity(store, topic)?,
-        },
+        "activity": entries.iter().map(entry_json).collect::<Vec<_>>(),
+        "role_machines": machines,
     }))
 }
 
@@ -189,14 +193,7 @@ fn named_at(post: &Post, name: &str) -> usize {
 /// The root of the park topic a job with subject `park:<seq>` works in, when
 /// the event `seq` is a stop that has one.
 pub(super) fn park_root(store: &Store, seq: i64) -> Result<Option<i64>, StoreError> {
-    let Some(ticket) = store.event_ticket(seq)? else {
-        return Ok(None);
-    };
-    let event = store
-        .events(TicketId(ticket))?
-        .into_iter()
-        .find(|event| event.seq == seq && crate::store::is_stop_event(&event.name));
-    match event {
+    match store.stop_event(seq)? {
         Some(event) => store.park_topic(&event),
         None => Ok(None),
     }
@@ -233,6 +230,7 @@ pub(crate) fn roles_running(store: &Store) -> Result<Vec<Value>, StoreError> {
             job.id,
             json!({
                 "role": job.role,
+                "machines": store.activation_machines(&job)?,
                 "topic": topic.as_ref().map(|topic| topic.root.id),
                 "title": topic.as_ref().map(Topic::shown_title),
                 "since": since,
@@ -321,6 +319,7 @@ fn entry_json((state, since, role): &(u8, i64, String)) -> Value {
 }
 
 /// A thread's `activity`: [`activity_entries`] as a list.
+#[cfg(test)]
 fn activity(store: &Store, topic: &Topic) -> Result<Value, StoreError> {
     let entries = activity_entries(store, topic)?;
     Ok(json!(entries.iter().map(entry_json).collect::<Vec<_>>()))
@@ -721,6 +720,7 @@ pub(crate) fn one(store: &Store, roles: &[&str], id: i64) -> Result<Option<Value
         return Ok(None);
     }
     let mut value = thread_summary(store, roles, &thread)?;
+    value["role_machines"] = store.thread_machines(roles, topic.root.id)?;
     // Events stay in the posts; turn messages do not.
     let mut topic = topic;
     topic.replies.retain(|post| !post.turn);

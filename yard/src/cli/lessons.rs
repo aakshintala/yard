@@ -320,11 +320,26 @@ fn session_log_command(command: &SessionCommand, store: &Store) -> Result<Output
                 since: since(span),
                 limit: None,
             })?;
+            let words = |run: &SessionRun| -> Result<String, StoreError> {
+                Ok(format!(
+                    "{}{}",
+                    run_line(run),
+                    store.session_machine_words(&run.job)?
+                ))
+            };
             let text = match runs.is_empty() {
                 true => "no runs".to_string(),
-                false => runs.iter().map(run_line).collect::<Vec<_>>().join("\n"),
+                false => runs
+                    .iter()
+                    .map(words)
+                    .collect::<Result<Vec<_>, _>>()?
+                    .join("\n"),
             };
-            Output::new(runs, text)
+            let values = runs
+                .iter()
+                .map(|run| store.session_read(run))
+                .collect::<Result<Vec<_>, _>>()?;
+            Output::new(values, text)
         }
         SessionCommand::Show { run, from, kind } => {
             let mut id = run_id(run, store)?;
@@ -352,7 +367,11 @@ fn session_log_command(command: &SessionCommand, store: &Store) -> Result<Output
             let Some((row, events)) = shown else {
                 return Err(CliError::Usage(format!("run {run} does not exist")));
             };
-            let mut lines = vec![run_line(&row)];
+            let mut lines = vec![format!(
+                "{}{}",
+                run_line(&row),
+                store.session_machine_words(&row.job)?
+            )];
             if let Some(at) = row.pruned_at {
                 lines.push(format!(
                     "its events were deleted by age at {}",
@@ -360,7 +379,10 @@ fn session_log_command(command: &SessionCommand, store: &Store) -> Result<Output
                 ));
             }
             lines.extend(events.iter().map(event_line));
-            Output::new(json!({"run": row, "events": events}), lines.join("\n"))
+            Output::new(
+                json!({"run": store.session_read(&row)?, "events": events}),
+                lines.join("\n"),
+            )
         }
         SessionCommand::Search {
             words,

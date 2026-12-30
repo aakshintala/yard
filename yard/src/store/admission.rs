@@ -8,7 +8,7 @@ use crate::values::constants::{STOPS, UNPARKED};
 use crate::values::ids::TicketId;
 
 pub(crate) fn standing(store: &Store, id: TicketId) -> Result<Standing, StoreError> {
-    let events = store.events(id)?;
+    let events = store.lane_records(id)?;
     let mut facts = LaneFacts {
         stopped: stopped(&events).is_some(),
         ..LaneFacts::default()

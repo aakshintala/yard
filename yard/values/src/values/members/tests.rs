@@ -147,7 +147,7 @@ fn append_collections_and_node_totals_match_full_fold_prefixes() {
     let mut events = Vec::new();
     for index in 0..60 {
         let commit = CommitSha(format!("head-{}", index % 3));
-        let capture = TicketId(index % 5);
+        let capture = TicketId(1 + index % 5);
         let node = format!("command-{}", index % 2);
         for event in [
             Event::Pushed {
@@ -165,16 +165,21 @@ fn append_collections_and_node_totals_match_full_fold_prefixes() {
             },
         ] {
             match &event {
-                Event::Pushed { commit } => append(&mut pushes, &mut pushed_next, commit.clone()),
+                // A commit published again, or passed again by the same
+                // node, is no new member.
+                Event::Pushed { commit } => {
+                    if !pushes.ordered().iter().any(|(_, known)| known == commit) {
+                        append(&mut pushes, &mut pushed_next, commit.clone());
+                    }
+                }
                 Event::CaptureFiled { capture, .. } => {
                     append(&mut captures, &mut captured_next, *capture)
                 }
                 Event::CommandPassed { commit, node, .. } => {
-                    append(
-                        &mut commands,
-                        &mut command_next,
-                        (node.clone(), commit.clone()),
-                    );
+                    let pass = (node.clone(), commit.clone());
+                    if !commands.ordered().iter().any(|(_, known)| *known == pass) {
+                        append(&mut commands, &mut command_next, pass);
+                    }
                     increment(&mut totals, node.clone());
                 }
                 _ => unreachable!(),
@@ -203,7 +208,11 @@ fn append_collections_and_node_totals_match_full_fold_prefixes() {
                     .into_iter()
                     .map(|(_, value)| value)
                     .collect::<Vec<_>>(),
-                facts.commands
+                facts
+                    .commands
+                    .iter()
+                    .map(|pass| (pass.node.clone(), pass.commit.clone()))
+                    .collect::<Vec<_>>()
             );
             assert_eq!(
                 totals

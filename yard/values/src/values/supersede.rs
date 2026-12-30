@@ -7,7 +7,7 @@ use crate::values::ticket::ReviewKind;
 
 /// The newest review of one kind, `review` node and head ([`Facts::last_reviews`]):
 /// the head it read and the findings it raised.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct LastReview {
     pub kind: ReviewKind,
     pub node: String,

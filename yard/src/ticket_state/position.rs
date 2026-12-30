@@ -14,4 +14,9 @@ use crate::values::{
 };
 
 #[cfg(test)]
+#[path = "../../values/src/values/position/fold/tests/corpus.rs"]
+mod corpus;
+#[cfg(test)]
+pub(crate) use corpus::corpus;
+#[cfg(test)]
 mod tests;

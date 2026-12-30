@@ -1102,6 +1102,7 @@ pub(crate) fn ended_words(reason: &str) -> &'static str {
 /// it was doing in words; `looker` the role that looks at why.
 pub(crate) fn failed_twice_card(
     role: &str,
+    host: &str,
     doing: Vec<Part>,
     reason: &str,
     looker: Option<&str>,
@@ -1109,6 +1110,8 @@ pub(crate) fn failed_twice_card(
 ) -> Card {
     let mut parts = vec![fill(labels.start(role)), words(" failed twice on ")];
     parts.extend(doing);
+    parts.push(words(" on "));
+    parts.push(fill(crate::values::host_names::shown_host(host)));
     parts.push(words(", not restarted"));
     Card {
         first: first_line(&parts),
@@ -1393,6 +1396,7 @@ pub(crate) mod tests {
                 "failed twice",
                 failed_twice_card(
                     "builder",
+                    "execution-host",
                     failed,
                     "unsettled",
                     Some("flywheel"),
@@ -1403,6 +1407,7 @@ pub(crate) mod tests {
                 "failed twice on a ticket",
                 failed_twice_card(
                     "builder",
+                    "execution-host",
                     vec![words("t-5")],
                     "timeout",
                     Some("flywheel"),
@@ -1609,6 +1614,7 @@ pub(crate) mod tests {
     fn the_failed_twice_card_names_the_role_and_carries_ask() {
         let card = failed_twice_card(
             "coordinator",
+            "execution-host",
             vec![words("t-924")],
             "unsettled",
             Some("flywheel"),
@@ -1616,7 +1622,7 @@ pub(crate) mod tests {
         );
         assert_eq!(
             card.first,
-            "Coordinator failed twice on t-924, not restarted"
+            "Coordinator failed twice on t-924 on execution-host, not restarted"
         );
         assert_eq!(
             card.means,
@@ -1698,6 +1704,7 @@ pub(crate) mod tests {
     fn the_failed_twice_card_with_its_opening_keeps_the_template() {
         let mut card = failed_twice_card(
             "coordinator",
+            "execution-host",
             vec![words("t-924")],
             "unsettled",
             Some("coordinator"),
@@ -1711,7 +1718,7 @@ pub(crate) mod tests {
         assert_budget("failed twice", &body);
         assert_eq!(
             body,
-            "Coordinator failed twice on t-924, not restarted\n\n\
+            "Coordinator failed twice on t-924 on execution-host, not restarted\n\n\
              This is about coordinator, which would have had it.\n\n\
              It ended without settling what it was started for both times.\n\n\
              Coordinator looks at why."
@@ -1772,6 +1779,7 @@ pub(crate) mod tests {
             token_cap_card(&long, u64::MAX, u64::MAX, at, NOW, &Default::default()),
             failed_twice_card(
                 &long,
+                "execution-host",
                 vec![words("t-123456")],
                 "compacted",
                 Some(&long),
@@ -1779,6 +1787,7 @@ pub(crate) mod tests {
             ),
             failed_twice_card(
                 "builder",
+                "execution-host",
                 vec![words("the thread "), fill(&long)],
                 "x",
                 Some("flywheel"),

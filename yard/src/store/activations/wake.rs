@@ -638,7 +638,7 @@ impl Store {
     pub(crate) fn park_topic(&self, event: &EventRow) -> Result<Option<i64>, StoreError> {
         let since = match crate::store::parks::stop_reason(&event.name, &event.payload) {
             Some(reason) => {
-                let events = self.events(event.ticket)?;
+                let events = self.events_named(event.ticket, &crate::store::parks::STOP_RECORDS)?;
                 crate::store::parks::run_since(&events, event, &reason)
             }
             None => event.at,

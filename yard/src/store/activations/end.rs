@@ -851,7 +851,8 @@ impl Store {
                 })
                 .collect();
             let mut line = format!(
-                "Also failed twice on {doing}, not restarted: it ended {} both times.",
+                "Also failed twice on {doing} on {}, not restarted: it ended {} both times.",
+                crate::values::host_names::shown_host(&host),
                 crate::store::cards::ended_words(&reason)
             );
             if let Some(writes) = writes {
@@ -868,14 +869,16 @@ impl Store {
         let labels = crate::store::Labels::marks();
         let mut card = crate::store::cards::failed_twice_card(
             &row.role,
+            &host,
             doing,
             &reason,
             looker.as_deref(),
             &labels,
         );
         card.detail = Some(format!(
-            "activation A-{id} of {} on {subject} ended {reason} twice in a row",
-            labels.label(&row.role)
+            "activation A-{id} of {} on {} for {subject} ended {reason} twice in a row",
+            labels.label(&row.role),
+            crate::values::host_names::shown_host(&host)
         ));
         // The last stop of a compacted chain: one alert carries both the
         // failure and the writes (D-207-1).

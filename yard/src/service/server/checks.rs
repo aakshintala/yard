@@ -207,7 +207,9 @@ pub(super) fn names_a_path(command: &Command) -> Option<&'static str> {
         | Command::Topic { .. }
         | Command::Role {
             command:
-                crate::cli::RoleCommand::Mark { .. }
+                crate::cli::RoleCommand::List
+                | crate::cli::RoleCommand::Show { .. }
+                | crate::cli::RoleCommand::Mark { .. }
                 | crate::cli::RoleCommand::Name { .. }
                 | crate::cli::RoleCommand::Remove { .. }
                 | crate::cli::RoleCommand::Host { .. }
@@ -233,6 +235,7 @@ pub(super) fn names_a_path(command: &Command) -> Option<&'static str> {
         | Command::Job { .. }
         | Command::Build(_)
         | Command::Backup { .. }
+        | Command::State { .. }
         | Command::Tools { .. }
         | Command::Deploy { .. }
         | Command::Host { .. }

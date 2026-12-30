@@ -23,6 +23,7 @@ mod board_search;
 pub(crate) mod event_read;
 mod role_moves;
 mod role_placements;
+mod role_reads;
 pub(crate) use board_search::{
     BoardHit, BoardKey, BoardPlace, BoardQuery, TicketHit, TopicHit, board_words,
 };
@@ -221,6 +222,7 @@ pub(crate) use thread_costs::{MOVE_REASONS, ThreadCosts};
 #[cfg(test)]
 pub(crate) use thread_moves::ThreadMove;
 pub(crate) use thread_picks::RunPicks;
+pub(crate) mod ticket_state;
 mod tickets;
 mod tokens;
 mod tool_checks;

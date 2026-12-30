@@ -65,6 +65,16 @@ pub enum StoreError {
         name: String,
         source: serde_json::Error,
     },
+    /// A ticket's kept state is another version's, or behind its events.
+    #[error(
+        "{}the kept ticket state is not ready for this build: start yardd, which rebuilds it, \
+         or with yardd running use `yard state rebuild {}`",
+        .ticket.map(|ticket| format!("ticket {ticket}: ")).unwrap_or_default(),
+        .ticket.map(|ticket| ticket.to_string()).unwrap_or("--all".to_string())
+    )]
+    StateNotReady { ticket: Option<TicketId> },
+    #[error("the check of the kept ticket state was stopped before it ended")]
+    StateCheckStopped,
     #[error("ticket {0} does not exist")]
     NoTicket(TicketId),
     #[error("ticket {0} is closed")]

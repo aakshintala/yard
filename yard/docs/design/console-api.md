@@ -89,6 +89,43 @@ The page's places are Chat (Recent, channels, Direct), Tickets and System. They 
 
 ## Read endpoints
 
+### Role machine fields (t-3059)
+
+These fields are additive; remote placement remains disabled. Role list heads
+and role detail have `machines: {default_host, placements, active}`. A placement
+is `{subject, host, generation}`; only threads with queued/running activations
+or pending moves appear in `placements`, looked up from indexed current work,
+not by scanning saved placement history. Idle thread overrides remain in the
+thread detail read. Host membership reads use running and per-role queued
+indexes, once per host in status. Human command output uses words, not machine
+JSON; session machine words are absent for job readers. An active row is `{activation, subject,
+machines}`. Topic/thread detail has `role_machines[]`: `{role, default_host,
+saved_override, selected_host, generation, sessions}`, with sessions carrying
+`{activation, machines}`. Direct and channel threads use their own root, not the
+whole conversation or channel. Thread-list activity, Needs you summaries and
+Activity post rows also carry `role_machines`; failed-twice alerts name the
+execution machine in their text, retained by these reads.
+
+Activation history, running activity rows and session/log reads include
+`machines: {selected_host, generation, actual_host, actual_generation,
+account_label, state, blocking_reason, delivery_state, deliveries, last_seen}`.
+Null means unknown/not recorded, not local. A selected host or a pre-launch
+binding never supplies an actual host: the activation must have started.
+Historical actual routes do not change with the role's default. Account labels
+are generic, with no login, socket or uid. State distinguishes queued, running,
+ended, blocked, waiting for machine, stop pending and unknown; the blocking
+reason explains waits. Deliveries are `{id, item, state}`; pending and uncertain
+in-flight sends are never marked sent merely because a session ended.
+
+System hosts add `role_members: {roles, helpers}`, `role_hold: {failures, held,
+remedy}`, `role_readiness` and `last_seen`. Members separate selected and actual
+hosts, including helpers' own placements. The remedy names the held host's
+resume command. Last seen is a live worker acknowledgement when available;
+historical reads leave it null. Readiness text does not treat connectivity as
+a passed harness check. Contracts, "Role machine reads", owns the shared
+CLI/API projection and doctor selectors.
+
+
 The thread reads have their own fixtures (`nav.json`, `threads.json`, `threads/*.json`, `direct/*.json`), which the page reads in fixtures mode for `nav`, `topics?…`, `topics/{id}` and `direct/{role}`.
 
 A read costs what it returns, not what the store holds (P-9450, t-1189, t-1322). Every console read is bounded by the open items or the one page it answers with; the store's closed history adds no statements and no more than 20% to its SQL work. Rows a figure counts may add work in proportion, held by a per-row limit: each ticket `GET /api/reports` counts as filed in its range adds at most 8 SQL VM steps. `yard/src/service/console/topics/cost_tests.rs` seeds ten times the closed threads and one long open thread, and holds nav, needs-you, inbox, thread lists (open, closed and any), Direct and channel mark-all-read to that, and tests the open ticket list against ten times the closed tickets. `yard/src/service/console/tests/cost.rs` checks the system response against ten times the closed tickets; `a_closed_page_costs_the_same_with_ten_times_the_closed_tickets` in `store/tickets/tests.rs` holds the Done page to it, an empty last page included. `yard/src/service/console/topics/history_cost_tests.rs` holds a ticket's thread list and the needs-you and inbox round alerts to the same bound, and search to the one below.
@@ -99,13 +136,13 @@ The System model measures find matching events by name and time, status costless
 
 A build-slot command looks up its own running job by key rather than reading the ticket's ended jobs. Its ticket's effective priority reads only that open ticket and the open dependents reachable through dependency edges, including their inherited urgency and red-main or held-release marks. Queue refresh still rereads each relevant waiting ticket outside the slot lock, including when a slot becomes free, so priority and host-mark changes retain their ordering. A held-ask cost test fixes the answer and measures both unrelated open tickets and ended jobs at 1x and 10x (t-2744); neither may add SELECTs or more than 20% SQL steps.
 
-The proposed replacement for per-ticket history refolds is [One current state per ticket](ticket-state.md) (t-2648): one transactionally maintained state reader for standing, stops, rounds and ticket-page summaries. It compares durable state with memory and shared raw-history caching, and requires a second role's agreement before a store migration is built. Across-ticket scans remain separate work; this is not a claim that the current readers have already migrated.
+One ticket's state is kept in the store, not folded from its history on each read (t-2973; [One current state per ticket](ticket-state.md)). The ticket list and page, the thread pages, the phases, round alerts and the dispatcher read it, so one ticket's event count adds nothing to them; the ticket page still returns its timeline from the events. A ticket whose state cannot be used is shown as before, from the events that can be read. Across-ticket scans remain separate work.
 
 Whole-operation standard (t-2087, D-2100-1): one operation is a full dispatcher tick or one console request, not an individual store method. With open/running work and the returned page held fixed, growing each history axis alone to 10x adds no prepared SELECTs and at most 20% SQL VM steps: closed tickets; one open ticket's events; one session run's events; ended jobs. A history-returning route keeps the same page size or `after`. Rows a figure counts may add work in proportion, held by a per-row limit, so the closed-ticket case of `GET /api/reports` files its closed tickets before the range and a second case holds the limit on tickets filed inside it (D-2615-3). Event content rows loaded into Rust are also counted, so loading all history and filtering there cannot hide outside SQL work. A console `GET` makes no writes except a named lookup record kept on purpose, with its reason. A dispatcher pass or console request reads one ticket's history at most once; `from`, `after`, filters and limits apply in SQL or by file position, never after loading (P-13832, ratified in post 13844).
 
 The test-only scoped counter, `store::testing::count_operation`, covers every Store connection to the test's database file on any thread, including connections opened before measurement. Separate database files isolate concurrent operations; take the reading after participating threads end. Statements mean each SELECT prepared, subqueries included, as in the retained `count_work` helper. SQL steps are summed exactly across connections, without rounding short statements down to zero. Writes are a signal, not an exact statement count (D-2100-3): each authorizer Insert, Update or Delete against the store's own tables adds one, including triggers and statements changing no rows. Every such prepared statement adds at least one; a multi-column UPDATE or an upsert may add more. Zero means no write was prepared. Temporary tables and SQLite's own schema tables (`sqlite_master`, `sqlite_schema` and their temp forms) do not count. Event rows mean each result row exposing content (`payload`, or `text` or `meta`) from `events` or `session_events` to Rust through a plain SELECT, before Rust filtering. A result row counts once for each of those two tables it carries content from, so a self-join's row counts once. Read event content with a plain SELECT, never through a UNION: SQLite reports only the first arm's column origins, so UNION content is not counted correctly. Counts, EXISTS and a single `json_extract` value are SQL work, not event content rows. `yard query` (`store/search.rs::run_query`) uses a separate connection with its own limiting hooks and is outside this count. Do not mix legacy `count_work` hooks and the scoped counter on one connection during a measurement; the old helper's units and limits remain unchanged.
 
-Today the individual-read tests above retain their existing bounds. `yard/src/service/console/tests/cost.rs` also measures every real console GET handler, including the owner reader gate and every store connection it opens, at 1x and 10x of each of the four history axes. `yard/src/service/console/get.rs` owns the GET inventory and dispatch: the cost fixture exhaustively matches its route enum, so adding a route without a measured case does not compile. Fixed-size pages and a fixed session `after` keep returned history bounded; extra cases cover the closed ticket pages (with and without a repo), thread-list filters and search. The matrix reports all failing cases together rather than stopping at the first route. `store/work/tests.rs` proves the shared, cross-connection and cross-thread instrumentation; write signals also name their tables. `yard/src/dispatcher/tests/history_cost.rs` runs a whole dispatcher tick, with the pass it starts, on the same four axes. The bound and the one exception list are in `yard/src/testing/history_cost.rs`: an entry names the failing operation, its history axis, the measure that grows (including any GET write) and an open fix ticket. An entry must still fail, so a fix removes it; new failures get their own tickets, not silent exemptions. Activity selects only the event names its requested view can show, using the `(substr(name, 1), at)` index added by `202612272140_activity_events` and restoring event sequence order before combining rows; its SQL filter and row kinds share one list. The console entries are in place for the measured ticket-event loads (t-2613), alongside the dispatcher entries. A write exception names its table, and another table's write still fails. Search retains D-1324-1 below and its existing matching-history and loaded-page tests.
+Today the individual-read tests above retain their existing bounds. `yard/src/service/console/tests/cost.rs` also measures every real console GET handler, including the owner reader gate and every store connection it opens, at 1x and 10x of each of the four history axes. `yard/src/service/console/get.rs` owns the GET inventory and dispatch: the cost fixture exhaustively matches its route enum, so adding a route without a measured case does not compile. Fixed-size pages and a fixed session `after` keep returned history bounded; extra cases cover the closed ticket pages (with and without a repo), thread-list filters and search. The matrix reports all failing cases together rather than stopping at the first route. `store/work/tests.rs` proves the shared, cross-connection and cross-thread instrumentation; write signals also name their tables. `yard/src/dispatcher/tests/history_cost.rs` runs a whole dispatcher tick, with the pass it starts, on the same four axes. The bound and the one exception list are in `yard/src/testing/history_cost.rs`: an entry names the failing operation, its history axis, the measure that grows (including any GET write) and an open fix ticket. An entry must still fail, so a fix removes it; new failures get their own tickets, not silent exemptions. Activity selects only the event names its requested view can show, using the `(substr(name, 1), at)` index added by `202612272140_activity_events` and restoring event sequence order before combining rows; its SQL filter and row kinds share one list. No entry is listed now, for the console or the dispatcher: one ticket's events have none since its state is kept (t-2973). `store/ticket_state/tests.rs` holds one append to the same cost at 400 and 4,000 events. A write exception names its table, and another table's write still fails. Search retains D-1324-1 below and its existing matching-history and loaded-page tests.
 
 The dispatcher fixture waits for each due fake main-CI read inside the measured tick, so thread scheduling cannot decide whether its fresh-answer queries count; its session-events case forces a pending read before the measured tick, checks that the wait still measures the same work, and compares it with a deliberately stale answer. A fresh answer runs `SELECT key, role, opened_at, alert IS NOT NULL, detail FROM conditions ORDER BY opened_at, key` and `SELECT ticket FROM condition_holders WHERE key = ?1 ORDER BY ticket` through `main_answered`; the stale answer omits both prepared SELECTs. The closed-ticket tick fixture includes completed closes; the saved-ref cleanup's first run after startup still scans closed tickets, while later ticks read only the newly due window and retry failed deletes (D-2434-3). The spend brake's `repo_spends` still scans its repo's tickets for merged ones and has a separate fix ticket.
 
@@ -150,6 +187,7 @@ What waits on the owner, the answers to confirm, then alerts. Fixture: `fixtures
 | `topics[].unread` | bool | As `topics[].unread` in `GET /api/topics`; absent on a park | posts, subscriptions, reads, unread marks, reactions |
 | `topics[].asked_by` | string | Who asked: the role that wrote the question, or `yardd` for its own alert | posts.sender |
 | `topics[].work` | string or null | The slug of the channel the topic's root is placed in; `null` for General. As `topics[].work` in the thread list | works, posts.work |
+| `topics[].role_machines` | array | Active roles' selected placements and session machine/delivery/blocking state, as in thread detail; empty with no role activity | role placement reads |
 | `topics[].activity` | array | As in the thread list | activations, post_pickups |
 | `topics[].place` | string | Where the thread is, as the thread read's `place`, so a row with no channel tells Direct from General (D-1485-1). Absent on a park | works, standing_topics, direct_splits, subscriptions |
 | `topics[].direct_role`, `topics[].direct_thread` | string or null, object or null | As `needs[].direct_role` and `needs[].direct_thread` in `GET /api/inbox`, so Home's and Recent's Needs you rows of a standing topic read as its Direct conversation (app.md, Recent rows; t-1169). Null on a park | standing_topics, posts.reply_to |
@@ -302,6 +340,7 @@ Under `role=<name>` with `state=any` and no `work`, `ticket`, `general`, `needs`
 | `topics[].marked` | bool | The thread holds the owner's unread mark; for a standing topic, a thread inside it does (The board, Unread) | reads |
 | `topics[].activity` | array | One entry per role that is working, queued or has the thread (The board, Whether anything is being done), ordered by that state and then the earliest `since`, a tie going to the role the owner's newest post names first | activations, post_pickups |
 | `topics[].activity[].role`, `topics[].activity[].since` | string, ms | The role, and when its state began: its job's start for `working`, its queue time for `queued`, its pick-up for `has_it` | as above |
+| `topics[].role_machines` | array | Per active role: default, saved override, selected host/generation and sessions with machine/delivery/blocking state, as in thread detail | role placement reads |
 | `topics[].activity[].state` | `working`, `queued` or `has_it` | `working` while a job of the role started by this thread runs, else `queued` while one waits to start, else `has_it` | as above |
 | `next_before` | integer or null | The cursor for the next page, as above; `null` on the last page. A list that pages ends with "Show older" while it is set, and a press appends the page below it; polling refreshes only the first page, and the older pages held are read again from its cursor, so no thread is dropped or shown twice | as above |
 | `unread.count`, `unread.oldest` | integer, integer or null | Only under `work=<slug>` or `general=1`: a channel's read. `count` is every thread in the channel, open or closed and on any page, that is unread by `topics[].unread`'s rule; `oldest` is the root id of the oldest of them, null when none. It is computed over the whole channel, not the page returned, so it does not move as older pages load; a post arriving or a thread being read changes the next read's. An unknown slug gives 0 and null. The New replies pill reads it (t-937) | reads, posts |
@@ -316,6 +355,11 @@ One thread: its root and every post after it. Fixture: `fixtures/threads/*.json`
 |---|---|---|---|
 | `id`, `kind`, `at`, `last_at`, `from`, `to`, `label`, `keep_list`, `title`, `replies`, `last`, `subscribers`, `last_id`, `last_from` | | As in the thread list | As there |
 | `ticket`, `ticket_title`, `work`, `headline`, `sightings_7d` | each or null | As in the thread list | As there |
+| `role_machines` | array | Each configured role's selection and active sessions on this root, not the whole Direct conversation or channel | role placement reads |
+| `role_machines[].role`, `role_machines[].default_host`, `role_machines[].selected_host` | string | Role, default and chosen machine, separately from any actual session host | role_defaults, role_placements |
+| `role_machines[].saved_override` | string or null | Saved thread override or none | role_placements |
+| `role_machines[].generation` | integer or null | Saved placement generation, unknown before one exists | role_placements |
+| `role_machines[].sessions` | array | Active `{activation, machines}` rows; machine object as specified above | activations |
 | `ticket_repo` | string or null | The repo, `<owner>/<name>`, of the thread's ticket; null for a thread about none. The app sends a bare `PR #<n>` there (app.md, Links in a post) | the ticket |
 | `question` | object or null | The structured body of a question's root; `null` for any other root | the root's body |
 | `question.context` | string[] | Facts the owner needs | question body |
@@ -546,13 +590,12 @@ One ticket. Fixture: `fixtures/tickets/*.json`. Unknown id: 404. Every ticket th
 
 ### GET /api/roles
 
-Decided, not built (t-2809): [role-machines.md](role-machines.md), section 9,
-specifies placement reads and owner/admin controls across role sheets, topics,
-Direct threads, activations, sessions, System and activity. Selected and actual
-machine must be separate, including unreachable, waiting-for-machine and
-stop-pending states. The two writes are built (t-3058, Write endpoints). The
-reads' build tickets will add wire fields and fixtures here before enabling remote placement; the current fields below
-remain unchanged until then.
+Built by t-3059: [role-machines.md](role-machines.md), section 9's
+placement reads separate selected and actual machines, including unreachable,
+waiting-for-machine and stop-pending states. The owner/admin placement writes
+are built by t-3058 (Write endpoints). Fields are additive for existing clients;
+remote placement remains disabled. The shared machine object is specified above
+under "Role machine fields".
 
 Fixture: `fixtures/roles.json`.
 
@@ -560,6 +603,9 @@ Fixture: `fixtures/roles.json`.
 |---|---|---|---|
 | `roles[].name` | string | Role name | the keys of the config's `[roles]` tables, and the roles `[repos.<name>] role` names (`Config::role_names`) |
 | `roles[].doing` | string or null | The one line the role sets; `null` until it sets one | role_status.doing, set by `yard status --role <name> --doing <s> [--waiting <s>]...` |
+| `roles[].machines` | object | Default, saved placements and active machine routes; never execution inferred from a default | role placement reads |
+| `roles[].machines.default_host` | string | Chosen default machine | role_defaults |
+| `roles[].machines.placements`, `roles[].machines.active` | array | Saved overrides and active activation machine objects, as specified above | role_placements, activations |
 | `roles[].since` | ms or null | When it set that line; setting the same line again keeps the time | role_status.since |
 
 ### GET /api/roles/{name}
@@ -569,6 +615,9 @@ A role's status sheet. Fixture: `fixtures/roles/*.json`. Unknown role: 404.
 | Field | Type | Meaning | Source |
 |---|---|---|---|
 | `name`, `doing`, `since` | | As in the list | As in the list |
+| `machines` | object | As in the role list: default, saved placements and active routes | role placement reads |
+| `machines.default_host` | string | Chosen default, not an actual process | role_defaults |
+| `machines.placements`, `machines.active` | array | Saved overrides and queued/running activation machine objects | role_placements, activations |
 | `waiting` | string[] | What it waits on, as the role wrote it; `[]` until it sets any | role_status.waiting |
 | `state` | `working`, `idle`, `stuck` or null | As `direct[].state` in `GET /api/nav` ("A role's state"); `null` for a role yard does not run as jobs | activations, config |
 | `cause` | `failed`, `timeout`, `waited` or null | Why it is stuck ("A role's state"); `null` unless `state` is `stuck`. The app reads a cause it does not know as plain "Stuck" | activations |
@@ -650,6 +699,8 @@ A role's usage per day in the owner's time zone (`[console] time_zone`) and its 
 | `rows[].resumed` | bool | Whether it resumed an earlier harness session | activations.resumed |
 | `rows[].started_at` | ms or null | When it started | activations.started_at |
 | `rows[].tokens_in`, `rows[].cache_read`, `rows[].cache_write`, `rows[].tokens_out`, `rows[].wall_ms` | integer or null | From its job record; `null` when the record lacks it | activations |
+| `rows[].machines` | object | Selected and immutable actual route, delivery and blocking state, as specified above | role placement reads |
+| `rows[].machines.selected_host`, `rows[].machines.actual_host` | string or null | Actual requires a recorded start; a missing legacy snapshot stays null | activation_placements, role_routes |
 | `rows[].stable_hash` | string or null | First 8 hex of its stable part's hash | activations.stable_hash |
 
 The System tab reads `days=7` of this endpoint for each role (not `owner`) and shows one table, "Misses marked, last 7 days": a row per role with the sums of `misses_by_role` and `misses_by_others`. A role whose read failed is left out of the table.
@@ -665,6 +716,7 @@ Today's record: yardd's events and roles' decisions and alerts, newest first, wi
 | `items[].kind` | `merge`, `park`, `main`, `ticket`, `button`, `decision`, `alert`; `ci` only with `?all=1` | Row label and filter | see below |
 | `items[].ticket` | string or null | The row opens this ticket | events.ticket_id or posts.ticket |
 | `items[].text` | string or null | One line, for a yardd row | written by yardd from the event |
+| `items[].role_machines` | array | For a post, its thread's per-role selected placements and active session/delivery/blocking states; empty for a yardd event with no post | role placement reads |
 | `items[].post` | object or null | For a role's post: the post, as in `roles/{name}`.posts | posts |
 
 yardd rows come from: owner `ticket.edited`, `ticket.owner_change`, `ticket.priority`, `ticket.merge_hold` and `close.requested` (ticket, naming the owner); `merge.done` (merge); `after_merge.save_unused`, a save on the branch no job laid over, noted when the branch is deleted (merge, t-697); `parked`, `unparked`, `spend.stopped` (park); main turning red or green (main; from the `main_states` record, so it survives a restart); `main.hold_passed`, a marked fix merged through a red main or release run, with who marked it and why (main); `push.done`, `wait_ci.done`, `wait_ci.rerun`, `ci_fix.sent` (ci, with `?all=1` only); and the owner's own writes: posts, answers and button presses (button).
@@ -692,6 +744,10 @@ Fixture: `fixtures/system*.json`: `system.json` a busy day, with a host whose ti
 
 | Field | Type | Meaning | Source |
 |---|---|---|---|
+| `hosts[].role_hold` | object | Per-machine `{failures, held, remedy}`, remedy null unless held and naming that host's resume command | activation_hosts |
+| `hosts[].role_members` | object | `{roles, helpers}` alongside lanes; each member distinguishes selected and actual route and current state | role placement reads |
+| `hosts[].role_readiness` | string | Explicitly local with tool checks still required, or remote placement disabled; not proof of a passed harness check | configuration |
+| `hosts[].last_seen` | ms or null | Latest runtime worker acknowledgement, null when unavailable | worker connection |
 | `hosts[].name` | string | Lane host: its key, which `conditions[]` names | slots.host |
 | `hosts[].display_name` | string | What the app calls the host: `[hosts.<name>] display_name`, else the key. Every other field that only shows a host (`host`, `on`, `why.host`, `repo_hosts[].host`, `held[].host` of `GET /api/rounds`, the host in a `waits[].condition` there, and text `yardd` words) already carries it (contracts.md, Config) | configuration |
 | `hosts[].lanes` | integer | Lane cap | slots.lane_cap |
@@ -805,6 +861,8 @@ Fixture: `fixtures/system*.json`: `system.json` a busy day, with a host whose ti
 | `roles_running[].role` | string | A role with an activation running: one entry per running activation, oldest first | activations |
 | `roles_running[].topic` | integer or null | The thread it works in, as its root post: its subject's topic or the topic of its subject post; `null` for an activation no thread started | activations.subject |
 | `roles_running[].title` | string or null | That thread's title; `null` with no thread | posts |
+| `roles_running[].machines` | object | Immutable actual route and selected snapshot, delivery and blocking state, as specified above | role placement reads |
+| `roles_running[].machines.selected_host`, `roles_running[].machines.actual_host` | string or null | Actual requires recorded start and a route; legacy rows with no route stay null | activation_placements, role_routes |
 | `roles_running[].since` | ms | When it started | activations.started_at |
 | `version` | string | The version of `yardd` | the build |
 | `up_since` | ms or null | When this run of `yardd` started; null before any run is recorded | yardd_runs.started_at |
@@ -1431,7 +1489,7 @@ The cards, by that rule:
 | Main is red | "Main is red on <repo>: <check> failed" | "Merges are held until it is green." The check, linked, and the commit that turned it red. "Nothing is needed from you: <role> has it." It is resolved with "Main is green again; <n> merges were held" |
 | A role asks to merge past a failing check | None of `yardd`'s: the role's question is the card. A `ci_failed` park goes to the role that takes it and to nobody else: the owner gets no card, no Needs you entry and no notification for it, and the park shows on the ticket and in System as any park does. Only a role that judges a merge past the check warranted asks the owner, with an ordinary question (`yard post --from <role> --to owner --kind question --ticket <id>`) | The role's reasons and the checks, linked: why the failure is not the change's fault, why waiting for a fix is worse, and the pull request. Under any question to the owner whose ticket's last record is a `ci_failed` park, the console adds "Yard will not merge it. Merging past it is yours alone, on GitHub", with the pull request's link (`GET /api/topics/{id}` gives `ci_failed`: `{pr, pr_url}` while that is so, else null; the words are the console's). The owner answers by replying in the thread; there is no merge control, since yard never merges past red CI |
 | A role reached its day's token cap | "<Role> has used its tokens for today" | Used and cap in words ("12.4 of 12 million"). "Its work waits until <local time>." The evidence names the cap as the link `[max_tokens_per_day](#settings)`. "Ask <role>" is carried for the capped role |
-| An activation ended badly twice | "<Role> failed twice on <what it was doing>, not restarted", such as "Coordinator failed twice on t-924, not restarted" | How it ended, in words. "Yard will not start it again by itself." No control: restarting a role acts only on one that is running, and this one is not. The card names the role `console.yardd_replies_to` gives, else `unknown_filer`, which looks at why, with "Ask <role>". When that one is not set up, its stand-in (Alerts a role acts on) is never the role that failed; with no other role set up, the card has no "looks at why" and no Ask button, and says "Yard will not start it again by itself." in their place |
+| An activation ended badly twice | "<Role> failed twice on <what it was doing> on <machine>, not restarted", such as "Coordinator failed twice on t-924 on execution-host, not restarted" | How it ended, in words. "Yard will not start it again by itself." No control: restarting a role acts only on one that is running, and this one is not. The card names the role `console.yardd_replies_to` gives, else `unknown_filer`, which looks at why, with "Ask <role>". When that one is not set up, its stand-in (Alerts a role acts on) is never the role that failed; with no other role set up, the card has no "looks at why" and no Ask button, and says "Yard will not start it again by itself." in their place |
 
 The host, GitHub, queued-check, token-cap and failed-activation cards go first to a role ("Alerts a role acts on" below); this table is what the owner reads when one reaches the owner.
 
@@ -2436,7 +2494,7 @@ Quota is the fuel yard burns to do work; spend is what work cost, in dollars, an
 | Field | Rule |
 |---|---|
 | `running[]` | `{ticket, title, group, step, host, since}`, one per ticket with a job running or a lane held and not parked |
-| `roles_running[]` | `{role, topic, title, since}` |
+| `roles_running[]` | `{role, topic, title, since, machines}` |
 | `version` | The running version |
 | `up_since` | This run's `started_at` |
 | `deployed` | `{at}`, the `started_at` of the earliest run with the running version, which `yardd_runs` (worker.md 6b) records as `version` when a run starts |
@@ -2589,6 +2647,8 @@ A ticket's runs, newest first. Fixture: `fixtures/tickets/*/sessions.json`. 401 
 | `runs[].events` | integer | Events stored | session_runs.events |
 | `runs[].pruned_at` | ms or null | When its events were deleted by age (`[session_log] keep_days`); the row stays | session_runs.pruned_at |
 | `runs[].host` | string or null | The host its job ran on; `null` for an activation or a helper with no host, and to a job's token | jobs.slot_host, jobs.host, else runs.host |
+| `runs[].machines` | object | Selected/actual route, delivery and blocking state, as specified above; all machine metadata is null to a job's token, with empty deliveries | role placement reads, session reader |
+| `runs[].machines.selected_host`, `runs[].machines.actual_host` | string or null | Selected and actual execution machines; both null to a job's token | immutable routes, session reader |
 | `runs[].cost_usd` | number or null | What its job cost in USD, estimated or not; `null` until the job gives a cost, for an activation, and to a job's token | jobs.cost_usd |
 | `runs[].outcome` | `done`, `failed`, `stopped` or null | How its job ended; `null` while the job runs and for an activation. A job that ended with a question or with findings is `done`: both are normal ends | jobs.state, jobs.reason |
 
@@ -2601,6 +2661,8 @@ One run and its events, oldest first. Fixture: `fixtures/sessions/*/events.json`
 | Field | Type | Meaning | Source |
 |---|---|---|---|
 | `run` | object | The run, with the fields of `runs[]` above | session_runs |
+| `run.machines` | object | As `runs[].machines`, including job-reader redaction | role placement reads, session reader |
+| `run.machines.selected_host`, `run.machines.actual_host` | string or null | Route labels, both null to a job's token | immutable routes, session reader |
 | `run.id`, `run.kind`, `run.started_at`, `run.events` | integer, string, ms, integer | As above | session_runs |
 | `run.repo` | string or null | `<owner>/<name>` of the run's ticket, which a bare `PR #<n>` in its messages is of; `null` for a run with no ticket. A job's token gets it too: a job knows its ticket's repo (D-1570-1) | tickets.repo |
 | `run.ended_at` | ms or null | `null` while it runs: the page reads again with `after` on each refresh | session_runs.ended_at |

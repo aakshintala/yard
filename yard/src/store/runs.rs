@@ -1026,9 +1026,8 @@ impl Store {
     /// or a close stopped each, whether or not it has ended since.
     pub(crate) fn stopped_job_ids(&self, ticket: TicketId) -> Result<Vec<JobId>, StoreError> {
         Ok(self
-            .events(ticket)?
+            .events_named(ticket, &["job.stopped"])?
             .iter()
-            .filter(|row| row.name == "job.stopped")
             .filter_map(|row| row.payload["job"].as_i64().map(JobId))
             .collect())
     }
@@ -1036,9 +1035,8 @@ impl Store {
     /// The checks a placement ended (`check.superseded`).
     pub fn superseded_checks(&self, ticket: TicketId) -> Result<Vec<JobId>, StoreError> {
         Ok(self
-            .events(ticket)?
+            .events_named(ticket, &["check.superseded"])?
             .iter()
-            .filter(|row| row.name == "check.superseded")
             .filter_map(|row| row.payload["job"].as_i64().map(JobId))
             .collect())
     }

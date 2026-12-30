@@ -55,8 +55,16 @@ impl Store {
         reason: &str,
         labels: &Labels,
     ) -> Result<StopBasis, StoreError> {
-        let events = self.events(row.ticket)?;
-        let before: Vec<&EventRow> = events.iter().filter(|e| e.seq < row.seq).collect();
+        // The newest of each is all that `stopping_handoff` and `reason_cause`
+        // look at.
+        let names = [
+            super::handoffs::JOB_ENDED,
+            "job.started",
+            "job.model_picked",
+            "job.stopped",
+        ];
+        let events = self.newest_named(row.ticket, &names, row.seq)?;
+        let before: Vec<&EventRow> = events.iter().collect();
         let job = self.stopping_handoff(&before)?;
         let branch = self.ticket(row.ticket)?.branch;
         let built = reason_cause(reason, row, &before, branch.as_deref(), labels);

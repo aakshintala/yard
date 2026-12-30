@@ -323,10 +323,20 @@ pub(super) fn activation_command(
             let rows = store.activations(role.as_deref(), since)?;
             let text = rows
                 .iter()
-                .map(activation_line)
-                .collect::<Vec<_>>()
+                .map(|row| {
+                    Ok(format!(
+                        "{}; {}",
+                        activation_line(row),
+                        store.activation_machine_words(row)?
+                    ))
+                })
+                .collect::<Result<Vec<_>, StoreError>>()?
                 .join("\n");
-            return Output::new(rows, text);
+            let values = rows
+                .iter()
+                .map(|row| store.activation_read(row))
+                .collect::<Result<Vec<_>, _>>()?;
+            return Output::new(values, text);
         }
         ActivationCommand::Cost {
             role,
@@ -416,7 +426,11 @@ pub(super) fn activation_command(
         }
         ActivationCommand::Show { id } => {
             let row = store.activation(*id)?;
-            let mut text = activation_line(&row);
+            let mut text = format!(
+                "{}; {}",
+                activation_line(&row),
+                store.activation_machine_words(&row)?
+            );
             if let Some(declared) = &row.declared {
                 text.push_str(&format!("\n{}", declared_line(declared)));
             }
@@ -427,7 +441,7 @@ pub(super) fn activation_command(
                 ));
             }
             text.push_str(&format!("\nlog: {}", row.log.as_deref().unwrap_or("-")));
-            return Output::new(row, text);
+            return Output::new(store.activation_read(&row)?, text);
         }
         ActivationCommand::HandUp {
             why,
@@ -518,9 +532,12 @@ pub(super) fn activation_command(
         ActivationCommand::Start { role, subject, by } => {
             let subject = crate::store::Subject::parse(subject)?;
             let row = store.start_activation(role, subject, named(by)?)?;
-            let host = store.activation_placement(row.id)?.host;
-            let text = format!("{}, on {}", activation_line(&row), shown_host(&host));
-            return Output::new(row, text);
+            let text = format!(
+                "{}; {}",
+                activation_line(&row),
+                store.activation_machine_words(&row)?
+            );
+            return Output::new(store.activation_read(&row)?, text);
         }
         ActivationCommand::Stop { id } => {
             let row = store.stop_activation(*id)?;
@@ -534,7 +551,7 @@ pub(super) fn activation_command(
                 crate::store::ActivationState::Ended => format!("A-{id} stopped, on {host}"),
                 _ => format!("A-{id}: stop pending on {host}, until yardd confirms its job ended"),
             };
-            return Output::new(row, text);
+            return Output::new(store.activation_read(&row)?, text);
         }
     };
     if !config.role_names().contains(&role.as_str()) {

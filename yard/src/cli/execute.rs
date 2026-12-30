@@ -5,6 +5,25 @@ use crate::ports::github::redact::RedactorConfig;
 
 use super::*;
 
+fn job_list(store: &Store, limit: u32) -> Result<Output, CliError> {
+    let rows = store.machine_jobs(limit)?;
+    let text = rows
+        .iter()
+        .map(|row| {
+            format!(
+                "job {} ({}): selected {}; actual {}; {}",
+                row["job"],
+                row["kind"].as_str().unwrap_or("unknown"),
+                row["selected_host"].as_str().unwrap_or("unknown"),
+                row["actual_host"].as_str().unwrap_or("unknown"),
+                row["status"].as_str().unwrap_or("unknown")
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    Output::new(rows, text)
+}
+
 /// Run a command and return what it prints. `stdin` is read only for a body
 /// given as `-`.
 pub(crate) fn execute(
@@ -304,6 +323,9 @@ pub(crate) fn execute_store_on(
 ) -> Result<Output, CliError> {
     match command {
         Command::Guide { topic } => guide::show(topic.as_deref()),
+        Command::Job {
+            command: JobCommand::List { limit },
+        } => job_list(store, *limit),
         Command::Page { command } => {
             page_check(stdin, store, matches!(command, PageCommand::Fill { .. }))
         }
@@ -367,6 +389,12 @@ pub(crate) fn execute_store_on(
         Command::Build(BuildCommand::Slot { .. }) => Err(CliError::NeedsService("slot")),
         Command::Build(BuildCommand::Cache { .. }) => Err(CliError::NeedsService("cache clear")),
         Command::Backup { .. } => Err(CliError::NeedsService("backup now")),
+        Command::State {
+            command: StateCommand::Check,
+        } => state_check(store),
+        Command::State {
+            command: StateCommand::Rebuild { .. },
+        } => Err(CliError::NeedsService("state rebuild")),
         Command::Tools { .. } => Err(CliError::NeedsService("tools deploy")),
         Command::Deploy { .. } => Err(CliError::NeedsService("deploy")),
         Command::Host {
@@ -950,4 +978,29 @@ fn approve(
     store.resolve_second_review_of(ticket, &head.0, &format!("{by} approved {head}"))?;
     let text = rows.iter().map(event_line).collect::<Vec<_>>().join("\n");
     Output::new(rows, text)
+}
+
+/// `yard state check`: exit 1 when a ticket differs.
+fn state_check(store: &Store) -> Result<Output, CliError> {
+    let check = store.check_states(None, &|| false)?;
+    let differs: Vec<_> = check
+        .differs
+        .iter()
+        .map(|differs| json!({ "ticket": differs.ticket, "why": differs.why }))
+        .collect();
+    let mut text = format!(
+        "{} open tickets checked, {} differ",
+        check.checked,
+        differs.len()
+    );
+    for differs in &check.differs {
+        text.push_str(&format!("\n{}: {}", differs.ticket, differs.why));
+    }
+    let code = u8::from(!differs.is_empty());
+    let mut output = Output::new(
+        json!({ "checked": check.checked, "differs": differs }),
+        text,
+    )?;
+    output.code = code;
+    Ok(output)
 }
