@@ -16,6 +16,7 @@ use tools::Tools;
 
 use super::*;
 
+mod clones;
 mod edit;
 mod lifecycle;
 pub(super) mod relay;
@@ -97,6 +98,8 @@ impl Worker {
                 }
             }
             Message::Update { id, order } => self.update_call(id, &order),
+            Message::CloneRepo { id, repo, .. } => self.clone_order(link, id, repo),
+            call @ Message::RemoveClone { .. } => self.clones_changed(link, call),
             Message::JobGit {
                 id,
                 job,

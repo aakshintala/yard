@@ -44,6 +44,7 @@ use crate::ports::job_runner::supervise::{self, STOPPED, lease_past};
 use crate::ports::job_runner::{JobHandle, JobKind, JobRunner};
 
 mod cargo;
+mod clones;
 mod edit;
 mod git;
 mod lifecycle;
@@ -468,6 +469,12 @@ impl Runner {
                 sha,
                 github_token,
             } => (id, self.tools_tree(&repo, &sha, github_token)),
+            Message::CloneRepo {
+                id,
+                repo,
+                github_token,
+            } => (id, self.clone_repo(&repo, github_token)),
+            Message::RemoveClone { id, repo } => (id, self.remove_clone(&repo)),
             Message::Fail { id, key, note } => (id, self.fail(&key, &note)),
             Message::Retool { id, key, to } => {
                 (id, self.retool_if(&key, to.as_deref(), || peer.open()))

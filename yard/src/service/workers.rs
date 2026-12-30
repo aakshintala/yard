@@ -31,6 +31,7 @@ use crate::update_helper::UpdateOrder;
 use crate::worker::protocol::{GitCall, JobDirState, JobEntry, Message, UNKNOWN_BUILD};
 use crate::worker::{key_kind, key_ticket};
 
+pub(crate) mod clones;
 mod register;
 mod tokens;
 

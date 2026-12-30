@@ -580,6 +580,19 @@ pub enum Message {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         github_token: Option<crate::ports::job_runner::LaneToken>,
     },
+    /// Clone `repo` under the runner's `clones` root; a clone already there
+    /// with that origin is done. `yardd` sends it with no token. The worker
+    /// gets a read-only one for `repo` and adds it for its runner, as for
+    /// `tools_tree`. The reply's value is null.
+    CloneRepo {
+        id: u64,
+        repo: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        github_token: Option<crate::ports::job_runner::LaneToken>,
+    },
+    /// Remove the runner's clone of `repo`, refused while the repo has a
+    /// worktree there. None there is done. The reply's value is null.
+    RemoveClone { id: u64, repo: String },
     /// Worker to its runner: end the job under `key` as failed, with `note`
     /// in its log. The worker sends it for a job whose tools version is gone
     /// and cannot be installed again, so the ticket parks `job_failed` with
@@ -693,6 +706,8 @@ impl Message {
             | Message::Tool { id, .. }
             | Message::Build { id }
             | Message::ToolsTree { id, .. }
+            | Message::CloneRepo { id, .. }
+            | Message::RemoveClone { id, .. }
             | Message::Fail { id, .. }
             | Message::Retool { id, .. }
             | Message::Events { id, .. }
@@ -736,6 +751,8 @@ impl Message {
             | Message::Tool { id, .. }
             | Message::Build { id }
             | Message::ToolsTree { id, .. }
+            | Message::CloneRepo { id, .. }
+            | Message::RemoveClone { id, .. }
             | Message::Fail { id, .. }
             | Message::Retool { id, .. }
             | Message::Events { id, .. }
