@@ -164,6 +164,40 @@ fn the_hourly_backup_pushes_one_copy_a_day() {
     let _ = std::fs::remove_dir_all(&away);
 }
 
+/// t-3009: a `backup_push_hourly` destination takes every hourly copy in
+/// `hourly/`; a failed one is retried the next hour and `daily/` keeps its rule.
+#[test]
+fn an_hourly_destination_takes_every_copy_and_one_a_day() {
+    let away = private_dir("backup-push-hourly-away");
+    let to = away.to_string_lossy().into_owned();
+    let mut world = World::with("backup-push-hourly", |text| {
+        text.replacen(
+            "backup_keep = 6",
+            &format!("backup_keep = 6\nbackup_push = [\"{to}\"]\nbackup_push_hourly = [\"{to}\"]"),
+            1,
+        )
+    });
+    // A file where `hourly/` goes: only the hourly push fails.
+    std::fs::write(away.join("hourly"), "").unwrap();
+    world.tick();
+    assert_eq!(listed(&away.join("daily")), ["yard-1000000.db.zst"]);
+    std::fs::remove_file(away.join("hourly")).unwrap();
+    for _ in 0..3 {
+        world.clock.advance(Duration::from_secs(3_600));
+        world.tick();
+    }
+    assert_eq!(
+        listed(&away.join("hourly")),
+        [
+            "yard-11800000.db.zst",
+            "yard-4600000.db.zst",
+            "yard-8200000.db.zst"
+        ]
+    );
+    assert_eq!(listed(&away.join("daily")), ["yard-1000000.db.zst"]);
+    let _ = std::fs::remove_dir_all(&away);
+}
+
 /// A destination that fails is pushed to again at the next hourly backup.
 #[test]
 fn a_failed_push_is_tried_again_at_the_next_hourly_backup() {

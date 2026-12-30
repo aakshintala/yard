@@ -58,6 +58,7 @@ fn ok(destination: &str, at: i64) -> BackupPushed {
         ok: true,
         error: None,
         at: Timestamp(at),
+        hourly: false,
     }
 }
 
@@ -85,6 +86,7 @@ fn a_pushed_copy_unpacks_to_the_store_and_leaves_no_partial() {
     push(
         &store,
         &destinations,
+        &[],
         &written,
         &local.join("files"),
         Timestamp(THURSDAY),
@@ -130,6 +132,7 @@ fn a_partial_left_by_a_stopped_push_is_renamed_over_and_cleared() {
     push(
         &store,
         &[path(&to)],
+        &[],
         &written,
         &local.join("files"),
         Timestamp(THURSDAY),
@@ -153,6 +156,7 @@ fn a_sunday_push_also_writes_the_weekly_copy() {
     push(
         &store,
         &[path(&to)],
+        &[],
         &written,
         &local.join("files"),
         Timestamp(SUNDAY),
@@ -192,6 +196,7 @@ fn daily_and_weekly_are_pruned_across_endings_but_files_never() {
     push(
         &store,
         &[path(&to)],
+        &[],
         &written,
         &local.join("files"),
         Timestamp(SUNDAY),
@@ -227,6 +232,7 @@ fn failed_file_copy_does_not_publish_the_new_database() {
     push(
         &store,
         &destinations,
+        &[],
         &first,
         &local.join("files"),
         Timestamp(SUNDAY),
@@ -240,6 +246,7 @@ fn failed_file_copy_does_not_publish_the_new_database() {
     push(
         &store,
         &destinations,
+        &[],
         &second,
         &local.join("files"),
         Timestamp(next),
@@ -273,6 +280,7 @@ fn successful_copy_missing_attachment_does_not_publish_database() {
     push(
         &store,
         &destinations,
+        &[],
         &written,
         &local.join("files"),
         Timestamp(THURSDAY),
@@ -304,6 +312,7 @@ fn directory_at_attachment_name_fails_without_publishing_database() {
     push(
         &store,
         &destinations,
+        &[],
         &written,
         &local.join("files"),
         Timestamp(THURSDAY),
@@ -336,6 +345,7 @@ fn only_post_files_the_destination_lacks_are_copied() {
     push(
         &store,
         &[path(&to)],
+        &[],
         &written,
         &local.join("files"),
         Timestamp(THURSDAY),
@@ -370,6 +380,7 @@ fn a_failed_destination_is_retried_and_one_that_worked_is_not() {
     push(
         &store,
         &destinations,
+        &[],
         &written,
         &local.join("files"),
         first,
@@ -393,6 +404,7 @@ fn a_failed_destination_is_retried_and_one_that_worked_is_not() {
     push(
         &store,
         std::slice::from_ref(&bad),
+        &[],
         &written,
         &local.join("files"),
         next,
@@ -420,7 +432,7 @@ fn a_failed_push_is_trouble_from_the_failure_until_a_push_there_works() {
     let at = |hours: i64| THURSDAY + hours * HOUR_MS;
     let mut pushes = vec![ok("a", at(0)), ok("b", at(0))];
     assert_eq!(
-        trouble(&pushes, &destinations, Timestamp(at(1))),
+        trouble(&pushes, &destinations, &[], Timestamp(at(1))),
         Trouble::default()
     );
 
@@ -430,14 +442,20 @@ fn a_failed_push_is_trouble_from_the_failure_until_a_push_there_works() {
         stale: None,
     };
     // At once, not after a wait.
-    assert_eq!(trouble(&pushes, &destinations, Timestamp(at(24))), failing);
+    assert_eq!(
+        trouble(&pushes, &destinations, &[], Timestamp(at(24))),
+        failing
+    );
     pushes.push(failed("b", at(25)));
     // Since the first failure, not the last.
-    assert_eq!(trouble(&pushes, &destinations, Timestamp(at(25))), failing);
+    assert_eq!(
+        trouble(&pushes, &destinations, &[], Timestamp(at(25))),
+        failing
+    );
 
     pushes.push(ok("b", at(26)));
     assert_eq!(
-        trouble(&pushes, &destinations, Timestamp(at(26))),
+        trouble(&pushes, &destinations, &[], Timestamp(at(26))),
         Trouble::default()
     );
     assert_eq!(
@@ -454,16 +472,16 @@ fn no_push_that_worked_anywhere_in_25_hours_is_trouble() {
     let destinations = ["a".to_string()];
     let pushes = [ok("a", THURSDAY)];
     let before = Timestamp(THURSDAY + STALE_MS - 1);
-    assert_eq!(trouble(&pushes, &destinations, before).stale, None);
+    assert_eq!(trouble(&pushes, &destinations, &[], before).stale, None);
     let after = Timestamp(THURSDAY + STALE_MS);
     assert_eq!(
-        trouble(&pushes, &destinations, after).stale,
+        trouble(&pushes, &destinations, &[], after).stale,
         Some(Timestamp(THURSDAY))
     );
 
     // None ever worked: since the first push.
     let pushes = [failed("a", THURSDAY), failed("a", THURSDAY + HOUR_MS)];
-    let found = trouble(&pushes, &destinations, after);
+    let found = trouble(&pushes, &destinations, &[], after);
     assert_eq!(found.stale, Some(Timestamp(THURSDAY)));
     assert_eq!(found.failing, Some((1, Timestamp(THURSDAY))));
     assert_eq!(
@@ -480,7 +498,7 @@ fn no_destination_shows_no_nightly_and_no_trouble() {
     assert_eq!(nightly(&[ok("a", 1)], &[]), Nightly::default());
     assert_eq!(nightly(&[], &["a".to_string()]), Nightly::default());
     assert_eq!(
-        trouble(&[], &["a".to_string()], Timestamp(10 * DAY)),
+        trouble(&[], &["a".to_string()], &[], Timestamp(10 * DAY)),
         Trouble::default()
     );
 }
@@ -552,4 +570,47 @@ fn destinations_read_by_their_form() {
         Destination::Local("/srv/backups".into())
     );
     assert_eq!(quote("it's"), r"'it'\''s'");
+}
+
+#[test]
+fn pruning_hourly_leaves_daily_and_weekly_alone() {
+    let dir = TempDir::new("backup-push", "hourly-prune");
+    let (local, to) = (dir.join("local"), dir.join("away"));
+    std::fs::create_dir_all(&local).unwrap();
+    let (store, _) = crate::store::testing::store();
+    let destinations = [path(&to)];
+    let mut sent = Vec::new();
+    for hour in 0..8 {
+        let at = SUNDAY + hour * HOUR_MS;
+        let written = copy(&local, at, b"copy");
+        // The first copy is the day's and the Sunday's.
+        let daily: &[String] = if hour == 0 { &destinations } else { &[] };
+        push(
+            &store,
+            daily,
+            &destinations,
+            &written,
+            &local.join("files"),
+            Timestamp(at),
+            LIMITS,
+        );
+        sent.push(format!("yard-{at}.db.zst"));
+    }
+    assert_eq!(names(&to.join("hourly")), sent[2..]);
+    assert_eq!(names(&to.join("daily")), sent[..1]);
+    assert_eq!(names(&to.join("weekly")), sent[..1]);
+}
+
+#[test]
+fn an_hourly_push_that_fails_is_trouble_the_daily_one_cannot_clear() {
+    let destinations = ["a".to_string()];
+    let lost = BackupPushed {
+        hourly: true,
+        ..failed("a", 1)
+    };
+    let pushes = [lost, ok("a", 2)];
+    let found = |hourly: &[String]| trouble(&pushes, &destinations, hourly, Timestamp(3)).failing;
+    assert_eq!(found(&destinations), Some((1, Timestamp(1))));
+    // Taken off the hourly list, its old failure is no longer trouble.
+    assert_eq!(found(&[]), None);
 }

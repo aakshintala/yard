@@ -6,8 +6,10 @@
 //! its own thread. Each destination gets the post files `files/` lacks
 //! first, then the copy in `daily/` (and on a Sunday, UTC, in `weekly/`), so
 //! the newest copy never names a file not there. Then its `daily/` and
-//! `weekly/` are pruned. Each records one `backup_pushed` event, which
-//! [`nightly`] and [`trouble`] read for `GET /api/system`.
+//! `weekly/` are pruned. A destination also in `backup_push_hourly` takes
+//! every hourly copy in `hourly/`. The daily and hourly copies each record a
+//! `backup_pushed` event, which [`nightly`] and [`trouble`] read for
+//! `GET /api/system`.
 //!
 //! Holds: The off-host push of a copy to each `backup_push` destination with
 //! `rsync` or `rclone`, which destinations are due, and the nightly row and
@@ -28,6 +30,8 @@ const HOUR_MS: i64 = 60 * 60 * 1000;
 pub(crate) const EVERY_MS: i64 = 24 * HOUR_MS;
 /// No push that worked anywhere for this long is trouble.
 pub(crate) const STALE_MS: i64 = 25 * HOUR_MS;
+/// How many copies each destination's `hourly/` keeps.
+const HOURLY_KEEP: usize = 6;
 
 /// What one push keeps and how long it may take: `[service]
 /// backup_push_days`, `backup_push_weeks` and `backup_push_secs`.
@@ -78,7 +82,12 @@ impl Destination {
 /// push or whose last push failed, and one whose last push worked 24 hours
 /// ago or more. A destination that stays down never holds back another.
 pub(crate) fn due(pushes: &[BackupPushed], destinations: &[String], now: Timestamp) -> Vec<String> {
-    let last = |destination: &String| pushes.iter().rev().find(|p| p.destination == *destination);
+    let last = |destination: &String| {
+        pushes
+            .iter()
+            .rev()
+            .find(|p| !p.hourly && p.destination == *destination)
+    };
     destinations
         .iter()
         .filter(|destination| match last(destination) {
@@ -94,14 +103,17 @@ pub(crate) fn sunday(at: Timestamp) -> bool {
     (at.0.div_euclid(24 * HOUR_MS) + 4).rem_euclid(7) == 0
 }
 
-/// Push `copy` (a `yard-<ms>.db.zst`) and the post files in `files` to each
-/// of `destinations`, recording one `backup_pushed` per destination, `at`
-/// as its time, and return those rows. A destination that errs or runs past
-/// `limits.each` counts as failed and does not stop the others; so does one
-/// whose push cannot be recorded, since it will not count for the day.
+/// Push `copy` (a `yard-<ms>.db.zst`) and the post files in `files`: to
+/// `daily/` of each of `daily` and to `hourly/` of each of `hourly`,
+/// recording one `backup_pushed` for each, `at` as its time, and return
+/// those rows. The `hourly` destinations go first, so no other holds them
+/// back. A destination that errs or runs past `limits.each` counts as failed
+/// and does not stop the others; so does one whose push cannot be recorded,
+/// since it will not count.
 pub(crate) fn push(
     store: &Store,
-    destinations: &[String],
+    daily: &[String],
+    hourly: &[String],
     copy: &Path,
     files: &Path,
     at: Timestamp,
@@ -109,32 +121,46 @@ pub(crate) fn push(
 ) -> Vec<BackupPushed> {
     let mut rows = Vec::new();
     let file = file_name(copy);
-    for destination in destinations {
-        let deadline = Instant::now() + limits.each;
+    let others = daily.iter().filter(|d| !hourly.contains(d));
+    for destination in hourly.iter().chain(others) {
         let to = Remote {
             destination: Destination::parse(destination),
-            deadline,
+            deadline: Instant::now() + limits.each,
             seconds: limits.each.as_secs(),
         };
-        let pushed = to.push(copy, &file, files, at, limits);
-        rows.push(recorded(store, destination, &file, at, pushed));
+        let sent = to.send_files(files);
+        // Each is recorded on its own: one failing leaves the other be.
+        if hourly.contains(destination) {
+            let pushed = sent.clone().and_then(|()| to.push_hourly(copy, &file));
+            rows.push(recorded(store, destination, &file, true, at, pushed));
+        }
+        if daily.contains(destination) {
+            let pushed = sent.and_then(|()| to.push_daily(copy, &file, at, limits));
+            rows.push(recorded(store, destination, &file, false, at, pushed));
+        }
     }
     rows
 }
 
-/// Record a failed push of `copy` to each of `destinations`, none of which
-/// was sent anything, for the reason `why`; the rows, as [`push`] returns them.
+/// Record a failed push of `copy` to each of `daily` and `hourly`, none of
+/// which was sent anything, for the reason `why`; the rows, as [`push`]
+/// returns them.
 pub(crate) fn not_sent(
     store: &Store,
-    destinations: &[String],
+    daily: &[String],
+    hourly: &[String],
     copy: &Path,
     at: Timestamp,
     why: &str,
 ) -> Vec<BackupPushed> {
     let file = file_name(copy);
-    destinations
-        .iter()
-        .map(|destination| recorded(store, destination, &file, at, Err(why.to_string())))
+    let hourly = hourly.iter().map(|destination| (destination, true));
+    hourly
+        .chain(daily.iter().map(|destination| (destination, false)))
+        .map(|(destination, hourly)| {
+            let why = Err(why.to_string());
+            recorded(store, destination, &file, hourly, at, why)
+        })
         .collect()
 }
 
@@ -150,6 +176,7 @@ fn recorded(
     store: &Store,
     destination: &str,
     file: &str,
+    hourly: bool,
     at: Timestamp,
     pushed: Result<(), String>,
 ) -> BackupPushed {
@@ -162,6 +189,7 @@ fn recorded(
         ok: pushed.is_ok(),
         error: pushed.err(),
         at,
+        hourly,
     };
     if let Err(error) = store.record_backup_pushed(&row) {
         eprintln!("yardd: recording the backup push to {destination}: {error}");
@@ -182,20 +210,24 @@ struct Remote {
 }
 
 impl Remote {
-    fn push(
+    /// The files first, so a database never names a file not yet there.
+    fn send_files(&self, files: &Path) -> Result<(), String> {
+        self.mkdir("files")?;
+        if files.is_dir() {
+            self.add_files(files)?;
+        }
+        Ok(())
+    }
+
+    fn push_daily(
         &self,
         copy: &Path,
         file: &str,
-        files: &Path,
         at: Timestamp,
         limits: Limits,
     ) -> Result<(), String> {
-        for sub in ["daily", "weekly", "files"] {
+        for sub in ["daily", "weekly"] {
             self.mkdir(sub)?;
-        }
-        // The files first, so a database never names a file not yet there.
-        if files.is_dir() {
-            self.add_files(files)?;
         }
         self.put(copy, "daily", file)?;
         if sunday(at) {
@@ -203,6 +235,12 @@ impl Remote {
         }
         self.prune("daily", file, limits.days)?;
         self.prune("weekly", file, limits.weeks)
+    }
+
+    fn push_hourly(&self, copy: &Path, file: &str) -> Result<(), String> {
+        self.mkdir("hourly")?;
+        self.put(copy, "hourly", file)?;
+        self.prune("hourly", file, HOURLY_KEEP)
     }
 
     /// `sub` under the destination, as its tools name it.
@@ -560,6 +598,7 @@ pub(crate) struct Nightly {
 }
 
 pub(crate) fn nightly(pushes: &[BackupPushed], destinations: &[String]) -> Nightly {
+    let pushes: Vec<&BackupPushed> = pushes.iter().filter(|p| !p.hourly).collect();
     if destinations.is_empty() || pushes.is_empty() {
         return Nightly::default();
     }
@@ -596,33 +635,40 @@ pub(crate) struct Trouble {
     pub(crate) stale: Option<Timestamp>,
 }
 
-pub(crate) fn trouble(pushes: &[BackupPushed], destinations: &[String], now: Timestamp) -> Trouble {
+pub(crate) fn trouble(
+    pushes: &[BackupPushed],
+    destinations: &[String],
+    hourly: &[String],
+    now: Timestamp,
+) -> Trouble {
     let mut failing = 0;
     let mut since: Option<Timestamp> = None;
     for destination in destinations {
-        let own: Vec<&BackupPushed> = pushes
-            .iter()
-            .filter(|p| p.destination == *destination)
-            .collect();
-        if own.last().is_none_or(|p| p.ok) {
-            continue;
+        // The daily and the hourly pushes each fail and recover on their own.
+        let first = [false, true]
+            .into_iter()
+            .filter(|of_hourly| !of_hourly || hourly.contains(destination))
+            .filter_map(|of_hourly| {
+                pushes
+                    .iter()
+                    .rev()
+                    .filter(|p| p.destination == *destination && p.hourly == of_hourly)
+                    .take_while(|p| !p.ok)
+                    .last()
+                    .map(|p| p.at)
+            })
+            .min();
+        if let Some(first) = first {
+            failing += 1;
+            since = Some(since.map_or(first, |s| s.min(first)));
         }
-        failing += 1;
-        let first = own
-            .iter()
-            .rev()
-            .take_while(|p| !p.ok)
-            .last()
-            .map(|p| p.at)
-            .unwrap_or(Timestamp(now.0));
-        since = Some(since.map_or(first, |s| s.min(first)));
     }
-    let stale = pushes
-        .iter()
+    let daily = || pushes.iter().filter(|p| !p.hourly);
+    let stale = daily()
         .filter(|p| p.ok)
         .map(|p| p.at)
         .max()
-        .or_else(|| pushes.first().map(|p| p.at))
+        .or_else(|| daily().next().map(|p| p.at))
         .filter(|at| now.0 - at.0 >= STALE_MS);
     Trouble {
         failing: since.map(|since| (failing, since)),
