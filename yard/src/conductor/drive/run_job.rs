@@ -880,7 +880,7 @@ impl Conductor<'_> {
     }
 
     /// Whether the failed `job` hit its provider's limit: its output matches
-    /// one of `[quota] limit_patterns` or its provider's. When it did, the
+    /// a configured pattern or the observed Cursor out-of-usage message. When it did, the
     /// provider is marked `depleted` until the reset the message gives, or
     /// `[quota] backoff_minutes` from now when it gives none or one already
     /// past (`docs/design/models.md`, section 2). A job that ran on no
@@ -904,6 +904,7 @@ impl Conductor<'_> {
         // written is no output; one that cannot be read is an error, not a
         // job that hit no limit.
         let mut reset = None;
+        let mut cursor_limit = false;
         for path in std::iter::once(&result.log).chain(&result.errors) {
             let bytes = match std::fs::read(path) {
                 Ok(bytes) => bytes,
@@ -913,12 +914,14 @@ impl Conductor<'_> {
                     return Err(ConductorError::JobOutput { path, source }.into());
                 }
             };
-            reset = quota.limit(&provider, &String::from_utf8_lossy(&bytes));
+            let output = String::from_utf8_lossy(&bytes);
+            reset = quota.limit(&provider, &output);
             if reset.is_some() {
                 break;
             }
+            cursor_limit |= output.contains("Increase limits for faster responses: You're out of usage. Switch to Auto, or increase your limit to continue.");
         }
-        let Some(reset) = reset else {
+        let Some(reset) = reset.or(cursor_limit.then_some(None)) else {
             return Ok(false);
         };
         let now = self.store.now();
