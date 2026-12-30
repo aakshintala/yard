@@ -2,7 +2,7 @@
 
 Status: proposal, 2026-12-02. Makes spec 4.9 real.
 
-Not planned since 2026-12-25: yard is built only for its owner. What is not built here is kept for reference; what is built stays true. The unbuilt plan for updating from public releases (section 9a) is not planned.
+Planned again since 2026-12-30: updating from public releases (section 9a) is for anyone to use, on Ubuntu first. What is built stays true.
 
 ## The problem
 

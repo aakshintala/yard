@@ -2,7 +2,7 @@
 
 Status: proposal, 2026-12-05. Changes spec 4.4 ("started through the `delegate` binary"), roles.md sections 3, 7 and 10, and worker.md section 9, as listed in "Where this shows elsewhere". Items marked UNVERIFIED are claims nobody has checked.
 
-Not planned since 2026-12-25: yard is built only for its owner. What is not built here is kept for reference; what is built stays true. Further unbuilt plans for Codex, Pi and Muse are not planned.
+The unbuilt plans for Codex, Pi and Muse come later and are not being built yet. What is built stays true.
 
 ## The problem
 
