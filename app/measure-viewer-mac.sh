@@ -15,7 +15,9 @@ sw_vers
 printf 'Commit: '; git rev-parse HEAD
 printf '\n'
 ulimit -n 61440
-build=(sh -c 'cargo build --locked --release --features page-viewer --bin yard-app && target=$(cargo metadata --locked --no-deps --format-version 1 | python3 -c '\''import json,sys; print(json.load(sys.stdin)["target_directory"])'\'') && mkdir -p target/page-viewer-measure && cp "$target/release/yard-app" target/page-viewer-measure/yard-app')
+# An absolute destination survives slot_copy: ignored output is not copied back.
+viewer_dir="$(pwd)/target/page-viewer-measure"
+build=(sh -c 'cargo build --locked --release --features page-viewer --bin yard-app && target=$(cargo metadata --locked --no-deps --format-version 1 | python3 -c '\''import json,sys; print(json.load(sys.stdin)["target_directory"])'\'') && mkdir -p "$1" && cp "$target/release/yard-app" "$1/yard-app"' sh "$viewer_dir")
 # The chief has no job token and builds directly. Lane jobs must hold a build slot.
 if [ -n "${YARD_JOB:-}" ]; then
     build=(/usr/local/bin/yard slot run -- "${build[@]}")
@@ -25,4 +27,4 @@ if ! "${build[@]}"; then
     exit 1
 fi
 # Prevent Python bytecode cache writes outside the requested report and build output.
-PYTHONDONTWRITEBYTECODE=1 python3 measure_viewer_mac.py "$(pwd)/target/page-viewer-measure/yard-app"
+PYTHONDONTWRITEBYTECODE=1 python3 measure_viewer_mac.py "$viewer_dir/yard-app"

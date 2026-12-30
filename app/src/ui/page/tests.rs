@@ -167,6 +167,12 @@ fn every_part_draws_at_both_sizes_and_themes_with_errors_in_their_places() {
     assert!(!pages.is_empty(), "no good page fixtures found");
     let mut pages = pages;
     pages.push(FILLED.into());
+    // Phone-only bundled fixtures must meet the same width/theme contract.
+    for entry in
+        std::fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/fixtures/pages")).unwrap()
+    {
+        pages.push(std::fs::read_to_string(entry.unwrap().path()).unwrap());
+    }
     for size in [PHONE, MAC] {
         for dark in [false, true] {
             for page in &pages {

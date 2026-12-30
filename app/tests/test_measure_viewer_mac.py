@@ -85,6 +85,67 @@ class ViewerMeasurements(unittest.TestCase):
                 process.terminate.assert_called_once()
             self.assertEqual(process.communicate.call_count, 2)
 
+    def test_successful_build_measures_fresh_binary_with_and_without_slot_copy(self):
+        for job in (False, True):
+            with self.subTest(yard_job=job), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                work = root / "worktree"
+                work.mkdir()
+                tools = root / "bin"
+                tools.mkdir()
+                slot = root / "slot" / "app"
+                slot.mkdir(parents=True)
+                target = root / "build-output"
+                (target / "release").mkdir(parents=True)
+                (target / "release/yard-app").write_text("fresh-release")
+                destination = work / "target/page-viewer-measure/yard-app"
+                destination.parent.mkdir(parents=True)
+                destination.write_text("stale-release")
+                # Substitute only the installed yard executable, not the command under test.
+                script = work / "measure-viewer-mac.sh"
+                script.write_text((APP / script.name).read_text().replace(
+                    "/usr/local/bin/yard", str(tools / "yard")))
+                (work / "measure_viewer_mac.py").write_text(
+                    "import pathlib, sys\n"
+                    "print('measured-path:', sys.argv[1])\n"
+                    "print('measured-build:', pathlib.Path(sys.argv[1]).read_text())\n")
+                commands = {
+                    "cargo": """case "$1" in
+build) echo "cargo-build-at:$PWD" ;;
+metadata) printf '{"target_directory":"%s"}\\n' "$FAKE_TARGET" ;;
+*) exit 8 ;;
+esac""",
+                    "yard": """[ "$1 $2 $3" = 'slot run --' ] || exit 8
+shift 3
+echo slot-invoked
+cd "$FAKE_SLOT"
+exec "$@"
+""",
+                    "sysctl": "echo test-device",
+                    "sw_vers": "echo test-os",
+                    "git": "echo test-commit",
+                }
+                for name, body in commands.items():
+                    path = tools / name
+                    path.write_text("#!/bin/sh\n" + body + "\n")
+                    path.chmod(0o755)
+                env = dict(os.environ, PATH=f"{tools}:{os.environ['PATH']}",
+                           FAKE_TARGET=str(target), FAKE_SLOT=str(slot))
+                env.pop("YARD_JOB", None)
+                if job:
+                    env["YARD_JOB"] = "test-job"
+                report = root / "report.txt"
+                result = subprocess.run(["bash", str(script), str(report)],
+                                        env=env, capture_output=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                text = report.read_text()
+                self.assertEqual("slot-invoked" in text, job)
+                self.assertIn(f"cargo-build-at:{slot if job else work}", text)
+                self.assertIn(f"measured-path: {destination}", text)
+                self.assertIn("measured-build: fresh-release", text)
+                self.assertNotIn("stale-release", text)
+                self.assertFalse((slot / "target/page-viewer-measure/yard-app").exists())
+
     def test_chief_without_yard_job_builds_directly_and_records_failure(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
