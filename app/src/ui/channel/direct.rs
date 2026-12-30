@@ -418,10 +418,12 @@ pub(super) fn markdown_text(
     nav: Option<&Nav>,
     k: &Kit,
 ) -> (El, bool) {
-    let shown = links::link(body, &links::Known::of(nav, None, repo));
-    let unfinished = cut
-        .then(|| crate::ui::link_cut::unfinished_url(body).map(str::to_owned))
-        .flatten();
+    let (body, unfinished) = if cut {
+        crate::ui::link_cut::protect_unfinished_url(body)
+    } else {
+        (body.to_owned(), None)
+    };
+    let shown = links::link(&body, &links::Known::of(nav, None, repo));
     let doc = crate::ui::code::Doc::new(format!(
         "at-{}-{}-{}-{}",
         at.thread, at.post, at.entry, at.direct
@@ -434,14 +436,7 @@ pub(super) fn markdown_text(
             .wrap_anywhere(true)
             .missing_image(MissingImage::AltText)
             .selectable(!post_actions::phone() || at.entry)
-            .link_targets(move |url| {
-                unfinished.as_ref().is_none_or(|partial| {
-                    !partial.starts_with(url)
-                        && !url
-                            .strip_prefix("http://")
-                            .is_some_and(|url| partial.starts_with(url))
-                })
-            })
+            .link_targets(move |url| unfinished.as_deref() != Some(url))
             .on_link_tx(links::press)
     });
     let drawn = crate::ui::theme::select_tree(drawn, k);

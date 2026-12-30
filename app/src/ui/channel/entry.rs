@@ -1085,6 +1085,11 @@ mod tests {
     fn a_cut_link_shows_its_words_without_a_shortened_link() {
         for (excerpt, expected) in [
             ("Read [the report](https://example.com/part", "the report"),
+            (
+                "Read [wiki](https://en.wikipedia.org/wiki/Rust_(programming_language)",
+                "wiki",
+            ),
+            ("Read [wiki](<https://example.com/part)", "wiki"),
             ("Read [the rep", "the rep"),
             ("Read https://example.com/part", "https://example.com/part"),
             ("Read https://example.com/part.", "https://example.com/part"),
@@ -1117,6 +1122,63 @@ mod tests {
                 Ok(true)
             );
             assert!(rt.take_url_requests().is_empty());
+        }
+    }
+
+    #[test]
+    fn an_earlier_address_stays_pressable_when_a_longer_address_is_cut() {
+        for (excerpt, label, expected_url, partial_label) in [
+            (
+                "See https://github.com/org/repo and https://github.com/org/repo/issues/1.",
+                "https://github.com/org/repo",
+                "https://github.com/org/repo",
+                "https://github.com/org/repo/issues/1",
+            ),
+            (
+                "See www.example.com/repo and www.example.com/repo/issues/1.",
+                "www.example.com/repo",
+                "http://www.example.com/repo",
+                "www.example.com/repo/issues/1",
+            ),
+            (
+                "See [repo](https://example.com/repo) and https://example.com/repo",
+                "repo",
+                "https://example.com/repo",
+                "https://example.com/repo",
+            ),
+        ] {
+            let fake = Arc::new(Fake::console());
+            let mut row: Value = serde_json::from_str::<Value>(crate::fixtures::topics::THREADS)
+                .unwrap()["topics"][0]
+                .clone();
+            row["id"] = 500.into();
+            row["root_text"] = excerpt.into();
+            row["root_more"] = true.into();
+            fake.serve(
+                EVAL,
+                crate::fixtures::topics::page(&json!({ "topics": [row] }).to_string(), "work=eval"),
+            );
+            let mut rt = opened(&fake, PHONE, "channel-eval");
+            assert_ne!(
+                rt.accessibility_action_by_role(
+                    "link",
+                    partial_label,
+                    rune::rune_a11y::Action::Click,
+                    None
+                ),
+                Ok(true)
+            );
+            assert_eq!(
+                rt.accessibility_action_by_role(
+                    "link",
+                    label,
+                    rune::rune_a11y::Action::Click,
+                    None
+                ),
+                Ok(true)
+            );
+            rt.frame(1.0 / 60.0);
+            assert_eq!(rt.take_url_requests(), [expected_url]);
         }
     }
 

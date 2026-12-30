@@ -75,7 +75,9 @@ pub(super) fn unfinished_label(src: &str) -> Option<String> {
         }
         let tail = &src[i + 1..];
         if let Some((label, rest)) = tail.split_once(']') {
-            if rest.starts_with('(') && !rest.contains(')') {
+            // Complete links are already excluded by `ranges`: a parenthesis within the
+            // destination does not close its outer delimiter.
+            if rest.starts_with('(') {
                 return Some(format!("{}{label}…", &src[..i]));
             }
             return None;
@@ -97,4 +99,27 @@ pub(super) fn unfinished_url(src: &str) -> Option<&str> {
         .chars()
         .any(|c| c.is_whitespace() || matches!(c, '<' | '>' | '"')))
     .then_some(url)
+}
+
+/// Mark only the trailing incomplete URL as non-pressable, even when an earlier URL is identical.
+/// A private Markdown destination lets the renderer keep the visible text while refusing its link.
+pub(super) fn protect_unfinished_url(src: &str) -> (String, Option<String>) {
+    let Some(url) = unfinished_url(src) else {
+        return (src.to_owned(), None);
+    };
+    let mut target = "yard-cut:unfinished".to_owned();
+    while src.contains(&target) {
+        target.push('x');
+    }
+    let mut label = String::new();
+    for c in url.chars() {
+        if c.is_ascii_punctuation() {
+            label.push('\\');
+        }
+        label.push(c);
+    }
+    let end = src.strip_suffix('…').map_or(src.len(), str::len);
+    let start = end - url.len();
+    let shown = format!("{}[{label}]({target}){}", &src[..start], &src[end..]);
+    (shown, Some(target))
 }
