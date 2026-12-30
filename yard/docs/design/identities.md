@@ -2,7 +2,7 @@
 
 Status: draft 3, 2026-12-02. Makes spec 4.6 ("the owner signs in with a passkey; each role and each lane gets its own token; lanes run as their own Unix user") buildable. Items marked UNVERIFIED are claims nobody has checked.
 
-Planned again since 2026-12-30: one GitHub App per install, for anyone to use on Ubuntu first. Its design is in section 5, "One App in place of two", and is not built. Browser approval for the planned Linux app is planned too ("Approving an app from the browser", below). The unbuilt plans for a Mac as yard's only home and QR sign-in come later and are not being built yet. Role accounts are still being built.
+Planned again since 2026-12-30: one GitHub App per install, for anyone to use on Ubuntu first. Its design is in section 5, "One App in place of two", and is not built. A Mac as yard's only home, browser approval and QR sign-in are planned too (sections 3 and 4). Role accounts are still being built.
 
 ## 0. The one rule
 
@@ -359,7 +359,7 @@ lost-machine fencing and the ordered implementation tickets are in that design.
 
 ### yardd's host (a Mac)
 
-Decided (owner, P-12828: a Mac with an Apple chip can be yard's home in 1.0, with no other machine; P-12836: start from the Mac install that worked), not built. This part says "a Mac home" for one Mac that is yardd's host and its own lane host. Until the tickets at its end land, the update helper, its config and its install script refuse one, and nothing here changes a Linux install.
+Decided (owner, P-12828: a Mac with an Apple chip can be yard's home in 1.0, with no other machine; P-12836: start from the Mac install that worked), planned and partly built: the accounts and sleep advice are built, but a Mac home as a whole is not. This part says "a Mac home" for one Mac that is yardd's host and its own lane host. Until the remaining tickets at its end land, the update helper, its config and its install script refuse one, and nothing here changes a Linux install.
 
 Yard's production ran on a Mac until 2026-12-22. The store, the console, the apps, the backups, and the worker and runner under launchd are kept from it. Four things are new: `yardd` has its own account, it starts by itself, no role can read its keys, and updates go through the helper.
 
@@ -595,14 +595,14 @@ Paths are under `yard/`. "Needs" names what must be merged first; numbers are ro
 
 | # | Ticket | Files | Needs |
 |---|---|---|---|
-| 1 | Make a Mac home's accounts, groups and folders | `deploy/macos/install-users.sh` | t-1728 for the runner's socket and group |
-| 2 | launchd services for `yardd`, the role runners, a role's Fiber hub and the review pair, with the keys' folder and log rules | `deploy/launchd/`, `deploy/macos/` | 1; t-1728, t-1729 |
-| 3 | A macOS `yardd` that runs as `yard` refuses a config with a role that has no account of its own, a missing `worker_token`, a `key_path`, or a tool with no file login | `src/config/load.rs`, `src/config/role.rs`, `src/service/daemon.rs`, `docs/contracts.md` | t-1729, t-1731 |
-| 4 | The update helper with a store on macOS | `deploy/yard-update.py`, `deploy/install-update-helper.sh`, their tests, `deploy/UPDATE.md` | 2; t-1730 |
-| 5 | `check-perms`, `yard doctor` and `check-home.sh` on a Mac home | `src/cli/check_perms.rs`, `src/cli/doctor.rs`, `deploy/macos/check-home.sh` | 2, 3; t-1730, t-1731, t-1732, whose script it follows |
-| 6 | Tell the person about sleep, FileVault and restarts | `src/cli/doctor.rs`, the status page in `console/` | None |
-| 7 | Install steps for a Mac home, with the app's push key moved to the keys' folder and `[console] apns_key_file` set to it | `deploy/INSTALL.md` | 1 to 5 |
-| 8 | Prove it on a clean Mac: the two UNVERIFIED tests above, 20 groups, an update, an undo and a power cut at each step; then sleep and FileVault on a real one | A script in `deploy/macos/`; the results go here | 1 to 7 |
+| 1 | **Built.** Make a Mac home's accounts, groups and folders | `deploy/macos/install-users.sh` | t-1728 for the runner's socket and group |
+| 2 | **Partly built.** Worker, runner, Fiber hub and update plists exist; `yardd`, role runners and the review pair, keys and log rules for a Mac home remain | `deploy/launchd/`, `deploy/macos/` | 1; t-1728, t-1729 |
+| 3 | **Not built.** A macOS `yardd` that runs as `yard` refuses a config with a role that has no account of its own, a missing `worker_token`, a `key_path`, or a tool with no file login | `src/config/load.rs`, `src/config/role.rs`, `src/service/daemon.rs`, `docs/contracts.md` | t-1729, t-1731 |
+| 4 | **Partly built.** The update helper works on a Mac lane host, but refuses a store on macOS | `deploy/yard-update.py`, `deploy/install-update-helper.sh`, their tests, `deploy/UPDATE.md` | 2; t-1730 |
+| 5 | **Partly built.** `yard doctor` has Mac sleep notes; Mac-home permission checks and `check-home.sh` remain | `src/cli/check_perms.rs`, `src/cli/doctor.rs`, `deploy/macos/check-home.sh` (new) | 2, 3; t-1730, t-1731, t-1732, whose script it follows |
+| 6 | **Built.** Tell the person about sleep, FileVault and restarts; the status page shows the outage | `src/cli/doctor/sleep.rs`, the status page in `console/` | None |
+| 7 | **Not built.** Install steps for a Mac home, with the app's push key moved to the keys' folder and `[console] apns_key_file` set to it | `deploy/INSTALL.md` | 1 to 5 |
+| 8 | **Not built.** Prove it on a clean Mac: the two UNVERIFIED tests above, 20 groups, an update, an undo and a power cut at each step; then sleep and FileVault on a real one | A new script in `deploy/macos/`; the results go here | 1 to 7 |
 
 t-1733 (whether a role can loosen its own Claude Code rules) is not needed first. Its answer would hold on a Mac too, where Claude Code's system-wide settings are at another path.
 
@@ -920,9 +920,9 @@ The first lands before the other two, which run side by side.
 
 | Ticket | What it does | Files |
 |---|---|---|
-| 1. The shared page | `/enrol` and `/approve` as one page; the approve and collect routes; signing in at enrolment; the alert for each new passkey. Until `/app/` is served (t-1783), a finished enrolment stays on the page and says "This device is added and signed in." | `yard/console/connect.html` and `connect.js` (in place of `enrol.html` and `enrol.js`), `yard/console/home.html`, `yard/console/check.sh`; `yard/src/service/console.rs`, `yard/src/service/console/passkey.rs`, `yard/src/service/console/tests/`; `yard/src/store/owner.rs`, a migration in `yard/src/store/migrations/`; `yard/docs/contracts.md` (Console: the pages and the `/auth/` routes) |
-| 2. The Linux app | First tries the UNVERIFIED points of the approval above. Then the listener, opening the browser, collecting the token, and the sheet's words. Keeping the session across a restart is a ticket of its own | `app/src/platform.rs`, a new file under `app/src/platform/`, `app/src/client/auth.rs`, `app/src/ui/signin.rs`; `yard/docs/design/app.md` |
-| 3. The QR code | The QR code and address in `yard owner enroll`; the route that issues a code, with its always-signed tier; the "Add a device" sheet | `yard/Cargo.toml` (a QR crate), `yard/src/service/owner.rs`, `yard/src/service/console/passkey.rs`, `writes.rs` and `settings.rs`, `yard/src/store/owner.rs`; `app/Cargo.toml`, `app/src/client/auth.rs`, `app/src/ui/settings.rs`, a new sheet beside `app/src/ui/enrol.rs`; `yard/docs/contracts.md` (Console: the write tiers) |
+| 1. The shared page | **Partly built.** `/enrol` and its passkey enrolment exist. A shared page, `/approve`, approve and collect routes, sign-in at enrolment and the new-passkey alert remain. Until `/app/` is served (t-1783), a finished enrolment stays on the page and says "This device is added and signed in." | New `yard/console/connect.html` and `connect.js` (in place of `enrol.html` and `enrol.js`), `yard/console/home.html`, `yard/console/check.sh`; `yard/src/service/console.rs`, `yard/src/service/console/passkey.rs`, `yard/src/service/console/tests/`; `yard/src/store/owner.rs`, a new migration in `yard/src/store/migrations/`; `yard/docs/contracts.md` (Console: the pages and the `/auth/` routes) |
+| 2. The Linux app | **Not built.** First tries the UNVERIFIED points of the approval above. Then the listener, opening the browser, collecting the token, and the sheet's words. Keeping the session across a restart is a ticket of its own | `app/src/platform.rs`, a new file under `app/src/platform/`, `app/src/client/auth.rs`, `app/src/ui/signin.rs`; `yard/docs/design/app.md` |
+| 3. The QR code | **Partly built.** `yard owner enroll` issues a one-time text code and the app has code enrolment. The QR code and address, route issuing a code with its always-signed tier, and "Add a device" sheet remain | `yard/Cargo.toml` (a new QR crate), `yard/src/service/owner.rs`, `yard/src/service/console/passkey.rs`, `writes.rs` and `settings.rs` in `yard/src/service/console/`, `yard/src/store/owner.rs`; `app/Cargo.toml`, `app/src/client/auth.rs`, `app/src/ui/settings.rs`, a new sheet beside `app/src/ui/enrol.rs`; `yard/docs/contracts.md` (Console: the write tiers) |
 
 Tickets 2 and 3 both touch `app/src/client/auth.rs`, each adding calls of its own. The web version's use of the cookie goes with the ticket that builds its sign-in.
 

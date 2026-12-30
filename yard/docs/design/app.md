@@ -1,6 +1,6 @@
 # The Yard app: Mac, iPhone and planned Linux desktop
 
-The Linux desktop app is planned again since 2026-12-30. The unbuilt web version comes later and is not being built yet; what is built stays true.
+The Linux desktop app and the web version are planned again since 2026-12-30. What is built stays true.
 
 `console-api.md` is the console's contract and stands. This page adds a client of it: a native app for the Mac and the iPhone, with a Linux desktop app planned, in one Rust codebase. The page in the browser takes no new work and is deleted once the app covers it, except three break-glass pages (console-api.md, The page's end).
 
@@ -340,20 +340,20 @@ So stubbed, threads opened, a typed message sent, Ctrl+V pasted, Settings drew, 
 
 Files, from a post and from the shelf, tried in Chromium: pictures and text open in the app. A PDF opens `yardd`'s viewer in a new tab, which asks for the passkey again (not pressed). A picture's Share, the app's only way to save a file, stops the whole app (Chromium and Firefox).
 
-| Gap | Cause | Size |
-|---|---|---|
-| No network calls | `ureq` needs sockets, and the app's calls block; the browser's `fetch` does not | L |
-| Times do not refresh | No threads; the refresh timers need another source | S |
-| Sign-in: "this device cannot use a passkey" | No web passkey code | M |
-| The session is lost on reload | Rune has no credential store on the web; the console's session cookie is unused by the app. Decided, not built: the web version uses that cookie, so a reload keeps the session (`identities.md` section 4, The web version's session) | M |
-| `yardd` cannot serve it | It serves only its own page's files, and its content policy blocks the inline start script and WebAssembly (needs `'wasm-unsafe-eval'` too) | M |
-| No notifications | Apple only; the server would need Web Push | L |
-| Attach fails: "native file dialogs are unsupported on web", and picture code uses files | No picker or in-memory path in the app | M |
-| A picture's Share crashes the app; no file can be saved | `ui/image/share.rs` writes under `std::env::temp_dir()`, which panics in a browser; Rune has no share sheet or download there | M |
-| CJK and emoji draw as boxes (Firefox drew one emoji) | Rune embeds Latin fonts and finds no system fonts | M |
-| Ctrl+K, the emoji button, ⌘ labels and the Ctrl shortcuts | As on Linux; the same change closes both | S |
-| The sign-in sheet stayed over a loaded app | Rune reports window focus before `on_ready`, so Home reads before the kept session is restored; the refused read opens the sheet and the restore does not close it (traced with the stubbed token) | S |
-| The address field needs a click before typing | The screen never focuses it (`ui/field.rs`, read in code, so every platform) | S |
+| Gap in the trial | Status on main | Cause | Size |
+|---|---|---|---|
+| No network calls | **Not built.** The web bundle uses showcase data and refuses real reads and writes | `ureq` needs sockets, and the app's calls block; the browser's `fetch` does not | L |
+| Times do not refresh | **Not built.** Showcase times shift at startup, not afterwards | No threads; the refresh timers need another source | S |
+| Sign-in: "this device cannot use a passkey" | **Not built.** The showcase refuses sign-in | No web passkey code | M |
+| The session is lost on reload | **Not built.** The web version has no sign-in; it is to use the console's session cookie (`identities.md` section 4, The web version's session) | Rune has no credential store on the web; the console's session cookie is unused by the app | M |
+| `yardd` cannot serve it | **Not built.** The bundle is built in CI but is not served by `yardd` | It serves only its own page's files, and its content policy blocks the inline start script and WebAssembly (needs `'wasm-unsafe-eval'` too) | M |
+| No notifications | **Not built.** Web Push is missing | Apple only; the server would need Web Push | L |
+| Attach fails: "native file dialogs are unsupported on web", and picture code uses files | **Not built.** The showcase refuses uploads | No picker or in-memory path in the app | M |
+| A picture's Share crashes the app; no file can be saved | **Not built.** Startup skips the temporary-directory sweep on web, but sharing still needs a browser download path | `app/src/ui/image/share.rs` writes under `std::env::temp_dir()`, which panics in a browser; Rune has no share sheet or download there | M |
+| CJK and emoji draw as boxes (Firefox drew one emoji) | **Not built.** The trial's font gap remains | Rune embeds Latin fonts and finds no system fonts | M |
+| Ctrl+K, the emoji button, ⌘ labels and the Ctrl shortcuts | **Not built.** The web-specific keyboard work remains | As on Linux; the same change closes both | S |
+| The sign-in sheet stayed over a loaded app | **Not built.** The showcase has no restored session; the trial's race still needs a connected web client to address it | Rune reports window focus before `on_ready`, so Home reads before the kept session is restored; the refused read opens the sheet and the restore does not close it (traced with the stubbed token) | S |
+| The address field needs a click before typing | **Not built.** The showcase opens Home rather than the address screen | The screen never focuses it (`app/src/ui/field.rs`, read in code, so every platform) | S |
 
 Also not measured or tried: input methods, time zones. The release bundle is about 22 MB, 9.0 MB under gzip. Rune's `WEB.md` says browsers without JSPI, Safari among them, need its `jspi` feature off; Firefox drew with it on. A follow-up check in Safari and on a real GPU is size S.
 
