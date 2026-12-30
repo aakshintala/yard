@@ -94,8 +94,10 @@ pub trait Git {
     /// worktree and branch: the commit is fetched from the remote and checked
     /// out under a path of its own, made clean when it exists. Nothing of the
     /// ticket's worktree, branch or wip ref is read or changed, so work an
-    /// earlier job left on this host stays as it was. `None` when the
-    /// remote does not hold `commit`. [`Git::remove_worktree`] removes it
+    /// earlier job left on this host stays as it was. A registered checkout is
+    /// reused; an unregistered path is replaced without following a symlink
+    /// at that path. `None` when the remote does not hold `commit`.
+    /// [`Git::remove_worktree`] removes it
     /// with the ticket's worktree.
     fn scratch_checkout(
         &self,

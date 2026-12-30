@@ -314,7 +314,17 @@ impl Git for LiveGit {
         if !self.run(&clone, &["cat-file", "-e", &spec])?.success {
             return Ok(None);
         }
-        if path.exists() && self.registered(&clone, path)? {
+        let metadata = match fs::symlink_metadata(path) {
+            Ok(metadata) => Some(metadata),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => {
+                return Err(failed(format!(
+                    "cannot inspect {}: {error}",
+                    path.display()
+                )));
+            }
+        };
+        if metadata.as_ref().is_some_and(|m| m.is_dir()) && self.registered(&clone, path)? {
             // Ours alone: put at the commit, whatever an earlier check left.
             self.git(
                 path,
@@ -322,6 +332,16 @@ impl Git for LiveGit {
             )?;
             self.git(path, &["clean", "--quiet", "-f", "-f", "-d"])?;
         } else {
+            if let Some(metadata) = metadata {
+                let removed = if metadata.is_dir() {
+                    fs::remove_dir_all(path)
+                } else {
+                    fs::remove_file(path)
+                };
+                removed.map_err(|error| {
+                    failed(format!("cannot remove {}: {error}", path.display()))
+                })?;
+            }
             let add: [&OsStr; 6] = [
                 "worktree".as_ref(),
                 "add".as_ref(),
