@@ -53,7 +53,8 @@
       "needs_you": 0,
       "waiting": false,
       "unread": 0,
-      "last_at": null
+      "last_at": null,
+      "hidden": false
     },
     {
       "slug": "flaky-tests",

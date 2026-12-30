@@ -84,7 +84,7 @@ The conductor writes a PR's body from the ticket (the open-PR step and every lat
 |---|---|
 | Title | The ticket's title |
 | The link line | The body's first line: `Closes #N` for a ticket with a `github_issue`, `Refs #N` for a capture ticket (move.md 4a), none for an internal one. Written by the conductor at every body write, and by nobody else |
-| `## Problem`, `## After this` | The ticket's, word for word. Where the ticket has neither heading, the body's text before `## Done when`; with one heading, that part alone |
+| `## Problem`, `## After this` | The ticket's, word for word. Where the ticket has neither heading, the body's text before `## Done when`; with one heading, that part alone. On a later write, headings in that copied headless text are not the PR's handoff sections, even if redaction, line endings or a later ticket edit changed the text |
 | `## What changed` | The newest author handoff's `changed` (pipeline.md, section 3): at most 5 lines, each one change in plain words. The newest `done` handoff from a build, fix or check repair replaces the one before; nothing is appended, so the text cannot describe an earlier round's code |
 | `## How to check` | The same handoff's `check`: at most 5 lines, each a command to run with the result to expect, or a thing to look at with what it should show. "Run the tests" is not one |
 | `## Left out` | The same handoff's `left_out`: what the ticket asked for that the change does not do. Absent when it is empty |

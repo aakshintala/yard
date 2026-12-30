@@ -1,6 +1,6 @@
 //! The facts a ticket's event record folds into.
 
-use super::super::event::Event;
+use super::super::event::{Event, MainRedSnapshot};
 use super::super::evidence::Note as EvidenceNote;
 use super::super::measure::Full;
 use super::super::step::{ParkReason, ParkReport, Step};
@@ -68,6 +68,8 @@ pub struct Facts {
     /// The last diagnosis's verdict; `None` for a record from before
     /// verdicts, which reads as a confirmed cause.
     pub(crate) verdict: Option<Diagnosis>,
+    /// A build has completed since the most recent diagnosis.
+    pub(crate) diagnosis_built: bool,
     /// An `unparked` with a ruling came after the last diagnosis: a role
     /// gave the cause, and the build goes on with it.
     pub(crate) cause_ruled: bool,
@@ -128,6 +130,7 @@ pub struct Facts {
     /// The tests and main's checks that wait is for (`check.main_red`).
     pub main_red_tests: Vec<String>,
     pub main_red_checks: Vec<String>,
+    pub(crate) main_red_snapshot: Option<MainRedSnapshot>,
     /// The commits a check was lost on in a row: one entry per loss, cleared by
     /// an `unparked`, a new head and any check result that is not a loss.
     pub(crate) lost: Vec<CommitSha>,
@@ -537,6 +540,8 @@ pub(crate) struct CiFixVerify {
     pub(crate) from: CommitSha,
     /// No other fix waits on the same verify.
     pub(crate) alone: bool,
+    /// At least one CI fix is included and must be verified before push.
+    pub(crate) has_ci_fix: bool,
     /// Each fix's job, with the failed checks it answered.
     pub(crate) fixes: Vec<(JobId, Vec<String>)>,
 }

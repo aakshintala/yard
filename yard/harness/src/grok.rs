@@ -30,7 +30,7 @@
 
 use crate::claude::{NO_RESULT, is_limit};
 use crate::process;
-use crate::{Clock, Ended, Event, Handle, Outcome, Spec, Usage};
+use crate::{Clock, Driver, Ended, Event, Handle, Outcome, Spec, Usage};
 use serde_json::Value;
 use std::io::Write;
 use std::os::unix::process::CommandExt;
@@ -335,8 +335,10 @@ pub(crate) fn attempt(
     let (Session::Fresh(id) | Session::Resume(id)) = session;
     let mut parser = Parser::new(Some(id));
     let launched = spec.resume.as_deref();
+    let mut command = Command::new(&spec.program);
+    crate::env::clean_for_job(Driver::Grok, &mut command);
     let spawned = handle.spawn(
-        Command::new(&spec.program)
+        command
             .args(argv(
                 &spec.model,
                 spec.effort.as_deref(),

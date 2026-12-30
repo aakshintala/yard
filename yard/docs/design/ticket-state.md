@@ -53,7 +53,36 @@ member to apply an unrelated event. Exact full `Facts` can be assembled for
 compatibility during migration, but is not the list-page API or the long-term
 fast path. Refactoring such collections into incremental continuation state
 must preserve full-fold equivalence; it is part of implementation, not an
-assumption that today's `fold` already accepts one event.
+assumption that today's collections are already bounded. The preparatory
+transition in t-2662 provides `EventState::advance(&Event)`; `Facts::fold` applies
+it from empty and returns the contained facts, preserving their equality.
+`EventState` retains those facts plus the park continuation. The repeat
+event/count and same-head check/count are retained facts; the last park
+reason, its step and whether it was the close's own park
+are explicit continuation fields. No event history is retained to resume.
+Existing review supersede, fix and verify records remain continuation too.
+The transition leaves the externally supplied review epoch unchanged, including
+on reopen. Decoding still rejects malformed known events before transition;
+unknown names and legacy optional fields keep their existing interpretation.
+Callers still load history, and no projection is stored in this step.
+
+The persistence preparation in t-2971 adds `ticket_state::members`: point
+insert-once, replacement, removal and counter operations, plus ordinal-keyed
+append for collections where repeated values are meaningful. Keyed members
+retain first-insertion order on replacement; removal and reinsertion append a
+new position. Ordinals are explicit continuation, survive clearing and are
+validated on restore (duplicate keys/ordinals and an ordinal at or beyond the
+next ordinal are rejected). Restoring generates no writes. The in-memory keyed
+backend emits ordered child-row edits; a replacement contains only its key and
+new value, not the collection. Materializing all members is an explicit read,
+not part of a point edit. Vector adapters use the same finding-cause,
+evidence and first-raising-node operations in the existing fold. Prefix tests
+compare growing keyed findings, duplicate pushes, captures, command passes and
+node totals with the full fold, in addition to the all-event transition corpus.
+This is preparation, not a stored projection: `EventState` still owns `Facts`
+vectors, other collection transitions still use those vectors, and wiring all
+collections and edits into transactional child rows belongs to the migration
+slice. No live reader, event write, table or projection version changes here.
 
 ### Standing is not all event state
 
@@ -239,9 +268,10 @@ once its owning design exists; do not depend on a speculative crate name.
 ## 6. Cost-first moves and gates
 
 First, land the event interpretation extraction (t-2661) in its own PR, then
-the one-event transition and prefix-equivalence proof in the next slice of
-t-2656, also ahead of migration. Keep today's full fold as a test-only
-reference for that transition; preserve independent round and guard literals,
+the one-event transition and prefix-equivalence proof (t-2662) in its own PR,
+also ahead of migration. t-2662 retains the prior full fold only in tests;
+unit-test folds compare every prefix, including the all-event corpus and
+legacy rows whose clocks move backwards. Preserve independent round and guard literals,
 strict malformed-event errors and the outside `review_epoch` input. These
 preparatory changes add no tables or stored values, and callers still load
 the history.
@@ -284,7 +314,7 @@ t-2632; the physical split follows its separately agreed plan.
 
 A projection removes a refold of one ticket; it does not make a scan of all
 tickets or jobs bounded. t-2434 (closed-ticket scheduling scans), t-2436
-(ended-job scans), t-2614 (activity name filtering), t-2615 (statistics scans)
+(ended-job scans), t-2614 (activity name filtering)
 and t-2616 (other history scans) keep their own scopes and cost exceptions.
 
 System lane/running/merging rows use these per-ticket summaries, but global
@@ -308,10 +338,11 @@ plan before the first migration is built.
    fold, event-derived facts, shared values, supersede and round selection
    below store and conductor. Keep callers and independent expectations
    working without changing behavior or storing new state.
-2. **Fold one event at a time (remaining slice of t-2656).** Make continuation
-   fields explicit and prove each prefix against today's test-only full fold,
-   covering all event kinds, legacy payloads and time moving backwards.
-   Keep full-history callers; this is its own PR before migration.
+2. **Fold one event at a time (t-2662).** `EventState::advance` retains explicit
+   continuation fields, with each unit-test history prefix checked against
+   the prior test-only full fold and an all-event/legacy/backwards-clock corpus.
+   Full-history callers remain; no migration or stored state is added.
+   This is its own PR before migration.
 3. **Keep ticket state atomically; fix the measured dispatcher and console
    event-history costs.** Version and rebuild the projection with section 3's
    four safeguards, maintain stop/round/page/node-run summary, migrate the

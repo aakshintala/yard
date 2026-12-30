@@ -26,7 +26,7 @@ impl Store {
             return Ok(());
         }
         // A store opened read-only (`yard --backup`) records nothing.
-        if self.conn.is_readonly(rusqlite::MAIN_DB)? {
+        if self.conn.is_readonly(rusqlite::MAIN_DB)? || self.unconfirmed_deploy()?.is_some() {
             return Ok(());
         }
         let tx = self.join()?;

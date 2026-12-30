@@ -30,22 +30,48 @@ pub(super) fn decisions(t: &Ticket, d: &Detail, at: u64, k: &Kit) -> El {
             if let Some(r) = &dec.replaced_by {
                 by.push(format!("replaced by {r}"));
             }
-            let ink = if dec.replaced_by.is_some() { k.c.text_muted } else { k.c.text_base };
+            let ink = if dec.replaced_by.is_some() {
+                k.c.text_muted
+            } else {
+                k.c.text_base
+            };
             let one = col()
                 .key(format!("decision-{}", dec.id))
                 .w_full()
                 .py(10.0)
                 .gap(2.0)
                 .child(text(dec.id.clone()).font(k.ty.ui_medium).color(ink).wrap())
-                .child(prose_in(format!("{}-decision-{}", t.id, dec.id), &dec.text, &known, ink, k))
-                .child(text(capital(&by.join(" · "))).font(k.ty.small).color(k.c.text_muted).wrap());
-            let Some(asked) = dec.asked.as_deref().filter(|a| !a.trim().is_empty()) else { return one };
+                .child(prose_in(
+                    format!("{}-decision-{}", t.id, dec.id),
+                    &dec.text,
+                    &known,
+                    ink,
+                    k,
+                ))
+                .child(
+                    text(capital(&by.join(" · ")))
+                        .font(k.ty.small)
+                        .color(k.c.text_muted)
+                        .wrap(),
+                );
+            let Some(asked) = dec.asked.as_deref().filter(|a| !a.trim().is_empty()) else {
+                return one;
+            };
             let open = t.asked.contains(&dec.id);
             let one = one.child(ask(&dec.id, open, at, k));
             if !open {
                 return one;
             }
-            one.child(prose_in(format!("{}-asked-{}", t.id, dec.id), asked, &known, k.c.text_base, k).key(format!("decision-asked-{}", dec.id)))
+            one.child(
+                prose_in(
+                    format!("{}-asked-{}", t.id, dec.id),
+                    asked,
+                    &known,
+                    k.c.text_base,
+                    k,
+                )
+                .key(format!("decision-asked-{}", dec.id)),
+            )
         });
         out = out.child(listed("ticket-decisions", rows.collect(), k));
     }
@@ -61,18 +87,28 @@ pub(super) fn decisions(t: &Ticket, d: &Detail, at: u64, k: &Kit) -> El {
                 .role("link")
                 .label(th.title.clone())
                 .on_press(move |st: &mut State| {
-                    crate::ui::places::route(st, topic, |st| thread::open(st, origin.clone(), topic, title.clone()))
+                    crate::ui::places::route(st, topic, |st| {
+                        thread::open(st, origin.clone(), topic, title.clone())
+                    })
                 })
                 .key(format!("ticket-thread-{}", th.topic))
         });
-        out = out.child(section("ticket-threads", "Threads", None, k).child(listed("ticket-thread-list", rows.collect(), k)));
+        out = out.child(section("ticket-threads", "Threads", None, k).child(listed(
+            "ticket-thread-list",
+            rows.collect(),
+            k,
+        )));
     }
     out
 }
 
 /// "Show the question": the control that opens the words asked, in place under the ruling.
 fn ask(id: &str, open: bool, at: u64, k: &Kit) -> El {
-    let name = if open { "Hide the question" } else { "Show the question" };
+    let name = if open {
+        "Hide the question"
+    } else {
+        "Show the question"
+    };
     row()
         .key(format!("decision-ask-{id}"))
         .min_h(32.0)
@@ -83,5 +119,9 @@ fn ask(id: &str, open: bool, at: u64, k: &Kit) -> El {
         .expanded(open)
         .on_press(toggle_asked(at, id.to_owned()))
         .child(text(name).font(k.ty.small).color(k.c.text_base).wrap())
-        .child(crate::ui::icons::fold(open, k.ty.small.size, k.c.text_faint))
+        .child(crate::ui::icons::fold(
+            open,
+            k.ty.small.size,
+            k.c.text_faint,
+        ))
 }

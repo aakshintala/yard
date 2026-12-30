@@ -24,7 +24,10 @@ pub(in crate::ui) fn to_newest(t: &mut Thread) {
         && t.last.take().is_some()
         && let Read::Ready(thread) = &t.read
     {
-        t.first = thread.posts.get(thread.posts.len().saturating_sub(WINDOW)).map(|p| p.id);
+        t.first = thread
+            .posts
+            .get(thread.posts.len().saturating_sub(WINDOW))
+            .map(|p| p.id);
     }
 }
 

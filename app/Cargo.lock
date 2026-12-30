@@ -1360,6 +1360,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "rune-mermaid"
+version = "0.0.1"
+source = "git+https://github.com/anomalyco/rune?rev=352b38464ed8e2f9352c64af7c07954a335f9069#352b38464ed8e2f9352c64af7c07954a335f9069"
+dependencies = [
+ "js-sys",
+ "procwatch",
+ "rune",
+ "rune-core",
+ "wasm-bindgen",
+ "web-sys",
+]
+
+[[package]]
 name = "rune-motion"
 version = "0.1.0"
 source = "git+https://github.com/anomalyco/rune?rev=352b38464ed8e2f9352c64af7c07954a335f9069#352b38464ed8e2f9352c64af7c07954a335f9069"
@@ -2310,6 +2323,7 @@ dependencies = [
  "ring",
  "rune",
  "rune-kit",
+ "rune-mermaid",
  "rune-notify",
  "rune-runtime",
  "rune-unicode",

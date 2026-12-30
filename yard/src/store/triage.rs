@@ -16,6 +16,9 @@ use crate::types::{TicketId, Timestamp};
 /// shows it.
 pub(crate) const UNTRIAGED_AFTER_MS: i64 = 60 * 60 * 1000;
 
+/// Only recently active owner threads are listed in the triage brief.
+const THREAD_LISTED_MS: i64 = 2 * 24 * 60 * 60 * 1000;
+
 /// Headlines listed per piece of work in the triage brief.
 const HEADLINES: i64 = 3;
 
@@ -59,8 +62,10 @@ pub(crate) struct WorkFacts {
 pub(crate) struct TriageFacts {
     /// Unhidden channels, in the order opened.
     pub(crate) works: Vec<WorkFacts>,
-    /// The owner's other open threads, oldest first.
+    /// The owner's other recently active open threads, quietest first.
     pub(crate) threads: Vec<Topic>,
+    /// Older open threads omitted from the brief.
+    pub(crate) older_threads: usize,
 }
 
 impl Store {
@@ -124,6 +129,7 @@ impl Store {
         let mut facts = TriageFacts {
             works: Vec::new(),
             threads: Vec::new(),
+            older_threads: 0,
         };
         for work in self.works()?.into_iter().filter(|work| !work.hidden) {
             let headlines = self
@@ -154,11 +160,27 @@ impl Store {
                 tickets,
             });
         }
-        facts.threads = self
+        let now = self.now().0;
+        let newest = |topic: &Topic| {
+            topic
+                .replies
+                .iter()
+                .map(|post| post.at.0)
+                .chain(std::iter::once(topic.root.at.0))
+                .max()
+                .unwrap_or(now)
+        };
+        let mut threads: Vec<_> = self
             .open_topics(OWNER)?
             .into_iter()
             .filter(|topic| topic.root.id != root)
             .collect();
+        threads.sort_by_key(|topic| (newest(topic), topic.root.id));
+        facts.older_threads = threads
+            .iter()
+            .filter(|topic| now - newest(topic) > THREAD_LISTED_MS)
+            .count();
+        facts.threads = threads.into_iter().skip(facts.older_threads).collect();
         Ok(facts)
     }
 }

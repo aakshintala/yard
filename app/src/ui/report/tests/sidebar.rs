@@ -15,8 +15,10 @@ fn thirty_day_values_align_when_a_thread_is_hidden_over_reports() {
     let value = rect(&rt, "flow-value-12-1");
     let (offset, bar) = week::bar_at(day[2], 1, 0, 1, 2);
     let center = day[0] + offset + bar / 2.0;
-    assert!((value[0] + value[2] / 2.0 - center).abs() <= 2.0,
-        "value {value:?} is not over its filed bar in {day:?}");
+    assert!(
+        (value[0] + value[2] / 2.0 - center).abs() <= 2.0,
+        "value {value:?} is not over its filed bar in {day:?}"
+    );
 }
 
 #[test]
@@ -38,6 +40,8 @@ fn thirty_day_values_align_with_their_bars_with_a_narrow_sidebar() {
     let value = rect(&rt, "flow-value-12-1");
     let (offset, bar) = week::bar_at(day[2], 1, 0, 1, 2);
     let center = day[0] + offset + bar / 2.0;
-    assert!((value[0] + value[2] / 2.0 - center).abs() <= 2.0,
-        "value {value:?} is not over its filed bar in {day:?}");
+    assert!(
+        (value[0] + value[2] / 2.0 - center).abs() <= 2.0,
+        "value {value:?} is not over its filed bar in {day:?}"
+    );
 }

@@ -10,6 +10,9 @@ use super::super::{Activating, OWNER};
 /// `workflows` grant in config order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParkRouting {
+    /// Local role runner and each role's configured default placement.
+    pub role_host: String,
+    pub role_hosts: BTreeMap<String, String>,
     pub roles: Vec<String>,
     /// The roles with a table in `[roles]` or `roles.d`, in name order: the
     /// only ones a card to the owner names (console-api.md, "Alerts a role
@@ -81,6 +84,8 @@ impl Default for ParkRouting {
     /// nothing in it is sent to one.
     fn default() -> ParkRouting {
         ParkRouting {
+            role_host: String::new(),
+            role_hosts: BTreeMap::new(),
             roles: Vec::new(),
             set_up: Vec::new(),
             parks: BTreeMap::new(),

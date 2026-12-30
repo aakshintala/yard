@@ -49,6 +49,7 @@ pub(crate) fn device(size: (f32, f32), profile: Profile) -> Device {
         controls: 0.0,
         band: 0.0,
         unsaved: false,
+        picking: None,
         boxed: Default::default(),
         // Drawn at the device's own size: the Mac's 115% is drawn by `text_size`'s tests and by
         // the access check (`access_tests::check`).
@@ -338,6 +339,16 @@ pub(crate) fn drawing(rt: &mut Runtime<State>) -> String {
     /// How far under the picker's foot, in points, its shadow still shades a text's background.
     const SHADOW: f32 = 16.0;
     const KEYS: &[&str] = &[
+        "reply-model",
+        "compose-model",
+        "model-auto",
+        "model-haiku",
+        "model-sonnet",
+        "model-opus",
+        "effort-auto",
+        "effort-low",
+        "effort-medium",
+        "effort-high",
         "updating",
         "text-file",
         "quote-702",
@@ -625,6 +636,13 @@ pub(crate) fn drawing(rt: &mut Runtime<State>) -> String {
         "ticket-tab-runs",
         "ticket-main",
         "ticket-facts",
+        "ticket-comments",
+        "ticket-comments-heading",
+        "ticket-comments-earlier",
+        "ticket-comment",
+        "ticket-comment-send",
+        "ticket-comment-error",
+        "thread-working",
         "ticket-builder",
         "session",
         "session-totals",
@@ -741,11 +759,29 @@ pub(crate) fn drawing(rt: &mut Runtime<State>) -> String {
         })
         .map(|(at, e)| (at, e.rect))
         .collect();
+    // The model menu floats over the thread or the box. What it covers whole is its own pixels,
+    // and what it covers in part, or shades, is its edge and shadow, which differ with the host's
+    // rasteriser.
+    let model_menu = all
+        .iter()
+        .position(|e| {
+            matches!(
+                e.key.as_deref(),
+                Some("reply-model-menu-menu" | "compose-model-menu-menu")
+            )
+        })
+        .map(|at| (at, all[at].rect));
     // The bar floats over the page: an element drawn before it and reaching into it has the
     // bar's pixels at that place, the bar's glyphs, which differ with the host's fonts.
     let bar = all
         .iter()
         .position(|e| e.key.as_deref() == Some("home-bar"))
+        .map(|at| (at, all[at].rect));
+    // A post menu can overlap the wide working line. Sample the uncovered left part, not
+    // the menu's text, when the line itself starts to the left of the menu.
+    let post_menu = all
+        .iter()
+        .position(|e| e.key.as_deref() == Some("post-menu-menu"))
         .map(|at| (at, all[at].rect));
     let list = all
         .iter()
@@ -797,14 +833,29 @@ pub(crate) fn drawing(rt: &mut Runtime<State>) -> String {
             let [x, y, w, h] = e.rect;
             i < at && x < bx + bw && x + w > bx && y < by + bh && y + h > by
         });
+        let [x, y, bw, bh] = e.rect;
+        let in_menu = model_menu.is_some_and(|(at, [mx, my, mw, mh])| {
+            i < at && x >= mx && y >= my && x + bw <= mx + mw && y + bh <= my + mh
+        });
         if key.is_none()
-            && covers.iter().any(|&(at, [x0, y0, x1, y1])| {
-                let [x, y, w, h] = e.rect;
-                i < at && x >= x0 && y >= y0 && x + w <= x1 && y + h <= y1
-            })
+            && (in_menu
+                || covers.iter().any(|&(at, [x0, y0, x1, y1])| {
+                    i < at && x >= x0 && y >= y0 && x + bw <= x1 && y + bh <= y1
+                }))
         {
             continue;
         }
+        // Texts and controls, not the panes behind the menu, which are mostly clear of it.
+        let under_menu = (text.is_some() || bh <= 44.0)
+            && model_menu.is_some_and(|(at, [mx, my, mw, mh])| {
+                let near = [
+                    mx - SHADOW,
+                    my - SHADOW,
+                    mw + 2.0 * SHADOW,
+                    mh + 2.0 * SHADOW,
+                ];
+                i < at && overlap(e.rect, near).is_some()
+            });
         // The destination picker's shadow falls under its foot. The pixels of a text there are a
         // gradient, whose most common shade differs with the host's rasteriser.
         let under_shadow = text.is_some()
@@ -860,7 +911,17 @@ pub(crate) fn drawing(rt: &mut Runtime<State>) -> String {
             });
         let top_sliver =
             text.is_some() && list.is_some_and(|(at, ly)| i > at && sliver_below(e.rect, ly));
-        let seen = seen.map(|[x, y, w, h]| {
+        let seen = seen.map(|[x, y, mut w, h]| {
+            if key == Some("thread-working")
+                && let Some((at, [mx, my, _, mh])) = post_menu
+                && i < at
+                && x < mx
+                && x + w > mx
+                && y < my + mh
+                && y + h > my
+            {
+                w = mx - x;
+            }
             if text.is_some() && y + h > foot + 0.5 {
                 [x, y, w, (foot - y).max(0.0)]
             } else {
@@ -876,7 +937,7 @@ pub(crate) fn drawing(rt: &mut Runtime<State>) -> String {
                 "under the header".to_owned()
             } else if under_bar {
                 "under the bar".to_owned()
-            } else if top_sliver || sliver || under_shadow || picker_tips {
+            } else if top_sliver || sliver || under_shadow || picker_tips || under_menu {
                 // The text's own colour stands for the ink that is not sampled.
                 format!(
                     "{} ink={}",
@@ -886,6 +947,8 @@ pub(crate) fn drawing(rt: &mut Runtime<State>) -> String {
                         "cut by the foot"
                     } else if under_shadow {
                         "under the shadow"
+                    } else if under_menu {
+                        "under the menu"
                     } else {
                         "under the picker"
                     },
@@ -1015,4 +1078,16 @@ pub(crate) fn first_difference(kept: &str, now: &str) -> Option<String> {
             }
         }
     }
+}
+
+/// The space from post `id`'s row top to its own writer's name: the padding above its header.
+/// The name is the nearest one at or below the row's top.
+pub(crate) fn header_space(rt: &Runtime<State>, name: &str, id: u64) -> f32 {
+    let row = crate::ui_tests::rect(rt, &format!("post-{id}"));
+    let name_top = crate::ui_tests::on_screen(rt)
+        .into_iter()
+        .filter(|e| !e.exiting && e.text.as_deref() == Some(name) && e.rect[1] >= row[1] - 0.5)
+        .map(|e| e.rect[1])
+        .fold(f32::MAX, f32::min);
+    name_top - row[1]
 }

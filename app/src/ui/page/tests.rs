@@ -1,0 +1,566 @@
+//! A page's check and its parts, drawn with no window.
+
+use std::path::Path;
+
+use rune::{
+    App, AppSpec, ElementInfo, Env, GesturePhase, Key, KeyEvent, MagnifyEvent, Mods, Runtime,
+    ScrollSpec, col,
+};
+
+use super::PageView;
+use crate::client::page::{Part, check};
+use crate::ui_tests::{MAC, PHONE};
+
+/// Every basic part as filling leaves it, two of them with their query's error.
+const FILLED: &str = r#"{"v":1,"title":"Spending","note":"List price","queries":{"cost":"SELECT 1"},
+"filled_at":1796212800000,"errors":{"cost":"no such table"},"parts":[
+{"type":"heading","text":"This week"},
+{"type":"text","text":"A long line of plain text that has to wrap on a narrow phone rather than run off its side, and then some more of it."},
+{"type":"note","text":"Three runs recorded no cost."},
+{"type":"markdown","text":"**Bold** and [a link](https://example.com/a/very/long/address/that/goes/on/and/on/and/on/without/a/break)"},
+{"type":"code","lang":"rust","text":"fn a_very_long_line() { let text = \"``` three backticks and far more than any phone is wide ```\"; }"},
+{"type":"fold","id":"more","title":"Details","open":null,"parts":[{"type":"text","text":"Inside the fold"}]},
+{"type":"stats","items":[{"label":"Spent","value":12.5,"hint":"list price","format":"money"},{"label":"Share","value":40,"hint":null,"format":"percent"},{"label":"Took","value":185000,"hint":null,"format":"duration"},{"label":"Last","value":1796212800000,"hint":null,"format":"time"},{"label":"Model","value":"opus","hint":null,"format":null}]},
+{"type":"stats","error":"query returned no rows"},
+{"type":"bar_chart","id":"by-model","label":"By model","horizontal":null,"bars":[{"name":"opus","value":8},{"name":"grok","value":4.5}],"format":"money"},
+{"type":"bar_chart","id":"none","label":"Nothing yet","bars":[]},
+{"type":"line_chart","id":"by-day","label":"By day","labels":["Mon","Tue"],"series":[{"name":"runs","values":[3,5]}],"format":null},
+{"type":"line_chart","id":"broken","label":"Broken chart","error":"missing column n"},
+{"type":"diff","id":"change","path":"src/lib.rs","old":"let a = 1;\n","new":"let a = 2; // a very long comment that no phone could ever show on one line of its own\n"},
+{"type":"timeline","items":[{"when":"Monday","title":"Started","parts":[{"type":"text","text":"By the owner"}]}]},
+{"type":"table","id":"runs","columns":[{"id":"n","title":"Runs"}],"rows":[[1]]}
+]}"#;
+
+struct Shown {
+    page: PageView,
+    dark: bool,
+}
+
+fn drawn(page: &str, size: (f32, f32), dark: bool) -> Runtime<Shown> {
+    let page = check(page.as_bytes()).unwrap();
+    let spec = AppSpec::<Shown>::new(
+        "Page",
+        size,
+        || unreachable!("the page is given to `init`"),
+        |s, cx| {
+            let k = crate::ui::theme::kit(s.dark);
+            let body = PageView::view(
+                s,
+                |s| &s.page,
+                |s| &mut s.page,
+                &k,
+                cx.window_size().0,
+                |ms| rune::LocalTime::at_offset(ms, 0),
+            );
+            let scroll = col()
+                .w_full()
+                .h_full()
+                .scroll(ScrollSpec::default())
+                .key("scroll");
+            let full = PageView::full_screen(s, |s| &s.page, |s| &mut s.page, &k, cx.window_size());
+            rune_kit::root(scroll.child(body), full.into_iter().collect::<Vec<_>>())
+        },
+    );
+    let app = App::new(spec).init(move || Shown {
+        page: PageView::new(page),
+        dark,
+    });
+    rune::text::set_system_fonts(false);
+    let mut rt = app.headless_runtime(size, Env::new(false, 2.0));
+    settle(&mut rt);
+    rt
+}
+
+fn settle(rt: &mut Runtime<Shown>) {
+    for _ in 0..60 {
+        if !rt.frame(1.0 / 60.0) && rt.wake_deadline().is_none() {
+            break;
+        }
+    }
+}
+
+fn texts(rt: &Runtime<Shown>) -> String {
+    let all: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+    all.join("\n")
+}
+
+/// What runs past a side of the window, outside anything that scrolls sideways.
+fn overflowing(rt: &Runtime<Shown>) -> Vec<String> {
+    let els: Vec<ElementInfo> = rt.elements();
+    let width = rt.viewport().0;
+    let sideways = |i: usize| {
+        std::iter::successors(els[i].parent, |&p| els[p].parent).any(|p| els[p].scroll_axes[0])
+    };
+    (0..els.len())
+        .filter(|&i| !sideways(i) && !els[i].virtual_extent && els[i].rect[2] > 0.0)
+        .filter(|&i| {
+            let e = &els[i];
+            let spills = e.text_size.is_some_and(|t| {
+                !e.wrap && !e.truncate && t[0] > e.rect[2] - e.inset[0] - e.inset[2] + 0.5
+            });
+            spills || e.rect[0] < -0.5 || e.rect[0] + e.rect[2] > width + 0.5
+        })
+        .map(|i| format!("{:?} {:?} {:?}", els[i].path, els[i].text, els[i].rect))
+        .collect()
+}
+
+#[test]
+fn every_part_draws_at_both_sizes_and_themes_with_errors_in_their_places() {
+    let good = Path::new(env!("CARGO_MANIFEST_DIR")).join("../yard/tests/pages/good");
+    let mut pages: Vec<String> = std::fs::read_dir(good)
+        .unwrap()
+        .map(|f| std::fs::read_to_string(f.unwrap().path()).unwrap())
+        .collect();
+    pages.push(FILLED.into());
+    for size in [PHONE, MAC] {
+        for dark in [false, true] {
+            for page in &pages {
+                let rt = drawn(page, size, dark);
+                assert_eq!(overflowing(&rt), Vec::<String>::new(), "{size:?} {page}");
+            }
+            let seen = texts(&drawn(FILLED, size, dark));
+            for expected in [
+                "Spending",
+                "This week",
+                "Three runs recorded no cost.",
+                "Details",
+                "$12.50",
+                "40%",
+                "3 min 5 s",
+                "2 Dec 12:00",
+                "opus",
+                "query returned no rows",
+                "By model",
+                "No figures",
+                "Broken chart",
+                "missing column n",
+                "Started",
+                "By the owner",
+                "Runs",
+                // Markdown, code and both sides of the diff.
+                "Bold",
+                "fn a_very_long_line",
+                "let a = 1;",
+                "let a = 2;",
+            ] {
+                assert!(
+                    seen.contains(expected),
+                    "{size:?}: no {expected:?} in\n{seen}"
+                );
+            }
+            assert!(!seen.contains("Inside the fold"));
+            // The line chart's points, as each band of it is read out.
+            let read: Vec<String> = drawn(FILLED, size, dark)
+                .elements()
+                .into_iter()
+                .filter_map(|e| e.label)
+                .collect();
+            for point in ["Mon: runs 3", "Tue: runs 5"] {
+                assert!(read.iter().any(|l| l == point), "{size:?}: {read:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn empty_state_is_drawn_and_read_on_a_phone() {
+    let page = r#"{"v":1,"title":"Report","parts":[{"type":"empty","title":"No runs yet","text":"Try again later"}]}"#;
+    let rt = drawn(page, PHONE, false);
+    let seen = texts(&rt);
+    assert!(seen.contains("No runs yet"));
+    assert!(seen.contains("Try again later"));
+    assert!(overflowing(&rt).is_empty());
+    let tree = rt.accessibility_tree();
+    assert!(
+        tree.nodes
+            .iter()
+            .any(|(_, n)| n.label() == Some("No runs yet. Try again later"))
+    );
+    for part in [
+        r#"{"type":"empty","text":"Missing title"}"#,
+        r#"{"type":"empty","title":"No runs","query":"q"}"#,
+    ] {
+        let input = format!(r#"{{"v":1,"title":"Report","parts":[{part}]}}"#);
+        assert!(check(input.as_bytes()).is_err());
+    }
+}
+
+#[test]
+fn a_fold_opens_when_pressed() {
+    let mut rt = drawn(FILLED, PHONE, false);
+    rt.click_by_role("button", "Details");
+    settle(&mut rt);
+    assert!(texts(&rt).contains("Inside the fold"));
+}
+
+#[test]
+fn bars_lie_flat_only_under_500_points() {
+    let page = r#"{"v":1,"title":"T","parts":[{"type":"bar_chart","id":"a","bars":[{"name":"first","value":1},{"name":"second","value":2}]}]}"#;
+    let tops = |size| {
+        let rt = drawn(page, size, false);
+        let top = |name: &str| {
+            let of = |e: &ElementInfo| e.text.as_deref() == Some(name);
+            rt.elements().into_iter().find(of).unwrap().rect[1]
+        };
+        (top("first"), top("second"))
+    };
+    let (first, second) = tops(PHONE);
+    assert!(second > first, "one bar under the other");
+    let (first, second) = tops(MAC);
+    assert_eq!(first, second, "bars side by side");
+}
+
+#[test]
+fn a_chart_writes_each_time_exactly_or_says_it_cannot() {
+    let chart = |bars: &str| {
+        let page = format!(
+            r#"{{"v":1,"title":"T","filled_at":1,"parts":[{{"type":"bar_chart","id":"a","horizontal":true,"format":"time","bars":[{bars}]}}]}}"#
+        );
+        texts(&drawn(&page, MAC, false))
+    };
+    // As an `f32` this noon reads 11:59.
+    let seen = chart(r#"{"name":"noon","value":1796212800000}"#);
+    assert!(seen.contains("2 Dec 12:00"), "{seen}");
+    let seen = chart(r#"{"name":"a","value":1796212860000},{"name":"b","value":1796212920000}"#);
+    assert!(seen.contains("too close together to chart"), "{seen}");
+}
+
+#[test]
+fn invalid_pages_are_refused_with_their_reason() {
+    let bad = Path::new(env!("CARGO_MANIFEST_DIR")).join("../yard/tests/pages/bad");
+    for name in ["edge", "query"] {
+        let input = std::fs::read(bad.join(format!("{name}.json"))).unwrap();
+        let reason = std::fs::read_to_string(bad.join(format!("{name}.reason"))).unwrap();
+        let refused = check(&input).unwrap_err();
+        assert!(refused.ends_with(reason.trim()), "{refused}");
+    }
+    let page = |parts: &str| format!(r#"{{"v":1,"title":"T","parts":[{parts}]}}"#);
+    for (parts, reason) in [
+        (r#"{"type":"video"}"#, "unknown variant"),
+        (r#"{"type":"text","text":"a","x":1}"#, "unknown field"),
+        (
+            r#"{"type":"bar_chart","id":"a","bars":[]}"#,
+            "parts[0].bars: must contain 1 to 64 items",
+        ),
+        (
+            r#"{"type":"stats","error":"no"}"#,
+            "parts[0]: provide items, or a filled part's error",
+        ),
+        (
+            r#"{"type":"fold","id":"a","title":"A","parts":[]},{"type":"fold","id":"a","title":"B","parts":[]}"#,
+            "parts[1].id: duplicate id",
+        ),
+    ] {
+        let refused = check(page(parts).as_bytes()).unwrap_err();
+        assert!(refused.contains(reason), "{refused}");
+    }
+    // A filled page holds figures, never where they come from.
+    for (part, reason) in [
+        (
+            r#"{"type":"stats","items":[{"label":"n","value":{"query":"q","column":"n"}}]}"#,
+            "parts[0].items[0].value: a filled page has figures, not a query",
+        ),
+        (
+            r#"{"type":"timeline","from":{"query":"q","when":"w","title":"t"}}"#,
+            "parts[0]: a filled page has figures, not from",
+        ),
+    ] {
+        let filled = format!(
+            r#"{{"v":1,"title":"T","queries":{{"q":"SELECT 1"}},"filled_at":1,"parts":[{part}]}}"#
+        );
+        assert_eq!(check(filled.as_bytes()).unwrap_err(), reason);
+    }
+}
+
+fn keyed(rt: &Runtime<Shown>, key: &str) -> Option<ElementInfo> {
+    let of = |e: &ElementInfo| e.key.as_deref() == Some(key);
+    rt.elements().into_iter().find(of)
+}
+
+fn tap(rt: &mut Runtime<Shown>, key: &str) {
+    let [x, y, w, h] = keyed(rt, key).unwrap_or_else(|| panic!("no {key}")).rect;
+    rt.pointer_move(x + w / 2.0, y + h / 2.0);
+    rt.pointer_down(x + w / 2.0, y + h / 2.0);
+    rt.pointer_up(x + w / 2.0, y + h / 2.0);
+    settle(rt);
+}
+
+fn type_into(rt: &mut Runtime<Shown>, key: &str, typed: &str) {
+    tap(rt, key);
+    for c in typed.chars() {
+        rt.key(KeyEvent {
+            key: Key::Text(c.to_string()),
+            mods: Mods::default(),
+        });
+    }
+    settle(rt);
+}
+
+/// Turns the wheel over `key`, `dx` points right and `dy` down.
+fn scroll(rt: &mut Runtime<Shown>, key: &str, dx: f32, dy: f32) {
+    let [x, y, w, h] = keyed(rt, key).unwrap().rect;
+    rt.wheel_xy(x + w / 2.0, y + h / 2.0, -dx, -dy);
+    settle(rt);
+}
+
+/// How many of a table's rows are built.
+fn built_rows(rt: &Runtime<Shown>) -> usize {
+    let row = |e: &ElementInfo| {
+        e.key
+            .as_deref()
+            .is_some_and(|k| k.starts_with("page.0.row."))
+    };
+    rt.elements().into_iter().filter(row).count()
+}
+
+fn has(rt: &Runtime<Shown>, text: &str) -> bool {
+    texts(rt).lines().any(|l| l == text)
+}
+
+fn top(rt: &Runtime<Shown>, text: &str) -> [f32; 4] {
+    let of = |e: &ElementInfo| e.text.as_deref() == Some(text);
+    let found = rt.elements().into_iter().find(of);
+    found.unwrap_or_else(|| panic!("no {text}")).rect
+}
+
+/// 2,000 rows, `run-i` of value `i + extra`, the even ones grok's and the odd ones opus's.
+fn runs(extra: f64) -> serde_json::Value {
+    let rows: Vec<_> = (0..2000)
+        .map(|i| {
+            let model = ["grok", "opus"][i % 2];
+            serde_json::json!([format!("run-{i}"), model, i as f64 + extra])
+        })
+        .collect();
+    serde_json::json!({"type": "table", "id": "runs", "columns": [
+        {"id": "run", "title": "Run"},
+        {"id": "model", "title": "Model"},
+        {"id": "n", "title": "Spent", "kind": "number"},
+    ], "search": true, "filters": ["model"], "sort": true, "group": "model",
+    "totals": ["n"], "rows": rows})
+}
+
+fn page_of(part: serde_json::Value) -> String {
+    serde_json::json!({"v": 1, "title": "T", "filled_at": 1, "parts": [part]}).to_string()
+}
+
+#[test]
+fn a_large_table_searches_filters_sorts_groups_and_totals_drawing_only_rows_in_view() {
+    let mut rt = drawn(&page_of(runs(0.0)), PHONE, false);
+    assert!(has(&rt, "run-0") && has(&rt, "grok"));
+    assert!((1..60).contains(&built_rows(&rt)), "{}", built_rows(&rt));
+    scroll(&mut rt, "page.0.scroll", 0.0, 1.0e6);
+    scroll(&mut rt, "page.0.scroll", 0.0, 1.0e6);
+    assert!(has(&rt, "1999000") && has(&rt, "Total"), "{}", texts(&rt));
+    assert!(has(&rt, "run-1999") && !has(&rt, "run-0"));
+    scroll(&mut rt, "page.0.scroll", 0.0, -1.0e6);
+    scroll(&mut rt, "page.0.scroll", 0.0, -1.0e6);
+
+    // Wider than a phone, so it scrolls sideways in its box.
+    let before = top(&rt, "run-0")[0];
+    scroll(&mut rt, "page.0.scroll", 40.0, 0.0);
+    assert!(top(&rt, "run-0")[0] < before);
+    scroll(&mut rt, "page.0.scroll", -40.0, 0.0);
+
+    type_into(&mut rt, "page.0.search", "RUN-199");
+    assert_eq!(built_rows(&rt), 11);
+    assert!(has(&rt, "20144"), "{}", texts(&rt));
+    tap(&mut rt, "page.0.filter.model");
+    tap(&mut rt, "page.0.choice.model=opus");
+    assert_eq!(built_rows(&rt), 6);
+    assert!(has(&rt, "10174") && !has(&rt, "grok"), "{}", texts(&rt));
+
+    assert!(top(&rt, "run-199")[1] < top(&rt, "run-1999")[1]);
+    // Ascending, then descending.
+    for _ in 0..2 {
+        rt.click_by_role("columnheader", "Spent");
+        settle(&mut rt);
+    }
+    assert!(top(&rt, "run-199")[1] > top(&rt, "run-1999")[1]);
+}
+
+#[test]
+fn new_figures_keep_the_search_filter_sort_fold_and_scroll() {
+    let folded = |extra| {
+        page_of(serde_json::json!(
+            {"type": "fold", "id": "f", "title": "All runs", "parts": [runs(extra)]}
+        ))
+    };
+    let mut rt = drawn(&folded(0.0), PHONE, false);
+    rt.click_by_role("button", "All runs");
+    settle(&mut rt);
+    type_into(&mut rt, "page.0.0.search", "run-1");
+    tap(&mut rt, "page.0.0.filter.model");
+    tap(&mut rt, "page.0.0.choice.model=opus");
+    for _ in 0..2 {
+        rt.click_by_role("columnheader", "Spent");
+        settle(&mut rt);
+    }
+    scroll(&mut rt, "page.0.0.scroll", 0.0, 600.0);
+    let rows = |rt: &Runtime<Shown>| {
+        let row = |e: ElementInfo| {
+            let key = e.key.filter(|k| k.starts_with("page.0.0.row."))?;
+            Some((key, e.rect[1]))
+        };
+        rt.elements()
+            .into_iter()
+            .filter_map(row)
+            .collect::<Vec<_>>()
+    };
+    let before = rows(&rt);
+    assert!(!before.is_empty());
+
+    let next = check(folded(10000.0).as_bytes()).unwrap();
+    rt.update(|s, _| s.page.update(next));
+    settle(&mut rt);
+    assert_eq!(rows(&rt), before);
+    assert!(has(&rt, "Model: opus"), "{}", texts(&rt));
+    let row: usize = before[2].0.rsplit('.').next().unwrap().parse().unwrap();
+    assert!(has(&rt, &(row + 10000).to_string()), "{}", texts(&rt));
+}
+
+/// Titles Mermaid could read as its own syntax.
+const AWKWARD: [&str; 11] = [
+    r#"say "hi""#,
+    "[a] (b) {c}",
+    "a --> b; c",
+    "end",
+    "subgraph x",
+    "%% no comment",
+    "Prüfung läuft",
+    "مراجعة الشيفرة",
+    r"C:\new",
+    "#35; &amp; <br>",
+    "first line\nsecond line",
+];
+
+#[test]
+fn a_diagram_draws_awkward_labels_as_written() {
+    let nodes: Vec<_> = AWKWARD
+        .iter()
+        .enumerate()
+        .map(|(i, t)| serde_json::json!({"id": format!("b{i}"), "title": t}))
+        .collect();
+    let mut edges: Vec<_> = (1..AWKWARD.len())
+        .map(|i| serde_json::json!({"from": format!("b{}", i - 1), "to": format!("b{i}")}))
+        .collect();
+    edges[0]["label"] = r#"to "\n" --> end"#.into();
+    edges[1]["label"] = "upper\nlower".into();
+    let page = page_of(serde_json::json!(
+        {"type": "graph", "id": "g", "nodes": nodes, "edges": edges}
+    ));
+    for size in [PHONE, MAC] {
+        let rt = drawn(&page, size, false);
+        assert_eq!(overflowing(&rt), Vec::<String>::new());
+        // Mermaid wraps and drops a zero-width space in its own way.
+        let squeeze = |t: &str| {
+            t.chars()
+                .filter(|c| !c.is_whitespace() && *c != '\u{200b}')
+                .collect::<String>()
+        };
+        let seen = squeeze(&texts(&rt));
+        for label in AWKWARD.iter().chain([&r#"to "\n" --> end"#]) {
+            assert!(seen.contains(&squeeze(label)), "no {label:?} in {seen}");
+        }
+        // A line break starts a new line in a box and on a link.
+        let height = |text: &str| top(&rt, text)[3];
+        assert!(height("first line\nsecond line") > 1.5 * height("end"));
+        assert!(height("upper\nlower") > 1.5 * height("to \"\\\u{200b}n\" --> end"));
+    }
+}
+
+#[test]
+fn a_diagram_opens_full_screen_zooms_and_closes_and_reads_as_text() {
+    let page = r#"{"v":1,"title":"T","filled_at":1,"parts":[
+{"type":"table","id":"t","columns":[{"id":"n","title":"N"}],"error":"no such column"},
+{"type":"graph","id":"g","nodes":[{"id":"a","title":"Build","subtitle":"job"},{"id":"b","title":"Merge"}],"edges":[{"from":"a","to":"b","label":"then"}]},
+{"type":"text","text":"After both"}]}"#;
+    let mut rt = drawn(page, PHONE, false);
+    for seen in ["no such column", "Build", "then", "Merge", "After both"] {
+        assert!(texts(&rt).contains(seen), "no {seen} in {}", texts(&rt));
+    }
+    rt.click_by_role("button", "Open the diagram full screen");
+    settle(&mut rt);
+    let height = |rt: &Runtime<Shown>| {
+        let of = |e: &ElementInfo| e.text.as_deref() == Some("Merge");
+        rt.elements().into_iter().rfind(of).unwrap().rect[3]
+    };
+    let before = height(&rt);
+    let [x, y, w, h] = keyed(&rt, "diagram.canvas").unwrap().rect;
+    for (delta, phase) in [
+        (0.0, GesturePhase::Began),
+        (0.5, GesturePhase::Moved),
+        (0.0, GesturePhase::Ended),
+    ] {
+        let pinch = MagnifyEvent::new(delta).at(x + w / 2.0, y + h / 2.0);
+        rt.magnify_event(pinch.phase(phase));
+    }
+    settle(&mut rt);
+    assert!(height(&rt) > before);
+    tap(&mut rt, "diagram.close");
+    assert!(keyed(&rt, "diagram.canvas").is_none());
+
+    let checked = check(page.as_bytes()).unwrap();
+    let Part::Graph { nodes, edges, .. } = &checked.parts[1] else {
+        unreachable!()
+    };
+    assert_eq!(
+        super::graph::as_text(nodes, edges),
+        "Build (job)\nMerge\nBuild → Merge: then"
+    );
+}
+
+#[test]
+fn text_and_true_or_false_sort_together() {
+    let page = page_of(serde_json::json!({"type": "table", "id": "t",
+        "columns": [{"id": "v", "title": "Value"}], "sort": true,
+        "rows": [["z"], [true], ["a"], [false]]}));
+    let mut rt = drawn(&page, PHONE, false);
+    rt.click_by_role("columnheader", "Value");
+    settle(&mut rt);
+    let down: Vec<f32> = ["a", "false", "true", "z"]
+        .iter()
+        .map(|t| top(&rt, t)[1])
+        .collect();
+    assert!(down.is_sorted(), "{down:?}");
+}
+
+#[test]
+fn a_diagram_that_drew_less_than_it_was_given_says_so_in_its_place() {
+    let page = r#"{"v":1,"title":"T","parts":[
+{"type":"graph","id":"g","nodes":[{"id":"a","title":"Build"},{"id":"b","title":"Merge"}],"edges":[{"from":"a","to":"b"}]},
+{"type":"text","text":"After it"}]}"#;
+    super::graph::LOSE_LAST_LINE.set(true);
+    let rt = drawn(page, PHONE, false);
+    super::graph::LOSE_LAST_LINE.set(false);
+    assert!(
+        has(&rt, "The diagram drew 2 of 2 boxes and 0 of 1 links"),
+        "{}",
+        texts(&rt)
+    );
+    assert!(has(&rt, "After it") && !has(&rt, "Build"));
+}
+
+#[test]
+fn a_full_screen_diagram_too_wide_left_to_right_runs_top_to_bottom() {
+    let nodes: Vec<_> = (0..8)
+        .map(|i| serde_json::json!({"id": format!("b{i}"), "title": format!("Step number {i} of the job")}))
+        .collect();
+    let edges: Vec<_> = (1..8)
+        .map(|i| serde_json::json!({"from": format!("b{}", i - 1), "to": format!("b{i}")}))
+        .collect();
+    let page = page_of(serde_json::json!(
+        {"type": "graph", "id": "g", "nodes": nodes, "edges": edges}
+    ));
+    let mut rt = drawn(&page, MAC, false);
+    rt.click_by_role("button", "Open the diagram full screen");
+    settle(&mut rt);
+    let at = |text: &str| {
+        let of = |e: &ElementInfo| e.text.as_deref() == Some(text);
+        rt.elements().into_iter().rfind(of).unwrap().rect
+    };
+    let (first, last) = (
+        at("Step number 0 of the job"),
+        at("Step number 7 of the job"),
+    );
+    assert!(last[1] > first[1] + first[3], "{first:?} {last:?}");
+}

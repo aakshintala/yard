@@ -19,6 +19,7 @@ mod backup_events;
 mod baseline;
 mod blocks;
 mod board_search;
+mod role_placements;
 pub(crate) use board_search::{
     BoardHit, BoardKey, BoardPlace, BoardQuery, TicketHit, TopicHit, board_words,
 };
@@ -27,7 +28,12 @@ pub use pr_written::PrWritten;
 mod brief_facts;
 mod builds;
 pub mod cards;
+mod check_machines;
 mod check_sightings;
+pub use check_machines::{
+    CHECK_MACHINE_RESERVED, CHECK_MACHINE_USAGE, CheckMachineReservation, CheckMachineResult,
+    CheckMachineUsage,
+};
 mod claims;
 mod close_note;
 mod close_now;
@@ -44,6 +50,8 @@ pub use decision_life::{
     Withheld, recorder_only_note,
 };
 mod decisions;
+mod host_label;
+pub(crate) use host_label::HostAsk;
 mod deploys;
 pub use deploys::{Deploy, DeployStep, Ending as DeployEnding, HostCaps, Stop as DeployStop};
 mod descriptions;
@@ -100,6 +108,8 @@ use migrate::{back_up_before_migrating, copy_name};
 mod model_pins;
 pub(crate) mod pace;
 pub(crate) use merge_holds::{MergeHold, MergeStop, TICKET_MERGE_HOLD};
+// Compatibility path; production runner records now use values directly.
+#[allow(unused_imports)]
 pub(crate) use model_pins::ModelPin;
 mod fuel;
 #[cfg(test)]
@@ -148,6 +158,7 @@ mod round_alerts;
 mod rounds;
 mod runs;
 mod search;
+pub use search::count_at;
 pub(crate) mod second_review;
 mod sends;
 mod service;
@@ -192,8 +203,12 @@ pub(crate) use standup::{
     FigureOf, LedgerEntry, Outcome, ProposedLesson, StandupState, number, standup_name,
 };
 mod hand_verdicts;
+mod thread_costs;
 mod thread_moves;
 mod thread_picks;
+#[cfg(test)]
+pub(crate) use thread_costs::ThreadRow;
+pub(crate) use thread_costs::{MOVE_REASONS, ThreadCosts};
 #[cfg(test)]
 pub(crate) use thread_moves::ThreadMove;
 pub(crate) use thread_picks::RunPicks;
@@ -252,8 +267,9 @@ pub(crate) use builds::{Pair, RepoHostBuilds};
 pub(crate) use claims::blocker_allows_pass;
 pub use claims::{Claim, Held, MergeLockKeeper};
 pub use commitments::{
-    CiEnd, Commitment, CommitmentState, TEXT_MAX_BYTES, TRIGGER_FORMS, Trigger, YARDD, age_words,
-    days_from_civil, format_at, format_stamp, parse_at, parse_day, parse_stamp, stamp_before,
+    CiEnd, Commitment, CommitmentState, Counts, ReleaseTarget, ReleaseWait, TEXT_MAX_BYTES,
+    TRIGGER_FORMS, Trigger, YARDD, age_words, days_from_civil, format_at, format_stamp, parse_at,
+    parse_day, parse_stamp, stamp_before,
 };
 #[cfg(test)]
 pub(crate) use conditions::WaitStat;
@@ -405,7 +421,7 @@ pub struct Store {
     keep_hosts: std::cell::Cell<bool>,
     /// What the redactor has replaced since [`Store::take_masks`] was last
     /// called: `yard post` tells its sender (t-1896).
-    masks: std::cell::Cell<crate::ports::github::redact::Masks>,
+    masks: std::cell::Cell<crate::values::redact::Masks>,
     /// Whether the post being written is not recorded as Direct
     /// ([`Store::outside_standing`]).
     no_standing: std::cell::Cell<bool>,
@@ -447,11 +463,11 @@ pub struct Store {
     /// The redactor every board post's body and headline go through on
     /// write (descriptions.md, section 4): from config in `yardd` and the
     /// CLI; a store opened without it redacts nothing.
-    redactor: Option<crate::ports::github::redact::Known>,
+    redactor: Option<crate::values::redact::Known>,
     /// The GitHub tokens yardd holds now, which the redactor removes too:
     /// set where yardd writes a post for a caller that may have asked
     /// for one.
-    held: Option<crate::ports::github::live::TokenCache>,
+    held: Option<crate::values::tokens::LiveTokens>,
     /// The hosts whose claims (`run@<host>`) take only tickets marked for
     /// them whose text came from inside the team (identities.md section 3).
     /// [`Store::claim`] holds a claim to it inside its transaction. Empty
@@ -617,7 +633,7 @@ impl Store {
             .with_chief(config.chief())
             .with_environment_hints(config)
             .with_forms(config)
-            .with_redactor(crate::ports::github::redact::Known::from_config(config))
+            .with_redactor(crate::values::redact::Known::from_config(config))
             .with_tools_repo(config.tools.as_ref().map(|tools| tools.repo.clone()))
             .with_quota(config.quota.clone())
             .with_once_days(config.owner.once_days)

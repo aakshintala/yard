@@ -1117,8 +1117,7 @@ fn default_merge_full_review_lines() -> u32 {
     DEFAULT_MERGE_FULL_REVIEW_LINES
 }
 
-/// The default `split_lines`.
-pub(crate) const DEFAULT_SPLIT_LINES: u32 = 800;
+pub(crate) use crate::values::constants::DEFAULT_SPLIT_LINES;
 
 fn default_split_lines() -> u32 {
     DEFAULT_SPLIT_LINES

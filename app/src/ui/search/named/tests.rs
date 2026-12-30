@@ -101,10 +101,7 @@ fn a_channel_is_found_by_name_and_by_slug() {
     let renamed = |nav: &mut Value| nav["works"][0]["name"] = json!("Scoring");
     assert_eq!(finds(renamed, "scor"), ["named-channel-eval"]);
     assert_eq!(finds(renamed, "eval"), ["named-channel-eval"]);
-    assert_eq!(
-        finds(|_| {}, "fiber-cut"),
-        ["named-channel-fiber-cutover"]
-    );
+    assert_eq!(finds(|_| {}, "fiber-cut"), ["named-channel-fiber-cutover"]);
     let purpose = |nav: &mut Value| nav["works"][0]["purpose"] = json!("Zebras");
     assert!(finds(purpose, "zebra").is_empty(), "no purpose is searched");
 }
@@ -445,7 +442,10 @@ fn the_group_shows_with_kind_any_or_channels_and_roles() {
         let sent = searches(&fake);
         assert!(sent.len() > asked, "{from}: searched again");
         let last = sent.last().unwrap();
-        assert!(last.contains("&in=") && last.contains("&from=surveyor"), "{last}");
+        assert!(
+            last.contains("&in=") && last.contains("&from=surveyor"),
+            "{last}"
+        );
     }
 }
 

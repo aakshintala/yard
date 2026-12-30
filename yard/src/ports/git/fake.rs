@@ -35,6 +35,10 @@ pub struct FakeGit {
     /// Every commit saved to the wip ref, oldest first.
     saved: RefCell<Vec<CommitSha>>,
     commit_messages: RefCell<Vec<String>>,
+    /// Copies a repair leaves: path and whether yard owns unchanged bytes.
+    repair_copies: RefCell<Vec<(String, bool)>>,
+    /// Earlier work still readable after a successful repair.
+    aside_copies: RefCell<Vec<String>>,
     /// How many of the next `save_wip` calls fail, as a push the remote
     /// refuses.
     fail_wip: Cell<u32>,
@@ -245,6 +249,8 @@ pub struct FakeGit {
     unused_save: RefCell<Option<CommitSha>>,
     /// Each remote branch `push_saved` wrote, with its head.
     branches: RefCell<HashMap<String, CommitSha>>,
+    /// Workflow compare results for kept saves being handed back.
+    saved_workflows: RefCell<HashMap<CommitSha, Vec<WorkflowFile>>>,
     /// Called with the branch at the start of each `push_saved`. Unit tests
     /// only: it is not `Send`.
     #[cfg(test)]
@@ -316,6 +322,8 @@ impl FakeGit {
             pushed: RefCell::new(Vec::new()),
             saved: RefCell::new(Vec::new()),
             commit_messages: RefCell::new(Vec::new()),
+            repair_copies: RefCell::new(Vec::new()),
+            aside_copies: RefCell::new(Vec::new()),
             fail_wip: Cell::new(0),
             keeps_refused: Cell::new(false),
             wip_error: RefCell::new(None),
@@ -417,6 +425,7 @@ impl FakeGit {
             restored: RefCell::new(Vec::new()),
             unused_save: RefCell::new(None),
             branches: RefCell::new(HashMap::new()),
+            saved_workflows: RefCell::new(HashMap::new()),
             #[cfg(test)]
             on_push_saved: RefCell::new(None),
             trees: RefCell::new(HashMap::new()),
@@ -470,6 +479,19 @@ impl FakeGit {
     /// Every commit `save_wip` pushed to the wip ref, oldest first.
     pub fn wip_saves(&self) -> Vec<CommitSha> {
         self.saved.borrow().clone()
+    }
+
+    /// Leave a repair copy. Only an unchanged copy yard recorded may be
+    /// moved aside; edited and user-owned files still prevent a clean repair.
+    pub fn leave_repair_copy(&self, path: &str, unchanged_owned: bool) {
+        self.repair_copies
+            .borrow_mut()
+            .push((path.to_string(), unchanged_owned));
+    }
+
+    /// The saved work retained outside the worktree after a repair.
+    pub fn set_aside_copies(&self) -> Vec<String> {
+        self.aside_copies.borrow().clone()
     }
 
     /// Read `worktree_diff` and save `save_wip` from `worktree`, a real
@@ -676,6 +698,11 @@ impl FakeGit {
     /// to commit; the call after them says it has.
     pub fn leave_unchanged_for(&self, times: u32) {
         self.unchanged.set(times);
+    }
+
+    /// The workflows a kept save still changes when handed back.
+    pub fn set_saved_workflows(&self, saved: CommitSha, files: Vec<WorkflowFile>) {
+        self.saved_workflows.borrow_mut().insert(saved, files);
     }
 
     /// What `workflow_files` returns from now on.
@@ -1250,6 +1277,25 @@ impl Git for FakeGit {
         self.fake_remove_job_worktree(repo, job)
     }
 
+    fn check_saved(
+        &self,
+        _repo: &str,
+        ticket: TicketId,
+        saved: &CommitSha,
+        branch: &str,
+    ) -> Result<(), PortError> {
+        if self.branches.borrow().get(branch) == Some(saved) {
+            return Ok(());
+        }
+        let files = self.saved_workflows.borrow();
+        super::saved_workflow_refusal(
+            ticket,
+            saved,
+            branch,
+            files.get(saved).map(Vec::as_slice).unwrap_or_default(),
+        )
+    }
+
     fn push_saved(
         &self,
         _repo: &str,
@@ -1653,6 +1699,16 @@ impl Git for FakeGit {
             .any(|absent| absent == path))
     }
 
+    fn set_aside_saved_copies(&self, _worktree: &Worktree) -> Result<(), PortError> {
+        self.repair_copies.borrow_mut().retain(|(path, owned)| {
+            if *owned {
+                self.aside_copies.borrow_mut().push(path.clone());
+            }
+            !owned
+        });
+        Ok(())
+    }
+
     fn changed(&self, _worktree: &Worktree) -> Result<bool, PortError> {
         let mut moves = self.moves_on_changed.borrow_mut();
         if let Some((call, head)) = moves.take() {
@@ -1665,7 +1721,16 @@ impl Git for FakeGit {
         if let Some(dirty) = self.dirty.get() {
             return Ok(dirty);
         }
-        Ok(self.changed_now())
+        let changed = self.changed_now();
+        if !self.repair_copies.borrow().is_empty() {
+            // Keep the underlying clean repair clean for the read after its
+            // copies are set aside; the copies themselves are the only dirt.
+            if !changed {
+                self.unchanged.set(self.unchanged.get() + 1);
+            }
+            return Ok(true);
+        }
+        Ok(changed)
     }
 
     fn commit(&self, _worktree: &Worktree, message: &str) -> Result<CommitSha, PortError> {

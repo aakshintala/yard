@@ -1,7 +1,8 @@
 //! Shared conversation controls: the post row's author layout and the message box's
 //! platform-specific shell. Screens supply their own text, actions and send state.
 
-use rune::{El, TextEdit, col, el, row, text};
+use super::model_pick;
+use rune::{Align, El, TextEdit, col, el, row, text};
 use rune_kit::{Kit, TextArea};
 
 use super::{Device, home, image, mac_box, mark, phone_box};
@@ -14,11 +15,24 @@ pub(crate) fn hm(at: i64) -> String {
     format!("{:02}:{:02}", time.hour, time.minute)
 }
 
-/// A post's author, time and content; grouped posts omit the repeated author.
+/// A thread event is a centered line rather than a message from an author.
+pub(crate) fn event(p: &Post, k: &Kit) -> El {
+    col().key(format!("post-{}", p.id)).w_full().py(4.0).child(
+        text(p.text.clone())
+            .font(k.ty.small)
+            .color(k.c.text_faint)
+            .wrap()
+            .w_full()
+            .align(Align::Center),
+    )
+}
+
+/// A post's picture, author, time and content. `first` is true for the first post under a day
+/// line, which keeps the smaller space above its header.
 pub(crate) fn post(
     p: &Post,
     nav: Option<&Nav>,
-    grouped: bool,
+    first: bool,
     extra: Option<El>,
     said: El,
     k: &Kit,
@@ -27,39 +41,72 @@ pub(crate) fn post(
         .key(format!("post-{}", p.id))
         .w_full()
         .gap(10.0)
-        .pt(if grouped { 2.0 } else { 10.0 });
-    let side = el().w(28.0);
-    out = if grouped {
-        out.child(side)
-    } else {
-        let picture = nav.and_then(|n| n.drawn(&p.sender));
-        let drawn = mark::view(
-            nav.and_then(|n| n.mark(&p.sender)),
-            picture,
-            &p.sender,
-            28.0,
-            false,
-            k,
-        );
-        out.child(side.child(image::face::button(drawn, &p.sender, picture, 28.0)))
-    };
-    let mut main = col().grow(1.0).min_w(0.0).gap(2.0);
-    if !grouped {
-        let mut head = row()
-            .gap(6.0)
-            .center_y()
-            .child(
-                text(home::name(&p.sender))
-                    .font(k.ty.ui_medium)
-                    .color(k.c.text_base),
-            )
-            .child(text(hm(p.at)).font(k.ty.small).color(k.c.text_faint));
-        if let Some(extra) = extra {
-            head = head.w_full().child(el().grow(1.0)).child(extra);
-        }
-        main = main.child(head);
+        .pt(if first { 10.0 } else { 16.0 });
+    let picture = nav.and_then(|n| n.drawn(&p.sender));
+    let drawn = mark::view(
+        nav.and_then(|n| n.mark(&p.sender)),
+        picture,
+        &p.sender,
+        28.0,
+        false,
+        k,
+    );
+    out = out.child(
+        el().w(28.0)
+            .child(image::face::button(drawn, &p.sender, picture, 28.0)),
+    );
+    let mut head = row()
+        .gap(6.0)
+        .center_y()
+        .child(
+            text(home::name(&p.sender))
+                .font(k.ty.ui_medium)
+                .color(k.c.text_base),
+        )
+        .child(text(hm(p.at)).font(k.ty.small).color(k.c.text_faint))
+        .children(model_name(p, nav, k));
+    // At a large text size the model's name goes to a line of its own.
+    if p.model.is_some() {
+        head = head.flex_wrap();
     }
+    if let Some(extra) = extra {
+        head = head.w_full().child(el().grow(1.0)).child(extra);
+    }
+    let main = col().grow(1.0).min_w(0.0).gap(2.0).child(head);
     out.child(main.child(said))
+}
+
+/// Quiet live work at the foot of either view of a thread.
+pub(crate) fn activity(thread: &crate::client::thread::Thread, now: i64, k: &Kit) -> Option<El> {
+    let lines: Vec<_> = thread
+        .activity
+        .iter()
+        .filter_map(|a| {
+            let state = match a.state.as_str() {
+                "working" => "is working",
+                "has_it" => "has it",
+                _ => return None,
+            };
+            let minutes = (now.saturating_sub(a.since).max(0) / 60_000) as u64;
+            Some(format!("{} {state}, {minutes} min", home::name(&a.role)))
+        })
+        .collect();
+    (!lines.is_empty()).then(|| {
+        text(lines.join(" · "))
+            .font(k.ty.small)
+            .color(k.c.text_muted)
+            .wrap()
+            .key("thread-working")
+    })
+}
+
+/// The model that wrote a role's post, after its time.
+pub(crate) fn model_name(p: &Post, nav: Option<&Nav>, k: &Kit) -> Option<El> {
+    model_pick::written_by(p, nav).map(|model| {
+        text(format!("· {model}"))
+            .font(k.ty.small)
+            .color(k.c.text_muted)
+    })
 }
 
 /// Common field setup; each screen supplies its own draft and edit/send callbacks.

@@ -2222,8 +2222,8 @@ fn starting_a_thread_to_several_roles_tags_and_subscribes_each() {
     );
     assert_eq!(posts(), before);
 
-    // Two roles, one named twice: addressed to `all`, each tagged once and
-    // subscribed. It is in no role's Direct view.
+    // Two roles, one named twice: addressed to the first, each tagged once
+    // and subscribed. It appears in General, not a role's Direct view.
     let reply = ok(
         &world,
         &phone,
@@ -2233,7 +2233,7 @@ fn starting_a_thread_to_several_roles_tags_and_subscribes_each() {
     assert_eq!(reply["text"], "Thread started with flywheel, switchyard");
     let several = reply["topic"].as_i64().unwrap();
     let thread = json_of(&world, &format!("/api/topics/{several}"));
-    assert_eq!(thread["to"], "all");
+    assert_eq!(thread["to"], "flywheel");
     assert_eq!(thread["owes"], json!([]));
     assert_eq!(
         thread["subscribers"],
@@ -2244,6 +2244,20 @@ fn starting_a_thread_to_several_roles_tags_and_subscribes_each() {
     for role in ["flywheel", "switchyard"] {
         let direct = json_of(&world, &format!("/api/direct/{role}"));
         assert!(!ids(&direct).contains(&several), "{direct}");
+    }
+    assert!(ids(&json_of(&world, "/api/topics?general=1")).contains(&several));
+    let all = ok(
+        &world,
+        &phone,
+        open,
+        json!({"text": "Everyone?", "to": "all"}),
+    )["topic"]
+        .as_i64()
+        .unwrap();
+    assert!(ids(&json_of(&world, "/api/topics?general=1")).contains(&all));
+    for role in ["flywheel", "switchyard"] {
+        let direct = json_of(&world, &format!("/api/direct/{role}"));
+        assert!(!ids(&direct).contains(&all), "{direct}");
     }
 
     // A list of one is the string form: addressed to that role.

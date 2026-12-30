@@ -939,15 +939,17 @@ pub enum CommitmentCommand {
         /// yardd), job:<id>:ended, ticket:<id>:job_ended,
         /// ticket:<id>:ci_ended, main:<owner>/<name>:green:<sha> (main has
         /// passed at that commit or a later one),
-        /// run:<owner>/<name>:<run id>:ended (a workflow run), host:<name>:free,
-        /// deploy:done, or, for a deadline only and with --no-event,
+        /// run:<owner>/<name>:<run id>:ended (a workflow run),
+        /// release:<ticket> (a published release holds its merge; with a
+        /// final :prerelease pre-releases count too, with :nightly nightlies),
+        /// host:<name>:free, deploy:done, or, for a deadline only and with --no-event,
         /// at:<YYYY-MM-DDTHH:MM> (the owner's time zone; with a final Z,
         /// UTC), in:<n>m, in:<n>h, in:<n>d (stored as at:...Z). With --repeat:
         /// ticket:*:new, ticket:*:closed, ticket:*:merged,
         /// ticket:*:parked[:<reason>], post:<kind> (not post:due),
         /// every:<n>h or every:<n>d. count:<n>, with --query, once or with
-        /// --repeat: waits for a number to reach n (registered and listed;
-        /// not checked yet).
+        /// --repeat: waits for a number to reach n, checked at each
+        /// sweep boundary.
         #[arg(long)]
         when: String,
         /// For count:<n> only: one SELECT of one whole number (NULL is 0),
@@ -1421,9 +1423,11 @@ pub enum TopicCommand {
     /// add: your activation then ends settled with no post. Runs from an
     /// activation's token. Refused on a post the owner addressed to you by
     /// name, or wrote in a Direct thread with you: those need a reply. Writes no
-    /// post; `yard activation list` shows the pass and its reason.
+    /// post; `yard activation list` shows the pass and its reason. In a shared
+    /// sweep, pass an open role-post member with no answer to add; this handles
+    /// only that member and does not end the run.
     Pass {
-        /// The post: your activation's subject post, or a post in its topic, `P-<n>` or `<n>`.
+        /// The subject post, a post in its topic, or an open role post in its sweep, `P-<n>` or `<n>`.
         #[arg(value_parser = super::lessons::parse_post)]
         post: i64,
         /// Why you have nothing to add, in one line.
@@ -1695,9 +1699,15 @@ pub enum ActivationCommand {
         #[arg(long)]
         quality: bool,
         /// With --quality, only this day (`YYYY-MM-DD`), in place of
-        /// --days.
-        #[arg(long, requires = "quality")]
+        /// --days. With --threads, the last day of the --days span.
+        /// Default with --threads: today.
+        #[arg(long)]
         day: Option<String>,
+        /// Print the role's owner threads first posted in the span: what
+        /// they cost, their moves up and the owner's picks (roles.md
+        /// section 6).
+        #[arg(long, requires = "role", conflicts_with = "quality")]
+        threads: bool,
     },
 }
 

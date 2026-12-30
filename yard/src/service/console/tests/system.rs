@@ -1749,3 +1749,31 @@ fn a_stalled_dispatcher_shows_on_api_system_and_the_nav_until_a_tick_ends() {
     world.shared.lock().paused = true;
     assert_eq!(shown().1, json!("paused"));
 }
+
+/// A host's `display_name` is what `yard status` and `/api/system` show; a
+/// host with none shows its key. The keys stay in `name`. The host keys are
+/// this test's own: display names are kept for the whole process.
+#[test]
+fn api_system_and_status_show_a_hosts_display_name_or_its_key() {
+    let world = world_config(
+        "system-host-names",
+        "\n[hosts.shown-host]\nlanes = 1\nbuilds = 1\ndisplay_name = \"roundhouse-9\"\n\
+         \n[hosts.plain-host]\nlanes = 1\nbuilds = 1\n",
+    );
+    let system = json_of(&world, "/api/system");
+    let clock: Arc<dyn Clock> = world.clock.clone();
+    let (value, text) =
+        crate::service::server::status(&world.config, &clock, &world.shared).unwrap();
+    for hosts in [&system["hosts"], &value["hosts"]] {
+        let shown = |key: &str| {
+            let hosts = hosts.as_array().unwrap();
+            let host = hosts.iter().find(|h| h["name"] == key).expect(key);
+            host["display_name"].clone()
+        };
+        assert_eq!(shown("shown-host"), "roundhouse-9");
+        assert_eq!(shown("plain-host"), "plain-host");
+    }
+    assert!(text.contains("roundhouse-9"), "{text}");
+    assert!(!text.contains("shown-host"), "{text}");
+    assert!(text.contains("plain-host"), "{text}");
+}

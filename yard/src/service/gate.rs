@@ -266,9 +266,7 @@ pub(crate) fn fixes_red_main(store: &Store, ticket: TicketId) -> bool {
     };
     ticket.fixes_main
         && ticket.state == crate::store::TicketState::Open
-        && store
-            .red_mains()
-            .is_ok_and(|red| red.contains(&ticket.repo))
+        && store.red_main(&ticket.repo).unwrap_or(false)
 }
 
 /// How long a `yard slot run`'s hold may go on after its command's timeout:
@@ -301,10 +299,16 @@ pub trait HoldLedger: Send + Sync {
     /// The build that took the slot under `key` waited `waited_ms` for it
     /// (repos.md section 6).
     fn waited(&self, _key: &str, _waited_ms: i64) {}
-    /// A number that changes each time `ticket` parks, is unparked, closes
-    /// or reopens, which ends its place in the slot order. `None` when it
-    /// cannot be read.
+    /// A number that changes each time `ticket` parks, is unparked, closes,
+    /// reopens or moves to another host, which ends its place in the slot
+    /// order. `None` when it cannot be read.
     fn stops(&self, _ticket: crate::types::TicketId) -> Option<i64> {
+        None
+    }
+    /// A number that changes each time `ticket` leaves the merge step, which
+    /// ends the place a merge or host check of it was served in. `None` when
+    /// it cannot be read.
+    fn left_merge(&self, _ticket: crate::types::TicketId) -> Option<i64> {
         None
     }
     /// Whether `hold`, a run's, is past its deadline at `now_ms`.

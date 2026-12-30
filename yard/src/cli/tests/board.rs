@@ -2162,6 +2162,61 @@ fn read_topic_after_shows_only_the_posts_above_it() {
         .yard(&["read", "--topic", &root, "--after", "P-999999"])
         .unwrap();
     assert_eq!(missing.text, format!("{topic_line}\nseen: {seen}"));
+
+    // Settling after earlier replies must remain visible even when the cursor
+    // hides the settling event itself; it is also the latest seen post.
+    world.store.resolve_topic(id(&root), "yardd", None).unwrap();
+    let full = world.yard(&["read", "--topic", &root]).unwrap();
+    let latest = full.value["seen"].as_i64().unwrap().to_string();
+    let caught_up = world
+        .yard(&["read", "--topic", &root, "--after", &latest])
+        .unwrap();
+    assert_eq!(caught_up.value["open"], json!(false));
+    assert_eq!(caught_up.value["seen"], full.value["seen"]);
+    assert_eq!(caught_up.value["replies"], json!([]));
+}
+
+#[test]
+fn read_topic_after_latest_has_bounded_history_work() {
+    fn measure(count: i64) -> usize {
+        let mut world = World::new("topic-after-history-cost");
+        let root = world
+            .yard(&[
+                "post", "--from", "owner", "--to", "flywheel", "--kind", "post", "--text", "root",
+            ])
+            .unwrap()
+            .text;
+        let root_id: i64 = root.parse().unwrap();
+        crate::store::testing::execute(
+            &world.store,
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i < ?1)
+             INSERT INTO posts (at, sender, addressee, kind, reply_to, topic, body)
+             SELECT 1000, 'flywheel', 'all', 'post', ?2, ?2, 'ordinary reply' FROM n",
+            rusqlite::params![count, root_id],
+        );
+        let latest = world
+            .store
+            .topic(root_id)
+            .unwrap()
+            .replies
+            .last()
+            .unwrap()
+            .id
+            .to_string();
+        let work = crate::store::testing::count_operation(&mut world.store);
+        let result = world
+            .yard(&["read", "--topic", &root, "--after", &latest])
+            .unwrap();
+        assert_eq!(result.value["replies"], json!([]));
+        assert_eq!(result.value["seen"], json!(latest.parse::<i64>().unwrap()));
+        work.taken().steps
+    }
+    let small = measure(1000);
+    let large = measure(10000);
+    assert!(
+        large <= small * 12 / 10,
+        "SQL steps: 1x={small}, 10x={large}"
+    );
 }
 
 /// `--after` with `--topic` and `--decisions` is refused, both through the
@@ -2213,4 +2268,69 @@ fn read_topic_after_with_decisions_is_refused() {
     };
     let refused = execute(&cli.command, &env, &mut "".as_bytes());
     assert!(matches!(refused, Err(CliError::Usage(_))), "{refused:?}");
+}
+
+/// `read --topic <post>` for a post in no topic prints that post and says it
+/// has no topic. A post that does not exist is still refused.
+#[test]
+fn read_topic_of_a_post_in_no_topic_prints_it_and_says_so() {
+    let world = World::new("read-topic-no-topic");
+    let t = world
+        .store
+        .new_ticket(&crate::store::testing::new_ticket("t", &[]))
+        .unwrap();
+    // A `post` on a ticket that no thread holds: it is in no topic.
+    let note = world
+        .store
+        .action_post("flywheel", Some(t.id), "the plan for the fix")
+        .unwrap();
+
+    let read = world
+        .yard(&["read", "--topic", &note.id.to_string()])
+        .unwrap();
+    assert!(read.text.contains("the plan for the fix"), "{}", read.text);
+    assert!(read.text.contains("has no topic"), "{}", read.text);
+    // `--json` prints the value, so the value says it too.
+    assert!(read.value["topic"].is_null(), "{}", read.value);
+    assert!(
+        read.value["note"]
+            .as_str()
+            .is_some_and(|note| note.contains("has no topic")),
+        "{}",
+        read.value
+    );
+    assert_eq!(read.value["post"]["body"], "the plan for the fix");
+    assert!(world.yard(&["read", "--topic", "9999"]).is_err());
+}
+
+/// `post --reply-to` a post in no topic is still refused, and names
+/// `yard note <ticket>` when that post is on a ticket.
+#[test]
+fn reply_to_a_post_in_no_topic_is_refused_and_names_yard_note() {
+    let world = World::new("reply-to-no-topic");
+    let t = world
+        .store
+        .new_ticket(&crate::store::testing::new_ticket("t", &[]))
+        .unwrap();
+    let note = world
+        .store
+        .action_post("flywheel", Some(t.id), "the plan for the fix")
+        .unwrap();
+
+    let error = world
+        .yard(&[
+            "post",
+            "--from",
+            "surveyor",
+            "--kind",
+            "post",
+            "--reply-to",
+            &note.id.to_string(),
+            "--text",
+            "x",
+        ])
+        .err()
+        .unwrap();
+    let text = error.to_string();
+    assert!(text.contains(&format!("yard note {}", t.id)), "{text}");
 }

@@ -420,7 +420,8 @@ fn a_stopped_check_leaves_a_real_sccache_server_answering() {
 #[test]
 fn a_model_jobs_command_drops_the_callers_wrapper_names() {
     let setup = Setup::new("sccache-model-command-env");
-    let runner = setup.runner();
+    let mut runner = setup.runner();
+    runner.parent_env = vec![("RUSTC_WRAPPER".into(), "callers".into())];
     let mut order = runner.prepare(&setup.spec(JobKind::Build)).unwrap();
     order.env = vec![(
         "CARGO_BUILD_RUSTC_WRAPPER".to_string(),
@@ -435,11 +436,7 @@ fn a_model_jobs_command_drops_the_callers_wrapper_names() {
             .find(|(key, _)| *key == OsStr::new(name))
             .map(|(_, value)| value.map(OsStr::to_os_string))
     };
-    assert_eq!(
-        env("RUSTC_WRAPPER"),
-        Some(None),
-        "inherited from the caller"
-    );
+    assert_eq!(env("RUSTC_WRAPPER"), None, "inherited from the caller");
     assert_eq!(
         env("CARGO_BUILD_RUSTC_WRAPPER"),
         Some(Some(OsString::from("sccache"))),
