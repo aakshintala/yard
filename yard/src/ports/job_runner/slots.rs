@@ -1066,6 +1066,20 @@ mod tests {
     }
 
     #[test]
+    fn maintenance_removes_a_slot_cache_unused_for_three_days() {
+        let root = crate::testing::TempDir::new("slots", "stale-cache");
+        let paths = SlotPaths::new(&root, Path::new("o/r"), 1);
+        fs::create_dir_all(&paths.slot_dir).unwrap();
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(4 * 24 * 60 * 60);
+        fs::File::open(&paths.slot_dir)
+            .unwrap()
+            .set_times(fs::FileTimes::new().set_modified(old))
+            .unwrap();
+        sweep_set_aside(&root);
+        assert!(!paths.slot_dir.exists(), "unused slot cache survived maintenance");
+    }
+
+    #[test]
     fn slot_directories_are_listed_and_a_repo_cache_is_removed_whole() {
         let root = crate::testing::TempDir::new("slots", "dirs");
         let repo = Path::new("o/r");
