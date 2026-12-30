@@ -430,7 +430,7 @@ fn run_with_exe(
         });
     guard.env_remove("YARD_SLOT_EXECUTABLE_FD");
     #[cfg(target_os = "macos")]
-    guard.env(STAGED_EXECUTABLE_ENV, &exe);
+    guard.env(STAGED_EXECUTABLE_ENV, exe);
     // SAFETY: setsid, dup2 and fcntl take plain integers and are
     // async-signal-safe.
     unsafe {
