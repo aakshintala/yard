@@ -16,7 +16,7 @@ use serde::Deserialize;
 
 use crate::config::Config;
 use crate::ports::job_runner::{JobRunner, TargetTool};
-use crate::store::{Store, StoreError, ToolCheck};
+use crate::store::{Store, StoreError, ToolAlertAudience, ToolCheck};
 
 /// A check still running after this is killed and counts as unavailable.
 const TIMEOUT_SECS: u64 = 3600;
@@ -115,7 +115,7 @@ pub(super) fn holds(
         return Ok(None);
     }
     let Some(check) = check else {
-        return unchecked(store, host, tool, &kept, &version);
+        return unchecked(store, config, host, tool, &kept, &version);
     };
     let failed = kept.failed.filter(|(failed, _)| *failed == version);
     let tried = kept.tried.filter(|(tried, _, _)| *tried == version);
@@ -191,10 +191,11 @@ fn target_holds(
 }
 
 /// With no check set: the first version seen goes on unchecked, so that
-/// gaining the hold stops no role, and any other version is held. The owner
-/// is told either way.
+/// gaining the hold stops no role, and any other version is held. The chief
+/// is alerted either way.
 fn unchecked(
     store: &Store,
+    config: &Config,
     host: &str,
     tool: &str,
     kept: &ToolCheck,
@@ -207,10 +208,39 @@ fn unchecked(
         }
         (_, seen) => seen.as_deref() == Some(version),
     };
-    store.tool_unset_alert(tool, version, !first)?;
+    let roles = roles_for(config, tool);
+    let audience = audience(config, &roles, false);
+    store.tool_unset_alert(tool, version, !first, &audience)?;
     Ok((!first).then(|| {
         format!("{tool} {version} has no activation check: [jobs] activation_check is not set")
     }))
+}
+
+fn roles_for(config: &Config, tool: &str) -> String {
+    let mut roles: Vec<_> = config
+        .activating_roles()
+        .into_iter()
+        .filter(|(_, role)| {
+            crate::config::role_tools::reached(config, role)
+                .iter()
+                .any(|(name, _)| *name == tool)
+        })
+        .map(|(name, _)| name)
+        .collect();
+    roles.sort_unstable();
+    if roles.is_empty() {
+        "none currently configured".to_string()
+    } else {
+        roles.join(", ")
+    }
+}
+
+fn audience<'a>(config: &'a Config, roles: &'a str, sign_in: bool) -> ToolAlertAudience<'a> {
+    ToolAlertAudience {
+        chief: config.chief().unwrap_or(&config.tickets.unknown_filer),
+        roles,
+        sign_in,
+    }
 }
 
 /// Record every check of this `yardd` that has ended.
@@ -285,9 +315,33 @@ fn record(store: &Store, config: &Config, tool: &str, check: &Running) -> Result
         .collect();
     let failed = failed.join("; ");
     let before = store.tool_check(host, tool)?.passed;
+    let roles = roles_for(config, tool);
+    // Only explicit sign-in failures are routed to the owner. A mixture of
+    // failures or an ambiguous report remains the chief's to investigate.
+    let failures: Vec<_> = report
+        .steps
+        .iter()
+        .filter(|s| s.result == "failed")
+        .collect();
+    let sign_in = !failures.is_empty()
+        && failures.iter().all(|step| {
+            let detail = step.detail.to_ascii_lowercase();
+            [
+                "not logged in",
+                "not signed in",
+                "please log in",
+                "please sign in",
+                "login required",
+                "sign-in required",
+                "sign in required",
+            ]
+            .iter()
+            .any(|text| detail.contains(text))
+        });
+    let audience = audience(config, &roles, sign_in);
     let alert = |holds| match failed.is_empty() {
         true => Ok(()),
-        false => store.tool_alert(tool, before.as_deref(), version, &failed, holds),
+        false => store.tool_alert(tool, before.as_deref(), version, &failed, holds, &audience),
     };
     match report.result.as_str() {
         // The pass ends the earlier alerts, so this one is raised after it.
