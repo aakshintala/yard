@@ -427,13 +427,13 @@ impl Taken {
                 None => place.ticket != need.ticket,
             })
             .filter_map(|(other, place)| {
-                let (waits, absent) = match self.waiting.get(other) {
-                    Some(waits) => (waits, false),
+                let (waits, absent_until) = match self.waiting.get(other) {
+                    Some(waits) => (waits, None),
                     None => match &place.away {
                         Some((waits, until))
                             if now < *until && self.protects(waits.ticket, now) =>
                         {
-                            (waits, true)
+                            (waits, Some(*until))
                         }
                         _ => return None,
                     },
@@ -441,19 +441,17 @@ impl Taken {
                 // A waiting build of a higher rank is what `held` looks at.
                 let turn = self.turn(other)?;
                 let first = match goes_before(waits, need) {
-                    true => absent,
+                    true => absent_until.is_some(),
                     false => !goes_before(need, waits) && turn < began,
                 };
-                let hold = if absent {
+                let hold = absent_until.and_then(|until| {
                     waits.ticket.map(|ticket| Hold {
                         ticket,
                         rule: Rule::AbsentCheck,
-                        until: place.away.as_ref().unwrap().1,
+                        until,
                         retry: waits.retry_secs,
                     })
-                } else {
-                    None
-                };
+                });
                 (first && self.held(cap, waits).is_none()).then_some((waits, turn, hold))
             })
             .chain(self.seeking(cap, need, began, now).map(|(waits, began)| {
