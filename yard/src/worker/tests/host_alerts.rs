@@ -481,7 +481,7 @@ fn dead_host_is_named(host: &str) {
         .with_redactor(Known::new(vec![], None, vec![host.to_string()]));
     // What goes to GitHub still masks it.
     let port = Known::new(vec![], None, vec![host.to_string()]);
-    assert_eq!(port.redact(host, &[], &|_| false), "[host]");
+    assert_eq!(port.redact(host, &[], &|_| false).unwrap(), "[host]");
     place_ticket_on(&store, host);
     store.waiter_opened("switchyard", None).unwrap();
     let down = shared.workers.started() + config.service.host_alert_secs as i64 * 1000;

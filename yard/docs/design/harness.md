@@ -2,7 +2,7 @@
 
 Status: proposal, 2026-12-05. Changes spec 4.4 ("started through the `delegate` binary"), roles.md sections 3, 7 and 10, and worker.md section 9, as listed in "Where this shows elsewhere". Items marked UNVERIFIED are claims nobody has checked.
 
-Not planned since 2026-12-25: yard is built only for its owner. What is not built here is kept for reference; what is built stays true. Further unbuilt plans for Codex, Pi and Muse are not planned.
+Codex and Pi are planned again since 2026-12-30. `yard/harness/src/codex.rs` reads Codex output streams, but no driver a config can name exists yet; there is no Pi driver. What is built stays true.
 
 ## The problem
 
@@ -115,7 +115,7 @@ A cost of copying: a fix made in `delegate` after a harness was copied does not 
 
 A harness process yard starts, and the model job's supervisor that starts it,
 begins with an empty environment and is given a
-named list (access-audit finding F12). `harness/src/env.rs` holds the lists, one per
+named list. `harness/src/env.rs` holds the lists, one per
 harness, and is the only place that does:
 
 | What | Names |
@@ -213,6 +213,10 @@ Every model session yardd starts, whatever its job kind, activations and helpers
 A model job's `RUST_TEST_THREADS`, on a harness that does not carry the environment too, is worker.md section 6c's: Fiber gets it in `start`'s `env`. An activation's `TMPDIR` (roles.md section 7) reaches Fiber the same way, at a session's start only: a resumed session keeps the path it was started with, which the resuming activation makes a symlink to its own directory.
 
 The owner retired `delegate` on 2026-12-20: the chief and the owner's own sessions, which used it for ad hoc jobs, run them through `yard job run` (A role's helper jobs). Nothing here asks for a change in its repo. roles.md (An activation delegates) is built on the helper jobs below, not on `DELEGATE_TAG` or `DELEGATE_NO_FIBER`.
+
+### When a session is not resumed
+
+A job's session is not resumed when the job's last `yard` command got no answer from `yardd`, or none in the time it allowed: the command line marks the job's directory, beside its slot waits, and clears the mark only on `yardd`'s next answer (a refusal is an answer; an error raised without one, such as a missing token, is not). So a short outage that the job waits through keeps the session, and a job that ends while `yardd` is out of reach, with a result or none, is followed by a fresh session. A shell that cannot write the job's directory leaves no mark, and its session is resumed. An activation has no slot waits and is not marked. A session is also not resumed in the cases of pipeline.md, section 4.
 
 ### A role's helper jobs
 
@@ -352,6 +356,32 @@ The supervisor removes secrets from each event before it appends it to `events.j
 A removal leaves `[removed:<kind>]`, and the run's row counts them. Patterns do not find a secret of a shape nobody listed. So the log is held as sensitive: it lives in the store's directory (0700, identities.md section 3), its readers are set below, and it is never written to a pull request, an issue or a brief by `yardd`.
 
 The harness's own log files stay where the harness writes them. Yard does not copy them.
+
+### Saved job output and repair briefs
+
+For newly saved check stdout and stderr, model stderr and final records and
+text, and formatter diagnostics, the job-output remover applies known secret
+values of at least eight bytes and built-in secret shapes before persistence.
+Removed text reads `[secret removed]`. It scrubs output again before it enters
+a repair brief. The inventory includes secret-named supervisor and order
+environment values, the job token and available configured credentials; it goes
+to the supervisor on stdin, not in arguments, recorded orders or scratch
+files. The `--output-secrets-stdin` flag is supervisor-only: model and
+formatter children do not inherit it or the inventory input. The inventory is
+a snapshot, not a promise to know every secret elsewhere in yardd.
+
+Check streams are buffered until EOF and scrubbed before writing; a stream over
+16 MiB or one still open after bounded cleanup is replaced by an omission
+notice. After command cleanup, the drain is bounded by one second and a 100 ms
+idle read timeout. Timeout and lease-loss notes are saved after buffered child
+output, so the reason for stopping remains at the end of the log. JSON string
+values and keys are scrubbed before serialization; a JSON number matching a
+secret becomes a string containing the scrubbed value. Old
+logs are not rewritten. Arbitrary attachments, provider-native session files,
+source files and files a child writes itself are outside this boundary. Unknown
+passwords, transformed secrets and values learned later without a recognized
+shape can still escape it. Treat output as sensitive, and do not mistake secret
+removal for prompt-injection protection or permission enforcement.
 
 ### How it reaches the store
 

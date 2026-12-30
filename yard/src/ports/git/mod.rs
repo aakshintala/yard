@@ -190,6 +190,10 @@ pub trait Git {
     /// branch is not on the remote; it is never made again.
     fn push_empty(&self, worktree: &Worktree, on: &CommitSha) -> Result<EmptyPush, PortError>;
 
+    /// Calculate the tree a WIP save would contain, including deferred work,
+    /// without pushing a ref or changing the worktree, index or branch.
+    fn wip_tree(&self, worktree: &Worktree) -> Result<String, PortError>;
+
     /// Save the worktree's work to [`wip_ref`] of its branch on the remote,
     /// and return the commit pushed: the head when nothing is uncommitted,
     /// else one commit on top of the head holding the worktree's files,
