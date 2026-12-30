@@ -468,6 +468,7 @@ pub(crate) fn execute_store_on(
             )
         }
         Command::Edit(args) => post_edits::edit(store, config, args, stdin),
+        Command::Outside { command } => outside::execute(command, store, config, stdin),
         Command::Post(PostArgs { kind, .. }) => {
             let result = post_command(command, store, config, stdin);
             guide::post_result_store(*kind, result)
