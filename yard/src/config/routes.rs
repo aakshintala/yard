@@ -108,6 +108,8 @@ mod tests {
             "fit:build",
             "github:r",
             "ci-queued:r",
+            "yardd:cpu",
+            "session-log:surveyor",
         ] {
             assert_eq!(of(name), Some(RoleList::of(&["surveyor"])));
         }
@@ -120,6 +122,21 @@ mod tests {
         assert_eq!(ratifiers["surveyor"], "flywheel");
         assert_eq!(ratifiers["flywheel"], "surveyor");
         assert_eq!(ratifiers["switchyard"], "surveyor");
+    }
+
+    /// A missing role log must reach the same operator as yardd's CPU alert.
+    #[test]
+    fn missing_session_logs_follow_the_yardd_override_including_copies() {
+        let config =
+            parse("[alerts]\nhost = \"switchyard\"\nyardd = [\"surveyor\", \"flywheel\"]\n")
+                .unwrap();
+        let alerts = &config.alerts;
+        let expected = Some(RoleList::of(&["surveyor", "flywheel"]));
+        assert_eq!(
+            alerts.condition("session-log:switchyard", |_| unreachable!()),
+            expected
+        );
+        assert_eq!(alerts.condition("yardd:cpu", |_| unreachable!()), expected);
     }
 
     /// D-1156-1: the example names both ratifiers, each in its role's
@@ -163,6 +180,7 @@ mod tests {
         assert_eq!(of("ci:r").unwrap().first(), "ops");
         assert_eq!(of("fit:build").unwrap().first(), "design");
         assert_eq!(of("host:box:disk").unwrap().first(), "ops");
+        assert_eq!(of("session-log:pace").unwrap().first(), "ops");
         assert_eq!(of("github"), Some(RoleList::of(&["ops"])));
         assert_eq!(alerts.outside_main(|| "switchyard".to_string()), "design");
         assert_eq!(config.questions.role("design"), Some("design"));

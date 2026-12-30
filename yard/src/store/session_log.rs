@@ -128,17 +128,32 @@ impl Store {
     /// is made with the first batch.
     pub fn log_append(&self, job: &str, from: u64, events: &[Value]) -> Result<u64, StoreError> {
         let tx = self.transaction()?;
-        let first_at = events
+        let first_at = match events
             .first()
             .and_then(|e| e.get("at"))
             .and_then(Value::as_i64)
-            .unwrap_or(self.now().0);
+        {
+            Some(at) => at,
+            None => self.conn.query_row(
+                "SELECT COALESCE(
+                    (SELECT started_at FROM jobs WHERE key = ?1),
+                    (SELECT started_at FROM activations WHERE key = ?1), ?2)",
+                params![job, self.now().0],
+                |row| row.get(0),
+            )?,
+        };
         let run = match self.session_run(job)? {
             Some(run) => run,
             None => self.new_session_run(job, Timestamp(first_at))?,
         };
         let expected = u64::try_from(run.events).unwrap_or(0);
-        if from != expected || events.is_empty() {
+        if from != expected {
+            return Ok(expected);
+        }
+        if events.is_empty() {
+            // Empty ended sessions are still runs a caller must be able to
+            // list. Persist the row made above even without an event.
+            tx.commit()?;
             return Ok(expected);
         }
         let mut removed = 0;

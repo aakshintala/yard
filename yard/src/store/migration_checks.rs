@@ -20,7 +20,7 @@ const DROPPED_COLUMNS: &[(&str, &str, &str, &str)] = &[
         "Channels no longer have keepers; historical work events remain.",
     ),
     (
-        "202612301101_remove_ticket_work",
+        "202612301102_remove_ticket_work",
         "tickets",
         "work",
         "Tickets no longer belong to channels; thread placements remain.",

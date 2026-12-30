@@ -7,38 +7,36 @@ side-search "" 16 69 268 32 bg=#e0e0e0 ink=#606060 label="Search"
 profile-warning "" 16 117 157 24 bg=#e0e0e0 ink=#806000 label="Profile ends in 3 days"
 - "Profile ends in 3 days" 28 119 133 20 bg=#e0e0e0 ink=#806000
 home-list "" 0 141 300 535 bg=#e0e0e0 ink=#202020
-needs-you "" 0 141 300 36 bg=#e0e0e0 ink=#202020 label="Inbox, 4"
-- "Inbox" 16 149 251 20 bg=#e0e0e0 ink=#202020
+recent "" 0 141 300 36 bg=#e0e0e0 ink=#202020 label="Recent, 4"
+- "Recent" 16 149 251 20 bg=#e0e0e0 ink=#202020
 - "4" 277 153 7 12 bg=#e0e0e0 ink=#806000
-recent "" 0 177 300 36 bg=#e0e0e0 ink=#202020 label="Recent"
-- "Recent" 16 185 43 20 bg=#e0e0e0 ink=#202020
-- "Channels" 0 213 300 32 bg=#e0e0e0 ink=#808080
-- "General" 48 253 221 20 bg=#e0e0e0 ink=#202020
+- "Channels" 0 177 300 32 bg=#e0e0e0 ink=#808080
+- "General" 48 217 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 221 5 12 bg=#e0e0e0 ink=#202020
+- "Eval" 48 253 221 20 bg=#e0e0e0 ink=#202020
 - "1" 279 257 5 12 bg=#e0e0e0 ink=#202020
-- "Eval" 48 289 221 20 bg=#e0e0e0 ink=#202020
+- "Identities" 48 289 221 20 bg=#e0e0e0 ink=#202020
 - "1" 279 293 5 12 bg=#e0e0e0 ink=#202020
-- "Identities" 48 325 221 20 bg=#e0e0e0 ink=#202020
-- "1" 279 329 5 12 bg=#e0e0e0 ink=#202020
-- "Fiber cutover" 48 361 236 20 bg=#e0e0e0 ink=#202020
-- "Release notes" 48 397 236 20 bg=#e0e0e0 ink=#202020
-- "Flaky tests" 48 433 236 20 bg=#e0e0e0 ink=#202020
-- "Direct" 0 461 300 32 bg=#e0e0e0 ink=#808080
-working-coordinator "" 30 515 11 11 bg=#e0e0e0 ink=#008020
-- "Coordinator" 48 502 221 20 bg=#e0e0e0 ink=#202020
-- "1" 279 506 5 12 bg=#e0e0e0 ink=#202020
-idle-surveyor "" 30 553 11 11 bg=#e0e0e0 ink=#208040
-- "Surveyor" 48 540 236 20 bg=#e0e0e0 ink=#202020
-working-flywheel "" 30 591 11 11 bg=#e0e0e0 ink=#008020
-- "Flywheel" 48 578 236 20 bg=#e0e0e0 ink=#202020
-stuck-switchyard "" 30 629 11 11 bg=#e0e0e0 ink=#008060
-- "Switchyard" 48 616 236 20 bg=#e0e0e0 ink=#202020
-- "Design" 48 654 236 20 bg=#e0e0e0 ink=#202020
-- "Yard" 0 683 300 32 bg=#e0e0e0 ink=#202020
-home-tickets "" 0 715 300 36 bg=#e0e0e0 ink=#e0e0e0 label="Tickets"
-- "Tickets" 16 723 249 20 empty
-- "11" 275 727 9 12 empty
-home-system "" 0 751 300 36 empty label="System"
-- "System" 16 759 268 20 empty
+- "Fiber cutover" 48 325 236 20 bg=#e0e0e0 ink=#202020
+- "Release notes" 48 361 236 20 bg=#e0e0e0 ink=#202020
+- "Flaky tests" 48 397 236 20 bg=#e0e0e0 ink=#202020
+- "Direct" 0 425 300 32 bg=#e0e0e0 ink=#808080
+working-coordinator "" 30 479 11 11 bg=#e0e0e0 ink=#008020
+- "Coordinator" 48 466 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 470 5 12 bg=#e0e0e0 ink=#202020
+idle-surveyor "" 30 517 11 11 bg=#e0e0e0 ink=#208040
+- "Surveyor" 48 504 236 20 bg=#e0e0e0 ink=#202020
+working-flywheel "" 30 555 11 11 bg=#e0e0e0 ink=#008020
+- "Flywheel" 48 542 236 20 bg=#e0e0e0 ink=#202020
+stuck-switchyard "" 30 593 11 11 bg=#e0e0e0 ink=#008060
+- "Switchyard" 48 580 236 20 bg=#e0e0e0 ink=#202020
+- "Design" 48 618 236 20 bg=#e0e0e0 ink=#202020
+- "Yard" 0 647 300 32 bg=#e0e0e0 ink=#808080
+home-tickets "" 0 679 300 36 bg=#e0e0e0 ink=#202020 label="Tickets"
+- "Tickets" 16 687 249 20 bg=#e0e0e0 ink=#202020
+- "11" 275 691 9 12 bg=#e0e0e0 ink=#e0e0e0
+home-system "" 0 715 300 36 bg=#e0e0e0 ink=#e0e0e0 label="System"
+- "System" 16 723 268 20 empty
 side-settings "" 5 676 44 44 bg=#e0e0e0 ink=#202020 label="Settings"
 side-glance "" 49 676 44 44 bg=#e0e0e0 ink=#202020 label="System at a glance"
 main "" 300 28 800 692 bg=#e0e0e0 ink=#202020
