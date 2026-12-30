@@ -1,6 +1,6 @@
 # Design: from one command to a chief who sets up yard
 
-Status: design, 2026-12-25. Built: starting without GitHub (section 8), the public release producer and Linux ARM artifacts (section 1), and, in `yard-setup base` (`deploy/setup/yard-setup`), steps 5a to 5f and the spare file of 5g, without the chief's parts. The remaining setup design is not built. OPEN marks an undecided point. UNVERIFIED marks a claim nobody has checked.
+Status: design, 2026-12-25. Built: starting without GitHub (section 8), the public release producer and Linux ARM artifacts (section 1), and, in `yard-setup` (`deploy/setup/yard-setup`), `base` steps 5a to 5f and the spare file of 5g without the chief's parts, plus `status` and lane Claude Code `login` as described below. The remaining setup design is not built. OPEN marks an undecided point. UNVERIFIED marks a claim nobody has checked.
 
 Planned again since 2026-12-30: this setup design is for anyone to use, on Ubuntu first. What is built stays true.
 
@@ -318,6 +318,8 @@ The chief leads and one step is open at a time. Each step ends when a command sa
 | 7 | Connect GitHub | To make one GitHub App of their own. Once per install | `yard-setup key github-app` checks the key against GitHub before it stores it; `yard doctor` shows the App |
 | 8 | The first repo | Which repo. Below | `yard doctor` shows the repo with no failure, and `yard status` lists it |
 | 9 | Start | "May I let yard start work?" | `yard status` no longer says launching is paused |
+
+The built Linux `yard-setup status` checks steps 1 and 2 on each run; it stores nothing. Steps 3 through 9 say `not built`. `--json` prints the same nine numbered steps and statuses. Without root it checks yard as the caller where the config and program are accessible, and marks the lane login inaccessible rather than claiming it failed; an inaccessible config or program is likewise marked. An unsuccessful available check says `ask`. The built `login` accepts only `yard-lane claude`, requires a terminal and root, refuses `SUDO_USER=yard-chief`, runs Claude's own interactive login as the lane, and says `Logged in.` only after its own status check succeeds. Tool status output is discarded, never printed.
 
 A step the person skips is recorded as skipped and listed at the end, with the words that bring it back. Steps 4 to 7 can be skipped. Step 8 needs 2, 3 and 7. Step 9 is the end of step 8, asked by itself. **Stopping after step 3 is a finished install**: yard runs, holds no repo and starts nothing.
 
