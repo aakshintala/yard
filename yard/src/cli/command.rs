@@ -281,6 +281,11 @@ pub enum Command {
         #[command(subcommand)]
         command: BackupCommand,
     },
+    /// Check the kept ticket state against the events, or rebuild it.
+    State {
+        #[command(subcommand)]
+        command: StateCommand,
+    },
     /// Deploy the tools repo to every worker. yardd only.
     Tools {
         #[command(subcommand)]

@@ -19,7 +19,7 @@ fn park() -> crate::ticket_state::step::ParkReport {
     }
 }
 
-fn corpus() -> Vec<Event> {
+pub(crate) fn corpus() -> Vec<Event> {
     vec![
         Event::Claimed {
             holder: "sample".into(),

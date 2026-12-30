@@ -398,6 +398,8 @@ Aliases do not create a new authority boundary.
 | slot free | N | R | R | S | R | R | S | S | R | R | authz:555; revoked cleanup exception above |
 | cache clear | N | A | A | R | R | R | R | R | R | R | authz:559 |
 | backup now | N | A | C | R | R | R | R | R | R | R | authz:565 |
+| state check | N | A | A | R | R | R | R | R | R | R | authz:580 |
+| state rebuild | N | A | C | R | R | R | R | R | R | R | authz:587 |
 | tools deploy | N | A | A | R | R | R | R | R | R | R | authz:571 |
 | deploy pick | N | A | A | R | R | R | R | R | R | R | authz:578 |
 | deploy status | N | A | A | R | R | R | R | R | R | R | authz:578 |

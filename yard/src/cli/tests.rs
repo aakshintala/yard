@@ -43,6 +43,7 @@ mod search_output;
 mod shelf;
 mod spec_gap_ruling;
 mod split_answer;
+mod state;
 mod status_note;
 mod subscriptions;
 mod tickets;

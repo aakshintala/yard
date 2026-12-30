@@ -79,116 +79,11 @@ macro_rules! exception {
 /// Every known failure, for the dispatcher and the console alike.
 pub(crate) const EXCEPTIONS: &[Exception] = &[
     exception!(
-        TICK,
-        TicketEvents,
-        Steps,
-        "t-2435",
-        "`Store::events` loads one ticket's whole history each tick"
-    ),
-    exception!(
-        TICK,
-        TicketEvents,
-        EventRows,
-        "t-2435",
-        "`Store::events` loads one ticket's whole history each tick"
-    ),
-    exception!(
-        "/api/system",
-        TicketEvents,
-        Steps,
-        "t-2613",
-        "lane/running/merging reads load full ticket events through standing and tickets::read"
-    ),
-    exception!(
-        "/api/system",
-        TicketEvents,
-        EventRows,
-        "t-2613",
-        "lane/running/merging reads load full ticket events through standing and tickets::read"
-    ),
-    exception!(
-        "/api/status",
-        TicketEvents,
-        Steps,
-        "t-2613",
-        "host_lanes calls standing twice, loading full ticket events"
-    ),
-    exception!(
-        "/api/status",
-        TicketEvents,
-        EventRows,
-        "t-2613",
-        "host_lanes calls standing twice, loading full ticket events"
-    ),
-    exception!(
-        "/api/tickets",
-        TicketEvents,
-        Steps,
-        "t-2613",
-        "tickets::read_open calls read, loading full ticket events"
-    ),
-    exception!(
-        "/api/tickets",
-        TicketEvents,
-        EventRows,
-        "t-2613",
-        "tickets::read_open calls read, loading full ticket events"
-    ),
-    exception!(
-        "/api/tickets/{id}",
-        TicketEvents,
-        Steps,
-        "t-2613",
-        "tickets::read and detail history rendering each load full ticket events"
-    ),
-    exception!(
-        "/api/tickets/{id}",
-        TicketEvents,
-        EventRows,
-        "t-2613",
-        "tickets::read and detail history rendering each load full ticket events"
-    ),
-    exception!(
-        "/api/topics/{id}",
-        TicketEvents,
-        Steps,
-        "t-2613",
-        "refs ticket state calls tickets::read, loading full ticket events"
-    ),
-    exception!(
-        "/api/topics/{id}",
-        TicketEvents,
-        EventRows,
-        "t-2613",
-        "refs ticket state calls tickets::read, loading full ticket events"
-    ),
-    exception!(
-        "/api/rounds",
-        ClosedTickets,
-        Steps,
-        "t-2615",
-        "rounds statistics, including parks_since/unassisted/round_models, scan events by name/time"
-    ),
-    exception!(
-        "/api/rounds",
-        TicketEvents,
-        Steps,
-        "t-2615",
-        "rounds statistics, including parks_since/unassisted/round_models, scan events by name/time"
-    ),
-    exception!(
         "/api/reports",
         ClosedTickets,
         Steps,
         "t-2615",
         "report_figures reads filed dates, merge figures and parks_since across history"
-    ),
-    exception!(
-        "/api/reports",
-        TicketEvents,
-        Steps,
-        "t-2615",
-        "report_figures reads merge figures and parks_since across event history"
     ),
     exception!(
         "/api/reports",
@@ -199,24 +94,10 @@ pub(crate) const EXCEPTIONS: &[Exception] = &[
     ),
     exception!(
         "/api/roles/{name}/activations",
-        ClosedTickets,
-        Steps,
-        "t-2615",
-        "cost_days park-answer statistics scan unrelated unparked-event candidates"
-    ),
-    exception!(
-        "/api/roles/{name}/activations",
         EndedJobs,
         Steps,
         "t-2615",
         "cost_days standalone-helper aggregates scan non-helper jobs too"
-    ),
-    exception!(
-        "/api/system",
-        ClosedTickets,
-        Steps,
-        "t-2616",
-        "models queries in store/quota.rs scan events by name"
     ),
     exception!(
         "/api/topics/{id}",

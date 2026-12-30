@@ -113,7 +113,11 @@ impl Fixture {
         for n in 0..history.closed {
             let id = ticket(store, &format!("quiet closed {n}"), &[]).id;
             store
-                .append_event(id, "close.requested", &json!({"reason":"done"}))
+                .append_event(
+                    id,
+                    "close.requested",
+                    &json!({"reason":"done", "by":"owner"}),
+                )
                 .unwrap();
             store.close_ticket(id).unwrap();
         }
@@ -129,7 +133,11 @@ impl Fixture {
         }
         store.end_run(ended, "merged").unwrap();
         store
-            .append_event(old, "close.requested", &json!({"reason":"done"}))
+            .append_event(
+                old,
+                "close.requested",
+                &json!({"reason":"done", "by":"owner"}),
+            )
             .unwrap();
         store.close_ticket(old).unwrap();
         store

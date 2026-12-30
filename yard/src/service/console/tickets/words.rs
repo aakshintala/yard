@@ -19,13 +19,9 @@ pub(super) fn park_words(reason: &str) -> String {
 }
 
 /// The last park or spend stop, when it is the last record.
-pub(super) fn stop(read: &Read) -> Option<&Event> {
+pub(super) fn stop(read: &Read) -> Option<Event> {
     match read.group {
-        Some(Group::Parked) => read
-            .rows
-            .iter()
-            .rposition(|row| !crate::store::is_annotation(&row.name))
-            .and_then(|at| read.events.get(at)),
+        Some(Group::Parked) => read.record.as_ref().map(Event::lenient),
         _ => None,
     }
 }
@@ -92,7 +88,7 @@ pub(super) fn position(read: &Read) -> (String, &'static str) {
             (format!("blocked by {}", by.join(", ")), "normal")
         }
         Some(Group::Done) => {
-            let text = match (&read.facts.close_reason, merged_pr(&read.events)) {
+            let text = match (&read.facts.close_reason, read.merged_pr) {
                 (_, Some(pr)) => format!("merged, PR #{pr}"),
                 (Some(reason), None) => format!("closed: {reason}"),
                 (None, None) => "closed".to_string(),
@@ -112,13 +108,6 @@ pub(super) fn position(read: &Read) -> (String, &'static str) {
             None => (doing(read), "normal"),
         },
     }
-}
-
-fn merged_pr(events: &[Event]) -> Option<i64> {
-    events.iter().rev().find_map(|event| match event {
-        Event::Merged { pr, .. } => Some(pr.0),
-        _ => None,
-    })
 }
 
 /// Where a ticket in flight is, from `position()` with no PR read.

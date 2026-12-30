@@ -76,7 +76,7 @@ pub fn admission(
     {
         return Ok(Err(Refusal::RunMarked(bar)));
     }
-    let events = store.events(id)?;
+    let events = store.lane_records(id)?;
     let host = match (pinned(&events, config), asked) {
         (Some(pinned), Some(asked)) if pinned != asked => {
             return Ok(Err(Refusal::PlacedElsewhere {
@@ -283,7 +283,7 @@ pub fn admission(
     }
     // A row that does not parse is an error for the ticket, not a skipped
     // row: the brake must not read a partial record (t-1090).
-    let about = Facts::fold(&crate::conductor::event_read::strict(&events)?).ci_fix_note(&[]);
+    let about = store.facts(id)?.ci_fix_note(&[]);
     if brake_noting(
         store,
         id,
@@ -591,7 +591,7 @@ pub(super) enum Standing {
 }
 
 pub(super) fn standing(store: &Store, id: TicketId) -> Result<Standing, StoreError> {
-    let events = store.events(id)?;
+    let events = store.lane_records(id)?;
     if stopped(&events).is_some() {
         return Ok(Standing::Parked);
     }

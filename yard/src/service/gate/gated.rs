@@ -154,7 +154,7 @@ impl Gated<'_> {
             Ok(_) => {}
             Err(error) => return Err(failed(format!("reading the ticket: {error}"))),
         }
-        match self.store.events(ticket) {
+        match self.store.lane_records(ticket) {
             Ok(events) if stopped(&events).is_none() => Ok(()),
             Ok(_) => Err(self.lost(ticket)),
             Err(error) => Err(failed(format!("reading the record: {error}"))),

@@ -289,26 +289,27 @@ fn a_checks_wait_is_queued_only_by_a_sighting_on_this_head_and_visit() {
     };
     let pushed = |commit: &str| serde_json::json!({ "commit": commit });
     let head = |commit: &str| serde_json::json!({ "head": commit });
+    let queued = |rows: &[crate::store::EventRow], head: &str| queue_sighting(rows, head).is_some();
     let mut rows = vec![row(1, "push.done", pushed("c1"))];
-    assert!(!checks_queued(&rows), "before the sighting it is ci");
+    assert!(!queued(&rows, "c1"), "before the sighting it is ci");
     rows.push(row(2, "ci.queued_seen", head("c1")));
-    assert!(checks_queued(&rows));
+    assert!(queued(&rows, "c1"));
     rows.push(row(3, "ci.queued_gone", head("c1")));
-    assert!(!checks_queued(&rows), "after the check left the queue");
+    assert!(!queued(&rows, "c1"), "after the check left the queue");
 
     let earlier_visit = [
         row(1, "push.done", pushed("c1")),
         row(2, "ci.queued_seen", head("c1")),
         row(3, "wait_ci.rerun", serde_json::json!({})),
     ];
-    assert!(!checks_queued(&earlier_visit));
+    assert!(!queued(&earlier_visit, "c1"));
 
     let earlier_head = [
         row(1, "push.done", pushed("c1")),
         row(2, "ci.queued_seen", head("c1")),
         row(3, "push.done", pushed("c2")),
     ];
-    assert!(!checks_queued(&earlier_head));
+    assert!(!queued(&earlier_head, "c2"));
 }
 
 /// An event that is no step of the ticket's own work starts no wait: a

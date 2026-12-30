@@ -1,7 +1,8 @@
-//! Optional verification during the deploy's workers step. Holds the off-thread
-//! task and its deploy-scoped report beside the store, not in the store an undo
-//! restores. Edit for verification waiting, cancellation and reporting; no state
-//! migration or verifier is enabled here.
+//! Verification during the deploy's workers step, which a start that filled or
+//! rebuilt the kept ticket state calls for (docs/design/worker.md, section 9a).
+//! Holds the check of that state, the off-thread task it runs in, and its
+//! deploy-scoped report beside the store, not in the store an undo restores.
+//! Edit for what is verified, and for waiting, cancellation and reporting.
 
 use std::path::{Path, PathBuf};
 use std::sync::{
@@ -12,14 +13,84 @@ use std::sync::{
 
 use serde::{Deserialize, Serialize};
 
+use crate::config::Live;
+use crate::ports::clock::Clock;
+use crate::store::{Store, StoreError};
+
 /// A verifier must stop writing when cancelled, including before a repair.
 /// Opening its own store connection and doing check/repair/check belongs to it.
 pub(super) type Verify = Arc<dyn Fn(Arc<AtomicBool>) -> Result<Report, String> + Send + Sync>;
+
+/// The check of every open ticket's kept state against its events, on a
+/// connection of its own.
+pub(super) fn kept_states(config: Live, clock: Arc<dyn Clock>) -> Verify {
+    Arc::new(move |cancelled| {
+        let store = Store::open_configured(&config.get(), clock.clone())
+            .map_err(|error| format!("the store did not open: {error}"))?;
+        let result = check_states(&store, &|| cancelled.load(Ordering::Acquire));
+        match &result {
+            Ok(report) => eprintln!(
+                "yardd: deploy: the kept state of {} open tickets is their events'; rebuilt: {}",
+                report.checked,
+                report.names()
+            ),
+            Err(error) => eprintln!("yardd: deploy: the kept state failed its check: {error}"),
+        }
+        result
+    })
+}
+
+/// Check, rebuild once the tickets that differ, and check again: an error
+/// that names those that still differ.
+fn check_states(store: &Store, stop: &dyn Fn() -> bool) -> Result<Report, String> {
+    let first = store.check_states(None, stop).map_err(|e| e.to_string())?;
+    let mut rebuilt = Vec::new();
+    for found in &first.differs {
+        if stop() {
+            return Err(StoreError::StateCheckStopped.to_string());
+        }
+        eprintln!(
+            "yardd: deploy: {} is rebuilt, its kept state differs: {}",
+            found.ticket, found.why
+        );
+        store
+            .rebuild_states(Some(found.ticket))
+            .map_err(|error| format!("{} was not rebuilt: {error}", found.ticket))?;
+        rebuilt.push(found.ticket.to_string());
+    }
+    if !rebuilt.is_empty() {
+        let again = store.check_states(None, stop).map_err(|e| e.to_string())?;
+        if !again.differs.is_empty() {
+            let still: Vec<String> = again
+                .differs
+                .iter()
+                .map(|found| format!("{} ({})", found.ticket, found.why))
+                .collect();
+            return Err(format!(
+                "still differs after a rebuild: {}",
+                still.join(", ")
+            ));
+        }
+    }
+    Ok(Report {
+        checked: first.checked,
+        rebuilt,
+    })
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Report {
     pub checked: usize,
     pub rebuilt: Vec<String>,
+}
+
+impl Report {
+    fn names(&self) -> String {
+        match self.rebuilt.is_empty() {
+            true => "none".to_string(),
+            false => self.rebuilt.join(", "),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -64,11 +135,7 @@ pub(super) fn describe(result: &ResultState) -> String {
         ResultState::Passed(report) => format!(
             "State verification passed: {} checked; rebuilt: {}.",
             report.checked,
-            if report.rebuilt.is_empty() {
-                "none".to_string()
-            } else {
-                report.rebuilt.join(", ")
-            }
+            report.names()
         ),
         ResultState::Failed { reason } => format!("State verification failed: {reason}"),
     }
@@ -148,6 +215,71 @@ impl Task {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::store::testing::{execute, store, ticket};
+    use crate::types::TicketId;
+
+    const NEVER: &dyn Fn() -> bool = &|| false;
+
+    /// Two open tickets with a kept state each.
+    fn two() -> (Store, [TicketId; 2]) {
+        let store = store().0;
+        let ids = ["a", "b"].map(|title| ticket(&store, title, &[]).id);
+        for id in ids {
+            let noted = serde_json::json!({"text": "seen"});
+            store.append_event(id, "diagnostic_note", &noted).unwrap();
+        }
+        (store, ids)
+    }
+
+    fn spoil(store: &Store, id: TicketId) {
+        let sql = "UPDATE ticket_state SET record = NULL WHERE ticket = ?1";
+        execute(store, sql, [id.0]);
+    }
+
+    #[test]
+    fn the_check_passes_or_rebuilds_once_what_differs() {
+        let (store, ids) = two();
+        let report = |rebuilt: Vec<String>| Report {
+            checked: 2,
+            rebuilt,
+        };
+        assert_eq!(check_states(&store, NEVER), Ok(report(Vec::new())));
+
+        spoil(&store, ids[1]);
+        let mended = Ok(report(vec![ids[1].to_string()]));
+        assert_eq!(check_states(&store, NEVER), mended);
+        assert_eq!(check_states(&store, NEVER), Ok(report(Vec::new())));
+    }
+
+    /// Whatever a rebuild writes for the ticket is spoiled again.
+    #[test]
+    fn a_ticket_that_still_differs_after_its_rebuild_fails_the_check() {
+        let (store, ids) = two();
+        spoil(&store, ids[0]);
+        for on in ["INSERT", "UPDATE"] {
+            let sql = format!(
+                "CREATE TRIGGER spoil_{on} AFTER {on} ON ticket_state
+                 WHEN new.ticket = {} AND new.record IS NOT NULL
+                 BEGIN UPDATE ticket_state SET record = NULL WHERE ticket = new.ticket; END",
+                ids[0].0
+            );
+            execute(&store, &sql, []);
+        }
+        let failed = check_states(&store, NEVER).unwrap_err();
+        assert!(failed.contains("still differs after a rebuild"), "{failed}");
+        assert!(failed.contains(&ids[0].to_string()), "{failed}");
+        assert!(!failed.contains(&ids[1].to_string()), "{failed}");
+    }
+
+    /// Cancelled at any point, it neither passes nor goes on writing.
+    #[test]
+    fn a_cancelled_check_rebuilds_nothing() {
+        let (store, ids) = two();
+        spoil(&store, ids[0]);
+        assert!(check_states(&store, &|| true).is_err());
+        let still = store.check_states(None, NEVER).unwrap().differs;
+        assert_eq!(still.len(), 1);
+    }
 
     /// A late engine turn must not undo a build whose verification has
     /// already passed, nor turn an actual failure into a timeout report.

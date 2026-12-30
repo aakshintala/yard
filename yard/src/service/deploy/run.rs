@@ -51,7 +51,8 @@ pub(crate) struct Engine {
     clock: Arc<dyn Clock>,
     shared: Arc<Shared>,
     check: Check,
-    verify: Option<super::verification::Verify>,
+    /// Checks the kept ticket state, when this start filled or rebuilt it.
+    verify: super::verification::Verify,
     verification: Option<super::verification::Task>,
     seen: Option<Seen>,
 }
@@ -83,12 +84,13 @@ impl Engine {
         shared: Arc<Shared>,
     ) -> Engine {
         let check = move |yard: &Path| config_check(yard, &path, CHECK_LIMIT);
+        let verify = super::verification::kept_states(config.clone(), clock.clone());
         Engine {
             config,
             clock,
             shared,
             check: Box::new(check),
-            verify: None,
+            verify,
             verification: None,
             seen: None,
         }
@@ -380,12 +382,13 @@ impl Engine {
             }
             let missing = not_back(config, &self.shared, &deploy);
             let expired = self.clock.now() >= back_by(&deploy);
-            let verified = if let Some(verify) = &self.verify {
+            // A store that does not say is checked, and fails that check.
+            let verified = if store.state_unchecked().unwrap_or(true) {
                 if self.verification.is_none() {
                     match super::verification::Task::start(
                         &config.database,
                         deploy.id,
-                        verify.clone(),
+                        self.verify.clone(),
                     ) {
                         Ok(task) => self.verification = Some(task),
                         Err(error) => {
@@ -421,6 +424,9 @@ impl Engine {
             };
             if !store.choose_ending(deploy.id, ending)? {
                 return Ok(());
+            }
+            if ending == DeployEnding::Keep {
+                store.note_state_checked()?;
             }
             let Some(now) = store.deploy()?.filter(|now| now.id == deploy.id) else {
                 return Ok(());

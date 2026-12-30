@@ -358,6 +358,12 @@ pub(crate) fn execute_store_on(
         Command::Build(BuildCommand::Slot { .. }) => Err(CliError::NeedsService("slot")),
         Command::Build(BuildCommand::Cache { .. }) => Err(CliError::NeedsService("cache clear")),
         Command::Backup { .. } => Err(CliError::NeedsService("backup now")),
+        Command::State {
+            command: StateCommand::Check,
+        } => state_check(store),
+        Command::State {
+            command: StateCommand::Rebuild { .. },
+        } => Err(CliError::NeedsService("state rebuild")),
         Command::Tools { .. } => Err(CliError::NeedsService("tools deploy")),
         Command::Deploy { .. } => Err(CliError::NeedsService("deploy")),
         Command::Host {
@@ -942,4 +948,29 @@ fn approve(
     store.resolve_second_review_of(ticket, &head.0, &format!("{by} approved {head}"))?;
     let text = rows.iter().map(event_line).collect::<Vec<_>>().join("\n");
     Output::new(rows, text)
+}
+
+/// `yard state check`: exit 1 when a ticket differs.
+fn state_check(store: &Store) -> Result<Output, CliError> {
+    let check = store.check_states(None, &|| false)?;
+    let differs: Vec<_> = check
+        .differs
+        .iter()
+        .map(|differs| json!({ "ticket": differs.ticket, "why": differs.why }))
+        .collect();
+    let mut text = format!(
+        "{} open tickets checked, {} differ",
+        check.checked,
+        differs.len()
+    );
+    for differs in &check.differs {
+        text.push_str(&format!("\n{}: {}", differs.ticket, differs.why));
+    }
+    let code = u8::from(!differs.is_empty());
+    let mut output = Output::new(
+        json!({ "checked": check.checked, "differs": differs }),
+        text,
+    )?;
+    output.code = code;
+    Ok(output)
 }

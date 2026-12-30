@@ -19,9 +19,12 @@ use crate::types::{CommitSha, FindingId};
 mod facts;
 mod fold;
 mod group_parks;
+pub mod kept;
 
 pub use facts::*;
 pub use fold::EventState;
+#[cfg(test)]
+pub(crate) use fold::tests::corpus;
 pub use group_parks::*;
 
 /// What the conductor does next with a ticket.

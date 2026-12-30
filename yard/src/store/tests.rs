@@ -471,6 +471,20 @@ fn the_migration_marker_stands_only_while_a_migration_runs() {
     drop(Store::open_marking_migration(&config, Arc::new(SystemClock)).unwrap());
     assert!(!marker.exists());
 
+    // Ticket state kept by another version is filled under it too (t-2973).
+    let store = Store::open(&path, Arc::new(SystemClock)).unwrap();
+    store
+        .conn
+        .execute("UPDATE ticket_state_version SET version = version + 1", [])
+        .unwrap();
+    drop(store);
+    migrate::marking(&path, || {
+        assert!(marker.exists());
+        Ok(())
+    })
+    .unwrap();
+    drop(Store::open_marking_migration(&config, Arc::new(SystemClock)).unwrap());
+
     // Migrated: nothing is pending, and an earlier start's leftover goes.
     migrate::marking(&path, || {
         assert!(!marker.exists());

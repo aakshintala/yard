@@ -147,7 +147,7 @@ fn append_collections_and_node_totals_match_full_fold_prefixes() {
     let mut events = Vec::new();
     for index in 0..60 {
         let commit = CommitSha(format!("head-{}", index % 3));
-        let capture = TicketId(index % 5);
+        let capture = TicketId(1 + index % 5);
         let node = format!("command-{}", index % 2);
         for event in [
             Event::Pushed {

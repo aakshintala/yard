@@ -26,6 +26,21 @@ pub(super) struct Histories {
     too_large: HashSet<TicketId>,
 }
 
+/// The events [`Store::lane_records`] reads.
+const LANE_RECORDS: [&str; 11] = [
+    "placed",
+    "placement.moved",
+    "parked",
+    "spend.stopped",
+    "unparked",
+    "close.requested",
+    "claim.done",
+    "push.done",
+    "worktree.rerooted",
+    "wip.saved",
+    "ticket.evicted",
+];
+
 impl Store {
     /// Tickets whose latest placement on this host was followed by host loss.
     pub fn forgotten_on(&self, host: &str) -> Result<Vec<TicketId>, StoreError> {
@@ -141,6 +156,8 @@ impl Store {
             payload,
             at,
         };
+        // Before anything reads the ticket's state in this transaction.
+        self.note_state(&row)?;
         // A merge hold and its release are one event name: the note says which.
         let action = match name == super::merge_holds::TICKET_MERGE_HOLD {
             true => super::merge_holds::hold_action(&row.payload),
@@ -374,6 +391,125 @@ impl Store {
             events.push(event);
         }
         Ok((events, bytes))
+    }
+
+    /// `ticket`'s events called one of `names`, oldest first. It costs those
+    /// events and not the ticket's others.
+    pub(crate) fn events_named(
+        &self,
+        ticket: TicketId,
+        names: &[&str],
+    ) -> Result<Vec<EventRow>, StoreError> {
+        let mut statement = self.conn.prepare_cached(
+            "SELECT seq, name, payload, at FROM events INDEXED BY events_ticket_name
+             WHERE ticket_id = ?1 AND name IN (SELECT value FROM json_each(?2)) ORDER BY seq",
+        )?;
+        let mut rows = statement.query(params![ticket.0, serde_json::to_string(names)?])?;
+        let mut events = Vec::new();
+        while let Some(row) = rows.next()? {
+            events.push(EventRow {
+                seq: row.get(0)?,
+                ticket,
+                name: row.get(1)?,
+                payload: serde_json::from_str(
+                    row.get_ref(2)?.as_str().map_err(rusqlite::Error::from)?,
+                )?,
+                at: Timestamp(row.get(3)?),
+            });
+        }
+        Ok(events)
+    }
+
+    /// `ticket`'s events that say where it is placed, whether it is stopped
+    /// and since when it waits: what admission, placement and the lane counts
+    /// decide by. Their rules read these alone, so they give what they would
+    /// for the whole history.
+    pub(crate) fn lane_records(&self, ticket: TicketId) -> Result<Vec<EventRow>, StoreError> {
+        self.ticket(ticket)?;
+        self.events_named(ticket, &LANE_RECORDS)
+    }
+
+    /// The events that say whether `ticket` was moved to another host and has
+    /// its worktree there: all [`crate::dispatcher::unrooted_move`] reads.
+    pub(crate) fn placement_moves(&self, ticket: TicketId) -> Result<Vec<EventRow>, StoreError> {
+        self.newest_named(
+            ticket,
+            &[crate::dispatcher::PLACEMENT_MOVED, "worktree.rerooted"],
+            i64::MAX,
+        )
+    }
+
+    /// The newest of `ticket`'s events before `before` under each of `names`,
+    /// oldest first: one index seek a name, whatever the history holds.
+    pub(crate) fn newest_named(
+        &self,
+        ticket: TicketId,
+        names: &[&str],
+        before: i64,
+    ) -> Result<Vec<EventRow>, StoreError> {
+        let mut statement = self.conn.prepare_cached(
+            "SELECT seq, payload, at FROM events INDEXED BY events_ticket_name
+             WHERE ticket_id = ?1 AND name = ?2 AND seq < ?3 ORDER BY seq DESC LIMIT 1",
+        )?;
+        let mut events = Vec::new();
+        for name in names {
+            let mut rows = statement.query(params![ticket.0, name, before])?;
+            if let Some(row) = rows.next()? {
+                events.push(EventRow {
+                    seq: row.get(0)?,
+                    ticket,
+                    name: (*name).to_string(),
+                    payload: serde_json::from_str(
+                        row.get_ref(1)?.as_str().map_err(rusqlite::Error::from)?,
+                    )?,
+                    at: Timestamp(row.get(2)?),
+                });
+            }
+        }
+        events.sort_by_key(|event| event.seq);
+        Ok(events)
+    }
+
+    /// `ticket`'s last event not called one of `names`: it reads back past
+    /// those that are, so name only events that do not pile up.
+    pub(crate) fn last_event_but(
+        &self,
+        ticket: TicketId,
+        names: &[&str],
+    ) -> Result<Option<EventRow>, StoreError> {
+        let mut statement = self.conn.prepare_cached(
+            "SELECT seq, name, payload, at FROM events
+             WHERE ticket_id = ?1 AND name NOT IN (SELECT value FROM json_each(?2))
+             ORDER BY seq DESC LIMIT 1",
+        )?;
+        let mut rows = statement.query(params![ticket.0, serde_json::to_string(names)?])?;
+        let Some(row) = rows.next()? else {
+            return Ok(None);
+        };
+        Ok(Some(EventRow {
+            seq: row.get(0)?,
+            ticket,
+            name: row.get(1)?,
+            payload: serde_json::from_str(
+                row.get_ref(2)?.as_str().map_err(rusqlite::Error::from)?,
+            )?,
+            at: Timestamp(row.get(3)?),
+        }))
+    }
+
+    /// The names `ticket`'s events have, each once: one index seek a name.
+    pub(crate) fn event_names(&self, ticket: TicketId) -> Result<Vec<String>, StoreError> {
+        let mut statement = self.conn.prepare_cached(
+            "WITH RECURSIVE used(name) AS (
+                 SELECT MIN(name) FROM events WHERE ticket_id = ?1
+                 UNION ALL
+                 SELECT (SELECT MIN(e.name) FROM events e
+                         WHERE e.ticket_id = ?1 AND e.name > used.name)
+                 FROM used WHERE used.name IS NOT NULL)
+             SELECT name FROM used WHERE name IS NOT NULL",
+        )?;
+        let names = statement.query_map([ticket.0], |row| row.get(0))?;
+        Ok(names.collect::<Result<_, _>>()?)
     }
 
     /// The payload of a ticket's latest event called `name`.

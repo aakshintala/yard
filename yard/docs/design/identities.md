@@ -77,6 +77,8 @@ The keep list has these names and no others. `--keep-list` refuses any other nam
 | `deploy pick`, `deploy status` (worker.md, section 9a; read-only) | | yes | yes | | | |
 | `deploy start`, `deploy stop`, `deploy rollback` (worker.md, section 9a) | | yes | the role with `chief = true` only | | | |
 | `backup now` (contracts.md, Off-host push; `yardd` only) | | yes | the role with `chief = true` only | | | |
+| `state check` (contracts.md, Migrations) | | yes | yes | | | |
+| `state rebuild` (contracts.md, Migrations; `yardd` only) | | yes | the role with `chief = true` only | | | |
 | `host forget` (worker.md) | | yes | yes | | | |
 | `caps` (repos.md) | | yes | yes | | | |
 | `settings` (settings.md) | | yes | yes | | | |

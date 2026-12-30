@@ -8,6 +8,9 @@ use crate::conductor::event::OverlapDone;
 /// one that comes back to the ticket deciding: more than any repo has open.
 const CHAIN_MAX: usize = 64;
 
+/// The events that open and end an overlap wait.
+const OVERLAP: [&str; 2] = ["merge.overlap_wait", "merge.overlap_done"];
+
 /// The open overlap wait in a ticket's record: its last `merge.overlap_wait`
 /// with no `merge.overlap_done` after it, and when it started.
 struct OpenOverlap {
@@ -48,15 +51,11 @@ pub(crate) fn overlap_stands(
     ticket: TicketId,
     wait: Duration,
 ) -> Result<bool, StoreError> {
-    let Some(open) = open_overlap(&store.events(ticket)?) else {
+    let Some(open) = open_overlap(&store.events_named(ticket, &OVERLAP)?) else {
         return Ok(false);
     };
-    let ahead: Vec<Event> = store
-        .events(open.behind)?
-        .iter()
-        .filter_map(crate::conductor::event_read::lenient_one)
-        .collect();
-    Ok(end_reason(store, &open, &Facts::fold(&ahead), wait)?.is_none())
+    let ahead = crate::conductor::event_read::lenient_facts(store, open.behind)?;
+    Ok(end_reason(store, &open, &ahead, wait)?.is_none())
 }
 
 /// Why `open` ends now, if it does: the ticket ahead, whose record is
@@ -190,7 +189,7 @@ impl Conductor<'_> {
 
     /// Why `open` ends now, if it does ([`end_reason`]).
     fn overlap_end(&self, open: &OpenOverlap) -> Result<Option<OverlapDone>, ConductorError> {
-        let facts = Facts::fold(&self.events(open.behind)?);
+        let facts = self.recorded_facts(open.behind)?;
         Ok(end_reason(
             self.store,
             open,
@@ -223,7 +222,7 @@ impl Conductor<'_> {
             return Ok(None);
         }
         let me = self.store.ticket(ticket)?;
-        let mine = Facts::fold(&self.events(ticket)?);
+        let mine = self.recorded_facts(ticket)?;
         let passed = |ticket: &Ticket, facts: &Facts| {
             self.started()
                 .pipelines()
@@ -236,7 +235,7 @@ impl Conductor<'_> {
             if other.id == ticket || other.repo != me.repo || other.state != TicketState::Open {
                 continue;
             }
-            let facts = Facts::fold(&self.events(other.id)?);
+            let facts = self.recorded_facts(other.id)?;
             let (Some(pr), Some(pushed)) = (facts.pr, &facts.pushed) else {
                 continue;
             };

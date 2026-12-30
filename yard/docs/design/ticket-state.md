@@ -1,8 +1,8 @@
 # One current state per ticket
 
-Design for t-2648, answering P-17069. **Proposal: a second role must agree
-before any store migration described here is built.** This document changes no
-runtime behaviour and authorizes no migration by itself.
+Design for t-2648, answering P-17069. Steps 1 to 3 of the last section are
+built; the chief ratified their store migration (D-2657-1). The rest is a
+proposal. "As built" in section 3 says what the store keeps now.
 
 Source read: `8555e63cb6f6b0f0725e91ee0f70f8cf89af541a`. The ticket's
 approximate call counts were measured at `d912627cfa26`; they are evidence of
@@ -64,7 +64,7 @@ Existing review supersede, fix and verify records remain continuation too.
 The transition leaves the externally supplied review epoch unchanged, including
 on reopen. Decoding still rejects malformed known events before transition;
 unknown names and legacy optional fields keep their existing interpretation.
-Callers still load history, and no projection is stored in this step.
+That step stored nothing; t-2973 stores the state.
 
 The persistence preparation in t-2971 adds `ticket_state::members`: point
 insert-once, replacement, removal and counter operations, plus ordinal-keyed
@@ -79,10 +79,9 @@ not part of a point edit. Vector adapters use the same finding-cause,
 evidence and first-raising-node operations in the existing fold. Prefix tests
 compare growing keyed findings, duplicate pushes, captures, command passes and
 node totals with the full fold, in addition to the all-event transition corpus.
-This is preparation, not a stored projection: `EventState` still owns `Facts`
-vectors, other collection transitions still use those vectors, and wiring all
-collections and edits into transactional child rows belongs to the migration
-slice. No live reader, event write, table or projection version changes here.
+The stored state (t-2973) keeps its child rows through
+`ticket_state::position::kept`: it loads only the members an event can touch
+into `EventState`, advances that, and writes back the rows that changed.
 
 ### Standing is not all event state
 
@@ -220,6 +219,32 @@ state when going back a build. A same-version restart does not replay histories.
 The migration only adds tables and indexes; the event log is never changed.
 Document and test restore/downgrade before shipping the migration.
 
+### As built (t-2973)
+
+- Tables, the savepoint around each update, the version, direct commands and
+  the `yard state` commands: contracts.md, Migrations. The deploy's check of a
+  filled state: worker.md, section 9a.
+- `Store::kept` and `Store::facts` are the strict reads: they give `BadEvent`
+  for an unreadable ticket, and refuse a state that is of another version,
+  marked for rebuild or behind the events. `Store::lenient` never fails on a
+  ticket: it falls back to the events it can read. Claims, holds,
+  dependencies, settings and `review_epoch` are read live, never kept.
+- The dispatcher, the console's ticket, thread and phase readers, parks, round
+  alerts and the conductor's drive read it. Section 1's other readers still
+  load the history, and move in steps 4 and 5.
+- To time a fill, from `yard/`, on a copy of a store file with `yardd` not
+  using that copy. The test migrates and fills the copy, and prints the fill's
+  time, the process's peak memory and the time of a check:
+
+  ```sh
+  YARD_FILL_STORE=<copy of the store file> cargo test --release --lib -- \
+    --ignored --nocapture --exact store::ticket_state::tests::time_a_fill
+  ```
+
+  `seed_a_store_of_live_size`, in the same module, writes a new store to time.
+  On its 190,578 events, 2,624 tickets and 36 MB of payload, a release build
+  on the box filled in 1.3 s with a peak of 46 MB, and checked in 1.4 s.
+
 ## 4. Boundary and enforcement
 
 Public store reads are `ticket_state`, small batch summaries, typed keyed
@@ -294,20 +319,14 @@ refuse and say to start `yardd`; rebuild runs under worker.md section 9a's
 changes the event log. Move stops, commands and briefs before the remaining
 conductor passes.
 
-At that PR's start retarget the `t-2435` and `t-2613` entries in
-`testing/history_cost.rs` to its new implementation ticket id; retarget any
-`t-2338` entries if then present (none are present at this source commit).
-Remove each exception once its operation passes; do not retain a now-passing
-exception or loosen a threshold. The preparatory extraction deliberately leaves the
-ledger executable code unchanged. Update console-api.md and pipeline.md's
-ledger descriptions in that implementation PR as well.
+t-2973 removed the `t-2435` and `t-2613` entries of
+`testing/history_cost.rs`, with no threshold loosened.
 
 No local t-2607 numeric ranking was found. Before implementation, read its
 figures if available and put baseline SQL steps, loaded event rows, append
 cost and memory in the PR; use them to order the remaining readers. The known
 repeated full-history paths above take priority without waiting for missing
-figures. A second role's recorded agreement is a hard gate before the
-migration is built. Extraction and cutovers can all be internal modules before
+figures. The chief's agreement to the migration is D-2657-1. Extraction and cutovers can all be internal modules before
 t-2632; the physical split follows its separately agreed plan.
 
 ## 7. Across-ticket work is separate
@@ -331,8 +350,7 @@ scan's input smaller with eliminating that scan.
 
 ## Tickets to file, in order
 
-These are proposed tickets, not filed ids. The second role agrees to this
-plan before the first migration is built.
+Steps 1 to 3 are built. The others are proposed tickets, not filed ids.
 
 1. **Extract existing ticket event interpretation (t-2661).** Move the full
    fold, event-derived facts, shared values, supersede and round selection
@@ -344,12 +362,12 @@ plan before the first migration is built.
    Full-history callers remain; no migration or stored state is added.
    This is its own PR before migration.
 3. **Keep ticket state atomically; fix the measured dispatcher and console
-   event-history costs.** Version and rebuild the projection with section 3's
+   event-history costs (t-2973).** Version and rebuild the projection with section 3's
    four safeguards, maintain stop/round/page/node-run summary, migrate the
    cost-ledger routes and dispatcher consumers above, page detail history,
    retarget then remove the absorbed ledger exceptions, and prove rollback,
-   restart, multi-connection and history-cost behaviour. Can precede the crate
-   split; the second role's agreement remains required before migration.
+   restart, multi-connection and history-cost behaviour. Precedes the crate
+   split.
 4. **Move stops, commands, briefs and remaining named-event readers.** Finish
    t-2088's stop interpretation only; migrate the inventory's remaining
    current-state and typed-evidence readers, keeping report semantics and

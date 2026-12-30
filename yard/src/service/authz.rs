@@ -9,7 +9,8 @@ use super::actor::{Actor, OWNER_IDENTITY, role_of};
 use crate::cli::{
     ActivationCommand, BuildCommand, Command, CommitmentCommand, DeployCommand, FileCommand,
     JobCommand, JournalCommand, LessonCommand, MilestoneCommand, PostArgs, RoleCommand,
-    ShelfCommand, TicketCommand, TokenCommand, UnparkArgs, WorkCommand, variant_args::*,
+    ShelfCommand, StateCommand, TicketCommand, TokenCommand, UnparkArgs, WorkCommand,
+    variant_args::*,
 };
 use crate::conductor::{Event, ParkReason};
 use crate::config::Config;
@@ -574,6 +575,19 @@ pub(crate) fn authorize(
             Admin => Ok(()),
             Who::Role(role) if config.role(role).chief => Ok(()),
             _ => refuse("back the store up: only admin and the chief's role do"),
+        },
+        // Read-only.
+        Command::State {
+            command: StateCommand::Check,
+        } => match who {
+            Admin => Ok(()),
+            _ if role => Ok(()),
+            _ => refuse("check the kept ticket state"),
+        },
+        Command::State { .. } => match who {
+            Admin => Ok(()),
+            Who::Role(role) if config.role(role).chief => Ok(()),
+            _ => refuse("rebuild ticket state: only admin and the chief's role do"),
         },
         // Any role may deploy the tools it uses; no grant.
         Command::Tools { .. } => match who {
@@ -1257,6 +1271,7 @@ pub(crate) fn always_applied(command: &Command) -> bool {
             | Command::Edit(_)
             | Command::Push { .. }
             | Command::Backup { .. }
+            | Command::State { .. }
             | Command::Job { .. }
             | Command::Tools { .. }
             | Command::Deploy { .. }

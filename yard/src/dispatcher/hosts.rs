@@ -604,7 +604,7 @@ pub fn placement(
     let awaiting = shared.lock().awaiting.clone();
     // Where the ticket is placed already: a guard that holds it there holds
     // this ticket, which the condition counts.
-    let events = store.events(ticket.id)?;
+    let events = store.lane_records(ticket.id)?;
     let placed_on = pinned(&events, config);
     let released = released_workflow_edit(store, ticket.id, &events)?;
     // The repo's `host_for_label` (worker.md section 6): a labelled ticket

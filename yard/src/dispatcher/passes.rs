@@ -227,20 +227,18 @@ impl Dispatcher {
     /// is not judged here: a ticket that can ask its questions asks them, and
     /// its build waits on its own pass. `None` when the first job has an
     /// entry that may run, or has none for a reason that is not quota's.
-    /// A row of `events` that does not parse is an error, never a skipped
-    /// row (t-1090).
+    /// An event of the ticket that does not parse is an error, never a
+    /// skipped row (t-1090).
     pub(super) fn out_of_quota(
         &self,
         quota: &crate::ports::job_runner::QuotaView,
         ticket: &Ticket,
-        events: &[EventRow],
         host: &str,
     ) -> Result<Option<(JobKind, Vec<String>)>, StoreError> {
         if quota.is_clear() {
             return Ok(None);
         }
-        let events = crate::conductor::event_read::strict(events)?;
-        let facts = Facts::fold(&events);
+        let facts = self.store.facts(ticket.id)?;
         Ok((|| {
             let step = match place(self.config.shape(ticket), &facts, None).position {
                 Position::Run(step) | Position::Wait { step, .. } => step,
@@ -305,7 +303,7 @@ impl Dispatcher {
 /// runs past these stops, as admission lets it.
 pub(super) fn stands_down(store: &Store, id: TicketId, closing: bool) -> Result<bool, StoreError> {
     Ok(!closing
-        && (stopped(&store.events(id)?).is_some()
+        && (stopped(&store.lane_records(id)?).is_some()
             || store.is_held(id)?
             || store.blocker_stops(id)?))
 }
@@ -529,8 +527,8 @@ fn record_wait(
             outcome: Outcome::Wait { on, .. },
             ..
         }) => {
-            let queued = matches!(on, Wait::ChecksPending)
-                && crate::conductor::checks_queued(&store.events(id)?);
+            let queued =
+                matches!(on, Wait::ChecksPending) && crate::conductor::checks_queued(&store, id)?;
             wait_waiting(on, queued, host)
         }
         Ok(Report {
@@ -703,10 +701,8 @@ fn stored_errors(
 ) -> Result<(i64, u32), StoreError> {
     let store = Store::open_configured(config, clock.clone())?;
     let since = store
-        .events(id)?
-        .into_iter()
-        .rev()
-        .find(|event| event.name == UNPARKED)
+        .newest_named(id, &[UNPARKED], i64::MAX)?
+        .first()
         .map_or(0, |event| event.seq);
     Ok((since, store.errors_in_a_row(id, since)?))
 }
@@ -750,8 +746,8 @@ fn park(
     let ticket = store.ticket(id)?;
     // An unreadable event is no reason not to park: it may be the error. It
     // is logged and counted, and left out.
-    let events = crate::conductor::event_read::lenient(&store.events(id)?);
-    let step = match place(Shape::from(&ticket), &Facts::fold(&events), None).position {
+    let facts = crate::conductor::event_read::lenient_facts(store, id)?;
+    let step = match place(Shape::from(&ticket), &facts, None).position {
         Position::Run(step) | Position::Wait { step, .. } => step,
         Position::Park(report) => report.step,
         Position::Finished => Step::AfterMerge,
@@ -818,7 +814,7 @@ pub fn brake_noting(
     factor: u32,
     note: Option<&str>,
 ) -> Result<bool, StoreError> {
-    let events = store.events(ticket)?;
+    let events = store.events_named(ticket, &[SPEND_STOPPED, UNPARKED])?;
     let last_stop = events.iter().rposition(|event| event.name == SPEND_STOPPED);
     if last_stop.is_some_and(|at| !events[at..].iter().any(|event| event.name == UNPARKED)) {
         return Ok(false); // the stop still holds

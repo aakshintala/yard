@@ -16,7 +16,7 @@ pub(crate) const UNNAMED_CHECK: &str = "check";
 /// A run `ci.cancelled_for_fix` records. The cancel endpoint takes only the
 /// run, so GitHub may have cancelled a later attempt than `attempt`: a
 /// later attempt that ended `cancelled` is that cancel too (t-913).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct CancelledRun {
     pub(crate) run: i64,
     /// The attempt yard cancelled, read from the run when it cancelled.
@@ -43,8 +43,10 @@ impl CancelledRun {
     }
 }
 
-/// What the event record says, folded into one value.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// What the event record says, folded into one value. The store keeps it: see
+/// `kept.rs` for what a new field or a changed one needs.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Facts {
     /// Failed history comparisons for this head, in consecutive attempts.
     pub ci_history_failures: Option<(CommitSha, u32, crate::types::RunId)>,
@@ -55,6 +57,7 @@ pub struct Facts {
     /// amendment of 2026-12-06): an act that posts `yard/review` or merges
     /// reads it again under the review gate and does neither if it moved.
     /// Set by the pass, not by the fold.
+    #[serde(skip)]
     pub(crate) review_epoch: i64,
     pub worktree: Option<Worktree>,
     /// The question pass ran.
@@ -378,6 +381,7 @@ pub struct Facts {
     /// the one before when its head and claims are the same, whatever its job
     /// and round; in a run of fixes the verifies, reviews and what a fix
     /// appends with its end neither join nor break it (t-803).
+    #[serde(with = "super::kept::counted_event")]
     pub(crate) repeated: Option<(Event, u32)>,
     /// The head the newest check results ran on, and how many results in a
     /// row it has, with no event between but wip saves and job bookkeeping:
@@ -481,6 +485,7 @@ pub struct Facts {
     pub(crate) park_releases: u32,
     /// The last event that is a node's result since the last placement:
     /// what tells a node that went with a pipeline change.
+    #[serde(with = "super::kept::event")]
     pub(crate) last_done: Option<Event>,
     /// How many times each node's work ended, for a node's `limit`: a job
     /// node by its brief's name (`build`, `diagnose`, `questions`, `plan`,
@@ -533,7 +538,7 @@ pub struct Facts {
 
 /// The check repairs and CI fixes no review has read: jobs that changed
 /// a head at least one review had read (t-1774, t-2764).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct CiFixVerify {
     /// The head before the first of them: their lines, and any repair of
     /// theirs, are the diff from here to the head.
@@ -547,7 +552,7 @@ pub(crate) struct CiFixVerify {
 }
 
 /// A CI failure that stood on `commit` after wait_ci's own rerun.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct CiFailure {
     pub(crate) commit: CommitSha,
     /// The failed checks main's own red does not name: the new failures.
@@ -682,7 +687,7 @@ impl Facts {
 
 /// A failed local check waiting on its repair job.
 /// The automatic CI fix round's subject, from its `ci_fix.sent`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct CiFix {
     /// The head whose checks failed.
     pub(crate) commit: CommitSha,
@@ -694,7 +699,7 @@ pub(crate) struct CiFix {
     pub(crate) no_log: Vec<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CheckFailed {
     /// The check job that failed. A repair job started for this failure has a
     /// later id.
@@ -727,7 +732,7 @@ impl Compared {
 }
 
 /// A group's failed check beside main (`check.compared`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Compared {
     pub(crate) failures: Vec<String>,
     pub(crate) exit: String,
@@ -744,7 +749,7 @@ pub(crate) struct Compared {
 pub(crate) const LOST_CHECKS: usize = 2;
 
 /// A conflicting merge of main sent to a fix job.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct MergeRepair {
     /// The main commit merged.
     pub main: CommitSha,
@@ -767,7 +772,7 @@ pub struct MergeRepair {
 }
 
 /// A merge of main a fix job finished (`merge.repaired`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Repaired {
     pub(crate) main: CommitSha,
     pub(crate) files: Vec<String>,
@@ -785,7 +790,7 @@ pub(crate) struct Repaired {
 }
 
 /// A merge of main whose resolution is to be reviewed (`merge.resolved`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct MergeResolved {
     pub(crate) commit: CommitSha,
     pub(crate) conflicted: Vec<String>,
@@ -800,7 +805,7 @@ pub(crate) struct MergeResolved {
 pub(crate) const STUCK: u32 = 2;
 
 /// What a `second_review.due` found of a pushed head.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct SecondReviewDue {
     pub(crate) head: CommitSha,
     pub(crate) paths: Vec<String>,
@@ -812,7 +817,7 @@ pub(crate) struct SecondReviewDue {
 
 /// One `ticket.placed` and the reviews that answer it. Placements add up: a
 /// later one drops no review an earlier one is still owed.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct PlacedReview {
     /// The node the ticket was placed at.
     pub(crate) node: String,
@@ -827,7 +832,7 @@ pub(crate) struct PlacedReview {
 }
 
 /// One `member.parked`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct MemberPark {
     pub node: String,
     pub head: CommitSha,

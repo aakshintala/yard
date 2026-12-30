@@ -90,7 +90,12 @@ fn workers_deadline_keeps_a_reconnected_fallback_but_undoes_a_missing_host() {
         let (started, starts) = std::sync::mpsc::channel();
         let wait = Arc::new(std::sync::Mutex::new(wait));
         if mode != "ordinary" {
-            engine.verify = Some(Arc::new(move |cancelled| {
+            crate::store::testing::execute(
+                &store,
+                "UPDATE ticket_state_version SET unchecked = 1",
+                [],
+            );
+            engine.verify = Arc::new(move |cancelled| {
                 started.send(cancelled).unwrap();
                 wait.lock().unwrap().recv().unwrap();
                 assert_ne!(mode, "panic", "stand-in verification panicked");
@@ -102,7 +107,7 @@ fn workers_deadline_keeps_a_reconnected_fallback_but_undoes_a_missing_host() {
                         rebuilt: vec!["t-42".to_string()],
                     })
                 }
-            }));
+            });
         }
         engine
             .workers(&store, &config, &store.deploy().unwrap().unwrap())

@@ -210,7 +210,7 @@ impl Conductor<'_> {
         let Some(next) = self.next_entry(spec, &model)? else {
             return Ok(None);
         };
-        let facts = Facts::fold(&self.events(spec.ticket)?);
+        let facts = self.recorded_facts(spec.ticket)?;
         Ok(Some(Event::JobRetried {
             job,
             kind: spec.kind,

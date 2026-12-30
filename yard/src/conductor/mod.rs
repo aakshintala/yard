@@ -29,13 +29,14 @@ mod workflow_edit;
 pub(crate) mod settings_tests;
 
 pub use adopt::adopt;
+pub use drive::checks_queued;
 pub(crate) use drive::wait_since;
 pub use drive::{
     Conductor, ConductorError, EXISTING_WORK_BRIEF, FIX_CI_BRIEF, HostFacts, MainSince, OtherHosts,
     PortReleases, RERUN_FIRST_BRIEF, Releases, Report, SLOT_KEPT_BRIEF, check_ci_ended_add,
-    check_main_green_add, check_release_add, check_run_ended_add, checks_queued, end_unwaited_ci,
-    ends_by_form, ends_only_through_tool, first_containing, is_reviewer, log_failures, main_since,
-    run_end_line, run_outcome, run_unreadable_line,
+    check_main_green_add, check_release_add, check_run_ended_add, end_unwaited_ci, ends_by_form,
+    ends_only_through_tool, first_containing, is_reviewer, log_failures, main_since, run_end_line,
+    run_outcome, run_unreadable_line,
 };
 pub(crate) use drive::{
     ParkedJob, amendment_items, decision_amendment, overlap_open, overlap_stands, parked_job,

@@ -47,6 +47,17 @@ const MERGES: [&str; 3] = [
     "merge.repair_started",
 ];
 
+/// The events that say whether a ticket's pull request is open.
+const PR_RECORDS: [&str; 7] = [
+    "open_pr.done",
+    "merge.done",
+    "after_merge.pr_closed",
+    "pr.observed_closed",
+    "pr.observed_open",
+    "parked",
+    "unparked",
+];
+
 /// Whether `events` leave a pull request open, including its last GitHub
 /// observation, until a merge or yard close request ends it.
 pub(super) fn pr_open(events: &[EventRow]) -> bool {
@@ -84,7 +95,7 @@ pub(super) fn reconcile_ticket_prs(
 ) -> Result<(), StoreError> {
     use crate::ports::github::PrState;
     for ticket in store.open_tickets()? {
-        let events = store.events(ticket.id)?;
+        let events = store.events_named(ticket.id, &PR_RECORDS)?;
         let Some(at) = events.iter().rposition(|e| e.name == "open_pr.done") else {
             continue;
         };
@@ -471,7 +482,9 @@ impl Dispatcher {
             if ticket.state != TicketState::Open {
                 continue;
             }
-            let events = self.store.history(wait.ticket)?;
+            let events = self
+                .store
+                .events_named(wait.ticket, &["second_review.due", "open_pr.done"])?;
             let Some(due) = events
                 .iter()
                 .rev()
@@ -750,7 +763,7 @@ impl Dispatcher {
                 };
                 // Only a ticket admission could run here: its marks, its repo
                 // served, a host of its kind, and not pinned to another host.
-                let pin = pinned(&self.store.history(ticket.id)?, &self.config);
+                let pin = pinned(&self.store.lane_records(ticket.id)?, &self.config);
                 if mark_bar(ticket, host, only, false).is_none()
                     && serves(&self.config, &self.shared, host, &ticket.repo)
                     && kinds::kind_rule(&self.config, ticket).admits(kind)
@@ -795,7 +808,7 @@ impl Dispatcher {
     fn open_merge_gate(&self, ticket: &Ticket, events: &[EventRow]) -> Result<bool, StoreError> {
         use crate::conductor::{Step, overlap_open};
         Ok(overlap_open(events)
-            || (self.next_step(ticket, events) == Some(Step::Merge)
+            || (self.next_step(ticket)? == Some(Step::Merge)
                 && (self.store.merge_hold(ticket.id)?.is_some()
                     || !self.store.open_blockers(ticket.id)?.is_empty())))
     }
@@ -804,14 +817,15 @@ impl Dispatcher {
     pub(super) fn next_step(
         &self,
         ticket: &Ticket,
-        events: &[EventRow],
-    ) -> Option<crate::conductor::Step> {
-        use crate::conductor::{Facts, Position, place};
-        let events = crate::conductor::event_read::lenient(events);
-        match place(self.config.shape(ticket), &Facts::fold(&events), None).position {
-            Position::Run(step) | Position::Wait { step, .. } => Some(step),
-            _ => None,
-        }
+    ) -> Result<Option<crate::conductor::Step>, StoreError> {
+        use crate::conductor::{Position, place};
+        let facts = crate::conductor::event_read::lenient_facts(&self.store, ticket.id)?;
+        Ok(
+            match place(self.config.shape(ticket), &facts, None).position {
+                Position::Run(step) | Position::Wait { step, .. } => Some(step),
+                _ => None,
+            },
+        )
     }
 
     /// Whether the step `ticket` runs next takes a build slot on `host`: the
@@ -820,7 +834,7 @@ impl Dispatcher {
     /// lane and a job slot (t-1251).
     fn next_needs_build_slot(&self, ticket: &Ticket, host: &str) -> Result<bool, StoreError> {
         use crate::conductor::Step;
-        let Some(step) = self.next_step(ticket, &self.store.history(ticket.id)?) else {
+        let Some(step) = self.next_step(ticket)? else {
             return Ok(false);
         };
         Ok(match step {

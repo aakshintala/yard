@@ -22,7 +22,7 @@ impl Conductor<'_> {
     /// frame they would grow past the stack limit.
     #[inline(never)]
     pub(super) fn folded(&self, ticket: TicketId) -> Result<Box<Facts>, ConductorError> {
-        Ok(Box::new(Facts::fold(&self.events(ticket)?)))
+        Ok(Box::new(self.recorded_facts(ticket)?))
     }
 
     /// Record the first build's baseline outside the large job runner frame.
@@ -1182,7 +1182,7 @@ impl Conductor<'_> {
         if state != JobState::Failed {
             return Ok(None);
         }
-        let facts = Facts::fold(&self.events(spec.ticket)?);
+        let facts = self.recorded_facts(spec.ticket)?;
         // The limit is marked whether or not the job is retried.
         let limited = self.hit_limit(spec, job, result)?;
         let limits_retry = self.context_retry(spec.ticket, spec.kind)?.is_some();

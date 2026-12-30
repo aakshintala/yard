@@ -13,18 +13,19 @@ mod collections;
 #[cfg(test)]
 mod reference;
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 /// Retained event interpretation, including context not exposed as facts.
 /// No history or externally supplied review epoch is added by the transition.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct EventState {
     pub facts: Facts,
     continuation: Continuation,
 }
 
 /// Park context survives intervening events until released or reopened.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 struct Continuation {
     last_park: Option<ParkReason>,
     park_step: Option<Step>,
@@ -274,6 +275,8 @@ impl Facts {
     /// Replay from empty using the same transition available to retained facts.
     pub fn fold(events: &[Event]) -> Facts {
         let mut state = super::EventState::default();
+        #[cfg(test)]
+        let mut kept = super::kept::memory::Beside::if_on();
         for (index, event) in events.iter().enumerate() {
             state.advance(event);
             #[cfg(test)]
@@ -284,11 +287,31 @@ impl Facts {
                     "incremental fold differs at prefix {}",
                     index + 1
                 );
+                if let Some(kept) = &mut kept {
+                    kept.step(event, &state);
+                }
             }
             #[cfg(not(test))]
             let _ = index;
         }
         state.facts
+    }
+}
+
+impl Event {
+    /// The node a run of which this event counts (`Facts::node_runs`).
+    pub(super) fn ran(&self) -> Option<&str> {
+        match self {
+            Event::Built { .. } => Some("build"),
+            Event::Diagnosed { .. } => Some("diagnose"),
+            Event::QuestionsAsked { .. } => Some("questions"),
+            Event::Planned { .. } => Some("plan"),
+            Event::PlanVerified { .. } => Some("plan-verify"),
+            Event::CommandFailed { node, .. } | Event::CommandPassed { node, .. } => {
+                Some(node.as_str())
+            }
+            _ => None,
+        }
     }
 }
 
@@ -329,18 +352,7 @@ impl EventState {
         if event.mark().is_some() {
             facts.last_done = Some(event.clone());
         }
-        let ran = match event {
-            Event::Built { .. } => Some("build"),
-            Event::Diagnosed { .. } => Some("diagnose"),
-            Event::QuestionsAsked { .. } => Some("questions"),
-            Event::Planned { .. } => Some("plan"),
-            Event::PlanVerified { .. } => Some("plan-verify"),
-            Event::CommandFailed { node, .. } | Event::CommandPassed { node, .. } => {
-                Some(node.as_str())
-            }
-            _ => None,
-        };
-        if let Some(ran) = ran {
+        if let Some(ran) = event.ran() {
             *facts.node_runs.entry(ran.to_string()).or_default() += 1;
         }
         let head = facts.head.clone();

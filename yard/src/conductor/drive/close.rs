@@ -92,7 +92,7 @@ impl Conductor<'_> {
                 }),
             ) => {
                 self.append(ticket.id, &Event::Merged { pr, commit })?;
-                refolded = Facts::fold(&self.events(ticket.id)?);
+                refolded = self.recorded_facts(ticket.id)?;
                 &refolded
             }
             _ => facts,

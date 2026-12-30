@@ -212,6 +212,7 @@ pub(crate) use thread_costs::{MOVE_REASONS, ThreadCosts};
 #[cfg(test)]
 pub(crate) use thread_moves::ThreadMove;
 pub(crate) use thread_picks::RunPicks;
+pub(crate) mod ticket_state;
 mod tickets;
 mod tokens;
 mod tools;
@@ -609,6 +610,16 @@ impl Store {
         config: &crate::config::Config,
         clock: Arc<dyn Clock>,
     ) -> Result<Store, StoreError> {
+        Store::open_configured_then(config, clock, |_| Ok(()))
+    }
+
+    /// [`Store::open_configured`], with `migrated` run once the schema is
+    /// this build's and before anything else reads or writes the store.
+    fn open_configured_then(
+        config: &crate::config::Config,
+        clock: Arc<dyn Clock>,
+        migrated: impl FnOnce(&Store) -> Result<(), StoreError>,
+    ) -> Result<Store, StoreError> {
         #[cfg(test)]
         open_counts::opened(&config.database);
         let share = store_lock::share(&config.database)?;
@@ -620,6 +631,7 @@ impl Store {
             &config.service.backup_dir,
             config.role_names().into_iter().map(String::from).collect(),
         )?;
+        migrated(&store)?;
         store.share = share;
         store.split_config = Some(Arc::new(config.clone()));
         // Who gets each alert, as `yard set` left it

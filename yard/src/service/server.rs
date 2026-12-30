@@ -29,7 +29,8 @@ use super::{Lanes, Shared};
 use crate::cli::{
     BackupCommand, BuildCommand, CacheCommand, CliError, Command, ConfigCommand, HostCommand,
     JobCommand, LaneCommand, Output, ParkCommand, RestartCommand, ReviewCommand, SlotCommand,
-    TicketCommand, ToolsCommand, UntilArg, adopted, named, set_by, stop_jobs, variant_args::*,
+    StateCommand, TicketCommand, ToolsCommand, UntilArg, adopted, named, set_by, stop_jobs,
+    variant_args::*,
 };
 use crate::conductor::ParkReason;
 use crate::config::Enforce;
@@ -1051,6 +1052,22 @@ impl Server {
             Command::Backup {
                 command: BackupCommand::Now,
             } => backup::now(&self.config.get(), self.clock.clone(), &self.shared),
+            Command::State {
+                command: StateCommand::Rebuild { ticket, .. },
+            } => {
+                let store = Store::open_configured(&self.config.get(), self.clock.clone())?;
+                let rebuilt = store.rebuild_states(*ticket)?;
+                Ok(Output {
+                    value: json!({ "rebuilt": rebuilt }),
+                    text: match ticket {
+                        Some(ticket) => format!("{ticket}: state rebuilt"),
+                        None => format!("{rebuilt} tickets: state rebuilt"),
+                    },
+                    code: 0,
+                    raw: false,
+                    notes: Vec::new(),
+                })
+            }
             Command::Tools {
                 command: ToolsCommand::Deploy { sha, by },
             } => {
@@ -1365,6 +1382,8 @@ mod reserve_tests;
 mod share_tests;
 #[cfg(test)]
 mod slot_host_tests;
+#[cfg(test)]
+mod state_tests;
 #[cfg(test)]
 mod stop_slot_tests;
 #[cfg(test)]

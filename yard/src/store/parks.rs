@@ -129,6 +129,15 @@ const BACKFILLED: &str = "parked before parks had takers";
 /// The same line once the taker has been set from the config.
 const ROUTED: &str = "parked before parks had takers; taker set from the config";
 
+/// The events that stop a ticket and those that release it: all that
+/// [`open_stop`], [`run_start`] and a park's count look at.
+pub(super) const STOP_RECORDS: [&str; 4] = [
+    "parked",
+    crate::dispatcher::SPEND_STOPPED,
+    crate::dispatcher::UNPARKED,
+    "close.requested",
+];
+
 /// The index of `events`' last stop when nothing released it since. Any
 /// other record after it (a tier change, an ack) leaves it open.
 pub fn open_stop(events: &[EventRow]) -> Option<usize> {
@@ -417,8 +426,7 @@ impl Store {
         if !shape.pipeline.has_group() || !self.is_claimed(ticket.id)? {
             return Ok(None);
         }
-        let events = crate::conductor::event_read::lenient(&self.events(ticket.id)?);
-        let facts = crate::conductor::Facts::fold(&events);
+        let facts = self.lenient(ticket.id)?.facts;
         Ok(
             match crate::conductor::place(shape, &facts, None).position {
                 crate::conductor::Position::Run(step) => {
@@ -504,11 +512,7 @@ impl Store {
     /// `before_append`), else the routed taker.
     pub(crate) fn stopped_taker(&self, ticket: TicketId) -> Result<String, StoreError> {
         if let Some(root) = self.open_park(ticket)? {
-            let last = self
-                .events(ticket)?
-                .iter()
-                .rev()
-                .find_map(|event| stop_reason(&event.name, &event.payload));
+            let last = self.last_stop_reason(ticket)?;
             if last.as_deref() == Some("stopped") {
                 return Ok(root.addressee.clone());
             }
@@ -518,7 +522,22 @@ impl Store {
 
     /// The role whose own stop `ticket` is stopped by ([`standing_stopper`]).
     pub(super) fn own_stopper(&self, ticket: TicketId) -> Result<Option<String>, StoreError> {
-        Ok(standing_stopper(&self.events(ticket)?).map(str::to_string))
+        let names = [PARK_MOVED, "parked", crate::dispatcher::SPEND_STOPPED];
+        let events = self.newest_named(ticket, &names, i64::MAX)?;
+        Ok(standing_stopper(&events).map(str::to_string))
+    }
+
+    /// The reason of the ticket's newest stop.
+    fn last_stop_reason(&self, ticket: TicketId) -> Result<Option<String>, StoreError> {
+        let names = ["parked", crate::dispatcher::SPEND_STOPPED];
+        let last = self.newest_named(ticket, &names, i64::MAX)?.pop();
+        Ok(last.and_then(|stop| stop_reason(&stop.name, &stop.payload)))
+    }
+
+    /// Whether the ticket's last stop has no release after it.
+    fn stop_open(&self, ticket: TicketId) -> Result<bool, StoreError> {
+        let newest = self.newest_named(ticket, &STOP_RECORDS, i64::MAX)?;
+        Ok(open_stop(&newest).is_some())
     }
 
     /// The ticket's filer, when one was recorded.
@@ -557,11 +576,7 @@ impl Store {
         let roots = find(&self.conn)?;
         for root in roots {
             let Some(ticket) = root.ticket else { continue };
-            let reason = self
-                .events(ticket)?
-                .iter()
-                .rev()
-                .find_map(|event| stop_reason(&event.name, &event.payload));
+            let reason = self.last_stop_reason(ticket)?;
             let taker = match reason {
                 Some(reason) => self.park_taker(&reason, ticket)?,
                 None => root.addressee.clone(),
@@ -604,7 +619,7 @@ impl Store {
             true => self.topic(park.id)?.open,
             false => {
                 self.ticket(ticket)?.state == super::tickets::TicketState::Open
-                    && open_stop(&self.events(ticket)?).is_some()
+                    && self.stop_open(ticket)?
             }
         };
         Ok(open.then_some(park))
@@ -778,11 +793,8 @@ impl Store {
                     let gone = match released.get(&ticket) {
                         Some(gone) => *gone,
                         None => {
-                            let events = self.events(TicketId(ticket))?;
-                            let gone = open_stop(&events).is_none()
-                                && events
-                                    .iter()
-                                    .any(|e| stop_reason(&e.name, &e.payload).is_some());
+                            let id = TicketId(ticket);
+                            let gone = !self.stop_open(id)? && self.last_stop_reason(id)?.is_some();
                             released.insert(ticket, gone);
                             gone
                         }
@@ -828,7 +840,13 @@ impl Store {
             return Ok(AfterAppend::Nothing);
         };
         let open = self.open_park(ticket)?;
-        let events = self.events(ticket)?;
+        let mut names = STOP_RECORDS.to_vec();
+        match reason.as_str() {
+            "denied" => names.extend(super::overrides::JOB_STARTS),
+            "stopped" => names.extend(["job.stopped", PARK_MOVED]),
+            _ => {}
+        }
+        let events = self.events_named(ticket, &names)?;
         // The same command refused again right after an override's retry
         // (identities.md ticket 18): the one retry is spent.
         if name == "parked" && reason == "denied" {
@@ -1055,7 +1073,8 @@ impl Store {
     /// save of it on record: its save failed or never ran. A ticket with no
     /// such job, or whose move gave the work up, has none unsaved.
     pub(crate) fn unsaved_work(&self, ticket: TicketId) -> Result<bool, StoreError> {
-        let events = self.events(ticket)?;
+        let names = [crate::dispatcher::PLACEMENT_MOVED, WIP_SAVED, WIP_FAILED];
+        let events = self.events_named(ticket, &names)?;
         let record = save_record(&self.jobs(ticket)?, &events);
         Ok(match record.last_job {
             Some(job) if !record.given_up => saved_after(record.last_wip, job).is_none(),
@@ -1067,8 +1086,8 @@ impl Store {
     /// its park topic is open. A `tier.set` or `park.moved` after the park
     /// leaves it parked. The check `yard park move` makes.
     pub fn parked(&self, ticket: TicketId) -> Result<bool, StoreError> {
-        let events = self.events(ticket)?;
-        Ok(open_stop(&events).is_some() && self.open_park(ticket)?.is_some())
+        self.ticket(ticket)?;
+        Ok(self.stop_open(ticket)? && self.open_park(ticket)?.is_some())
     }
 
     /// Every parked ticket: one per open ticket whose newest `park` post
@@ -1117,7 +1136,7 @@ impl Store {
         let mut parks = Vec::new();
         for root in roots {
             let Some(ticket) = root.ticket else { continue };
-            let events = self.events(ticket)?;
+            let events = self.events_named(ticket, &STOP_RECORDS)?;
             let Some(stop) = open_stop(&events) else {
                 continue;
             };

@@ -128,7 +128,7 @@ impl Dispatcher {
         }
         let mut due = Vec::new();
         for id in self.store.active_slot_waits()? {
-            let history = self.store.history(id)?;
+            let history = self.store.lane_records(id)?;
             let Some(from) = placed(&history).map(str::to_string) else {
                 continue;
             };
@@ -192,10 +192,8 @@ impl Dispatcher {
         let long = urgent::LONG_SLOT_WAIT.as_millis() as i64;
         Ok(self
             .store
-            .events(id)?
-            .iter()
-            .rev()
-            .find(|event| event.name == PLACEMENT_MOVED)
+            .newest_named(id, &[PLACEMENT_MOVED], i64::MAX)?
+            .first()
             .is_some_and(|event| since - event.at.0 < long))
     }
 
@@ -241,7 +239,7 @@ impl Dispatcher {
         {
             return Ok(false);
         }
-        if placed(&self.store.history(id)?) != Some(from) {
+        if placed(&self.store.lane_records(id)?) != Some(from) {
             return Ok(false);
         }
         if self.shared.lock().running.contains(&id) || !self.store.unfinished_jobs(id)?.is_empty() {
@@ -278,7 +276,7 @@ impl Dispatcher {
         }
         let ready = store.ready_ordered()?;
         for (ticket, _) in &ready {
-            if let Some(on) = pinned(&store.events(ticket.id)?, config) {
+            if let Some(on) = pinned(&store.lane_records(ticket.id)?, config) {
                 waiting.push((ticket.id, Some(on)));
             }
         }
@@ -309,14 +307,13 @@ impl Dispatcher {
         {
             return Ok(false);
         }
-        let events = self.store.history(id)?;
         let started = self.store.jobs(id)?.iter().any(crate::store::Job::started);
         let view = if started {
             &gate.in_flight
         } else {
             &gate.launching
         };
-        Ok(self.out_of_quota(view, ticket, &events, host)?.is_none())
+        Ok(self.out_of_quota(view, ticket, host)?.is_none())
     }
 
     /// The host the "Where it goes" row sends `ticket` to from `from`: a

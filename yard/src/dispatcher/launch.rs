@@ -115,7 +115,7 @@ impl Dispatcher {
                 unplaced.insert(ticket.id, (ticket.repo.clone(), why));
                 continue;
             }
-            if let Some(on) = placed(&self.store.history(ticket.id)?)
+            if let Some(on) = placed(&self.store.lane_records(ticket.id)?)
                 .filter(|on| !self.config.hosts.contains_key(*on))
             {
                 unplaced.insert(
@@ -213,7 +213,7 @@ impl Dispatcher {
                 let backing_off = state.not_before.get(&id).is_some_and(|at| *at > now);
                 let pinned = match host {
                     Some(_) => None,
-                    None => pinned(&self.store.history(id)?, &self.config),
+                    None => pinned(&self.store.lane_records(id)?, &self.config),
                 };
                 // The repo's `host_for_label` now keeps it off the host it is
                 // placed on or holds a claim on (set, or changed, since): it
@@ -392,11 +392,10 @@ impl Dispatcher {
                 // section 4).
                 if is_ready && !closing.contains(&id) {
                     progress.step(progress::QUOTA);
-                    let events = self.store.history(id)?;
                     let on = host.as_deref().unwrap_or(&self.config.service.host);
                     let started = self.store.jobs(id)?.iter().any(crate::store::Job::started);
                     let view = if started { &in_flight_quota } else { &quota };
-                    let out_of_quota = match self.out_of_quota(view, &ticket, &events, on) {
+                    let out_of_quota = match self.out_of_quota(view, &ticket, on) {
                         Err(error @ StoreError::BadEvent { .. }) => {
                             super::passes::unread_failed(
                                 &*self.lanes,
@@ -594,7 +593,7 @@ impl Dispatcher {
                 }
                 // The review worker has no lanes: the ticket takes one where
                 // it is placed.
-                let on = placed(&self.store.history(id)?).map(str::to_string);
+                let on = placed(&self.store.lane_records(id)?).map(str::to_string);
                 let on = on.unwrap_or_else(|| self.config.service.host.clone());
                 let lanes = caps(&self.store, &self.config, &self.shared, &on)?.lanes;
                 // An urgent ticket that may go over the cap for its slot
@@ -778,7 +777,7 @@ pub(super) fn lane_keys(
     let started = store.started()?;
     let mut keyed = Vec::new();
     for (at, (id, host)) in waiting.into_iter().enumerate() {
-        let events = store.events(id)?;
+        let events = store.lane_records(id)?;
         let placed = pinned(&events, config);
         let resumed = match placed.as_ref() {
             Some(_) if stopped(&events).is_none() => Some(waited_since(&events)),

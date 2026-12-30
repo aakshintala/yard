@@ -7,7 +7,7 @@ use crate::types::{CommitSha, FindingId};
 
 /// The newest review of one kind, `review` node and head ([`Facts::last_reviews`]):
 /// the head it read and the findings it raised.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct LastReview {
     pub(crate) kind: ReviewKind,
     pub(crate) node: String,

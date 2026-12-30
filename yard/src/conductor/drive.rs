@@ -576,41 +576,47 @@ pub(crate) fn queue_sighting<'a>(rows: &'a [EventRow], head: &str) -> Option<&'a
 /// Whether the wait on the checks of the ticket's pushed head is a check
 /// queued, by the sighting [`queue_sighting`] gives: `ci_queued`, not `ci`
 /// (`docs/design/worker.md`, section 6b).
-pub fn checks_queued(rows: &[EventRow]) -> bool {
+pub fn checks_queued(store: &Store, ticket: TicketId) -> Result<bool, StoreError> {
     // A row that does not parse is logged and counted, and left out.
-    let events = crate::conductor::event_read::lenient(rows);
-    Facts::fold(&events)
-        .pushed
-        .is_some_and(|head| queue_sighting(rows, &head.0).is_some())
+    let Some(head) = crate::conductor::event_read::lenient_facts(store, ticket)?.pushed else {
+        return Ok(false);
+    };
+    let rows = store.events_named(ticket, &QUEUE_CLOCK)?;
+    Ok(queue_sighting(&rows, &head.0).is_some())
 }
 
 /// The records that begin a wait on a head's checks: a push, an adopted
 /// head, a head moved past an unanswered merge, the PR opening or being
-/// marked ready, a rerun, a merge of main, a finished review, fix or verify, a settle, a repaired check or an unpark. The checks of the
-/// head start or start again at each; a note, a tier, a mark, a queue
-/// sighting or a spend stop starts nothing.
+/// marked ready, a rerun, a merge of main, a finished review, fix or verify,
+/// a settle, a repaired check or an unpark. The checks of the head start or
+/// start again at each; a note, a tier, a mark, a queue sighting or a spend
+/// stop starts nothing.
 fn begins_checks_wait(name: &str) -> bool {
-    matches!(
-        name,
-        "push.done"
-            | "head.adopted"
-            | "merge.head_moved"
-            | "open_pr.done"
-            | "pr.ready"
-            | "wait_ci.rerun"
-            | "wait_ci.merged_main"
-            | "wait_ci.merged_main_before_rerun"
-            | "merge.repaired"
-            | "merge.resolved"
-            | "check.repaired"
-            | "check.fixed"
-            | "review.done"
-            | "fix.done"
-            | "verify.done"
-            | "findings.settled"
-            | "unparked"
-    )
+    name != QUEUED_SEEN && name != QUEUED_GONE && QUEUE_CLOCK.contains(&name)
 }
+
+/// The queue sightings, and the records [`begins_checks_wait`] names.
+const QUEUE_CLOCK: [&str; 19] = [
+    QUEUED_SEEN,
+    QUEUED_GONE,
+    "push.done",
+    "head.adopted",
+    "merge.head_moved",
+    "open_pr.done",
+    "pr.ready",
+    "wait_ci.rerun",
+    "wait_ci.merged_main",
+    "wait_ci.merged_main_before_rerun",
+    "merge.repaired",
+    "merge.resolved",
+    "check.repaired",
+    "check.fixed",
+    "review.done",
+    "fix.done",
+    "verify.done",
+    "findings.settled",
+    "unparked",
+];
 
 /// Since when a ticket has waited on its head's checks: the time of its last
 /// record that [`begins_checks_wait`]. A pass that waits writes nothing, so
@@ -703,7 +709,7 @@ impl Conductor<'_> {
         crate::conductor::settings::testing::saw(&self.config);
         let ticket = self.store.ticket(id)?;
         let Some(_pass) = lock_pass(&self.passes, id)? else {
-            let facts = Facts::fold(&self.events(id)?);
+            let facts = self.recorded_facts(id)?;
             if facts.close_reason.is_none() {
                 return Err(ConductorError::PassRunning(id));
             }
@@ -746,7 +752,7 @@ impl Conductor<'_> {
             // The counter is read before the events, so a `trust-on` between
             // the two leaves this pass with the older value, and fenced.
             let epoch = self.store.review_epoch()?;
-            let mut facts = Facts::fold(&self.events(ticket.id)?);
+            let mut facts = self.recorded_facts(ticket.id)?;
             facts.review_epoch = epoch;
             // The worktree is read before the PR: a failed or limited read
             // of the old head must not hold back the new one. A requested
