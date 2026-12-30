@@ -640,7 +640,14 @@ fn the_panel_is_drawn_on_the_phone_and_the_mac_light_and_dark() {
                 let (_, mut rt) = panel(&body, size);
                 rt.set_system_dark(dark);
                 settle(&mut rt);
-                compare(&mut rt, &format!("system-panel-{name}-{on}-{shade}"));
+                // The dimmed background samples differently on macOS behind this popover.
+                let drawing =
+                    if size == MAC && name == "running" && dark && cfg!(target_os = "macos") {
+                        "system-panel-running-mac-dark-macos".to_owned()
+                    } else {
+                        format!("system-panel-{name}-{on}-{shade}")
+                    };
+                compare(&mut rt, &drawing);
             }
         }
         let fake = console(SYSTEM);
