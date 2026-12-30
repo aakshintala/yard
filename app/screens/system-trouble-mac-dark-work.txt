@@ -64,7 +64,7 @@ system-tab-fuel "" 557 152 54 32 bg=#000000 ink=#e0e0e0 label="Fuel 2"
 system-tab-reports "" 615 152 60 32 bg=#000000 ink=#e0e0e0 label="Reports"
 - "Reports" 625 162 40 12 bg=#000000 ink=#e0e0e0
 system-list "" 300 192 892 600 bg=#000000 ink=#e0e0e0
-system-panel "" 300 192 892 254 bg=#000000 ink=#e0e0e0 label="Work"
+system-panel "" 300 192 892 439 bg=#000000 ink=#e0e0e0 label="Work"
 - "Work" 332 214 35 21 bg=#000000 ink=#e0e0e0
 - "3 running, 0 parked, 0 waiting" 375 218 524 12 bg=#000000 ink=#e0e0e0
 - "Running 3" 920 214 63 20 bg=#202020 ink=#e0e0e0
@@ -85,5 +85,25 @@ system-panel "" 300 192 892 254 bg=#000000 ink=#e0e0e0 label="Work"
 - "0 min" 1131 340 29 12 bg=#000000 ink=#e0e0e0
 - "waiting on CI" 386 358 68 12 bg=#000000 ink=#e0e0e0
 - "box" 464 358 19 12 bg=#000000 ink=#e0e0e0
-rounds-fold "" 332 390 828 32 bg=#000000 ink=#e0e0e0 label="Rounds and waits"
-- "Rounds and waits" 332 396 118 21 bg=#000000 ink=#e0e0e0
+- "Phases" 332 390 49 21 bg=#000000 ink=#e0e0e0
+- "1 stopped" 389 395 771 12 bg=#000000 ink=#e0e0e0
+- "Lane or next job" 332 419 99 20 bg=#000000 ink=#e0e0e0
+- "1" 441 419 5 20 bg=#000000 ink=#e0e0e0
+- "1 waiting, median 1 h, longest 1 h" 456 419 168 20 bg=#000000 ink=#e0e0e0
+- "Writing and fixing" 332 443 108 20 bg=#000000 ink=#e0e0e0
+- "2" 450 443 7 20 bg=#000000 ink=#e0e0e0
+- "0 waiting" 466 443 47 20 bg=#000000 ink=#e0e0e0
+- "Review" 332 467 44 20 bg=#000000 ink=#e0e0e0
+- "0" 386 467 7 20 bg=#000000 ink=#e0e0e0
+- "0 waiting" 403 467 47 20 bg=#000000 ink=#e0e0e0
+- "Checks" 332 491 46 20 bg=#000000 ink=#e0e0e0
+- "1" 388 491 5 20 bg=#000000 ink=#e0e0e0
+- "1 waiting, median 15 min, longest 15 min" 403 491 206 20 bg=#000000 ink=#e0e0e0
+- "GitHub tests" 332 515 76 20 bg=#000000 ink=#e0e0e0
+- "0" 418 515 7 20 bg=#000000 ink=#e0e0e0
+- "0 waiting" 435 515 47 20 bg=#000000 ink=#e0e0e0
+- "Waiting to merge" 332 539 104 20 bg=#000000 ink=#e0e0e0
+- "2" 446 539 7 20 bg=#000000 ink=#e0e0e0
+- "2 waiting, median 1 h 30 min, longest 2 h" 463 539 211 20 bg=#000000 ink=#e0e0e0
+rounds-fold "" 332 575 828 32 bg=#000000 ink=#e0e0e0 label="Rounds and waits"
+- "Rounds and waits" 332 581 118 21 bg=#000000 ink=#e0e0e0

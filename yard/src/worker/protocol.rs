@@ -17,10 +17,7 @@ fn is_zero(value: &u64) -> bool {
 mod calls;
 pub use calls::{CacheCall, CallError, GitCall, JobGitCall, TestCall};
 
-/// The version both sides must run: a skewed worker is refused. The package
-/// version and the commit built, or a hash of the sources when there is no
-/// git checkout (`build.rs`), so it differs between builds of different code.
-pub const VERSION: &str = env!("YARD_VERSION");
+pub use crate::values::constants::VERSION;
 
 /// The commit this binary was built from, its first 12 hex characters, or
 /// `unknown` (`build.rs`).
@@ -121,6 +118,14 @@ pub(crate) struct CargoReport {
     /// The name of `uid`, or the uid itself when the system has none.
     pub(crate) user: String,
     pub(crate) repos: Vec<CargoRun>,
+}
+
+/// The reply to `tool`. `signed_in` is `None` when the tool has no way to
+/// ask, or its program is missing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolReport {
+    pub found: bool,
+    pub signed_in: Option<bool>,
 }
 
 /// `cargo --version` in one repo's clone: its exit status (`None` when it
@@ -326,6 +331,17 @@ pub enum Message {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         token: Option<String>,
     },
+    /// Trusted service: start on a provisioned target role runner, using an
+    /// administrator-installed policy identified by its SHA-256 digest.
+    RoleLaunch {
+        id: u64,
+        key: String,
+        role: String,
+        policy_digest: String,
+        order: Box<Order>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        token: Option<String>,
+    },
     /// Worker: the reply to `launch`; the job runs.
     Started {
         id: u64,
@@ -493,6 +509,14 @@ pub enum Message {
     /// environment a check gets, so a repo's `rust-toolchain.toml` picks
     /// the toolchain. The reply carries a [`CargoReport`] (D-1067-1).
     Cargo { id: u64, repos: Vec<String> },
+    /// yardd's doctor, to a role's own runner: whether `harness`'s
+    /// `program` is on the runner's `path` and signed in, as the runner's
+    /// user. The reply carries a [`ToolReport`].
+    Tool {
+        id: u64,
+        harness: String,
+        program: String,
+    },
     /// Doctor asks the runner which build is running, not which is on disk.
     Build { id: u64 },
     /// Runner to the worker: a job ended. The worker sends yardd a
@@ -615,7 +639,8 @@ impl Message {
     /// The id of a call or of the reply to one; `None` for any other line.
     pub fn id(&self) -> Option<u64> {
         match self {
-            Message::Launch { id, .. }
+            Message::RoleLaunch { id, .. }
+            | Message::Launch { id, .. }
             | Message::Started { id, .. }
             | Message::Find { id, .. }
             | Message::Result { id, .. }
@@ -635,6 +660,7 @@ impl Message {
             | Message::Jobs { id }
             | Message::Repos { id }
             | Message::Cargo { id, .. }
+            | Message::Tool { id, .. }
             | Message::Build { id }
             | Message::ToolsTree { id, .. }
             | Message::Fail { id, .. }
@@ -651,7 +677,8 @@ impl Message {
     /// The same call or reply under the id `to`; any other line unchanged.
     pub(crate) fn with_id(mut self, to: u64) -> Message {
         match &mut self {
-            Message::Launch { id, .. }
+            Message::RoleLaunch { id, .. }
+            | Message::Launch { id, .. }
             | Message::Started { id, .. }
             | Message::Find { id, .. }
             | Message::Result { id, .. }
@@ -671,6 +698,7 @@ impl Message {
             | Message::Jobs { id }
             | Message::Repos { id }
             | Message::Cargo { id, .. }
+            | Message::Tool { id, .. }
             | Message::Build { id }
             | Message::ToolsTree { id, .. }
             | Message::Fail { id, .. }

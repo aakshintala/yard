@@ -1,34 +1,56 @@
-//! Yard's shipped grouped pipeline and its switch from the built-in graph.
+//! Yard's shipped reviews-first pipeline and its switch from the built-in graph.
 
 use super::*;
 use crate::conductor::{Facts, Shape, Step, event::Event};
 use crate::types::{JobId, ReviewId};
+use crate::values::ticket::ReviewKind;
 
 const YARD: &str = include_str!("../../../deploy/pipelines/yard.toml");
+const ONE_REVIEW: &str = include_str!("../../../deploy/pipelines/yard-one-review.toml");
+
+#[test]
+fn one_review_pipeline_is_the_default_without_behaviour_review() {
+    let loaded = load(ONE_REVIEW).unwrap();
+    let pipeline = loaded.get("yard").unwrap();
+    let default = Pipeline::default_pipeline();
+    assert_eq!(pipeline.nodes.len() + 1, default.nodes.len());
+    assert_eq!(pipeline.rounds_node, default.rounds_node);
+    assert_eq!(pipeline.unreviewed, default.unreviewed);
+    for node in &default.nodes {
+        if node.name == "behaviour_review" {
+            assert!(pipeline.node(&node.name).is_none());
+            continue;
+        }
+        let mut expected = node.clone();
+        if node.name == "code_review" {
+            expected.edges = vec![
+                ("approved".into(), "second_review".into()),
+                ("findings".into(), "fix".into()),
+            ];
+        }
+        assert_eq!(pipeline.node(&node.name), Some(&expected), "{}", node.name);
+    }
+}
 
 fn yard() -> &'static Pipeline {
     load(YARD).unwrap().get("yard").unwrap()
 }
 
 #[test]
-fn yard_pipeline_preserves_the_builtin_except_for_the_group() {
+fn yard_pipeline_preserves_the_builtin_except_for_the_trial_edges() {
     let pipeline = yard();
     let default = Pipeline::default_pipeline();
     assert_eq!(pipeline.nodes.len(), default.nodes.len());
     assert_eq!(pipeline.rounds_node, default.rounds_node);
     assert_eq!(pipeline.unreviewed, default.unreviewed);
     for original in &default.nodes {
-        if original.name == "repair" {
-            continue;
-        }
         let mut expected = original.clone();
-        if ["check", "code_review", "behaviour_review"].contains(&expected.name.as_str()) {
-            expected.edges.clear();
-        } else {
-            for (_, to) in &mut expected.edges {
-                if to == "check" {
-                    *to = "verdicts".into();
-                }
+        for (outcome, to) in &mut expected.edges {
+            match (original.name.as_str(), outcome.as_str()) {
+                ("build" | "fix" | "fix_ci" | "repair", "done") => *to = "code_review".into(),
+                ("second_review", "approved") => *to = "check".into(),
+                ("check", "pass") => *to = "publish".into(),
+                _ => {}
             }
         }
         assert_eq!(
@@ -38,12 +60,6 @@ fn yard_pipeline_preserves_the_builtin_except_for_the_group() {
             expected.name
         );
     }
-    let group = pipeline.node("verdicts").unwrap();
-    assert_eq!(group.kind, NodeType::Group);
-    assert_eq!(group.members, ["check", "code_review", "behaviour_review"]);
-    assert_eq!(group.edge("pass"), Some("second_review"));
-    assert_eq!(group.edge("fail"), Some("fix"));
-    assert!(pipeline.node("repair").is_none());
 }
 
 #[test]
@@ -77,8 +93,8 @@ fn other_conditions_are_refused_on_reviews() {
         "{ label = \"needs-review\" }",
     ] {
         let text = YARD.replace(
-            "kind = \"code\"\n\n[pipeline.yard.behaviour_review]",
-            &format!("kind = \"code\"\nwhen = {condition}\n\n[pipeline.yard.behaviour_review]"),
+            "kind = \"code\"\napproved = \"behaviour_review\"",
+            &format!("kind = \"code\"\nwhen = {condition}\napproved = \"behaviour_review\""),
         );
         let faults = load(&text).unwrap_err();
         assert!(
@@ -110,14 +126,18 @@ fn path_gated_review_alone_cannot_satisfy_the_required_review() {
 #[test]
 fn path_gated_review_cannot_join_a_group() {
     let text = YARD
+        .replace("done = \"code_review\"", "done = \"verdicts\"")
+        .replace("pass = \"publish\"\nfail = \"repair\"", "")
         .replace(
-            "members = [\"check\", \"code_review\", \"behaviour_review\"]",
-            "members = [\"check\", \"code_review\", \"behaviour_review\", \"second_review\"]",
+            "approved = \"behaviour_review\"\nfindings = \"behaviour_review\"",
+            "",
         )
+        .replace("approved = \"second_review\"\nfindings = \"fix\"", "")
         .replace(
-            "when = \"second_review\"\napproved = \"publish\"\nfindings = \"fix\"",
+            "when = \"second_review\"\napproved = \"check\"\nfindings = \"fix\"",
             "when = \"second_review\"",
-        );
+        )
+        + "\n[pipeline.yard.verdicts]\ntype = \"group\"\nmembers = [\"check\", \"code_review\", \"behaviour_review\", \"second_review\"]\npass = \"publish\"\nfail = \"fix\"\n";
     let faults = load(&text).unwrap_err();
     assert!(
         faults
@@ -128,7 +148,7 @@ fn path_gated_review_cannot_join_a_group() {
 }
 
 #[test]
-fn repair_from_the_builtin_remains_a_check_and_named_removed_repairs_park() {
+fn repair_from_the_builtin_keeps_its_node_at_the_switch() {
     let events = vec![
         Event::Claimed {
             holder: "lane".into(),
@@ -159,18 +179,18 @@ fn repair_from_the_builtin_remains_a_check_and_named_removed_repairs_park() {
     assert_eq!(yard().gone(&facts), None);
     assert_eq!(
         yard().walk(Shape::from(TicketKind::Task).on(yard()), &facts),
-        Step::Check
+        Step::Review
     );
     let named = Facts::fold(&[Event::CheckRepaired {
         job: JobId(3),
         commit: crate::types::CommitSha("after".into()),
         node: Some("repair".into()),
     }]);
-    assert_eq!(yard().gone(&named), Some("repair".into()));
+    assert_eq!(yard().gone(&named), None);
 }
 
 #[test]
-fn path_gated_second_review_runs_after_the_group() {
+fn path_gated_second_review_runs_before_the_check() {
     let head = crate::types::CommitSha("abc".into());
     let mut events = vec![
         Event::Claimed {

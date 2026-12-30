@@ -289,6 +289,12 @@ impl Git for RemoteGit {
         self.call(ticket, GitCall::WorktreeOn { repo, branch })
     }
 
+    fn set_aside_saved_copies(&self, worktree: &Worktree) -> Result<(), PortError> {
+        self.in_worktree(worktree, |worktree| GitCall::SetAsideSavedCopies {
+            worktree,
+        })
+    }
+
     fn changed(&self, worktree: &Worktree) -> Result<bool, PortError> {
         self.in_worktree(worktree, |worktree| GitCall::Changed { worktree })
     }
@@ -688,6 +694,12 @@ impl Git for RemoteGit {
              not through {}'s worker",
             self.host
         )))
+    }
+
+    fn commit_on_base(&self, repo: &str, commit: &str) -> Result<bool, PortError> {
+        // Main is read in yardd's clone: after fetching it contains every
+        // commit on main, even when a worker's branch commit is absent here.
+        self.home.commit_on_base(repo, commit)
     }
 
     fn ahead_of_main(&self, worktree: &Worktree) -> Result<bool, PortError> {

@@ -1,8 +1,12 @@
-//! Moving a placed ticket to a free host after a long wait for a lane or
-//! a job slot (parks.md section 3, "Moved after a lane wait").
+//! Moving a placed ticket to a free host after a long wait for a lane, a
+//! job slot or a build slot (parks.md section 3, "Moved after a lane wait"),
+//! and off a host whose own work waits ("Moved for a host's own work").
 
+use std::cmp::Reverse;
+
+use super::hosts::{SlotQueue, slot_queue};
 use super::*;
-use crate::store::LaneMove;
+use crate::store::{LaneMove, MoveWhy};
 
 /// The wait row's `detail` of a ticket a move would give work up for.
 pub(crate) const NO_SAVE: &str = "not moved: no save after the last job";
@@ -35,6 +39,80 @@ struct Gate {
 }
 
 impl Dispatcher {
+    /// Move every ordinary ticket placed on a host whose own work waits,
+    /// before its next job or check. One whose pass is running or has a job
+    /// is noted in `yielding`: its pass stops before starting another, and a
+    /// later tick moves it. One no other host takes now is left to go on.
+    pub(super) fn move_for_own_work(&mut self) -> Result<(), StoreError> {
+        if self.shared.lock().paused {
+            self.shared.lock().yielding.clear();
+            return Ok(());
+        }
+        // Passes read `yielding` while this runs, so a note from the last
+        // tick stands until this one has read every ticket.
+        let mut noted = BTreeSet::new();
+        let mut plan: Option<Plan> = None;
+        let hosts: Vec<String> = self.config.host_order().into_iter().cloned().collect();
+        for from in &hosts {
+            // Claimed there, or ready to be claimed there again, as after
+            // an unpark: `stays_movable` keeps only those placed there.
+            let mut there: BTreeSet<_> = self.store.held_by(&holder(from))?.into_iter().collect();
+            there.extend(self.store.ready_ordered()?.into_iter().map(|(t, _)| t.id));
+            for id in there {
+                let ticket = self.store.ticket(id)?;
+                if self.shared.lock().launch_paused(&ticket.repo)
+                    || !self.stays_movable(id, from)?
+                    || !super::own_work::own_work_waits(
+                        &self.store,
+                        &self.config,
+                        &self.shared,
+                        &ticket,
+                        from,
+                    )?
+                {
+                    continue;
+                }
+                let busy = self.shared.lock().running.contains(&id)
+                    || !self.store.unfinished_jobs(id)?.is_empty();
+                if !busy && !matches!(self.store.lane_move_saved(id, from), Ok(LaneMove::Ready)) {
+                    continue;
+                }
+                let plan = match &mut plan {
+                    Some(plan) => plan,
+                    none => none.insert(self.plan()?),
+                };
+                let Some(to) = self.move_target(&ticket, from, plan, None)? else {
+                    continue;
+                };
+                if busy {
+                    noted.insert(id);
+                    let _noting = self.shared.hold_notes();
+                    self.shared.lock().yielding.insert(id);
+                } else {
+                    self.move_to(&ticket, from, to, MoveWhy::OwnWork, plan);
+                }
+            }
+        }
+        self.shared.lock().yielding.retain(|id| noted.contains(id));
+        Ok(())
+    }
+
+    /// Move `ticket` from `from` to `to` for `why`, then [`Self::moved`].
+    fn move_to(&self, ticket: &Ticket, from: &str, to: String, why: MoveWhy, plan: &mut Plan) {
+        let id = ticket.id;
+        match self.store.move_off(id, from, &to, why) {
+            Ok(LaneMove::Moved(_)) => {
+                // Its place in the build queue it leaves goes with its wait.
+                if matches!(why, MoveWhy::OwnWork) {
+                    self.shared.slots(from).forget_ticket_place(id);
+                }
+                self.moved(plan, ticket, from, to);
+            }
+            Ok(_) => {}
+            Err(err) => eprintln!("yardd: moving {id} from {from} to {to}: {err}"),
+        }
+    }
+
     /// Move every placed ticket that has waited `service.lane_wait_move_secs`
     /// for a lane or a job slot on its host to the host with the most free
     /// lanes. Runs
@@ -74,7 +152,13 @@ impl Dispatcher {
             let id = wait.ticket;
             // A repo paused on its own starts nothing either.
             let repo = self.store.ticket(id)?.repo;
-            if self.shared.lock().launch_paused(&repo) || !self.may_move(id, from)? {
+            // A lane-cap display row can hide a build-slot wait, which moves
+            // by its own rule (`move_slot_waited`).
+            let slot_wait = self.store.slot_wait(id)?;
+            if slot_wait.is_some_and(|wait| wait.since_ms.is_some())
+                || self.shared.lock().launch_paused(&repo)
+                || !self.may_move(id, from)?
+            {
                 continue;
             }
             // Before any host is looked for: a ticket whose move would give
@@ -97,22 +181,74 @@ impl Dispatcher {
                 Some(plan) => plan,
                 none => none.insert(self.plan()?),
             };
-            let Some(to) = self.move_target(&ticket, from, plan)? else {
+            let Some(to) = self.move_target(&ticket, from, plan, None)? else {
                 continue;
             };
-            match self.store.move_after_lane_wait(id, from, &to) {
-                Ok(LaneMove::Moved(_)) => {
-                    // The lane it takes on `to` is counted once, from here on.
-                    plan.reserved.entry(from.to_string()).and_modify(|held| {
-                        held.retain(|other| other.id != id);
-                    });
-                    *plan.jobs_taken.entry(to.clone()).or_default() += 1;
-                    plan.in_flight.push((to, ticket.clone()));
-                    if connected(&self.config, &self.shared, from)
-                        && let Err(err) = self.lanes.remove_worktree(from, &ticket.repo, id)
-                    {
-                        eprintln!("yardd: removing {id}'s worktree on {from}: {err}");
+            self.move_to(&ticket, from, to, MoveWhy::LaneWait, plan);
+        }
+        Ok(())
+    }
+
+    /// Move every unmarked ticket whose build-slot wait is
+    /// [`urgent::LONG_SLOT_WAIT`] old to a host with a shorter queue per
+    /// slot, at most once in that time (parks.md section 3, "Moved after a
+    /// lane wait").
+    pub(super) fn move_slot_waited(&mut self) -> Result<(), StoreError> {
+        if self.shared.lock().paused {
+            return Ok(());
+        }
+        let mut due = Vec::new();
+        for id in self.store.active_slot_waits()? {
+            let history = self.store.history(id)?;
+            let Some(from) = placed(&history).map(str::to_string) else {
+                continue;
+            };
+            let age = urgent::wait_age(&self.store, Some(&self.shared), id, &from)?;
+            if let Some(age) = age.filter(|age| *age >= urgent::LONG_SLOT_WAIT) {
+                due.push((age, id, from));
+            }
+        }
+        // The one that has waited longest first.
+        due.sort_by_key(|(age, id, _)| (std::cmp::Reverse(*age), *id));
+        let mut plan: Option<Plan> = None;
+        for (age, id, from) in due {
+            let ticket = self.store.ticket(id)?;
+            if self.shared.lock().launch_paused(&ticket.repo)
+                || !self.may_move(id, &from)?
+                || self.moved_lately(id)?
+                || self.waits_for_review_worker(id)?
+            {
+                continue;
+            }
+            match self.store.lane_move_saved(id, &from) {
+                Ok(LaneMove::NoSave) => {
+                    let wait = self.store.open_wait(id)?;
+                    if wait.is_some_and(|wait| wait.detail.as_deref() != Some(NO_SAVE)) {
+                        self.store.wait_detail(id, NO_SAVE)?;
                     }
+                    continue;
+                }
+                Ok(_) => {}
+                Err(err) => {
+                    eprintln!("yardd: reading whether {id} may move from {from}: {err}");
+                    continue;
+                }
+            }
+            let plan = match &mut plan {
+                Some(plan) => plan,
+                none => none.insert(self.plan()?),
+            };
+            // The ticket is one of the queue it leaves.
+            let mut left = slot_queue(&self.store, &self.config, &self.shared, &from, id)?;
+            left.waiting += 1;
+            let Some(to) = self.move_target(&ticket, &from, plan, Some(left))? else {
+                continue;
+            };
+            match self.store.move_after_slot_wait(id, &from, &to, age) {
+                Ok(LaneMove::Moved(_)) => {
+                    self.shared.slots(&from).forget_ticket_place(id);
+                    self.shared.slots(&to).carry_ticket_place(id, age);
+                    self.moved(plan, &ticket, &from, to);
                 }
                 Ok(_) => {}
                 Err(err) => eprintln!("yardd: moving {id} from {from} to {to}: {err}"),
@@ -121,21 +257,60 @@ impl Dispatcher {
         Ok(())
     }
 
+    /// Whether `id` was moved less than [`urgent::LONG_SLOT_WAIT`] ago.
+    fn moved_lately(&self, id: TicketId) -> Result<bool, StoreError> {
+        let since = self.store.now().0;
+        let long = urgent::LONG_SLOT_WAIT.as_millis() as i64;
+        Ok(self
+            .store
+            .events(id)?
+            .iter()
+            .rev()
+            .find(|event| event.name == PLACEMENT_MOVED)
+            .is_some_and(|event| since - event.at.0 < long))
+    }
+
+    /// Whether the job that waits for a slot ran on the review worker, whose
+    /// slots no move of the ticket leaves.
+    fn waits_for_review_worker(&self, id: TicketId) -> Result<bool, StoreError> {
+        let Some(wait) = self.store.slot_wait(id)? else {
+            return Ok(false);
+        };
+        match self.store.jobs(id)?.iter().find(|job| job.key == wait.job) {
+            Some(job) => self.store.job_to_review_worker(job.id),
+            None => Ok(false),
+        }
+    }
+
+    /// `ticket` moved from `from` to `to`: its lane there is counted once,
+    /// from here on, and its old worktree goes.
+    fn moved(&self, plan: &mut Plan, ticket: &Ticket, from: &str, to: String) {
+        let id = ticket.id;
+        plan.reserved.entry(from.to_string()).and_modify(|held| {
+            held.retain(|other| other.id != id);
+        });
+        *plan.jobs_taken.entry(to.clone()).or_default() += 1;
+        plan.in_flight.push((to, ticket.clone()));
+        if connected(&self.config, &self.shared, from)
+            && let Err(err) = self.lanes.remove_worktree(from, &ticket.repo, id)
+        {
+            eprintln!("yardd: removing {id}'s worktree on {from}: {err}");
+        }
+    }
+
     /// Whether `id`, waiting for a lane on `from`, is one the "Which
     /// tickets" row moves: open, placed on `from`, a host that is up, with no
     /// host mark, no job running or pending, and not parked, held or blocked.
     fn may_move(&self, id: TicketId, from: &str) -> Result<bool, StoreError> {
+        Ok(self.stays_movable(id, from)?
+            && !self.shared.lock().running.contains(&id)
+            && self.store.unfinished_jobs(id)?.is_empty())
+    }
+
+    /// [`Self::may_move`] but for its pass and jobs.
+    fn stays_movable(&self, id: TicketId, from: &str) -> Result<bool, StoreError> {
         let ticket = self.store.ticket(id)?;
         if ticket.state != TicketState::Open || ticket.host_mark.is_some() {
-            return Ok(false);
-        }
-        // A lane-cap display row can hide a build-slot wait. Keep that
-        // wait on the timed-out job's host and in its saved worktree.
-        if self
-            .store
-            .slot_wait(id)?
-            .is_some_and(|wait| wait.since_ms.is_some())
-        {
             return Ok(false);
         }
         // Never because the host is down (worker.md section 5).
@@ -145,9 +320,6 @@ impl Dispatcher {
             return Ok(false);
         }
         if placed(&self.store.history(id)?) != Some(from) {
-            return Ok(false);
-        }
-        if self.shared.lock().running.contains(&id) || !self.store.unfinished_jobs(id)?.is_empty() {
             return Ok(false);
         }
         Ok(!stands_down(&self.store, id, false)?)
@@ -230,11 +402,15 @@ impl Dispatcher {
     /// sweep's exclusion. The one with the most lanes free then, ties in
     /// config order, a host of a kind the ticket's rule spares only when no
     /// other has one; `None` when no host has one.
+    ///
+    /// With `shorter_than`, only a host whose build-slot queue per slot is
+    /// shorter than it, the shortest first.
     pub(super) fn move_target(
         &self,
         ticket: &Ticket,
         from: &str,
         plan: &Plan,
+        shorter_than: Option<SlotQueue>,
     ) -> Result<Option<String>, StoreError> {
         let (config, shared, store) = (&self.config, &self.shared, &self.store);
         let awaiting = shared.lock().awaiting.clone();
@@ -242,10 +418,10 @@ impl Dispatcher {
         // A labelled ticket moves only to a host of its kind (worker.md
         // section 6).
         let rule = kind_rule(config, ticket);
-        let mut best: Option<(i64, String)> = None;
+        let mut best: Option<((Reverse<SlotQueue>, i64), String)> = None;
         // The best host of a kind the rule spares: taken only when no other
         // host would give the ticket a lane.
-        let mut spared: Option<(i64, String)> = None;
+        let mut spared: Option<((Reverse<SlotQueue>, i64), String)> = None;
         for host in config.host_order() {
             let kind = host_kind(config, shared, host);
             if host == from
@@ -263,6 +439,16 @@ impl Dispatcher {
             {
                 continue;
             }
+            let queue = match shorter_than {
+                Some(left) => {
+                    let queue = slot_queue(store, config, shared, host, ticket.id)?;
+                    if queue >= left {
+                        continue;
+                    }
+                    queue
+                }
+                None => SlotQueue::default(),
+            };
             let lanes = caps(store, config, shared, host)?.lanes;
             // A job slot free there, counting the moves this pass made.
             let jobs = job_caps(store, config, shared, host, lanes)?.cap;
@@ -287,8 +473,9 @@ impl Dispatcher {
                 true => &mut spared,
                 false => &mut best,
             };
-            if pick.as_ref().is_none_or(|(most, _)| free > *most) {
-                *pick = Some((free, host.clone()));
+            let rank = (Reverse(queue), free);
+            if pick.as_ref().is_none_or(|(most, _)| rank > *most) {
+                *pick = Some((rank, host.clone()));
             }
         }
         Ok(best.or(spared).map(|(_, host)| host))

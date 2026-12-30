@@ -33,6 +33,7 @@ mod ci_split_script;
 mod commitment_time;
 mod console_contract;
 mod copy_role_conversations;
+mod count_check;
 mod credential_socket;
 mod descriptions;
 mod end_to_end;
@@ -73,6 +74,7 @@ mod yardd_memory;
 mod yardd_push;
 mod yardd_standup_chair;
 mod yardd_start;
+mod yielding;
 
 /// A file in `tests/`, or in `harness/tests/`, that no program names would be
 /// built by nothing: `autotests` is off in both crates.

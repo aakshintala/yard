@@ -9,18 +9,14 @@
 //! Opened from search (app.md, ticket 20) it is read with the words, opens at the first post
 //! that holds them, marks them, and shows the find bar above the reply box.
 //!
-//! Sending replies and answers lives in `send`; edit this file for thread state, reading, and drawing.
+//! Sending lives in `send` and drawing in `view`; edit this file for thread state and reading.
 //! A stand-up's thread is laid out, and opens, by `standup`.
 
-use crate::ui::Fit as _;
 use std::cell::Cell;
 use std::collections::HashSet;
 use std::rc::Rc;
 
-use rune::{Align, El, LocalTime, ScrollPos, ScrollSpec, TextEdit, Tx, col, el, row, text};
-use rune_kit::markdown::{Case, Dialect, Highlight};
-use rune_kit::search::Fold;
-use rune_kit::{Button, ButtonVariant, Kit};
+use rune::{ScrollPos, TextEdit, Tx};
 use serde::Serialize;
 
 pub(super) mod bar;
@@ -37,20 +33,28 @@ mod standup;
 pub(super) mod subscribers;
 pub(crate) mod tick;
 mod unsure;
+mod view;
+
+pub(in crate::ui) use view::conversation;
+use view::{cut, posts};
+pub(crate) use view::view;
+pub(super) use view::{at, tick_mark};
 
 pub(super) use post_link::fade;
 pub(crate) use post_link::open_at;
-pub(crate) use send::{send, send_answer, send_close};
 pub(super) use send::{busy, files, taken};
+pub(crate) use send::{send, send_answer, send_close};
 
 pub(crate) use finder::Find;
 pub(super) use finder::open as find_in;
 use unsure::{Check, Unsure, draft_key, notes_key, unsure_key};
 
-use super::conversation::hm;
 use super::attach::{self, Attached, Target};
+use super::conversation::hm;
+use super::model_pick::{self, Group, Picked};
 use super::{
-    Device, Screen, State, about, cards, conversation, home, image, links, mac_box, post_actions, rich,
+    Device, Screen, State, about, cards, conversation, home, image, links, mac_box, post_actions,
+    rich,
 };
 use crate::client::nav::Nav;
 use crate::client::picture::WriteError;
@@ -58,8 +62,6 @@ use crate::client::thread::{self as client, Post};
 
 /// Posts shown at once, and revealed per reach of the top (D-299-1).
 pub(crate) const WINDOW: usize = 100;
-/// Posts by one writer this close together show the mark and name once (Amendment (7)).
-const GROUP_MS: i64 = 5 * 60 * 1000;
 /// A body longer than this shows its first part and "Show more" (Amendment (2)).
 const LONG: usize = 2000;
 /// How far above the bottom the view must stand to count as reading back.
@@ -97,6 +99,8 @@ pub(crate) struct Thread {
     pub(crate) sending: bool,
     /// Why the last reply, or Move (`bar/moving.rs`), was not done.
     error: Option<String>,
+    /// The picks being written, which the box shows until each write answers.
+    pending: Picked,
     /// A reply that got no answer, until a read says whether it went through.
     unsure: Option<Unsure>,
     /// Bumped by each read of this thread; an older answer changes nothing.
@@ -264,7 +268,7 @@ pub(super) fn keep_notes(st: &mut State, id: u64) {
 /// had none (Loading, or Failed) would else keep none, and its `@` list would be empty (t-1155).
 /// A nav that names no role, configured or retired, does not replace one that names some.
 pub(in crate::ui) fn nav_landed(st: &mut State, origin: &str, nav: &Nav) {
-    for (_, s) in st.screens.iter_mut() {
+    for (_, s) in st.conversation_screens_mut() {
         if let Screen::Thread(t) = s
             && t.origin == origin
             && (nav.names_a_role() || roles(t.nav.as_ref()).is_empty())
@@ -276,24 +280,24 @@ pub(in crate::ui) fn nav_landed(st: &mut State, origin: &str, nav: &Nav) {
 
 /// The thread's open screen, wherever it is in the stack: not one sliding out of it.
 pub(super) fn find(st: &mut State, id: u64) -> Option<&mut Thread> {
-    let open = st.nav.entries().to_vec();
-    st.screens
-        .iter_mut()
-        .rev()
-        .filter(|(i, _)| open.contains(i))
-        .find_map(|(_, s)| match s {
-            Screen::Thread(t) if t.id == id => Some(t),
-            _ => None,
-        })
+    let host = st.nav.entries().iter().rev().copied().find(|host| {
+        matches!(st.conversation_at(*host), Screen::Thread(t) if t.id == id)
+    })?;
+    st.conversation_screens_mut().find_map(|(i, s)| match s {
+        Screen::Thread(t) if *i == host && t.id == id => Some(t),
+        _ => None,
+    })
 }
 
 /// [`find`] for the screen `uid` only.
 pub(super) fn find_uid(st: &mut State, id: u64, uid: u64) -> Option<&mut Thread> {
     let open = st.nav.entries().to_vec();
-    st.screens.iter_mut().filter(|(i, _)| open.contains(i)).find_map(|(_, s)| match s {
-        Screen::Thread(t) if t.id == id && t.uid == uid => Some(t),
-        _ => None,
-    })
+    st.conversation_screens_mut()
+        .filter(|(i, _)| open.contains(i))
+        .find_map(|(_, s)| match s {
+            Screen::Thread(t) if t.id == id && t.uid == uid => Some(t),
+            _ => None,
+        })
 }
 
 /// Reconciles a kept screen with a reply that completed while it was off the stack.
@@ -332,14 +336,14 @@ fn open_with(
 ) {
     // A role's sheet opened from the thread stands in its place: whatever opens takes that place.
     super::places::drop_sheet(st);
-    if let Screen::Thread(t) = st.top()
+    if let Screen::Thread(t) = st.conversation_top()
         && t.id == id
         && (find.is_some() || goto.is_some())
     {
         let uid = t.uid();
         super::places::drop_behind(st, uid);
     }
-    if let Screen::Thread(t) = st.top_mut()
+    if let Screen::Thread(t) = st.conversation_top_mut()
         && t.id == id
     {
         if find.is_some() || goto.is_some() {
@@ -349,6 +353,20 @@ fn open_with(
         }
         return;
     }
+    let thread = build(st, origin, id, title, find, goto);
+    super::open_thread(st, Screen::Thread(thread));
+    refresh(st, id);
+}
+
+/// Restore conversation state without opening a screen; another host can own it too.
+pub(in crate::ui) fn build(
+    st: &mut State,
+    origin: String,
+    id: u64,
+    title: String,
+    find: Option<Find>,
+    goto: Option<u64>,
+) -> Thread {
     let nav = home::nav(st).cloned();
     let key = draft_key(&origin, id);
     let kept = crate::prefs::get::<String>(&st.prefs, &key).unwrap_or_default();
@@ -367,6 +385,7 @@ fn open_with(
         .unwrap_or_default(),
         crate::prefs::get::<Vec<(u64, String)>>(&st.prefs, &notes_key(&origin, id))
             .unwrap_or_default(),
+        crate::prefs::get(&st.prefs, &cards::forms_key(&origin, id)).unwrap_or_default(),
     );
     st.opened += 1;
     let picked = mention::Picks::kept(st, &key, &draft.text);
@@ -385,6 +404,7 @@ fn open_with(
         files,
         sending,
         error: None,
+        pending: Picked::default(),
         unsure,
         seq: 0,
         reading: false,
@@ -421,22 +441,21 @@ fn open_with(
         edit_next: None,
     };
     edit::restore(st, &mut thread);
-    super::open_thread(st, Screen::Thread(thread));
-    refresh(st, id);
+    thread
 }
 
 /// Command-R (D-307-1, point 5): the reply box quotes the thread's last post, and takes focus.
 /// The root is no post to answer (console-api.md, The root), so a thread of one post is answered
 /// whole. A post selected by the owner is not offered yet: the app has no selection.
 pub(super) fn quote_last(st: &mut State, tx: &mut Tx) {
-    let Screen::Thread(t) = st.top() else {
+    let Screen::Thread(t) = st.conversation_top() else {
         return;
     };
     let id = t.id;
     if edit::blocked(st, id, tx) {
         return focus_reply(st, tx);
     }
-    let Screen::Thread(t) = st.top_mut() else {
+    let Screen::Thread(t) = st.conversation_top_mut() else {
         return;
     };
     if let Read::Ready(thread) = &t.read {
@@ -454,7 +473,7 @@ pub(super) fn quote_last(st: &mut State, tx: &mut Tx) {
 /// Puts the cursor in the open thread's reply box. On iPhone the box is a line standing for the
 /// field until it is the focused one, so the card is asked for first (`phone_box`).
 pub(super) fn focus_reply(st: &mut State, tx: &mut Tx) {
-    if let (true, Screen::Thread(t)) = (st.device.phone, st.top()) {
+    if let (true, Screen::Thread(t)) = (st.device.phone, st.conversation_top()) {
         st.boxed = Some(Target::Reply(t.id));
     }
     // Under 900 points Rune's stack drops a focus asked for as a page opens: name the box too.
@@ -492,49 +511,11 @@ pub(super) fn add_quote(st: &mut State, id: u64, post: u64, quote: &str) {
     keep_draft(st, id);
 }
 
-/// The line above the reply box that says whom the reply answers, with Clear.
-fn quoted(t: &Thread, k: &Kit) -> Option<El> {
-    let Read::Ready(thread) = &t.read else {
-        return None;
-    };
-    let post = thread.posts.iter().find(|p| Some(p.id) == t.quoting)?;
-    let id = t.id;
-    let first = post.text.lines().next().unwrap_or_default();
-    let line = format!("Replying to {}: {first}", home::name(&post.sender));
-    Some(
-        row()
-            .key("quoting")
-            .w_full()
-            .gap(8.0)
-            .center_y()
-            .child(
-                text(line)
-                    .font(k.ty.small)
-                    .color(k.c.text_muted)
-                    .grow(1.0)
-                    .min_w(0.0)
-                    .fit(k)
-                    .key("quoting-line"),
-            )
-            .child(
-                Button::new("Clear")
-                    .variant(ButtonVariant::Ghost)
-                    .on_press(move |st: &mut State| {
-                        if let Some(t) = find(st, id) {
-                            t.quoting = None;
-                        }
-                    })
-                    .build(k)
-                    .key("quoting-clear"),
-            ),
-    )
-}
-
 /// Pulling starts a new read, even when a timed read is still out.
 pub(super) fn pulled(st: &mut State) -> bool {
     let open = st.nav.entries().to_vec();
     let id = open.iter().rev().find_map(|id| {
-        st.screens.iter().find_map(|(screen_id, s)| {
+        st.conversation_screens().find_map(|(screen_id, s)| {
             (*screen_id == *id)
                 .then_some(match s {
                     Screen::Thread(t) => Some(t.id),
@@ -729,7 +710,7 @@ pub(super) fn edit_when_read(st: &mut State, id: u64, post: u64, tx: &mut Tx) {
 /// Begins the edit chosen on a channel entry or a Direct message, once its thread is read and
 /// still on top.
 fn edit_chosen(st: &mut State, id: u64, tx: &mut Tx) {
-    if !matches!(st.top(), Screen::Thread(t) if t.id == id && matches!(t.read, Read::Ready(_))) {
+    if !matches!(st.conversation_top(), Screen::Thread(t) if t.id == id && matches!(t.read, Read::Ready(_))) {
         return;
     }
     if let Some(post) = find(st, id).and_then(|t| t.edit_next.take()) {
@@ -772,6 +753,7 @@ fn land(
     if let Some(role) = thread.direct_role() {
         mention::direct_read(t, role);
     }
+    t.more.retain(|id| !thread.posts.iter().any(|p| p.id == *id && cut(&p.text).is_none()));
     t.read = Read::Ready(Box::new(thread));
     if let Some(post) = first {
         show(t, post);
@@ -785,10 +767,13 @@ fn land(
 /// since; the posts after it are read with "Newer posts" and "Newest". In a stand-up, a post
 /// under "What the roles wrote" opens the row instead.
 fn show(t: &mut Thread, post: u64) {
-    t.more.insert(post);
     let Read::Ready(thread) = &t.read else {
+        t.more.insert(post);
         return;
     };
+    if thread.posts.iter().any(|p| p.id == post && cut(&p.text).is_some()) {
+        t.more.insert(post);
+    }
     if let Some(folded) = standup::apart(thread, post) {
         t.roles_open |= folded;
         return;
@@ -831,7 +816,7 @@ fn title_hit(t: &Thread) -> bool {
 /// Reads the thread on top again every [`EVERY`] seconds, unless its last read has not landed. A
 /// thread another screen covers is not read (console-api.md, Refresh).
 pub(super) fn tick(st: &mut State) -> bool {
-    let id = match st.top() {
+    let id = match st.conversation_top() {
         Screen::Thread(t) if !t.reading => t.id,
         _ => return false,
     };
@@ -842,7 +827,7 @@ pub(super) fn tick(st: &mut State) -> bool {
 /// The thread on top was kept for a place gone back to, or carried to one: it reads at once,
 /// with a read out or not, and its schedule starts from now (console-api.md, Refresh).
 pub(super) fn reread(st: &mut State) {
-    let Screen::Thread(t) = st.top_mut() else {
+    let Screen::Thread(t) = st.conversation_top_mut() else {
         return;
     };
     t.covered = false;
@@ -856,14 +841,14 @@ pub(super) fn reread(st: &mut State) {
 /// a read started.
 pub(super) fn uncover(st: &mut State) -> bool {
     let top = *st.nav.top();
-    for (i, screen) in st.screens.iter_mut() {
+    for (i, screen) in st.conversation_screens_mut() {
         if let Screen::Thread(t) = screen
             && *i != top
         {
             t.covered = true;
         }
     }
-    let id = match st.top_mut() {
+    let id = match st.conversation_top_mut() {
         Screen::Thread(t) if t.covered => {
             if t.reading {
                 // A read out may predate the cover: stay covered, so the next frame after it
@@ -903,7 +888,7 @@ fn drawn(t: &Thread) -> u64 {
 /// stand-up's head is above its window, so there every older post shows, under the head, and the
 /// head is what keeps its place.
 pub(super) fn reveal(st: &mut State, tx: &mut Tx) -> bool {
-    let Screen::Thread(t) = st.top_mut() else {
+    let Screen::Thread(t) = st.conversation_top_mut() else {
         return false;
     };
     let Read::Ready(thread) = &t.read else {
@@ -969,10 +954,19 @@ fn mark_seen(st: &mut State, id: u64) {
     let (uid, post, origin) = (t.uid, t.seen, t.origin.clone());
     let mark = if t.marked == 0 { t.opening_mark } else { 0 };
     t.marking = Some(post);
-    let work = move |fetch: &dyn crate::client::Fetch| client::seen(fetch, &origin, id, post, mark);
+    let version = st.last.recent_unread_version(&origin, id);
+    let from = origin.clone();
+    let work = move |fetch: &dyn crate::client::Fetch| client::seen(fetch, &from, id, post, mark);
     let started = super::run(st, work, move |st, answer, _| {
+        if answer.is_ok() && st.last.recent_unread_version(&origin, id) == version {
+            super::recent::written(st, &origin, id, Some((post, mark != 0)));
+        }
         let open = find_uid(st, id, uid).is_some();
-        let t = if open { find_uid(st, id, uid) } else { super::places::kept_thread(st, id, uid) };
+        let t = if open {
+            find_uid(st, id, uid)
+        } else {
+            super::places::kept_thread(st, id, uid)
+        };
         let Some(t) = t else { return };
         t.marking = None;
         if answer.is_ok() {
@@ -1016,30 +1010,24 @@ pub(super) fn sendable(nav: Option<&Nav>, edit: &TextEdit) -> String {
 
 /// The draft of thread `id`, or a spare one when the thread has closed under an edit.
 pub(super) fn draft(st: &mut State, id: u64) -> &mut TextEdit {
+    let host = st.nav.entries().iter().rev().copied().find(|host| {
+        matches!(st.conversation_at(*host), Screen::Thread(t) if t.id == id)
+    });
     let State {
         screens,
+        hosted_conversations,
         spare,
-        nav,
         ..
     } = st;
-    screens
+    hosted_conversations
         .iter_mut()
-        .filter(|(i, _)| nav.entries().contains(i))
+        .chain(screens.iter_mut())
+        .filter(|(i, _)| host == Some(*i))
         .find_map(|(_, s)| match s {
             Screen::Thread(t) if t.id == id => Some(&mut t.draft),
             _ => None,
         })
         .unwrap_or(spare)
-}
-
-/// [`draft`] for the reply box, which wants a closure over any borrow of the state.
-fn edits(id: u64) -> impl for<'a> Fn(&'a mut State) -> &'a mut TextEdit + 'static {
-    move |st| {
-        let phone = st.device.phone;
-        let edit = draft(st, id);
-        rich::ensure(edit, phone);
-        edit
-    }
 }
 
 /// Converts what was just typed (app.md, The box on the Mac), then keeps the draft with the app's
@@ -1085,26 +1073,6 @@ pub(super) fn keep_draft(st: &mut State, id: u64) {
     }
 }
 
-/// The calendar day of `at` in the device's zone, as a number of days.
-fn day(at: i64) -> i64 {
-    let t: LocalTime = super::local(at);
-    (at / 1000 + t.offset as i64).div_euclid(86_400)
-}
-
-/// A day line: "Wed 2 Dec 2026".
-fn day_line(at: i64) -> String {
-    const DAYS: [&str; 7] = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"];
-    let t = super::local(at);
-    let stamp = crate::time::format_local(t);
-    let date = stamp.rsplit_once(' ').map_or(stamp.as_str(), |(d, _)| d);
-    format!("{} {date} {}", DAYS[day(at).rem_euclid(7) as usize], t.year)
-}
-
-/// The first part of a long body: up to [`LONG`] bytes, cut at a line end.
-fn cut(body: &str) -> Option<&str> {
-    cut_at(body, LONG)
-}
-
 /// The first part of `body` when it is longer than `long` bytes, cut at a line end.
 pub(super) fn cut_at(body: &str, long: usize) -> Option<&str> {
     if body.len() <= long {
@@ -1133,36 +1101,6 @@ fn toggle(
     }
 }
 
-/// [`toggle`] for the rest of a long post or a card's detail, which grows downwards: once opened,
-/// the posts stop following their foot, the post holds its place, and a short thread keeps the
-/// blank over its posts (console-api.md, "Text cut short"). On close the "Show more" keyed `back`
-/// is brought into view by the least scroll and takes focus.
-fn unfold(
-    set: fn(&mut Thread) -> &mut HashSet<u64>,
-    id: u64,
-    post: u64,
-    back: Option<String>,
-) -> impl Fn(&mut State, &mut Tx) + 'static {
-    move |st: &mut State, tx: &mut Tx| {
-        toggle(set, id, post)(st);
-        let Some(t) = find(st, id) else { return };
-        if set(t).contains(&post) {
-            t.blank.get_or_insert((t.start - t.top).max(0.0));
-            tx.release_stick_bottom("thread-posts");
-            tx.keep_on_screen(format!("post-{post}"));
-        } else {
-            if t.more.is_empty() && t.detail.is_empty() {
-                t.blank = None;
-            }
-            if let Some(more) = &back {
-                // The pressed button keeps focus, so asking for focus alone scrolls nothing.
-                tx.focus_when_shown(more.clone(), true);
-                tx.scroll_into_view(more.clone());
-            }
-        }
-    }
-}
-
 /// The words of a query, as search splits them: punctuation separates words.
 pub(crate) fn words(query: &str) -> Vec<&str> {
     query
@@ -1171,527 +1109,71 @@ pub(crate) fn words(query: &str) -> Vec<&str> {
         .collect()
 }
 
-/// The marks on a post that holds the find bar's words: each one, the post stepped to drawn as
-/// the current one, keyed `mark-<post>-<n>`.
-fn marks(t: &Thread, p: &Post, shown: &str) -> Vec<(Vec<std::ops::Range<usize>>, Highlight)> {
-    let Some(f) = t.find.as_ref().filter(|f| f.matches.contains(&p.id)) else {
-        return Vec::new();
+/// Writes a pick of the thread's model or effort at once. The box shows it while the write is
+/// out; a write refused or not answered puts the old one back and says why.
+pub(crate) fn pick(st: &mut State, id: u64, group: Group, value: Option<String>) {
+    let Some(origin) = st.kept() else {
+        return;
     };
-    let current = f.matches.get(f.at) == Some(&p.id);
-    let dialect = Dialect::new().html_as_text(true);
-    let case = Case::Folded(Fold::default());
-    let mut found: Vec<_> = words(&f.words)
-        .into_iter()
-        .flat_map(|w| rune_kit::markdown::find_with(shown, w, case, dialect))
-        .collect();
-    found.sort_by_key(|r| r.first().map(|r| r.start));
-    found
-        .into_iter()
-        .enumerate()
-        .map(|(i, r)| {
-            let mark = if current {
-                Highlight::current()
-            } else {
-                Highlight::new()
-            };
-            (r, mark.key(format!("mark-{}-{i}", p.id)))
-        })
-        .collect()
-}
-
-/// The post's text, and whether its tick went after its last word.
-fn body(t: &Thread, p: &Post, k: &Kit) -> (El, bool) {
-    let open = t.more.contains(&p.id);
-    let shown = match cut(&p.text) {
-        Some(head) if !open => head,
-        _ => p.text.as_str(),
-    };
-    let ticket_repo = match &t.read {
-        Read::Ready(r) => r.ticket_repo.as_deref(),
-        _ => None,
-    };
-    let known = links::Known::of(t.nav.as_ref(), ticket_repo, p.repo.as_deref());
-    let shown = links::link(shown, &known);
-    let doc = super::code::Doc::new(format!("post-{}", p.id));
-    let doc = match cut(&p.text) {
-        Some(_) if !open => doc.cut_from(&p.text),
-        _ => doc,
-    };
-    let tick = tick::Tick::of(tick::On::Thread(t.id), p);
-    let (markdown, ticked) =
-        tick::drawn(shown, tick.as_ref(), image::has_tile(&p.files), doc, k, |shown| {
-            links::drawn(shown).highlights(marks(t, p, shown))
-        });
-    let mut out = col().w_full().min_w(0.0).gap(4.0).child(
-        el().key(format!("body-{}", p.id))
-            .w_full()
-            .min_w(0.0)
-            .on_selection_change(post_actions::selected(at(t, p)))
-            .child(crate::ui::theme::select_tree(markdown, k)),
-    );
-    if cut(&p.text).is_some() {
-        out = out.child(
-            row().child(
-                Button::new(if open { "Show less" } else { "Show more" })
-                    .variant(ButtonVariant::Ghost)
-                    .on_press(unfold(
-                        |t| &mut t.more,
-                        t.id,
-                        p.id,
-                        Some(format!("more-{}", p.id)),
-                    ))
-                    .build(k)
-                    .key(format!("more-{}", p.id)),
-            ),
-        );
-    }
-    if let (true, Some(detail)) = (p.alert(), &p.detail) {
-        let open = t.detail.contains(&p.id);
-        out = out.child(
-            row().child(
-                super::wrapping(
-                    (if open {
-                        "Hide the detail"
-                    } else {
-                        "Show the detail"
-                    })
-                    .to_owned(),
-                    k,
-                    |b| {
-                        b.variant(ButtonVariant::Ghost).on_press(unfold(
-                            |t| &mut t.detail,
-                            t.id,
-                            p.id,
-                            None,
-                        ))
-                    },
-                )
-                .key(format!("show-detail-{}", p.id)),
-            ),
-        );
-        if open {
-            out = out.child(
-                text(detail.clone())
-                    .font(k.ty.mono)
-                    .color(k.c.text_muted)
-                    .wrap()
-                    .key(format!("detail-{}", p.id)),
-            );
-        }
-    }
-    (out, ticked)
-}
-
-/// The tick on a folded question card, in place of the plain check: the owner's answer's tick,
-/// the same bare check as under a post (`tick.rs`).
-pub(super) fn tick_mark(t: &Thread, p: &Post, k: &Kit) -> El {
-    tick::Tick::new(tick::On::Thread(t.id), p.id, &p.picked_up, p.picked_up_by_all).glyph(k)
-}
-
-/// One post: the writer's mark, name and time over the text, or the text alone when it follows
-/// the same writer within five minutes.
-fn post(t: &Thread, p: &Post, grouped: bool, k: &Kit, phone: bool) -> El {
-    let key = format!("post-{}", p.id);
-    if p.kind == "event" {
-        return col().key(key).w_full().py(4.0).child(
-            text(p.text.clone())
-                .font(k.ty.small)
-                .color(k.c.text_faint)
-                .wrap()
-                .w_full()
-                .align(Align::Center),
-        );
-    }
-    let extra = super::owner_cards::header(t, p, k);
-    let (mut said, ticked) = match (&t.read, &p.question) {
-        (Read::Ready(thread), Some(q)) => (cards::question(t, thread, p, q, k, phone), false),
-        _ => body(t, p, k),
-    };
-    if p.edited {
-        said = said.child(history::mark(t.id, p.id, k, phone));
-    }
-    if let Some(c) = super::owner_cards::controls(t, p, k) {
-        said = said.child(c);
-    }
-    let at = at(t, p);
-    if let Some(files) = image::on_post(&t.origin, at, &p.files, k) {
-        said = said.child(files);
-    }
-    if let Some(tick) = tick::Tick::of(tick::On::Thread(t.id), p).filter(|_| !ticked) {
-        said = said.child(tick.own_line(k));
-    }
-    if let Some(chips) = post_actions::chips(at, &p.reactions, k) {
-        said = said.child(chips);
-    }
-    let said = said.children(tick::saids(t, p, k));
-    let label = format!(
-        "{}: {}",
-        home::name(&p.sender),
-        p.text.lines().next().unwrap_or_default()
-    );
-    let row = conversation::post(p, t.nav.as_ref(), grouped, extra, said, k);
-    let row = post_link::dress(t, p.id, row, k);
-    post_actions::wrap(at, label, row, k)
-}
-
-/// Post `p` of thread `t`, for its actions.
-pub(super) fn at(t: &Thread, p: &Post) -> post_actions::At {
-    post_actions::At {
-        thread: t.id,
-        post: p.id,
-        entry: false,
-        root: matches!(&t.read, Read::Ready(th) if th.is_root(p.id)),
-        direct: false,
-    }
-}
-
-/// The posts of `shown` that `keep` takes, with a line for each day and runs of one writer
-/// grouped. `above` is the time of the post drawn before these, and is left at the last one's.
-fn posts(
-    t: &Thread,
-    shown: &[Post],
-    keep: impl Fn(&Post) -> bool,
-    above: &mut Option<i64>,
-    k: &Kit,
-    phone: bool,
-) -> El {
-    let mut out = col().w_full().gap(2.0);
-    let mut last: Option<&Post> = None;
-    // An answer that chose an option shows on its question's card, not as a post.
-    let folded = match &t.read {
-        Read::Ready(thread) => cards::folded(thread, shown),
-        _ => HashSet::new(),
-    };
-    for p in shown.iter().filter(|p| keep(p) && !folded.contains(&p.id)) {
-        let new_day = above.replace(p.at).is_none_or(|at| day(at) != day(p.at));
-        if new_day {
-            out = out.child(
-                row()
-                    .key(format!("day-{}", p.id))
-                    .w_full()
-                    .pt(12.0)
-                    .pb(4.0)
-                    .gap(8.0)
-                    .center_y()
-                    .child(el().grow(1.0).h(1.0).fill(k.c.border_muted).a11y_hidden())
-                    .child(
-                        text(day_line(p.at))
-                            .font(k.ty.small_medium)
-                            .color(k.c.text_muted),
-                    )
-                    .child(el().grow(1.0).h(1.0).fill(k.c.border_muted).a11y_hidden()),
-            );
-        }
-        let grouped = !new_day
-            && p.kind != "event"
-            && last.is_some_and(|l| {
-                l.kind != "event" && l.sender == p.sender && p.at - l.at <= GROUP_MS
-            });
-        out = out.child(post(t, p, grouped, k, phone));
-        last = Some(p);
-    }
-    out
-}
-
-/// The foot of a window that stops short of the newest post: "Newer posts" adds the next
-/// [`WINDOW`], "Newest" goes to the newest.
-fn newer(t: &Thread, k: &Kit) -> Option<El> {
-    let id = t.id;
-    t.last?;
-    Some(
-        row()
-            .w_full()
-            .gap(8.0)
-            .pt(12.0)
-            .child(
-                Button::new("Newer posts")
-                    .on_press(move |st: &mut State| more_newer(st, id))
-                    .build(k)
-                    .key("newer-posts"),
-            )
-            .child(
-                Button::new("Newest")
-                    .variant(ButtonVariant::Ghost)
-                    .on_press(move |st: &mut State, tx: &mut Tx| newest(st, id, tx))
-                    .build(k)
-                    .key("newest-posts"),
-            ),
-    )
-}
-
-/// Adds the next [`WINDOW`] posts to the foot of a window that stops short of the newest.
-fn more_newer(st: &mut State, id: u64) {
     let Some(t) = find(st, id) else {
         return;
     };
-    let Read::Ready(thread) = &t.read else {
-        return;
-    };
-    let Some(last) = t.last else {
-        return;
-    };
-    let posts = &thread.posts;
-    let end = posts
-        .iter()
-        .rposition(|p| p.id <= last)
-        .map_or(0, |i| i + 1)
-        + WINDOW;
-    t.last = (end < posts.len()).then(|| posts[end - 1].id);
+    let sent = value.unwrap_or_else(|| "auto".into());
+    t.pending.set(group, Some(sent.clone()));
+    t.error = None;
+    // With a write out, this pick waits for its answer: two in flight could land in either order.
+    if st.picks_out.insert((id, group), sent.clone()).is_none() {
+        write_pick(st, origin, id, group, sent);
+    }
 }
 
-/// The first block of the scroll: "About <ticket>: <title>", a link, and the "Continues" and "Continued in" lines.
-/// No title and no members: a thread on screen draws no title, and the subscribers are not in
-/// this block (console-api.md, The thread's bar; D-734-1).
-fn top(thread: Option<&client::Thread>, k: &Kit, phone: bool) -> El {
-    let mut out = col().key("thread-top").w_full().gap(4.0).pt(12.0).pb(4.0);
-    let Some(thread) = thread else {
-        return out;
+/// Sends one pick, then the newest one made while it was out. Kept in `State`, not on the
+/// screen, so that leaving the thread drops no pick.
+fn write_pick(st: &mut State, origin: String, id: u64, group: Group, sent: String) {
+    let body = match group {
+        Group::Model => serde_json::json!({ "model": sent }),
+        Group::Effort => serde_json::json!({ "effort": sent }),
     };
-    let line = |words: String, key: &str| {
-        text(words)
-            .font(k.ty.small)
-            .color(k.c.text_muted)
-            .wrap()
-            .key(key)
-    };
-    if let Some(ticket) = &thread.ticket {
-        out = out.child(
-            match about::words(Some(ticket), thread.ticket_title.as_deref()) {
-                Some(words) => {
-                    about::link("thread-about".into(), ticket.clone(), words, true, k, phone)
+    let to = origin.clone();
+    #[cfg(test)]
+    {
+        st.pick_writes += 1;
+    }
+    let started = super::run(
+        st,
+        move |fetch: &dyn crate::client::Fetch| client::act(fetch, &to, id, "model", &body),
+        move |st, answer, _| {
+            if answer.is_ok()
+                && let Some(t) = find(st, id)
+                && let Read::Ready(thread) = &mut t.read
+            {
+                match group {
+                    Group::Model => thread.model_pick = Some(sent.clone()),
+                    Group::Effort => thread.effort_pick = Some(sent.clone()),
                 }
-                None => line(format!("About {ticket}."), "thread-about"),
-            },
-        );
-    }
-    if let Some(c) = &thread.continues {
-        out = out.child(line(format!("Continues {}.", c.title), "thread-continues"));
-    }
-    for c in &thread.continued_in {
-        out = out.child(line(
-            format!("Continued in {}.", c.title),
-            "thread-continued-in",
-        ));
-    }
-    out
-}
-
-/// The reply box: two lines growing with its text, and Send. Return sends on a hardware keyboard and
-/// makes a new line on a touch one, where Send sends.
-fn reply(t: &Thread, k: &Kit, device: &Device) -> El {
-    let id = t.id;
-    let to = Target::Reply(id);
-    let editing = t.editing.is_some();
-    let (placeholder, label) = match editing {
-        true => ("Edit your post".to_owned(), "Edit your post"),
-        false => (bar::placeholder(t, device.phone), "Reply"),
-    };
-    let field = conversation::field(&t.draft, placeholder, label, k)
-        .on_edit(edits(id))
-        .on_change(move |st: &mut State, _: &mut Tx| keep_draft(st, id))
-        .on_submit(move |st: &mut State, _: &mut Tx| send(st, id))
-        .on_input_paste(
-            move |st: &mut State, c: &rune::ClipboardContent, tx: &mut Tx| {
-                mac_box::paste(st, to, c) || attach::paste(st, to, c, tx)
-            },
-        );
-    let field = match device.phone {
-        true => super::phone_box::area(field, to, device),
-        false => mac_box::area(field, to, 2, device),
-    };
-    let field = field.build(k).key("reply");
-    let mut out = col()
-        .key("reply-box")
-        .w_full()
-        .px(16.0)
-        .py(8.0)
-        .gap(4.0)
-        .on_drop_files(move |st: &mut State, paths, tx| attach::dropped(st, Some(to), paths, tx))
-        .child(el().w_full().h(1.0).fill(k.c.border_muted).a11y_hidden());
-    if device.unsaved {
-        out = out.child(
-            text("Could not save to this device: drafts are not kept if the app quits.")
-                .font(k.ty.small)
-                .color(k.c.text_muted)
-                .wrap()
-                .key("unsaved"),
-        );
-    }
-    out = out.children(edit::head(t, k));
-    if !editing && let Some(line) = t.said() {
-        out = out.child(
-            text(line)
-                .font(k.ty.small)
-                .color(k.c.danger.fg)
-                .wrap()
-                .key("send-error"),
-        );
-    }
-    if !editing && let Some(line) = quoted(t, k) {
-        out = out.child(line);
-    }
-    out = out.children(mention::panel(t, k));
-    // The draft's files wait with it while the box holds an edit.
-    let chips = match editing {
-        true => None,
-        false => attach::chips(&t.files, to, t.sending, k),
-    };
-    let empty = t.draft.text.trim().is_empty() && t.files.is_empty();
-    // Send sends the reply only: a picked option is answered by its card's own Send answer.
-    let ready = match editing {
-        true => edit::ready(t),
-        false => !t.sending && !t.checking() && !empty,
-    };
-    if device.phone {
-        let parts = super::phone_box::reply(t, field, chips, ready);
-        return out.child(conversation::box_view(conversation::BoxParts::Phone(parts), device, k));
-    }
-    out = out.children(chips);
-    let press = move |st: &mut State| send(st, id);
-    let button = match editing {
-        true => rune_kit::Button::new("Save")
-            .variant(rune_kit::ButtonVariant::Contrast)
-            .disabled(!ready)
-            .on_press(press)
-            .build(k),
-        false => super::icons::send("Send")
-            .disabled(!ready)
-            .on_press(press)
-            .build(k),
-    };
-    let button = button.key("send");
-    let parts = mac_box::Parts {
-        to,
-        edit: &t.draft,
-        field,
-        send: button,
-        sending: t.sending,
-        attach: !editing,
-    };
-    out.child(conversation::box_view(conversation::BoxParts::Mac(parts), device, k))
-}
-
-pub(crate) fn view(t: &Thread, k: &Kit, back: bool, device: &Device) -> El {
-    let id = t.id;
-    let ready = match &t.read {
-        Read::Ready(thread) => Some(&**thread),
-        _ => None,
-    };
-    let mut content = col().w_full().grow(1.0).px(16.0).pb(12.0);
-    content = match t.blank {
-        Some(blank) => content.pt(blank),
-        None => content.justify_end(),
-    };
-    content = content
-        .child(el().key("posts-start").w_full().h(0.0).on_layout(
-            move |st: &mut State, [_, y, _, _]: [f32; 4]| {
-                if let Some(t) = find(st, id) {
-                    t.start = y;
-                }
-            },
-        ))
-        .children(t.pull_busy.then(|| {
-            row().w_full().justify_center().py(8.0).child(
-                rune_kit::Spinner::new()
-                    .size(18.0)
-                    .color(k.c.text_muted)
-                    .build(k)
-                    .key("thread-pull-spinner"),
-            )
-        }))
-        .child(top(ready, k, device.phone));
-    content = match &t.read {
-        Read::Ready(thread) => {
-            let shown = window(t, &thread.posts);
-            let drawn = match &thread.standup {
-                Some(s) => standup::view(t, thread, s, shown, k, device.phone),
-                None => posts(t, shown, |_| true, &mut None, k, device.phone),
-            };
-            content.child(drawn).children(newer(t, k))
-        }
-        Read::Loading => content.child(
-            text("Loading")
-                .font(k.ty.ui)
-                .color(k.c.text_muted)
-                .pt(12.0)
-                .key("thread-loading"),
-        ),
-        Read::Failed => content.child(
-            col()
-                .pt(12.0)
-                .gap(8.0)
-                .child(
-                    text("Could not read this thread")
-                        .font(k.ty.ui)
-                        .color(k.c.text_base)
-                        .key("thread-error"),
-                )
-                .child(
-                    row().child(
-                        Button::new("Try again")
-                            .on_press(move |st: &mut State| refresh(st, id))
-                            .build(k)
-                            .key("thread-try-again"),
-                    ),
-                ),
-        ),
-    };
-    let scroll = Rc::clone(&t.scroll);
-    let laid = drawn(t);
-    let list = col()
-        .key("thread-posts")
-        .w_full()
-        .h_full()
-        .scroll(ScrollSpec::stick_bottom())
-        .always_bounce_y(true)
-        .keyboard_dismiss_mode(rune::KeyboardDismissMode::OnDrag)
-        .scroll_anchor()
-        .on_layout(move |st: &mut State, [_, y, _, _]: [f32; 4]| {
-            if let Some(t) = find(st, id) {
-                t.top = y;
             }
-        })
-        .on_scroll_offset(move |at: ScrollPos| scroll.set((at, laid)))
-        .on_scroll_tail_gap(AWAY, move |st: &mut State, far| away(st, id, far))
-        .child(content);
-    let newest_id = ready.and_then(|th| th.posts.last()).map_or(0, |p| p.id);
-    let mut middle = el()
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .child(super::card::follow(list, device));
-    if t.away && newest_id > t.seen {
-        middle = middle.child(
-            row()
-                .pin(Some(0.0), None, Some(0.0), Some(12.0))
-                .child(el().grow(1.0))
-                .child(
-                    Button::new("New messages")
-                        .on_press(move |st: &mut State, tx: &mut Tx| newest(st, id, tx))
-                        .build(k)
-                        .key("new-messages"),
-                )
-                .child(el().grow(1.0)),
-        );
+            // A read already out may say an older pick, even where the next write is refused:
+            // this one takes its place.
+            refresh(st, id);
+            // A newer pick replaces this answer, a refusal included.
+            if let Some(next) = st.picks_out.get(&(id, group)).filter(|n| **n != sent) {
+                let next = next.clone();
+                write_pick(st, origin, id, group, next);
+                return;
+            }
+            st.picks_out.remove(&(id, group));
+            let Some(t) = find(st, id) else {
+                return;
+            };
+            t.pending.set(group, None);
+            if let Err(e) = answer {
+                t.error = Some(e.line());
+            }
+        },
+    );
+    if !started {
+        st.picks_out.remove(&(id, group));
     }
-    col()
-        .key("thread")
-        .w_full()
-        .h_full()
-        // Escape closes the thread as its bar's Close does. A menu, a list or an edit that is
-        // open takes Escape first (console-api.md, The thread beside its channel, Closing).
-        .on_escape(|st: &mut State, _: &mut Tx| crate::ui::places::close_thread(st))
-        .child(bar::bar(
-            t,
-            ready,
-            back,
-            device.pane[0] >= crate::ui::WIDE,
-            k,
-            device,
-        ))
-        .child(middle)
-        .children(finder::bar(t, k))
-        .child(reply(t, k, device))
 }
 
 #[cfg(test)]

@@ -96,11 +96,11 @@ impl Store {
 
     /// The store with the GitHub tokens in `tokens` removed from every post
     /// too: those yardd holds now, which no config file names.
-    pub(crate) fn with_held_tokens(
+    pub(crate) fn with_held_tokens<S>(
         mut self,
-        tokens: crate::ports::github::live::TokenCache,
+        tokens: crate::values::tokens::TokenCache<S>,
     ) -> Store {
-        self.held = Some(tokens);
+        self.held = Some(tokens.holdings);
         self
     }
 
@@ -204,7 +204,7 @@ impl Store {
     /// What the redactor replaced since the last call, and starts the count
     /// again. `yard post` reads it around its write to tell the sender
     /// (t-1896).
-    pub fn take_masks(&self) -> crate::ports::github::redact::Masks {
+    pub fn take_masks(&self) -> crate::values::redact::Masks {
         self.masks.take()
     }
 

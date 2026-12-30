@@ -5,15 +5,15 @@ thread-heading "Thread" 68 14 48 21 bg=#c0c0c0 ink=#202020
 thread-place "Design" 124 14 43 20 bg=#c0c0c0 ink=#404040 label="Design"
 thread-more "" 330 2 44 44 bg=#c0c0c0 ink=#202020 label="Thread actions"
 thread-posts "" 0 48 390 658 bg=#c0c0c0 ink=#202020
-thread-top "" 16 433 358 16 bg=#e0e0e0 ink=#202020
-mark-owner "" 16 489 28 28 bg=#e0e0e0 ink=#202020
-- "The first wording\u{a0}\u{e000}" 54 511 320 22 bg=#a0a0a0 ink=#202020
-tick-10 "" 171 519 8 8 bg=#a0a0a0 ink=#404040 label="Sent"
-- "Reply" 39 556 29 12 bg=#c0c0c0 ink=#202020
-- "Design" 54 545 43 20 bg=#c0c0c0 ink=#202020
-- "11:11" 103 549 21 12 bg=#c0c0c0 ink=#606060
-- "A role's answer" 54 567 320 22 bg=#c0c0c0 ink=#202020
-- "Reply" 39 637 29 12 bg=#c0c0c0 ink=#202020
+thread-top "" 16 421 358 16 bg=#e0e0e0 ink=#606060
+mark-owner "" 16 477 28 28 bg=#e0e0e0 ink=#202020
+- "The first wording\u{a0}\u{e000}" 54 499 320 22 bg=#e0e0e0 ink=#202020
+tick-10 "" 171 507 8 8 bg=#e0e0e0 ink=#404040 label="Sent"
+- "Reply" 39 547 29 12 bg=#c0c0c0 ink=#202020
+- "Design" 54 539 43 20 bg=#c0c0c0 ink=#202020
+- "11:11" 103 543 21 12 bg=#c0c0c0 ink=#606060
+- "A role's answer" 54 561 320 22 bg=#c0c0c0 ink=#202020
+- "Reply" 39 634 29 12 bg=#c0c0c0 ink=#202020
 mark-owner "" 16 602 28 28 bg=#a0a0a0 ink=#202020
 - "Y" 26 610 8 12 bg=#a0a0a0 ink=#202020
 - "You" 54 602 24 20 bg=#c0c0c0 ink=#202020

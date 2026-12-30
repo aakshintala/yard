@@ -21,6 +21,7 @@ mod fold;
 mod group_parks;
 
 pub use facts::*;
+pub use fold::EventState;
 pub use group_parks::*;
 
 /// What the conductor does next with a ticket.

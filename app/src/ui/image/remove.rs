@@ -177,7 +177,7 @@ fn send(st: &mut State, r: Removing) {
 /// Once the console has taken the file: every open thread and channel that holds it shows it as
 /// removed, and an open full-size view of it closes.
 fn mark(st: &mut State, r: &Removing) {
-    for (_, s) in &mut st.screens {
+    for (_, s) in st.conversation_screens_mut() {
         match s {
             Screen::Thread(t) if t.id == r.thread => {
                 if let Read::Ready(thread) = &mut t.read {

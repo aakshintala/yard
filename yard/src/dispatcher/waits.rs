@@ -4,6 +4,7 @@
 //! added later gets its reason before it builds.
 
 use std::fmt;
+use std::time::Duration;
 
 use crate::conductor::Wait;
 use crate::gauges::Limit;
@@ -126,14 +127,27 @@ impl fmt::Display for Refusal {
             Refusal::NotInHosts { id, host } => f.write_str(&super::not_in_hosts(*id, host)),
             Refusal::Unregistered(host) => write!(
                 f,
-                "the worker for {host} has not registered since yardd started"
+                "the worker for {host} has not registered since yardd started",
+                host = crate::config::shown_host(host)
             ),
-            Refusal::Disconnected(host) => write!(f, "the worker for {host} is not connected"),
+            Refusal::Disconnected(host) => write!(
+                f,
+                "the worker for {host} is not connected",
+                host = crate::config::shown_host(host)
+            ),
             Refusal::PlacedElsewhere { id, pinned, asked } => {
                 write!(f, "{id} is placed on {pinned}, not {asked}")
             }
-            Refusal::HostNotInHosts(host) => write!(f, "host {host} is not in [hosts]"),
-            Refusal::NotListed { host, repo } => write!(f, "{host} does not list {repo}"),
+            Refusal::HostNotInHosts(host) => write!(
+                f,
+                "host {host} is not in [hosts]",
+                host = crate::config::shown_host(host)
+            ),
+            Refusal::NotListed { host, repo } => write!(
+                f,
+                "{host} does not list {repo}",
+                host = crate::config::shown_host(host)
+            ),
             Refusal::Marked { bar, .. } => f.write_str(bar),
             Refusal::Stopped { id, by } => {
                 write!(f, "{id} is stopped by {by}: yard unpark it first")
@@ -148,15 +162,28 @@ impl fmt::Display for Refusal {
                     by.join(", ")
                 )
             }
-            Refusal::JobCap { host } => write!(f, "the job cap on {host} is full"),
-            Refusal::LaneCap { host, lanes } => write!(f, "all {lanes} lanes on {host} are taken"),
+            Refusal::JobCap { host } => write!(
+                f,
+                "the job cap on {host} is full",
+                host = crate::config::shown_host(host)
+            ),
+            Refusal::LaneCap { host, lanes } => write!(
+                f,
+                "all {lanes} lanes on {host} are taken",
+                host = crate::config::shown_host(host)
+            ),
             Refusal::Reserved { host, lanes, held } => write!(
                 f,
                 "the free lanes on {host} are held for other repos' waiting tickets: \
-                 {held} of its {lanes} lanes are held"
+                 {held} of its {lanes} lanes are held",
+                host = crate::config::shown_host(host)
             ),
             Refusal::RepoLanes { host, repo, most } => {
-                write!(f, "{repo} has its {most} lanes on {host}")
+                write!(
+                    f,
+                    "{repo} has its {most} lanes on {host}",
+                    host = crate::config::shown_host(host)
+                )
             }
             Refusal::OpenPrs { repo, open, limit } => {
                 write!(f, "open ticket PRs of {repo}: {open} of {limit}")
@@ -172,7 +199,12 @@ impl fmt::Display for Refusal {
                 write!(f, "{host} has sent no reading of its disks and memory yet")
             }
             Refusal::Guard { host, limit, why } => {
-                write!(f, "{host} is past its {} floor: {why}", limit.name())
+                write!(
+                    f,
+                    "{host} is past its {} floor: {why}",
+                    limit.name(),
+                    host = crate::config::shown_host(host)
+                )
             }
             Refusal::Sweep { repo, .. } => write!(f, "a sweep keeps {repo} to itself"),
             Refusal::Spend { id, .. } => write!(f, "the spend brake stopped {id}"),
@@ -311,7 +343,12 @@ impl fmt::Display for Unplaced {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Unplaced::Guard { host, limit, why } => {
-                write!(f, "{host} is past its {} floor: {why}", limit.name())
+                write!(
+                    f,
+                    "{host} is past its {} floor: {why}",
+                    limit.name(),
+                    host = crate::config::shown_host(host)
+                )
             }
             Unplaced::HeldFor { marked, why } => {
                 write!(f, "held for host {marked}: ")?;
@@ -470,6 +507,8 @@ pub(crate) struct LaneKey {
     /// directly ahead of it ([`LaneKey::promote_marked`], DECISION-1102-1).
     pub(crate) marked: bool,
     pub(crate) id: TicketId,
+    /// An active build-slot wait of at least two hours, if any.
+    pub(crate) slot_wait_age: Option<Duration>,
 }
 
 type LaneOrder = (
@@ -685,6 +724,8 @@ pub(crate) fn wait_waiting(wait: &Wait, queued: bool, host: Option<&str>) -> Wai
             .on(host.clone())
             .cause("full"),
         Wait::NoTools(on_host) => Waiting::new(Reason::NoTools).on(on_host.clone()),
+        // `record_wait` writes no row for it.
+        Wait::Moving => Waiting::new(Reason::Backoff),
         Wait::Lane => Waiting::new(Reason::Merge).cause(HOLD_OVER).holding(false),
         Wait::PassRunning | Wait::Fenced => Waiting::new(Reason::Pass),
         Wait::NoModel(why) => Waiting::new(Reason::NoModel).detail(why.clone()),

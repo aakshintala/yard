@@ -6,6 +6,7 @@ mod ci_verdict;
 mod generated;
 mod models_and_roles;
 mod owner_threads;
+mod rentals;
 mod sections;
 mod shared_charter;
 mod split_check;
@@ -444,6 +445,7 @@ fn a_full_config_parses_and_relative_paths_follow_the_file() {
     assert_eq!(
         config.hosts["lane-host"],
         Host {
+            display_name: None,
             lanes: 2,
             builds: 1,
             jobs: None,
@@ -1349,6 +1351,7 @@ fn a_deep_path_prefix_matches_whole_components_only() {
         merge_check: None,
         ci_covers_check_on: Vec::new(),
         skip_check_after_ci_failed: false,
+        fix_before_full_check: false,
         host_checks: Vec::new(),
         merge_method: Default::default(),
         migrations: None,
@@ -1574,6 +1577,18 @@ fn the_chief_is_one_role_and_one_that_never_activates() {
         .unwrap_err()
         .to_string();
     assert!(error.contains("needs activations = false"), "{error}");
+}
+
+/// t-3009: an hourly destination must be one the copies already go to.
+#[test]
+fn a_backup_push_hourly_entry_not_in_backup_push_is_refused() {
+    let text = testing::full("yard.db").replacen(
+        "backup_keep = 6\n",
+        "backup_keep = 6\nbackup_push = [\"one:yard\"]\nbackup_push_hourly = [\"two:yard\"]\n",
+        1,
+    );
+    let error = Config::parse(&text, Path::new("")).unwrap_err().to_string();
+    assert!(error.contains("two:yard"), "{error}");
 }
 
 /// t-1223: a `~` in a `backup_push` entry is never expanded, so a local push

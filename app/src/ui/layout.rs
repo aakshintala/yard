@@ -94,6 +94,7 @@ pub(crate) fn view(st: &State, cx: &mut Cx<State>) -> El {
         formatting: st.formatting,
         new_thread: st.new_thread,
         system_panel: st.system_panel.shown(),
+        picking: st.picking.as_ref().map(|p| p.to),
         boxed: phone_box::Focus {
             on: st.boxed,
             menu: st.plus,
@@ -125,6 +126,27 @@ pub(crate) fn view(st: &State, cx: &mut Cx<State>) -> El {
         Some(notice) => body.child(notice),
         None => body,
     };
+    let body = if st.updating > 0 {
+        body.child(
+            col().pin(Some(16.0), None, Some(16.0), Some(24.0)).child(
+                text(crate::client::updating::LINE)
+                    .w_full()
+                    .font(k.ty.ui)
+                    .color(k.c.text_base)
+                    .wrap()
+                    .min_w(0.0)
+                    .px(14.0)
+                    .py(10.0)
+                    .radius(10.0)
+                    .fill(k.c.bg_deep)
+                    .border(1.0, k.c.border_muted)
+                    .role("status")
+                    .key("updating"),
+            ),
+        )
+    } else {
+        body
+    };
     let mut layer = Vec::new();
     if !full && band > 0.0 {
         // Nothing is drawn in the band; a press there moves the window, even when the safe
@@ -141,6 +163,7 @@ pub(crate) fn view(st: &State, cx: &mut Cx<State>) -> El {
     tickets::picker(st, &k, width, cx, &mut layer);
     phone_box::menu(st, &k, &mut layer);
     mac_box::layer(st, &k, cx, &mut layer);
+    model_pick::menu(st, &k, &mut layer);
     pause::layer(st, &k, width, &mut layer);
     hide::layer(st, &k, &mut layer);
     new_thread::layer(st, &k, &mut layer);

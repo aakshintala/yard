@@ -44,7 +44,13 @@ fn says_hello(socket: &Path, deadline: Instant) -> std::io::Result<bool> {
         if left.is_zero() {
             return Ok(false);
         }
-        stream.set_read_timeout(Some(left))?;
+        // On macOS a hung-up peer can make this fail before its last
+        // bytes have been read. The deadline still applies.
+        if let Err(error) = stream.set_read_timeout(Some(left))
+            && error.kind() != std::io::ErrorKind::InvalidInput
+        {
+            return Err(error);
+        }
         match stream.read(&mut chunk)? {
             0 => break,
             read => line.extend_from_slice(&chunk[..read]),

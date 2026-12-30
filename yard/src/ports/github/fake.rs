@@ -144,6 +144,8 @@ pub struct FakeCodeHost {
     check_unpassed: RefCell<Vec<(String, String)>>,
     /// The runs [`GitHub::workflow_runs`] lists, each with its workflow.
     workflow_runs: RefCell<Vec<(String, WorkflowRun)>>,
+    /// The releases, each with the commits its tag contains.
+    releases: RefCell<Vec<(super::Release, Vec<String>)>>,
     /// The jobs [`GitHub::run_jobs`] answers, by run and attempt.
     run_jobs: RefCell<Vec<(RunAttempt, Vec<RunJob>)>>,
     /// Whether both reads fail, as GitHub not answering does.
@@ -271,6 +273,7 @@ impl FakeCodeHost {
             commit_failed: RefCell::new(Vec::new()),
             check_unpassed: RefCell::new(Vec::new()),
             workflow_runs: RefCell::new(Vec::new()),
+            releases: RefCell::new(Vec::new()),
             run_jobs: RefCell::new(Vec::new()),
             fail_workflow_reads: Cell::new(false),
             fail_log_reads: Cell::new(0),
@@ -363,6 +366,15 @@ impl FakeCodeHost {
         let mut runs = self.workflow_runs.borrow_mut();
         runs.retain(|(_, listed)| listed.id != run.id);
         runs.push((workflow.to_string(), run));
+    }
+
+    /// Publish `release`, whose tag's history holds `commits`, in place of the
+    /// one with its tag.
+    pub fn put_release(&self, release: super::Release, commits: &[&str]) {
+        let commits = commits.iter().map(|commit| commit.to_string()).collect();
+        let mut releases = self.releases.borrow_mut();
+        releases.retain(|(listed, _)| listed.tag != release.tag);
+        releases.push((release, commits));
     }
 
     /// The runs in progress [`GitHub::active_runs`] lists.
@@ -1574,7 +1586,9 @@ impl GitHub for FakeCodeHost {
         let mut runs: Vec<RunAttempt> = on.map(|(_, run, _)| *run).collect();
         for pr in self.prs.borrow().iter().filter(|pr| pr.head == *commit) {
             for check in pr.checks.iter().filter(|c| c.state == CheckState::Failed) {
-                let run = check.run.unwrap_or(RunAttempt { run: 1, attempt: 1 });
+                let Some(run) = check.run else {
+                    continue;
+                };
                 if !runs.contains(&run) {
                     runs.push(run);
                 }
@@ -1762,6 +1776,27 @@ impl GitHub for FakeCodeHost {
         runs.sort_by_key(|run| std::cmp::Reverse((run.created_at, run.id)));
         runs.truncate(super::WORKFLOW_RUNS);
         Ok(runs)
+    }
+
+    fn releases(&self, _repo: &str) -> Result<Vec<super::Release>, PortError> {
+        if self.fail_workflow_reads.get() {
+            return Err(failed("GitHub did not answer".to_string()));
+        }
+        let releases = self.releases.borrow();
+        Ok(releases
+            .iter()
+            .map(|(release, _)| release.clone())
+            .collect())
+    }
+
+    fn commit_contains(&self, _repo: &str, head: &str, commit: &str) -> Result<bool, PortError> {
+        if self.fail_workflow_reads.get() {
+            return Err(failed("GitHub did not answer".to_string()));
+        }
+        let releases = self.releases.borrow();
+        Ok(releases
+            .iter()
+            .any(|(release, commits)| release.sha == head && commits.iter().any(|c| c == commit)))
     }
 
     fn workflow_run(&self, _repo: &str, id: i64) -> Result<Option<WorkflowRun>, PortError> {

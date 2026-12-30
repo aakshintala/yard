@@ -43,7 +43,6 @@ channel "" 301 36 322 756 bg=#e0e0e0 ink=#202020
 channel-counts "4 threads, 1 needs you" 400 50 103 24 bg=#e0e0e0 ink=#808080
 channel-shelf "" 511 40 44 44 bg=#e0e0e0 ink=#202020 label="Shelf"
 channel-list "" 301 89 322 506 bg=#e0e0e0 ink=#202020
-- "2 Dec" 447 -331 30 12 empty
 - "Reply" 324 -247 29 12 empty
 mark-owner "" 317 -307 28 28 empty
 - "Y" 327 -299 8 12 empty

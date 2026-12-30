@@ -307,8 +307,7 @@ pub(crate) fn check_host_name(host: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// `[console] workflow_diff_max_lines` when none is given.
-pub(crate) const DEFAULT_WORKFLOW_DIFF_MAX_LINES: usize = 200;
+pub(crate) use crate::values::constants::DEFAULT_WORKFLOW_DIFF_MAX_LINES;
 
 fn workflow_diff_max_lines() -> usize {
     DEFAULT_WORKFLOW_DIFF_MAX_LINES
@@ -445,6 +444,10 @@ pub struct Service {
     /// expands it: over SSH a relative path is from the login's home.
     #[serde(default)]
     pub backup_push: Vec<String>,
+    /// The `backup_push` destinations that also get every hourly copy, in
+    /// `hourly/`. The load refuses one that is not in `backup_push`.
+    #[serde(default)]
+    pub(crate) backup_push_hourly: Vec<String>,
     /// How many nightly copies each destination's `daily/` keeps.
     #[serde(default = "default_backup_push_days")]
     pub(crate) backup_push_days: usize,

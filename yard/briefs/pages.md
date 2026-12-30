@@ -4,9 +4,10 @@ A page is a JSON file. Run `yard page check page.json` to validate it without ru
 
 The top level has `v: 1`, `title`, optional `note`, optional `queries` (names to single SELECTs), and `parts`. Unknown properties are refused. Parts:
 
+- `empty`: `title` and optional `text`, for a centered message when there is nothing to show. It takes no query, button or icon.
 - `heading`, `text`, `note`, `markdown`: `text`; `code`: `text` and optional `lang`.
 - `fold`: `id`, `title`, optional `open`, and nested `parts`.
-- `stats`: `items` with `label`, `value`, optional `hint` and `format`. A value is text, a number, or `{"query":"name","column":"column"}` (first row).
+- `stats`: `items` with `label`, `value`, optional `hint`, `format`, and `trend`. A value is text, a number, or `{"query":"name","column":"column"}` (first row). A trend is up to 64 finite numbers oldest first, or the same query-and-column form (all rows in order). NULL is an error. Fewer than two points draws no line; plain text gives the first and last values.
 - `bar_chart`: `id`, optional `label`, `horizontal`, `format`, and either `bars` (objects with `name` and numeric `value`) or `from` with `query`, `name` and `value` column names.
 - `line_chart`: `id`, optional `label` and `format`, and either `labels` plus `series` (objects with `name` and numeric `values`), or `from` with `query`, `label` and `series` (objects with `name` and `column`).
 - `table`: `id`, `columns` (objects with `id`, `title`, optional `kind`, `width`, `format`), and either `rows` or `from: {"query":"name"}`. Each column id must occur in the query result. Optional `search`, `filters`, `sort`, `group` and `totals` control the table. A column kind is `text` or `number`.
@@ -20,7 +21,7 @@ Limits: 512 KiB file, 16 KiB per string, 256 parts, 8 levels, 10 queries; 500 ro
 ## Written figures
 
 ```json
-{"v":1,"title":"Runs","parts":[{"type":"heading","text":"Today"},{"type":"stats","items":[{"label":"Runs","value":3}]},{"type":"bar_chart","id":"runs","bars":[{"name":"Build","value":2},{"name":"Review","value":1}]}]}
+{"v":1,"title":"Runs","parts":[{"type":"heading","text":"Today"},{"type":"stats","items":[{"label":"Runs","value":3,"trend":[1,2,3]}]},{"type":"bar_chart","id":"runs","bars":[{"name":"Build","value":2},{"name":"Review","value":1}]},{"type":"empty","title":"No pending runs","text":"New pending runs will appear here."}]}
 ```
 
 ## Spend by model

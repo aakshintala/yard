@@ -81,16 +81,16 @@ thread-more "" 1002 40 44 44 bg=#e0e0e0 ink=#202020 label="Thread actions"
 - "Expand" 1066 52 46 20 bg=#e0e0e0 ink=#202020
 thread-close "" 1132 40 44 44 bg=#e0e0e0 ink=#202020 label="Close"
 thread-posts "" 632 89 560 527 bg=#e0e0e0 ink=#202020
-thread-top "" 648 375 528 16 bg=#e0e0e0 ink=#e0e0e0
-- "Wed 2 Dec 2026" 868 403 88 12 bg=#e0e0e0 ink=#606060
-- "Y" 658 439 8 12 bg=#e0e0e0 ink=#202020
-- "Yard" 686 431 28 20 bg=#e0e0e0 ink=#202020
-- "12:58" 720 435 28 12 bg=#e0e0e0 ink=#808080
-dismiss-60 "Dismiss" 1135 435 41 12 bg=#e0e0e0 ink=#2080e0 label="Dismiss"
-- "The failing check is the socket test on Linux. It started with the merge at 15:37." 686 453 490 45 bg=#e0e0e0 ink=#202020
-- "Show the detail" 698 504 96 20 bg=#e0e0e0 ink=#202020
-- "Surveyor added flywheel." 648 532 528 12 bg=#e0e0e0 ink=#808080
-- "Reply" 671 571 29 12 bg=#e0e0e0 ink=#202020
+thread-top "" 648 369 528 16 bg=#e0e0e0 ink=#e0e0e0
+- "Wed 2 Dec 2026" 868 397 88 12 bg=#e0e0e0 ink=#606060
+- "Y" 658 433 8 12 bg=#e0e0e0 ink=#202020
+- "Yard" 686 425 28 20 bg=#e0e0e0 ink=#202020
+- "12:58" 720 429 28 12 bg=#e0e0e0 ink=#808080
+dismiss-60 "Dismiss" 1135 429 41 12 bg=#e0e0e0 ink=#2080e0 label="Dismiss"
+- "The failing check is the socket test on Linux. It started with the merge at 15:37." 686 447 490 45 bg=#e0e0e0 ink=#202020
+- "Show the detail" 698 498 96 20 bg=#e0e0e0 ink=#202020
+- "Surveyor added flywheel." 648 526 528 12 bg=#e0e0e0 ink=#808080
+- "Reply" 671 568 29 12 bg=#e0e0e0 ink=#202020
 - "Flywheel" 686 560 56 20 bg=#e0e0e0 ink=#202020
 - "13:00" 748 564 28 12 bg=#e0e0e0 ink=#808080
 - "Undoing the merge." 686 582 490 22 bg=#e0e0e0 ink=#202020

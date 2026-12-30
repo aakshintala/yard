@@ -84,7 +84,7 @@ The conductor writes a PR's body from the ticket (the open-PR step and every lat
 |---|---|
 | Title | The ticket's title |
 | The link line | The body's first line: `Closes #N` for a ticket with a `github_issue`, `Refs #N` for a capture ticket (move.md 4a), none for an internal one. Written by the conductor at every body write, and by nobody else |
-| `## Problem`, `## After this` | The ticket's, word for word. Where the ticket has neither heading, the body's text before `## Done when`; with one heading, that part alone |
+| `## Problem`, `## After this` | The ticket's, word for word. Where the ticket has neither heading, the body's text before `## Done when`; with one heading, that part alone. On a later write, headings in that copied headless text are not the PR's handoff sections, even if redaction, line endings or a later ticket edit changed the text |
 | `## What changed` | The newest author handoff's `changed` (pipeline.md, section 3): at most 5 lines, each one change in plain words. The newest `done` handoff from a build, fix or check repair replaces the one before; nothing is appended, so the text cannot describe an earlier round's code |
 | `## How to check` | The same handoff's `check`: at most 5 lines, each a command to run with the result to expect, or a thing to look at with what it should show. "Run the tests" is not one |
 | `## Left out` | The same handoff's `left_out`: what the ticket asked for that the change does not do. Absent when it is empty |
@@ -103,13 +103,13 @@ Redaction. One pass runs at the GitHub port, over every free-text field yard sen
 
 | Removed | Replaced by |
 |---|---|
-| Every secret yardd holds: each token it has loaded or issued, and the App keys' text | `[redacted]` |
-| Every GitHub token, whole, by its shape as well as by its value | `[redacted]` |
+| Every secret yardd holds: each token it has loaded or issued, and the App keys' text (exact values under 8 characters are skipped) | `[secret removed]` |
+| Known shapes: GitHub tokens, provider API keys, Bearer values, PEM private keys and AWS access keys | `[secret removed]` |
 | A path inside a worktree | The path from the repo's root |
 | A home path, `/Users/<x>` or `/home/<x>` from any host | `~`. A user name outside a path is not matched: it is an ordinary word, and may be the repository owner's name |
 | A configured host name or address of 4 or more characters, as a whole word, any case; and any name ending `.ts.net` | `[host]` |
 
-Apart from the shapes of a GitHub token and a home path, and `.ts.net`, it works on values yardd knows, not on patterns for what a secret looks like, so it cannot be told what it missed. That is why a lane's brief still says to write no path or host name.
+Posts and GitHub text use `session_log::Redactor::remove_output` (its counted variant for sender notices), the same secret removal as job output, before the separate host and path masks. It matches known values, including their JSON-escaped spelling, and built-in token shapes; runtime held tokens and issued-token checks remain covered. Unknown passwords and encoded secrets are not covered. Existing saved logs are not rewritten, and no unredacted copy is kept by this pass. A lane's brief still says to write no path or host name.
 
 When the body is written. The conductor writes the PR's body when it opens the PR and again at every push step, whatever the ticket's decisions, so a fix's `changed` reaches it at that push.
 
@@ -121,7 +121,7 @@ The build, fix and repair jobs give the fields in the form each ends with throug
 |---|---|
 | A job gives neither block | It writes no handoff, so the parts come from the handoff before it, or are absent from the PR body. The job is not failed |
 | A block longer than 5 lines | Cut at 5, with a last line saying how many were left out. Not refused |
-| A path, host name or token in a block | Removed by the redaction above before the body is sent, as far as its rules reach: a home path becomes `~`, a configured host name `[host]`, a token yardd holds `[redacted]`. A user name outside a path stays |
+| A path, host name or token in a block | Removed by the redaction above before the body is sent, as far as its rules reach: a home path becomes `~`, a configured host name `[host]`, a token yardd holds `[secret removed]`. A user name outside a path stays |
 | A closing keyword before an issue reference ("fixes #12") | The reference is written as plain text, not a link GitHub acts on. A lane's prose must not close an issue; only the conductor's link line does |
 
 The GitHub issue of an imported ticket is not rewritten by yard. The triage role edits it when it triages, by that repo's own workflow.

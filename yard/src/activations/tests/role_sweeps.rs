@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::ports::job_runner::{JobKind, JobState};
-use crate::store::{Commitment, CommitmentState, NewReach};
+use crate::store::{Commitment, CommitmentState, Declare, NewReach};
 
 const MINUTE: Duration = Duration::from_secs(60);
 const QUARTER: i64 = 15 * 60_000;
@@ -94,8 +94,54 @@ pub(super) fn model(h: &Harness, id: i64) -> String {
 }
 
 #[test]
+fn swept_thread_reply_uses_topic_model() {
+    let settings = entry("topic", "model-b-topic") + &entry("post", "model-b-post");
+    let h = shared(&settings, 10);
+    let root = h.post(ROLE, "surveyor", PostKind::Post, None);
+    h.post("surveyor", ROLE, PostKind::Post, Some(root));
+    let [id] = boundary(&h).try_into().unwrap();
+    assert!(
+        model(&h, id).starts_with("model-b-topic"),
+        "{}",
+        model(&h, id)
+    );
+}
+
+#[test]
+fn swept_root_and_reply_use_topic_without_a_post_entry() {
+    for reply in [false, true] {
+        let h = shared(&entry("topic", "model-b-topic"), 10);
+        if reply {
+            let root = h.post(ROLE, "surveyor", PostKind::Post, None);
+            h.post("surveyor", ROLE, PostKind::Post, Some(root));
+        } else {
+            h.post("surveyor", ROLE, PostKind::Post, None);
+        }
+        let [id] = boundary(&h).try_into().unwrap();
+        assert!(
+            model(&h, id).starts_with("model-b-topic"),
+            "reply={reply}: {}",
+            model(&h, id)
+        );
+    }
+}
+
+#[test]
+fn swept_root_uses_topic_not_a_different_post_model() {
+    let settings = entry("topic", "model-b-topic") + &entry("post", "model-b-post");
+    let h = shared(&settings, 10);
+    h.post("surveyor", ROLE, PostKind::Post, None);
+    let [id] = boundary(&h).try_into().unwrap();
+    assert!(
+        model(&h, id).starts_with("model-b-topic"),
+        "{}",
+        model(&h, id)
+    );
+}
+
+#[test]
 fn reminders_events_alerts_stops_and_role_posts_of_one_boundary_share_a_run() {
-    let h = shared("wake_on = [\"post:post\"]\n", 10);
+    let mut h = shared("wake_on = [\"post:post\"]\n", 10);
     let about = ticket(&h.store, "landed", &[]).id;
     let timed = remind(&h, "water");
     let event = h
@@ -130,6 +176,15 @@ fn reminders_events_alerts_stops_and_role_posts_of_one_boundary_share_a_run() {
         assert!(brief.contains(&name), "{name}: {brief}");
     }
     assert_eq!(h.rows().len(), 1);
+    h.writing(Some(id));
+    for forbidden in [post, role_alert] {
+        let error = h
+            .store
+            .pass_post(forbidden, "not a role post")
+            .unwrap_err()
+            .to_string();
+        assert!(!error.is_empty());
+    }
 }
 
 #[test]
@@ -338,6 +393,85 @@ fn a_failed_run_returns_every_member_and_a_second_clean_one_ends_the_returns() {
         assert!(brief.contains(&format!("P-{post}")), "{n}: {brief}");
         assert!(brief.contains(&format!("P-{ask}")), "{n}: {brief}");
     }
+}
+
+#[test]
+fn a_sweep_can_pass_a_role_post_without_ending_the_run() {
+    for answer in [false, true] {
+        let mut h = shared("", 10);
+        h.jobs.hold(true);
+        let post = h.post("surveyor", ROLE, PostKind::Post, None);
+        let other = h.post("surveyor", ROLE, PostKind::Post, None);
+        let [id] = boundary(&h).try_into().unwrap();
+        h.writing(Some(id));
+        assert!(h.store.pass_post(999999, "not a member").is_err());
+        h.store.pass_post(post, "nothing to add").unwrap();
+        assert!(h.row(id).declared.is_none());
+        let refusal = h
+            .store
+            .declare_activation_end(id, &Declare::Settled, "looked")
+            .unwrap_err()
+            .to_string();
+        assert!(refusal.contains(&format!("P-{other}")), "{refusal}");
+        assert!(!refusal.contains(&format!("P-{post},")), "{refusal}");
+        if answer {
+            h.post(ROLE, "surveyor", PostKind::Post, Some(other));
+            h.store
+                .declare_activation_end(id, &Declare::Settled, "looked")
+                .unwrap();
+        }
+        h.writing(None);
+        end(&h, id, true);
+        let next = later(&h, 15);
+        if answer {
+            assert!(next.is_empty());
+        } else {
+            let [next] = next.try_into().unwrap();
+            let names: Vec<_> = h
+                .store
+                .current_sweep_items(batch(&h, next))
+                .unwrap()
+                .iter()
+                .map(|item| item.name())
+                .collect();
+            assert_eq!(names, [format!("P-{other}")]);
+        }
+    }
+}
+
+#[test]
+fn passing_a_shared_post_does_not_handle_another_roles_wait() {
+    let mut h = shared(
+        "max_tokens_per_day = 100000000\n\n[roles.other]\ncharter = {CHARTER}\nmodel = { model = \"model-a\", effort = \"medium\", family = \"family-a\" }\nmax_tokens_per_day = 100000000\n",
+        10,
+    );
+    h.jobs.hold(true);
+    let new = NewPost {
+        sender: "surveyor".into(),
+        addressee: Some("all".into()),
+        kind: PostKind::Post,
+        ticket: None,
+        reply_to: None,
+        body: "Please look".into(),
+    };
+    let post = h
+        .store
+        .new_post_with(&new, &[ROLE.into(), "other".into()], (None, None), None)
+        .unwrap()
+        .id;
+    let runs = boundary(&h);
+    let ours = *runs.iter().find(|id| h.row(**id).role == ROLE).unwrap();
+    let theirs = *runs.iter().find(|id| h.row(**id).role == "other").unwrap();
+    h.writing(Some(ours));
+    h.store.pass_post(post, "nothing to add").unwrap();
+    let names: Vec<_> = h
+        .store
+        .current_sweep_items(batch(&h, theirs))
+        .unwrap()
+        .iter()
+        .map(|item| item.name())
+        .collect();
+    assert_eq!(names, [format!("P-{post}")]);
 }
 
 #[test]

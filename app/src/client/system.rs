@@ -45,6 +45,13 @@ pub(crate) struct System {
     pub(crate) stuck: u32,
     #[serde(default)]
     pub(crate) waiting: Vec<Waiting>,
+    /// The started, unmerged tickets of every repo that are not stopped, by phase; empty from
+    /// a server that does not count them.
+    #[serde(default)]
+    pub(crate) phases: Vec<Phase>,
+    /// The started tickets that are parked or stopped.
+    #[serde(default)]
+    pub(crate) stopped: usize,
     /// Unplaced tickets ready for any lane, counted once across machines.
     #[serde(default)]
     pub(crate) ready_any_lane: usize,
@@ -127,6 +134,18 @@ pub(crate) struct Why {
     pub(crate) host: Option<String>,
     #[serde(default)]
     pub(crate) detail: Option<String>,
+}
+
+/// One phase's tickets now, and how long its waiting ones have waited.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub(crate) struct Phase {
+    pub(crate) phase: String,
+    pub(crate) tickets: usize,
+    pub(crate) waiting: usize,
+    #[serde(default)]
+    pub(crate) median_ms: Option<i64>,
+    #[serde(default)]
+    pub(crate) longest_ms: Option<i64>,
 }
 
 /// An open condition: a red main, a host away or past a guard, and the like.
@@ -279,16 +298,7 @@ pub(crate) fn resume(
     } else {
         b"{}"
     };
-    let (name, value) =
-        super::auth::one_use(fetch, passkey, origin, path, &String::from_utf8_lossy(body))?;
-    let answer = fetch
-        .send_with(
-            Method::Json,
-            &format!("{origin}{path}"),
-            body,
-            &[(name, &value)],
-        )
-        .map_err(|super::NoAnswer| WriteError::NoAnswer)?;
+    let answer = signed::write_answer(fetch, passkey, origin, path, body)?;
     if answer.status == 409 {
         let v: serde_json::Value = serde_json::from_str(&answer.body).unwrap_or_default();
         if v["error"] == "confirm" {
@@ -409,6 +419,9 @@ pub(crate) struct Host {
     pub(crate) lanes_at_merge: u32,
     #[serde(default)]
     pub(crate) name: String,
+    /// What to call it: absent on older servers.
+    #[serde(default)]
+    pub(crate) display_name: Option<String>,
     #[serde(default)]
     pub(crate) builds: u32,
     #[serde(default)]
@@ -437,6 +450,13 @@ pub(crate) struct Host {
     /// Why it can run none of a repo's tickets, in words.
     #[serde(default)]
     pub(crate) serves_none: Option<String>,
+}
+
+impl Host {
+    /// Its name as people see it. `name` stays the key conditions are matched by.
+    pub(crate) fn shown(&self) -> &str {
+        self.display_name.as_deref().unwrap_or(&self.name)
+    }
 }
 
 fn yes() -> bool {

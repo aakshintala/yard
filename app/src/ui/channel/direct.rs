@@ -5,6 +5,7 @@
 //! screen, at its own place in time (D-998-1). A thread split out of it stays an entry with its
 //! fold, at its root's `at` (D-844-1).
 
+use crate::ui::model_pick;
 use rune::{El, col, el, row, text};
 use rune_kit::markdown::MissingImage;
 use rune_kit::{Kit, Markdown};
@@ -70,7 +71,12 @@ pub(crate) fn check(st: &mut State) {
         return;
     };
     // A kept page is drawn once before it is put where it was left.
-    if c.restore.is_none() && at_foot(c) && c.messages.last().map(|p| p.id) == c.foot.map(|(id, _)| id) {
+    let newest = c.messages.last().map(|p| p.id);
+    if c.restore.is_none()
+        && at_foot(c)
+        && newest == c.foot.map(|(id, _)| id)
+        && newest.is_some_and(|id| c.near.contains(&id))
+    {
         mark(st);
     }
 }
@@ -149,11 +155,16 @@ fn mark(st: &mut State) {
     }
     c.marking = true;
     let (place, origin) = (c.place.clone(), c.origin.clone());
+    let version = st.last.recent_unread_version(&origin, id);
+    let from = origin.clone();
     let started = crate::ui::run(
         st,
-        move |fetch| thread::seen(fetch, &origin, id, post, 0),
+        move |fetch| thread::seen(fetch, &from, id, post, 0),
         move |st, answer, _| {
             let ok = answer.is_ok();
+            if ok && st.last.recent_unread_version(&origin, id) == version {
+                crate::ui::recent::written(st, &origin, id, Some((post, false)));
+            }
             if let Some(c) = find(st).filter(|c| c.place == place) {
                 c.marking = false;
                 if ok {
@@ -223,6 +234,7 @@ fn as_row(p: &Post, t: &DmThread) -> Row {
         at: p.at,
         last_at: t.last_at,
         from: Some(p.sender.clone()),
+        work: None,
         replies: t.replies,
         owes: Vec::new(),
         root_text: p.text.clone(),
@@ -311,20 +323,13 @@ fn at_of(p: &Post, standing: u64) -> At {
 }
 
 /// A message with no thread; `marked` when it holds the owner's unread mark.
-fn alone(
-    p: &Post,
-    marked: bool,
-    standing: u64,
-    c: &Channel,
-    k: &Kit,
-    phone: bool,
-) -> El {
+fn alone(p: &Post, marked: bool, standing: u64, c: &Channel, k: &Kit, phone: bool) -> El {
     let (origin, nav) = (c.origin.as_str(), c.nav.as_ref());
     let tick = Tick::of(On::Channel, p);
     let image = crate::ui::image::has_tile(&p.files);
     let (said, ticked) = markdown(p, tick.as_ref(), image, at_of(p, standing), nav, k);
     let at = at_of(p, standing);
-    let head = row()
+    let mut head = row()
         .gap(8.0)
         .center_y()
         .child(
@@ -333,7 +338,12 @@ fn alone(
                 .color(k.c.text_base)
                 .fit(k),
         )
-        .child(text(hm(p.at)).font(k.ty.small).color(k.c.text_faint));
+        .child(text(hm(p.at)).font(k.ty.small).color(k.c.text_faint))
+        .children(crate::ui::conversation::model_name(p, nav, k));
+    // At a large text size the model's name goes to a line of its own.
+    if p.model.is_some() {
+        head = head.flex_wrap();
+    }
     let mut body = col()
         .grow(1.0)
         .min_w(0.0)
@@ -376,7 +386,10 @@ fn alone(
             28.0,
         ))
         .child(body);
-    let label = format!("{}, {}", home::name(&p.sender), hm(p.at));
+    let mut label = format!("{}, {}", home::name(&p.sender), hm(p.at));
+    if let Some(model) = model_pick::written_by(p, nav) {
+        label = format!("{label}, {model}");
+    }
     post_actions::wrap(at, label, out, k)
 }
 

@@ -220,6 +220,11 @@ pub fn admission(
             }
         }
         if let Some(why) = full {
+            // A released CI pass may reclaim its lane. Let it settle before
+            // admitting a slot waiter, including under the over-cap allowance.
+            if reading > 0 {
+                return Ok(Err(why));
+            }
             let job = urgent::may_go(store, config, shared, &ticket, &host, &in_flight, lanes)?;
             let Some(job) = job else {
                 return Ok(Err(why));
@@ -298,9 +303,13 @@ pub fn admission(
         return Ok(Err(Refusal::Spend { id, host }));
     }
     let mut over = false;
+    let mut kept_slot = false;
     if let Some((why, job, above)) = urgently {
         match urgent::keep_slot(store, config, shared, &ticket, &host, &job)? {
-            urgent::Slot::Kept => over = above,
+            urgent::Slot::Kept => {
+                kept_slot = true;
+                over = above;
+            }
             urgent::Slot::Refused => return Ok(Err(why)),
             urgent::Slot::JobCap => return Ok(Err(Refusal::JobCap { host })),
         }
@@ -310,6 +319,7 @@ pub fn admission(
     if let Some(refused) = refused(&state, config, shared, judged, Some(&ticket.repo), id) {
         drop(state);
         shared.slots(&host).drop_unstarted(id);
+        shared.slots(crate::store::REVIEW_WORKER).drop_unstarted(id);
         return Ok(Err(refused));
     }
     state.running.insert(id);
@@ -323,7 +333,18 @@ pub fn admission(
         .is_some_and(|event| !event.payload["host"].is_null());
     if starting && (over || was_over) {
         let on = over.then_some(&host);
-        store.append_event(id, LANE_OVER_CAP, &json!({ "host": on }))?;
+        if let Err(error) = store.append_event(id, LANE_OVER_CAP, &json!({ "host": on })) {
+            // No pass will run to release an admission whose record failed.
+            // The kept slot may be on the review worker instead of `host`.
+            if kept_slot {
+                shared.slots(&host).drop_unstarted(id);
+                shared.slots(crate::store::REVIEW_WORKER).drop_unstarted(id);
+            }
+            let mut state = shared.lock();
+            state.running.remove(&id);
+            state.on_host.remove(&id);
+            return Err(error);
+        }
     }
     Ok(Ok(host))
 }
@@ -684,7 +705,10 @@ fn refused(
 
 /// Why a ticket placed on a host that left `[hosts]` waits.
 pub(super) fn not_in_hosts(id: TicketId, host: &str) -> String {
-    format!("{id} is placed on {host}, which is not in [hosts]: it waits until it is")
+    format!(
+        "{id} is placed on {host}, which is not in [hosts]: it waits until it is",
+        host = crate::config::shown_host(host)
+    )
 }
 
 /// The text a panic was raised with, when it is text.

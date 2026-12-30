@@ -26,6 +26,7 @@ pub(super) fn role_config(dir: &Path, uid: u32) -> WorkerConfig {
         store: dir.join("no-store"),
         app_keys: Vec::new(),
         worker_tokens: Vec::new(),
+        target: None,
     });
     config
 }
@@ -125,6 +126,59 @@ impl Client {
             other => panic!("{other:?}"),
         }
     }
+}
+
+#[test]
+fn target_role_protocol_refuses_wrong_identity_policy_and_lane_calls() {
+    let dir = temp_dir("target-role");
+    let mut config = role_config(&dir, own_uid());
+    config.role.as_mut().unwrap().target = Some(runner::TargetAccount {
+        name: "alpha".into(),
+        account: "yard-role-alpha".into(),
+        home: dir.to_path_buf(),
+        policy: dir.join("policy"),
+        protected: vec![dir.join("owner")],
+    });
+    let serving = Serving::start(&config);
+    let mut client = Client::connect(&config);
+    let order = activation_order(&dir, Path::new("/not-a-harness"));
+    let launch = |role: &str, digest: &str| Message::RoleLaunch {
+        id: 1,
+        key: "t-0-activation-1-1".into(),
+        role: role.into(),
+        policy_digest: digest.into(),
+        order: Box::new(order.clone()),
+        token: None,
+    };
+    for (message, why) in [
+        (launch("beta", &"0".repeat(64)), "another role"),
+        (launch("alpha", "../policy"), "invalid target policy digest"),
+        (launch("alpha", &"0".repeat(64)), "protected policy"),
+        (
+            Message::Launch {
+                id: 1,
+                key: "t-0-activation-1-1".into(),
+                order: Box::new(order),
+                token: None,
+            },
+            "unscoped",
+        ),
+        (
+            Message::Find {
+                id: 1,
+                key: "t-1-build-1-1".into(),
+            },
+            "lane job key",
+        ),
+        (Message::Repos { id: 1 }, "unscoped"),
+    ] {
+        let answer = client.call(1, message);
+        let text = format!("{answer:?}");
+        assert!(matches!(answer, Some(Message::Error { .. })), "{text}");
+        assert!(text.contains(why), "{text}");
+    }
+    assert!(!config.state.join("t-0-activation-1-1").exists());
+    serving.stop();
 }
 
 #[test]

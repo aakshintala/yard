@@ -124,16 +124,26 @@ fn sent(fake: &Fake, tail: &str) -> Vec<Value> {
 }
 
 #[test]
-fn each_read_is_drawn_on_the_phone_and_the_mac_light() {
-    each_read_is_drawn(false);
+fn each_read_is_drawn_on_the_phone_light() {
+    each_read_is_drawn(false, PHONE, "phone");
 }
 
 #[test]
-fn each_read_is_drawn_on_the_phone_and_the_mac_dark() {
-    each_read_is_drawn(true);
+fn each_read_is_drawn_on_the_phone_dark() {
+    each_read_is_drawn(true, PHONE, "phone");
 }
 
-fn each_read_is_drawn(dark: bool) {
+#[test]
+fn each_read_is_drawn_on_the_mac_light() {
+    each_read_is_drawn(false, WIDE, "mac");
+}
+
+#[test]
+fn each_read_is_drawn_on_the_mac_dark() {
+    each_read_is_drawn(true, WIDE, "mac");
+}
+
+fn each_read_is_drawn(dark: bool, size: (f32, f32), on: &str) {
     // This variant of Quota has one subscription whose fuel
     // lasts, one that runs out before its reset, and one with no rate (D-304: Fuel's runway).
     let runway = edited(QUOTA, |v| {
@@ -159,117 +169,113 @@ fn each_read_is_drawn(dark: bool) {
         (QUIET, "quiet"),
         (runway.as_str(), "runway"),
     ] {
-        for (size, on) in [(PHONE, "phone"), (WIDE, "mac")] {
-            for dark in [dark] {
-                drawn.push((name, on));
-                let (_, mut rt) = system(body, size);
-                // Both reads landed whole: a read taken as failed would draw the page dimmed.
+        for dark in [dark] {
+            drawn.push((name, on));
+            let (_, mut rt) = system(body, size);
+            // Both reads landed whole: a read taken as failed would draw the page dimmed.
+            assert!(
+                read(&mut rt, |st| find_ref(st)
+                    .is_some_and(|s| s.failed_at.is_none() && !s.rounds_failed)),
+                "{name} {on}: a read failed before the drawing"
+            );
+            rt.set_system_dark(dark);
+            rt.frame(1.0 / 60.0);
+            let shade = if dark { "dark" } else { "light" };
+            assert_eq!(
+                has(&rt, "system-resume"),
+                name == "paused",
+                "{name} {on}: Resume only while paused"
+            );
+            for key in [
+                "system-word",
+                "system-more",
+                "system-sentence",
+                "system-vitals",
+                "system-facts",
+            ] {
+                assert!(has(&rt, key), "{name} {on}: no {key}");
+            }
+            let drawing = format!("system-{name}-{on}-{shade}");
+            compare(&mut rt, &drawing);
+            drawings.push(drawing);
+            if name == "runway" {
                 assert!(
-                    read(&mut rt, |st| find_ref(st)
-                        .is_some_and(|s| s.failed_at.is_none() && !s.rounds_failed)),
-                    "{name} {on}: a read failed before the drawing"
+                    !texts(&rt)
+                        .iter()
+                        .any(|t| t.contains("Codex Weekly runs out")),
+                    "{on} {shade}: subscription appeared in attention"
                 );
-                rt.set_system_dark(dark);
+                tab(&mut rt, "fuel");
+                // Each subscription has its bar, the one whose rate is not known too.
+                rt.update(|_, tx| tx.scroll_into_view_in("system-list", "system-fuel"));
                 rt.frame(1.0 / 60.0);
-                let shade = if dark { "dark" } else { "light" };
+                assert!(has(&rt, "fuel-Claude-runway") && has(&rt, "fuel-Codex-runway"));
+                assert!(has(&rt, "fuel-Muse-runway"));
+                for words in ["lasts, 48% to spare", "runs out Thu"] {
+                    assert!(
+                        texts(&rt)
+                            .iter()
+                            .any(|t| t.starts_with(words) || t.contains(words)),
+                        "{on} {shade}: no {words:?}: {:?}",
+                        texts(&rt)
+                    );
+                }
+            }
+            // Each tab is compared where its section is on screen.
+            for (key, on_tab, part) in [
+                ("system-attention", "overview", "attention"),
+                ("system-machines", "machines", "machines"),
+                ("system-work", "work", "work"),
+                ("system-fuel", "fuel", "fuel"),
+            ] {
+                tab(&mut rt, on_tab);
                 assert_eq!(
                     has(&rt, "system-resume"),
                     name == "paused",
-                    "{name} {on}: Resume only while paused"
+                    "{name} {on} {on_tab}: Resume on every tab while paused"
                 );
-                for key in [
-                    "system-word",
-                    "system-more",
-                    "system-sentence",
-                    "system-vitals",
-                    "system-facts",
-                ] {
-                    assert!(has(&rt, key), "{name} {on}: no {key}");
-                }
-                let drawing = format!("system-{name}-{on}-{shade}");
+                let target = key.to_owned();
+                rt.update(move |_, tx| tx.scroll_into_view_in("system-list", &target));
+                rt.frame(1.0 / 60.0);
+                assert!(has(&rt, key), "{name} {on}: no {key}");
+                assert!(in_window(&rt, key), "{name} {on}: {key} is off screen");
+                let drawing = format!("system-{name}-{on}-{shade}-{part}");
                 compare(&mut rt, &drawing);
                 drawings.push(drawing);
-                if name == "runway" {
-                    assert!(
-                        !texts(&rt)
-                            .iter()
-                            .any(|t| t.contains("Codex Weekly runs out")),
-                        "{on} {shade}: subscription appeared in attention"
-                    );
-                    tab(&mut rt, "fuel");
-                    // Each subscription has its bar, the one whose rate is not known too.
-                    rt.update(|_, tx| tx.scroll_into_view_in("system-list", "system-fuel"));
-                    rt.frame(1.0 / 60.0);
-                    assert!(has(&rt, "fuel-Claude-runway") && has(&rt, "fuel-Codex-runway"));
-                    assert!(has(&rt, "fuel-Muse-runway"));
-                    for words in ["lasts, 48% to spare", "runs out Thu"] {
-                        assert!(
-                            texts(&rt)
-                                .iter()
-                                .any(|t| t.starts_with(words) || t.contains(words)),
-                            "{on} {shade}: no {words:?}: {:?}",
-                            texts(&rt)
-                        );
-                    }
-                }
-                // Each tab is compared where its section is on screen.
-                for (key, on_tab, part) in [
-                    ("system-attention", "overview", "attention"),
-                    ("system-machines", "machines", "machines"),
-                    ("system-work", "work", "work"),
-                    ("system-fuel", "fuel", "fuel"),
-                ] {
-                    tab(&mut rt, on_tab);
-                    assert_eq!(
-                        has(&rt, "system-resume"),
-                        name == "paused",
-                        "{name} {on} {on_tab}: Resume on every tab while paused"
-                    );
-                    let target = key.to_owned();
-                    rt.update(move |_, tx| tx.scroll_into_view_in("system-list", &target));
-                    rt.frame(1.0 / 60.0);
-                    assert!(has(&rt, key), "{name} {on}: no {key}");
-                    assert!(in_window(&rt, key), "{name} {on}: {key} is off screen");
-                    let drawing = format!("system-{name}-{on}-{shade}-{part}");
+            }
+            if body == SYSTEM {
+                // Work's other two lists, each drawn while on screen.
+                tab(&mut rt, "work");
+                for (button, part) in [("work-parked", "parked"), ("work-waiting", "waiting")] {
+                    click(&mut rt, button);
+                    titles_are_readable(&rt, on, part);
+                    let drawing = format!("system-{name}-{on}-{shade}-work-{part}");
                     compare(&mut rt, &drawing);
                     drawings.push(drawing);
                 }
-                if body == SYSTEM {
-                    // Work's other two lists, each drawn while on screen.
-                    tab(&mut rt, "work");
-                    for (button, part) in [("work-parked", "parked"), ("work-waiting", "waiting")] {
-                        click(&mut rt, button);
-                        titles_are_readable(&rt, on, part);
-                        let drawing = format!("system-{name}-{on}-{shade}-work-{part}");
-                        compare(&mut rt, &drawing);
-                        drawings.push(drawing);
-                    }
-                }
-                assert!(!has(&rt, "system-start") && !has(&rt, "system-last-known"));
             }
+            assert!(!has(&rt, "system-start") && !has(&rt, "system-last-known"));
         }
     }
     assert_eq!(
         drawn,
         ["running", "trouble", "paused", "quota", "quiet", "runway"]
             .into_iter()
-            .flat_map(|name| ["phone", "mac"].map(|on| (name, on)))
+            .map(|name| (name, on))
             .collect::<Vec<_>>(),
-        "each read must be drawn on both devices"
+        "each read must be drawn on the device"
     );
     let shade = if dark { "dark" } else { "light" };
     let mut expected = Vec::new();
     for name in ["running", "trouble", "paused", "quota", "quiet", "runway"] {
-        for on in ["phone", "mac"] {
-            let base = format!("system-{name}-{on}-{shade}");
-            expected.push(base.clone());
-            for part in ["attention", "machines", "work", "fuel"] {
-                expected.push(format!("{base}-{part}"));
-            }
-            if name == "running" {
-                for part in ["parked", "waiting"] {
-                    expected.push(format!("{base}-work-{part}"));
-                }
+        let base = format!("system-{name}-{on}-{shade}");
+        expected.push(base.clone());
+        for part in ["attention", "machines", "work", "fuel"] {
+            expected.push(format!("{base}-{part}"));
+        }
+        if name == "running" {
+            for part in ["parked", "waiting"] {
+                expected.push(format!("{base}-work-{part}"));
             }
         }
     }
@@ -628,6 +634,26 @@ fn work_switches_between_running_parked_and_waiting() {
         {
             assert_eq!(rows(&rt, other), 0, "{button} shows {other}");
         }
+    }
+}
+
+#[test]
+fn work_says_the_tickets_in_each_phase_and_the_stopped_ones() {
+    let (_, mut rt) = system(SYSTEM, WIDE);
+    tab(&mut rt, "work");
+    rt.update(|_, tx| tx.scroll_into_view_in("system-list", "system-phases"));
+    rt.frame(1.0 / 60.0);
+    let all = texts(&rt);
+    for words in [
+        "Lane or next job",
+        "2 waiting, median 4 min, longest 12 min",
+        "Writing and fixing",
+        "0 waiting",
+        "GitHub tests",
+        "Waiting to merge",
+        "2 stopped",
+    ] {
+        assert!(all.iter().any(|t| t == words), "no {words:?}: {all:?}");
     }
 }
 

@@ -2,6 +2,131 @@ use super::*;
 use crate::config::EnvironmentHint;
 use crate::store::Handoff;
 
+/// Reviews must receive kept-save state from the ticket's actual history,
+/// or a refused workflow save stops the ticket before it can be reviewed.
+#[test]
+fn review_jobs_take_only_the_newest_matching_unpublished_kept_save() {
+    use crate::ports::git::fake::FakeGit;
+    use crate::ports::github::fake::FakeCodeHost;
+    use crate::ports::job_runner::fake::FakeJobRunner;
+    use crate::store::testing::{store, ticket};
+
+    let head = CommitSha("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into());
+    let other = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    let cases = [
+        (vec![(head.0.as_str(), true)], false, true),
+        (
+            vec![(head.0.as_str(), true), (head.0.as_str(), false)],
+            false,
+            false,
+        ),
+        (vec![(head.0.as_str(), true), (other, true)], false, false),
+        (vec![(other, true), (head.0.as_str(), true)], false, true),
+        (vec![], false, false),
+        (vec![(head.0.as_str(), true)], true, false),
+    ];
+    for kind in [JobKind::Review, JobKind::Behaviour, JobKind::Verify] {
+        for (saves, published, expected_kept) in &cases {
+            let (store, _) = store();
+            let ticket = ticket(&store, "review kept save", &[]);
+            for (commit, kept) in saves {
+                store
+                    .append_event(
+                        ticket.id,
+                        WIP_SAVED,
+                        &json!({"commit": commit, "after_job": 1, "kept": kept}),
+                    )
+                    .unwrap();
+            }
+            if *published {
+                store
+                    .append_event(ticket.id, "push.done", &json!({"commit": head.0}))
+                    .unwrap();
+            }
+            let lease = Duration::from_secs(600);
+            store.claim(ticket.id, "lane", lease).unwrap();
+            let run = store.start_run(ticket.id, "lane").unwrap();
+            let jobs = FakeJobRunner::new();
+            let git = FakeGit::new();
+            let code_host = FakeCodeHost::new();
+            let conductor = Conductor {
+                store: &store,
+                code_host: &code_host,
+                jobs: &jobs,
+                git: &git,
+                holder: "lane".into(),
+                host: "lane".into(),
+                passes: crate::testing::temp_path("kept-review-pass"),
+                repo: ticket.repo.clone(),
+                config: Arc::new(crate::conductor::settings::testing::config_leased(
+                    &ticket.repo,
+                    lease,
+                )),
+                fresh: None,
+                hosts: None,
+                others: None,
+                retake: None,
+                told_main_red: Default::default(),
+            };
+            let spec = JobSpec {
+                ticket: ticket.id,
+                ticket_kind: ticket.kind,
+                kind,
+                edit: false,
+                worktree: PathBuf::from("lane"),
+                brief: String::new(),
+                revision: ticket.revision,
+                findings: Vec::new(),
+                authors: Vec::new(),
+                family_preference: None,
+                builder: None,
+                tier: Tier::Normal,
+                repair: None,
+                check_log: None,
+                conflict: None,
+                merge_review: None,
+                activation: None,
+                docs: String::new(),
+                not_harness: Vec::new(),
+                token: None,
+                quota: Default::default(),
+                models: None,
+                head: None,
+                slot: None,
+                command: None,
+                builds: None,
+                lane: Default::default(),
+                token_limit: None,
+                build_only: false,
+                failed_first: Vec::new(),
+                compare_base: false,
+            };
+            let step = if kind == JobKind::Verify {
+                Step::Verify
+            } else {
+                Step::Review
+            };
+            let result = conductor.run_job(step, run, &spec, Some(&head), false);
+            let started = jobs.started();
+            assert_eq!(
+                started.len(),
+                1,
+                "{kind:?} {saves:?}: completed={}",
+                result.is_ok()
+            );
+            assert_eq!(started[0].head.as_ref(), Some(&head));
+            assert_eq!(
+                started[0].lane.head_kept, *expected_kept,
+                "{kind:?} {saves:?}"
+            );
+            assert_eq!(
+                started[0].lane.head_published, *published,
+                "{kind:?} {saves:?}"
+            );
+        }
+    }
+}
+
 /// D-506-1 and t-1024: a finding cites the file of its first
 /// `<path>:<line>` and that line (or range), else any file name in it, and
 /// quotes every backtick, single-quoted or double-quoted span that names no
@@ -1601,7 +1726,7 @@ fn ci_note() -> String {
 fn the_verify_brief_takes_a_p1_on_a_line_a_ci_fix_deleted() {
     let brief = include_str!("../../../briefs/verify.md");
     for part in [
-        "on a line the fix diff added or changed, or on a line a CI fix in it deleted.",
+        "on a line the fix diff added or changed, or on a line a CI fix or check repair in it deleted.",
         "a new P1 on a line it deleted",
     ] {
         assert!(brief.contains(part), "briefs/verify.md lacks: {part}");

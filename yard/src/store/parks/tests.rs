@@ -11,12 +11,29 @@ fn park(store: &Store, id: TicketId, reason: &str, seen: &str) -> EventRow {
 }
 
 #[test]
-fn pr_observations_leave_the_last_park_answerable() {
+fn annotations_leave_the_last_park_answerable() {
     let (store, _) = store();
     let id = ticket(&store, "parked PR", &[]).id;
     park(&store, id, "head_moved", "head changed");
-    for name in ["pr.observed_closed", "pr.observed_open"] {
-        store.append_event(id, name, &json!({"pr": 1})).unwrap();
+    for (name, payload) in [
+        ("pr.observed_closed", json!({"pr": 1})),
+        ("pr.observed_open", json!({"pr": 1})),
+        (
+            crate::store::CHECK_MACHINE_RESERVED,
+            json!({
+                "key": "check-job", "machine": "check-machine", "max_seconds": 3600,
+                "hourly_dollars": 1.0, "dollars": 1.0
+            }),
+        ),
+        (
+            crate::store::CHECK_MACHINE_USAGE,
+            json!({
+                "key": "check-job", "machine": "check-machine", "seconds": 1800,
+                "dollars": 0.5, "result": "stopped"
+            }),
+        ),
+    ] {
+        store.append_event(id, name, &payload).unwrap();
         let events = store.events(id).unwrap();
         assert_eq!(last_record(&events).unwrap().name, "parked", "{name}");
     }
@@ -1219,7 +1236,9 @@ fn a_lane_wait_move_leaves_a_ticket_stopped_since_it_was_chosen() {
             _ => {}
         }
         let before = store.events(id).unwrap().len();
-        let err = store.move_after_lane_wait(id, "box", "other").unwrap_err();
+        let err = store
+            .move_off(id, "box", "other", crate::store::MoveWhy::LaneWait)
+            .unwrap_err();
         assert!(matches!(err, StoreError::Refused { .. }), "{stop}: {err:?}");
         assert_eq!(store.events(id).unwrap().len(), before, "{stop}");
         assert!(
@@ -1314,7 +1333,9 @@ fn a_lane_wait_move_posts_nothing_and_its_event_names_both_hosts() {
     let (store, _) = store();
     let id = ticket(&store, "Waits", &[]).id;
     placed_and_saved(&store, id, "long-host");
-    store.move_after_lane_wait(id, "long-host", "mac").unwrap();
+    store
+        .move_off(id, "long-host", "mac", crate::store::MoveWhy::LaneWait)
+        .unwrap();
     let posts = store.posts_since(Timestamp(0)).unwrap();
     assert!(
         posts.iter().all(|post| post.ticket != Some(id)),

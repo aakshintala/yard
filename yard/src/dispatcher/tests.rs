@@ -7,6 +7,7 @@ mod bad_events;
 mod builds;
 mod check_sweep;
 mod ci_released;
+mod count_checks;
 mod cpu;
 mod deploy;
 mod ended_checks;
@@ -17,6 +18,7 @@ mod hand_ci;
 mod harness_waits;
 mod history_cost;
 mod host_fit;
+mod host_label;
 mod kinds;
 mod lane_wait_moves;
 mod limits;
@@ -35,6 +37,7 @@ mod panics;
 mod quarantine_read;
 mod quota;
 mod quota_feed;
+mod release_waits;
 mod reserve;
 mod saved_cleanup;
 mod share;
@@ -594,6 +597,66 @@ fn failures_are_grouped_over_the_set_window() {
     dispatcher.take_config().unwrap();
     dispatcher.group_failures();
     assert!(grouped());
+}
+
+/// The alert asks the repo's clone whether an old failing head holds the
+/// flake fix, with no worktree left and one head only on the remote (t-2961).
+#[test]
+fn old_failures_on_heads_holding_the_flake_fix_are_alerted() {
+    let (config, dir) = config("held-fix");
+    let git = |at: &std::path::Path, args: &[&str]| {
+        let output = crate::testing::command("git")
+            .current_dir(at)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{args:?}: {output:?}");
+        String::from_utf8(output.stdout).unwrap().trim().to_string()
+    };
+    let commit = |at: &std::path::Path, message: &str| {
+        git(at, &["commit", "--quiet", "--allow-empty", "-m", message]);
+        git(at, &["rev-parse", "HEAD"])
+    };
+    let remote = dir.path().join("remote");
+    std::fs::create_dir_all(&remote).unwrap();
+    git(&remote, &["init", "--quiet", "-b", "main"]);
+    let without = commit(&remote, "first");
+    let fix = commit(&remote, "fix");
+    let clone = config.clones.join("example/widgets");
+    std::fs::create_dir_all(&clone).unwrap();
+    git(
+        &clone,
+        &["clone", "--quiet", &remote.to_string_lossy(), "."],
+    );
+    let held = commit(&clone, "held by the clone");
+    let pushed = commit(&remote, "only on the remote");
+
+    let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+    let clock: Arc<dyn Clock> = fake.clone();
+    let store = Store::open(&config.database, clock.clone()).unwrap();
+    let ids = ["a", "b", "c"].map(|title| ticket(&store, title, &[]).id);
+    for (id, head) in ids.iter().zip([&held, &pushed, &without]) {
+        let seen = serde_json::json!({"test": "t::flaky", "commit": head});
+        store.append_event(*id, "flake.seen", &seen).unwrap();
+    }
+    fake.advance(Duration::from_secs(60));
+    let flake = ticket(&store, "Flaky test: t::flaky", &[]).id;
+    let merged = serde_json::json!({"pr": 1, "commit": fix});
+    store.append_event(flake, "merge.done", &merged).unwrap();
+    store.close_ticket(flake).unwrap();
+
+    let lanes = gone_close::live_lanes(&config);
+    Dispatcher::new(config, clock, lanes, Arc::new(Shared::new(1)))
+        .unwrap()
+        .group_failures();
+    let alerted = ids.map(|id| {
+        let events = store.events(id).unwrap();
+        events
+            .iter()
+            .any(|event| event.name == crate::store::FAILURE_GROUPED)
+    });
+    // The alert is recorded on the newest ticket it counts: b, never c.
+    assert_eq!(alerted, [false, true, false]);
 }
 
 /// Run passes that error until the error count reaches [`MAX_ERRORS`].

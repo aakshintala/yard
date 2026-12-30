@@ -67,6 +67,15 @@ fn send_as(st: &mut State, id: u64, send: Sending, again: bool) {
     let Some(t) = find(st, id) else {
         return;
     };
+    let origin = t.origin.clone();
+    if st
+        .card_writes
+        .keys()
+        .any(|(o, thread, _)| o == &origin && *thread == id)
+    {
+        return;
+    }
+    let Some(t) = find(st, id) else { return };
     // A card's write takes the box's files, which wait while the box holds an edit.
     if !reply && t.editing.is_some() {
         return;
@@ -216,8 +225,9 @@ fn send_as(st: &mut State, id: u64, send: Sending, again: bool) {
             if let Some(t) = find(st, id) {
                 t.sending = false;
             }
-        } else if let Some(t) = find_uid(st, id, uid) {
+        } else if let Some(t) = find(st, id).filter(|t| t.origin == kept) {
             t.sending = false;
+            t.cards.sending = false;
         }
         if open {
             attach::uploaded(st, to, &up);
@@ -387,4 +397,3 @@ fn forget(st: &mut State, origin: &str, id: u64, sent: &str) {
         st.unset(&mention::picked_key(&key));
     }
 }
-

@@ -943,7 +943,7 @@ fn ask(subject: Subject, about: &About, repeating: bool, kept: &str) -> Part {
              or end your activation with `yard activation end --settled --why <line>`. Stop once you have ended it or the other party owes the next post."
         ),
         SubjectKind::Post => format!(
-            "Act on post P-{id}{ticket}: answer it, ratify or object to the decision, or \
+            "Act on post P-{id}{ticket} and any later posts shown in its thread: answer it, ratify or object to the decision, or \
              reply to the note. Stop once you have posted."
         ),
         SubjectKind::Park => format!(

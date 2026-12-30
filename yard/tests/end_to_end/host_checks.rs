@@ -169,6 +169,94 @@ fn the_host_check_runs_during_the_ci_wait_and_the_merge_takes_its_receipt() {
     assert_eq!(mac.checks().len(), 1, "run again at the merge");
 }
 
+/// A ticket that is to move reaches no other host for a check that is due:
+/// its pass stops there for `yardd` to move it (parks.md section 3).
+#[test]
+fn a_yielding_ticket_starts_no_host_check() {
+    struct Moving;
+    impl OtherHosts for Moving {
+        fn on_host(
+            &self,
+            _host: &str,
+            _check: &str,
+            _run: &mut dyn FnMut(&dyn Git, &dyn JobRunner),
+        ) -> Result<(), PortError> {
+            panic!("the host check was started");
+        }
+
+        fn yields(&self, _ticket: TicketId) -> Result<bool, StoreError> {
+            Ok(true)
+        }
+    }
+    let world = World::new();
+    world.git.set_changed_paths(&["app/Sources/View.swift"]);
+    world.code_host.open_with(CheckState::Pending);
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    // To the CI wait with no host check, so the next pass has only that due.
+    world.run(ticket);
+    let mac = Mac::new();
+    let mut conductor = checked_on(&world, &mac, "test-host");
+    conductor.others = Some(&Moving);
+
+    let outcome = conductor.run(ticket).unwrap().outcome;
+
+    assert_eq!(
+        outcome,
+        Outcome::Wait {
+            step: Step::WaitCi,
+            on: Wait::Moving
+        }
+    );
+}
+
+/// Checks starting while a host check runs end the queue stretch in that
+/// same pass, before the fix can cancel another ticket's runs.
+#[test]
+fn a_host_check_does_not_leave_a_started_ci_check_queued() {
+    struct Starting<'a> {
+        mac: &'a Mac,
+        github: &'a FakeCodeHost,
+    }
+    impl OtherHosts for Starting<'_> {
+        fn on_host(
+            &self,
+            host: &str,
+            check: &str,
+            run: &mut dyn FnMut(&dyn Git, &dyn JobRunner),
+        ) -> Result<(), PortError> {
+            let mut running = FakeCodeHost::snapshot(&sha("c1"), CheckState::Pending);
+            running.checks[0].queued = false;
+            self.github.set_pr(PrNumber(1), running).unwrap();
+            self.mac.on_host(host, check, run)
+        }
+    }
+    let world = World::new();
+    let mac = Mac::new();
+    world.git.set_changed_paths(&["app/Sources/View.swift"]);
+    world.code_host.open_with(CheckState::Pending);
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.run(ticket);
+    let mut queued = FakeCodeHost::snapshot(&sha("c1"), CheckState::Pending);
+    queued.checks[0].queued = true;
+    world.code_host.set_pr(PrNumber(1), queued).unwrap();
+    world.run(ticket);
+    assert!(yard::conductor::checks_queued(
+        &world.store.events(ticket).unwrap()
+    ));
+
+    let starting = Starting {
+        mac: &mac,
+        github: &world.code_host,
+    };
+    let mut conductor = checked_on(&world, &mac, "test-host");
+    conductor.others = Some(&starting);
+    conductor.run(ticket).unwrap();
+    assert_eq!(mac.checks().len(), 1);
+    assert!(!yard::conductor::checks_queued(
+        &world.store.events(ticket).unwrap()
+    ));
+}
+
 /// A CI dependency avoids spending the Mac slot while the named check is
 /// pending, but does not wait for unrelated CI to finish.
 #[test]

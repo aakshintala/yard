@@ -675,7 +675,7 @@ pub struct HoldArgs {
 impl HoldArgs {
     /// Whether this sets an external hold, which GitHub is read for first.
     pub(crate) fn reads_github(&self) -> bool {
-        !self.external.is_empty() && !self.clear && !self.merge_only && self.why.is_none()
+        !self.external.is_empty() && !self.clear && !self.merge_only
     }
 }
 

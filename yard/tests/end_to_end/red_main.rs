@@ -1045,6 +1045,32 @@ fn a_limit_message_in_the_harness_error_output_moves_the_next_job() {
     assert_eq!(reading[0].provider, "p-a");
 }
 
+/// The observed Cursor error needs no configured pattern: a failed review
+/// moves to the next provider instead of parking for a role.
+#[test]
+fn a_cursor_out_of_usage_review_retries_on_the_next_provider() {
+    let world = World::new();
+    world.jobs.use_list(
+        JobKind::Review,
+        Tier::Normal,
+        vec![entry("b-1", "b"), entry("c-1", "c")],
+    );
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    hits_limit(&world, JobKind::Review, "");
+    world.jobs.script_errors(JobKind::Review, "Increase limits for faster responses: You're out of usage. Switch to Auto, or increase your limit to continue.");
+
+    let outcome = world.conductor("lane-a").run(ticket).unwrap().outcome;
+
+    assert_eq!(outcome, Outcome::Done);
+    assert_eq!(models_of(&world, ticket, JobKind::Review), ["b-1", "c-1"]);
+    assert_eq!(retry_rules(&world, ticket), ["quota"]);
+    let reading = world.store.quota_readings().unwrap();
+    assert_eq!(reading[0].provider, "p-b");
+    assert_eq!(reading[0].status, "depleted");
+    assert_eq!(reading[0].resets_at, Some(Timestamp(1_000 + 30 * 60_000)));
+    assert!(!world.record(ticket).contains(&"parked".to_string()));
+}
+
 /// F-1244: a failed job's output that cannot be read is an error of the
 /// pass, not a job that hit no limit: nothing is parked, and the next pass
 /// reads it again.
@@ -1594,6 +1620,143 @@ fn drive_unholding(world: &World, ticket: TicketId) -> Outcome {
     let mut conductor = world.conductor("lane-a");
     conductor.repo_mut().red_main_holds_merges = false;
     drive_with(world, &conductor, ticket)
+}
+
+#[test]
+fn an_unholding_repo_does_not_repeat_a_check_when_finished_logs_name_other_tests() {
+    let world = unfinished_main_after_a_failed_run();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    fail_on_main(&world, 9, "ci", "widgets::other");
+    for _ in 0..3 {
+        world.jobs.script(
+            JobKind::Check,
+            JobState::Failed,
+            local_failure(&["widgets::on_main"], &["widgets::on_main"]),
+        );
+    }
+
+    let outcome = drive_unholding(&world, ticket);
+    assert!(
+        matches!(
+            outcome,
+            Outcome::Wait {
+                on: Wait::MainRed(_),
+                ..
+            }
+        ),
+        "{outcome:?}; events: {:?}",
+        world.record(ticket)
+    );
+    assert_eq!(jobs_of(&world, JobKind::Check).len(), 1);
+
+    // The same finished result and no known head: green releases the wait
+    // once, but a second failure must not immediately re-enter the check.
+    world.code_host.set_base(BaseCi::Green);
+    let outcome = drive_unholding(&world, ticket);
+    assert!(
+        matches!(
+            outcome,
+            Outcome::Wait {
+                on: Wait::MainRed(_),
+                ..
+            }
+        ),
+        "{outcome:?}; events: {:?}",
+        world.record(ticket)
+    );
+    assert_eq!(jobs_of(&world, JobKind::Check).len(), 2);
+    assert!(matches!(
+        drive_unholding(&world, ticket),
+        Outcome::Wait {
+            on: Wait::MainRed(_),
+            ..
+        }
+    ));
+    assert_eq!(jobs_of(&world, JobKind::Check).len(), 2);
+}
+
+#[test]
+fn an_unholding_repo_does_not_repeat_a_check_when_main_was_already_green() {
+    let world = unfinished_main_after_a_failed_run();
+    world.code_host.set_base(BaseCi::Green);
+    fail_on_main(&world, 9, "ci", "widgets::other");
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    for _ in 0..3 {
+        world.jobs.script(
+            JobKind::Check,
+            JobState::Failed,
+            local_failure(&["widgets::on_main"], &["widgets::on_main"]),
+        );
+    }
+    let outcome = drive_unholding(&world, ticket);
+    assert!(
+        matches!(
+            outcome,
+            Outcome::Wait {
+                on: Wait::MainRed(_),
+                ..
+            }
+        ),
+        "{outcome:?}; events: {:?}",
+        world.record(ticket)
+    );
+    assert_eq!(jobs_of(&world, JobKind::Check).len(), 1);
+}
+
+#[test]
+fn an_unholding_repo_releases_an_unmatched_wait_when_main_gets_a_new_tip() {
+    let world = unfinished_main_after_a_failed_run();
+    world.code_host.set_main_red("m-head", &[]);
+    world.code_host.set_base(BaseCi::Pending);
+    fail_on_main(&world, 9, "ci", "widgets::other");
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.jobs.script(
+        JobKind::Check,
+        JobState::Failed,
+        local_failure(&["widgets::on_main"], &["widgets::on_main"]),
+    );
+    assert!(matches!(
+        drive_unholding(&world, ticket),
+        Outcome::Wait {
+            on: Wait::MainRed(_),
+            ..
+        }
+    ));
+    assert_eq!(jobs_of(&world, JobKind::Check).len(), 1);
+
+    world.code_host.set_main_red("m-new", &[]);
+    world.code_host.set_base(BaseCi::Pending);
+    assert_eq!(drive_unholding(&world, ticket), Outcome::Done);
+    assert_eq!(jobs_of(&world, JobKind::Check).len(), 2);
+}
+
+#[test]
+fn an_unholding_repo_releases_an_unmatched_wait_after_a_new_finished_result() {
+    let world = unfinished_main_after_a_failed_run();
+    fail_on_main(&world, 9, "ci", "widgets::other");
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.jobs.script(
+        JobKind::Check,
+        JobState::Failed,
+        local_failure(&["widgets::on_main"], &["widgets::on_main"]),
+    );
+    assert!(matches!(
+        drive_unholding(&world, ticket),
+        Outcome::Wait {
+            on: Wait::MainRed(_),
+            ..
+        }
+    ));
+    world.code_host.set_finished_main("m-later", &["ci"]);
+    world.code_host.add_failed_log_in(
+        &sha("m-later"),
+        "app",
+        9,
+        "ci",
+        "test widgets::other ... FAILED",
+    );
+    assert_eq!(drive_unholding(&world, ticket), Outcome::Done);
+    assert_eq!(jobs_of(&world, JobKind::Check).len(), 2);
 }
 
 #[test]

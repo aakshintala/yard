@@ -85,10 +85,12 @@ pub fn pass(
         &result,
         Ok(Report {
             outcome: Outcome::Wait {
-                on: Wait::Held(
-                    _,
-                    crate::ports::HeldBy::JobCap { .. } | crate::ports::HeldBy::BuildSlot { .. }
-                ),
+                on: Wait::BuildSlot(_)
+                    | Wait::Held(
+                        _,
+                        crate::ports::HeldBy::JobCap { .. }
+                            | crate::ports::HeldBy::BuildSlot { .. }
+                    ),
                 ..
             },
             ..
@@ -105,6 +107,7 @@ pub fn pass(
         .filter(|_| !never_ran)
     {
         let slots = shared.slots(host);
+        slots.clear_restored_disk_wait(id);
         if keeps_wait {
             slots.end_pass(id);
         } else {
@@ -516,7 +519,7 @@ fn record_wait(
         Ok(Report {
             outcome:
                 Outcome::Wait {
-                    on: Wait::PassRunning | Wait::Lane,
+                    on: Wait::PassRunning | Wait::Lane | Wait::Moving,
                     ..
                 }
                 | Outcome::Park(_),

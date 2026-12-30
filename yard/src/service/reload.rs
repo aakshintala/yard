@@ -282,6 +282,9 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn server(live: &Live) -> Server {
+        // Real yardd opens its store before serving requests. The deploy
+        // preflight reads that existing store without creating or changing it.
+        Store::open_configured(&live.get(), Arc::new(crate::ports::clock::SystemClock)).unwrap();
         struct NoLanes;
         impl super::super::Lanes for NoLanes {
             fn pass(
@@ -378,6 +381,35 @@ pub(crate) mod tests {
             ]
         );
         assert!(!format!("{reloads:?}").contains("make verify"));
+    }
+
+    /// Only the config in force names hosts: a refused reload changes no
+    /// name, and a host a reload removes shows its key again.
+    #[test]
+    fn a_hosts_name_follows_the_config_in_force() {
+        let dir = TempDir::new("reload", "host-names");
+        let host = |name: &str| {
+            format!("\n[hosts.reload-host]\nlanes = 1\nbuilds = 1\ndisplay_name = \"{name}\"\n")
+        };
+        let path = write(&dir, |text| text + &host("first"));
+        let live = live(&path);
+        let server = server(&live);
+        let shown = || crate::config::shown_host("reload-host");
+        assert_eq!(shown(), "first");
+        write(&dir, |text| {
+            text.replacen("database = \"yard.db\"", "database = \"other.db\"", 1) + &host("refused")
+        });
+        match reload(&server) {
+            Response::Error(error) => assert!(error.to_string().contains("database"), "{error}"),
+            Response::Ok(output) => panic!("{}", output.text),
+        }
+        assert_eq!(shown(), "first");
+        write(&dir, |text| text);
+        match reload(&server) {
+            Response::Ok(_) => {}
+            Response::Error(error) => panic!("{error}"),
+        }
+        assert_eq!(shown(), "reload-host");
     }
 
     /// A role's account changes only while none of its sessions or plain

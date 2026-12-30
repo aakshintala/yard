@@ -461,6 +461,9 @@ pub(super) fn open_direct(
         }),
         None => Box::new(move |st: &mut State| {
             let place = super::channel::Place::Role(role.clone());
+            if matches!(st.top(), Screen::Recent(_)) && st.width.get() < super::WIDE {
+                return super::channel::open_over_at(st, place, last);
+            }
             match last {
                 Some(post) => super::channel::open_at(st, place, post),
                 None => super::channel::open(st, place),

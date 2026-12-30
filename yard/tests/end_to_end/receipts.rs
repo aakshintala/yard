@@ -23,6 +23,56 @@ fn build_starts_on_main_that_moved_after_claim() {
 }
 
 #[test]
+fn build_refresh_keeps_a_merge_when_workflow_save_is_refused() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.git.keep_refused_saves();
+    world.git.fail_next_wip_saves(u32::MAX);
+    world
+        .git
+        .set_merge_main_after(1, MergeMain::Merged(sha("blocker-merge")));
+    let report = world.run(ticket);
+    assert!(!matches!(report.outcome, Outcome::Park(_)), "{report:?}");
+    let events = world.store.events(ticket).unwrap();
+    assert!(
+        events
+            .iter()
+            .any(|event| event.name == "build.main_refreshed"
+                && event.payload["commit"] == "blocker-merge")
+    );
+    assert!(events.iter().any(|event| event.name == "wip.saved"
+        && event.payload["kept"] == true
+        && event.payload["commit"] == "blocker-merge"));
+}
+
+#[test]
+fn build_refresh_resets_an_unsaved_merge_when_keeping_fails() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.git.fail_next_wip_saves(u32::MAX);
+    world
+        .git
+        .set_merge_main_after(1, MergeMain::Merged(sha("blocker-merge")));
+    assert!(world.conductor("lane-a").run(ticket).is_err());
+    let events = world.store.events(ticket).unwrap();
+    assert!(
+        !events
+            .iter()
+            .any(|event| event.name == "build.main_refreshed")
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|event| event.name == "wip.saved" && event.payload["kept"] == true)
+    );
+    let worktree = world.git.worktree(REPO, ticket).unwrap();
+    assert_ne!(
+        world.git.current_head(&worktree).unwrap(),
+        sha("blocker-merge")
+    );
+}
+
+#[test]
 fn a_claimed_ticket_starts_its_build_on_the_merged_blocker() {
     let world = World::new();
     let blocker = world.ticket(TicketKind::Task, &[]);
@@ -69,7 +119,15 @@ fn build_refresh_conflict_is_repaired_before_the_build() {
         },
     );
 
-    world.run(ticket);
+    // The first check actually fails a branch test, while main passes it.
+    // The repair's merge must survive through the build and check repair.
+    world.jobs.script(
+        JobKind::Check,
+        JobState::Failed,
+        local_failure(&["widgets::holds_three"], &[]),
+    );
+    let report = world.run(ticket);
+    assert!(!matches!(report.outcome, Outcome::Park(_)), "{report:?}");
     let events = world.store.events(ticket).unwrap();
     let repair = events
         .iter()
@@ -83,13 +141,26 @@ fn build_refresh_conflict_is_repaired_before_the_build() {
     let start = sha(events[baseline].payload["head"].as_str().unwrap());
     let parents = world.git.parents(&world.worktree(ticket), &start).unwrap();
     assert!(parents.contains(&sha("blocker-merge")), "{parents:?}");
+    let repair_job = jobs_of(&world, JobKind::Fix);
+    assert!(
+        repair_job[0]
+            .brief
+            .contains("The pre-merge head has not passed yard's check.")
+    );
+    assert!(
+        repair_job[0]
+            .brief
+            .contains("No reviews are recorded since the last review reset.")
+    );
+    assert!(events.iter().any(|event| event.name == "check.failed"));
+    assert!(events.iter().any(|event| event.name == "check.repaired"));
     assert_eq!(
         world
             .job_kinds()
             .iter()
             .filter(|kind| **kind == JobKind::Build)
             .count(),
-        1
+        2
     );
 }
 

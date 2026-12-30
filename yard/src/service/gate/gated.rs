@@ -59,6 +59,34 @@ fn filled(_: &mut JobSpec) -> Result<(), PortError> {
 }
 
 impl Gated<'_> {
+    /// Recheck at the start fence as well as before entering a slot queue.
+    fn launch_pause(&self, kind: JobKind) -> Result<(), PortError> {
+        if self
+            .store
+            .pause()
+            .map_err(|error| failed(format!("reading the global pause: {error}")))?
+            .is_some()
+        {
+            return Err(PortError::RateLimited {
+                port: "yardd",
+                wait: self.retry,
+                message: format!("launching is paused, so the {kind} job waits for `yard resume`"),
+                held_by: HeldBy::Paused,
+            });
+        }
+        if let Some(repo) = (self.paused)() {
+            return Err(PortError::RateLimited {
+                port: "yardd",
+                wait: self.retry,
+                message: format!(
+                    "launching is paused for {repo}, so the {kind} job waits for `yard resume --repo {repo}`"
+                ),
+                held_by: HeldBy::RepoPaused(repo),
+            });
+        }
+        Ok(())
+    }
+
     /// Stop the ticket at a job boundary when the spend brake says so. The
     /// job the conductor recorded under `key` is ended as not started, so
     /// no unfinished job is left behind the stop.
@@ -234,13 +262,16 @@ impl Gated<'_> {
             return Ok(now);
         }
         let effective = self.store.effective_priorities().map_err(reading)?;
+        let paused = self.store.repo_pauses().map_err(reading)?;
         for ticket in waiting.into_iter().filter(|ticket| *ticket != own) {
             // A waiter was refused inside its pass, which held its claim: one
             // with no live claim lost its lane, and one that was stopped, held
             // or closed will not ask again.
             let events = self.store.events(ticket).map_err(reading)?;
+            let row = self.store.ticket(ticket).map_err(reading)?;
             let live = stopped(&events).is_none()
-                && !self.store.ticket(ticket).map_err(reading)?.run_mark
+                && !row.run_mark
+                && !paused.contains_key(&row.repo)
                 && self.store.is_claimed(ticket).map_err(reading)?
                 && !self.store.is_held(ticket).map_err(reading)?
                 && (crate::store::blocker_allows_pass(&events)
@@ -593,33 +624,7 @@ impl Gated<'_> {
         fill: &Fill,
         go: impl FnOnce(&JobSpec, Option<bool>) -> Result<JobHandle, PortError>,
     ) -> Result<JobHandle, PortError> {
-        if self
-            .store
-            .pause()
-            .map_err(|error| failed(format!("reading the global pause: {error}")))?
-            .is_some()
-        {
-            return Err(PortError::RateLimited {
-                port: "yardd",
-                wait: self.retry,
-                message: format!(
-                    "launching is paused, so the {} job waits for `yard resume`",
-                    spec.kind
-                ),
-                held_by: HeldBy::Paused,
-            });
-        }
-        if let Some(repo) = (self.paused)() {
-            return Err(PortError::RateLimited {
-                port: "yardd",
-                wait: self.retry,
-                message: format!(
-                    "launching is paused for {repo}, so the {} job waits for `yard resume --repo {repo}`",
-                    spec.kind
-                ),
-                held_by: HeldBy::RepoPaused(repo),
-            });
-        }
+        self.launch_pause(spec.kind)?;
         self.brake(key, spec)?;
         let slot = takes_a_slot(spec.kind);
         let job = takes_a_job(spec.kind);
@@ -830,6 +835,7 @@ impl Gated<'_> {
             };
             // Nor one `yard job stop` stopped since it asked for its slot.
             ready
+                .and_then(|()| self.launch_pause(spec.kind))
                 .and_then(|()| match self.job_stopped(spec, key)? {
                     true => Err(stopped_job(spec.kind)),
                     false => Ok(()),
