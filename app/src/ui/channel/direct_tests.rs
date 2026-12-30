@@ -1323,12 +1323,39 @@ fn on_the_iphone_a_short_quick_flick_replies() {
         (0, 0, false),
         "a vertical drag replied"
     );
-    // 20 points in 20 milliseconds: 1,000 points a second.
+    // A two-step flick catches the vertical coast, without enough speed history to reply.
+    assert_eq!(
+        swipe(&mut rt, 2, (10.0, 0.0), 0.01),
+        (0, 0, false),
+        "a two-step flick on a coasting list replied"
+    );
+    // Wait a bounded time for the message's offset to stop changing, not a fixed delay.
+    let mut stable = 0;
+    let mut offset = rect(&rt, "body-91")[1];
+    for _ in 0..600 {
+        frames(&mut rt, 1);
+        let next = rect(&rt, "body-91")[1];
+        stable = if next == offset { stable + 1 } else { 0 };
+        offset = next;
+        if stable == 10 {
+            break;
+        }
+    }
+    assert_eq!(stable, 10, "the list never came to rest");
+    // 20 points in 20 milliseconds: 1,000 points a second, with the list at rest.
     assert_eq!(
         swipe(&mut rt, 2, (10.0, 0.0), 0.01),
         (0, 1, true),
         "a 20-point flick did not reply"
     );
+    // Each probe starts a fresh vertical coast; neither inherits the reply above.
+    // Both a slow swipe past 64 points and an eight-step 20-point flick stop it, without reply.
+    for (moves, step, dt) in [(13, (5.0, 0.0), 0.1), (8, (2.5, 0.0), 0.0025)] {
+        let mut rt = opened(&fake, PHONE);
+        assert_eq!(swipe(&mut rt, 4, (10.0, 30.0), 0.01), (0, 0, false));
+        let result = swipe(&mut rt, moves, step, dt);
+        assert_eq!(result, (0, 0, false), "coasting gesture: {moves} steps of {step:?}");
+    }
 }
 
 /// t-1007: the sheet's reaction row reacts to a message, and its chip draws under it.

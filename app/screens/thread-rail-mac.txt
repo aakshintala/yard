@@ -71,7 +71,7 @@ new-replies "" 337 101 137 24 bg=#e0e0e0 ink=#202020 label="1 unread thread"
 - "Mark all read" 494 103 81 20 bg=#e0e0e0 ink=#202020
 compose "" 313 599 298 182 bg=#e0e0e0 ink=#202020
 compose-text "" 315 689 294 34 bg=#e0e0e0 ink=#808080
-compose-send "" 553 722 44 44 bg=#c0c0c0 ink=#e0e0e0 label="Send"
+compose-send "" 553 722 44 44 bg=#a0a0a0 ink=#e0e0e0 label="Send"
 rail "" 632 28 568 772 bg=#e0e0e0 ink=#202020
 thread "" 632 36 560 756 bg=#e0e0e0 ink=#202020
 thread-bar "" 632 36 560 52 bg=#e0e0e0 ink=#202020
@@ -124,7 +124,7 @@ mark-owner "" 648 104 28 28 bg=#e0e0e0 ink=#202020
 - "Reply" 671 371 29 12 bg=#e0e0e0 ink=#806000
 - "Flywheel" 686 161 56 20 bg=#e0e0e0 ink=#202020
 - "10:15" 748 165 26 12 bg=#e0e0e0 ink=#808080
-- "Flywheel asks you" 706 203 450 12 bg=#e0e0e0 ink=#202020
+- "Flywheel asks you" 706 203 450 12 bg=#e0e0e0 ink=#404040
 - "Keep the Mac's queue as a spare?\nIt costs one lane." 706 219 450 52 bg=#e0e0e0 ink=#202020
 - "The box has 2 workers to the Mac's 6." 706 283 450 22 bg=#e0e0e0 ink=#202020
 - "A" 734 330 12 22 bg=#e0e0e0 ink=#606060
@@ -138,7 +138,7 @@ mark-owner "" 648 104 28 28 bg=#e0e0e0 ink=#202020
 - "The Mac stays busy with merges another week." 734 521 422 22 bg=#e0e0e0 ink=#202020
 - "Add a note" 706 570 67 20 bg=#e0e0e0 ink=#202020
 reply "" 650 675 524 51 bg=#e0e0e0 ink=#808080
-send "" 1118 726 44 44 bg=#c0c0c0 ink=#e0e0e0 label="Send"
+send "" 1118 726 44 44 bg=#a0a0a0 ink=#e0e0e0 label="Send"
 rail-panel "" 799 100 336 516 bg=#e0e0e0 ink=#202020
 rail-body "" 799 100 336 516 bg=#e0e0e0 ink=#202020
 - "Waiting on you" 799 100 336 14 bg=#e0e0e0 ink=#606060

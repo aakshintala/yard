@@ -71,7 +71,7 @@ new-replies "" 337 101 137 24 bg=#e0e0e0 ink=#202020 label="1 unread thread"
 - "Mark all read" 494 103 81 20 bg=#e0e0e0 ink=#202020
 compose "" 313 599 298 182 bg=#e0e0e0 ink=#202020
 compose-text "" 315 689 294 34 bg=#e0e0e0 ink=#808080
-compose-send "" 553 722 44 44 bg=#c0c0c0 ink=#e0e0e0 label="Send"
+compose-send "" 553 722 44 44 bg=#a0a0a0 ink=#e0e0e0 label="Send"
 rail "" 632 28 568 772 bg=#e0e0e0 ink=#202020
 thread "" 632 36 560 756 bg=#e0e0e0 ink=#202020
 thread-bar "" 632 36 560 52 bg=#e0e0e0 ink=#202020
@@ -172,7 +172,7 @@ pick-18-B "" 706 464 403 22 bg=#e0e0e0 ink=#202020 label="Keep the touch for app
 - "One touch per approval, which is what you objected to." 734 521 422 22 bg=#e0e0e0 ink=#202020
 - "Add a note" 706 570 67 20 bg=#e0e0e0 ink=#202020
 reply "" 650 675 524 51 bg=#e0e0e0 ink=#808080
-send "" 1118 726 44 44 bg=#c0c0c0 ink=#e0e0e0 label="Send"
+send "" 1118 726 44 44 bg=#a0a0a0 ink=#e0e0e0 label="Send"
 - "https://example.invalid/x.png" 932 -1615 192 23 empty label="https://example.invalid/x.png"
 - "run it" 694 -1477 34 23 empty label="run it"
 - "open it" 749 -1477 45 23 empty label="open it"

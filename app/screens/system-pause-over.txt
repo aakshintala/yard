@@ -32,7 +32,7 @@ system-panel "" 0 177 390 548 bg=#c0c0c0 ink=#202020 label="Overview"
 - "Failed: test (run 7 on ubuntu-latest)." 52 305 310 20 bg=#c0c0c0 ink=#202020
 system-glance "" 16 463 358 181 bg=#c0c0c0 ink=#202020
 glance-work "" 16 492 358 50 bg=#e0e0e0 ink=#202020 label="Work, 4 running, 2 parked, 3 waiting"
-- "Work" 28 500 334 20 bg=#e0e0e0 ink=#8080a0
+- "Work" 28 500 334 20 bg=#e0e0e0 ink=#808080
 - "4 running, 2 parked, 3 waiting" 28 522 156 12 bg=#a0a0a0 ink=#404040
 glance-machines "" 16 542 358 52 bg=#c0c0c0 ink=#202020 label="Machines, 4 of 6 lanes in use, mac: 12 GB disk free"
 - "Machines" 28 550 334 20 bg=#c0c0c0 ink=#202020

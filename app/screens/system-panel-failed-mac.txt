@@ -25,7 +25,7 @@ working-coordinator "" 30 483 11 11 bg=#e0e0e0 ink=#008020
 - "Coordinator" 48 470 221 20 bg=#e0e0e0 ink=#202020
 - "1" 279 474 5 12 bg=#e0e0e0 ink=#202020
 idle-surveyor "" 30 521 11 11 bg=#e0e0e0 ink=#208040
-- "Surveyor" 48 508 236 20 bg=#e0e0e0 ink=#404040
+- "Surveyor" 48 508 236 20 bg=#e0e0e0 ink=#606060
 working-flywheel "" 30 559 11 11 bg=#e0e0e0 ink=#008020
 - "Flywheel" 48 546 236 20 bg=#e0e0e0 ink=#606060
 stuck-switchyard "" 30 597 11 11 bg=#e0e0e0 ink=#008060
@@ -71,7 +71,7 @@ new-replies "" 571 101 137 24 bg=#e0e0e0 ink=#202020 label="1 unread thread"
 - "Mark all read" 728 103 81 20 bg=#e0e0e0 ink=#202020
 compose "" 313 563 766 138 bg=#e0e0e0 ink=#202020
 compose-text "" 315 609 762 34 bg=#e0e0e0 ink=#808080
-compose-send "" 1021 642 44 44 bg=#c0c0c0 ink=#e0e0e0 label="Send"
+compose-send "" 1021 642 44 44 bg=#a0a0a0 ink=#e0e0e0 label="Send"
 glance-panel "" 61 523 336 137 bg=#e0e0e0 ink=#202020 label="System"
 - "System" 61 523 50 21 bg=#e0e0e0 ink=#202020
 panel-failed "Could not read System" 61 560 336 20 bg=#e0e0e0 ink=#606060
