@@ -270,19 +270,28 @@ fn reconcile(page: &mut recent::Recent, changes: &[(u64, Option<(u64, bool)>)]) 
     }
 }
 
+/// Whether a copy of thread `id` already holds a post later than `post`.
+fn newer(st: &State, origin: &str, id: u64, post: u64) -> bool {
+    st.screens.iter().any(|(_, screen)| {
+        matches!(screen, Screen::Recent(r) if r.origin == origin &&
+            [&r.page, &r.pending].into_iter().flatten().any(|page|
+                page.topics.iter().any(|row| row.thread.id == id && row.thread.last_id.is_some_and(|last| last > post))))
+    })
+}
+
 /// A successful write changes every copy, even when the screen that sent it has been left.
 pub(super) fn written(st: &mut State, origin: &str, id: u64, change: Option<(u64, bool)>) {
     // A scrolled page keeps its old preview, while its pending replacement can already know of
     // a newer post. Do not let a tell of the old preview clear that newer unread state.
-    let newer = change.is_some_and(|(post, _)| st.screens.iter().any(|(_, screen)| {
-        matches!(screen, Screen::Recent(r) if r.origin == origin &&
-            [&r.page, &r.pending].into_iter().flatten().any(|page|
-                page.topics.iter().any(|row| row.thread.id == id && row.thread.last_id.is_some_and(|last| last > post))))
-    }));
+    let newer = change.is_some_and(|(post, _)| newer(st, origin, id, post));
     st.last.recent_write(origin, id, change);
-    if newer {
-        return;
+    if !newer {
+        copies(st, origin, id, change, true);
     }
+}
+
+/// Changes each page and the kept copy by its own row, and with `lists` Unread's rows too.
+fn copies(st: &mut State, origin: &str, id: u64, change: Option<(u64, bool)>, lists: bool) {
     let changes = [(id, change)];
     if let Some(mut page) = st.last.recent(origin) {
         reconcile(&mut page, &changes);
@@ -299,16 +308,18 @@ pub(super) fn written(st: &mut State, origin: &str, id: u64, change: Option<(u64
                 reconcile(page, &changes);
             }
             match change {
-                Some((post, clear_mark)) => seen(r, id, post, clear_mark),
+                Some((post, clear_mark)) if lists => seen(r, id, post, clear_mark),
+                Some(_) => {}
                 None => unseen(r, id),
             }
         }
     }
 }
 
-/// A taken "Mark all read" up to `post`: All's rows it covered are read in every copy. A thread
-/// that needs the owner is not touched, and a marked row stays unless `unmarked` names it.
-pub(super) fn all_read(st: &mut State, origin: &str, post: u64, unmarked: &[u64]) {
+/// A taken "Mark all read" up to `post`: each copy of All's rows it covered is read. A thread
+/// that needs the owner is not touched. The write does not say which unread marks it cleared, so
+/// a marked row stays until the next read.
+pub(super) fn all_read(st: &mut State, origin: &str, post: u64) {
     let kept = st.last.recent(origin);
     let mut pages: Vec<&recent::Recent> = kept.iter().collect();
     let mut needs = Vec::new();
@@ -332,7 +343,10 @@ pub(super) fn all_read(st: &mut State, origin: &str, post: u64, unmarked: &[u64]
         .filter(|id| !needs.contains(id))
         .collect();
     for id in covered {
-        written(st, origin, id, Some((post, unmarked.contains(&id))));
+        let change = Some((post, false));
+        let lists = !newer(st, origin, id, post);
+        st.last.recent_write(origin, id, change);
+        copies(st, origin, id, change, lists);
     }
 }
 
@@ -1542,6 +1556,30 @@ mod tests {
             "{:?}",
             texts(&rt)
         );
+    }
+
+    #[test]
+    fn mark_all_read_reads_the_old_preview_and_leaves_the_later_post_unread() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = open_page(&fake, PHONE, rune::ColorScheme::Light);
+        rt.update(|st, _| {
+            let Some((_, Screen::Recent(r))) = st.screens.last_mut() else {
+                panic!("Recent")
+            };
+            r.page.as_mut().unwrap().topics[1].thread.last_id = Some(50);
+            let mut later = r.page.clone().unwrap();
+            later.topics[1].thread.last_id = Some(90);
+            r.pending = Some(later);
+            // Scrolled, so the held page is not drawn yet.
+            r.offset.set(50.0);
+            all_read(st, KEPT, 50);
+        });
+        rt.frame(1.0 / 60.0);
+        assert!(!has(&rt, "recent-unread-13"), "the covered row drawn");
+        let Screen::Recent(r) = rt.state.top() else {
+            unreachable!()
+        };
+        assert!(r.pending.as_ref().unwrap().topics[1].unread);
     }
 
     #[test]

@@ -164,8 +164,8 @@ fn a_taken_write_draws_alls_covered_rows_as_read_before_recent_reads_again() {
     fake.answer_writes(200, TAKEN);
     let mut page: Value =
         serde_json::from_str(crate::fixtures::recent::serve("/api/recent").unwrap()).unwrap();
-    // 13 and the marked 50, which the Inbox's read lists, are covered; 11 has a later post, and
-    // 12's mark is not one that read saw.
+    // 13 is covered; 11 has a later post. 50 and 12 are marked, and the write does not say
+    // whether it cleared a mark: another client may have marked 50 again since the Inbox's read.
     page["topics"][0]["id"] = 50.into();
     for (row, marked) in [(0, true), (1, false), (2, true), (3, false)] {
         page["topics"][row]["unread"] = true.into();
@@ -184,7 +184,7 @@ fn a_taken_write_draws_alls_covered_rows_as_read_before_recent_reads_again() {
     click(&mut rt, BUTTON);
     until(&mut rt, |st| !st.dismissals.reading_all);
     rt.frame(1.0 / 60.0);
-    assert_eq!(dots(&rt), [false, false, true, true], "{:?}", texts(&rt));
+    assert_eq!(dots(&rt), [true, false, true, true], "{:?}", texts(&rt));
     fake.release_reads();
 }
 
