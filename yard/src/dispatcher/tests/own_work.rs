@@ -610,6 +610,30 @@ fn a_running_job_is_left_alone_and_its_ticket_yields() {
     assert!(rig.shared.lock().yielding.contains(&plain.id));
 }
 
+/// A pass holds `noting` from its last `yields` check until its next job is
+/// reserved: the note waits for it.
+#[test]
+fn a_note_waits_while_a_pass_reserves_its_next_job() {
+    let rig = waiting_rig("own-note-waits");
+    let mut dispatcher = mover(&rig);
+    let plain = placed_beside(&rig, true, Some(Reason::LaneCap));
+    let run = rig.store.start_run(plain.id, "mac").unwrap();
+    rig.store.new_job(run, plain.id, JobKind::Build).unwrap();
+    let (told, hear) = std::sync::mpsc::channel();
+    rig.shared.tell_when_notes_wait(told.clone());
+    let reserving = rig.shared.hold_notes();
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            dispatcher.move_for_own_work().unwrap();
+            told.send("noted").unwrap();
+        });
+        assert_eq!(hear.recv().unwrap(), "waiting");
+        assert!(rig.shared.lock().yielding.is_empty());
+        drop(reserving);
+    });
+    assert!(rig.shared.lock().yielding.contains(&plain.id));
+}
+
 /// Records, as a moved ticket's worktree is removed partway through a tick,
 /// whether `noted` is still told to yield.
 struct MidTick {

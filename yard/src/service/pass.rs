@@ -233,8 +233,7 @@ impl crate::conductor::OtherHosts for Others<'_> {
     }
 
     fn hold_notes(&self) -> Option<std::sync::MutexGuard<'_, ()>> {
-        let noting = self.shared.noting.lock();
-        Some(noting.unwrap_or_else(std::sync::PoisonError::into_inner))
+        Some(self.shared.hold_notes())
     }
 
     fn in_fleet(&self, host: &str) -> bool {
