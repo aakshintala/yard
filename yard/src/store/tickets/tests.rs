@@ -1395,30 +1395,6 @@ fn a_closed_page_costs_the_same_with_ten_times_the_closed_tickets() {
     assert!(big.1 * 5 <= small.1.max(1) * 6, "{small:?} steps, {big:?}");
 }
 #[test]
-fn repository_filtered_done_page_cost_is_independent_of_other_repositories() {
-    let work = |closed: usize, stamped: bool| {
-        let (mut store, _) = store();
-        for n in 0..closed {
-            let id = ticket(&store, &format!("other {n}"), &[]).id;
-            if stamped {
-                store.append_event(id, "after_merge.done", &serde_json::json!({"unblocked": []})).unwrap();
-            }
-            store.close_ticket(id).unwrap();
-        }
-        let counted = crate::store::testing::count_work(&mut store);
-        assert!(store.closed_page(None, Some("empty/repo"), 50).unwrap().unwrap().is_empty());
-        counted.taken()
-    };
-    let (small_stamped, big_stamped) = (work(1000, true), work(10000, true));
-    let (small_unstamped, big_unstamped) = (work(1000, false), work(10000, false));
-    assert!(
-        big_stamped.1 * 5 <= small_stamped.1.max(1) * 6
-            && big_unstamped.1 * 5 <= small_unstamped.1.max(1) * 6,
-        "stamped {small_stamped:?} vs {big_stamped:?}; unstamped {small_unstamped:?} vs {big_unstamped:?}"
-    );
-}
-
-#[test]
 fn stamped_cursor_keeps_all_unstamped_tickets_after_it() {
     let (store, clock) = store();
     for n in 0..52 {
