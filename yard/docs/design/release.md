@@ -149,7 +149,7 @@ It runs once, on the last candidate, when everything else on the 1.0 list is mer
 | 6 | An update from `rc.1`, its undo, and a restore from a backup | Clean Ubuntu and a clean Mac |
 | 7 | Sleep, and a restart with FileVault on (t-1939, setup.md section 7) | A real Mac |
 | 8 | The apps by hand: web in Safari (t-1791) and in Chrome on Android (t-1792), Linux on a real desktop (t-1862), the Mac, the iPhone | Real devices, and Android's emulator |
-| 9 | A rented machine takes a real ticket (t-1894; rented machines remain unplanned) | boat.dev |
+| 9 | A rented machine takes a real ticket (t-1894) | boat.dev |
 | 10 | Each guide of section 6 is followed from its first line by someone who did not write it: a user guide by a person or a chief on a clean machine, an extension guide by a job told to add a made-up adapter from the guide alone | As each guide says |
 
 Steps already done by hand for an earlier build count only if nothing they cover has changed since. The row then names that build.
@@ -170,7 +170,7 @@ None of these is settled here. Each is a question for the owner, and the documen
 | The monthly cost of test logins | The same | What is the most they may cost, and with which daily limit? |
 | A test GitHub account with its App and a small repo | Steps 3 and 4 | Who holds the account? |
 | An Apple-chip Mac to run clean Mac images | Steps 4 to 6, and t-1941 on every release | Which one, and may it be busy for that long? |
-| An ARM Linux machine | Step 4 | Owned; rental is not planned |
+| An ARM Linux machine | Step 4 | Which owned machine is available? Rental is planned, but this test does not depend on it |
 | A boat.dev account and plan | Step 9 | machines.md section 6 gives $20 a month and $0.036 an hour. Is it bought for the test? |
 | A real Mac to sleep and restart; an iPhone | Steps 7 and 8 | The owner's time: about an hour is a guess, UNVERIFIED |
 
@@ -341,7 +341,7 @@ Paths are under `yard/` unless they start with `app/` or `.github/`. `+` marks a
 | 14 | **Not built.** Guide: updates, backups and when something breaks | `docs/guides/updates.md`+, `deploy/UPDATE.md` | 2, 3, 4, 10, t-1916, t-1920 |
 | 15 | **Not built.** Adding a code host: the shared tests, the guide, and "Sending a change"; build on today's GitHub names | `src/ports/github/`, `src/ports/github/live/tests/`, `docs/guides/add-code-host.md`+, `docs/guides/sending-a-change.md`+ | 10 |
 | 16 | **Not built.** Adding an agent tool: required streams per driver, and the guide | `harness/tests/contract.rs`, `harness/tests/streams/`, `docs/guides/add-agent-tool.md`+ | 10, 15 for the shared page, t-1817 to t-1820, one of t-1822 to t-1831 |
-| 17 | **Not built; rented machines remain unplanned.** Adding a machine provider: the shared tests, and the guide | `src/ports/rental/contract_tests.rs`+, `src/ports/rental/`, `docs/guides/add-machine-provider.md`+ | 10, 15 for the shared page, t-1881 to t-1892 |
+| 17 | **Not built.** Adding a machine provider: the shared tests, and the guide | `src/ports/rental/contract_tests.rs`+, `src/ports/rental/`, `docs/guides/add-machine-provider.md`+ | 10, 15 for the shared page, t-1881 to t-1892 |
 
 `+` marks a new file. Row 9 is cut in two when it is filed: the squash merges before `rc.1`, and the round needs both candidates. Rows 3 and 5 are the ones to start early: row 3 waits for nothing and protects the team's own store as well, and after the tag a missing row 5 can't be made up.
 
