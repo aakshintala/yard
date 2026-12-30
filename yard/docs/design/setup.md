@@ -155,7 +155,7 @@ A script stopped in the middle, by Ctrl-C or a power cut, leaves whole steps and
 | | Pinned tools (`[tools]`) and the harness settings that allow them | Not needed: only for a repo that pins tools |
 | | A lane host with `yardd` elsewhere | Not needed: the home is its own first lane host. Another machine joins later (section 2, "Other machines") |
 
-INSTALL.md stays as the guide for doing it by hand and for what the script does not cover. Its section 10 (`check-perms`) is run by the script. Sections 11 to 13 are no part of setup: a separate Mac lane host, the review worker and moving tickets.
+INSTALL.md stays as the guide for doing it by hand and for what the script does not cover. Its section 10 (`check-perms`) is run by the script. Sections 11 and 13 are no part of setup: a separate Mac lane host and moving tickets. Section 12, the review worker, is to become part of it (section 4, step 7); until then it is done by hand.
 
 ### Linux and a Mac
 
@@ -346,9 +346,11 @@ With `"different"`, exit 0 means there are two families: some review entry is of
 
 One App, the person's own, made once. The chief gives the page's address and the exact permissions, one screen at a time. The App's ID is not a secret and may be typed in the chat. The key file goes to `yard-setup key github-app`, never to the chat. If the browser is on another machine, the person pastes the file's text at the hidden prompt.
 
-Yard needs two Apps today, one for agents and one that alone may write the review's result (identities.md section 5). With one App the split must hold in another way: `yardd` alone holds the key, and hands out tokens cut down so that no agent's token can write a commit status. Ticket 3 decides and builds that. Until it lands this step makes two Apps.
+Yard needs two Apps today, one for agents and one that alone may write the review's result (identities.md section 5). One App can do both jobs: `yardd` alone holds the key, and hands out tokens cut down so that no agent's token can write a commit status or a check result. The design, the exact permissions and what is lost are in identities.md section 5, "One App in place of two". It is not built: until row 3 of section 8 lands this step makes two Apps.
 
-GitHub can also make an App from a prepared form in one click. That would replace most of this step. UNVERIFIED, and left for later.
+With one App or two, no agent can pass its own work only while review trust is on (identities.md section 5, "Review trust comes first"). So setup is to turn it on before the first repo: `yard-setup base` sets up the review worker and its accounts and runs `yard review trust-on`, and step 2 also logs the tool in for `yard-review-run`. Not built, and part of row 3. Until it is, INSTALL.md section 12 does it by hand, and the chief does not claim the guarantee before that is done. This step makes one App only once setup does it, and `yardd` refuses one App with a repo while trust is off. A person who wants the stronger split between tokens may keep two Apps after that.
+
+GitHub can also make an App from a prepared form in one click, and its documentation allows one App to be made that way. That would replace most of this step; installing the App and setting the branch rule stay. The person pastes the code GitHub gives at `yard-setup`'s hidden prompt, never in the chat. Not built, and UNVERIFIED on a machine with no web server (identities.md section 5, "GitHub's one-click form").
 
 ### Step 8, the first repo
 
@@ -356,7 +358,7 @@ It calls the same commands that add any later repo: `yard repo look`, `add`, `tr
 
 | | |
 |---|---|
-| Setup hands over | `yardd` answering; the App connected; at least one login for lanes; models and `review_family` settled; the person at a second terminal |
+| Setup hands over | `yardd` answering; the App connected; review trust on (step 7); at least one login for lanes; models and `review_family` settled; the person at a second terminal |
 | The commands do | The App on the repo, its ruleset, clones, checks and their tools, the repo's table, its role with its own account, charter and login |
 | They report back | The repo's `owner/name`; per part, done or not with the reason; what the person must still run. As JSON, so `yard-setup status` can show it |
 
@@ -631,11 +633,11 @@ In the order they are built. Paths are under `yard/` unless they start with `.gi
 |---|---|---|---|
 | 1 | **Not built in full.** The public release producer and ARM artifacts are built; the installer and updates from releases are not. t-1912: release programs, briefs, units, helper, `install.sh` and sums. t-1913: `yard deploy` and the helper take builds from it when `own_repo` is not set | `deploy/release.sh`, `deploy/release.py`, `deploy/test_release.py`, `deploy/yard-update.py`, `deploy/install-update-helper.sh`, their tests, `deploy/UPDATE.md`, `src/service/deploy_pick.rs`, `src/service/deploy/`, `src/config/load.rs`, `docs/design/worker.md` | |
 | 2 | **Built.** `yardd` starts with no GitHub App. Below | `src/config.rs`, `src/config/hosts.rs`, `src/config/load.rs`, `src/service/daemon.rs`, `src/cli/doctor.rs`, `src/cli/check_perms.rs`, `deploy/systemd/yardd.service`, `docs/contracts.md` | |
-| 3 | **Not built.** One GitHub App in place of two, with cut-down tokens. Design first | `docs/design/identities.md` section 5, `docs/design/code-hosts.md`; then the GitHub adapter and `src/config/hosts.rs` | 2 |
+| 3 | **Not built.** One GitHub App in place of two, with cut-down tokens. Designed; its six tickets are in identities.md section 5, "The build" | As listed there: the GitHub adapter, `src/config/hosts.rs`, then `deploy/setup/yard-setup` | 2; 4 for its ticket 4; 6 for its tickets 5 and 6 |
 | 4 | **Not built in full.** `yard-setup base` and its templates are built; the public installer, status and login are not. Accounts, config, services, tokens, spare file | `deploy/setup/install.sh`+, `deploy/setup/yard-setup`, `deploy/setup/yard.toml`, `deploy/setup/worker.toml`, their tests, `deploy/INSTALL.md` | 1, 2. `yard-setup base` does not wait for t-1913's part of row 1; the public script does. For a Mac, t-1804's tickets |
 | 5 | **Not built.** The chief on Claude Code: `yard-chief`, `chief-session`, the sudoers rule, the folder, its starter charter and role table | `deploy/setup/yard-chief`+, `deploy/setup/chief-session`+, `deploy/setup/desk/`+, `deploy/starter/chief.md`+ | 4 |
 | 6 | **Not built.** `yard-setup key`, `config`, `families`, `answer`, `token`, `report`, with the key search as a test | `deploy/setup/yard-setup`, its tests | 4 |
-| 7 | **Not built.** The interview: its text, the checks behind `status`, resume. Calls the add-a-repo commands | `deploy/setup/interview.md`+, `deploy/setup/yard-setup`, `deploy/starter/chief.md`+ | 5, 6; 3 for one App; rows 11 and 12 of repo-policy.md section 5 for step 8; the t-1727 tickets for a role's own account on Linux |
+| 7 | **Not built.** The interview: its text, the checks behind `status`, resume. Calls the add-a-repo commands | `deploy/setup/interview.md`+, `deploy/setup/yard-setup`, `deploy/starter/chief.md`+ | 5, 6; 3 for one App and for review trust, which step 8 waits for; rows 11 and 12 of repo-policy.md section 5 for step 8; the t-1727 tickets for a role's own account on Linux |
 | 8 | **Not built.** The unattended run on clean Ubuntu, the three failures included; then on a clean Mac | `deploy/setup/test/`+, `.github/workflows/` for the parts with no model | 7; t-1804's tickets for the Mac |
 | 9 | **Not built.** Codex hosts the chief | `deploy/setup/chief-session`+, `deploy/setup/yard-setup`, section 3 here | 8 |
 | 10 | **Not built.** Fiber | The same | 8 |
