@@ -131,7 +131,7 @@ remote route retain their existing direct socket/shared-account behaviour.
 
 - `role_call {id, route, call}` is a separate worker namespace. `route` uses
   the immutable relay route shape; the nested call must name that same role
-  job key. Only `role_launch`, `find`, `result`, `tokens`, `session`,
+  job key. Only `role_launch`, `role_inventory`, `find`, `result`, `tokens`, `session`,
   `hub_answers`, `stop_session`, `send`, bounded `fetch`, `events` and `cancel`
   are accepted. Nested wrappers, lane keys, git and unscoped inventory are
   refused. Cancellation kind must match the job key.
@@ -163,10 +163,29 @@ remote route retain their existing direct socket/shared-account behaviour.
   The control RPC deadline does not limit this acknowledgement wait: turns and
   tool calls may run longer. Losing/replacing the worker link or restarting
   interrupts the wait without reporting delivery.
-- Separate reconnect inventory, CLI relay installation/reinstallation, durable
-  message acknowledgements and activation reconciliation remain later slices.
-  This transport alone does not enable remote starts or claim recovery/delivery
-  guarantees across disconnects.
+- Ticket t-3025 adds route-scoped reconnect inventory. `role_inventory {id,
+  key}` is nested in `role_call` and returns one `JobEntry` or null; it cannot
+  enumerate another route or the lane runner. The service recovers each known
+  job from its durable launch mark, including after a lost launch reply. A
+  missing host/runner is an error, never a null inventory or permission to
+  start a replacement. Repeated start finds the existing key before launch.
+  Results, usage and bounded log files are fetched over that same route;
+  disconnected running rows keep their reservations and stop requests remain
+  pending until termination is acknowledged and the result can be read.
+- Completion checks the immutable activation snapshot against the current
+  role/thread placement. An old generation's log and usage stay on its own
+  historical activation, ended as stopped; it cannot settle owner messages,
+  update the conversation, retry the subject or complete a replacement.
+- Startup failure streaks and holds are keyed by execution host in
+  `activation_hosts`, migrated from the former singleton. Only known-zero
+  failed starts advance that host's streak. Queued work on another host is
+  not held, and running work is still reconciled. Existing explicit resume,
+  successful reload and service restart clear the holds; host-selective user
+  controls remain in the later placement-controls ticket.
+- CLI relay installation/reinstallation and durable message acknowledgement
+  reconciliation remain the final slice. Remote scheduling and user-visible
+  placement controls remain disabled; these internal recovery paths do not
+  enable remote starts or claim exactly-once message delivery.
 
 ## Shared values below storage
 
@@ -229,6 +248,8 @@ Check-machine accounting lives in `src/store/check_machines.rs`. `check_machine.
 `yard page fill <file> [--out <path>]` checks the page, then runs each named query once through the caller's `yard query` rights and views. Only configured roles, the owner and admin may fill; lanes are refused. Each query has one second and 500 rows; a query with more rows fails rather than being truncated. Results total at most 512 KiB per page. The result is JSON with `filled_at` in epoch milliseconds and an `errors` map of failed queries. Each affected part has `error` instead of figures; other parts fill and the command exits successfully. Missing columns, no first row for a stat, wrong types and part limits fail the affected part. Empty chart, table and timeline results are valid; NULL is an empty table cell and an error in a chart. No page is stored. `--out` writes the result on the caller's machine.
 
 `yard page check <file>` reads the caller's file and sends its contents to yardd, which validates it without running queries or storing the page. A configured role, the owner or admin may check; lanes and other callers are refused under every authorization mode. Success exits 0 with the plain-text form, including the name of each query feeding a part. Invalid pages are refused with locations and reasons. `--json` returns the text in `text`.
+
+- The activation check (t-1821; harness.md, "When a tool updates"). When the dispatcher starts a queued activation, after it picks the run's model, it reads the version of the tool serving that model: `--version` of the `[harness.<name>]` program, looked up on `[jobs] path`, killed after 10 seconds and then not asked for a minute. A version with no pass leaves the row `queued` with the reason in `activations.held` (`held` in the JSON of `yard activation list` and `show`, and ` held: <why>` on the line). `yardd` runs `[jobs] activation_check` with `<tool> --program <file>` added, one at a time per tool, its stdout and stderr in `<[jobs] state>/tool-check/<tool>.json` and `.log`. It reads the JSON report's `driver`, `version`, `result` and `steps` (`step`, `name`, `required`, `result`, `detail`; eval.md section 12) and keeps them per host and tool in `tool_checks` (migration `202612301002_tool_checks`): `passed` lets roles start; `failed` holds them; any other result, a report of another tool or version, no report, or a run over an hour keeps what that version had. A report's `version` matches when it is the whole `--version` line or its first word. A report of a version that is no longer installed is dropped. A step `failed`, required or not, raises one owner alert per tool and version, resolved when a later check of the tool passes. With the setting unset, the first version seen is kept as `unchecked` and goes on, any other is held, and each raises an owner alert; `[]` turns the hold off.
 
 ## Migrations
 
@@ -308,7 +329,7 @@ After merge runs in sub-steps, each appended after its work: for a close request
 
 ## Reviews
 
-A ticket has a `revision`, 1 when filed and raised by each `yard ticket edit <id> --at <revision> [--title <text>] [--body-file <path>] [--running]`, which changes an open ticket's title or body and appends `ticket.edited` holding the text it replaced. Every configured role and admin may edit any open ticket, whoever filed it; the console owner may edit title and body through the session route, but a lane and a worker may not. `filed_by` decides only who hears first of a missing part. An edit whose `--at` is missing or is not the ticket's revision is refused, naming the current revision, so two edits from one revision cannot both win. While a job of the ticket has not ended an edit is refused, naming the job and `--running`; with `--running` it goes through, the running job keeps the brief it started with, and the next job reads the new text. An edit changes text only: blockers, tiers, holds and marks keep their own commands. Tickets belong to no channel; `yard post --work` and `yard topic place --work` place threads, not tickets. Migration `202612301002_remove_ticket_work` removes the old assignment without removing tickets or channel data. `yard ticket show` prints `revision:` and its JSON and `GET /api/tickets/{id}` carry `revision`.
+A ticket has a `revision`, 1 when filed and raised by each `yard ticket edit <id> --at <revision> [--title <text>] [--body-file <path>] [--running]`, which changes an open ticket's title or body and appends `ticket.edited` holding the text it replaced. Every configured role and admin may edit any open ticket, whoever filed it; the console owner may edit title and body through the session route, but a lane and a worker may not. `filed_by` decides only who hears first of a missing part. An edit whose `--at` is missing or is not the ticket's revision is refused, naming the current revision, so two edits from one revision cannot both win. While a job of the ticket has not ended an edit is refused, naming the job and `--running`; with `--running` it goes through, the running job keeps the brief it started with, and the next job reads the new text. An edit changes text only: blockers, tiers, holds and marks keep their own commands. Tickets belong to no channel; `yard post --work` and `yard topic place --work` place threads, not tickets. Migration `202612301101_remove_ticket_work` removes the old assignment without removing tickets or channel data. `yard ticket show` prints `revision:` and its JSON and `GET /api/tickets/{id}` carry `revision`.
 
 A ticket's body opens with two parts, before `## Done when`: `## Problem`, what goes wrong today, and `## After this`, what is different after it merges (`docs/design/descriptions.md`, sections 2 and 3). Nothing parks, refuses or holds a ticket on their absence. The question pass checks every ticket for them (`briefs/questions.md`) and gives a `DESCRIPTION:` line; when it names a missing part, the conductor writes one `note` post from `yardd` naming the ticket and the part, to the ticket's `filed_by` when that is a configured role, else to the role `[tickets] unknown_filer` names (a required key that must name a configured role, or config load fails), and goes on. A ticket filed by `yardd` gets none. `GET /api/rounds?days=<n>` (default 7, at most 90) returns `description_notes[]`, each `{filer, notes}`, the notes of the window per filer as the ticket stores it, most first; a filer that is not a configured role is counted under its own name though its note went to `unknown_filer`.
 
