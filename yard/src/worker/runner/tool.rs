@@ -28,15 +28,16 @@ pub(crate) fn probe(harness: &str, program: &str, path: &str) -> ToolReport {
         return ToolReport {
             found: false,
             signed_in: None,
+            login_unread: false,
             version: None,
         };
     };
-    let signed_in = harness::Driver::named(harness)
-        .and_then(harness::Driver::login_status_args)
-        .and_then(|args| succeeds(&file, args, path));
+    let asks = harness::Driver::named(harness).and_then(harness::Driver::login_status_args);
+    let signed_in = asks.and_then(|args| succeeds(&file, args, path));
     ToolReport {
         found: true,
         signed_in,
+        login_unread: asks.is_some() && signed_in.is_none(),
         version: version(harness, &file, path),
     }
 }

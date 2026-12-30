@@ -69,7 +69,14 @@ refused until the remaining role-machine tickets and chosen harness support land
   for a placed one it returns the route's host, account and policy digest with
   the runner's `ToolReport` (installed, login, and `version`: the first line of
   `--version`, absent when it cannot be read). A failure to ask is an error, never
-  a fallback to yardd's own tools. Activation start holds on it (t-2836).
+  a fallback to yardd's own tools. Activation start holds on it (t-2836), and on
+  `login_unread`: the tool has a login status command that could not start or did
+  not finish. A tool with no such command reports neither.
+- A placed role session's `yard slot take`, `waited` and `free` are accepted
+  only under its route-bound token, for its own route key, on its route's host
+  (role-machines.md section 8). Its job environment holds `YARD_SLOT_JOB`, which
+  `yard slot run` reads when `YARD_JOB` is unset. Its `free` is a live command,
+  not the retired helper's cleanup grant (t-2836).
 - A separate root provisioner installs immutable bundles under the protected
   policy root, in `<digest>/settings.json` and `<digest>/system.md`. Digest is
   lowercase SHA-256 of each file's u64 big-endian byte length then bytes, settings

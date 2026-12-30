@@ -99,6 +99,9 @@ struct Mark {
     remote: Option<RemoteRole>,
 }
 
+/// The variable naming a placed role session to its own `yard slot run`.
+pub(crate) const SLOT_JOB: &str = "YARD_SLOT_JOB";
+
 /// A trusted saved route and the administrator-installed policy for its launch.
 /// Placement remains disabled; lifecycle callers supply only persisted routes.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -344,6 +347,12 @@ impl RoleJobRunner<'_> {
                 mark.policy = policy_files(&spec.worktree, key, &mut order)?;
             }
             order.worktree = PathBuf::new();
+            // A placed session's own `yard slot run` names it by this. Not
+            // `YARD_JOB`: the session ends no job.
+            if self.remote.is_some() {
+                order.env.retain(|(name, _)| name != SLOT_JOB);
+                order.env.push((SLOT_JOB.to_string(), key.to_string()));
+            }
         }
         // The job reaches `yardd` by the socket this config names, whether or
         // not the role's runner was started with one.

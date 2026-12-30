@@ -70,15 +70,18 @@ limits. For a role placed on another host, activation start asks that
 placement's account runner over its route for the tool, before launch. The
 answer comes from the role's own account; yardd's `PATH`, login and passes are
 not consulted. The run is held with the reason when the runner cannot be asked,
-the tool is missing or not logged in, its version cannot be read, or no pass is
+the tool is missing or not logged in, its login check cannot start or does not
+finish, its version cannot be read, or no pass is
 kept for that host, account, policy digest, tool and version.
 `activation_check = []` drops the version and pass requirement only.
 `max_parallel` and `max_tokens_per_day` count the role on every host, and a
-plain helper on a placed host takes that host's build slot. Fake-runner,
-fake-link and slot tests cover these. Not built: running the activation check
+plain helper on a placed host takes that host's build slot. A placed role's own
+session takes, waits for and frees its host's build slots over its relay route,
+naming itself to `yard slot run` by `YARD_SLOT_JOB`; a tool whose commands do
+not inherit the job's environment (Fiber) cannot yet. Fake-runner,
+fake-link, relay and slot tests cover these. Not built: running the activation check
 on a target (until something records a pass there, a placed role is held unless
-the check is `[]`), and a role session's own build slot on its machine (role
-tokens are refused `yard slot run`). The activation service still supplies no
+the check is `[]`). The activation service still supplies no
 remote routes, so remote placement remains disabled.
 
 ## 1. Placement

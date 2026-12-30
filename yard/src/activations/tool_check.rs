@@ -172,6 +172,11 @@ fn target_holds(
     if report.signed_in == Some(false) {
         return Ok(Some(format!("{tool} is not logged in {place}")));
     }
+    if report.login_unread {
+        return Ok(Some(format!(
+            "whether {tool} is logged in cannot be checked {place}"
+        )));
+    }
     if off {
         return Ok(None);
     }

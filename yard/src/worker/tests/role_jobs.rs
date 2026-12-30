@@ -85,6 +85,13 @@ fn remote_calls_keep_the_saved_route_and_launch_only_once() {
                         order.policy.is_none(),
                         "service-side policy paths must not cross machines"
                     );
+                    assert!(
+                        order
+                            .env
+                            .contains(&("YARD_SLOT_JOB".to_string(), SESSION.to_string())),
+                        "the session's own `slot run` names it"
+                    );
+                    assert!(order.env.iter().all(|(name, _)| name != "YARD_JOB"));
                     assert_eq!(role, "surveyor");
                     assert_eq!(policy_digest, "a".repeat(64));
                     launched = true;

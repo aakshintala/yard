@@ -129,6 +129,10 @@ pub(crate) struct CargoReport {
 pub struct ToolReport {
     pub found: bool,
     pub signed_in: Option<bool>,
+    /// The tool has a way to ask, and the asking did not finish: unlike a
+    /// tool with none, nothing says it is signed in.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub login_unread: bool,
     /// The first line `--version` prints; `None` when it could not be read.
     #[serde(default)]
     pub version: Option<String>,

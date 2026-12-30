@@ -340,6 +340,7 @@ fn a_role_placed_elsewhere_needs_its_account_logged_in_and_a_pass_kept_for_it() 
         report: ToolReport {
             found: true,
             signed_in,
+            login_unread: false,
             version: Some("1.0".to_string()),
         },
     };
@@ -363,6 +364,18 @@ fn a_role_placed_elsewhere_needs_its_account_logged_in_and_a_pass_kept_for_it() 
         .store
         .tool_passed(&format!("second/yard-role/{digest}"), "claude", "1.0")
         .unwrap();
+    // A login status command that did not finish holds, pass or not.
+    let mut unread = target(None);
+    unread.report.login_unread = true;
+    tool.h.jobs.place_on(unread);
+    assert_eq!(tool.h.tick(), Vec::<i64>::new());
+    assert_eq!(
+        tool.held(id).unwrap(),
+        "whether claude is logged in cannot be checked for account yard-role on second"
+    );
+
+    // A tool with no way to ask reports the same `None`, and starts.
+    tool.h.jobs.place_on(target(None));
     Tool::starts(tool.h.tick(), &[id]);
     assert_eq!(tool.runs(), 0);
 }

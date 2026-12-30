@@ -204,6 +204,10 @@ fn the_runner_says_whether_a_tool_is_there_and_signed_in() {
         std::fs::write(&file, format!("#!/bin/sh\n{script}\n")).unwrap();
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
+    // Found and executable, but it cannot start.
+    let broken = bin.join("broken");
+    std::fs::write(&broken, "#!/no-such-interpreter\n").unwrap();
+    std::fs::set_permissions(&broken, std::fs::Permissions::from_mode(0o755)).unwrap();
     let mut config = worker_config(&dir, "127.0.0.1:1", RIGHT);
     config.path = format!("{}:{}", bin.display(), config.path);
     let _runner = runner_for(&config);
@@ -234,6 +238,12 @@ fn the_runner_says_whether_a_tool_is_there_and_signed_in() {
     assert_eq!(
         ask("claude", "no-such-claude"),
         serde_json::json!({"found": false, "signed_in": null, "version": null})
+    );
+    assert_eq!(
+        ask("claude", "broken"),
+        serde_json::json!({
+            "found": true, "signed_in": null, "login_unread": true, "version": null
+        })
     );
     stop_runner(&config.runner);
 }
