@@ -98,6 +98,7 @@ fn a_ticket_host_can_edit_and_send_channel_and_direct_drafts_without_touching_th
             ),
             channel::Place::Role("coordinator".into()),
         ] {
+            let direct = matches!(place, channel::Place::Role(_));
             let fake = Arc::new(Fake::console());
             fake.answer_writes(200, r#"{"ok":true,"text":"Sent","post":99}"#);
             let mut rt = runtime(&fake, size);
@@ -119,6 +120,19 @@ fn a_ticket_host_can_edit_and_send_channel_and_direct_drafts_without_touching_th
             );
             assert!(read(&mut rt, |st| matches!(st.top(), Screen::Ticket(_))));
             assert!(has(&rt, "host-header") && has(&rt, "channel-list"));
+            // Check the row's contents, not just the virtual list's outer container.
+            // Direct's receipt also proves its visible-row callback reaches hosted state.
+            let message = if direct { "message-91" } else { "entry-80" };
+            assert!(
+                has(&rt, message),
+                "hosted row {message} is missing at {size:?}"
+            );
+            if direct {
+                until(&mut rt, |_| {
+                    !writes(&fake, "/api/topics/90/seen").is_empty()
+                });
+                assert_eq!(writes(&fake, "/api/topics/90/seen")[0]["post"], 91);
+            }
             type_in(&mut rt, "compose-text", "Hosted message");
             tap(&mut rt, "compose-model");
             tap(&mut rt, "model-opus");
