@@ -25,7 +25,7 @@ working-coordinator "" 30 483 11 11 bg=#e0e0e0 ink=#008020
 - "Coordinator" 48 470 221 20 bg=#e0e0e0 ink=#202020
 - "1" 279 474 5 12 bg=#e0e0e0 ink=#202020
 idle-surveyor "" 30 521 11 11 bg=#e0e0e0 ink=#208040
-- "Surveyor" 48 508 236 20 bg=#e0e0e0 ink=#606060
+- "Surveyor" 48 508 236 20 bg=#e0e0e0 ink=#404040
 working-flywheel "" 30 559 11 11 bg=#e0e0e0 ink=#008020
 - "Flywheel" 48 546 236 20 bg=#e0e0e0 ink=#606060
 stuck-switchyard "" 30 597 11 11 bg=#e0e0e0 ink=#008060
