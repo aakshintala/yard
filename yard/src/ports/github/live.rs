@@ -143,15 +143,6 @@ pub use crate::values::tokens::TokenCache as SharedTokenCache;
 /// token holdings and the shared cache primitive are defined below storage.
 pub type TokenCache = SharedTokenCache<Shared>;
 
-impl App {
-    fn name(self) -> &'static str {
-        match self {
-            App::Agents => "agents",
-            App::Reviewer => "reviewer",
-        }
-    }
-}
-
 /// An App's installation on a repo: its id, and the login the App's own
 /// comments carry (`<slug>[bot]`).
 #[derive(Clone)]
