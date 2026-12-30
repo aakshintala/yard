@@ -68,7 +68,7 @@ fn worst(h: &Host) -> Option<Trouble<'_>> {
         .into_iter()
         .filter_map(|disk| {
             Some(Trouble {
-                host: &h.name,
+                host: h.shown(),
                 disk,
                 level: level(h, disk)?,
             })
@@ -84,7 +84,7 @@ fn machine_state(hosts: &[Host]) -> Part {
     let mut away: Vec<&str> = hosts
         .iter()
         .filter(|h| !h.connected)
-        .map(|h| h.name.as_str())
+        .map(|h| h.shown())
         .collect();
     away.sort_unstable();
     let on = || hosts.iter().filter(|h| h.connected);
@@ -107,7 +107,7 @@ fn machine_state(hosts: &[Host]) -> Part {
     }
     let mut unread: Vec<&str> = on()
         .filter(|h| level(h, true).is_none() || level(h, false).is_none())
-        .map(|h| h.name.as_str())
+        .map(|h| h.shown())
         .collect();
     unread.sort_unstable();
     match unread.first() {

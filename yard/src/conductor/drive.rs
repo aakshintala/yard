@@ -66,14 +66,13 @@ fn build_baseline(events: &[EventRow]) -> Option<CommitSha> {
 /// Read a head recorded within the current build's scope.
 fn build_start_head(events: &[EventRow], name: &str) -> Option<CommitSha> {
     for row in events.iter().rev() {
+        let ends_build_scope = name == "build.baseline"
+            && (matches!(row.name.as_str(), "ticket.edited" | "ticket.body_changed")
+                || (row.name == "parked" && row.payload["reason"] == "nothing_built"));
         if matches!(
             row.name.as_str(),
-            "build.done"
-                | "ticket.placed"
-                | "ticket.edited"
-                | "ticket.body_changed"
-                | "ticket.reopened"
-        ) || (row.name == "parked" && row.payload["reason"] == "nothing_built")
+            "build.done" | "ticket.placed" | "ticket.reopened"
+        ) || ends_build_scope
         {
             return None;
         }
@@ -303,7 +302,11 @@ pub enum ConductorError {
         path: String,
         source: std::io::Error,
     },
-    #[error("ticket {ticket} is placed on {placed}, not {host}: a lapsed claim does not move it")]
+    #[error(
+        "ticket {ticket} is placed on {}, not {}: a lapsed claim does not move it",
+        crate::config::shown_host(.placed),
+        crate::config::shown_host(.host)
+    )]
     PlacedElsewhere {
         ticket: TicketId,
         placed: String,

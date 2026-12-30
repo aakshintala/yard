@@ -184,6 +184,7 @@ fn toggle_whole(id: u64) -> impl Fn(&mut State, &mut Tx) + 'static {
             // Holding the entry across the close lets a list left at its foot follow it again.
             tx.keep_on_screen(format!("entry-{id}"));
             tx.focus_when_shown(format!("more-{id}"), true);
+            tx.scroll_into_view(format!("more-{id}"));
             return;
         }
         c.whole.insert(id, None);
@@ -1380,6 +1381,34 @@ mod tests {
             let max = rt.scroll_max_f64("channel-list").unwrap().1;
             assert!((max - at).abs() <= 1.0, "{size:?}: left {at} of {max}");
         }
+    }
+
+    #[test]
+    fn closing_a_long_channel_entry_returns_show_more_to_view() {
+        let fake = Arc::new(Fake::console());
+        fake.serve(EVAL, page_of(30, 527));
+        let mut thread: Value = serde_json::from_str(crate::fixtures::thread::THREADS[0].1).unwrap();
+        thread["id"] = 527.into();
+        thread["posts"][0]["text"] = "A paragraph.\n\n".repeat(250).into();
+        fake.serve("/api/topics/527", thread.to_string());
+        let mut rt = opened(&fake, PHONE, "channel-eval");
+        for _ in 0..30 {
+            if element(&rt, "more-527").is_some_and(|e| e.visible[3] > 0.0) { break; }
+            rt.wheel(PHONE.0 - 100.0, 400.0, 100.0);
+            for _ in 0..10 { rt.frame(1.0 / 60.0); }
+        }
+        rt.click("more-527");
+        until(&mut rt, |st| st.screens.iter().any(|(_, s)| matches!(s, Screen::Channel(c) if c.whole.get(&527).is_some_and(Option::is_some))));
+        rt.update(|_, tx| tx.scroll_into_view("more-527"));
+        for _ in 0..60 { rt.frame(1.0 / 60.0); }
+        let [x, y, w, h] = element(&rt, "more-527").unwrap().visible;
+        rt.pointer_move(x + w / 2.0, y + h / 2.0);
+        rt.pointer_down(x + w / 2.0, y + h / 2.0);
+        rt.pointer_up(x + w / 2.0, y + h / 2.0);
+        for _ in 0..60 { rt.frame(1.0 / 60.0); }
+        let button = element(&rt, "more-527").unwrap();
+        let list = element(&rt, "channel-list").unwrap();
+        assert!(button.rect[1] >= list.rect[1] - 1.0 && button.rect[1] + button.rect[3] <= list.rect[1] + list.rect[3] + 1.0, "Show more must be fully visible: {:?}", button.rect);
     }
 
     #[test]

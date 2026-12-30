@@ -53,6 +53,22 @@ upward references and 1,464 `crate::` references in store. This slice's
 worktree has 344 and 1,463 respectively. Lower redaction and token holdings
 import only values and external libraries, tests included;
 configured assembly and token fetching remain above them.
+The pipeline/round slice (t-2997) lowers the schema, built-in order, labels,
+round values and pure pipeline/form loader and validation into `values`.
+The old `ticket_state::pipeline`, `ticket_state::rounds` and
+`conductor::pipeline_load` paths retain the same definitions. History walking
+stays in `ticket_state`; repo selection, model-family checks and the
+store-backed open-ticket scan stay in `conductor::pipeline_load`. Their tests
+stay upstairs; schema, loader and round expectations move with the rules.
+The compact-window minimum is shared with config, not copied. Release still
+resolves the ticket's current configured pipeline in
+`Store::current_max_round`, so raising its maximum releases an old park just
+as before; no validation error or acknowledgement rule changes.
+The t-2997 inventory repeated on fetched main `40dc2b0fa` finds 353 named
+upward references and 1,484 `crate::` references in store; this worktree has
+347 and 1,468. The moved rules and tests import only values and external
+libraries, including relative imports. Packaging `yard-values` waits for the
+remaining history-interpretation slices and their reverse-import audit.
 No crate split has yet been built or measured. [compile-memory.md](compile-memory.md)
 retains the supplied Linux baseline and explicitly marks the unbuilt comparison. This design
 supersedes only the single-store preparation step of that study, not the

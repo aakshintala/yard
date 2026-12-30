@@ -110,6 +110,20 @@ fn fill_parts(parts: &mut [Value], results: &Results) -> Result<(), String> {
                         })()?;
                         item["value"] = result;
                     }
+                    if item["trend"].is_object() {
+                        let source = &item["trend"];
+                        let rows = rows(results, field(source, "query")?)?;
+                        let column = col(rows, field(source, "column")?)?;
+                        if rows.rows.len() > 64 {
+                            return Err("trend exceeds 64 points".into());
+                        }
+                        let values = rows
+                            .rows
+                            .iter()
+                            .map(|row| number(&row[column]))
+                            .collect::<Result<Vec<_>, _>>()?;
+                        item["trend"] = json!(values);
+                    }
                     Ok(item)
                 })
                 .collect::<Result<Vec<_>, String>>();

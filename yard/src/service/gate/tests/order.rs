@@ -48,6 +48,43 @@ fn waiting_builds_share_queue_refresh_reads() {
     );
 }
 
+/// A build the host fits but that waits behind another reads once, as it
+/// begins to ask, and nothing more on its wakes: with many waiters, reading then was most of a slot question's CPU
+/// (t-2988).
+#[test]
+fn waiters_held_behind_another_do_not_read_again_on_each_wake() {
+    let slots = Arc::new(BuildSlots::new(1));
+    slots.reserve("holder", None);
+    // An absent check keeps the freed slot, so later builds stay held.
+    assert_eq!(ask(&slots, "check", &of(2, check())), Err(HeldBack::Full));
+    slots.free_key("holder");
+    slots.set_refresh(Duration::from_secs(60));
+    let reads = AtomicUsize::new(0);
+    std::thread::scope(|scope| {
+        for n in 0..8 {
+            let (slots, reads) = (&slots, &reads);
+            scope.spawn(move || {
+                let held = slots.take_refreshing_marked(
+                    &format!("waiter-{n}"),
+                    Duration::from_millis(600),
+                    &run(),
+                    &|_| {},
+                    &mut || false,
+                    &mut |_| {
+                        reads.fetch_add(1, Ordering::SeqCst);
+                        false
+                    },
+                    &mut |_| None,
+                );
+                assert!(matches!(held, Err(HeldBack::Queued { .. })), "{held:?}");
+            });
+        }
+    });
+    // Once each, of at most the eight waiters and the absent check.
+    let reads = reads.load(Ordering::SeqCst);
+    assert!(reads <= 8 * 9, "{reads} reads");
+}
+
 /// A stalled reader must not stop everyone else's refreshes.
 #[test]
 fn another_waiter_refreshes_when_a_reader_stalls() {

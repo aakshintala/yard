@@ -7,6 +7,7 @@ pub(super) fn insert_github_status(status: &mut Value, mut github: Value) {
     status["github"] = github["apps"].take();
     status["github_callers"] = github["callers"].take();
     status["github_tickets"] = github["tickets"].take();
+    status["github_unrecorded"] = github["unrecorded"].take();
 }
 
 pub(super) fn github_status(store: &Store) -> Result<(Value, String), StoreError> {
@@ -48,8 +49,15 @@ pub(super) fn github_status(store: &Store) -> Result<(Value, String), StoreError
             );
         }
     }
+    let gaps = store.github_gaps()?;
+    for gap in &gaps {
+        text += &format!(
+            "\n  {}: {} unrecorded in the window that resets {}",
+            gap.app, gap.unrecorded, gap.reset
+        );
+    }
     Ok((
-        json!({"apps": apps, "callers": callers, "tickets": tickets}),
+        json!({"unrecorded": gaps, "apps": apps, "callers": callers, "tickets": tickets}),
         text,
     ))
 }
