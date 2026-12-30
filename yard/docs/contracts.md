@@ -36,6 +36,40 @@ land. No fallback host or additional account access is granted.
   are internal, never public labels. Existing local shared-account roles remain
   supported. Remote mapping, relay, moves and lifecycle routing are later work.
 
+## Provisioned target role runners
+
+Ticket t-2833 adds an opt-in `[role.target]` boundary; absent keeps the existing
+local runner and shared-account paths unchanged. Remote placement is still
+refused until the remaining role-machine tickets and chosen harness support land.
+
+- `deploy/provision-role.py` runs only as machine administrator. It creates a
+  fresh `yard-role-<name>` account and private 0700 home/job/temp/session/clone/
+  worktree directories, never adopts an existing account, copies a login or
+  installs a tool. Linux uses a distinct systemd unit; macOS installs a system
+  LaunchDaemon with a hidden account and private group, not staff/admin.
+- The root-owned mapping records role, uid/gid, home, socket and service peer uid.
+  The runner checks its own uid/home/groups and protected config, and accepts
+  only the configured service uid. Account checks try actual reads of protected
+  owner homes, store, keys, worker tokens and other-role homes with the role's
+  uid and a clean environment. Missing evidence, readable locations, sudo or
+  shared directories fail the administrator's check. This is an OS boundary;
+  unrelated world-readable files are not made secret.
+- Target startup discards the inherited environment and sets only its mapped
+  HOME/PATH before normal runtime setup. No owner home, Keychain, browser,
+  connector or SSH-agent environment is copied. An unavailable desktop or
+  Keychain login is not permission to run in the owner's account.
+- `role_launch` carries `id`, `key`, stable `role`, `policy_digest`, `order` and
+  optional activation `token`. Only activation/plain-helper keys under `t-0`
+  are accepted. Ordinary `launch`, lane/git/cache and unscoped calls are refused
+  by a target runner. This adds no worker role routing or remote CLI relay.
+- A separate root provisioner installs immutable bundles under the protected
+  policy root, in `<digest>/settings.json` and `<digest>/system.md`. Digest is
+  lowercase SHA-256 of each file's u64 big-endian byte length then bytes, settings
+  first. The runner requires root-owned, non-group/world-writable, non-symlink
+  files and ancestors and checks the bytes against the ordered digest at launch.
+  It replaces caller-supplied inline policy/paths with those protected files.
+  Policy updates add a bundle; they never overwrite one a job may still read.
+
 ## Shared values below storage
 
 `src/values/` owns shared identities, clocks (including the fake), passive
