@@ -1088,6 +1088,9 @@ ci_labels = ["bug"]
 # The owner's login, the yard Apps' (`<slug>[bot]`) and the roles'. Any
 # other author makes a ticket `outside`.
 team_logins = ["<owner login>", "<agents App slug>[bot]", "<reviewer App slug>[bot]"]
+# If CI reports sightings through GitHub Actions, include its author. Without
+# sighting_logins, manually setting a sighting hold is refused.
+sighting_logins = ["github-actions[bot]"]
 
 [repos."<owner>/<name>".import]
 kind = { "bug" = "bug", "enhancement" = "task", "test-only" = "task" }

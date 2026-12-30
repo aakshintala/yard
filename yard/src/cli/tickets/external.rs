@@ -6,6 +6,7 @@
 
 use super::{HoldArgs, named_holds, running, show};
 use crate::cli::{CliError, Output};
+use crate::config::Config;
 use crate::ports::github::{ExternalState, GitHub};
 use crate::store::{NewExternalHold, Store, StoreError};
 use crate::types::IssueNumber;
@@ -62,6 +63,7 @@ pub(super) fn parse(url: &str) -> Result<External, CliError> {
 /// GitHub is read with the token of the ticket's own repo.
 pub(crate) fn hold_external(
     store: &Store,
+    config: &Config,
     github: &dyn GitHub,
     args: &HoldArgs,
 ) -> Result<Output, CliError> {
@@ -70,6 +72,7 @@ pub(crate) fn hold_external(
     Store::check_why(id, args.why.as_deref())?;
     let holds = named_holds(
         store,
+        config,
         id,
         args.until.as_deref(),
         args.sighting,
