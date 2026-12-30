@@ -77,12 +77,16 @@ runner/git/GitHub records, port errors, reference names, role and permission
 vocabulary, job-key parsing, limits and shared protocol constants. It also
 owns event and step payloads (`event`, `step`), passive evidence notes,
 merge-review reset reasons (`merge_measure::Full`), and shared ticket records
-(`ticket`, including `EventRow` and `ReviewKind`). These
+(`ticket`, including `EventRow` and `ReviewKind`), plus pipeline schema/defaults,
+pure pipeline/form loading and validation, and round values/rules. These
 modules depend only on each other and external libraries, including in tests;
 they do not import storage, config, adapters or orchestration. Existing paths
 under `types`, `ports`, `config`, `worker`, `dispatcher` and the other former
 owners re-export the same definitions, not copies. Stored and wire shapes,
-error text, reference names and clock behaviour do not change.
+error text, reference names and clock behaviour do not change. Configured
+pipeline selection, model-family validation and store-backed checks stay
+upstairs, as does the history walk. Release-time maximum-round checks still
+read the ticket's current configured pipeline, not a captured old limit.
 
 Runner request assembly and port traits remain upstairs. Configured park hints
 stay in `ticket_state::step`, and merge measurement stays in
