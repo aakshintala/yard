@@ -159,6 +159,15 @@ impl Store {
         })
     }
 
+    pub(crate) fn role_default_host(&self, role: &str) -> Result<String, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT COALESCE((SELECT host FROM role_defaults WHERE role = ?1),
+                            (SELECT host FROM activation_host))",
+            [role],
+            |row| row.get(0),
+        )?)
+    }
+
     /// Called in the transaction which queues the activation.
     pub(super) fn place_activation(
         &self,
@@ -166,12 +175,7 @@ impl Store {
         role: &str,
         subject: Subject,
     ) -> Result<(), StoreError> {
-        let host: String = self.conn.query_row(
-            "SELECT COALESCE((SELECT host FROM role_defaults WHERE role = ?1),
-                            (SELECT host FROM activation_host))",
-            [role],
-            |row| row.get(0),
-        )?;
+        let host = self.role_default_host(role)?;
         let placement = if let Some(subject) = self.placement_subject(subject)? {
             self.conn.execute(
                 "INSERT OR IGNORE INTO role_placements (role, subject, host, generation)

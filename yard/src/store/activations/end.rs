@@ -834,6 +834,10 @@ impl Store {
         writes: Option<&[String]>,
     ) -> Result<(), StoreError> {
         let id = row.id;
+        let host = self.activation_placement(id)?.host;
+        if self.activations_held_on(&host)? {
+            return Ok(());
+        }
         let reason = text(&reason)?;
         let doing = self.subject_words(subject, row.ticket)?;
         let work = self.alert_work_of(subject, row.ticket)?;
@@ -899,7 +903,7 @@ impl Store {
             subject: Some(row.role.clone()),
             away: None,
         };
-        let post = self.raise_alert(raise)?;
+        let post = self.raise_alert_on(raise, &host)?;
         // A list too long for the detail goes on in the alert's topic, and
         // in each copy's (D-527-1).
         if let Some(post) = post {
