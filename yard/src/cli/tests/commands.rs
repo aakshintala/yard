@@ -1276,8 +1276,8 @@ fn activation_show_prints_a_sweep_batchs_member_count_and_cost() {
     }
     world.clock.advance(std::time::Duration::from_secs(20 * 60));
     world.store.fire_due().unwrap();
-    // The boundary after the one they began waiting in.
-    world.clock.advance(std::time::Duration::from_secs(15 * 60));
+    // Past the hour plain reminders wait by themselves.
+    world.clock.advance(std::time::Duration::from_secs(75 * 60));
     world.store.sweep_roles().unwrap();
     let row = world.store.activation(1).unwrap();
     let batch = row.subject().unwrap().id.unwrap();
