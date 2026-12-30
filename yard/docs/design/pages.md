@@ -119,25 +119,29 @@ New figures for an open page keep search text, filters, sort, open folds and scr
 
 The test viewer's Mac measurement runner is `app/measure-viewer-mac.sh <report-file>`, run from a logged-in screen. It builds release with `page-viewer` (through a slot only when `YARD_JOB` is set), opens both bundled samples separately, then zero and ten pages, and records device, OS, frame logs and RSS after 15 seconds for each process. It writes only the report and build output, uses no sign-in or ordinary app preferences, and stops only its own windows.
 
-With `YARD_PAGE_MEASURE=1`, first draw starts immediately before loading the source and ends at Rune's first `on_frame_drawn` callback. It includes file reading, checking, constructing the view, layout and rendering/submission, but excludes process launch and GPU prewarm. For ten pages the viewer scrolls top to bottom, half a viewport per drawn callback, requesting frames at 60 Hz. It logs the slowest interval between successive drawn callbacks only when the bottom is reached. These intervals include timer/vsync scheduling and draw/submission, not verified on-screen scanout. The pinned toolkit is Rune, which offers this callback; no gpui API is used. The after-presented signal did not fire in the earlier simulator run, so the submission-side signal is used rather than waiting for it.
+With `YARD_PAGE_MEASURE=1`, first draw starts immediately before loading the source and ends at Rune's first `on_frame_drawn` callback. It includes file reading, checking, constructing the view, layout and rendering/submission, but excludes process launch and GPU prewarm. For ten pages the viewer scrolls top to bottom, 40 points per drawn frame, requesting frames at 60 Hz. It logs every interval between successive drawn callbacks with its ending offset. The first interval is reported apart and left out of the slowest, median, count and budget comparison. An offset that matches neither the last requested target nor the previous offset, within 0.5 points, marks the run disturbed by other scrolling; a disturbed run is repeated and is not scored as a hit or a miss. These intervals include timer/vsync scheduling and draw/submission, not verified on-screen scanout. The pinned toolkit is Rune, which offers this callback; no gpui API is used. The after-presented signal did not fire in the earlier simulator run, so the submission-side signal is used rather than waiting for it.
 
 The runner reads the structured `yard-page-measure` lines and reports hits or misses against 100 ms, 16.667 ms (a 60 Hz frame budget) and 30 MB (decimal) of process RSS growth. A frame-budget hit is not proof of zero physical dropped frames. Missing, invalid or duplicate timing lines are unmeasured, never replaced by process launch time. RSS without completed draw/scroll callbacks does not establish the memory target.
 
 ### Apple runtime figures for the inspection slice
 
-The figures below used the old `written.json` and `spending.json` samples, not the current bundled pages.
+The Mac figures below come from a clean run with the current bundled samples. The iPhone figures further down used the old `written.json` and `spending.json` samples, not the current bundled pages.
 
-The chief ran `app/measure-viewer-mac.sh` once at `2feec625e` on Mac15,6, macOS 26.6.2, in release mode (P-21392, accepted by D-2943-6). It finished cleanly:
+A Mac run on 2026-12-30 at `97ba5d6e9`, release build, not disturbed by other scrolling, with no lane build running and the current bundled samples (`app/measure-viewer-mac.sh`):
 
 | Mac figure | Result | Target |
 |---|---:|---|
-| First draw, `written.json` | 77.320 ms | 100 ms: hit |
-| First draw, `spending.json` | 53.004 ms | 100 ms: hit |
-| RSS with no pages | 85,504 KiB | Baseline |
-| RSS with ten pages | 99,408 KiB | 13,904 KiB added; 30 MB: hit |
-| Slowest callback interval scrolling ten pages | 55.387 ms over 11 intervals | 16.667 ms: provisional miss |
+| First draw, `report.json` | 80.9 ms | 100 ms: hit |
+| First draw, `spending.json` | 65.3 ms | 100 ms: hit |
+| Ten pages added to RSS | 23,184 KiB | 30 MB: hit |
+| Slowest counted scroll interval, ten pages | 17.607 ms, ending at offset 80 | 16.667 ms: miss |
+| Counted intervals over 16.667 ms | 1 of 231 | Miss rule below |
+| Median counted interval | 8.319 ms | Not a target |
+| First interval, not counted | 36.832 ms | Not a target |
 
-Beside that scroll miss: the test moves half a window per frame; the slowest interval is not identified and may be the first after opening; and someone was scrolling the viewer by hand during the run, which may have changed it. It is not a hit. These are submission-side times, not on-screen times. The meter and renderer were not tuned, and no further Mac run was requested for this slice; a follow-up owns the scroll measurement. A missed target does not block this test-only viewer.
+The old run's memory figure (13,904 KiB) used other samples and scroll steps, so the two do not compare.
+
+These are submission-side times, not on-screen times. The meter and renderer were not tuned for this result.
 
 The current `2feec625e` release also built, installed and launched on the iPhone 17 Pro simulator, iOS 26.5. Separate runs opened each sample, no pages, and ten pages, with `SIMCTL_CHILD_YARD_PAGE_MEASURE=1` and no manual scrolling. After 15 seconds per run, console capture contained the launch PID but no `frame_drawn` measurement lines:
 
@@ -182,6 +186,8 @@ The earlier results below were taken on a Linux server with no graphics chip, wi
 The 12 pages came from Grok 4.7 at high effort. Our roles use other models, so step 1 repeats a few with those.
 
 Before the first release, on the owner's Mac and iPhone: first draw under 100 ms, no dropped frames while scrolling a thread with ten pages, under 30 MB for those ten, and the size added to the download is measured. If the iPhone misses these, pages ship on the Mac first and the owner is told.
+
+A scroll miss is measured twice more on the same build. A late frame (a counted interval over 16.667 ms) at the same offset in two of the three runs, or more than one late frame in any run, gets a ticket to find the cause. Any other miss is recorded as a miss and is not tuned for. The test viewer's miss blocks nothing; the release targets are measured again on a real thread with ten pages.
 
 ## Order of work
 
