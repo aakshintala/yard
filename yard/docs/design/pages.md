@@ -29,7 +29,7 @@ A decision stays a question with a card, answered as today. A question can carry
 | Part | Drawn with |
 |---|---|
 | Heading, text, note, Markdown, code, fold | Rune, as is |
-| Bar chart, line chart | Rune, as is |
+| Bar chart, line chart | Rune for single bars and lines; stacked bars use the app's themed drawing |
 | Table, with search, filters, sort, groups and totals | Rune's table. A group's name spans its row; the test cut it to "Hai..." |
 | Diff | Rune, as is |
 | Big numbers | New, small |
@@ -150,4 +150,6 @@ Storing pages changes the store, so a second role agrees to that step before it 
 
 The format uses the part properties in the tested page guide, except that cards are not page parts. A page has version `v: 1`, a title, an optional note, optional named queries, and parts. Each query is one SELECT. SQL line and block comments do not introduce quotes or statement separators; a trailing comment after the SELECT's semicolon is allowed. Stats values may be strings, numbers or query-and-column references. Bar charts, line charts, tables and timelines may instead name a query and its result columns in `from`; figures and `from` cannot appear together. Formats are money (US dollars), number, percent (0–100), duration (milliseconds), and time (epoch milliseconds). No formulas are supported. Unknown keys are refused.
 
-Limits: 512 KiB per file, 256 parts, eight levels of parts, ten queries, 2,000 table rows, 16 table columns, 64 chart points, eight chart series, eight stats, 40 timeline items, 12 graph nodes, 18 graph edges, and 16 KiB per string. Numbers must be finite; graph edge endpoints must name nodes, and positions are forbidden. A query reference must name a declared query. Validation does not run queries. `yard page check <file>` sends the file to yardd for this validation and returns its plain-text form, naming each query that feeds a part rather than evaluating it. Invalid input is refused with locations and reasons. Configured roles, the owner and admin may check; a lane may not. These limits supersede the earlier prototype guide's limits.
+Bar charts accept either single `bars`, or stacked `labels` and `series`, or a `from` source: single bars use `query`, `name`, and `value`, while stacked bars use `query`, `label`, and `series` with named columns as for line charts. The forms cannot be mixed. Stacked values must be nonnegative; each series has one value per label. Stacked bars show a legend and an accessible description of their figures. The existing single-bar form is unchanged.
+
+Limits: 512 KiB per file, 256 parts, eight levels of parts, ten queries, 2,000 table rows, 16 table columns, 64 chart points or bars, eight chart series, eight stats, 40 timeline items, 12 graph nodes, 18 graph edges, and 16 KiB per string. Numbers must be finite; graph edge endpoints must name nodes, and positions are forbidden. A query reference must name a declared query. Validation does not run queries. `yard page check <file>` sends the file to yardd for this validation and returns its plain-text form, naming each query that feeds a part rather than evaluating it. Invalid input is refused with locations and reasons. Configured roles, the owner and admin may check; a lane may not. These limits supersede the earlier prototype guide's limits.

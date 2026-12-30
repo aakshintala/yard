@@ -75,6 +75,13 @@ pub struct BarFrom {
     pub value: String,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum BarSource {
+    Single(BarFrom),
+    Stacked(LineFrom),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LineFrom {
     pub query: String,
@@ -178,7 +185,9 @@ pub enum Part {
         label: Option<String>,
         horizontal: Option<bool>,
         bars: Option<Vec<Bar>>,
-        from: Option<BarFrom>,
+        labels: Option<Vec<String>>,
+        series: Option<Vec<Series>>,
+        from: Option<BarSource>,
         format: Option<Format>,
     },
     LineChart {
@@ -468,13 +477,50 @@ fn validate_parts(
                     }
                 }
             }
-            Part::BarChart { bars, from, .. } => {
-                source(bars.is_some(), from.is_some(), &p, out);
+            Part::BarChart {
+                bars,
+                labels,
+                series,
+                from,
+                ..
+            } => {
+                let stacked = labels.is_some() || series.is_some();
+                source(bars.is_some() || stacked, from.is_some(), &p, out);
+                if bars.is_some() && stacked {
+                    out.push(refusal(&p, "provide bars or labels and series, not both"));
+                }
                 if let Some(bars) = bars {
                     size(bars.len(), 1, 64, &format!("{p}.bars"), out);
                 }
+                if stacked && (labels.is_none() || series.is_none()) {
+                    out.push(refusal(&p, "labels and series are required together"));
+                }
+                if let Some(labels) = labels {
+                    size(labels.len(), 0, 64, &format!("{p}.labels"), out);
+                }
+                if let Some(series) = series {
+                    size(series.len(), 1, 8, &format!("{p}.series"), out);
+                    for (j, s) in series.iter().enumerate() {
+                        let at = format!("{p}.series[{j}].values");
+                        size(s.values.len(), 0, 64, &at, out);
+                        if labels.as_ref().is_some_and(|l| l.len() != s.values.len()) {
+                            out.push(refusal(&at, "values must match labels"));
+                        }
+                        if s.values.iter().any(|v| *v < 0.0) {
+                            out.push(refusal(&at, "stacked values must be nonnegative"));
+                        }
+                    }
+                }
                 if let Some(f) = from {
-                    query(&f.query, &format!("{p}.from.query"), queries, out);
+                    match f {
+                        BarSource::Single(f) => {
+                            query(&f.query, &format!("{p}.from.query"), queries, out)
+                        }
+                        BarSource::Stacked(f) => {
+                            query(&f.query, &format!("{p}.from.query"), queries, out);
+                            size(f.series.len(), 1, 8, &format!("{p}.from.series"), out);
+                        }
+                    }
                 }
             }
             Part::LineChart {
@@ -745,6 +791,50 @@ mod tests {
         assert!(!one_select("SELECT 1 -- '\n; SELECT 2 -- '"));
         assert!(one_select("SELECT 1; /* '; SELECT 2 */ -- done"));
         assert!(!one_select("SELECT 1 /* ' */; SELECT 2"));
+    }
+    #[test]
+    fn stacked_bars_check_forms_and_limits() {
+        let page = |part: serde_json::Value| {
+            serde_json::json!({"v":1,"title":"x","queries":{"q":"SELECT 1"},"parts":[part]})
+                .to_string()
+        };
+        let good = serde_json::json!({"type":"bar_chart","id":"b","labels":["Mon","Tue"],"series":[{"name":"A","values":[1,2]}]});
+        let parsed = parse(page(good.clone()).as_bytes()).unwrap();
+        assert!(plain_text(&parsed).unwrap().contains("A: 1 | 2"));
+        let query = serde_json::json!({"type":"bar_chart","id":"b","from":{"query":"q","label":"day","series":[{"name":"A","column":"a"}]}});
+        assert!(
+            plain_text(&parse(page(query.clone()).as_bytes()).unwrap())
+                .unwrap()
+                .contains("Filled by query: q")
+        );
+        let mut cases = Vec::new();
+        let mut x = good.clone();
+        x["bars"] = serde_json::json!([{ "name":"a", "value":1 }]);
+        cases.push(x);
+        let mut x = good.clone();
+        x["from"] = query["from"].clone();
+        cases.push(x);
+        let mut x = good.clone();
+        x.as_object_mut().unwrap().remove("labels");
+        cases.push(x);
+        let mut x = good.clone();
+        x["series"][0]["values"] = serde_json::json!([1]);
+        cases.push(x);
+        let mut x = good.clone();
+        x["series"][0]["values"] = serde_json::json!([1, -1]);
+        cases.push(x);
+        let mut x = good.clone();
+        x["labels"] = serde_json::json!(vec!["d"; 65]);
+        cases.push(x);
+        let mut x = good.clone();
+        x["series"] = serde_json::json!(vec![serde_json::json!({"name":"a","values":[1,2]}); 9]);
+        cases.push(x);
+        let mut x = query.clone();
+        x["from"]["series"] = serde_json::json!([]);
+        cases.push(x);
+        for bad in cases {
+            assert!(parse(page(bad.clone()).as_bytes()).is_err(), "{bad}");
+        }
     }
     #[test]
     fn limits_and_unknown_properties() {
