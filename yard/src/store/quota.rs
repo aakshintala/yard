@@ -444,9 +444,10 @@ impl Store {
              ORDER BY seq",
         )?;
         let rows: Vec<(i64, i64)> = statement
-            .query_map(params![crate::dispatcher::UNPARKED, since.0], |row| {
-                Ok((row.get(0)?, row.get(1)?))
-            })?
+            .query_map(
+                params![crate::values::constants::UNPARKED, since.0],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?
             .collect::<Result<_, _>>()?;
         let mut last: std::collections::BTreeMap<i64, i64> = std::collections::BTreeMap::new();
         for (ticket, seq) in &rows {
@@ -692,7 +693,11 @@ mod tests {
         );
         // No unpark carries a model before M5: no move (D-184-1).
         store
-            .append_event(id, crate::dispatcher::UNPARKED, &json!({"by": "flywheel"}))
+            .append_event(
+                id,
+                crate::values::constants::UNPARKED,
+                &json!({"by": "flywheel"}),
+            )
             .unwrap();
         assert_eq!(store.model_moves(since).unwrap(), ModelMoves::default());
     }

@@ -169,7 +169,7 @@ impl Store {
         let unparked = json!({ "by": by });
         let rows = vec![
             self.append_event(parent, CAPTURE_FILED, &filed)?,
-            self.append_event(parent, crate::dispatcher::UNPARKED, &unparked)?,
+            self.append_event(parent, crate::values::constants::UNPARKED, &unparked)?,
         ];
         tx.commit()?;
         Ok((capture, rows))

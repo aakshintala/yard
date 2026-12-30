@@ -349,7 +349,8 @@ impl Store {
         let start = run_start(&events, last, &park.reason);
         let before = events.iter().rev().find(|event| {
             event.seq < start.seq
-                && (is_stop(event) || crate::dispatcher::RELEASES.contains(&event.name.as_str()))
+                && (is_stop(event)
+                    || crate::values::constants::RELEASES.contains(&event.name.as_str()))
         });
         let from = match before {
             Some(event) if is_stop(event) => Some(start),

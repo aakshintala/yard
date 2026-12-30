@@ -79,7 +79,8 @@ remain one implementation with their schema and round semantics; former
 the already-lowered Limits, labels, kind and pipeline values, and placement
 reads only folded facts and passive PR values. Event decoding already lives
 in `values::event::Event::from_row`; strict StoreError conversion and lenient
-logging/drop counts remain in `conductor::event_read`, unchanged. Pure fold,
+logging/drop counts now live in `store::event_read` (t-3045), with the conductor
+path re-exporting the same readers. Pure fold,
 member, supersession and walk tests move with their rules; the placement tests
 stay at their existing paths, including the store-backed verify scenario.
 The t-2998 inventory repeated on fetched main `581f8f886` finds 373 named
@@ -160,6 +161,33 @@ inputs. Store now names nothing in `config` or `settings`, tests included.
 The repeated scans find 341/1,532 named-upward/all-crate references on fetched
 main `5ee96dc04` and 283/1,483 on this worktree.
 
+The admission/history slice of piece 4 (t-3045) puts reviewer, build-slot and
+job-slot classification on the shared runner values, with the conductor and
+service function paths re-exporting the same definitions. `values::admission`
+owns lane standing and wait classification; `store::admission` reads its facts
+in the original order, with the same short circuits, and supplies the shared
+rule. Dispatcher admission and factory reports use this one store reader;
+launching, capacities and scheduling remain in dispatcher. Placement, forgotten
+hosts, saved-work boundaries, rerooting, resume age and stop/release history
+readers live in `values::admission_history`, with old dispatcher paths retained.
+Store uses the lower event vocabulary directly in the affected readers.
+`store::event_read` owns strict StoreError conversion and the one lenient
+logging/drop counter, including the unchanged reader tests; the former conductor
+path re-exports it. Decision/DecisionKind, Amendment and the pure decision-to-
+amendment conversion live in `values::decision`; SQL recording, ratification,
+release and send scheduling stay in their existing owners. Decision field
+visibility is public across the crate boundary; serde shapes are unchanged.
+No transaction or branch-head lookup moves: workflow release still observes
+before its transaction and rechecks the held head inside it. Remaining render,
+file-space, transcript and open-count edges belong to the later piece-4 slices;
+cross-layer tests stay for piece 5. No tests or check selections are weakened.
+The inventory on fetched main `12a6071c4` finds 287 named upward references
+(`git grep` with the inventory pattern); the final worktree scan finds 238.
+The all-`crate::` scans find 1,504 on that main and 1,519 in this worktree:
+the moved store readers and their imports add local/lower references while
+removing 49 named upward lines. New values modules import only values and
+external libraries; their relative imports were inspected too.
+
 No store crate split has yet been built or measured. [compile-memory.md](compile-memory.md)
 retains the supplied Linux baseline and explicitly marks the unbuilt comparison. This design
 supersedes only the single-store preparation step of that study, not the
@@ -218,8 +246,8 @@ piece's actual head. Relative `super` imports inside store stay internal;
 | `pipeline::{Command, NodeType, Pipeline}`, `pipeline_load::{FormSpec, Loaded, PipelineSetting, load, tests::DEFAULT}` | `mod.rs`, `parks.rs`, `handoffs.rs`, `decisions.rs` tests and `status_notes/tests.rs`: move pure schema/loading/default validation to values; move config-to-pipeline selection upstairs. Store receives validated forms and pipeline choices, not Config. Preserve validation errors and the configured max-round lookup at release time. Test fixture DEFAULT belongs with the loader, not a yard dev-dependency. |
 | `rounds::{PAST_MAX_ROUND, STOP_AT}` | `decisions.rs`, `stop_notice.rs`: lower the round protocol constants with the pure rounds values/logic, not the orchestration that stops a job. |
 | `test_identity`, `names_no_test`, `is_stale_quarantine`, `is_main_fix_target` | `failure_groups.rs`, `filings.rs`, `flakes.rs`: lower canonical test identity and matching as one pure module. Keep literal expected identities and no-test filtering tests. Rustdoc links in failure_groups follow it. |
-| `is_reviewer` | `parks/moves.rs`: put the classification on the shared JobKind value. |
-| `decision_amendment` | `sends.rs`: lower the pure decision-to-amendment conversion with its input/output values; keep send scheduling upstairs. |
+| `is_reviewer` | `parks.rs`'s saved-work reader: shared runner classification, also exposed on JobKind (t-3045); conductor re-exports the same function. |
+| `decision_amendment` | `sends.rs`: shared `values::decision` conversion and decision/amendment records (t-3045); send scheduling stays upstairs. |
 | `log_failures` | `status_notes/failures.rs`: separate the pure failure summary from drive; store retains report queries, formatting consumes immutable facts. |
 | `WorkflowEdits`, `WorkflowChange`, `WorkflowRisk` | `workflow_edits.rs`, `workflow_question.rs`: lower the workflow assessment DTOs. Keep the permission question and held-push write atomic in store. |
 | `workflow_edits`, `refused_for_workflows` | `workflow_question.rs` tests, `status_notes/pack_tests.rs`: move pure classification/formatting with workflow values if self-contained; tests involving the live conductor stay in yard with the same assertions. |
@@ -239,8 +267,8 @@ Prove this leaf has no reverse imports before packaging it.
 | Names under `dispatcher` | Consumers and cut |
 |---|---|
 | `UNPARKED`, `PLACED`, `PLACEMENT_MOVED`, `RELEASES`, `SPEND_STOPPED`, `STOPS` | `asked.rs`, `flakes.rs`, `experiment.rs`, `owner_said.rs`, `parks.rs`, `parks/moves.rs`, `quota.rs`, `lessons.rs`, `model_pins.rs`, `decisions.rs`, `tickets/holds.rs`, `factory.rs`, `status_notes/prep.rs`, `rounds.rs`, `status_notes/failures.rs`, `events.rs`, `workflow_edits.rs`, `overrides.rs` and park tests: lower the event vocabulary and exact release/stop sets into values. SQL parameters keep the same strings. |
-| `placed`, `stopped`, `saved_given_up` | `parks/moves.rs`, `factory.rs`: lower these history readers beside the common event fold. Preserve ordering and release boundaries, rather than implementing new scans in each caller. |
-| `takes_lane` | `factory.rs`: separate the pure admission classification from store reads in `dispatcher/admits.rs`; store supplies rows to that function, and dispatcher shares it. Do not move dispatcher scheduling into store. |
+| `placed`, `stopped`, `saved_given_up` (also `forgotten`, `unrooted_move`, `waited_since`, `HOST_LOST`) | `parks/moves.rs`, `factory.rs`: shared ordered readers in `values::admission_history` (t-3045), preserving ordering, release and saved-work boundaries. Dispatcher retains compatibility exports. |
+| `takes_lane` | `factory.rs`: `store::admission` supplies persisted facts to the shared pure `values::admission` classification (t-3045). Dispatcher re-exports the reader; scheduling stays upstairs. Query order and short circuits are unchanged. |
 | `park_here`, `park_stopped` | tests in `split.rs`, `park_until/`, `tokens.rs`, `commitments/tests/repeating.rs`, `merge_holds.rs`: keep orchestration scenarios in yard; use store's actual transactional park API for genuinely store-local fixtures. Never replace an asserted orchestration path with a fabricated event. |
 | `counts::store_opened` | `mod.rs::connect`: place the test instrumentation with store's open counter and make yard's history/open-count tests consume explicit test support. Do not add a production callback to dispatcher for a counter. |
 
@@ -288,7 +316,7 @@ same source tree and must be assigned before claiming independence.
 |---|---|
 | `brief::{cut, plain, when, repo_entry, heading, met_line}`, `cli::word` | `improve.rs`, `status_notes.rs`, `status_notes/{prep,done}.rs`, commitment tests: lower shared pure text/time formatting; retain exact output/budget tests. Serialization of a lesson kind is a value operation, not a CLI call. |
 | `service::console::{intro, section, doing_of, step_of}`, `ticket_body::opening_fault` | `split.rs`, `status_notes/failures.rs`: lower shared markdown parsing and pure position labels. Do not move console request handling. |
-| `service::gate::takes_a_slot` | `factory.rs`: shared JobKind classification below both, not service access from SQL. |
+| `service::gate::takes_a_slot` (also `takes_a_job`) | `factory.rs`: shared runner classification below both, with compatible service function exports (t-3045), not service access from SQL. |
 | `service::actor::{hash, own_uid}` | `posts/rows.rs`, `workflow_edits.rs`, `testing.rs`, park tests: lower token hashing and process identity primitives, retaining authorization checks in store and using the same token hash algorithm. No new cryptographic design. |
 | `worker::{key_kind, key_ticket}`, `worker::protocol::VERSION` | `session_log.rs`, `session_read.rs`, `review_trust.rs`, `waits.rs` and tests: lower job-key parsing and protocol version values with unchanged formats; worker re-exports them. |
 | `session_age::{TranscriptSize, transcript_bytes}` and `TranscriptSize::of_run` | `sessions.rs`, `lane_sessions.rs`, `activations/end.rs`: lower transcript data/accounting; keep filesystem observation explicitly separate from the passive record. |
