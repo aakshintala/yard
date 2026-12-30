@@ -182,8 +182,15 @@ they do not import storage, config, adapters or orchestration. Existing paths
 under `types`, `ports`, `config`, `worker`, `dispatcher` and the other former
 owners re-export the same definitions, not copies. Stored and wire shapes,
 error text, reference names and clock behaviour do not change. Configured
-pipeline selection, model-family validation and store-backed checks stay
-upstairs; the pure history walk lives in `values/src/values/pipeline_history.rs`
+pipeline selection from Config, model-family validation and store-backed checks stay
+upstairs; PipelineSetting and pure ticket-kind selection live with the lower
+loader. Alerts, Questions, Standup and Sweep are lower routing inputs too,
+with their existing defaults and fallback rules; config retains parsing and
+role validation and re-exports the same types. Storage takes FormInputs and
+per-repo environment hints without Config conversion. Compatibility Store
+builders that accept Config live in `config::store_inputs`; routing refusals,
+role-default synchronization and backfills remain in store.
+The pure history walk lives in `values/src/values/pipeline_history.rs`
 with facts, placement and group membership. Release-time maximum-round checks still
 read the ticket's current configured pipeline, not a captured old limit.
 Canonical failure identity/matching and pure workflow assessment live in the

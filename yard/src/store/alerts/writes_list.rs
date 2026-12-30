@@ -496,7 +496,7 @@ mod tests {
                 .collect(),
             ..crate::store::testing::team()
         };
-        routing.alerts.activation_failed = crate::config::RoleList::of(takers);
+        routing.alerts.activation_failed = crate::values::authority::RoleList::of(takers);
         routing.activating.insert(
             "surveyor".to_string(),
             Activating {
