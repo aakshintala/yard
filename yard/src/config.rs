@@ -385,7 +385,9 @@ pub(crate) mod testing {
         // A single-host config: the example is the box's, with a worker.
         let example = include_str!("../yard.example.toml")
             .replace("worker_token = \"keys/lane-host.token\"\n", "")
-            .replace("worker_listen = \"100.64.0.1:7879\"\n", "");
+            .replace("worker_listen = \"100.64.0.1:7879\"\n", "")
+            // No test reads a real tool's version unless it asks to.
+            .replacen("\n[jobs]\n", "\n[jobs]\nactivation_check = []\n", 1);
         assert!(example.contains(SWEEP), "yard.example.toml has no {SWEEP}");
         let example = example.replacen(SWEEP, "", 1);
         example.replacen(

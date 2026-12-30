@@ -465,6 +465,17 @@ impl JobRunner for RoleJobRunner<'_> {
 
     fn find(&self, key: &str) -> Result<Option<JobHandle>, PortError> {
         check_key(key)?;
+        if self.remote.is_some() {
+            let found: Option<crate::worker::protocol::JobEntry> =
+                self.typed(Message::RoleInventory {
+                    id: 0,
+                    key: key.to_string(),
+                })?;
+            if found.as_ref().is_some_and(|entry| entry.key != key) {
+                return Err(failed("role inventory returned another job key".into()));
+            }
+            return Ok(found.map(|entry| JobHandle(entry.key)));
+        }
         let found: Option<String> = self.typed(Message::Find {
             id: 0,
             key: key.to_string(),

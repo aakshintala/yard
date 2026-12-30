@@ -2,11 +2,12 @@
 
 use super::{Message, RelayRoute};
 
-/// Refuse calls outside one saved role job. Inventory remains a later recovery
-/// operation; an unscoped lane inventory must never include role jobs.
+/// Refuse calls outside one saved role job. Recovery inventories each saved
+/// route separately; the lane inventory never includes these remote jobs.
 pub(crate) fn key(call: &Message) -> Option<&str> {
     match call {
-        Message::RoleLaunch { key, .. }
+        Message::RoleInventory { key, .. }
+        | Message::RoleLaunch { key, .. }
         | Message::Launch { key, .. }
         | Message::Find { key, .. }
         | Message::Result { key, .. }
@@ -39,7 +40,8 @@ pub(crate) fn role_call(route: &RelayRoute, call: &Message) -> Result<(), String
     }
     let key = match call {
         Message::RoleLaunch { key, role, .. } if role == &route.role => key,
-        Message::Find { key, .. }
+        Message::RoleInventory { key, .. }
+        | Message::Find { key, .. }
         | Message::Result { key, .. }
         | Message::Tokens { key, .. }
         | Message::Session { key, .. }

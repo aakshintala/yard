@@ -54,6 +54,27 @@ fn saved_route_survives_runner_restart_and_refuses_redirected_or_unscoped_calls(
         key: saved.key.clone(),
     };
     let runner = Serving::start(&config);
+    let inventory = || Message::RoleInventory {
+        id: 0,
+        key: saved.key.clone(),
+    };
+    assert!(
+        matches!(call(&config, saved.clone(), inventory()), Message::Reply { id: 42, ok } if ok.is_null())
+    );
+    // A completed job fixture is inventoried only through its bound role
+    // route, not as a lane completion or a caller-supplied different key.
+    let job = config.state.join(&saved.key);
+    fs::create_dir_all(&job).unwrap();
+    fs::write(job.join("lock"), "stopped\n").unwrap();
+    fs::write(job.join("exit"), "0\n").unwrap();
+    let Message::Reply { ok, .. } = call(&config, saved.clone(), inventory()) else {
+        panic!("expected role inventory")
+    };
+    let entry: Option<crate::worker::protocol::JobEntry> = serde_json::from_value(ok).unwrap();
+    let entry = entry.unwrap();
+    assert_eq!(entry.key, saved.key);
+    assert_eq!(entry.state, crate::worker::protocol::JobDirState::Ended);
+    fs::remove_dir_all(job).unwrap();
     for _ in 0..2 {
         assert!(
             matches!(call(&config, saved.clone(), find()), Message::Reply { id: 42, ok } if ok.is_null())

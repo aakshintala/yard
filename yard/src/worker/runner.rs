@@ -386,6 +386,7 @@ impl Runner {
                 order,
                 token,
             } => (id, self.launch(peer, &key, &order, token, arrived)),
+            Message::RoleInventory { id, key } => (id, self.role_inventory(&key)),
             Message::Find { id, key } => (id, self.find(&key)),
             Message::ToolsOf { id, key } => (id, self.tools_of(&key)),
             Message::Result { id, key } => (id, self.result(&key)),

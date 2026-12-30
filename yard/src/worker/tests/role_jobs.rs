@@ -14,6 +14,8 @@ use crate::ports::job_runner::live::{Harnesses, LiveConfig};
 use crate::ports::job_runner::role::{RoleAccount, RoleRouter};
 use crate::ports::job_runner::{ActivationJob, JobHandle, JobRunner, JobSpec, JobState};
 
+mod recovery;
+
 #[test]
 fn remote_calls_keep_the_saved_route_and_launch_only_once() {
     use crate::ports::job_runner::remote::{Connection, Workers};
@@ -60,7 +62,10 @@ fn remote_calls_keep_the_saved_route_and_launch_only_once() {
             };
             assert_eq!(*route, expected);
             let ok = match *call {
-                Message::Find { .. } => serde_json::json!(launched.then_some(SESSION)),
+                Message::RoleInventory { .. } => match launched {
+                    true => serde_json::json!({"key": SESSION, "state": "running"}),
+                    false => serde_json::Value::Null,
+                },
                 Message::RoleLaunch {
                     role,
                     policy_digest,
@@ -188,7 +193,7 @@ fn remote_resume_stays_on_the_original_route() {
                 panic!("not a role call")
             };
             match *call {
-                Message::Find { .. } => responses.receive(Message::Reply {
+                Message::RoleInventory { .. } => responses.receive(Message::Reply {
                     id,
                     ok: serde_json::Value::Null,
                 }),

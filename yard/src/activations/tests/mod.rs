@@ -45,6 +45,7 @@ mod status;
 mod stop_sweeps;
 mod sweeps;
 mod ticket_wait;
+mod tool_check;
 mod triggers;
 mod unstarted;
 mod wake_models;

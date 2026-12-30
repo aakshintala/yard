@@ -238,8 +238,12 @@ pub(crate) fn activation_line(row: &crate::store::Activation) -> String {
         Some(wait) => format!(" waiting on {}: {}", wait.ticket, wait.why),
         None => String::new(),
     };
+    let held = match &row.held {
+        Some(why) => format!(" held: {why}"),
+        None => String::new(),
+    };
     format!(
-        "A-{} {} {} {}{tokens}{delegated} queued {}{declared}{wait}",
+        "A-{} {} {} {}{tokens}{delegated} queued {}{declared}{wait}{held}",
         row.id,
         row.role,
         row.subject,

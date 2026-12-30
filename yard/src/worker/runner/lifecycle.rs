@@ -5,6 +5,26 @@ use super::*;
 use crate::worker::protocol::RelayRoute;
 
 impl Runner {
+    /// A reconnect inventories only the immutable route it was given. A
+    /// missing runner is an RPC error, never an empty inventory. Results,
+    /// usage and bounded logs are then read through that same route.
+    pub(super) fn role_inventory(&self, key: &str) -> Result<Answer, PortError> {
+        check_key(key)?;
+        // Only a routed call may use this namespace, even on a legacy runner.
+        if !self.config.state.join("role-routes").join(key).exists() {
+            return Err(failed("role inventory requires its saved route".into()));
+        }
+        let found = self.live(key).find(key)?;
+        let entry = found.map(|_| JobEntry {
+            key: key.to_string(),
+            state: dir_state(&self.config.state.join(key)),
+            tools: None,
+        });
+        serde_json::to_value(entry)
+            .map(Answer::Value)
+            .map_err(|e| failed(e.to_string()))
+    }
+
     pub(super) fn bind_role_call(
         &self,
         route: &RelayRoute,

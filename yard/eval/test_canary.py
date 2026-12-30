@@ -318,6 +318,19 @@ class Role(unittest.TestCase):
     def results(self, report):
         return [step["result"] for step in report["steps"]]
 
+    def test_the_program_given_is_the_one_checked(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            s = Scratch(tmp, {"claude": "good"})
+            asked = os.path.join(tmp, "asked")
+            with open(s.runner, "w") as f:
+                f.write("#!%s -I\nimport sys\nopen(%r, 'w').write(sys.stdin.read())\nprint(%r)\n"
+                        % (sys.executable, asked, json.dumps(seen_everything())))
+            with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                canary.main(["role", "claude", "--program", "/x/claude",
+                             "--runner", s.runner, "--config", s.config])
+            with open(asked) as f:
+                self.assertEqual(json.load(f)["program"], "/x/claude")
+
     def test_a_tool_that_does_everything_passes_and_the_report_names_it(self):
         code, report = self.check(seen_everything())
         self.assertEqual((code, report["result"]), (0, "passed"))
