@@ -269,7 +269,8 @@ impl Dispatcher {
         let Some(settings) = self.config.repos.get(repo) else {
             return (!pending).then_some(true);
         };
-        let named = main_counted(&settings.main_checks, &settings.required_checks);
+        let required = settings.all_required_checks();
+        let named = main_counted(&settings.main_checks, &required);
         if named.is_empty() {
             return (!pending).then_some(true);
         }
@@ -298,7 +299,8 @@ impl Dispatcher {
         let Some(settings) = self.config.repos.get(repo) else {
             return;
         };
-        let named = main_counted(&settings.main_checks, &settings.required_checks);
+        let required = settings.all_required_checks();
+        let named = main_counted(&settings.main_checks, &required);
         if named.is_empty() {
             return;
         }
@@ -375,7 +377,8 @@ impl Dispatcher {
                 Ok(mut failed) => {
                     // Only the checks that make main red.
                     if let Some(settings) = self.config.repos.get(repo) {
-                        let named = main_counted(&settings.main_checks, &settings.required_checks);
+                        let required = settings.all_required_checks();
+                        let named = main_counted(&settings.main_checks, &required);
                         if !named.is_empty() {
                             failed.retain(|check| named.contains(&check.name));
                         }

@@ -1,6 +1,6 @@
 # Each repo's rules, and the owner's yes to a merge
 
-Status: design, 2026-12-25 (t-1994, D-1994-1). The new per-repo policy and approval rules are not built; `check` and `required_checks` already exist. OPEN marks an undecided point. UNVERIFIED marks a claim nobody has checked.
+Status: partly built, 2026-12-30 (t-3117). Added checks load and are enforced; review and approval changes and `no_ci` are not built. OPEN marks an undecided point. UNVERIFIED marks a claim nobody has checked.
 
 Planned again since 2026-12-30: this repository policy design is for anyone to use, on Ubuntu first. What is built stays true.
 
@@ -16,7 +16,7 @@ The chief asks three things about each repo. Each can be changed later.
 | Is there a review, and by a different model? | `review` | `"different"`: by another model family than the author's. `"prefer_different"`: another family when there is one, else a fresh session of the same. `"off"`: none. Unset: `[models] review_family`, which has the same first two values (models.md) |
 | Who merges? | `merge_approval` | `"owner"`: yard waits for the owner's yes on each merge. `"none"`: yard merges by itself. Unset: `"none"` |
 
-Any other value fails config load, naming the values allowed.
+Any other value fails config load, naming the values allowed. Until built, load refuses any `review`, `merge_approval = "owner"`, and `on = false`, naming the repo and key and saying this version of yard cannot carry it out yet. `merge_approval = "none"` and `on = true` load.
 
 The unset values are what every repo does today, so yard's own repo stays automatic with no change to its config. A new repo never relies on them: the add writes `review` and `merge_approval` out, with a review and the owner's approval on unless the person chose otherwise (repo-add.md section 3).
 
@@ -60,7 +60,7 @@ A reload by hand that changes a key of section 1 is allowed, since root on the m
 | Adding to `added_checks` | The repo's role | Nobody else, with a ratified decision, by t-1746's rules |
 | Removing from `added_checks` | The repo's role | Nobody else, with a ratified decision; or the owner, asked as for any other key |
 
-The checks that must pass are `required_checks` and `added_checks` together, everywhere repos.md section 4 says `required_checks`. They are two keys so that a role can never take off a name the owner put there, and nobody has to work out later whose a name was. An entry of `added_checks` is `{ name = "<check>", decision = "D-<ticket>-<n>" }`.
+The checks that must pass are `required_checks` and `added_checks` together, everywhere repos.md section 4 says `required_checks`. They are two keys so that a role can never take off a name the owner put there, and nobody has to work out later whose a name was. An entry of `added_checks` is `{ name = "<check>", decision = "D-<ticket>-<n>" }`. The decision is required but is not looked up in the store. Load refuses a blank name, a repeated name, a name also in `required_checks`, or a nonempty list with `ci_verdict`; an empty list is allowed.
 
 A role that wants one merge stopped does not change the rules. It uses `yard ticket hold <ticket> --merge-only` (move.md).
 
