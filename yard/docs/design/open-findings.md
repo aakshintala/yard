@@ -5,8 +5,34 @@ commit containing both retired audits, `simplify-plan.md` and
 `restart-audit.md`, is `3168078a6ddbc23d44e57c05b0da38b1ec83c1c6`.
 The IDs below refer to those snapshots. The last commit containing the retired
 `access-audit.md` is `67cfbe191a36c2f8b3c34be57ce9e398371fd539`; access IDs
-below refer to that snapshot. Preserve the existing permission,
+below refer to that snapshot. The last commit containing `settings-audit.md`
+and `crates-history.md` is `ae3994d66f5ed9c5f0e12ba12aa65a6405936457`.
+Preserve the existing permission,
 review, spend, recovery and data-loss safeguards when addressing any item.
+
+## Settings and crate replay
+
+- **Settings: saved-work retention.** `limits.saved_work_days` is accepted and
+  shown but cleanup still uses 30 days (`yard/src/settings/limits.rs`,
+  `yard/src/dispatcher.rs`, `yard/src/dispatcher/upkeep.rs`). Apply the in-force
+  value without weakening the raise-only role restriction or losing saved work.
+- **Settings: Git and GitHub timeouts.** `limits.git_timeout_secs` and
+  `limits.github_timeout_secs` are accepted but the adapters use 600 and 30
+  seconds (`yard/src/ports/git/live/plumbing.rs`,
+  `yard/src/ports/github/live.rs`). Apply the configured values while preserving
+  the review gate's bounded-call guarantees (`yard/docs/design/identities.md`).
+- **Settings: repo docs by step.** The config accepts `check`, `activation`,
+  `helper` and `summarise` selectors, but the corresponding jobs are not named
+  repo docs (`yard/src/config/repo.rs`, `yard/src/conductor/drive/model_pin.rs`,
+  `yard/src/activations/`). Decide whether to reject the ineffective selectors
+  or deliver the docs where appropriate, without widening permissions.
+- **Settings: release check.** The documented `service.release_check` switch
+  is part of the not-yet-built release notification design
+  (`yard/docs/design/release.md`); implement it with that feature.
+- **Crate replay: production pilot.** No candidate passed the historical savings
+  preflight; test selection and the crate move remain proposals. Re-measure a
+  candidate before a pilot, and retain the approval and coverage gates in
+  `yard/docs/design/crates.md`.
 
 ## Access: isolation, credentials and outside text
 
