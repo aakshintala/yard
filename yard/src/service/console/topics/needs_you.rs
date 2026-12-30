@@ -24,7 +24,7 @@ pub(crate) fn needs_you(store: &Store) -> Result<Value, StoreError> {
         .into_iter()
         .map(|root| Thread::read(store, store.topic(root)?))
         .collect::<Result<Vec<_>, StoreError>>()?;
-    let jobs = store.running_activations()?;
+    let jobs = store.active_activations()?;
     needs_you_with(store, &live, &jobs)
 }
 

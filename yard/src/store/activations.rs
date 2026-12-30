@@ -444,6 +444,15 @@ impl Store {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
+    /// Queued and running activations for thread activity reads.
+    pub(crate) fn active_activations(&self) -> Result<Vec<Activation>, StoreError> {
+        let mut statement = self.conn.prepare(&format!(
+            "SELECT {COLUMNS} FROM activations WHERE state IN ('queued', 'running') ORDER BY id"
+        ))?;
+        let rows = statement.query_map([], row_activation)?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
     /// The tokens `role`'s activations have used today, in the owner's time
     /// zone: each one that ended today, by its reported total, and each running one, by its last
     /// reported figure ([`Store::record_running_tokens`]), whenever it

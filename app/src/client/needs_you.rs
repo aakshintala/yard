@@ -55,6 +55,8 @@ pub(crate) struct Owed {
     /// The newest post's first line.
     #[serde(default)]
     pub(crate) last: String,
+    #[serde(default)]
+    pub(crate) activity: Vec<super::thread::Activity>,
     /// The newest post's id; in a standing topic, its newest unread post's.
     #[serde(default)]
     pub(crate) last_id: Option<u64>,
@@ -82,6 +84,7 @@ impl Owed {
             place: self.place.clone(),
             root_text: String::new(),
             last_at: self.last_at,
+            activity: self.activity.clone(),
             last: super::inbox::Last {
                 by: String::new(),
                 line: self.last.clone(),

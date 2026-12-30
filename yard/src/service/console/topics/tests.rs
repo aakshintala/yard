@@ -89,6 +89,107 @@ fn entry(role: &str, state: &str, since: i64) -> Value {
 }
 
 #[test]
+fn queued_and_running_jobs_keep_their_activity_through_a_reply() {
+    let (store, clock) = store();
+    let root = post(&store, OWNER, "all", None, &["flywheel", "switchyard"]).id;
+    let queued_at = 1_000;
+    let queued = store
+        .activations(Some("flywheel"), None)
+        .unwrap()
+        .into_iter()
+        .find(|a| a.subject.ends_with(&format!(":{root}")))
+        .unwrap()
+        .id;
+    store.pick_up("flywheel", &[root]).unwrap();
+    assert_eq!(
+        activity_of(&store, root),
+        json!([
+            entry("flywheel", "queued", queued_at),
+            entry("switchyard", "queued", queued_at)
+        ])
+    );
+    let started_at = later(&clock);
+    let other = run(&store, "switchyard", root);
+    assert_eq!(
+        activity_of(&store, root),
+        json!([
+            entry("switchyard", "working", started_at),
+            entry("flywheel", "queued", queued_at)
+        ])
+    );
+    store
+        .mark_running(
+            queued,
+            &Started {
+                key: "A-queued".into(),
+                ..Started::default()
+            },
+        )
+        .unwrap();
+    post(&store, "flywheel", "all", Some(root), &[]);
+    assert_eq!(
+        activity_of(&store, root),
+        json!([
+            entry("flywheel", "working", started_at),
+            entry("switchyard", "working", started_at)
+        ])
+    );
+    stop(&store, queued);
+    stop(&store, other);
+    assert_eq!(activity_of(&store, root), json!([]));
+}
+
+#[test]
+fn working_for_a_role_wins_over_its_queued_job() {
+    let (store, clock) = store();
+    let root = post(&store, OWNER, "flywheel", None, &[]).id;
+    let reply = post(&store, "flywheel", "all", Some(root), &[]).id;
+    store
+        .start_activation(
+            "flywheel",
+            Subject::parse(&format!("post:{reply}")).unwrap(),
+            "owner",
+        )
+        .unwrap();
+    let started = later(&clock);
+    let running = run(&store, "flywheel", root);
+    assert_eq!(
+        activity_of(&store, root),
+        json!([entry("flywheel", "working", started)])
+    );
+    stop(&store, running);
+    assert_eq!(
+        activity_of(&store, root),
+        json!([entry("flywheel", "queued", 1_000)])
+    );
+    let remaining = run(&store, "flywheel", reply);
+    stop(&store, remaining);
+    assert_eq!(activity_of(&store, root), json!([]));
+}
+
+#[test]
+fn queued_activity_is_carried_by_recent_and_search_rows() {
+    let (store, _) = store();
+    let root = post(&store, OWNER, "flywheel", None, &[]).id;
+    let recent = recent::recent(&store, &ROLES, None).unwrap();
+    let row = recent["topics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == root)
+        .unwrap();
+    assert_eq!(row["activity"], json!([entry("flywheel", "queued", 1_000)]));
+    let search = search::answer(&store, &ROLES, "q=Text").unwrap().unwrap();
+    let row = search["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == root)
+        .unwrap();
+    assert_eq!(row["activity"], json!([entry("flywheel", "queued", 1_000)]));
+}
+
+#[test]
 fn roles_running_names_each_running_activation_and_the_thread_it_works_in() {
     let (store, clock) = store();
     assert_eq!(roles_running(&store).unwrap(), Vec::<Value>::new());
@@ -128,12 +229,15 @@ fn roles_running_names_each_running_activation_and_the_thread_it_works_in() {
 fn a_role_has_it_once_it_picks_up_and_works_while_its_job_runs_and_its_post_clears_it() {
     let (store, clock) = store();
     let root = post(&store, OWNER, "flywheel", None, &[]).id;
-    assert_eq!(activity_of(&store, root), json!([]));
-    let picked = later(&clock);
+    assert_eq!(
+        activity_of(&store, root),
+        json!([entry("flywheel", "queued", 1_000)])
+    );
+    later(&clock);
     store.pick_up("flywheel", &[root]).unwrap();
     assert_eq!(
         activity_of(&store, root),
-        json!([entry("flywheel", "has_it", picked)])
+        json!([entry("flywheel", "queued", 1_000)])
     );
     let started = later(&clock);
     let job = run(&store, "flywheel", root);
@@ -148,9 +252,9 @@ fn a_role_has_it_once_it_picks_up_and_works_while_its_job_runs_and_its_post_clea
     assert_eq!(activity_of(&store, root), json!([]), "its post clears it");
     // The owner's next post, picked up again, is held again.
     let next = post(&store, OWNER, "all", Some(root), &[]).id;
-    assert_eq!(activity_of(&store, root), json!([]));
+    assert_eq!(activity_of(&store, root)[0]["state"], "queued");
     store.pick_up("flywheel", &[next]).unwrap();
-    assert_eq!(activity_of(&store, root)[0]["state"], "has_it");
+    assert_eq!(activity_of(&store, root)[0]["state"], "queued");
 }
 
 #[test]
@@ -195,6 +299,8 @@ fn a_tie_on_time_goes_to_the_role_the_owners_post_names_first() {
 fn a_role_working_is_listed_before_one_that_has_held_it_longer() {
     let (store, clock) = store();
     let root = post(&store, OWNER, "all", None, &["flywheel", "switchyard"]).id;
+    let finished = run(&store, "flywheel", root);
+    stop(&store, finished);
     store.pick_up("flywheel", &[root]).unwrap();
     let started = later(&clock);
     let job = run(&store, "switchyard", root);
@@ -238,7 +344,10 @@ fn a_job_a_post_in_a_park_thread_started_shows_its_role_working_there() {
         body: "Go on.".to_string(),
     };
     store.new_post(&reply).unwrap();
-    assert_eq!(activity_of(&store, root), json!([]));
+    assert_eq!(
+        activity_of(&store, root),
+        json!([entry(&taker, "queued", 1_000)])
+    );
     let started = later(&clock);
     let queued = store
         .activations(Some(&taker), None)
@@ -456,6 +565,10 @@ fn direct_shows_the_roles_working_thread_and_among_equals_the_newest() {
     let (store, clock) = store();
     let one = post(&store, OWNER, "flywheel", None, &[]).id;
     let two = post(&store, OWNER, "flywheel", None, &[]).id;
+    let first = run(&store, "flywheel", one);
+    stop(&store, first);
+    let second = run(&store, "flywheel", two);
+    stop(&store, second);
     store.pick_up("flywheel", &[one]).unwrap();
     let newer = later(&clock);
     store.pick_up("flywheel", &[two]).unwrap();

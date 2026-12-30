@@ -75,6 +75,9 @@ pub(crate) struct Unread {
     #[serde(default)]
     pub(crate) last_at: i64,
     pub(crate) last: Last,
+    /// Jobs started by this thread, and pick-ups (not drawn as activity).
+    #[serde(default)]
+    pub(crate) activity: Vec<super::thread::Activity>,
     /// The newest post's id.
     #[serde(default)]
     pub(crate) last_id: Option<u64>,

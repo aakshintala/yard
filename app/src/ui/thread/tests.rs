@@ -13,6 +13,7 @@ use crate::ui_tests::{
     rect, runtime, texts, until,
 };
 
+mod activity;
 mod draft;
 mod edit;
 mod escape;

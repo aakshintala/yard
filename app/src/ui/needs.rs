@@ -465,6 +465,7 @@ fn dismiss_x(id: u64, d: &Dismissing, k: &Kit) -> El {
 /// for a park as on Home's card; an alert's or question's with its swipe, and on the Mac (`mac`)
 /// its hover ×; in Select, such a row with its circle and any other (a park) dimmed and inert
 /// (D-843-1 (4)); "Dismissed" for its second once yardd took it.
+#[allow(clippy::too_many_arguments)]
 fn entry(
     t: &Owed,
     thread: Option<&Unread>,
@@ -473,6 +474,7 @@ fn entry(
     mac: bool,
     wide: bool,
     k: &Kit,
+    now: i64,
 ) -> Option<El> {
     let id = t.id;
     if d.writes.left.contains(&id) {
@@ -495,7 +497,7 @@ fn entry(
     let thread = thread.as_ref();
     // The row itself, with `line` under it.
     let drawn = |line: Option<El>| match thread {
-        Some(u) => latest_entry(u, Some(nav), k, !u.read, true, wide, line),
+        Some(u) => latest_entry(u, Some(nav), k, !u.read, true, wide, line, now),
         None => home::owed_entry(t, nav, line, k),
     };
     let plain = || row().w_full().px(16.0).py(8.0).gap(10.0).center_y();
@@ -506,7 +508,7 @@ fn entry(
         }
         let on = d.chosen.contains(&id);
         let parts = match thread {
-            Some(u) => latest_parts(u, Some(nav), k, !u.read, true, wide, None),
+            Some(u) => latest_parts(u, Some(nav), k, !u.read, true, wide, None, now),
             None => home::owed_parts(t, nav, false, true, None, k).into(),
         };
         return Some(
@@ -606,6 +608,7 @@ fn two_lines(t: El, k: &Kit) -> El {
 /// it. From 900 points (`wide`) it has 18 points above and below and 6 between its lines, else 12
 /// and 2. `line` goes under it. The row keeps the thread or Direct conversation action and
 /// accessible name (app.md, Recent rows).
+#[allow(clippy::too_many_arguments)]
 pub(super) fn latest_entry(
     u: &Unread,
     nav: Option<&Nav>,
@@ -614,6 +617,7 @@ pub(super) fn latest_entry(
     needs_you: bool,
     wide: bool,
     line: Option<El>,
+    now: i64,
 ) -> El {
     type Open = dyn Fn(&mut State);
     let id = u.id;
@@ -651,11 +655,12 @@ pub(super) fn latest_entry(
         }
         None => press,
     };
-    press.children(latest_parts(u, nav, k, unread, needs_you, wide, line))
+    press.children(latest_parts(u, nav, k, unread, needs_you, wide, line, now))
 }
 
 /// What a row holds, left to right: the writer's picture, the unread dot at its left, and the
 /// lines.
+#[allow(clippy::too_many_arguments)]
 fn latest_parts(
     u: &Unread,
     nav: Option<&Nav>,
@@ -664,6 +669,7 @@ fn latest_parts(
     needs_you: bool,
     wide: bool,
     line: Option<El>,
+    now: i64,
 ) -> Vec<El> {
     let id = u.id;
     let place = if u.direct().is_some()
@@ -680,7 +686,11 @@ fn latest_parts(
     } else {
         &u.last.line
     };
-    let latest = super::row_text::line(markdown);
+    let activity = u
+        .activity
+        .first()
+        .and_then(|a| super::conversation::activity_line(a, now));
+    let latest = super::row_text::line(activity.as_deref().unwrap_or(markdown));
     let link = k.role_color(TextRole::Link);
     let reply = if let Some(thread) = &u.direct_thread {
         (u.last_id != Some(thread.id)).then_some(thread.title.as_str())
@@ -771,8 +781,16 @@ fn latest_parts(
         .child(header)
         .child(two_lines(
             text(latest.text.clone())
-                .font(if unread { k.ty.ui_medium } else { k.ty.ui })
-                .color(if unread || unknown {
+                .font(if activity.is_some() {
+                    k.ty.small
+                } else if unread {
+                    k.ty.ui_medium
+                } else {
+                    k.ty.ui
+                })
+                .color(if activity.is_some() {
+                    k.c.text_muted
+                } else if unread || unknown {
                     k.c.text_base
                 } else {
                     k.c.text_muted
@@ -832,6 +850,7 @@ pub(super) fn rows(
     mac: bool,
     wide: bool,
     k: &Kit,
+    now: i64,
 ) -> Vec<El> {
     let owed = drawn(owed, &d.writes.held);
     let mut rows = Vec::new();
@@ -842,7 +861,7 @@ pub(super) fn rows(
         .iter()
         .filter_map(|t| {
             let thread = threads.iter().find(|u| u.id == t.id);
-            entry(t, thread, nav, d, mac, wide, k)
+            entry(t, thread, nav, d, mac, wide, k, now)
         })
         .collect();
     // By what is drawn: a dismissed row the last read still holds is none.

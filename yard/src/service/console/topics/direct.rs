@@ -30,7 +30,7 @@ fn direct_snapshot(
             activity_threads.insert(thread.topic.root.id, thread);
         }
     }
-    let jobs = store.running_activations()?;
+    let jobs = store.active_activations()?;
     // A job can still be working inside a settled thread. Resolve only
     // running subjects, not every settled Direct thread's activity.
     for job in &jobs {
