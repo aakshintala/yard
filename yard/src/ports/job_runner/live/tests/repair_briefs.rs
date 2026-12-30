@@ -42,7 +42,10 @@ fn a_repair_brief_names_the_failed_tests_and_quotes_the_last_200_lines_of_the_ch
     let prompt = fs::read_to_string(setup.root.join("state/t-3-build-1-1/prompt.md")).unwrap();
     assert!(prompt.contains("## The local check failed"));
     assert!(prompt.contains("- `widgets::holds_three`\n"));
-    assert!(prompt.contains("line 52\n") && prompt.contains("line 250"));
+    assert!(
+        prompt.contains("line 52\n") && prompt.contains("line 250"),
+        "saved check log:\n{saved}\nrepair brief:\n{prompt}"
+    );
     assert!(!prompt.contains("line 51\n"));
     assert!(
         prompt.contains("example FAILED: [secret removed]"),
