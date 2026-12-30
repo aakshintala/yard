@@ -1068,7 +1068,7 @@ Not built; the design is `identities.md` section 4, "Scanning to enrol". The QR 
 
 ### Approve an app
 
-Not built; the design, its times and the words shown are in `identities.md` section 4, "Approving an app from the browser". None of these needs a session. The four `POST` routes are held to the `Host` and `Origin` rules, as the sign-in routes are; the app sends `Origin` set to `[console] origin`.
+The four `POST` routes are built; `GET /approve` with its page, and the Linux app, are not. The design, its times and the words shown are in `identities.md` section 4, "Approving an app from the browser". None of these needs a session. The four `POST` routes are held to the `Host` and `Origin` rules, as the sign-in routes are; the app sends `Origin` set to `[console] origin`.
 
 | Route | Sent by | Input | Answer | Refusals |
 |---|---|---|---|---|

@@ -120,6 +120,8 @@ pub(crate) const IDENTITY_TABLES: &[&str] = &[
     "owner_credentials",
     "owner_enrolments",
     "webauthn_challenges",
+    "app_requests",
+    "app_approvals",
 ];
 
 /// The view a role's query reads its own journal lines through.
