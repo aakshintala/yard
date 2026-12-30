@@ -117,7 +117,33 @@ The test viewer's Mac measurement runner is `app/measure-viewer-mac.sh <report-f
 
 With `YARD_PAGE_MEASURE=1`, first draw starts immediately before loading the source and ends at Rune's first `on_frame_drawn` callback. It includes file reading, checking, constructing the view, layout and rendering/submission, but excludes process launch and GPU prewarm. For ten pages the viewer scrolls top to bottom, half a viewport per drawn callback, requesting frames at 60 Hz. It logs the slowest interval between successive drawn callbacks only when the bottom is reached. These intervals include timer/vsync scheduling and draw/submission, not verified on-screen scanout. The pinned toolkit is Rune, which offers this callback; no gpui API is used. The after-presented signal did not fire in the earlier simulator run, so the submission-side signal is used rather than waiting for it.
 
-The runner reads the structured `yard-page-measure` lines and reports hits or misses against 100 ms, 16.667 ms (a 60 Hz frame budget) and 30 MB (decimal) of process RSS growth. A frame-budget hit is not proof of zero physical dropped frames. Missing, invalid or duplicate timing lines are unmeasured, never replaced by process launch time. RSS without completed draw/scroll callbacks does not establish the memory target. The iPhone simulator's first draw remains explicitly unmeasured, as allowed for this inspection slice.
+The runner reads the structured `yard-page-measure` lines and reports hits or misses against 100 ms, 16.667 ms (a 60 Hz frame budget) and 30 MB (decimal) of process RSS growth. A frame-budget hit is not proof of zero physical dropped frames. Missing, invalid or duplicate timing lines are unmeasured, never replaced by process launch time. RSS without completed draw/scroll callbacks does not establish the memory target.
+
+### Apple runtime figures for the inspection slice
+
+The chief ran `app/measure-viewer-mac.sh` once at `2feec625e` on Mac15,6, macOS 26.6.2, in release mode (P-21392, accepted by D-2943-6). It finished cleanly:
+
+| Mac figure | Result | Target |
+|---|---:|---|
+| First draw, `written.json` | 77.320 ms | 100 ms: hit |
+| First draw, `spending.json` | 53.004 ms | 100 ms: hit |
+| RSS with no pages | 85,504 KiB | Baseline |
+| RSS with ten pages | 99,408 KiB | 13,904 KiB added; 30 MB: hit |
+| Slowest callback interval scrolling ten pages | 55.387 ms over 11 intervals | 16.667 ms: provisional miss |
+
+Beside that scroll miss: the test moves half a window per frame; the slowest interval is not identified and may be the first after opening; and someone was scrolling the viewer by hand during the run, which may have changed it. It is not a hit. These are submission-side times, not on-screen times. The meter and renderer were not tuned, and no further Mac run was requested for this slice; a follow-up owns the scroll measurement. A missed target does not block this test-only viewer.
+
+The current `2feec625e` release also built, installed and launched on the iPhone 17 Pro simulator, iOS 26.5. Separate runs opened each sample, no pages, and ten pages, with `SIMCTL_CHILD_YARD_PAGE_MEASURE=1` and no manual scrolling. After 15 seconds per run, console capture contained the launch PID but no `frame_drawn` measurement lines:
+
+| iPhone simulator figure | Result | Target |
+|---|---:|---|
+| First draw, `written.json` | Unmeasured | No callback log; not assessed |
+| First draw, `spending.json` | Unmeasured | No callback log; not assessed |
+| Slowest callback interval scrolling ten pages | Unmeasured | No callback log; automatic scrolling completion not observed |
+| RSS with no pages | 226,864 KiB | Baseline at 15 seconds |
+| RSS with ten pages | 239,760 KiB | 12,896 KiB added, but presented-page memory target unmeasured |
+
+Simulator RSS is process memory, not GPU allocation, and without draw/scroll callback logs it does not establish the 30 MB target for drawn pages. First-draw and scrolling figures remain explicitly unmeasured under the earlier rulings, not replaced with launch time. No on-screen timing is claimed. The Mac app was not opened by the ticket job.
 
 Release size evidence for the inspection slice (before is `b80653b9f`, immediately before the renderer):
 
@@ -126,10 +152,13 @@ Release size evidence for the inspection slice (before is `b80653b9f`, immediate
 | Mac built bundle, allocated KiB (`du -sk`) | 75,348 | 79,184 |
 | Mac built bundle, file bytes | 77,146,973 | 81,076,653 |
 | Mac download proxy, ZIP bytes | 32,016,541 | 33,506,841 |
-| iPhone simulator installed bundle, KiB (earlier run) | 71,912 | 75,444 |
-| iPhone simulator download proxy, ZIP bytes (earlier run) | 33,189,672 | 34,588,548 |
+| Mac actual installed bundle | Unmeasured | Unmeasured |
+| iPhone simulator installed bundle, KiB (`du -sk`) | 71,912 | 75,444 |
+| iPhone simulator bundle, file bytes | 73,621,989 | 77,242,008 |
+| iPhone simulator download proxy, ZIP bytes | 33,101,830 | 34,498,268 |
+| Actual App Store download, either platform | Unmeasured | Unmeasured |
 
-The Mac figures were remeasured with the instrumented release viewer on Mac15,6, macOS 26.6.2. Both Mac ZIPs use Python `zipfile`, DEFLATE level 9, sorted bundle files under `Yard.app`; this is a matched download proxy, not an App Store download. The after bundle reuses the earlier viewer's metadata and icon with the newly built executable and an ad-hoc signature. It was not installed or opened, so actual Mac installed size remains unmeasured. The earlier simulator figures are from iPhone 17 Pro, iOS 26.5, before the frame instrumentation; its baseline reused the then-current metadata with the baseline executable and icon. Its ZIPs are also proxies, not App Store downloads; they use the earlier run's packaging and must not be compared with the new Mac ZIP method. New simulator sizes with frame instrumentation remain unmeasured.
+The Mac figures were measured with the instrumented release viewer on Mac15,6, macOS 26.6.2. All four ZIPs in this table use Python `zipfile`, DEFLATE level 9, sorted bundle files under `Yard.app`; these are matched download proxies, not App Store downloads. The Mac after bundle reuses the earlier viewer's metadata and icon with the newly built executable and an ad-hoc signature. It was not installed or opened, so actual Mac installed size remains unmeasured. The iPhone 17 Pro simulator figures were remeasured by installing the saved before bundle, then building and installing `2feec625e` with `PROFILE=release PAGE_VIEWER=1 NO_GUI=1`. Its baseline reused the earlier metadata with the baseline executable and icon. The current installed bundle's file bytes match its built bundle. These fresh simulator ZIP figures supersede the earlier, differently packaged proxies. Growth is 3,836 KiB allocated and 1,490,300 ZIP bytes on the Mac; 3,532 KiB installed and 1,396,438 ZIP bytes on the simulator. No production app installation or store download was performed.
 
 The earlier results below were taken on a Linux server with no graphics chip, with other builds running, so they are not frame rates and do not measure Apple device presentation.
 
