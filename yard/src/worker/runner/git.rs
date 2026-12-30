@@ -155,6 +155,9 @@ impl Runner {
                 } => json(serde_json::to_value(
                     git.commit_patch(&worktree, &patch, &message)?,
                 )),
+                GitCall::WipTree { worktree } => {
+                    json(serde_json::to_value(git.wip_tree(&worktree)?))
+                }
                 GitCall::CurrentHead { worktree } => {
                     json(serde_json::to_value(git.current_head(&worktree)?))
                 }

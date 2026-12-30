@@ -1,8 +1,8 @@
-# The Yard app: Mac and iPhone
+# The Yard app: Mac, iPhone and planned Linux desktop
 
-The unbuilt web version comes later and is not being built yet; the Linux app remains not planned. What is built stays true.
+The Linux desktop app and the web version are planned again since 2026-12-30. What is built stays true.
 
-`console-api.md` is the console's contract and stands. This page adds a client of it: a native app for the Mac and the iPhone, in one Rust codebase. The page in the browser takes no new work and is deleted once the app covers it, except three break-glass pages (console-api.md, The page's end).
+`console-api.md` is the console's contract and stands. This page adds a client of it: a native app for the Mac and the iPhone, with a Linux desktop app planned, in one Rust codebase. The page in the browser takes no new work and is deleted once the app covers it, except three break-glass pages (console-api.md, The page's end).
 
 ## Decisions
 
@@ -271,6 +271,7 @@ Every fenced or indented code block and every diff block drawn from Markdown, wh
 - `app/` at the root of the repository, a Cargo workspace of its own, so building `yardd` never builds Rune.
 - `app/src/platform/` holds every call to an Apple API the app makes itself (the passkey and the Mac's character palette) and the calls to Rune's pickers. The rest of the app is plain Rust and builds on Linux and on the Mac, so an app ticket runs on any lane host.
 - The app speaks JSON to `yardd` and shares no crate with it. The contract is the document.
+- The app is one crate today. The layers it is to become, the crates that follow from them and the order of the steps are in `app-crates.md`.
 - Nothing that names a person, a team, a device or a host is committed. The console's address is typed at first launch (Setting up the address). Signing settings are a file outside the repository (Install).
 
 ## How it is checked
@@ -289,16 +290,16 @@ Sizes: S, one small change; M, a ticket with new platform code; L, a design firs
 
 ### Linux desktop
 
-Linux needs the libraries `app/README.md` lists and fonts for the scripts it draws.
+Linux needs the libraries `app/README.md` lists and fonts for the scripts it draws. Compared with the current code, all six gaps below remain; the trial observations are not a new desktop test.
 
 | Gap | Cause | Size |
 |---|---|---|
-| Sign-in: "this device cannot use a passkey" | The passkey is Apple only (`platform.rs`, `NoPasskey`). Designed, not built: the owner approves the app in their browser (Sign-in, On Linux) | L |
-| No notifications and no badge | Both are Apple only, and the server pushes to APNs only | L |
-| Ctrl+K does nothing, and labels show ⌘ | On Linux Ctrl+letter arrives as a command key, and `ui.rs` matches the text key | S |
-| Formatting shortcuts and plain paste are dead (read in code, not pressed) | `ui/rich.rs` and `ui/mac_box.rs` refuse a press with Ctrl held, which is Linux's command key | S |
-| The emoji button does nothing | `character_palette` is a no-op off the Mac | S |
-| No package or installer | `install.py` is for the Mac | M |
+| Sign-in: "this device cannot use a passkey" | Still open: `platform.rs` uses `NoPasskey` off Apple platforms. The browser approval is designed, not built (Sign-in, On Linux) | L |
+| No notifications and no badge | Still open: `platform/notify.rs` supports Apple devices, `platform.rs` sets badges only there, and the server pushes to APNs only | L |
+| Ctrl+K does nothing, and labels show ⌘ | Still open: `ui.rs` matches a command-modified text key; Linux Ctrl+letter arrives as a command key | S |
+| Formatting shortcuts and plain paste are dead (read in code, not pressed) | Still open: `ui/rich.rs` and `ui/mac_box.rs` refuse a press with Ctrl held, Linux's command key | S |
+| The emoji button does nothing | Still open: `platform.rs` calls `character_palette` only on the Mac | S |
+| No package or installer | Still open: `install.py` installs the Mac and iPhone builds, not Linux | M |
 
 Untested on a real Linux desktop: opening a file or picture, saving a picture, dragging and dropping files, and opening links. Also untested: the kept session token (Rune uses the Secret Service over D-Bus, and the trial had neither), input methods and dead keys, a device time zone other than UTC, a console certificate from a private authority (`ureq` trusts only the public roots it ships). OS threads, and calls over `http` on localhost, worked.
 
@@ -340,20 +341,20 @@ So stubbed, threads opened, a typed message sent, Ctrl+V pasted, Settings drew, 
 
 Files, from a post and from the shelf, tried in Chromium: pictures and text open in the app. A PDF opens `yardd`'s viewer in a new tab, which asks for the passkey again (not pressed). A picture's Share, the app's only way to save a file, stops the whole app (Chromium and Firefox).
 
-| Gap | Cause | Size |
-|---|---|---|
-| No network calls | `ureq` needs sockets, and the app's calls block; the browser's `fetch` does not | L |
-| Times do not refresh | No threads; the refresh timers need another source | S |
-| Sign-in: "this device cannot use a passkey" | No web passkey code | M |
-| The session is lost on reload | Rune has no credential store on the web; the console's session cookie is unused by the app. Decided, not built: the web version uses that cookie, so a reload keeps the session (`identities.md` section 4, The web version's session) | M |
-| `yardd` cannot serve it | It serves only its own page's files, and its content policy blocks the inline start script and WebAssembly (needs `'wasm-unsafe-eval'` too) | M |
-| No notifications | Apple only; the server would need Web Push | L |
-| Attach fails: "native file dialogs are unsupported on web", and picture code uses files | No picker or in-memory path in the app | M |
-| A picture's Share crashes the app; no file can be saved | `ui/image/share.rs` writes under `std::env::temp_dir()`, which panics in a browser; Rune has no share sheet or download there | M |
-| CJK and emoji draw as boxes (Firefox drew one emoji) | Rune embeds Latin fonts and finds no system fonts | M |
-| Ctrl+K, the emoji button, ⌘ labels and the Ctrl shortcuts | As on Linux; the same change closes both | S |
-| The sign-in sheet stayed over a loaded app | Rune reports window focus before `on_ready`, so Home reads before the kept session is restored; the refused read opens the sheet and the restore does not close it (traced with the stubbed token) | S |
-| The address field needs a click before typing | The screen never focuses it (`ui/field.rs`, read in code, so every platform) | S |
+| Gap in the trial | Status on main | Cause | Size |
+|---|---|---|---|
+| No network calls | **Not built.** The web bundle uses showcase data and refuses real reads and writes | `ureq` needs sockets, and the app's calls block; the browser's `fetch` does not | L |
+| Times do not refresh | **Not built.** Showcase times shift at startup, not afterwards | No threads; the refresh timers need another source | S |
+| Sign-in: "this device cannot use a passkey" | **Not built.** The showcase refuses sign-in | No web passkey code | M |
+| The session is lost on reload | **Not built.** The web version has no sign-in; it is to use the console's session cookie (`identities.md` section 4, The web version's session) | Rune has no credential store on the web; the console's session cookie is unused by the app | M |
+| `yardd` cannot serve it | **Not built.** The bundle is built in CI but is not served by `yardd` | It serves only its own page's files, and its content policy blocks the inline start script and WebAssembly (needs `'wasm-unsafe-eval'` too) | M |
+| No notifications | **Not built.** Web Push is missing | Apple only; the server would need Web Push | L |
+| Attach fails: "native file dialogs are unsupported on web", and picture code uses files | **Not built.** The showcase refuses uploads | No picker or in-memory path in the app | M |
+| A picture's Share crashes the app; no file can be saved | **Not built.** Startup skips the temporary-directory sweep on web, but sharing still needs a browser download path | `app/src/ui/image/share.rs` writes under `std::env::temp_dir()`, which panics in a browser; Rune has no share sheet or download there | M |
+| CJK and emoji draw as boxes (Firefox drew one emoji) | **Not built.** The trial's font gap remains | Rune embeds Latin fonts and finds no system fonts | M |
+| Ctrl+K, the emoji button, ⌘ labels and the Ctrl shortcuts | **Not built.** The web-specific keyboard work remains | As on Linux; the same change closes both | S |
+| The sign-in sheet stayed over a loaded app | **Not built.** The showcase has no restored session; the trial's race still needs a connected web client to address it | Rune reports window focus before `on_ready`, so Home reads before the kept session is restored; the refused read opens the sheet and the restore does not close it (traced with the stubbed token) | S |
+| The address field needs a click before typing | **Not built.** The showcase opens Home rather than the address screen | The screen never focuses it (`app/src/ui/field.rs`, read in code, so every platform) | S |
 
 Also not measured or tried: input methods, time zones. The release bundle is about 22 MB, 9.0 MB under gzip. Rune's `WEB.md` says browsers without JSPI, Safari among them, need its `jspi` feature off; Firefox drew with it on. A follow-up check in Safari and on a real GPU is size S.
 
@@ -620,8 +621,8 @@ A thread whose root names a ticket says which, as "About t-1484: <title>". The t
 
 - In an open thread it is the first line of the first block, wraps, and the whole of it is a link that opens the ticket's page.
 - A channel's entry, and every entry of a role's Direct conversation whose root names a ticket, draws it on one quiet line under the starter's name, cut at the end with "…"; pressing it opens the ticket. A message of the conversation whose own post names a ticket draws the line too, with a thread or without one. A reply drawn under its root does not repeat it.
-- A thread's queued or working roles appear as quiet elapsed-time lines at its foot; a short reply leaves them there until the session ends. Recent's rows under each filter and thread search results show the first such line instead of their preview. Pick-ups alone draw no activity line (console-api.md, Whether anything is being done).
-- A Recent row draws the same quiet line, which is no link of its own: the row opens the thread. Home's Needs you rows and Search do not draw it.
+- A thread's queued or working roles appear as quiet elapsed-time lines at its foot; a short reply leaves them there until the session ends. Recent's rows under each filter and thread search results show the first such line instead of their preview. A role held up on its machine has other words (Role machines, below). Pick-ups alone draw no activity line (console-api.md, Whether anything is being done).
+- A Recent row draws the same quiet line, which is no link of its own: the row opens the thread. Home's Needs you rows do not draw it.
 
 At a text size over the plain one the quiet line wraps, as other cut lines do. Ticket ids inside a message stay links of their own.
 
@@ -717,7 +718,7 @@ The reply box and the new-thread box on iPhone take the whole width, so the text
 - Selecting and the cursor, in every message box (t-1413):
   - A double tap selects the word. The selection, its handles and the edit menu stay until a tap elsewhere, typing, or a pick from the menu; Cut, Copy and Paste act on the selection.
   - In the closed one-line box the taps only open the card (D-1413-1): no later tap of the same double or triple tap selects anything or opens the menu, since the text has moved under the finger. Selection starts with the next tap in the card. An empty box behaves the same as before. One exception is Rune's: a second tap that lands before the keyboard has raised the card may open Paste | Select All, and selects nothing (D-1413-4).
-  - The cursor of a focused box is dragged by touch within its paragraph. The pinned Rune contains fixes for dragging across line breaks (t-3039) and triple tapping to select a paragraph (t-3031); those tickets check the iPhone behaviour.
+  - The cursor of a focused box can be dragged by touch across lines, including empty lines. The pinned Rune contains fixes for dragging across line breaks (t-3039) and triple tapping to select a paragraph (t-3031); the latter ticket checks triple tapping on iPhone.
 
 ## The box on the Mac
 
@@ -772,15 +773,39 @@ A post's header is its author and time. A post by a role that lists models then 
 
 ## Role machines
 
-Decided, not built (t-2809): [role-machines.md](role-machines.md), section 9,
-lists every placement surface for Mac and iPhone: role sheets/settings,
-thread/Direct details, activation/session history, System running members,
-activity and delivery errors. Show selected machine separately from actual
-session machine, with waiting, unreachable and stop-pending states. Owner/admin
-placement and move controls must show the fresh-session/no-file-transfer warning
-and cannot imply an unreachable process has stopped. The placement-controls
-ticket supplies API fields, fixtures and view changes before remote placement
-is enabled. Current local sessions and screens are unchanged by this design.
+Built (t-3060), to read only: [role-machines.md](role-machines.md), section 9,
+lists the surfaces; console-api.md, "Role machine fields", owns the fields. The
+Mac and the iPhone draw the same words, from `app/src/client/machines.rs`. The
+selected machine and the actual one are always said apart, an unknown one as
+"unknown"; a selected machine never stands in for an actual one.
+
+- A role's sheet has Machines under Now: the default machine, each placement with
+  its generation, and each activation with its selected and actual machines, state,
+  reason, delivery, generation and account. An older server sends none, and the
+  section is not drawn.
+- An open thread's foot, Direct or channel, has a line per session: "Flywheel A-8 ·
+  selected machine box · actual machine box · stop pending: waiting for confirmed
+  termination · delivery pending". That route is the session's own and never
+  changes. Under them each machine the thread selects now has a line with its
+  roles, those with a session too: "Selected machine for Flywheel, Surveyor: mac, set
+  for this thread (default box)". A machine set for the thread is always said so,
+  one equal to the default too, since it stays when the default changes.
+- A role held up on its machine is never drawn as "is working" or "is waiting to
+  start". Held up means blocked, waiting for a machine, stop pending, state
+  unknown, running elsewhere than selected, or started with a message not known to
+  be delivered. Recent, its Needs you filter, a channel's entries and thread search
+  results then say the state first: "Flywheel: waiting for machine · …".
+- A session's page has the same words on a line under its facts, and says its state
+  in place of "running". A ticket's Sessions rows name both machines in place of
+  the one host. Where nothing is recorded there is no line.
+- System's Machines tab has a Roles row in every machine's block, connected or not:
+  readiness, when its worker was last seen, failed role starts or the hold with the
+  command that clears it, and each role activation and helper job placed there.
+
+The app has no control that changes a default, sets an override or moves a
+thread; the CLI does that. Such a control must show the fresh-session and
+no-file-transfer warning and cannot imply that an unreachable process has
+stopped. Remote placement stays disabled.
 
 ## Role names
 

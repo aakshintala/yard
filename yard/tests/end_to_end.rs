@@ -509,6 +509,7 @@ mod workflow_edit {
                 "review.done c1 approved code",
                 "review.done c1 approved behaviour",
                 "merge.repair_started",
+                "build.start_state",
                 "merge.repaired c2",
                 "merge.resolved c2",
                 "check.done c2 pass",

@@ -176,6 +176,22 @@ impl Caches {
     }
 }
 
+/// What a scoped token was made for. One is reused only for the same actor,
+/// since its issuing calls are logged under that name, on the same repo with
+/// the same permissions.
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct ScopedKey {
+    actor: Option<String>,
+    repo: String,
+    /// The permissions as JSON, whose keys are in order.
+    permissions: String,
+}
+
+struct ScopedToken {
+    token: GhToken,
+    renew_at: Timestamp,
+}
+
 /// Adapter-only state shared alongside the lower live token holdings.
 #[derive(Default)]
 pub struct Shared {
@@ -184,6 +200,11 @@ pub struct Shared {
     caches: Mutex<Caches>,
     /// Serializes minting across passes sharing this cache.
     minting: Mutex<()>,
+    /// The scoped tokens handed out, each reused until it is near its hour.
+    scoped: Mutex<HashMap<ScopedKey, ScopedToken>>,
+    /// Serializes the minting of scoped tokens, so that two calls at once
+    /// make one.
+    scoped_minting: Mutex<()>,
 }
 
 pub(crate) struct LiveGitHub {

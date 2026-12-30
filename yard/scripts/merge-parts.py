@@ -26,7 +26,8 @@ name.
 A failed test is no problem here: its own part is already red. Its name is
 also printed in libtest's format so the counted join's log names failures.
 
-Usage: merge-parts.py PARTS OUT COUNT ATTEMPT
+Usage: merge-parts.py PARTS OUT COUNT ATTEMPT [PREFIX]
+PREFIX defaults to yard-part; app.yml supplies app-part.
 """
 
 import json
@@ -88,16 +89,18 @@ def read_part(folder, attempt):
 
 
 def main():
-    if len(sys.argv) != 5:
-        print("usage: merge-parts.py PARTS OUT COUNT ATTEMPT", file=sys.stderr)
+    if len(sys.argv) not in (5, 6):
+        print("usage: merge-parts.py PARTS OUT COUNT ATTEMPT [PREFIX]", file=sys.stderr)
         return 2
     parts, out = Path(sys.argv[1]), Path(sys.argv[2])
     part_count, attempt = int(sys.argv[3]), sys.argv[4]
+    prefix = sys.argv[5] if len(sys.argv) == 6 else "yard-part"
+    part_job, build_job = ("app-tests", "app-build") if prefix == "app-part" else ("tests", "build")
     # Searched for, not looked up: the download gives each artifact a folder of
     # its own, but a lone one none.
     lists = sorted(parts.rglob("binaries.json"))
     if len(lists) != 1:
-        print(f"merge-parts: error: {len(lists)} test lists, not one: `build` failed")
+        print(f"merge-parts: error: {len(lists)} test lists, not one: `{build_job}` failed")
         return 1
     listing = json.loads(lists[0].read_text())
     expected = expected_tests(listing)
@@ -105,9 +108,9 @@ def main():
     problems, reports = [], []
     broken = False
     for number in range(1, part_count + 1):
-        report, why = read_part(parts / f"yard-part-{number}", attempt)
+        report, why = read_part(parts / f"{prefix}-{number}", attempt)
         if why:
-            print(f"merge-parts: error: tests ({number}) {why}")
+            print(f"merge-parts: error: {part_job} ({number}) {why}")
             broken = True
         else:
             reports.append(report)

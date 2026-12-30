@@ -267,6 +267,41 @@ fn a_machine_not_connected_shows_in_at_a_glance_and_in_machines() {
     }
 }
 
+#[test]
+fn a_machine_shows_its_readiness_hold_and_members_connected_or_not() {
+    for connected in [true, false] {
+        let body = edited(SYSTEM, |v| {
+            let h = &mut v["hosts"][1];
+            h["connected"] = json!(connected);
+            h["role_readiness"] = json!("remote placement disabled");
+            h["last_seen"] = json!(crate::ui_tests::NOW);
+            h["role_hold"] = json!({"failures": 3, "held": true,
+                "remedy": "yard activation resume --host mac"});
+            h["role_members"] = json!({
+                "roles": [{"role": "flywheel", "activation": 8, "subject": "topic:10",
+                    "machines": {"selected_host": "mac", "actual_host": null,
+                        "state": "blocked", "blocking_reason": "startup failure hold",
+                        "delivery_state": "pending"}}],
+                "helpers": [{"job": 31, "kind": "helper", "state": null, "status": "running",
+                    "blocking_reason": null, "selected_host": "mac", "actual_host": "mac",
+                    "generation": 1, "activation": 8, "ticket": null, "role": "flywheel"}],
+            });
+        });
+        let (_, mut rt) = system(&body, PHONE);
+        tab(&mut rt, "machines");
+        let seen = format!("last seen {}", crate::ui::when(crate::ui_tests::NOW));
+        for line in [
+            "remote placement disabled",
+            &seen,
+            "role starts held after 3 failed starts; to resume: yard activation resume --host mac",
+            "Flywheel A-8 · selected machine mac · actual machine unknown · blocked: startup failure hold · delivery pending",
+            "Helper job 31 for Flywheel · selected machine mac · actual machine mac · running",
+        ] {
+            assert!(shows(&rt, line), "{line}: {:?}", texts(&rt));
+        }
+    }
+}
+
 /// How often anything of the Reports tab's was asked for.
 fn tab_reads(fake: &Fake) -> usize {
     fake.asked()

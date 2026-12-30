@@ -17,6 +17,7 @@ pub(crate) fn quota(store: &Store) -> Result<Value, StoreError> {
     let rows: Vec<Value> = store
         .fuel()?
         .into_iter()
+        .filter(|fuel| fuel.visible_in_system())
         .map(|fuel| {
             json!({
                 "name": fuel.name(),

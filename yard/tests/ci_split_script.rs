@@ -14,6 +14,176 @@ fn workflow() -> yaml_rust2::Yaml {
         .remove(0)
 }
 
+/// The app's join cannot pass when a split job failed, was skipped or cancelled.
+#[test]
+fn app_split_needs_every_job_and_each_must_succeed() {
+    let text =
+        std::fs::read_to_string(Path::new(CRATE).join("../.github/workflows/app.yml")).unwrap();
+    let workflow = yaml_rust2::YamlLoader::load_from_str(&text)
+        .unwrap()
+        .remove(0);
+    let jobs = &workflow["jobs"];
+    let join = &jobs["app"];
+    let needs: Vec<_> = join["needs"]
+        .as_vec()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    assert_eq!(needs, ["app-build", "app-tests", "app-lint"]);
+    assert_eq!(join["if"].as_str(), Some("${{ always() }}"));
+    assert_eq!(
+        jobs["app-tests"]["strategy"]["fail-fast"].as_bool(),
+        Some(false)
+    );
+    let judge = join["steps"]
+        .as_vec()
+        .unwrap()
+        .iter()
+        .find(|s| s["env"]["NEEDS"].as_str() == Some("${{ toJSON(needs) }}"))
+        .unwrap();
+    assert_eq!(judge["if"].as_str(), Some("${{ always() }}"));
+    let passes = |needs: &str| {
+        hermetic::command("bash")
+            .args(["-ec", judge["run"].as_str().unwrap()])
+            .env("NEEDS", needs)
+            .output()
+            .unwrap()
+            .status
+            .success()
+    };
+    assert!(passes(
+        r#"{"app-build":{"result":"success"},"app-tests":{"result":"success"},"app-lint":{"result":"success"}}"#
+    ));
+    for name in ["app-build", "app-tests", "app-lint"] {
+        for result in ["failure", "skipped", "cancelled"] {
+            let mut needs = serde_json::json!({"app-build":{"result":"success"},"app-tests":{"result":"success"},"app-lint":{"result":"success"}});
+            needs[name]["result"] = result.into();
+            assert!(!passes(&needs.to_string()), "{name} {result}");
+        }
+    }
+}
+
+/// The app parts partition the non-live set and run its complement separately.
+#[test]
+fn app_parts_cover_the_suite_and_save_distinct_caches() {
+    let text =
+        std::fs::read_to_string(Path::new(CRATE).join("../.github/workflows/app.yml")).unwrap();
+    let workflow = yaml_rust2::YamlLoader::load_from_str(&text)
+        .unwrap()
+        .remove(0);
+    let jobs = &workflow["jobs"];
+    let tests = &jobs["app-tests"];
+    let parts: Vec<_> = tests["strategy"]["matrix"]["part"]
+        .as_vec()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_i64().unwrap())
+        .collect();
+    assert_eq!(parts, [1, 2, 3, 4]);
+    let run = tests["steps"]
+        .as_vec()
+        .unwrap()
+        .iter()
+        .filter_map(|s| s["run"].as_str())
+        .find(|s| s.contains("cargo nextest run"))
+        .unwrap();
+    for expected in [
+        "tomllib.load",
+        "o.get(\"test-group\") == \"live-build\"",
+        "($quarantine) & ($live)",
+        "($quarantine) & !($live)",
+        "hash:${{ matrix.part }}/3",
+        "--archive-file",
+        "--extract-to . --extract-overwrite",
+    ] {
+        assert!(run.contains(expected), "missing {expected}");
+    }
+    let mut keys = Vec::new();
+    for job in ["app-build", "app-lint"] {
+        let steps = jobs[job]["steps"].as_vec().unwrap();
+        let cache = steps
+            .iter()
+            .find(|s| {
+                s["uses"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .starts_with("Swatinem/rust-cache@")
+            })
+            .unwrap();
+        assert_eq!(
+            cache["with"]["save-if"].as_str(),
+            Some("${{ github.event_name == 'push' }}")
+        );
+        keys.push(cache["with"]["key"].as_str().unwrap());
+    }
+    assert_eq!(keys, ["web-quick", "app-lint"]);
+    let join = jobs["app"]["steps"].as_vec().unwrap();
+    assert!(
+        join.iter()
+            .filter_map(|s| s["run"].as_str())
+            .any(|s| s.contains("merge-parts.py") && s.contains("app-part"))
+    );
+    assert!(
+        join.iter()
+            .filter_map(|s| s["run"].as_str())
+            .any(|s| s.contains("--check-listed"))
+    );
+}
+
+/// The app prefix joins app reports without accidentally reading yard's parts.
+#[test]
+fn app_prefix_selects_app_artifacts() {
+    let root = downloaded(
+        "merge-app-prefix",
+        &[PASSED_A, &[FAILED_B, PASSED_C].concat()],
+    );
+    for n in 1..=2 {
+        std::fs::rename(
+            root.join(format!("parts/yard-part-{n}")),
+            root.join(format!("parts/app-part-{n}")),
+        )
+        .unwrap();
+    }
+    let output = hermetic::command("python3")
+        .arg(Path::new(CRATE).join("scripts/merge-parts.py"))
+        .arg(root.join("parts"))
+        .arg(root.join("out"))
+        .args(["2", "2", "app-part"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{:?}", output);
+    assert!(root.join("out/junit.xml").exists());
+    std::fs::remove_dir_all(root.join("parts/app-part-2")).unwrap();
+    let output = hermetic::command("python3")
+        .arg(Path::new(CRATE).join("scripts/merge-parts.py"))
+        .arg(root.join("parts"))
+        .arg(root.join("out"))
+        .args(["2", "2", "app-part"])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8(output.stdout)
+            .unwrap()
+            .contains("app-tests (2) uploaded no")
+    );
+    std::fs::remove_dir_all(root.join("parts/yard-part-list")).unwrap();
+    let output = hermetic::command("python3")
+        .arg(Path::new(CRATE).join("scripts/merge-parts.py"))
+        .arg(root.join("parts"))
+        .arg(root.join("out"))
+        .args(["2", "2", "app-part"])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8(output.stdout)
+            .unwrap()
+            .contains("`app-build` failed")
+    );
+}
+
 /// Both joins run even when a dependency fails, and refuse every non-success.
 #[test]
 fn check_needs_every_job_of_the_split_and_each_has_a_time_limit() {

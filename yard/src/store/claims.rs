@@ -395,9 +395,8 @@ impl Store {
     /// before the stop commits or sees it.
     pub(crate) fn stopped_by_owner(&self, ticket: TicketId) -> Result<bool, StoreError> {
         Ok(self
-            .newest_named(ticket, &super::parks::STOP_RECORDS, i64::MAX)?
-            .last()
-            .is_some_and(|last| last.name == "parked" && last.payload["reason"] == "stopped"))
+            .kept_stop(ticket)?
+            .is_some_and(|stop| stop.reason == "stopped"))
     }
 
     /// Whether anyone holds a live claim on the ticket.
