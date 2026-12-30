@@ -82,7 +82,7 @@ Seen on real runs through the driver, on grok-4.7:
 - A model it doesn't know exits 1 with one `error` record, `Couldn't create session: ... Cannot use this model: ...`, and no session.
 - No `grok` process, and none the model's shell started, was left after a plain run, a resume or a stopped run, at once or 60 s later.
 
-A plan limit has not been reached, so its text and whether yard reads it as a limit are UNVERIFIED: `grok-limit` in the recorded streams is made by hand. With no login it exits 1 and says `Not signed in`.
+The Grok Build driver also treats an error containing `You're out of usage` as a provider limit, preserving the error text; other errors remain failures. This wording was observed on a Cursor review job (t-2982). The `grok-limit` stream is still made by hand, and the wording on a live Grok Build plan limit is UNVERIFIED. With no login it exits 1 and says `Not signed in`.
 
 ### Nothing a host refuses starts
 

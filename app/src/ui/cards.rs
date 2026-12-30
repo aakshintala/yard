@@ -283,8 +283,7 @@ pub(crate) fn close_refused(st: &mut State, id: u64, post: u64, line: String) {
 /// its thread, and Rune anchors the calendar to it by its key.
 pub(super) fn layer(st: &State, k: &Kit, layer: &mut Vec<El>) {
     let open = st
-        .screens
-        .iter()
+        .conversation_screens()
         .filter(|(i, _)| st.nav.entries().contains(i))
         .filter_map(|(_, s)| match s {
             Screen::Thread(t) if !t.cards.sending => Some(t),

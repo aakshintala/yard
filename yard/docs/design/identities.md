@@ -56,7 +56,7 @@ The keep list has these names and no others. `--keep-list` refuses any other nam
 | `ticket close` | | yes | yes | | held (after merge only) | |
 | `ticket tier` | | yes | yes | | | |
 | `ticket reopen` (move.md 4a) | | yes | yes | | | |
-| `ticket edit` (descriptions.md, section 7) | | yes | yes, any ticket | | | |
+| `ticket edit` (descriptions.md, section 7) | yes, console title and body | yes | yes, any ticket | | | |
 | `ticket priority`, `ticket new --priority` (order.md) | | yes | yes | | | |
 | `ticket fixes-main`, `ticket new --fixes-main` (order.md) | yes | yes | yes | | | |
 | `ticket block`, `unblock` | | yes | yes | | | |

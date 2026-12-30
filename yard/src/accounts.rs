@@ -1,6 +1,7 @@
 //! Unix users and groups by name and by id, from the system's databases.
 //!
-//! Edit it for: A lookup of a user or group.
+//! Edit it for: A lookup of a user or group, or validating a dedicated role
+//! account against the OS account database.
 
 use std::ffi::{CStr, CString};
 
@@ -185,9 +186,211 @@ pub fn group_name(gid: u32) -> Option<String> {
     }
 }
 
+/// Validate a freshly provisioned role account. Existing local accounts do
+/// not opt into this stricter boundary. The administrator, not a caller's
+/// environment, supplies the mapping and expected home.
+pub(crate) fn dedicated_role(name: &str, expected_home: &std::path::Path) -> Result<(), String> {
+    use std::os::unix::fs::MetadataExt;
+    // SAFETY: geteuid has no preconditions.
+    let own = unsafe { libc::geteuid() };
+    dedicated_role_with(
+        name,
+        expected_home,
+        own,
+        |name| {
+            let (uid, gid) = user(name)?;
+            Some(RoleAccount {
+                uid,
+                gid,
+                home: home(name),
+                group: group_name(gid),
+                groups: groups(name),
+            })
+        },
+        |path| {
+            let meta = std::fs::symlink_metadata(path).map_err(|e| e.to_string())?;
+            Ok(RoleHome {
+                owner: meta.uid(),
+                mode: meta.mode(),
+                directory: meta.is_dir(),
+            })
+        },
+    )
+}
+
+/// Snapshots of the two OS boundaries, kept private so a target config cannot
+/// supply its own identity or filesystem facts. Tests need no real account.
+#[derive(Clone)]
+struct RoleAccount {
+    uid: u32,
+    gid: u32,
+    home: Option<std::path::PathBuf>,
+    group: Option<String>,
+    groups: Option<Vec<u32>>,
+}
+
+#[derive(Clone)]
+struct RoleHome {
+    owner: u32,
+    mode: u32,
+    directory: bool,
+}
+
+fn dedicated_role_with(
+    name: &str,
+    expected_home: &std::path::Path,
+    own: u32,
+    lookup: impl FnOnce(&str) -> Option<RoleAccount>,
+    stat: impl FnOnce(&std::path::Path) -> Result<RoleHome, String>,
+) -> Result<(), String> {
+    let account = lookup(name).ok_or("role account does not exist")?;
+    if !name.starts_with("yard-role-") || account.uid == 0 || name == "yard-role-" {
+        return Err("target needs a dedicated yard-role account".into());
+    }
+    if account.uid != own {
+        return Err("runner uid does not match the target account".into());
+    }
+    if account.home.as_deref() != Some(expected_home) {
+        return Err("target home differs from the account database".into());
+    }
+    if account.group.as_deref() != Some(name)
+        || account
+            .groups
+            .is_none_or(|groups| groups.iter().any(|group| *group != account.gid))
+    {
+        return Err("target account must belong only to its own group".into());
+    }
+    let meta = stat(expected_home)?;
+    if !meta.directory || meta.owner != account.uid || meta.mode & 0o777 != 0o700 {
+        return Err("target home must be a private account-owned directory (0700)".into());
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dedicated_role_rejects_wrong_identity_home_and_groups() {
+        let name = "yard-role-alpha";
+        let home = std::path::Path::new("role-home");
+        let good = RoleAccount {
+            uid: 1001,
+            gid: 1002,
+            home: Some(home.into()),
+            group: Some(name.into()),
+            groups: Some(vec![1002]),
+        };
+        let private = || {
+            Ok(RoleHome {
+                owner: 1001,
+                mode: 0o700,
+                directory: true,
+            })
+        };
+        assert_eq!(
+            dedicated_role_with(name, home, 1001, |_| Some(good.clone()), |_| private()),
+            Ok(())
+        );
+        assert_eq!(
+            dedicated_role_with(name, home, 1001, |_| None, |_| private()).unwrap_err(),
+            "role account does not exist"
+        );
+        assert_eq!(
+            dedicated_role("invalid\0account", home).unwrap_err(),
+            "role account does not exist"
+        );
+        for other in ["yard-lane", "yard-role-"] {
+            assert_eq!(
+                dedicated_role_with(other, home, 1001, |_| Some(good.clone()), |_| private())
+                    .unwrap_err(),
+                "target needs a dedicated yard-role account"
+            );
+        }
+        for case in [
+            "root",
+            "uid",
+            "home",
+            "missing home",
+            "shared group",
+            "missing group",
+            "extra group",
+            "unknown groups",
+        ] {
+            let mut account = good.clone();
+            let expected = match case {
+                "root" => {
+                    account.uid = 0;
+                    "target needs a dedicated yard-role account"
+                }
+                "uid" => {
+                    account.uid = 1003;
+                    "runner uid does not match the target account"
+                }
+                "home" => {
+                    account.home = Some("owner-home".into());
+                    "target home differs from the account database"
+                }
+                "missing home" => {
+                    account.home = None;
+                    "target home differs from the account database"
+                }
+                _ => {
+                    match case {
+                        "shared group" => account.group = Some("staff".into()),
+                        "missing group" => account.group = None,
+                        "extra group" => account.groups = Some(vec![1002, 1003]),
+                        "unknown groups" => account.groups = None,
+                        _ => unreachable!(),
+                    }
+                    "target account must belong only to its own group"
+                }
+            };
+            assert_eq!(
+                dedicated_role_with(name, home, 1001, |_| Some(account), |_| private())
+                    .unwrap_err(),
+                expected,
+                "{case}"
+            );
+        }
+    }
+
+    #[test]
+    fn dedicated_role_requires_a_private_owned_directory() {
+        let name = "yard-role-alpha";
+        let home = std::path::Path::new("role-home");
+        let lookup = |_: &str| {
+            Some(RoleAccount {
+                uid: 1001,
+                gid: 1002,
+                home: Some(home.into()),
+                group: Some(name.into()),
+                groups: Some(vec![1002]),
+            })
+        };
+        for (owner, mode, directory) in [
+            (1003, 0o700, true),
+            (1001, 0o750, true),
+            (1001, 0o707, true),
+            (1001, 0o700, false),
+        ] {
+            assert_eq!(
+                dedicated_role_with(name, home, 1001, lookup, |_| Ok(RoleHome {
+                    owner,
+                    mode,
+                    directory
+                }))
+                .unwrap_err(),
+                "target home must be a private account-owned directory (0700)"
+            );
+        }
+        assert_eq!(
+            dedicated_role_with(name, home, 1001, lookup, |_| Err("missing home".into()))
+                .unwrap_err(),
+            "missing home"
+        );
+    }
 
     #[test]
     fn this_process_user_and_group_round_trip() {

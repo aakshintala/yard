@@ -98,6 +98,15 @@
     "now": 0,
     "waiting": 0
   },
+  "phases": [
+    { "phase": "lane", "tickets": 1, "waiting": 1, "median_ms": 3600000, "longest_ms": 3600000 },
+    { "phase": "writing", "tickets": 2, "waiting": 0, "median_ms": null, "longest_ms": null },
+    { "phase": "review", "tickets": 0, "waiting": 0, "median_ms": null, "longest_ms": null },
+    { "phase": "checks", "tickets": 1, "waiting": 1, "median_ms": 900000, "longest_ms": 900000 },
+    { "phase": "github", "tickets": 0, "waiting": 0, "median_ms": null, "longest_ms": null },
+    { "phase": "merge", "tickets": 2, "waiting": 2, "median_ms": 5400000, "longest_ms": 7200000 }
+  ],
+  "stopped": 1,
   "stuck": 1,
   "waiting": [],
   "mains": [

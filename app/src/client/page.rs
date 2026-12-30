@@ -48,12 +48,20 @@ pub(crate) struct QueryColumn {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+pub(crate) enum Trend {
+    Values(Vec<f64>),
+    Query(QueryColumn),
+}
+
+#[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Stat {
     pub label: String,
     pub value: Figure,
     pub hint: Option<String>,
     pub format: Option<Format>,
+    pub trend: Option<Trend>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -421,6 +429,19 @@ impl Checker<'_> {
                         size(items.len(), 1, 8, &format!("{p}.items"))?;
                         let mut queried = 0;
                         for (j, item) in items.iter().enumerate() {
+                            let path = format!("{p}.items[{j}].trend");
+                            match &item.trend {
+                                Some(Trend::Values(values)) => size(values.len(), 0, 64, &path)?,
+                                Some(Trend::Query(q)) => {
+                                    if self.page.filled_at.is_some() {
+                                        return Err(format!(
+                                            "{path}: a filled page has figures, not a query"
+                                        ));
+                                    }
+                                    self.query(&q.query, &format!("{path}.query"))?;
+                                }
+                                None => (),
+                            }
                             if let Figure::Query(q) = &item.value {
                                 queried += 1;
                                 if self.page.filled_at.is_some() {

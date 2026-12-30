@@ -277,6 +277,8 @@ pub struct LaneJob {
     /// review worker refuses it when the ref is missing or at another
     /// commit; a published head may be fetched by its sha.
     pub(crate) head_published: bool,
+    /// The newest saved head was kept on yardd rather than pushed.
+    pub(crate) head_kept: bool,
     /// For a fix job: whether it was sent a finding that an earlier fix was
     /// sent and a later verify left open (t-1816). Its brief then opens the
     /// findings with `fix-again.md`.

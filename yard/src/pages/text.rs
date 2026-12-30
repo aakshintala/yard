@@ -1,6 +1,6 @@
 //! Plain-text rendering of validated pages, without evaluating queries.
 
-use super::{Cell, Figure, Page, Part, Row};
+use super::{Cell, Figure, Page, Part, Row, Trend};
 
 /// Render page content and identify only actual query-fed figures.
 pub fn plain_text(page: &Page) -> Result<String, serde_json::Error> {
@@ -43,6 +43,17 @@ pub fn plain_text(page: &Page) -> Result<String, serde_json::Error> {
                                 lines.push(item.label.clone());
                                 lines.push(format!("Filled by query: {}", source.query));
                             }
+                        }
+                        match &item.trend {
+                            Some(Trend::Values(values)) => {
+                                if let (Some(first), Some(last)) = (values.first(), values.last()) {
+                                    lines.push(format!("Trend: {first} to {last}"));
+                                }
+                            }
+                            Some(Trend::Query(source)) => {
+                                lines.push(format!("Trend filled by query: {}", source.query))
+                            }
+                            None => (),
                         }
                         if let Some(hint) = &item.hint {
                             lines.push(hint.clone());
