@@ -8,6 +8,7 @@ The top level has `v: 1`, `title`, optional `note`, optional `queries` (names to
 - `fold`: `id`, `title`, optional `open`, and nested `parts`.
 - `stats`: `items` with `label`, `value`, optional `hint` and `format`. A value is text, a number, or `{"query":"name","column":"column"}` (first row).
 - `bar_chart`: `id`, optional `label`, `horizontal`, `format`, and either `bars` (objects with `name` and numeric `value`) or `from` with `query`, `name` and `value` column names.
+- `donut_chart`: `id`, optional `label` and `format`, and either `slices` (objects with `name` and nonnegative numeric `value`) or `from` with `query`, `name` and `value` column names. At most 8 slices. Empty or zero-total charts show "No figures"; the legend gives each figure and its share.
 - `line_chart`: `id`, optional `label` and `format`, and either `labels` plus `series` (objects with `name` and numeric `values`), or `from` with `query`, `label` and `series` (objects with `name` and `column`).
 - `table`: `id`, `columns` (objects with `id`, `title`, optional `kind`, `width`, `format`), and either `rows` or `from: {"query":"name"}`. Each column id must occur in the query result. Optional `search`, `filters`, `sort`, `group` and `totals` control the table. A column kind is `text` or `number`.
 - `timeline`: `items` (objects with `when`, `title`, optional nested `parts`) or `from` with `query`, `when`, `title` column names.
@@ -15,12 +16,12 @@ The top level has `v: 1`, `title`, optional `note`, optional `queries` (names to
 
 Use written figures or a query in a part, never both. `format` is `money`, `number`, `percent` (0–100), `duration` (milliseconds), or `time` (epoch milliseconds). NULL is an empty table cell and an error in a chart. Query columns must exist even for an empty result. Empty charts, tables and timelines are fine.
 
-Limits: 512 KiB file, 16 KiB per string, 256 parts, 8 levels, 10 queries; 500 rows and one second per query, 512 KiB of query results per page. Tables: 2,000 rows and 16 columns; charts: 64 points and 8 series; stats: 8 items; timelines: 40 items; graphs: 12 nodes and 18 edges. Numbers must be finite.
+Limits: 512 KiB file, 16 KiB per string, 256 parts, 8 levels, 10 queries; 500 rows and one second per query, 512 KiB of query results per page. Tables: 2,000 rows and 16 columns; charts: 64 points and 8 series, donuts: 8 slices; stats: 8 items; timelines: 40 items; graphs: 12 nodes and 18 edges. Numbers must be finite.
 
 ## Written figures
 
 ```json
-{"v":1,"title":"Runs","parts":[{"type":"heading","text":"Today"},{"type":"stats","items":[{"label":"Runs","value":3}]},{"type":"bar_chart","id":"runs","bars":[{"name":"Build","value":2},{"name":"Review","value":1}]}]}
+{"v":1,"title":"Runs","parts":[{"type":"heading","text":"Today"},{"type":"stats","items":[{"label":"Runs","value":3}]},{"type":"donut_chart","id":"runs","slices":[{"name":"Build","value":2},{"name":"Review","value":1}]}]}
 ```
 
 ## Spend by model

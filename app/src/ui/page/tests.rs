@@ -163,6 +163,33 @@ fn every_part_draws_at_both_sizes_and_themes_with_errors_in_their_places() {
 }
 
 #[test]
+fn donut_legend_empty_and_validation() {
+    let page = r#"{"v":1,"title":"Shares","filled_at":1,"parts":[{"type":"donut_chart","id":"share","format":"money","slices":[{"name":"Used","value":3},{"name":"Left","value":1}]},{"type":"donut_chart","id":"empty","slices":[]},{"type":"donut_chart","id":"zero","slices":[{"name":"None","value":0}]}]}"#;
+    for dark in [false, true] {
+        let rt = drawn(page, PHONE, dark);
+        let seen = texts(&rt);
+        assert!(seen.contains("Used: $3.00 (75%)"), "{seen}");
+        assert!(seen.contains("Left: $1.00 (25%)"), "{seen}");
+        assert_eq!(seen.matches("No figures").count(), 2);
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| e.label.as_deref() == Some("Used: $3.00 (75%); Left: $1.00 (25%)"))
+        );
+        assert!(overflowing(&rt).is_empty(), "{:?}", overflowing(&rt));
+    }
+    for slices in [
+        r#"[{"name":"bad","value":-1}]"#.to_string(),
+        format!("[{}]", [r#"{"name":"x","value":1}"#; 9].join(",")),
+    ] {
+        let bad = format!(
+            r#"{{"v":1,"title":"T","parts":[{{"type":"donut_chart","id":"x","slices":{slices}}}]}}"#
+        );
+        assert!(check(bad.as_bytes()).is_err());
+    }
+}
+
+#[test]
 fn a_fold_opens_when_pressed() {
     let mut rt = drawn(FILLED, PHONE, false);
     rt.click_by_role("button", "Details");

@@ -129,6 +129,22 @@ fn line_chart_and_timeline_fill_from_columns() {
 }
 
 #[test]
+fn donut_filling_keeps_good_parts_and_refuses_bad_figures() {
+    let (_dir, store) = disk();
+    let page = parse(br#"{"v":1,"title":"test","queries":{"good":"SELECT 'used' AS n, 3 AS v","empty":"SELECT 'x' AS n, 0 AS v WHERE 0","negative":"SELECT 'x' AS n, -1 AS v","many":"SELECT 'x' AS n, 1 AS v FROM (SELECT 1 UNION ALL SELECT 1 UNION ALL SELECT 1 UNION ALL SELECT 1 UNION ALL SELECT 1 UNION ALL SELECT 1 UNION ALL SELECT 1 UNION ALL SELECT 1 UNION ALL SELECT 1)","bad":"SELECT * FROM tokens"},"parts":[{"type":"donut_chart","id":"ok","from":{"query":"good","name":"n","value":"v"}},{"type":"donut_chart","id":"empty","from":{"query":"empty","name":"n","value":"v"}},{"type":"donut_chart","id":"negative","from":{"query":"negative","name":"n","value":"v"}},{"type":"donut_chart","id":"many","from":{"query":"many","name":"n","value":"v"}},{"type":"donut_chart","id":"missing","from":{"query":"good","name":"missing","value":"v"}},{"type":"donut_chart","id":"bad","from":{"query":"bad","name":"n","value":"v"}},{"type":"text","text":"still here"}]}"#).unwrap();
+    let filled = fill(&page, &store);
+    assert_eq!(
+        filled["parts"][0]["slices"],
+        serde_json::json!([{"name":"used","value":3}])
+    );
+    assert_eq!(filled["parts"][1]["slices"], serde_json::json!([]));
+    for n in 2..6 {
+        assert!(filled["parts"][n]["error"].is_string(), "{filled}");
+    }
+    assert_eq!(filled["parts"][6]["text"], "still here");
+}
+
+#[test]
 fn failed_queries_and_wrong_values_do_not_hide_good_parts() {
     let (_dir, store) = disk();
     let page = parse(br#"{"v":1,"title":"test","queries":{"good":"SELECT 'a' AS n, 3 AS v","bad":"SELECT * FROM tokens","empty":"SELECT 1 AS v WHERE 0","null":"SELECT NULL AS v"},"parts":[{"type":"bar_chart","id":"good","from":{"query":"good","name":"n","value":"v"}},{"type":"bar_chart","id":"bad","from":{"query":"bad","name":"n","value":"v"}},{"type":"bar_chart","id":"missing","from":{"query":"good","name":"n","value":"missing"}},{"type":"stats","items":[{"label":"none","value":{"query":"empty","column":"v"}}]},{"type":"bar_chart","id":"null","from":{"query":"null","name":"v","value":"v"}},{"type":"table","id":"table","columns":[{"id":"v","title":"V"}],"from":{"query":"null"}}]}"#).unwrap();

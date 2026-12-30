@@ -14,6 +14,7 @@ use crate::profile::Zone;
 use crate::time::format_local;
 use crate::ui::theme::select_tree;
 
+mod donut;
 mod graph;
 mod table;
 
@@ -214,6 +215,19 @@ impl<S: 'static> Draw<'_, S> {
                     }
                     // Rune's chart only speaks its label.
                     titled(label, chart.build(k), k)
+                }
+            },
+            Part::DonutChart {
+                label,
+                slices,
+                format,
+                error,
+                ..
+            } => match (slices, error) {
+                (_, Some(error)) => titled(label, failed(error, k), k),
+                (None, None) => titled(label, unfilled(k), k),
+                (Some(slices), None) => {
+                    titled(label, donut::draw(slices, *format, self.zone, k), k)
                 }
             },
             Part::LineChart {
