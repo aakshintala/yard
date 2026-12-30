@@ -99,23 +99,32 @@ fn deliver(api: &str, key: Option<&str>, draft: &OutsideDraft) -> String {
     if status == 201 {
         if let Some(url) = value.as_ref().and_then(|v| v["html_url"].as_str()) {
             // Never publish an arbitrary URL returned by an upstream or an echoed key.
-            let prefix = format!("https://github.com/{}/issues/", draft.repo);
-            let destination = url.strip_prefix(&prefix).is_some_and(|tail| {
-                let (issue, comment) = tail
-                    .split_once('#')
-                    .map_or((tail, None), |(i, c)| (i, Some(c)));
-                let positive = |s: &str| s.parse::<u64>().is_ok_and(|n| n > 0);
-                positive(issue)
-                    && match draft.issue {
-                        Some(expected) => {
-                            issue.parse::<u64>() == Ok(expected)
-                                && comment
-                                    .and_then(|c| c.strip_prefix("issuecomment-"))
-                                    .is_some_and(positive)
-                        }
-                        None => comment.is_none(),
+            let destination = url
+                .strip_prefix("https://github.com/")
+                .and_then(|path| {
+                    let mut parts = path.splitn(3, '/');
+                    let repo = format!("{}/{}", parts.next()?, parts.next()?);
+                    if !repo.eq_ignore_ascii_case(&draft.repo) {
+                        return None;
                     }
-            });
+                    parts.next()?.strip_prefix("issues/")
+                })
+                .is_some_and(|tail| {
+                    let (issue, comment) = tail
+                        .split_once('#')
+                        .map_or((tail, None), |(i, c)| (i, Some(c)));
+                    let positive = |s: &str| s.parse::<u64>().is_ok_and(|n| n > 0);
+                    positive(issue)
+                        && match draft.issue {
+                            Some(expected) => {
+                                issue.parse::<u64>() == Ok(expected)
+                                    && comment
+                                        .and_then(|c| c.strip_prefix("issuecomment-"))
+                                        .is_some_and(positive)
+                            }
+                            None => comment.is_none(),
+                        }
+                });
             if destination && !url.contains(key) {
                 return format!("Posted as {}: {url}", draft.login);
             }
@@ -164,32 +173,45 @@ fn sweep(store: &Store, api: &str, key: Option<&str>) -> Result<(), StoreError> 
     Ok(())
 }
 
+/// Every pass first settles unfinished intents. The sole sender has no request
+/// in flight between passes, so a failed result write can be reported safely
+/// as uncertain on the next pass without sending the draft again.
+fn tick(store: &Store, api: &str, key: Option<&str>) -> Result<(), StoreError> {
+    recover(store)?;
+    sweep(store, api, key)
+}
+
+fn run(mut tick: impl FnMut() -> Result<(), StoreError>, mut wait: impl FnMut() -> bool) {
+    loop {
+        if tick().is_err() {
+            // No raw store error: a diagnostic can quote post text or secrets.
+            eprintln!("yardd: outside posting store unavailable; will check again");
+        }
+        if !wait() {
+            break;
+        }
+    }
+}
+
 pub(super) fn start(current: &crate::config::Live) {
     let current = current.clone();
     super::named_thread("outside-posts", move || {
-        let initial = current.get();
-        let Ok(store) = Store::open_configured(&initial, Arc::new(SystemClock)) else {
-            return;
-        };
-        if recover(&store).is_err() {
-            return;
-        }
-        drop(store);
-        loop {
-            let config = current.get();
-            if let Ok(store) = Store::open_configured(&config, Arc::new(SystemClock)) {
+        run(
+            || {
+                let config = current.get();
+                let store = Store::open_configured(&config, Arc::new(SystemClock))?;
                 let api = config
                     .github
                     .as_ref()
                     .map(|g| g.api.as_str())
                     .unwrap_or("https://api.github.com");
-                if sweep(&store, api, key(&config).as_deref()).is_err() {
-                    eprintln!("yardd: outside posting stopped; check the store before restarting");
-                    return;
-                }
-            }
-            std::thread::sleep(Duration::from_secs(1));
-        }
+                tick(&store, api, key(&config).as_deref())
+            },
+            || {
+                std::thread::sleep(Duration::from_secs(1));
+                true
+            },
+        );
     });
 }
 

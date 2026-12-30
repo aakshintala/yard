@@ -11,6 +11,18 @@ const TEXT: &str = "\nAI-written by surveyor. Exact & # café.\r\n\n";
 fn open(path: &Path) -> Store {
     let mut routing = crate::store::testing::team();
     routing.outside_posts = true;
+    routing.starting.push("surveyor".into());
+    routing.budgeted.push("surveyor".into());
+    routing.activating.insert(
+        "surveyor".into(),
+        crate::store::Activating {
+            wake_on: vec![],
+            max_parallel: 3,
+            max_tokens_per_day: Some(10000),
+            improve_every_hours: 0,
+            always_max_bytes: 8000,
+        },
+    );
     Store::open(
         path,
         Arc::new(FakeClock::new(crate::types::Timestamp(1_000))),
@@ -19,8 +31,11 @@ fn open(path: &Path) -> Store {
     .with_routing(routing)
 }
 fn ask(store: &Store, issue: bool) -> i64 {
+    ask_repo(store, issue, "other/project")
+}
+fn ask_repo(store: &Store, issue: bool, repo: &str) -> i64 {
     let draft = OutsideDraft {
-        repo: "other/project".into(),
+        repo: repo.into(),
         login: "posting-owner".into(),
         title: (!issue).then(|| "Bug & café".into()),
         issue: issue.then_some(42),
@@ -62,6 +77,19 @@ fn bodies(store: &Store, root: i64) -> String {
         .join("\n")
 }
 
+fn started(store: &Store, root: i64) -> usize {
+    store
+        .activations(None, None)
+        .unwrap()
+        .iter()
+        .filter(|a| {
+            a.role == "surveyor"
+                && a.subject == format!("topic:{root}")
+                && a.state == crate::store::ActivationState::Queued
+        })
+        .count()
+}
+
 #[test]
 fn approved_issue_and_comment_send_exact_bytes_once_and_keep_the_key_out_of_records() {
     for issue in [false, true] {
@@ -86,7 +114,9 @@ fn approved_issue_and_comment_send_exact_bytes_once_and_keep_the_key_out_of_reco
                 },
             ),
         ]);
+        assert_eq!(started(&store, root), 0);
         sweep(&store, &github.url, Some(KEY)).unwrap();
+        assert_eq!(started(&store, root), 1);
         let sent = github.sent();
         assert_eq!(sent.len(), 2);
         assert_eq!(sent[1].authorization, format!("Bearer {KEY}"));
@@ -114,6 +144,7 @@ fn approved_issue_and_comment_send_exact_bytes_once_and_keep_the_key_out_of_reco
         recover(&store).unwrap();
         sweep(&store, &github.url, Some(KEY)).unwrap();
         assert_eq!(github.sent().len(), 2);
+        assert_eq!(started(&store, root), 1);
     }
 }
 
@@ -149,6 +180,7 @@ fn restart_after_committed_intent_warns_without_sending_or_claiming_again() {
         sweep(&store, &github.url, Some(KEY)).unwrap();
         assert_eq!(github.sent().len(), if after_send { 2 } else { 0 });
         assert_eq!(bodies(&store, root).matches(UNCERTAIN).count(), 1);
+        assert_eq!(started(&store, root), 1);
     }
 }
 
@@ -257,6 +289,7 @@ fn missing_rejected_wrong_login_refused_and_uncertain_results_are_honest_and_nev
             recover(&store).unwrap();
             sweep(&store, &github.url, Some(KEY)).unwrap();
             assert_eq!(github.sent().len(), count);
+            assert_eq!(started(&store, root), 1);
         }
     }
 }
@@ -291,6 +324,162 @@ fn legacy_manual_asks_and_repositories_added_after_approval_do_not_post() {
     sweep(&store, &github.url, Some(KEY)).unwrap();
     assert!(github.sent().is_empty());
     assert!(bodies(&store, root).contains("now configured in yard"));
+}
+
+#[test]
+fn canonical_repository_casing_reports_the_link_but_other_destinations_stay_uncertain() {
+    for (repo, issue, url, accepted) in [
+        (
+            "Other/Project",
+            false,
+            "https://github.com/other/project/issues/42",
+            true,
+        ),
+        (
+            "other/project",
+            false,
+            "https://github.com/Other/Project/issues/42",
+            true,
+        ),
+        (
+            "Other/Project",
+            true,
+            "https://github.com/other/project/issues/42#issuecomment-123",
+            true,
+        ),
+        (
+            "other/project",
+            true,
+            "https://github.com/Other/Project/issues/42#issuecomment-123",
+            true,
+        ),
+        (
+            "Other/Project",
+            true,
+            "https://github.com/other/project/issues/41#issuecomment-123",
+            false,
+        ),
+        (
+            "Other/Project",
+            false,
+            "https://github.com/other/project/ISSUES/42",
+            false,
+        ),
+        (
+            "Other/Project",
+            false,
+            "https://github.com/someone/project/issues/42",
+            false,
+        ),
+    ] {
+        let path = crate::testing::temp_path("outside-canonical.db");
+        let store = open(&path);
+        let root = ask_repo(&store, issue, repo);
+        answer(&store, root, OWNER, PostKind::Answer, "A. Post it");
+        let endpoint = if issue {
+            format!("POST /repos/{repo}/issues/42/comments")
+        } else {
+            format!("POST /repos/{repo}/issues")
+        };
+        let github = Stub::start(vec![
+            reply("GET /user", 200, r#"{"login":"posting-owner"}"#),
+            reply(
+                &endpoint,
+                201,
+                &serde_json::json!({"html_url":url}).to_string(),
+            ),
+        ]);
+        tick(&store, &github.url, Some(KEY)).unwrap();
+        let result = bodies(&store, root);
+        if accepted {
+            assert!(
+                result.contains(&format!("Posted as posting-owner: {url}")),
+                "{result}"
+            );
+            assert!(!result.contains(UNCERTAIN));
+        } else {
+            assert!(result.contains(UNCERTAIN), "{result}");
+        }
+        assert_eq!(started(&store, root), 1);
+    }
+}
+
+#[test]
+fn store_errors_do_not_stop_later_drafts_or_retry_an_uncertain_send() {
+    use std::cell::Cell;
+    let path = crate::testing::temp_path("outside-store-errors.db");
+    let store = open(&path);
+    let root = ask(&store, false);
+    answer(&store, root, OWNER, PostKind::Answer, "A. Post it");
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    // Fail the result transaction after a successful remote send, then fail
+    // its recovery once as well. Neither failure may cause another send.
+    conn.execute_batch(
+        "CREATE TRIGGER outside_result_failure BEFORE INSERT ON posts
+        WHEN NEW.sender = 'yardd' AND NEW.kind = 'post'
+        BEGIN SELECT RAISE(ABORT, 'temporary store failure'); END;",
+    )
+    .unwrap();
+    let github = Stub::start(vec![
+        reply("GET /user", 200, r#"{"login":"posting-owner"}"#),
+        reply(
+            "POST /repos/other/project/issues",
+            201,
+            r#"{"html_url":"https://github.com/other/project/issues/42"}"#,
+        ),
+        reply("GET /user", 200, r#"{"login":"posting-owner"}"#),
+        reply(
+            "POST /repos/other/project/issues",
+            201,
+            r#"{"html_url":"https://github.com/other/project/issues/43"}"#,
+        ),
+    ]);
+    let unavailable = crate::testing::temp_path("outside-unavailable-db");
+    std::fs::create_dir_all(&unavailable).unwrap();
+    let pass = Cell::new(0);
+    let later = Cell::new(None);
+    run(
+        || {
+            if pass.get() == 0 {
+                // An unopenable store on the first pass must not kill the sender.
+                Store::open(&unavailable, Arc::new(SystemClock)).map(|_| ())
+            } else {
+                tick(&store, &github.url, Some(KEY))
+            }
+        },
+        || {
+            let next = pass.get() + 1;
+            pass.set(next);
+            if next == 3 {
+                conn.execute_batch("DROP TRIGGER outside_result_failure;")
+                    .unwrap();
+                let root = ask(&store, false);
+                answer(&store, root, OWNER, PostKind::Answer, "A. Post it");
+                later.set(Some(root));
+            }
+            next < 4
+        },
+    );
+    assert_eq!(pass.get(), 4);
+    assert_eq!(
+        github.lines(),
+        [
+            "GET /user",
+            "POST /repos/other/project/issues",
+            "GET /user",
+            "POST /repos/other/project/issues"
+        ]
+    );
+    assert_eq!(bodies(&store, root).matches(UNCERTAIN).count(), 1);
+    assert_eq!(started(&store, root), 1);
+    let later = later.get().unwrap();
+    assert!(
+        bodies(&store, later)
+            .contains("Posted as posting-owner: https://github.com/other/project/issues/43")
+    );
+    assert_eq!(started(&store, later), 1);
+    tick(&store, &github.url, Some(KEY)).unwrap();
+    assert_eq!(github.sent().len(), 4);
 }
 
 #[test]
