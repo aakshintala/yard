@@ -161,6 +161,7 @@ fn a_required_failure_holds_every_activation_with_one_alert_until_one_passes() {
     assert_eq!(alerts.len(), 1, "{alerts:?}");
     for part in [
         "flywheel cannot start",
+        "The chief fixes claude or goes back to a version that passed.",
         "claude 2.0 failed its activation check.",
         "Last version that passed: 1.0. New version: 2.0.",
         "Failed: step 6 refusal: the call ran",
@@ -185,6 +186,7 @@ fn an_optional_failure_alerts_and_lets_roles_start() {
     assert!(tool.alerts("owner").is_empty());
     assert_eq!(alerts.len(), 1, "{alerts:?}");
     assert!(alerts[0].contains("flywheel can carry on"));
+    assert!(alerts[0].contains("The chief fixes claude or goes back to a version that passed."));
     assert!(alerts[0].contains("Failed: step 7 compaction: no state"));
     assert!(tool.open("tool-check-optional:claude:1.0"));
 
@@ -289,6 +291,40 @@ fn with_no_check_set_the_version_in_use_goes_on_and_the_next_is_held() {
 }
 
 #[test]
+fn an_existing_owner_alert_is_not_rewritten_or_duplicated_to_the_chief() {
+    use crate::store::cards::Card;
+
+    let mut tool = Tool::new();
+    tool.h.config.jobs.activation_check = None;
+    let card = Card {
+        first: "claude 1.0 has no activation check.".into(),
+        means: "Roles go on with this version.".into(),
+        act: vec!["The operator sets [jobs] activation_check.".into()],
+        controls: vec![],
+        evidence: vec!["Installed version: 1.0.".into()],
+        detail: None,
+        key: None,
+    };
+    tool.h
+        .store
+        .card_once(
+            PostKind::Alert,
+            "owner",
+            None,
+            "tool-check-unset:claude:1.0",
+            card,
+        )
+        .unwrap();
+    let original = tool.alerts("owner");
+    assert_eq!(original.len(), 1);
+    let id = tool.queue();
+    Tool::starts(tool.h.tick(), &[id]);
+    assert_eq!(tool.alerts("owner"), original);
+    assert!(tool.alerts("chief").is_empty());
+    assert!(tool.open("tool-check-unset:claude:1.0"));
+}
+
+#[test]
 fn a_run_is_held_on_the_tool_of_the_model_it_takes() {
     let mut tool = Tool::with(
         "wake_models.alert = { model = \"model-b\", effort = \"low\", family = \"family-a\" }",
@@ -340,7 +376,8 @@ fn an_unavailable_check_holds_a_new_version_and_runs_again_later() {
         "claude 2.0 is not checked: unavailable, step 6 refusal: the call ran"
     );
     assert_eq!(tool.runs(), 2);
-    assert!(tool.h.alerts().is_empty());
+    assert!(tool.alerts("chief").is_empty());
+    assert!(tool.alerts("owner").is_empty());
 
     // The version that passed keeps its result.
     tool.version("1.0");
