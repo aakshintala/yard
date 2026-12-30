@@ -92,6 +92,19 @@ fn a_questions_headline_is_its_title_held_to_140_bytes() {
 #[test]
 fn a_template_is_fitted_not_refused_and_written_as_the_first_line() {
     assert_eq!(fit_headline("one\ntwo"), "one two");
+    assert_eq!(fit_headline("one\r\ntwo"), "one  two");
+    assert_eq!(
+        fit_headline(&format!("{}\r\n{}", "x".repeat(135), "z".repeat(4000))),
+        format!("{}…", "x".repeat(135))
+    );
+    assert_eq!(
+        fit_headline(&format!("{}é{}", "x".repeat(136), "z".repeat(4000))),
+        format!("{}…", "x".repeat(136))
+    );
+    assert_eq!(
+        fit_headline(&format!("  {}  ", "x".repeat(140))),
+        "x".repeat(140)
+    );
     let fitted = fit_headline(&"é".repeat(100));
     assert!(fitted.len() <= HEADLINE_MAX, "{}", fitted.len());
     assert!(fitted.ends_with('…'));

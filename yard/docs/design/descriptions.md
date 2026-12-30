@@ -4,15 +4,7 @@ Status: proposal, 2026-12-03.
 
 ## 1. The problem
 
-A ticket today is a title and a `## Done when` list. That is what the lane that builds it needs, and it is all the console and the PR show. A reader who did not write the ticket cannot tell what is wrong today or what will be different after it merges.
-
-| Seen in the first days | Why it fails a reader |
-|---|---|
-| A title that is a code and a noun phrase, such as "Parks P1: a park has a taker and a topic" | It names the mechanism. It does not say what goes wrong without it |
-| A body that starts at `## Done when` | The checklist assumes the reader knows the design document it came from |
-| A PR body that is the ticket's body plus a list of decisions (the conductor writes it so) | The same gap, and nothing on what the lane changed or how to see that it works |
-
-The cost is not only the reader's. A reviewer job reads the same body, and a ticket that does not state its problem leaves the review to infer the intent from the checklist.
+A ticket that does not state its problem leaves readers and reviewers to infer its intent from the checklist.
 
 ## 2. The ticket
 

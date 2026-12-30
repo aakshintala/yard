@@ -1021,6 +1021,10 @@ impl LiveJobRunner {
                 "job {key} did not record its session's temp dir"
             )));
         }
+        // A session that could not reach yardd would not reach it resumed.
+        if crate::ports::job_runner::reach::lost(&dir) {
+            return Err(failed(format!("job {key}'s session could not reach yardd")));
+        }
         let id = match kind {
             JobKind::Check => None,
             _ => builtin::session(&dir),

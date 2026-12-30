@@ -1,17 +1,15 @@
-# The Yard app: Mac and iPhone
+# The Yard app: Mac, iPhone and planned Linux desktop
 
-Not planned since 2026-12-25: yard is built only for its owner. Unbuilt plans for the web version and Linux app are kept for reference; what is built stays true.
+The Linux desktop app is planned again since 2026-12-30. The unbuilt web version comes later and is not being built yet; what is built stays true.
 
-`console-api.md` is the console's contract and stands. This page adds a client of it: a native app for the Mac and the iPhone, in one Rust codebase. The page in the browser takes no new work and is deleted once the app covers it, except three break-glass pages (console-api.md, The page's end).
-
-This replaces two lines of `console-cards.md`: that the app waits until the screens are settled, and that its toolkit is not chosen.
+`console-api.md` is the console's contract and stands. This page adds a client of it: a native app for the Mac and the iPhone, with a Linux desktop app planned, in one Rust codebase. The page in the browser takes no new work and is deleted once the app covers it, except three break-glass pages (console-api.md, The page's end).
 
 ## Decisions
 
 | Decision | Rejected, and why |
 |---|---|
 | One codebase for both platforms, on the Rune toolkit (`anomalyco/rune`) | SwiftUI: every build and check needs a Mac, and an agent cannot drive it to check its own work. Two front ends, one per platform: each screen is built and kept twice |
-| The platform code is Rust too. A Swift shell around the app is the fallback for a platform call that cannot be reached from Rust | A Swift shell from the start: a second language and an Xcode project to keep in step with a toolkit that changes daily. A prototype reached the push address, the badge and the passkey call from Rust alone |
+| The platform code is Rust too. A Swift shell around the app is the fallback for a platform call that cannot be reached from Rust | A Swift shell from the start: a second language and an Xcode project to keep in step with a toolkit that changes daily |
 | The app is built screen by screen, the conversation core first. The owner starts using it once Home, a channel, a thread and a card draw what the running `yardd` holds | Building everything before any use: weeks on screens opened rarely, with no use to steer them |
 | Installed directly from the Mac, signed for development. No store, no TestFlight | TestFlight: an upload for each build, and a store-signed build cannot use a passkey for a console that only the tailnet reaches (Sign-in) |
 | Signs in with the console's passkey | A pairing scheme with a key per device: more to build, and needed only if the app is ever handed to someone through a store |
@@ -30,7 +28,7 @@ Nothing the app draws sits under the window's own controls. On the Mac every scr
 
 ## The toolkit
 
-Rune has no release. The app pins one commit of its `dev` branch, with the patch entries Rune's README lists at the same commit. The 2026-12-30 move pins `0fd8df2c22868b647138cae634ff9f9911ac6344`; Rune's Rust version remains 1.99.1. A bump of the pin is its own pull request. It carries the changes the bump forces, such as a call Rune renamed, and no other change to the app.
+Rune has no release. The app pins one commit of its `dev` branch, with the patch entries Rune's README lists at the same commit. The 2026-12-30 move pins `d7dad815d5e35bc05a3c5def6b700a8564f1ce88`; Rune's Rust version remains 1.99.1. A bump of the pin is its own pull request. It carries the changes the bump forces, such as a call Rune renamed, and no other change to the app.
 
 yard pins the Rust version the app pins, in `yard/rust-toolchain.toml` and `app/rust-toolchain.toml`. A pin move that changes the version changes both files and carries the fixes yard needs on the new one. A check (`yard/scripts/repo-checks.sh toolchain`) fails when the two files differ.
 
@@ -57,7 +55,7 @@ The app's own flags sit beside Rune's `--text-scale`; `app/src/flags.rs` reads t
 
 A copy built with the `page-viewer` Cargo feature accepts `--show-page <file>` for one page, `--show-pages <folder>` for its JSON files in name order, or `--show-page-samples` for the bundled samples. Only one source may be chosen; a missing or empty path is an error. These flags open an inspection window instead of the normal app. With none of them, or in an ordinary build without the feature, the app opens as before. The samples make the viewer reachable on an iPhone test build without a file picker. The check and drawing are in `pages.md`.
 
-`hidden` is a whole-app hide, as Command-H is: Rune's `Tx::hide_app` runs `NSApplication hide:` (Rune PR 9645), which hides every window of the app and makes the app inactive. Until t-1108 it was a window hide (`AppHandle::hide`, the one window ordered out), and the hidden numbers below and in `app-footprint.md` from 2026-12-16 and 2026-12-18 are window-hide numbers. The whole-app hide was measured on 2026-12-23 (`app-footprint.md`, Hidden and minimised): 66 to 68 MB at 60 s, one drawing surface, CPU 0.13 to 0.15%. OPEN: a Command-H key press on the Mac is not measured; the next run of step 4 (t-826) takes it. The `measuring hidden` line printed on the 2026-12-23 whole-app hide, so the visibility callback reported the window gone (`--measure-state`, above). UNVERIFIED: whether Rune's timer wake-ups keep firing while the window is hidden or minimised; the hidden line does not depend on them, the minimised line does, and t-826 checks both on the Mac.
+`hidden` is a whole-app hide, as Command-H is: Rune's `Tx::hide_app` runs `NSApplication hide:`, which hides every window of the app and makes the app inactive. OPEN: a Command-H key press on the Mac is not measured; the next run of step 4 (t-826) takes it. UNVERIFIED: whether Rune's timer wake-ups keep firing while the window is hidden or minimised; the hidden line does not depend on them, the minimised line does, and t-826 checks both on the Mac.
 
 `scrolling` opens the listed channel with the most open threads, waits for its list to be laid out and its threads read, and glides it from its foot to its top and back every 5 seconds; a trip turns round only once every older page is read and the list is at its top. When that list is no taller than its view, it tries the next channel, longest first. When none is taller than its view, so no channel scrolls, it prints `yard-app: measuring scrolling: unavailable, no list scrolls` and exits 3 without measuring (D-763-2). The live step-4 run is t-826's (D-763-1).
 
@@ -288,20 +286,20 @@ Every fenced or indented code block and every diff block drawn from Markdown, wh
 
 ## Platforms
 
-Linux desktop and the web were tried on 2026-12-24 (t-1726): the app at af993e4d53fe, Rune 080b6271e3f0, a lane host with no GPU, a throwaway `yardd` filled by `yard/examples/app_store.rs`. Sizes: S, one small change; M, a ticket with new platform code; L, a design first or several tickets.
+Sizes: S, one small change; M, a ticket with new platform code; L, a design first or several tickets.
 
 ### Linux desktop
 
-The unchanged app builds, and its own binary starts and draws the sample data in a window on a virtual display, in software. With the throwaway `yardd`'s `http` address written into its settings (the address screen wants `https`), its first screen is sign-in, which fails. With one stub (the session token read from the environment) it listed and opened threads, sent a message that reached the store, drew Settings and Notifications, pasted with Ctrl+V and kept the theme across a relaunch. It needs the libraries `app/README.md` lists. Only Latin fonts were installed: CJK and emoji drew as boxes until Noto fonts were added.
+Linux needs the libraries `app/README.md` lists and fonts for the scripts it draws. Compared with the current code, all six gaps below remain; the trial observations are not a new desktop test.
 
 | Gap | Cause | Size |
 |---|---|---|
-| Sign-in: "this device cannot use a passkey" | The passkey is Apple only (`platform.rs`, `NoPasskey`). Designed, not built: the owner approves the app in their browser (Sign-in, On Linux) | L |
-| No notifications and no badge | Both are Apple only, and the server pushes to APNs only | L |
-| Ctrl+K does nothing, and labels show ⌘ | On Linux Ctrl+letter arrives as a command key, and `ui.rs` matches the text key | S |
-| Formatting shortcuts and plain paste are dead (read in code, not pressed) | `ui/rich.rs` and `ui/mac_box.rs` refuse a press with Ctrl held, which is Linux's command key | S |
-| The emoji button does nothing | `character_palette` is a no-op off the Mac | S |
-| No package or installer | `install.py` is for the Mac | M |
+| Sign-in: "this device cannot use a passkey" | Still open: `platform.rs` uses `NoPasskey` off Apple platforms. The browser approval is designed, not built (Sign-in, On Linux) | L |
+| No notifications and no badge | Still open: `platform/notify.rs` supports Apple devices, `platform.rs` sets badges only there, and the server pushes to APNs only | L |
+| Ctrl+K does nothing, and labels show ⌘ | Still open: `ui.rs` matches a command-modified text key; Linux Ctrl+letter arrives as a command key | S |
+| Formatting shortcuts and plain paste are dead (read in code, not pressed) | Still open: `ui/rich.rs` and `ui/mac_box.rs` refuse a press with Ctrl held, Linux's command key | S |
+| The emoji button does nothing | Still open: `platform.rs` calls `character_palette` only on the Mac | S |
+| No package or installer | Still open: `install.py` installs the Mac and iPhone builds, not Linux | M |
 
 Untested on a real Linux desktop: opening a file or picture, saving a picture, dragging and dropping files, and opening links. Also untested: the kept session token (Rune uses the Secret Service over D-Bus, and the trial had neither), input methods and dead keys, a device time zone other than UTC, a console certificate from a private authority (`ureq` trusts only the public roots it ships). OS threads, and calls over `http` on localhost, worked.
 
@@ -416,15 +414,10 @@ The app signs in with the passkey the console already holds. Every read wants a 
 
 ### What each device does
 
-Written from Apple's documentation, then rewritten from the owner's sign-in on each device on 2026-12-11, run against `main` at 73433a72 (t-522).
-
-- iPhone: developer mode for associated domains works for an app signed with a development profile, once switched on under Settings, Developer, Associated Domains Development. Seen on an iPhone: the app installed with `install.py iphone` signed in with its passkey, and `yardd` accepted the assertion.
-- Mac: developer mode works the same way, and is switched on with `sudo swcutil developer-mode -e true`. That needs an administrator, so it is the owner's own act. Seen on a Mac: with developer mode switched on, the app installed with `install.py mac` signed in with its passkey, and `yardd` accepted the assertion.
-- Port: the entry names a host and no port, so the console is served on port 443 of its host (`tailscale serve`); the install script refuses a `console_host` with a port. Seen on an iPhone and a Mac: both signed in against that entry.
-- Origin in the assertion: the device writes `https://<rp_id>`, the console's origin on port 443, into the assertion's client data, which is what `yardd` checks. Seen on an iPhone and a Mac: `yardd` logged `(its origin: "https://<rp_id>")` for each, the bare `rp_id` with no port (the next bullet).
-- The origin in the app's assertion is `https://<rp_id>`, with no port: Apple's platform ties the app to the domain, not to a page, so it never writes `[console] origin`'s port. Seen on a device on 2026-12-11: the app's sign-in on an iPhone was accepted, and `yardd` logged `console passkey: assertion accepted (its origin: "https://<rp_id>")`, the bare `rp_id`. (An earlier run on an iPhone was refused as not `[console] origin`; the log line did not then name the origin.) `yardd` logs the origin of every assertion it checks, accepted or refused, as `(its origin: ...)`. `yardd` allows `https://<rp_id>` only when finishing a sign-in that asks for a token (`"token": true`) or an enrolment (`POST /auth/enrol`, whose client data holds the origin; its options request carries none), and only while `[console] app_ids` is set (D-790-1). Enrolment from that origin widens nothing that matters: it still needs a one-time code, which only `yard owner enroll` on the host makes or, once built, a signed-in device after a fresh passkey assertion (`identities.md` section 4), and the app's link to `rp_id` is already checked through its associated domain. While `app_ids` is empty an enrolment from `https://<rp_id>` is refused as before. A cookie sign-in, an enrolment that also signs in (`"sign_in": true`, not built), registration from the console's page and the step-up check stay held to `[console] origin` alone, and the sign-in's begin request stays under the `Origin` rule, so a page at `https://<rp_id>` gets no challenge to sign.
-
-The owner signed in once on each device; on the Mac, the owner first ran `sudo swcutil developer-mode -e true`. Had the Mac not signed in, the iPhone's part would have merged alone and the Mac's sheet would read "Sign-in on this Mac is not ready yet. Use the console in a browser to write.", with one button, "Close". The Mac signed in, so its sheet is the same as the iPhone's.
+- iPhone: developer mode for associated domains works for an app signed with a development profile, once switched on under Settings, Developer, Associated Domains Development.
+- Mac: developer mode works the same way, and is switched on with `sudo swcutil developer-mode -e true`. That needs an administrator, so it is the owner's own act.
+- Port: the entry names a host and no port, so the console is served on port 443 of its host (`tailscale serve`); the install script refuses a `console_host` with a port.
+- The origin in the app's assertion is `https://<rp_id>`, with no port: Apple's platform ties the app to the domain, not to a page, so it never writes `[console] origin`'s port. `yardd` logs the origin of every assertion it checks, accepted or refused, as `(its origin: ...)`. `yardd` allows `https://<rp_id>` only when finishing a sign-in that asks for a token (`"token": true`) or an enrolment (`POST /auth/enrol`, whose client data holds the origin; its options request carries none), and only while `[console] app_ids` is set (D-790-1). Enrolment from that origin widens nothing that matters: it still needs a one-time code, which only `yard owner enroll` on the host makes or, once built, a signed-in device after a fresh passkey assertion (`identities.md` section 4), and the app's link to `rp_id` is already checked through its associated domain. While `app_ids` is empty an enrolment from `https://<rp_id>` is refused as before. A cookie sign-in, an enrolment that also signs in (`"sign_in": true`, not built), registration from the console's page and the step-up check stay held to `[console] origin` alone, and the sign-in's begin request stays under the `Origin` rule, so a page at `https://<rp_id>` gets no challenge to sign.
 
 ### The sign-in sheet
 
@@ -725,7 +718,7 @@ The reply box and the new-thread box on iPhone take the whole width, so the text
 - Selecting and the cursor, in every message box (t-1413):
   - A double tap selects the word. The selection, its handles and the edit menu stay until a tap elsewhere, typing, or a pick from the menu; Cut, Copy and Paste act on the selection.
   - In the closed one-line box the taps only open the card (D-1413-1): no later tap of the same double or triple tap selects anything or opens the menu, since the text has moved under the finger. Selection starts with the next tap in the card. An empty box behaves the same as before. One exception is Rune's: a second tap that lands before the keyboard has raised the card may open Paste | Select All, and selects nothing (D-1413-4).
-  - The cursor of a focused box is dragged by touch within its paragraph. Rune's drag stops at a line break; crossing one waits for Rune (t-3039). So does a triple tap to select a paragraph (t-3031).
+  - The cursor of a focused box is dragged by touch within its paragraph. The pinned Rune contains fixes for dragging across line breaks (t-3039) and triple tapping to select a paragraph (t-3031); those tickets check the iPhone behaviour.
 
 ## The box on the Mac
 
@@ -845,7 +838,7 @@ System's open tab and whether its "Rounds and waits" and "Check times by repo" f
 
 Home's three reads (nav, Needs you, the inbox) go at once, not one after another, so a cold start waits on the slowest, not their sum, and each lands on its own: the nav draws Home when it answers, and Needs you and Unread fill in when theirs do, the last lists staying until then (t-1189, P-9450).
 
-The System and Tickets reads wait up to 30 seconds for an answer, where every other read waits 10 (D-1178-2): the server's heavy reads were measured at 9.4 s, and the cache does not help a first open.
+The System and Tickets reads wait up to 30 seconds for an answer, where every other read waits 10: the cache does not help a first open.
 
 ## When Home shows Down
 
@@ -873,7 +866,7 @@ Reports is System's fifth tab and draws console-api.md's Reports: the "Standing"
 
 ## The page in the app
 
-Every screen and control of console-api.md's page, as built in the app or left out with its reason (t-309). A screen built by its own ticket names it; what t-309 built, and each difference it made, is said in the row. A link between two built screens is never missing: a row that opens another screen opens the built one, and the only stub left is the Notifications sheet's, which t-306 replaces.
+The app follows [the console's page](console-api.md#screens) with differences described here and elsewhere in this design. A link between two built screens is never missing: a row that opens another screen opens the built one. The Notifications sheet is the only remaining stub.
 
 The dark theme's text/surface pairs must meet the highest WCAG contrast step reached by the corresponding neutral-dark pair: 7:1, 4.5:1 or 3:1; this includes each text colour over the selection, compared with neutral dark's own selection (D-1202-3). Ghostty's #606060 selection is darkened to #585858 so #feffff text reaches the required 7:1 step (D-1202-6). In dark, the fill of a selected item (a selected tab, a selected row) and of a field (the search capsule) is #333333: at least 1.5:1 against the page #040404, so it is seen there, and text over it keeps the same contrast steps (D-1944-1).
 
@@ -882,36 +875,18 @@ The dark theme's text/surface pairs must meet the highest WCAG contrast step rea
 | Every screen: the name Yard, Markdown, light and dark, the colours, role marks, times | Built (t-786, t-787). Light is Rune's neutral kit; dark follows Ghostty's "12-bit Rainbow" theme (t-1202): the kit is built from its background #040404, foreground #feffff and bright cyan #00b0c0 as the accent and focus ring, with danger its bright red #c06060, success its green #40d080, warning its yellow #e09040 and info its cyan #0090c0, each state's text moved only as far as it must to read at 4.5:1 on its fill and the surfaces under it. The theme's selection #585858 (Ghostty's #606060, darkened so white text reaches 7:1) is the highlight of selected text in every field and in selectable Markdown (Rune's kit has no selection token, so each field takes it by `selection_color` and each Markdown by `theme::select_tree`); light keeps Rune's. The values are one set in `app/src/ui/theme.rs`, so another theme is one more set; no setting chooses a theme |
 | The hash routes and the page's keys | Left out: the app has no address. Places and Back follow the place model (On the Mac, A place keeps its thread) and the keys are menu commands |
 | One set of status marks | Built: one set of marks for Good, Watch, Bad, Paused and Last known, used by the health dot, System, reports and a machine's row, each with its sign or word (`system_page.rs`) |
-| The Mac's left column: "Yard" and the health dot, Search, Recent, Channels, Direct, Tickets, System, Settings | Built (t-786, t-713) |
 | A new channel | Built (t-1098; see New channel), with t-309's rules for a post that gets no answer. A post that gets no answer is read back by the slug the form would make (`GET /api/works/{slug}/shelf`, D-309-1): found, the channel opens as a create that worked; not found, "Not sent: Yard did not answer" with the form kept; the read-back also unanswered, "Yard did not answer; the channel may have been made". Open after a no answer reads back first, then posts even when the read-back is unanswered; changing the name to another slug makes it a new request, not a retry; a 409 slug conflict on that post opens the existing channel by itself, with no second read-back. A retry that finds the channel opens it under the name first sent, whatever the form now says. An answer belongs to the sheet that sent it: once that sheet is closed it opens and prompts nothing, and an answer that comes while another screen covers the sheet opens nothing over that screen: the sheet reads "The channel was made. Open opens it.", and Open then reads the channel back by its slug and opens it |
-| A card, Two cards, Widths | Built (t-1016) |
 | The thread beside its channel, Resizing, the keyboard on a handle | Built (t-794, D-735-1; the ticket's boundary t-1492); the rail's 240 to 520 point boundary is not built (D-795-1) |
 | Expand and "Collapse thread" | Built here: in the thread's bar from 900 points, also where the thread already covers its channel (console-api.md, "A narrow window"); the thread covers its channel at its own width, and the left column stays. It lasts until the thread is closed. With no address, nothing like `?solo=1` keeps it past a relaunch |
-| Closing, Moving about, System, A narrow window | Built (t-794, D-1004-1) |
 | Floating controls on the phone | Built for the bottom bar, the box, Recent's select bar, Home's "+" and the Yard pill: rounded panels set 12 points in, a 0 4 16 shadow at 15%, the page's colour at 80% over a 16-point blur, solid when the device asks for reduced transparency. A channel's and a thread's top controls are left out and stay a header row: floating them needs every list under them (a channel, a role's page, a thread) to scroll beneath and clear them, which is each screen's own scroll work |
-| The bar | Built (t-572) |
-| Home on the phone, its rows, Settings | Built (t-786) |
 | Home's channels | Built here: "+" beside the heading (New channel); General, then every channel in the order the nav's `works` gives them, with no sort by activity; six shown, then "More channels", which reads "Fewer channels" once open |
 | A new thread on Home | Built (t-943): the round "+" opens the menu of places; it is a floating panel (Floating controls) |
-| A channel's top and a thread's top on the phone | Built as header rows (t-786); see Floating controls |
-| A channel and a role's page: the timeline, entries, the reply line, needs you, New replies, Mark all read | Built (t-787, Console 63) |
 | An entry's eight-line fold | Left out: the page cuts a root at 600 bytes and never built the eight-line fold, and Rune's line clamp holds one text, not a post's Markdown blocks. A cut inside a Markdown link draws its label so far as plain words, without the opening marker or incomplete target, followed by an ellipsis; a cut web address is plain text, not a link to the shortened address. "Show more" on a cut root and "Show less" at its foot are built here: Show more reads the whole root (the thread's first post) and draws it in the entry as a post is drawn, Markdown and links included |
 | Recent, with All, Unread and Needs you | Built (t-788, t-2860). "Dismiss alerts" is replaced by a swipe on a row and Select, which dismisses the chosen rows in one write (D-843-1); on the Mac an alert's or question's row also shows a × on hover or keyboard focus that dismisses it in one click (t-1159); a question dismissed without an answer, and a question its role or its closed ticket withdrew, show on its card as "Dismissed by the owner" or "Withdrawn: ..." with no answer controls, from the thread read's `resolution` (t-1188) |
-| The thread's bar, the thread, the rail | Built (t-794, t-795, t-787) |
 | The channel's shelf | Built (t-1042; see On the Mac, The shelf): the channel's Shelf glyph at every width, before ⋯, with More holding Settings and Hide (`hide.rs`, key `channel-shelf`), the thread rail's "On the shelf" (`thread/rail.rs`) and "Put on shelf" in a ticket page's header (`ticket.rs`) and in a post's ⋯. A role's page has the glyph and the Direct shelf too, the picker lists Direct conversations and a ticket page's "Direct · <role>" row opens the role's page (t-1566) |
-| The question card, Other cards | Built (t-787, t-1016) |
-| A post's actions, Reactions, Forward, Share | Built (t-303) |
-| Hide and Show of a channel | Built (t-304) |
-| Quoting a part of a post, the box, Where a new thread goes, the Direct box, A send that got no answer | Built (t-787, Direct, The box on iPhone, The box on the Mac) |
-| Spacing | Built in each screen's drawing |
-| Search | Built (Search in the app) |
-| Files on a post, Pictures and marks | Built (Files on a post in the app, t-787) |
 | Notifications and its sheet | The sheet is a stub until t-306 |
 | System, Settings, a role's sheet | Built. The sheet (t-1425, t-1426): its parts, and how the Direct page's name opens and shuts it, are console-api.md, A role's sheet; it keeps the chosen tab and the opened rows while it is on the stack or kept by its page; at a larger text size a closed row's first line wraps, as every cut label does, and its mark goes under it; its drawings are `app/screens/sheet-*.txt` |
-| Tickets and the ticket page | Built (t-713, t-487, t-1500, t-1501; Tickets in the app) |
-| Reports, System's fifth tab | Built (t-796, t-1759; Reports in the app) |
-| Sessions | Built (Sessions in search, the session run page) |
-| The fixtures | Checked by `app/src/fixture_audit.rs` (t-309, App 25's fixture check): every file under `yard/console/fixtures/` is read by the app's code or tests (`fixture!("<path>")` or a quoted `fixtures/<path>`) or is listed in `LEFT_OUT` with its reason, and the test fails on a fixture that is neither, on a listed one that is gone or that the app now reads, and on a listing with no reason. Left out: `activity*.json` and `status.json` (no read of `GET /api/activity` or `GET /api/status`), `roles.json` and `roles/*/activations.json` (a role is opened by name, and its usage per day is not drawn), `files/*` (a file's bytes are drawn unread) and `topics/*.json` (the page reads a thread from `threads/<id>.json`). That the fixtures match the server's reads is `yard/tests/console_contract.rs` and `yard/console/check.sh` (P-4552); App 25's `live_tests` run the app against `yardd` |
+| The fixtures | The app's fixture audit and its exclusions are in `app/src/fixture_audit.rs`. Left out: `activity*.json` and `status.json` (no read of `GET /api/activity` or `GET /api/status`), `roles.json` and `roles/*/activations.json` (a role is opened by name, and its usage per day is not drawn), `files/*` (a file's bytes are drawn unread) and `topics/*.json` (the page reads a thread from `threads/<id>.json`). Fixture agreement with the server is checked by `yard/tests/console_contract.rs` and `yard/console/check.sh`; the app also has live tests against `yardd` |
 
 ## New channel
 
@@ -920,7 +895,7 @@ The app opens a channel as the console's New channel does, through `POST /api/wo
 - A "+" named "New channel" sits beside the Channels heading, in the Mac's left column and at the top of the phone's channel list. On the Mac it is drawn while the heading or a channel row is hovered or it has focus, as the console's is (console-api.md); the iPhone has no hover, so it always shows there. A Mac window under 900 points keeps the hover rule. The sheet, a screen pushed over Home as the app's other sheets are (the ticket sheet, Settings' controls), holds Name and Scope (one line saying what belongs in it). It holds no keeper.
 - An empty name, a name of more than one line or of more than 140 UTF-8 bytes is refused in the sheet before anything is sent ("Give it a name of one line"), and so is an empty scope, or a scope of more than one line or 140 bytes ("Say in one line what belongs in it"), with the console's words.
 - The write is a session write with no passkey. It sends `name` and `scope` only, with no `keeper`.
-- The app reads neither `works[].keeper` nor `works[].kind` from the nav. A server that still sends them, or stops, draws the same: every channel has one mark. The sidebar and the phone's list show the channels in the nav's order, General first, with hidden ones left out. Search ranks its channels as console-api.md (Search, On screen) says: a name equal to the query first, then the rest by latest activity, hidden ones included. Forward and the box's `#` panel include hidden channels too, as before this change; the `#` panel types them after the others.
+- The app reads neither `works[].keeper` nor `works[].kind` from the nav. A server that still sends them, or stops, draws the same: every channel has one mark. The sidebar and the phone's list show the channels in the nav's order, General first, with hidden ones left out. Search ranks its channels as console-api.md (Search, On screen) says: a name equal to the query first, then the rest by latest activity, hidden ones included. Forward and the box's `#` panel include hidden channels too; the `#` panel types them after the others.
 - A refusal from the server (a slug taken) shows the server's message in the sheet, and the sheet stays open with what was typed. On success the sheet closes, the new channel joins the list and is selected.
 
 ## A channel's Settings
