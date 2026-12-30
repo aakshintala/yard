@@ -93,7 +93,7 @@ fn outside_issue_and_comment_approval_preserve_the_draft_and_prepare_only_manual
             ])
             .is_err()
         );
-        answer(&w, root, OWNER, PostKind::Answer, "A. Post it").unwrap();
+        let approval = answer(&w, root, OWNER, PostKind::Answer, "A. Post it").unwrap();
         let topic = w.store.topic(root).unwrap();
         let handoffs: Vec<_> = topic
             .replies
@@ -104,14 +104,17 @@ fn outside_issue_and_comment_approval_preserve_the_draft_and_prepare_only_manual
         let body = &handoffs[0].body;
         assert!(body.starts_with("Nothing has been posted."), "{body}");
         assert!(!body.contains("private reasoning"));
-        assert!(
+        assert_eq!(
             w.store
                 .activations(None, None)
                 .unwrap()
                 .iter()
-                .any(|a| a.role == "surveyor"
-                    && a.subject == format!("topic:{root}")
+                .filter(|a| a.role == "surveyor"
+                    && (a.subject == format!("topic:{root}")
+                        || a.subject == format!("post:{}", approval.id))
                     && a.state == crate::store::ActivationState::Queued)
+                .count(),
+            1
         );
         if target[0] == "--title" {
             let url = url::Url::parse(body.lines().last().unwrap()).unwrap();
@@ -161,22 +164,51 @@ fn outside_owner_reply_starts_asking_role() {
     let w = outside_world("outside-owner-reply");
     let root = ask(&w, "other/project", &["--issue", "42"], TEXT).unwrap();
     answer(&w, root, OWNER, PostKind::Post, "change the second line").unwrap();
-    assert!(w.store.activations(None, None).unwrap().iter().any(|a| a.role == "surveyor" && a.subject == format!("topic:{root}")));
+    assert!(
+        w.store
+            .activations(None, None)
+            .unwrap()
+            .iter()
+            .any(|a| a.role == "surveyor" && a.subject == format!("topic:{root}"))
+    );
 }
 
-// Prevents a loose yes, a declined/closed question or another role's words authorizing work.
+// A running asker must receive the owner's words without a second run.
 #[test]
-fn outside_other_answers_never_prepare_a_handoff_or_start_the_asker() {
-    let w = outside_world("outside-no");
+fn outside_owner_reply_reaches_running_asker() {
+    let w = outside_world("outside-running");
+    let root = ask(&w, "other/project", &["--issue", "42"], TEXT).unwrap();
+    let subject = crate::store::Subject::parse(&format!("topic:{root}")).unwrap();
+    let activation = w
+        .store
+        .start_activation("surveyor", subject, "owner")
+        .unwrap();
+    let started = crate::store::Started {
+        key: activation.job_key(),
+        ..Default::default()
+    };
+    w.store.mark_running(activation.id, &started).unwrap();
+    let post = answer(&w, root, OWNER, PostKind::Post, "change the second line").unwrap();
+    let sends = w.store.sends_for(&activation.job_key()).unwrap();
+    assert_eq!(sends.len(), 1);
+    assert_eq!(sends[0].item, format!("P-{}", post.id));
+    assert!(sends[0].text.contains("change the second line"));
+    assert!(!w.store.activation(activation.id).unwrap().again);
+}
+
+// Owner responses must reach the asker without authorizing a changed draft.
+#[test]
+fn outside_other_answers_never_prepare_a_handoff_or_approve() {
     for (sender, kind, text) in [
         (OWNER, PostKind::Answer, "B. Don't post"),
         (OWNER, PostKind::Answer, "A. Post it\n\nyes, but change it"),
         (OWNER, PostKind::Post, "yes"),
+        ("flywheel", PostKind::Post, "Please clarify the draft"),
         ("surveyor", PostKind::Answer, "A. Post it"),
     ] {
+        let w = outside_world("outside-no");
         let root = ask(&w, "other/project", &["--issue", "42"], TEXT).unwrap();
-        let post = answer(&w, root, sender, kind, text).unwrap();
-        assert!(w.store.post_activations(&post).unwrap().is_empty());
+        answer(&w, root, sender, kind, text).unwrap();
         assert!(
             !w.store
                 .approves(
@@ -185,7 +217,15 @@ fn outside_other_answers_never_prepare_a_handoff_or_start_the_asker() {
                 )
                 .unwrap()
         );
-        assert!(w.store.activations(None, None).unwrap().is_empty());
+        if sender != "surveyor" {
+            assert!(
+                w.store
+                    .activations(None, None)
+                    .unwrap()
+                    .iter()
+                    .any(|a| a.role == "surveyor")
+            );
+        }
         assert!(
             !w.store
                 .topic(root)
@@ -195,10 +235,25 @@ fn outside_other_answers_never_prepare_a_handoff_or_start_the_asker() {
                 .any(|p| p.body.starts_with("Nothing has been posted."))
         );
     }
+    let w = outside_world("outside-close");
     let root = ask(&w, "other/project", &["--issue", "42"], TEXT).unwrap();
     w.store.close_with_note(root, "A. Post it", &[]).unwrap();
     assert!(answer(&w, root, OWNER, PostKind::Answer, "A. Post it").is_err());
-    assert!(w.store.activations(None, None).unwrap().is_empty());
+    assert!(
+        w.store
+            .activations(None, None)
+            .unwrap()
+            .iter()
+            .any(|a| a.role == "surveyor")
+    );
+    assert!(
+        !w.store
+            .approves(
+                crate::store::AnswerSubject::Topic(root),
+                crate::store::KeepItem::Credentials
+            )
+            .unwrap()
+    );
     assert!(
         !w.store
             .topic(root)
@@ -207,6 +262,33 @@ fn outside_other_answers_never_prepare_a_handoff_or_start_the_asker() {
             .iter()
             .any(|p| p.body.starts_with("Nothing has been posted."))
     );
+}
+
+// The link must remain usable without losing the exact draft.
+#[test]
+fn outside_issue_link_length_keeps_exact_text() {
+    let w = outside_world("outside-length");
+    let prefix = "https://github.com/other/project/issues/new?title=Title&body=";
+    let start = "AI-written by surveyor.";
+    for length in [6000, 6001] {
+        let text = format!("{start}{}", "x".repeat(length - prefix.len() - start.len()));
+        let root = ask(&w, "other/project", &["--title", "Title"], &text).unwrap();
+        answer(&w, root, OWNER, PostKind::Answer, "A. Post it").unwrap();
+        let topic = w.store.topic(root).unwrap();
+        let handoff = &topic
+            .replies
+            .iter()
+            .find(|p| p.body.starts_with("Nothing has been posted."))
+            .unwrap()
+            .body;
+        if length == 6000 {
+            assert!(handoff.ends_with(&format!("{prefix}{}", text.replace(' ', "+"))));
+        } else {
+            assert!(handoff.contains("https://github.com/other/project/issues/new?title=Title"));
+            assert!(!handoff.contains("&body="));
+            assert!(handoff.ends_with(&format!("\n\n{text}")));
+        }
+    }
 }
 
 // Prevents another identity from smuggling a reserved draft or relayed owner approval through post.
