@@ -51,6 +51,7 @@ pub use decision_life::{
 };
 mod decisions;
 mod host_label;
+mod host_placement;
 pub(crate) use host_label::HostAsk;
 mod deploys;
 pub use deploys::{Deploy, DeployStep, Ending as DeployEnding, HostCaps, Stop as DeployStop};
@@ -101,6 +102,8 @@ pub(crate) mod major;
 mod marks;
 mod merge_holds;
 mod migrate;
+use crate::ports::github::redact::KnownConfig;
+
 #[cfg(test)]
 use migrate::back_up_before_folding;
 pub(crate) use migrate::check_backup;

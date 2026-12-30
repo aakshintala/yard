@@ -3,6 +3,40 @@
 
 use super::*;
 
+/// Account-bound jobs must reach their installed relay rather than the
+/// service host's socket; legacy local account jobs still use `socket`.
+#[test]
+fn account_jobs_keep_their_installed_relay_url() {
+    for (name, url, expected) in [
+        (
+            "relay",
+            Some("unix:///run/yard-role-example/cli.sock"),
+            "unix:///run/yard-role-example/cli.sock",
+        ),
+        ("local", None, "socket"),
+    ] {
+        let setup = Setup::new(name);
+        let runner = LiveJobRunner::new(LiveConfig {
+            sender_uid: Some(12001),
+            url: url.map(str::to_string),
+            ..setup.config()
+        });
+        setup.record("DONE", "Built.");
+        let job = runner
+            .start("t-3-build-1-1", &setup.spec(JobKind::Build))
+            .unwrap();
+        assert_eq!(runner.wait(&job).unwrap(), JobState::Succeeded);
+        assert_eq!(
+            fs::read_to_string(setup.bin("run-1.url")).unwrap(),
+            expected
+        );
+        assert_eq!(
+            fs::read_to_string(setup.bin("run-1.config")).unwrap(),
+            "unset"
+        );
+    }
+}
+
 /// A model job gets its lane token as `YARD_TOKEN`, and the job dir never
 /// holds it; a job with no token has no `YARD_TOKEN`.
 #[test]

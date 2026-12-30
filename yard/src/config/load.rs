@@ -1,6 +1,8 @@
 //! Loading the config: its errors, `[roles]`'s standup keys, and the checks
 //! and accessors on [`Config`].
 
+use crate::conductor::pipeline_load::LoadedConfig;
+
 use super::*;
 
 /// Why a config with no `PATH` for its jobs does not load: `key` names

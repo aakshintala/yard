@@ -206,6 +206,7 @@ impl SendOrder {
 /// One worker process: its config, token and which connection is live.
 pub(crate) struct Worker {
     config: WorkerConfig,
+    relay: calls::relay::Pending,
     sends: SendOrder,
     /// The file the config came from, reread on `SIGHUP`; none in tests.
     path: Option<PathBuf>,
