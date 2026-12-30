@@ -172,6 +172,44 @@ class ProvisionTests(unittest.TestCase):
                     p.probe(self.account, [secret])  # Root still reads it.
             secret.chmod(0o600)
 
+    def test_provisioned_mapping_is_readable_by_service_but_not_writable(self):
+        real_path = Path
+        for platform in ("linux", "darwin"):
+            with self.subTest(platform=platform), tempfile.TemporaryDirectory() as temp:
+                root = real_path(temp)
+                def path(value):
+                    value = str(value)
+                    if value == p.__file__ or value.startswith((str(self.home), str(root))):
+                        return real_path(value)
+                    if value.startswith(("/var/lib", "/etc/yard", "/etc/systemd", "/run", "/Library/")):
+                        return root / value.lstrip("/")
+                    return real_path(value)
+                for directory in ("/var/lib", "/etc/yard", "/run", "/etc/systemd/system",
+                                  "/Library/Yard", "/Library/Yard/config", "/Library/Yard/run",
+                                  "/Library/LaunchDaemons"):
+                    (root / directory.lstrip("/")).mkdir(parents=True, exist_ok=True)
+                service = SimpleNamespace(pw_uid=902, pw_gid=903, pw_name="service")
+                args = SimpleNamespace(role="alpha", service_user="service", owner_home=[],
+                                       store=str(self.home), key=[], worker_token=[str(self.home)],
+                                       other_role_home=[], settings=None, system=None)
+                with mock.patch.object(p, "Path", side_effect=path), \
+                     mock.patch.object(p.sys, "platform", platform), \
+                     mock.patch.object(p.pwd, "getpwnam", return_value=service), \
+                     mock.patch.object(p, "create_account", return_value=self.account), \
+                     mock.patch.object(p, "protected"), mock.patch.object(p, "check_account"), \
+                     mock.patch.object(p, "install_policy", return_value="digest"), \
+                     mock.patch.object(p.os, "chown"), mock.patch.object(p.os, "fchown") as ownership, \
+                     mock.patch.object(p, "run"), mock.patch("builtins.print"):
+                    p.provision(args)
+                mappings = list(root.rglob("target-role-alpha.json"))
+                self.assertEqual(len(mappings), 1)
+                mapping = mappings[0]
+                self.assertEqual(mapping.stat().st_mode & 0o777, 0o640)
+                self.assertEqual(json.loads(mapping.read_bytes())["service_uid"], 902)
+                # Second write is the mapping; its root owner and service
+                # group permit the worker read without allowing any writes.
+                self.assertEqual(ownership.call_args_list[1].args[1:], (0, 903))
+
     def test_writable_policy_parent_is_refused(self):
         with self.assertRaisesRegex(ValueError, "root-owned"):
             p.protected(self.home)

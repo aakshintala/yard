@@ -186,6 +186,64 @@ fn revocation_expiry_and_stop_end_the_grant_without_changing_local_tokens() {
 }
 
 #[test]
+fn persisted_moves_fence_existing_role_and_helper_grants() {
+    for helper in [false, true] {
+        for changed in ["host", "generation"] {
+            let (store, config, mut route) = setup();
+            let post = store
+                .new_post(&crate::store::NewPost {
+                    sender: "owner".into(),
+                    addressee: Some("flywheel".into()),
+                    kind: crate::store::PostKind::Post,
+                    ticket: None,
+                    reply_to: None,
+                    body: "Placement fence".into(),
+                })
+                .unwrap();
+            crate::store::testing::execute(
+                &store,
+                "UPDATE activations SET subject_kind = 'post', subject_id = ?2 WHERE id = ?1",
+                rusqlite::params![route.activation, post.id],
+            );
+            crate::store::testing::execute(
+                &store,
+                "INSERT INTO role_placements (role, subject, host, generation) VALUES (?1, ?2, ?3, ?4)",
+                rusqlite::params![
+                    route.role,
+                    format!("topic:{}", post.id),
+                    route.host,
+                    route.generation
+                ],
+            );
+            let store = store.with_activation(route.activation, "flywheel");
+            let token = if helper {
+                let (job, _) = store.new_kept_helper("model-a", 1).unwrap();
+                route.key = job.key;
+                store
+                    .issue_relay_token(&config, &route, &hash("moving-helper"), Timestamp(i64::MAX))
+                    .unwrap();
+                "moving-helper"
+            } else {
+                TOKEN
+            };
+            assert!(accepted(&store, &config, &route, token));
+            let sql = if changed == "host" {
+                "UPDATE role_placements SET host = 'another-host' WHERE role = 'flywheel'"
+            } else {
+                "UPDATE role_placements SET generation = generation + 1 WHERE role = 'flywheel'"
+            };
+            crate::store::testing::execute(&store, sql, []);
+            // Replay the unchanged route and original token: only persisted
+            // placement changed, not the grant or caller assertion.
+            assert!(
+                !accepted(&store, &config, &route, token),
+                "helper={helper} {changed}"
+            );
+        }
+    }
+}
+
+#[test]
 fn a_kept_helper_has_its_own_grant_and_survives_only_until_its_own_end() {
     let (store, config, mut route) = setup();
     let post = store

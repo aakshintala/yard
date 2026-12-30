@@ -5,6 +5,9 @@ use super::*;
 use crate::ports::job_runner::remote::Connection;
 use crate::worker::protocol::RelayCommand;
 
+#[cfg(test)]
+mod tests;
+
 impl Server {
     pub(crate) fn answer_relay(
         &self,
@@ -27,6 +30,12 @@ impl Server {
             if let Some(refusal) = self.deploy_refusal(&request.command) {
                 return refusal;
             }
+            let cleanup = matches!(
+                request.command,
+                Command::Build(BuildCommand::Slot {
+                    command: SlotCommand::Free { .. }
+                })
+            );
             let caller = connection.gated(|| {
                 // A stale connection is not a new connection's host identity.
                 if !self
@@ -39,7 +48,12 @@ impl Server {
                 }
                 let config = self.config.get();
                 Store::open_configured(&config, self.clock.clone()).and_then(|store| {
-                    actor::resolve_relay(
+                    let resolve = if cleanup {
+                        actor::resolve_relay_cleanup
+                    } else {
+                        actor::resolve_relay
+                    };
+                    resolve(
                         &store,
                         &config,
                         token,
@@ -52,6 +66,14 @@ impl Server {
             let Some(Ok(Some(caller))) = caller else {
                 return unauthorized();
             };
+            if cleanup {
+                return match &caller.token {
+                    Presented::Valid(row) => self
+                        .release_token(&request, row)
+                        .unwrap_or_else(unauthorized),
+                    _ => unauthorized(),
+                };
+            }
             let mut gone = || !connection.alive();
             let waited = waited_job(&request, &caller);
             let from = format!("relay/{host}");

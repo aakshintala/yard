@@ -89,10 +89,18 @@ legacy local and shared-account launches do not use them.
   job-bound tokens, with kept helpers independent of their parent's lifetime.
   A changed placement generation or mapping invalidates the old grant; a new
   token cannot renew a different route. No schema migration is needed.
+  The existing slot-guard cleanup exception also applies on the attested
+  relay: a retired helper token may only free that helper's own slots, with
+  enforcement on and the same live registered host link, uid and unchanged
+  route/mapping. It grants no reads, takes or other commands. Direct transports
+  never accept this exception for relay scope.
 - `open_role_relay {id, route}` is a trusted service call, answered with the
   existing `reply` envelope containing `{url: "unix://<absolute socket>"}`.
   On the worker, the role selects only its protected administrator mapping
   installed by the provisioner; its socket, uid and service uid must match.
+  The root-owned 0640 mapping is readable by the service peer's primary group,
+  never writable by it or the role. Setup ignores unrelated runner `ended`
+  notifications until the matching reply/error; these are not lane completions.
   The runner accepts only its provisioned role/account and creates a 0600
   job-specific socket inside its private state directory. The kernel peer uid
   must match before any CLI bytes are read. Launches with an installed relay
@@ -105,6 +113,8 @@ legacy local and shared-account launches do not use them.
   is never passed to local admin/uid resolution. Normal command authorization
   and caller/activation attribution still apply. `role_command_reply {id,
   response}` returns the existing CLI response frame, including waits.
+  A full worker pending-call table answers the CLI with a busy error, never
+  consumes a command without completing it.
 - Outstanding calls are bound to the exact connection, not an unsent queue.
   Link loss or worker restart closes the runner connection and CLI socket;
   no mutating request is replayed after reconnect. Revocation prevents future

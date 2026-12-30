@@ -24,7 +24,9 @@ relay tokens is refused, account-runner sockets check the peer uid, the worker
 uses protected role mappings and its live host link, and service authorization
 checks the live job and immutable route with enforcement on. In-memory tests
 cover intended commands, wrong host/uid/generation, expiry/revocation, stop and
-kept-helper lifetime; framed socket tests cover CLI request/response forwarding.
+kept-helper lifetime; persisted placement moves fence both role and helper
+grants. Service/worker bridge tests cover registered versus stale connections,
+frame forwarding, interleaved runner notifications, mapping checks and overload.
 Local and legacy shared-account roles remain unchanged. Relay installation and
 reconnection in the remote lifecycle await ticket 4. Tickets 4–7 remain unbuilt;
 no target placement is enabled. The chief's outside-yard repair session
@@ -96,7 +98,11 @@ the same live route, and are revoked at stop, move or account remapping. Helpers
 have their own job-bound tokens and route, including kept helpers whose lifetime
 already outlasts the activation. The runner sets `YARD_URL` to its relay socket;
 no session receives a worker token, SSH key to yardd's host or database access.
-Original caller identity and activation remain in the audit record.
+Original caller identity and activation remain in the audit record. The existing
+slot-guard cleanup exception survives retirement: only through the same attested
+relay with enforcement on and an unchanged placement/account mapping, a helper's
+retired token may free its own job's slots. It permits no other command and is
+never accepted directly on the Unix socket or TCP bearer API.
 
 A stolen activation token alone is useless off this route or from another uid.
 Code already running as that role account can use it for every command allowed

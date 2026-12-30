@@ -11,6 +11,9 @@ use std::os::unix::net::UnixStream;
 use std::sync::atomic::AtomicU64;
 use std::sync::mpsc::{self, Sender};
 
+#[cfg(test)]
+mod tests;
+
 #[derive(Default)]
 pub(crate) struct Pending {
     next: AtomicU64,
@@ -59,6 +62,10 @@ fn mapped(route: &RelayRoute) -> Result<PathBuf, String> {
             return Err("role relay mapping must be protected by the administrator".into());
         }
     }
+    read_mapping(route, &path)
+}
+
+fn read_mapping(route: &RelayRoute, path: &std::path::Path) -> Result<PathBuf, String> {
     let mapping: Mapping = serde_json::from_slice(&fs::read(path).map_err(|e| e.to_string())?)
         .map_err(|e| e.to_string())?;
     // SAFETY: geteuid cannot fail.
@@ -76,11 +83,21 @@ fn mapped(route: &RelayRoute) -> Result<PathBuf, String> {
 
 impl Worker {
     pub(super) fn open_role_relay(&self, number: u64, id: u64, route: RelayRoute) {
+        self.relay_from_mapping(number, id, route, mapped);
+    }
+
+    fn relay_from_mapping(
+        &self,
+        number: u64,
+        id: u64,
+        route: RelayRoute,
+        mapping: impl FnOnce(&RelayRoute) -> Result<PathBuf, String>,
+    ) {
         let result = (|| {
             if self.config.review || self.config.role.is_some() || route.host != self.config.host {
                 return Err("relay requires this host's trusted worker".to_string());
             }
-            let path = mapped(&route)?;
+            let path = mapping(&route)?;
             let mut stream = UnixStream::connect(path).map_err(|e| e.to_string())?;
             if runner::peer_ids(stream.as_raw_fd()).map(|p| p.0) != Some(route.uid) {
                 return Err("role runner peer uid differs from the mapping".into());
@@ -102,10 +119,18 @@ impl Worker {
                 )
                 .map_err(|e| e.to_string())?;
             let mut reading = BufReader::new(stream.try_clone().map_err(|e| e.to_string())?);
-            let answer = read(&mut reading)
-                .map_err(|e| e.to_string())?
-                .ok_or("role runner closed before installing relay")?;
-            let installed = matches!(&answer, Message::Reply { id: got, .. } if *got == id);
+            let answer = loop {
+                match read(&mut reading).map_err(|e| e.to_string())? {
+                    // Watch notifications can arrive before the setup reply.
+                    Some(Message::Ended { .. }) => continue,
+                    Some(
+                        answer @ (Message::Reply { id: got, .. } | Message::Error { id: got, .. }),
+                    ) if got == id => break answer,
+                    Some(_) => return Err("unexpected role relay setup response".into()),
+                    None => return Err("role runner closed before installing relay".into()),
+                }
+            };
+            let installed = matches!(&answer, Message::Reply { .. });
             self.answer(number, answer);
             if !installed {
                 return Ok(());
@@ -193,7 +218,9 @@ impl Worker {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
             if calls.len() >= crate::service::server::MAX_CONNECTIONS {
-                return None;
+                // This request was consumed from the runner, so complete it
+                // explicitly rather than leaving the CLI waiting forever.
+                return Some("{\"error\":\"role relay is busy; try again\"}\n".into());
             }
             calls.insert(id, send);
         }

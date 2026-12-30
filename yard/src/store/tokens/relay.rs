@@ -97,6 +97,28 @@ impl Store {
         config: &Config,
         route: &RelayRoute,
     ) -> Result<bool, StoreError> {
+        if !self.relay_route_matches(config, route)? {
+            return Ok(false);
+        }
+        let activation = self.activation(route.activation)?;
+        if route.key == activation.job_key() {
+            return Ok(activation.state == super::super::ActivationState::Running
+                && activation.stop_requested_at.is_none());
+        }
+        Ok(self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM jobs WHERE key = ?1 AND parent = ?2 AND kind = 'helper'
+             AND ended_at IS NULL AND (keep OR EXISTS(SELECT 1 FROM activations WHERE id = ?2 AND state = 'running' AND stop_requested_at IS NULL)))",
+            params![route.key, route.activation], |r| r.get(0),
+        )?)
+    }
+
+    /// Route attestation without job liveness, solely for slot-free cleanup
+    /// after a stop or helper exit. Moves and account remapping still fence it.
+    pub(crate) fn relay_route_matches(
+        &self,
+        config: &Config,
+        route: &RelayRoute,
+    ) -> Result<bool, StoreError> {
         let Some(saved) = self.role_route(route.activation)? else {
             return Ok(false);
         };
@@ -133,14 +155,6 @@ impl Store {
                 return Ok(false);
             }
         }
-        if route.key == saved.key {
-            return Ok(activation.state == super::super::ActivationState::Running
-                && activation.stop_requested_at.is_none());
-        }
-        Ok(self.conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM jobs WHERE key = ?1 AND parent = ?2 AND kind = 'helper'
-             AND ended_at IS NULL AND (keep OR EXISTS(SELECT 1 FROM activations WHERE id = ?2 AND state = 'running' AND stop_requested_at IS NULL)))",
-            params![route.key, route.activation], |r| r.get(0),
-        )?)
+        Ok(true)
     }
 }

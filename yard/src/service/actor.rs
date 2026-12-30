@@ -17,7 +17,7 @@ use crate::store::{Store, StoreError, Token};
 pub use crate::values::authority::Actor;
 
 mod relay;
-pub(crate) use relay::resolve_relay;
+pub(crate) use relay::{resolve_relay, resolve_relay_cleanup};
 
 /// The token a request presented.
 #[derive(Debug, Clone, PartialEq, Eq)]

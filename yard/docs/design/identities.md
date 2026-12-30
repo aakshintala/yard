@@ -633,11 +633,17 @@ enforcement `on`, a live job and the unchanged stored route and account mapping.
 A stopped activation's relay tokens are revoked immediately, before process
 termination is acknowledged. Expiry, explicit revocation, a fenced placement or
 a changed mapping refuses use. Renewal must pass the same immutable-route check.
+The slot-guard cleanup exception remains: a retired helper grant may free only
+its own job's slots through the same attested relay, with enforcement on and the
+unchanged host, uid, placement and account mapping. It allows no other command,
+and never works through direct socket or TCP bearer presentation.
 
 The provisioned account runner creates a private, job-specific CLI socket and
 sets the job's `YARD_URL=unix://<absolute socket>`. It checks the kernel peer uid
 before reading a request. Only the administrator-installed role mapping selects
-the worker's runner socket; the worker checks that socket's peer uid and sends
+the worker's runner socket; its root-owned 0640 mapping is readable by the
+service peer's primary group, not writable by the service or role. The worker
+checks that socket's peer uid and sends
 requests on its current authenticated host link. Neither the CLI frame nor a
 remote uid alone establishes host identity. Direct socket and TCP presentation
 of a relay token is refused under every enforcement mode. `yardd` resolves the
