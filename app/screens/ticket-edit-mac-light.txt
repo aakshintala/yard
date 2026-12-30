@@ -54,14 +54,21 @@ ticket-main "" 300 246 792 466 bg=#c0c0c0 ink=#202020
 - "The old lane's events stay in the log" 363 327 689 22 bg=#e0e0e0 ink=#202020
 ticket-builder "" 340 377 712 32 bg=#e0e0e0 ink=#202020 label="For the builder"
 - "For the builder" 340 381 689 23 bg=#e0e0e0 ink=#202020
-ticket-facts "" 340 468 712 204 bg=#c0c0c0 ink=#202020
+ticket-facts "" 340 468 712 286 bg=#c0c0c0 ink=#202020
 - "#45" 464 518 588 22 bg=#e0e0e0 ink=#202020 label="#45"
 - "Changes" 340 559 112 22 bg=#c0c0c0 ink=#404040
 - "Files changed" 464 559 588 22 bg=#c0c0c0 ink=#202020 label="Files changed"
 - "Milestone" 340 600 112 22 bg=#c0c0c0 ink=#404040
-- "Lanes" 464 600 588 22 bg=#c0c0c0 ink=#202020 label="Lanes"
-- "Filed" 340 641 112 22 bg=#c0c0c0 ink=#404040
-- "2 Dec 05:40, by Flywheel" 464 641 588 22 bg=#c0c0c0 ink=#202020
+- "Lanes" 464 600 521 22 bg=#c0c0c0 ink=#202020 label="Lanes"
+ticket-change-milestone "Change" 997 600 55 22 bg=#c0c0c0 ink=#2060a0 label="Change Milestone"
+- "Priority" 340 641 112 22 bg=#c0c0c0 ink=#404040
+- "Normal" 464 641 521 22 bg=#c0c0c0 ink=#202020
+ticket-change-priority "Change" 997 641 55 22 bg=#c0c0c0 ink=#2060a0 label="Change Priority"
+- "Labels" 340 682 112 22 bg=#c0c0c0 ink=#404040
+- "None" 464 682 521 22 bg=#c0c0c0 ink=#202020
+ticket-change-labels "Change" 997 682 55 22 bg=#c0c0c0 ink=#2060a0 label="Change Labels"
+- "Filed" 340 723 112 22 empty
+- "2 Dec 05:40, by Flywheel" 464 723 588 22 empty
 - "Edit ticket" 286 194 528 16 bg=#e0e0e0 ink=#202020
 - "Title" 286 226 528 12 bg=#e0e0e0 ink=#606060
 ticket-edit-title "" 286 246 528 28 bg=#e0e0e0 ink=#202020

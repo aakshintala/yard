@@ -225,8 +225,11 @@ fn facts(t: &Ticket, d: &Detail, k: &Kit) -> Vec<El> {
             web("ticket-issue".into(), format!("#{n}"), url.clone(), k),
         ));
     }
+    let editable = super::picks::allowed(d);
     if let Some(m) = d.milestone() {
         list.push(("Milestone", filter(m, "ticket-milestone".into(), kind, k)));
+    } else if editable {
+        list.push(("Milestone", said("None".into())));
     }
     if let Some(r) = &d.review {
         let mut words = format!("Round {}", r.round.max(1));
@@ -255,6 +258,19 @@ fn facts(t: &Ticket, d: &Detail, k: &Kit) -> Vec<El> {
                 k,
             )),
         ));
+    } else if editable {
+        list.push((
+            "Priority",
+            said(
+                if d.priority.as_deref() == Some("low") {
+                    "Low"
+                } else {
+                    "Normal"
+                }
+                .into(),
+            )
+            .key("ticket-priority"),
+        ));
     }
     if !d.labels.is_empty() {
         let labels = d
@@ -262,6 +278,8 @@ fn facts(t: &Ticket, d: &Detail, k: &Kit) -> Vec<El> {
             .iter()
             .map(|l| filter(l.clone(), format!("ticket-label-{l}"), kind, k));
         list.push(("Labels", col().gap(6.0).children(labels)));
+    } else if editable {
+        list.push(("Labels", said("None".into())));
     }
     let filed = match (
         d.filed_at().map(crate::ui::when),
@@ -300,7 +318,7 @@ fn facts(t: &Ticket, d: &Detail, k: &Kit) -> Vec<El> {
     }
     list.into_iter()
         .map(|(label, value)| {
-            row()
+            let mut r = row()
                 .w_full()
                 .flex_wrap()
                 .gap(12.0)
@@ -311,7 +329,26 @@ fn facts(t: &Ticket, d: &Detail, k: &Kit) -> Vec<El> {
                         .color(k.c.text_muted)
                         .min_w(112.0),
                 )
-                .child(value.grow(1.0).min_w(0.0).max_w_full())
+                .child(value.grow(1.0).min_w(0.0).max_w_full());
+            let pick = match label {
+                "Priority" => Some(super::picks::Which::Priority),
+                "Milestone" => Some(super::picks::Which::Milestone),
+                "Labels" => Some(super::picks::Which::Labels),
+                _ => None,
+            };
+            if let Some(which) = pick.filter(|_| editable) {
+                let at = t.at;
+                r = r.child(
+                    text("Change")
+                        .font(reading(k))
+                        .color(k.c.text_accent)
+                        .role("link")
+                        .label(format!("Change {label}"))
+                        .on_press(move |st: &mut State| super::picks::open(st, at, which))
+                        .key(format!("ticket-change-{}", label.to_lowercase())),
+                );
+            }
+            r
         })
         .collect()
 }
