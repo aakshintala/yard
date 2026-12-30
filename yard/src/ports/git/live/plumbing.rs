@@ -401,6 +401,7 @@ impl LiveGit {
         env: &[(&str, &OsStr)],
     ) -> Result<Output, PortError> {
         let mut command = Command::new("git");
+        command.args(["-c", "core.fsync=committed", "-c", "core.fsyncMethod=batch"]);
         command.arg("-C").arg(dir).args(args);
         self.run_command(command, &describe(args), env)
     }
