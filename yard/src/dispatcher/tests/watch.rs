@@ -331,6 +331,21 @@ fn externally_closed_pr_does_not_stall_but_reopened_quiet_pr_does() {
 }
 
 #[test]
+fn outage_does_not_count_as_stall_silence() {
+    let (mut watched, _dir) = Watched::new("watch-outage-stall");
+    let id = ticket(&watched.store, "a", &[]).id;
+    watched.store.append_event(id, "open_pr.done", &json!({"pr": 1})).unwrap();
+    watched.store.start_yardd_run().unwrap();
+    watched.store.yardd_ticked().unwrap();
+    watched.fake.advance(Duration::from_secs(120 * 60));
+    watched.store.yardd_ticked().unwrap();
+    assert!(watched.store.outage().unwrap().is_some());
+    watched.fake.advance(Duration::from_secs(60));
+    watched.dispatcher.watch_now().unwrap();
+    assert!(!watched.open().contains(&format!("stall:{id}")));
+}
+
+#[test]
 fn a_ticket_with_its_pr_open_and_no_event_for_45_minutes_is_alerted_once() {
     let (mut watched, _dir) = Watched::new("watch-stall");
     let id = ticket(&watched.store, "a", &[]).id;
