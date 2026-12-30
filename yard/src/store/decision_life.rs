@@ -10,7 +10,7 @@ use serde::Serialize;
 use serde_json::json;
 
 use super::{Decision, DecisionKind, NewPost, PostKind, Store, StoreError, YARDD};
-use crate::types::{TicketId, Timestamp};
+use crate::values::ids::{TicketId, Timestamp};
 
 /// The event `yard decision use <id> --did <text>` appends on an owner answer
 /// recorded in session that holds (identities.md section 4a): `{by, decision,

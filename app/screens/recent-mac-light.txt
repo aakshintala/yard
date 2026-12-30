@@ -43,12 +43,12 @@ recent-title "Recent" 316 52 57 21 bg=#e0e0e0 ink=#202020
 recent-filters "" 381 40 222 44 bg=#e0e0e0 ink=#202020
 recent-filter-all "" 381 40 37 44 bg=#202020 ink=#e0e0e0 label="All"
 - "All" 393 56 13 12 bg=#202020 ink=#e0e0e0
-recent-filter-unread "" 426 40 76 44 bg=#e0e0e0 ink=#202020 label="Unread 4"
+recent-filter-unread "" 426 40 75 44 bg=#e0e0e0 ink=#202020 label="Unread 7"
 - "Unread" 438 56 38 12 bg=#e0e0e0 ink=#202020
-- "4" 482 56 7 12 bg=#e0e0e0 ink=#202020
-recent-filter-needs "" 510 40 94 44 bg=#e0e0e0 ink=#202020 label="Needs you 4"
-- "Needs you" 522 56 56 12 bg=#e0e0e0 ink=#202020
-- "4" 584 56 7 12 bg=#e0e0e0 ink=#806000
+- "7" 482 56 6 12 bg=#e0e0e0 ink=#202020
+recent-filter-needs "" 509 40 94 44 bg=#e0e0e0 ink=#202020 label="Needs you 4"
+- "Needs you" 521 56 56 12 bg=#e0e0e0 ink=#202020
+- "4" 583 56 7 12 bg=#e0e0e0 ink=#806000
 recent-mark-all-read "" 971 40 105 44 bg=#e0e0e0 ink=#202020 label="Mark all read"
 - "Mark all read" 983 52 81 20 bg=#e0e0e0 ink=#202020
 recent-list "" 300 89 792 623 bg=#e0e0e0 ink=#202020

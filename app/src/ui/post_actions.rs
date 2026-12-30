@@ -1475,11 +1475,21 @@ pub(super) fn destinations(st: &State) -> Option<Picker> {
 fn forward(st: &mut State, at: At, place: Place, tx: &mut Tx) {
     st.acts.forwarding = None;
     with_words(st, at, tx, move |st, s, words, _| {
+        let thread = st
+            .open_conversations()
+            .find_map(|screen| match screen {
+                Screen::Thread(t) if t.id == at.thread => match &t.read {
+                    super::thread::Read::Ready(r) => Some(r.id),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .unwrap_or(at.thread);
         let line = forwarded(
             &quote(&words),
             &s.forwarded[0],
             &s.forwarded[1],
-            &link(&s.origin, at.thread, at.post),
+            &link(&s.origin, thread, at.post),
         );
         if st.width.get() < super::WIDE && matches!(st.top(), Screen::Thread(_)) {
             super::back(st);

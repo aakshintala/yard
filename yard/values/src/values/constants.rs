@@ -1,5 +1,9 @@
 //! Shared protocol and resource limits; their former owners re-export them.
 
+/// Follows the harness's no-more-turn marker when a changed pick holds a
+/// message for the following run; the sender removes it before delivery.
+pub const REPICKED: char = '\u{1f}';
+
 /// `yardd` holds less than this of its own an hour after it starts.
 pub const NOW_LIMIT_MB: u64 = 150;
 

@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use rusqlite::params;
 
 use super::{Store, StoreError};
-use crate::types::Timestamp;
+use crate::values::ids::Timestamp;
 
 /// A role's pick-up of a post.
 #[derive(Debug, Clone, PartialEq, Eq)]

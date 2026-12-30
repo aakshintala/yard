@@ -11,7 +11,7 @@ use serde_json::Value;
 
 use super::super::{Claim, EventRow, Held, Store, StoreError, text};
 use super::{RETURNED, TICKET_CLOSED, TICKET_RETURNED, TicketState};
-use crate::types::{TicketId, Timestamp};
+use crate::values::ids::{TicketId, Timestamp};
 
 impl Store {
     /// Open tickets with a `close.requested` and no `after_merge.done`

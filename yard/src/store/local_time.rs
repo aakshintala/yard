@@ -6,7 +6,7 @@
 //! read.
 
 use super::commitments::{format_at, parse_at};
-use crate::types::Timestamp;
+use crate::values::ids::Timestamp;
 
 const DAY_MS: i64 = 86_400_000;
 

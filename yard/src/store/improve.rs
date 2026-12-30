@@ -1,6 +1,6 @@
 //! The self-improvement run's records (`docs/design/roles.md`, section 4;
 //! ticket R8): the `refusals` table, when a role's run is due, its period,
-//! and each input's entries, rendered whole. [`crate::improve`] fits them
+//! and each input's entries, rendered whole. The improvement engine fits them
 //! to their budgets.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use rusqlite::{OptionalExtension, params};
 
 use super::{Post, Store, StoreError, Subject, SubjectKind};
-use crate::types::Timestamp;
+use crate::values::ids::Timestamp;
 use crate::values::text::{cut, plain, when};
 
 /// The label a ticket an `improve` activation filed carries.

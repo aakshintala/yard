@@ -6,9 +6,9 @@ use rusqlite::{OptionalExtension, params};
 
 use super::decisions::open_park_report;
 use super::{EventRow, Store, StoreError, text};
-use crate::conductor::ParkReport;
-use crate::ports::job_runner::JobKind;
-use crate::types::TicketId;
+use crate::values::ids::TicketId;
+use crate::values::runner::JobKind;
+use crate::values::step::ParkReport;
 
 pub(crate) use crate::values::runner::ModelPin;
 

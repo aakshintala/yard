@@ -6,7 +6,7 @@ use serde::Serialize;
 
 use super::posts::{COLUMNS, row_post};
 use super::{Post, PostKind, Store, StoreError};
-use crate::types::Timestamp;
+use crate::values::ids::Timestamp;
 
 /// What a role's jobs say of it (console-api.md, `direct[].state`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]

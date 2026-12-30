@@ -12,7 +12,7 @@ use super::cards::cap;
 use super::commitments::YARDD;
 use super::posts::OWNER;
 use super::{Store, StoreError};
-use crate::types::TicketId;
+use crate::values::ids::TicketId;
 
 /// The most characters a display name may have.
 pub(crate) const ROLE_NAME_MAX: usize = 24;

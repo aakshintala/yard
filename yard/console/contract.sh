@@ -5,8 +5,8 @@
 #     "### GET" section's `Fixture:` glob against its table of field paths; a
 #     row marked "not built (t-<n>)" is skipped);
 #   - a ticket, role or topic in a list has no detail fixture, or a topic's
-#     closed_post is not its closing post, or needs-you.json names a topic
-#     topics.json does not list;
+#     closed_post is not its closing post, needs-you.json names a topic
+#     topics.json does not list, or its unread differs from the topic fixtures;
 #   - a null appears where the contract does not say "or null";
 #   - a fixture names a home directory.
 # Bad fixtures, written to a temp directory, must be rejected first (self-test).
@@ -128,6 +128,14 @@ def check_all(root, doc):
     for t in [x["id"] for x in needs["topics"]] + [a["topic"] for a in needs["alerts"] if a["topic"] is not None]:
         if t not in listed:
             errors.append(f"needs-you.json names topic {t} but topics.json does not list it")
+    topics = {t["id"]: t for t in json.load(open(os.path.join(root, "fixtures", "topics.json")))["topics"]}
+    for t in needs["topics"]:
+        root_id = t["id"]
+        detail = os.path.join(root, "fixtures", "topics", f"{root_id}.json")
+        if root_id in topics and t.get("unread") != topics[root_id].get("unread"):
+            errors.append(f"needs-you.json: topic {root_id} unread differs from topics.json")
+        if os.path.exists(detail) and t.get("unread") != json.load(open(detail)).get("unread"):
+            errors.append(f"needs-you.json: topic {root_id} unread differs from topics/{root_id}.json")
 
     for f in glob.glob(os.path.join(root, "fixtures", "**", "*.json"), recursive=True):
         text = open(f).read()
@@ -195,6 +203,7 @@ def selftest(root, doc):
         ("closed_post wrong", "topics.json", lambda d: d["topics"][2].update(closed_post=1), "closed_post"),
         ("non-nullable object null", "system.json", lambda d: d.update(launching=None), "launching"),
         ("non-nullable leaf null", "needs-you.json", lambda d: d["topics"][0].update(title=None), "title"),
+        ("needs-you unread mismatch", "needs-you.json", lambda d: d["topics"][0].update(unread=False), "unread differs"),
         ("home dir without slash", "topics/1.json", lambda d: d["question"]["context"].append("/Users/alice"), "home directory"),
         ("lessons[].scope missing", "roles/flywheel.json", lambda d: d["lessons"][0].pop("scope"), "lessons[].scope"),
         ("commitments[].id null", "roles/flywheel.json", lambda d: d["commitments"][0].update(id=None), "commitments[].id"),

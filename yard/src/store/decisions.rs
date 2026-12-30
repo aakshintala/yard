@@ -11,9 +11,10 @@ use serde_json::Value;
 
 use super::workflow_edits::WorkflowSnapshot;
 use super::{EventRow, Store, StoreError, text};
-use crate::conductor::{Event, ParkReason};
-use crate::ports::job_runner::JobKind;
-use crate::types::{FindingId, TicketId, Timestamp};
+use crate::values::event::Event;
+use crate::values::ids::{FindingId, TicketId, Timestamp};
+use crate::values::runner::JobKind;
+use crate::values::step::ParkReason;
 
 pub use crate::values::decision::{Decision, DecisionKind};
 
@@ -41,7 +42,7 @@ pub(super) fn open_park(rows: &[EventRow]) -> Option<ParkReason> {
 }
 
 /// The park an unpark would release, as [`open_park`] finds it.
-pub(super) fn open_park_report(rows: &[EventRow]) -> Option<crate::conductor::ParkReport> {
+pub(super) fn open_park_report(rows: &[EventRow]) -> Option<crate::values::step::ParkReport> {
     let open = rows
         .iter()
         .rposition(|row| crate::values::constants::RELEASES.contains(&row.name.as_str()))
@@ -63,7 +64,7 @@ pub(super) fn open_park_report(rows: &[EventRow]) -> Option<crate::conductor::Pa
 fn recheck_refusal(ticket: TicketId, rows: &[EventRow]) -> Result<(), StoreError> {
     let report = open_park_report(rows);
     if let Some(report) = &report
-        && report.step == crate::conductor::Step::Check
+        && report.step == crate::values::step::Step::Check
     {
         if report.reason == ParkReason::JobFailed {
             return Ok(());
@@ -73,7 +74,7 @@ fn recheck_refusal(ticket: TicketId, rows: &[EventRow]) -> Result<(), StoreError
                 .iter()
                 .map(Event::from_row)
                 .collect::<Result<Vec<_>, _>>()?;
-            if crate::conductor::Facts::fold(&events).failed_here(None) {
+            if crate::values::position::Facts::fold(&events).failed_here(None) {
                 return Ok(());
             }
         }
@@ -132,7 +133,7 @@ fn recorded_past_max(seen: &str) -> Option<(u32, u32)> {
         .lines()
         .next()?
         .strip_prefix("round ")?
-        .split_once(&format!(" {} ", crate::conductor::rounds::PAST_MAX_ROUND))?;
+        .split_once(&format!(" {} ", crate::values::rounds::PAST_MAX_ROUND))?;
     let max = max.split(':').next()?.trim();
     Some((round.trim().parse().ok()?, max.parse().ok()?))
 }
@@ -152,10 +153,7 @@ pub fn past_max_round_refusal(
     let Some(report) = open_park_report(rows) else {
         return Ok(());
     };
-    if !report
-        .seen
-        .contains(crate::conductor::rounds::PAST_MAX_ROUND)
-    {
+    if !report.seen.contains(crate::values::rounds::PAST_MAX_ROUND) {
         return Ok(());
     }
     if let (Some(current), Some((round, _))) = (current, recorded_past_max(&report.seen))
@@ -771,7 +769,7 @@ impl Store {
             .iter()
             .map(Event::from_row)
             .collect::<Result<Vec<_>, _>>()?;
-        let facts = crate::conductor::Facts::fold(&events);
+        let facts = crate::values::position::Facts::fold(&events);
         // A ruling on an `environment` park, which a verify's findings raise
         // ahead of a spec gap, answers the repair of the host: the verify
         // that runs after it decides whether a gap still stands and asks its

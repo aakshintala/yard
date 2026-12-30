@@ -9,9 +9,9 @@
 use serde_json::{Value, json};
 
 use super::{Held, Moved, NewTicket, SettingRow, Store, StoreError};
-use crate::ports::job_runner::Slice;
-use crate::types::TicketId;
+use crate::values::ids::TicketId;
 use crate::values::markdown::{intro, section};
+use crate::values::runner::Slice;
 
 /// The event a split records on its parent and on each slice.
 pub(crate) const TICKET_SPLIT: &str = "ticket.split";
@@ -272,7 +272,7 @@ impl Store {
         let slices: Vec<Slice> = serde_json::from_value(slices.clone())?;
         let tx = self.transaction()?;
         let rows = self.events(ticket)?;
-        use crate::conductor::ParkReason;
+        use crate::values::step::ParkReason;
         let parked = match super::decisions::open_park(&rows) {
             Some(ParkReason::TooBig) => "too_big",
             // A role's plan review splits as a too-big park does (t-1260).
@@ -301,7 +301,7 @@ impl Store {
         }
         let filed = self.file_slices(ticket, &[], &slices, 0, |filed| {
             let named: Vec<String> = filed.iter().map(ToString::to_string).collect();
-            let close = crate::conductor::Event::CloseRequested {
+            let close = crate::values::event::Event::CloseRequested {
                 reason: format!("split into {}", named.join(", ")),
                 by: by.to_string(),
             };

@@ -1,7 +1,7 @@
 //! Activations (`docs/design/roles.md`, sections 3, 5 and 8; ticket R5):
 //! the store queues one for each subject event of a role with `activations`
 //! on, in the transaction that writes the event; `yardd`'s engine
-//! (`crate::activations`) starts and ends them. Which queued ones may start,
+//! (docs/design/roles.md, section 5) starts and ends them. Which queued ones may start,
 //! how one ended and whether it starts again are decided here, from the
 //! store, so every rule reads the same rows the writes do.
 //!
@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use super::lessons::{Subject, SubjectKind, Wake};
 use super::posts::OWNER;
 use super::{PostKind, Store, StoreError, parsed};
-use crate::types::{TicketId, Timestamp};
+use crate::values::ids::{TicketId, Timestamp};
 
 mod attach;
 mod concerns;

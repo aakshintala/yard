@@ -7,8 +7,8 @@ use rusqlite::{OptionalExtension, Row, params};
 use serde::Serialize;
 
 use super::{Activation, Store, StoreError, Subject, SubjectKind};
-use crate::session_age::TranscriptSize;
-use crate::types::{TicketId, Timestamp};
+use crate::values::ids::{TicketId, Timestamp};
+use crate::values::transcript::TranscriptSize;
 
 /// One compaction as `yard activation restore` records it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
