@@ -7,47 +7,6 @@ use crate::values::ticket::TicketKind;
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 
-/// `[repos.<name>] pipeline`: one pipeline for every kind, or one per kind
-/// (`{ task = "default", bug = "default", sweep = "sweep" }`). A kind not
-/// named runs `default`.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(untagged)]
-pub enum PipelineSetting {
-    One(String),
-    ByKind(BTreeMap<String, String>),
-}
-
-impl PipelineSetting {
-    /// The pipeline's name for a ticket of `kind`.
-    pub(crate) fn name(&self, kind: TicketKind) -> &str {
-        match self {
-            PipelineSetting::One(name) => name,
-            PipelineSetting::ByKind(names) => {
-                names.get(kind_word(kind)).map_or("default", String::as_str)
-            }
-        }
-    }
-
-    /// Each name it gives, with the key that gives it.
-    fn names(&self) -> Vec<(String, &str)> {
-        match self {
-            PipelineSetting::One(name) => vec![("pipeline".to_string(), name.as_str())],
-            PipelineSetting::ByKind(names) => names
-                .iter()
-                .map(|(kind, name)| (format!("pipeline.{kind}"), name.as_str()))
-                .collect(),
-        }
-    }
-}
-
-fn kind_word(kind: TicketKind) -> &'static str {
-    match kind {
-        TicketKind::Task => "task",
-        TicketKind::Bug => "bug",
-        TicketKind::Sweep => "sweep",
-    }
-}
-
 /// Config-dependent pipeline operations stay in the assembled application.
 pub trait LoadedConfig {
     fn plan_family_refusals(&self, models: &crate::config::Models) -> Vec<String>;
@@ -56,6 +15,10 @@ pub trait LoadedConfig {
 }
 
 impl LoadedConfig for Loaded {
+    fn for_kind(&self, setting: Option<&PipelineSetting>, kind: TicketKind) -> &'static Pipeline {
+        Loaded::for_kind(self, setting, kind)
+    }
+
     /// Each pipeline's `plan_verify` whose list, at some tier, holds no
     /// entry of another family than one the `plan` node's list can pick: a
     /// plan of that family could be checked by its own family alone
@@ -108,13 +71,6 @@ impl LoadedConfig for Loaded {
             }
         }
         faults
-    }
-
-    /// The pipeline a ticket of `kind` runs in a repo whose `[repos.<name>]
-    /// pipeline` is `setting`.
-    fn for_kind(&self, setting: Option<&PipelineSetting>, kind: TicketKind) -> &'static Pipeline {
-        let name = setting.map_or("default", |setting| setting.name(kind));
-        self.get(name).unwrap_or_else(Pipeline::default_pipeline)
     }
 
     /// Each repo's choice refused: a name that is no pipeline, a kind that

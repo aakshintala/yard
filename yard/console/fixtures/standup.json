@@ -143,7 +143,7 @@
           "role": "flywheel"
         }
       ],
-      "picked_up_by_all": false,
+      "picked_up_by_all": true,
       "question": null,
       "quote": null,
       "reactions": [],
@@ -260,6 +260,12 @@
     "surveyor"
   ],
   "replies": 5,
+  "reply_goes_to": {
+    "lead": [
+      "flywheel"
+    ],
+    "waiting": []
+  },
   "resolution": "Flywheel resolved this",
   "root_edited": false,
   "root_files": [],

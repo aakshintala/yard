@@ -30,7 +30,8 @@ impl TargetAccount {
         use crate::worker::protocol::Message;
         let key = match message {
             Message::OpenRoleRelay { route, .. } => Some(&route.key),
-            Message::RoleLaunch { key, .. }
+            Message::RoleInventory { key, .. }
+            | Message::RoleLaunch { key, .. }
             | Message::Find { key, .. }
             | Message::Result { key, .. }
             | Message::Tokens { key, .. }

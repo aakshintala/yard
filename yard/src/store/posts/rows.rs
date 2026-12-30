@@ -539,6 +539,16 @@ impl Store {
                 }
             }
         }
+        // The owner's reply starts the roles it goes to and no other, the
+        // role a Direct thread stores it to included.
+        if let Some(to) = self.owner_reply_goes_to(post)? {
+            let post = Post {
+                addressee: String::new(),
+                tags: Vec::new(),
+                ..post.clone()
+            };
+            return Ok(post_activations(&post, &self.routing, &to));
+        }
         if let Some(root) = thread {
             let mut concerned = Vec::new();
             for name in subscribers {
@@ -596,9 +606,20 @@ impl Store {
             // millisecond ties cannot confuse) or by a command strictly
             // later than it. A command has only a millisecond, so one in
             // the post's own millisecond does not clear it (D-832-2).
+            // The owner's reply that did not go to the role is not waited
+            // for either (t-3019).
+            let passed: std::collections::HashSet<i64> = self
+                .conn
+                .prepare_cached(
+                    "SELECT f.post FROM fyi_unstarted f JOIN posts p ON p.id = f.post
+                     WHERE f.role = ?1 AND p.sender = ?2",
+                )?
+                .query_map([role, &OWNER], |row| row.get(0))?
+                .collect::<Result<_, _>>()?;
             let cleared = |post: &Post| {
                 last_post.is_some_and(|id| post.id < id)
                     || last_command.is_some_and(|at| post.at < at)
+                    || passed.contains(&post.id)
             };
             let oldest = self
                 .open_topics(role)?

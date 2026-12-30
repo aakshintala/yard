@@ -1,10 +1,10 @@
-//! Pure pipeline/form loading and validation (pipeline.md section 1).
-//! Configured selection and store-backed checks stay in conductor::pipeline_load.
+//! Pure pipeline/form loading, ticket-kind selection and validation (pipeline.md section 1).
+//! Config conversion and store-backed checks stay in conductor::pipeline_load.
 
 use super::pipeline::{Brief, Command, FIX_CI_NODE, Node, NodeType, Pipeline, Session, When};
 use super::rounds::Limit;
 use super::step::ParkReason;
-use super::ticket::ReviewKind;
+use super::ticket::{ReviewKind, TicketKind};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 mod graph;
@@ -612,3 +612,57 @@ mod limits;
 pub mod plan;
 #[cfg(test)]
 pub mod tests;
+
+/// `[repos.<name>] pipeline`: one pipeline for every kind, or one per kind
+/// (`{ task = "default", bug = "default", sweep = "sweep" }`). A kind not
+/// named runs `default`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(untagged)]
+pub enum PipelineSetting {
+    One(String),
+    ByKind(BTreeMap<String, String>),
+}
+
+impl PipelineSetting {
+    /// The pipeline's name for a ticket of `kind`.
+    pub fn name(&self, kind: TicketKind) -> &str {
+        match self {
+            PipelineSetting::One(name) => name,
+            PipelineSetting::ByKind(names) => {
+                names.get(kind_word(kind)).map_or("default", String::as_str)
+            }
+        }
+    }
+
+    /// Each name it gives, with the key that gives it.
+    pub fn names(&self) -> Vec<(String, &str)> {
+        match self {
+            PipelineSetting::One(name) => vec![("pipeline".to_string(), name.as_str())],
+            PipelineSetting::ByKind(names) => names
+                .iter()
+                .map(|(kind, name)| (format!("pipeline.{kind}"), name.as_str()))
+                .collect(),
+        }
+    }
+}
+
+fn kind_word(kind: TicketKind) -> &'static str {
+    match kind {
+        TicketKind::Task => "task",
+        TicketKind::Bug => "bug",
+        TicketKind::Sweep => "sweep",
+    }
+}
+
+impl Loaded {
+    /// The pipeline selected for this ticket kind, with the built-in fallback.
+    pub fn for_kind(
+        &self,
+        setting: Option<&PipelineSetting>,
+        kind: crate::values::ticket::TicketKind,
+    ) -> &'static crate::values::pipeline::Pipeline {
+        let name = setting.map_or("default", |setting| setting.name(kind));
+        self.get(name)
+            .unwrap_or_else(crate::values::pipeline::Pipeline::default_pipeline)
+    }
+}

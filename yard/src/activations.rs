@@ -34,6 +34,7 @@ mod start;
 #[cfg(test)]
 pub(crate) use helpers::slot_checkout;
 mod start_failure;
+mod tool_check;
 mod wake_model;
 mod warm;
 pub(crate) use wake_model::next_thread_model;
@@ -102,13 +103,15 @@ pub(crate) fn tick(
     }
     // Ended batches release unanswered members before this boundary's sweep.
     store.sweep_roles()?;
+    tool_check::collect(store, config)?;
+    let mut versions = tool_check::Versions::new();
     let mut started = Vec::new();
     for row in store.startable_activations_on(Some(&config.service.host))? {
         // A previous launch in this same batch may have tripped the hold.
         if store.activations_held()? {
             break;
         }
-        match start(store, config, jobs, &row) {
+        match start(store, config, jobs, &row, &mut versions) {
             Ok(true) => started.push(row.id),
             Ok(false) => {}
             Err(error) => {

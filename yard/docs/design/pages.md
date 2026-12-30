@@ -105,7 +105,9 @@ The app checks a filled page by the rules under "Version 1 format and validation
 
 Heading, text, note, Markdown, code, fold, diff, big numbers, timeline and charts draw in the app's theme. A donut shows each slice's name, formatted figure and percent in a legend and in the chart's accessibility label; an empty or zero-total donut says "No figures". Rune's charts hold figures as 32-bit numbers, too coarse for a time, so a chart writes each figure from the page's own number; one whose figures read differently but are the same in 32 bits shows an error instead. Bars lie flat under 500 points wide, numbers wrap onto more rows and a diff wraps its lines. A link opens nothing until the app can show its address and ask. No ordinary screen shows a page yet.
 
-An explicitly built `page-viewer` copy can show one checked file, a scrolling folder of JSON pages, or bundled samples (including on an iPhone simulator). Each file is checked before drawing; a refused or unreadable file shows its error without hiding the other pages. The inspection window opens only when its launch flag is given. The ordinary build has no viewer entry point or bundled samples; no flag leaves the ordinary app unchanged. The flags are specified in `app.md`, The toolkit.
+A page fills its space up to 760 points, aligned left. Its title, headings, body and labels use distinct theme styles; big numbers are larger than the headings and their labels. Before a heading is 24 points and after it 6; ordinary parts have 12 points before them, and chart labels sit 4 points from their charts. Folds and timeline entries use the same part spacing. Consecutive bar, line, stacked bar and donut charts pair in file order when the available width allows each at least 340 points plus a 16-point gap; otherwise they stack. In a run of three, the first two pair and the third takes the full row. Errors and empty charts pair in the same way. Full-screen diagrams still use the whole window.
+
+An explicitly built `page-viewer` copy can show one checked file, a scrolling folder of JSON pages, or bundled samples (`report.json` and `spending.json`, including on an iPhone simulator). Each file is checked before drawing; a refused or unreadable file shows its error without hiding the other pages. The inspection window opens only when its launch flag is given. The ordinary build has no viewer entry point or bundled samples; no flag leaves the ordinary app unchanged. The flags are specified in `app.md`, The toolkit.
 
 A table draws only the rows in view, in a box of at most 420 points that scrolls both ways under its header. Search matches any cell as it is shown, without case. Each filter is a fold under the search field that holds its column to one value. A header press sorts, with empty cells last. Groups come in the order of their first row, and totals sum the rows that pass the search and filters.
 
@@ -122,6 +124,8 @@ With `YARD_PAGE_MEASURE=1`, first draw starts immediately before loading the sou
 The runner reads the structured `yard-page-measure` lines and reports hits or misses against 100 ms, 16.667 ms (a 60 Hz frame budget) and 30 MB (decimal) of process RSS growth. A frame-budget hit is not proof of zero physical dropped frames. Missing, invalid or duplicate timing lines are unmeasured, never replaced by process launch time. RSS without completed draw/scroll callbacks does not establish the memory target.
 
 ### Apple runtime figures for the inspection slice
+
+The figures below used the old `written.json` and `spending.json` samples, not the current bundled pages.
 
 The chief ran `app/measure-viewer-mac.sh` once at `2feec625e` on Mac15,6, macOS 26.6.2, in release mode (P-21392, accepted by D-2943-6). It finished cleanly:
 
