@@ -355,6 +355,10 @@ The harness's own log files stay where the harness writes them. Yard does not co
 
 ### How it reaches the store
 
+For a job whose folder in yardd's state holds a `runner` mark, yardd reads batches with `Message::Events` from that marked runner, starting at the store's next event number, and stores them with `log_append`. Socket calls run on a background sweep, never on the dispatcher's tick, including the runner's 60-second timeout. This reads running jobs and old ended jobs alike, so marks left before an upgrade recover missed runs without an import command. Yardd opens no file in the role's home. An unreachable runner leaves the log incomplete and is retried; accepted event numbers prevent duplicates after either side restarts.
+
+A durable completion receipt records that the job has ended and the reader reached EOF without a partial trailing line. Such a log is not requested again, even if it has no harness `end` event or no events at all. An `end` event by itself is not that receipt. Empty runs use the known job or activation start; when an `end` event is missing, completion fills the end from the job or activation, or the receipt time if neither is known, so they are not shown as still running. Jobs in yardd's own folders and lane workers retain their existing ingestion and directory-removal rules. A role session ended over 15 minutes ago within the last 24 hours without a receipt raises `session-log:<role>` once per role, including sessions with no events; parks.md section 1 owns the alert.
+
 When yardd refuses a log because its job did not run on that worker's host, the worker has its runner persist the refusal in the job directory and sends no more, even after restart; that refusal never causes directory removal. Store errors are not refusals and are retried. For a check, the recorded job host takes precedence over its run's host (t-1988).
 
 The worker reads new lines of a job's `events.jsonl` and sends them to `yardd` in batches (`log.append` {`job`, `from`, `events`}), while the job runs and once more at its end. `yardd` stores a batch only when `from` is the next number it expects, and the worker sends again from the number `yardd` names, so a restart on either side loses and repeats nothing. A helper job's row has no run, so `yardd` accepts a helper's batch from any worker host when the helper's row exists, and refuses an unknown key; an activation's batch is accepted from the service host (t-1220, t-1224). The file is removed with the job directory. For a job `yardd`'s own host ran, the tick removes the directory of a closed ticket, merged or not, once the job has ended and its log is stored whole; a directory not yet whole goes on a later tick, and a parked ticket is open, so its directories stay (D-350-2, D21). A worker host removes a job's directories (with a check's base run and rerun) once the job has ended, `yardd` holds every event of its log (a check has none), and `yardd`'s `log.next` says the job's ticket is closed, merged or not (D-350-1, D21; t-620). A job whose log is not stored whole stays and is tried again on a later read; a parked ticket is open, so its directories stay while it is parked, and the worker asks `yardd` again about once a minute. The worker asks its runner, which owns the job dirs, and the runner removes nothing while any of them has not ended. The copy of a job's files that `yardd` made for its result carries an `exit` file, written last, and goes with the rest. A last line with no newline is left for the next read while the job runs; once the job has ended nothing completes it, so it is read as the last line, an `unreadable` event when it is not JSON, and is stored before the directory goes.
@@ -635,7 +639,7 @@ These tools change almost daily and yard pins none of them (`worker.md`, section
 
 Before each release, all six tools also get this check and a lane's job (release.md section 3; not built).
 
-The **activation check** is one short run per tool on a cheap model. It is built as a command run by hand (`eval.md`, section 12); running it on a new version and holding roles on its result are not:
+The **activation check** is one short run per tool on a cheap model. It is a command (`eval.md`, section 12) that `yardd` runs on a new version, holding roles on its result (built, t-1821):
 
 - a codeword in the fixed part comes back;
 - a second turn, by resume, remembers the first;
@@ -651,7 +655,11 @@ A failure alerts the operator and names the tool, the old and new versions, and 
 - **An optional step failed**: its fallback applies.
 - **The provider was down or out of quota**: that is `unavailable`, not a failure, and the check runs again later. A version that already has a result keeps it. A new version has none, so its roles stay held until the check has run.
 
-A held role shows its reason like any other hold. The recorded streams in `harness/tests/contract.rs` catch a change of ours that breaks a parser. They can't catch a new version of the tool.
+A held role shows its reason like any other hold.
+
+**Built (t-1821):** `[jobs] activation_check` names the check, and `yardd` runs it on the program the version was read from; a report of another tool or version passes nothing. With no check set, the version first seen on a host goes on unchecked, so that gaining the hold stops no role, and any later version is held until a check is set and passes it; the owner is alerted of both. `[]` turns the hold off. Once a check is set, the version in use is checked like a new one, and its roles wait that one run. The hold follows the tool of the model the run takes. A `--version` still running after 10 seconds is killed and holds the run. `yard activation list` and `show` give a held run's reason, and a failed step raises one alert to the owner per tool and version. A version that did not pass is checked again after 30 minutes when the check could not say, and after 6 hours when it failed. A check running over an hour is killed and counts as unavailable.
+
+The recorded streams in `harness/tests/contract.rs` catch a change of ours that breaks a parser. They can't catch a new version of the tool.
 
 ### The tickets
 
@@ -664,7 +672,7 @@ Shared work first:
 | Ticket | What it does | Files | Blocked by |
 |---|---|---|---|
 | Roles on any tool | Each driver declares its reviewer, compaction kind, resume, clean start and environment. Config load and `yard doctor` check them. The launch hands each driver the system text, rules, hooks and environment, and refuses to drop one silently, as `builtin.rs` does today with the rules and hooks for any tool but Claude Code. The unseen-compaction rule and cache defaults are built (t-1819). | `harness/src/lib.rs`, `src/ports/job_runner/builtin.rs`, `src/ports/job_runner/live/launch.rs`, `src/config/{load,auto_mode,hosts}.rs`, `src/activations.rs`, `src/cli/doctor.rs`, `docs/contracts.md`, `yard.example.toml` | t-1729, t-1731 |
-| Activation check | The check above, the last version that passed, the alert and the hold. | `eval/canary.py`, `eval/canary/config.json`, `harness/examples/canary_run.rs`, `src/activations.rs`, `docs/design/eval.md` | Roles on any tool |
+| Activation check | Built (t-1821): the check above, the last version that passed, the alert and the hold. | `eval/canary.py`, `eval/canary/config.json`, `harness/examples/canary_run.rs`, `src/activations.rs`, `docs/design/eval.md` | Roles on any tool |
 
 Then one per tool. Each fills its UNVERIFIED cells here from real runs, adds its recorded streams and tests under `harness/tests/`, and joins the canary:
 
@@ -681,7 +689,7 @@ The driver half of the Codex, Pi and Antigravity tickets, enough for lane jobs, 
 
 ## A daily canary
 
-The harness crate's drivers are checked once a day with one real session each by the canary of `docs/design/eval.md`, section 12. What a role needs beyond that is checked by the activation check ("When a tool updates"), run by hand today.
+The harness crate's drivers are checked once a day with one real session each by the canary of `docs/design/eval.md`, section 12. What a role needs beyond that is checked by the activation check ("When a tool updates"), run by `yardd` on a new version when `[jobs] activation_check` names it, and by hand.
 
 ## Cost
 

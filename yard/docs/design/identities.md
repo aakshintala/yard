@@ -36,7 +36,7 @@ Who may run `yard job run` (harness.md, Helper jobs): a role's activation (insid
 
 The keep list has these names and no others. `--keep-list` refuses any other name. Whether an owner answer approves an item is decided in one place, `approves(subject, item)`.
 
-- `credentials`: credentials, tokens, Keychain, sudo on the Mac, logins and hardware.
+- `credentials`: credentials, tokens, Keychain, sudo on the Mac, logins and hardware; also the exact outside GitHub draft's manual posting approval below.
 - `spend`: spend beyond the subscriptions already paid for.
 - `deletion`: deleting data that cannot be recovered.
 - `permissions`: widening a permission: allow rules, guard or classifier changes, workflow `permissions:`.
@@ -44,6 +44,16 @@ The keep list has these names and no others. `--keep-list` refuses any other nam
 - `user_visible`: a change to what a user sees that no doc, ADR or ruling settles.
 - `persistent`: installing anything that keeps running after the session ends.
 - `owner_rules`: the owner's own rules: the delegation section, questions and settings.
+
+### Outside GitHub drafts (manual approval, t-3036)
+
+`yard outside ask --from <role> --repo <owner/name> --login <login> (--title <s> | --issue <n>) --text-file <f> [--why <s>]` is role-only under every identity-enforcement setting. The login is the intended personal account for manual posting, supplied explicitly because yard holds no outside credential in this slice. The owner checks it before posting. Configured repositories (case-insensitively), lanes, workers, the review worker, owner tokens and admin are refused.
+
+The command writes an immutable `keep_list` question to the owner. It shows the repository, login, title or issue link, and entire exact text, with choices **Post it** and **Don't post**. `--why` is private context, never included in the posting link or comment. Text must say `AI-written` (or `AI written`) and name the asking role. Public text and title are refused, rather than rewritten, for the ticket publisher's known secrets, token shapes, home/worktree paths and host names (descriptions.md section 4), and email addresses. The error names the kind, not the value. Unknown or encoded secrets are not detected. A changed draft needs a new ask; neither the author nor another write path can edit the stored draft.
+
+Only the owner's explicit **Post it** option, without extra answer text, approves this exact question's `credentials` item through `approves(subject, item)`. A plain reply, “yes, but”, **Don't post**, a closed question, `--owner-said`, or `yard decision record` gives no approval. Posts in the draft's thread, including the owner's other answers and a note when closing, reach the asking role under the usual question-thread routing. In particular, typed yes/no replies do not select an outside question's option.
+
+Approval and the manual handoff are written in the same answer transaction. The thread gets a filled-in GitHub new-issue link, or the issue link and the stored comment text to paste. If the finished new-issue link exceeds 6,000 bytes, the handoff instead gives a title-only link and the exact draft text to paste. The answer starts or messages the asking role once; the generated handoff adds no second activation. It says **Nothing has been posted** and asks the owner to check the login. A second answer is refused; a restart cannot duplicate the handoff. No outside credential, automatic GitHub post, send record or store migration is part of this slice.
 
 ### Commands by identity
 
@@ -101,6 +111,7 @@ The keep list has these names and no others. `--keep-list` refuses any other nam
 | `settle` | | yes | yes | | | |
 | Owner answer (decision kind `owner`) | yes, with passkey | | | | | |
 | `pause`, `resume` | yes, with passkey | yes | yes | | | |
+| `outside ask` (manual draft approval, above) | | | yes | | | |
 | `post`, `read`, `wait` (board, stage 2) | note or answer, with passkey | yes | yes | `read` and `wait` only | | |
 | `export --topic` (a `read`: allowed to exactly the callers `read --topic` allows; contracts.md, Board) | yes | yes | yes | yes | | |
 | `resolve` (a thread on the board) | yes | yes | yes | | | |

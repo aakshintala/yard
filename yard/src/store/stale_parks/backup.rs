@@ -35,7 +35,7 @@ const BATCH_PREFIX: &str = "owner alerts ";
 /// answer, a move, and a ruling that settles findings. A ruling recorded as a
 /// decision is read from `decisions`.
 const ACTIONS: &[&str] = &[
-    crate::dispatcher::UNPARKED,
+    crate::values::constants::UNPARKED,
     "question.answered",
     "questions.answered",
     "findings.settled",
@@ -350,7 +350,7 @@ impl Store {
         let events = self.events(ticket)?;
         let released = events
             .iter()
-            .rposition(|event| crate::dispatcher::RELEASES.contains(&event.name.as_str()));
+            .rposition(|event| crate::values::constants::RELEASES.contains(&event.name.as_str()));
         Ok(events[released.map_or(0, |at| at + 1)..]
             .iter()
             .find(|event| stop_reason(&event.name, &event.payload).is_some())
@@ -367,12 +367,7 @@ impl Store {
         sent: i64,
     ) -> Result<Option<&'static str>, StoreError> {
         let repo = self.ticket(ticket)?.repo;
-        if self
-            .split_config
-            .as_ref()
-            .and_then(|config| config.repos.get(&repo))
-            .is_some_and(|repo| repo.access_only)
-        {
+        if self.repo_access_only(&repo) {
             return Ok(Some("The repo is access_only."));
         }
         if self.ticket(ticket)?.state == TicketState::Closed {
@@ -480,12 +475,7 @@ impl Store {
     /// The key and start of `park`'s stretch, when its 24-hour alert is due.
     fn day_due(&self, park: &Park) -> Result<Option<(String, i64)>, StoreError> {
         let repo = self.ticket(park.ticket)?.repo;
-        if self
-            .split_config
-            .as_ref()
-            .and_then(|config| config.repos.get(&repo))
-            .is_some_and(|repo| repo.access_only)
-        {
+        if self.repo_access_only(&repo) {
             return Ok(None);
         }
         if park.taker == OWNER {

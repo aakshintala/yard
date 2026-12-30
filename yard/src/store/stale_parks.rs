@@ -187,12 +187,7 @@ impl Store {
     ) -> Result<Option<String>, StoreError> {
         let marks = super::Labels::marks();
         let ticket = self.ticket(park.ticket)?;
-        if self
-            .split_config
-            .as_ref()
-            .and_then(|config| config.repos.get(&ticket.repo))
-            .is_some_and(|repo| repo.access_only)
-        {
+        if self.repo_access_only(&ticket.repo) {
             return Ok(Some("The repo is access_only.".to_string()));
         }
         if ticket.state == TicketState::Closed {
@@ -296,12 +291,7 @@ impl Store {
         absent_minutes: u32,
     ) -> Result<Option<StaleParkStatus>, StoreError> {
         let ticket = self.ticket(park.ticket)?;
-        if self
-            .split_config
-            .as_ref()
-            .and_then(|config| config.repos.get(&ticket.repo))
-            .is_some_and(|repo| repo.access_only)
-        {
+        if self.repo_access_only(&ticket.repo) {
             return Ok(None);
         }
         if park.taker == OWNER

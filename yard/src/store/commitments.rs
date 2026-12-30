@@ -754,7 +754,7 @@ impl Store {
     /// matches. For the caller's transaction: [`Store::new_post`] and
     /// [`Store::close_topic`] call it after the insert.
     pub(super) fn fire_on_post(&self, post: &Post) -> Result<(), StoreError> {
-        self.fire_on_post_waking(post, true)
+        self.fire_on_post_waking(post, !self.outside_silent(post)?)
     }
 
     /// [`Store::fire_on_post`]; with `wake` false a fired commitment starts

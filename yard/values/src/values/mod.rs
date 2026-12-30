@@ -9,9 +9,13 @@
 //! values, never a Store, Config or callback into execution. Configured pipeline
 //! selection, hint and merge-measurement behaviour stays above this leaf.
 
+pub mod admission;
+pub mod admission_history;
 pub mod authority;
+pub mod check_report;
 pub mod clock;
 pub mod constants;
+pub mod decision;
 pub mod environment_hint;
 pub mod failure_identity;
 pub mod git;
@@ -20,9 +24,14 @@ pub mod host_names;
 pub mod ids;
 pub mod job_key;
 pub mod limits;
+pub mod markdown;
+pub mod position_labels;
 pub mod quota;
 pub mod redact;
+pub mod scans;
 pub mod secret_removal;
+pub mod text;
+pub mod ticket_body;
 pub mod tokens;
 pub mod workflow_edit;
 

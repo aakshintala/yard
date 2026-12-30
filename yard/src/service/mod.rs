@@ -1095,6 +1095,19 @@ pub trait Lanes: Send + Sync {
         None
     }
 
+    /// Give a queued message its durable store send ID. Remote role adapters
+    /// reconcile retries; other runners keep their existing send behaviour.
+    fn send_durable(
+        &self,
+        ticket: Option<TicketId>,
+        job: &crate::ports::job_runner::JobHandle,
+        delivery: i64,
+        text: &str,
+    ) -> Result<harness::Sent, PortError> {
+        let _ = delivery;
+        self.send(ticket, job, text)
+    }
+
     /// Give the running job `job` of `ticket`, or the running activation
     /// `job` when `ticket` is none, the message `text` through the runner
     /// its passes use, and return its supervisor's answer

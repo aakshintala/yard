@@ -12,12 +12,20 @@ use super::MIGRATIONS;
 
 /// Columns a migration drops on purpose: `(migration, table, column, why)`.
 /// A table a migration drops on purpose lists each of its columns.
-const DROPPED_COLUMNS: &[(&str, &str, &str, &str)] = &[(
-    "202612301001_remove_channel_keeper",
-    "works",
-    "keeper",
-    "Channels no longer have keepers; historical work events remain.",
-)];
+const DROPPED_COLUMNS: &[(&str, &str, &str, &str)] = &[
+    (
+        "202612301001_remove_channel_keeper",
+        "works",
+        "keeper",
+        "Channels no longer have keepers; historical work events remain.",
+    ),
+    (
+        "202612301102_remove_ticket_work",
+        "tickets",
+        "work",
+        "Tickets no longer belong to channels; thread placements remain.",
+    ),
+];
 
 /// Tables a migration deletes rows from on purpose: `(migration, table, why)`.
 const DELETED_ROWS: &[(&str, &str, &str)] = &[

@@ -557,7 +557,7 @@ const BUG_FILINGS: [&str; 3] = ["finding.filed", "sighting.filed", "flake.filed"
 /// repo with a milestone, still had none 24 hours after it was filed, and
 /// `yardd` sent note `post` about it to role `to`. `to` is the bug's repo's
 /// triage role: its `[repos.<name>.import] triage` when set, else the repo's
-/// `role` (`Config::repo_triage`, D-741-1, D-1064-1); `[console] triage`
+/// `role` (`ParkRouting::repo_triage`, D-741-1, D-1064-1); `[console] triage`
 /// keeps placing the owner's threads. Written once a bug.
 pub(crate) const TRIAGE_ASKED: &str = "triage.asked";
 
@@ -580,12 +580,7 @@ impl Store {
         let mut asked = Vec::new();
         for id in self.untriaged_bugs(None)? {
             let repo = self.ticket(id)?.repo;
-            if self
-                .split_config
-                .as_ref()
-                .and_then(|config| config.repos.get(&repo))
-                .is_some_and(|repo| repo.access_only)
-            {
+            if self.repo_access_only(&repo) {
                 continue;
             }
             if self.ask_one(id, self.routing.repo_triage(&repo))? {

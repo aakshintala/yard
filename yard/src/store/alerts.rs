@@ -164,19 +164,25 @@ impl Store {
     /// what the card is about or cannot be reached. Nothing when an alert
     /// for the same cause is open. Returns the post written.
     pub(crate) fn raise_alert(&self, raise: Raise) -> Result<Option<Post>, StoreError> {
+        let host = self.role_default_host(raise.subject.as_deref().unwrap_or(""))?;
+        self.raise_alert_on(raise, &host)
+    }
+
+    /// An activation failure uses its immutable execution host, not a role's
+    /// default which may have changed since it was queued.
+    pub(crate) fn raise_alert_on(
+        &self,
+        raise: Raise,
+        host: &str,
+    ) -> Result<Option<Post>, StoreError> {
         if let Some(ticket) = raise.ticket {
             let repo = self.ticket(ticket)?.repo;
-            if self
-                .split_config
-                .as_ref()
-                .and_then(|config| config.repos.get(&repo))
-                .is_some_and(|repo| repo.access_only)
-            {
+            if self.repo_access_only(&repo) {
                 return Ok(None);
             }
         }
         self.joined(|| {
-            if raise.kind == AlertKind::ActivationFailed && self.activations_held()? {
+            if raise.kind == AlertKind::ActivationFailed && self.activations_held_on(host)? {
                 return Ok(None);
             }
             if self.open_alert(&raise.key)?.is_some() {
@@ -432,7 +438,7 @@ impl Store {
     /// closing the failed alert is not a restart). A role
     /// with no cap may not be started by `yardd`.
     pub(crate) fn can_start(&self, role: &str) -> Result<bool, StoreError> {
-        if !self.runner_up.get() || self.activations_held()? {
+        if !self.runner_up.get() || self.activations_held_on(&self.role_default_host(role)?)? {
             return Ok(false);
         }
         let prefix = super::activations::failed_prefix(role);

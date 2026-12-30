@@ -163,23 +163,12 @@ fn legacy_keeper_edits_preserve_tickets_and_allow_new_ones() {
     open_work(&world, "eval", "Eval");
     let file = |title: &str| crate::store::testing::ticket(&world.store, title, &[]).id;
     let (first, second, third) = (file("One"), file("Two"), file("Three"));
-    world.store.set_ticket_work(first, "kiln").unwrap();
-    world.store.set_ticket_work(second, "kiln").unwrap();
     let (code, value) = keeper_edit(&world, &phone, "kiln", json!({"keeper": "switchyard"}));
     assert_eq!(code, "200", "{value}");
-    assert_eq!(value["text"], "Channel Kiln saved");
     assert_eq!(value["staying"], 0);
-    for ticket in [first, second] {
-        assert_eq!(
-            world.store.ticket_work(ticket).unwrap().unwrap().slug,
-            "kiln"
-        );
+    for ticket in [first, second, third] {
+        assert!(world.store.ticket(ticket).is_ok());
     }
-    world.store.set_ticket_work(third, "kiln").unwrap();
-    assert_eq!(
-        world.store.ticket_work(third).unwrap().unwrap().slug,
-        "kiln"
-    );
 }
 
 #[test]

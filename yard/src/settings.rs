@@ -8,6 +8,7 @@
 //!
 //! Holds: the model pool and setting changes. Keys, effective settings and
 //! views live in `settings/keys.rs`, `settings/force.rs` and `settings/view.rs`;
+//! opening the store as the config says is in `settings/opening.rs`;
 //! settings tests and their shared fixtures live under `settings/tests/`.
 //!
 //! Edit it for: model entries and changing operating settings.
@@ -28,6 +29,7 @@ mod approval;
 mod force;
 mod keys;
 mod limits;
+mod opening;
 mod repo;
 mod view;
 

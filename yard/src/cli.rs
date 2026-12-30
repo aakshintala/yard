@@ -90,6 +90,8 @@ mod activation;
 mod args;
 mod board;
 pub(crate) mod command_forms;
+mod outside;
+pub use outside::OutsideCommand;
 mod post_edits;
 mod post_refs;
 mod report;
@@ -1180,6 +1182,9 @@ fn request_with_input(command: &Command, input: &mut dyn Read) -> Result<Request
         );
     }
     let file = match &mut command {
+        Command::Outside {
+            command: OutsideCommand::Ask { text_file, .. },
+        } => Some(text_file),
         Command::Ticket {
             command: TicketCommand::New(new),
         } => Some(&mut new.body_file),

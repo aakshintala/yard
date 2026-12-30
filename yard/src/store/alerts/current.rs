@@ -118,12 +118,7 @@ impl Store {
             return Ok(false);
         };
         let ticket_repo = self.ticket(ticket)?.repo;
-        if self
-            .split_config
-            .as_ref()
-            .and_then(|config| config.repos.get(&ticket_repo))
-            .is_some_and(|repo| repo.access_only)
-        {
+        if self.repo_access_only(&ticket_repo) {
             return Ok(false);
         }
         if !self.park_still_parked(ticket, seq)? {
@@ -217,12 +212,7 @@ impl Store {
         }
         if let Some(ticket) = root.ticket {
             let repo = self.ticket(ticket)?.repo;
-            if self
-                .split_config
-                .as_ref()
-                .and_then(|config| config.repos.get(&repo))
-                .is_some_and(|repo| repo.access_only)
-            {
+            if self.repo_access_only(&repo) {
                 self.close_if_open(root.id, "The repo is access_only.")?;
                 return Ok(false);
             }

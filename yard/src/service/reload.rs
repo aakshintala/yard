@@ -1623,4 +1623,27 @@ pub(crate) mod tests {
                 .any(|s| s.key == "models.build" && s.ignored.is_none())
         );
     }
+
+    #[test]
+    fn successful_reload_clears_hold_but_a_refused_reload_does_not() {
+        use crate::ports::clock::fake::FakeClock;
+        use crate::store::testing::activation_failed_to_start as failed;
+        use crate::types::Timestamp;
+        let dir = crate::testing::TempDir::new("activation-host", "reload");
+        let path = write(&dir, |text| text);
+        let live = live(&path);
+        let store =
+            Store::open_configured(&live.get(), Arc::new(FakeClock::new(Timestamp(1000)))).unwrap();
+        for _ in 0..3 {
+            failed(&store);
+        }
+        std::fs::write(&path, "not valid toml").unwrap();
+        assert!(super::reload(&live, &store, &crate::service::Shared::new(1), "admin").is_err());
+        assert!(store.activations_held().unwrap());
+        write(&dir, |text| text);
+        super::reload(&live, &store, &crate::service::Shared::new(1), "admin").unwrap();
+        assert!(!store.activations_held().unwrap());
+        failed(&store);
+        assert!(!store.activations_held().unwrap());
+    }
 }

@@ -320,6 +320,13 @@ session_keep_days = 60
 # Optional: environment names the check inherits besides PATH, HOME, USER,
 # LANG, CARGO_HOME and RUSTUP_HOME. Default none.
 check_env = []
+# Optional: the activation check's command; yardd adds the tool's name and
+# --program, and runs it as its own user. No role starts on a version of its
+# tool that has not passed it (docs/design/harness.md, "When a tool updates").
+# Name the checkout by its full path: the check builds from it with cargo.
+# Unset, the version first seen goes on unchecked and later ones are held.
+# [] turns the hold off.
+# activation_check = ["python3", "-I", "<checkout>/yard/eval/canary.py", "role"]
 # The PATH model jobs and the check run with, and a bare harness program is
 # looked up on. Required: nothing of yardd's own PATH reaches a job, and a
 # config without it does not load. Name every directory a check's programs

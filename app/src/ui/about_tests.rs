@@ -82,8 +82,10 @@ fn open_inbox(size: (f32, f32)) -> Runtime<State> {
     let mut rt = runtime(&fake, kept(KEPT), size);
     rt.update(|st, _| home::refresh(st));
     until(&mut rt, home_settled);
-    rt.update(|st, _| home::open_needs(st));
-    until(&mut rt, |st| matches!(st.top(), Screen::Needs(_)));
+    rt.update(|st, _| crate::ui::recent::open(st));
+    rt.frame(1.0 / 60.0);
+    crate::ui_tests::click(&mut rt, "recent-filter-unread");
+    until(&mut rt, home_settled);
     rt.frame(1.0 / 60.0);
     rt
 }
@@ -201,14 +203,15 @@ fn a_direct_entry_names_its_ticket_and_the_line_opens_it() {
 }
 
 #[test]
-fn inbox_rows_name_their_tickets_and_still_open_the_thread() {
+fn recent_rows_name_their_tickets_and_still_open_the_thread() {
     for (size, width) in WIDTHS {
-        let mut rt = open_inbox(size);
         // A Needs you question and an Unread thread, each about a ticket, then one of each not.
-        assert!(has(&rt, "owed-about-1") && has(&rt, "unread-about-50"));
-        assert!(has(&rt, "unread-30") && !has(&rt, "unread-about-30"));
+        let mut rt = open_inbox(size);
+        crate::ui_tests::click(&mut rt, "recent-filter-needs");
+        rt.frame(1.0 / 60.0);
+        assert!(has(&rt, "unread-about-1"));
         assert!(
-            has(&rt, "owed-2") && !has(&rt, "owed-about-2"),
+            has(&rt, "unread-2") && !has(&rt, "unread-about-2"),
             "{:?}",
             texts(&rt)
         );
@@ -217,8 +220,13 @@ fn inbox_rows_name_their_tickets_and_still_open_the_thread() {
             shown.contains(&"About t-49: Renamed panes".to_owned()),
             "{shown:?}"
         );
+        crate::ui_tests::click(&mut rt, "recent-filter-unread");
+        rt.frame(1.0 / 60.0);
+        assert!(has(&rt, "unread-about-50"));
+        assert!(has(&rt, "unread-30") && !has(&rt, "unread-about-30"));
+        let shown = texts(&rt);
         assert!(shown.contains(&named(TITLE)), "{shown:?}");
-        compare(&mut rt, &format!("about-inbox-{width}"));
+        compare(&mut rt, &format!("about-recent-{width}"));
         tap(&mut rt, "unread-about-50");
         rt.frame(1.0 / 60.0);
         assert!(

@@ -7,6 +7,11 @@ use super::*;
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Command {
+    /// Ask the owner about an outside GitHub draft; never posts automatically.
+    Outside {
+        #[command(subcommand)]
+        command: OutsideCommand,
+    },
     /// Check a page without running its queries.
     Page {
         #[command(subcommand)]
