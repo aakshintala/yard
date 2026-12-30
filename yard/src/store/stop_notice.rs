@@ -263,7 +263,7 @@ fn other_cause(
         // written stopped at today's default.
         let factor = row.payload["factor"]
             .as_u64()
-            .unwrap_or(crate::config::Limits::DEFAULT.spend_factor.into());
+            .unwrap_or(crate::values::limits::Limits::DEFAULT.spend_factor.into());
         let limit = median * factor as f64;
         return Some((
             format!("reached its spending limit of ${limit:.2}"),

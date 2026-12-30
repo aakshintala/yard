@@ -356,7 +356,7 @@ fn reasons() -> Vec<String> {
 #[test]
 fn each_reason_parks_to_its_repos_role() {
     let mut routed = routing(&["alpha", "beta", "hosts", "keys"], &["keys"], &[]);
-    routed.alerts.host = crate::config::RoleList::of(&["hosts"]);
+    routed.alerts.host = crate::values::authority::RoleList::of(&["hosts"]);
     routed.repo_roles = [
         ("example/a".to_string(), "alpha".to_string()),
         ("example/b".to_string(), "beta".to_string()),

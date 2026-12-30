@@ -112,6 +112,10 @@
   "park_offer": null,
   "continued_in": [],
   "shelf": [],
+  "reply_goes_to": {
+    "lead": ["flywheel"],
+    "waiting": []
+  },
   "refs": [],
   "reading": [],
   "root_text": "Nothing has merged since noon. What's stuck?",

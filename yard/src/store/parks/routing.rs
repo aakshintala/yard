@@ -33,9 +33,9 @@ pub struct ParkRouting {
     pub app_reports: Option<String>,
     /// `[alerts]`: the role each alert a role acts on goes to, and when the
     /// owner gets it instead (console-api.md Amendment 15).
-    pub alerts: crate::config::Alerts,
+    pub alerts: crate::values::routing::Alerts,
     /// `[questions]`: the role a question of each kind parks for.
-    pub questions: crate::config::Questions,
+    pub questions: crate::values::routing::Questions,
     /// Each role's ratifier, as `Config::ratifiers` resolves it (roles.md
     /// section 2b).
     pub ratifiers: BTreeMap<String, String>,
@@ -74,9 +74,9 @@ pub struct ParkRouting {
     pub charters: BTreeMap<String, std::path::PathBuf>,
     /// `[roles] standup_chair` and `standup_wait_minutes` (roles.md
     /// section 4).
-    pub standup: crate::config::Standup,
+    pub standup: crate::values::routing::Standup,
     /// `[roles] sweep_minutes` and `sweep_max_members` (roles.md section 2a).
-    pub sweep: crate::config::Sweep,
+    pub sweep: crate::values::routing::Sweep,
 }
 
 impl Default for ParkRouting {
@@ -93,10 +93,10 @@ impl Default for ParkRouting {
             unknown_filer: String::new(),
             yardd_replies_to: None,
             app_reports: None,
-            alerts: crate::config::Alerts::default(),
-            questions: crate::config::Questions::default(),
+            alerts: crate::values::routing::Alerts::default(),
+            questions: crate::values::routing::Questions::default(),
             ratifiers: BTreeMap::new(),
-            workflow_diff_max_lines: crate::config::DEFAULT_WORKFLOW_DIFF_MAX_LINES,
+            workflow_diff_max_lines: crate::values::constants::DEFAULT_WORKFLOW_DIFF_MAX_LINES,
             unbudgeted: Vec::new(),
             budgeted: Vec::new(),
             starting: Vec::new(),
@@ -106,8 +106,8 @@ impl Default for ParkRouting {
             activating: BTreeMap::new(),
             attach_stale_secs: BTreeMap::new(),
             charters: BTreeMap::new(),
-            standup: crate::config::Standup::default(),
-            sweep: crate::config::Sweep::default(),
+            standup: crate::values::routing::Standup::default(),
+            sweep: crate::values::routing::Sweep::default(),
         }
     }
 }

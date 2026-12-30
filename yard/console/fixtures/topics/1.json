@@ -233,6 +233,12 @@
     "surveyor"
   ],
   "replies": 2,
+  "reply_goes_to": {
+    "lead": [
+      "surveyor"
+    ],
+    "waiting": []
+  },
   "resolution": null,
   "root_edited": false,
   "root_files": [],

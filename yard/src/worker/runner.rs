@@ -46,6 +46,7 @@ use crate::ports::job_runner::{JobHandle, JobKind, JobRunner};
 mod cargo;
 mod edit;
 mod git;
+mod lifecycle;
 mod relay;
 mod remove;
 mod role;
@@ -313,6 +314,35 @@ impl Runner {
     }
 
     fn call(self: Arc<Runner>, peer: &Arc<Peer>, message: Message, arrived: Instant) {
+        let message = match message {
+            Message::RoleCall { id, route, call } => {
+                if let Err(error) = self.bind_role_call(&route, &call) {
+                    peer.send(&Message::Error {
+                        id,
+                        error: CallError::from_port(&error),
+                    });
+                    return;
+                }
+                call.with_id(id)
+            }
+            message => {
+                if crate::worker::protocol::lifecycle::key(&message).is_some_and(|key| {
+                    check_key(key).is_ok()
+                        && self.config.state.join("role-routes").join(key).exists()
+                }) {
+                    if let Some(id) = message.id() {
+                        peer.send(&Message::Error {
+                            id,
+                            error: CallError::from_port(&failed(
+                                "saved role job requires its lifecycle route".into(),
+                            )),
+                        });
+                    }
+                    return;
+                }
+                message
+            }
+        };
         if let Some(target) = self
             .config
             .role
@@ -356,6 +386,7 @@ impl Runner {
                 order,
                 token,
             } => (id, self.launch(peer, &key, &order, token, arrived)),
+            Message::RoleInventory { id, key } => (id, self.role_inventory(&key)),
             Message::Find { id, key } => (id, self.find(&key)),
             Message::ToolsOf { id, key } => (id, self.tools_of(&key)),
             Message::Result { id, key } => (id, self.result(&key)),

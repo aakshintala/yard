@@ -601,6 +601,46 @@ Weeks and days here are in the owner's time zone (`[console] time_zone`): a week
 
 ## 7. Tick cadence
 
+### Live-size query time
+
+`dispatcher::tests::live_size::live_size_tick_does_not_stall_dispatch` runs in
+ordinary CI tests, not as an ignored benchmark (t-3028). It prevents a query
+plan that blocks all dispatch from merging. It builds a temporary store from
+3,020 generated closed tickets and 228,090 generated events, then runs `ANALYZE`
+before opening the measured dispatcher's connection. Histories are spread
+across tickets; almost all events are edits, a small minority are flake/host
+filings, and two recent sightings of one test on different tickets force the
+failure-group lookup. No live store or statistics are copied.
+
+The **whole synchronous tick must finish in less than 5 seconds**, measured
+with a real monotonic clock, excluding store creation, seeding, `ANALYZE` and
+dispatcher construction. This generous regression budget is not the desired
+tick latency. The test asserts that the failure group was actually recorded:
+a swallowed query error cannot pass as a fast lookup. In particular it covers
+the pre-#4834 `flake_tickets_in` join-plan regression.
+
+Covered queries are the tick's unconditional chores and empty-work reads
+(timed commitments, stop/merge-hold settlement, cleanup, host marks, waits,
+triage, watch and candidate selection), plus failure grouping's `failed_tests`,
+`grouped_tests` and `closed_flake_fix`/`flake_tickets_in` reads. It runs the real
+tick rather than a copy of its SQL, so changed and new unconditional reads are
+measured automatically. Network work and conductor passes run off the main
+loop and are not timed; populated jobs, waits, activations, open-ticket
+histories and merged-flake-fix branches are not exercised by this fixture.
+When adding or changing a main-loop query, extend this fixture to reach its
+branch and assert its visible result; do not claim an empty-work read covers
+a populated branch. The existing whole-operation read-work bounds below
+remain in force independently. Backup compression is replaced with a no-op
+because it runs asynchronously and has separate lifecycle tests.
+
+The test prints tick time and total fixture/check time under `--nocapture`;
+report the measured added CI execution time in the PR, apart from compilation.
+The initial local measurement added 2.24 seconds of test execution (2.23 seconds
+fixture/check, including a 0.18-second tick). Temporarily reverting only the
+`flake_tickets_in` CROSS JOIN to the pre-#4834 JOIN made the same test fail at
+63.41 seconds for the tick against the 5-second bound. These are local
+measurements, not a claim about a particular GitHub runner.
+
 ### Whole-operation read work
 
 The cost contract is owned by console-api.md, "A read costs what it returns, not what the store holds" (t-2087, D-2100-1), and applies to a whole dispatcher tick as well as a console request. Hold open/running work and the returned page fixed; grow each history axis alone to 10x: closed tickets, one open ticket's events, one session run's events, ended jobs. The operation adds no prepared SELECTs and at most 20% SQL VM steps. A history-returning route keeps its page size or `after`. Count loaded event content rows too, so Rust filtering cannot conceal a full-history load. A dispatcher pass or console request reads one ticket's history at most once; `from`, `after`, filters and limits apply in SQL or by file position, never after loading (P-13832, ratified in post 13844). Console GETs make no writes except a named lookup record kept on purpose, with its reason. Search keeps D-1324-1 from console-api.md.
