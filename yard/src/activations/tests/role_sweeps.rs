@@ -541,9 +541,12 @@ fn all_open_members_can_be_handed_up_by_name() {
     h.jobs.hold(true);
     let (first, second) = (remind(&h, "water"), remind(&h, "judge"));
     let [id] = boundary(&h).try_into().unwrap();
-    h.store
+    let whole = h
+        .store
         .hand_up_members(id, "Which design.", &[first.name(), second.name()])
         .unwrap();
+    // The whole run is handed up, which the CLI reports as a normal-model run.
+    assert!(whole);
     // The same as a hand-up without `--only`: the run carries the line.
     assert_eq!(
         h.store.hand_over(id).unwrap().hand_up.as_deref(),
@@ -559,7 +562,8 @@ fn a_run_hands_one_member_up_and_keeps_the_others() {
     let [id] = boundary(&h).try_into().unwrap();
     let up = |names: &[String]| h.store.hand_up_members(id, "Which design.", names);
     assert!(up(&["C-999".into()]).is_err());
-    up(&[hard.name()]).unwrap();
+    // A partial hand-up is not the whole run: the run keeps the others.
+    assert!(!up(&[hard.name()]).unwrap());
     // The run no longer owes it.
     done(&h, &kept);
     let left = h.store.current_sweep_items(batch(&h, id)).unwrap();
