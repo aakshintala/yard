@@ -468,6 +468,186 @@ fn a_passed_rerun_on_a_head_lacking_the_flake_fix_does_not_reopen_it() {
 }
 
 #[test]
+fn an_owed_flake_rerun_already_green_goes_on() {
+    let world = World::new();
+    let ticket = failed_after_rerun(&world);
+    world.jobs.script(JobKind::Fix, JobState::Failed, flake());
+    world
+        .code_host
+        .answer_next_rerun(yard::ports::github::Rerun::NotYet);
+    assert!(matches!(
+        world.run(ticket).outcome,
+        Outcome::Wait {
+            step: Step::Fix,
+            ..
+        }
+    ));
+    world
+        .code_host
+        .set_pr(
+            PrNumber(1),
+            FakeCodeHost::snapshot_at(&sha("c1"), CheckState::Passed, 3),
+        )
+        .unwrap();
+    assert_eq!(drive(&world, ticket), Outcome::Done);
+    assert_eq!(jobs_of(&world, JobKind::Fix).len(), 1);
+}
+
+#[test]
+fn an_unavailable_flake_rerun_waits_for_pending_then_parks_a_failed_check() {
+    let world = World::new();
+    let ticket = failed_after_rerun(&world);
+    world.jobs.script(JobKind::Fix, JobState::Failed, flake());
+    world
+        .code_host
+        .answer_next_rerun(yard::ports::github::Rerun::NotYet);
+    assert!(matches!(
+        world.run(ticket).outcome,
+        Outcome::Wait {
+            step: Step::Fix,
+            ..
+        }
+    ));
+    world
+        .code_host
+        .set_pr(
+            PrNumber(1),
+            FakeCodeHost::snapshot_at(&sha("c1"), CheckState::Pending, 3),
+        )
+        .unwrap();
+    assert!(matches!(
+        world.run(ticket).outcome,
+        Outcome::Wait {
+            step: Step::WaitCi,
+            ..
+        }
+    ));
+    let mut failed = failing("c1", &["external/status"], 3);
+    failed.checks[0].run = None;
+    world.code_host.set_pr(PrNumber(1), failed).unwrap();
+    let Outcome::Park(park) = world.run(ticket).outcome else {
+        panic!("expected ci_failed park")
+    };
+    assert_eq!(park.reason, ParkReason::CiFailed);
+    assert!(park.seen.contains("external/status"), "{}", park.seen);
+    assert_eq!(jobs_of(&world, JobKind::Fix).len(), 1);
+    assert_eq!(payloads(&world, ticket, "fix_ci.flake").len(), 1);
+}
+
+#[test]
+fn an_owed_flake_with_only_a_failed_status_parks_without_a_new_fix() {
+    let world = World::new();
+    let ticket = failed_after_rerun(&world);
+    world.jobs.script(JobKind::Fix, JobState::Failed, flake());
+    world
+        .code_host
+        .answer_next_rerun(yard::ports::github::Rerun::NotYet);
+    assert!(matches!(
+        world.run(ticket).outcome,
+        Outcome::Wait {
+            step: Step::Fix,
+            ..
+        }
+    ));
+    let mut failed = failing("c1", &["external/status"], 3);
+    failed.checks[0].run = None;
+    world.code_host.set_pr(PrNumber(1), failed).unwrap();
+    let Outcome::Park(park) = world.run(ticket).outcome else {
+        panic!("expected ci_failed park")
+    };
+    assert_eq!(park.reason, ParkReason::CiFailed);
+    assert!(park.seen.contains("external/status"));
+    assert_eq!(jobs_of(&world, JobKind::Fix).len(), 1);
+}
+
+#[test]
+fn an_owed_flake_with_a_missing_verdict_report_parks_on_yard_ci() {
+    use yard::ports::github::{CommitRun, RunAttempt};
+    let world = World::new();
+    let ticket = failed_after_rerun(&world);
+    world.jobs.script(JobKind::Fix, JobState::Failed, flake());
+    world
+        .code_host
+        .answer_next_rerun(yard::ports::github::Rerun::NotYet);
+    assert!(matches!(
+        world.run(ticket).outcome,
+        Outcome::Wait {
+            step: Step::Fix,
+            ..
+        }
+    ));
+    super::ci_verdict::main_at(&world, "main", 9, &[]);
+    let run = RunAttempt { run: 1, attempt: 3 };
+    world.code_host.put_commit_run(
+        "c1",
+        CommitRun {
+            workflow: "yard".into(),
+            run,
+            event: "pull_request".into(),
+            status: "completed".into(),
+            conclusion: Some("success".into()),
+        },
+    );
+    world
+        .code_host
+        .set_run_jobs(run, &[("test (linux)", "success")]);
+    world
+        .code_host
+        .set_pr(
+            PrNumber(1),
+            FakeCodeHost::snapshot_at(&sha("c1"), CheckState::Passed, 3),
+        )
+        .unwrap();
+    let Outcome::Park(park) = super::ci_verdict::verdict_conductor(&world)
+        .run(ticket)
+        .unwrap()
+        .outcome
+    else {
+        panic!("expected ci_failed park");
+    };
+    assert_eq!(park.reason, ParkReason::CiFailed);
+    assert!(park.seen.contains("yard/ci"), "{}", park.seen);
+    assert_eq!(jobs_of(&world, JobKind::Fix).len(), 1);
+}
+
+#[test]
+fn an_unavailable_flake_rerun_then_a_failed_actions_run_starts_a_new_fix() {
+    let world = World::new();
+    let ticket = failed_after_rerun(&world);
+    world.jobs.script(JobKind::Fix, JobState::Failed, flake());
+    world
+        .code_host
+        .answer_next_rerun(yard::ports::github::Rerun::NotYet);
+    assert!(matches!(
+        world.run(ticket).outcome,
+        Outcome::Wait {
+            step: Step::Fix,
+            ..
+        }
+    ));
+    world
+        .code_host
+        .set_pr(
+            PrNumber(1),
+            FakeCodeHost::snapshot_at(&sha("c1"), CheckState::Pending, 3),
+        )
+        .unwrap();
+    assert!(matches!(
+        world.run(ticket).outcome,
+        Outcome::Wait {
+            step: Step::WaitCi,
+            ..
+        }
+    ));
+    world
+        .code_host
+        .set_pr(PrNumber(1), failing("c1", &["ci"], 3))
+        .unwrap();
+    world.run(ticket);
+    assert_eq!(jobs_of(&world, JobKind::Fix).len(), 2);
+}
+
+#[test]
 fn a_suspected_flake_reruns_once_and_a_pass_records_flake_seen() {
     let world = World::new();
     world.code_host.set_failed_tests(&sha("c1"), &[FLAKY]);
@@ -1670,6 +1850,48 @@ fn published_before_review() -> yard::conductor::pipeline_load::RepoPipelines {
         Box::leak(Box::new(pipeline))
     });
     super::world::pipelines_of(pipeline)
+}
+
+/// A CI fix on an unverified review fix must be verified before publishing.
+#[test]
+fn a_waiting_review_fix_and_its_ci_fix_are_verified_before_the_ci_fix_is_pushed() {
+    let mut world = World::new();
+    world.pipelines = published_before_review();
+    world.jobs.script(
+        JobKind::Review,
+        JobState::Succeeded,
+        JobOutput::Review {
+            blocks_main: Vec::new(),
+            findings: vec![(
+                "The widget drops its fourth item.".to_string(),
+                Cause::Implementation,
+            )],
+            notes: Vec::new(),
+        },
+    );
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.code_host.open_with(CheckState::Passed);
+    for _ in 0..6 {
+        world.run(ticket);
+        if world.record(ticket).iter().any(|n| n == "fix.done") {
+            break;
+        }
+    }
+    let pushed = payloads(&world, ticket, "push.done").pop().unwrap();
+    let fixed = pushed["commit"].as_str().unwrap().to_string();
+    for attempt in [1, 2] {
+        world
+            .code_host
+            .set_pr(PrNumber(1), failing(&fixed, &["ci"], attempt))
+            .unwrap();
+        world.run(ticket);
+    }
+    assert_eq!(drive(&world, ticket), Outcome::Done);
+    let record = world.record(ticket);
+    let verify = record.iter().position(|n| n == "verify.done").unwrap();
+    let push = record.iter().rposition(|n| n == "push.done").unwrap();
+    let check = record.iter().rposition(|n| n == "check.done").unwrap();
+    assert!(check < verify && verify < push, "{record:?}");
 }
 
 /// A CI fix that starts while a review fix still waits on its verify: one

@@ -42,7 +42,7 @@ A repo's rules (`review`, `merge_approval`, `no_ci`, `required_checks`, `added_c
 
 `[roles] standup_chair` is kept and has no default name (roles.md section 4, t-1066): a load with one role table and no `standup_chair` makes that role the chair; with two or more and none, the load fails with a message naming the key and the roles, saying to set it; a chair that names no configured role fails the load, at `yardd`'s start and at `yard role add` alike. With two or more moved roles the chair is one of them or a role with a table and `activations = false`, such as the chief: that chair is a session, which `yardd` asks in the stand-up's topic and which does the chair's step through the CLI with its own token, and any other chair fails the load (t-1201).
 
-`[roles] auto_mode_rules` is kept too (roles.md section 1, t-1207): it names the owner's auto-mode rules file, read against the config file's directory, beside the authority file. The file is the owner's, read-only to every role, and yard never writes it. It is not a setting because it decides what an activation's permission reviewer approves. While any role can activate, config load fails naming the key when it is unset, naming `authority` when that is unset, and naming the file when it is missing, not valid JSON, or has no `autoMode` object. With no activating role neither key is needed. The file is read again at each activation's launch, so an owner's edit to it, or to the authority file, is in the next activation without a reload.
+`[roles] auto_mode_rules` is kept too (roles.md section 1, t-1207): it names the owner's auto-mode rules file, read against the config file's directory, beside the authority file. The file is the owner's, read-only to every role, and yard never writes it. It is not a setting because it decides what an activation's permission reviewer approves. While any role can activate, config load fails naming `authority` when that is unset. While such a role can reach Claude Code, it also fails naming the key when it is unset, and naming the file when it is missing, not valid JSON, or has no `autoMode` object. With no activating role neither key is needed. The file is read again at each activation's launch, so an owner's edit to it, or to the authority file, is in the next activation without a reload.
 
 Pipelines are kept although a change to a pipeline rule is the team's to decide: a pipeline says which checks and reviews stand between a change and `main`, and removing a node is loosening a guard. The team decides and ratifies the change; admin applies it with the file and a reload. So is a repo's round limit: when a ticket parks before a round, how many rounds one unpark admits and the last round it may start are its pipeline's `fix` limit (`park`, `per_unpark`, `max_round`; pipeline.md section 1), not keys `yard set` takes. Unset, one unpark admits every later round and no round is the last, yard's own rule; Fiber sets `park = 3`, `per_unpark = 1` and `max_round = 4` (t-1199).
 
@@ -91,6 +91,12 @@ Operating settings, the whole list:
 | `started_limit` | Unset | Optional global work-in-progress limit, at least 1; a live change takes effect at the next tick. No unstarted ticket starts at or over it, and each repo keeps its minimum places (order.md section 3, Work in progress limits new starts). Work in progress is an open, unmerged ticket whose first job has started, across all repos and hosts, with or without a lane or PR. A parked ticket is excluded and counts again on return. `yard status` shows the total, counts per repo and the limit |
 | `repos.<name>.open_pr_limit` | The file's, or unset | At least 1. Caps open ticket PRs before new starts; the lower of this and the lane count is in force at the next tick (order.md section 3) |
 | `repos.<name>.share_percent` | 0 | 0 to 90. The share, as a percentage of the lanes the repo's tickets hold; 0, or an empty list above, is no share |
+
+The questions brief, split-form validation and pending-split check read the
+repo's `split_lines` in force at each use, including on an already open store.
+Clearing it restores the file's limit. A read error follows the settings
+last-good-value rule; with no last good value the operation fails rather than
+silently using a different limit.
 
 `[limits]` and `console.stuck_minutes` are new keys; today their values are constants. A key joins this list by a change to this page.
 
@@ -212,7 +218,7 @@ A worker's file (`worker.toml`) holds what is true of one host: where `yardd` is
 
 `yard pause --repo <owner/name> --reason <text>` pauses launching for one repo, and `yard resume --repo <owner/name>` lifts it, so one repo can back out (move.md) while yard's other repos go on.
 
-- A repo's pause holds what the global pause holds, for that repo only: new job launches for its tickets (build, fix, review, verify, check) and its issue import. A job already running finishes, and the next job of a pass already admitted (a check after its build) is held at its launch until the resume. Role activations are not per repo and are not held.
+- A repo's pause holds what the global pause holds, for that repo only: new job launches for its tickets (build, fix, review, verify, check) and its issue import. A job already running finishes, and the next job of a pass already admitted (a check after its build) is held at its launch until the resume. The launch checks the pause again after a build-slot wait, before starting; a paused repo's job-slot waiter does not reserve a slot from another repo during its retry delay. Role activations are not per repo and are not held.
 - The two pauses are independent. `yard resume` with no `--repo` lifts only the global pause; `yard resume --repo X` lifts X's pause whether or not the global one holds, and the global one still holds after it.
 - Pausing a repo already paused replaces its reason and actor and keeps its since.
 - `--repo` must name a configured repo; anything else is refused with an error naming the configured repos.

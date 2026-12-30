@@ -16,8 +16,8 @@ use rusqlite::{Row, params};
 use serde::{Deserialize, Serialize};
 
 use super::{Store, StoreError, parsed};
-use crate::ports::github::redact::Known;
 use crate::types::{TicketId, Timestamp};
+use crate::values::redact::Known;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -818,8 +818,7 @@ pub fn check_question_title(body: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// The owner's name on the board.
-pub const OWNER: &str = "owner";
+pub use crate::values::authority::OWNER;
 
 pub(super) const COLUMNS: &str = "id, at, sender, addressee, kind, ticket, reply_to, body, topic, tags, cc, reach, repo, doc, doc_ticket, replaces, quiet, detail, card, card_text, card_answer, major, revision, turn, fyi";
 

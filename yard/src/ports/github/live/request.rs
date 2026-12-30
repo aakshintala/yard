@@ -6,8 +6,6 @@ use crate::ports::github::reader::reader;
 
 /// The route of the merge request, the one call whose lost answer matters
 /// after the call: see [`PortError::Unknown`].
-/// The route one pull request is read by.
-const PR_ROUTE: &str = "/repos/{owner}/{repo}/pulls/{pull_number}";
 pub(super) const MERGE_ROUTE: &str = "/repos/{owner}/{repo}/pulls/{pull_number}/merge";
 
 /// Only installation core responses describe the installation's allowance.
@@ -53,9 +51,9 @@ impl LiveGitHub {
             return Ok(answer);
         }
         {
-            let mut caches = self.caches();
-            if let Some(dropped) = caches.tokens.remove(&(app, repo.to_string())) {
-                caches.retire(dropped, self.clock.now());
+            let mut held = self.cache.holdings.lock();
+            if let Some(dropped) = held.tokens.remove(&(app, repo.to_string())) {
+                self.caches().retire(&mut held, dropped, self.clock.now());
             }
         }
         let token = self.token(app, repo)?;
@@ -98,15 +96,15 @@ impl LiveGitHub {
         let key = (app, repo.to_string());
         let fresh = || {
             let now = self.clock.now();
-            let caches = self.caches();
-            let token = caches.tokens.get(&key)?;
+            let held = self.cache.holdings.lock();
+            let token = held.tokens.get(&key)?;
             (now < token.renew_at).then(|| token.value.clone())
         };
         if let Some(value) = fresh() {
             return Ok(value);
         }
         // Another pass may be making this token: wait for it, then look again.
-        let _minting = (self.cache.0.minting)
+        let _minting = (self.cache.state.minting)
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         if let Some(value) = fresh() {
@@ -118,11 +116,11 @@ impl LiveGitHub {
             value: value.clone(),
             renew_at: now.plus(TOKEN_LIFE),
         };
-        let mut caches = self.caches();
-        if let Some(renewed) = caches.tokens.insert(key, token) {
-            caches.retire(renewed, now);
+        let mut held = self.cache.holdings.lock();
+        if let Some(renewed) = held.tokens.insert(key, token) {
+            self.caches().retire(&mut held, renewed, now);
         }
-        drop(caches);
+        drop(held);
         Ok(value)
     }
 
@@ -144,13 +142,13 @@ impl LiveGitHub {
             )));
         }
         let now = self.clock.now();
-        let mut caches = self.caches();
-        caches.scoped.retain(|held| now < held.renew_at);
-        caches.scoped.push(Token {
+        let mut held = self.cache.holdings.lock();
+        held.scoped.retain(|held| now < held.renew_at);
+        held.scoped.push(Token {
             value: issued.token.clone(),
             renew_at: now.plus(SCOPED_HELD),
         });
-        drop(caches);
+        drop(held);
         Ok(issued)
     }
 
@@ -252,10 +250,8 @@ impl LiveGitHub {
                 )));
             }
             let sent = self.send_once(bearer, method, &url, body);
-            // Only a read of one pull request is counted by caller.
-            let reads_pr = method == "GET" && route == PR_ROUTE;
             self.log_call(GithubCall {
-                caller: reader().filter(|_| reads_pr).map(str::to_string),
+                caller: reader().map(str::to_string),
                 app: app.name().to_string(),
                 method: method.to_string(),
                 route: route.to_string(),
@@ -422,7 +418,8 @@ pub(super) fn attempt(
         && !url.ends_with("/graphql");
     let cache = cache.filter(|_| eligible);
     let kept = cache.and_then(|c| {
-        c.0.caches
+        c.state
+            .caches
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .responses
@@ -479,7 +476,7 @@ pub(super) fn attempt(
             }
             if let Some(cache) = cache {
                 cache
-                    .0
+                    .state
                     .caches
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)

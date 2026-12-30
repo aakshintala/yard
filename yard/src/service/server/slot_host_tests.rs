@@ -1,6 +1,7 @@
 //! Where a `yard job run --slot` helper is placed ([`Server::slot_host`],
-//! harness.md section 1, "With a build slot", t-1224): a connected host that
-//! has build slots, serves the repo and takes unmarked work.
+//! harness.md section 1, "With a build slot", t-1224): the host named, or the
+//! freest connected one that has build slots, serves the repo and takes
+//! unmarked work.
 
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
@@ -87,7 +88,7 @@ pub(super) fn server(
 
 fn pick(server: &Server, repo: Option<&str>) -> Result<(String, String), String> {
     server
-        .slot_host(&server.config.get(), repo)
+        .slot_host(&server.config.get(), repo, None)
         .map_err(|error| error.to_string())
 }
 
@@ -156,4 +157,75 @@ fn a_slot_helper_is_refused_when_no_host_is_eligible() {
     let config = self::config(&dir, &["a", "b"], 2);
     let (server, _peers) = self::server(config, &[("a", &[&repo], true)]);
     assert!(pick(&server, None).unwrap_err().contains("nowhere to run"));
+}
+
+#[test]
+fn a_named_host_is_taken_over_the_first_by_name_and_so_is_a_marked_one() {
+    let dir = crate::testing::TempDir::new("slot-host", "named");
+    let config = config(&dir, &["a", "b", "marked"], 2);
+    let repo = config.repos.keys().next().unwrap().clone();
+    let (server, _peers) = server(
+        config,
+        &[
+            ("a", &[&repo], false),
+            ("b", &[&repo], false),
+            ("marked", &[&repo], true),
+        ],
+    );
+    for name in ["b", "marked"] {
+        assert_eq!(
+            server
+                .slot_host(&server.config.get(), None, Some(name))
+                .unwrap(),
+            (repo.clone(), name.to_string())
+        );
+    }
+}
+
+#[test]
+fn a_named_host_that_cannot_run_the_helper_is_refused_with_its_reason() {
+    let dir = crate::testing::TempDir::new("slot-host", "named-refusals");
+    let mut config = config(&dir, &["away", "else", "good", "none"], 2);
+    config.hosts.get_mut("none").unwrap().builds = 0;
+    let repo = config.repos.keys().next().unwrap().clone();
+    let (server, _peers) = server(
+        config,
+        &[
+            ("else", &["example/else"], false),
+            ("good", &[&repo], false),
+            ("none", &[&repo], false),
+        ],
+    );
+    for (name, why) in [
+        ("unknown", "is not in the config".to_string()),
+        ("away", "is not connected".to_string()),
+        ("else", format!("does not serve {repo}")),
+        ("none", "has no build slots".to_string()),
+    ] {
+        let error = server
+            .slot_host(&server.config.get(), None, Some(name))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(&format!("host {name} {why}")), "{error}");
+    }
+}
+
+#[test]
+fn without_a_named_host_the_freest_is_picked_and_a_tie_goes_by_name() {
+    let dir = crate::testing::TempDir::new("slot-host", "freest");
+    let config = config(&dir, &["a", "b"], 2);
+    let repo = config.repos.keys().next().unwrap().clone();
+    let (server, _peers) = server(config, &[("a", &[&repo], false), ("b", &[&repo], false)]);
+    // Each worker reports one build slot.
+    let picked = || pick(&server, None).unwrap().1;
+    assert_eq!(picked(), "a");
+    let take = |host: &str| server.shared.slots(host).reserve("t-1-build", None);
+    take("a");
+    assert_eq!(picked(), "b");
+    // None free and as many builds on each: it still starts, by name.
+    take("b");
+    assert_eq!(picked(), "a");
+    // None free: the fewest builds waiting or running wins over the name.
+    server.shared.slots("a").reserve("t-2-build", None);
+    assert_eq!(picked(), "b");
 }

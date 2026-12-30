@@ -145,10 +145,7 @@ fn matches(nav: &Nav, typed: &str) -> Vec<Named> {
             Named {
                 place: channel::Place::Role(role.to_owned()),
                 name: name.clone(),
-                face: Face::Mark(
-                    nav.mark(role).cloned(),
-                    nav.drawn(role).map(str::to_owned),
-                ),
+                face: Face::Mark(nav.mark(role).cloned(), nav.drawn(role).map(str::to_owned)),
                 hidden: false,
             },
         );

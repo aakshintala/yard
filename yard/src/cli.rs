@@ -97,6 +97,7 @@ mod park;
 mod roles;
 mod stats;
 mod stop;
+mod thread_costs;
 mod thread_export;
 mod ticket_args;
 mod tickets;
@@ -1275,6 +1276,7 @@ fn live_repo(command: &Command, store: &Store) -> Result<Option<String>, CliErro
         // `ci_ended` is refused on what the ticket's PR shows, `main:` on
         // what main's history does.
         command => match awaited_trigger(command).map(Trigger::parse) {
+            Some(Ok(Trigger::Released { ticket, .. })) => Some(store.ticket(ticket)?.repo),
             Some(Ok(Trigger::CiEnded(ticket))) => Some(store.ticket(ticket)?.repo),
             Some(Ok(Trigger::MainGreen { repo, .. } | Trigger::RunEnded { repo, .. })) => {
                 Some(repo)
@@ -1312,11 +1314,12 @@ pub(crate) fn share_read(
     store: &Store,
     config: &Config,
     shares: Shares,
+    shared: Option<&crate::service::Shared>,
 ) -> Result<Output, CliError> {
     match command {
         Command::Ticket {
             command: TicketCommand::Ready,
-        } => tickets::ready_shared(store, config, shares),
+        } => tickets::ready_shared(store, config, shares, shared),
         Command::Milestone {
             command: MilestoneCommand::List { repo, all },
         } => milestones_shared(store, repo.as_deref(), &shares, *all),

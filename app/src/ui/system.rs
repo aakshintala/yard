@@ -187,11 +187,15 @@ pub(crate) fn open(st: &mut State) {
 
 /// Runs each frame: opens the tab a Needs attention row or a link asked for, once drawn.
 pub(super) fn reveal(st: &mut State, tx: &mut Tx) -> bool {
-    let Screen::System(s) = st.top_mut() else { return false };
+    let Screen::System(s) = st.top_mut() else {
+        return false;
+    };
     if !matches!(s.read, Read::Ready(_)) {
         return false;
     }
-    let Some(key) = s.to_section.take() else { return false };
+    let Some(key) = s.to_section.take() else {
+        return false;
+    };
     system_tabs::open_section(st, key, tx);
     true
 }
@@ -203,13 +207,17 @@ pub(crate) fn refresh(st: &mut State) {
 /// A retry reads only System, leaving Work's rounds report on its usual schedule.
 fn read_system(st: &mut State, with_rounds: bool) {
     let now = (st.device.now)();
-    let Some((id, s)) = find_with_id(st) else { return };
+    let Some((id, s)) = find_with_id(st) else {
+        return;
+    };
     s.seq += 1;
     s.reading = true;
     s.retry_due = None;
     let (origin, seq) = (s.origin.clone(), s.seq);
     let work = move |fetch: &dyn crate::client::Fetch| client::get(fetch, &origin).ok();
-    let started = super::run(st, work, move |st, answer, _| landed(st, id, seq, now, answer));
+    let started = super::run(st, work, move |st, answer, _| {
+        landed(st, id, seq, now, answer)
+    });
     if !started {
         landed(st, id, seq, now, None);
         return;
@@ -224,14 +232,19 @@ fn read_system(st: &mut State, with_rounds: bool) {
 /// report holds nothing up; a read that fails keeps the last report, as of when it was read.
 pub(super) fn read_rounds(st: &mut State) {
     let now = (st.device.now)();
-    let Some((id, s)) = find_with_id(st) else { return };
+    let Some((id, s)) = find_with_id(st) else {
+        return;
+    };
     if !s.kept.rounds_wanted() {
         return;
     }
     s.rounds_seq += 1;
     let (origin, seq) = (s.origin.clone(), s.rounds_seq);
-    let work = move |fetch: &dyn crate::client::Fetch| crate::client::rounds::get(fetch, &origin).ok();
-    let started = super::run(st, work, move |st, report, _| landed_rounds(st, id, seq, now, report));
+    let work =
+        move |fetch: &dyn crate::client::Fetch| crate::client::rounds::get(fetch, &origin).ok();
+    let started = super::run(st, work, move |st, report, _| {
+        landed_rounds(st, id, seq, now, report)
+    });
     if !started {
         landed_rounds(st, id, seq, now, None);
     }
@@ -250,7 +263,9 @@ pub(super) fn retry_rounds(st: &mut State) {
 /// it failed. A read of an earlier screen of System changes nothing: its `seq` counts from the
 /// same start as this screen's.
 fn landed_rounds(st: &mut State, id: u64, seq: u64, at: i64, report: Option<Rounds>) {
-    let Some((now, s)) = find_with_id(st) else { return };
+    let Some((now, s)) = find_with_id(st) else {
+        return;
+    };
     if now != id {
         return;
     }
@@ -276,7 +291,9 @@ fn landed_rounds(st: &mut State, id: u64, seq: u64, at: i64, report: Option<Roun
 /// Lands a rounds answer as if read `seq` returned it.
 #[cfg(test)]
 pub(super) fn land_rounds_for_test(st: &mut State, seq: u64, at: i64, report: Option<Rounds>) {
-    let Some((id, _)) = find_with_id(st) else { return };
+    let Some((id, _)) = find_with_id(st) else {
+        return;
+    };
     landed_rounds(st, id, seq, at, report);
 }
 
@@ -315,7 +332,9 @@ pub(super) fn retry(st: &mut State, now: f64, tx: &mut Tx) -> bool {
 /// `yardd` not answering since the first read that failed.
 fn landed(st: &mut State, id: u64, seq: u64, at: i64, answer: Option<client::System>) {
     let clock = st.clock;
-    let Some((now, s)) = find_with_id(st) else { return };
+    let Some((now, s)) = find_with_id(st) else {
+        return;
+    };
     if now != id || s.seq != seq {
         return;
     }
@@ -365,15 +384,18 @@ fn landed(st: &mut State, id: u64, seq: u64, at: i64, answer: Option<client::Sys
 fn head(s: &System, k: &Kit, back: bool, device: &Device) -> El {
     let mut bar = super::card::bar(device).flex_wrap();
     if back {
-        bar = bar.child(
-            super::icons::back(k),
-        );
+        bar = bar.child(super::icons::back(k));
     }
     bar = bar.child(super::card::title("System", device, k));
     match &s.read {
         Read::Ready(sys) => {
             let word = system_page::word(sys, s.failed_at.is_some());
-            bar = bar.child(text(word).font(k.ty.ui).color(k.c.text_muted).key("system-word"));
+            bar = bar.child(
+                text(word)
+                    .font(k.ty.ui)
+                    .color(k.c.text_muted)
+                    .key("system-word"),
+            );
         }
         Read::Loading => bar = bar.children(super::card::waiting(false, device, k)),
         Read::Failed => bar = bar.children(super::card::waiting(true, device, k)),
@@ -402,8 +424,20 @@ pub(crate) fn view(s: &System, k: &Kit, back: bool, device: &Device) -> El {
         Read::Failed => body.child(
             col()
                 .gap(8.0)
-                .child(text("Could not read System").font(k.ty.ui).color(k.c.text_base).key("system-error"))
-                .child(row().child(Button::new("Try again").on_press(refresh).build(k).key("system-try-again"))),
+                .child(
+                    text("Could not read System")
+                        .font(k.ty.ui)
+                        .color(k.c.text_base)
+                        .key("system-error"),
+                )
+                .child(
+                    row().child(
+                        Button::new("Try again")
+                            .on_press(refresh)
+                            .build(k)
+                            .key("system-try-again"),
+                    ),
+                ),
         ),
     };
     root.child(super::card::follow(
@@ -413,7 +447,13 @@ pub(crate) fn view(s: &System, k: &Kit, back: bool, device: &Device) -> El {
             .grow(1.0)
             .min_h(0.0)
             .scroll(ScrollSpec::default())
-            .child(row().w_full().child(rune::el().grow(1.0)).child(body).child(rune::el().grow(1.0))),
+            .child(
+                row()
+                    .w_full()
+                    .child(rune::el().grow(1.0))
+                    .child(body)
+                    .child(rune::el().grow(1.0)),
+            ),
         device,
     ))
 }
@@ -432,10 +472,10 @@ mod tests {
     use crate::fixtures::Fake;
     use crate::fixtures::system::SYSTEM;
     use crate::ui::system_tests::tab;
-    use serde_json::{Value, json};
     use crate::ui_tests::{
         KEPT, PHONE, WIDE, compare, has, home_settled, kept, runtime, texts, until,
     };
+    use serde_json::{Value, json};
 
     fn settled(st: &State) -> bool {
         match st.top() {
@@ -461,7 +501,10 @@ mod tests {
         let mut rt = home(&fake, WIDE);
         rt.update(|st, _| open(st));
         until(&mut rt, settled);
-        assert!(!has(&rt, "system-answers") && !has(&rt, "confirm-D-131-1"), "System draws the answers");
+        assert!(
+            !has(&rt, "system-answers") && !has(&rt, "confirm-D-131-1"),
+            "System draws the answers"
+        );
         assert!(!shows(&rt, "Answers recorded for you"));
     }
 
@@ -479,7 +522,11 @@ mod tests {
             // A mark's sign is an icon in its 14-point disc; the disc itself is a frame here.
             .filter(|e| e.role != "icon")
             .map(|e| Frame {
-                name: e.key.clone().or_else(|| e.text.clone()).unwrap_or_else(|| e.path.clone()),
+                name: e
+                    .key
+                    .clone()
+                    .or_else(|| e.text.clone())
+                    .unwrap_or_else(|| e.path.clone()),
                 path: e.path.clone(),
                 rect: e.rect,
             })
@@ -512,7 +559,11 @@ mod tests {
         let one = |key: &str| all.iter().find(|e| e.key.as_deref() == Some(key)).unwrap();
         let screen = one("kit-root").rect;
         let dots = frames_under(&all, one(row));
-        let (w, h, rgba) = rt.capture_subtree_pixels("kit-root").unwrap().to_rgba().unwrap();
+        let (w, h, rgba) = rt
+            .capture_subtree_pixels("kit-root")
+            .unwrap()
+            .to_rgba()
+            .unwrap();
         let scale = w as f32 / screen[2];
         let pixel = |x: f32, y: f32| {
             let (x, y) = ((x * scale) as u32, (y * scale) as u32);
@@ -563,7 +614,11 @@ mod tests {
             let row = format!("machine-{}-row-{what}", ["box", "mac"][host]);
             let mut expected = vec![true; used];
             expected.resize(used.max(limit), false);
-            assert_eq!(filled(&mut rt, &row), expected, "{row}: {used} in use, limit {limit}");
+            assert_eq!(
+                filled(&mut rt, &row),
+                expected,
+                "{row}: {used} in use, limit {limit}"
+            );
         }
     }
 
@@ -603,9 +658,21 @@ mod tests {
         let fake = Arc::new(Fake::console());
         fake.serve("/api/system", system.to_string());
         for (size, part, name) in [
-            (PHONE, "system-attention", "system-draining-phone-light-attention"),
-            (PHONE, "system-machines", "system-draining-phone-light-machines"),
-            (WIDE, "system-machines", "system-draining-mac-light-machines"),
+            (
+                PHONE,
+                "system-attention",
+                "system-draining-phone-light-attention",
+            ),
+            (
+                PHONE,
+                "system-machines",
+                "system-draining-phone-light-machines",
+            ),
+            (
+                WIDE,
+                "system-machines",
+                "system-draining-mac-light-machines",
+            ),
         ] {
             let mut rt = home(&fake, size);
             rt.update(|st, _| open(st));
@@ -648,12 +715,20 @@ mod tests {
             paths.dedup();
             assert_eq!(paths.len(), all.len(), "an element path names two elements");
             let one = |key: &str| {
-                let found: Vec<_> = all.iter().filter(|e| e.key.as_deref() == Some(key)).collect();
+                let found: Vec<_> = all
+                    .iter()
+                    .filter(|e| e.key.as_deref() == Some(key))
+                    .collect();
                 assert_eq!(found.len(), 1, "{key} at {at}");
                 found[0]
             };
             let (box_, mac) = (one("machine-box"), one("machine-mac"));
-            assert!(apart(box_.rect, mac.rect), "the cards overlap at {at}: {:?} {:?}", box_.rect, mac.rect);
+            assert!(
+                apart(box_.rect, mac.rect),
+                "the cards overlap at {at}: {:?} {:?}",
+                box_.rect,
+                mac.rect
+            );
             for card in [box_, mac] {
                 let key = card.key.clone().unwrap();
                 let inner = frames_under(&all, card);
@@ -662,9 +737,18 @@ mod tests {
                     let row = one(&format!("{key}-row-{label}"));
                     let own = frames_under(&all, row);
                     // The label, the value and the waiting column all draw in the row.
-                    assert!(own.iter().any(|f| f.name.eq_ignore_ascii_case(label)), "{key} {label} label at {at}");
+                    assert!(
+                        own.iter().any(|f| f.name.eq_ignore_ascii_case(label)),
+                        "{key} {label} label at {at}"
+                    );
                     for f in &own {
-                        assert!(within(f.rect, row.rect), "{} {:?} leaves its {key} {label} row {:?} at {at}", f.name, f.rect, row.rect);
+                        assert!(
+                            within(f.rect, row.rect),
+                            "{} {:?} leaves its {key} {label} row {:?} at {at}",
+                            f.name,
+                            f.rect,
+                            row.rect
+                        );
                     }
                     // Of its own frames, those not holding one another leave each other clear.
                     for (i, a) in own.iter().enumerate() {
@@ -672,7 +756,10 @@ mod tests {
                             assert!(
                                 apart(a.rect, b.rect),
                                 "{key} {label}: {} {:?} overprints {} {:?} at {at}",
-                                a.name, a.rect, b.name, b.rect
+                                a.name,
+                                a.rect,
+                                b.name,
+                                b.rect
                             );
                         }
                     }
@@ -680,11 +767,20 @@ mod tests {
                 }
                 // Each frame in the card is within it, and each row leaves the others clear.
                 for f in &inner {
-                    assert!(within(f.rect, card.rect), "{} {:?} leaves {key} {:?} at {at}", f.name, f.rect, card.rect);
+                    assert!(
+                        within(f.rect, card.rect),
+                        "{} {:?} leaves {key} {:?} at {at}",
+                        f.name,
+                        f.rect,
+                        card.rect
+                    );
                 }
                 for (i, (la, a)) in rows.iter().enumerate() {
                     for (lb, b) in rows.iter().skip(i + 1) {
-                        assert!(apart(*a, *b), "{key}: the {la} row overprints the {lb} row at {at}");
+                        assert!(
+                            apart(*a, *b),
+                            "{key}: the {la} row overprints the {lb} row at {at}"
+                        );
                     }
                 }
             }
@@ -694,7 +790,10 @@ mod tests {
             let own = frames_under(&all, lanes);
             let waiting: Vec<_> = own.iter().filter(|f| f.name == "+14 waiting").collect();
             assert_eq!(waiting.len(), 1, "the +14 waiting text at {at}");
-            let dots = own.iter().filter(|f| (f.rect[2] - 8.0).abs() < 0.5 && (f.rect[3] - 8.0).abs() < 0.5).count();
+            let dots = own
+                .iter()
+                .filter(|f| (f.rect[2] - 8.0).abs() < 0.5 && (f.rect[3] - 8.0).abs() < 0.5)
+                .count();
             assert_eq!(dots, 18, "the lane dots at {at}");
         }
     }

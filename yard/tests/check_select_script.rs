@@ -133,6 +133,10 @@ fn gated_parts_follow_their_paths() {
     );
     assert!(chosen(&["yard/src/types.rs"]).contains(&"app-live".to_string()));
     assert_eq!(
+        chosen(&["yard/src/values/ids.rs"]),
+        ["app-live", "lib base_branch::", "lib values::"]
+    );
+    assert_eq!(
         chosen(&["yard/console/enrol.js"]),
         ["console", "lib service::", "test console_contract"]
     );

@@ -258,7 +258,9 @@ pub(in crate::ui) fn dwell(st: &mut State, now: f64, tx: &mut Tx) -> bool {
         return false;
     };
     let placed = c.restore.is_none();
-    let view = c.view.filter(|_| shown && placed && matches!(c.read, Read::Ready));
+    let view = c
+        .view
+        .filter(|_| shown && placed && matches!(c.read, Read::Ready));
     let on_screen: Vec<u64> = c
         .rows
         .iter()
@@ -303,14 +305,19 @@ pub(in crate::ui) fn dwell(st: &mut State, now: f64, tx: &mut Tx) -> bool {
     let (origin, place, reads) = (c.origin.clone(), c.place.clone(), c.reads);
     for (id, last_at) in marked {
         let (origin, place) = (origin.clone(), place.clone());
+        let version = st.last.recent_unread_version(&origin, id);
+        let from = origin.clone();
         // The root is the thread's only post, and has the thread's id.
         let work = move |fetch: &dyn crate::client::Fetch| {
-            crate::client::thread::seen(fetch, &origin, id, id, 0)
+            crate::client::thread::seen(fetch, &from, id, id, 0)
         };
         // A tell that fails leaves the thread unread: its flag comes back, and the count with it,
         // unless a read of the channel has landed since: its count is the console's, and has the
         // thread in it. A thread that has a newer post since is as that read left it.
         crate::ui::run(st, work, move |st, answer, _| {
+            if answer.is_ok() && st.last.recent_unread_version(&origin, id) == version {
+                crate::ui::recent::written(st, &origin, id, Some((id, false)));
+            }
             if answer.is_err()
                 && let Some(c) = find(st).filter(|c| c.place == place)
                 && let Some(r) = c

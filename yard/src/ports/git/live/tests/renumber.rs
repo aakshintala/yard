@@ -39,9 +39,7 @@ fn two_branches_at_one_version() -> (Sandbox, Worktree, CommitSha, CommitSha) {
 }
 
 /// The repo's own merge check (`scripts/merge-check.sh`) on `path`, with
-/// `CARGO` a stub that logs each run to `clippy.log` in the sandbox and
-/// passes: the hermetic PATH has no cargo, and the clippy recheck runs
-/// whenever main has moved past the head (t-626).
+/// `CARGO` is a stub that logs any unexpected invocation to `clippy.log`.
 fn merge_check(sandbox: &Sandbox, path: &Path) -> std::process::Output {
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/merge-check.sh");
     let cargo = sandbox.root.join("cargo");
@@ -66,7 +64,7 @@ fn clippy_runs(sandbox: &Sandbox) -> Vec<String> {
         .collect()
 }
 
-/// t-632: a head built on main as it is gets no clippy recheck.
+/// A head built on main passes the migration check without running cargo.
 #[test]
 fn the_merge_check_skips_the_clippy_recheck_when_main_has_not_moved() {
     let sandbox = Sandbox::new();
@@ -88,7 +86,7 @@ fn the_merge_check_skips_the_clippy_recheck_when_main_has_not_moved() {
     );
     let said = String::from_utf8_lossy(&check.stdout);
     assert!(
-        said.contains("main has not moved past the head; no clippy recheck"),
+        said.contains("no two migrations share a version outside SHARED_VERSIONS"),
         "{said}"
     );
     assert_eq!(clippy_runs(&sandbox), Vec::<String>::new());
@@ -190,18 +188,8 @@ fn a_merge_of_main_renumbers_the_branchs_migration_that_shares_mains_version() {
         String::from_utf8_lossy(&check.stdout),
         String::from_utf8_lossy(&check.stderr)
     );
-    // Main moved past the branch's head, so the recheck ran clippy, once,
-    // in the worktree.
-    let runs = clippy_runs(&sandbox);
-    assert_eq!(runs.len(), 1, "{runs:?}");
-    assert_eq!(
-        runs[0],
-        format!(
-            "{} clippy --locked --all-targets -- -D warnings",
-            path.canonicalize().unwrap().display()
-        ),
-        "{runs:?}"
-    );
+    // The merge check does not compile, even after main moved.
+    assert!(clippy_runs(&sandbox).is_empty());
     // A second look finds nothing more to renumber.
     let again = sandbox
         .git
@@ -374,6 +362,132 @@ fn a_renumber_with_an_added_version_that_is_no_date_is_left_undone() {
     renumber_is_left_undone(&sandbox, &worktree, &merged);
 }
 
+/// An interrupted rewrite is recovered without taking unrelated work.
+#[test]
+fn interrupted_renumber_is_retried_without_losing_other_work() {
+    let (sandbox, worktree, _, merged) = two_branches_at_one_version();
+    let path = &worktree.path;
+    let marker = path.join(sandbox.run(path, &["rev-parse", "--git-path", "yard-renumber-stop"]));
+    fs::write(&marker, "stop").unwrap();
+    assert!(
+        sandbox
+            .git
+            .renumber_migrations(&worktree, &migrations_rule(), &merged)
+            .is_err()
+    );
+    fs::remove_file(marker).unwrap();
+    sandbox.write(path, "README", "unrelated work\n");
+    sandbox.write(path, "staged-note", "staged work\n");
+    sandbox.run(path, &["add", "--", "staged-note"]);
+    sandbox.write(path, "staged-note", "unstaged over staged work\n");
+    let result = sandbox
+        .git
+        .renumber_migrations(&worktree, &migrations_rule(), &merged)
+        .unwrap();
+    assert!(result.is_some(), "interrupted renumber was declined");
+    assert!(
+        path.join(MIGRATIONS)
+            .join("202612111101_second.sql")
+            .exists()
+    );
+    assert_eq!(
+        fs::read_to_string(path.join("README")).unwrap(),
+        "unrelated work\n"
+    );
+    assert_eq!(
+        fs::read_to_string(path.join("staged-note")).unwrap(),
+        "unstaged over staged work\n"
+    );
+    assert_eq!(sandbox.run(path, &["show", ":staged-note"]), "staged work");
+    assert_eq!(
+        sandbox.run(path, &["diff", "--cached", "--name-only"]),
+        "staged-note"
+    );
+    assert_eq!(
+        fs::read_to_string(path.join("src/store/search.rs")).unwrap(),
+        "const SQL: &str = include_str!(\"migrations/202612111101_second.sql\");\n// 202612111100_secondary is another name.\n"
+    );
+    assert!(
+        !path
+            .join(MIGRATIONS)
+            .join("202612111100_second.sql")
+            .exists()
+    );
+    assert!(!sandbox.git.renumber_record(path).unwrap().exists());
+}
+
+/// Recovery must not erase edits made after the interrupted write, even
+/// when those edits are only in the index.
+#[test]
+fn interrupted_renumber_refuses_other_edits_in_recorded_files() {
+    for staged in [false, true] {
+        let (sandbox, worktree, _, merged) = two_branches_at_one_version();
+        let path = &worktree.path;
+        let marker =
+            path.join(sandbox.run(path, &["rev-parse", "--git-path", "yard-renumber-stop"]));
+        fs::write(&marker, "stop").unwrap();
+        assert!(
+            sandbox
+                .git
+                .renumber_migrations(&worktree, &migrations_rule(), &merged)
+                .is_err()
+        );
+        fs::remove_file(marker).unwrap();
+        let file = "src/store/search.rs";
+        let planned = fs::read(path.join(file)).unwrap();
+        sandbox.write(path, file, "somebody else's work\n");
+        if staged {
+            sandbox.run(path, &["add", "--", file]);
+            fs::write(path.join(file), planned).unwrap();
+        }
+        let before = sandbox.run(path, &["diff", "HEAD"]);
+        let error = sandbox
+            .git
+            .renumber_migrations(&worktree, &migrations_rule(), &merged)
+            .unwrap_err();
+        assert!(format!("{error:?}").contains(file), "{error:?}");
+        assert_eq!(sandbox.run(path, &["diff", "HEAD"]), before);
+        assert_eq!(sandbox.git.head(path).unwrap(), merged);
+        assert!(sandbox.git.renumber_record(path).unwrap().exists());
+    }
+}
+
+/// A lost reply after the commit must not leave a stale journal or make a
+/// second commit, and work added after it remains untouched.
+#[test]
+fn interrupted_renumber_after_commit_recognizes_the_finished_commit() {
+    let (sandbox, worktree, _, merged) = two_branches_at_one_version();
+    let path = &worktree.path;
+    let marker = path.join(sandbox.run(
+        path,
+        &["rev-parse", "--git-path", "yard-renumber-stop-committed"],
+    ));
+    fs::write(&marker, "stop").unwrap();
+    assert!(
+        sandbox
+            .git
+            .renumber_migrations(&worktree, &migrations_rule(), &merged)
+            .is_err()
+    );
+    fs::remove_file(marker).unwrap();
+    let committed = sandbox.git.head(path).unwrap();
+    assert_ne!(committed, merged);
+    sandbox.write(path, "README", "new work\n");
+    let result = sandbox
+        .git
+        .renumber_migrations(&worktree, &migrations_rule(), &merged)
+        .unwrap()
+        .unwrap();
+    assert_eq!(result.commit, committed);
+    assert_eq!(result.renumbers[0].to, "202612111101_second.sql");
+    assert_eq!(sandbox.git.head(path).unwrap(), committed);
+    assert_eq!(
+        fs::read_to_string(path.join("README")).unwrap(),
+        "new work\n"
+    );
+    assert!(!sandbox.git.renumber_record(path).unwrap().exists());
+}
+
 /// A step that fails part way puts the merge back as git made it.
 #[test]
 fn a_renumber_that_fails_part_way_is_rolled_back() {
@@ -383,14 +497,12 @@ fn a_renumber_that_fails_part_way_is_rolled_back() {
         "include_str!(\"migrations/202612111100_second.sql\");\n",
     );
     let path = &worktree.path;
-    // An ignored file at the new name makes `git mv` fail after the
-    // reference was rewritten and staged.
-    let exclude = sandbox.run(path, &["rev-parse", "--git-path", "info/exclude"]);
-    let exclude = path.join(exclude.trim());
-    fs::create_dir_all(exclude.parent().unwrap()).unwrap();
-    fs::write(&exclude, "202612111101_second.sql\n").unwrap();
-    let in_the_way = path.join(MIGRATIONS).join("202612111101_second.sql");
-    fs::write(&in_the_way, "in the way\n").unwrap();
+    // Refuse the commit after the rewrite and move have both happened.
+    let hooks = sandbox.run(path, &["rev-parse", "--git-path", "hooks"]);
+    let hook = path.join(hooks).join("pre-commit");
+    fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
     let done = sandbox
         .git
         .renumber_migrations(&worktree, &migrations_rule(), &merged);

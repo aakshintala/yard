@@ -201,8 +201,14 @@ impl Conductor<'_> {
         let runs = match github.failed_runs(&ticket.repo, commit)? {
             FailedRuns::NotDone => return Err(Halt::Wait(Step::Fix, Wait::FailedRunNotDone)),
             FailedRuns::Done(runs) if runs.is_empty() => {
-                let reason = format!("no failed GitHub Actions run on {commit} to rerun");
-                return Err(rerun_refused(commit, &reason));
+                return self
+                    .append(
+                        ticket.id,
+                        &Event::FlakeRerunUnavailable {
+                            commit: commit.clone(),
+                        },
+                    )
+                    .map_err(Into::into);
             }
             FailedRuns::Done(runs) => runs,
         };

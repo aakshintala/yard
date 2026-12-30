@@ -115,6 +115,52 @@ fn the_first_reviews_static_text_stays_within_its_budget() {
     );
 }
 
+/// The opt-in combined brief stays byte-for-byte in sync with both shipped
+/// briefs, and its filled static prompt has its own budget.
+#[test]
+fn combined_review_brief_tracks_shipped_text_and_budget() {
+    let review = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/briefs/review.md"));
+    let behaviour = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/briefs/review-behaviour.md"
+    ));
+    let combined = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/deploy/briefs/one-review/review.md"
+    ));
+    let method = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/briefs/code-review.md"
+    ));
+    let start = behaviour
+        .find("Read the diff, then the code paths it touches.")
+        .unwrap();
+    let end = behaviour.find("Give each finding a severity").unwrap();
+    let section = format!(
+        "## The third axis: behaviour\n\nThis is the only review the change gets, so it also covers what a separate behaviour review would. Do this as a pass of its own, after the two axes above, and don't stop at the first problem.\n\n{}Before you end, go back over every changed file once more and ask what each changed line, claim and test would do if it were wrong.\n\n",
+        &behaviour[start..end]
+    );
+    assert_eq!(
+        combined,
+        review.replacen("## How to end", &format!("{section}## How to end"), 1)
+    );
+    let setup = Setup::new("combined-review-budget");
+    let config = config(&setup);
+    let spec = setup.spec(JobKind::Review);
+    let head = &combined[..combined.find("{{docs}}").unwrap()];
+    let filled = fill(
+        &format!("{}\n\n{head}", method.trim_end()),
+        &spec,
+        &config.base_branch,
+        "",
+    );
+    assert!(
+        filled.len() <= 17_500,
+        "{} bytes, budget 17500",
+        filled.len()
+    );
+}
+
 /// A repo's own `review.md` with its own severity mapping, as Fiber's, and
 /// its own `code-review.md`: the method still comes from the shipped
 /// briefs, first, and the repo's mapping follows it, so both are there and

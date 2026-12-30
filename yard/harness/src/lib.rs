@@ -17,6 +17,7 @@
 pub mod antigravity;
 pub mod claude;
 pub mod codex;
+pub mod env;
 pub mod fiber;
 pub mod grok;
 #[cfg(test)]
@@ -313,6 +314,16 @@ impl Driver {
                 rules: false,
                 hooks: false,
             },
+        }
+    }
+
+    /// The arguments that make this tool's program exit 0 when it is signed
+    /// in, without starting a model. `None` when it has no way to ask.
+    pub fn login_status_args(self) -> Option<&'static [&'static str]> {
+        match self {
+            Driver::Claude => Some(&["auth", "status"]),
+            Driver::Antigravity => Some(&["login", "--status"]),
+            Driver::Fiber | Driver::Grok => None,
         }
     }
 
@@ -888,7 +899,9 @@ pub fn version(driver: Driver, program: &str) -> Result<String, String> {
         Driver::Grok => &["--no-auto-update"],
         _ => &[],
     };
-    let out = std::process::Command::new(program)
+    let mut command = std::process::Command::new(program);
+    env::clean(driver, &mut command);
+    let out = command
         .args(quiet)
         .arg("--version")
         .stdin(std::process::Stdio::null())

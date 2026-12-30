@@ -21,17 +21,22 @@ fn a_failed_settings_write_shows_one_line_and_a_send_still_goes_out() {
         set_draft(st, "Yes");
         send(st, 10);
     });
-    until(&mut rt, |st| shown(st).is_some_and(|t| t.idle() && !t.sending));
+    until(&mut rt, |st| {
+        shown(st).is_some_and(|t| t.idle() && !t.sending)
+    });
     rt.frame(1.0 / 60.0);
     assert_eq!(writes(&fake, 10, "reply").len(), 1, "the send goes out");
     assert!(
-        texts(&rt).contains(&"Could not save to this device: drafts are not kept if the app quits.".to_owned()),
+        texts(&rt).contains(
+            &"Could not save to this device: drafts are not kept if the app quits.".to_owned()
+        ),
         "the failed write is shown"
     );
 }
 
 #[test]
-fn with_settings_that_cannot_be_saved_a_send_still_reads_back_and_the_line_goes_after_a_saved_write() {
+fn with_settings_that_cannot_be_saved_a_send_still_reads_back_and_the_line_goes_after_a_saved_write()
+ {
     let dir = std::env::temp_dir().join(format!("t605-read-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let blocker = dir.join("not-a-dir");
@@ -47,12 +52,18 @@ fn with_settings_that_cannot_be_saved_a_send_still_reads_back_and_the_line_goes_
     until(&mut rt, |st| shown(st).is_some_and(|t| t.idle()));
     // A reply the console stored without answering is read back from memory, not sent again.
     fake.lose_writes(true);
-    fake.after_write("POST /api/topics/10/reply", "/api/topics/10", with_owner_post("Yes", crate::ui_tests::NOW + 1000));
+    fake.after_write(
+        "POST /api/topics/10/reply",
+        "/api/topics/10",
+        with_owner_post("Yes", crate::ui_tests::NOW + 1000),
+    );
     rt.update(|st, _| {
         set_draft(st, "Yes");
         send(st, 10);
     });
-    until(&mut rt, |st| shown(st).is_some_and(|t| t.idle() && !t.sending && t.unsure.is_none()));
+    until(&mut rt, |st| {
+        shown(st).is_some_and(|t| t.idle() && !t.sending && t.unsure.is_none())
+    });
     assert_eq!(writes(&fake, 10, "reply").len(), 1, "nothing is sent again");
     // One that never arrived says so.
     fake.lose_writes(false);
@@ -61,7 +72,9 @@ fn with_settings_that_cannot_be_saved_a_send_still_reads_back_and_the_line_goes_
         send(st, 10);
     });
     until(&mut rt, |st| {
-        shown(st).is_some_and(|t| t.idle() && !t.sending && t.unsure.as_ref().is_some_and(|u| u.check == Check::Missing))
+        shown(st).is_some_and(|t| {
+            t.idle() && !t.sending && t.unsure.as_ref().is_some_and(|u| u.check == Check::Missing)
+        })
     });
     rt.frame(1.0 / 60.0);
     assert!(texts(&rt).contains(&"This may not have sent.".to_owned()));
@@ -127,14 +140,19 @@ fn a_failed_write_of_the_pending_send_alone_shows_the_line_and_a_saved_write_cle
         at_send = st.unsaved;
     });
     assert!(at_send, "the record of the send could not be saved");
-    until(&mut rt, |st| shown(st).is_some_and(|t| t.idle() && !t.sending));
+    until(&mut rt, |st| {
+        shown(st).is_some_and(|t| t.idle() && !t.sending)
+    });
     assert_eq!(writes(&fake, 10, "reply").len(), 1, "the send went out");
     assert!(texts(&rt).contains(&SAVE_LINE.to_owned()));
     mend_saves(&file);
     rt.update(|st, _| set_draft(st, "Saved"));
     rt.frame(1.0 / 60.0);
     assert!(!unsaved(&mut rt));
-    assert!(!texts(&rt).contains(&SAVE_LINE.to_owned()), "a saved write clears the line");
+    assert!(
+        !texts(&rt).contains(&SAVE_LINE.to_owned()),
+        "a saved write clears the line"
+    );
     let _ = std::fs::remove_dir_all(file.parent().unwrap().parent().unwrap());
 }
 
@@ -142,9 +160,18 @@ fn a_failed_write_of_the_pending_send_alone_shows_the_line_and_a_saved_write_cle
 fn a_failed_write_of_an_unsure_option_answer_alone_shows_the_line_and_a_saved_write_clears_it() {
     let (_fake, mut rt, file) = savable("answers");
     break_saves(&file);
-    let sent = cards::Submitted { draft: "Note".into(), note: "Note".into(), files: Vec::new(), at: 0, close: false };
+    let sent = cards::Submitted {
+        draft: "Note".into(),
+        note: "Note".into(),
+        files: Vec::new(),
+        at: 0,
+        close: false,
+    };
     rt.update(|st, _| cards::unsure(st, 10, 18, sent));
-    assert!(unsaved(&mut rt), "the answer that got no reply could not be saved");
+    assert!(
+        unsaved(&mut rt),
+        "the answer that got no reply could not be saved"
+    );
     mend_saves(&file);
     rt.update(|st, _| keep_unsure_answers(st, 10));
     assert!(!unsaved(&mut rt), "a saved write clears the line");
@@ -168,7 +195,8 @@ fn a_failed_removal_of_a_kept_draft_alone_shows_the_line_and_a_saved_write_clear
 }
 
 #[test]
-fn a_failed_write_of_the_files_attached_to_a_reply_alone_shows_the_line_and_a_saved_write_clears_it() {
+fn a_failed_write_of_the_files_attached_to_a_reply_alone_shows_the_line_and_a_saved_write_clears_it()
+ {
     let (_fake, mut rt, file) = savable("files");
     break_saves(&file);
     paste_image(&mut rt);
@@ -208,7 +236,10 @@ fn send_and_relaunch(fake: &Arc<Fake>, file: &std::path::Path) -> Runtime<State>
     fake.hold_reads("/api/topics/10");
     rt.update(|st, _| open(st, KEPT.into(), 10, "Again".into()));
     rt.frame(1.0 / 60.0);
-    assert!(read(&mut rt, |st| shown(st).unwrap().checking()), "Send is held after the restart");
+    assert!(
+        read(&mut rt, |st| shown(st).unwrap().checking()),
+        "Send is held after the restart"
+    );
     assert!(send_disabled(&mut rt));
     fake.release_reads();
     rt
@@ -225,7 +256,10 @@ fn wait_for_writes_fails_when_no_write_is_sent() {
     let fake = Fake::console();
     assert!(!fake.wait_for_writes(1, std::time::Duration::from_millis(20)));
     write_to(&fake);
-    assert!(!fake.wait_for_writes(2, std::time::Duration::from_millis(20)), "one write is not two");
+    assert!(
+        !fake.wait_for_writes(2, std::time::Duration::from_millis(20)),
+        "one write is not two"
+    );
 }
 
 /// t-604: a write held back keeps the wait blocked until it reaches the fake, and a lost
@@ -246,9 +280,16 @@ fn wait_for_writes_blocks_until_the_write_reaches_the_fake() {
         // The write is held back: nothing has reached the fake, so the wait cannot be met.
         assert!(!fake.wait_for_writes(1, std::time::Duration::from_millis(20)));
         go.send(()).unwrap();
-        assert!(fake.wait_for_writes(1, std::time::Duration::from_secs(30)), "stored: {stored}");
+        assert!(
+            fake.wait_for_writes(1, std::time::Duration::from_secs(30)),
+            "stored: {stored}"
+        );
         sender.join().unwrap();
-        assert_eq!(fake.written().len(), usize::from(stored), "stored: {stored}");
+        assert_eq!(
+            fake.written().len(),
+            usize::from(stored),
+            "stored: {stored}"
+        );
     }
 }
 
@@ -260,9 +301,14 @@ fn a_reply_sent_before_a_restart_is_held_and_read_back_both_ways() {
     let file = dir.join("held.json");
     let fake = Arc::new(Fake::console());
     fake.lose_writes(true);
-    fake.serve("/api/topics/10", with_owner_post("Yes", crate::ui_tests::NOW + 1000));
+    fake.serve(
+        "/api/topics/10",
+        with_owner_post("Yes", crate::ui_tests::NOW + 1000),
+    );
     let mut rt = send_and_relaunch(&fake, &file);
-    until(&mut rt, |st| shown(st).is_some_and(|t| t.idle() && t.unsure.is_none()));
+    until(&mut rt, |st| {
+        shown(st).is_some_and(|t| t.idle() && t.unsure.is_none())
+    });
     assert_eq!(draft_text(&mut rt), "");
     rt.update(|st, _| send(st, 10));
     assert_eq!(writes(&fake, 10, "reply").len(), 1, "nothing is sent again");
@@ -273,7 +319,9 @@ fn a_reply_sent_before_a_restart_is_held_and_read_back_both_ways() {
     fake.lose_writes(false);
     let mut rt = send_and_relaunch(&fake, &file);
     until(&mut rt, |st| {
-        shown(st).is_some_and(|t| t.idle() && t.unsure.as_ref().is_some_and(|u| u.check == Check::Missing))
+        shown(st).is_some_and(|t| {
+            t.idle() && t.unsure.as_ref().is_some_and(|u| u.check == Check::Missing)
+        })
     });
     rt.frame(1.0 / 60.0);
     assert_eq!(draft_text(&mut rt), "Yes");
@@ -303,11 +351,19 @@ fn a_read_that_lands_before_the_first_frame_of_a_reopened_thread_drops_the_hold(
     };
     crate::prefs::set(&mut prefs, &unsure_key(KEPT, 10), &unsure).unwrap();
     let fake = Arc::new(Fake::console());
-    fake.serve("/api/topics/10", with_owner_post("Yes", crate::ui_tests::NOW + 1000));
+    fake.serve(
+        "/api/topics/10",
+        with_owner_post("Yes", crate::ui_tests::NOW + 1000),
+    );
     let mut rt = runtime(&fake, prefs, PHONE);
     rt.update(|st, _| home::refresh(st));
     until(&mut rt, home_settled);
-    let answered = |fake: &Fake| fake.answered().iter().filter(|u| u.ends_with("/api/topics/10")).count();
+    let answered = |fake: &Fake| {
+        fake.answered()
+            .iter()
+            .filter(|u| u.ends_with("/api/topics/10"))
+            .count()
+    };
     let before = answered(&fake);
     rt.update(|st, _| open(st, KEPT.into(), 10, "Again".into()));
     // The worker has been answered: it queues the result at once, ahead of the frame.
@@ -315,14 +371,20 @@ fn a_read_that_lands_before_the_first_frame_of_a_reopened_thread_drops_the_hold(
         std::thread::yield_now();
     }
     rt.frame(1.0 / 60.0);
-    until(&mut rt, |st| shown(st).is_some_and(|t| t.idle() && t.unsure.is_none()));
-    assert!(!send_disabled(&mut rt), "the read found the post: the hold is dropped");
+    until(&mut rt, |st| {
+        shown(st).is_some_and(|t| t.idle() && t.unsure.is_none())
+    });
+    assert!(
+        !send_disabled(&mut rt),
+        "the read found the post: the hold is dropped"
+    );
     std::fs::remove_dir_all(&dir).ok();
 }
 
 #[test]
 fn a_reply_with_files_sent_before_a_restart_is_found_by_its_file_count() {
-    let dir = std::env::temp_dir().join(format!("yard-thread-pending-files-{}", std::process::id()));
+    let dir =
+        std::env::temp_dir().join(format!("yard-thread-pending-files-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("files.json");
     let mut prefs = rune::prefs::Prefs::at(&file);
@@ -345,7 +407,12 @@ fn a_reply_with_files_sent_before_a_restart_is_found_by_its_file_count() {
     rt.update(|st, _| home::refresh(st));
     until(&mut rt, home_settled);
     rt.update(|st, _| open(st, KEPT.into(), 10, "Again".into()));
-    until(&mut rt, |st| shown(st).is_some_and(|t| t.idle() && t.unsure.is_none()));
-    assert!(writes(&fake, 10, "reply").is_empty(), "nothing is sent again");
+    until(&mut rt, |st| {
+        shown(st).is_some_and(|t| t.idle() && t.unsure.is_none())
+    });
+    assert!(
+        writes(&fake, 10, "reply").is_empty(),
+        "nothing is sent again"
+    );
     std::fs::remove_dir_all(&dir).ok();
 }

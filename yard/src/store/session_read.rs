@@ -30,9 +30,6 @@ use crate::types::{TicketId, Timestamp};
 /// The rows a session search returns unless told otherwise.
 pub(crate) const SESSION_SEARCH_LIMIT: usize = 50;
 
-/// The event kinds a job reads.
-const JOB_KINDS: [&str; 3] = ["told", "said", "tool"];
-
 /// Who is reading the session log, from the caller's token.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum SessionReader {
@@ -230,10 +227,15 @@ impl Store {
         let reader = self.session_reader()?;
         self.ticket_filter_allowed(&reader, filter)?;
         let readable = Readable::of(&reader);
+        let ticket_clause = if filter.ticket.is_some() {
+            "r.ticket = :ticket"
+        } else {
+            ":ticket IS NULL"
+        };
         let mut statement = self.conn.prepare(&format!(
             "SELECT {COLUMNS} FROM session_runs r
              WHERE {READABLE}
-               AND (:ticket IS NULL OR r.ticket = :ticket)
+               AND {ticket_clause}
                AND (:by IS NULL OR r.role = :by)
                AND (:since IS NULL OR r.started_at >= :since)
              ORDER BY r.started_at DESC, r.id DESC"
@@ -307,17 +309,28 @@ impl Store {
             }));
         };
         let job = matches!(reader, SessionReader::Job { .. });
-        let events: Vec<SessionEvent> = self
-            .session_events(id)?
-            .into_iter()
-            .filter(|event| event.n >= from)
-            .filter(|event| kind.is_none_or(|kind| event.kind == kind))
-            .filter(|event| !job || JOB_KINDS.contains(&event.kind.as_str()))
-            .map(|event| match job {
-                true => for_a_job(event),
-                false => event,
-            })
-            .collect();
+        let mut statement = self.conn.prepare(
+            "SELECT run, n, at, kind, text, meta FROM session_events
+             WHERE run = :run AND n >= :from AND (:kind IS NULL OR kind = :kind)
+               AND (:job = 0 OR kind IN ('told', 'said', 'tool')) ORDER BY n",
+        )?;
+        let events = statement
+            .query_map(
+                named_params! {":run": id, ":from": from, ":kind": kind, ":job": job},
+                |row| {
+                    let meta: String = row.get(5)?;
+                    Ok(SessionEvent {
+                        run: row.get(0)?,
+                        n: row.get(1)?,
+                        at: Timestamp(row.get(2)?),
+                        kind: row.get(3)?,
+                        text: row.get(4)?,
+                        meta: serde_json::from_str(&meta).unwrap_or(Value::Null),
+                    })
+                },
+            )?
+            .map(|event| event.map(|event| if job { for_a_job(event) } else { event }))
+            .collect::<Result<Vec<_>, _>>()?;
         if let SessionReader::Role(_) = reader {
             self.record_lookup("session show", events.len())?;
         }
@@ -452,6 +465,43 @@ mod tests {
             Err(StoreError::SessionRefused(why)) => why,
             other => panic!("not refused: {other:?}"),
         }
+    }
+
+    #[test]
+    fn ticket_list_ignores_other_tickets_runs() {
+        use crate::store::testing::count_operation;
+        let (mut store, _) = store();
+        let own = ticket(&store, "own", &[]);
+        let other = ticket(&store, "other", &[]);
+        let expected = build_run(&store, &format!("t-{}-build-1-1", own.id.0));
+        let filter = RunFilter {
+            ticket: Some(own.id),
+            ..RunFilter::default()
+        };
+        for n in 0..10 {
+            build_run(&store, &format!("t-{}-build-{}-1", other.id.0, n + 10));
+        }
+        let counter = count_operation(&mut store);
+        let runs = store.list_session_runs(&filter).unwrap();
+        let small = counter.taken();
+        drop(counter);
+        assert_eq!(runs.iter().map(|r| r.id).collect::<Vec<_>>(), [expected]);
+        for n in 10..100 {
+            build_run(&store, &format!("t-{}-build-{}-1", other.id.0, n + 10));
+        }
+        let counter = count_operation(&mut store);
+        let runs = store.list_session_runs(&filter).unwrap();
+        let big = counter.taken();
+        assert_eq!(runs.iter().map(|r| r.id).collect::<Vec<_>>(), [expected]);
+        assert_eq!(small.selects, big.selects);
+        assert!(big.steps * 5 <= small.steps * 6, "{small:?} vs {big:?}");
+        assert_eq!(
+            store
+                .list_session_runs(&RunFilter::default())
+                .unwrap()
+                .len(),
+            101
+        );
     }
 
     /// A role reads a lane's run whole, tool results and all.

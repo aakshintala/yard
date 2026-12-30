@@ -817,7 +817,7 @@ impl Conductor<'_> {
                 None => self.store.author_handoffs(ticket.id)?,
             };
             let kept = |name: &str, new: &str, last: Option<&String>| {
-                let section = template.section_in(&body, name)?;
+                let section = template.handoff_in(&body, name)?;
                 let stands = match last {
                     Some(last) => new == last,
                     None => !earlier.iter().any(|handoff| {

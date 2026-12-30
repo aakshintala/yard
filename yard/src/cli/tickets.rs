@@ -19,6 +19,7 @@ pub(super) fn commitment_command(
         CommitmentCommand::Add {
             role,
             when,
+            query,
             then,
             repeat,
             even_if_closed,
@@ -29,11 +30,32 @@ pub(super) fn commitment_command(
         } => {
             let role_config = config.role(role);
             let cap = role_config.commitments_cap;
+            let count = when.starts_with("count:");
+            if count != query.is_some() {
+                return Err(CliError::Usage(
+                    "--when count:<n> and --query are given together or not at all".to_string(),
+                ));
+            }
+            if count && (*on_time || *even_if_closed || ticket.is_some() || no_event.is_some()) {
+                return Err(CliError::Usage(
+                    "count:<n> takes no --no-event, --on-time, --even-if-closed or --ticket"
+                        .to_string(),
+                ));
+            }
             if *on_time {
                 store.check_on_time(when)?;
             }
             store.check_no_event(when, *repeat, no_event.as_deref())?;
             let add = || match repeat {
+                _ if let Some(query) = query => store.add_count_commitment(
+                    role,
+                    when,
+                    query,
+                    then,
+                    cap,
+                    *repeat,
+                    role_config.max_tokens_per_day,
+                ),
                 true => store.add_repeating_commitment(
                     role,
                     when,
@@ -96,12 +118,21 @@ pub(super) fn commitment_command(
             store.close_commitment(*id, CommitmentState::Dropped, Some(why))?
         }
     };
-    let text = commitment_line(&commitment);
+    let mut text = commitment_line(&commitment);
+    if matches!(command, CommitmentCommand::Add { .. })
+        && commitment.repeat
+        && let (Some(count), Some(n)) =
+            (commitment.count, commitment.trigger.strip_prefix("count:"))
+        && n.parse().is_ok_and(|n: i64| count >= n)
+    {
+        text += &format!("\nalready at {n} or more: it waits for the number to fall first");
+    }
     Output::new(commitment, text)
 }
 
 /// One commitment: `C-<id>`, role, state, trigger and the text escaped,
 /// tab-separated. A repeating one's state reads `open, repeats, fired <n>`.
+/// A `count:` one adds its last number, when it was read, and its query.
 pub(super) fn commitment_line(commitment: &Commitment) -> String {
     let mut state = word(&commitment.state).unwrap_or_default();
     if commitment.repeat {
@@ -110,14 +141,26 @@ pub(super) fn commitment_line(commitment: &Commitment) -> String {
     if commitment.normal_model {
         state = format!("{state}, normal model");
     }
-    format!(
+    let mut line = format!(
         "{}\t{}\t{}\t{}\t{}",
         commitment.name(),
         commitment.role,
         state,
         crate::store::shown_trigger(&commitment.trigger),
         escape(&commitment.text)
-    )
+    );
+    if let (Some(query), Some(count), Some(at)) = (
+        &commitment.query,
+        commitment.count,
+        commitment.count_read_at,
+    ) {
+        line += &format!(
+            "\tnumber {count} at {}\tquery: {}",
+            crate::store::shown_at(at),
+            escape(query)
+        );
+    }
+    line
 }
 
 /// The warnings on a body just written to `ticket`; none for one filed from
@@ -282,9 +325,6 @@ pub(super) fn ticket_command(
             store.set_merge_hold_until(*ticket, by, why, until, &hosts)?;
             merge_held_output(store, *ticket, by)
         }
-        TicketCommand::Hold(HoldArgs { why: Some(_), .. }) => Err(CliError::Usage(
-            "--why goes with --merge-only: a start hold needs no reason".to_string(),
-        )),
         TicketCommand::Hold(HoldArgs {
             clear: false,
             external,
@@ -299,10 +339,14 @@ pub(super) fn ticket_command(
             issue,
             external,
             clear,
+            why,
             ..
         }) => {
             let until = until.as_deref();
-            hold(store, *ticket, until, *sighting, issue, external, *clear)?;
+            let why = why.as_deref();
+            hold(
+                store, *ticket, until, *sighting, issue, external, *clear, why,
+            )?;
             show(store, *ticket)
         }
         TicketCommand::Capture(TicketCaptureArgs {
@@ -809,9 +853,28 @@ pub(super) fn waiting_on(wait: &Wait) -> String {
     }
 }
 
+/// The refusal of an `--until` that is no day: a ticket's close is a wait on
+/// another ticket, which `yard ticket block` makes, not a start hold.
+fn not_a_day(ticket: TicketId, until: &str) -> String {
+    let closes = until
+        .strip_prefix("ticket:")
+        .and_then(|rest| rest.strip_suffix(":closed"))
+        .and_then(|on| on.parse::<i64>().ok());
+    match closes {
+        Some(on) => format!(
+            "--until {until} is no start hold: a start hold waits on a day, --sighting or \
+             --issue. To make {ticket} wait for {}, run `yard ticket block {ticket} --by {}`",
+            TicketId(on),
+            TicketId(on)
+        ),
+        None => format!("\"{until}\" is not a day: write YYYY-MM-DD"),
+    }
+}
+
 /// The holds `yard ticket hold` names, its external ones aside.
 fn named_holds(
     store: &Store,
+    ticket: TicketId,
     until: Option<&str>,
     sighting: bool,
     issues: &[i64],
@@ -827,7 +890,7 @@ fn named_holds(
         Some(day) => match store.day_named(day).map(|day| day.start) {
             Some(until) if !clear => holds.push(Hold::Date { until }),
             Some(_) => return usage("--clear --until takes no day"),
-            None => return usage(&format!("\"{day}\" is not a day: write YYYY-MM-DD")),
+            None => return usage(&not_a_day(ticket, day)),
         },
     }
     if sighting {
@@ -854,6 +917,7 @@ fn running(ticket: TicketId, holder: &str) -> CliError {
 /// `yard ticket hold`: set the named holds, or with `clear` remove them, or
 /// every hold when none is named. A hold is set only on a ticket that is
 /// not running. Setting an external hold reads GitHub: [`hold_external`].
+#[allow(clippy::too_many_arguments)] // the flags `yard ticket hold` takes, each named at its call
 pub(super) fn hold(
     store: &Store,
     ticket: TicketId,
@@ -862,8 +926,14 @@ pub(super) fn hold(
     issues: &[i64],
     external: &[String],
     clear: bool,
+    why: Option<&str>,
 ) -> Result<(), CliError> {
-    let holds = named_holds(store, until, sighting, issues, clear)?;
+    if clear && why.is_some() {
+        return Err(CliError::Usage(
+            "--why goes with a hold being set, not with --clear".to_string(),
+        ));
+    }
+    let holds = named_holds(store, ticket, until, sighting, issues, clear)?;
     if clear {
         let external = external
             .iter()
@@ -888,7 +958,7 @@ pub(super) fn hold(
         ));
     }
     for hold in &holds {
-        match store.hold(ticket, hold) {
+        match store.hold_why(ticket, hold, why) {
             // Checked by the store in the transaction that inserts the hold.
             Err(StoreError::AlreadyClaimed { holder, .. }) => {
                 return Err(running(ticket, &holder));
@@ -1117,6 +1187,11 @@ pub(super) fn show(store: &Store, id: TicketId) -> Result<Output, CliError> {
     }
     if let Some(host) = &ticket.host_mark {
         text += &format!("\nmarked: host:{host}");
+    }
+    if ticket.host_mark.is_none()
+        && let Some(why) = store.host_labels(id)?.why
+    {
+        text += &format!("\nhost label: not marked: {why}");
     }
     if ticket.run_mark {
         text += "\nrun: closed by hand, no lane";
@@ -1427,7 +1502,7 @@ fn ready_direct(store: &Store, config: &Config) -> Result<Output, CliError> {
     let none = BTreeSet::new();
     let config = crate::settings::in_force(config, store)?;
     let shares = Shares::count(store, &config, &none, &none)?;
-    ready_shared(store, &config, shares)
+    ready_shared(store, &config, shares, None)
 }
 
 /// `yard ticket ready` with a repo's lanes counted in `shares`: the order
@@ -1436,9 +1511,10 @@ pub(super) fn ready_shared(
     store: &Store,
     config: &Config,
     shares: Shares,
+    shared: Option<&crate::service::Shared>,
 ) -> Result<Output, CliError> {
     ready(
-        shares.ready_list(store, config, store.ready_ordered()?)?,
+        shares.ready_list(store, config, store.ready_ordered()?, shared)?,
         &store.started()?,
         &store.milestone_order()?,
     )

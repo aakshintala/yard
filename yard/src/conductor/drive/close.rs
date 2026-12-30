@@ -274,7 +274,9 @@ impl Conductor<'_> {
             logs: Vec::new(),
         };
         let (name, mut payload) = self.parked_row(&mut report)?;
-        if let (Some(closer), serde_json::Value::Object(map)) = (&facts.closed_by, &mut payload) {
+        if let (Some(closer), serde_json::Value::Object(map)) = (&facts.closed_by, &mut payload)
+            && closer != crate::store::YARDD
+        {
             map.insert("for".to_string(), serde_json::Value::String(closer.clone()));
         }
         self.store

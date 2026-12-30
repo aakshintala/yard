@@ -709,6 +709,21 @@ impl Shared {
 
 /// What the service runs passes and reads main through. The live one wires
 /// the real adapters from the config; tests use the fakes.
+/// The lanes' GitHub reads, for a `release:` wait.
+pub(crate) struct LaneReleases<'a>(pub(crate) &'a dyn Lanes);
+
+impl crate::conductor::Releases for LaneReleases<'_> {
+    type Error = ConductorError;
+
+    fn releases(&self, repo: &str) -> Result<Vec<crate::ports::github::Release>, ConductorError> {
+        self.0.releases(repo)
+    }
+
+    fn commit_contains(&self, repo: &str, tag: &str, commit: &str) -> Result<bool, ConductorError> {
+        self.0.commit_contains(repo, tag, commit)
+    }
+}
+
 /// The live git and GitHub [`Lanes::move_ports`] gives.
 pub(crate) type MovePorts = (Box<dyn Git>, Box<dyn crate::ports::github::GitHub>);
 
@@ -769,6 +784,27 @@ pub trait Lanes: Send + Sync {
         Err(ConductorError::Port(PortError::NotImplemented {
             port: "github",
             operation: "workflow_run",
+        }))
+    }
+
+    /// A repo's published releases, for a `release:` wait.
+    fn releases(&self, _repo: &str) -> Result<Vec<crate::ports::github::Release>, ConductorError> {
+        Err(ConductorError::Port(PortError::NotImplemented {
+            port: "github",
+            operation: "releases",
+        }))
+    }
+
+    /// Whether the tag's history holds the commit, for a `release:` wait.
+    fn commit_contains(
+        &self,
+        _repo: &str,
+        _tag: &str,
+        _commit: &str,
+    ) -> Result<bool, ConductorError> {
+        Err(ConductorError::Port(PortError::NotImplemented {
+            port: "github",
+            operation: "commit_contains",
         }))
     }
 
@@ -1083,6 +1119,17 @@ pub trait Lanes: Send + Sync {
             port: "git",
             message: format!("this yardd has no git, so cannot read {ticket}'s commits"),
         }))
+    }
+
+    /// Whether `head` holds `commit` in its history, asked of the service
+    /// host's clone of `repo`. Lanes with no git know of none.
+    fn head_holds(
+        &self,
+        _repo: &str,
+        _commit: &crate::types::CommitSha,
+        _head: &crate::types::CommitSha,
+    ) -> Result<bool, ConductorError> {
+        Ok(false)
     }
 
     /// Delete the ref a close saved the ticket's work to, through the git of
