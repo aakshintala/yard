@@ -1323,7 +1323,7 @@ mod tests {
             // All but the last of the failures after which Home says yard is down.
             for _ in 0..2 {
                 rt.update(|st, _| home::refresh(st));
-                until(&mut rt, |st| home_settled(st));
+                until(&mut rt, home_settled);
             }
             fake.hold_reads(held[0]);
             for path in &held[1..] {
@@ -1341,7 +1341,7 @@ mod tests {
             }
             assert!(texts(&rt).contains(&"Loading".to_owned()), "{held:?}");
             fake.release_reads();
-            until(&mut rt, |st| home_settled(st));
+            until(&mut rt, home_settled);
             rt.frame(1.0 / 60.0);
             assert!(
                 texts(&rt).contains(&"Unread could not be read.".to_owned()),
