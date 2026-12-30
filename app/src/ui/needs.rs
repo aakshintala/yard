@@ -689,8 +689,7 @@ fn latest_parts(
     } else {
         None
     };
-    // No writer: the row came from `GET /api/needs-you` alone ([`Owed::thread`]), so whether it
-    // is read is unknown too, and its preview is not muted as a read one is.
+    // No writer means an older server did not supply one; keep its preview unmuted.
     let unknown = u.last.by.is_empty();
     let writer = if u.last.by == "owner" {
         "You".to_owned()

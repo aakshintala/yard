@@ -43,11 +43,11 @@ recent-title "Recent" 316 52 57 21 bg=#e0e0e0 ink=#202020
 recent-filters "" 381 40 222 44 bg=#e0e0e0 ink=#202020
 recent-filter-all "" 381 40 37 44 bg=#e0e0e0 ink=#202020 label="All"
 - "All" 393 56 13 12 bg=#e0e0e0 ink=#202020
-recent-filter-unread "" 426 40 76 44 bg=#e0e0e0 ink=#202020 label="Unread 4"
+recent-filter-unread "" 426 40 75 44 bg=#e0e0e0 ink=#202020 label="Unread 9"
 - "Unread" 438 56 38 12 bg=#e0e0e0 ink=#202020
-- "4" 482 56 7 12 bg=#e0e0e0 ink=#202020
-recent-filter-needs "" 510 40 94 44 bg=#202020 ink=#e0e0e0 label="Needs you 4"
-- "Needs you" 522 56 56 12 bg=#202020 ink=#e0e0e0
+- "9" 482 56 7 12 bg=#e0e0e0 ink=#202020
+recent-filter-needs "" 509 40 94 44 bg=#202020 ink=#e0e0e0 label="Needs you 4"
+- "Needs you" 521 56 56 12 bg=#202020 ink=#e0e0e0
 - "4" 584 56 7 12 bg=#202020 ink=#e0e0e0
 needs-done "" 1119 50 57 24 bg=#e0e0e0 ink=#202020 label="Done"
 - "Done" 1131 52 33 20 bg=#e0e0e0 ink=#202020
@@ -65,26 +65,26 @@ confirm-D-131-1-yes "" 328 251 74 24 bg=#e0e0e0 ink=#808080 label="Confirm: Yes,
 - "Confirm" 340 253 50 20 bg=#e0e0e0 ink=#808080
 confirm-D-131-1-no "" 410 251 116 24 bg=#e0e0e0 ink=#808080 label="Not what I said: Yes, rotate the deploy key."
 - "Not what I said" 422 253 92 20 bg=#e0e0e0 ink=#808080
-- "Switchyard" 394 303 68 20 bg=#e0e0e0 ink=#202020
-- "Direct" 466 308 570 12 bg=#e0e0e0 ink=#606060
+- "Switchyard" 394 303 69 20 bg=#e0e0e0 ink=#202020
+- "Direct" 467 308 569 12 bg=#e0e0e0 ink=#606060
 - "needs you" 1046 308 55 12 bg=#e0e0e0 ink=#806000
 - "2 Dec 05:40" 1111 308 64 12 bg=#e0e0e0 ink=#808080
-- "May I install yardd as a systemd service on the box, so it starts at boot with no login?" 394 329 781 20 bg=#e0e0e0 ink=#606060
+- "May I install yardd as a systemd service on the box, so it starts at boot with no login?" 394 329 781 20 bg=#e0e0e0 ink=#202020
 - "Replying to: May I install yardd as a systemd service on the box, so it starts at boot with no login?" 394 355 781 12 bg=#e0e0e0 ink=#606060
-- "Surveyor" 394 384 55 20 bg=#e0e0e0 ink=#202020
-- "Direct" 453 389 586 12 bg=#e0e0e0 ink=#606060
+- "Surveyor" 394 384 56 20 bg=#e0e0e0 ink=#202020
+- "Direct" 454 389 585 12 bg=#e0e0e0 ink=#606060
 - "needs you" 1049 389 55 12 bg=#e0e0e0 ink=#806000
 - "2 Dec 13:35" 1114 389 61 12 bg=#e0e0e0 ink=#808080
-- "While it runs: t-49 keeps the tooltip as it is today, the command and its start time. Once it exits the tooltip shows the exit code." 394 410 781 20 bg=#e0e0e0 ink=#606060
+- "While it runs: t-49 keeps the tooltip as it is today, the command and its start time. Once it exits the tooltip shows the exit code." 394 410 781 20 bg=#e0e0e0 ink=#202020
 - "Replying to: When a pane is renamed, should its tab show the new name only, or the name plus the running command?" 394 436 781 12 bg=#e0e0e0 ink=#606060
 - "About t-49: Renamed panes" 394 454 781 12 bg=#e0e0e0 ink=#606060
 dismissed-215 "" 300 475 891 52 bg=#e0e0e0 ink=#606060
 - "Dismissed" 316 491 63 20 bg=#e0e0e0 ink=#606060
-- "Flywheel" 394 536 55 20 bg=#e0e0e0 ink=#202020
-- "Direct" 453 541 587 12 bg=#e0e0e0 ink=#606060
+- "Flywheel" 394 536 56 20 bg=#e0e0e0 ink=#202020
+- "Direct" 454 541 586 12 bg=#e0e0e0 ink=#606060
 - "needs you" 1049 541 55 12 bg=#e0e0e0 ink=#806000
 - "2 Dec 13:55" 1114 541 61 12 bg=#e0e0e0 ink=#808080
-- "t-38 parked twice on the same step: merge conflict after updating from main." 394 562 781 20 bg=#e0e0e0 ink=#606060
+- "t-38 parked twice on the same step: merge conflict after updating from main." 394 562 781 20 bg=#e0e0e0 ink=#202020
 - "Replying to: t-61 has waited 3 hours for a lane" 394 588 781 12 bg=#e0e0e0 ink=#606060
 - "About t-38: Split the panes" 394 606 781 12 bg=#e0e0e0 ink=#606060
 dismissed-217 "" 300 627 891 52 bg=#e0e0e0 ink=#606060
