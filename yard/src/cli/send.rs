@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::ports::job_runner::live::SOCKET_URL;
+use crate::ports::job_runner::{reach, slot_waits};
 
 #[cfg(test)]
 mod tests;
@@ -41,6 +42,28 @@ pub(super) fn send_to(
 
 /// [`send_within`], with `env` standing for `YARD_URL`.
 pub(super) fn send_to_within(
+    config: Option<&Config>,
+    request: &Request,
+    env: Option<String>,
+    within: Option<Duration>,
+) -> Result<Output, CliError> {
+    let result = ask(config, request, env, within);
+    // A test's commands are not the lane job's that runs the tests.
+    if !cfg!(test)
+        && let Some(waits) = std::env::var_os(slot_waits::ENV)
+    {
+        note_reach(std::path::Path::new(&waits), &result);
+    }
+    result
+}
+
+/// Mark the job whose slot waits are under `waits` by whether `yardd`
+/// answered: a refusal is an answer.
+fn note_reach(waits: &std::path::Path, result: &Result<Output, CliError>) {
+    reach::note(waits, !matches!(result, Err(CliError::Unreachable(_))));
+}
+
+fn ask(
     config: Option<&Config>,
     request: &Request,
     env: Option<String>,

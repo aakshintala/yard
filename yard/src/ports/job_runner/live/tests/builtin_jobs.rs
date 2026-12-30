@@ -536,6 +536,26 @@ fn a_job_dir_left_by_the_delegate_era_cannot_be_resumed() {
     assert!(error.contains("no harness session to resume"), "{error}");
 }
 
+/// A session that could not reach yardd is not resumed, so the next job
+/// starts a fresh one; one that reached it again is.
+#[test]
+fn a_session_that_could_not_reach_yardd_is_not_resumed() {
+    let setup = Setup::new("unreachable");
+    fs::write(setup.bin("claude.stdout"), recorded("clean-end.stdout")).unwrap();
+    let key = "t-3-build-1-1";
+    let runner = LiveJobRunner::new(setup.harnessed(&[]));
+    let job = runner.start(key, &setup.spec(JobKind::Build)).unwrap();
+    assert_eq!(
+        runner.wait_for(&job, wait::bound()).unwrap(),
+        Some(JobState::Succeeded)
+    );
+    let waits = setup.job_dir(key).join("slot-waits");
+    crate::ports::job_runner::reach::note(&waits, false);
+    assert!(!runner.can_resume(&job));
+    crate::ports::job_runner::reach::note(&waits, true);
+    assert!(runner.can_resume(&job));
+}
+
 /// A stop reaches the supervisor on `ctl`: it stops the harness and
 /// records the end.
 #[test]

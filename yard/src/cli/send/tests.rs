@@ -35,3 +35,13 @@ fn an_absolute_relay_url_works_without_a_service_config() {
     serving.join().unwrap();
     assert!(send_to(None, &request, Some("unix://relative.sock".into())).is_err());
 }
+
+#[test]
+fn only_a_command_yardd_did_not_answer_marks_the_job() {
+    let dir = crate::testing::TempDir::new("reach", "cli");
+    let waits = dir.join("slot-waits");
+    note_reach(&waits, &Err(CliError::Unreachable("refused".into())));
+    assert!(reach::lost(&dir));
+    note_reach(&waits, &Err(CliError::Usage("no such job".into())));
+    assert!(!reach::lost(&dir));
+}
