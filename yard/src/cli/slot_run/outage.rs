@@ -34,25 +34,6 @@ impl Outage {
         Ok(())
     }
 
-    pub(super) fn remaining(&self) -> Result<Duration, CliError> {
-        let started = match (self.started, &self.path) {
-            (Some(started), _) => Some(started),
-            (None, Some(path)) => match std::fs::read_to_string(path) {
-                Ok(text) => Some(parse(&text)?),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-                Err(error) => return Err(fault(error)),
-            },
-            _ => None,
-        };
-        let elapsed = started.map_or(Duration::ZERO, |start| {
-            Duration::from_millis(wall_ms().saturating_sub(start))
-        });
-        Ok(self
-            .limit
-            .saturating_sub(elapsed)
-            .max(Duration::from_millis(1)))
-    }
-
     pub(super) fn observe(&mut self, first_ask_ms: u64) -> Result<bool, CliError> {
         let now = wall_ms();
         let started = if let Some(started) = self.started {

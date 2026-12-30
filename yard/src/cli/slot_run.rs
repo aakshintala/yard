@@ -324,8 +324,13 @@ fn run_with_exe_state(
         // The ask itself is bounded: yardd that accepts it and never answers
         // does not hold the caller past the cap. A slot yardd gave meanwhile
         // is never claimed, and goes back at its claim deadline.
-        let remaining = outage.remaining()?;
-        let within = Some(left().map_or(remaining, |left| (left + ANSWER_GRACE).min(remaining)));
+        // Give yardd its whole long poll plus grace even when an earlier
+        // outage is near or past its bound: an answering full host is healthy.
+        let within = Some(
+            left().map_or(crate::service::slot::TAKE_WAIT + ANSWER_GRACE, |left| {
+                left + ANSWER_GRACE
+            }),
+        );
         let first_ask_ms = wall_ms();
         let response = ask(take, String::new(), within);
         if !matches!(

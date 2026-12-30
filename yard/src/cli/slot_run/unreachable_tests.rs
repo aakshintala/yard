@@ -238,6 +238,63 @@ fn a_long_unanswered_outage_across_calls_is_a_host_fault() {
 }
 
 #[test]
+fn a_recovered_full_host_answers_even_when_the_outage_bound_is_near_or_past() {
+    for age in [1_790_000, 1_801_000] {
+        let dir = crate::testing::TempDir::new("slot", "outage-full-host");
+        let waits = dir.join("slot-waits");
+        let outage_file = dir.join("slot-yardd-outage");
+        std::fs::write(&outage_file, wall_ms().saturating_sub(age).to_string()).unwrap();
+        let base = Instant::now();
+        let elapsed = std::cell::Cell::new(Duration::ZERO);
+        let mut ask = |command: Command, _: String, within: Option<Duration>| {
+            if matches!(
+                command,
+                Command::Build(BuildCommand::Slot {
+                    command: SlotCommand::Waited { .. }
+                })
+            ) {
+                return Ok(Output {
+                    value: serde_json::json!({}),
+                    text: String::new(),
+                    code: 0,
+                    raw: false,
+                    notes: Vec::new(),
+                });
+            }
+            // A healthy full host answers its take after its 30-second long poll.
+            elapsed.set(Duration::from_secs(540));
+            if within.is_some_and(|within| within <= Duration::from_secs(30)) {
+                return Err(CliError::TimedOut("take timed out".into()));
+            }
+            Ok(Output {
+                value: serde_json::json!({"held":"full", "why":"slots are full"}),
+                text: String::new(),
+                code: 0,
+                raw: false,
+                notes: Vec::new(),
+            })
+        };
+        let result = run_with_exe_state(
+            "job",
+            &["true".into()],
+            540,
+            None,
+            &mut ask,
+            &|| base + elapsed.get(),
+            &|_, _| {},
+            None,
+            Path::new("unused"),
+            Some(&waits),
+            Duration::from_secs(1800),
+        )
+        .unwrap();
+        assert_eq!(result.code, 75);
+        assert_eq!(result.value["held"], "full");
+        assert!(!outage_file.exists());
+    }
+}
+
+#[test]
 fn a_short_outage_then_grant_runs_the_command() {
     use std::os::unix::fs::PermissionsExt;
     let dir = crate::testing::TempDir::new("slot", "outage-grant");
