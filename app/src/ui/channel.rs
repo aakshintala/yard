@@ -27,6 +27,7 @@ use entry::{day, hm};
 
 pub(in crate::ui) use unread::{dwell, nav_landed, seek};
 
+pub(in crate::ui) mod conversation;
 pub(super) mod direct;
 mod entry;
 mod head;
@@ -381,8 +382,8 @@ impl Channel {
 /// one, but for a role's page opened over its sheet on a narrow window ([`open_over`]).
 fn find(st: &mut State) -> Option<&mut Channel> {
     let mut open = st.nav.entries().iter().rev().copied();
-    let last = open.find(|id| matches!(st.screen(*id), Screen::Channel(_)))?;
-    st.screens.iter_mut().find_map(|(id, s)| match s {
+    let last = open.find(|id| matches!(st.conversation_at(*id), Screen::Channel(_)))?;
+    st.conversation_screens_mut().find_map(|(id, s)| match s {
         Screen::Channel(c) if *id == last => Some(c),
         _ => None,
     })
@@ -400,7 +401,7 @@ pub(in crate::ui) fn toggle_tick(st: &mut State, post: u64) {
 /// Shows a channel's new settings on its page, if it is open: the name at the top and the box,
 /// and what the box's panels and More read from the nav.
 pub(super) fn edited(st: &mut State, slug: &str, change: &Change) {
-    for (_, s) in &mut st.screens {
+    for (_, s) in st.conversation_screens_mut() {
         let Screen::Channel(c) = s else { continue };
         let Place::Channel(topics::Channel::Work(of), name) = &mut c.place else {
             continue;
@@ -530,7 +531,7 @@ pub(super) fn open_over(st: &mut State, place: Place) {
 }
 
 /// The page of `place`, with the draft and files it was left with.
-fn build(st: &mut State, place: Place, bare: bool) -> Channel {
+pub(in crate::ui) fn build(st: &mut State, place: Place, bare: bool) -> Channel {
     let nav = home::nav(st).cloned();
     let saved = crate::prefs::get::<Saved>(&st.prefs, &place.key());
     let mut c = Channel::new(place, nav, saved);
@@ -678,7 +679,12 @@ fn load(st: &mut State, before: Option<i64>) {
             let same = match &asked {
                 Place::Role(role) => dest.strip_prefix("role:") == Some(role.as_str()),
                 Place::Channel(channel, _) if dest != "owner:*" && !dest.starts_with("role:") => {
-                    *channel == if dest.is_empty() { topics::Channel::General } else { topics::Channel::Work(dest.clone()) }
+                    *channel
+                        == if dest.is_empty() {
+                            topics::Channel::General
+                        } else {
+                            topics::Channel::Work(dest.clone())
+                        }
                 }
                 _ => false,
             };
@@ -686,21 +692,42 @@ fn load(st: &mut State, before: Option<i64>) {
                 let result = if let Some(role) = dest.strip_prefix("role:") {
                     crate::client::direct::get(&*fetch, &origin, role, None)
                 } else {
-                    let target = if dest.is_empty() || dest == "owner:*" { topics::Channel::General } else { topics::Channel::Work(dest.clone()) };
+                    let target = if dest.is_empty() || dest == "owner:*" {
+                        topics::Channel::General
+                    } else {
+                        topics::Channel::Work(dest.clone())
+                    };
                     topics::get(&*fetch, &origin, &target, None)
                 };
-                let mut destination_proof = result.as_ref().map(|page| prove(&*fetch, &origin, page, u)).unwrap_or_default();
+                let mut destination_proof = result
+                    .as_ref()
+                    .map(|page| prove(&*fetch, &origin, page, u))
+                    .unwrap_or_default();
                 // An unaddressed send can be General or Direct with the triage role. If General
                 // did not find it, check all the owner's threads before offering Send again.
-                let result = if dest == "owner:*" && result.as_ref().is_ok_and(|page| !page.topics.iter().any(|r| u.sent(r, &destination_proof.full))) && !destination_proof.failed {
+                let result = if dest == "owner:*"
+                    && result.as_ref().is_ok_and(|page| {
+                        !page
+                            .topics
+                            .iter()
+                            .any(|r| u.sent(r, &destination_proof.full))
+                    })
+                    && !destination_proof.failed
+                {
                     let all = topics::owner_threads(&*fetch, &origin).map(|mut page| {
                         page.topics.retain(|row| row.work.is_none());
                         page
                     });
-                    destination_proof = all.as_ref().map(|page| prove(&*fetch, &origin, page, u)).unwrap_or_default();
+                    destination_proof = all
+                        .as_ref()
+                        .map(|page| prove(&*fetch, &origin, page, u))
+                        .unwrap_or_default();
                     all
-                } else { result };
-                proof.destination = Some((result, destination_proof.full, destination_proof.failed));
+                } else {
+                    result
+                };
+                proof.destination =
+                    Some((result, destination_proof.full, destination_proof.failed));
             }
         }
         if let (Ok(page), None) = (&answer, before) {
@@ -708,7 +735,9 @@ fn load(st: &mut State, before: Option<i64>) {
         }
         proof.session = since;
         if let (Ok(page), Some(kept)) = (&answer, kept) {
-            proof.caught = Some(visit::catch_up(&*fetch, &origin, &asked, page, kept, &shown));
+            proof.caught = Some(visit::catch_up(
+                &*fetch, &origin, &asked, page, kept, &shown,
+            ));
         }
         handle.update(move |st, _| landed(st, &asked, before, round, answer, proof));
     });
@@ -739,7 +768,7 @@ fn landed(
     let now = st.clock;
     let Some(c) = find(st).filter(|c| c.place.key() == asked.key()) else {
         // A page under another one takes no answer: it reads again once it is on top.
-        for (_, s) in &mut st.screens {
+        for (_, s) in st.conversation_screens_mut() {
             if let Screen::Channel(c) = s
                 && c.place.key() == asked.key()
             {
@@ -961,6 +990,10 @@ fn landed(
     }
 }
 
+pub(in crate::ui) fn refresh_host(st: &mut State) {
+    load(st, None);
+}
+
 fn reload(st: &mut State) {
     if let Some(c) = find(st) {
         c.read = Read::Loading;
@@ -1048,228 +1081,15 @@ fn pick(st: &mut State, named: Named) {
     keep(st);
 }
 
-fn list(c: &Channel, k: &Kit, device: &Device) -> El {
-    // Chat is at most 860 points wide, centred in the column (console-api.md, "The Mac's shell, from 900px").
-    let mut rows = col()
-        .w_full()
-        .max_w(CHAT)
-        .grow(1.0)
-        .pb(8.0)
-        .child(
-            // The top of the list: once it is on screen, the page of older threads is read.
-            el().key("channel-top").w_full().h(1.0).on_layout(
-                |st: &mut State, [_, y, _, _]: [f32; 4]| {
-                    if let Some(c) = find(st) {
-                        c.start = y;
-                    }
-                    let shown = find(st)
-                        .filter(|c| c.laid >= 2)
-                        .and_then(|c| c.view)
-                        .is_some_and(|[_, top, _, h]| y >= top - 1.0 && y <= top + h);
-                    // Its own move counts as a layout: the list's rect may not change again once it
-                    // has stuck to the bottom, and the top is reached by scrolling.
-                    if let Some(c) = find(st) {
-                        c.laid = c.laid.saturating_add(1);
-                    }
-                    if shown
-                        && find(st).is_some_and(|c| {
-                            c.seek_scrolled();
-                            c.seek_due.is_none()
-                        })
-                    {
-                        top_shown(st);
-                    }
-                },
-            ),
-        );
-    rows = match c.blank {
-        Some(blank) => rows.pt(blank),
-        None => rows.justify_end(),
-    };
-    if c.pull_busy {
-        rows = rows.child(
-            row().w_full().justify_center().py(8.0).child(
-                rune_kit::Spinner::new()
-                    .size(18.0)
-                    .color(k.c.text_muted)
-                    .build(k)
-                    .key("channel-pull-spinner"),
-            ),
-        );
-    }
-    match c.read {
-        Read::Loading => {
-            rows = rows.child(
-                text("Loading")
-                    .font(k.ty.ui)
-                    .color(k.c.text_muted)
-                    .px(16.0)
-                    .key("channel-loading"),
-            )
-        }
-        Read::Failed => {
-            rows = rows.child(
-                col()
-                    .px(16.0)
-                    .gap(8.0)
-                    .child(
-                        text("Could not read the threads")
-                            .font(k.ty.ui)
-                            .color(k.c.text_base)
-                            .key("channel-error"),
-                    )
-                    .child(
-                        row().child(
-                            Button::new("Try again")
-                                .on_press(reload)
-                                .build(k)
-                                .key("channel-try-again"),
-                        ),
-                    ),
-            )
-        }
-        Read::Ready if c.rows.is_empty() && c.messages.is_empty() => {
-            rows = rows.child(
-                text("No threads yet")
-                    .font(k.ty.ui)
-                    .color(k.c.text_muted)
-                    .px(16.0)
-                    .fit(k)
-                    .key("channel-empty"),
-            )
-        }
-        Read::Ready => rows = rows.child(rows::stack(c, day, k, device)),
-    }
-    let (reach, last) = (Rc::clone(&c.reach), Rc::clone(&c.last));
-    card::follow(
-        col()
-            .key("channel-list")
-            .w_full()
-            .grow(1.0)
-            .min_h(0.0)
-            .items_center()
-            .scroll(ScrollSpec::stick_bottom())
-            .always_bounce_y(true)
-            .on_scroll_offset(move |at: ScrollPos| {
-                reach.set(Some([at.offset[1], at.max[1]]));
-                last.set(reach.get());
-            })
-            .keyboard_dismiss_mode(rune::KeyboardDismissMode::OnDrag)
-            .on_layout(|st: &mut State, rect: [f32; 4]| {
-                if let Some(c) = find(st) {
-                    c.view = Some(rect);
-                    c.laid = c.laid.saturating_add(1);
-                }
-                direct::check(st);
-            })
-            .child(rows),
-        device,
-    )
-}
-
-/// The foot: why a send failed, the open panel, the files attached, and the box. A drop on it
-/// attaches to the box.
-fn foot(c: &Channel, k: &Kit, device: &Device) -> El {
-    let mut out = col()
-        .key("compose-foot")
-        .w_full()
-        .px(12.0)
-        .pt(4.0)
-        .pb(12.0)
-        .gap(6.0)
-        .on_drop_files(|st: &mut State, paths, tx| {
-            attach::dropped(st, Some(Target::NewThread), paths, tx)
-        });
-    if let Some(line) = c.said() {
-        out = out.child(
-            text(line)
-                .font(k.ty.small)
-                .color(k.c.text_base)
-                .wrap()
-                .key("compose-line"),
-        );
-    }
-    if let Some(panel) = compose::panel(&c.draft, &c.names, pick, k) {
-        out = out.child(panel);
-    }
-    let chips = attach::chips(&c.files, Target::NewThread, c.sending, k);
-    let hooks = compose::Hooks {
-        edit,
-        changed,
-        key,
-        send,
-        paste,
-    };
-    let offer = model_pick::offer_new(&c.draft.sending(&c.names), c.nav.as_ref());
-    let open = device.picking == Some(Target::NewThread);
-    let picker = model_pick::control(
-        Target::NewThread,
-        offer,
-        &c.draft.picked,
-        open,
-        c.sending,
-        device.phone,
-        k,
-    );
-    if device.phone {
-        return out.child(super::phone_box::channel(
-            c, chips, hooks, device, picker, k,
-        ));
-    }
-    let (sending, checking) = (c.sending, c.checking());
-    let field = mac_box::area(
-        compose::area(&c.draft, sending, &c.draft.placeholder(&c.files), hooks)
-            .selection_color(crate::ui::theme::selection(k)),
-        Target::NewThread,
-        1,
-        device,
-    )
-    .build(k)
-    .key("compose-text");
-    let send = super::icons::send(match (sending, checking) {
-        (true, _) => "Sending",
-        (_, true) => "Checking",
-        _ => "Send",
-    })
-    .disabled(sending || checking || c.draft.blank())
-    .on_press(|st: &mut State| send(st))
-    .build(k)
-    .key("compose-send");
-    let parts = mac_box::Parts {
-        to: Target::NewThread,
-        edit: &c.draft.edit,
-        field,
-        send,
-        sending,
-        attach: true,
-        picker,
-    };
-    out.children(chips)
-        .child(mac_box::view(parts, device, k).key("compose"))
-}
-
 pub(crate) fn view(c: &Channel, k: &Kit, back: bool, device: &Device) -> El {
-    col()
-        .key("channel")
-        .w_full()
-        .h_full()
-        .child(super::hide::head(c, back, k, device))
-        .child(card::rule(device, k))
-        .child(
-            // The pill floats over the top of the list.
-            col()
-                .w_full()
-                .grow(1.0)
-                .min_h(0.0)
-                .child(list(c, k, device))
-                .children(unread::pill(c, k)),
-        )
-        .child(
-            row()
-                .w_full()
-                .justify_center()
-                .child(foot(c, k, device).max_w(CHAT)),
-        )
+    super::conversation::Conversation::channel(c, k, device).mount(
+        col()
+            .key("channel")
+            .w_full()
+            .h_full()
+            .child(super::hide::head(c, back, k, device))
+            .child(card::rule(device, k)),
+    )
 }
 
 /// The widest chat is drawn, the list and the box under it alike.

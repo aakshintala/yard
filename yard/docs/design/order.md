@@ -91,7 +91,7 @@ A host that takes unmarked work (`only_marked = false`) serves its marked ticket
 
 ### Ordinary work on a host with work of its own
 
-On a host named by any repo's `host_checks`, or whose kind any repo's `host_for_label` names, an ordinary ticket is one neither marked for that host nor labelled for its kind. While the host has work of its own of at least the ordinary ticket's effective priority, do not place the ordinary ticket there or move it there after a lane, job or build-slot wait. An effective-urgent ticket and a red main's fix are exempt. A ticket already placed there is unchanged.
+On a host named by any repo's `host_checks`, or whose kind any repo's `host_for_label` names, an ordinary ticket is one neither marked for that host nor labelled for its kind. While the host has work of its own of at least the ordinary ticket's effective priority, do not place the ordinary ticket there or move it there after a lane, job or build-slot wait. An effective-urgent ticket and a red main's fix are exempt. A ticket already placed there moves off before its next job or check once that work waits (parks.md section 3, Moved for a host's own work).
 
 Work of its own means a ticket marked or labelled for it that is ready, waiting for a lane, job slot or build slot there, or running a job or check there; or a host check running there or waiting for a build slot there. A parked, held, blocked, CI-waiting or merge-waiting ticket does not count. A ticket kept off the host with no other host free says so in its wait detail. With no such work, ordinary tickets use its lanes and build slots as before; no build slot is kept empty by this rule. Other hosts are unchanged.
 
@@ -200,6 +200,40 @@ and `yard query "SELECT * FROM github_call_log ORDER BY at DESC LIMIT 100"`.
 The view exposes request metadata and route templates, never tokens or bodies;
 it excludes token handout rows and denies direct reads of the underlying table.
 
+A role runs `gh` as `yard gh --repo <owner/name> -- <gh args>`. It starts
+`gh` with `GH_DEBUG=1`, whatever the session set: that trace names each
+request's URL and prints no header or body. Yard drops the trace's three
+kinds of line from stderr, passes every other line on as it comes, and reports
+the path of each request to `api.github.com`, without its query, as its line is
+read, while `gh` still runs. Requests to other hosts are neither reported nor shown. An error
+message of `gh`'s own that copies a `* Request to` line could add one row; it
+exposes nothing. A row's method is `gh` and it has no status, rate figures or
+ticket. Its caller is `gh <actor> A-<activation>` (no `A-` for a session that
+is no activation), its route keeps only known path words (`{x}` for the
+rest), and its allowance comes from the path: `/graphql`, `/search/...`, none
+for `/rate_limit`, else core. `yard status` counts it as a non-304 response,
+not as unanswered. A report that fails leaves `gh`'s result alone, and that run
+reports no later request, so a `yardd` that does not answer costs one wait. A
+`gh` run another way leaves no row; a `yard gh` killed part way keeps the rows
+already reported. `yardd` stamps a row when the report arrives, which is about
+when `gh` sends the request.
+
+`yard status` gives, for each app's core reset window that is open or ended
+within the hour, the allowance no row accounts for: the fall from the highest
+to the lowest `remaining` among its rows, less the non-304 rows after the
+highest. Only yard's own rows carry `remaining`. A row with no figure (a `gh`
+row, no answer, or no rate headers) may have been charged, so one between a window's first and last rows lowers its count; where
+two counters overlap it lowers both, so the count is a floor. Windows with
+different reset times are never added or compared.
+It cannot see use before a window's first row or after its last, and one
+app's installations are not told apart, so two with the same reset second
+would mix. A role reads a session's requests with:
+
+```sql
+SELECT at, caller, method, route, status, remaining, rate_reset
+FROM github_call_log WHERE caller LIKE 'gh %' ORDER BY at DESC LIMIT 100;
+```
+
 A pass that waits on checks reads its pull request once: what keeps the `ci:<repo>` conditions
 reuses the pass's own read, where it read the pull request and its checks a
 second time. Every pass still reads before it decides a merge, so a waiting
@@ -280,7 +314,7 @@ Two things keep a broken main from costing those tickets fix rounds that are not
 - Main counts as red for this wait while GitHub reports it pending if a check of `main_checks` has already failed on it, as the dispatcher's hold does through a pending read; a ticket that waits with `main_red` goes on only when main reads green, not when it reads pending. It holds `main:<repo>` while it waits and lets go the pass it stops waiting on main, even while main stays red.
 - A local check that fails while main is red goes to a fix job, and that job's brief names main's red commit and its failing checks. A job that finds the failure is main's ends `STATUS: BLOCKED main_red: <what fails>`; the ticket then waits with `main_red`, the round is not counted, and the check runs again after main is green and merged in.
 
-A local check whose failed tests all fail on the base too, while main is red, is main's failure by the same reasoning: the ticket waits with `main_red` with no fix job and no park, and the check runs again after main is green and merged in. A job's retry (its first run never reached a model) is judged as the first run is: a retry that ends `BLOCKED main_red` waits too.
+A local check whose failed tests all fail on the base too, while main is red, is main's failure by the same reasoning: the ticket waits with `main_red` with no fix job and no park, and the check runs again after main is green and merged in. A job's retry (its first run never reached a model) is judged as the first run is: a retry that ends `BLOCKED main_red` waits too. A repair adopted while running that ends `BLOCKED main_red` records `check.main_red` and waits whatever main reads now: its brief came from the earlier pass. A repair started in this pass without being told main is red still parks as `job_failed` when main is not red.
 
 A later change (t-2675) cuts the ticket passes' own reads; its saving is not measured. A job's brief asks GitHub for main's state and the ticket's PR only when the job is about to start, once for that job, so a pass that waits for a job slot or a build slot, or adopts a running job, reads nothing for a brief. Passes that need main's state share one reading per repo and base branch for up to 60 s (contracts.md, Adapters); the merge step still reads fresh.
 
@@ -309,7 +343,7 @@ Nor does an `urgent` ticket (section 3, an inherited urgency too) whose job gave
 
 If writing the `lane.over_cap` record for a start fails, admission fails without leaving the ticket marked running or keeping its build slot, including a slot on the review worker. No pass starts; a later dispatcher pass or `yard run` can try admission again. The record is still required before a successful start.
 
-The same allowance is shared by a ticket whose active build-slot wait is at least two hours old (t-2716): its age starts at the first unserved ask in its current run of waits, across restarted jobs and repeated timeouts. If a yardd restart lost that in-memory place, the active wait's `since_ms` is used instead. A red main's fix goes first, then an urgent ticket, then the longest waiting eligible ticket. These waiters share the one-per-host over-cap limit with urgent slot waiters; all the same ceilings and guards still apply. The slot order is not changed, so the ticket goes on only when that order gives it a free slot.
+The same allowance is shared by a ticket whose active build-slot wait is at least two hours old (t-2716): its age starts at the first unserved ask in its current run of waits, across restarted jobs and repeated timeouts. If a yardd restart lost that in-memory place, the active wait's `since_ms` is used instead. A red main's fix goes first, then an urgent ticket, then the longest waiting eligible ticket. These waiters share the one-per-host over-cap limit with urgent slot waiters; all the same ceilings and guards still apply. The slot order is not changed, so the ticket goes on only when that order gives it a free slot. It therefore does not shorten a queue behind one busy host: an unmarked ticket with such a wait instead moves to a host with a shorter build-slot queue per slot when there is one, keeping the wait's age (parks.md section 3, Moved after a lane wait; t-2804).
 
 Nor will a ticket whose merge the owner has just approved (repo-policy.md section 4; **not built**): it gave its lane up to wait for the yes, and its next pass is the merge. A pass that turns out to need a model job takes a lane like any other.
 

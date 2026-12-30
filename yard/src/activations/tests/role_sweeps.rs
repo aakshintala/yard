@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::ports::job_runner::{JobKind, JobState};
-use crate::store::{Commitment, CommitmentState, NewReach};
+use crate::store::{Commitment, CommitmentState, Declare, NewReach};
 
 const MINUTE: Duration = Duration::from_secs(60);
 const QUARTER: i64 = 15 * 60_000;
@@ -141,7 +141,7 @@ fn swept_root_uses_topic_not_a_different_post_model() {
 
 #[test]
 fn reminders_events_alerts_stops_and_role_posts_of_one_boundary_share_a_run() {
-    let h = shared("wake_on = [\"post:post\"]\n", 10);
+    let mut h = shared("wake_on = [\"post:post\"]\n", 10);
     let about = ticket(&h.store, "landed", &[]).id;
     let timed = remind(&h, "water");
     let event = h
@@ -176,6 +176,15 @@ fn reminders_events_alerts_stops_and_role_posts_of_one_boundary_share_a_run() {
         assert!(brief.contains(&name), "{name}: {brief}");
     }
     assert_eq!(h.rows().len(), 1);
+    h.writing(Some(id));
+    for forbidden in [post, role_alert] {
+        let error = h
+            .store
+            .pass_post(forbidden, "not a role post")
+            .unwrap_err()
+            .to_string();
+        assert!(!error.is_empty());
+    }
 }
 
 #[test]
@@ -387,6 +396,85 @@ fn a_failed_run_returns_every_member_and_a_second_clean_one_ends_the_returns() {
 }
 
 #[test]
+fn a_sweep_can_pass_a_role_post_without_ending_the_run() {
+    for answer in [false, true] {
+        let mut h = shared("", 10);
+        h.jobs.hold(true);
+        let post = h.post("surveyor", ROLE, PostKind::Post, None);
+        let other = h.post("surveyor", ROLE, PostKind::Post, None);
+        let [id] = boundary(&h).try_into().unwrap();
+        h.writing(Some(id));
+        assert!(h.store.pass_post(999999, "not a member").is_err());
+        h.store.pass_post(post, "nothing to add").unwrap();
+        assert!(h.row(id).declared.is_none());
+        let refusal = h
+            .store
+            .declare_activation_end(id, &Declare::Settled, "looked")
+            .unwrap_err()
+            .to_string();
+        assert!(refusal.contains(&format!("P-{other}")), "{refusal}");
+        assert!(!refusal.contains(&format!("P-{post},")), "{refusal}");
+        if answer {
+            h.post(ROLE, "surveyor", PostKind::Post, Some(other));
+            h.store
+                .declare_activation_end(id, &Declare::Settled, "looked")
+                .unwrap();
+        }
+        h.writing(None);
+        end(&h, id, true);
+        let next = later(&h, 15);
+        if answer {
+            assert!(next.is_empty());
+        } else {
+            let [next] = next.try_into().unwrap();
+            let names: Vec<_> = h
+                .store
+                .current_sweep_items(batch(&h, next))
+                .unwrap()
+                .iter()
+                .map(|item| item.name())
+                .collect();
+            assert_eq!(names, [format!("P-{other}")]);
+        }
+    }
+}
+
+#[test]
+fn passing_a_shared_post_does_not_handle_another_roles_wait() {
+    let mut h = shared(
+        "max_tokens_per_day = 100000000\n\n[roles.other]\ncharter = {CHARTER}\nmodel = { model = \"model-a\", effort = \"medium\", family = \"family-a\" }\nmax_tokens_per_day = 100000000\n",
+        10,
+    );
+    h.jobs.hold(true);
+    let new = NewPost {
+        sender: "surveyor".into(),
+        addressee: Some("all".into()),
+        kind: PostKind::Post,
+        ticket: None,
+        reply_to: None,
+        body: "Please look".into(),
+    };
+    let post = h
+        .store
+        .new_post_with(&new, &[ROLE.into(), "other".into()], (None, None), None)
+        .unwrap()
+        .id;
+    let runs = boundary(&h);
+    let ours = *runs.iter().find(|id| h.row(**id).role == ROLE).unwrap();
+    let theirs = *runs.iter().find(|id| h.row(**id).role == "other").unwrap();
+    h.writing(Some(ours));
+    h.store.pass_post(post, "nothing to add").unwrap();
+    let names: Vec<_> = h
+        .store
+        .current_sweep_items(batch(&h, theirs))
+        .unwrap()
+        .iter()
+        .map(|item| item.name())
+        .collect();
+    assert_eq!(names, [format!("P-{post}")]);
+}
+
+#[test]
 fn turning_the_sweep_off_starts_the_matches_still_waiting() {
     for kind in [PostKind::Post, PostKind::Alert] {
         let mut h = shared("", 10);
@@ -536,6 +624,25 @@ fn a_marked_reminder_leaves_the_cheaper_run_alone() {
 }
 
 #[test]
+fn all_open_members_can_be_handed_up_by_name() {
+    let h = shared(&one_cheap(), 10);
+    h.jobs.hold(true);
+    let (first, second) = (remind(&h, "water"), remind(&h, "judge"));
+    let [id] = boundary(&h).try_into().unwrap();
+    let whole = h
+        .store
+        .hand_up_members(id, "Which design.", &[first.name(), second.name()])
+        .unwrap();
+    // The whole run is handed up, which the CLI reports as a normal-model run.
+    assert!(whole);
+    // The same as a hand-up without `--only`: the run carries the line.
+    assert_eq!(
+        h.store.hand_over(id).unwrap().hand_up.as_deref(),
+        Some("Which design.")
+    );
+}
+
+#[test]
 fn a_run_hands_one_member_up_and_keeps_the_others() {
     let h = shared(&one_cheap(), 10);
     h.jobs.hold(true);
@@ -543,8 +650,8 @@ fn a_run_hands_one_member_up_and_keeps_the_others() {
     let [id] = boundary(&h).try_into().unwrap();
     let up = |names: &[String]| h.store.hand_up_members(id, "Which design.", names);
     assert!(up(&["C-999".into()]).is_err());
-    assert!(up(&[kept.name(), hard.name()]).is_err());
-    up(&[hard.name()]).unwrap();
+    // A partial hand-up is not the whole run: the run keeps the others.
+    assert!(!up(&[hard.name()]).unwrap());
     // The run no longer owes it.
     done(&h, &kept);
     let left = h.store.current_sweep_items(batch(&h, id)).unwrap();
@@ -655,8 +762,7 @@ fn a_marked_reminder_still_leaves_when_only_overflow_made_the_models_agree() {
 fn a_run_hands_up_one_match_of_a_repeating_reminder() {
     let h = shared(&one_cheap(), 10);
     h.jobs.hold(true);
-    let every = h
-        .store
+    h.store
         .add_repeating_commitment(ROLE, "ticket:*:new", "read it", 30, Some(1_000_000))
         .unwrap();
     ticket(&h.store, "one", &[]);
@@ -675,8 +781,6 @@ fn a_run_hands_up_one_match_of_a_repeating_reminder() {
     };
     let [first, second] = matches(batch(&h, id)).try_into().unwrap();
     let up = |name: String| h.store.hand_up_members(id, "Which design.", &[name]);
-    // The reminder's name is both matches, which is the whole run.
-    assert!(up(every.name()).is_err());
     up(format!("P-{second}")).unwrap();
     assert_eq!(matches(batch(&h, id)), [first]);
     let mut next = h.tick();

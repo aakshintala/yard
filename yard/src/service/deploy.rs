@@ -22,10 +22,12 @@ use crate::types::Timestamp;
 use crate::update_helper::{Answer, read};
 
 mod checks;
+mod config_check;
 mod helpers;
 mod rollback;
 mod run;
 mod start;
+mod verification;
 pub(crate) use helpers::Helpers;
 pub(crate) use rollback::{Rollback, rollback};
 pub(crate) use run::Engine;

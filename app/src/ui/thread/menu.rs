@@ -8,7 +8,9 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use rune::{Cx, El, TextEdit, Tx, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, Dialog, Kit, Menu, MenuItem, Sheet, SheetDetent, SheetState, TextField};
+use rune_kit::{
+    Button, ButtonVariant, Dialog, Kit, Menu, MenuItem, Sheet, SheetDetent, SheetState, TextField,
+};
 use serde_json::{Value, json};
 
 use crate::client::picture::WriteError;
@@ -152,7 +154,12 @@ pub(in crate::ui) fn trigger(
         .on_press(move |st: &mut State| open(st, id, title.clone(), None))
         .build(k)
         .key("thread-more");
-    Some(Menu::new("thread-menu").trigger(button).open(false).build_trigger(k))
+    Some(
+        Menu::new("thread-menu")
+            .trigger(button)
+            .open(false)
+            .build_trigger(k),
+    )
 }
 
 /// Opens the menu for thread `id` at `point`: a long press or a right click on its row in a list.
@@ -170,13 +177,15 @@ pub(in crate::ui) fn open_row_at(
 /// The thread `id`'s read, when it is open and read.
 fn ready(st: &State, id: u64) -> Option<&client::Thread> {
     let open = st.nav.entries();
-    st.screens.iter().filter(|(i, _)| open.contains(i)).find_map(|(_, s)| match s {
-        Screen::Thread(t) if t.id == id => match &t.read {
-            super::Read::Ready(th) => Some(&**th),
+    st.conversation_screens()
+        .filter(|(i, _)| open.contains(i))
+        .find_map(|(_, s)| match s {
+            Screen::Thread(t) if t.id == id => match &t.read {
+                super::Read::Ready(th) => Some(&**th),
+                _ => None,
+            },
             _ => None,
-        },
-        _ => None,
-    })
+        })
 }
 
 /// What the menu knows of thread `id`: its open read when one is ready, else the menu's own read.
@@ -211,13 +220,16 @@ fn unread(st: &State, id: u64) -> Option<u64> {
         return Some(post);
     }
     let open = st.nav.entries();
-    let screen = st.screens.iter().filter(|(i, _)| open.contains(i)).find_map(|(_, s)| match s {
-        Screen::Thread(t) if t.id == id => match &t.read {
-            super::Read::Ready(th) => Some((t.opening_mark, th)),
+    let screen = st
+        .conversation_screens()
+        .filter(|(i, _)| open.contains(i))
+        .find_map(|(_, s)| match s {
+            Screen::Thread(t) if t.id == id => match &t.read {
+                super::Read::Ready(th) => Some((t.opening_mark, th)),
+                _ => None,
+            },
             _ => None,
-        },
-        _ => None,
-    });
+        });
     match screen {
         Some((opening, th)) if th.marked && th.mark > opening => th.posts.last().map(|p| p.id),
         Some(_) => None,
@@ -229,7 +241,7 @@ fn unread(st: &State, id: u64) -> Option<u64> {
 /// here on, and closes once the console takes the mark (`After::Unread`).
 pub(in crate::ui) fn mark_unread(st: &mut State, id: u64) {
     st.acts.thread.close();
-    if let Screen::Thread(t) = st.top_mut()
+    if let Screen::Thread(t) = st.conversation_top_mut()
         && t.id == id
     {
         t.left = true;
@@ -240,7 +252,14 @@ pub(in crate::ui) fn mark_unread(st: &mut State, id: u64) {
 /// Mark read: the thread's newest post is seen, with no `mark`, which clears the owner's.
 fn mark_read(st: &mut State, id: u64, post: u64) {
     st.acts.thread.close();
-    send(st, id, "seen", json!({ "post": post }), "Marked read", After::Read);
+    send(
+        st,
+        id,
+        "seen",
+        json!({ "post": post }),
+        "Marked read",
+        After::Read,
+    );
 }
 
 /// Mark read from a channel's row or a Direct message, which may not know the thread's newest
@@ -263,7 +282,7 @@ pub(in crate::ui) fn mark_read_listed(st: &mut State, id: u64, post: Option<u64>
 /// A Mark unread that was not taken: the screen reads as before.
 fn stayed(st: &mut State, id: u64) {
     crate::ui::places::unread_stayed(st, id);
-    for (_, s) in &mut st.screens {
+    for (_, s) in st.conversation_screens_mut() {
         if let Screen::Thread(t) = s
             && t.id == id
         {
@@ -300,9 +319,23 @@ fn start_move(st: &mut State, id: u64) {
 fn set_follow(st: &mut State, id: u64, on: bool) {
     st.acts.thread.close();
     if on {
-        send(st, id, "subscribe", json!({}), "Subscribed", After::Follow(true));
+        send(
+            st,
+            id,
+            "subscribe",
+            json!({}),
+            "Subscribed",
+            After::Follow(true),
+        );
     } else {
-        send(st, id, "unsubscribe", json!({}), "Unsubscribed", After::Follow(false));
+        send(
+            st,
+            id,
+            "unsubscribe",
+            json!({}),
+            "Unsubscribed",
+            After::Follow(false),
+        );
     }
 }
 
@@ -316,17 +349,23 @@ fn follow_item(known: Option<Follow>, id: u64) -> MenuItem {
         Some(_) => MenuItem::new("Subscribe")
             .key("thread-subscribe")
             .on_select(move |st: &mut State| set_follow(st, id, true)),
-        None => MenuItem::new("Unsubscribe").key("thread-unsubscribe").aria_disabled(true),
+        None => MenuItem::new("Unsubscribe")
+            .key("thread-unsubscribe")
+            .aria_disabled(true),
     }
 }
 
 /// The iPhone sheet's row for the owner's follow, as [`follow_item`]; disabled rows take no press.
 fn follow_row(known: Option<Follow>, id: u64, k: &Kit) -> El {
     match known {
-        Some(f) if f.subscribed => sheet_row("thread-unsubscribe", "Unsubscribe", k, move |st, _| {
-            set_follow(st, id, false)
+        Some(f) if f.subscribed => {
+            sheet_row("thread-unsubscribe", "Unsubscribe", k, move |st, _| {
+                set_follow(st, id, false)
+            })
+        }
+        Some(_) => sheet_row("thread-subscribe", "Subscribe", k, move |st, _| {
+            set_follow(st, id, true)
         }),
-        Some(_) => sheet_row("thread-subscribe", "Subscribe", k, move |st, _| set_follow(st, id, true)),
         None => row()
             .key("thread-unsubscribe")
             .w_full()
@@ -440,13 +479,18 @@ fn actions_sheet(
     layer: &mut Vec<El>,
 ) {
     let mut rows = col().w_full();
-    let lines = if from_bar { super::subscribers::lines(st, id, k) } else { Vec::new() };
+    let lines = if from_bar {
+        super::subscribers::lines(st, id, k)
+    } else {
+        Vec::new()
+    };
     let ruled = !lines.is_empty() && has_actions(st, id);
     rows = rows.children(lines);
     if ruled {
         rows = rows.child(el().w_full().h(1.0).fill(k.c.border_muted).a11y_hidden());
     }
-    if let Some(label) = super::rail::details_label(st, id).filter(|_| st.acts.thread.row.is_none()) {
+    if let Some(label) = super::rail::details_label(st, id).filter(|_| st.acts.thread.row.is_none())
+    {
         rows = rows.child(sheet_row("thread-details", &label, k, move |st, _| {
             super::rail::open_details(st, id)
         }));
@@ -462,7 +506,9 @@ fn actions_sheet(
             Some(post) => sheet_row("thread-read", "Mark read", k, move |st, _| {
                 mark_read(st, id, post)
             }),
-            None => sheet_row("thread-unread", "Mark unread", k, move |st, _| mark_unread(st, id)),
+            None => sheet_row("thread-unread", "Mark unread", k, move |st, _| {
+                mark_unread(st, id)
+            }),
         });
     }
     let whole = movable && !inside(st, id);
@@ -472,7 +518,9 @@ fn actions_sheet(
         }));
     }
     if movable {
-        rows = rows.child(sheet_row("thread-move", "Move", k, move |st, _| start_move(st, id)));
+        rows = rows.child(sheet_row("thread-move", "Move", k, move |st, _| {
+            start_move(st, id)
+        }));
     }
     if whole {
         rows = rows.child(follow_row(known(st, id), id, k));
@@ -528,7 +576,7 @@ fn rename(st: &State, id: u64, k: &Kit, layer: &mut Vec<El>) {
 
 /// Every open screen of thread `id` shows `title`.
 fn retitle(st: &mut State, id: u64, title: &str) {
-    for (_, s) in &mut st.screens {
+    for (_, s) in st.conversation_screens_mut() {
         if let Screen::Thread(t) = s
             && t.id == id
         {
@@ -562,7 +610,13 @@ fn move_to(st: &State, id: u64, k: &Kit, layer: &mut Vec<El>) {
         .open(true)
         .width(320.0)
         .fit()
-        .child(col().child(list).scroll(rune::ScrollSpec::default()).w_full().max_h(360.0))
+        .child(
+            col()
+                .child(list)
+                .scroll(rune::ScrollSpec::default())
+                .w_full()
+                .max_h(360.0),
+        )
         .on_close(|st: &mut State| st.acts.thread.moving = None)
         .build(k, layer);
 }
@@ -587,7 +641,7 @@ enum After {
 fn set_followed(st: &mut State, id: u64, on: bool) {
     let was = known(st, id);
     let (direct, marked) = (was.is_some_and(|f| f.direct), was.and_then(|f| f.marked));
-    for (_, s) in &mut st.screens {
+    for (_, s) in st.conversation_screens_mut() {
         if let Screen::Thread(t) = s
             && t.id == id
             && let super::Read::Ready(th) = &mut t.read
@@ -600,7 +654,14 @@ fn set_followed(st: &mut State, id: u64, on: bool) {
     }
     // A read still in flight was asked before this write and would say the old follow.
     st.acts.thread.asked.remove(&id);
-    st.acts.thread.follow.insert(id, Follow { subscribed: on, direct, marked });
+    st.acts.thread.follow.insert(
+        id,
+        Follow {
+            subscribed: on,
+            direct,
+            marked,
+        },
+    );
     let n = written(st, id) + 1;
     st.acts.thread.written.insert(id, (n, on));
 }
@@ -624,7 +685,14 @@ pub(in crate::ui) fn as_written(st: &State, id: u64, th: &mut client::Thread) {
 }
 
 /// Sends `POST /api/topics/{id}/{what}` with `body`; `done` is the line shown once it lands.
-fn send(st: &mut State, id: u64, what: &'static str, body: Value, done: &'static str, after: After) {
+fn send(
+    st: &mut State,
+    id: u64,
+    what: &'static str,
+    body: Value,
+    done: &'static str,
+    after: After,
+) {
     let Some(origin) = st.kept() else { return };
     let version = st.last.recent_unread_version(&origin, id);
     let from = origin.clone();
@@ -652,7 +720,7 @@ fn send(st: &mut State, id: u64, what: &'static str, body: Value, done: &'static
                         if let Some(post) = body.get("post").and_then(Value::as_u64) {
                             crate::ui::recent::written(st, &origin, id, Some((post, true)));
                         }
-                        for (_, s) in &mut st.screens {
+                        for (_, s) in st.conversation_screens_mut() {
                             if let Screen::Thread(t) = s
                                 && t.id == id
                                 && let super::Read::Ready(th) = &mut t.read
@@ -728,7 +796,11 @@ mod tests {
     fn wrote(rt: &mut Runtime<State>, fake: &Fake, what: &str) -> Value {
         let tail = format!("/api/topics/90/{what}");
         for _ in 0..600 {
-            if let Some((_, _, body)) = fake.written().into_iter().find(|(_, u, _)| u.ends_with(&tail)) {
+            if let Some((_, _, body)) = fake
+                .written()
+                .into_iter()
+                .find(|(_, u, _)| u.ends_with(&tail))
+            {
                 return serde_json::from_slice(&body).unwrap();
             }
             rt.frame(1.0 / 60.0);
@@ -786,7 +858,10 @@ mod tests {
         rt.update(|st, _| st.acts.thread.title.text = "Touch ID prompt".into());
         rt.frame(1.0 / 60.0);
         crate::ui_tests::tap(&mut rt, "thread-rename-save");
-        assert_eq!(wrote(&mut rt, &fake, "title"), json!({"title": "Touch ID prompt"}));
+        assert_eq!(
+            wrote(&mut rt, &fake, "title"),
+            json!({"title": "Touch ID prompt"})
+        );
     }
 
     #[test]
@@ -798,7 +873,11 @@ mod tests {
         rt.frame(1.0 / 60.0);
         crate::ui_tests::tap(&mut rt, "thread-rename-save");
         rt.frame(1.0 / 60.0);
-        let titles: Vec<_> = fake.written().into_iter().filter(|(_, url, _)| url.ends_with("/title")).collect();
+        let titles: Vec<_> = fake
+            .written()
+            .into_iter()
+            .filter(|(_, url, _)| url.ends_with("/title"))
+            .collect();
         assert!(titles.is_empty(), "{titles:?}");
     }
 
@@ -822,13 +901,15 @@ mod tests {
     /// Thread 90 as a message's thread in a Direct conversation, the conversation's topic 80.
     fn in_a_conversation(fake: &Fake) {
         let mut body: Value =
-            serde_json::from_str(crate::fixtures::thread::serve("/api/topics/90").unwrap()).unwrap();
+            serde_json::from_str(crate::fixtures::thread::serve("/api/topics/90").unwrap())
+                .unwrap();
         body["direct_in"] = json!(80);
         fake.serve("/api/topics/90", body.to_string());
     }
 
     #[test]
-    fn a_message_thread_in_a_direct_conversation_offers_move_and_not_the_conversations_own_actions() {
+    fn a_message_thread_in_a_direct_conversation_offers_move_and_not_the_conversations_own_actions()
+    {
         for device in [WIDE, PHONE] {
             let fake = Arc::new(Fake::console());
             in_a_conversation(&fake);
@@ -848,8 +929,7 @@ mod tests {
 
     fn title(rt: &mut Runtime<State>) -> String {
         read(rt, |st| {
-            st.screens
-                .iter()
+            st.conversation_screens()
                 .find_map(|(_, s)| match s {
                     Screen::Thread(t) => Some(t.title.clone()),
                     _ => None,
@@ -901,7 +981,10 @@ mod tests {
         crate::ui_tests::tap(&mut rt, "thread-more");
         rt.frame(1.0 / 60.0);
         rt.frame(1.0 / 60.0);
-        let keys: Vec<String> = crate::ui_tests::on_screen(&rt).into_iter().filter_map(|e| e.key).collect();
+        let keys: Vec<String> = crate::ui_tests::on_screen(&rt)
+            .into_iter()
+            .filter_map(|e| e.key)
+            .collect();
         assert!(keys.iter().any(|k| k.contains("sheet")), "{keys:?}");
         for k in ["thread-rename", "thread-move", "thread-unsubscribe"] {
             assert!(has(&rt, k), "no {k}");
@@ -918,13 +1001,17 @@ mod tests {
         crate::ui_tests::tap(&mut rt, "thread-more");
         rt.frame(1.0 / 60.0);
         let shown = texts(&rt);
-        assert!(shown.iter().any(|t| t == "Subscribe"), "no Subscribe: {shown:?}");
+        assert!(
+            shown.iter().any(|t| t == "Subscribe"),
+            "no Subscribe: {shown:?}"
+        );
     }
 
     /// Thread 90 with the owner not among its subscribers, as a thread the owner unsubscribed from.
     fn unfollowed(fake: &Fake) {
         let mut body: Value =
-            serde_json::from_str(crate::fixtures::thread::serve("/api/topics/90").unwrap()).unwrap();
+            serde_json::from_str(crate::fixtures::thread::serve("/api/topics/90").unwrap())
+                .unwrap();
         body["subscribers"] = json!(["flywheel"]);
         body["direct_role"] = Value::Null;
         body.as_object_mut().unwrap().remove("members");
@@ -957,7 +1044,10 @@ mod tests {
         let fake = ordinary();
         let mut rt = opened(&fake, WIDE, 90);
         let shown = menu_texts(&mut rt);
-        assert!(shown.iter().any(|t| t == "Unsubscribe") && !shown.iter().any(|t| t == "Subscribe"), "{shown:?}");
+        assert!(
+            shown.iter().any(|t| t == "Unsubscribe") && !shown.iter().any(|t| t == "Subscribe"),
+            "{shown:?}"
+        );
         crate::ui_tests::tap(&mut rt, "thread-unsubscribe");
         assert_eq!(wrote(&mut rt, &fake, "unsubscribe"), json!({}));
         let shown = menu_showing(&mut rt, "Subscribe");
@@ -977,7 +1067,11 @@ mod tests {
         crate::ui_tests::tap(&mut rt, "thread-subscribe");
         assert_eq!(wrote(&mut rt, &fake, "subscribe"), json!({}));
         until(&mut rt, |st| toast_is(st, "Subscribed"));
-        assert!(menu_showing(&mut rt, "Unsubscribe").iter().any(|t| t == "Unsubscribe"));
+        assert!(
+            menu_showing(&mut rt, "Unsubscribe")
+                .iter()
+                .any(|t| t == "Unsubscribe")
+        );
     }
 
     /// Whether the toast shows `line`.
@@ -996,7 +1090,10 @@ mod tests {
         wrote(&mut rt, &fake, "subscribe");
         until(&mut rt, |st| toast_is(st, "Not sent: no"));
         let shown = menu_texts(&mut rt);
-        assert!(shown.iter().any(|t| t == "Subscribe") && !shown.iter().any(|t| t == "Unsubscribe"), "{shown:?}");
+        assert!(
+            shown.iter().any(|t| t == "Subscribe") && !shown.iter().any(|t| t == "Unsubscribe"),
+            "{shown:?}"
+        );
     }
 
     /// Home at `size` with no thread open: a menu opened from one of its rows reads the thread itself.
@@ -1008,7 +1105,10 @@ mod tests {
     }
 
     fn open_from_a_row(rt: &mut Runtime<State>) {
-        let row = super::RowThread { inside: false, unread: None };
+        let row = super::RowThread {
+            inside: false,
+            unread: None,
+        };
         rt.update(move |st, _| super::open_row_at(st, 90, "Opened".into(), [200.0, 200.0], row));
     }
 
@@ -1023,8 +1123,14 @@ mod tests {
             for _ in 0..30 {
                 rt.frame(1.0 / 60.0);
             }
-            assert!(has(&rt, "thread-rename"), "the row's menu is open at {size:?}");
-            assert!(!has(&rt, "thread-find"), "no Find in thread on a list row at {size:?}");
+            assert!(
+                has(&rt, "thread-rename"),
+                "the row's menu is open at {size:?}"
+            );
+            assert!(
+                !has(&rt, "thread-find"),
+                "no Find in thread on a list row at {size:?}"
+            );
         }
     }
 
@@ -1033,7 +1139,8 @@ mod tests {
     #[test]
     fn a_threads_subscribers_are_in_the_phones_sheet_and_the_macs_bar() {
         let fake = ordinary();
-        let inside = |e: [f32; 4], o: [f32; 4]| e[1] >= o[1] && e[1] + e[3] <= o[1] + o[3] && e[0] >= o[0];
+        let inside =
+            |e: [f32; 4], o: [f32; 4]| e[1] >= o[1] && e[1] + e[3] <= o[1] + o[3] && e[0] >= o[0];
         let within = |rt: &Runtime<State>, o: [f32; 4]| -> Vec<String> {
             crate::ui_tests::on_screen(rt)
                 .into_iter()
@@ -1085,16 +1192,26 @@ mod tests {
             let mut rt = home_only(&fake, WIDE);
             open_from_a_row(&mut rt);
             until(&mut rt, |_| fake.blocked() == 1);
-            let row = element(&rt, "thread-unsubscribe").expect("the disabled row is shown while the read is pending");
+            let row = element(&rt, "thread-unsubscribe")
+                .expect("the disabled row is shown while the read is pending");
             assert!(row.disabled, "enabled while the read is pending: {row:?}");
-            assert!(!has(&rt, "thread-subscribe"), "Subscribe while the read is pending");
+            assert!(
+                !has(&rt, "thread-subscribe"),
+                "Subscribe while the read is pending"
+            );
             fake.release_reads();
             until(&mut rt, |st| st.acts.thread.follow.contains_key(&90));
             rt.frame(1.0 / 60.0);
             let shown = texts(&rt);
             assert!(shown.iter().any(|t| t == want), "{want}: {shown:?}");
-            assert!(shown.iter().any(|t| t == "Rename") && shown.iter().any(|t| t == "Move"), "{shown:?}");
-            assert!(!element(&rt, "thread-unsubscribe").is_some_and(|e| e.disabled), "read and enabled");
+            assert!(
+                shown.iter().any(|t| t == "Rename") && shown.iter().any(|t| t == "Move"),
+                "{shown:?}"
+            );
+            assert!(
+                !element(&rt, "thread-unsubscribe").is_some_and(|e| e.disabled),
+                "read and enabled"
+            );
         }
     }
 
@@ -1102,20 +1219,30 @@ mod tests {
     fn a_menu_opened_from_a_row_on_a_thread_inside_a_conversation_offers_neither_follow_row() {
         let fake = ordinary();
         let mut body: Value =
-            serde_json::from_str(crate::fixtures::thread::serve("/api/topics/90").unwrap()).unwrap();
+            serde_json::from_str(crate::fixtures::thread::serve("/api/topics/90").unwrap())
+                .unwrap();
         body["direct_in"] = json!(80);
         fake.serve("/api/topics/90", body.to_string());
         fake.hold_reads("/api/topics/90");
         let mut rt = home_only(&fake, WIDE);
         open_from_a_row(&mut rt);
         until(&mut rt, |_| fake.blocked() == 1);
-        assert!(has(&rt, "thread-unsubscribe"), "the disabled row is shown while the read is pending");
+        assert!(
+            has(&rt, "thread-unsubscribe"),
+            "the disabled row is shown while the read is pending"
+        );
         fake.release_reads();
         until(&mut rt, |st| st.acts.thread.follow.contains_key(&90));
         rt.frame(1.0 / 60.0);
         let shown = texts(&rt);
-        assert!(!shown.iter().any(|t| t == "Subscribe" || t == "Unsubscribe"), "{shown:?}");
-        assert!(!has(&rt, "thread-subscribe") && !has(&rt, "thread-unsubscribe"), "a row remains");
+        assert!(
+            !shown.iter().any(|t| t == "Subscribe" || t == "Unsubscribe"),
+            "{shown:?}"
+        );
+        assert!(
+            !has(&rt, "thread-subscribe") && !has(&rt, "thread-unsubscribe"),
+            "a row remains"
+        );
     }
 
     #[test]
@@ -1129,7 +1256,10 @@ mod tests {
             for key in ["thread-rename", "thread-move", "thread-unsubscribe"] {
                 assert!(has(&rt, key), "no {key} at {size:?}");
             }
-            assert!(!has(&rt, "thread-subscribe"), "Subscribe after a failed read at {size:?}");
+            assert!(
+                !has(&rt, "thread-subscribe"),
+                "Subscribe after a failed read at {size:?}"
+            );
             let row = element(&rt, "thread-unsubscribe").expect("the row is shown");
             assert!(row.disabled, "the row is not disabled at {size:?}: {row:?}");
         }
@@ -1149,8 +1279,14 @@ mod tests {
         fake.release_reads();
         until(&mut rt, move |st| st.ran > landed);
         let shown = texts(&rt);
-        assert!(shown.iter().any(|t| t == "Unsubscribe") && !shown.iter().any(|t| t == "Subscribe"), "{shown:?}");
-        assert!(!element(&rt, "thread-unsubscribe").is_some_and(|e| e.disabled), "disabled after the write");
+        assert!(
+            shown.iter().any(|t| t == "Unsubscribe") && !shown.iter().any(|t| t == "Subscribe"),
+            "{shown:?}"
+        );
+        assert!(
+            !element(&rt, "thread-unsubscribe").is_some_and(|e| e.disabled),
+            "disabled after the write"
+        );
     }
 
     #[test]
@@ -1167,7 +1303,10 @@ mod tests {
         fake.release_reads();
         until(&mut rt, move |st| st.ran > landed);
         let shown = menu_texts(&mut rt);
-        assert!(shown.iter().any(|t| t == "Unsubscribe") && !shown.iter().any(|t| t == "Subscribe"), "{shown:?}");
+        assert!(
+            shown.iter().any(|t| t == "Unsubscribe") && !shown.iter().any(|t| t == "Subscribe"),
+            "{shown:?}"
+        );
     }
 
     #[test]
@@ -1180,7 +1319,10 @@ mod tests {
             rt.frame(1.0 / 60.0);
             rt.frame(1.0 / 60.0);
             let shown = texts(&rt);
-            assert!(shown.iter().any(|t| t == "Subscribe") && !shown.iter().any(|t| t == "Unsubscribe"), "{shown:?}");
+            assert!(
+                shown.iter().any(|t| t == "Subscribe") && !shown.iter().any(|t| t == "Unsubscribe"),
+                "{shown:?}"
+            );
             compare(&mut rt, name);
         }
     }
@@ -1198,7 +1340,9 @@ mod tests {
                 let mut rt = runtime(&fake, kept(KEPT), device);
                 rt.update(|st, _| crate::ui::thread::open(st, KEPT.into(), 90, "A thread".into()));
                 until(&mut rt, |st| {
-                    let Screen::Thread(t) = st.top() else { return false };
+                    let Screen::Thread(t) = st.top() else {
+                        return false;
+                    };
                     match failed {
                         true => matches!(t.read, crate::ui::thread::Read::Failed),
                         false => matches!(t.read, crate::ui::thread::Read::Loading),
@@ -1206,7 +1350,10 @@ mod tests {
                 });
                 rt.frame(1.0 / 60.0);
                 assert!(has(&rt, "thread-bar"), "the bar is drawn");
-                assert!(!has(&rt, "thread-more"), "{device:?}, read failed: {failed}");
+                assert!(
+                    !has(&rt, "thread-more"),
+                    "{device:?}, read failed: {failed}"
+                );
                 fake.release_reads();
             }
         }
@@ -1225,13 +1372,16 @@ mod tests {
             (narrow, false, true, true),
         ] {
             let fake = Arc::new(Fake::console());
-            let mut body: Value = serde_json::from_str(
-                crate::fixtures::thread::serve("/api/topics/90").unwrap(),
-            )
-            .unwrap();
+            let mut body: Value =
+                serde_json::from_str(crate::fixtures::thread::serve("/api/topics/90").unwrap())
+                    .unwrap();
             body["direct_role"] = json!("coordinator");
             body["refs"] = json!([]);
-            body["subscribers"] = if subscribed { json!(["owner", "coordinator"]) } else { json!([]) };
+            body["subscribers"] = if subscribed {
+                json!(["owner", "coordinator"])
+            } else {
+                json!([])
+            };
             for post in body["posts"].as_array_mut().unwrap() {
                 post.as_object_mut().unwrap().remove("question");
             }
@@ -1249,9 +1399,7 @@ mod tests {
                 rt.frame(1.0 / 60.0);
                 assert_eq!(has(&rt, "thread-details"), details, "{case}");
                 assert_eq!(has(&rt, "thread-subscriber-1"), subscribed, "{case}");
-                for key in
-                    ["thread-rename", "thread-move", "thread-unsubscribe"]
-                {
+                for key in ["thread-rename", "thread-move", "thread-unsubscribe"] {
                     assert!(!has(&rt, key), "{key}");
                 }
             }

@@ -172,16 +172,27 @@ impl Rail {
                 Some(a) => decisions.push(Line {
                     mark: Mark::Thread,
                     title: first_line(&p.text),
-                    chosen: Some(a.opt.map_or_else(|| first_line(&a.post.text), |o| o.label.clone())),
+                    chosen: Some(
+                        a.opt
+                            .map_or_else(|| first_line(&a.post.text), |o| o.label.clone()),
+                    ),
                     shown: None,
                     go: Go::Post(p.id),
                 }),
             }
         }
         let refs = &thread.refs;
-        waiting.extend(refs.iter().filter(|r| r.waits_on_owner).map(|r| ticket(r, Mark::Waiting)));
+        waiting.extend(
+            refs.iter()
+                .filter(|r| r.waits_on_owner)
+                .map(|r| ticket(r, Mark::Waiting)),
+        );
         let made: Vec<&Ref> = refs.iter().filter(|r| r.made_here).collect();
-        let mut made_lines: Vec<Line> = made.iter().filter(|r| !r.done()).map(|r| of_ref(r)).collect();
+        let mut made_lines: Vec<Line> = made
+            .iter()
+            .filter(|r| !r.done())
+            .map(|r| of_ref(r))
+            .collect();
         let finished: Vec<&&Ref> = made.iter().filter(|r| r.done()).collect();
         if finished.len() >= 3 && !done {
             made_lines.push(Line {
@@ -207,7 +218,10 @@ impl Rail {
             ("Continues, Continued in", continues),
         ];
         Rail {
-            sections: sections.into_iter().filter(|(_, l)| !l.is_empty()).collect(),
+            sections: sections
+                .into_iter()
+                .filter(|(_, l)| !l.is_empty())
+                .collect(),
             waiting: count,
         }
     }
@@ -261,8 +275,17 @@ pub(super) fn control(t: &Thread, thread: &client::Thread, wide: bool, k: &Kit) 
         .build(k)
         .key("thread-rail")
         .label(name(rail.waiting));
-    let trigger = row().center_y().gap(2.0).child(button).children(count(rail.waiting, k));
-    Some(Popover::new("thread-rail-panel").trigger(trigger).open(open).build_trigger(k))
+    let trigger = row()
+        .center_y()
+        .gap(2.0)
+        .child(button)
+        .children(count(rail.waiting, k));
+    Some(
+        Popover::new("thread-rail-panel")
+            .trigger(trigger)
+            .open(open)
+            .build_trigger(k),
+    )
 }
 
 /// Whether `thread`'s rail holds anything for "Thread details" to show.
@@ -277,13 +300,16 @@ pub(super) fn details_label(st: &State, id: u64) -> Option<String> {
         return None;
     }
     let open = st.nav.entries();
-    let thread = st.screens.iter().filter(|(i, _)| open.contains(i)).find_map(|(_, s)| match s {
-        Screen::Thread(t) if t.id == id => match &t.read {
-            Read::Ready(th) => Some(&**th),
+    let thread = st
+        .conversation_screens()
+        .filter(|(i, _)| open.contains(i))
+        .find_map(|(_, s)| match s {
+            Screen::Thread(t) if t.id == id => match &t.read {
+                Read::Ready(th) => Some(&**th),
+                _ => None,
+            },
             _ => None,
-        },
-        _ => None,
-    })?;
+        })?;
     let rail = Rail::of(thread, false);
     (!rail.is_empty()).then(|| name(rail.waiting))
 }
@@ -309,7 +335,7 @@ pub(super) fn details_item(st: &State, id: u64) -> Option<MenuItem> {
 
 /// Marks the thread screen `id` as showing its panel, so its glyph reads as expanded.
 fn set_open(st: &mut State, id: u64, open: bool) {
-    for (_, s) in &mut st.screens {
+    for (_, s) in st.conversation_screens_mut() {
         if let Screen::Thread(t) = s
             && t.id == id
         {
@@ -376,7 +402,11 @@ fn press(st: &mut State, id: u64, go: &Go, tx: &mut Tx) {
 /// A row: the glyph, the title that wraps, and the reference at the right.
 fn line(id: u64, at: usize, l: &Line, k: &Kit) -> El {
     let glyph = match l.mark {
-        Mark::Waiting => el().w(GLYPH).h(GLYPH).radius(GLYPH / 2.0).fill(k.c.warning.fg),
+        Mark::Waiting => el()
+            .w(GLYPH)
+            .h(GLYPH)
+            .radius(GLYPH / 2.0)
+            .fill(k.c.warning.fg),
         Mark::Open => el()
             .w(GLYPH)
             .h(GLYPH)
@@ -388,12 +418,19 @@ fn line(id: u64, at: usize, l: &Line, k: &Kit) -> El {
         Mark::Link => icon(&icons::LINK, GLYPH + 3.0).color(k.c.text_muted),
         Mark::Ticket => icon(&icons::TICKETS, GLYPH + 3.0).color(k.c.text_muted),
     };
-    let mut words = col()
-        .grow(1.0)
-        .min_w(0.0)
-        .child(text(l.title.clone()).font(k.ty.ui).color(k.c.text_base).wrap());
+    let mut words = col().grow(1.0).min_w(0.0).child(
+        text(l.title.clone())
+            .font(k.ty.ui)
+            .color(k.c.text_base)
+            .wrap(),
+    );
     if let Some(c) = &l.chosen {
-        words = words.child(text(c.clone()).font(k.ty.ui_medium).color(k.c.text_strong).wrap());
+        words = words.child(
+            text(c.clone())
+                .font(k.ty.ui_medium)
+                .color(k.c.text_strong)
+                .wrap(),
+        );
     }
     let mut out = row()
         .key(format!("rail-row-{at}"))
@@ -442,13 +479,15 @@ fn body(id: u64, rail: &Rail, k: &Kit) -> El {
 fn shown(st: &State) -> Option<(&Thread, &client::Thread)> {
     let id = st.rail.panel?;
     let open = st.nav.entries();
-    st.screens.iter().filter(|(i, _)| open.contains(i)).find_map(|(_, s)| match s {
-        Screen::Thread(t) if t.id == id => match &t.read {
-            Read::Ready(th) => Some((t, &**th)),
+    st.conversation_screens()
+        .filter(|(i, _)| open.contains(i))
+        .find_map(|(_, s)| match s {
+            Screen::Thread(t) if t.id == id => match &t.read {
+                Read::Ready(th) => Some((t, &**th)),
+                _ => None,
+            },
             _ => None,
-        },
-        _ => None,
-    })
+        })
 }
 
 /// The panel under the bar from 900 points, or the ⋯ sheet under it.
@@ -480,7 +519,11 @@ pub(crate) fn layer(st: &State, k: &Kit, cx: &Cx<State>, layer: &mut Vec<El>) {
     }
     let id = t.id;
     let mut sheet = Sheet::new("thread-sheet", &st.rail.sheet)
-        .label(if st.rail.details { "Thread details" } else { "Thread actions" })
+        .label(if st.rail.details {
+            "Thread details"
+        } else {
+            "Thread actions"
+        })
         .bind(|st: &mut State| &mut st.rail.sheet)
         .on_close(close);
     sheet = if st.rail.details {
@@ -505,7 +548,12 @@ pub(crate) fn layer(st: &State, k: &Kit, cx: &Cx<State>, layer: &mut Vec<El>) {
                 st.rail.details = true;
                 drop(st.rail.sheet.set_detent(SheetDetent::Large));
             })
-            .child(text("Thread details").font(k.ty.ui).color(k.c.text_base).grow(1.0));
+            .child(
+                text("Thread details")
+                    .font(k.ty.ui)
+                    .color(k.c.text_base)
+                    .grow(1.0),
+            );
         if let Some(c) = count(rail.waiting, k) {
             first = first.child(c);
         }
@@ -539,7 +587,8 @@ mod tests {
 
     fn thread_500(filler: u64) -> serde_json::Value {
         let mut thread: serde_json::Value =
-            serde_json::from_str(crate::fixtures::thread::serve("/api/topics/30").unwrap()).unwrap();
+            serde_json::from_str(crate::fixtures::thread::serve("/api/topics/30").unwrap())
+                .unwrap();
         thread["id"] = 500.into();
         thread["owes"] = serde_json::json!(["owner"]);
         let posts = thread["posts"].as_array_mut().unwrap();
@@ -549,7 +598,11 @@ mod tests {
         ask["answered"] = serde_json::Value::Null;
         ask["text"] = "Keep the Mac's queue as a spare?\nIt costs one lane.".into();
         posts.push(ask);
-        let mut long = posts.iter().find(|p| p["question"].is_null()).unwrap().clone();
+        let mut long = posts
+            .iter()
+            .find(|p| p["question"].is_null())
+            .unwrap()
+            .clone();
         long["text"] = "Filler. ".repeat(60).into();
         for i in 0..filler {
             long["id"] = (1000 + i).into();
@@ -584,7 +637,10 @@ mod tests {
         let mut out = Vec::new();
         for at in 0.. {
             let key = format!("rail-row-{at}");
-            let Some(l) = crate::ui_tests::on_screen(rt).into_iter().find(|e| e.key.as_deref() == Some(&key)) else {
+            let Some(l) = crate::ui_tests::on_screen(rt)
+                .into_iter()
+                .find(|e| e.key.as_deref() == Some(&key))
+            else {
                 break;
             };
             out.push(l.label.unwrap_or_default());
@@ -606,9 +662,18 @@ mod tests {
         for head in HEADS {
             assert!(shown.contains(&head.to_owned()), "{head}: {shown:?}");
         }
-        assert!(!shown.contains(&"Summary".to_owned()), "Summary is not drawn");
-        assert!(shown.contains(&"Pinned".to_owned()), "a pinned item says so: {shown:?}");
-        assert!(shown.contains(&"#40".to_owned()), "a ref shows as sent: {shown:?}");
+        assert!(
+            !shown.contains(&"Summary".to_owned()),
+            "Summary is not drawn"
+        );
+        assert!(
+            shown.contains(&"Pinned".to_owned()),
+            "a pinned item says so: {shown:?}"
+        );
+        assert!(
+            shown.contains(&"#40".to_owned()),
+            "a ref shows as sent: {shown:?}"
+        );
         assert_eq!(
             rows(rt),
             [
@@ -634,8 +699,13 @@ mod tests {
         served(&fake);
         let mut rt = opened(&fake, WIDE, 500);
         assert!(!has(&rt, "thread-actions"), "no ⋯ from 900");
-        let glyph = crate::ui_tests::on_screen(&rt).into_iter().find(|e| e.key.as_deref() == Some("thread-rail"));
-        assert_eq!(glyph.and_then(|e| e.label).as_deref(), Some("Thread details, 2 waiting on you"));
+        let glyph = crate::ui_tests::on_screen(&rt)
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("thread-rail"));
+        assert_eq!(
+            glyph.and_then(|e| e.label).as_deref(),
+            Some("Thread details, 2 waiting on you")
+        );
         assert!(texts(&rt).contains(&"2".to_owned()), "the amber count");
         assert!(!has(&rt, "rail-panel"));
 
@@ -644,7 +714,11 @@ mod tests {
         assert!(has(&rt, "rail-panel"));
         let [x, y, w, h] = crate::ui_tests::rect(&rt, "rail-panel");
         let bar = crate::ui_tests::rect(&rt, "thread-bar");
-        assert!(w <= WIDTH && y >= bar[1] + bar[3] - 1.0, "under the bar, 360 wide: {:?}", [x, y, w, h]);
+        assert!(
+            w <= WIDTH && y >= bar[1] + bar[3] - 1.0,
+            "under the bar, 360 wide: {:?}",
+            [x, y, w, h]
+        );
         assert!(h <= WIDE.1 * TALLEST + 0.5, "{h}");
         rows_shown(&rt);
         crate::ui_tests::compare(&mut rt, "thread-rail-mac");
@@ -654,15 +728,30 @@ mod tests {
         rt.frame(1.0 / 60.0);
         assert!(has(&rt, "rail-panel"), "the fold opens in place");
         let made: Vec<String> = rows(&rt)[5..10].to_vec();
-        assert_eq!(made, ["Pick the box's disk", "Add a box worker", "Move the socket", "Shorten the run path", "Hold fiber merges"]);
+        assert_eq!(
+            made,
+            [
+                "Pick the box's disk",
+                "Add a box worker",
+                "Move the socket",
+                "Shorten the run path",
+                "Hold fiber merges"
+            ]
+        );
 
         press(&mut rt, Key::Escape);
         assert!(!has(&rt, "rail-panel"), "Escape closes it");
-        assert!(read(&mut rt, |st| matches!(st.top(), Screen::Thread(_))), "and leaves the thread");
+        assert!(
+            read(&mut rt, |st| matches!(st.top(), Screen::Thread(_))),
+            "and leaves the thread"
+        );
 
         crate::ui_tests::tap(&mut rt, "thread-rail");
         rt.frame(1.0 / 60.0);
-        assert!(rows(&rt).contains(&"3 done".to_owned()), "the fold is shut again");
+        assert!(
+            rows(&rt).contains(&"3 done".to_owned()),
+            "the fold is shut again"
+        );
         crate::ui_tests::tap(&mut rt, "thread-rail");
         rt.frame(1.0 / 60.0);
         assert!(!has(&rt, "rail-panel"), "the glyph closes it");
@@ -680,7 +769,10 @@ mod tests {
         rt.frame(1.0 / 60.0);
         crate::ui_tests::tap(&mut rt, "rail-row-1");
         rt.frame(1.0 / 60.0);
-        let ticket = read(&mut rt, |st| st.open().any(|s| matches!(s, Screen::Ticket(t) if t.id == "t-9")));
+        let ticket = read(&mut rt, |st| {
+            st.open()
+                .any(|s| matches!(s, Screen::Ticket(t) if t.id == "t-9"))
+        });
         assert!(ticket, "t-9 opens");
         assert!(!has(&rt, "rail-panel"));
     }
@@ -704,12 +796,30 @@ mod tests {
 
     #[test]
     fn shelf_rows_go_to_their_item_and_a_pinned_ticket_keeps_its_id() {
-        assert_eq!(shelved(&item("file", "4", false)).go, Go::File(Box::new(item("file", "4", false))));
-        assert_eq!(shelved(&item("link", "https://e.test/", false)).go, Go::Link("https://e.test/".into()));
-        assert_eq!(shelved(&item("ticket", "t-9", false)).go, Go::Ticket("t-9".into()));
-        assert_eq!(shelved(&item("ticket", "t-9", false)).shown.as_deref(), Some("t-9"));
-        assert_eq!(shelved(&item("ticket", "t-9", true)).shown.as_deref(), Some("Pinned · t-9"));
-        assert_eq!(shelved(&item("file", "4", true)).shown.as_deref(), Some("Pinned"));
+        assert_eq!(
+            shelved(&item("file", "4", false)).go,
+            Go::File(Box::new(item("file", "4", false)))
+        );
+        assert_eq!(
+            shelved(&item("link", "https://e.test/", false)).go,
+            Go::Link("https://e.test/".into())
+        );
+        assert_eq!(
+            shelved(&item("ticket", "t-9", false)).go,
+            Go::Ticket("t-9".into())
+        );
+        assert_eq!(
+            shelved(&item("ticket", "t-9", false)).shown.as_deref(),
+            Some("t-9")
+        );
+        assert_eq!(
+            shelved(&item("ticket", "t-9", true)).shown.as_deref(),
+            Some("Pinned · t-9")
+        );
+        assert_eq!(
+            shelved(&item("file", "4", true)).shown.as_deref(),
+            Some("Pinned")
+        );
         assert_eq!(shelved(&item("file", "4", false)).shown, None);
     }
 
@@ -717,7 +827,10 @@ mod tests {
     fn pressing_a_shelf_file_row_or_link_row_opens_its_address() {
         for (title, address) in [
             ("Disk prices", "https://example.com/disks".to_owned()),
-            ("queue.log", crate::client::files::viewer(crate::ui_tests::KEPT, 2)),
+            (
+                "queue.log",
+                crate::client::files::viewer(crate::ui_tests::KEPT, 2),
+            ),
         ] {
             let fake = Arc::new(Fake::console());
             served(&fake);
@@ -733,10 +846,15 @@ mod tests {
     /// Thread 500, long enough to scroll, with one file on its shelf.
     fn served_file(fake: &Fake, removed: bool, missing: bool) {
         let mut thread: serde_json::Value =
-            serde_json::from_str(crate::fixtures::thread::serve("/api/topics/30").unwrap()).unwrap();
+            serde_json::from_str(crate::fixtures::thread::serve("/api/topics/30").unwrap())
+                .unwrap();
         thread["id"] = 500.into();
         let posts = thread["posts"].as_array_mut().unwrap();
-        let mut long = posts.iter().find(|p| p["question"].is_null()).unwrap().clone();
+        let mut long = posts
+            .iter()
+            .find(|p| p["question"].is_null())
+            .unwrap()
+            .clone();
         long["text"] = "Filler. ".repeat(60).into();
         for i in 0..30 {
             long["id"] = (1000 + i).into();
@@ -758,7 +876,11 @@ mod tests {
                 rt.frame(1.0 / 60.0);
             }
         };
-        let offset = |rt: &Runtime<State>| rt.scroll_offset_f64("thread-posts").expect("the thread scrolls").1;
+        let offset = |rt: &Runtime<State>| {
+            rt.scroll_offset_f64("thread-posts")
+                .expect("the thread scrolls")
+                .1
+        };
         settle(&mut rt);
         let foot = offset(&rt);
         let [x, y, w, h] = crate::ui_tests::rect(&rt, "thread-posts");
@@ -767,7 +889,10 @@ mod tests {
         rt.click("thread-rail");
         rt.frame(1.0 / 60.0);
         let at = offset(&rt);
-        assert!(at > 100.0 && at < foot - 100.0, "away from both ends: {at} of {foot}");
+        assert!(
+            at > 100.0 && at < foot - 100.0,
+            "away from both ends: {at} of {foot}"
+        );
         let row = rows(&rt).iter().position(|l| l == "wide.png").unwrap();
         rt.click(&format!("rail-row-{row}"));
         crate::ui_tests::until(&mut rt, |st| matches!(st.top(), Screen::Image(_)));
@@ -782,18 +907,28 @@ mod tests {
 
     #[test]
     fn a_removed_or_missing_shelf_file_says_so_and_a_press_leaves_the_rail_open() {
-        for (removed, says) in [(true, "wide.png was removed"), (false, "wide.png is missing")] {
+        for (removed, says) in [
+            (true, "wide.png was removed"),
+            (false, "wide.png is missing"),
+        ] {
             let fake = Arc::new(Fake::console());
             served_file(&fake, removed, !removed);
             let mut rt = opened(&fake, WIDE, 500);
             rt.click("thread-rail");
             rt.frame(1.0 / 60.0);
-            assert!(texts(&rt).contains(&says.to_owned()), "{says}: {:?}", texts(&rt));
+            assert!(
+                texts(&rt).contains(&says.to_owned()),
+                "{says}: {:?}",
+                texts(&rt)
+            );
             let row = rows(&rt).iter().position(|l| l == says).expect(says);
             rt.click(&format!("rail-row-{row}"));
             rt.frame(1.0 / 60.0);
             assert!(has(&rt, "rail-panel"), "{says}: the rail stays open");
-            assert!(read(&mut rt, |st| matches!(st.top(), Screen::Thread(_))), "{says}");
+            assert!(
+                read(&mut rt, |st| matches!(st.top(), Screen::Thread(_))),
+                "{says}"
+            );
             assert!(rt.take_url_requests().is_empty(), "{says}");
         }
     }
@@ -802,7 +937,8 @@ mod tests {
     fn pressing_a_shelf_ticket_row_opens_the_ticket() {
         let fake = Arc::new(Fake::console());
         let mut thread: serde_json::Value =
-            serde_json::from_str(crate::fixtures::thread::serve("/api/topics/30").unwrap()).unwrap();
+            serde_json::from_str(crate::fixtures::thread::serve("/api/topics/30").unwrap())
+                .unwrap();
         thread["id"] = 500.into();
         thread["shelf"] = serde_json::json!([
             {"id": 9, "kind": "ticket", "ref": "t-44", "title": "Shelved ticket", "by": "owner",
@@ -812,9 +948,15 @@ mod tests {
         let mut rt = opened(&fake, WIDE, 500);
         rt.click("thread-rail");
         rt.frame(1.0 / 60.0);
-        let at = rows(&rt).iter().position(|l| l == "Shelved ticket").expect("the shelf row");
+        let at = rows(&rt)
+            .iter()
+            .position(|l| l == "Shelved ticket")
+            .expect("the shelf row");
         rt.click(&format!("rail-row-{at}"));
-        crate::ui_tests::until(&mut rt, |st| st.open().any(|s| matches!(s, Screen::Ticket(t) if t.id == "t-44")));
+        crate::ui_tests::until(&mut rt, |st| {
+            st.open()
+                .any(|s| matches!(s, Screen::Ticket(t) if t.id == "t-44"))
+        });
     }
 
     #[test]
@@ -825,8 +967,13 @@ mod tests {
         assert!(!has(&rt, "thread-rail"), "no panel glyph under 900");
         crate::ui_tests::tap(&mut rt, "thread-more");
         rt.frame(1.0 / 60.0);
-        let line = crate::ui_tests::on_screen(&rt).into_iter().find(|e| e.key.as_deref() == Some("thread-details"));
-        assert_eq!(line.and_then(|e| e.label).as_deref(), Some("Thread details, 2 waiting on you"));
+        let line = crate::ui_tests::on_screen(&rt)
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("thread-details"));
+        assert_eq!(
+            line.and_then(|e| e.label).as_deref(),
+            Some("Thread details, 2 waiting on you")
+        );
         assert!(!has(&rt, "rail-body"), "the rail waits for its line");
 
         crate::ui_tests::tap(&mut rt, "thread-details");
@@ -836,7 +983,10 @@ mod tests {
 
         // A thread row opens that thread, and the sheet closes.
         crate::ui_tests::tap(&mut rt, "rail-row-10");
-        crate::ui_tests::until(&mut rt, |st| matches!(st.top(), Screen::Thread(t) if t.id == 85));
+        crate::ui_tests::until(
+            &mut rt,
+            |st| matches!(st.top(), Screen::Thread(t) if t.id == 85),
+        );
         rt.frame(1.0 / 60.0);
         assert!(!has(&rt, "rail-body"), "the sheet closed");
         assert!(!read(&mut rt, |st| st.rail.sheet.is_open()));
@@ -849,7 +999,10 @@ mod tests {
         served_with(&fake, 30);
         let mut rt = opened(&fake, WIDE, 500);
         let [_, y, _, h] = crate::ui_tests::rect(&rt, "post-34");
-        assert!(y < 0.0 || y + h > WIDE.1, "the question starts out of view: y {y}, h {h}");
+        assert!(
+            y < 0.0 || y + h > WIDE.1,
+            "the question starts out of view: y {y}, h {h}"
+        );
         crate::ui_tests::tap(&mut rt, "thread-rail");
         rt.frame(1.0 / 60.0);
         crate::ui_tests::tap(&mut rt, "rail-row-2");
@@ -857,7 +1010,10 @@ mod tests {
         assert!(!has(&rt, "rail-panel"));
         assert!(has(&rt, "post-34"), "the question is drawn");
         let [_, y, _, h] = crate::ui_tests::rect(&rt, "post-34");
-        assert!(y >= 0.0 && y + h <= WIDE.1, "the question is in view: y {y}, h {h}");
+        assert!(
+            y >= 0.0 && y + h <= WIDE.1,
+            "the question is in view: y {y}, h {h}"
+        );
     }
 
     #[test]
@@ -887,7 +1043,8 @@ mod tests {
     #[test]
     fn a_question_closed_with_a_note_does_not_wait_on_the_owner() {
         let mut thread: serde_json::Value =
-            serde_json::from_str(crate::fixtures::thread::serve("/api/topics/30").unwrap()).unwrap();
+            serde_json::from_str(crate::fixtures::thread::serve("/api/topics/30").unwrap())
+                .unwrap();
         thread["id"] = 500.into();
         thread["state"] = "closed".into();
         thread["owes"] = serde_json::json!([]);
@@ -905,10 +1062,15 @@ mod tests {
     /// with later posts after it.
     fn asked(state: &str, resolution: Option<&str>, asks: u64) -> serde_json::Value {
         let mut thread: serde_json::Value =
-            serde_json::from_str(crate::fixtures::thread::serve("/api/topics/30").unwrap()).unwrap();
+            serde_json::from_str(crate::fixtures::thread::serve("/api/topics/30").unwrap())
+                .unwrap();
         thread["id"] = 500.into();
         thread["state"] = state.into();
-        thread["owes"] = serde_json::json!(if state == "open" { vec!["owner"] } else { vec![] });
+        thread["owes"] = serde_json::json!(if state == "open" {
+            vec!["owner"]
+        } else {
+            vec![]
+        });
         thread["resolution"] = resolution.into();
         for none in ["refs", "shelf", "continues", "continued_in"] {
             thread.as_object_mut().unwrap().remove(none);
@@ -935,7 +1097,10 @@ mod tests {
         ] {
             for size in [WIDE, PHONE] {
                 let fake = Arc::new(Fake::console());
-                fake.serve("/api/topics/500", asked("closed", Some(resolution), 1).to_string());
+                fake.serve(
+                    "/api/topics/500",
+                    asked("closed", Some(resolution), 1).to_string(),
+                );
                 let mut rt = opened(&fake, size, 500);
                 assert!(!has(&rt, "thread-rail"), "{resolution} {size:?}");
                 if size == PHONE {
@@ -957,7 +1122,9 @@ mod tests {
     fn close_with_note_updates_the_open_thread_s_count_and_list_on_its_next_read() {
         const QUESTION: &str = "Keep the Mac's queue as a spare?";
         let label = |rt: &Runtime<State>, key: &str| {
-            let found = crate::ui_tests::on_screen(rt).into_iter().find(|e| e.key.as_deref() == Some(key));
+            let found = crate::ui_tests::on_screen(rt)
+                .into_iter()
+                .find(|e| e.key.as_deref() == Some(key));
             found.and_then(|e| e.label).unwrap_or_default()
         };
         for size in [WIDE, PHONE] {
@@ -967,7 +1134,11 @@ mod tests {
             closed["state"] = "resolved".into();
             closed["owes"] = serde_json::json!([]);
             closed["resolution"] = "Closed by the owner with a note".into();
-            fake.after_write("POST /api/questions/39/close", "/api/topics/500", closed.to_string());
+            fake.after_write(
+                "POST /api/questions/39/close",
+                "/api/topics/500",
+                closed.to_string(),
+            );
             let mut rt = opened(&fake, size, 500);
             crate::ui_tests::click(&mut rt, "add-note-39");
             rt.frame(1.0 / 60.0);
@@ -985,17 +1156,26 @@ mod tests {
             };
             crate::ui_tests::tap(&mut rt, open);
             rt.frame(1.0 / 60.0);
-            assert_eq!(label(&rt, control), "Thread details, 2 waiting on you", "{size:?}");
+            assert_eq!(
+                label(&rt, control),
+                "Thread details, 2 waiting on you",
+                "{size:?}"
+            );
             if size == WIDE {
                 assert!(rows(&rt).contains(&QUESTION.to_owned()), "{:?}", rows(&rt));
             }
 
             fake.release_reads();
-            crate::ui_tests::until(&mut rt, |st| {
-                matches!(st.top(), Screen::Thread(t) if t.id == 500 && !t.reading && t.idle())
-            });
+            crate::ui_tests::until(
+                &mut rt,
+                |st| matches!(st.top(), Screen::Thread(t) if t.id == 500 && !t.reading && t.idle()),
+            );
             rt.frame(1.0 / 60.0);
-            assert_eq!(label(&rt, control), "Thread details, 1 waiting on you", "{size:?}");
+            assert_eq!(
+                label(&rt, control),
+                "Thread details, 1 waiting on you",
+                "{size:?}"
+            );
             if size == WIDE {
                 assert!(texts(&rt).contains(&"1".to_owned()), "the amber count");
             } else {
@@ -1003,7 +1183,10 @@ mod tests {
                 rt.frame(1.0 / 60.0);
             }
             let listed = rows(&rt);
-            assert!(!listed.contains(&QUESTION.to_owned()), "{size:?}: {listed:?}");
+            assert!(
+                !listed.contains(&QUESTION.to_owned()),
+                "{size:?}: {listed:?}"
+            );
             assert_eq!(listed[0], "Pick the box's disk", "{size:?}");
         }
     }
@@ -1015,7 +1198,10 @@ mod tests {
         fake.serve("/api/topics/501", bare.to_string());
         for size in [WIDE, PHONE] {
             let rt = opened(&fake, size, 501);
-            assert!(!has(&rt, "thread-rail") && !has(&rt, "thread-actions"), "{size:?}");
+            assert!(
+                !has(&rt, "thread-rail") && !has(&rt, "thread-actions"),
+                "{size:?}"
+            );
         }
     }
 }

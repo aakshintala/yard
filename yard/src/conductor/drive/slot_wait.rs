@@ -50,6 +50,9 @@ impl Conductor<'_> {
         let Some((_, _, placed)) = self.store.job_placed(row.id)? else {
             return Ok(SlotTurn::NotWaiting);
         };
+        // A ticket moved since that job waits where it is placed now.
+        let history = self.store.history(spec.ticket)?;
+        let placed = crate::dispatcher::placed(&history).map_or(placed, str::to_string);
         let host = self.slot_wait_host(&row, placed)?;
         // Until registration restores the worker's holds, an apparently empty
         // host is not evidence that a slot is free.

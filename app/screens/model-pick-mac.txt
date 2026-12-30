@@ -73,7 +73,7 @@ compose "" 313 475 294 226 bg=#e0e0e0 ink=#202020
 compose-text "" 315 565 290 34 bg=#e0e0e0 ink=#808080
 compose-model "" 480 652 69 24 bg=#e0e0e0 ink=#202020 label="Model: Auto, effort: Auto"
 - "Auto" 492 654 29 20 bg=#e0e0e0 ink=#202020
-compose-send "" 549 642 44 44 bg=#c0c0c0 ink=#e0e0e0 label="Send"
+compose-send "" 549 642 44 44 bg=#a0a0a0 ink=#e0e0e0 label="Send"
 rail "" 628 28 472 692 bg=#e0e0e0 ink=#202020
 thread "" 628 36 464 676 bg=#e0e0e0 ink=#202020
 thread-bar "" 628 36 464 52 bg=#e0e0e0 ink=#202020
@@ -87,27 +87,27 @@ thread-more "" 902 40 44 44 bg=#e0e0e0 ink=#202020 label="Thread actions"
 - "Expand" 966 52 46 20 bg=#e0e0e0 ink=#202020
 thread-close "" 1032 40 44 44 bg=#e0e0e0 ink=#202020 label="Close"
 thread-posts "" 628 89 464 447 bg=#e0e0e0 ink=#202020
-thread-top "" 644 254 432 16 bg=#e0e0e0 ink=#e0e0e0
-- "Wed 2 Dec 2026" 816 282 88 12 bg=#e0e0e0 ink=#606060
-- "Coordinator" 682 310 74 20 bg=#e0e0e0 ink=#202020
-- "11:10" 762 314 24 12 bg=#e0e0e0 ink=#808080
-- "· Sonnet" 791 314 43 12 bg=#e0e0e0 ink=#606060
-- "Reply 1" 682 332 394 22 bg=#e0e0e0 ink=#202020
-- "Reply" 667 378 29 12 bg=#e0e0e0 ink=#202020
-- "Coordinator" 682 367 74 20 bg=#e0e0e0 ink=#202020
-- "11:10" 762 371 24 12 bg=#e0e0e0 ink=#808080
-- "· Opus" 791 371 34 12 bg=#e0e0e0 ink=#606060
-- "Reply 2" 682 389 394 22 bg=#e0e0e0 ink=#202020
-- "Reply" 667 434 29 12 bg=#e0e0e0 ink=#202020
-- "Coordinator" 682 423 74 20 bg=#e0e0e0 ink=#202020
-- "11:10" 762 427 24 12 bg=#e0e0e0 ink=#808080
-- "· Opus" 791 427 34 12 bg=#e0e0e0 ink=#606060
-- "Reply 3" 682 445 394 22 bg=#e0e0e0 ink=#202020
-- "Reply" 667 491 29 12 bg=#e0e0e0 ink=#202020
+thread-top "" 644 236 432 16 bg=#e0e0e0 ink=#e0e0e0
+- "Wed 2 Dec 2026" 816 264 88 12 bg=#e0e0e0 ink=#606060
+- "Coordinator" 682 292 74 20 bg=#e0e0e0 ink=#202020
+- "11:10" 762 296 24 12 bg=#e0e0e0 ink=#808080
+- "· Sonnet" 791 296 43 12 bg=#e0e0e0 ink=#606060
+- "Reply 1" 682 314 394 22 bg=#e0e0e0 ink=#202020
+- "Reply" 667 363 29 12 bg=#e0e0e0 ink=#202020
+- "Coordinator" 682 355 74 20 bg=#e0e0e0 ink=#202020
+- "11:10" 762 359 24 12 bg=#e0e0e0 ink=#808080
+- "· Opus" 791 359 34 12 bg=#e0e0e0 ink=#606060
+- "Reply 2" 682 377 394 22 bg=#e0e0e0 ink=#202020
+- "Reply" 667 425 29 12 bg=#e0e0e0 ink=#202020
+- "Coordinator" 682 417 74 20 bg=#e0e0e0 ink=#202020
+- "11:10" 762 421 24 12 bg=#e0e0e0 ink=#808080
+- "· Opus" 791 421 34 12 bg=#e0e0e0 ink=#606060
+- "Reply 3" 682 439 394 22 bg=#e0e0e0 ink=#202020
+- "Reply" 667 488 29 12 bg=#e0e0e0 ink=#202020
 - "Coordinator" 682 480 74 20 bg=#e0e0e0 ink=#202020
 - "11:10" 762 484 24 12 bg=#e0e0e0 ink=#808080
 - "Reply 4" 682 502 394 22 bg=#e0e0e0 ink=#202020
 reply "" 646 595 428 51 bg=#e0e0e0 ink=#808080
 reply-model "" 909 656 109 24 bg=#e0e0e0 ink=#202020 label="Model: Opus, effort: High"
 - "Opus, High" 921 658 69 20 bg=#e0e0e0 ink=#202020
-send "" 1018 646 44 44 bg=#c0c0c0 ink=#e0e0e0 label="Send"
+send "" 1018 646 44 44 bg=#a0a0a0 ink=#e0e0e0 label="Send"

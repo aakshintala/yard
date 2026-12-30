@@ -3,7 +3,7 @@
 
 use crate::ui::Fit as _;
 use rune::{El, col, text};
-use rune_kit::{Kit};
+use rune_kit::Kit;
 
 use super::Device;
 
@@ -22,9 +22,7 @@ impl Stub {
 pub(crate) fn view(stub: &Stub, k: &Kit, back: bool, device: &Device) -> El {
     let mut bar = super::card::bar(device);
     if back {
-        bar = bar.child(
-            super::icons::back(k),
-        );
+        bar = bar.child(super::icons::back(k));
     }
     bar = bar.child(
         super::card::title(stub.name.clone(), device, k)
@@ -34,10 +32,10 @@ pub(crate) fn view(stub: &Stub, k: &Kit, back: bool, device: &Device) -> El {
             .key("stub-name"),
     );
     col().key("stub").w_full().h_full().child(bar).child(
-        col().w_full().px(16.0).pt(8.0).child(
-            text("Not built yet")
-                .font(k.ty.ui)
-                .color(k.c.text_muted),
-        ),
+        col()
+            .w_full()
+            .px(16.0)
+            .pt(8.0)
+            .child(text("Not built yet").font(k.ty.ui).color(k.c.text_muted)),
     )
 }

@@ -255,6 +255,9 @@ pub(super) fn run(
     refuse_writes(&cli.command)?;
     let config = cli.config.as_deref().map(Config::load).transpose()?;
     let token = token(config.as_ref(), env)?;
+    if let Some(config) = &config {
+        crate::config::publish_host_names(None, &config.hosts);
+    }
     match &config {
         Some(config) => super::set_command_zone(config)?,
         None => crate::store::cards::set_command_zone(None).map_err(CliError::Usage)?,

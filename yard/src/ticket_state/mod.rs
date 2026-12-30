@@ -1,7 +1,9 @@
 //! Pure ticket event interpretation, shared by the store and conductor.
 //!
-//! Holds: full-history facts, supersede rules, pipeline/round selection and
-//! their independent expectations. Event, step and passive supporting records
+//! Holds: compatibility paths for full-history facts, supersede rules and
+//! history walking, whose definitions live together in values. Pipeline
+//! schema/loading and round rules live in values; former paths re-export them.
+//! Event, step and passive supporting records
 //! live in values; the former paths here re-export them. Configured park hints
 //! and merge measurement stay here, outside the passive values leaf.
 //! No storage, service, dispatcher or conductor execution dependencies.
@@ -20,6 +22,7 @@ pub mod step;
 pub mod supersede;
 pub mod values;
 
+#[allow(unused_imports)]
 pub use event::{
     CI_CANCELLED_FOR_FIX, CI_CANCELLED_RERUN, CI_REQUEUED, Event, is_fix_first_note, names_decision,
 };

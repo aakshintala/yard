@@ -345,7 +345,7 @@ pub(super) fn ticket_command(
             let until = until.as_deref();
             let why = why.as_deref();
             hold(
-                store, *ticket, until, *sighting, issue, external, *clear, why,
+                store, config, *ticket, until, *sighting, issue, external, *clear, why,
             )?;
             show(store, *ticket)
         }
@@ -374,7 +374,7 @@ pub(super) fn ticket_command(
                 .iter()
                 .map(Event::from_row)
                 .collect::<Result<Vec<_>, _>>()?;
-            let ruled_out = conductor::Facts::fold(&events).ruled_out;
+            let ruled_out = capture_ruled_out(&events);
             let fields = NewTicket {
                 github_issue: None,
                 repo: parent.repo.clone(),
@@ -389,14 +389,18 @@ pub(super) fn ticket_command(
                 guard()?;
                 cause_not_found_parked(*ticket, rows)
             };
+            let warning = sighting_unavailable(&parent, config);
             let (capture, rows) =
                 store.capture(*ticket, &fields, by, (summary, *visible), check)?;
-            let text = format!(
+            let mut text = format!(
                 "{} filed to capture evidence for {ticket}; {ticket} holds until the next \
                  sighting, then diagnoses again; {}",
                 capture.id,
                 rows.iter().map(event_line).collect::<Vec<_>>().join("; ")
             );
+            if let Some(reason) = warning {
+                text += &format!("; warning: the sighting hold cannot end by itself: {reason}");
+            }
             Output::new(capture, text)
         }
         TicketCommand::Place(TicketPlaceArgs {
@@ -809,7 +813,10 @@ pub(super) fn waiting_on(wait: &Wait) -> String {
             check,
             host,
             detail,
-        } => format!("the host check {check} on {host}: {detail}"),
+        } => format!(
+            "the host check {check} on {host}: {detail}",
+            host = crate::config::shown_host(host)
+        ),
         Wait::Blockers(why) => format!("open blockers: {why}"),
         Wait::Overlap(why) => format!("an overlapping ticket ahead: {why}"),
         Wait::ChecksPending => "checks are still running".to_string(),
@@ -818,12 +825,22 @@ pub(super) fn waiting_on(wait: &Wait) -> String {
             format!("{holder} holds {repo}'s merge lock: one merge at a time")
         }
         Wait::Held(wait, _) => format!("yardd held the call, for {}s", wait.as_secs()),
-        Wait::HostDown(host) => format!("the worker for {host} is not connected"),
-        Wait::BuildSlot(host) => format!("a free build slot on {host}"),
+        Wait::HostDown(host) => format!(
+            "the worker for {host} is not connected",
+            host = crate::config::shown_host(host)
+        ),
+        Wait::BuildSlot(host) => format!(
+            "a free build slot on {host}",
+            host = crate::config::shown_host(host)
+        ),
         Wait::NoTools(host) => {
-            format!("no tools version is installed on {host} yet: run `yard tools deploy <sha>`")
+            format!(
+                "no tools version is installed on {host} yet: run `yard tools deploy <sha>`",
+                host = crate::config::shown_host(host)
+            )
         }
         Wait::Lane => "its merge wait ended: it waits for a free lane".to_string(),
+        Wait::Moving => "its host's own work waits: it is to move".to_string(),
         Wait::PassRunning => "another pass over the ticket is running on this host".to_string(),
         Wait::CiHistoryRead => {
             "the CI failure's git history could not be read; retrying".to_string()
@@ -844,8 +861,9 @@ pub(super) fn waiting_on(wait: &Wait) -> String {
         }
         Wait::MainRed(failed) => format!("main is red, and what fails is main's: {failed}"),
         Wait::Marked(host) => format!(
-            "the diagnosis found the bug only on {host}'s platform: marked host:{host}, \
-             and it builds there"
+            "the diagnosis found the bug only on {shown}'s platform: marked host:{host}, \
+             and it builds there",
+            shown = crate::config::shown_host(host)
         ),
         Wait::Fenced => "review trust was turned on during the pass: the next pass reads \
                          the record again"
@@ -871,9 +889,35 @@ fn not_a_day(ticket: TicketId, until: &str) -> String {
     }
 }
 
+fn capture_ruled_out(events: &[Event]) -> Vec<String> {
+    conductor::Facts::fold(events).ruled_out
+}
+
+/// Why an issue comment cannot end a ticket's sighting hold.
+fn sighting_unavailable(ticket: &Ticket, config: &Config) -> Option<String> {
+    if ticket.internal {
+        return Some(format!(
+            "{} is internal and has no issue for sightings",
+            ticket.id
+        ));
+    }
+    if ticket.github_issue.is_none() {
+        return Some(format!("{} has no GitHub issue for sightings", ticket.id));
+    }
+    if config
+        .repos
+        .get(&ticket.repo)
+        .is_none_or(|repo| repo.sighting_logins.is_empty())
+    {
+        return Some(format!("{} has no sighting_logins configured", ticket.repo));
+    }
+    None
+}
+
 /// The holds `yard ticket hold` names, its external ones aside.
 fn named_holds(
     store: &Store,
+    config: &Config,
     ticket: TicketId,
     until: Option<&str>,
     sighting: bool,
@@ -894,6 +938,9 @@ fn named_holds(
         },
     }
     if sighting {
+        if !clear && let Some(reason) = sighting_unavailable(&store.ticket(ticket)?, config) {
+            return Err(CliError::Usage(reason));
+        }
         holds.push(Hold::Sighting);
     }
     for issue in issues {
@@ -920,6 +967,7 @@ fn running(ticket: TicketId, holder: &str) -> CliError {
 #[allow(clippy::too_many_arguments)] // the flags `yard ticket hold` takes, each named at its call
 pub(super) fn hold(
     store: &Store,
+    config: &Config,
     ticket: TicketId,
     until: Option<&str>,
     sighting: bool,
@@ -933,7 +981,7 @@ pub(super) fn hold(
             "--why goes with a hold being set, not with --clear".to_string(),
         ));
     }
-    let holds = named_holds(store, ticket, until, sighting, issues, clear)?;
+    let holds = named_holds(store, config, ticket, until, sighting, issues, clear)?;
     if clear {
         let external = external
             .iter()
@@ -1403,7 +1451,7 @@ pub(super) fn flake_list(store: &Store) -> Result<Output, CliError> {
         let hosts: Vec<String> = line
             .hosts
             .iter()
-            .map(|(host, seen)| format!("{host} {seen}"))
+            .map(|(host, seen)| format!("{host} {seen}", host = crate::config::shown_host(host)))
             .collect();
         let hosts = match hosts.is_empty() {
             true => "none recent".to_string(),
@@ -1449,10 +1497,9 @@ pub(super) fn waits(store: &Store, days: u32) -> Result<Output, CliError> {
         text += "\nno waits recorded";
     }
     for line in &report.held {
-        let on = line
-            .host
-            .as_ref()
-            .map_or(String::new(), |host| format!(" on {host}"));
+        let on = line.host.as_ref().map_or(String::new(), |host| {
+            format!(" on {}", crate::config::shown_host(host))
+        });
         text += &format!(
             "\n{}{on}: {} over {} tickets, median {}, p90 {}, at most {} at once, {} holding a lane",
             line.reason,

@@ -118,6 +118,65 @@ impl BuildSlots {
         (place.asked && !place.granted).then(|| taken.monotonic().saturating_sub(place.began))
     }
 
+    /// Give `ticket`, moved here after waiting `age` on another host, a place
+    /// of that age.
+    pub fn carry_ticket_place(&self, ticket: TicketId, age: Duration) {
+        let stops = self
+            .ledger
+            .get()
+            .and_then(|(_, ledger)| ledger.stops(ticket));
+        let mut taken = self.lock();
+        let place = TicketPlace {
+            began: taken.monotonic().saturating_sub(age),
+            asked: true,
+            stops: stops.unwrap_or(0),
+            granted: false,
+            left_merge: 0,
+        };
+        taken.tickets.insert(ticket, place);
+    }
+
+    /// `ticket` moved off this host: its place here is over.
+    pub fn forget_ticket_place(&self, ticket: TicketId) {
+        let mut taken = self.lock();
+        taken.unkeep(ticket);
+        taken.end_ticket_place(ticket);
+    }
+
+    /// The tickets that wait for a slot here, and how many builds with no
+    /// ticket do.
+    pub fn waiting_tickets(&self) -> (BTreeSet<TicketId>, usize) {
+        let placed: Vec<TicketId> = self.lock().tickets.keys().copied().collect();
+        let stops: Vec<(TicketId, Option<i64>)> = placed
+            .into_iter()
+            .map(|id| {
+                let ledger = self.ledger.get();
+                (id, ledger.and_then(|(_, ledger)| ledger.stops(id)))
+            })
+            .collect();
+        let mut taken = self.lock();
+        for (id, stops) in stops {
+            taken.end_stopped_place(id, stops);
+        }
+        // A granted place is kept for its order; its ticket waits for nothing.
+        let mut tickets: BTreeSet<TicketId> = taken
+            .tickets
+            .iter()
+            .filter(|(_, place)| !place.granted)
+            .map(|(id, _)| *id)
+            .collect();
+        let mut others = 0;
+        for need in taken.waiting.values() {
+            match need.ticket {
+                Some(ticket) => {
+                    tickets.insert(ticket);
+                }
+                None => others += 1,
+            }
+        }
+        (tickets, others)
+    }
+
     /// Take the stopped job's `key` out of the queue for good: a wait for it
     /// ends now with no slot, the place it kept is given up, so the builds
     /// behind it move up in their order, and a later ask for it is refused.
@@ -126,6 +185,7 @@ impl BuildSlots {
         taken.withdrawn.insert(key.to_string());
         taken.disk_waiting.remove(key);
         taken.places.remove(key);
+        self.end_holds(&mut taken);
         self.changed.notify_all();
     }
 }
@@ -352,11 +412,21 @@ impl Taken {
         }
     }
 
+    pub(super) fn absent_until(&self, ticket: TicketId, cap: u32) -> Option<Duration> {
+        self.places
+            .values()
+            .filter(|place| place.ticket == Some(ticket))
+            .filter_map(|place| place.away.as_ref())
+            .filter(|(need, _)| self.held(cap, need).is_none())
+            .map(|(_, until)| *until)
+            .max()
+    }
+
     /// The absent checks a slot is kept for at `now`, with their needs.
     pub(super) fn absent(&self, now: Duration) -> impl Iterator<Item = (&String, &Need)> {
         self.places.iter().filter_map(move |(key, place)| {
             let (need, until) = place.away.as_ref()?;
-            (now < *until).then_some((key, need))
+            (now < *until && self.protects(need.ticket, now)).then_some((key, need))
         })
     }
 
@@ -387,10 +457,10 @@ impl Taken {
         key: &str,
         need: &Need,
         now: Duration,
-    ) -> Option<HeldBack> {
+    ) -> Option<Decision> {
         // A key with no place is held by the rules of `held` alone.
         let Some(began) = self.turn(key) else {
-            return self.held(cap, need);
+            return self.held_decision(cap, need);
         };
         self.held_behind(cap, Some(key), need, began, now)
     }
@@ -404,11 +474,11 @@ impl Taken {
         need: &Need,
         began: Duration,
         now: Duration,
-    ) -> Option<HeldBack> {
-        if let Some(why) = self.held(cap, need) {
+    ) -> Option<Decision> {
+        if let Some(why) = self.held_decision(cap, need) {
             return Some(why);
         }
-        let mut ahead: Vec<(&Need, Duration)> = self
+        let mut ahead: Vec<(&Need, Duration, Option<Hold>)> = self
             .places
             .iter()
             .filter(|(other, place)| match key {
@@ -416,24 +486,44 @@ impl Taken {
                 None => place.ticket != need.ticket,
             })
             .filter_map(|(other, place)| {
-                let (waits, absent) = match self.waiting.get(other) {
-                    Some(waits) => (waits, false),
+                let (waits, absent_until) = match self.waiting.get(other) {
+                    Some(waits) => (waits, None),
                     None => match &place.away {
-                        Some((waits, until)) if now < *until => (waits, true),
+                        Some((waits, until))
+                            if now < *until && self.protects(waits.ticket, now) =>
+                        {
+                            (waits, Some(*until))
+                        }
                         _ => return None,
                     },
                 };
                 // A waiting build of a higher rank is what `held` looks at.
                 let turn = self.turn(other)?;
                 let first = match goes_before(waits, need) {
-                    true => absent,
+                    true => absent_until.is_some(),
                     false => !goes_before(need, waits) && turn < began,
                 };
-                (first && self.held(cap, waits).is_none()).then_some((waits, turn))
+                let hold = absent_until.and_then(|until| {
+                    waits.ticket.map(|ticket| Hold {
+                        ticket,
+                        rule: Rule::AbsentCheck,
+                        until,
+                        retry: waits.retry_secs,
+                    })
+                });
+                (first && self.held(cap, waits).is_none()).then_some((waits, turn, hold))
             })
-            .chain(self.seeking(cap, need, began, now))
+            .chain(self.seeking(cap, need, began, now).map(|(waits, began)| {
+                let hold = waits.ticket.map(|ticket| Hold {
+                    ticket,
+                    rule: Rule::Seeker,
+                    until: self.seekers[&ticket].until,
+                    retry: waits.retry_secs,
+                });
+                (waits, began, hold)
+            }))
             .collect();
-        ahead.sort_by_key(|(waits, began)| {
+        ahead.sort_by_key(|(waits, began, _)| {
             let tier = if waits.fix {
                 0
             } else if waits.level == Priority::Urgent {
@@ -447,16 +537,19 @@ impl Taken {
         });
         // Each build ahead that fits beside those before it has a slot kept.
         let mut kept: Vec<&Need> = Vec::new();
-        for (waits, _) in ahead {
+        let mut holds = Vec::new();
+        for (waits, _, hold) in ahead {
             if self.fits_beside(cap, waits, &kept).is_none() {
                 kept.push(waits);
+                holds.extend(hold);
             }
         }
         let first = kept.first()?;
         // A host that spaces its starts has one next start, not one a slot.
         let spaced = self.gauges.as_ref().is_some_and(Gauges::spaces_starts);
-        (spaced || self.fits_beside(cap, need, &kept).is_some()).then_some(
-            if first.level == Priority::Urgent && need.level != Priority::Urgent && !need.fix {
+        (spaced || self.fits_beside(cap, need, &kept).is_some()).then_some(Decision {
+            holds,
+            why: if first.level == Priority::Urgent && need.level != Priority::Urgent && !need.fix {
                 HeldBack::Urgent {
                     ticket: first.ticket,
                 }
@@ -465,6 +558,6 @@ impl Taken {
                     ticket: first.ticket,
                 }
             },
-        )
+        })
     }
 }

@@ -393,6 +393,7 @@ fn the_review_runner_and_lanes_cannot_reach_the_review_token_and_lanes_cannot_re
         commit: yard::types::CommitSha(head),
         base_branch: "main".to_string(),
         wip_ref: None,
+        bundle: None,
         // Pushed, so the runner takes it from the remote by its sha.
         published: true,
         fetch_token: None,

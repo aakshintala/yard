@@ -255,7 +255,7 @@ pub(crate) fn authorize(
             // Any role edits any open ticket, whoever filed it: the event
             // keeps the text it replaced (descriptions.md D3, D-88-1).
             TicketCommand::Edit(crate::cli::EditArgs { .. }) => match who {
-                Admin => Ok(()),
+                Owner | Admin => Ok(()),
                 _ if role => Ok(()),
                 _ => refuse("edit a ticket: only a role or admin may"),
             },
@@ -983,6 +983,11 @@ pub(crate) fn authorize(
             },
             _ => refuse("get a GitHub token"),
         },
+        // What a role's `yard gh` reports for the call log.
+        Command::Gh(_) => match who {
+            Who::Role(_) | Admin => Ok(()),
+            _ => refuse("record `gh` requests"),
+        },
         Command::Credential(_) => Err(Refusal(
             "credential is git's helper and runs in the client; ask for gh-token".to_string(),
         )),
@@ -1279,6 +1284,7 @@ pub(crate) fn always_applied(command: &Command) -> bool {
                 ..
             })
             | Command::GhToken(_)
+            | Command::Gh(_)
             | Command::Credential(_)
             | Command::Ticket {
                 command: TicketCommand::Edit(crate::cli::EditArgs { .. }) | TicketCommand::Mark(crate::cli::MarkArgs { .. })

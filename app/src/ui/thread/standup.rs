@@ -36,18 +36,31 @@ pub(super) fn view(
     let apart = |p: &Post| p.folded || Some(p.id) == summary;
     // The day of the post last drawn, so a day is named once across the parts.
     let mut above = None;
+    let mut headed = None;
     let mut head = col().key("standup-head").w_full();
     head = match summary {
-        Some(id) => head.child(posts(t, &thread.posts, |p| p.id == id, &mut above, k, phone)),
+        Some(id) => head.child(posts(
+            t,
+            &thread.posts,
+            |p| p.id == id,
+            &mut above,
+            &mut headed,
+            k,
+            phone,
+        )),
         None => head.child(
-            text(if standup.ended_without_summary { NO_SUMMARY } else { WAITING })
-                .font(k.ty.ui)
-                .color(k.c.text_muted)
-                .wrap()
-                .w_full()
-                .pt(12.0)
-                .pb(4.0)
-                .key("standup-line"),
+            text(if standup.ended_without_summary {
+                NO_SUMMARY
+            } else {
+                WAITING
+            })
+            .font(k.ty.ui)
+            .color(k.c.text_muted)
+            .wrap()
+            .w_full()
+            .pt(12.0)
+            .pb(4.0)
+            .key("standup-line"),
         ),
     };
     let mut out = col()
@@ -58,10 +71,26 @@ pub(super) fn view(
     if standup.folded > 0 {
         out = out.child(row(t, standup.folded, k));
         if t.roles_open {
-            out = out.child(posts(t, &thread.posts, |p| p.folded, &mut above, k, phone));
+            out = out.child(posts(
+                t,
+                &thread.posts,
+                |p| p.folded,
+                &mut above,
+                &mut headed,
+                k,
+                phone,
+            ));
         }
     }
-    out.child(posts(t, window, |p| !apart(p), &mut above, k, phone))
+    out.child(posts(
+        t,
+        window,
+        |p| !apart(p),
+        &mut above,
+        &mut headed,
+        k,
+        phone,
+    ))
 }
 
 /// The row that opens and closes what the roles wrote, its chevron saying which. It stays where
@@ -104,7 +133,11 @@ pub(super) fn apart(thread: &client::Thread, post: u64) -> Option<bool> {
     if standup.summary.as_ref().is_some_and(|s| s.id == post) {
         return Some(false);
     }
-    thread.posts.iter().any(|p| p.id == post && p.folded).then_some(true)
+    thread
+        .posts
+        .iter()
+        .any(|p| p.id == post && p.folded)
+        .then_some(true)
 }
 
 /// Where a stand-up's thread opens when no press named a post (D-1513-1): at its head while the

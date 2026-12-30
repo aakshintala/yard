@@ -82,7 +82,7 @@ Seen on real runs through the driver, on grok-4.7:
 - A model it doesn't know exits 1 with one `error` record, `Couldn't create session: ... Cannot use this model: ...`, and no session.
 - No `grok` process, and none the model's shell started, was left after a plain run, a resume or a stopped run, at once or 60 s later.
 
-A plan limit has not been reached, so its text and whether yard reads it as a limit are UNVERIFIED: `grok-limit` in the recorded streams is made by hand. With no login it exits 1 and says `Not signed in`.
+The Grok Build driver also treats an error containing `You're out of usage` as a provider limit, preserving the error text; other errors remain failures. This wording was observed on a Cursor review job (t-2982). The `grok-limit` stream is still made by hand, and the wording on a live Grok Build plan limit is UNVERIFIED. With no login it exits 1 and says `Not signed in`.
 
 ### Nothing a host refuses starts
 
@@ -94,6 +94,48 @@ Two guards live in `delegate` or read what it sets. Yard carries both, so a job 
 | `delegate` sets `DELEGATE_JOB_ID` and `DELEGATE_JOB_CHAIN` on a job, and the older ticket tools refuse to run where they are set | The supervisor sets both on every job, to the yard job's id, while those tools are installed on any lane host. They are dropped by the ticket that removes those tools, not by this design |
 
 A cost of copying: a fix made in `delegate` after a harness was copied does not reach the copy. Each harness's ticket compares the copy with `delegate`'s source of that day and lists what it took.
+
+### A job's environment
+
+A harness process yard starts, and the model job's supervisor that starts it,
+begins with an empty environment and is given a
+named list (access-audit finding F12). `harness/src/env.rs` holds the lists, one per
+harness, and is the only place that does:
+
+| What | Names |
+| --- | --- |
+| System basics | `PATH`, `HOME`, `USER`, `SHELL`, `LANG`, `LC_*`, `TZ`, `TERM`, `TMPDIR`, `XDG_*` |
+| Set by yard | its `YARD_*` names (each one listed, no prefix), `DELEGATE_JOB_ID`, `DELEGATE_JOB_CHAIN`, `PYTHONDONTWRITEBYTECODE`, `GIT_CONFIG_NOSYSTEM`, `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_*`, `GIT_CONFIG_VALUE_*`, `GIT_ALLOW_PROTOCOL`, `GIT_TERMINAL_PROMPT`, `GIT_OPTIONAL_LOCKS`, and every name in `YARD_SET_ENV` |
+| Build settings | `RUSTC`, `RUSTFLAGS`, `RUSTDOCFLAGS`, `CC`, `CXX`, `SDKROOT`, `DEVELOPER_DIR`, `MACOSX_DEPLOYMENT_TARGET`; `CARGO_*`, `RUSTUP_*`, `RUSTC_*`, `RUST_*`, `SCCACHE_*`, `NEXTEST_*`, except a name holding `TOKEN`, `SECRET`, `PASSWORD` or `ACCESS_KEY` |
+| Proxy and certificates | `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`, `ALL_PROXY` (and lower case), `SSL_CERT_FILE`, `SSL_CERT_DIR`, `CURL_CA_BUNDLE`, `REQUESTS_CA_BUNDLE`, `NODE_EXTRA_CA_CERTS`, `GIT_SSL_CAINFO` |
+| Claude Code sign-in | `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL`, `CLAUDE_CODE_OAUTH_TOKEN`, `CLAUDE_CONFIG_DIR` |
+| Antigravity sign-in | `GEMINI_API_KEY` |
+| Grok Build sign-in | none: a file under `HOME`. `XAI_API_KEY` is never passed |
+
+The supervisor is given its harness's list and `FIBER_HOME`, which it reads to
+find the hub. The runner passes it the names it left out in
+`YARD_DROPPED_ENV`, so the job's log names them too.
+
+`YARD_SET_ENV` is how the runner names what it set on the job's supervisor:
+git settings, the order's own variables, a repo's `check_env` entries and a
+tool's skills. The values a launch sets directly (`Spec::env`) always pass.
+`yard find` uses Claude Code's list, without `YARD_JOB` and
+`YARD_ACTIVATION`.
+
+Fiber is different: yard starts no process for a session, and the hub builds
+the session's environment and signs it in. Yard sends only the short list
+`FIBER_SESSION`, so there is no Fiber sign-in variable. What the hub adds from
+its own environment, yard neither limits nor tests.
+
+The job's `stderr` log names what was left out, never a value. `yard find` and
+the `--version` call start the same way and log nothing. `yard find` is not a
+job's supervisor, so it does not honour `YARD_SET_ENV`. Check jobs have their own rule and use
+none of this.
+
+**To add a name:** add it to the list in `harness/src/env.rs` it belongs to
+(`COMMON` for every process harness, a harness's `*_SIGN_IN` for one,
+`FIBER_SESSION` for Fiber) and to the table above. A name one repo's jobs need
+goes in that repo's `check_env` instead.
 
 ### What the layer gives the runner
 
@@ -415,7 +457,7 @@ See that design's final section for implementation order and blockers.
 
 A role may run on any of six tools: Claude Code, Fiber, Grok Build, Codex, Pi and Antigravity. The person picks the tool, and yard never assumes a Claude login (t-1780). This section says what an activation needs from its tool, which needs have a fallback, how each tool meets them and what config refuses.
 
-The driver declarations and activation start checks are built (t-1817), and the config and doctor checks (t-1818); the rest of this section is decided but not built. Today every activation in our own install runs on Claude Code, and this section moves no role: changing the tool of one of our roles is a separate decision. The chief of staff's long session is not an activation (`roles.md`, sections 1 and 8). It stays outside yard and needs only its tool's login and start.
+The driver declarations and activation start checks are built (t-1817), the config and doctor checks (t-1818), and the activation check as a command run by hand (`eval.md`, section 12); the rest of this section is decided but not built. Today every activation in our own install runs on Claude Code, and this section moves no role: changing the tool of one of our roles is a separate decision. The chief of staff's long session is not an activation (`roles.md`, sections 1 and 8). It stays outside yard and needs only its tool's login and start.
 
 ### What an activation uses today
 
@@ -574,7 +616,7 @@ These tools change almost daily and yard pins none of them (`worker.md`, section
 
 Before each release, all six tools also get this check and a lane's job (release.md section 3; not built).
 
-The **activation check** is one short run per tool on a cheap model:
+The **activation check** is one short run per tool on a cheap model. It is built as a command run by hand (`eval.md`, section 12); running it on a new version and holding roles on its result are not:
 
 - a codeword in the fixed part comes back;
 - a second turn, by resume, remembers the first;
@@ -620,7 +662,7 @@ The driver half of the Codex, Pi and Antigravity tickets, enough for lane jobs, 
 
 ## A daily canary
 
-The harness crate's drivers are checked once a day with one real session each by the canary of `docs/design/eval.md`, section 12. What a role needs beyond that is checked by the activation check ("When a tool updates"), not built yet.
+The harness crate's drivers are checked once a day with one real session each by the canary of `docs/design/eval.md`, section 12. What a role needs beyond that is checked by the activation check ("When a tool updates"), run by hand today.
 
 ## Cost
 

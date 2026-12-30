@@ -17,6 +17,17 @@ pub enum CommitmentState {
     Met,
 }
 
+/// Which releases a `release:` trigger counts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Counts {
+    /// Neither pre-releases nor nightlies.
+    Stable,
+    /// Pre-releases too, not nightlies.
+    Prerelease,
+    /// Nightlies too, pre-releases or not; other pre-releases not.
+    Nightly,
+}
+
 /// What a commitment waits for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Trigger {
@@ -48,6 +59,9 @@ pub enum Trigger {
     MainGreen { repo: String, sha: String },
     /// The repo's workflow run with this id has ended (`run_ended.rs`).
     RunEnded { repo: String, run: i64 },
+    /// A published release of the ticket's repo holds its merge commit
+    /// (`shipped.rs`).
+    Released { ticket: TicketId, counts: Counts },
     /// The dispatcher's tick that finds a lane or build slot free on the
     /// connected host with this name.
     HostFree(String),
@@ -109,6 +123,15 @@ impl Trigger {
                 }
             }
             (Some("live"), (None, _, _)) => Trigger::Live(ticket(id)?),
+            (Some("release"), (counts, None, _)) => Trigger::Released {
+                ticket: ticket(id)?,
+                counts: match counts {
+                    None => Counts::Stable,
+                    Some("prerelease") => Counts::Prerelease,
+                    Some("nightly") => Counts::Nightly,
+                    Some(_) => return Err(bad()),
+                },
+            },
             (Some("job"), (Some("ended"), None, _)) => {
                 Trigger::JobEnded(id.parse().ok().filter(|id| *id > 0).ok_or_else(bad)?)
             }
@@ -129,7 +152,8 @@ impl Trigger {
             | Trigger::Parked(ticket, _)
             | Trigger::Live(ticket)
             | Trigger::TicketJobEnded(ticket)
-            | Trigger::CiEnded(ticket) => Some(*ticket),
+            | Trigger::CiEnded(ticket)
+            | Trigger::Released { ticket, .. } => Some(*ticket),
             Trigger::Post(_, ticket) => *ticket,
             Trigger::TopicClosed(_)
             | Trigger::At(_)

@@ -41,16 +41,18 @@ pub(crate) fn open_standing(st: &mut State, repo: &str, title: &str) {
 
 /// Reads `repo`'s report; a failed read leaves one already drawn.
 fn read_standing(st: &mut State, origin: &str, repo: &str) {
+    let request = week::fresh();
     for s in standings(st).filter(|s| s.repo == repo) {
         s.reading = true;
+        s.request = request;
     }
     let (origin, repo) = (origin.to_owned(), repo.to_owned());
     super::run(
         st,
         move |f| (repo.clone(), reports::report(f, &origin, &repo)),
-        |st, (repo, answer), _| {
+        move |st, (repo, answer), _| {
             for s in standings(st) {
-                if s.repo == repo {
+                if s.repo == repo && s.request == request {
                     s.reading = false;
                     s.read = match (&answer, &s.read) {
                         (Ok(r), _) => Read::Ready(Box::new(r.clone())),
@@ -66,11 +68,12 @@ fn read_standing(st: &mut State, origin: &str, repo: &str) {
 /// Reads again what an open report shows, on the lists' schedule: the standing list is read by
 /// [`super::reports::tick`], and here The week and each open standing report.
 pub(super) fn tick(st: &mut State) -> bool {
-    let mut started = if matches!(super::layout::main_screen(st), Screen::System(_)) {
-        week::again(st)
-    } else {
-        false
-    };
+    let mut started =
+        if !super::rail_covers(st) && matches!(super::layout::main_screen(st), Screen::System(_)) {
+            week::again(st)
+        } else {
+            false
+        };
     let open = match st.top() {
         Screen::Report(r) if !r.standing.reading => Some(r.standing.repo.clone()),
         _ => None,

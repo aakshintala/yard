@@ -52,6 +52,9 @@ impl Store {
                 if matches!(trigger, Trigger::RunEnded { .. }) {
                     return Err(refused("only a commitment waits for a run".to_string()));
                 }
+                if matches!(trigger, Trigger::Released { .. }) {
+                    return Err(refused("only a commitment waits for a release".to_string()));
+                }
                 self.check_fact_trigger(trigger)?;
             }
             let (seq, post) = self.conn.query_row(

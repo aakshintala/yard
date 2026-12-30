@@ -14,10 +14,16 @@ const TALL: (f32, f32) = (390.0, 1400.0);
 
 /// Thread 60 from the console's fixture, a card `yardd` wrote to the owner, changed by `change`.
 fn serve(fake: &Fake, change: impl FnOnce(&mut Value)) {
+    serve_topic(fake, 60, change);
+}
+
+/// The fixture's thread `id`, changed by `change`, served at its own address.
+fn serve_topic(fake: &Fake, id: u64, change: impl FnOnce(&mut Value)) {
     let body = THREADS.iter().find(|(t, _)| *t == 60).unwrap().1;
     let mut thread: Value = serde_json::from_str(body).unwrap();
+    thread["id"] = id.into();
     change(&mut thread);
-    fake.serve("/api/topics/60", thread.to_string());
+    fake.serve(&format!("/api/topics/{id}"), thread.to_string());
 }
 
 /// The fixture's thread 60 made a park of t-38 that the owner takes.
@@ -184,6 +190,79 @@ fn an_alert_card_carries_dismiss_in_its_header_and_sends_it_in_one_write() {
     rt.frame(1.0 / 60.0);
     until(&mut rt, settled);
     assert_eq!(sent(&fake, "/api/needs-you/dismiss").len(), 1);
+}
+
+#[test]
+fn a_second_owner_post_a_minute_after_the_alert_shows_its_own_time_and_the_alert_keeps_dismiss() {
+    let fake = Arc::new(Fake::console());
+    let at = 1_796_209_800_000_i64;
+    serve(&fake, |t| {
+        t["posts"][0]["at"] = at.into();
+        t["posts"][0]["sender"] = "owner".into();
+        let mut second = t["posts"][0].clone();
+        second["id"] = 99.into();
+        second["sender"] = "owner".into();
+        second["at"] = (at + 60_000).into();
+        second["text"] = "A second owner card.".into();
+        t["posts"].as_array_mut().unwrap().push(second);
+    });
+    let rt = opened(&fake, TALL);
+    // The alert root keeps its Dismiss while a second owner card sits a minute later in the same
+    // thread. Dismiss only ever sits on a thread's first post (`owner_cards::header`), so the
+    // second card has none; its own Dismiss is checked in a thread of its own below.
+    assert!(has(&rt, "dismiss-60") && shows(&rt, "Dismiss"));
+    let name = crate::ui::home::name("owner");
+    assert_eq!(
+        texts(&rt).iter().filter(|t| **t == name).count(),
+        2,
+        "{:?}",
+        texts(&rt)
+    );
+    assert!(
+        texts(&rt).contains(&crate::ui::conversation::hm(at)),
+        "the alert's time: {:?}",
+        texts(&rt)
+    );
+    assert!(
+        texts(&rt).contains(&crate::ui::conversation::hm(at + 60_000)),
+        "the second post's time: {:?}",
+        texts(&rt)
+    );
+}
+
+#[test]
+fn a_second_owner_card_a_minute_after_the_first_keeps_its_own_dismiss() {
+    let fake = Arc::new(Fake::console());
+    let at = 1_796_209_800_000_i64;
+    // Two alert cards from the owner's own threads, a minute apart: each is the root of its
+    // thread, so each shows its own Dismiss and its own time.
+    let alert = move |id: u64, when: i64| {
+        move |t: &mut Value| {
+            t["posts"][0]["at"] = when.into();
+            t["posts"][0]["sender"] = "owner".into();
+            assert_eq!(t["id"], id);
+        }
+    };
+    serve(&fake, alert(60, at));
+    serve_topic(&fake, 61, alert(61, at + 60_000));
+    let mut rt = opened(&fake, TALL);
+    assert!(
+        has(&rt, "dismiss-60") && shows(&rt, "Dismiss"),
+        "{:?}",
+        texts(&rt)
+    );
+    rt.update(|st, _| open(st, KEPT.into(), 61, "Opened".into()));
+    until(&mut rt, settled);
+    assert!(
+        has(&rt, "dismiss-61") && shows(&rt, "Dismiss"),
+        "{:?}",
+        texts(&rt)
+    );
+    assert!(
+        texts(&rt).contains(&crate::ui::conversation::hm(at + 60_000)),
+        "the second card's time: {:?}",
+        texts(&rt)
+    );
 }
 
 #[test]

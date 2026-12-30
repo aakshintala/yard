@@ -62,7 +62,12 @@ pub(crate) struct Tick {
 impl Tick {
     pub(crate) fn new(on: On, post: u64, picked_up: &[PickedUp], by_all: bool) -> Tick {
         let said = words(picked_up, by_all);
-        Tick { on, post, by_all, said }
+        Tick {
+            on,
+            post,
+            by_all,
+            said,
+        }
     }
 
     /// The tick of `p`, when it carries one.
@@ -137,7 +142,8 @@ pub(crate) fn after_last_word(src: &str) -> Option<(String, char)> {
     // The stand-in must not change what the text is, as it would turn a `---` heading's line
     // into text.
     let same = before.len() == after.len()
-        && std::iter::zip(&before, &after).all(|(a, b)| std::mem::discriminant(a) == std::mem::discriminant(b));
+        && std::iter::zip(&before, &after)
+            .all(|(a, b)| std::mem::discriminant(a) == std::mem::discriminant(b));
     (same && ends_in_mark(&after, mark)).then_some((shown, mark))
 }
 
@@ -145,16 +151,20 @@ pub(crate) fn after_last_word(src: &str) -> Option<(String, char)> {
 fn setext_line_end(src: &str) -> Option<usize> {
     let (above, last) = src.rsplit_once('\n')?;
     let under = last.trim();
-    let underline = !under.is_empty() && (under.chars().all(|c| c == '=') || under.chars().all(|c| c == '-'));
+    let underline =
+        !under.is_empty() && (under.chars().all(|c| c == '=') || under.chars().all(|c| c == '-'));
     let text = above.rsplit('\n').next().unwrap_or_default();
-    (underline && !text.trim().is_empty() && last.len() - last.trim_start().len() < 4).then_some(above.len())
+    (underline && !text.trim().is_empty() && last.len() - last.trim_start().len() < 4)
+        .then_some(above.len())
 }
 
 /// Whether the last text the blocks draw is a paragraph or heading ending in the stand-in.
 fn ends_in_mark(blocks: &[Block], mark: char) -> bool {
     match blocks.last() {
         Some(Block::Para(i) | Block::Heading(_, i)) => i.text.trim_end().ends_with(mark),
-        Some(Block::List { items, .. }) => items.last().is_some_and(|item| ends_in_mark(item, mark)),
+        Some(Block::List { items, .. }) => {
+            items.last().is_some_and(|item| ends_in_mark(item, mark))
+        }
         Some(Block::Quote(inner)) => ends_in_mark(inner, mark),
         _ => false,
     }
@@ -166,8 +176,20 @@ fn ends_in_mark(blocks: &[Block], mark: char) -> bool {
 /// With `keep` false the hook has no key, so the library builds the table rows every frame
 /// (ui/tables.rs).
 fn hook(md: Markdown, t: &Tick, k: &Kit, mark: char, keep: bool) -> Markdown {
-    let (on, post, glyph, ink, said) = (t.on, t.post, k.glyph.check, ink(t.by_all, k), t.said.clone());
-    let key = (post, mark, t.by_all, said.clone(), [ink.r, ink.g, ink.b, ink.a].map(f32::to_bits));
+    let (on, post, glyph, ink, said) = (
+        t.on,
+        t.post,
+        k.glyph.check,
+        ink(t.by_all, k),
+        t.said.clone(),
+    );
+    let key = (
+        post,
+        mark,
+        t.by_all,
+        said.clone(),
+        [ink.r, ink.g, ink.b, ink.a].map(f32::to_bits),
+    );
     let md = md.on_inline_text(move |ctx, content| {
         let Some(at) = content.rfind(mark) else {
             return InlineDecorations::new();
@@ -175,18 +197,20 @@ fn hook(md: Markdown, t: &Tick, k: &Kit, mark: char, keep: bool) -> Markdown {
         let start = at - NBSP.len_utf8();
         let size = ctx.font().size * X_HEIGHT;
         let gap = ctx.font().size * GAP;
-        let tick = row().pl(gap).child(self::mark(on, post, &said, icon(glyph, size).color(ink)));
+        let tick = row()
+            .pl(gap)
+            .child(self::mark(on, post, &said, icon(glyph, size).color(ink)));
         InlineDecorations::new().with_inline_box(
-            InlineBoxItem::replace(start..at + mark.len_utf8(), InlineBox::new(size + gap, size), tick)
-                .copy_replaced(false)
-                .a11y_exclude_replaced(true),
+            InlineBoxItem::replace(
+                start..at + mark.len_utf8(),
+                InlineBox::new(size + gap, size),
+                tick,
+            )
+            .copy_replaced(false)
+            .a11y_exclude_replaced(true),
         )
     });
-    if keep {
-        md.on_inline_text_key(key)
-    } else {
-        md
-    }
+    if keep { md.on_inline_text_key(key) } else { md }
 }
 
 /// The words of the ticks a post draws under it: its own, and the one on an owner's answer
@@ -299,7 +323,11 @@ mod tests {
     /// The tick's line in the drawing: its place, size and colours.
     fn drawn(rt: &mut Runtime<State>, key: &str) -> String {
         let at = format!("{key} ");
-        drawing(rt).lines().find(|l| l.starts_with(&at)).unwrap_or_default().to_owned()
+        drawing(rt)
+            .lines()
+            .find(|l| l.starts_with(&at))
+            .unwrap_or_default()
+            .to_owned()
     }
 
     /// The colour the drawing gives the tick's ink.
@@ -317,9 +345,18 @@ mod tests {
                 let [tx, ty, tw, th] = rect(&rt, &format!("tick-{id}"));
                 let [bx, by, bw, bh] = rect(&rt, &format!("body-{id}"));
                 // Inside the text, on its last line, and short of the column's edge.
-                assert!(tx > bx && tx + tw < bx + bw - 4.0, "{name}: tick-{id} at {tx} in {bx}+{bw}");
-                assert!(ty >= by + bh - line && ty + th <= by + bh, "{name}: tick-{id} off the last line");
-                assert!(th <= 16.0 * X_HEIGHT + 0.5, "{name}: tick-{id} taller than an x");
+                assert!(
+                    tx > bx && tx + tw < bx + bw - 4.0,
+                    "{name}: tick-{id} at {tx} in {bx}+{bw}"
+                );
+                assert!(
+                    ty >= by + bh - line && ty + th <= by + bh,
+                    "{name}: tick-{id} off the last line"
+                );
+                assert!(
+                    th <= 16.0 * X_HEIGHT + 0.5,
+                    "{name}: tick-{id} taller than an x"
+                );
             }
             // The long post wraps to three lines, its tick after the last word.
             let lines = (rect(&rt, "body-804")[3] / line).round();
@@ -327,12 +364,20 @@ mod tests {
             // After the code block, at the start of a line of its own.
             let [tx, ty, ..] = rect(&rt, "tick-805");
             let [bx, by, _, bh] = rect(&rt, "body-805");
-            assert!((tx - bx).abs() < 0.5 && ty >= by + bh, "{name}: tick-805 at {tx},{ty}");
+            assert!(
+                (tx - bx).abs() < 0.5 && ty >= by + bh,
+                "{name}: tick-805 at {tx},{ty}"
+            );
             assert!(!has(&rt, "tick-806"), "a role's post carries none");
             assert_eq!(label_of(&rt, "tick-801").as_deref(), Some("Sent"));
             let tree = rt.accessibility_json().to_string();
-            assert!(!tree.contains('\u{E000}') && !tree.contains("\\ue000") && !tree.contains('\u{A0}'), "{name}: the stand-in is read out");
-            assert!(label_of(&rt, "tick-802").is_some_and(|l| l.starts_with("Picked up by Design, ")));
+            assert!(
+                !tree.contains('\u{E000}') && !tree.contains("\\ue000") && !tree.contains('\u{A0}'),
+                "{name}: the stand-in is read out"
+            );
+            assert!(
+                label_of(&rt, "tick-802").is_some_and(|l| l.starts_with("Picked up by Design, "))
+            );
             let (grey, blue) = (drawn(&mut rt, "tick-801"), drawn(&mut rt, "tick-802"));
             assert_ne!(ink_of(&grey), ink_of(&blue), "grey, then blue");
             assert_eq!(ink_of(&blue), ink_of(&drawn(&mut rt, "tick-803")));
@@ -356,10 +401,18 @@ mod tests {
         }
         let label = label_of(&rt, "tick-801").unwrap_or_default();
         assert!(label.starts_with("Picked up by Design, "), "{label}");
-        assert_eq!((rect(&rt, "tick-801"), rect(&rt, "post-801")), (tick, post), "nothing moves");
+        assert_eq!(
+            (rect(&rt, "tick-801"), rect(&rt, "post-801")),
+            (tick, post),
+            "nothing moves"
+        );
         let after = drawn(&mut rt, "tick-801");
         assert_ne!(ink_of(&before), ink_of(&after), "{before} / {after}");
-        assert_eq!(ink_of(&after), ink_of(&drawn(&mut rt, "tick-802")), "the blue of the others");
+        assert_eq!(
+            ink_of(&after),
+            ink_of(&drawn(&mut rt, "tick-802")),
+            "the blue of the others"
+        );
     }
 
     /// A thread with two roles whose one post (810) one of them has picked up, and the other too
@@ -384,7 +437,11 @@ mod tests {
         let mut rt = opened(&fake, PHONE, 800);
         let (tick, post) = (rect(&rt, "tick-810"), rect(&rt, "post-810"));
         let grey = drawn(&mut rt, "tick-810");
-        assert_eq!(label_of(&rt, "tick-810").as_deref(), Some("Sent"), "one of two is still sent");
+        assert_eq!(
+            label_of(&rt, "tick-810").as_deref(),
+            Some("Sent"),
+            "one of two is still sent"
+        );
 
         fake.serve("/api/topics/800", two_roles(true));
         rt.update(|st, _| refresh(st, 800));
@@ -397,9 +454,20 @@ mod tests {
         let label = label_of(&rt, "tick-810").unwrap_or_default();
         let lines: Vec<_> = label.lines().collect();
         assert_eq!(lines.len(), 2, "{label}");
-        assert!(lines[0].starts_with("Picked up by Design, ") && lines[1].starts_with("Picked up by Flywheel, "));
-        assert_ne!(ink_of(&grey), ink_of(&drawn(&mut rt, "tick-810")), "grey, then blue");
-        assert_eq!((rect(&rt, "tick-810"), rect(&rt, "post-810")), (tick, post), "nothing moves");
+        assert!(
+            lines[0].starts_with("Picked up by Design, ")
+                && lines[1].starts_with("Picked up by Flywheel, ")
+        );
+        assert_ne!(
+            ink_of(&grey),
+            ink_of(&drawn(&mut rt, "tick-810")),
+            "grey, then blue"
+        );
+        assert_eq!(
+            (rect(&rt, "tick-810"), rect(&rt, "post-810")),
+            (tick, post),
+            "nothing moves"
+        );
     }
 
     #[test]
@@ -424,9 +492,14 @@ mod tests {
         }
         rt.touch(1, rune::TouchPhase::Ended, x, y, 10.8);
         rt.frame(1.0 / 60.0);
-        let said = crate::ui_tests::on_screen(&rt).into_iter().find(|e| e.key.as_deref() == Some("tick-said-801"));
+        let said = crate::ui_tests::on_screen(&rt)
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("tick-said-801"));
         assert_eq!(said.and_then(|e| e.text).as_deref(), Some("Sent"));
-        assert!(!has(&rt, "post-copy-link"), "the post's own menu stays shut");
+        assert!(
+            !has(&rt, "post-copy-link"),
+            "the post's own menu stays shut"
+        );
     }
 
     /// The words of the tick on an owner's answer folded into its question card (iPhone's
@@ -458,7 +531,9 @@ mod tests {
         };
         assert!(!has(&rt, "tick-said-832"));
         press(&mut rt);
-        let said = crate::ui_tests::on_screen(&rt).into_iter().find(|e| e.key.as_deref() == Some("tick-said-832"));
+        let said = crate::ui_tests::on_screen(&rt)
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("tick-said-832"));
         assert_eq!(said.and_then(|e| e.text).as_deref(), Some("Sent"));
         press(&mut rt);
         assert!(!has(&rt, "tick-said-832"));
@@ -492,21 +567,37 @@ mod tests {
         let [tx, ty, ..] = rect(&rt, "tick-821");
         let [bx, ..] = rect(&rt, "body-821");
         let [_, iy, _, ih] = rect(&rt, "file-7");
-        assert!((tx - bx).abs() < 0.5 && ty >= iy + ih, "tick-821 at {tx},{ty}, the image ends at {}", iy + ih);
+        assert!(
+            (tx - bx).abs() < 0.5 && ty >= iy + ih,
+            "tick-821 at {tx},{ty}, the image ends at {}",
+            iy + ih
+        );
         // A document is a row below the text: the tick still ends the words.
         let [tx, ty, tw, th] = rect(&rt, "tick-822");
         let [bx, by, bw, bh] = rect(&rt, "body-822");
-        assert!(tx > bx && tx + tw < bx + bw && ty >= by && ty + th <= by + bh, "tick-822 at {tx},{ty}");
+        assert!(
+            tx > bx && tx + tw < bx + bw && ty >= by && ty + th <= by + bh,
+            "tick-822 at {tx},{ty}"
+        );
         // A Setext heading: after its words, not under it.
         let [tx, ty, tw, th] = rect(&rt, "tick-823");
         let [bx, by, bw, bh] = rect(&rt, "body-823");
-        assert!(tx > bx && tx + tw < bx + bw && ty >= by && ty + th <= by + bh, "tick-823 at {tx},{ty}");
+        assert!(
+            tx > bx && tx + tw < bx + bw && ty >= by && ty + th <= by + bh,
+            "tick-823 at {tx},{ty}"
+        );
         // The post's own stand-in character does not make a second tick, nor move the first.
-        let count = crate::ui_tests::on_screen(&rt).into_iter().filter(|e| e.key.as_deref() == Some("tick-824")).count();
+        let count = crate::ui_tests::on_screen(&rt)
+            .into_iter()
+            .filter(|e| e.key.as_deref() == Some("tick-824"))
+            .count();
         assert_eq!(count, 1, "one tick");
         let [tx, ty, tw, th] = rect(&rt, "tick-824");
         let [bx, by, bw, bh] = rect(&rt, "body-824");
-        assert!(tx > bx && tx + tw < bx + bw && ty >= by + bh - 22.4 && ty + th <= by + bh, "tick-824 at {tx},{ty}");
+        assert!(
+            tx > bx && tx + tw < bx + bw && ty >= by + bh - 22.4 && ty + th <= by + bh,
+            "tick-824 at {tx},{ty}"
+        );
     }
 
     #[test]
@@ -516,15 +607,25 @@ mod tests {
         let mut rt = opened(&fake, PHONE, 800);
         let clip = rune::clipboard::memory();
         rt.use_clipboard(&clip);
-        for (id, words) in [(822, "Yes, drop the touch."), (824, "A \u{E000} first.\n\nThen the last.")] {
+        for (id, words) in [
+            (822, "Yes, drop the touch."),
+            (824, "A \u{E000} first.\n\nThen the last."),
+        ] {
             rt.update(|_, tx| tx.select_all_text(format!("body-{id}")));
             rt.frame(1.0 / 60.0);
             rt.key(rune::KeyEvent {
                 key: rune::Key::Command('c'),
-                mods: rune::Mods { cmd: true, ..rune::Mods::default() },
+                mods: rune::Mods {
+                    cmd: true,
+                    ..rune::Mods::default()
+                },
             });
             rt.frame(1.0 / 60.0);
-            assert_eq!(clip.text().as_deref().map(String::as_str), Some(words), "post {id}");
+            assert_eq!(
+                clip.text().as_deref().map(String::as_str),
+                Some(words),
+                "post {id}"
+            );
         }
     }
 
@@ -540,9 +641,18 @@ mod tests {
         assert_eq!(at_end("![a](b.png)"), None);
         assert_eq!(at_end("| a |\n|---|\n| b |"), None);
         assert_eq!(at_end("Done.\n\n---"), None);
-        assert_eq!(after_last_word("Title\n---"), Some(("Title\u{A0}\u{E000}\n---".to_owned(), '\u{E000}')));
-        assert_eq!(after_last_word("a\nb\n===").map(|(s, _)| s), Some("a\nb\u{A0}\u{E000}\n===".to_owned()));
+        assert_eq!(
+            after_last_word("Title\n---"),
+            Some(("Title\u{A0}\u{E000}\n---".to_owned(), '\u{E000}'))
+        );
+        assert_eq!(
+            after_last_word("a\nb\n===").map(|(s, _)| s),
+            Some("a\nb\u{A0}\u{E000}\n===".to_owned())
+        );
         // A post that carries the first stand-in gets the next one, and keeps its own character.
-        assert_eq!(after_last_word("A \u{E000} here"), Some(("A \u{E000} here\u{A0}\u{E001}".to_owned(), '\u{E001}')));
+        assert_eq!(
+            after_last_word("A \u{E000} here"),
+            Some(("A \u{E000} here\u{A0}\u{E001}".to_owned(), '\u{E001}'))
+        );
     }
 }

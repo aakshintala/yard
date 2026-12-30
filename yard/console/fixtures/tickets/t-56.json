@@ -1,5 +1,10 @@
 {
   "after": null,
+  "body": "Pane titles drift after a rename; the tab bar should match the pane.",
+  "hold": null,
+  "holds": [],
+  "repo_milestones": [],
+  "repo_labels": [],
   "blocked_by": [],
   "blocks": [],
   "decisions": [],

@@ -46,6 +46,30 @@ fn status_includes_github_allowance_until_expiry() {
         json!([{"name":"7", "charged":1, "unchanged":0, "unanswered":0}])
     );
     assert!(text.contains("github agents: 900 of 5000 remaining; resets 3600"));
+    // A fall of two with one row to account for it leaves one unrecorded.
+    store
+        .record_github_call(&GithubCall {
+            app: "agents".into(),
+            method: "GET".into(),
+            route: "/a".into(),
+            status: Some(200),
+            remaining: Some(898),
+            rate_limit: Some(5000),
+            rate_reset: Some(3600),
+            rate_resource: Some("core".into()),
+            installation_token: Some(true),
+            ticket: None,
+            actor: None,
+            outcome: None,
+            caller: None,
+        })
+        .unwrap();
+    let (value, text) = status(&config, &clock, &shared).unwrap();
+    assert_eq!(
+        value["github_unrecorded"],
+        json!([{"app":"agents", "reset":3600, "unrecorded":1}])
+    );
+    assert!(text.contains("agents: 1 unrecorded in the window that resets 3600"));
     fake.advance(Duration::from_secs(3600));
     let (value, text) = status(&config, &clock, &shared).unwrap();
     assert!(value["github"][0]["allowance"].is_null());
@@ -111,6 +135,126 @@ fn gh_token_answers_a_scoped_token_and_logs_its_calls_with_the_actor() {
             .all(|(_, call)| call.actor.as_deref() == Some("lane:t-1"))
     );
     assert_eq!(calls[2].1.outcome.as_deref(), Some("granted"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `yard gh` with a stand-in `gh`, through a socket to the service: each
+/// request it traces is a row under the role's session, and no argument,
+/// token or query is sent back.
+#[test]
+fn yard_gh_records_a_role_sessions_requests_through_the_service() {
+    use crate::ports::github::live::stub::{Stub, reply};
+    use crate::ports::github::live::tests::key_file;
+    use std::io::{BufRead, BufReader, Write};
+    const CHILD: &str = "YARD_TEST_GH_SERVED";
+    // `sh` stands in for `gh`, and this is what it is told to do.
+    const SCRIPT: &str = "echo '* Request to \
+        https://api.github.com/repos/example/widgets/issues/7?q=SECRET' >&2";
+    // hermetic: CHILD is set by this test, for its second copy only.
+    if let Some(config) = std::env::var_os(CHILD) {
+        let cli = crate::cli::Cli::try_parse_from([
+            "yard".as_ref(),
+            "--config".as_ref(),
+            config.as_os_str(),
+            "gh".as_ref(),
+            "--repo".as_ref(),
+            "example/widgets".as_ref(),
+            "--".as_ref(),
+            "-c".as_ref(),
+            SCRIPT.as_ref(),
+            "gh".as_ref(),
+            "SECRET-argument".as_ref(),
+        ])
+        .unwrap();
+        assert_eq!(crate::cli::run(&cli).unwrap().code, 0);
+        return;
+    }
+    let stub = Stub::start(vec![
+        reply(
+            "GET /repos/example/widgets/installation",
+            200,
+            r#"{"id": 42, "app_slug": "agents"}"#,
+        ),
+        reply(
+            "POST /app/installations/42/access_tokens",
+            201,
+            r#"{"token": "ghs_1", "expires_at": "2026-12-01T13:00:00Z"}"#,
+        ),
+    ]);
+    let dir = crate::testing::temp_path("gh-served");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("bin")).unwrap();
+    std::os::unix::fs::symlink("/bin/sh", dir.join("bin/gh")).unwrap();
+    let key = key_file("server-gh-served");
+    let text = crate::config::testing::full("yard.db")
+        .replacen(
+            "api = \"https://api.github.com\"",
+            &format!("api = {:?}", stub.url),
+            1,
+        )
+        .replacen("\"keys/agents.pem\"", &format!("{key:?}"), 1);
+    std::fs::write(dir.join("yard.toml"), &text).unwrap();
+    let config = Config::parse(&text, &dir).unwrap();
+    let store =
+        Store::open_configured(&config, Arc::new(crate::ports::clock::SystemClock)).unwrap();
+    let activation = crate::store::testing::running_activation(&store, "flywheel");
+    let token = "yard_role_gh_served";
+    store
+        .issue_activation_token(
+            activation,
+            "flywheel",
+            &actor::hash(token),
+            crate::types::Timestamp(i64::MAX),
+        )
+        .unwrap();
+    let mut server = quiet_server();
+    server.config = config.clone().into();
+    server.request_timeout = Duration::from_secs(30);
+    server.response_timeout = Duration::from_secs(30);
+    let behind = dir.join("behind.sock");
+    let listener = std::os::unix::net::UnixListener::bind(&behind).unwrap();
+    std::thread::spawn(move || server.serve(listener));
+    // The client's socket passes each line on, keeping what it was asked.
+    let front = std::os::unix::net::UnixListener::bind(&config.service.socket).unwrap();
+    let asked = Arc::new(std::sync::Mutex::new(String::new()));
+    let kept = asked.clone();
+    std::thread::spawn(move || {
+        for client in front.incoming() {
+            let mut client = client.unwrap();
+            let mut line = String::new();
+            BufReader::new(&client).read_line(&mut line).unwrap();
+            kept.lock().unwrap().push_str(&line);
+            let mut server = connect_retrying(&behind);
+            server.write_all(line.as_bytes()).unwrap();
+            line.clear();
+            BufReader::new(&server).read_line(&mut line).unwrap();
+            client.write_all(line.as_bytes()).unwrap();
+        }
+    });
+    let module = module_path!().split_once("::").unwrap().1;
+    let name = format!("{module}::yard_gh_records_a_role_sessions_requests_through_the_service");
+    let output = crate::testing::command(std::env::current_exe().unwrap())
+        .args([name.as_str(), "--exact"])
+        .env(CHILD, dir.join("yard.toml"))
+        .env("YARD_TOKEN", token)
+        .env("PATH", dir.join("bin"))
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+
+    let asked = asked.lock().unwrap();
+    assert!(asked.contains("/repos/example/widgets/issues/7"), "{asked}");
+    assert!(
+        !asked.contains("SECRET") && !asked.contains("ghs_1"),
+        "{asked}"
+    );
+    let calls = store.github_calls(crate::types::Timestamp(0)).unwrap();
+    let rows: Vec<_> = calls.iter().filter(|(_, c)| c.method == "gh").collect();
+    assert_eq!(rows.len(), 1, "{calls:?}");
+    assert_eq!(rows[0].1.route, "/repos/{owner}/{repo}/issues/{x}");
+    // The test's own uid is `yardd`'s, so the actor reads as admin.
+    let caller = format!("gh admin A-{activation}");
+    assert_eq!(rows[0].1.caller.as_deref(), Some(caller.as_str()));
     let _ = std::fs::remove_dir_all(&dir);
 }
 

@@ -8,6 +8,8 @@
       "title": "Blocked"
     }
   ],
+  "body": "Why.\n\n## Done when\n\n- [ ] The notice fades after 10 s\n- [ ] docs/tui.md states it\n",
+  "checks_without_session": 0,
   "closed_at": 1796205300000,
   "comments": {
     "count": 0,
@@ -19,6 +21,7 @@
     "The notice fades after 10 s",
     "docs/tui.md states it"
   ],
+  "external": [],
   "filed_by": null,
   "findings": [],
   "fixes_main": false,
@@ -26,15 +29,15 @@
   "fixes_main_why": null,
   "group": "done",
   "has_done_when": true,
+  "hold": null,
+  "holds": [],
   "host": "box",
   "id": "t-39",
   "intro": "Why.",
   "issue": null,
   "issue_url": null,
   "jobs_without_session": 0,
-  "checks_without_session": 0,
   "labels": [],
-  "external": [],
   "merge_hold": null,
   "milestone": null,
   "note": null,
@@ -209,6 +212,8 @@
   "problem": null,
   "question": null,
   "repo": "yard",
+  "repo_labels": [],
+  "repo_milestones": [],
   "review": {
     "findings_closed": 0,
     "findings_open": 0,
@@ -226,10 +231,10 @@
   "shelves": [],
   "spend": {
     "cost_jobs": 0,
-    "no_cost_jobs": 0,
     "cost_usd": 0.0,
     "estimated_usd": 0.0,
     "jobs": 1,
+    "no_cost_jobs": 0,
     "tokens": [
       {
         "jobs": 0,

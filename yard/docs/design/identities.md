@@ -56,7 +56,7 @@ The keep list has these names and no others. `--keep-list` refuses any other nam
 | `ticket close` | | yes | yes | | held (after merge only) | |
 | `ticket tier` | | yes | yes | | | |
 | `ticket reopen` (move.md 4a) | | yes | yes | | | |
-| `ticket edit` (descriptions.md, section 7) | | yes | yes, any ticket | | | |
+| `ticket edit` (descriptions.md, section 7) | yes, console title and body | yes | yes, any ticket | | | |
 | `ticket priority`, `ticket new --priority` (order.md) | | yes | yes | | | |
 | `ticket fixes-main`, `ticket new --fixes-main` (order.md) | yes | yes | yes | | | |
 | `ticket block`, `unblock` | | yes | yes | | | |
@@ -107,6 +107,7 @@ The keep list has these names and no others. `--keep-list` refuses any other nam
 | Ratify a team decision (stage 2) | | | yes, not its own | | | |
 | Append conductor events | | yes | | | held, not `review.done` or `verify.done` | `review.done`, `verify.done` for tickets yardd sent it |
 | `gh-token` (agents App installation token) | | yes | configured repos naming the role as `role`, import `triage` or `second_review.role`; the chief gets every configured repo. Conductor permission set; `workflows` only with the grant and when requested (section 5) | own repo, `contents` read | any configured repo, conductor permission set | repo of a ticket yardd sent it, `contents` read |
+| `gh` (the report of what `yard gh` sent, for the call log; order.md) | | yes | yes | no | no | no |
 | Restart a role, restart workers, stop a lane | yes, with passkey (console buttons) | yes (CLI) | yes (CLI) | | | |
 | `token issue`, `list`, `revoke`; `owner enroll`; `review trust-on` | | yes | | | | |
 | Issue an enrolment code from a signed-in device (section 4; not built) | yes, always with passkey | | | | | |
@@ -118,7 +119,7 @@ The keep list has these names and no others. `--keep-list` refuses any other nam
 | `ticket ask-merge` (repo-policy.md; not built) | | yes | the chief and the repo's role. It approves nothing | | | |
 | Approve a merge in a repo with `merge_approval = "owner"` (repo-policy.md section 4; not built) | yes, by a signed press on the card | | | | | |
 
-Commands this design adds (`token`, `gh-token`, `credential`, `owner`, `review trust-on`) enforce their rows under every `enforce` value. Only commands that existed before this design get the `warn` period.
+Commands this design adds (`token`, `gh-token`, `gh`, `credential`, `owner`, `review trust-on`) enforce their rows under every `enforce` value. Only commands that existed before this design get the `warn` period.
 
 The unpark list leaves out `round_limit`, `spend.stopped`, `questions` and `surveyor`: those are brakes or role decisions, and a lane lifting them would defeat them.
 
@@ -616,6 +617,49 @@ Not closed by this: a role can still change its own tool's settings in its home,
 
 Cost: one login per role to the tool it runs on, done by the owner. Creating the accounts, logins and tokens is on the keep list, so nothing is created on rh2 until the owner says yes to that exact question.
 
+### Remote role command relay
+
+Built as an inactive transport foundation by t-2834, following
+[role-machines.md section 3](role-machines.md#3-remote-yard-commands-and-credentials).
+This does not enable remote placement; the remaining role-machine tickets and
+chosen tool's role support still gate it. Existing local roles, including the
+legacy shared account, keep their token and socket behavior.
+
+A remote activation's grant is a uid-bound token with an explicit `scope.relay`
+route: role, activation, job key, host, placement generation, account, runner and
+mapping revision. Helpers have distinct job-bound grants; a kept helper's grant
+can outlive its parent but never its own job. Issuance and use require identity
+enforcement `on`, a live job and the unchanged stored route and account mapping.
+A stopped activation's relay tokens are revoked immediately, before process
+termination is acknowledged. Expiry, explicit revocation, a fenced placement or
+a changed mapping refuses use. Renewal must pass the same immutable-route check.
+The slot-guard cleanup exception remains: a retired helper grant may free only
+its own job's slots through the same attested relay, with enforcement on and the
+unchanged host, uid, placement and account mapping. It allows no other command,
+and never works through direct socket or TCP bearer presentation.
+
+The provisioned account runner creates a private, job-specific CLI socket and
+sets the job's `YARD_URL=unix://<absolute socket>`. It checks the kernel peer uid
+before reading a request. Only the administrator-installed role mapping selects
+the worker's runner socket; its root-owned 0640 mapping is readable by the
+service peer's primary group, not writable by the service or role. The worker
+checks that socket's peer uid and sends
+requests on its current authenticated host link. Neither the CLI frame nor a
+remote uid alone establishes host identity. Direct socket and TCP presentation
+of a relay token is refused under every enforcement mode. `yardd` resolves the
+original role/helper actor through normal command authorization; token-use audit
+retains the host, activation and job key, and command records retain the caller.
+The token and uploaded bytes are omitted from relay-frame debug output.
+
+The relay carries the existing bounded JSON CLI framing, including waits and
+stdin file uploads; it runs no shell or arbitrary network forwarding. Losing the
+worker link closes the relay and drops outstanding requests without replay.
+Lifecycle installation/reconnection of the relay belongs to the later remote
+lifecycle ticket, not local activation startup. No worker token or yardd store
+access reaches the role account. Code already running as that account retains
+its permitted role authority until revocation; a trusted worker or machine root
+can impersonate its host's live relay assertions, not another host or owner.
+
 ### Managed settings and the role rules (2026-12-24)
 
 The question (t-1733): can Claude Code's managed settings, in a file only root can write, hold the permission rules of role sessions once roles have their own accounts? On Linux the file is `/etc/claude-code/managed-settings.json`, with fragments in `managed-settings.d/` ([managed settings](https://code.claude.com/docs/en/managed-settings)).
@@ -723,6 +767,7 @@ The merge card and the card that changes a repo's rules (repo-policy.md; **not b
 - The console's routes are `/auth/enrol`, `/auth/login` and `/auth/logout`. Config: `[console] rp_id`, `origin`, `session_days = 7`. `yard owner enroll` and `yard owner revoke` are admin only. The routes that approve an app and issue a code from a signed-in device are designed below and not built.
 - A typed yes or no. With `signed_writes` off, the owner's reply, made in a live session, is recorded as the answer to an open question with `keep_list` set when the whole text is yes or no: trimmed, without case, and without one closing full stop or exclamation mark (D-1415-1, D-1415-2).
   - The question is the one the reply names. A reply that names no post counts only when exactly one such question is open in the thread, and only when that question is the newest post a role wrote there: a yes or no after a later post by a role is a plain reply. The question stays open, and the role is told so with the reply, on the line before the quote: a yes must quote the question or follow it directly. What the role is told goes by the thread as it stood when the owner replied, so later posts neither add nor remove it; when the question has been settled since, it says that. A yes or no that quotes the question answers it wherever it is. Posts by the owner and events by yard do not count as a role's. Two open questions answer neither.
+  - Ordinary posts are not candidates for this answer: yard checks for a question to the owner with `keep_list` set before looking for an answer to it, so a history of ordinary messages does not cause a reply-by-reply answer scan for each one (t-2976).
   - A question that offers choices takes the word only when exactly one option is for it: its key is the word, or its label is the word or starts with it followed by a comma, a full stop, a colon or a dash ("Yes, delete it"). An en or em dash may have spaces before it; a hyphen must have one, so "No-op for now" is not a no (D-1487-1). With no such option or several, the question stays open, and the role is told with the reply that no single option matched the word.
   - `yardd` writes the answer in the reply's transaction, through the console answer's code and checks, so it counts and closes the question as one does. The reply stays as a post, and the role is started once, on the answer.
   - It never answers a card, a recorded answer's confirm card (section 4a) included: only a button on the card does (D-1418-1). The text the role gets with such a reply says that the question is still open, or the record not confirmed.

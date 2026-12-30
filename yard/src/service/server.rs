@@ -131,6 +131,8 @@ pub struct Server {
     pub response_timeout: Duration,
 }
 
+mod relay;
+
 impl Server {
     /// Answer connections until the listener fails, one thread each: a
     /// `yard run` can hold its connection for a whole pass.
@@ -494,13 +496,29 @@ impl Server {
     /// request, which goes the usual way.
     fn release(&self, request: &Request, token: Option<&str>) -> Option<Response> {
         let Command::Build(BuildCommand::Slot {
-            command: free @ SlotCommand::Free { key, peak_mem_mb },
+            command: SlotCommand::Free { .. },
         }) = &request.command
         else {
             return None;
         };
         let store = Store::open_configured(&self.config.get(), self.clock.clone()).ok()?;
         let row = store.token_by_hash(&actor::hash(token?)).ok()??;
+        if row.scope.get("relay").is_some() {
+            return None;
+        }
+        self.release_token(request, &row)
+    }
+
+    /// Only the relay's attested route may use a retired helper's cleanup
+    /// authority. Direct transports reject relay scope before reaching here.
+    fn release_token(&self, request: &Request, row: &crate::store::Token) -> Option<Response> {
+        let Command::Build(BuildCommand::Slot {
+            command: free @ SlotCommand::Free { key, peak_mem_mb },
+        }) = &request.command
+        else {
+            return None;
+        };
+        let store = Store::open_configured(&self.config.get(), self.clock.clone()).ok()?;
         let lane = match (actor::Kind::of(&row.identity), row.claim_gen) {
             (Some(actor::Kind::Lane | actor::Kind::Reviewer), Some(_))
             | (Some(actor::Kind::Helper), None) => {
@@ -767,6 +785,11 @@ impl Server {
                 crate::conductor::check_run_ended_add(&config, when, |repo, run| {
                     Ok::<_, CliError>(self.lanes.workflow_run(repo, run)?)
                 })?;
+                crate::conductor::check_release_add::<_, CliError>(
+                    &store,
+                    when,
+                    &crate::service::LaneReleases(&*self.lanes),
+                )?;
             }
         }
         match &request.command {
@@ -813,6 +836,10 @@ impl Server {
                 *read_only,
                 &self.shared.tokens,
             ),
+            Command::Gh(_) => {
+                let store = Store::open_configured(&self.config.get(), self.clock.clone())?;
+                status::gh_record(&store, caller, &request.stdin)
+            }
             Command::Run(_) => self.run_command(&request.command),
             Command::Adopt(args) => adopted(
                 &self

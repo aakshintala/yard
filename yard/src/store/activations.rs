@@ -501,7 +501,17 @@ impl Store {
     /// alerts `owner`, once (D-169-1, 2). An ordinary run on a stand-up's
     /// topic, one the owner's post started, never holds a stand-up turn: the
     /// turn starts beside it, and past `max_parallel` for it (D-1511-1).
+    #[cfg(test)]
     pub(crate) fn startable_activations(&self) -> Result<Vec<Activation>, StoreError> {
+        self.startable_activations_on(None)
+    }
+
+    /// Select starts for the local engine before reserving parallel, ticket or
+    /// session capacity. Running rows always count, whatever their saved host.
+    pub(crate) fn startable_activations_on(
+        &self,
+        host: Option<&str>,
+    ) -> Result<Vec<Activation>, StoreError> {
         if self.activations_held()? {
             return Ok(Vec::new());
         }
@@ -523,6 +533,12 @@ impl Store {
         let mut beside = std::collections::BTreeMap::<String, u32>::new();
         let mut startable = Vec::new();
         for row in rows {
+            if row.state == ActivationState::Queued
+                && let Some(host) = host
+                && self.activation_placement(row.id)?.host != host
+            {
+                continue;
+            }
             // A queued commitment retry may have been settled since its bad
             // end. A closed ticket alone does not settle that commitment.
             let settled_retry = if row.state == ActivationState::Queued && row.retry_of.is_some() {
@@ -899,6 +915,7 @@ impl Store {
                 )?;
             }
         }
+        self.revoke_activation_relay_tokens(id)?;
         let row = self.activation(id)?;
         tx.commit()?;
         Ok(row)

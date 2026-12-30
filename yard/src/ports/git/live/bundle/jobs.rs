@@ -37,7 +37,7 @@ impl LiveGit {
         }
         let reference = format!("refs/heads/{branch}");
         let heads = format!("+refs/heads/*:refs/remotes/{REMOTE}/*");
-        self.git(&bare, &["fetch", "--quiet", "--prune", REMOTE, &heads])?;
+        self.fetch_bare(&bare, &["fetch", "--quiet", "--prune", REMOTE, &heads])?;
         if self.exists(&bare, &format!("refs/remotes/{REMOTE}/{branch}"))? {
             return Err(failed(format!(
                 "{repo} already has a branch `{branch}` on its remote: a job's branch is never reused"
@@ -51,7 +51,7 @@ impl LiveGit {
             &reference,
             &incoming,
             &head.0,
-            &data,
+            (&data, true),
         )?;
         // An empty lease is a create-only assertion, not permission to
         // rewrite anything. It also refuses a branch created after fetch,

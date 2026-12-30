@@ -619,13 +619,14 @@ impl Store {
 
     /// `yard activation hand-up --only`: the members of running activation
     /// `id`'s part named in `names` go to the role's own model alone, at once;
-    /// the run keeps the others.
+    /// the run keeps the others. Naming every open item is a plain hand-up
+    /// instead, as without `--only`. Returns true for that whole hand-up.
     pub(crate) fn hand_up_members(
         &self,
         id: i64,
         why: &str,
         names: &[String],
-    ) -> Result<(), StoreError> {
+    ) -> Result<bool, StoreError> {
         let refused = |why: String| Err(StoreError::Activation(why));
         self.joined(|| {
             let why = self.check_hand_up(id, why)?;
@@ -647,13 +648,12 @@ impl Store {
                 return refused(format!("{unknown} is not an open item of this run"));
             }
             if rest.is_empty() {
-                return refused(
-                    "these are all the run's open items: hand up without --only".into(),
-                );
+                self.record_hand_up(id, &why, false)?;
+                return Ok(true);
             }
             let next = self.hand_on_items(batch, &named, Some(&why))?;
             self.queue_activation(&row.role, part_subject(next), None, false, YARDD)?;
-            Ok(())
+            Ok(false)
         })
     }
 

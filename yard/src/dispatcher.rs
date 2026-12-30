@@ -78,6 +78,7 @@ mod count_checks;
 mod main_waits;
 mod merge_stall;
 mod run_waits;
+mod shipped;
 pub(crate) use backup::BackupRuns;
 pub(crate) use backup::{Made as BackupMade, now as backup_now};
 mod fit;
@@ -95,6 +96,7 @@ mod moves;
 mod own_samples;
 mod own_work;
 mod passes;
+mod placement_pressure;
 mod progress;
 #[cfg(test)]
 pub(crate) use progress::LONG_TICK_MINUTES;
@@ -677,6 +679,7 @@ impl Dispatcher {
         self.group_failures();
         progress.step("reading the hosts");
         self.read_hosts();
+        placement_pressure::fault_holds(&self.store, &self.config)?;
         progress.step("reading which repos each host serves");
         self.read_serving();
         progress.step("reading the tickets' pull requests");

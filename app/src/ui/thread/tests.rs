@@ -9,8 +9,8 @@ use super::*;
 use crate::client::Method;
 use crate::fixtures::Fake;
 use crate::ui_tests::{
-    KEPT, MAC, PHONE, WIDE, compare, element, has, home_settled, kept, placeholder, press, read, rect, runtime,
-    texts, until,
+    KEPT, MAC, PHONE, WIDE, compare, element, has, home_settled, kept, placeholder, press, read,
+    rect, runtime, texts, until,
 };
 
 mod draft;
@@ -47,15 +47,16 @@ fn writes(fake: &Fake, id: u64, what: &str) -> Vec<serde_json::Value> {
 }
 
 fn draft_text(rt: &mut Runtime<State>) -> String {
-    read(rt, |st| shown(st).map(|t| t.draft.text.clone()).unwrap_or_default())
+    read(rt, |st| {
+        shown(st).map(|t| t.draft.text.clone()).unwrap_or_default()
+    })
 }
 
 #[test]
 fn pulling_a_thread_starts_a_read_and_waits_for_it() {
     let fake = Arc::new(Fake::console());
-    let mut thread: serde_json::Value = serde_json::from_str(
-        crate::fixtures::thread::serve("/api/topics/10").unwrap(),
-    ).unwrap();
+    let mut thread: serde_json::Value =
+        serde_json::from_str(crate::fixtures::thread::serve("/api/topics/10").unwrap()).unwrap();
     thread["posts"] = serde_json::json!([thread["posts"][0].clone()]);
     fake.serve("/api/topics/10", thread.to_string());
     let mut rt = opened(&fake, PHONE, 10);
@@ -64,32 +65,66 @@ fn pulling_a_thread_starts_a_read_and_waits_for_it() {
     crate::ui_tests::pull_down(&mut rt);
     for _ in 0..10 {
         rt.frame(1.0 / 60.0);
-        if fake.blocked() > 0 { break; }
+        if fake.blocked() > 0 {
+            break;
+        }
     }
-    assert!(fake.blocked() > 0, "the gesture held its read within a few frames");
-    assert!(fake.asked().len() > before, "the gesture starts a thread read before its timer");
+    assert!(
+        fake.blocked() > 0,
+        "the gesture held its read within a few frames"
+    );
+    assert!(
+        fake.asked().len() > before,
+        "the gesture starts a thread read before its timer"
+    );
     assert!(has(&rt, "thread-pull-spinner"));
     rt.update(|_, tx| tx.scroll_to_instant("thread-posts", 0.0, 0.0));
-    for _ in 0..3 { rt.frame(1.0 / 60.0); }
+    for _ in 0..3 {
+        rt.frame(1.0 / 60.0);
+    }
     let asked = fake.asked().len();
     crate::ui_tests::pull_down(&mut rt);
-    for _ in 0..10 { rt.frame(1.0 / 60.0); }
-    assert_eq!(fake.asked().len(), asked, "a second pull while busy starts no read");
-    assert!(has(&rt, "thread-pull-spinner"), "the first read remains visibly busy");
+    for _ in 0..10 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert_eq!(
+        fake.asked().len(),
+        asked,
+        "a second pull while busy starts no read"
+    );
+    assert!(
+        has(&rt, "thread-pull-spinner"),
+        "the first read remains visibly busy"
+    );
     fake.release_reads();
-    until(&mut rt, |st| matches!(st.top(), Screen::Thread(t) if !t.pull_busy));
+    until(
+        &mut rt,
+        |st| matches!(st.top(), Screen::Thread(t) if !t.pull_busy),
+    );
     assert!(!has(&rt, "thread-pull-spinner"));
 
     let posts_before = texts(&rt);
     rt.update(|_, tx| tx.scroll_to_instant("thread-posts", 0.0, 0.0));
-    for _ in 0..3 { rt.frame(1.0 / 60.0); }
+    for _ in 0..3 {
+        rt.frame(1.0 / 60.0);
+    }
     let asked_before_failure = fake.asked().len();
     fake.fail_reads("/api/topics/10", Some(500));
     crate::ui_tests::pull_down(&mut rt);
-    until(&mut rt, |st| matches!(st.top(), Screen::Thread(t) if !t.pull_busy));
-    assert!(fake.asked().len() > asked_before_failure, "the failed pull issued a read");
+    until(
+        &mut rt,
+        |st| matches!(st.top(), Screen::Thread(t) if !t.pull_busy),
+    );
+    assert!(
+        fake.asked().len() > asked_before_failure,
+        "the failed pull issued a read"
+    );
     assert!(!has(&rt, "thread-pull-spinner"));
-    assert_eq!(texts(&rt), posts_before, "a failed refresh keeps the thread posts");
+    assert_eq!(
+        texts(&rt),
+        posts_before,
+        "a failed refresh keeps the thread posts"
+    );
 }
 
 #[test]
@@ -97,7 +132,10 @@ fn the_reply_box_starts_empty_with_its_empty_text() {
     let fake = Arc::new(Fake::console());
     let mut rt = opened(&fake, PHONE, 10);
     assert_eq!(draft_text(&mut rt), "");
-    assert_eq!(placeholder(&rt, "reply").as_deref(), Some("Message #identities"));
+    assert_eq!(
+        placeholder(&rt, "reply").as_deref(),
+        Some("Message #identities")
+    );
 }
 
 /// Opens thread 10 on `size` with Home unread and every nav read failing.
@@ -123,21 +161,41 @@ fn type_in_reply(rt: &mut Runtime<State>, words: &str) {
 fn a_typed_at_on_the_phone_lists_the_roles_while_the_nav_is_missing_and_a_retry_reads_it() {
     let fake = Arc::new(Fake::console());
     let mut rt = opened_without_nav(&fake, PHONE);
-    assert!(read(&mut rt, |st| shown(st).unwrap().nav.is_none()), "the nav was to be missing");
+    assert!(
+        read(&mut rt, |st| shown(st).unwrap().nav.is_none()),
+        "the nav was to be missing"
+    );
     type_in_reply(&mut rt, "@");
     // No nav: the console's role list stands in, and a row picks a role.
-    assert!(has(&rt, "reply-panel"), "a typed @ opens no list on the phone");
-    assert!(has(&rt, "reply-choice-flywheel"), "the list does not name the roles of /api/roles");
+    assert!(
+        has(&rt, "reply-panel"),
+        "a typed @ opens no list on the phone"
+    );
+    assert!(
+        has(&rt, "reply-choice-flywheel"),
+        "the list does not name the roles of /api/roles"
+    );
     crate::ui_tests::tap(&mut rt, "reply-choice-flywheel");
-    assert_eq!(read(&mut rt, |st| shown(st).unwrap().draft.text.clone()), "@flywheel ");
+    assert_eq!(
+        read(&mut rt, |st| shown(st).unwrap().draft.text.clone()),
+        "@flywheel "
+    );
     // The next scheduled refresh (every five seconds) reads the nav again and keeps the draft.
-    let navs = |fake: &Fake| fake.asked().iter().filter(|u| u.ends_with("/api/nav")).count();
+    let navs = |fake: &Fake| {
+        fake.asked()
+            .iter()
+            .filter(|u| u.ends_with("/api/nav"))
+            .count()
+    };
     let before = navs(&fake);
     fake.fail_reads("/api/nav", None);
     rt.frame(5.5);
     until(&mut rt, |st| shown(st).is_some_and(|t| t.nav.is_some()));
     assert!(navs(&fake) > before, "no scheduled read of the nav");
-    assert_eq!(read(&mut rt, |st| shown(st).unwrap().draft.text.clone()), "@flywheel ");
+    assert_eq!(
+        read(&mut rt, |st| shown(st).unwrap().draft.text.clone()),
+        "@flywheel "
+    );
 }
 
 #[test]
@@ -165,10 +223,14 @@ fn a_nav_that_names_no_role_keeps_the_roles_the_thread_had() {
     let fake = Arc::new(Fake::console());
     let mut rt = opened(&fake, MAC, 10);
     rt.update(|st, _| {
-        let empty = Nav { roles: Default::default(), ..shown(st).unwrap().nav.clone().unwrap() };
+        let empty = Nav {
+            roles: Default::default(),
+            ..shown(st).unwrap().nav.clone().unwrap()
+        };
         nav_landed(st, KEPT, &empty);
     });
-    assert!(!read(&mut rt, |st| roles(shown(st).unwrap().nav.as_ref()).is_empty()));
+    assert!(!read(&mut rt, |st| roles(shown(st).unwrap().nav.as_ref())
+        .is_empty()));
 }
 
 fn kept_draft(rt: &mut Runtime<State>, id: u64) -> Option<String> {
@@ -250,7 +312,10 @@ fn paste_png(rt: &mut Runtime<State>, bytes: Vec<u8>) {
 }
 
 fn files_sent(fake: &Fake) -> Vec<serde_json::Value> {
-    writes(fake, 10, "reply").into_iter().map(|w| w["files"].clone()).collect()
+    writes(fake, 10, "reply")
+        .into_iter()
+        .map(|w| w["files"].clone())
+        .collect()
 }
 
 fn sent_back(st: &State) -> bool {
@@ -271,8 +336,10 @@ fn with_owner_files(words: &str, file: Option<u64>) -> String {
         serde_json::from_str(&with_owner_post(words, crate::ui_tests::NOW + 1000)).unwrap();
     let files: Vec<_> = file
         .into_iter()
-        .map(|id| serde_json::json!({"id": id, "name": "pasted-1.png", "kind": "png", "size": 70,
-            "width": 4, "height": 4, "removed": false, "missing": false}))
+        .map(|id| {
+            serde_json::json!({"id": id, "name": "pasted-1.png", "kind": "png", "size": 70,
+            "width": 4, "height": 4, "removed": false, "missing": false})
+        })
         .collect();
     body["posts"].as_array_mut().unwrap().last_mut().unwrap()["files"] = files.into();
     body.to_string()
@@ -280,15 +347,21 @@ fn with_owner_files(words: &str, file: Option<u64>) -> String {
 
 /// Whether the thread shown holds Send, as its button does.
 fn send_disabled(rt: &mut Runtime<State>) -> bool {
-    read(rt, |st| shown(st).is_some_and(|t| t.sending || t.checking()))
+    read(rt, |st| {
+        shown(st).is_some_and(|t| t.sending || t.checking())
+    })
 }
 
 /// The thread 10 fixture with the owner's post `words` at `at` added.
 fn with_owner_post(words: &str, at: i64) -> String {
-    let mut body: serde_json::Value = serde_json::from_str(crate::fixtures::thread::serve("/api/topics/10").unwrap()).unwrap();
-    body["posts"].as_array_mut().unwrap().push(serde_json::json!({
-        "id": 99, "at": at, "sender": "owner", "kind": "reply", "text": words,
-    }));
+    let mut body: serde_json::Value =
+        serde_json::from_str(crate::fixtures::thread::serve("/api/topics/10").unwrap()).unwrap();
+    body["posts"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({
+            "id": 99, "at": at, "sender": "owner", "kind": "reply", "text": words,
+        }));
     body.to_string()
 }
 
@@ -300,10 +373,9 @@ fn opening_a_long_post_or_a_detail_keeps_the_top_of_its_post_at_the_foot() {
         for button in ["more", "show-detail"] {
             let case = format!("{size:?}, {count} posts, {button}");
             let fake = Arc::new(Fake::console());
-            let mut thread: serde_json::Value = serde_json::from_str(
-                crate::fixtures::thread::serve("/api/topics/10").unwrap(),
-            )
-            .unwrap();
+            let mut thread: serde_json::Value =
+                serde_json::from_str(crate::fixtures::thread::serve("/api/topics/10").unwrap())
+                    .unwrap();
             let post = thread["posts"][0].clone();
             let posts: Vec<_> = (0..count)
                 .map(|n| {
@@ -331,7 +403,10 @@ fn opening_a_long_post_or_a_detail_keeps_the_top_of_its_post_at_the_foot() {
             rt.click(&format!("{button}-{id}"));
             rt.frame(1.0 / 60.0);
             let after = rect(&rt, &post)[1];
-            assert!((top - after).abs() <= 1.0, "{case}: moved from {top} to {after}");
+            assert!(
+                (top - after).abs() <= 1.0,
+                "{case}: moved from {top} to {after}"
+            );
             let shown = element(&rt, &format!("detail-{id}")).is_some();
             assert_eq!(shown, button == "show-detail", "{case}");
         }
@@ -358,8 +433,45 @@ fn notes(count: u64, edit: impl Fn(u64, &mut serde_json::Value)) -> String {
 }
 
 #[test]
+fn closing_long_post_after_opening_short_post_releases_foot_alignment() {
+    let fake = Arc::new(Fake::console());
+    fake.serve(
+        "/api/topics/10",
+        notes(2, |n, post| {
+            if n == 1 {
+                post["text"] = "A line of the post.\n".repeat(110).into();
+            }
+        }),
+    );
+    let mut rt = opened(&fake, PHONE, 10);
+    rt.update(|st, _| show(find(st, 10).unwrap(), 900));
+    rt.frame(1.0 / 60.0);
+    rt.update(|_, tx| tx.scroll_into_view("more-901"));
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
+    rt.click("more-901");
+    rt.frame(1.0 / 60.0);
+    rt.update(|_, tx| tx.scroll_into_view("more-901"));
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
+    rt.click("more-901");
+    rt.frame(1.0 / 60.0);
+    assert!(
+        read(&mut rt, |st| shown(st).unwrap().blank.is_none()),
+        "closing the only long post must restore foot alignment"
+    );
+}
+
+#[test]
 fn closing_a_small_expansion_left_at_the_foot_follows_the_next_post() {
-    for (size, button) in [(PHONE, "show-detail"), (MAC, "show-detail"), (PHONE, "more"), (MAC, "more")] {
+    for (size, button) in [
+        (PHONE, "show-detail"),
+        (MAC, "show-detail"),
+        (PHONE, "more"),
+        (MAC, "more"),
+    ] {
         let card = |n: u64, post: &mut serde_json::Value| {
             if n == 29 && button == "more" {
                 // Just past the cut, so "Show less" stays on the screen.
@@ -382,7 +494,10 @@ fn closing_a_small_expansion_left_at_the_foot_follows_the_next_post() {
         assert_eq!(rt.scroll_at_bottom("thread-posts"), Some(false), "{button}");
         press_still(&mut rt, &key);
         let max = rt.scroll_max_f64("thread-posts").unwrap().1;
-        assert!((max - closed).abs() <= 1.0, "{button} {size:?}: did not close");
+        assert!(
+            (max - closed).abs() <= 1.0,
+            "{button} {size:?}: did not close"
+        );
         fake.serve("/api/topics/10", notes(31, card));
         for _ in 0..100 {
             rt.frame(10.1);
@@ -394,7 +509,10 @@ fn closing_a_small_expansion_left_at_the_foot_follows_the_next_post() {
         rt.frame(1.0 / 60.0);
         let at = rt.scroll_offset_f64("thread-posts").unwrap().1;
         let max = rt.scroll_max_f64("thread-posts").unwrap().1;
-        assert!((max - at).abs() <= 1.0, "{button} {size:?}: left {at} of {max}");
+        assert!(
+            (max - at).abs() <= 1.0,
+            "{button} {size:?}: left {at} of {max}"
+        );
     }
 }
 

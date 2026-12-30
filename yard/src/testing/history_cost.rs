@@ -162,27 +162,6 @@ pub(crate) const EXCEPTIONS: &[Exception] = &[
         "t-2613",
         "refs ticket state calls tickets::read, loading full ticket events"
     ),
-    exception!(
-        "/api/reports",
-        ClosedTickets,
-        Steps,
-        "t-2615",
-        "report_figures reads filed dates, merge figures and parks_since across history"
-    ),
-    exception!(
-        "/api/reports",
-        EndedJobs,
-        Steps,
-        "t-2615",
-        "report_figures reads ended jobs joined to runs/tickets/activations"
-    ),
-    exception!(
-        "/api/roles/{name}/activations",
-        EndedJobs,
-        Steps,
-        "t-2615",
-        "cost_days standalone-helper aggregates scan non-helper jobs too"
-    ),
 ];
 
 /// Hold `operation` to the bound on `axis`: `small` is its work at 1x that

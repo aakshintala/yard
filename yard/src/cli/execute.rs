@@ -35,6 +35,11 @@ pub(crate) fn execute(
                         .map_err(ConductorError::from)?,
                 )
             })?;
+            conductor::check_release_add::<_, CliError>(
+                env.store,
+                when,
+                &conductor::PortReleases(env.code_host),
+            )?;
         }
     }
     match command {
@@ -72,7 +77,7 @@ pub(crate) fn execute(
         } => move_out(command, env.store, env.config, env.git, env.code_host),
         Command::Ticket {
             command: TicketCommand::Hold(args),
-        } if args.reads_github() => hold_external(env.store, env.code_host, args),
+        } if args.reads_github() => hold_external(env.store, env.config, env.code_host, args),
         command => {
             let on_base = |repo: &str, path: &str| -> Result<bool, CliError> {
                 Ok(env
@@ -432,6 +437,7 @@ pub(crate) fn execute_store_on(
         Command::Owner { .. } => Err(CliError::NeedsService("owner")),
         Command::Push { .. } => Err(CliError::NeedsService("push")),
         Command::GhToken(_) => Err(CliError::NeedsService("gh-token")),
+        Command::Gh(_) => Err(CliError::NeedsService("gh")),
         Command::Credential(_) => Err(CliError::Usage(
             "credential is git's helper and runs in the client".to_string(),
         )),

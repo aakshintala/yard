@@ -1003,6 +1003,9 @@ fn a_github_token_is_for_admin_workers_and_a_lane_on_its_own_repo() {
     row(&["gh-token", "--repo", "o/other"], &facts, "-y----y--");
     row(&["credential", "get"], &facts, "---------");
     assert!(always_applied(&command(&["gh-token", "--repo", "o/r"])));
+    // A role's `yard gh` reports rows for the call log; no lane or worker may.
+    row(&["gh", "--repo", "o/r"], &facts, "-yyyy----");
+    assert!(always_applied(&command(&["gh", "--repo", "o/r"])));
     // Identities 6: turning review trust on is admin's alone.
     row(&["review", "trust-on"], &facts, "-y-------");
     assert!(always_applied(&command(&["review", "trust-on"])));
@@ -1288,20 +1291,19 @@ fn a_lane_is_refused_an_upload() {
     );
 }
 
-/// Descriptions D3, D-88-1: every role and admin edits any open ticket,
-/// whoever filed it; a lane, a worker and the console owner do not.
+/// A role, admin or console owner edits; lanes and workers cannot.
 #[test]
 fn a_role_or_admin_edits_a_ticket_and_a_lane_does_not() {
     let facts = holding();
     row(
         &["ticket", "edit", "t-1", "--at", "1", "--title", "T"],
         &facts,
-        "-yyyy----",
+        "yyyyy----",
     );
     row(
         &["ticket", "edit", "t-1", "--at", "1", "--body-file", "-"],
         &facts,
-        "-yyyy----",
+        "yyyyy----",
     );
 }
 

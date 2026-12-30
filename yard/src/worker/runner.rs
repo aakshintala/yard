@@ -46,6 +46,7 @@ use crate::ports::job_runner::{JobHandle, JobKind, JobRunner};
 mod cargo;
 mod edit;
 mod git;
+mod relay;
 mod remove;
 mod role;
 mod tool;
@@ -54,6 +55,8 @@ mod watch;
 
 use git::{git, git_out};
 pub(crate) use role::RoleRunner;
+#[cfg(test)]
+pub(crate) use role::TargetAccount;
 pub(crate) use tool::probe as probe_tool;
 pub(crate) use tools::TOOLS_GONE;
 pub(crate) use tools::link_version;
@@ -81,6 +84,7 @@ struct Peer {
     fd: RawFd,
     /// Cleared when the reader sees the connection end.
     open: AtomicBool,
+    relay: relay::Pending,
 }
 
 impl Peer {
@@ -159,6 +163,7 @@ const HANGUP_EVENT: libc::c_short = 0;
 pub struct Runner {
     pub(crate) config: WorkerConfig,
     peers: Mutex<Vec<Arc<Peer>>>,
+    relays: Mutex<std::collections::HashMap<String, PathBuf>>,
     /// Calls that reached a ticket lock, and calls that have run under one and
     /// let it go. The gap between them is the calls queued on a lock.
     pub(crate) queued: AtomicU64,
@@ -190,6 +195,7 @@ impl Runner {
         Runner {
             config,
             peers: Mutex::new(Vec::new()),
+            relays: Mutex::new(std::collections::HashMap::new()),
             queued: AtomicU64::new(0),
             served: AtomicU64::new(0),
             watching: Mutex::new(HashSet::new()),
@@ -274,10 +280,15 @@ impl Runner {
             fd: writer.as_raw_fd(),
             writer: Mutex::new(writer),
             open: AtomicBool::new(true),
+            relay: relay::Pending::default(),
         });
         self.lock_peers().push(peer.clone());
         let mut reader = BufReader::new(stream);
         while let Ok(Some(message)) = read(&mut reader) {
+            if let Message::RoleCommandReply { id, response } = message {
+                peer.relay.reply(id, response);
+                continue;
+            }
             let arrived = Instant::now();
             let runner = self.clone();
             let peer = peer.clone();
@@ -301,8 +312,44 @@ impl Runner {
         self.watching.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn call(self: Arc<Runner>, peer: &Peer, message: Message, arrived: Instant) {
+    fn call(self: Arc<Runner>, peer: &Arc<Peer>, message: Message, arrived: Instant) {
+        if let Some(target) = self
+            .config
+            .role
+            .as_ref()
+            .and_then(|role| role.target.as_ref())
+            && let Err(reason) = target.call(&message)
+        {
+            if let Some(id) = message.id() {
+                peer.send(&Message::Error {
+                    id,
+                    error: CallError::from_port(&failed(reason)),
+                });
+            }
+            return;
+        }
         let (id, answer) = match message {
+            Message::OpenRoleRelay { id, route } => (id, self.open_role_relay(peer, *route)),
+            Message::RoleLaunch {
+                id,
+                key,
+                role,
+                policy_digest,
+                order,
+                token,
+            } => {
+                let order = self
+                    .config
+                    .role
+                    .as_ref()
+                    .and_then(|role| role.target.as_ref())
+                    .ok_or_else(|| failed("runner has no target role mapping".into()))
+                    .and_then(|target| target.order(&role, &policy_digest, &order).map_err(failed));
+                (
+                    id,
+                    order.and_then(|order| self.launch(peer, &key, &order, token, arrived)),
+                )
+            }
             Message::Launch {
                 id,
                 key,
@@ -679,29 +726,64 @@ impl Runner {
         // Otherwise a head already pushed is fetched by its sha, and the
         // review fails when the remote has none; a head not pushed fails
         // below, whatever the remote still holds by its sha (D-859-9).
-        let saved = match review.wip_ref.as_deref() {
-            Some(wip)
-                if wip.starts_with("refs/yard/wip/")
-                    && !wip.contains("..")
-                    && !wip.contains(':')
-                    && git(
-                        &dir,
-                        &[
-                            "fetch",
-                            "--quiet",
-                            "--no-tags",
-                            &url,
-                            &format!("+{wip}:refs/yard/review/head"),
-                            &base_ref,
-                        ],
-                        &env,
-                    )
-                    .is_ok() =>
-            {
-                git_out(&dir, &["rev-parse", "refs/yard/review/head"])
-                    .is_ok_and(|tip| tip.trim() == commit.as_str())
+        let saved = if let Some(bundle) = &review.bundle {
+            // The base must be present before a thin bundle can be read.
+            git(
+                &dir,
+                &["fetch", "--quiet", "--no-tags", &url, &base_ref],
+                &env,
+            )?;
+            let bytes = STANDARD
+                .decode(bundle)
+                .map_err(|error| failed(format!("review bundle: {error}")))?;
+            let path = dir.join(".git/yard-review.bundle");
+            fs::write(&path, bytes).map_err(|error| io(&path, error))?;
+            let source = format!(
+                "+refs/yard/bundle/{}:refs/yard/review/head",
+                order.key_ticket()
+            );
+            let path_text = path
+                .to_str()
+                .ok_or_else(|| failed("review bundle path is not UTF-8".to_string()))?;
+            let fetched = git(
+                &dir,
+                &["fetch", "--quiet", "--no-tags", path_text, &source],
+                &[],
+            );
+            let _ = fs::remove_file(&path);
+            fetched?;
+            let tip = git_out(&dir, &["rev-parse", "refs/yard/review/head"])?;
+            if tip.trim() != commit.as_str() {
+                return Err(failed(format!(
+                    "review bundle does not hold ordered head {commit}"
+                )));
             }
-            _ => false,
+            true
+        } else {
+            match review.wip_ref.as_deref() {
+                Some(wip)
+                    if wip.starts_with("refs/yard/wip/")
+                        && !wip.contains("..")
+                        && !wip.contains(':')
+                        && git(
+                            &dir,
+                            &[
+                                "fetch",
+                                "--quiet",
+                                "--no-tags",
+                                &url,
+                                &format!("+{wip}:refs/yard/review/head"),
+                                &base_ref,
+                            ],
+                            &env,
+                        )
+                        .is_ok() =>
+                {
+                    git_out(&dir, &["rev-parse", "refs/yard/review/head"])
+                        .is_ok_and(|tip| tip.trim() == commit.as_str())
+                }
+                _ => false,
+            }
         };
         // A head no push has carried to its branch is only on its wip ref:
         // when the ref did not give it, the sha is not fetched in its place.
@@ -854,11 +936,19 @@ impl Runner {
             let order = order;
             // A runner that is not confined runs as the worker's user, so
             // the worker's `send` comes from the jobs' own uid.
-            let config = LiveConfig {
+            let mut config = LiveConfig {
                 token,
                 own_uid_sends: !self.confined && self.config.role.is_none(),
                 ..self.config.live()
             };
+            if let Some(path) = self
+                .relays
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(key)
+            {
+                config.url = Some(format!("unix://{}", path.display()));
+            }
             let config = match &order.check {
                 Some(check) => config.with_check(check),
                 None => config,
@@ -1317,6 +1407,11 @@ struct Args {
 pub fn cli(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<(), super::WorkerError> {
     let args = <Args as clap::Parser>::parse_from(args);
     let config = WorkerConfig::load(&args.config)?;
+    if let Some(target) = config.role.as_ref().and_then(|role| role.target.as_ref()) {
+        target
+            .startup(&config, &args.config)
+            .map_err(super::WorkerError::Unconfined)?;
+    }
     if config.role.is_some() && !args.confined {
         return Err(super::WorkerError::Unconfined(
             "a role's runner starts only with --confined".to_string(),
@@ -1378,6 +1473,7 @@ mod tests {
             fd: ours.as_raw_fd(),
             writer: Mutex::new(ours),
             open: AtomicBool::new(true),
+            relay: relay::Pending::default(),
         };
         theirs.write_all(b"{\"queued\":1}\n").unwrap();
         assert!(peer.open(), "a live peer reads as open");
