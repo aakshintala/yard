@@ -23,6 +23,7 @@ mod helpers;
 mod kept;
 mod limits;
 mod met;
+mod moves;
 mod owner_messages;
 mod owner_threads;
 mod pass;

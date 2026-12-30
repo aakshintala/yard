@@ -30,6 +30,7 @@ use crate::types::TicketId;
 mod brief;
 pub(crate) mod edit;
 mod helpers;
+mod moves;
 mod start;
 #[cfg(test)]
 pub(crate) use helpers::slot_checkout;
@@ -88,6 +89,7 @@ pub(crate) fn tick(
         }
         if let Err(error) = end_if_over(store, config, jobs, &row) {
             eprintln!("yardd: ending activation A-{}: {error}", row.id);
+            moves::unconfirmed(store, &row, &error)?;
         }
     }
     // The chief's and the owner token's helpers, and kept helpers whose
@@ -95,6 +97,11 @@ pub(crate) fn tick(
     // so they count in the caller's figures.
     if let Err(error) = poll_caller_helpers(store, jobs) {
         eprintln!("yardd: helper jobs with no running activation: {error}");
+    }
+    // Before any start and before a kept helper's end wakes its role: a
+    // thread's machine changes only once its old jobs are confirmed ended.
+    if let Err(error) = moves::drive(store, jobs) {
+        eprintln!("yardd: role moves: {error}");
     }
     // A kept helper that ended while its role was reading it, when the
     // reader is gone and its hold has run out.
@@ -114,6 +121,10 @@ pub(crate) fn tick(
         match start(store, config, jobs, &row, &mut versions) {
             Ok(true) => started.push(row.id),
             Ok(false) => {}
+            // A move asked for during this start holds it, unlaunched.
+            Err(_)
+                if store.activation(row.id)?.state == ActivationState::Queued
+                    && store.held_by_move(&row)? => {}
             Err(error) => {
                 eprintln!("yardd: starting activation A-{}: {error}", row.id);
                 if let Err(error) = start_failure::record(config, row.id, &error) {

@@ -60,6 +60,36 @@ impl Store {
         })
     }
 
+    /// `yard activation resume --host`: clear one machine's hold and streak.
+    /// Its queued work may start again; nothing moves.
+    pub(crate) fn resume_activations_on(&self, host: &str) -> Result<(), StoreError> {
+        self.joined(|| {
+            // A machine work is placed on, though it never failed a start.
+            let known: bool = self.conn.query_row(
+                "SELECT EXISTS (SELECT 1 FROM activation_hosts WHERE host = ?1
+                     UNION ALL SELECT 1 FROM activation_host WHERE host = ?1
+                     UNION ALL SELECT 1 FROM role_defaults WHERE host = ?1
+                     UNION ALL SELECT 1 FROM role_placements WHERE host = ?1)",
+                [host],
+                |row| row.get(0),
+            )?;
+            if !known {
+                return Err(StoreError::Activation(format!(
+                    "no role is placed on {host}"
+                )));
+            }
+            self.conn.execute(
+                "UPDATE activation_hosts SET failures = 0, held = 0 WHERE host = ?1",
+                [host],
+            )?;
+            self.resolve_card(
+                &format!("{KEY}:{host}"),
+                "Activations resumed; the startup failure hold was cleared.",
+            )?;
+            Ok(())
+        })
+    }
+
     /// Called inside the activation-end transaction, before any failure alert.
     /// Unknown usage is not evidence of a zero-token start: only known zero
     /// (including a launch that never happened) trips the breaker.

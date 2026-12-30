@@ -543,6 +543,10 @@ impl Store {
             {
                 continue;
             }
+            // Its thread's old session might still run (role-machines.md 5).
+            if row.state == ActivationState::Queued && self.held_by_move(&row)? {
+                continue;
+            }
             if row.state == ActivationState::Queued
                 && let Some(host) = host
                 && self.activation_placement(row.id)?.host != host
@@ -745,6 +749,12 @@ impl Store {
     ) -> Result<Activation, StoreError> {
         let tx = self.transaction()?;
         let now = self.now();
+        // A move asked for since this row was picked holds it.
+        if self.held_by_move(&self.activation(id)?)? {
+            return Err(StoreError::Activation(format!(
+                "A-{id} waits for its thread's move to another machine"
+            )));
+        }
         let changed = self.conn.execute(
             "UPDATE activations SET state = 'running', started_at = ?2, seen_at = COALESCE(seen_at, ?2), key = ?3,
                  model = ?4, family = ?5, brief_bytes = ?6, stable_bytes = ?7, stable_hash = ?8,

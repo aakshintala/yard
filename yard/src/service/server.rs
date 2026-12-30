@@ -1167,6 +1167,59 @@ impl Server {
                 .map_err(|why| CliError::Service(format!("role add {name}: {why}")))
             }
             Command::Role {
+                command:
+                    crate::cli::RoleCommand::Host {
+                        role,
+                        host,
+                        subject,
+                    },
+            } => {
+                let store = Store::open_configured(&self.config.get(), self.clock.clone())?;
+                let (value, text) = super::role_hosts::choose(
+                    &store,
+                    &caller.actor,
+                    role,
+                    subject.as_deref(),
+                    host,
+                )
+                .map_err(|why| CliError::Service(format!("role host {role}: {why}")))?;
+                Ok(Output {
+                    value,
+                    text,
+                    code: 0,
+                    raw: false,
+                    notes: Vec::new(),
+                })
+            }
+            Command::Role {
+                command:
+                    crate::cli::RoleCommand::Move {
+                        role,
+                        subject,
+                        host,
+                        abandon_lost,
+                        confirm,
+                    },
+            } => {
+                let store = Store::open_configured(&self.config.get(), self.clock.clone())?;
+                let ask = super::role_hosts::Ask {
+                    subject,
+                    host,
+                    abandon_lost: *abandon_lost,
+                    confirm: *confirm,
+                };
+                let (value, text) =
+                    super::role_hosts::move_thread(&store, &caller.actor, role, &ask)
+                        .map_err(|why| CliError::Service(format!("role move {role}: {why}")))?;
+                Ok(Output {
+                    value,
+                    text,
+                    code: 0,
+                    raw: false,
+                    notes: Vec::new(),
+                })
+            }
+            Command::Role {
                 command: crate::cli::RoleCommand::Remove { name },
             } => {
                 let store = Store::open_configured(&self.config.get(), self.clock.clone())?;

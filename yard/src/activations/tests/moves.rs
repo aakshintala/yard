@@ -1,0 +1,156 @@
+//! A thread's move to another machine (`docs/design/role-machines.md`,
+//! section 5). Remote placement is off, so the machine a thread leaves is one
+//! its service ran on under another name.
+
+use super::*;
+use crate::store::{MoveAnswer, MoveAsk, Subject};
+use crate::values::authority::Actor;
+
+/// The machine `yardd` runs on now.
+const HERE: &str = "new-box";
+
+/// A thread with a session running on the machine `yardd` ran on before.
+/// Returns the harness, the thread's root and the session.
+fn placed() -> (Harness, i64, i64) {
+    let h = harness("");
+    h.jobs.hold(true);
+    let root = h.post("surveyor", ROLE, PostKind::Post, None);
+    let [id] = h.tick().try_into().unwrap();
+    (h, root, id)
+}
+
+/// `yardd` runs on [`HERE`] from now on.
+fn on_new_box(mut h: Harness) -> Harness {
+    h.config.service.host = HERE.to_string();
+    let mut routing = h.config.park_routing();
+    routing.role_host = HERE.to_string();
+    h.store.set_routing(routing).unwrap();
+    h
+}
+
+fn subject(root: i64) -> Subject {
+    Subject::parse(&format!("topic:{root}")).unwrap()
+}
+
+fn asked(h: &Harness, root: i64, abandon_lost: bool, confirm: bool) -> MoveAnswer {
+    let ask = MoveAsk {
+        role: ROLE,
+        subject: subject(root),
+        host: HERE,
+        abandon_lost,
+        confirm,
+    };
+    h.store.move_role(&Actor::Owner, &ask).unwrap()
+}
+
+/// The words of a confirmed request.
+fn moved(h: &Harness, root: i64, abandon_lost: bool) -> String {
+    match asked(h, root, abandon_lost, true) {
+        MoveAnswer::Moved(asked) => asked.words(),
+        MoveAnswer::Confirm(reasons) => panic!("asked to confirm: {reasons:?}"),
+    }
+}
+
+fn thread_text(h: &Harness, root: i64) -> String {
+    let topic = h.store.topic(root).unwrap();
+    let bodies: Vec<_> = topic.replies.into_iter().map(|post| post.body).collect();
+    bodies.join("\n")
+}
+
+#[test]
+fn an_unconfirmed_request_says_what_it_does_and_changes_nothing() {
+    let (h, root, id) = placed();
+    let h = on_new_box(h);
+    let MoveAnswer::Confirm(reasons) = asked(&h, root, false, false) else {
+        panic!("moved without a confirmation");
+    };
+    let reasons = reasons.join("\n");
+    assert!(reasons.contains("fresh conversation"), "{reasons}");
+    assert!(reasons.contains("confirmed ended"), "{reasons}");
+    assert_eq!(h.row(id).stop_requested_at, None);
+    assert!(h.store.pending_role_moves().unwrap().is_empty());
+}
+
+#[test]
+fn a_move_is_stop_pending_until_the_stop_is_confirmed_then_starts_afresh() {
+    let (h, root, id) = placed();
+    let h = on_new_box(h);
+    let before = h.store.activation_placement(id).unwrap();
+    h.jobs.fail_next_stop();
+    assert!(moved(&h, root, false).contains("stop pending"));
+    h.post("surveyor", ROLE, PostKind::Post, Some(root));
+
+    assert_eq!(h.tick(), Vec::<i64>::new());
+    assert_eq!(h.row(id).state, ActivationState::Running);
+    assert_eq!(h.store.pending_role_moves().unwrap().len(), 1);
+    let again = moved(&h, root, false);
+    assert!(again.contains("stop pending"), "{again}");
+    assert!(!thread_text(&h, root).contains("moved from"));
+
+    let mut started = h.tick();
+    started.extend(h.tick());
+    let [next] = started.try_into().unwrap();
+    assert_eq!(h.row(id).state, ActivationState::Ended);
+    assert!(h.store.pending_role_moves().unwrap().is_empty());
+    let now = h.store.activation_placement(next).unwrap();
+    assert_eq!(
+        (now.host.as_str(), now.generation),
+        (HERE, before.generation + 1)
+    );
+    assert!(!h.row(next).resumed);
+    assert_eq!(h.store.activation_placement(id).unwrap(), before);
+    assert!(thread_text(&h, root).contains("moved from"));
+}
+
+#[test]
+fn a_kept_helper_holds_the_move_until_its_stop_is_confirmed() {
+    let (h, root, id) = placed();
+    let h = Harness {
+        store: h.store.with_activation(id, ROLE),
+        ..h
+    };
+    let kept = run_helper(
+        &h.store, &h.config, &h.jobs, "model-a", "Test it.", None, true,
+    )
+    .unwrap();
+    h.jobs.hold_job(kept.handle.as_ref().unwrap(), true);
+    // The session ends by itself; its kept helper goes on.
+    h.jobs.hold(false);
+    h.tick();
+    h.jobs.hold(true);
+    assert_eq!(h.store.helper(kept.id).unwrap().state, None);
+
+    let h = on_new_box(h);
+    moved(&h, root, false);
+    h.jobs.fail_next_stop();
+    h.tick();
+    assert_eq!(h.store.pending_role_moves().unwrap().len(), 1);
+    h.tick();
+    assert!(h.jobs.stopped().contains(&kept.key));
+    assert!(h.store.pending_role_moves().unwrap().is_empty());
+}
+
+#[test]
+fn a_lost_machine_is_fenced_at_once_and_its_late_result_is_history() {
+    let (h, root, id) = placed();
+    let h = on_new_box(h);
+    h.jobs.fail_next_stop();
+    let said = moved(&h, root, true);
+    assert!(said.contains("abandoned as lost"), "{said}");
+    assert!(said.contains("might still run"), "{said}");
+    assert_eq!(h.row(id).state, ActivationState::Ended);
+    assert!(!h.store.activation_placement_current(id).unwrap());
+    assert!(thread_text(&h, root).contains("Warning: its old code might still run"));
+
+    // The lost machine does not answer, and the thread goes on without it.
+    let [next] = h.tick().try_into().unwrap();
+    assert_eq!(h.store.activation_placement(next).unwrap().host, HERE);
+    assert_eq!(h.store.lost_jobs().unwrap().len(), 1);
+
+    // It answers again: its job is stopped and its end changes nothing here.
+    assert_eq!(h.tick(), Vec::<i64>::new());
+    assert!(h.jobs.stopped().contains(&h.row(id).job_key()));
+    assert!(h.store.lost_jobs().unwrap().is_empty());
+    assert_eq!(h.row(id).end_reason, Some(EndReason::Stopped));
+    assert_eq!(h.row(next).state, ActivationState::Running);
+}

@@ -1093,7 +1093,7 @@ fn question_waiting(topic: &Topic) -> bool {
 
 /// `by` as a thread's event names it: "The owner", or the role's name
 /// with its first letter upper case.
-pub(super) fn role_name(by: &str) -> String {
+pub(in crate::store) fn role_name(by: &str) -> String {
     match by {
         OWNER => "The owner".to_string(),
         role => {

@@ -747,7 +747,7 @@ pub(crate) fn cancel_helper(
 /// Stop `helper` if it still runs and record it cancelled (`why`); one that
 /// ended first is recorded as it ended. A helper whose usage cannot be read
 /// after the stop keeps none.
-fn stop_helper(
+pub(super) fn stop_helper(
     store: &Store,
     jobs: &dyn JobRunner,
     helper: &Helper,

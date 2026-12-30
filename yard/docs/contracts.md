@@ -21,12 +21,13 @@ land. No fallback host or additional account access is granted.
 - Store placement mutation gates require the resolved owner/admin actor,
   independently of identity-enforcement mode. A role cannot change its own
   default or override. The initial override gate refuses an already placed
-  subject; moving it awaits the confirmed-stop protocol in the later ticket.
-  These gates have no new CLI or console surface yet.
+  subject, which only a move changes (below). A default chosen by command
+  (t-3058) outlives reloads and restarts until `[roles.<name>] host` itself
+  changes: `role_defaults.configured` holds the config's last value.
 - Before calling the runner, the engine records `role_routes`: job key, host,
   generation, account, runner identity (the local socket) and a content revision
-  of that account mapping. Routes and queued placement snapshots cannot be
-  updated. New launches refuse a changed account/runner or a saved
+  of that account mapping. A route, and the placement snapshot of a row that
+  has one, cannot be updated; a finished move re-places queued rows. New launches refuse a changed account/runner or a saved
   nonlocal host rather than redirecting the job. Queued work whose saved host
   is not the current service host stays queued until that host is local again;
   it does not fail or retry, or reserve local parallel, ticket or session slots.
@@ -35,7 +36,41 @@ land. No fallback host or additional account access is granted.
   Route account/socket fields
   are internal, never public labels. Existing local shared-account roles remain
   supported. The inactive lifecycle transport foundation is described below;
-  scheduling remote placements and moves remain later work.
+  scheduling remote placements remains later work.
+
+### Placement commands and moves
+
+Ticket t-3058. Each needs the owner or admin under every `enforce` value; the
+store checks the actor again. Any host but `[service] host` is refused:
+"remote role placement is not enabled; no fallback host is chosen".
+
+- `yard role host <role> <host>` sets the default for threads with no saved
+  placement. With `--subject topic:<root>` it places that one thread, and is
+  refused once the thread has a placement.
+- `yard role move <role> --subject topic:<root> --host <host>` changes nothing
+  without `--confirm`: it fails with what the move would do. Before that it
+  refuses a remote target, a target held after startup failures, a thread with
+  no placement and one already there. `--abandon-lost` writes the old machine
+  off; it is refused for the service's own machine.
+- `role_moves` keeps each request: `pending`, `done` or `abandoned`, at most
+  one pending per role and thread. Asking again answers where it is, and may
+  name another target. A pending move holds the thread's queued rows. The tick
+  stops the running activation with its helpers, then the thread's kept plain
+  helpers, and changes the placement only when every stop is confirmed; an
+  unconfirmed stop is tried again each tick. The runner's reason goes to
+  yardd's log and `last_error`, never to a command or the console.
+- A finished move raises the generation, resets the conversation, re-places
+  queued rows and writes an event on the thread. Slot and edit helpers stay
+  with their machine and are listed in the confirmation.
+- An abandoned machine's activations and plain helpers end in the store at
+  once, their tokens and the relay grants of the old generation are refused,
+  and the thread's event warns that the old code might still run.
+  `role_lost_jobs` keeps their job keys: each tick tries to stop them, and a
+  late result adds log and usage to the ended row and nothing else.
+- `yard activation resume --host <host>` clears one host's startup hold.
+  `activation start` prints the saved host, `activation stop` the route's.
+- The console's `POST /api/roles/{name}/host` and `/move` call the same code
+  (`design/console-api.md`, Write endpoints).
 
 ## Provisioned target role runners
 
@@ -218,8 +253,8 @@ remote route retain their existing direct socket/shared-account behaviour.
   `activation_hosts`, migrated from the former singleton. Only known-zero
   failed starts advance that host's streak. Queued work on another host is
   not held, and running work is still reconciled. Existing explicit resume,
-  successful reload and service restart clear the holds; host-selective user
-  controls remain in the later placement-controls ticket.
+  successful reload and service restart clear the holds; `yard activation
+  resume --host` clears one.
 - Durable message acknowledgement reconciliation is built by t-3026 as
   described above. CLI relay installation/reinstallation remains outstanding.
   Remote scheduling and user-visible placement controls remain disabled until
