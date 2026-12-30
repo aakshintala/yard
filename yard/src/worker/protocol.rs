@@ -15,6 +15,7 @@ fn is_zero(value: &u64) -> bool {
 }
 
 mod calls;
+pub(crate) mod lifecycle;
 mod relay;
 pub use calls::{CacheCall, CallError, GitCall, JobGitCall, TestCall};
 pub use relay::{RelayCommand, RelayRoute};
@@ -339,6 +340,12 @@ pub enum Message {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         token: Option<String>,
     },
+    /// Trusted worker relay to one saved role route, never the lane runner.
+    RoleCall {
+        id: u64,
+        route: Box<RelayRoute>,
+        call: Box<Message>,
+    },
     /// Trusted service: start on a provisioned target role runner, using an
     /// administrator-installed policy identified by its SHA-256 digest.
     RoleLaunch {
@@ -647,7 +654,8 @@ impl Message {
     /// The id of a call or of the reply to one; `None` for any other line.
     pub fn id(&self) -> Option<u64> {
         match self {
-            Message::OpenRoleRelay { id, .. }
+            Message::RoleCall { id, .. }
+            | Message::OpenRoleRelay { id, .. }
             | Message::RoleCommand { id, .. }
             | Message::RoleCommandReply { id, .. }
             | Message::RoleLaunch { id, .. }
@@ -688,7 +696,8 @@ impl Message {
     /// The same call or reply under the id `to`; any other line unchanged.
     pub(crate) fn with_id(mut self, to: u64) -> Message {
         match &mut self {
-            Message::OpenRoleRelay { id, .. }
+            Message::RoleCall { id, .. }
+            | Message::OpenRoleRelay { id, .. }
             | Message::RoleCommand { id, .. }
             | Message::RoleCommandReply { id, .. }
             | Message::RoleLaunch { id, .. }

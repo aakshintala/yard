@@ -34,8 +34,8 @@ land. No fallback host or additional account access is granted.
   when the service host, account or runner configuration changes.
   Route account/socket fields
   are internal, never public labels. Existing local shared-account roles remain
-  supported. Remote lifecycle routing and moves are later work; the inactive
-  relay/grant foundation is described below.
+  supported. The inactive lifecycle transport foundation is described below;
+  scheduling remote placements and moves remain later work.
 
 ## Provisioned target role runners
 
@@ -121,6 +121,53 @@ legacy local and shared-account launches do not use them.
   commands, not proof of process death. Neither socket is a shell or a general
   proxy, and no session receives the worker credential.
 
+## Route-bound role lifecycle transport
+
+Ticket t-3024 adds slice 1 of the lifecycle work in `design/role-machines.md`
+sections 2 and 5. Remote placement is still disabled. The role router accepts
+explicit saved remote routes internally; the service does not populate these
+until the remaining recovery and rollout gates land. Local marks without a
+remote route retain their existing direct socket/shared-account behaviour.
+
+- `role_call {id, route, call}` is a separate worker namespace. `route` uses
+  the immutable relay route shape; the nested call must name that same role
+  job key. Only `role_launch`, `find`, `result`, `tokens`, `session`,
+  `hub_answers`, `stop_session`, `send`, bounded `fetch`, `events` and `cancel`
+  are accepted. Nested wrappers, lane keys, git and unscoped inventory are
+  refused. Cancellation kind must match the job key.
+- The worker requires its own host and the protected administrator mapping,
+  checks the role runner's peer uid, and forwards only to that socket, never
+  its lane runner. A worker-process route fence survives host-link reconnects
+  and refuses another route for an accepted key. It binds only after a successful
+  account-runner response, so a refused stale route cannot poison the worker
+  after restart; the runner below keeps its fence across process restarts.
+  Interleaved `ended` notifications are not lane completions.
+  Replies retain the outer call id. Calls close their account-runner connection
+  when that worker link is lost or replaced; no automatic host fallback is permitted.
+- Before dispatching a routed call, the provisioned account runner checks its
+  role/account/uid/socket and durably binds the entire route under the job key.
+  Identical retries survive runner restart; another host, generation or mapping
+  for that key is refused. Unwrapped lifecycle calls cannot access a bound job.
+  Launch uses the existing key-idempotent supervisor and protected policy digest
+  checks, not ordinary lane `launch`.
+- The service-side launch mark stores the remote route and policy digest before
+  launch. Later lifecycle calls use that mark rather than changed defaults.
+  A missing host link returns `HostDown`, never a local job or a delivery ack.
+  Resume requires the original host, role, account, runner, uid, mapping revision
+  and generation; both local-to-remote and remote-to-local transfers are refused.
+- Remote sends first validate the saved route with a routed `find`. The trusted
+  worker, not the role account runner, posts to the supervisor socket derived
+  from the protected mapping and checked key. The supervisor still accepts only
+  the service uid, never the role's own uid. Sends return only its explicit
+  `sent`, `held` or `ended` acknowledgement (a missing supervisor means `ended`).
+  The control RPC deadline does not limit this acknowledgement wait: turns and
+  tool calls may run longer. Losing/replacing the worker link or restarting
+  interrupts the wait without reporting delivery.
+- Separate reconnect inventory, CLI relay installation/reinstallation, durable
+  message acknowledgements and activation reconciliation remain later slices.
+  This transport alone does not enable remote starts or claim recovery/delivery
+  guarantees across disconnects.
+
 ## Shared values below storage
 
 The standalone `yard-values` crate (`values/src/values/`) owns shared identities, clocks (including the fake), passive
@@ -176,7 +223,7 @@ Check-machine accounting lives in `src/store/check_machines.rs`. `check_machine.
 
 `yard page check <file>` reads the caller's file and sends its contents to yardd, which validates it without running queries or storing the page. A configured role, the owner or admin may check; lanes and other callers are refused under every authorization mode. Success exits 0 with the plain-text form, including the name of each query feeding a part. Invalid pages are refused with locations and reasons. `--json` returns the text in `text`.
 
-- The activation check (t-1821; harness.md, "When a tool updates"). When the dispatcher starts a queued activation, after it picks the run's model, it reads the version of the tool serving that model: `--version` of the `[harness.<name>]` program, looked up on `[jobs] path`, killed after 10 seconds and then not asked for a minute. A version with no pass leaves the row `queued` with the reason in `activations.held` (`held` in the JSON of `yard activation list` and `show`, and ` held: <why>` on the line). `yardd` runs `[jobs] activation_check` with `<tool> --program <file>` added, one at a time per tool, its stdout and stderr in `<[jobs] state>/tool-check/<tool>.json` and `.log`. It reads the JSON report's `driver`, `version`, `result` and `steps` (`step`, `name`, `required`, `result`, `detail`; eval.md section 12) and keeps them per host and tool in `tool_checks` (migration `202612300112_tool_checks`): `passed` lets roles start; `failed` holds them; any other result, a report of another tool or version, no report, or a run over an hour keeps what that version had. A report's `version` matches when it is the whole `--version` line or its first word. A report of a version that is no longer installed is dropped. A step `failed`, required or not, raises one owner alert per tool and version, resolved when a later check of the tool passes. With the setting unset, the first version seen is kept as `unchecked` and goes on, any other is held, and each raises an owner alert; `[]` turns the hold off.
+- The activation check (t-1821; harness.md, "When a tool updates"). When the dispatcher starts a queued activation, after it picks the run's model, it reads the version of the tool serving that model: `--version` of the `[harness.<name>]` program, looked up on `[jobs] path`, killed after 10 seconds and then not asked for a minute. A version with no pass leaves the row `queued` with the reason in `activations.held` (`held` in the JSON of `yard activation list` and `show`, and ` held: <why>` on the line). `yardd` runs `[jobs] activation_check` with `<tool> --program <file>` added, one at a time per tool, its stdout and stderr in `<[jobs] state>/tool-check/<tool>.json` and `.log`. It reads the JSON report's `driver`, `version`, `result` and `steps` (`step`, `name`, `required`, `result`, `detail`; eval.md section 12) and keeps them per host and tool in `tool_checks` (migration `202612301001_tool_checks`): `passed` lets roles start; `failed` holds them; any other result, a report of another tool or version, no report, or a run over an hour keeps what that version had. A report's `version` matches when it is the whole `--version` line or its first word. A report of a version that is no longer installed is dropped. A step `failed`, required or not, raises one owner alert per tool and version, resolved when a later check of the tool passes. With the setting unset, the first version seen is kept as `unchecked` and goes on, any other is held, and each raises an owner alert; `[]` turns the hold off.
 
 ## Migrations
 

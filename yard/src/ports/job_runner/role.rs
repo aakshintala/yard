@@ -1,6 +1,7 @@
 //! The job runner of a role that has an account of its own (`docs/design/
 //! roles.md`, section 7): its sessions and plain helpers run in that
-//! account's runner, `yard runner` with a `[role]` table, on this host.
+//! account's runner, `yard runner` with a `[role]` table, either directly
+//! on this host or through a saved remote worker route.
 //!
 //! Holds: [`RoleRouter`], which sends each call about a job to the runner
 //! that has it, and [`RoleJobRunner`], one account's runner as `yardd` calls
@@ -24,14 +25,20 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::live::{LiveJobRunner, ORDER, Order, PolicyFiles, check_key};
+use super::remote::Workers;
 use super::remote::take_result;
 use super::{
     JobHandle, JobKind, JobResult, JobRunner, JobSpec, JobState, Pick, SessionStop, builtin,
 };
 use crate::ports::PortError;
 use crate::worker::key_kind;
-use crate::worker::protocol::{Ended, Message, SessionFacts};
+use crate::worker::protocol::{Ended, Message, RelayRoute, SessionFacts};
 use crate::worker::runner::peer_ids;
+use std::sync::Arc;
+
+mod policy;
+mod resume;
+use policy::policy_files;
 
 const PORT: &str = "job_runner";
 /// How long a runner has to answer one call. A start waits for the job's
@@ -87,6 +94,16 @@ struct Mark {
     /// The session's policy folder, removed once it ended.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     policy: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    remote: Option<RemoteRole>,
+}
+
+/// A trusted saved route and the administrator-installed policy for its launch.
+/// Placement remains disabled; lifecycle callers supply only persisted routes.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct RemoteRole {
+    pub(crate) route: RelayRoute,
+    pub(crate) policy_digest: String,
 }
 
 /// One account's runner. `policy` picks the model and fills the order, and
@@ -95,6 +112,8 @@ pub(crate) struct RoleJobRunner<'a> {
     to: RoleAccount,
     policy: &'a LiveJobRunner,
     send_mid_run: bool,
+    remote: Option<RemoteRole>,
+    workers: Option<&'a Workers>,
 }
 
 impl RoleJobRunner<'_> {
@@ -127,6 +146,20 @@ impl RoleJobRunner<'_> {
     /// The reply to `call`, on a connection of its own. The runner is the
     /// role's, so its answer is bounded in time and length.
     fn ask(&self, call: Message) -> Result<Message, PortError> {
+        if let Some(remote) = &self.remote {
+            crate::worker::protocol::lifecycle::role_call(&remote.route, &call).map_err(failed)?;
+            let connection = self
+                .workers
+                .and_then(|workers| workers.get(&remote.route.host))
+                .ok_or_else(|| PortError::HostDown {
+                    host: remote.route.host.clone(),
+                })?;
+            return connection.call(|id| Message::RoleCall {
+                id,
+                route: Box::new(remote.route.clone()),
+                call: Box::new(call.with_id(id)),
+            });
+        }
         let mut stream = self.connect()?;
         let deadline = Instant::now() + ANSWER;
         let id = 1;
@@ -220,16 +253,19 @@ impl RoleJobRunner<'_> {
         let mut mark = Mark {
             to: self.to.clone(),
             policy: None,
+            remote: self.remote.clone(),
         };
         if order.kind == JobKind::Activation {
             // `spec.worktree` is the folder `yardd` keeps the role's
             // activation settings in; the session runs in the role's own.
-            mark.policy = policy_files(&spec.worktree, key, &mut order)?;
+            if self.remote.is_none() {
+                mark.policy = policy_files(&spec.worktree, key, &mut order)?;
+            }
             order.worktree = PathBuf::new();
         }
         // The job reaches `yardd` by the socket this config names, whether or
         // not the role's runner was started with one.
-        if let Some(config) = self.policy.config_file() {
+        if let Some(config) = self.policy.config_file().filter(|_| self.remote.is_none()) {
             let config = std::path::absolute(config)
                 .map_err(|error| failed(format!("{}: {error}", config.display())))?;
             order.env.retain(|(name, _)| name != "YARD_CONFIG");
@@ -242,12 +278,23 @@ impl RoleJobRunner<'_> {
         fs::create_dir_all(path.parent().unwrap_or(&path))
             .and_then(|()| super::supervise::write_atomic(&path, &text))
             .map_err(|error| failed(format!("{}: {error}", path.display())))?;
-        match self.ask(Message::Launch {
-            id: 0,
-            key: key.to_string(),
-            order: Box::new(order),
-            token: None,
-        })? {
+        let call = match &self.remote {
+            Some(remote) => Message::RoleLaunch {
+                id: 0,
+                key: key.to_string(),
+                role: remote.route.role.clone(),
+                policy_digest: remote.policy_digest.clone(),
+                order: Box::new(order),
+                token: None,
+            },
+            None => Message::Launch {
+                id: 0,
+                key: key.to_string(),
+                order: Box::new(order),
+                token: None,
+            },
+        };
+        match self.ask(call)? {
             Message::Started { handle, .. } => Ok(JobHandle(handle)),
             other => Err(failed(format!(
                 "{}: unexpected reply to launch: {other:?}",
@@ -304,76 +351,15 @@ fn read_mark(path: &Path) -> Result<Option<Mark>, PortError> {
         .map_err(|error| failed(format!("{}: {error}", path.display())))
 }
 
-/// Write the session's policy files under `folder` and name them in `order`,
-/// in place of the text it carried: the role reads them there and cannot
-/// change them. Returns their folder; `None` for a harness that takes no
-/// such file, whose order keeps the text.
-fn policy_files(folder: &Path, key: &str, order: &mut Order) -> Result<Option<PathBuf>, PortError> {
-    let claude = harness::Driver::Claude;
-    if order
-        .harness
-        .as_ref()
-        .and_then(|picked| harness::Driver::named(&picked.name))
-        != Some(claude)
-    {
-        return Ok(None);
-    }
-    let all = folder.join(POLICY);
-    let own = all.join(key);
-    let io = |path: &Path, error: std::io::Error| failed(format!("{}: {error}", path.display()));
-    fs::create_dir_all(&own).map_err(|error| io(&own, error))?;
-    // Whatever `yardd`'s umask. Who can reach the folder at all is up to the
-    // folders above it, `yardd`'s own.
-    for dir in [&all, &own] {
-        fs::set_permissions(dir, fs::Permissions::from_mode(0o755))
-            .map_err(|error| io(dir, error))?;
-    }
-    let write = |name: &str, text: &str| {
-        let path = own.join(name);
-        fs::write(&path, text)
-            .and_then(|()| fs::set_permissions(&path, fs::Permissions::from_mode(0o644)))
-            .map_err(|error| io(&path, error))?;
-        Ok::<_, PortError>(path)
-    };
-    // The role's hooks are project settings when `yardd` runs the session,
-    // read from its working directory; here that is the role's to write.
-    let hooks = folder.join(crate::activations::HOOK_SETTINGS);
-    let hooks = match fs::read_to_string(&hooks) {
-        Ok(text) => Some(text),
-        Err(error) if error.kind() == ErrorKind::NotFound => None,
-        Err(error) => return Err(io(&hooks, error)),
-    };
-    let mut settings = serde_json::Map::new();
-    for text in [hooks, order.auto_mode_settings.take()]
-        .into_iter()
-        .flatten()
-    {
-        match serde_json::from_str(&text) {
-            Ok(Value::Object(more)) => settings.extend(more),
-            _ => return Err(failed(format!("job {key}: its settings are no object"))),
-        }
-    }
-    let settings = builtin::settings_text(
-        &Value::Object(settings).to_string(),
-        order.session_keep_days,
-    )
-    .map_err(|error| failed(format!("job {key}: {error}")))?;
-    order.policy = Some(PolicyFiles {
-        settings: Some(write("settings.json", &settings)?),
-        system: match order.system.take() {
-            Some(text) => Some(write("system.md", &text)?),
-            None => None,
-        },
-    });
-    Ok(Some(own))
-}
-
 impl JobRunner for RoleJobRunner<'_> {
     fn pick(&self, spec: &JobSpec) -> Option<Pick> {
         self.policy.pick(spec)
     }
 
-    fn ready(&self, _key: &str) -> Result<(), PortError> {
+    fn ready(&self, key: &str) -> Result<(), PortError> {
+        if self.remote.is_some() {
+            return self.find(key).map(drop);
+        }
         self.value(Message::Jobs { id: 0 }).map(drop)
     }
 
@@ -501,8 +487,21 @@ impl JobRunner for RoleJobRunner<'_> {
     /// ended, unless the runner itself is gone.
     fn send(&self, job: &JobHandle, text: &str) -> Result<harness::Sent, PortError> {
         check_key(&job.0)?;
-        if !self.send_mid_run {
+        if self.remote.is_none() && !self.send_mid_run {
             return Ok(harness::Sent::Ended);
+        }
+        if self.remote.is_some() {
+            let sent: String = self.typed(Message::Send {
+                id: 0,
+                key: job.0.clone(),
+                text: text.to_string(),
+            })?;
+            return match sent.as_str() {
+                "sent" => Ok(harness::Sent::Sent),
+                "held" => Ok(harness::Sent::Held),
+                "ended" => Ok(harness::Sent::Ended),
+                _ => Err(failed("unexpected role delivery acknowledgement".into())),
+            };
         }
         let socket = self.to.socket.with_extension("send").join(&job.0);
         if !socket.exists() {
@@ -565,18 +564,20 @@ pub(crate) struct RoleRouter {
     /// By role name.
     pub(crate) accounts: BTreeMap<String, RoleAccount>,
     pub(crate) role_of: RoleOf,
+    pub(crate) remote: BTreeMap<String, RemoteRole>,
+    pub(crate) workers: Option<Arc<Workers>>,
 }
 
 enum Place<'a> {
     Home(&'a LiveJobRunner),
-    Role(RoleJobRunner<'a>),
+    Role(Box<RoleJobRunner<'a>>),
 }
 
 impl Place<'_> {
     fn runner(&self) -> &dyn JobRunner {
         match self {
             Place::Home(home) => *home,
-            Place::Role(role) => role,
+            Place::Role(role) => &**role,
         }
     }
 }
@@ -584,22 +585,36 @@ impl Place<'_> {
 impl RoleRouter {
     fn at(&self, key: &str) -> Result<Place<'_>, PortError> {
         check_key(key)?;
-        let role = |to: RoleAccount| {
-            Place::Role(RoleJobRunner {
+        let role = |to: RoleAccount, remote: Option<RemoteRole>| {
+            Place::Role(Box::new(RoleJobRunner {
                 to,
                 policy: &self.home,
                 send_mid_run: self.send_mid_run,
-            })
+                remote,
+                workers: self.workers.as_deref(),
+            }))
         };
         let dir = self.home.state().join(key);
         if let Some(mark) = read_mark(&dir.join(MARK))? {
-            return Ok(role(mark.to));
+            return Ok(role(mark.to, mark.remote));
         }
-        if self.accounts.is_empty() || dir.join(ORDER).exists() {
+        if dir.join(ORDER).exists() {
+            return Ok(Place::Home(&self.home));
+        }
+        if let Some(remote) = self.remote.get(key) {
+            return Ok(role(
+                RoleAccount {
+                    account: remote.route.account.clone(),
+                    socket: remote.route.runner.clone().into(),
+                },
+                Some(remote.clone()),
+            ));
+        }
+        if self.accounts.is_empty() {
             return Ok(Place::Home(&self.home));
         }
         let account = (self.role_of)(key)?.and_then(|name| self.accounts.get(&name));
-        Ok(account.map_or(Place::Home(&self.home), |to| role(to.clone())))
+        Ok(account.map_or(Place::Home(&self.home), |to| role(to.clone(), None)))
     }
 }
 
@@ -629,16 +644,7 @@ impl JobRunner for RoleRouter {
         spec: &JobSpec,
         prompt: &str,
     ) -> Result<JobHandle, PortError> {
-        match self.at(key)? {
-            Place::Home(home) => home.resume(key, from, spec, prompt),
-            Place::Role(role) => {
-                let session = match self.at(&from.0)? {
-                    Place::Home(home) => builtin::session(&home.state().join(&from.0)),
-                    Place::Role(_) => None,
-                };
-                role.resume_as(key, from, session, spec, prompt)
-            }
-        }
+        self.resume_on_route(key, from, spec, prompt)
     }
 
     fn find(&self, key: &str) -> Result<Option<JobHandle>, PortError> {
