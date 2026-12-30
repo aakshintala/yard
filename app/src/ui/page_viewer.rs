@@ -1,9 +1,15 @@
 //! The opt-in page inspection window. It reads checked files, or bundled samples in an
 //! explicitly built inspection copy; the ordinary app does not enter this window.
 
-use std::path::Path;
+mod measure;
 
-use rune::{App, AppSpec, Cx, El, ScrollSpec, col, text};
+use std::cell::{Cell, RefCell};
+use std::path::Path;
+use std::rc::Rc;
+
+use rune::{App, AppSpec, Cx, El, ScrollPos, ScrollSpec, Tx, col, text};
+
+use measure::Measure;
 
 use super::page::PageView;
 use crate::client::page::check;
@@ -13,10 +19,12 @@ use crate::profile::Zone;
 struct Viewer {
     pages: Vec<Entry>,
     zone: Zone,
+    measure: Option<Rc<RefCell<Measure>>>,
+    reach: Rc<Cell<ScrollPos>>,
 }
 
 enum Entry {
-    Page(PageView),
+    Page(Box<PageView>),
     Error(String),
 }
 
@@ -89,13 +97,18 @@ impl Viewer {
                 page.set_root(format!("page-viewer.{i}"));
             }
         }
-        Self { pages, zone }
+        Self {
+            pages,
+            zone,
+            measure: None,
+            reach: Rc::default(),
+        }
     }
 }
 
 fn checked(name: &str, data: &[u8]) -> Entry {
     match check(data) {
-        Ok(page) => Entry::Page(PageView::new(page)),
+        Ok(page) => Entry::Page(Box::new(PageView::new(page))),
         Err(e) => Entry::Error(format!("{name}: {e}")),
     }
 }
@@ -155,6 +168,7 @@ fn view(s: &Viewer, cx: &mut Cx<Viewer>) -> El {
             }
         }
     }
+    let reach = Rc::clone(&s.reach);
     let scroll = col()
         .w_full()
         .h_full()
@@ -162,16 +176,57 @@ fn view(s: &Viewer, cx: &mut Cx<Viewer>) -> El {
         .pb(bottom)
         .scroll(ScrollSpec::default())
         .key("page-viewer.scroll")
+        .on_scroll_offset(move |pos| reach.set(pos))
         .child(body);
     rune_kit::root(scroll, layers)
 }
 
+fn poll(s: &mut Viewer, now: f64, tx: &mut Tx) -> bool {
+    let Some(measure) = &s.measure else {
+        return false;
+    };
+    let mut m = measure.borrow_mut();
+    if !m.active() {
+        return false;
+    }
+    if let Some(y) = m.target.take() {
+        tx.scroll_to_instant("page-viewer.scroll", 0.0, y);
+    }
+    // A paced request, not a busy loop. Includes timer/vsync scheduling in the intervals.
+    tx.wake_at(now + 1.0 / 60.0);
+    true
+}
+
 /// Runs the inspection window instead of the ordinary app.
 pub fn run(source: PageSource, device: super::Device) {
-    let spec = AppSpec::<Viewer>::new("Page viewer", (1100.0, 720.0), || unreachable!(), view);
-    App::new(spec)
-        .init(move || Viewer::load(&source, device.zone))
-        .run();
+    let measuring = std::env::var("YARD_PAGE_MEASURE").is_ok_and(|s| s == "1");
+    let spec = AppSpec::<Viewer> {
+        poll: Some(poll),
+        ..AppSpec::new("Page viewer", (1100.0, 720.0), || unreachable!(), view)
+    };
+    let meter = measuring.then(|| Rc::new(RefCell::new(Measure::new(false))));
+    let reach = Rc::new(Cell::new(ScrollPos::default()));
+    let init_meter = meter.clone();
+    let init_reach = Rc::clone(&reach);
+    let app = App::new(spec).init(move || {
+        // Start before any file reading, validation or PageView construction.
+        if let Some(m) = &init_meter {
+            *m.borrow_mut() = Measure::new(false);
+        }
+        let mut viewer = Viewer::load(&source, device.zone);
+        if let Some(m) = &init_meter {
+            m.borrow_mut().set_scrolling(viewer.pages.len() == 10);
+        }
+        viewer.measure = init_meter;
+        viewer.reach = init_reach;
+        viewer
+    });
+    let app = if let Some(m) = meter {
+        app.on_frame_drawn(move |_| m.borrow_mut().drawn(reach.get()))
+    } else {
+        app
+    };
+    app.run();
 }
 
 #[cfg(test)]

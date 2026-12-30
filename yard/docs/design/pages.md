@@ -113,7 +113,23 @@ New figures for an open page keep search text, filters, sort, open folds and scr
 
 ## What the tests showed
 
-The test viewer's Mac measurement runner is `app/measure-viewer-mac.sh <report-file>`, run from a logged-in screen. It builds release with `page-viewer`, opens both bundled samples separately, then zero and ten pages, and records device, OS and RSS after 15 seconds for each process. It writes only the report and build output, uses no sign-in or ordinary app preferences, and stops only its own windows. RSS without verified presentation is not proof of the 30 MB target. First draw per sample and slowest frame scrolling ten pages remain explicitly unmeasured until a reliable presentation observer is available. The iPhone simulator's after-presented callback did not fire; its first draw is likewise unmeasured, not inferred from launch time.
+The test viewer's Mac measurement runner is `app/measure-viewer-mac.sh <report-file>`, run from a logged-in screen. It builds release with `page-viewer` (through a slot only when `YARD_JOB` is set), opens both bundled samples separately, then zero and ten pages, and records device, OS, frame logs and RSS after 15 seconds for each process. It writes only the report and build output, uses no sign-in or ordinary app preferences, and stops only its own windows.
+
+With `YARD_PAGE_MEASURE=1`, first draw starts immediately before loading the source and ends at Rune's first `on_frame_drawn` callback. It includes file reading, checking, constructing the view, layout and rendering/submission, but excludes process launch and GPU prewarm. For ten pages the viewer scrolls top to bottom, half a viewport per drawn callback, requesting frames at 60 Hz. It logs the slowest interval between successive drawn callbacks only when the bottom is reached. These intervals include timer/vsync scheduling and draw/submission, not verified on-screen scanout. The pinned toolkit is Rune, which offers this callback; no gpui API is used. The after-presented signal did not fire in the earlier simulator run, so the submission-side signal is used rather than waiting for it.
+
+The runner reads the structured `yard-page-measure` lines and reports hits or misses against 100 ms, 16.667 ms (a 60 Hz frame budget) and 30 MB (decimal) of process RSS growth. A frame-budget hit is not proof of zero physical dropped frames. Missing, invalid or duplicate timing lines are unmeasured, never replaced by process launch time. RSS without completed draw/scroll callbacks does not establish the memory target. The iPhone simulator's first draw remains explicitly unmeasured, as allowed for this inspection slice.
+
+Release size evidence for the inspection slice (before is `b80653b9f`, immediately before the renderer):
+
+| Platform and method | Before | After |
+|---|---:|---:|
+| Mac built bundle, allocated KiB (`du -sk`) | 75,348 | 79,184 |
+| Mac built bundle, file bytes | 77,146,973 | 81,076,653 |
+| Mac download proxy, ZIP bytes | 32,016,541 | 33,506,841 |
+| iPhone simulator installed bundle, KiB (earlier run) | 71,912 | 75,444 |
+| iPhone simulator download proxy, ZIP bytes (earlier run) | 33,189,672 | 34,588,548 |
+
+The Mac figures were remeasured with the instrumented release viewer on Mac15,6, macOS 26.6.2. Both Mac ZIPs use Python `zipfile`, DEFLATE level 9, sorted bundle files under `Yard.app`; this is a matched download proxy, not an App Store download. The after bundle reuses the earlier viewer's metadata and icon with the newly built executable and an ad-hoc signature. It was not installed or opened, so actual Mac installed size remains unmeasured. The earlier simulator figures are from iPhone 17 Pro, iOS 26.5, before the frame instrumentation; its baseline reused the then-current metadata with the baseline executable and icon. Its ZIPs are also proxies, not App Store downloads; they use the earlier run's packaging and must not be compared with the new Mac ZIP method. New simulator sizes with frame instrumentation remain unmeasured.
 
 The earlier results below were taken on a Linux server with no graphics chip, with other builds running, so they are not frame rates and do not measure Apple device presentation.
 
