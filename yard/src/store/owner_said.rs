@@ -1306,6 +1306,44 @@ mod tests {
             .unwrap();
     }
 
+    #[test]
+    fn console_answer_holding_cost_ignores_unrelated_decisions() {
+        fn cost(history: i64) -> (usize, usize) {
+            let (mut store, _) = store();
+            let current = ticket(&store, "current", &[]).id;
+            let other = ticket(&store, "other", &[]).id;
+            let asked = question(&store, Some(current));
+            console_answer(&store, asked);
+            let post = store
+                .topic(asked)
+                .unwrap()
+                .replies
+                .into_iter()
+                .find(|post| post.kind == PostKind::Answer)
+                .unwrap();
+            store
+                .conn
+                .execute(
+                    "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x<?1)
+                 INSERT INTO decisions (ticket_id,n,kind,text,at,recorded_by,said_at,life)
+                 SELECT ?2,x,'owner_session','Yes',5000,'surveyor',5000,'once' FROM n",
+                    params![history, other.0],
+                )
+                .unwrap();
+            let work = crate::store::testing::count_work(&mut store);
+            assert!(store.console_answer_holds(&post).unwrap());
+            work.taken()
+        }
+        let small = cost(1_000);
+        let large = cost(10_000);
+        eprintln!("console answer work: {small:?} -> {large:?}");
+        assert_eq!(small.0, large.0);
+        assert!(
+            large.1 <= small.1 * 12 / 10 + 1,
+            "small={small:?}, large={large:?}"
+        );
+    }
+
     /// Between a console answer and one recorded in session on one subject,
     /// the one the owner said later holds: a record said after the console
     /// answer holds over it, and the console answer holds over one said
