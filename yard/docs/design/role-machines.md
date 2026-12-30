@@ -18,8 +18,16 @@ target runner checks its own account and the service peer uid, refuses another
 role or policy digest and lane/git calls, and drops inherited login environment.
 Legacy local runner configuration remains unchanged. Installer tests use fake
 OS account/service commands; native administrator probes remain a required
-pre-rollout check, not evidence of a production deployment. Tickets 3–7 remain
-unbuilt; no target placement is enabled. The chief's outside-yard repair session
+pre-rollout check, not evidence of a production deployment. Ticket 3 adds the
+route-bound CLI grant and relay transport foundation: direct socket/TCP use of
+relay tokens is refused, account-runner sockets check the peer uid, the worker
+uses protected role mappings and its live host link, and service authorization
+checks the live job and immutable route with enforcement on. In-memory tests
+cover intended commands, wrong host/uid/generation, expiry/revocation, stop and
+kept-helper lifetime; framed socket tests cover CLI request/response forwarding.
+Local and legacy shared-account roles remain unchanged. Relay installation and
+reconnection in the remote lifecycle await ticket 4. Tickets 4–7 remain unbuilt;
+no target placement is enabled. The chief's outside-yard repair session
 remains outside this mechanism.
 
 ## 1. Placement

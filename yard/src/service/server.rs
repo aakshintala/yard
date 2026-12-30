@@ -131,6 +131,8 @@ pub struct Server {
     pub response_timeout: Duration,
 }
 
+mod relay;
+
 impl Server {
     /// Answer connections until the listener fails, one thread each: a
     /// `yard run` can hold its connection for a whole pass.
