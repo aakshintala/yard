@@ -14,6 +14,141 @@ use crate::ports::job_runner::live::{Harnesses, LiveConfig};
 use crate::ports::job_runner::role::{RoleAccount, RoleRouter};
 use crate::ports::job_runner::{ActivationJob, JobHandle, JobRunner, JobSpec, JobState};
 
+#[test]
+fn remote_calls_keep_the_saved_route_and_launch_only_once() {
+    use crate::ports::job_runner::remote::{Connection, Workers};
+    use crate::ports::job_runner::role::RemoteRole;
+    use crate::worker::protocol::RelayRoute;
+    let hosts = Hosts::new("remote-role-route");
+    let mut jobs = hosts.router();
+    let workers = Arc::new(Workers::default());
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let remote = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    remote.set_read_timeout(Some(wait::bound())).unwrap();
+    let (writer, _) = listener.accept().unwrap();
+    let connection = Arc::new(Connection::new("remote", writer));
+    workers.insert(connection.clone());
+    let route = RelayRoute {
+        role: "surveyor".into(),
+        activation: 1,
+        key: SESSION.into(),
+        host: "remote".into(),
+        generation: 1,
+        uid: own_uid(),
+        account: "yard-role-surveyor".into(),
+        runner: "configured-role.sock".into(),
+        mapping_revision: "mapping-1".into(),
+    };
+    jobs.remote.insert(
+        SESSION.into(),
+        RemoteRole {
+            route: route.clone(),
+            policy_digest: "a".repeat(64),
+        },
+    );
+    jobs.workers = Some(workers);
+    let expected = route.clone();
+    let responses = connection.clone();
+    let fake = std::thread::spawn(move || {
+        let mut reader = BufReader::new(remote);
+        let mut launched = false;
+        let mut launches = 0;
+        // Ready, start/find/retry, message, usage, result and session operations.
+        for _ in 0..11 {
+            let Message::RoleCall { id, route, call } = read(&mut reader).unwrap().unwrap() else {
+                panic!("not a role call")
+            };
+            assert_eq!(*route, expected);
+            let ok = match *call {
+                Message::Find { .. } => serde_json::json!(launched.then_some(SESSION)),
+                Message::RoleLaunch {
+                    role,
+                    policy_digest,
+                    order,
+                    ..
+                } => {
+                    assert!(
+                        order.worktree.as_os_str().is_empty(),
+                        "activation must use the target's own folder"
+                    );
+                    assert!(
+                        order.policy.is_none(),
+                        "service-side policy paths must not cross machines"
+                    );
+                    assert_eq!(role, "surveyor");
+                    assert_eq!(policy_digest, "a".repeat(64));
+                    launched = true;
+                    launches += 1;
+                    responses.receive(Message::Started {
+                        id,
+                        key: SESSION.into(),
+                        handle: SESSION.into(),
+                        tools: None,
+                        nonce: None,
+                        head: None,
+                    });
+                    continue;
+                }
+                Message::Send { text, .. } => {
+                    assert_eq!(text, "hello");
+                    serde_json::json!("sent")
+                }
+                Message::Tokens { .. } => serde_json::json!(12),
+                Message::Result { .. } => serde_json::Value::Null,
+                Message::Session { .. } => {
+                    serde_json::json!({"can_resume": true, "compactions": 3})
+                }
+                Message::HubAnswers { .. } => serde_json::json!(true),
+                Message::StopSession { .. } => serde_json::json!({"stopped": true}),
+                Message::Cancel { .. } => serde_json::Value::Null,
+                other => panic!("unexpected lifecycle call {other:?}"),
+            };
+            responses.receive(Message::Reply { id, ok });
+        }
+        assert_eq!(launches, 1);
+    });
+    jobs.ready(SESSION).unwrap();
+    let session = spec(JobKind::Activation, hosts.charter());
+    let handle = jobs.start(SESSION, &session).unwrap();
+    // The launch mark wins over new configuration, even after rebuilding the router.
+    let mut restored = hosts.router();
+    restored.workers = jobs.workers.clone();
+    restored.send_mid_run = false; // The service host's setting is not the remote session's ack.
+    let mut changed = route;
+    changed.host = "wrong-host".into();
+    restored.remote.insert(
+        SESSION.into(),
+        RemoteRole {
+            route: changed,
+            policy_digest: "b".repeat(64),
+        },
+    );
+    assert_eq!(restored.start(SESSION, &session).unwrap(), handle);
+    assert_eq!(
+        restored.send(&handle, "hello").unwrap(),
+        harness::Sent::Sent
+    );
+    assert_eq!(restored.reported_tokens(&handle).unwrap(), Some(12));
+    assert_eq!(restored.wait_for(&handle, Duration::ZERO).unwrap(), None);
+    assert_eq!(
+        restored.compactions_confirmed(&handle, false).unwrap(),
+        Some(3)
+    );
+    assert!(restored.hub_answers(&handle, Duration::ZERO).unwrap());
+    assert!(
+        restored
+            .stop_session(&handle, "session", Duration::ZERO)
+            .unwrap()
+            .stopped
+    );
+    restored.stop(SESSION).unwrap();
+    fake.join().unwrap();
+    connection.close();
+    assert!(
+        matches!(restored.find(SESSION), Err(PortError::HostDown { host }) if host == "remote")
+    );
+}
+
 const SESSION: &str = "t-0-activation-1000-1";
 const HELPER: &str = "t-0-helper-1000-2";
 /// A job of a role with no account.
@@ -86,6 +221,8 @@ impl Hosts {
         RoleRouter {
             home: LiveJobRunner::new(home),
             send_mid_run: true,
+            remote: BTreeMap::new(),
+            workers: None,
             accounts: BTreeMap::from([("surveyor".to_string(), account)]),
             role_of: Box::new(|key| {
                 let role = if key == OTHER { "chief" } else { "surveyor" };
@@ -266,6 +403,19 @@ fn other_jobs_stay_in_yardds_own_runner() {
             .unwrap();
         assert!(hosts.at_home(key).join("order.json").exists());
     }
+    // A later remote route proposal must not relocate an existing local job.
+    jobs.remote.insert(
+        OTHER.into(),
+        serde_json::from_value(serde_json::json!({
+            "route": {
+                "role": "chief", "activation": 3, "key": OTHER, "host": "remote",
+                "generation": 1, "uid": own_uid(), "account": "yard-role-chief",
+                "runner": "configured-role.sock", "mapping_revision": "mapping-1"
+            },
+            "policy_digest": "a".repeat(64)
+        }))
+        .unwrap(),
+    );
     assert!(!hosts.charter().join("policy").exists());
     for key in [SESSION, OTHER] {
         let job = jobs.find(key).unwrap().unwrap();

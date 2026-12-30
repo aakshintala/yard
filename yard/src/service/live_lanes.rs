@@ -510,6 +510,8 @@ impl Lanes for LiveLanes {
             send_mid_run,
             accounts: crate::ports::job_runner::role::accounts(&config),
             role_of: Box::new(move |key| roles.role_of_job(key).map_err(failed)),
+            remote: Default::default(),
+            workers: Some(self.workers.clone()),
         });
         // A `--slot` helper runs on the host it was placed on, so every call
         // about it goes there (harness.md, section 1). An edit job runs on
