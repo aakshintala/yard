@@ -112,13 +112,15 @@ impl Fixture {
                 .append_event(live, "ticket.edited", &json!({"revision":n}))
                 .unwrap();
         }
+        // A role's closes: Activity returns a row for each of the owner's, so
+        // those would grow the answer and not only the history.
         for n in 0..history.closed {
             let id = ticket(store, &format!("quiet closed {n}"), &[]).id;
             store
                 .append_event(
                     id,
                     "close.requested",
-                    &json!({"reason":"done", "by":"owner"}),
+                    &json!({"reason":"done", "by":"flywheel"}),
                 )
                 .unwrap();
             store.close_ticket(id).unwrap();
@@ -138,7 +140,7 @@ impl Fixture {
             .append_event(
                 old,
                 "close.requested",
-                &json!({"reason":"done", "by":"owner"}),
+                &json!({"reason":"done", "by":"flywheel"}),
             )
             .unwrap();
         store.close_ticket(old).unwrap();
