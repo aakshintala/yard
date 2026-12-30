@@ -13,7 +13,7 @@ use crate::service::actor::Kind;
 use crate::session_age::Verdict;
 use crate::store::{EndReason, Started, Subject, SubjectKind, TicketKind, Wake};
 use crate::types::{TicketId, Tier};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// Record whether run `id` is on a cheaper model, as it starts, and take
 /// the brief's note of one out when it moved to the normal model.
@@ -258,7 +258,8 @@ fn leave_over_reminders(store: &Store, role: &Role, subject: Subject) -> Result<
 
 /// Settle what a part of the shared sweep runs with, just before it starts:
 /// those its brief has no room for go to a further part of the same boundary,
-/// and the members that need the role's own model leave a cheaper run. Room
+/// and the members that need the role's own model leave a cheaper run, or go
+/// on waiting while they are patient. Room
 /// comes first: what leaves for it can be all that kept the models apart.
 fn split_part(
     store: &Store,
@@ -273,8 +274,17 @@ fn split_part(
     let failed = |error: crate::store::StoreError| error.to_string();
     let over = crate::brief::sweep_over(store, role, batch).map_err(|error| error.to_string())?;
     store.split_part(batch, &over, false).map_err(failed)?;
-    if let Some((_, marked)) = wake_model::part_choice(store, role, role_name, batch, normal)? {
-        store.split_part(batch, &marked, true).map_err(failed)?;
+    match wake_model::part_choice(store, role, role_name, batch, normal)? {
+        Some((_, marked)) => {
+            if !store.hold_marked(batch, &marked).map_err(failed)? {
+                store.split_part(batch, &marked, true).map_err(failed)?;
+            }
+        }
+        None if !store.part_is_normal(batch).map_err(failed)? => {
+            let items = store.current_sweep_items(batch).map_err(failed)?;
+            store.hold_marked(batch, &items).map_err(failed)?;
+        }
+        None => {}
     }
     store.record_part_members(batch).map_err(failed)
 }
@@ -385,6 +395,25 @@ fn record_decision_revisions(
         revisions.push((id, post.revision));
     }
     Ok(())
+}
+
+/// Writes the hooks a tool takes into `worktree` and returns the reviewer's
+/// settings, `None` for a tool that takes no rules.
+fn tool_settings(
+    config: &Config,
+    worktree: &Path,
+    compaction_hooks: bool,
+    tool: Option<harness::RoleCapabilities>,
+) -> Result<Option<String>, String> {
+    let hooks = compaction_hooks && tool.is_none_or(|tool| tool.hooks);
+    hook_settings(worktree, hooks)?;
+    // Every reviewer that takes rules is given the owner's auto-mode rules
+    // and the authority file, read now, so an owner's edit is in the next
+    // launch (roles.md section 1). Such an activation never starts without
+    // them.
+    tool.is_none_or(|tool| tool.rules)
+        .then(|| crate::config::auto_mode::settings(&config.authority))
+        .transpose()
 }
 
 /// Build `row`'s brief, record it with the row running, and start its job.
@@ -590,10 +619,11 @@ pub(super) fn start(
         }
         _ => false,
     };
-    let unseen = config
+    let tool = config
         .harness_for(&name)
         .and_then(|(name, _)| harness::Driver::named(name))
-        .is_some_and(|driver| driver.role_capabilities().compaction == harness::Compaction::Unseen);
+        .map(harness::Driver::role_capabilities);
+    let unseen = tool.is_some_and(|tool| tool.compaction == harness::Compaction::Unseen);
     // Held messages are resumed within the same job by the supervisor.
     let resume = before
         .as_ref()
@@ -727,11 +757,7 @@ pub(super) fn start(
     let worktree = activation_dir(charter_path, &row.role, &config.jobs.state);
     std::fs::create_dir_all(&worktree)
         .map_err(|error| format!("{}: {error}", worktree.display()))?;
-    hook_settings(&worktree, role.compaction_hooks)?;
-    // Every activation's reviewer is given the owner's auto-mode rules and
-    // the authority file, read now, so an owner's edit is in the next
-    // launch (roles.md section 1). An activation never starts without them.
-    let auto_mode_settings = crate::config::auto_mode::settings(&config.authority)?;
+    let auto_mode_settings = tool_settings(config, &worktree, role.compaction_hooks, tool)?;
     let mut spec = activation_spec(
         worktree,
         text,
@@ -748,7 +774,7 @@ pub(super) fn start(
             command_output_max_chars: role.command_output_max_chars,
             prompt_cache: prompt_cache.clone(),
             role_tools: role.tools.clone(),
-            auto_mode_settings: Some(auto_mode_settings),
+            auto_mode_settings,
             owner_messages,
         },
     );

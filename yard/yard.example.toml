@@ -651,6 +651,10 @@ standup_chair = "surveyor"
 # sweep_max_members, default 10; more runs at the same boundary take the rest.
 sweep_minutes = 15
 # sweep_max_members = 10
+# Timed reminders and yardd's own cpu and memory alerts go along with a run
+# that something else starts, or start one themselves once the oldest has
+# waited this many minutes; default 60, 0 makes each boundary start one.
+# sweep_patient_minutes = 60
 # The authority file, the owner's alone: carried whole before the charter in
 # every brief, and yard role charter apply never writes it. Required while a
 # role with activations on has a charter. Its cap counts in each role's sum within

@@ -433,7 +433,7 @@ fn a_triage_brief_keeps_every_role_and_shares_its_room_between_the_lists_so_none
 
     // One-line forms that cannot fit are an error naming the budget key,
     // not entries dropped to a count.
-    for n in 12..80 {
+    for n in 12..300 {
         store
             .open_work(&crate::store::NewWork {
                 slug: format!("work-{n}"),
@@ -500,7 +500,7 @@ fn triage_brief_fits_many_open_owner_threads() {
 }
 
 #[test]
-fn triage_brief_omits_oldest_finished_channels_after_threads() {
+fn triage_brief_keeps_all_channels_when_space_is_short() {
     let (store, clock) = store();
     for n in 0..100 {
         store
@@ -541,19 +541,10 @@ fn triage_brief_omits_oldest_finished_channels_after_threads() {
     .unwrap();
     let text = part(&built, "Subject");
     assert!(text.len() <= role.subject_max_bytes);
-    assert!(!text.contains("A recent thread"), "{text}");
-    assert!(text.contains("1 open threads left out"), "{text}");
-    let shown = (0..100)
-        .filter(|n| text.contains(&format!("`finished-{n}`:")))
-        .count();
-    assert!(shown > 0 && shown < 100, "{shown}");
-    assert!(
-        text.contains(&format!("{} finished channels left out", 100 - shown)),
-        "{text}"
-    );
     for n in 0..100 {
-        assert_eq!(text.contains(&format!("`finished-{n}`:")), n >= 100 - shown);
+        assert!(text.contains(&format!("`finished-{n}`")), "{n}: {text}");
     }
+    assert!(!text.contains("finished channels left out"), "{text}");
 }
 
 #[test]

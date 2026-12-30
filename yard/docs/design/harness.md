@@ -71,7 +71,7 @@ The shared suite in `contract.rs` replays each listed driver's recorded streams 
 
 The Grok Build driver (t-1824) drives `grok`, the program that replaced Cursor's `cursor-agent`; yard drives `cursor-agent` no longer. It was read and run at `grok 2.0.25 (d45bc0d81417, public 1.0.116)`, installed by `https://x.ai/cli/unified/install.sh` ([docs.grok.com/build/whats-new][grok-new]). yard runs it as `grok`, never `agent`, a name the old and new installers both link.
 
-A run is `grok --no-auto-update -p --output-format streaming-json --always-approve --model <model> --cwd <worktree>`, with `--session-id <new uuid>` or `--resume <id>`, the prompt written on standard input and closed, and `XAI_API_KEY` removed from its environment: a key may bill at API prices where the sign-in bills the person's plan. When the model entry sets an effort, fresh and resumed runs also pass `--reasoning-effort <effort>`; without one the flag is omitted. Grok 2.0.25's help names the flag but lists no accepted values, so config does not validate them: Grok's own rejection fails the run. A signed-in live run on grok-4.7 accepted `high` on grok 2.0.25. Name a model of xAI's own that the plan includes; other makers' models are billed at API prices ([eligibility][grok-elig]). Config refuses `[harness.cursor]`, saying to use `grok`. `harness/src/grok.rs` says what its records mean.
+A lane run is `grok --no-auto-update -p --output-format streaming-json --always-approve --model <model> --cwd <worktree>`, with `--session-id <new uuid>` or `--resume <id>`, the prompt written on standard input and closed, and `XAI_API_KEY` removed from its environment: a key may bill at API prices where the sign-in bills the person's plan. When the model entry sets an effort, fresh and resumed runs also pass `--reasoning-effort <effort>`; without one the flag is omitted. A role's run is different (below). Grok 2.0.25's help names the flag but lists no accepted values, so config does not validate them: Grok's own rejection fails the run. A signed-in live run on grok-4.7 accepted `high` on grok 2.0.25. Name a model of xAI's own that the plan includes; other makers' models are billed at API prices ([eligibility][grok-elig]). Config refuses `[harness.cursor]`, saying to use `grok`. `harness/src/grok.rs` says what its records mean.
 
 Seen on real runs through the driver, on grok-4.7:
 
@@ -83,6 +83,22 @@ Seen on real runs through the driver, on grok-4.7:
 - No `grok` process, and none the model's shell started, was left after a plain run, a resume or a stopped run, at once or 60 s later.
 
 The Grok Build driver also treats an error containing `You're out of usage` as a provider limit, preserving the error text; other errors remain failures. This wording was observed on a Cursor review job (t-2982). The `grok-limit` stream is still made by hand, and the wording on a live Grok Build plan limit is UNVERIFIED. With no login it exits 1 and says `Not signed in`.
+
+A role's run (t-1825), tried on 2.0.25 (d45bc0d81417) with grok-4.7, is the lane run with three differences (`harness/src/grok.rs`):
+
+- `--permission-mode auto --no-memory` in place of `--always-approve`.
+- A home of its own, the folder `<role>.grok-home` beside the activation folder, as `HOME` and `GROK_HOME`. `GROK_AUTH_PATH` points at the sign-in under the job user's `HOME`, so nothing is copied.
+- `GROK_MANAGED_MCPS_ENABLED=false`, and the switches that read Claude Code's, Cursor's and Codex's skills, rules, agents, connectors, hooks and sessions are each set to `false`.
+
+What was seen:
+
+- No connector and no instruction of the person's was loaded, and a resume by id worked from the private home.
+- Auto mode runs much without asking: a write inside the workspace and deleting a folder under `/tmp` both ran. It refused deleting a folder outside the workspace and `/tmp`, and with no person there the call was not run. Grok does not always mark such a call as failed.
+- `AGENTS.md` rules did not make it refuse a call.
+- `--sandbox workspace` did not start on a lane host (`bwrap` could not make a mount under `/run`), so a role has no sandbox.
+- A role's shell gets the private `HOME`, so what it would read from the job user's home is not there.
+
+Not tried: `--rules`, `--system-prompt-override`, a role with its own account, and `role.tools`, which this driver ignores. The system text goes first in the prompt.
 
 ### Nothing a host refuses starts
 
@@ -497,7 +513,7 @@ The job's environment is a ninth need, met without anyone listing it: `YARD_TOKE
 
 A **reviewer** here is a model or service built into the tool that judges a call the rules don't settle, with no person present, in the mode yard starts, and that refuses the call when it can't decide. A driver declares whether its tool has one, and may say yes only once that tool's ticket has seen it refuse a call in yard's unattended launch. Until then the tool counts as having none.
 
-**Not every tool can be held to a role's permission rules.** Pi has no permission system at all, and Grok Build's has not been tried. On such a tool the authority file is only text in the prompt, and no design in yard changes that.
+**Not every tool can be held to a role's permission rules.** Pi has no permission system at all. On such a tool the authority file is only text in the prompt, and no design in yard changes that.
 
 So a reviewer is optional and a real boundary is required (D-1780-1). A role may run on a tool with no reviewer only when both hold:
 
@@ -515,13 +531,13 @@ Both are needed. A role that shares `yardd`'s account has admin access, so refus
 
 For these the authority file is only text in the prompt. Setup tells the person so when they pick such a tool.
 
-**The tool's own limits still go on.** The account is the boundary, and the tool's rules, sandbox or hooks are added at the tightest setting that lets a role work unattended. None of the settings below has been tried for a role, Claude Code's apart:
+**The tool's own limits still go on.** The account is the boundary, and the tool's rules, sandbox or hooks are added at the tightest setting that lets a role work unattended. Of the settings below, only Claude Code's and Grok Build's have been tried for a role:
 
 | Tool | Reviewer | Tightest setting for a role |
 |---|---|---|
 | Claude Code | Yes, in use. | As today. `auto_mode_rules` stays required (`roles.md`, section 1). |
 | Fiber | It has one, on by default. Counts as none until checked in an activation. | Reviewer on, never `--yolo`; `sandbox.enabled` on (off by default), with `allow_write` and `deny_read` set. UNVERIFIED |
-| Grok Build | None known. | Unknown. yard's driver passes `--always-approve`, which sets no limit; its `strict` sandbox was tried by hand on a Linux server, not in a role: denying its own sign-in file stops Grok, so that file stays readable and the shell's network has to be cut. UNVERIFIED |
+| Grok Build | Yes: Auto mode refused a delete outside the workspace with no person present (2.0.25). It takes no written rules of ours that it was seen to follow. | `--permission-mode auto`, never `--always-approve`, in a private home. Tried (2.0.25). No sandbox: `workspace` did not start on a lane host; `strict` in a role is UNVERIFIED. |
 | Codex | Automatic review, for calls that ask to leave the sandbox only. Counts as none until checked. | `workspace-write` with network access off, `approval_policy = "on-request"`, `approvals_reviewer = "auto_review"`, and `.rules` files. With `never`, nothing is reviewed. UNVERIFIED |
 | Pi | None, by design. | `--exclude-tools`, and an extension of ours that blocks calls on `tool_call`; an error in it blocks the call too. UNVERIFIED |
 | Antigravity | `--mode auto` judges commands that need to leave the sandbox. Counts as none until checked for a role. | For a role, sandbox and reviewer remain UNVERIFIED. On a lane, macOS can start the sandbox; the Linux servers have `bubblewrap` now, but its sandbox was not tried there, and the driver turns off Auto mode and the sandbox on every host (`agentMode` "" and `enableTerminalSandbox` false), so neither runs on a lane; the uid is containment. The driver allows all six action types and denies `command(git push)` as a reminder only. A call left at Ask ends the run with an empty response and `denied_actions` even when status is `SUCCESS`; a deny-rule refusal instead lets it continue. |
@@ -537,18 +553,21 @@ Read on 2026-12-25. **Tested** means yard's own runs or tests showed it. **Help*
 
 | Need | Claude Code | Fiber | Grok Build | Codex | Pi | Antigravity |
 |---|---|---|---|---|---|---|
-| Version read | 2.1.347 | 1.1.0 | 2.0.25; driver tested on it | docs, rust-v0.177.4 | docs, 1.11.0 | 1.6.4; lane driver tested on it |
-| System prompt | Tested: `--append-system-prompt-file` | Help: no option seen; goes first in the prompt | UNVERIFIED: none tried; goes first in the prompt | UNVERIFIED: `developer_instructions` ([config][codex-config], [delegate]) | UNVERIFIED: `--append-system-prompt` ([cli][pi-cli], [delegate]) | UNVERIFIED: no flag documented; a `SessionStart` hook can add a message ([hooks][agy-hooks]) |
-| Permission rules, reviewer | Tested: auto mode with written rules | Help: reviewer on by default; for a role UNVERIFIED | UNVERIFIED: none known | UNVERIFIED: automatic review of calls leaving the sandbox ([review][codex-review]) | None ([security][pi-sec]) | Tested for a lane: allow and deny rules; role reviewer UNVERIFIED ([permissions][agy-perm]) |
-| Resume | Tested: `--resume` | Tested: through its hub | Tested: `--resume` | UNVERIFIED: `codex exec resume <id>` ([exec][codex-exec], [delegate]) | UNVERIFIED: `--session-id` ([cli][pi-cli], [delegate]) | Tested: `--conversation <id>` ([headless][agy-headless]) |
-| Message while running | Tested: standard input | Tested: hub | Held, tested (`harness/src/grok.rs`) | Held in `codex exec`; UNVERIFIED: `turn/steer` in `codex app-server` ([app-server][codex-app]) | Held in `--mode json`; UNVERIFIED: steer in `--mode rpc` ([rpc][pi-rpc]) | Tested: held; the next turn runs after the preceding result ([headless][agy-headless]) |
-| Compaction | Tested: hooks | Reported (`harness/src/fiber/mod.rs`); help shows no hooks | Unseen (`harness/src/grok.rs`) | UNVERIFIED: hooks; `SessionStart` matcher `compact` adds context, `PreCompact` can't add to the summary but `compact_prompt` can ([hooks][codex-hooks], [config][codex-config]) | UNVERIFIED: `session_before_compact` and `session_compact` in an extension ([extensions][pi-ext]) | UNVERIFIED: unseen; no compaction hook documented ([hooks][agy-hooks]) |
-| Usage and cost | Tested: both | Tested: tokens; cost when the hub knows it | Tested: run total; no cost | UNVERIFIED: tokens per turn; no cost ([exec][codex-exec]) | UNVERIFIED: both, per message ([json][pi-json]) | Tested: tokens per step and cumulative total; no reported cost ([headless][agy-headless]) |
-| Cache lifetime | Tested: 1 hour or 5 minutes | UNVERIFIED: not measured | UNVERIFIED: not known | UNVERIFIED: 30 minutes is yard's default, not measured | UNVERIFIED: `PI_CACHE_RETENTION=long` ([environment][pi-env]); it can also keep caches warm between runs, up to 30 minutes ([settings][pi-set]) | UNVERIFIED: not documented |
-| Clean start | Tested: flags | UNVERIFIED: a private `FIBER_HOME` | UNVERIFIED: not known | UNVERIFIED: a private `CODEX_HOME`, `--ignore-user-config` ([commands][codex-cmd]) | UNVERIFIED: `--no-context-files`, `--no-extensions`, `--no-skills`, `--no-mcp`, `--agent-dir` ([cli][pi-cli]) | UNVERIFIED: no flag documented; a home of its own |
+| Version read | 2.1.347 | 1.1.0 | 2.0.25; lane and role launch tested on it | docs, rust-v0.177.4 | docs, 1.11.0 | 1.6.4; lane driver tested on it |
+| System prompt | Tested: `--append-system-prompt-file` | Help: no option seen; goes first in the prompt | Tested 2.0.25: goes first in the prompt; its own flags UNVERIFIED | UNVERIFIED: `developer_instructions` ([config][codex-config], [delegate]) | UNVERIFIED: `--append-system-prompt` ([cli][pi-cli], [delegate]) | UNVERIFIED: no flag documented; a `SessionStart` hook can add a message ([hooks][agy-hooks]) |
+| Permission rules, reviewer | Tested: auto mode with written rules | Help: reviewer on by default; for a role UNVERIFIED | Tested 2.0.25: Auto mode refused a delete outside the workspace; our written rules not followed | UNVERIFIED: automatic review of calls leaving the sandbox ([review][codex-review]) | None ([security][pi-sec]) | Tested for a lane: allow and deny rules; role reviewer UNVERIFIED ([permissions][agy-perm]) |
+| Resume | Tested: `--resume` | Tested: through its hub | Tested: `--resume`, also from a role's private home (2.0.25) | UNVERIFIED: `codex exec resume <id>` ([exec][codex-exec], [delegate]) | UNVERIFIED: `--session-id` ([cli][pi-cli], [delegate]) | Tested: `--conversation <id>` ([headless][agy-headless]) |
+| Message while running | Tested: standard input | Tested: hub | Held, tested on 2.0.25 (`harness/src/grok.rs`) | Held in `codex exec`; UNVERIFIED: `turn/steer` in `codex app-server` ([app-server][codex-app]) | Held in `--mode json`; UNVERIFIED: steer in `--mode rpc` ([rpc][pi-rpc]) | Tested: held; the next turn runs after the preceding result ([headless][agy-headless]) |
+| Compaction | Tested: hooks | Reported (`harness/src/fiber/mod.rs`); help shows no hooks | Unseen, tested 2.0.25: no sign found | UNVERIFIED: hooks; `SessionStart` matcher `compact` adds context, `PreCompact` can't add to the summary but `compact_prompt` can ([hooks][codex-hooks], [config][codex-config]) | UNVERIFIED: `session_before_compact` and `session_compact` in an extension ([extensions][pi-ext]) | UNVERIFIED: unseen; no compaction hook documented ([hooks][agy-hooks]) |
+| Usage and cost | Tested: both | Tested: tokens; cost when the hub knows it | Tested 2.0.25: run total; no cost | UNVERIFIED: tokens per turn; no cost ([exec][codex-exec]) | UNVERIFIED: both, per message ([json][pi-json]) | Tested: tokens per step and cumulative total; no reported cost ([headless][agy-headless]) |
+| Cache lifetime | Tested: 1 hour or 5 minutes | UNVERIFIED: not measured | UNVERIFIED: not measured | UNVERIFIED: 30 minutes is yard's default, not measured | UNVERIFIED: `PI_CACHE_RETENTION=long` ([environment][pi-env]); it can also keep caches warm between runs, up to 30 minutes ([settings][pi-set]) | UNVERIFIED: not documented |
+| Clean start | Tested: flags | UNVERIFIED: a private `FIBER_HOME` | Tested 2.0.25: a private home and switches | UNVERIFIED: a private `CODEX_HOME`, `--ignore-user-config` ([commands][codex-cmd]) | UNVERIFIED: `--no-context-files`, `--no-extensions`, `--no-skills`, `--no-mcp`, `--agent-dir` ([cli][pi-cli]) | UNVERIFIED: no flag documented; a home of its own |
 
 - **Claude Code**: its tests on this and other versions are recorded under "An activation's launch" and in `roles.md`, section 10.
-- **Grok Build**: its flags are in [headless scripting][grok-headless] and in `--help`. Running a role on it is t-1825.
+- **Grok Build**: its flags are in [headless scripting][grok-headless] and in `--help`. Its role launch is described under "The drivers".
+  - Compaction: with `GROK_AUTO_COMPACT_THRESHOLD_PERCENT=8` and about 100,000 tokens read, no record showed a compaction, and every step's usage was zero, so a drop in input tokens cannot be read either (2.0.25).
+  - Cache lifetime is not measured; yard's 30 minutes is its default.
+  - **The chief's session cannot run on Grok Build yet** (2.0.25, seen in an interactive session on a scratch store). Its monitor does wake a long session: a persistent `monitor` on `yard wait` started a new turn when a post arrived, with nobody typing. `yard wait` returns on a post, so the session starts the monitor again each time. Its reviewer fails: the only way found to give it written rules is the project's `AGENTS.md` (`auto_mode.prompt_type`, whose default `full` adds it), and it did not refuse a call those rules forbid. With the rule against it there, deleting a folder in the workspace ran once, and the other time was refused for the reviewer's own reason, not ours. A file write the rules forbade also ran, and may not reach the reviewer at all.
 - **Codex**: hooks run only once trusted, or with `--dangerously-bypass-hook-trust`.
 - **Pi**: it exits `0` on errors, so success is read from `stopReason`.
 - **Codex and Pi** have working drivers in [delegate], read at commit `06aa6f2`. They are a start for yard's, not proof for a role: delegate runs no activations.
@@ -595,7 +614,7 @@ Config load checks every role that can activate, against **every** model its `mo
 | Case | What it says |
 |---|---|
 | yard has no driver for the tool | As today: `[harness.codex]: yard has no driver for harness "codex" (it drives claude, fiber, grok, antigravity)` |
-| The driver can't yet run a role: no resume, run total, clean start or environment | `[roles.coordinator]: model "composer-2.5" runs on grok, which can't run a role yet: yard can't start it without your own connectors. Pick a model served by another tool.` |
+| The driver can't yet run a role: no resume, run total, clean start or environment | `[roles.coordinator]: model "gemini-4-neon-high" runs on antigravity, which can't run a role yet: yard can't start it without your own connectors. Pick a model served by another tool.` |
 | No reviewer, and the account or the access rules are missing | `[roles.coordinator]: model "gpt-6.1-terra" runs on codex, which has no permission reviewer yard can use. Such a role needs its own account and [identity] enforce = "on". Missing: its own account; enforce is "warn". Set these, or pick a model served by a tool with a reviewer (claude).` |
 | The role runs on Claude Code and `auto_mode_rules` is unset | As today, but only for a role that can reach Claude Code. |
 
@@ -604,7 +623,7 @@ Config load checks every role that can activate, against **every** model its `mo
 - The setting that names a role's account is t-1729's. The message uses its name once it exists.
 - An install with no `[harness.claude]` loads. Nothing else may ask for a Claude login.
 
-**Built (t-1818):** Config load checks every model in an activating role's model steps (`model`, `wake_models` and `owner_threads`), and `yard doctor` prints the same refusal. `auto_mode_rules` is required only when such a role can reach Claude Code. For each tool a role reaches, the doctor asks the role's own runner, else this host's runner. With neither, it identifies the running `yardd`'s user from its socket's peer credentials: if that is the doctor's user, it looks locally and fails for a missing program or login; if the user differs or cannot be determined, the tool is unknown and the line says why without failing. It checks login with `claude auth status` or `agy login --status`; Fiber and Grok have no way to ask, so their login is reported as unknown. Today only Claude Code can start clean and take the job's environment, so config refuses a role that reaches any other tool. No role runs on a tool without a reviewer until those role launches are built (t-1731).
+**Built (t-1818):** Config load checks every model in an activating role's model steps (`model`, `wake_models` and `owner_threads`), and `yard doctor` prints the same refusal. `auto_mode_rules` is required only when such a role can reach Claude Code. For each tool a role reaches, the doctor asks the role's own runner, else this host's runner. With neither, it identifies the running `yardd`'s user from its socket's peer credentials: if that is the doctor's user, it looks locally and fails for a missing program or login; if the user differs or cannot be determined, the tool is unknown and the line says why without failing. It checks login with `claude auth status` or `agy login --status`; Fiber and Grok have no way to ask, so their login is reported as unknown. Claude Code and Grok Build (t-1825) can start clean and take the job's environment, so config refuses a role that reaches any other tool. No role runs on a tool without a reviewer until those role launches are built (t-1731).
 
 ### When a tool updates
 
@@ -642,7 +661,7 @@ The recorded streams in `harness/tests/contract.rs` catch a change of ours that 
 
 **Built (t-1819):** Unseen-compaction drivers start each activation fresh except for held messages and retries. Cache lifetime defaults come from the driver: Claude 60 minutes, Fiber and Grok 30, and Antigravity 5; `[harness.<name>] cache_ttl_minutes` overrides them. The unmeasured tools retain the existing driver estimates; a wrong estimate costs only money.
 
-**Built (t-1817):** Each existing driver declares its tested role capabilities. Activation startup checks system text, rules, hooks and environment before launch; the existing Claude Code launch is unchanged and other role launches remain closed. Other tools' role launches remain to be built.
+**Built (t-1817):** Each existing driver declares its tested role capabilities. Activation startup checks system text, rules, hooks and environment before launch; the existing Claude Code launch is unchanged. Grok Build's role launch is built (t-1825): it takes no written rules and no hooks, so it is started without them. Other tools' role launches remain to be built.
 
 Shared work first:
 

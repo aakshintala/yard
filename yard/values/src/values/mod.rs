@@ -12,6 +12,7 @@
 pub mod authority;
 pub mod clock;
 pub mod constants;
+pub mod environment_hint;
 pub mod failure_identity;
 pub mod git;
 pub mod github;
@@ -19,6 +20,7 @@ pub mod host_names;
 pub mod ids;
 pub mod job_key;
 pub mod limits;
+pub mod quota;
 pub mod redact;
 pub mod secret_removal;
 pub mod tokens;
@@ -46,3 +48,5 @@ pub use event::{
     CI_CANCELLED_FOR_FIX, CI_CANCELLED_RERUN, CI_REQUEUED, Event, is_fix_first_note, names_decision,
 };
 pub use position::{Facts, Shape, place};
+
+pub mod routing;

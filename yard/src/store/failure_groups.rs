@@ -333,7 +333,7 @@ impl Store {
     }
 
     /// The roles told of a failed check outside `repo`'s `main_checks`.
-    pub(crate) fn outside_main_roles(&self, repo: &str) -> crate::config::RoleList {
+    pub(crate) fn outside_main_roles(&self, repo: &str) -> crate::values::authority::RoleList {
         self.routing.alerts.outside_main(|| self.repo_role(repo))
     }
 
