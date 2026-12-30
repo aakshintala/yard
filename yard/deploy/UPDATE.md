@@ -103,7 +103,23 @@ it contains a read-only GitHub token (contents, actions and checks read access).
 
 ## Fetch
 
-The configured account writes `request/request.json` by rename, mode 0600:
+Root's helper config may set `"source": "release"` to fetch a published release
+from its configured `repo` without a token. `"source": "ci"` or an absent
+`source` keeps the existing CI fetch. A release fetch request omits `token`:
+
+```json
+{"id":"deploy-42-1","action":"fetch","commit":"0123456789abcdef0123456789abcdef01234567"}
+```
+
+The helper finds exactly one published release whose tag resolves to that full
+commit, downloads its platform archive and `SHA256SUMS` without credentials,
+and verifies the sum before extracting the programs and briefs. Drafts,
+ambiguous or missing releases and assets, network errors, rate limits, unsafe
+redirects and oversized downloads are refused. Redirects are limited to HTTPS
+on GitHub's download hosts. This config enables the helper only; `yard deploy`
+does not yet pick or send release fetches.
+
+For the CI source, the configured account writes `request/request.json` by rename, mode 0600:
 
 ```json
 {"id":"deploy-42-1","action":"fetch","commit":"0123456789abcdef0123456789abcdef01234567","token":"github_pat_example"}
@@ -118,7 +134,7 @@ path, command, URL or download origin. Unknown, missing, duplicate and
 action-inapplicable JSON fields are refused. Repeating the id in the last result
 does not repeat work. A lock on the file `lock` serializes invocations.
 
-The helper independently reads main's last 50 commits, all push runs at the
+For CI, the helper independently reads main's last 50 commits, all push runs at the
 requested full hash, the commit's checks, the identity of the `yard` workflow,
 and the selected run's artifact provenance. Every push run must have completed
 successfully. Checks must be complete and successful, neutral or skipped, as in
@@ -127,7 +143,7 @@ match GitHub's artifact digest. The token is sent only to the fixed GitHub API,
 not to its signed download redirect. HTTP proxies from the environment are not
 used, and redirects cannot downgrade to HTTP.
 
-A checked archive contains exactly `yard`, `yardd` and `briefs/*.md`, matching
+A checked CI archive contains exactly `yard`, `yardd` and `briefs/*.md`, matching
 the release producer in t-1351. Extraction rejects links, special files,
 traversal, duplicate paths, unexpected files and excessive sizes. The helper
 executes the staged `yard --version` with a five-minute limit and a
@@ -142,7 +158,7 @@ is running. A crash after publication but before the result is written leaves a
 whole checked build; a retry with a different id refuses to overwrite it, and it
 can be installed as it is.
 
-`verified.json` in the build records the full commit, run and artifact ids,
+`verified.json` in a CI build records the full commit, run and artifact ids,
 GitHub digest and fetch time, which `install` checks. A fetch, refused or not,
 leaves the installed files, the store and all services untouched.
 

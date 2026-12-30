@@ -124,9 +124,10 @@ impl LiveGitHub {
         Ok(value)
     }
 
-    /// A new token of the agents App on `repo` alone with `permissions`,
-    /// never reused: what `yard gh-token` hands out. Needs the key. Its value
-    /// is kept in the cache, for [`GitHub::held_tokens`] only.
+    /// A token of the agents App on `repo` alone with `permissions`: what
+    /// `yard gh-token` hands out. The one made for the same actor, repo and
+    /// permissions is reused until it is near its hour. Needs the key. Its
+    /// value is also kept for [`GitHub::held_tokens`].
     /// A token whose issuing calls could not be logged is withheld: every
     /// token has an actor-attributed record.
     pub(crate) fn scoped_token(
@@ -134,6 +135,30 @@ impl LiveGitHub {
         repo: &str,
         permissions: &Value,
     ) -> Result<GhToken, PortError> {
+        let key = ScopedKey {
+            actor: self.actor.clone(),
+            repo: repo.to_string(),
+            permissions: permissions.to_string(),
+        };
+        let state = &self.cache.state;
+        let made = || state.scoped.lock().unwrap_or_else(PoisonError::into_inner);
+        let fresh = || {
+            let now = self.clock.now();
+            made()
+                .get(&key)
+                .filter(|scoped| now < scoped.renew_at)
+                .map(|scoped| scoped.token.clone())
+        };
+        if let Some(token) = fresh() {
+            return Ok(token);
+        }
+        // Another call may be making this token: wait for it, then look again.
+        let _minting = (state.scoped_minting)
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(token) = fresh() {
+            return Ok(token);
+        }
         *self.log_error.borrow_mut() = None;
         let issued = self.access_token(App::Agents, repo, Some(permissions))?;
         if let Some(error) = self.log_error.borrow_mut().take() {
@@ -149,6 +174,15 @@ impl LiveGitHub {
             renew_at: now.plus(SCOPED_HELD),
         });
         drop(held);
+        let mut made = made();
+        made.retain(|_, scoped| now < scoped.renew_at);
+        made.insert(
+            key,
+            ScopedToken {
+                token: issued.clone(),
+                renew_at: now.plus(TOKEN_LIFE),
+            },
+        );
         Ok(issued)
     }
 

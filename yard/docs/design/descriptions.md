@@ -4,15 +4,7 @@ Status: proposal, 2026-12-03.
 
 ## 1. The problem
 
-A ticket today is a title and a `## Done when` list. That is what the lane that builds it needs, and it is all the console and the PR show. A reader who did not write the ticket cannot tell what is wrong today or what will be different after it merges.
-
-| Seen in the first days | Why it fails a reader |
-|---|---|
-| A title that is a code and a noun phrase, such as "Parks P1: a park has a taker and a topic" | It names the mechanism. It does not say what goes wrong without it |
-| A body that starts at `## Done when` | The checklist assumes the reader knows the design document it came from |
-| A PR body that is the ticket's body plus a list of decisions (the conductor writes it so) | The same gap, and nothing on what the lane changed or how to see that it works |
-
-The cost is not only the reader's. A reviewer job reads the same body, and a ticket that does not state its problem leaves the review to infer the intent from the checklist.
+A ticket that does not state its problem leaves readers and reviewers to infer its intent from the checklist.
 
 ## 2. The ticket
 
@@ -109,7 +101,7 @@ Redaction. One pass runs at the GitHub port, over every free-text field yard sen
 | A home path, `/Users/<x>` or `/home/<x>` from any host | `~`. A user name outside a path is not matched: it is an ordinary word, and may be the repository owner's name |
 | A configured host name or address of 4 or more characters, as a whole word, any case; and any name ending `.ts.net` | `[host]` |
 
-Posts and GitHub text use `session_log::Redactor::remove_output` (its counted variant for sender notices), the same secret removal as job output, before the separate host and path masks. It matches known values, including their JSON-escaped spelling, and built-in token shapes; runtime held tokens and issued-token checks remain covered. Unknown passwords and encoded secrets are not covered. Existing saved logs are not rewritten, and no unredacted copy is kept by this pass. A lane's brief still says to write no path or host name.
+Posts and GitHub text use `session_log::Redactor::remove_output` (its counted variant for sender notices), the same secret removal as job output, before the separate host and path masks. It matches known values, including their JSON-escaped spelling, and built-in token shapes; runtime held tokens and issued-token checks remain covered. Unknown passwords and encoded secrets are not covered. Existing saved logs are not rewritten, and no unredacted copy is kept by this pass. There is no limit on how many values yardd holds: every one is removed. When the secret remover cannot be built, the text is refused, never saved or sent uncleaned: the post, the GitHub write or the job's output fails with an error that says so. The chief then gets one alert, at most once an hour while it lasts, and the owner gets it when no chief is set. Its words are fixed, so it is the one post written without the remover. A job's supervisor cannot reach the store, so it leaves an empty mark in the job's directory, and `yardd` writes the alert when starting that job, waiting on it or reading its result fails for this reason. A lane's brief still says to write no path or host name.
 
 When the body is written. The conductor writes the PR's body when it opens the PR and again at every push step, whatever the ticket's decisions, so a fix's `changed` reaches it at that push.
 

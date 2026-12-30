@@ -4,13 +4,7 @@ Status: proposal, 2026-12-03.
 
 ## 1. The problem
 
-The dispatcher starts ready tickets in id order, and nothing can change that. Three things went wrong in the build-out because of it:
-
-- A fix for a test that failed other tickets' checks waited behind older feature tickets while the test parked one ticket three times.
-- A fix that unblocked several tickets waited behind tickets nobody was waiting for.
-- While main is red nothing starts and nothing merges in that repo, and that includes the ticket that would make main green. A person merges it by hand. Every lane of the repo then stands idle for as long as the fix takes, though only a merge onto a red main does harm.
-
-The repo yard is built to run orders its work by release: the tickets of the current milestone first, then the rest. Yard carries a ticket's milestone (move.md section 2) and does not read it when it picks what to start.
+The dispatcher orders work by priority and milestone, while letting a fix of red main start ahead of other tickets.
 
 ## 2. A ticket has a priority
 
