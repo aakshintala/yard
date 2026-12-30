@@ -659,7 +659,7 @@ impl Conductor<'_> {
             }
             false => String::new(),
         };
-        let Some(worktree) = Facts::fold(&self.events(ticket)?).worktree else {
+        let Some(worktree) = self.recorded_facts(ticket)?.worktree else {
             return Ok(limit.trim_start().to_string());
         };
         let changed = match Docs::reads_diff(kind) && !docs.by_path.is_empty() {
@@ -779,7 +779,7 @@ impl Conductor<'_> {
             return Ok(None);
         };
         let ticket = self.store.ticket(spec.ticket)?;
-        let facts = Facts::fold(&self.events(spec.ticket)?);
+        let facts = self.recorded_facts(spec.ticket)?;
         Ok(model_pin::node_list(
             self.shape(&ticket),
             &facts,
@@ -792,6 +792,6 @@ impl Conductor<'_> {
     /// fold's frame would otherwise swell `run_job`'s.
     #[inline(never)]
     pub(super) fn worktree_of(&self, ticket: TicketId) -> Result<Option<Worktree>, ConductorError> {
-        Ok(Facts::fold(&self.events(ticket)?).worktree)
+        Ok(self.recorded_facts(ticket)?.worktree)
     }
 }

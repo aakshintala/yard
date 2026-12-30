@@ -141,7 +141,7 @@ fn a_running_check_holds_the_stall_while_the_required_one_is_not_created() {
     waiting.at(50);
     waiting.pass();
     assert!(
-        yard::conductor::checks_queued(&waiting.world.store.events(waiting.ticket).unwrap()),
+        yard::conductor::checks_queued(&waiting.world.store, waiting.ticket).unwrap(),
         "the stored wait is ci_queued"
     );
     assert!(!waiting.stalled());

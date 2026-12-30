@@ -73,7 +73,7 @@ pub(crate) fn refused_twice(rows: &[EventRow], seen: &str) -> bool {
 
 /// The events that start a job: `job.started` for a job that picks no
 /// model, `job.model_picked` for one that does.
-const JOB_STARTS: [&str; 2] = ["job.started", "job.model_picked"];
+pub(super) const JOB_STARTS: [&str; 2] = ["job.started", "job.model_picked"];
 
 /// How many distinct jobs `rows` start.
 fn started_jobs(rows: &[EventRow]) -> usize {

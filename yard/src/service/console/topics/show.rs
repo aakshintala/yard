@@ -12,7 +12,6 @@ use super::{
     REPLIERS_MAX, ROOT_TEXT_MAX, SIGHTINGS_MS, Thread, closing, cut, question_of, replies_shown,
     resolution, standup, summary_with,
 };
-use crate::conductor::{Event, Facts};
 use crate::store::{OWNER, Pickup, Post, PostKind, QuestionBody, Store, StoreError, Topic};
 
 pub(super) fn question_json(question: &QuestionBody) -> Value {
@@ -314,22 +313,16 @@ pub(super) fn ci_failed(store: &Store, topic: &Topic) -> Result<Value, StoreErro
     let Some(id) = topic.root.ticket else {
         return Ok(Value::Null);
     };
-    let rows = store.events(id)?;
-    let parked = crate::store::last_record(&rows)
+    // A row that does not parse is left out.
+    let kept = store.lenient(id)?;
+    let parked = kept
+        .record
+        .as_ref()
         .is_some_and(|row| row.name == "parked" && row.payload["reason"] == "ci_failed");
     if !parked {
         return Ok(Value::Null);
     }
-    let events: Vec<Event> = rows
-        .iter()
-        .map(|row| {
-            Event::from_row(row).unwrap_or_else(|_| Event::Other {
-                name: row.name.clone(),
-                payload: row.payload.clone(),
-            })
-        })
-        .collect();
-    let pr = Facts::fold(&events).pr.map(|pr| pr.0);
+    let pr = kept.facts.pr.map(|pr| pr.0);
     let repo = store.ticket(id)?.repo;
     Ok(json!({
         "pr": pr,

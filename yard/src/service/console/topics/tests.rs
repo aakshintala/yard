@@ -15,6 +15,7 @@ const ROLES: [&str; 2] = ["flywheel", "switchyard"];
 fn store() -> (Store, Arc<FakeClock>) {
     let (store, clock) = crate::store::testing::store();
     let mut routing = crate::store::testing::routing();
+    routing.role_host = "execution-host".into();
     for role in ROLES {
         routing.activating.insert(
             role.to_string(),
@@ -168,6 +169,78 @@ fn working_for_a_role_wins_over_its_queued_job() {
 }
 
 #[test]
+fn needs_you_and_activity_report_machine_delivery_and_stop_state() {
+    let (store, _) = store();
+    store.set_activation_host("execution-host").unwrap();
+    let root = store
+        .new_post(&NewPost {
+            sender: "flywheel".into(),
+            addressee: Some(OWNER.into()),
+            kind: PostKind::Alert,
+            ticket: None,
+            reply_to: None,
+            body: "Please check the waiting work".into(),
+        })
+        .unwrap();
+    let row = store
+        .start_activation(
+            "flywheel",
+            Subject::parse(&format!("topic:{}", root.id)).unwrap(),
+            OWNER,
+        )
+        .unwrap();
+    store
+        .hold_activation(row.id, Some("target login unavailable"))
+        .unwrap();
+    let needs = needs_you(&store).unwrap();
+    let machine = &needs["topics"][0]["role_machines"][0];
+    assert_eq!(machine["role"], "flywheel");
+    assert_eq!(machine["selected_host"], "execution-host");
+    assert_eq!(machine["sessions"][0]["machines"]["state"], "blocked");
+    assert_eq!(
+        machine["sessions"][0]["machines"]["blocking_reason"],
+        "target login unavailable"
+    );
+    assert_eq!(
+        machine["sessions"][0]["machines"]["delivery_state"],
+        "pending"
+    );
+    assert!(machine["sessions"][0]["machines"]["actual_host"].is_null());
+    store.hold_activation(row.id, None).unwrap();
+    store
+        .bind_role_route(
+            &row,
+            &crate::store::RoleMapping {
+                account: None,
+                runner: None,
+                granted: true,
+            },
+            "execution-host",
+        )
+        .unwrap();
+    store
+        .mark_running(
+            row.id,
+            &Started {
+                key: row.job_key(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    store.stop_activation(row.id).unwrap();
+    let activity = super::super::activity::list(&store, false).unwrap();
+    let item = activity["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["post"]["id"] == root.id)
+        .unwrap();
+    let machine = &item["role_machines"][0]["sessions"][0]["machines"];
+    assert_eq!(machine["actual_host"], "execution-host");
+    assert_eq!(machine["state"], "stop pending");
+}
+
+#[test]
 fn queued_activity_is_carried_by_thread_list_rows() {
     let (store, _) = store();
     let root = post(&store, OWNER, "flywheel", None, &[]).id;
@@ -245,6 +318,7 @@ fn queued_activity_is_carried_by_thread_list_rows() {
 #[test]
 fn roles_running_names_each_running_activation_and_the_thread_it_works_in() {
     let (store, clock) = store();
+    store.set_activation_host("execution-host").unwrap();
     assert_eq!(roles_running(&store).unwrap(), Vec::<Value>::new());
     let root = post(&store, OWNER, "flywheel", None, &[]).id;
     let reply = post(&store, "flywheel", "all", Some(root), &[]).id;
@@ -263,11 +337,15 @@ fn roles_running_names_each_running_activation_and_the_thread_it_works_in() {
         ..Started::default()
     };
     store.mark_running(improve, &started).unwrap();
+    let machines = json!({"selected_host":"execution-host", "generation":1,
+        "actual_host":null, "actual_generation":null, "account_label":null,
+        "state":"running", "blocking_reason":null, "delivery_state":null,
+        "deliveries":[], "last_seen":null});
     assert_eq!(
         roles_running(&store).unwrap(),
         vec![
-            json!({"role": "flywheel", "topic": root, "title": title, "since": first}),
-            json!({"role": "switchyard", "topic": null, "title": null, "since": second}),
+            json!({"role": "flywheel", "topic": root, "title": title, "since": first, "machines": machines}),
+            json!({"role": "switchyard", "topic": null, "title": null, "since": second, "machines": machines}),
         ]
     );
     stop(&store, improve);

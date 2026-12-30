@@ -325,7 +325,12 @@ impl Store {
 
     /// A recorded pushed head lets passes continue past an open blocker.
     pub(crate) fn blocker_allows_pass(&self, ticket: TicketId) -> Result<bool, StoreError> {
-        Ok(blocker_allows_pass(&self.events(ticket)?))
+        let pushes = ["ticket.reopened", "push.done", "head.adopted"];
+        Ok(blocker_allows_pass(&self.newest_named(
+            ticket,
+            &pushes,
+            i64::MAX,
+        )?))
     }
 
     /// Whether a job of the ticket, of `kind` or of any, was started and its
@@ -389,22 +394,10 @@ impl Store {
     /// the same transaction as the write it fences, so a write either lands
     /// before the stop commits or sees it.
     pub(crate) fn stopped_by_owner(&self, ticket: TicketId) -> Result<bool, StoreError> {
-        let last: Option<(String, String)> = self
-            .conn
-            .query_row(
-                "SELECT name, payload FROM events
-                 WHERE ticket_id = ?1
-                   AND name IN ('parked', 'spend.stopped', 'unparked', 'close.requested')
-                 ORDER BY seq DESC LIMIT 1",
-                [ticket.0],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .optional()?;
-        Ok(last.is_some_and(|(name, payload)| {
-            name == "parked"
-                && serde_json::from_str::<serde_json::Value>(&payload)
-                    .is_ok_and(|payload| payload["reason"] == "stopped")
-        }))
+        Ok(self
+            .newest_named(ticket, &super::parks::STOP_RECORDS, i64::MAX)?
+            .last()
+            .is_some_and(|last| last.name == "parked" && last.payload["reason"] == "stopped"))
     }
 
     /// Whether anyone holds a live claim on the ticket.

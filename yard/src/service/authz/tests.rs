@@ -699,6 +699,9 @@ fn every_row_of_the_table_for_every_column() {
     // A lane may not move its own job to other tools.
     row(&["job", "retool", "4", "--why", "W"], &facts, "-yyyy----");
     row(&["job", "show", "4"], &facts, "-yyyy----");
+    row(&["job", "list"], &facts, "yyyyy----");
+    row(&["role", "list"], &facts, "yyyyy----");
+    row(&["role", "show", "flywheel"], &facts, "yyyyy----");
     row(&["tools", "deploy", "abc123"], &facts, "-yyyy----");
     assert!(always_applied(&command(&["tools", "deploy", "abc123"])));
     row(&["deploy", "pick"], &facts, "-yyyy----");
@@ -1884,10 +1887,10 @@ fn post_edits_are_author_writes_under_every_enforcement_mode() {
     assert!(always_applied(&command(&args)));
 }
 
-/// identities.md, `backup now`: admin and the chief's role, under every
-/// `enforce` value.
+/// identities.md, `backup now` and `state rebuild`: admin and the chief's
+/// role, under every `enforce` value.
 #[test]
-fn only_admin_and_the_chiefs_role_back_the_store_up() {
+fn only_admin_and_the_chiefs_role_back_the_store_up_or_rebuild_its_state() {
     let mut config = config().clone();
     let mut chief = config.role("chief");
     chief.chief = true;
@@ -1895,16 +1898,24 @@ fn only_admin_and_the_chiefs_role_back_the_store_up() {
         .roles
         .get_or_insert_default()
         .insert("chief".into(), chief);
-    let backup = command(&["backup", "now"]);
-    assert!(always_applied(&backup));
-    for actor in [Actor::Admin, Actor::Identity("role:chief".into())] {
-        assert_eq!(authorize(&actor, &backup, &holding(), &config), Ok(()));
+    for args in [&["backup", "now"][..], &["state", "rebuild", "--all"]] {
+        let command = command(args);
+        assert!(always_applied(&command));
+        for actor in [Actor::Admin, Actor::Identity("role:chief".into())] {
+            assert_eq!(authorize(&actor, &command, &holding(), &config), Ok(()));
+        }
+        for identity in ["role:surveyor", "lane:t-1", "worker:mac"] {
+            let actor = Actor::Identity(identity.into());
+            assert!(
+                authorize(&actor, &command, &holding(), &config).is_err(),
+                "{identity}"
+            );
+        }
     }
-    for identity in ["role:surveyor", "lane:t-1", "worker:mac"] {
-        let actor = Actor::Identity(identity.into());
-        assert!(
-            authorize(&actor, &backup, &holding(), &config).is_err(),
-            "{identity}"
-        );
-    }
+    // The check only reads: any role, and no job.
+    let check = command(&["state", "check"]);
+    let surveyor = Actor::Identity("role:surveyor".into());
+    assert_eq!(authorize(&surveyor, &check, &holding(), &config), Ok(()));
+    let lane = Actor::Identity("lane:t-1".into());
+    assert!(authorize(&lane, &check, &holding(), &config).is_err());
 }

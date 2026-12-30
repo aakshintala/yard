@@ -10,10 +10,10 @@
 
 use std::sync::Mutex;
 
-use crate::store::{EventRow, StoreError};
+use crate::store::{EventRow, Store, StoreError};
 use crate::values::ids::TicketId;
 
-use crate::values::Event;
+use crate::values::{Event, Facts};
 
 /// The rows dropped since start: how many, and the latest.
 struct Dropped {
@@ -80,6 +80,18 @@ pub(crate) fn lenient_one(row: &EventRow) -> Option<Event> {
             });
             None
         }
+    }
+}
+
+/// `ticket`'s facts as far as where it stands needs them
+/// ([`Store::facts_at_head`]), or with each row that does not parse logged,
+/// counted and left out: what [`lenient`] rows fold to.
+pub(crate) fn lenient_facts(store: &Store, ticket: TicketId) -> Result<Facts, StoreError> {
+    match store.facts_at_head(ticket) {
+        Err(StoreError::BadEvent { .. } | StoreError::StateNotReady { .. }) => {
+            Ok(Facts::fold(&lenient(&store.history(ticket)?)))
+        }
+        facts => facts,
     }
 }
 

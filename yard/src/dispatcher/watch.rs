@@ -41,10 +41,21 @@ pub(crate) fn watched(name: &str) -> bool {
 }
 
 /// The events that merge main into a branch or start its repair.
-const MERGES: [&str; 3] = [
+pub(super) const MERGES: [&str; 3] = [
     "wait_ci.merged_main",
     "wait_ci.merged_main_before_rerun",
     "merge.repair_started",
+];
+
+/// The events that say whether a ticket's pull request is open.
+const PR_RECORDS: [&str; 7] = [
+    "open_pr.done",
+    "merge.done",
+    "after_merge.pr_closed",
+    "pr.observed_closed",
+    "pr.observed_open",
+    "parked",
+    "unparked",
 ];
 
 /// Whether `events` leave a pull request open, including its last GitHub
@@ -84,7 +95,7 @@ pub(super) fn reconcile_ticket_prs(
 ) -> Result<(), StoreError> {
     use crate::ports::github::PrState;
     for ticket in store.open_tickets()? {
-        let events = store.events(ticket.id)?;
+        let events = store.newest_named(ticket.id, &PR_RECORDS, i64::MAX)?;
         let Some(at) = events.iter().rposition(|e| e.name == "open_pr.done") else {
             continue;
         };
@@ -319,25 +330,36 @@ pub(super) fn merge_held(wait: Option<&OpenWait>) -> bool {
     })
 }
 
-/// Events which record a new local or pushed head.
+/// The events which record a new local or pushed head.
+pub(super) const HEAD_EVENTS: [&str; 14] = [
+    "build.main_refreshed",
+    "build.done",
+    "check.ceilings_raised",
+    "check.fixed",
+    "check.repaired",
+    "fix.done",
+    "worktree.moved",
+    "push.done",
+    "push.rebuilt",
+    "head.adopted",
+    "merge.head_moved",
+    "wait_ci.merged_main",
+    "wait_ci.merged_main_before_rerun",
+    "merge.repaired",
+];
+
+/// The events churn counts a head's test failures from.
+pub(super) const CHURN_FAILURES: [&str; 6] = [
+    "wait_ci.failed",
+    "wait_ci.rerun",
+    "ci_fix.sent",
+    "ci_failed.seen",
+    "ci.tests_failed",
+    "check.failed",
+];
+
 fn head_event(event: &EventRow) -> bool {
-    matches!(
-        event.name.as_str(),
-        "build.main_refreshed"
-            | "build.done"
-            | "check.ceilings_raised"
-            | "check.fixed"
-            | "check.repaired"
-            | "fix.done"
-            | "worktree.moved"
-            | "push.done"
-            | "push.rebuilt"
-            | "head.adopted"
-            | "merge.head_moved"
-            | "wait_ci.merged_main"
-            | "wait_ci.merged_main_before_rerun"
-            | "merge.repaired"
-    )
+    HEAD_EVENTS.contains(&event.name.as_str())
 }
 
 /// The churn detail and the last contributing event for acknowledgment.
@@ -379,15 +401,7 @@ pub(super) fn churn(
     let mut heads: Vec<(String, BTreeMap<String, i64>)> = Vec::new();
     for event in &events[green..] {
         let is_head = head_event(event);
-        let is_failure = matches!(
-            event.name.as_str(),
-            "wait_ci.failed"
-                | "wait_ci.rerun"
-                | "ci_fix.sent"
-                | "ci_failed.seen"
-                | "ci.tests_failed"
-                | "check.failed"
-        );
+        let is_failure = CHURN_FAILURES.contains(&event.name.as_str());
         if !(is_head || is_failure) {
             continue;
         }
@@ -575,7 +589,11 @@ impl Dispatcher {
             {
                 continue;
             }
-            let events = self.store.history(wait.ticket)?;
+            let events = self.store.newest_named(
+                wait.ticket,
+                &["second_review.due", "open_pr.done"],
+                i64::MAX,
+            )?;
             let Some(due) = events
                 .iter()
                 .rev()
@@ -789,8 +807,7 @@ impl Dispatcher {
             let id = ticket.id;
             let sighting = self.store.check_sighting(id)?;
             let latest_head = events.iter().rev().find(|event| head_event(event));
-            let folded =
-                crate::conductor::Facts::fold(&crate::conductor::event_read::lenient(events));
+            let folded = crate::conductor::event_read::lenient_facts(&self.store, id)?;
             let current_head = folded
                 .head
                 .as_ref()
@@ -903,7 +920,7 @@ impl Dispatcher {
                 };
                 // Only a ticket admission could run here: its marks, its repo
                 // served, a host of its kind, and not pinned to another host.
-                let pin = pinned(&self.store.history(ticket.id)?, &self.config);
+                let pin = pinned(&self.store.lane_records(ticket.id)?, &self.config);
                 if mark_bar(ticket, host, only, false).is_none()
                     && serves(&self.config, &self.shared, host, &ticket.repo)
                     && kinds::kind_rule(&self.config, ticket).admits(kind)
@@ -948,7 +965,7 @@ impl Dispatcher {
     fn open_merge_gate(&self, ticket: &Ticket, events: &[EventRow]) -> Result<bool, StoreError> {
         use crate::conductor::{Step, overlap_open};
         Ok(overlap_open(events)
-            || (self.next_step(ticket, events) == Some(Step::Merge)
+            || (self.next_step(ticket)? == Some(Step::Merge)
                 && (self.store.merge_hold(ticket.id)?.is_some()
                     || !self.store.open_blockers(ticket.id)?.is_empty())))
     }
@@ -957,14 +974,15 @@ impl Dispatcher {
     pub(super) fn next_step(
         &self,
         ticket: &Ticket,
-        events: &[EventRow],
-    ) -> Option<crate::conductor::Step> {
-        use crate::conductor::{Facts, Position, place};
-        let events = crate::conductor::event_read::lenient(events);
-        match place(self.config.shape(ticket), &Facts::fold(&events), None).position {
-            Position::Run(step) | Position::Wait { step, .. } => Some(step),
-            _ => None,
-        }
+    ) -> Result<Option<crate::conductor::Step>, StoreError> {
+        use crate::conductor::{Position, place};
+        let facts = crate::conductor::event_read::lenient_facts(&self.store, ticket.id)?;
+        Ok(
+            match place(self.config.shape(ticket), &facts, None).position {
+                Position::Run(step) | Position::Wait { step, .. } => Some(step),
+                _ => None,
+            },
+        )
     }
 
     /// Whether the step `ticket` runs next takes a build slot on `host`: the
@@ -973,7 +991,7 @@ impl Dispatcher {
     /// lane and a job slot (t-1251).
     fn next_needs_build_slot(&self, ticket: &Ticket, host: &str) -> Result<bool, StoreError> {
         use crate::conductor::Step;
-        let Some(step) = self.next_step(ticket, &self.store.history(ticket.id)?) else {
+        let Some(step) = self.next_step(ticket)? else {
             return Ok(false);
         };
         Ok(match step {

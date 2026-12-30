@@ -57,7 +57,8 @@
       "ticket_title": null,
       "title": "May I install yardd as a systemd service on the box, so it starts at boot with no login?",
       "to": "owner",
-      "work": null
+      "work": null,
+      "role_machines": []
     },
     {
       "activity": [],
@@ -84,7 +85,8 @@
       "ticket_title": "Renamed panes",
       "title": "When a pane is renamed, should its tab show the new name only, or the name plus the running command?",
       "to": "owner",
-      "work": null
+      "work": null,
+      "role_machines": []
     },
     {
       "activity": [],
@@ -111,7 +113,8 @@
       "ticket_title": "Split the panes",
       "title": "t-38 parked twice on the same step: merge conflict after updating from main.",
       "to": "owner",
-      "work": null
+      "work": null,
+      "role_machines": []
     }
   ]
 }

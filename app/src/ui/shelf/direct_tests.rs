@@ -298,7 +298,15 @@ fn from_a_retired_roles_page_the_picker_moves_no_row_and_does_not_offer_it() {
 #[test]
 fn a_tickets_direct_row_opens_the_roles_page_and_a_retired_roles_does_not() {
     for (size, drawing) in [
-        (PHONE, "ticket-direct-shelf-phone"),
+        // The platform rasterizers sample different ink for this text.
+        (
+            PHONE,
+            if cfg!(target_os = "macos") {
+                "ticket-direct-shelf-phone-macos"
+            } else {
+                "ticket-direct-shelf-phone"
+            },
+        ),
         (WIDE, "ticket-direct-shelf-mac"),
     ] {
         let fake = Arc::new(Fake::console());

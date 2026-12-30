@@ -833,6 +833,23 @@ impl Random {
 
 #[test]
 fn every_order_of_events_keeps_the_safety_rules() {
+    // The kept state takes each walk as the full fold does.
+    for events in orders() {
+        let mut whole = EventState::default();
+        let mut kept = kept_memory::Beside::new();
+        for event in &events {
+            whole.advance(event);
+            kept.step(event, &whole, true);
+        }
+    }
+}
+
+#[path = "../../../../values/src/values/position/kept/memory.rs"]
+mod kept_memory;
+
+/// Checks every order, and gives the random walks.
+fn orders() -> Vec<Vec<Event>> {
+    let mut walked = Vec::new();
     let shapes: [(&str, Shape); 2] = [
         ("task", TicketKind::Task.into()),
         ("bug", TicketKind::Bug.into()),
@@ -903,10 +920,12 @@ fn every_order_of_events_keeps_the_safety_rules() {
         }
         visit(shape, &events, &from);
         merged += u64::from(events.iter().any(|e| matches!(e, Event::Merged { .. })));
+        walked.push(events);
     }
     println!(
         "{merged} of {WALKS} walks merged, in {:?} in all",
         started.elapsed()
     );
     assert!(merged > 0, "no walk reached a merge");
+    walked
 }

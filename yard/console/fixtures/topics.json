@@ -47,7 +47,8 @@
       "to": "owner",
       "triage_note": false,
       "unread": true,
-      "work": null
+      "work": null,
+      "role_machines": []
     },
     {
       "activity": [],
@@ -93,7 +94,8 @@
       "to": "flywheel",
       "triage_note": false,
       "unread": false,
-      "work": null
+      "work": null,
+      "role_machines": []
     },
     {
       "activity": [],
@@ -139,7 +141,8 @@
       "to": "switchyard",
       "triage_note": false,
       "unread": false,
-      "work": null
+      "work": null,
+      "role_machines": []
     },
     {
       "activity": [],
@@ -192,7 +195,8 @@
       "to": "flywheel",
       "triage_note": false,
       "unread": true,
-      "work": null
+      "work": null,
+      "role_machines": []
     },
     {
       "activity": [],
@@ -242,7 +246,8 @@
       "to": "owner",
       "triage_note": false,
       "unread": true,
-      "work": null
+      "work": null,
+      "role_machines": []
     },
     {
       "activity": [],
@@ -290,7 +295,8 @@
       "to": "owner",
       "triage_note": false,
       "unread": true,
-      "work": null
+      "work": null,
+      "role_machines": []
     },
     {
       "activity": [],
@@ -343,7 +349,8 @@
       "to": "surveyor",
       "triage_note": false,
       "unread": false,
-      "work": null
+      "work": null,
+      "role_machines": []
     },
     {
       "activity": [],
@@ -389,7 +396,8 @@
       "to": "owner",
       "triage_note": false,
       "unread": false,
-      "work": null
+      "work": null,
+      "role_machines": []
     }
   ]
 }

@@ -86,7 +86,7 @@ impl Conductor<'_> {
                 // disk, so a pass that dies here runs again on this host
                 // and finds the worktree it made.
                 let host = &self.host;
-                let events = self.store.events(ticket.id)?;
+                let events = self.store.lane_records(ticket.id)?;
                 match placed(&events) {
                     Some(placed) if placed != host => {
                         return Err(Halt::Error(ConductorError::PlacedElsewhere {
@@ -511,7 +511,7 @@ impl Conductor<'_> {
         };
         // A ticket just moved here has its worktree made by the step first:
         // the recorded path is the old host's, and git refuses it (t-1192).
-        if crate::dispatcher::unrooted_move(&self.store.events(ticket)?).is_some() {
+        if crate::dispatcher::unrooted_move(&self.store.placement_moves(ticket)?).is_some() {
             return Ok(false);
         }
         match self.close_if_on_main(ticket, worktree) {

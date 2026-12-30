@@ -116,6 +116,17 @@ impl Store {
         )? == 1)
     }
 
+    /// Turn a chosen keep, which the helper has not acted on, into an undo.
+    pub(crate) fn undo_instead_of_keep(&self, id: i64) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE deploys SET ending = ?2, request = request + 1
+             WHERE id = ?1 AND ended_at IS NULL AND confirmed_at IS NULL
+               AND step = 'workers' AND ending = ?3",
+            params![id, Ending::Undo.as_str(), Ending::Keep.as_str()],
+        )?;
+        Ok(())
+    }
+
     /// Stop the deploy that runs, in the caller's transaction if there is
     /// one: before any host changes build, or once the chief was told that
     /// the new build is still not confirmed, which nothing else would end.

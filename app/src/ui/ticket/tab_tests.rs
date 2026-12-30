@@ -536,7 +536,7 @@ fn priority(rt: &Runtime<State>) -> Option<String> {
 }
 
 #[test]
-fn details_says_why_a_ticket_is_urgent_and_nothing_for_a_normal_one() {
+fn details_says_why_a_ticket_is_urgent_and_shows_normal() {
     let with = |own: &str, effective: &str, why: Value, fixes: bool, from: Value| {
         let fake = Arc::new(Fake::console());
         served(&fake, "t-55", |d| {
@@ -564,8 +564,8 @@ fn details_says_why_a_ticket_is_urgent_and_nothing_for_a_normal_one() {
         Some("Urgent")
     );
     assert_eq!(
-        said(with("normal", "normal", Value::Null, false, Value::Null)),
-        None
+        said(with("normal", "normal", Value::Null, false, Value::Null)).as_deref(),
+        Some("Normal")
     );
     let mut rt = with("normal", "urgent", Value::Null, false, json!("t-52"));
     assert_eq!(priority(&rt).as_deref(), Some("Urgent: t-52 waits for it"));

@@ -57,6 +57,8 @@ INSERT INTO events (ticket_id, name, payload, at)
 SELECT 1 + i % 1500, 'fix.evidence',
        json_object('job', 1, 'text', replace(hex(zeroblob(50 + i % 550)), '0', 'a')),
        unixepoch() * 1000 FROM n;
+-- Written past the store's own appends: yardd's start fills the state.
+UPDATE ticket_state_version SET version = 0;
 WITH RECURSIVE n(i) AS (VALUES (1) UNION ALL SELECT i + 1 FROM n WHERE i < 4000)
 INSERT INTO posts (id, at, sender, addressee, kind, body, title)
 SELECT i, unixepoch() * 1000, 'design', 'owner', 'post',

@@ -64,8 +64,8 @@ impl Dispatcher {
 
     /// The mark `yard ticket mark` would set: a ticket placed elsewhere moves.
     fn mark_for(&self, ticket: &Ticket, host: &str) -> Result<(), StoreError> {
-        let placed =
-            pinned(&self.store.events(ticket.id)?, &self.config).filter(|placed| placed != host);
+        let placed = pinned(&self.store.lane_records(ticket.id)?, &self.config)
+            .filter(|placed| placed != host);
         match placed {
             Some(from) => self
                 .store

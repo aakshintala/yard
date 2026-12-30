@@ -728,7 +728,15 @@ impl Store {
         if self.ticket(ticket)?.state != TicketState::Closed {
             return Ok(false);
         }
-        let events = self.events(ticket)?;
+        let events = self.events_named(
+            ticket,
+            &[
+                TICKET_REOPENED,
+                "close.requested",
+                "merge.done",
+                FLAKE_SIGHTED,
+            ],
+        )?;
         let run_start = events
             .iter()
             .rposition(|event| event.name == "ticket.reopened")
@@ -767,11 +775,9 @@ impl Store {
     /// Whether `ticket` was reopened and its issue not yet opened again on
     /// GitHub.
     pub(crate) fn issue_reopen_owed(&self, ticket: TicketId) -> Result<bool, StoreError> {
-        let events = self.events(ticket)?;
-        Ok(events
-            .iter()
-            .rev()
-            .find(|event| matches!(event.name.as_str(), TICKET_REOPENED | ISSUE_REOPENED))
+        Ok(self
+            .newest_named(ticket, &[TICKET_REOPENED, ISSUE_REOPENED], i64::MAX)?
+            .last()
             .is_some_and(|event| event.name == TICKET_REOPENED))
     }
 }

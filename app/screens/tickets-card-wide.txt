@@ -157,14 +157,21 @@ ticket-main "" 832 275 560 517 bg=#e0e0e0 ink=#202020
 - "Problem" 848 376 68 23 bg=#e0e0e0 ink=#202020
 - "Copy mode cannot select across a wrapped line." 848 407 528 22 bg=#e0e0e0 ink=#202020
 - "Details" 848 457 56 23 bg=#e0e0e0 ink=#202020
-ticket-facts "" 848 488 528 163 bg=#e0e0e0 ink=#202020
+ticket-facts "" 848 488 528 245 bg=#e0e0e0 ink=#202020
 - "State" 848 497 112 22 bg=#e0e0e0 ink=#606060
 - "Ready" 991 497 44 22 bg=#e0e0e0 ink=#202020
 - "Milestone" 848 538 112 22 bg=#e0e0e0 ink=#606060
-- "v0.5" 972 538 404 22 bg=#e0e0e0 ink=#202020 label="v0.5"
-- "Filed" 848 579 112 22 bg=#e0e0e0 ink=#606060
-- "2 Dec 05:40, by Surveyor" 972 579 404 22 bg=#e0e0e0 ink=#202020
-- "Holds up" 848 620 112 22 bg=#e0e0e0 ink=#606060
-- "t-51" 993 620 27 22 bg=#e0e0e0 ink=#202020
-- "Blocked" 1028 620 348 22 bg=#e0e0e0 ink=#202020
+- "v0.5" 972 538 337 22 bg=#e0e0e0 ink=#202020 label="v0.5"
+ticket-change-milestone "Change" 1321 538 55 22 bg=#e0e0e0 ink=#2080e0 label="Change Milestone"
+- "Priority" 848 579 112 22 bg=#e0e0e0 ink=#606060
+- "Normal" 972 579 337 22 bg=#e0e0e0 ink=#202020
+ticket-change-priority "Change" 1321 579 55 22 bg=#e0e0e0 ink=#2080e0 label="Change Priority"
+- "Labels" 848 620 112 22 bg=#e0e0e0 ink=#606060
+- "None" 972 620 337 22 bg=#e0e0e0 ink=#202020
+ticket-change-labels "Change" 1321 620 55 22 bg=#e0e0e0 ink=#2080e0 label="Change Labels"
+- "Filed" 848 661 112 22 bg=#e0e0e0 ink=#606060
+- "2 Dec 05:40, by Surveyor" 972 661 404 22 bg=#e0e0e0 ink=#202020
+- "Holds up" 848 702 112 22 bg=#e0e0e0 ink=#606060
+- "t-51" 993 702 27 22 bg=#e0e0e0 ink=#202020
+- "Blocked" 1028 702 348 22 bg=#e0e0e0 ink=#202020
 ticket-handle "" 824 28 8 772 bg=#e0e0e0 ink=#e0e0e0 label="Resize the ticket"
