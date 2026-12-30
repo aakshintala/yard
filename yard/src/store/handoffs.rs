@@ -8,8 +8,8 @@ use serde_json::{Map, Value, json};
 
 use super::stop_notice::summary_fault;
 use super::{SettingRow, SplitLimit, Store, StoreError};
-use crate::ports::job_runner::JobKind;
-use crate::types::{JobId, TicketId, Timestamp};
+use crate::values::ids::{JobId, TicketId, Timestamp};
+use crate::values::runner::JobKind;
 
 /// The largest form `yard job end` takes, in bytes.
 pub(crate) const MAX_FORM_BYTES: usize = 16 * 1024;
@@ -362,10 +362,7 @@ pub(crate) fn validate(node: &str, outcome: &str, form_text: &str) -> Result<Val
 /// A `[forms.<name>]` of config as a form: its own fields, each text, and the
 /// fields a `question` or `blocked` end carries. A field that is `required`
 /// is filled with a `done`. Leaks its names: config loads once.
-pub(crate) fn configured_form(
-    name: &str,
-    spec: &crate::conductor::pipeline_load::FormSpec,
-) -> Form {
+pub(crate) fn configured_form(name: &str, spec: &crate::values::pipeline_load::FormSpec) -> Form {
     fn leak(text: &str) -> &'static str {
         Box::leak(text.to_string().into_boxed_str())
     }
@@ -1372,8 +1369,8 @@ mod sent_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ports::github::redact::Known;
     use crate::store::testing::{store, ticket};
+    use crate::values::redact::Known;
 
     #[test]
     fn every_job_form_brief_states_the_actual_size_limit() {
@@ -1513,7 +1510,7 @@ mod tests {
             .end_job_with_form(ticket, Some(&key), &key, "done", GOOD)
             .unwrap();
         store
-            .finish_job(job, crate::ports::job_runner::JobState::Failed, "log", None)
+            .finish_job(job, crate::values::runner::JobState::Failed, "log", None)
             .unwrap();
 
         assert_eq!(store.newest_author_handoff(ticket).unwrap(), None);
@@ -1612,7 +1609,7 @@ mod tests {
         assert!(reason.contains("not this lane's"), "{reason}");
 
         store
-            .finish_job(job, crate::ports::job_runner::JobState::Failed, "log", None)
+            .finish_job(job, crate::values::runner::JobState::Failed, "log", None)
             .unwrap();
         let reason = refusal(store.end_job_with_form(mine, Some(&key), &key, "done", GOOD));
         assert!(reason.contains("has ended"), "{reason}");
@@ -2161,7 +2158,7 @@ mod tests {
     #[test]
     fn a_job_node_s_configured_form_is_what_its_end_is_checked_against() {
         let (mut store, _) = store();
-        let spec: crate::conductor::pipeline_load::FormSpec =
+        let spec: crate::values::pipeline_load::FormSpec =
             toml::from_str(
                 "[summary]\nrequired = true\nmax_lines = 1\n[notes]\nmax_bytes = 5\n[traps]\nmax_lines = 1\n",
             )
@@ -2208,7 +2205,7 @@ mod tests {
     #[test]
     fn a_configured_form_s_pr_readers_choose_the_pr_fields() {
         let (mut store, _) = store();
-        let spec: crate::conductor::pipeline_load::FormSpec =
+        let spec: crate::values::pipeline_load::FormSpec =
             toml::from_str("[changed]\nreaders = [\"author\"]\n[check]\nreaders = [\"pr\"]\n")
                 .unwrap();
         store.forms.insert("short".to_string(), spec);
@@ -2235,7 +2232,7 @@ mod tests {
     #[test]
     fn a_configured_form_s_readers_choose_what_a_reviewer_is_sent() {
         let (mut store, _) = store();
-        let spec: crate::conductor::pipeline_load::FormSpec = toml::from_str(
+        let spec: crate::values::pipeline_load::FormSpec = toml::from_str(
             "[changed]\nreaders = [\"author\"]\n[summary]\nreaders = [\"reviewer\"]\n",
         )
         .unwrap();
@@ -2290,9 +2287,9 @@ mod tests {
     /// so the verify form lists them too.
     #[test]
     fn a_verify_form_takes_failed_and_titles() {
-        use crate::ports::job_runner::JobOutput;
         use crate::store::reviewer_forms::verify_verdict;
-        use crate::types::FindingId;
+        use crate::values::ids::FindingId;
+        use crate::values::runner::JobOutput;
 
         let form = json!({
             "findings": {"7": "open"},

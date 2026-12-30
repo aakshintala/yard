@@ -651,7 +651,7 @@ fn head(r: &Recent, k: &Kit, back: bool, wide: bool, device: &Device) -> El {
 }
 
 /// All's rows: what `/api/recent` lists, with Show older.
-fn all(r: &Recent, k: &Kit, wide: bool) -> Vec<El> {
+fn all(r: &Recent, k: &Kit, wide: bool, now: i64) -> Vec<El> {
     let Some(page) = &r.page else {
         let message = match r.error {
             None => "Loading",
@@ -686,6 +686,7 @@ fn all(r: &Recent, k: &Kit, wide: bool) -> Vec<El> {
             row.owes.iter().any(|o| o == "owner"),
             wide,
             None,
+            now,
         ));
     }
     if let Some(before) = page.next_before {
@@ -701,7 +702,7 @@ fn all(r: &Recent, k: &Kit, wide: bool) -> Vec<El> {
     rows
 }
 
-fn unread(r: &Recent, k: &Kit, wide: bool) -> Vec<El> {
+fn unread(r: &Recent, k: &Kit, wide: bool, now: i64) -> Vec<El> {
     if r.unread.is_none() {
         let message = if r.unread_pending {
             "Loading"
@@ -725,7 +726,9 @@ fn unread(r: &Recent, k: &Kit, wide: bool) -> Vec<El> {
             rows.push(divider(k));
         }
         let nav = r.nav.as_ref();
-        rows.push(needs::latest_entry(u, nav, k, true, *needs_you, wide, None));
+        rows.push(needs::latest_entry(
+            u, nav, k, true, *needs_you, wide, None, now,
+        ));
     }
     if rows.is_empty() {
         rows.push(needs::quiet("All read.", k).key("all-read"));
@@ -766,6 +769,7 @@ fn needs_you(r: &Recent, k: &Kit, wide: bool, device: &Device) -> Vec<El> {
             !device.phone,
             wide,
             k,
+            (device.now)(),
         ),
         _ if r.needs_pending => vec![needs::quiet("Loading", k)],
         _ => vec![home::needs_failed(k)],
@@ -775,8 +779,8 @@ fn needs_you(r: &Recent, k: &Kit, wide: bool, device: &Device) -> Vec<El> {
 pub fn view(r: &Recent, k: &Kit, back: bool, device: &Device) -> El {
     let wide = device.pane[0] >= super::WIDE;
     let (rows, key) = match r.filter {
-        Filter::All => (all(r, k, wide), "recent-list"),
-        Filter::Unread => (unread(r, k, wide), "recent-unread-list"),
+        Filter::All => (all(r, k, wide, (device.now)()), "recent-list"),
+        Filter::Unread => (unread(r, k, wide, (device.now)()), "recent-unread-list"),
         Filter::NeedsYou => (needs_you(r, k, wide, device), "recent-needs-list"),
     };
     // At most 1000 points wide and centred in the card; the scroll area below stays the card's
@@ -820,6 +824,10 @@ pub fn view(r: &Recent, k: &Kit, back: bool, device: &Device) -> El {
                 .map(|owed| needs::bar(owed, &r.dismiss, false, k)),
         )
 }
+
+#[cfg(test)]
+#[path = "recent_activity_tests.rs"]
+mod activity_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1499,11 +1507,19 @@ mod tests {
     #[test]
     fn a_needs_you_row_without_the_inbox_read_names_no_writer_and_is_not_muted() {
         let fake = Arc::new(Fake::console());
+        let mut body: serde_json::Value =
+            serde_json::from_str(crate::fixtures::needs_you::NEEDS_YOU).unwrap();
+        for topic in body["topics"].as_array_mut().unwrap() {
+            topic.as_object_mut().unwrap().remove("last_from");
+            topic.as_object_mut().unwrap().remove("unread");
+        }
+        fake.serve("/api/needs-you", body.to_string());
         fake.fail_reads("/api/inbox", Some(500));
         let mut rt = open_page(&fake, PHONE, rune::ColorScheme::Light);
         click(&mut rt, "recent-filter-needs");
         let elements = rt.elements();
         // Thread 2 of the fixture was asked by switchyard, who may not have written last.
+        assert!(!has(&rt, "recent-unread-2"));
         assert!(!elements.iter().any(|e| e.path.contains("unread-2/")
             && e.text.as_deref().is_some_and(|t| t.contains("Switchyard"))));
         let colour = |found: &dyn Fn(&str, Option<&str>) -> bool| {
@@ -1516,6 +1532,26 @@ mod tests {
         };
         let preview = colour(&|path, _| path.ends_with("unread-latest-2"));
         assert_eq!(preview, colour(&|_, text| text == Some("Recent")));
+    }
+
+    #[test]
+    fn a_needs_you_fallback_shows_the_latest_writer_and_unread_dot() {
+        let fake = Arc::new(Fake::console());
+        let mut body: serde_json::Value =
+            serde_json::from_str(crate::fixtures::needs_you::NEEDS_YOU).unwrap();
+        body["topics"][0]["unread"] = true.into();
+        fake.serve("/api/needs-you", body.to_string());
+        fake.fail_reads("/api/inbox", Some(500));
+        fake.serve("/api/recent", r#"{"topics":[],"next_before":null}"#);
+        let mut rt = open_page(&fake, PHONE, rune::ColorScheme::Light);
+        click(&mut rt, "recent-filter-needs");
+        assert!(has(&rt, "recent-unread-2"), "the unread dot");
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| e.path.contains("unread-2/") && e.text.as_deref() == Some("Switchyard")),
+            "the row names its latest writer"
+        );
     }
 
     #[test]

@@ -36,7 +36,12 @@ impl Dispatcher {
                     continue;
                 }
             };
-            if self.config.repos.contains_key(&ticket.repo) {
+            if self
+                .config
+                .repos
+                .get(&ticket.repo)
+                .is_some_and(|repo| !repo.access_only)
+            {
                 continue;
             }
             let running = self.shared.lock().running.contains(&id);

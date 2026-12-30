@@ -6,6 +6,7 @@ mod github;
 pub(super) use gh_record::gh_record;
 use github::{github_status, insert_github_status};
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use serde_json::{Value, json};
@@ -306,8 +307,9 @@ fn open_pr_status(
     let effective = crate::settings::in_force(config, store)?;
     config
         .repos
-        .keys()
-        .map(|repo| {
+        .iter()
+        .filter(|(_, settings)| !settings.access_only)
+        .map(|(repo, _)| {
             let prs = dispatcher::open_prs(store, &effective, shared, repo)?;
             Ok((
                 repo.clone(),
@@ -345,8 +347,22 @@ fn work_status(
     parks: &[crate::store::Park],
 ) -> Result<(Value, String), StoreError> {
     let mut work = store.work_in_progress(parks)?;
-    for repo in config.repos.keys() {
-        work.entry(repo.clone()).or_insert(0);
+    let open_repos: BTreeSet<_> = store
+        .open_tickets()?
+        .into_iter()
+        .map(|ticket| ticket.repo)
+        .collect();
+    work.retain(|repo, _| {
+        !config
+            .repos
+            .get(repo)
+            .is_some_and(|settings| settings.access_only)
+            || open_repos.contains(repo)
+    });
+    for (repo, settings) in &config.repos {
+        if !settings.access_only || open_repos.contains(repo) {
+            work.entry(repo.clone()).or_insert(0);
+        }
     }
     let total: usize = work.values().sum();
     let limit = crate::settings::in_force(config, store)?.started_limit;
@@ -611,6 +627,12 @@ pub(crate) fn status(
     let releases: Vec<(String, Value, String)> = state
         .release
         .iter()
+        .filter(|(repo, _)| {
+            !config
+                .repos
+                .get(*repo)
+                .is_some_and(|settings| settings.access_only)
+        })
         .map(|(repo, release)| {
             let held = conditions
                 .iter()
@@ -650,8 +672,17 @@ pub(crate) fn status(
     let open_prs = open_pr_status(config, &store, shared)?;
     // A red main whose repo sets `red_main_holds_merges = false` is red and
     // holds nothing (order.md, Amendment 2026-12-12).
-    let (red_held, red_not_held): (Vec<String>, Vec<String>) =
-        state.red.iter().cloned().partition(|repo| {
+    let (red_held, red_not_held): (Vec<String>, Vec<String>) = state
+        .red
+        .iter()
+        .filter(|repo| {
+            !config
+                .repos
+                .get(*repo)
+                .is_some_and(|settings| settings.access_only)
+        })
+        .cloned()
+        .partition(|repo| {
             config
                 .repos
                 .get(repo)
@@ -662,6 +693,13 @@ pub(crate) fn status(
     // an open ticket or deleted.
     let mut stale_quarantine = Vec::new();
     for entry in store.stale_quarantine()? {
+        if config
+            .repos
+            .get(&entry.repo)
+            .is_some_and(|repo| repo.access_only)
+        {
+            continue;
+        }
         // Read now, so an entry whose ticket closed since the last merge
         // check is listed without waiting for another merge.
         match store.ticket(entry.ticket) {
@@ -694,7 +732,8 @@ pub(crate) fn status(
         "paused": state.paused,
         "pause_reason": state.pause_reason,
         "paused_repos": state.paused_repos_json(),
-        "red": state.red,
+        "access_only_repos": config.repos.iter().filter(|(_, repo)| repo.access_only).map(|(name, _)| name).collect::<Vec<_>>(),
+        "red": red_held.iter().chain(&red_not_held).collect::<Vec<_>>(),
         "red_merges_not_held": red_not_held,
         "release": releases.iter().map(|(_, value, _)| value).collect::<Vec<_>>(),
         "open_prs": open_prs.iter().map(|(repo, prs, _)| json!({
@@ -798,7 +837,12 @@ pub(crate) fn status(
     // Each repo paused on its own, apart from the global pause
     // (settings.md, "A pause for one repo").
     let now = store.now();
-    for (repo, pause) in &state.paused_repos {
+    for (repo, pause) in state.paused_repos.iter().filter(|(repo, _)| {
+        !config
+            .repos
+            .get(*repo)
+            .is_some_and(|settings| settings.access_only)
+    }) {
         let minutes = (now.0 - pause.since.0).max(0) / 60_000;
         text += &format!(
             "\nlaunching for {repo}: paused by {} {} ago",
@@ -808,6 +852,13 @@ pub(crate) fn status(
         if let Some(reason) = &pause.reason {
             text += &format!(": {reason}");
         }
+    }
+    for (repo, _) in config
+        .repos
+        .iter()
+        .filter(|(_, settings)| settings.access_only)
+    {
+        text += &format!("\n{repo}: access only");
     }
     if let Some(tick) = long_tick {
         let minutes = i64::try_from(tick.ran.as_secs() / 60).unwrap_or(i64::MAX);

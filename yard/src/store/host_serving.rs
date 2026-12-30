@@ -8,7 +8,7 @@ use rusqlite::params;
 
 use super::posts::{NewPost, PostKind};
 use super::{Store, StoreError};
-use crate::types::Timestamp;
+use crate::values::ids::Timestamp;
 
 /// How long a host serves none of the ready repos before the condition
 /// opens: longer than a worker's first heartbeat and repo scan. A constant,
@@ -102,7 +102,7 @@ mod tests {
     #[test]
     fn the_since_time_is_kept_until_cleared() {
         let store = Store::in_memory(std::sync::Arc::new(
-            crate::ports::clock::fake::FakeClock::new(Timestamp(1)),
+            crate::values::clock::fake::FakeClock::new(Timestamp(1)),
         ))
         .unwrap();
         assert_eq!(

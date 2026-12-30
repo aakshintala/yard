@@ -48,9 +48,9 @@ use super::alerts::{AlertKind, Raise};
 use super::cards::{Card, github_card, queued_card, wait_cleared};
 use super::posts::{NewPost, OWNER, PostKind};
 use super::{Store, StoreError};
-use crate::ports::job_runner::JobKind;
-use crate::types::{TicketId, Tier, Timestamp};
 use crate::values::authority::RepoOf;
+use crate::values::ids::{TicketId, Tier, Timestamp};
+use crate::values::runner::JobKind;
 
 /// An open wait condition, as `yard status` and a brief show it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1373,7 +1373,7 @@ mod tests {
     }
 
     fn posts_to(store: &Store, addressee: &str) -> Vec<Post> {
-        let posts = store.posts_since(crate::types::Timestamp(0)).unwrap();
+        let posts = store.posts_since(crate::values::ids::Timestamp(0)).unwrap();
         let roots: Vec<i64> = posts
             .iter()
             .filter(|post| post.addressee == addressee)
@@ -1676,7 +1676,7 @@ mod tests {
     #[test]
     fn the_fit_alert_names_the_hosts_the_post_redactor_would_mask() {
         let (store, _) = store();
-        let store = store.with_redactor(crate::ports::github::redact::Known::new(
+        let store = store.with_redactor(crate::values::redact::Known::new(
             vec![],
             None,
             vec!["lane-host".to_string()],

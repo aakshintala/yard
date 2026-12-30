@@ -8,7 +8,7 @@ use super::commitments::YARDD;
 use super::posts::{CLOSES, NewPost, OWNER, Post, PostKind, Topic, check_name};
 use super::triage::{MOVED_PREFIX, PLACED_PREFIX};
 use super::{Store, StoreError};
-use crate::types::Timestamp;
+use crate::values::ids::Timestamp;
 
 /// The name the console gives the channel of threads with no work; no work
 /// it names can be hidden.
@@ -605,7 +605,7 @@ mod tests {
                 .new_post_placed(&about(id), &[], Some(slug), None)
                 .unwrap()
         };
-        let alert = |id: Option<crate::types::TicketId>| {
+        let alert = |id: Option<crate::values::ids::TicketId>| {
             let post = store
                 .new_post(&NewPost {
                     sender: YARDD.to_string(),

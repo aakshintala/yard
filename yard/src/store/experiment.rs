@@ -14,8 +14,8 @@ use serde::{Deserialize, Serialize};
 use super::posts::check_sender;
 use super::{Store, StoreError, TEXT_MAX_BYTES, parsed, text};
 #[cfg(test)]
-use crate::types::FindingId;
-use crate::types::{TicketId, Timestamp};
+use crate::values::ids::FindingId;
+use crate::values::ids::{TicketId, Timestamp};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1006,7 +1006,7 @@ impl Store {
         for ticket in tickets {
             let events = self.events(TicketId(ticket))?;
             for (at, ruling) in events.iter().enumerate() {
-                let ours = ruling.name == crate::dispatcher::UNPARKED
+                let ours = ruling.name == crate::values::constants::UNPARKED
                     && ruling.payload["by"].as_str() == Some(role)
                     && self.date_of(ruling.at) == day;
                 if !ours {

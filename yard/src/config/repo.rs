@@ -24,6 +24,9 @@ impl Generated {
 pub struct Repo {
     /// The branch lanes merge in and PRs are opened against.
     pub base_branch: String,
+    /// Grant the repo's role access without running factory automation.
+    #[serde(default)]
+    pub(crate) access_only: bool,
     /// The role that owns the repo: it takes every park of a ticket of the
     /// repo that no fixed route or role's `parks` list takes
     /// (`docs/design/parks.md`, section 2), and triages its imported issues
@@ -747,7 +750,7 @@ fn default_release_events() -> Vec<String> {
 impl Repo {
     /// Whether the dispatcher reads any workflow's runs for this repo.
     pub(crate) fn reads_runs(&self) -> bool {
-        self.release_hold.is_some() || !self.alert_workflows.is_empty()
+        !self.access_only && (self.release_hold.is_some() || !self.alert_workflows.is_empty())
     }
 
     /// Why `alert_workflows` cannot be used: an entry
@@ -1464,15 +1467,8 @@ impl Repo {
     }
 }
 
-/// The hints whose `pattern` is a case-sensitive substring of a park's text,
-/// in config order.
-pub(crate) fn environment_hints<'a>(hints: &'a [EnvironmentHint], text: &str) -> Vec<&'a str> {
-    hints
-        .iter()
-        .filter(|hint| text.contains(&hint.pattern))
-        .map(|hint| hint.hint.as_str())
-        .collect()
-}
+#[allow(unused_imports)] // Keep the former pure hint-selection path.
+pub(crate) use crate::values::environment_hint::environment_hints;
 
 /// Whether any of `paths` is under one of `deep_paths`. A prefix matches
 /// whole path components: `yard/src/store` covers `yard/src/store/mod.rs`,

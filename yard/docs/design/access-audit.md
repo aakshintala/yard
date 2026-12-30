@@ -470,6 +470,7 @@ result, as finding F3 explains.
 | role name | N | R | M | R | R | R | R | R | R | R | authz:738 |
 | role add | N | A | R | R | R | R | R | R | R | R | authz:695 |
 | role remove | N | A | R | R | R | R | R | R | R | R | authz:695 |
+| role host, role move | N | A | R | R | R | R | R | R | R | R | authz:717; checked again in `yard/src/store/role_placements.rs` |
 | role charter apply | N | R | D | R | R | R | R | R | R | R | authz:719; ratifier guard below |
 
 ### Memory, history and activations — shown admission

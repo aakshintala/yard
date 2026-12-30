@@ -6,12 +6,12 @@ recent-mark-all-read "" 199 30 105 44 bg=#e0e0e0 ink=#202020 label="Mark all rea
 recent-filters "" 16 76 222 44 bg=#e0e0e0 ink=#202020
 recent-filter-all "" 16 76 37 44 bg=#202020 ink=#e0e0e0 label="All"
 - "All" 28 92 13 12 bg=#202020 ink=#e0e0e0
-recent-filter-unread "" 61 76 76 44 bg=#e0e0e0 ink=#202020 label="Unread 4"
+recent-filter-unread "" 61 76 75 44 bg=#e0e0e0 ink=#202020 label="Unread 7"
 - "Unread" 73 92 38 12 bg=#e0e0e0 ink=#202020
-- "4" 118 92 7 12 bg=#e0e0e0 ink=#202020
-recent-filter-needs "" 145 76 94 44 bg=#e0e0e0 ink=#202020 label="Needs you 4"
-- "Needs you" 157 92 56 12 bg=#e0e0e0 ink=#202020
-- "4" 219 92 7 12 bg=#e0e0e0 ink=#806000
+- "7" 118 92 6 12 bg=#e0e0e0 ink=#202020
+recent-filter-needs "" 144 76 94 44 bg=#e0e0e0 ink=#202020 label="Needs you 4"
+- "Needs you" 156 92 56 12 bg=#e0e0e0 ink=#202020
+- "4" 218 92 7 12 bg=#e0e0e0 ink=#806000
 recent-list "" 0 124 320 378 bg=#e0e0e0 ink=#202020
 mark-owner "" 16 136 36 36 bg=#e0e0e0 ink=#202020
 - "Y" 30 148 8 12 bg=#e0e0e0 ink=#202020

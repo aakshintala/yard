@@ -150,6 +150,14 @@ impl Dispatcher {
         self.last_pr_refresh = Some(now);
         let mut open = HashMap::new();
         if let Err(error) = reconcile_ticket_prs(&self.store, |repo, pr| {
+            if self
+                .config
+                .repos
+                .get(repo)
+                .is_some_and(|settings| settings.access_only)
+            {
+                return None;
+            }
             let listed = open.entry(repo.to_string()).or_insert_with(|| {
                 self.lanes.ticket_open_prs(repo).map_err(|error| {
                     eprintln!("yardd: listing ticket PRs of {repo}: {error}");
@@ -558,7 +566,13 @@ impl Dispatcher {
                 continue;
             }
             let ticket = self.store.ticket(wait.ticket)?;
-            if ticket.state != TicketState::Open {
+            if ticket.state != TicketState::Open
+                || self
+                    .config
+                    .repos
+                    .get(&ticket.repo)
+                    .is_some_and(|repo| repo.access_only)
+            {
                 continue;
             }
             let events = self.store.history(wait.ticket)?;

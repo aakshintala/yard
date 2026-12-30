@@ -20,8 +20,8 @@
 //! up its place, says to run it again and exits [`EXIT_NO_SLOT`], so a
 //! harness's tool timeout never kills a build that only waited. A yardd that
 //! gives no answer to the take or the claim, as when it restarts, is asked
-//! again until the cap; a transient SQLite lock is retried too, while other
-//! errors yardd answers end the run. A slot claimed within the cap keeps it
+//! again until the cap; a transient SQLite lock or an unfinished deploy is
+//! retried too, while other errors yardd answers end the run. A slot claimed within the cap keeps it
 //! while its directory is made ready, for up to [`PREPARE_GRACE_SECS`] past
 //! the cap (t-2282).
 
@@ -199,6 +199,23 @@ fn run_with(
     let exe = staged.path();
     #[cfg(target_os = "linux")]
     let exe = PathBuf::from("/proc/self/exe");
+    run_with_exe(
+        job, command, max_wait, config, ask, now, give_back, waiting, &exe,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_with_exe(
+    job: &str,
+    command: &[String],
+    max_wait: u64,
+    config: Option<&Path>,
+    ask: &mut dyn FnMut(Command, String, Option<Duration>) -> Result<Output, CliError>,
+    now: &dyn Fn() -> Instant,
+    give_back: &dyn Fn(&str, &Path),
+    waiting: Option<Wait>,
+    exe: &Path,
+) -> Result<Output, CliError> {
     // A cap too long for the clock to add is no cap.
     let deadline = (max_wait > 0)
         .then(|| now().checked_add(Duration::from_secs(max_wait)))
@@ -293,6 +310,20 @@ fn run_with(
                 );
                 continue;
             }
+            Err(CliError::Deploying(why)) => {
+                if left() == Some(Duration::ZERO) {
+                    eprintln!("{}", no_slot_line(max_wait, &why));
+                    return Ok(no_slot("yardd"));
+                }
+                if said.as_ref() != Some(&why) {
+                    eprintln!("yard: waiting for the deploy: {why}");
+                    said = Some(why);
+                }
+                std::thread::sleep(
+                    left().map_or(UNREACHABLE_PAUSE, |left| UNREACHABLE_PAUSE.min(left)),
+                );
+                continue;
+            }
             Err(ref error) if store_locked(error) && left() == Some(Duration::ZERO) => {
                 eprintln!("{}", no_slot_line(max_wait, "yardd's store is locked"));
                 return Ok(no_slot("yardd"));
@@ -317,7 +348,7 @@ fn run_with(
                     // Given back with retries, and a freer of its own if yardd
                     // stays out of reach: the run still ends with 75.
                     if let Some(key) = answer["key"].as_str() {
-                        give_back(key, &exe);
+                        give_back(key, exe);
                     }
                     let why = "a slot came after the cap";
                     eprintln!("{}", no_slot_line(max_wait, why));
@@ -377,7 +408,7 @@ fn run_with(
         }
     };
     let alive = alive.as_raw_fd();
-    let mut guard = Process::new(&exe);
+    let mut guard = Process::new(exe);
     guard
         .arg("slot-guard")
         .arg(&key)
@@ -399,7 +430,7 @@ fn run_with(
         });
     guard.env_remove("YARD_SLOT_EXECUTABLE_FD");
     #[cfg(target_os = "macos")]
-    guard.env(STAGED_EXECUTABLE_ENV, &exe);
+    guard.env(STAGED_EXECUTABLE_ENV, exe);
     // SAFETY: setsid, dup2 and fcntl take plain integers and are
     // async-signal-safe.
     unsafe {
@@ -632,7 +663,9 @@ pub(crate) use guard::guard;
 pub use guard::guard_main;
 pub(crate) use guard::guard_with;
 #[cfg(test)]
-use guard::{Claimed, Steps, claim_waiting, leader_exited, record_guard, run_guarded, within};
+use guard::{
+    Claimed, Steps, claim_waiting, guard_root, leader_exited, record_guard, run_guarded, within,
+};
 
 /// Call `yard slot <verb> <key>` under `config`, when it names one, as this
 /// process: with the lane's token it inherited.

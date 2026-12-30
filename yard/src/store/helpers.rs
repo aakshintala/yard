@@ -15,8 +15,8 @@ use serde::Serialize;
 
 use super::commitments::text_of;
 use super::{Commitment, CommitmentState, Store, StoreError, parsed, text};
-use crate::ports::job_runner::{JobKind, JobState, Usage};
-use crate::types::{JobId, Timestamp};
+use crate::values::ids::{JobId, Timestamp};
+use crate::values::runner::{JobKind, JobState, Usage};
 
 /// A helper job's row.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -323,14 +323,15 @@ impl Store {
     }
 
     /// The running jobs no running activation stands behind, oldest first:
-    /// those callers ran outside any activation, and kept helpers whose
-    /// activation has ended. The tick records each as it ends.
+    /// those callers ran outside any activation, and kept, slot and edit
+    /// helpers whose activation has ended. The tick records each as it ends.
     pub(crate) fn running_caller_helpers(&self) -> Result<Vec<Helper>, StoreError> {
         let mut statement = self.conn.prepare(&format!(
             "SELECT {COLUMNS} FROM jobs LEFT JOIN activations ON activations.id = jobs.parent
              WHERE jobs.kind = ?1 AND jobs.state IS NULL
                AND ((jobs.parent IS NULL AND jobs.caller IS NOT NULL)
-                    OR (jobs.keep = 1 AND activations.state <> 'running'))
+                    OR ((jobs.keep = 1 OR jobs.slot_repo IS NOT NULL OR jobs.edit IS NOT NULL)
+                        AND activations.state <> 'running'))
              ORDER BY jobs.id"
         ))?;
         let rows = statement.query_map(params![text(&JobKind::Helper)?], helper_from)?;
@@ -548,9 +549,9 @@ impl Store {
 
 #[cfg(test)]
 mod tests {
-    use crate::ports::job_runner::{JobState, Usage};
     use crate::store::testing::{as_running_activation, store};
-    use crate::types::Timestamp;
+    use crate::values::ids::Timestamp;
+    use crate::values::runner::{JobState, Usage};
 
     /// A `--slot` helper is placed, found by its key while it runs, its
     /// token ends with it, and its worktree is to be removed once

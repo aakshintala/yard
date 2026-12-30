@@ -1142,6 +1142,15 @@ impl<R: JobRunner> JobRunner for ReviewRouter<'_, R> {
         self.launch(spec.kind, None, |runner| runner.start(key, spec))
     }
 
+    fn rerun_check(
+        &self,
+        key: &str,
+        spec: &JobSpec,
+        first: &super::CheckRerun,
+    ) -> Result<JobHandle, PortError> {
+        self.lanes.rerun_check(key, spec, first)
+    }
+
     fn start_routed(
         &self,
         key: &str,
@@ -1194,6 +1203,15 @@ impl<R: JobRunner> JobRunner for ReviewRouter<'_, R> {
         ended: bool,
     ) -> Result<Option<u32>, PortError> {
         self.by_key(&job.0).compactions_confirmed(job, ended)
+    }
+
+    fn send_durable(
+        &self,
+        job: &JobHandle,
+        delivery: i64,
+        text: &str,
+    ) -> Result<harness::Sent, PortError> {
+        self.by_key(&job.0).send_durable(job, delivery, text)
     }
 
     fn send(&self, job: &JobHandle, text: &str) -> Result<harness::Sent, PortError> {
@@ -1482,6 +1500,32 @@ impl JobRunner for RemoteJobRunner {
         order.pin_tools = self.workers.pinning();
         self.for_review(&mut order, spec, key)?;
         self.send_check_log(&mut order, spec);
+        let key = key.to_string();
+        let token = self.launch_token(spec)?;
+        self.started(connection.call(|id| Message::Launch {
+            id,
+            key,
+            order: Box::new(order),
+            token,
+        })?)
+    }
+
+    fn rerun_check(
+        &self,
+        key: &str,
+        spec: &JobSpec,
+        first: &super::CheckRerun,
+    ) -> Result<JobHandle, PortError> {
+        let connection = self.ready()?;
+        if let Some(handle) = self.find(key)? {
+            return Ok(handle);
+        }
+        let mut order = self.policy.prepare_refusing(spec, &refused(&connection))?;
+        order.pin_tools = self.workers.pinning();
+        if let Some(check) = &mut order.check {
+            check.first = Some(first.clone());
+            check.phase = None;
+        }
         let key = key.to_string();
         let token = self.launch_token(spec)?;
         self.started(connection.call(|id| Message::Launch {

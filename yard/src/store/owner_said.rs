@@ -17,8 +17,11 @@ use super::{
     Decision, DecisionKind, EventRow, NewPost, OwnerAnswer, Post, PostKind, Store, StoreError,
     YARDD, parsed,
 };
-use crate::conductor::{Event, ParkReason, ParkReport, Step};
-use crate::types::{TicketId, Timestamp};
+use crate::values::event::Event;
+use crate::values::ids::{TicketId, Timestamp};
+use crate::values::step::ParkReason;
+use crate::values::step::ParkReport;
+use crate::values::step::Step;
 
 /// The event a retraction appends to its ticket's record.
 pub const DECISION_RETRACTED: &str = "decision.retracted";
@@ -1044,14 +1047,14 @@ impl Store {
             let rows = self.events(ticket)?;
             let unparked = unparked
                 || rows.iter().any(|row| {
-                    row.name == crate::dispatcher::UNPARKED
+                    row.name == crate::values::constants::UNPARKED
                         && row.payload["ruling"].as_str() == Some(name)
                 });
             let merged = rows
                 .iter()
                 .any(|row| matches!(Event::from_row(row), Ok(Event::Merged { .. })));
             let stopped = super::last_record(&rows)
-                .is_some_and(|last| crate::dispatcher::STOPS.contains(&last.name.as_str()));
+                .is_some_and(|last| crate::values::constants::STOPS.contains(&last.name.as_str()));
             let open = self.ticket(ticket)?.state == super::TicketState::Open;
             self.append_event(
                 ticket,

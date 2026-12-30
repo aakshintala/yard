@@ -5,11 +5,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use super::*;
-use crate::ports::clock::fake::FakeClock;
 use crate::store::alerts::{AlertKind, Raise};
 use crate::store::cards::Card;
 use crate::store::testing::new_ticket;
 use crate::store::{Activating, Ended, Exit, NewPost, PostKind, Started};
+use crate::values::clock::fake::FakeClock;
 
 const ROLE: &str = "flywheel";
 

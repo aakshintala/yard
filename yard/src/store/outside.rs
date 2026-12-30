@@ -83,10 +83,22 @@ impl OutsideDraft {
                 .append_pair("title", title)
                 .append_pair("body", &self.text)
                 .finish();
-            format!(
-                "Nothing has been posted. Open this link, check that you are signed in as {}, and press Create:\nhttps://github.com/{}/issues/new?{query}",
-                self.login, self.repo
-            )
+            let base = format!("https://github.com/{}/issues/new", self.repo);
+            let link = format!("{base}?{query}");
+            if link.len() > 6_000 {
+                let title_query = url::form_urlencoded::Serializer::new(String::new())
+                    .append_pair("title", title)
+                    .finish();
+                format!(
+                    "Nothing has been posted. Sign in as {}, open {base}?{title_query}, and paste this exact text:\n\n{}",
+                    self.login, self.text
+                )
+            } else {
+                format!(
+                    "Nothing has been posted. Open this link, check that you are signed in as {}, and press Create:\n{link}",
+                    self.login
+                )
+            }
         } else {
             format!(
                 "Nothing has been posted. Sign in as {}, open https://github.com/{}/issues/{}, and paste this exact comment:\n\n{}",
@@ -104,12 +116,14 @@ pub(crate) fn outside_question(body: &str) -> bool {
 }
 
 impl Store {
-    /// Only the approved manual handoff wakes or messages the asking role.
+    /// The generated handoff is already covered by the owner's answer.
     pub(crate) fn outside_silent(&self, post: &Post) -> Result<bool, StoreError> {
         let Some(root) = post.topic else {
             return Ok(false);
         };
-        Ok(outside_question(&self.post(root)?.body))
+        Ok(post.sender == "yardd"
+            && post.body.starts_with("Nothing has been posted.")
+            && outside_question(&self.post(root)?.body))
     }
 
     /// Every write path, including ordinary `post`, checks a reserved outside question.
@@ -184,7 +198,7 @@ impl Store {
         ] {
             let issued = |word: &str| {
                 matches!(
-                    self.token_by_hash(&crate::service::actor::hash(word)),
+                    self.token_by_hash(&crate::local_effects::hash(word)),
                     Ok(Some(_))
                 )
             };
@@ -264,9 +278,6 @@ impl Store {
             reply_to: Some(question.id),
             body: draft.fallback(),
         })?;
-        // Like closing an owner question with a note: the asker alone starts,
-        // on this thread, using the owner's answer as the cause.
-        self.start_for_close_note(post, &question.sender)?;
         Ok(())
     }
 

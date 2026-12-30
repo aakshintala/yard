@@ -31,6 +31,14 @@ impl Dispatcher {
             target,
         } = wait;
         let repo = &target.repo;
+        if self
+            .config
+            .repos
+            .get(repo)
+            .is_some_and(|settings| settings.access_only)
+        {
+            return Ok(());
+        }
         let Some(commit) = &target.merge else {
             if target.closed {
                 let line = format!("{ticket} closed without a merge: no release will contain it");

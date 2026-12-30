@@ -261,8 +261,8 @@ fn edits_redact_and_identical_redacted_text_is_no_change() {
 
 #[test]
 fn text_edits_keep_attachments_and_allow_an_attachment_only_post() {
-    let dir = crate::testing::TempDir::new("post-edits", "files");
-    let clock = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+    let dir = crate::store::testing::TempDir::new("post-edits", "files");
+    let clock = Arc::new(crate::values::clock::fake::FakeClock::new(Timestamp(1_000)));
     let store = Store::open(&dir.join("yard.db"), clock).unwrap();
     let limits = crate::store::FileLimits {
         floor_bytes: 0,
@@ -301,9 +301,9 @@ fn a_history_write_failure_rolls_back_the_text_and_revision() {
 
 #[test]
 fn concurrent_edits_at_one_revision_have_one_winner_and_one_conflict() {
-    let dir = crate::testing::TempDir::new("post-edits", "race");
+    let dir = crate::store::testing::TempDir::new("post-edits", "race");
     let path = dir.join("yard.db");
-    let clock = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+    let clock = Arc::new(crate::values::clock::fake::FakeClock::new(Timestamp(1_000)));
     let store = Store::open(&path, clock.clone()).unwrap();
     let post = store
         .new_post(&new("surveyor", PostKind::Post, "original"))

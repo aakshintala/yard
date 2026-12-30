@@ -1310,7 +1310,7 @@ cd ~/checkout
 PATH="$HOME/.cargo/bin:$PATH" CARGO_TARGET_DIR="$HOME/build" FIBER_CHECK_DISK_FLOORS=ci sh -c '<repo-check-command>'
 ```
 
-Use the repo's configured `check` and `check_env` when different from this example. `FIBER_CHECK_DISK_FLOORS=ci` is machine-only; never add it to local checks. The check-machine settings `env` and `need_free_gb` describe this environment and the 32 decimal GB floor. Dispatch remains off.
+Use the repo's configured `check` and `check_env` when different from this example. `FIBER_CHECK_DISK_FLOORS=ci` is machine-only; never add it to local checks. The check-machine settings `env` and `need_free_gb` describe this environment and the 32 decimal GB floor. Yard does all of this itself, through `run-check.sh`, for each check it sends; run it by hand only to try a machine.
 
 The script does these things, in this order:
 
@@ -1325,7 +1325,7 @@ Fiber's check needs about 31.4 GB free at its start. The empty machine has about
 
 The kept trees are writable by `lane`: rustup's toolchains, cargo's `bin` and downloads, and the build directory. Code from an earlier ticket can change them, and a later check trusts them. Only the older Fiber binary is root-owned.
 
-The check-machine table's `setup_script` setting names a copy of `setup-check-machine.sh` beside `yard.toml`. No setting names `prepare-check.sh`: dispatch and sending the scripts are later slices of t-2685. Both scripts are run by hand until then.
+The check-machine table's `setup_script` setting names a copy of `setup-check-machine.sh` beside `yard.toml`. No setting names `prepare-check.sh`: yard carries it and `run-check.sh`, and writes all three to the machine before each check. With `[check_machines] enabled = true` (default false), a listed repo's check goes to a machine when it would wait for a build slot (`yard/docs/design/machines.md`, "Sending a check").
 
 ## Logs
 

@@ -4,10 +4,10 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use crate::ports::job_runner::JobKind;
 use crate::store::testing::{store, ticket};
 use crate::store::{Cause, Held, Job, ReviewKind, Store};
-use crate::types::{CommitSha, FindingId, TicketId};
+use crate::values::ids::{CommitSha, FindingId, TicketId};
+use crate::values::runner::JobKind;
 
 const TICK: Duration = Duration::from_secs(1);
 

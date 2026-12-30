@@ -59,6 +59,12 @@ pub(crate) enum Target {
     Note(String),
     Unpark(String),
     ParkMove(String),
+    /// `POST /api/roles/{id}/host`: the machine a role, or one of its
+    /// threads not yet started, runs on ([`super::role_hosts`]). Signed.
+    RoleHost(String),
+    /// `POST /api/roles/{id}/move`: a thread's move to another machine
+    /// ([`super::role_hosts`]). Signed.
+    RoleMove(String),
     /// `POST /api/tickets/{id}/comments` ([`super::comments`]).
     Comment(String),
     /// Owner's revision-checked ticket text edit.
@@ -155,6 +161,8 @@ impl Target {
             ("questions", "answer") => Some(Target::Answer(id)),
             ("questions", "close") => Some(Target::Close(id)),
             ("roles", "notes") => Some(Target::Note(id)),
+            ("roles", "host") => Some(Target::RoleHost(id)),
+            ("roles", "move") => Some(Target::RoleMove(id)),
             ("tickets", "unpark") => Some(Target::Unpark(id)),
             ("tickets", "park-move") => Some(Target::ParkMove(id)),
             ("tickets", "comments") => Some(Target::Comment(id)),
@@ -894,6 +902,8 @@ pub(crate) fn run(
         Target::Reply(id) => reply_write(store, roles, id, body, by),
         Target::Answer(id) => answer_write(store, id, body, by.signed),
         Target::Close(id) => close_write(store, id, body),
+        Target::RoleHost(role) => super::role_hosts::choose(store, role, body),
+        Target::RoleMove(role) => super::role_hosts::move_thread(store, role, body),
         Target::Note(name) => {
             let Text { text } = parse(body)?;
             if !roles.contains(&name.as_str()) {

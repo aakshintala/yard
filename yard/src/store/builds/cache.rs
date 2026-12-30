@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 use super::{BUILD_DAYS, DAY_MS};
 use crate::store::{Store, StoreError};
-use crate::types::TicketId;
+use crate::values::ids::TicketId;
 
 /// The event that records one suspect pass: CI failed `tests` on `commit`, a
 /// head whose local check `job` passed on `host`, and no `flake.seen` names

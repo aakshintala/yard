@@ -7,7 +7,7 @@ use rusqlite::params;
 use serde::Serialize;
 
 use super::{Store, StoreError};
-use crate::types::{TicketId, Timestamp};
+use crate::values::ids::{TicketId, Timestamp};
 
 /// One entry file on main whose first line names a closed ticket.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -90,7 +90,7 @@ mod tests {
 
     fn store() -> Store {
         Store::in_memory(std::sync::Arc::new(
-            crate::ports::clock::fake::FakeClock::new(Timestamp(1)),
+            crate::values::clock::fake::FakeClock::new(Timestamp(1)),
         ))
         .unwrap()
     }

@@ -20,7 +20,7 @@ use super::lessons::Subject;
 use super::{
     ActivationState, Commitment, CommitmentState, Store, StoreError, TicketState, Trigger,
 };
-use crate::types::{JobId, TicketId};
+use crate::values::ids::{JobId, TicketId};
 
 /// The trigger of a commitment on the end of `job`, as written.
 pub(super) fn job_ended(job: JobId) -> String {
@@ -416,7 +416,10 @@ impl Store {
         self.conn.execute(
             "UPDATE commitments SET state = ?2, closed_at = ?3, closed_by = ?4,
                  closed_text = 'its activation was stopped'
-             WHERE subject_kind IS NOT NULL AND activation = ?1 AND state = ?5",
+             WHERE subject_kind IS NOT NULL AND activation = ?1 AND state = ?5
+               AND NOT (EXISTS (SELECT 1 FROM role_move_stops WHERE activation = ?1)
+                        AND trigger IN (SELECT 'job:' || id || ':ended' FROM jobs
+                                        WHERE slot_repo IS NOT NULL OR edit IS NOT NULL))",
             params![
                 activation,
                 text_of(CommitmentState::Dropped)?,
@@ -505,9 +508,9 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::ports::job_runner::{JobKind, JobState};
     use crate::store::testing::{new_ticket, store, ticket};
     use crate::store::{Post, PostFilter, PostKind};
+    use crate::values::runner::{JobKind, JobState};
 
     const CAP: u32 = 30;
 

@@ -7,7 +7,7 @@ use rusqlite::{OptionalExtension, params};
 
 use super::SweepItem;
 use crate::store::{Store, StoreError};
-use crate::types::{Priority, TicketId};
+use crate::values::ids::{Priority, TicketId};
 
 /// The alert keys that are patient. Any other, a new one too, is prompt.
 const PATIENT_ALERTS: [&str; 2] = ["yardd:cpu", "yardd:memory"];

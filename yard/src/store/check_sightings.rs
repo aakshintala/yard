@@ -9,7 +9,7 @@
 use rusqlite::{OptionalExtension, params};
 
 use super::{Store, StoreError};
-use crate::types::{TicketId, Timestamp};
+use crate::values::ids::{TicketId, Timestamp};
 
 /// The last read of a ticket's head checks that showed one running.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

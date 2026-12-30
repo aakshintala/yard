@@ -214,6 +214,7 @@ fn passes_refused_a_slot_read_nothing_for_a_brief_until_the_job_starts() {
         retry: LEASE,
         spend_factor: yard::config::Limits::DEFAULT.spend_factor,
         paused: &|| None,
+        remote: None,
         host_check: None,
         need: &|_| yard::service::gate::Need::default(),
     };
@@ -1781,6 +1782,7 @@ fn the_merge_call_is_not_made_over_a_check_job_still_open() {
         retry: LEASE,
         spend_factor: yard::config::Limits::DEFAULT.spend_factor,
         paused: &|| None,
+        remote: None,
         host_check: None,
         need: &|_| yard::service::gate::Need::default(),
     };

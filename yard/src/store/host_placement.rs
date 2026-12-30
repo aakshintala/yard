@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use rusqlite::params;
 
 use super::{Store, StoreError};
-use crate::types::TicketId;
+use crate::values::ids::TicketId;
 
 impl Store {
     /// Parked, open tickets that retain a worktree host. They affect the

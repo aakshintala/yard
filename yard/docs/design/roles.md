@@ -1106,6 +1106,8 @@ Commands:
 | `yard activation brief --role <r> --subject <kind>:<id>` | Prints the brief it would send, starting nothing and recording nothing |
 | `yard activation start --role <r> --subject <kind>:<id>` | Starts one by hand (the owner, admin or any role) |
 | `yard activation stop <id>` | Cancels its job and its helpers, kept ones too; end reason `stopped`, which starts no restart and no alert (section 3) |
+| `yard activation resume [--host <host>]` | Clears the startup-failure hold of every machine, or of one (section 7; the owner or admin) |
+| `yard role host <role> <host> [--subject <kind>:<id>]`, `yard role move <role> --subject <kind>:<id> --host <host>` | Choose or change where a role runs (the owner or admin; [role machines](role-machines.md)) |
 | `yard activation end --waiting-on <ticket> --why <line>` | From a park activation: the park stays parked until that ticket merges or closes; a clean exit ends `waiting`, and the merge or close wakes the role on the park (section 3) |
 | `yard activation cost [--role <r>] [--days <n>]` | The per-day table of section 6 |
 | `yard activation cost --role <r> --threads [--days <n>] [--day <d>]` | Section 6's view by owner thread |
@@ -1344,6 +1346,7 @@ Built by t-2000 (D-1729-1). `account` on `[roles.<name>]` names the account; its
 |---|---|
 | What goes through the runner | Start, stop, wait, result and re-find of the role's sessions and of its plain helpers (`yard job run`, with or without `--keep`). A message is written straight to the session's socket in the runner's send directory (worker.md section 7). A `--slot` helper goes to its lane host as before. A helper of the chief or the owner runs as before while that role has no account. A `--edit` job runs as before, account or none (harness.md, Edit mode) |
 | Which runner has a job | Before it asks for the start, `yardd` writes the runner's account and socket to the file `runner` in the job's folder of its own state. Every later call about the job goes where that file says, so a job is found after a restart of either side whatever the config says by then. A job with an order and no such file ran in `yardd`'s own runner and stays there |
+| A runner's reply | A reply already sent is read even if the runner closes its connection before the read timeout is set. A connected runner that does not answer remains time-bounded; a connection closed without an answer is still an error (t-3051) |
 | A runner that cannot be reached | The start fails, naming the account and the socket. `yardd` never runs the job itself. For a session it asks before it records the start, so no token is issued and nothing is marked as running. The connection is refused, too, when the process behind the socket is not the account's. A stop, result or re-find that cannot reach the runner is an error and is tried again: the job is never taken as ended |
 | What the role may read and not change | The charter, the authority file, and the session's settings and system prompt. `yardd` writes those two for each session as `policy/<job key>/settings.json` and `system.md` in the role's folder beside its charter (`.activations/<role>/`), directory 0755 and files 0644, and removes them when the session has ended |
 | Session log | Yardd reads the marked runner's events over its socket, while running and after ending, off the dispatcher's tick; it never opens the role's home. The same path recovers old missed runs from existing marks. A durable whole-log receipt stops later reads, even without an `end` event. An unreachable runner is retried without loss or duplication. `session-log:<role>` alerts once for sessions ended over 15 minutes ago within 24 hours whose logs are incomplete (harness.md section 3; parks.md section 1) |
@@ -1504,7 +1507,7 @@ A run already going keeps its model. A cheaper one hands its subject to `model`,
 
 #### Owner threads
 
-With `owner_threads` set, a role starts the owner's new threads on a cheaper model (t-1897). An owner thread is a topic whose root the owner posted, in a channel, General or Direct, with its replies. A ticket's and a stand-up's threads are not covered, and neither is a thread a role started that the owner replies in. Since each Direct message is its own thread, Direct needs no rule of its own.
+With `owner_threads` set, a role starts the owner's new threads on a cheaper model (t-1897). An owner thread is a topic whose root the owner posted, in a channel, General or Direct, with its replies. A ticket's recorded comment thread is covered too (t-2995); other ticket-linked threads and stand-up threads are not covered, and neither is a thread a role started that the owner replies in. Since each Direct message is its own thread, Direct needs no rule of its own.
 
 The owner can give an owner thread a model pick and an effort pick through the console (console-api.md, "Model picks"). The rules below are those of a thread on `auto`; "The owner's pick", after them, says what a pick changes.
 

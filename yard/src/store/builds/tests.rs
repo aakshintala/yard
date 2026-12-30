@@ -4,9 +4,9 @@ use std::time::Duration;
 use serde_json::json;
 
 use super::*;
-use crate::ports::clock::fake::FakeClock;
 use crate::store::testing::{store, ticket};
-use crate::types::TicketId;
+use crate::values::clock::fake::FakeClock;
+use crate::values::ids::TicketId;
 
 const MIN: i64 = 60_000;
 const DAY: i64 = 86_400_000;
@@ -513,7 +513,7 @@ fn a_hold_still_held_past_90_days_is_kept_and_counted() {
 /// A local pass of the whole check on `commit` of `ticket`, by a check job
 /// of a run on `host`.
 fn passed_then_ci_failed(store: &Store, ticket: TicketId, host: &str, commit: &str) {
-    use crate::ports::job_runner::JobKind;
+    use crate::values::runner::JobKind;
     let run = store.start_run(ticket, host).unwrap();
     let job = store.new_job(run, ticket, JobKind::Check).unwrap();
     store
@@ -649,7 +649,7 @@ fn a_local_pass_then_a_ci_failure_with_no_flake_record_counts_once() {
 /// per repo and host; a job not measured is left out.
 #[test]
 fn worktree_build_output_gives_the_median_and_most() {
-    use crate::ports::job_runner::{JobKind, JobState, Usage};
+    use crate::values::runner::{JobKind, JobState, Usage};
     let (store, _) = store();
     let a = ticket(&store, "a", &[]).id;
     let run = store.start_run(a, "h").unwrap();

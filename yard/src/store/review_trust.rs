@@ -18,9 +18,9 @@ use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
 
 use super::{EventRow, Store, StoreError};
-use crate::types::{CommitSha, JobId, TicketId, Timestamp};
+use crate::values::ids::{CommitSha, JobId, TicketId, Timestamp};
 
-pub use crate::ticket_state::values::{
+pub use crate::values::ticket::{
     REVIEW_ASKED_AGAIN, REVIEW_PASS_FENCED, REVIEW_RECEIPT, REVIEW_RECEIPT_REFUSED, is_review_note,
 };
 
@@ -313,7 +313,7 @@ impl Store {
     /// `key`, answering call `call`, wrote no receipt, and `why`: as
     /// [`REVIEW_RECEIPT_REFUSED`] on the key's ticket when there is one.
     pub(crate) fn refuse_receipt(&self, key: &str, call: u64, why: &str) -> Result<(), StoreError> {
-        let ticket = crate::worker::key_ticket(key)
+        let ticket = crate::values::job_key::key_ticket(key)
             .and_then(|ticket| ticket.parse::<TicketId>().ok())
             .filter(|ticket| self.ticket(*ticket).is_ok());
         if let Some(ticket) = ticket {
@@ -711,7 +711,7 @@ mod tests {
         }
     }
 
-    use crate::ports::job_runner::{JobKind, JobState};
+    use crate::values::runner::{JobKind, JobState};
 
     /// A ticket with trust on and one `kind` job ordered from the review
     /// worker on `head`: the store, the job, its nonce and the repo.
