@@ -189,7 +189,10 @@ fn a_long_post_keeps_a_link_across_the_cut() {
         Ok(true)
     );
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.take_url_requests(), [target.clone()]);
+    assert_eq!(
+        rt.take_url_requests().as_slice(),
+        std::slice::from_ref(&target)
+    );
     let body = serde_json::json!({"id": 500, "title": "Long", "state": "open",
         "posts": [{"id": 1, "at": 1_796_209_800_000_i64, "sender": "design",
             "kind": "reply", "text": format!("Read [Open report]({target})")}]});

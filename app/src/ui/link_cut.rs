@@ -70,11 +70,7 @@ pub(super) fn extend(src: &str, end: usize) -> usize {
 pub(super) fn unfinished_label(src: &str) -> Option<String> {
     let (links, code) = ranges(src);
     for (i, c) in src.char_indices().rev() {
-        if c != '['
-            || contains(&links, i)
-            || contains(&code, i)
-            || src[..i].chars().next_back() == Some('\\')
-        {
+        if c != '[' || contains(&links, i) || contains(&code, i) || src[..i].ends_with('\\') {
             continue;
         }
         let tail = &src[i + 1..];
