@@ -1,5 +1,10 @@
 {
   "after": null,
+  "body": "\n\n## Done when\n\n- An hourly copy lands on the second disk\n- A torn copy is impossible: the copy uses VACUUM INTO\n- The last backup time shows in the console\n",
+  "hold": null,
+  "holds": [],
+  "repo_milestones": [],
+  "repo_labels": [],
   "blocked_by": [],
   "blocks": [],
   "decisions": [],

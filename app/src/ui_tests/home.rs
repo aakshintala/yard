@@ -537,6 +537,16 @@ fn an_owed_direct_thread_with_no_channel_reads_direct() {
             body["topics"][2]["direct_role"] = serde_json::Value::Null;
             body["topics"][2]["place"] = "flywheel".into();
         }
+        // The Inbox's read holds the thread, and names who wrote its newest post.
+        if path.ends_with("/api/inbox") {
+            body["needs"] = serde_json::json!([{
+                "id": 215,
+                "title": "t-38 parked twice",
+                "place": "flywheel",
+                "last": "t-38 parked twice",
+                "last_from": "flywheel",
+            }]);
+        }
     }
     let mut rt = home_over(&Console::new(direct), PHONE);
     inbox(&mut rt);

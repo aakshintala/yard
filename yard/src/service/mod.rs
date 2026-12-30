@@ -156,7 +156,7 @@ pub struct Shared {
     /// The dispatcher's wake signal: raised by what changes what a tick acts
     /// on, so the next tick need not wait out `tick_secs` (pipeline.md,
     /// "Tick cadence").
-    pub(crate) wake: dispatcher::Wake,
+    pub(crate) wake: Arc<dispatcher::Wake>,
     /// How long the dispatcher's tick has run and its step, for
     /// `yard status` to say when it is stuck.
     pub(crate) tick: dispatcher::TickProgress,
@@ -256,6 +256,9 @@ pub struct State {
     /// delays nor hastens it.
     #[serde(skip)]
     pub not_before: HashMap<TicketId, Duration>,
+    /// Only these retries may be brought forward by a free build slot.
+    #[serde(skip)]
+    pub(crate) build_slot_waits: BTreeSet<TicketId>,
     /// How many passes in a row over a ticket ended in an error, counted
     /// since the ticket's latest `unparked`, by its event seq.
     #[serde(skip)]
@@ -557,7 +560,7 @@ impl Shared {
             read_local_gauges: std::sync::atomic::AtomicBool::new(false),
             push: Arc::default(),
             drops: drops::Drops::default(),
-            wake: dispatcher::Wake::default(),
+            wake: Arc::new(dispatcher::Wake::default()),
             tick: dispatcher::TickProgress::default(),
             backups: dispatcher::BackupRuns::default(),
             issue_turns: Mutex::new(HashMap::new()),
@@ -705,6 +708,7 @@ impl Shared {
             .or_insert_with(|| {
                 let made = Arc::new(BuildSlots::new(self.first_cap));
                 made.set_host(host);
+                made.waking(self.wake.clone());
                 made.set_restoring(awaited);
                 if let Some(ledger) = ledger.as_ref() {
                     made.keep_in(host, ledger.clone());

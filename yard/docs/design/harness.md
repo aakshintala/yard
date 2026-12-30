@@ -457,7 +457,7 @@ See that design's final section for implementation order and blockers.
 
 A role may run on any of six tools: Claude Code, Fiber, Grok Build, Codex, Pi and Antigravity. The person picks the tool, and yard never assumes a Claude login (t-1780). This section says what an activation needs from its tool, which needs have a fallback, how each tool meets them and what config refuses.
 
-The driver declarations and activation start checks are built (t-1817), and the config and doctor checks (t-1818); the rest of this section is decided but not built. Today every activation in our own install runs on Claude Code, and this section moves no role: changing the tool of one of our roles is a separate decision. The chief of staff's long session is not an activation (`roles.md`, sections 1 and 8). It stays outside yard and needs only its tool's login and start.
+The driver declarations and activation start checks are built (t-1817), the config and doctor checks (t-1818), and the activation check as a command run by hand (`eval.md`, section 12); the rest of this section is decided but not built. Today every activation in our own install runs on Claude Code, and this section moves no role: changing the tool of one of our roles is a separate decision. The chief of staff's long session is not an activation (`roles.md`, sections 1 and 8). It stays outside yard and needs only its tool's login and start.
 
 ### What an activation uses today
 
@@ -616,7 +616,7 @@ These tools change almost daily and yard pins none of them (`worker.md`, section
 
 Before each release, all six tools also get this check and a lane's job (release.md section 3; not built).
 
-The **activation check** is one short run per tool on a cheap model:
+The **activation check** is one short run per tool on a cheap model. It is built as a command run by hand (`eval.md`, section 12); running it on a new version and holding roles on its result are not:
 
 - a codeword in the fixed part comes back;
 - a second turn, by resume, remembers the first;
@@ -662,7 +662,7 @@ The driver half of the Codex, Pi and Antigravity tickets, enough for lane jobs, 
 
 ## A daily canary
 
-The harness crate's drivers are checked once a day with one real session each by the canary of `docs/design/eval.md`, section 12. What a role needs beyond that is checked by the activation check ("When a tool updates"), not built yet.
+The harness crate's drivers are checked once a day with one real session each by the canary of `docs/design/eval.md`, section 12. What a role needs beyond that is checked by the activation check ("When a tool updates"), run by hand today.
 
 ## Cost
 

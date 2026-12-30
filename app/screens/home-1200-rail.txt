@@ -66,27 +66,25 @@ confirm-D-131-1-yes "" 328 355 74 24 bg=#e0e0e0 ink=#202020 label="Confirm: Yes,
 confirm-D-131-1-no "" 410 355 116 24 bg=#e0e0e0 ink=#202020 label="Not what I said: Yes, rotate the deploy key."
 - "Not what I said" 422 357 92 20 bg=#e0e0e0 ink=#202020
 - "Dismiss" 564 453 41 12 bg=#e0e0e0 ink=#e0e0e0
-- "Switchyard" 362 417 68 20 bg=#e0e0e0 ink=#202020
+- "Direct" 366 422 68 12 bg=#e0e0e0 ink=#606060
 - "needs you" 444 422 55 12 bg=#e0e0e0 ink=#806000
 - "2 Dec 05:40" 509 422 64 12 bg=#e0e0e0 ink=#808080
-- "May I install yardd as a systemd service on the box, so it starts at boot with no login?" 362 443 211 40 bg=#e0e0e0 ink=#606060
+- "May I install yardd as a systemd service on the box, so it starts at boot with no login?" 362 443 211 40 bg=#e0e0e0 ink=#202020
 - "Replying to: May I install yardd as a systemd service on the box, so it starts at boot with no login?" 362 489 211 12 bg=#e0e0e0 ink=#606060
 - "Dismiss" 564 583 41 12 bg=#e0e0e0 ink=#e0e0e0
-- "Surveyor" 362 538 55 20 bg=#e0e0e0 ink=#202020
-- "Direct" 421 543 16 12 bg=#e0e0e0 ink=#606060
+- "Direct" 366 543 71 12 bg=#e0e0e0 ink=#606060
 - "needs you" 447 543 55 12 bg=#e0e0e0 ink=#806000
 - "2 Dec 13:35" 512 543 61 12 bg=#e0e0e0 ink=#808080
-- "While it runs: t-49 keeps the tooltip as it is today, the command and its start time. Once it exits the tooltip shows the exit code." 362 564 211 40 bg=#e0e0e0 ink=#606060
+- "While it runs: t-49 keeps the tooltip as it is today, the command and its start time. Once it exits the tooltip shows the exit code." 362 564 211 40 bg=#e0e0e0 ink=#202020
 - "Replying to: When a pane is renamed, should its tab show the new name only, or the name plus the running command?" 362 610 211 12 bg=#e0e0e0 ink=#606060
 - "About t-49: Renamed panes" 362 628 211 12 bg=#e0e0e0 ink=#606060
 - "Dismiss" 564 722 41 12 bg=#e0e0e0 ink=#e0e0e0
 swipe-215-content "" 300 659 323 138 bg=#e0e0e0 ink=#202020
-- "Flywheel" 362 677 55 20 bg=#e0e0e0 ink=#202020
-- "Direct" 421 682 17 12 bg=#e0e0e0 ink=#606060
+- "Direct" 366 682 71 12 bg=#e0e0e0 ink=#606060
 recent-needs-you-215 "" 441 681 67 14 bg=#e0e0e0 ink=#806000
 - "needs you" 447 682 55 12 bg=#e0e0e0 ink=#806000
 - "2 Dec 13:55" 512 682 61 12 bg=#e0e0e0 ink=#808080
-- "t-38 parked twice on the same step: merge conflict after updating from main." 362 703 211 40 bg=#e0e0e0 ink=#606060
+- "t-38 parked twice on the same step: merge conflict after updating from main." 362 703 211 40 bg=#e0e0e0 ink=#202020
 - "Replying to: t-38 parked twice on the same step: merge conflict after updating from main." 362 749 211 12 bg=#e0e0e0 ink=#606060
 - "About t-38: Split the panes" 362 767 211 12 bg=#e0e0e0 ink=#606060
 rail "" 632 28 568 772 bg=#e0e0e0 ink=#202020

@@ -1215,6 +1215,18 @@ fn a_flake_is_captured_seen_again_diagnosed_and_fixed() {
     assert_eq!(drive(&world).value["report"]["reason"], "cause_not_found");
 
     let filed = capture(&world, "Log the widget's state on a drop.").unwrap();
+    assert!(
+        filed.text.contains("sighting hold cannot end by itself"),
+        "{}",
+        filed.text
+    );
+    assert!(
+        filed
+            .text
+            .contains("example/widgets has no sighting_logins"),
+        "{}",
+        filed.text
+    );
     assert_eq!(filed.value["id"], "t-2", "{}", filed.text);
     let child = world.store.ticket(TicketId(2)).unwrap();
     assert!(child.internal);
