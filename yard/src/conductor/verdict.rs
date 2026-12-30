@@ -66,6 +66,8 @@ pub(crate) struct Report {
     pub(crate) suites: BTreeSet<String>,
     /// Failed cases whose captured output reports a failed build.
     pub(crate) build_failed: BTreeSet<(String, String)>,
+    /// Failure message and captured output, by binary and test.
+    pub(crate) output: BTreeMap<(String, String), String>,
 }
 
 /// One Actions run on a head, with its jobs and what each test job's
@@ -483,9 +485,14 @@ pub(crate) fn parse_junit(text: &str) -> Result<Report, String> {
                         .ok_or("junit.xml: testcase outside testsuite")?;
                     if matches!(outcome, Outcome::Failed | Outcome::Flaky)
                         && let Some(start) = case_start.take()
-                        && build_failed_output(&text[start..text.len() - rest.len()])
                     {
-                        report.build_failed.insert((binary.clone(), test.clone()));
+                        let xml = &text[start..text.len() - rest.len()];
+                        if build_failed_output(xml) {
+                            report.build_failed.insert((binary.clone(), test.clone()));
+                        }
+                        report
+                            .output
+                            .insert((binary.clone(), test.clone()), case_output(xml));
                     }
                     report.cases.push((binary, test, outcome));
                 }
@@ -550,6 +557,59 @@ pub(crate) fn parse_junit(text: &str) -> Result<Report, String> {
         return Err("junit.xml ends inside an open element".to_string());
     }
     Ok(report)
+}
+
+/// Extract the failure's message and the case's captured streams. The caller
+/// has already validated the XML, including nesting and CDATA delimiters.
+fn case_output(mut rest: &str) -> String {
+    let mut output = String::new();
+    let mut capture_depth = 0usize;
+    while let Some(open) = rest.find('<') {
+        if capture_depth > 0 {
+            output.push_str(&decode(&rest[..open]));
+        }
+        rest = &rest[open..];
+        if let Some(after) = rest.strip_prefix("<![CDATA[") {
+            let Some(end) = after.find("]]>") else { break };
+            if capture_depth > 0 {
+                output.push_str(&after[..end]);
+            }
+            rest = &after[end + 3..];
+            continue;
+        }
+        if let Some(after) = rest.strip_prefix("<!--") {
+            let Some(end) = after.find("-->") else { break };
+            rest = &after[end + 3..];
+            continue;
+        }
+        let Some(end) = tag_end(rest) else { break };
+        let tag = &rest[1..end];
+        rest = &rest[end + 1..];
+        let name = tag
+            .trim_start_matches('/')
+            .split_whitespace()
+            .next()
+            .unwrap_or("")
+            .trim_end_matches('/');
+        if matches!(
+            name,
+            "failure" | "error" | "flakyFailure" | "flakyError" | "system-out" | "system-err"
+        ) {
+            if tag.starts_with('/') {
+                capture_depth = capture_depth.saturating_sub(1);
+                output.push('\n');
+            } else {
+                if let Some(message) = attribute(tag, "message") {
+                    output.push_str(&message);
+                    output.push('\n');
+                }
+                if !tag.ends_with('/') {
+                    capture_depth += 1;
+                }
+            }
+        }
+    }
+    output.trim().to_string()
 }
 
 /// The index of the `>` that closes the tag `text` starts with, quotes
