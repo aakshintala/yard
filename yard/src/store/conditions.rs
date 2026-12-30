@@ -177,6 +177,11 @@ fn alert_body(name: &str, minutes: i64, tickets: usize, detail: Option<&str>) ->
              {tickets} tickets wait."
         ),
         "host" => match what.rsplit_once(':') {
+            Some((host, "placement")) => format!(
+                "Recurring machine faults on {host} hold new unmarked placement for {minutes} minutes; \
+                 marked and already-placed tickets can still run, and placement falls back to held hosts \
+                 when every eligible host with a free lane is held."
+            ),
             Some((host, "harness")) => format!(
                 "{host} can run no harness entry of the step a ticket marked for it is at, \
                  for {minutes} minutes; {tickets} tickets wait on it. Steps with no entry:"
@@ -269,6 +274,9 @@ fn clearing_note(name: &str, minutes: i64) -> String {
         "github" if what.is_empty() => "The GitHub outage".to_string(),
         "github" => format!("The GitHub outage on {what}"),
         "host" => match what.rsplit_once(':') {
+            Some((host, "placement")) => {
+                format!("The machine-fault hold on new unmarked placement on {host}")
+            }
             Some((host, "harness")) => {
                 format!("Every ticket marked for {host} has a harness entry it can run: the wait")
             }
@@ -1385,6 +1393,43 @@ mod tests {
                 store.topic(alert.id).unwrap().open
             })
             .collect()
+    }
+
+    #[test]
+    fn placement_hold_alert_and_clear_describe_the_actual_hold() {
+        let (mut store, _) = store();
+        store.set_routing(routed("host = \"ops\"")).unwrap();
+        let t = ticket(&store, "a", &[]).id;
+        let name = "host:host-a:placement";
+        store.condition_hold(name, t).unwrap();
+        assert!(store.condition_alert(name, 0, Some("disk fault")).unwrap());
+        let posts = posts_to(&store, "ops");
+        assert_eq!(posts.len(), 1);
+        let alert = whole(&posts[0]);
+        assert!(
+            alert.contains("Recurring machine faults on host-a hold new unmarked placement"),
+            "{alert}"
+        );
+        assert!(
+            alert.contains("marked and already-placed tickets can still run"),
+            "{alert}"
+        );
+        assert!(
+            alert.contains("when every eligible host with a free lane is held"),
+            "{alert}"
+        );
+        assert!(alert.contains("disk fault"), "{alert}");
+        assert!(store.condition_release(name, t).unwrap());
+        let posts = posts_to(&store, "ops");
+        assert_eq!(posts.len(), 2);
+        assert_eq!(posts[1].reply_to, Some(posts[0].id));
+        assert!(
+            whole(&posts[1]).contains(
+                "The machine-fault hold on new unmarked placement on host-a cleared after"
+            ),
+            "{}",
+            whole(&posts[1])
+        );
     }
 
     /// console-api.md (Alerts a role acts on): each role a key lists after
