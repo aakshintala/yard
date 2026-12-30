@@ -172,6 +172,10 @@ pub(crate) struct Detail {
     #[serde(default)]
     pub(crate) labels: Vec<String>,
     #[serde(default)]
+    pub(crate) repo_labels: Vec<String>,
+    #[serde(default)]
+    pub(crate) repo_milestones: Vec<String>,
+    #[serde(default)]
     pub(crate) milestone: Option<Value>,
     #[serde(default)]
     pub(crate) host: Option<String>,
