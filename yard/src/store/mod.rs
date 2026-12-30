@@ -10,6 +10,7 @@
 
 mod activation_host;
 mod activations;
+pub(crate) mod admission;
 pub(crate) mod alerts;
 mod app_reports;
 mod archive;
@@ -19,6 +20,7 @@ mod backup_events;
 mod baseline;
 mod blocks;
 mod board_search;
+pub(crate) mod event_read;
 mod role_placements;
 pub(crate) use board_search::{
     BoardHit, BoardKey, BoardPlace, BoardQuery, TicketHit, TopicHit, board_words,
@@ -126,6 +128,7 @@ mod unread_marks_tests;
 pub(crate) use owner_rulings::OwnerRuling;
 #[cfg(test)]
 mod board_memory_tests;
+pub(crate) mod outside;
 mod owner_said;
 mod park_offers;
 mod park_until;

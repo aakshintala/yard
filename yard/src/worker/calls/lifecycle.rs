@@ -10,6 +10,8 @@ use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
 use std::time::Duration;
 
+mod delivery;
+
 #[cfg(test)]
 mod tests;
 
@@ -86,7 +88,7 @@ impl Worker {
                 )
                 .map_err(|e| e.to_string())?;
             let mut reading = BufReader::new(stream.try_clone().map_err(|e| e.to_string())?);
-            let answer = self.on_role_link(number, &stream, || {
+            let answer = self.on_role_link(Some(number), &stream, || {
                 loop {
                     match read(&mut reading).map_err(|e| e.to_string())? {
                         Some(Message::Ended { .. }) => continue,
@@ -112,7 +114,21 @@ impl Worker {
                 if found.as_ref().is_some_and(|key| key != &route.key) {
                     return Err("role runner found another job key".into());
                 }
-                self.send_role_message(number, id, &route, &path, &text, timeout)
+                // A disconnected request may not acquire a new durable claim.
+                // Once claimed, finish the post regardless of service-link loss.
+                self.role_link(number)?;
+                let answer = delivery::deliver(&self.config.state, &route, &text, |text| {
+                    let Message::Reply { ok, .. } =
+                        self.send_role_message(id, &route, &path, text, timeout)?
+                    else {
+                        return Err("unexpected delivery reply".into());
+                    };
+                    serde_json::from_value(ok).map_err(|e| e.to_string())
+                })?;
+                Ok(Message::Reply {
+                    id,
+                    ok: serde_json::json!(answer),
+                })
             } else {
                 Ok(answer)
             }
@@ -131,11 +147,12 @@ impl Worker {
         Ok(())
     }
 
-    /// Keep an acknowledgement tied to its original worker link without
-    /// imposing a turn-length timeout. Disconnect/restart interrupts the read.
+    /// Wait without a turn-length timeout. Control calls are tied to their
+    /// service link. A claimed send passes `None`: it survives link loss but
+    /// still closes on worker restart so it cannot hold the restart drain.
     fn on_role_link(
         &self,
-        number: u64,
+        number: Option<u64>,
         stream: &UnixStream,
         answer: impl FnOnce() -> Result<Message, String>,
     ) -> Result<Message, String> {
@@ -144,7 +161,8 @@ impl Worker {
         std::thread::scope(|scope| {
             scope.spawn(|| {
                 while !done.load(std::sync::atomic::Ordering::SeqCst)
-                    && self.role_link(number).is_ok()
+                    && !self.restarting()
+                    && number.is_none_or(|number| self.role_link(number).is_ok())
                 {
                     std::thread::sleep(Duration::from_millis(20));
                 }
@@ -160,14 +178,12 @@ impl Worker {
 
     fn send_role_message(
         &self,
-        number: u64,
         id: u64,
         route: &RelayRoute,
         runner: &std::path::Path,
         text: &str,
         timeout: Duration,
     ) -> Result<Message, String> {
-        self.role_link(number)?;
         // Both components came from the protected mapping and checked key;
         // no account-runner response or client-selected path is followed.
         let socket = runner.with_extension("send").join(&route.key);
@@ -193,10 +209,11 @@ impl Worker {
             .set_write_timeout(Some(timeout))
             .map_err(|e| e.to_string())?;
         stream.set_read_timeout(None).map_err(|e| e.to_string())?;
-        self.role_link(number)?;
         let text = serde_json::to_string(text).map_err(|e| e.to_string())?;
         writeln!(stream, "send {text}").map_err(|e| e.to_string())?;
-        self.on_role_link(number, &stream, || {
+        // Service-link loss does not cancel receipt collection. Worker
+        // restart does; an interrupted read leaves the durable claim uncertain.
+        self.on_role_link(None, &stream, || {
             let mut line = String::new();
             BufReader::new(&stream)
                 .take(16)

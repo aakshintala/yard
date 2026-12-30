@@ -574,6 +574,26 @@ impl JobRunner for RoleJobRunner<'_> {
         Ok(self.facts(&job.0, ended)?.compactions)
     }
 
+    fn send_durable(
+        &self,
+        job: &JobHandle,
+        delivery: i64,
+        text: &str,
+    ) -> Result<harness::Sent, PortError> {
+        let Some(remote) = &self.remote else {
+            return self.send(job, text);
+        };
+        // The role namespace carries an identified delivery, never a bare
+        // message. The worker journals the envelope and posts only its text.
+        self.send(
+            job,
+            &serde_json::to_string(&(delivery, text)).map_err(|e| failed(e.to_string()))?,
+        )
+        .map_err(|_| PortError::HostDown {
+            host: remote.route.host.clone(),
+        })
+    }
+
     /// Written to the session's own socket in the runner's send directory
     /// (worker.md section 7), not to the runner. A session with no socket
     /// ended, unless the runner itself is gone.
@@ -782,6 +802,15 @@ impl JobRunner for RoleRouter {
         ended: bool,
     ) -> Result<Option<u32>, PortError> {
         self.at(&job.0)?.runner().compactions_confirmed(job, ended)
+    }
+
+    fn send_durable(
+        &self,
+        job: &JobHandle,
+        delivery: i64,
+        text: &str,
+    ) -> Result<harness::Sent, PortError> {
+        self.at(&job.0)?.runner().send_durable(job, delivery, text)
     }
 
     fn send(&self, job: &JobHandle, text: &str) -> Result<harness::Sent, PortError> {

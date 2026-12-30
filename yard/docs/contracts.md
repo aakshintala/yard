@@ -159,10 +159,35 @@ remote route retain their existing direct socket/shared-account behaviour.
   worker, not the role account runner, posts to the supervisor socket derived
   from the protected mapping and checked key. The supervisor still accepts only
   the service uid, never the role's own uid. Sends return only its explicit
-  `sent`, `held` or `ended` acknowledgement (a missing supervisor means `ended`).
+  `sent`, `held` or `ended` acknowledgement. Under `role_call`, `send.text`
+  is a JSON-encoded `[delivery_id, text]` envelope; the positive delivery ID is
+  the store send row ID, scoped to the immutable job key. Unidentified remote
+  sends are refused. Lane and local socket send framing is unchanged.
+  Ticket t-3026 adds worker receipts under `role-deliveries/<job-key>/`:
+  `<delivery-id>.json` durably binds the full route and exact text before any
+  supervisor post; the service link is checked before creating that claim,
+  not between the claim and its post. A claimed send completes the post even
+  if the service link drops or is replaced. `<delivery-id>.ack` is atomically
+  published and synced before the service reply. Another message or route for
+  an existing ID is refused.
+  Retries return the saved acknowledgement without a second post. An unfinished
+  claim returns uncertainty, never `ended` or permission to repost. A missing
+  supervisor before any post gives a durable `ended` receipt.
   The control RPC deadline does not limit this acknowledgement wait: turns and
-  tool calls may run longer. Losing/replacing the worker link or restarting
-  interrupts the wait without reporting delivery.
+  tool calls may run longer. Losing/replacing the service link does not cancel
+  an already posted send's acknowledgement collection; its receipt remains
+  recoverable after reconnect or worker restart. A requested worker restart
+  interrupts the acknowledgement wait so an unbounded model turn cannot hold
+  the restart drain; without a receipt the delivery remains uncertain. A worker
+  crash without a receipt likewise leaves the send pending/uncertain, not
+  automatically replayed. yardd retains the existing `sending` marker across a
+  lost reply only for remote role deliveries with a saved route and reconciles
+  even after job completion; stale-send cleanup and activation end cannot turn
+  that unknown outcome into `ended` and rearm it. Lane and local activation
+  sends still clear `sending` on `HostDown`; completion answers them `ended`,
+  leaving undelivered notes for the next author-side brief. Public delivery
+  stays pending until a receipt is available; richer machine/uncertainty labels
+  remain ticket 6 work. Remote placement remains disabled.
 - Ticket t-3025 adds route-scoped reconnect inventory. `role_inventory {id,
   key}` is nested in `role_call` and returns one `JobEntry` or null; it cannot
   enumerate another route or the lane runner. The service recovers each known
@@ -182,10 +207,11 @@ remote route retain their existing direct socket/shared-account behaviour.
   not held, and running work is still reconciled. Existing explicit resume,
   successful reload and service restart clear the holds; host-selective user
   controls remain in the later placement-controls ticket.
-- CLI relay installation/reinstallation and durable message acknowledgement
-  reconciliation remain the final slice. Remote scheduling and user-visible
-  placement controls remain disabled; these internal recovery paths do not
-  enable remote starts or claim exactly-once message delivery.
+- Durable message acknowledgement reconciliation is built by t-3026 as
+  described above. CLI relay installation/reinstallation remains outstanding.
+  Remote scheduling and user-visible placement controls remain disabled until
+  the remaining prerequisites land; these internal recovery paths do not
+  enable remote starts.
 
 ## Shared values below storage
 
@@ -222,6 +248,18 @@ names into a passive lower map; error formatting uses that map, never config.
 The build-specific VERSION stays in yard. Application-owned extension traits
 assemble configured pipelines, redactors and park hints on the shared values;
 the values crate contains no callback into these owners.
+
+The admission/history rules are shared below scheduling too: runner values own
+reviewer/build-slot/job-slot classification; `values::admission` owns lane
+standing and wait classification, and `values::admission_history` owns ordered
+placement, saved-work, rerooting, resume-age and stop/release readers. The
+store-backed admission reader supplies facts without changing query order or
+short circuits; dispatcher retains its former public reader paths as exports.
+`store::event_read` owns strict StoreError conversion and lenient logging/drop
+accounting, re-exported through the conductor's old path. Passive decisions and
+amendments and their pure conversion live in `values::decision`, with the old
+store and conductor paths retained. SQL, transaction boundaries, refusal text,
+release-time checks and scheduling remain in their original layers.
 
 Runner request assembly and port traits remain upstairs. Configured park hints
 stay in `ticket_state::step`, and merge measurement stays in
@@ -331,7 +369,7 @@ After merge runs in sub-steps, each appended after its work: for a close request
 
 ## Reviews
 
-A ticket has a `revision`, 1 when filed and raised by each `yard ticket edit <id> --at <revision> [--title <text>] [--body-file <path>] [--running]`, which changes an open ticket's title or body and appends `ticket.edited` holding the text it replaced. Every configured role and admin may edit any open ticket, whoever filed it; the console owner may edit title and body through the session route, but a lane and a worker may not. `filed_by` decides only who hears first of a missing part. An edit whose `--at` is missing or is not the ticket's revision is refused, naming the current revision, so two edits from one revision cannot both win. While a job of the ticket has not ended an edit is refused, naming the job and `--running`; with `--running` it goes through, the running job keeps the brief it started with, and the next job reads the new text. An edit changes text only: blockers, tiers, holds and marks keep their own commands. `yard ticket new` (also `yard ticket file`) and `yard ticket edit` take `--work <slug>`, which puts the ticket in that piece of work (`tickets.work`, migration `202612091200_ticket_work`; console-api.md (System), where System groups running tickets by it); a slug no piece of work has is refused and nothing is written, and `--work` alone changes no text, raises no revision and needs no `--at`. `yard ticket show` prints `revision:` and its JSON and `GET /api/tickets/{id}` carry `revision`.
+A ticket has a `revision`, 1 when filed and raised by each `yard ticket edit <id> --at <revision> [--title <text>] [--body-file <path>] [--running]`, which changes an open ticket's title or body and appends `ticket.edited` holding the text it replaced. Every configured role and admin may edit any open ticket, whoever filed it; the console owner may edit title and body through the session route, but a lane and a worker may not. `filed_by` decides only who hears first of a missing part. An edit whose `--at` is missing or is not the ticket's revision is refused, naming the current revision, so two edits from one revision cannot both win. While a job of the ticket has not ended an edit is refused, naming the job and `--running`; with `--running` it goes through, the running job keeps the brief it started with, and the next job reads the new text. An edit changes text only: blockers, tiers, holds and marks keep their own commands. Tickets belong to no channel; `yard post --work` and `yard topic place --work` place threads, not tickets. Migration `202612301102_remove_ticket_work` removes the old assignment without removing tickets or channel data. `yard ticket show` prints `revision:` and its JSON and `GET /api/tickets/{id}` carry `revision`.
 
 A ticket's body opens with two parts, before `## Done when`: `## Problem`, what goes wrong today, and `## After this`, what is different after it merges (`docs/design/descriptions.md`, sections 2 and 3). Nothing parks, refuses or holds a ticket on their absence. The question pass checks every ticket for them (`briefs/questions.md`) and gives a `DESCRIPTION:` line; when it names a missing part, the conductor writes one `note` post from `yardd` naming the ticket and the part, to the ticket's `filed_by` when that is a configured role, else to the role `[tickets] unknown_filer` names (a required key that must name a configured role, or config load fails), and goes on. A ticket filed by `yardd` gets none. `GET /api/rounds?days=<n>` (default 7, at most 90) returns `description_notes[]`, each `{filer, notes}`, the notes of the window per filer as the ticket stores it, most first; a filer that is not a configured role is counted under its own name though its note went to `unknown_filer`.
 
