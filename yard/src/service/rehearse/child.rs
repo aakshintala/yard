@@ -51,19 +51,16 @@ struct Args {
     accept_pipeline_parks: bool,
 }
 
-/// The bytes the copy at `path` unpacks to, from its header or trailer.
+/// The bytes the copy at `path` unpacks to. A zstd copy's header says it. A
+/// gzip copy is read through: its trailer has the size modulo 4 GiB only.
 pub(super) fn unpacked_size(path: &Path) -> std::io::Result<u64> {
-    let mut file = File::open(path)?;
+    let file = File::open(path)?;
     let size = file.metadata()?.len();
     if !crate::store::is_compressed(path) {
         return Ok(size);
     }
     if path.extension().is_some_and(|ending| ending == "gz") {
-        use std::io::{Seek, SeekFrom};
-        let mut last = [0; 4];
-        file.seek(SeekFrom::End(-4))?;
-        file.read_exact(&mut last)?;
-        return Ok(u64::from(u32::from_le_bytes(last)));
+        return std::io::copy(&mut crate::store::copy_reader(path)?, &mut std::io::sink());
     }
     // The longest header of a zstd frame.
     let mut header = Vec::new();

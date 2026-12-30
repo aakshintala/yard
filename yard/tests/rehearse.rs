@@ -2,7 +2,7 @@
 //! backup, and that the install it reads its config from is left as it was.
 
 use std::collections::BTreeMap;
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -65,12 +65,19 @@ fn rehearse(yard: &Yard) -> Report {
 
 fn rehearsal(yard: &Yard) -> Rehearsal {
     Rehearsal {
-        config: yard.root.join("yard.toml"),
-        accept_pipeline_parks: false,
-        yardd: env!("CARGO_BIN_EXE_yardd").into(),
         limit: Duration::from_secs(60),
         free: |_| Some(u64::MAX),
+        ..Rehearsal::new(
+            yard.root.join("yard.toml"),
+            env!("CARGO_BIN_EXE_yardd").into(),
+        )
     }
+}
+
+/// Write `text` as a program at `path`.
+fn script(path: &Path, text: &str) {
+    std::fs::write(path, text).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
 
 /// The reason and detail of a rehearsal that failed and left nothing.
@@ -114,9 +121,8 @@ fn a_good_build_passes_and_reaches_nothing_of_the_install() {
     std::fs::create_dir(&bin).unwrap();
     for program in ["git", "gh", "claude", "fiber", "ssh", "curl", "systemctl"] {
         let path = bin.join(program);
-        let script = format!("#!/bin/sh\necho {program} >> '{}'\nexit 1\n", ran.display());
-        std::fs::write(&path, script).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let text = format!("#!/bin/sh\necho {program} >> '{}'\nexit 1\n", ran.display());
+        script(&path, &text);
     }
     yard.edit_config(|text| {
         let line = text.lines().find(|line| line.starts_with("path = \"/"));
@@ -280,12 +286,11 @@ fn past_the_limit_or_told_to_stop_it_kills_all_it_started() {
     let yard = Yard::new("rehearse-limit", 1, |text| text);
     back_up(&yard, "yard-1766000000000.db.zst", "");
     let (slow, pid) = (yard.root.join("slow"), yard.root.join("pid"));
-    let script = format!(
+    let text = format!(
         "#!/bin/sh\nsleep 600 &\necho $! > '{pid}.new'\nmv '{pid}.new' '{pid}'\nwait\n",
         pid = pid.display()
     );
-    std::fs::write(&slow, script).unwrap();
-    std::fs::set_permissions(&slow, std::fs::Permissions::from_mode(0o755)).unwrap();
+    script(&slow, &text);
     // Left by a rehearsal that was itself killed.
     std::fs::DirBuilder::new()
         .mode(0o700)
@@ -323,4 +328,130 @@ fn past_the_limit_or_told_to_stop_it_kills_all_it_started() {
         }
         std::fs::remove_file(&pid).unwrap();
     }
+}
+
+#[test]
+fn a_gzip_backups_size_is_read_from_all_of_it() {
+    let yard = Yard::new("rehearse-gzip", 1, |text| text);
+    let made = back_up(&yard, "yard-1766000000000.db.zst", "");
+    let bytes = zstd::stream::decode_all(std::fs::File::open(&made).unwrap()).unwrap();
+    std::fs::remove_file(&made).unwrap();
+    let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    std::io::Write::write_all(&mut gzip, &bytes).unwrap();
+    let mut gzip = gzip.finish().unwrap();
+    // The last four bytes do not say the size, as in a copy past 4 GiB,
+    // which is too slow to make here.
+    gzip.extend([0; 4]);
+    let backups = &yard.config.service.backup_dir;
+    std::fs::write(backups.join("yard-1766000000000.db.gz"), gzip).unwrap();
+
+    let mut full = rehearsal(&yard);
+    full.free = |_| Some(1);
+    assert_eq!(
+        failed(&yard, full.run(&AtomicBool::new(false))).0,
+        Reason::NoSpace
+    );
+    let report = rehearse(&yard);
+    assert!(report.passed, "{:?}", report.failure);
+}
+
+#[test]
+fn a_disk_that_stalls_holds_back_neither_the_limit_nor_a_stop() {
+    let yard = Yard::new("rehearse-stalled", 1, |text| text);
+    // A backup whose bytes never come: a pipe that nothing is written to.
+    let pipe = yard
+        .config
+        .service
+        .backup_dir
+        .join("yard-1766000000000.db.zst");
+    let made = hermetic::command("mkfifo").arg(&pipe).status();
+    assert!(made.unwrap().success());
+
+    let mut command = hermetic::command(env!("CARGO_BIN_EXE_yardd"))
+        .args(["rehearse", "--config"])
+        .arg(yard.root.join("yard.toml"))
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    // It opens for writing only once the command reads it.
+    let until = Instant::now() + Duration::from_secs(60);
+    let open = || {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(&pipe)
+    };
+    let held = loop {
+        match open() {
+            Ok(held) => break held,
+            Err(error) => assert!(Instant::now() < until, "never read: {error}"),
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    // SAFETY: signals the child just started, which is not yet reaped.
+    unsafe { libc::kill(command.id() as i32, libc::SIGTERM) };
+    let until = Instant::now() + Duration::from_secs(30);
+    while command.try_wait().unwrap().is_none() {
+        if Instant::now() >= until {
+            command.kill().unwrap();
+            panic!("a stop did not end it");
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let output = command.wait_with_output().unwrap();
+    let report: Report = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(failed(&yard, report).0, Reason::Stopped);
+
+    let mut late = rehearsal(&yard);
+    late.limit = Duration::from_secs(1);
+    let report = late.run(&AtomicBool::new(false));
+    assert_eq!(failed(&yard, report).0, Reason::TimedOut);
+    drop(held);
+}
+
+#[test]
+fn a_clean_up_that_stalls_ends_with_the_limit_and_says_what_is_left() {
+    let yard = Yard::new("rehearse-clean-up", 1, |text| text);
+    back_up(&yard, "yard-1766000000000.db.zst", "");
+    let passes = yard.root.join("passes");
+    script(&passes, "#!/bin/sh\necho '\"passed\"'\n");
+    let mut stuck = rehearsal(&yard);
+    stuck.yardd = passes;
+    stuck.limit = Duration::from_secs(2);
+    stuck.grace = Duration::from_millis(100);
+    stuck.remove = |dir| {
+        while dir.exists() {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        Ok(())
+    };
+
+    let report = stuck.run(&AtomicBool::new(false));
+
+    let failure = report.failure.unwrap();
+    assert_eq!(failure.reason, Reason::Setup);
+    assert!(
+        failure.detail.contains("limit of 2 s") && failure.detail.contains("was not removed"),
+        "{}",
+        failure.detail
+    );
+}
+
+#[test]
+fn a_starting_yardd_removes_what_a_killed_rehearsal_left_but_not_a_live_one() {
+    let mut yard = Yard::new("rehearse-left", 1, |text| text);
+    let left = yard.root.join("yard-rehearsal");
+    std::fs::create_dir(&left).unwrap();
+    std::fs::write(left.join("yard.db"), "left").unwrap();
+    // As a rehearsal that runs holds it.
+    let lock = std::fs::File::open(&*yard.root).unwrap();
+    lock.lock().unwrap();
+
+    yard.start();
+    assert!(left.join("yard.db").exists());
+    yard.kill();
+    drop(lock);
+
+    yard.start();
+    assert!(!left.exists());
 }

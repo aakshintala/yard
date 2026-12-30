@@ -14,9 +14,10 @@ use std::os::fd::AsRawFd;
 use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use clap::Parser;
@@ -37,13 +38,17 @@ pub const CHILD_ARG: &str = "rehearse-start";
 /// How long a whole rehearsal may take, unpacking included.
 pub const LIMIT: Duration = Duration::from_secs(300);
 
+/// How long a rehearsal that is over may still take to end its processes, and
+/// then to remove its directory. A disk that stalls for longer is reported.
+const GRACE: Duration = Duration::from_secs(10);
+
 /// The free space asked for, in sizes of the unpacked store: the copy, its
 /// write-ahead log while a migration rewrites it, and the copy taken before
 /// a migration.
 const SPACE: u64 = 3;
 
-/// The rehearsal's directory, beside the store. One name, so that a
-/// rehearsal removes what a killed one left.
+/// The rehearsal's directory, beside the store. One name, so that a rehearsal
+/// or a starting `yardd` removes what a killed one left.
 const DIR: &str = "yard-rehearsal";
 
 /// How often a running rehearsal looks at its limit and at signals.
@@ -197,6 +202,7 @@ pub struct Report {
 }
 
 /// One rehearsal, not yet run.
+#[derive(Clone)]
 pub struct Rehearsal {
     pub config: PathBuf,
     pub accept_pipeline_parks: bool,
@@ -204,8 +210,12 @@ pub struct Rehearsal {
     pub yardd: PathBuf,
     /// [`LIMIT`] outside tests.
     pub limit: Duration,
+    /// [`GRACE`] outside tests.
+    pub grace: Duration,
     /// The free bytes of the disk a path is on.
     pub free: fn(&Path) -> Option<u64>,
+    /// Removes the rehearsal's directory; none is fine.
+    pub remove: fn(&Path) -> std::io::Result<()>,
 }
 
 /// What is known of a rehearsal while it runs.
@@ -215,7 +225,27 @@ struct Progress {
     steps: Vec<(Step, Instant)>,
 }
 
+/// A start that runs, and what goes with it.
+struct Ready {
+    start: Child,
+    dir: PathBuf,
+    lock: std::fs::File,
+}
+
 impl Rehearsal {
+    /// A rehearsal of the start of `yardd` with the config file `config`.
+    pub fn new(config: PathBuf, yardd: PathBuf) -> Rehearsal {
+        Rehearsal {
+            config,
+            accept_pipeline_parks: false,
+            yardd,
+            limit: LIMIT,
+            grace: GRACE,
+            free: |path| crate::local_effects::free_bytes(path),
+            remove,
+        }
+    }
+
     /// Run it, until `stop` is set or the limit passes. Whatever it answers,
     /// what it started is dead and what it wrote is gone, unless it says so.
     pub fn run(&self, stop: &AtomicBool) -> Report {
@@ -246,41 +276,121 @@ impl Rehearsal {
         }
     }
 
+    /// Whatever touches a disk runs on a thread of its own, so that one that
+    /// stalls holds back neither the limit nor a stop.
     fn rehearse(&self, began: Instant, stop: &AtomicBool, progress: &mut Progress) -> Ended {
-        let (order, dir, _lock) = match self.prepare(progress) {
+        let deadline = began + self.limit;
+        let backup = Arc::new(Mutex::new(None));
+        let (job, found) = (self.clone(), backup.clone());
+        let late = self.remove;
+        let preparing = aside(
+            move || job.prepare(&found),
+            move |ready| {
+                if let Ok(mut ready) = ready {
+                    kill_group(&ready.start);
+                    let _ = ready.start.wait();
+                    let _ = late(&ready.dir);
+                }
+            },
+        );
+        let prepared = loop {
+            if let Some(reason) = cut(deadline, stop) {
+                break Err(self.cut_off(reason, "before its first step"));
+            }
+            match preparing.recv_timeout(POLL) {
+                Ok(prepared) => break prepared,
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => {
+                    break Err(Failure::new(Reason::Setup, "the preparation broke off"));
+                }
+            }
+        };
+        progress.backup = backup
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let Ready { start, dir, lock } = match prepared {
             Ok(ready) => ready,
             Err(failure) => return Ended::before(failure),
         };
-        let mut failure = self.supervise(order, began + self.limit, stop, progress);
+        let failure = self.supervise(start, deadline, stop, progress);
         let at = Some(Instant::now());
-        if let Err(error) = remove(&dir) {
-            let left = format!("{} was not removed: {error}", dir.display());
-            let detail = match failure {
-                Some(first) => format!("{}; {left}", first.detail),
-                None => left,
-            };
-            failure = Some(Failure::new(Reason::Setup, detail));
-        }
+        let failure = self.tidy(dir, lock, failure, deadline, stop);
         Ended { failure, at }
     }
 
-    /// Everything before the start: the lock, the copy to use, the space and
-    /// the empty private directory.
-    fn prepare(
+    /// Remove the directory, then let go of the lock. The limit and a stop
+    /// hold here too: once the rehearsal is over, there is [`Self::grace`].
+    fn tidy(
         &self,
-        progress: &mut Progress,
-    ) -> Result<(Command, PathBuf, std::fs::File), Failure> {
+        dir: PathBuf,
+        lock: std::fs::File,
+        mut failure: Option<Failure>,
+        deadline: Instant,
+        stop: &AtomicBool,
+    ) -> Option<Failure> {
+        let (remove, gone) = (self.remove, dir.clone());
+        let removing = aside(
+            move || {
+                let removed = remove(&gone);
+                drop(lock);
+                removed
+            },
+            |_| (),
+        );
+        let mut until = failure.as_ref().map(|_| Instant::now() + self.grace);
+        let removed = loop {
+            let removed = removing.recv_timeout(POLL);
+            if until.is_none()
+                && let Some(reason) = cut(deadline, stop)
+            {
+                failure = Some(self.cut_off(reason, "during the clean-up"));
+                until = Some(Instant::now() + self.grace);
+            }
+            match removed {
+                Ok(removed) => break removed.map_err(|error| error.to_string()),
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => break Err("it broke off".to_string()),
+            }
+            if until.is_some_and(|until| Instant::now() >= until) {
+                break Err("the disk does not answer".to_string());
+            }
+        };
+        let Err(why) = removed else {
+            return failure;
+        };
+        let left = format!("{} was not removed: {why}", dir.display());
+        let detail = match failure {
+            Some(first) => format!("{}; {left}", first.detail),
+            None => left,
+        };
+        Some(Failure::new(Reason::Setup, detail))
+    }
+
+    /// The failure of a rehearsal ended by its limit or a stop.
+    fn cut_off(&self, reason: Reason, during: &str) -> Failure {
+        let detail = match reason {
+            Reason::Stopped => format!("the rehearsal was stopped {during}"),
+            _ => format!("the limit of {} s passed {during}", self.limit.as_secs()),
+        };
+        Failure::new(reason, detail)
+    }
+
+    /// Everything before the start: the lock, the copy to use, the space and
+    /// the empty private directory. Ends with the start running, in a process
+    /// group of its own.
+    fn prepare(&self, found: &Mutex<Option<Backup>>) -> Result<Ready, Failure> {
         let setup = |what: &str, error| Failure::io(Reason::Setup, what, &error);
         let path = std::path::absolute(&self.config).map_err(|e| setup("the config's path", e))?;
         let config = Config::load(&path).map_err(|e| Failure::new(Reason::Config, e))?;
         let beside = config.database.parent().unwrap_or(Path::new("/"));
         let lock = lock(beside)?;
         let dir = beside.join(DIR);
-        remove(&dir).map_err(|e| setup("removing an earlier rehearsal's directory", e))?;
+        (self.remove)(&dir).map_err(|e| setup("removing an earlier rehearsal's directory", e))?;
 
         let backups = &config.service.backup_dir;
         let (name, taken) = newest(backups)?;
-        progress.backup = Some(Backup {
+        *found.lock().unwrap_or_else(PoisonError::into_inner) = Some(Backup {
             name: name.clone(),
             age_ms: SystemClock.now().0.saturating_sub(taken),
         });
@@ -317,33 +427,33 @@ impl Rehearsal {
             .current_dir(&dir)
             // SQLite's and every other temporary file hold the store's data.
             .env("SQLITE_TMPDIR", &dir)
-            .env("TMPDIR", &dir);
+            .env("TMPDIR", &dir)
+            // Held open: the start ends itself when this process is gone.
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .process_group(0);
         if self.accept_pipeline_parks {
             order.arg("--accept-pipeline-parks");
         }
-        Ok((order, dir, lock))
+        match order.spawn() {
+            Ok(start) => Ok(Ready { start, dir, lock }),
+            Err(error) => {
+                let _ = (self.remove)(&dir);
+                Err(setup("starting the build", error))
+            }
+        }
     }
 
-    /// Run the start in a process group of its own and read its lines. When
-    /// this returns, nothing of the group runs. `None` when it passed.
+    /// Read the lines of the start and end its group. When this returns,
+    /// nothing of the group runs, unless the failure says so. `None` when it
+    /// passed.
     fn supervise(
         &self,
-        mut order: Command,
+        mut start: Child,
         deadline: Instant,
         stop: &AtomicBool,
         progress: &mut Progress,
     ) -> Option<Failure> {
-        let spawned = order
-            // Held open: the start ends itself when this process is gone.
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .process_group(0)
-            .spawn();
-        let mut start = match spawned {
-            Ok(start) => start,
-            Err(error) => return Some(Failure::io(Reason::Setup, "starting the build", &error)),
-        };
-        let group = start.id() as libc::pid_t;
         let (said, lines) = mpsc::channel();
         let reader = start.stdout.take().map(|out| {
             std::thread::spawn(move || {
@@ -362,11 +472,9 @@ impl Rehearsal {
             Line::Passed => answer = Some(None),
         };
         let cut = loop {
-            if stop.load(Ordering::SeqCst) {
-                break Some(Reason::Stopped);
-            }
-            if Instant::now() >= deadline {
-                break Some(Reason::TimedOut);
+            let cut = cut(deadline, stop);
+            if cut.is_some() {
+                break cut;
             }
             match lines.recv_timeout(POLL) {
                 Ok(said) => {
@@ -380,37 +488,74 @@ impl Rehearsal {
                 break None;
             }
         };
-        // SAFETY: kill has no memory effects; the group is the child's own.
-        unsafe { libc::kill(-group, libc::SIGKILL) };
-        let status = start.wait();
-        // Its output ends with the group, so this does not wait on it.
-        let _ = reader.map(|reader| reader.join());
+        kill_group(&start);
+        // Its output ends with the group. A process the disk holds may stay.
+        let until = Instant::now() + self.grace;
+        let status = loop {
+            let status = start.try_wait();
+            let read = reader.as_ref().is_none_or(|reader| reader.is_finished());
+            if (read && !matches!(status, Ok(None))) || Instant::now() >= until {
+                break status;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        };
         lines.try_iter().for_each(|said| hear(said, progress));
 
         let during = match progress.steps.last() {
             Some((step, _)) => format!("during {}", step.name()),
             None => "before its first step".to_string(),
         };
-        match (cut, answer) {
-            (Some(Reason::Stopped), _) => Some(Failure::new(
-                Reason::Stopped,
-                format!("the rehearsal was stopped {during}"),
-            )),
-            (Some(reason), _) => Some(Failure::new(
-                reason,
-                format!("the limit of {} s passed {during}", self.limit.as_secs()),
-            )),
+        let failure = match (cut, answer) {
+            (Some(reason), _) => Some(self.cut_off(reason, &during)),
             (None, Some(answer)) => answer,
             (None, None) => {
-                let how = match status {
-                    Ok(status) => status.to_string(),
+                let how = match &status {
+                    Ok(Some(status)) => status.to_string(),
+                    Ok(None) => "it does not end".to_string(),
                     Err(error) => error.to_string(),
                 };
                 let what = format!("the start ended {during} without an answer: {how}");
                 Some(Failure::new(Reason::Crashed, what))
             }
+        };
+        match (failure, status) {
+            (Some(first), Ok(None)) => Some(Failure::new(
+                first.reason,
+                format!("{}; its process, though killed, still runs", first.detail),
+            )),
+            (failure, _) => failure,
         }
     }
+}
+
+/// Why a rehearsal must end now, if it must.
+fn cut(deadline: Instant, stop: &AtomicBool) -> Option<Reason> {
+    if stop.load(Ordering::SeqCst) {
+        return Some(Reason::Stopped);
+    }
+    (Instant::now() >= deadline).then_some(Reason::TimedOut)
+}
+
+/// Run `work` on a thread of its own. When its result comes after the
+/// receiver was dropped, `late` is given it.
+fn aside<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+    late: impl FnOnce(T) + Send + 'static,
+) -> Receiver<T> {
+    // No buffer: a result is taken or comes back, never left in between.
+    let (done, result) = mpsc::sync_channel(0);
+    std::thread::spawn(move || {
+        if let Err(mpsc::SendError(unwanted)) = done.send(work()) {
+            late(unwanted);
+        }
+    });
+    result
+}
+
+/// Kill the process group `start` leads.
+fn kill_group(start: &Child) {
+    // SAFETY: kill has no memory effects; the group is the child's own.
+    unsafe { libc::kill(-(start.id() as libc::pid_t), libc::SIGKILL) };
 }
 
 /// How a rehearsal ended, and when its last step did.
@@ -487,6 +632,25 @@ fn remove(dir: &Path) -> std::io::Result<()> {
     }
 }
 
+/// Remove what a killed rehearsal left beside the store `database`, as `yardd`
+/// starts. One that still runs holds the lock, and is left alone.
+pub(crate) fn clear_left(database: &Path) {
+    let beside = database.parent().unwrap_or(Path::new("/"));
+    let dir = beside.join(DIR);
+    if dir.symlink_metadata().is_err() {
+        return;
+    }
+    let removed = match lock(beside) {
+        Ok(_lock) => remove(&dir).map_err(|error| error.to_string()),
+        Err(failure) if failure.reason == Reason::Busy => return,
+        Err(failure) => Err(failure.detail),
+    };
+    // It costs space and nothing else, so the start goes on.
+    if let Err(why) = removed {
+        eprintln!("yardd: {} was not removed: {why}", dir.display());
+    }
+}
+
 /// Set by a signal that ends the command.
 static STOP: AtomicBool = AtomicBool::new(false);
 
@@ -505,11 +669,8 @@ pub fn main(args: &[std::ffi::OsString]) -> u8 {
     }
     let report = match crate::store::own_binary() {
         Ok(yardd) => Rehearsal {
-            config: args.config,
             accept_pipeline_parks: args.accept_pipeline_parks,
-            yardd,
-            limit: LIMIT,
-            free: |path| crate::local_effects::free_bytes(path),
+            ..Rehearsal::new(args.config, yardd)
         }
         .run(&STOP),
         Err(error) => Report {
