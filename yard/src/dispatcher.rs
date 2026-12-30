@@ -532,13 +532,7 @@ impl Dispatcher {
                     eprintln!("yardd: taking the set alert routing: {error}");
                 }
                 self.config = config;
-                self.shared.lock().access_only_repos = self
-                    .config
-                    .repos
-                    .iter()
-                    .filter(|(_, repo)| repo.access_only)
-                    .map(|(name, _)| name.clone())
-                    .collect();
+                self.start_releases();
                 self.forget_removed_hosts();
             }
             Err(error) => {
