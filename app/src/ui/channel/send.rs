@@ -235,7 +235,7 @@ fn sent_landed(
 ) {
     if find(st).is_none_or(|c| c.place.key() != place.key()) {
         let retained = st.nav.entries().iter().rev().copied().find(|id| {
-            matches!(st.screen(*id), crate::ui::Screen::Channel(c) if c.sending && c.place.key() == place.key())
+            matches!(st.conversation_at(*id), crate::ui::Screen::Channel(c) if c.sending && c.place.key() == place.key())
         });
         let success = matches!(sent, Some(Ok(())));
         left(
@@ -251,7 +251,7 @@ fn sent_landed(
             let files = attach::restored(st, &place.key());
             let unsure = crate::prefs::get::<Unsure>(&st.prefs, &place.unsure_key());
             if let Some((_, crate::ui::Screen::Channel(c))) =
-                st.screens.iter_mut().find(|(i, _)| *i == id)
+                st.conversation_screens_mut().find(|(i, _)| *i == id)
             {
                 c.sending = false;
                 c.files = files;

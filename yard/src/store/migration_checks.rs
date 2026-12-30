@@ -13,7 +13,7 @@ use super::MIGRATIONS;
 /// Columns a migration drops on purpose: `(migration, table, column, why)`.
 /// A table a migration drops on purpose lists each of its columns.
 const DROPPED_COLUMNS: &[(&str, &str, &str, &str)] = &[(
-    "202612292013_remove_channel_keeper",
+    "202612292014_remove_channel_keeper",
     "works",
     "keeper",
     "Channels no longer have keepers; historical work events remain.",
@@ -604,6 +604,7 @@ fn column_value(
             };
             Some(format!(r#"(SELECT "{to}" FROM "{parent}" LIMIT 1)"#))
         }
+        None if table == "tickets" && column.name == "labels" => Some("'[\"seed\"]'".into()),
         None => Some(value_for(create, column)),
     }
 }

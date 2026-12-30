@@ -361,6 +361,7 @@ impl Console {
                 | Target::Note(_)
                 // A comment is talk on a ticket and approves nothing.
                 | Target::Comment(_)
+                | Target::TicketEdit(_)
                 | Target::Retract(_)
                 | Target::End(_)
                 | Target::Open

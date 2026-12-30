@@ -33,6 +33,18 @@ pub trait OtherHosts {
         run: &mut dyn FnMut(&dyn Git, &dyn JobRunner),
     ) -> Result<(), PortError>;
 
+    /// Whether `ticket` is to start no further job where it is placed, so
+    /// that `yardd` can move it.
+    fn yields(&self, _ticket: TicketId) -> Result<bool, StoreError> {
+        Ok(false)
+    }
+
+    /// Keeps any ticket from being noted to move while the guard lives, so
+    /// that what [`Self::yields`] said still holds when a job is reserved.
+    fn hold_notes(&self) -> Option<std::sync::MutexGuard<'_, ()>> {
+        None
+    }
+
     /// Whether `host` is in the fleet, connected or not.
     fn in_fleet(&self, _host: &str) -> bool {
         true
@@ -175,6 +187,10 @@ impl Conductor<'_> {
                     step,
                 }));
             };
+            // A ticket that is to move starts no check either.
+            if others.yields(ticket.id)? {
+                return Err(Halt::Wait(step, Wait::Moving));
+            }
             // The check is work: the ticket counts before any of it starts.
             if !self.takes_lane_back().map_err(Halt::Error)? {
                 return Err(Halt::Wait(step, Wait::Lane));
@@ -200,7 +216,8 @@ impl Conductor<'_> {
                     config: self.settings().config(),
                     fresh: None,
                     hosts: None,
-                    others: None,
+                    // Its job start asks again whether the ticket is to move.
+                    others: self.others,
                     retake: None,
                 };
                 ran = Some(there.host_check_there(ticket, run, step, check, pushed));

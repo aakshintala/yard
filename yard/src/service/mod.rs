@@ -96,6 +96,14 @@ pub struct Shared {
     /// Held across one admission's store reads, so admissions do not race
     /// each other while `state` stays free for everyone else.
     admission: Mutex<()>,
+    /// Held while a pass asks whether its ticket is to move and reserves the
+    /// next job, and while the dispatcher notes a ticket, so no note lands
+    /// between the two.
+    pub(crate) noting: Mutex<()>,
+    /// Told when [`Shared::hold_notes`] finds `noting` held, so a test knows
+    /// its caller is at the lock.
+    #[cfg(test)]
+    noting_waits: Mutex<Option<std::sync::mpsc::Sender<&'static str>>>,
     /// Which account each role runs in, held still: read from choosing the
     /// config a session or plain helper starts under until its job is
     /// recorded running, written by a reload from its look for running work
@@ -303,6 +311,11 @@ pub struct State {
     /// ticket's start does. Memory only.
     #[serde(skip)]
     pub(crate) harness_resumed: BTreeSet<TicketId>,
+    /// Tickets running where their host's own work waits, which another host
+    /// would take: each pass starts no further job, so the dispatcher can
+    /// move it (parks.md section 3). Set by each tick. Memory only.
+    #[serde(skip)]
+    pub(crate) yielding: BTreeSet<TicketId>,
     /// The repos with a ticket waiting for a lane, each with a host it could
     /// start on: a repo's
     /// held lanes on a host are lent while it is not here for that host
@@ -491,11 +504,39 @@ impl Shared {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(told);
     }
 
+    /// Take `noting`.
+    pub(crate) fn hold_notes(&self) -> std::sync::MutexGuard<'_, ()> {
+        #[cfg(test)]
+        if let Err(std::sync::TryLockError::WouldBlock) = self.noting.try_lock()
+            && let Some(told) = self
+                .noting_waits
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .as_ref()
+        {
+            let _ = told.send("waiting");
+        }
+        self.noting
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn tell_when_notes_wait(&self, told: std::sync::mpsc::Sender<&'static str>) {
+        *self
+            .noting_waits
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(told);
+    }
+
     pub fn new(build_cap: u32) -> Shared {
         Shared {
             milestones_told: Default::default(),
             state: Mutex::new(State::default()),
             admission: Mutex::new(()),
+            noting: Mutex::new(()),
+            #[cfg(test)]
+            noting_waits: Mutex::new(None),
             accounts: RwLock::new(()),
             #[cfg(test)]
             accounts_waiting: Mutex::new(None),

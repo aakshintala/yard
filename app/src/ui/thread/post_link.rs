@@ -35,7 +35,7 @@ pub(super) fn arrive(t: &mut Thread, now: f64, tx: &mut Tx) -> Option<u64> {
 /// Runs each frame: a mark whose 2 seconds are up goes.
 pub(in crate::ui) fn fade(st: &mut State, now: f64) -> bool {
     let mut changed = false;
-    for (_, s) in &mut st.screens {
+    for (_, s) in st.conversation_screens_mut() {
         if let Screen::Thread(t) = s
             && t.lit.is_some_and(|(_, until)| now >= until)
         {

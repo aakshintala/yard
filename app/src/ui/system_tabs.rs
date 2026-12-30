@@ -70,7 +70,7 @@ impl Tab {
         match key {
             "system-machines" => Tab::Machines,
             "system-fuel" => Tab::Fuel,
-            k if k.starts_with("rounds") || k == "system-work" => Tab::Work,
+            k if k.starts_with("rounds") || k == "system-work" || k == "system-phases" => Tab::Work,
             _ => Tab::Overview,
         }
     }

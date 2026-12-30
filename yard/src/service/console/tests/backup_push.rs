@@ -14,6 +14,7 @@ fn pushed(world: &World, destination: &str, ok: bool, at: i64) {
         ok,
         error: (!ok).then(|| "refused".to_string()),
         at: Timestamp(at),
+        hourly: false,
     };
     world.store.record_backup_pushed(&row).unwrap();
 }
