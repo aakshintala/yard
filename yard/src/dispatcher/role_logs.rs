@@ -35,6 +35,9 @@ impl Dispatcher {
             }
         }
         if due.is_empty() {
+            if let Err(error) = self.store.alert_missing_session_logs() {
+                eprintln!("yardd: checking for missing session logs: {error}");
+            }
             return;
         }
         let config = self.config.clone();
@@ -45,11 +48,26 @@ impl Dispatcher {
                 let result = (|| -> Result<(), String> {
                     let store =
                         Store::open_configured(&config, clock).map_err(|e| e.to_string())?;
+                    let mut failed_sockets = std::collections::HashSet::new();
                     for (key, path) in due {
+                        let socket = match RoleAccount::marked_socket(&path) {
+                            Ok(socket) => socket,
+                            Err(error) => {
+                                eprintln!("yardd: reading the runner mark of {key}: {error}");
+                                continue;
+                            }
+                        };
+                        if failed_sockets.contains(&socket) {
+                            continue;
+                        }
                         if let Err(error) = pull(&store, &key, &path) {
+                            failed_sockets.insert(socket);
                             eprintln!("yardd: storing the runner session log of {key}: {error}");
                         }
                     }
+                    store
+                        .alert_missing_session_logs()
+                        .map_err(|e| e.to_string())?;
                     Ok(())
                 })();
                 if let Err(error) = result {

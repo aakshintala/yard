@@ -98,6 +98,13 @@ pub(crate) struct RoleJobRunner<'a> {
 }
 
 impl RoleAccount {
+    /// The socket recorded for a job, independent of current configuration.
+    pub(crate) fn marked_socket(dir: &Path) -> Result<PathBuf, PortError> {
+        read_mark(&dir.join(MARK))?
+            .map(|mark| mark.to.socket)
+            .ok_or_else(|| failed("the job has no runner mark".to_string()))
+    }
+
     /// Read one batch through the job's immutable runner mark.
     pub(crate) fn marked_events(
         dir: &Path,

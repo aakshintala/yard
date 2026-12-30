@@ -289,3 +289,126 @@ fn ending_during_a_read_then_restarting_keeps_the_tail_without_duplicates() {
         .collect();
     assert_eq!(texts, ["first", "last"]);
 }
+
+#[test]
+fn startup_waits_for_the_first_sweep_before_alerting() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::net::UnixListener;
+    let (config, _dir) = config("role-log-first-sweep");
+    let key = "t-0-activation-1000-1";
+    let local = config.jobs.state.join(key);
+    std::fs::create_dir_all(&local).unwrap();
+    let socket = config.jobs.state.join("first.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    // SAFETY: geteuid has no preconditions.
+    let account = crate::accounts::user_name(unsafe { libc::geteuid() }).unwrap();
+    std::fs::write(
+        local.join("runner"),
+        serde_json::json!({"account":account,"socket":socket}).to_string(),
+    )
+    .unwrap();
+    std::fs::write(local.join("exit"), "ended").unwrap();
+    let (started, seen) = std::sync::mpsc::channel();
+    let (release, wait) = std::sync::mpsc::channel();
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut line = String::new();
+        BufReader::new(stream.try_clone().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        let call: serde_json::Value = serde_json::from_str(&line).unwrap();
+        started.send(()).unwrap();
+        wait.recv_timeout(Duration::from_secs(10)).unwrap();
+        writeln!(stream, "{}", serde_json::json!({"type":"reply","id":call["id"],"ok":{"lines":[],"eof":true,"partial":false}})).unwrap();
+    });
+    let clock = Arc::new(FakeClock::new(Timestamp(2_000_000)));
+    let store = Store::open(&config.database, clock.clone()).unwrap();
+    let id =
+        crate::store::testing::ended_activation(&store, "switchyard", (1000, 2000), [None; 5], "h");
+    crate::store::testing::execute(
+        &store,
+        "UPDATE activations SET key = ?1 WHERE id = ?2",
+        rusqlite::params![key, id],
+    );
+    let dispatcher =
+        Dispatcher::new(config, clock, Arc::new(Failing), Arc::new(Shared::new(1))).unwrap();
+    dispatcher.keep_session_log();
+    seen.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert!(store.open_conditions().unwrap().is_empty());
+    release.send(()).unwrap();
+    server.join().unwrap();
+    dispatcher
+        .role_logs
+        .borrow_mut()
+        .take()
+        .unwrap()
+        .join()
+        .unwrap();
+    assert!(store.session_log_whole(key).unwrap());
+    assert!(store.open_conditions().unwrap().is_empty());
+}
+
+#[test]
+fn a_failed_runner_is_tried_once_per_sweep_without_starving_another() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::net::UnixListener;
+    let (config, _dir) = config("role-log-failed-socket");
+    std::fs::create_dir_all(&config.jobs.state).unwrap();
+    let bad = config.jobs.state.join("bad.sock");
+    let good = config.jobs.state.join("good.sock");
+    let bad_listener = UnixListener::bind(&bad).unwrap();
+    let good_listener = UnixListener::bind(&good).unwrap();
+    // SAFETY: geteuid has no preconditions.
+    let account = crate::accounts::user_name(unsafe { libc::geteuid() }).unwrap();
+    let keys = [
+        "t-0-activation-1000-1",
+        "t-0-activation-1000-2",
+        "t-0-activation-1000-3",
+    ];
+    for (key, socket) in [(keys[0], &bad), (keys[1], &bad), (keys[2], &good)] {
+        let local = config.jobs.state.join(key);
+        std::fs::create_dir_all(&local).unwrap();
+        std::fs::write(
+            local.join("runner"),
+            serde_json::json!({"account":account,"socket":socket}).to_string(),
+        )
+        .unwrap();
+        std::fs::write(local.join("exit"), "ended").unwrap();
+    }
+    let failing = std::thread::spawn(move || {
+        let (stream, _) = bad_listener.accept().unwrap();
+        drop(stream);
+        bad_listener.set_nonblocking(true).unwrap();
+        bad_listener
+    });
+    let serving = std::thread::spawn(move || {
+        let (mut stream, _) = good_listener.accept().unwrap();
+        let mut line = String::new();
+        BufReader::new(stream.try_clone().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        let call: serde_json::Value = serde_json::from_str(&line).unwrap();
+        writeln!(stream, "{}", serde_json::json!({"type":"reply","id":call["id"],"ok":{"lines":[],"eof":true,"partial":false}})).unwrap();
+    });
+    let clock = Arc::new(FakeClock::new(Timestamp(1000)));
+    let store = Store::open(&config.database, clock.clone()).unwrap();
+    let dispatcher =
+        Dispatcher::new(config, clock, Arc::new(Failing), Arc::new(Shared::new(1))).unwrap();
+    dispatcher.keep_session_log();
+    dispatcher
+        .role_logs
+        .borrow_mut()
+        .take()
+        .unwrap()
+        .join()
+        .unwrap();
+    serving.join().unwrap();
+    let listener = failing.join().unwrap();
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+    assert!(!store.session_log_whole(keys[0]).unwrap());
+    assert!(!store.session_log_whole(keys[1]).unwrap());
+    assert!(store.session_log_whole(keys[2]).unwrap());
+}

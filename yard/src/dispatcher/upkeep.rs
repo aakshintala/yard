@@ -196,9 +196,6 @@ impl Dispatcher {
                 }
             }
         }
-        if let Err(error) = self.store.alert_missing_session_logs() {
-            eprintln!("yardd: checking for missing session logs: {error}");
-        }
         if let Err(error) = self
             .store
             .prune_session_log(self.config.session_log.keep_days)
