@@ -217,6 +217,8 @@ pub(crate) use thread_moves::ThreadMove;
 pub(crate) use thread_picks::RunPicks;
 mod tickets;
 mod tokens;
+mod tool_checks;
+pub(crate) use tool_checks::ToolCheck;
 mod tools;
 pub(crate) use tools::{ToolsMove, ToolsWanted};
 mod triage;
