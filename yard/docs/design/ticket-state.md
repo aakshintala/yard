@@ -49,7 +49,8 @@ row per ticket and growing keyed members in projection child tables, indexed
 by ticket and their lookup/order key. A single event changes only the affected
 members and counters. Return scalar summaries separately from explicitly
 paged collections; the reducer may query a member by key, never load every
-member to apply an unrelated event. Exact full `Facts` can be assembled for
+member to apply an unrelated event, except the short collections named below.
+Exact full `Facts` can be assembled for
 compatibility during migration, but is not the list-page API or the long-term
 fast path. Refactoring such collections into incremental continuation state
 must preserve full-fold equivalence; it is part of implementation, not an
@@ -90,7 +91,12 @@ placement, which is owed every review an older one is. Plan verdicts are kept
 as runs of one verdict. A read of where the ticket stands (schedulers, pages,
 the round alert) takes the commands and approvals keyed by the head alone and
 no published commit; the conductor's steps, which ask about older heads, read
-every member.
+every member. Plan verdicts, parks, retries, captures, repairs, reruns, check
+results and finding records are read whole. Each gains a member only when a job,
+check or stop ends, never per event, and the walk of the graph uses them. On the
+live store on 12-29 one ticket had at most 7 plan verifies and 22 merge repairs.
+If one grows into the hundreds on a real ticket, key it then: the rows are
+derived, so that is a version raise and a rebuild.
 
 ### Standing is not all event state
 
