@@ -160,18 +160,28 @@ fn fill_source(
     let rows = rows(results, field(source, "query")?)?;
     let mut out = serde_json::Map::new();
     match kind {
-        "bar_chart" if source.get("name").and_then(Value::as_str).is_some() => {
-            if rows.rows.len() > 64 {
-                return Err("chart exceeds 64 points".into());
+        "bar_chart" | "donut_chart"
+            if kind == "donut_chart" || source.get("name").and_then(Value::as_str).is_some() =>
+        {
+            let donut = kind == "donut_chart";
+            let limit = if donut { 8 } else { 64 };
+            if rows.rows.len() > limit {
+                return Err(format!("chart exceeds {limit} points"));
             }
             let n = col(rows, field(source, "name")?)?;
             let v = col(rows, field(source, "value")?)?;
             let bars = rows
                 .rows
                 .iter()
-                .map(|r| Ok(json!({"name":string(&r[n])?,"value":number(&r[v])?})))
+                .map(|r| {
+                    let value = number(&r[v])?;
+                    if donut && value.as_f64().is_none_or(|n| !n.is_finite() || n < 0.0) {
+                        return Err("slice value must be finite and nonnegative".to_string());
+                    }
+                    Ok(json!({"name":string(&r[n])?,"value":value}))
+                })
                 .collect::<Result<Vec<_>, String>>()?;
-            out.insert("bars".into(), json!(bars));
+            out.insert(if donut { "slices" } else { "bars" }.into(), json!(bars));
         }
         "line_chart" | "bar_chart" => {
             if rows.rows.len() > 64 {

@@ -160,11 +160,19 @@ fn trends_draw_and_expose_figures_on_phone() {
 #[test]
 fn every_part_draws_at_both_sizes_and_themes_with_errors_in_their_places() {
     let good = Path::new(env!("CARGO_MANIFEST_DIR")).join("../yard/tests/pages/good");
-    let mut pages: Vec<String> = std::fs::read_dir(good)
+    let pages: Vec<String> = std::fs::read_dir(good)
         .unwrap()
         .map(|f| std::fs::read_to_string(f.unwrap().path()).unwrap())
         .collect();
+    assert!(!pages.is_empty(), "no good page fixtures found");
+    let mut pages = pages;
     pages.push(FILLED.into());
+    // Phone-only bundled fixtures must meet the same width/theme contract.
+    for entry in
+        std::fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/fixtures/pages")).unwrap()
+    {
+        pages.push(std::fs::read_to_string(entry.unwrap().path()).unwrap());
+    }
     for size in [PHONE, MAC] {
         for dark in [false, true] {
             for page in &pages {
@@ -212,6 +220,73 @@ fn every_part_draws_at_both_sizes_and_themes_with_errors_in_their_places() {
                 assert!(read.iter().any(|l| l == point), "{size:?}: {read:?}");
             }
         }
+    }
+}
+
+#[test]
+fn donut_legend_empty_and_validation() {
+    let page = r#"{"v":1,"title":"Shares","filled_at":1,"parts":[{"type":"donut_chart","id":"share","format":"money","slices":[{"name":"Used","value":3},{"name":"Left","value":1}]},{"type":"donut_chart","id":"empty","slices":[]},{"type":"donut_chart","id":"zero","slices":[{"name":"None","value":0}]}]}"#;
+    for dark in [false, true] {
+        let rt = drawn(page, PHONE, dark);
+        let seen = texts(&rt);
+        assert!(seen.contains("Used: $3.00 (75%)"), "{seen}");
+        assert!(seen.contains("Left: $1.00 (25%)"), "{seen}");
+        assert_eq!(seen.matches("No figures").count(), 2);
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| e.label.as_deref() == Some("Used: $3.00 (75%); Left: $1.00 (25%)"))
+        );
+        assert!(overflowing(&rt).is_empty(), "{:?}", overflowing(&rt));
+    }
+    let eight = page_of(
+        serde_json::json!({"type":"donut_chart","id":"eight","slices":[
+            {"name":"A","value":1},{"name":"B","value":1},{"name":"C","value":1},{"name":"D","value":1},
+            {"name":"E","value":1},{"name":"F","value":1},{"name":"G","value":1},{"name":"H","value":1}
+        ]}),
+    );
+    let rt = drawn(&eight, PHONE, false);
+    let seen = texts(&rt);
+    for name in ["A", "B", "C", "D", "E", "F", "G", "H"] {
+        assert!(seen.contains(&format!("{name}: 1 (12.5%)")), "{seen}");
+    }
+
+    // A single nonzero share must paint a full ring, not just a legend or half a ring.
+    let single = page_of(
+        serde_json::json!({"type":"donut_chart","id":"single","slices":[{"name":"All","value":7}]}),
+    );
+    let mut rt = drawn(&single, PHONE, false);
+    let rect = rt
+        .elements()
+        .iter()
+        .find(|e| e.label.as_deref() == Some("All: 7 (100%)"))
+        .unwrap()
+        .rect;
+    let (width, _height, rgba) = rt
+        .capture_subtree_pixels("kit-root")
+        .unwrap()
+        .to_rgba()
+        .unwrap();
+    let scale = width as f32 / PHONE.0;
+    let pixel = |x: f32, y: f32| {
+        let index = (((rect[1] + y * rect[3]) * scale) as usize * width as usize
+            + ((rect[0] + x * rect[2]) * scale) as usize)
+            * 4;
+        &rgba[index..index + 4]
+    };
+    let center = pixel(0.5, 0.5);
+    for (x, y) in [(0.5, 0.12), (0.88, 0.5), (0.5, 0.88), (0.12, 0.5)] {
+        assert_ne!(pixel(x, y), center, "missing ring at {x}, {y}");
+    }
+
+    for slices in [
+        r#"[{"name":"bad","value":-1}]"#.to_string(),
+        format!("[{}]", [r#"{"name":"x","value":1}"#; 9].join(",")),
+    ] {
+        let bad = format!(
+            r#"{{"v":1,"title":"T","parts":[{{"type":"donut_chart","id":"x","slices":{slices}}}]}}"#
+        );
+        assert!(check(bad.as_bytes()).is_err());
     }
 }
 
@@ -331,12 +406,23 @@ fn a_chart_writes_each_time_exactly_or_says_it_cannot() {
 #[test]
 fn invalid_pages_are_refused_with_their_reason() {
     let bad = Path::new(env!("CARGO_MANIFEST_DIR")).join("../yard/tests/pages/bad");
-    for name in ["edge", "query"] {
-        let input = std::fs::read(bad.join(format!("{name}.json"))).unwrap();
-        let reason = std::fs::read_to_string(bad.join(format!("{name}.reason"))).unwrap();
+    let mut samples = 0;
+    for entry in std::fs::read_dir(&bad).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
+            continue;
+        }
+        samples += 1;
+        let input = std::fs::read(&path).unwrap();
+        let reason = std::fs::read_to_string(path.with_extension("reason")).unwrap();
         let refused = check(&input).unwrap_err();
-        assert!(refused.ends_with(reason.trim()), "{refused}");
+        assert!(
+            refused.ends_with(reason.trim()),
+            "{}: {refused}",
+            path.display()
+        );
     }
+    assert!(samples > 0, "no invalid page fixtures found");
     let page = |parts: &str| format!(r#"{{"v":1,"title":"T","parts":[{parts}]}}"#);
     for (parts, reason) in [
         (r#"{"type":"video"}"#, "unknown variant"),

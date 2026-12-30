@@ -12,6 +12,7 @@ mod tests;
 impl Store {
     /// A ruling or `yard note` acknowledges the churn already seen, not
     /// subsequent churn. `after_seq` orders writes even in one millisecond.
+    #[cfg(test)]
     pub(crate) fn churn_acknowledged(
         &self,
         ticket: TicketId,
@@ -35,6 +36,16 @@ impl Store {
                 )
             })
             .map_or(0, |e| e.seq);
+        self.churn_acknowledged_through(ticket, green, last)
+    }
+
+    /// Whether a ruling acknowledges the green head and every counted cause.
+    pub(crate) fn churn_acknowledged_through(
+        &self,
+        ticket: TicketId,
+        green: i64,
+        last: i64,
+    ) -> Result<bool, StoreError> {
         Ok(self.conn.query_row(
             "SELECT EXISTS (SELECT 1 FROM decisions WHERE ticket_id = ?1
              AND retracted_at IS NULL AND NOT recorder_only

@@ -44,6 +44,27 @@ fn left(rt: &Runtime<State>, words: &str) -> f32 {
 }
 
 #[test]
+fn recommendation_drops_only_a_key_followed_by_punctuation() {
+    for (input, expected) in [
+        ("A. Keep this.", "Keep this."),
+        ("A: Keep this.", "Keep this."),
+        ("A) Keep this.", "Keep this."),
+        ("A new approach.", "A new approach."),
+    ] {
+        let fake = Arc::new(Fake::console());
+        serve(&fake, 10, |t| {
+            post(t, 18)["question"]["recommendation"] = input.into();
+        });
+        let rt = opened(&fake, TALL, 10);
+        let drawn = texts(&rt);
+        assert!(
+            drawn.iter().any(|text| text == expected),
+            "{input:?}: {drawn:?}"
+        );
+    }
+}
+
+#[test]
 fn an_open_card_with_word_keys_names_each_option_by_its_label_and_sends_the_key() {
     for size in SIZES {
         let fake = Arc::new(Fake::console());

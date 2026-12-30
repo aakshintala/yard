@@ -13,6 +13,31 @@ use crate::store::{Activating, Ended, Exit, NewPost, PostKind, Started};
 
 const ROLE: &str = "flywheel";
 
+#[test]
+fn running_jobs_cost_is_bounded_by_open_work() {
+    fn cost(history: i64) -> (usize, usize) {
+        let (mut store, _) = store();
+        store
+            .conn
+            .execute(
+                "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < ?1)
+             INSERT INTO activations (role, subject_kind, state, end_reason, queued_at, ended_at)
+             SELECT 'other', 'improve', 'ended', 'settled', x, x FROM n",
+                [history],
+            )
+            .unwrap();
+        let work = crate::store::testing::count_work(&mut store);
+        assert!(store.running_jobs(ROLE).unwrap().is_empty());
+        work.taken()
+    }
+    let small = cost(1_000);
+    let large = cost(10_000);
+    assert!(
+        large.1 <= small.1 * 12 / 10 + 1,
+        "small={small:?}, large={large:?}"
+    );
+}
+
 fn store() -> (Store, Arc<FakeClock>) {
     let (store, clock) = crate::store::testing::store();
     let mut routing = crate::store::testing::routing();
