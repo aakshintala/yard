@@ -421,6 +421,8 @@ Every setting of `deploy/systemd/yardd.service` and its drop-ins, and what stand
 
 Set as well, because launchd's defaults differ: `ExitTimeOut` 90, the time systemd gives a stop; `ProcessType` `Interactive` for `yardd`, the worker and the runners, since launchd slows the CPU and disk of a daemon that names none; `Umask` 077 for `yardd`; and `StandardOutPath` in the account's own folder, since there is no journal. macOS cuts these logs only when told, so the install adds a `newsyslog` rule.
 
+`deploy/macos/install-services.sh`, run as root after the accounts exist, installs the new plists and log rule without starting them. Repeat `--role <name>` for each role and add `--fiber <name>` for each such role using Fiber. It creates the keys' folder and service log directories, refuses missing accounts and preserves a differing installed file unless `--replace` is given; it shows the difference either way. It neither reads nor installs keys. The existing lane worker, runner, hub and update plists remain unchanged.
+
 The memory and CPU limits that systemd's `yard-lanes.slice` puts on all lanes together have no launchd form. What is left is yard's own: the job cap, the build slots, and no new job while free memory is under `min_avail_mem_pct`. So one runaway build can slow the whole Mac, which it cannot do to a Linux host.
 
 Start order. launchd starts everything at once, so no service may need another to be up:
@@ -596,7 +598,7 @@ Paths are under `yard/`. "Needs" names what must be merged first; numbers are ro
 | # | Ticket | Files | Needs |
 |---|---|---|---|
 | 1 | **Built.** Make a Mac home's accounts, groups and folders | `deploy/macos/install-users.sh` | t-1728 for the runner's socket and group |
-| 2 | **Partly built.** Worker, runner, Fiber hub and update plists exist; `yardd`, role runners and the review pair, keys and log rules for a Mac home remain | `deploy/launchd/`, `deploy/macos/` | 1; t-1728, t-1729 |
+| 2 | **Built.** Mac home `yardd`, role and review plists, keys folder and log rule; existing lane and update plists stay in place | `deploy/launchd/`, `deploy/macos/` | 1; t-1728, t-1729 |
 | 3 | **Not built.** A macOS `yardd` that runs as `yard` refuses a config with a role that has no account of its own, a missing `worker_token`, a `key_path`, or a tool with no file login | `src/config/load.rs`, `src/config/role.rs`, `src/service/daemon.rs`, `docs/contracts.md` | t-1729, t-1731 |
 | 4 | **Partly built.** The update helper works on a Mac lane host, but refuses a store on macOS | `deploy/yard-update.py`, `deploy/install-update-helper.sh`, their tests, `deploy/UPDATE.md` | 2; t-1730 |
 | 5 | **Partly built.** `yard doctor` has Mac sleep notes; Mac-home permission checks and `check-home.sh` remain | `src/cli/check_perms.rs`, `src/cli/doctor.rs`, `deploy/macos/check-home.sh` (new) | 2, 3; t-1730, t-1731, t-1732, whose script it follows |
