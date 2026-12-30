@@ -115,7 +115,7 @@ A cost of copying: a fix made in `delegate` after a harness was copied does not 
 
 A harness process yard starts, and the model job's supervisor that starts it,
 begins with an empty environment and is given a
-named list (access-audit finding F12). `harness/src/env.rs` holds the lists, one per
+named list. `harness/src/env.rs` holds the lists, one per
 harness, and is the only place that does:
 
 | What | Names |
@@ -356,6 +356,26 @@ The supervisor removes secrets from each event before it appends it to `events.j
 A removal leaves `[removed:<kind>]`, and the run's row counts them. Patterns do not find a secret of a shape nobody listed. So the log is held as sensitive: it lives in the store's directory (0700, identities.md section 3), its readers are set below, and it is never written to a pull request, an issue or a brief by `yardd`.
 
 The harness's own log files stay where the harness writes them. Yard does not copy them.
+
+### Saved job output and repair briefs
+
+For newly saved check stdout and stderr, model stderr and final records and
+text, the job-output remover applies known secret values of at least eight
+bytes and built-in secret shapes before persistence. Removed text reads
+`[secret removed]`. It scrubs output again before it enters a repair brief.
+The inventory includes secret-named supervisor and order environment values,
+the job token and available configured credentials; it goes to the supervisor
+on stdin, not in arguments, recorded orders or scratch files. It is a snapshot,
+not a promise to know every secret elsewhere in yardd.
+
+Check streams are buffered until EOF and scrubbed before writing; a stream over
+16 MiB or one still open after bounded cleanup is replaced by an omission
+notice. JSON string values and keys are scrubbed before serialization. Old
+logs are not rewritten. Arbitrary attachments, provider-native session files,
+source files and files a child writes itself are outside this boundary. Unknown
+passwords, transformed secrets and values learned later without a recognized
+shape can still escape it. Treat output as sensitive, and do not mistake secret
+removal for prompt-injection protection or permission enforcement.
 
 ### How it reaches the store
 
