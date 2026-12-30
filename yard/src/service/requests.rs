@@ -1,14 +1,23 @@
-//! In-memory processor time and counts for completed console connections.
+//! In-memory processor time and counts for completed requests.
+//!
+//! Holds: The console totals `yard status --history` prints, and the tallies
+//! of every request, console and Unix socket, not yet written to the store.
+//!
+//! Edit it for: What is measured of a request.
 
 use std::collections::BTreeMap;
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
+
+use crate::store::RequestTally;
 
 pub(super) struct Requests {
     since: i64,
     totals: Mutex<BTreeMap<String, Total>>,
+    /// What the dispatcher has not written to the store yet.
+    unsaved: Mutex<BTreeMap<String, RequestTally>>,
 }
 
 #[derive(Clone, Default)]
@@ -24,6 +33,7 @@ impl Default for Requests {
         Self {
             since: crate::ports::clock::SystemClock.now().0,
             totals: Mutex::default(),
+            unsaved: Mutex::default(),
         }
     }
 }
@@ -35,15 +45,34 @@ impl Requests {
             start: crate::cpu_time::thread(),
             clock: crate::cpu_time::thread,
             kind: "other".into(),
+            began: Instant::now(),
+            in_history: true,
+        }
+    }
+
+    /// A guard for a Unix socket command: kept in the daily figures, not in
+    /// the console totals of `yard status --history`.
+    pub(super) fn socket_guard(&self) -> Guard<'_> {
+        let mut guard = self.guard();
+        guard.in_history = false;
+        guard
+    }
+
+    /// The tallies since the last take.
+    pub(super) fn take_unsaved(&self) -> BTreeMap<String, RequestTally> {
+        std::mem::take(&mut *lock(&self.unsaved))
+    }
+
+    /// Give back tallies that could not be written.
+    pub(super) fn keep_unsaved(&self, tallies: BTreeMap<String, RequestTally>) {
+        let mut unsaved = lock(&self.unsaved);
+        for (kind, tally) in tallies {
+            unsaved.entry(kind).or_default().merge(&tally);
         }
     }
 
     pub(super) fn snapshot(&self) -> (Value, String) {
-        let totals = self
-            .totals
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
+        let totals = lock(&self.totals).clone();
         let mut kinds: Vec<_> = totals.iter().collect();
         kinds.sort_by(|a, b| b.1.cpu.cmp(&a.1.cpu).then_with(|| a.0.cmp(b.0)));
         let ms = |d: Option<Duration>| d.map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
@@ -69,6 +98,8 @@ pub(super) struct Guard<'a> {
     start: Option<Duration>,
     clock: fn() -> Option<Duration>,
     kind: String,
+    began: Instant,
+    in_history: bool,
 }
 
 impl Guard<'_> {
@@ -83,12 +114,16 @@ impl Drop for Guard<'_> {
             .start
             .zip((self.clock)())
             .and_then(|(start, end)| end.checked_sub(start));
-        let mut totals = self
-            .totals
-            .totals
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let total = totals.entry(std::mem::take(&mut self.kind)).or_default();
+        let kind = std::mem::take(&mut self.kind);
+        lock(&self.totals.unsaved)
+            .entry(kind.clone())
+            .or_default()
+            .add(self.began.elapsed(), elapsed);
+        if !self.in_history {
+            return;
+        }
+        let mut totals = lock(&self.totals.totals);
+        let total = totals.entry(kind).or_default();
         total.count += 1;
         if total.count == 1 {
             total.cpu = elapsed;
@@ -98,6 +133,12 @@ impl Drop for Guard<'_> {
             total.max = total.max.zip(elapsed).map(|(a, b)| a.max(b));
         }
     }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 #[cfg(test)]
@@ -221,5 +262,17 @@ mod tests {
         let snapshot = requests.snapshot().0;
         assert_eq!(snapshot["kinds"][0]["count"], 1);
         assert_eq!(snapshot["kinds"][0]["kind"], "GET /api/tickets/{id}");
+    }
+
+    #[test]
+    fn a_socket_command_is_tallied_but_not_in_history() {
+        let requests = Requests::default();
+        requests.socket_guard().kind("command status".into());
+        assert_eq!(requests.snapshot().0["kinds"], json!([]));
+        assert_eq!(
+            requests.take_unsaved().into_keys().collect::<Vec<_>>(),
+            ["command status"]
+        );
+        assert!(requests.take_unsaved().is_empty());
     }
 }
