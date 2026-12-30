@@ -616,7 +616,7 @@ These tools change almost daily and yard pins none of them (`worker.md`, section
 
 Before each release, all six tools also get this check and a lane's job (release.md section 3; not built).
 
-The **activation check** is one short run per tool on a cheap model. It is built as a command run by hand (`eval.md`, section 12); running it on a new version and holding roles on its result are not:
+The **activation check** is one short run per tool on a cheap model. It is a command (`eval.md`, section 12) that `yardd` runs on a new version, holding roles on its result (built, t-1821):
 
 - a codeword in the fixed part comes back;
 - a second turn, by resume, remembers the first;
@@ -632,7 +632,11 @@ A failure alerts the operator and names the tool, the old and new versions, and 
 - **An optional step failed**: its fallback applies.
 - **The provider was down or out of quota**: that is `unavailable`, not a failure, and the check runs again later. A version that already has a result keeps it. A new version has none, so its roles stay held until the check has run.
 
-A held role shows its reason like any other hold. The recorded streams in `harness/tests/contract.rs` catch a change of ours that breaks a parser. They can't catch a new version of the tool.
+A held role shows its reason like any other hold.
+
+**Built (t-1821):** the hold is on when `[jobs] activation_check` names the check; unset, nothing is held, so a `yardd` that gains this holds no role until the operator sets it. Once set, the version in use is checked like a new one, and its roles wait that one run. `yard activation list` and `show` give a held run's reason, and a failed step raises one alert to the owner per tool and version. A version that did not pass is checked again after 30 minutes when the check could not say, and after 6 hours when it failed. A check running over an hour is killed and counts as unavailable.
+
+The recorded streams in `harness/tests/contract.rs` catch a change of ours that breaks a parser. They can't catch a new version of the tool.
 
 ### The tickets
 
@@ -645,7 +649,7 @@ Shared work first:
 | Ticket | What it does | Files | Blocked by |
 |---|---|---|---|
 | Roles on any tool | Each driver declares its reviewer, compaction kind, resume, clean start and environment. Config load and `yard doctor` check them. The launch hands each driver the system text, rules, hooks and environment, and refuses to drop one silently, as `builtin.rs` does today with the rules and hooks for any tool but Claude Code. The unseen-compaction rule and cache defaults are built (t-1819). | `harness/src/lib.rs`, `src/ports/job_runner/builtin.rs`, `src/ports/job_runner/live/launch.rs`, `src/config/{load,auto_mode,hosts}.rs`, `src/activations.rs`, `src/cli/doctor.rs`, `docs/contracts.md`, `yard.example.toml` | t-1729, t-1731 |
-| Activation check | The check above, the last version that passed, the alert and the hold. | `eval/canary.py`, `eval/canary/config.json`, `harness/examples/canary_run.rs`, `src/activations.rs`, `docs/design/eval.md` | Roles on any tool |
+| Activation check | Built (t-1821): the check above, the last version that passed, the alert and the hold. | `eval/canary.py`, `eval/canary/config.json`, `harness/examples/canary_run.rs`, `src/activations.rs`, `docs/design/eval.md` | Roles on any tool |
 
 Then one per tool. Each fills its UNVERIFIED cells here from real runs, adds its recorded streams and tests under `harness/tests/`, and joins the canary:
 
@@ -662,7 +666,7 @@ The driver half of the Codex, Pi and Antigravity tickets, enough for lane jobs, 
 
 ## A daily canary
 
-The harness crate's drivers are checked once a day with one real session each by the canary of `docs/design/eval.md`, section 12. What a role needs beyond that is checked by the activation check ("When a tool updates"), run by hand today.
+The harness crate's drivers are checked once a day with one real session each by the canary of `docs/design/eval.md`, section 12. What a role needs beyond that is checked by the activation check ("When a tool updates"), run by `yardd` on a new version when `[jobs] activation_check` is set, and by hand.
 
 ## Cost
 

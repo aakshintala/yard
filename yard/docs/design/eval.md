@@ -312,7 +312,7 @@ The steps are those of harness.md, "When a tool updates":
 
 It prints JSON to stdout: `driver`, `version`, `model`, `tokens`, `cost_usd`, `result`, and each step's `name`, `required`, `result` and `detail`. Stderr gets a line per step. A step is `passed`, `failed`, `unavailable` (the provider was down or out of quota; not a failure) or `not_run` (the session never got to what it checks). The overall result comes from the required steps: `failed`, else `unavailable`, else `not_run`, else `passed`. Steps 6 and 7 are required only for a tool with a reviewer and hooks. Today only Claude Code can run a role; for any other driver the check reads its version and reports `cannot_run`. Exit status: 0 passed, 1 failed, 2 no report, 4 anything else.
 
-`--runner PROGRAM` replaces the built-in runner, which is how `eval/test_canary.py` plays each result with no model called. Nothing runs the check by itself yet: running it on a new version and holding roles on a failure are harness.md's, not built.
+`--runner PROGRAM` replaces the built-in runner, which is how `eval/test_canary.py` plays each result with no model called. `yardd` runs it by itself on a new version and holds roles on its result when `[jobs] activation_check` names it (harness.md, "When a tool updates"; built, t-1821): the value is this command up to `role`, with the checkout's full path, and `yardd` adds the driver. The check's own `yardd` has no `activation_check`, so it never holds or checks itself.
 
 ### Scheduling (proposed, not installed)
 

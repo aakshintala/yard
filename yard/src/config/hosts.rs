@@ -296,6 +296,11 @@ pub struct Jobs {
     /// The same while a tool the model called runs. At least 1.
     #[serde(default = "default_tool_idle_secs")]
     pub(crate) tool_idle_secs: u64,
+    /// The activation check's command; `yardd` adds the tool's name. Set,
+    /// no role starts on a version of its tool that has not passed it
+    /// (harness.md, "When a tool updates"). Unset, nothing is held.
+    #[serde(default)]
+    pub(crate) activation_check: Option<Vec<String>>,
 }
 
 fn default_output_max_files() -> u64 {
