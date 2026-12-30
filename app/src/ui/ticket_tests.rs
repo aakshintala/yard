@@ -958,7 +958,12 @@ fn a_ticket_written_in_markdown_is_drawn_on_the_mac_and_phone_light_and_dark() {
             rt.set_system_dark(dark);
             rt.frame(1.0 / 60.0);
             let shade = if dark { "dark" } else { "light" };
-            compare(&mut rt, &format!("ticket-markdown-{tag}-{shade}"));
+            let mut drawing = format!("ticket-markdown-{tag}-{shade}");
+            // The partially clipped link samples different ink on macOS.
+            if cfg!(target_os = "macos") && drawing == "ticket-markdown-phone-light" {
+                drawing.push_str("-macos");
+            }
+            compare(&mut rt, &drawing);
         }
     }
 }
