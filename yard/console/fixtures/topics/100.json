@@ -129,6 +129,12 @@
     "flywheel"
   ],
   "replies": 1,
+  "reply_goes_to": {
+    "lead": [
+      "flywheel"
+    ],
+    "waiting": []
+  },
   "resolution": null,
   "root_edited": false,
   "root_files": [],

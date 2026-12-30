@@ -157,6 +157,92 @@ fn a_fresh_store_records_every_migration_once() {
 }
 
 #[test]
+fn removing_keeper_preserves_channels_threads_shelves_tickets_and_events() {
+    let (store, _) = testing::store();
+    let work = store
+        .open_work(&NewWork {
+            slug: "kiln".into(),
+            name: "Kiln".into(),
+            scope: "Firing".into(),
+            keeper: None,
+            by: "owner".into(),
+        })
+        .unwrap();
+    let ticket = testing::ticket(&store, "Keep this ticket", &[]).id;
+    store.set_ticket_work(ticket, "kiln").unwrap();
+    let post = store
+        .new_post_placed(
+            &NewPost {
+                sender: "owner".into(),
+                addressee: Some("all".into()),
+                kind: PostKind::Post,
+                ticket: Some(ticket),
+                reply_to: None,
+                body: "Keep this thread".into(),
+            },
+            &[],
+            Some("kiln"),
+            Some("key"),
+        )
+        .unwrap();
+    store.conn.execute_batch(
+        "ALTER TABLE works ADD COLUMN keeper TEXT;
+         UPDATE works SET keeper = 'flywheel' WHERE slug = 'kiln';
+         INSERT INTO shelf_items(work, kind, ref, title, by, at) VALUES ('kiln', 'link', 'https://example.com', 'Reference', 'owner', 1);
+         INSERT INTO work_events(work, name, payload, at) SELECT id, 'work.edited', '{\"keeper\":{\"old\":null,\"new\":\"flywheel\"}}', 1 FROM works WHERE slug = 'kiln';
+         DELETE FROM migrations WHERE name = '202612301001_remove_channel_keeper';"
+    ).unwrap();
+    store.migrate().unwrap();
+    assert_eq!(store.work("kiln").unwrap().id, work.id);
+    assert_eq!(store.ticket_work(ticket).unwrap().unwrap().id, work.id);
+    assert_eq!(
+        store
+            .conn
+            .query_row("SELECT work FROM posts WHERE id = ?1", [post.id], |r| r
+                .get::<_, i64>(0))
+            .unwrap(),
+        work.id
+    );
+    assert_eq!(store.key_of(post.id).unwrap().as_deref(), Some("key"));
+    assert_eq!(
+        store
+            .conn
+            .query_row(
+                "SELECT count(*) FROM shelf_items WHERE work = 'kiln' AND title = 'Reference'",
+                [],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        store.work_events().unwrap()[0].payload["keeper"]["new"],
+        "flywheel"
+    );
+    assert_eq!(
+        store
+            .conn
+            .query_row(
+                "SELECT count(*) FROM pragma_table_info('works') WHERE name = 'keeper'",
+                [],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        store
+            .conn
+            .query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |r| r
+                .get::<_, i64>(
+                0
+            ))
+            .unwrap(),
+        0
+    );
+}
+
+#[test]
 fn the_list_is_every_file_in_the_directory_in_name_order() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/store/migrations");
     let mut files: Vec<String> = std::fs::read_dir(dir)

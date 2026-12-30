@@ -116,10 +116,10 @@ fn a_ticket_in_backoff_is_unplaced_when_no_host_lists_its_repo() {
     );
 }
 
-/// A lane's token is refused a placement; any other configured role places
-/// a thread out of a stream, and the event names it.
+/// A lane and a non-triage role are refused placement; triage can move the
+/// thread and the event names it.
 #[test]
-fn a_lane_token_is_refused_placing_a_thread_and_a_non_keeper_role_places_it() {
+fn a_lane_and_non_triage_role_are_refused_placing_a_thread() {
     let world = enforcing("on-place", "on");
     let a = world.ticket("a", TicketKind::Task);
     let ok = |role: &str, args: &[&str]| {
@@ -139,8 +139,8 @@ fn a_lane_token_is_refused_placing_a_thread_and_a_non_keeper_role_places_it() {
     ok(
         "surveyor",
         &[
-            "work", "open", "--name", "Flakes", "--slug", "flakes", "--scope", "S", "--keeper",
-            "flywheel", "--by", "surveyor",
+            "work", "open", "--name", "Flakes", "--slug", "flakes", "--scope", "S", "--by",
+            "surveyor",
         ],
     );
     let root = ok(
@@ -176,10 +176,28 @@ fn a_lane_token_is_refused_placing_a_thread_and_a_non_keeper_role_places_it() {
     let token = role_token(&world, "switchyard");
     let args = place("switchyard");
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let error = refusal(ask_as(&world, &args, role_uid(), Some(&token)));
+    assert!(
+        error.contains("only the triage role (surveyor) or the owner"),
+        "{error}"
+    );
+    assert_eq!(
+        world
+            .store
+            .work_of(root.parse().unwrap())
+            .unwrap()
+            .unwrap()
+            .slug,
+        "flakes"
+    );
+
+    let token = role_token(&world, "surveyor");
+    let args = place("surveyor");
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let Response::Ok(placed) = ask_as(&world, &args, role_uid(), Some(&token)) else {
-        panic!("a role places")
+        panic!("triage places")
     };
-    assert_eq!(placed.text, "Moved from Flakes to Console by switchyard");
+    assert_eq!(placed.text, "Moved from Flakes to Console by surveyor");
 }
 
 /// roles.md sections 4 and 9: a role marks a miss on its own post with its

@@ -21,7 +21,7 @@ fn post_trigger_does_not_start_beside_an_attached_session() {
     let h = harness("attach_stale_secs = 60\nwake_on = [\"post:post\"]");
     let root = h.post(ROLE, "owner", PostKind::Post, None);
     h.store.attach_topic(root, ROLE).unwrap();
-    h.post("owner", "", PostKind::Post, Some(root));
+    h.post("owner", ROLE, PostKind::Post, Some(root));
     let started = h.tick();
     assert!(started.is_empty(), "started {started:?}: {:?}", h.rows());
 }
@@ -30,7 +30,7 @@ fn post_trigger_does_not_start_beside_an_attached_session() {
 fn attaching_withdraws_queued_post_triggers_for_the_thread() {
     let h = harness("attach_stale_secs = 60\nwake_on = [\"post:post\"]");
     let root = h.post("owner", "all", PostKind::Post, None);
-    let reply = h.post("owner", "", PostKind::Post, Some(root));
+    let reply = h.post("owner", ROLE, PostKind::Post, Some(root));
     assert!(
         h.rows()
             .iter()
@@ -52,7 +52,7 @@ fn a_typed_answer_note_does_not_trigger_on_an_attached_topic() {
     let root = h.post(ROLE, "owner", PostKind::Question, None);
     h.store.attach_topic(root, ROLE).unwrap();
     h.store.before_answer("surveyor", || {
-        h.post("owner", "", PostKind::Post, Some(root))
+        h.post("owner", ROLE, PostKind::Post, Some(root))
     });
     assert!(h.rows().is_empty());
     assert!(h.tick().is_empty());
@@ -79,7 +79,7 @@ fn a_reply_in_an_attached_topic_starts_nothing_until_the_heartbeat_is_stale() {
     let refused = h.store.attach_topic(root, "switchyard").unwrap_err();
     assert!(refused.to_string().contains(ROLE));
     h.clock.advance(Duration::from_secs(61));
-    h.post("owner", "", PostKind::Post, Some(root));
+    h.post("owner", ROLE, PostKind::Post, Some(root));
     let [row] = h.rows().try_into().unwrap();
     assert_eq!(row.subject, format!("topic:{root}"));
 }
@@ -94,10 +94,10 @@ fn an_owners_reply_in_a_park_topic_with_a_session_attached_starts_nothing() {
     h.tick();
     let topic = h.store.old_park_root(t1).unwrap();
     h.store.attach_topic(topic, ROLE).unwrap();
-    h.post("owner", "", PostKind::Post, Some(topic));
+    h.post("owner", ROLE, PostKind::Post, Some(topic));
     assert_eq!(h.rows().len(), 1, "{:?}", h.rows());
     h.clock.advance(Duration::from_secs(61));
-    h.post("owner", "", PostKind::Post, Some(topic));
+    h.post("owner", ROLE, PostKind::Post, Some(topic));
     assert_eq!(h.rows().len(), 2);
 }
 
@@ -126,7 +126,7 @@ fn a_reply_to_an_owners_ticketless_note_while_it_runs_starts_no_second_on_the_to
     let note = h.post("owner", ROLE, PostKind::Post, None);
     let [id] = h.tick().try_into().unwrap();
     assert_eq!(h.row(id).subject, format!("post:{note}"));
-    h.post("owner", "", PostKind::Post, Some(note));
+    h.post("owner", ROLE, PostKind::Post, Some(note));
     let [row] = h.rows().try_into().unwrap();
     // The reply is an event on the running subject, sent to it.
     assert!(waits_to_be_sent(&h.store, &row), "{row:?}");

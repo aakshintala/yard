@@ -394,7 +394,8 @@ mod tests {
     fn an_alert_straight_to_the_owner_still_copies_to_the_roles_after_the_first() {
         let (store, _clock) = store();
         let mut routing = store.routing.clone();
-        routing.alerts.github_repo = crate::config::RoleList::of(&["switchyard", "flywheel"]);
+        routing.alerts.github_repo =
+            crate::values::authority::RoleList::of(&["switchyard", "flywheel"]);
         let store = store.with_routing(routing);
         raise(&store, "github:a").unwrap();
         assert_eq!(store.alert_copies("github:a").unwrap().len(), 1);

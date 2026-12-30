@@ -99,7 +99,7 @@ In a repo with `ci_verdict` set, yardd posts `yard/ci` on every open PR against 
 
 ### Prerequisites
 
-The verdict is not turned on until both workflows run their tests with nextest, upload a JUnit report and the binary list from every test job whether it passed or failed.
+The verdict is not turned on until both workflows run their tests with nextest, upload a JUnit report and the binary list from every test job whether it passed or failed. Yard's CI nextest profiles terminate a test after five 60-second slow periods and record it as a JUnit failure; the other tests continue (repos.md).
 
 What each test job uploads, and how yardd finds it (D-858-1):
 

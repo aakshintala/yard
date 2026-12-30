@@ -372,7 +372,7 @@ fn a_role_whose_activations_failed_twice_and_were_not_restarted_is_not_there() {
     let card = raise(&h, AlertKind::Host, "host other", None);
     assert_eq!(card.addressee, "owner");
     // Once the activation starts again on the subject, it can start.
-    h.post("owner", "", PostKind::Post, Some(root));
+    h.post("owner", ROLE, PostKind::Post, Some(root));
     h.jobs.hold(true);
     assert_eq!(h.tick().len(), 1);
     let alert = raise(&h, AlertKind::Host, "host third", None);
@@ -392,7 +392,7 @@ fn a_start_that_launched_nothing_leaves_the_failed_alert_and_the_block_in_place(
         .resolve_topic(failed.id, "switchyard", Some("Fixed the charter"))
         .unwrap();
     // The activation starts again, but its job never launches.
-    h.post("owner", "", PostKind::Post, Some(root));
+    h.post("owner", ROLE, PostKind::Post, Some(root));
     h.jobs.fail_next_start(false);
     assert!(h.tick().is_empty());
     let card = raise(&h, AlertKind::Host, "host box", None);
@@ -465,7 +465,7 @@ fn a_good_run_on_the_topic_ends_the_failed_alert_written_for_its_root_post() {
     // The owner's reply starts the role on the same subject, written
     // as the topic: a topic and its root post are one.
     h.post(ROLE, "", PostKind::Post, Some(root));
-    h.post("owner", "", PostKind::Post, Some(root));
+    h.post("owner", ROLE, PostKind::Post, Some(root));
     h.jobs.hold(true);
     let [third] = h.tick().try_into().unwrap();
     assert_eq!(h.row(third).subject, format!("topic:{root}"));

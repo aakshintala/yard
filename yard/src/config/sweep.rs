@@ -15,40 +15,10 @@ pub(crate) const SWEEP_KEYS: [&str; 3] = [
     "sweep_patient_minutes",
 ];
 
-/// The default `[roles] sweep_patient_minutes`.
-const DEFAULT_SWEEP_PATIENT_MINUTES: u64 = 60;
-
-/// The default `[roles] sweep_max_members`.
-pub(crate) const DEFAULT_SWEEP_MAX_MEMBERS: usize = 10;
+pub use crate::values::routing::Sweep;
 
 /// The longest `[roles] sweep_minutes`: a day.
 const MAX_SWEEP_MINUTES: i64 = 24 * 60;
-
-/// `[roles] sweep_minutes`, `sweep_max_members` and `sweep_patient_minutes`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Sweep {
-    /// Minutes between boundaries, counted on the clock. 0, the value of a
-    /// config without the key, is no shared sweep: alerts and timed
-    /// reminders keep a ten-minute sweep each, and an event reminder or a
-    /// stopped ticket starts its run at once.
-    pub(crate) minutes: u64,
-    /// The most members one run takes; the rest go to more runs at the same
-    /// boundary.
-    pub(crate) max_members: usize,
-    /// How long patient members wait before they start a run by themselves.
-    /// 0 makes none patient.
-    pub(crate) patient_minutes: u64,
-}
-
-impl Default for Sweep {
-    fn default() -> Sweep {
-        Sweep {
-            minutes: 0,
-            max_members: DEFAULT_SWEEP_MAX_MEMBERS,
-            patient_minutes: DEFAULT_SWEEP_PATIENT_MINUTES,
-        }
-    }
-}
 
 /// Take the three keys out of the file's `[roles]` table, so the rest
 /// deserializes as the roles' tables; with whether it had any.
