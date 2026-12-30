@@ -67,7 +67,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::ports::clock::fake::FakeClock;
+    use crate::values::clock::fake::FakeClock;
 
     /// Every kept row of `repo`, oldest write first.
     fn rows(store: &Store, repo: &str) -> Vec<(i64, Value)> {
@@ -85,7 +85,7 @@ mod tests {
     /// The clock stands still, so all the writes carry one time.
     #[test]
     fn two_writes_at_once_both_stay_and_the_last_stored_is_the_newest() {
-        let dir = crate::testing::TempDir::new("store-reports", "at-once");
+        let dir = crate::store::testing::TempDir::new("store-reports", "at-once");
         let path = dir.join("yard.db");
         let clock = Arc::new(FakeClock::new(Timestamp(1_000)));
         let store = Store::open(&path, clock.clone()).unwrap();

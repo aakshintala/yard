@@ -1232,9 +1232,9 @@ mod tests {
 
     #[test]
     fn merge_waiters_are_shared_between_store_connections() {
-        let dir = crate::testing::temp_path("yard-merge-waiters");
+        let dir = crate::store::testing::temp_path("yard-merge-waiters");
         std::fs::create_dir_all(&dir).unwrap();
-        let clock = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+        let clock = Arc::new(crate::values::clock::fake::FakeClock::new(Timestamp(1_000)));
         let first = Store::open(&dir.join("yard.db"), clock.clone()).unwrap();
         let second = Store::open(&dir.join("yard.db"), clock).unwrap();
         let holder = ticket(&first, "holder", &[]).id;
@@ -1272,11 +1272,11 @@ mod tests {
     /// the lock as before.
     #[test]
     fn a_merge_lock_keeper_renews_the_lease_while_the_holder_is_busy() {
-        let dir = crate::testing::temp_path("yard-keeper");
+        let dir = crate::store::testing::temp_path("yard-keeper");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let clock =
-            std::sync::Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+            std::sync::Arc::new(crate::values::clock::fake::FakeClock::new(Timestamp(1_000)));
         let store = Store::open(&dir.join("yard.db"), clock.clone()).unwrap();
         let first = ticket(&store, "first", &[]).id;
         let second = ticket(&store, "second", &[]).id;
@@ -1331,11 +1331,11 @@ mod tests {
     /// is told to stop before the lock can run out.
     #[test]
     fn a_merge_lock_keeper_that_cannot_renew_reports_the_lock_lost_at_once() {
-        let dir = crate::testing::temp_path("yard-keeper-lost");
+        let dir = crate::store::testing::temp_path("yard-keeper-lost");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let clock =
-            std::sync::Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+            std::sync::Arc::new(crate::values::clock::fake::FakeClock::new(Timestamp(1_000)));
         let store = Store::open(&dir.join("yard.db"), clock.clone()).unwrap();
         let first = ticket(&store, "first", &[]).id;
         let repo = "example/widgets";

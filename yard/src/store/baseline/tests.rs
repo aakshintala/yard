@@ -4,12 +4,12 @@ use std::sync::Arc;
 use rusqlite::Connection;
 
 use super::*;
-use crate::ports::clock::SystemClock;
 use crate::store::testing::store_from_before;
 use crate::store::testing::{dump, dump_conn, store};
 use crate::store::tests::{backups, known, names, recorded, unpacked_copy};
 use crate::store::{MIGRATIONS, Store};
-use crate::types::Timestamp;
+use crate::values::clock::SystemClock;
+use crate::values::ids::Timestamp;
 
 /// The schema the replaced migrations built on a fresh store: what is left
 /// of them once their files are gone.
@@ -43,7 +43,7 @@ fn schema(conn: &Connection) -> String {
 /// that lands on main while a squash is open stays after the baseline, so it
 /// is in this chain and in a fresh store's alike.
 fn chain_schema() -> String {
-    let dir = crate::testing::temp_path("chain");
+    let dir = crate::store::testing::temp_path("chain");
     let conn = Connection::open(store_from_before(&dir)).unwrap();
     assert_eq!(schema(&conn), PRE_SQUASH_SCHEMA);
     for (name, sql) in MIGRATIONS.iter().filter(|(name, _)| *name != BASELINE) {
@@ -269,7 +269,7 @@ fn a_table_a_later_migration_adds_changes_neither_row_comparison() {
         without_dropped(PRE_SQUASH_ROWS, &fresh.conn)
     );
     // A folded store: every row the replaced migrations left is kept.
-    let dir = crate::testing::temp_path("fold-throwaway");
+    let dir = crate::store::testing::temp_path("fold-throwaway");
     let path = store_from_before(&dir);
     let before = baseline_rows(&Connection::open(&path).unwrap());
     let opened = Store::open_backed_up(&path, Arc::new(SystemClock), &dir.join("backups")).unwrap();
@@ -302,7 +302,7 @@ fn a_column_a_later_migration_drops_changes_neither_row_comparison() {
         without_dropped(PRE_SQUASH_ROWS, &fresh.conn)
     );
     // A folded store: every other value the replaced migrations left is kept.
-    let dir = crate::testing::temp_path("fold-drop-column");
+    let dir = crate::store::testing::temp_path("fold-drop-column");
     let path = store_from_before(&dir);
     let before = baseline_rows(&Connection::open(&path).unwrap());
     let opened = Store::open_backed_up(&path, Arc::new(SystemClock), &dir.join("backups")).unwrap();
@@ -330,7 +330,7 @@ fn the_list_holds_two_squashes_of_names_no_file_has_and_the_baseline_sorts_first
 
 #[test]
 fn a_store_at_the_last_replaced_migration_folds_to_the_baseline_and_keeps_every_row() {
-    let dir = crate::testing::temp_path("fold");
+    let dir = crate::store::testing::temp_path("fold");
     let path = store_from_before(&dir);
     let before = {
         let conn = Connection::open(&path).unwrap();
@@ -379,7 +379,7 @@ fn a_store_at_the_last_replaced_migration_folds_to_the_baseline_and_keeps_every_
 
 #[test]
 fn running_build_store_opens_after_squash() {
-    let dir = crate::testing::temp_path("running-build-fold");
+    let dir = crate::store::testing::temp_path("running-build-fold");
     let path = store_from_before(&dir);
     let before = baseline_rows(&Connection::open(&path).unwrap());
     let opened = Store::open_backed_up(&path, Arc::new(SystemClock), &dir.join("backups")).unwrap();
@@ -396,7 +396,7 @@ fn running_build_store_opens_after_squash() {
 
 #[test]
 fn already_applied_stop_sweeps_is_not_reapplied() {
-    let dir = crate::testing::temp_path("running-build-stop-applied");
+    let dir = crate::store::testing::temp_path("running-build-stop-applied");
     let path = store_from_before(&dir);
     let conn = Connection::open(&path).unwrap();
     let sql = MIGRATIONS
@@ -448,7 +448,7 @@ fn already_applied_stop_sweeps_is_not_reapplied() {
 
 #[test]
 fn a_store_that_records_only_some_replaced_names_is_refused_unchanged() {
-    let dir = crate::testing::temp_path("fold-partial");
+    let dir = crate::store::testing::temp_path("fold-partial");
     let path = store_from_before(&dir);
     Connection::open(&path)
         .unwrap()
@@ -470,7 +470,7 @@ fn a_store_that_records_only_some_replaced_names_is_refused_unchanged() {
 
 #[test]
 fn a_store_that_does_not_record_migrations_by_name_is_refused() {
-    let dir = crate::testing::temp_path("fold-unnamed");
+    let dir = crate::store::testing::temp_path("fold-unnamed");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("yard.db");
@@ -581,7 +581,7 @@ fn the_list_reads_squashes_and_skips_comments() {
 
 #[test]
 fn a_second_squash_backs_the_store_up_before_folding() {
-    let dir = crate::testing::temp_path("fold-second-backup");
+    let dir = crate::store::testing::temp_path("fold-second-backup");
     let _ = std::fs::remove_dir_all(&dir);
     let squashes = [vec!["0001_a"], vec!["202701010000_b"]];
     // Folded by the first squash, then given one the second replaced.
@@ -591,7 +591,7 @@ fn a_second_squash_backs_the_store_up_before_folding() {
     crate::store::back_up_before_folding(&conn, &list, &squashes, &dir, Timestamp(1_000)).unwrap();
     assert_eq!(backups(&dir).len(), 1);
     // The store the baseline of the newest squash holds needs none.
-    let dir = crate::testing::temp_path("fold-second-none");
+    let dir = crate::store::testing::temp_path("fold-second-none");
     let _ = std::fs::remove_dir_all(&dir);
     let conn = records(&[(BASELINE, 5)]);
     set_generation(&conn, 2).unwrap();
@@ -601,7 +601,7 @@ fn a_second_squash_backs_the_store_up_before_folding() {
 
 #[test]
 fn a_pre_squash_store_that_records_a_newer_migration_is_left_unfolded() {
-    let dir = crate::testing::temp_path("fold-newer");
+    let dir = crate::store::testing::temp_path("fold-newer");
     let path = store_from_before(&dir);
     Connection::open(&path)
         .unwrap()

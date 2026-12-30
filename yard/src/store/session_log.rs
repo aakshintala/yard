@@ -693,7 +693,7 @@ mod tests {
     /// batch sent after takes them too.
     #[test]
     fn a_run_stored_before_its_job_result_takes_the_session_and_harness() {
-        use crate::ports::job_runner::{JobKind, JobState, Usage};
+        use crate::values::runner::{JobKind, JobState, Usage};
         let (store, _) = store();
         let t = ticket(&store, "t", &[]);
         let run = store.start_run(t.id, "host").unwrap();

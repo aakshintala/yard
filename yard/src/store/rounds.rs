@@ -379,11 +379,11 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::ports::job_runner::JobKind;
     use crate::store::testing::{store, ticket};
     use crate::store::{DecisionKind, Held, ReviewKind, WaitStat};
-    use crate::types::CommitSha;
-    use crate::types::TicketId;
+    use crate::values::ids::CommitSha;
+    use crate::values::ids::TicketId;
+    use crate::values::runner::JobKind;
     use std::time::Duration;
 
     fn rounds_of(report: &RoundsReport, cause: Cause) -> f64 {
@@ -468,8 +468,8 @@ mod tests {
     /// its pick was a fallback; an unmerged ticket gives none.
     #[test]
     fn each_round_of_a_merged_ticket_carries_the_model_it_was_picked_on() {
-        use crate::ports::job_runner::JobModel;
-        use crate::types::Tier;
+        use crate::values::ids::Tier;
+        use crate::values::runner::JobModel;
 
         let (store, _) = store();
         let id = ticket(&store, "merged", &[]).id;

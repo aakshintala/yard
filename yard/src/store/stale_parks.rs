@@ -560,7 +560,7 @@ mod tests {
     use crate::store::cards::Card;
     use crate::store::testing::{store, ticket};
     use crate::store::{NewPost, OWNER, PostKind, Store};
-    use crate::types::TicketId;
+    use crate::values::ids::TicketId;
 
     const HOUR: Duration = Duration::from_secs(3_600);
     const MINUTE: Duration = Duration::from_secs(60);
@@ -941,14 +941,14 @@ mod tests {
         use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
         use std::time::Instant;
 
-        use crate::ports::clock::fake::FakeClock;
-        use crate::types::Timestamp;
+        use crate::values::clock::fake::FakeClock;
+        use crate::values::ids::Timestamp;
 
         const STEP: i32 = 1;
 
         // Each worker has its own database and two long-lived connections.
         struct Race {
-            _dir: crate::testing::TempDir,
+            _dir: crate::store::testing::TempDir,
             store: Store,
             calls: Arc<AtomicUsize>,
             landed: Arc<AtomicI64>,
@@ -957,7 +957,7 @@ mod tests {
         }
         impl Race {
             fn new() -> Self {
-                let dir = crate::testing::TempDir::new("stale_parks", "race");
+                let dir = crate::store::testing::TempDir::new("stale_parks", "race");
                 let path = dir.join("race.db");
                 let clock = Arc::new(FakeClock::new(Timestamp(1_000)));
                 let store = Store::open(&path, clock.clone())
@@ -1139,10 +1139,10 @@ mod tests {
     fn a_pass_with_nothing_stale_takes_no_write_lock() {
         use std::sync::Arc;
 
-        use crate::ports::clock::fake::FakeClock;
-        use crate::types::Timestamp;
+        use crate::values::clock::fake::FakeClock;
+        use crate::values::ids::Timestamp;
 
-        let dir = crate::testing::TempDir::new("stale_parks", "no_lock");
+        let dir = crate::store::testing::TempDir::new("stale_parks", "no_lock");
         let path = dir.join("yard.db");
         let clock = Arc::new(FakeClock::new(Timestamp(1_000)));
         let store = Store::open(&path, clock.clone())

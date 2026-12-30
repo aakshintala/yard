@@ -368,18 +368,46 @@ same source tree and must be assigned before claiming independence.
 | `gauges::{free_bytes, LANES_DISK_MIN_FREE_GB}` | Done in t-3047: filesystem observation lives in `local_effects`, default in values; gauges re-exports them. Store keeps its disk-floor refusal; tests retain their existing compatibility-path references. |
 | `settings::in_force` | `mod.rs::routed`: assembly resolves effective config from store settings; do not hide config inside a callback to settings. Done in t-3034 (`settings/opening.rs`). |
 | `improve::input_text`, `push::notice_for`, `service::{State, Shared}`, `service::hosts::{forgotten_on, moved_from}`, `service::reload` and its `tests::{live, write}`, `service::console::topics`, `sends::queue_ticket_sends`, `cli::{JobStop, UntilArg, stop_jobs, CliError, Command, ActivationCommand, execute_store}` | Done in t-3055 for remaining service-facing scenarios: `store_integration/` owns the improve, push, pause restoration, host registration, board reads, delivery and stop-jobs tests, preserving assertions and read-count instrumentation. Earlier assembly slices already moved the reload/config scenarios. Store-only invariants remain in store. |
-| `testing::{TempDir, temp_path, command, opt_in}` | store tests and `standing.rs`'s relative import: dev-only support independent of yard, or local helpers; never a dev-dependency on the assembled library. |
+| `testing::{TempDir, temp_path, command, opt_in}` | Done in t-3056: store-owned test support includes the dependency-free hermetic helper source; store tests use `store::testing`. The relative import in `standing.rs` already resolves inside store. Shared source moves to crate-neutral dev support during extraction, never a yard dev-dependency. |
 | `activations`, `improve`, `push::{PushKey, binding}`, `service::console::shelf`, `settings`, `session_age` documentation links | Done: retargeted links to owning docs or lower definitions. SQL comments mentioning push binding are not Rust dependencies. |
 | `memory::Allocator`, rental `Limits`/`Failure`, worker `RelayRoute`, runner `model_id`, `sends::REPICKED` | Done in t-3047: passive records and pure parsing/constants live in values; old paths re-export the same definitions. Store imports their lower owners. |
 
-### Remaining test-only references after t-3047
+### Reference closure after t-3056
 
-Paths here are relative to `yard/src/store/`. These references are deliberately
-retained for piece 5, with their assertions and fixtures intact; files without a
-`tests` suffix use the paths only inside test modules or test-only support.
-The two scans above reproduce exact lines. Also scan `crate::` for the owners
-outside the named inventory pattern. Compatibility references are not production
-dependencies, but must be redirected or moved before crate extraction.
+The t-3056 worktree has zero `crate::(conductor|ports|dispatcher|config)`
+matching lines, including tests, versus 150 at pre-edit ticket head
+`ce5aabe743f39f74560c125f35840fffdc6b90ec`. All-`crate::` counts are 1,463
+versus 1,491. The supplied local main `2ba109b1851b95a7aa2177af309b86890004e154`
+still gives 87 and 247 respectively. These are lexical counts, not a
+compiler-proven graph. Grouped imports and relative imports were inspected:
+`standing.rs`'s `super::super::testing` resolves to store's own support.
+Executable references now name store, values or the already-lowered
+`local_effects`; the other matches are a milestone test's Rust source literal
+and two historical SQL comments about push binding.
+
+All test-only references listed below are now cleared: store-local fixtures
+use the lower definitions directly; 13 orchestration/parser scenarios moved
+to yard's `store_integration`. Rental tests use literal limits with unchanged
+fake defaults. Shared decision/reach fixtures live in `store::testing`, with
+compatibility exports from the old store test-helper path.
+
+Store support includes the dependency-free `src/testing/hermetic.rs` source
+directly; callers use `store::testing`, never yard's `testing`. Yard's own
+`testing` re-exports that same module so it is compiled once in this library.
+At extraction,
+move this source and `build_env_allow.rs` into crate-neutral dev-only support
+shared by yard and store (source inclusion suffices), keeping one implementation
+and no yard dev-dependency. Package `local_effects` below yard with store as
+planned in t-3047 and keep yard's compatibility exports. No application
+operation is hidden behind a test-support callback.
+
+#### Historical test-only references after t-3047
+
+Paths here are relative to `yard/src/store/`. These references were deliberately
+retained for piece 5 and are cleared by t-3055/t-3056, with assertions intact;
+files without a `tests` suffix used the paths only inside test modules or
+test-only support. The scans above reproduce current lines, not this historical
+list. Compatibility references also had to be redirected before extraction.
 
 - `cli`: `park_until/tests.rs`.
 - `conductor`: `decisions.rs`, `finding_causes.rs`, `handoffs.rs`, `lessons.rs`,
@@ -564,6 +592,59 @@ for all 24. Rows give full old and new names (not just suffixes).
 | `store::search::tests::a_taken_back_record_is_read_by_its_recorder` | `store_integration::search::a_taken_back_record_is_read_by_its_recorder` |
 | `store::sends::tests::an_activation_ending_with_a_send_in_flight_keeps_its_answer` | `store_integration::sends::an_activation_ending_with_a_send_in_flight_keeps_its_answer` |
 | `store::session_log_complete::tests::missing_empty_sessions_alert_once_per_role_and_resolve_when_complete` | `store_integration::session_log_complete::missing_empty_sessions_alert_once_per_role_and_resolve_when_complete` |
+
+## Remaining test ownership and inventory (t-3056)
+
+The second slice moves 13 tests to yard-owned `store_integration`, retaining
+all assertions and real dispatcher/conductor/parser calls. Store-local tests
+now import lower values instead of compatibility paths through higher layers.
+The 37 yard integration tests and 1,438 store-local tests pass separately.
+No production behaviour, CI selection or local-check selection changes here.
+Crate extraction, binary discovery changes and measurements belong to t-3057.
+
+[The full identity map](store-test-identities.tsv) records all 1,475 current
+store and store-integration tests, including unchanged identities, with old
+and new test programs. The 24 tests from t-3055 already had their new names
+at this slice's start; the preceding table preserves their earlier names.
+Every test still belongs to yard's `src/lib.rs` library test program. Only
+the following 13 identities change in this slice. During extraction t-3057
+must update the store rows' program and module prefixes and verify the map
+against both compiled inventories, not infer coverage from a module filter.
+
+Static source inspection found no platform-gated or `#[ignore]` tests under
+store or these integration modules: these same identities apply on Linux and
+macOS. `backup_copy` has a platform-dependent executable lookup, not a test
+identity gate. This host verified the compiled Linux list; no macOS execution
+is claimed. Store template's child-process opt-in keeps the same identity and
+runs through its parent test. Its hardcoded exact self-filter
+`store::template::tests::a_second_test_process_reuses_the_migrated_template`
+must follow that test's module prefix at extraction.
+
+The quarantine directories currently contain no entries. Neither the 13 old
+names nor the moved tests are named by CI, nextest or local-check filters.
+The normal library run and local module selection include them under their
+new names. Root reruns select `cli::doctor::` and `ports::job_runner::live::`;
+the two-user reruns select the two exact worker confined/role tests and the
+separate `lane_uid` program. Those identities, platform gates and privilege
+obligations are unchanged and outside the store move. No root or two-user
+filter is redirected or allowed to match zero by this slice. At extraction,
+retain those yard binaries and recheck quarantine and executable discovery.
+
+| Old test name | New test name |
+|---|---|
+| `store::commitments::tests::repeating::a_park_repeated_after_a_move_is_not_the_stoppers_own_stop` | `store_integration::commitments::a_park_repeated_after_a_move_is_not_the_stoppers_own_stop` |
+| `store::commitments::tests::repeating::a_roles_own_stop_meets_its_commitments_and_fires_another_roles` | `store_integration::commitments::a_roles_own_stop_meets_its_commitments_and_fires_another_roles` |
+| `store::commitments::tests::repeating::a_roles_own_stop_starts_no_run_of_it_and_another_stop_does` | `store_integration::commitments::a_roles_own_stop_starts_no_run_of_it_and_another_stop_does` |
+| `store::failure_groups::tests::a_cause_the_repos_pattern_names_groups_only_when_it_is_the_same` | `store_integration::failure_groups::a_cause_the_repos_pattern_names_groups_only_when_it_is_the_same` |
+| `store::merge_holds::tests::split_holds_copy_the_complete_trigger_observation_state` | `store_integration::merge_holds::split_holds_copy_the_complete_trigger_observation_state` |
+| `store::merge_holds::tests::split_holds_drop_triggers_about_parent_jobs_and_posts` | `store_integration::merge_holds::split_holds_drop_triggers_about_parent_jobs_and_posts` |
+| `store::merge_holds::tests::split_holds_observe_events_and_posts_between_setting_and_splitting` | `store_integration::merge_holds::split_holds_observe_events_and_posts_between_setting_and_splitting` |
+| `store::split::tests::split_keeps_repo_decision_pending_on_last_slice` | `store_integration::split::split_keeps_repo_decision_pending_on_last_slice` |
+| `store::status_notes::pack_tests::the_count_leaves_out_exactly_the_saves_refused_for_workflows_names` | `store_integration::status_notes::the_count_leaves_out_exactly_the_saves_refused_for_workflows_names` |
+| `store::tokens::tests::a_lane_token_is_not_issued_to_a_stopped_lane_or_a_claim_that_moved_on` | `store_integration::tokens::a_lane_token_is_not_issued_to_a_stopped_lane_or_a_claim_that_moved_on` |
+| `store::tokens::tests::a_park_keeps_the_claim_so_a_token_minted_for_it_works_until_the_lease_ends` | `store_integration::tokens::a_park_keeps_the_claim_so_a_token_minted_for_it_works_until_the_lease_ends` |
+| `store::tokens::tests::a_stop_revokes_the_lanes_tokens_and_keeps_the_claim` | `store_integration::tokens::a_stop_revokes_the_lanes_tokens_and_keeps_the_claim` |
+| `store::workflow_question::tests::owner_card_names_each_risk_from_the_workflow_comparison` | `store_integration::workflow_question::owner_card_names_each_risk_from_the_workflow_comparison` |
 
 ## Measurement protocol and decision gate
 

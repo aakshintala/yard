@@ -129,9 +129,9 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ports::clock::fake::FakeClock;
     use crate::store::testing::activation_failed_to_start as failed;
-    use crate::types::Timestamp;
+    use crate::values::clock::fake::FakeClock;
+    use crate::values::ids::Timestamp;
     use std::sync::Arc;
 
     fn store() -> Store {
@@ -230,7 +230,7 @@ mod tests {
 
     #[test]
     fn hold_is_shared_by_database_connections() {
-        let dir = crate::testing::TempDir::new("activation-host", "connections");
+        let dir = crate::store::testing::TempDir::new("activation-host", "connections");
         let path = dir.join("yard.db");
         let clock = Arc::new(FakeClock::new(Timestamp(1000)));
         let first = Store::open(&path, clock.clone()).unwrap();

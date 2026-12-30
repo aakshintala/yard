@@ -38,9 +38,9 @@ fn filter(addressee: &str) -> PostFilter<'_> {
 
 #[test]
 fn passes_racing_for_one_key_write_one_owner_alert() {
-    use crate::ports::clock::SystemClock;
+    use crate::values::clock::SystemClock;
     use std::sync::Arc;
-    let path = crate::testing::temp_path("alert-race.db");
+    let path = crate::store::testing::temp_path("alert-race.db");
     let _ = std::fs::remove_file(&path);
     let ticket = {
         let store = Store::open(&path, Arc::new(SystemClock)).unwrap();
@@ -53,7 +53,7 @@ fn passes_racing_for_one_key_write_one_owner_alert() {
                 kind: crate::store::TicketKind::Task,
                 internal: false,
                 blocked_by: Vec::new(),
-                tier: crate::types::Tier::Normal,
+                tier: crate::values::ids::Tier::Normal,
             })
             .unwrap()
             .id
@@ -1024,9 +1024,9 @@ fn open_topics_reads_roots_and_replies_in_one_snapshot() {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use crate::ports::clock::SystemClock;
+    use crate::values::clock::SystemClock;
 
-    let path = crate::testing::temp_path("topics-snapshot.db");
+    let path = crate::store::testing::temp_path("topics-snapshot.db");
     for suffix in ["", "-wal", "-shm"] {
         let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
     }
@@ -1081,11 +1081,11 @@ fn open_topics_reads_roots_and_replies_in_one_snapshot() {
 
 #[test]
 fn incremental_topic_read_does_not_skip_a_concurrent_reply() {
-    use crate::ports::clock::SystemClock;
+    use crate::values::clock::SystemClock;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    let dir = crate::testing::TempDir::new("topics", "incremental-snapshot");
+    let dir = crate::store::testing::TempDir::new("topics", "incremental-snapshot");
     let path = dir.join("yard.db");
     let mut store = Store::open(&path, Arc::new(SystemClock)).unwrap();
     let root = store

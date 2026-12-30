@@ -548,9 +548,9 @@ impl Store {
 
 #[cfg(test)]
 mod tests {
-    use crate::ports::job_runner::{JobState, Usage};
     use crate::store::testing::{as_running_activation, store};
-    use crate::types::Timestamp;
+    use crate::values::ids::Timestamp;
+    use crate::values::runner::{JobState, Usage};
 
     /// A `--slot` helper is placed, found by its key while it runs, its
     /// token ends with it, and its worktree is to be removed once

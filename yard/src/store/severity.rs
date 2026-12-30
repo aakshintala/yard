@@ -42,12 +42,12 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::*;
-    use crate::ports::clock::fake::FakeClock;
-    use crate::ports::job_runner::JobKind;
     use crate::store::testing::ticket;
     use crate::store::{FindingState, Store};
     use crate::store::{Held, ReviewKind};
-    use crate::types::{CommitSha, FindingId, ReviewId, Timestamp};
+    use crate::values::clock::fake::FakeClock;
+    use crate::values::ids::{CommitSha, FindingId, ReviewId, Timestamp};
+    use crate::values::runner::JobKind;
 
     fn reviewed(review: ReviewId, findings: &[FindingId]) -> serde_json::Result<(String, Value)> {
         let payload = json!({"review": review, "findings": findings});
@@ -61,7 +61,7 @@ mod tests {
 
     #[test]
     fn notes_are_kept_apart_from_the_open_findings_and_counted_by_query() {
-        let path = crate::testing::temp_path("severity-notes.db");
+        let path = crate::store::testing::temp_path("severity-notes.db");
         let remove = |path: &std::path::Path| {
             for suffix in ["", "-wal", "-shm"] {
                 let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));

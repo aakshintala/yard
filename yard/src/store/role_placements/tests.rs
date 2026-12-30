@@ -402,8 +402,8 @@ fn stale_generation_keeps_history_without_settling_or_retrying_the_subject() {
     store
         .session_turn_ended(
             session,
-            crate::types::Timestamp(42),
-            Some(crate::session_age::TranscriptSize {
+            crate::values::ids::Timestamp(42),
+            Some(crate::values::transcript::TranscriptSize {
                 tokens: 100,
                 estimated: false,
             }),

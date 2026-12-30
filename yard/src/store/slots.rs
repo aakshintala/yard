@@ -675,11 +675,17 @@ mod tests {
         let (quiet, stuck) = (hold("quiet"), hold("stuck"));
         store.keep_slot_hold(&quiet).unwrap();
         store.keep_slot_hold(&stuck).unwrap();
-        let before = store.posts_since(crate::types::Timestamp(0)).unwrap().len();
+        let before = store
+            .posts_since(crate::values::ids::Timestamp(0))
+            .unwrap()
+            .len();
 
         store.slot_expired(&quiet, Some(&[]), None).unwrap();
         assert_eq!(
-            store.posts_since(crate::types::Timestamp(0)).unwrap().len(),
+            store
+                .posts_since(crate::values::ids::Timestamp(0))
+                .unwrap()
+                .len(),
             before
         );
         store
@@ -699,7 +705,7 @@ mod tests {
         assert_eq!(last["host"], "test-host");
         assert_eq!(last["survivors"], serde_json::json!([77, 78]));
         assert_eq!(last["set_aside"], "/c/slot-1.expired-x-77");
-        let posts = store.posts_since(crate::types::Timestamp(0)).unwrap();
+        let posts = store.posts_since(crate::values::ids::Timestamp(0)).unwrap();
         let alert = posts.last().unwrap();
         assert_eq!(alert.kind, crate::store::PostKind::Alert);
         // What passes the template's three lines is in the detail.
@@ -737,7 +743,7 @@ mod tests {
         assert_eq!(store.slot_holds("test-host").unwrap().len(), 1);
         assert!(
             store
-                .posts_since(crate::types::Timestamp(0))
+                .posts_since(crate::values::ids::Timestamp(0))
                 .unwrap()
                 .is_empty()
         );
