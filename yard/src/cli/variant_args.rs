@@ -285,6 +285,22 @@ pub struct ExportArgs {
     pub(crate) force: bool,
 }
 
+/// The flags of `yard gh`.
+#[derive(Debug, Clone, Args, Serialize, Deserialize)]
+pub struct GhArgs {
+    /// The repo, `owner/name`, as the config names it.
+    #[arg(long)]
+    pub(crate) repo: String,
+    /// As for `gh-token`.
+    #[arg(long)]
+    #[serde(default)]
+    pub(crate) workflows: bool,
+    /// What `gh` is run with, after `--`. Never sent to yardd.
+    #[arg(last = true)]
+    #[serde(default)]
+    pub(crate) args: Vec<String>,
+}
+
 /// The flags of `yard gh-token`.
 #[derive(Debug, Clone, Args, Serialize, Deserialize)]
 pub struct GhTokenArgs {

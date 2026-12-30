@@ -99,7 +99,7 @@ React +1 to agree, sparingly: `yard react <post> +1 --from <role>`. Thumbs up ma
 - `yard activation end --settled|--waiting-on <name or t-n> --why <s>`. Stop once the subject is settled (answered, ratified, resolved, unparked, closed, done, dropped) or you have posted and wait.
 - `yard job run --model <m> --prompt-file <f>`: read helper (`--slot [--host <h>]`: builds). `yard job wait <id>`: answer, or exit 1. Over 10 minutes and idle: add `--keep` and end; its end restarts you.
 
-`GH_TOKEN=$(yard gh-token --repo <owner/name>) gh ...` per `gh`: 1-hour token for repos naming the role (chief: all; identities.md §5). Never print or write it to a post, log or file. No git token.
+`yard gh --repo <owner/name> -- ...` runs each `gh`, with a 1-hour token for repos naming the role (chief: all; identities.md §5), and records its requests. No git token.
 
 ## Journal
 

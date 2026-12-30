@@ -156,6 +156,10 @@ pub struct Edge {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Part {
+    Empty {
+        title: String,
+        text: Option<String>,
+    },
     Heading {
         text: String,
     },
@@ -642,6 +646,21 @@ fn validate_parts(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn empty_part_checks_and_has_plain_text() {
+        let page = parse(br#"{"v":1,"title":"Report","parts":[{"type":"empty","title":"No runs","text":"Try later"},{"type":"empty","title":"Nothing"}]}"#).unwrap();
+        assert_eq!(
+            plain_text(&page).unwrap(),
+            "Report\nNo runs\nTry later\nNothing"
+        );
+        for part in [
+            r#"{"type":"empty","text":"Missing title"}"#,
+            r#"{"type":"empty","title":"No runs","query":"q"}"#,
+        ] {
+            let input = format!(r#"{{"v":1,"title":"Report","parts":[{part}]}}"#);
+            assert!(parse(input.as_bytes()).is_err());
+        }
+    }
     #[test]
     fn text_form_includes_written_figures_and_query_names() {
         let input = br#"{"v":1,"title":"Spending","queries":{"cost":"SELECT 1"},"parts":[{"type":"text","text":"Report"},{"type":"stats","items":[{"label":"Total","value":{"query":"cost","column":"amount"}}]},{"type":"bar_chart","id":"written","bars":[{"name":"A","value":12}]}]}"#;

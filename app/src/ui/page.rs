@@ -173,6 +173,27 @@ impl<S: 'static> Draw<'_, S> {
     fn part(&self, part: &Part, at: String) -> El {
         let k = self.k;
         let el = match part {
+            Part::Empty { title, text } => {
+                let label = match text {
+                    Some(text) => format!("{title}. {text}"),
+                    None => title.clone(),
+                };
+                let mut body = col()
+                    .w_full()
+                    .min_w(0.0)
+                    .items_center()
+                    .gap(4.0)
+                    .label(label)
+                    .child(
+                        wrapped(title.clone())
+                            .font(k.ty.ui_medium)
+                            .color(k.c.text_weak),
+                    );
+                if let Some(text) = text {
+                    body = body.child(weak(text, k));
+                }
+                body
+            }
             Part::Heading { text: t } => wrapped(t.clone())
                 .font(k.ty.ui_medium)
                 .color(k.c.text_base)

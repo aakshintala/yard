@@ -108,7 +108,13 @@ pub(super) fn position(read: &Read) -> (String, &'static str) {
             _ => ("parked: spend brake".to_string(), "bad"),
         },
         Some(Group::Flight) => match &read.harness_wait {
-            Some(host) => (format!("waits for a harness on {host}"), "warn"),
+            Some(host) => (
+                format!(
+                    "waits for a harness on {host}",
+                    host = crate::config::shown_host(host)
+                ),
+                "warn",
+            ),
             None => (doing(read), "normal"),
         },
     }
@@ -219,7 +225,7 @@ pub(crate) fn step_text(event: &Event) -> Option<String> {
     Some(match event {
         Event::Claimed { holder, .. } => {
             let host = holder.strip_prefix("run@").unwrap_or(holder);
-            format!("Claimed on {host}")
+            format!("Claimed on {host}", host = crate::config::shown_host(host))
         }
         Event::QuestionsAsked { questions, .. } => match questions.len() {
             0 => "Questions: none".to_string(),

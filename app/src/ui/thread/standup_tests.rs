@@ -11,7 +11,7 @@ use super::super::{Read, Thread, open_at, refresh};
 use super::{NO_SUMMARY, ROW, WAITING};
 use crate::fixtures::Fake;
 use crate::ui::{Screen, State};
-use crate::ui_tests::{KEPT, MAC, NOW, PHONE, compare, has, rect, tap, texts, until};
+use crate::ui_tests::{KEPT, MAC, NOW, PHONE, compare, has, header_space, rect, tap, texts, until};
 
 /// The stand-up of the console's fixtures, and the id the built threads take too.
 const ID: u64 = 9;
@@ -270,6 +270,19 @@ fn scrolled_up_to_the_head_older_replies_show_under_it() {
 }
 
 #[test]
+fn a_reply_under_the_summary_on_the_same_day_keeps_the_later_post_space_of_16() {
+    // The summary is drawn in its own part and the window after it; the window's first post is
+    // no day's first, so it gets 16 points like any later post, not the 10 a day line's first gets.
+    let name = crate::ui::home::name("design");
+    for size in [PHONE, MAC] {
+        let fake = served(standup(summarised(1), Some((11, false)), false));
+        let rt = open(&fake, size);
+        assert!(has(&rt, "post-20"), "the reply under the summary is on the screen");
+        assert_eq!(header_space(&rt, &name, 20), 16.0, "{:?}", texts(&rt));
+    }
+}
+
+#[test]
 fn a_press_that_names_a_folded_post_unfolds_the_row_and_goes_to_it() {
     for size in [PHONE, MAC] {
         let fake = served(standup(summarised(30), Some((11, false)), false));
@@ -280,6 +293,20 @@ fn a_press_that_names_a_folded_post_unfolds_the_row_and_goes_to_it() {
         settle(&mut rt);
         assert!(in_view(&rt, "post-10"), "the folded post is on the screen");
         assert!(says(&rt, "A report to the others."));
+    }
+}
+
+#[test]
+fn named_long_standup_posts_open_whole() {
+    for (id, index, marker) in [(10, 1, "FOLDED END"), (11, 2, "SUMMARY END")] {
+        let mut posts = summarised(0);
+        posts[index]["text"] = format!("{}\n\n{marker}", "A long report.\n\n".repeat(180)).into();
+        let fake = served(standup(posts, Some((11, false)), false));
+        let mut rt = open(&fake, PHONE);
+        rt.update(move |st, _| open_at(st, KEPT.into(), ID, "Stand-up SU-1".into(), id));
+        until(&mut rt, move |st| shown(st).is_some_and(|t| t.lit.is_some_and(|(p, _)| p == id)));
+        settle(&mut rt);
+        assert!(says(&rt, marker), "the named post is opened whole: {id}");
     }
 }
 

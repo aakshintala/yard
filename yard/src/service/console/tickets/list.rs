@@ -124,7 +124,7 @@ pub(crate) fn list(store: &Store, filter: Filter) -> Result<Option<Value>, Store
         let fields = json!({
             "state": state(&read, held),
             "created_at": ticket.created_at.0,
-            "host": host,
+            "host": host.as_deref().map(crate::config::shown_host),
             "park": park.map(|park| json!({
                 "taker": park.taker,
                 "reason": park_words(&park.reason),
@@ -265,7 +265,7 @@ pub(crate) fn waiting(store: &Store) -> Result<Vec<Value>, StoreError> {
         }
         let wait = waits.get(&ticket.id);
         let since = wait.map_or(ticket.created_at, |wait| wait.since);
-        let on = wait.and_then(|wait| wait.host.clone());
+        let on = wait.and_then(|wait| wait.host.as_deref().map(crate::config::shown_host));
         rows.push((3, since, ticket.id, "ready", on, None));
     }
     rows.sort_by_key(|(rank, since, ticket, ..)| (*rank, *since, *ticket));
@@ -277,7 +277,7 @@ pub(crate) fn waiting(store: &Store) -> Result<Vec<Value>, StoreError> {
                 "kind": kind,
                 "on": on,
                 "since": since.0,
-                "why": waits.get(&ticket).map_or(Value::Null, |wait| wait.json()),
+                "why": waits.get(&ticket).map_or(Value::Null, |wait| wait.shown_json()),
                 "park": park,
             }))
         })
