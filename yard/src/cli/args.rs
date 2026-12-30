@@ -1438,9 +1438,11 @@ pub enum TopicCommand {
     /// add: your activation then ends settled with no post. Runs from an
     /// activation's token. Refused on a post the owner addressed to you by
     /// name, or wrote in a Direct thread with you: those need a reply. Writes no
-    /// post; `yard activation list` shows the pass and its reason.
+    /// post; `yard activation list` shows the pass and its reason. In a shared
+    /// sweep, pass an open role-post member with no answer to add; this handles
+    /// only that member and does not end the run.
     Pass {
-        /// The post: your activation's subject post, or a post in its topic, `P-<n>` or `<n>`.
+        /// The subject post, a post in its topic, or an open role post in its sweep, `P-<n>` or `<n>`.
         #[arg(value_parser = super::lessons::parse_post)]
         post: i64,
         /// Why you have nothing to add, in one line.

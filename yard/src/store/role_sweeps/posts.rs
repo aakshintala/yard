@@ -27,6 +27,13 @@ impl Store {
     }
 
     pub(super) fn post_sweep_current(&self, post: i64, role: &str) -> Result<bool, StoreError> {
+        let passed: bool = self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM role_batch_members m JOIN role_batches b ON b.id = m.batch WHERE m.kind = 'post' AND m.item = ?1 AND b.role = ?2 AND m.pass_why IS NOT NULL)",
+            params![post, role], |row| row.get(0),
+        )?;
+        if passed {
+            return Ok(false);
+        }
         let ask = self.post(post)?;
         let root = ask.topic.unwrap_or(ask.id);
         let settled: bool = self.conn.query_row(
