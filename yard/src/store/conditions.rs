@@ -12,6 +12,7 @@
 //! | `host:<name>:disk` | the host's disk under its floor, with work waiting | `[alerts] host` |
 //! | `host:<name>:memory` | the host's memory under its floor, with work waiting | `[alerts] host` |
 //! | `host:<name>:harness` | a ticket marked for the host whose step has no harness entry the host can run (D-164-1) | `[alerts] host` |
+//! | `host:<name>:placement` | recurring machine-fault parks hold new placement; worker.md section 6 | `[alerts] host` |
 //! | `main:<repo>` | the repo's main red | `[alerts] main` |
 //! | `release:<repo>` | the repo's newest counting release run red (order.md, Amendment 2026-12-09) | `[alerts] release` |
 //! | `workflow:<repo>:<workflow>:<run>.<attempt>` | that red run of a listed workflow (order.md, "A failed listed workflow starts the repo's role") | `[alerts] workflow_failed` |
@@ -149,6 +150,7 @@ fn alert_body(name: &str, minutes: i64, tickets: usize, detail: Option<&str>) ->
     let short = match kind {
         "github" => "GitHub does not answer".to_string(),
         "host" => match what.rsplit_once(':') {
+            Some((_, "placement")) => "recurring machine faults hold new tickets".to_string(),
             Some((_, "harness")) => "no harness entry for the step".to_string(),
             Some((_, limit)) => format!("past its {limit} floor"),
             None => "its worker is not connected".to_string(),
@@ -175,6 +177,12 @@ fn alert_body(name: &str, minutes: i64, tickets: usize, detail: Option<&str>) ->
              {tickets} tickets wait."
         ),
         "host" => match what.rsplit_once(':') {
+            Some((host, "placement")) => format!(
+                "Recurring machine faults on {host} hold new unmarked placement for {minutes} minutes; \
+                 marked and already-placed tickets can still run, and placement falls back to held hosts \
+                 when every eligible host with a free lane is held.",
+                host = crate::config::shown_host(host)
+            ),
             Some((host, "harness")) => format!(
                 "{host} can run no harness entry of the step a ticket marked for it is at, \
                  for {minutes} minutes; {tickets} tickets wait on it. Steps with no entry:",
@@ -270,6 +278,12 @@ fn clearing_note(name: &str, minutes: i64) -> String {
         "github" if what.is_empty() => "The GitHub outage".to_string(),
         "github" => format!("The GitHub outage on {what}"),
         "host" => match what.rsplit_once(':') {
+            Some((host, "placement")) => {
+                format!(
+                    "The machine-fault hold on new unmarked placement on {}",
+                    crate::config::shown_host(host)
+                )
+            }
             Some((host, "harness")) => {
                 format!(
                     "Every ticket marked for {host} has a harness entry it can run: the wait",
@@ -1397,6 +1411,46 @@ mod tests {
             .collect()
     }
 
+    #[test]
+    fn placement_hold_alert_and_clear_describe_the_actual_hold() {
+        let (mut store, _) = store();
+        store.set_routing(routed("host = \"ops\"")).unwrap();
+        let t = ticket(&store, "a", &[]).id;
+        let name = "host:host-a:placement";
+        store.condition_hold(name, t).unwrap();
+        assert!(store.condition_alert(name, 0, Some("disk fault")).unwrap());
+        let posts = posts_to(&store, "ops");
+        assert_eq!(posts.len(), 1);
+        let alert = whole(&posts[0]);
+        assert!(
+            alert.contains("Recurring machine faults on host-a hold new unmarked placement"),
+            "{alert}"
+        );
+        assert!(
+            alert.contains("marked and already-placed tickets can still run"),
+            "{alert}"
+        );
+        assert!(
+            alert.contains("when every eligible host with a free lane is held"),
+            "{alert}"
+        );
+        assert!(alert.contains("disk fault"), "{alert}");
+        assert!(!alert.contains("floor"), "{alert}");
+        assert!(!alert.contains("taking no ticket"), "{alert}");
+        assert!(!alert.contains("starting no build"), "{alert}");
+        assert!(store.condition_release(name, t).unwrap());
+        let posts = posts_to(&store, "ops");
+        assert_eq!(posts.len(), 2);
+        assert_eq!(posts[1].reply_to, Some(posts[0].id));
+        assert!(
+            whole(&posts[1]).contains(
+                "The machine-fault hold on new unmarked placement on host-a cleared after"
+            ),
+            "{}",
+            whole(&posts[1])
+        );
+    }
+
     /// console-api.md (Alerts a role acts on): each role a key lists after
     /// the first gets a copy of the alert, and the alert's end closes every
     /// copy, whatever `[alerts]` says by then.
@@ -1654,7 +1708,11 @@ mod tests {
     #[test]
     fn host_alerts_and_their_clearing_name_the_host_as_people_see_it() {
         crate::config::name_for_test("alert-host", "roundhouse-8");
-        for name in ["host:alert-host", "host:alert-host:harness"] {
+        for name in [
+            "host:alert-host",
+            "host:alert-host:harness",
+            "host:alert-host:placement",
+        ] {
             let alert = alert_body(name, 5, 1, None);
             let cleared = clearing_note(name, 5);
             // The `Wait <name>:` line keeps the condition's own name.

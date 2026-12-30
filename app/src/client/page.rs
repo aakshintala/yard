@@ -228,6 +228,14 @@ pub(crate) enum Part {
         format: Option<Format>,
         error: Option<String>,
     },
+    DonutChart {
+        id: String,
+        label: Option<String>,
+        slices: Option<Vec<Bar>>,
+        from: Option<BarFrom>,
+        format: Option<Format>,
+        error: Option<String>,
+    },
     LineChart {
         id: String,
         label: Option<String>,
@@ -421,6 +429,7 @@ impl Checker<'_> {
             let p = format!("{path}[{i}]");
             if let Part::Fold { id: name, .. }
             | Part::BarChart { id: name, .. }
+            | Part::DonutChart { id: name, .. }
             | Part::LineChart { id: name, .. }
             | Part::Table { id: name, .. }
             | Part::Diff { id: name, .. }
@@ -517,6 +526,27 @@ impl Checker<'_> {
                                 size(f.series.len(), 1, 8, &format!("{p}.from.series"))?;
                             }
                         }
+                    }
+                }
+                Part::DonutChart {
+                    slices,
+                    from,
+                    error,
+                    ..
+                } => {
+                    self.source(slices.is_some(), from.is_some(), error.is_some(), &p)?;
+                    if let Some(slices) = slices {
+                        size(slices.len(), 0, 8, &format!("{p}.slices"))?;
+                        for (j, slice) in slices.iter().enumerate() {
+                            if !slice.value.is_finite() || slice.value < 0.0 {
+                                return Err(format!(
+                                    "{p}.slices[{j}].value: value must be finite and nonnegative"
+                                ));
+                            }
+                        }
+                    }
+                    if let Some(f) = from {
+                        self.query(&f.query, &format!("{p}.from.query"))?;
                     }
                 }
                 Part::LineChart {

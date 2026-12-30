@@ -57,7 +57,11 @@ pub(super) fn as_text(nodes: &[Node], edges: &[Edge]) -> String {
 }
 
 #[cfg(target_arch = "wasm32")]
-impl<S: 'static> Draw<'_, S> {
+impl<S: 'static, F, G> Draw<'_, S, F, G>
+where
+    F: for<'a> Fn(&'a S) -> &'a PageView + Copy + 'static,
+    G: for<'a> Fn(&'a mut S) -> &'a mut PageView + Copy + 'static,
+{
     pub(super) fn graph(&self, nodes: &[Node], edges: &[Edge], _at: &str) -> El {
         wrapped(as_text(nodes, edges))
             .font(self.k.ty.body)
@@ -66,14 +70,17 @@ impl<S: 'static> Draw<'_, S> {
 }
 
 #[cfg(target_arch = "wasm32")]
-pub(super) fn full_screen<S: 'static>(
+pub(super) fn full_screen<S: 'static, G>(
     nodes: &[Node],
     edges: &[Edge],
     _zoom: &ZoomPan,
-    _get_mut: fn(&mut S) -> &mut PageView,
+    _get_mut: G,
     k: &Kit,
     _size: (f32, f32),
-) -> El {
+) -> El
+where
+    G: for<'a> Fn(&'a mut S) -> &'a mut PageView + Copy + 'static,
+{
     col().child(
         wrapped(as_text(nodes, edges))
             .font(k.ty.body)
@@ -236,7 +243,11 @@ mod drawn {
         })
     }
 
-    impl<S: 'static> Draw<'_, S> {
+    impl<S: 'static, F, G> Draw<'_, S, F, G>
+    where
+        F: for<'a> Fn(&'a S) -> &'a PageView + Copy + 'static,
+        G: for<'a> Fn(&'a mut S) -> &'a mut PageView + Copy + 'static,
+    {
         pub(in super::super) fn graph(&self, nodes: &[Node], edges: &[Edge], at: &str) -> El {
             let k = self.k;
             let width = self.width;
@@ -272,14 +283,17 @@ mod drawn {
         }
     }
 
-    pub(in super::super) fn full_screen<S: 'static>(
+    pub(in super::super) fn full_screen<S: 'static, G>(
         nodes: &[Node],
         edges: &[Edge],
         zoom: &ZoomPan,
-        get_mut: fn(&mut S) -> &mut PageView,
+        get_mut: G,
         k: &Kit,
         size: (f32, f32),
-    ) -> El {
+    ) -> El
+    where
+        G: for<'a> Fn(&'a mut S) -> &'a mut PageView + Copy + 'static,
+    {
         const BAR: f32 = 56.0;
         let close = Button::new("Close")
             .variant(ButtonVariant::Ghost)

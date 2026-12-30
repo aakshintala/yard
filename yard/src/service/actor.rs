@@ -16,6 +16,9 @@ use crate::store::{Store, StoreError, Token};
 
 pub use crate::values::authority::Actor;
 
+mod relay;
+pub(crate) use relay::{resolve_relay, resolve_relay_cleanup};
+
 /// The token a request presented.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Presented {
@@ -68,6 +71,7 @@ pub(crate) fn resolve(
             }
             row
         }) {
+            Some(row) if row.scope.get("relay").is_some() => Presented::Retired,
             // Retirement is a fact about the role, not the peer: a retired
             // role's token is refused from any uid.
             Some(row)
@@ -151,7 +155,11 @@ fn resolve_bearer_using(
     // The review worker's token is for the socket only (identities.md,
     // section 1), so it is refused here whatever it is bound to.
     let review_worker = row.identity == crate::store::REVIEW_WORKER;
-    let network = job && !review_worker && row.bind_uid.is_none() && row.live(store.now());
+    let network = job
+        && !review_worker
+        && row.scope.get("relay").is_none()
+        && row.bind_uid.is_none()
+        && row.live(store.now());
     if !network || !claim_holds(store, &row)? || !used(row.id)? {
         return Ok(None);
     }

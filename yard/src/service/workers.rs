@@ -547,6 +547,33 @@ impl Listener {
     ) {
         let (log_store, receipt_store, named) = stores;
         match message {
+            Message::RoleCommand { id, command } if !review => {
+                let server = super::server::Server {
+                    config: self.config.clone(),
+                    clock: Arc::new(SystemClock),
+                    lanes: Arc::new(super::LiveLanes {
+                        config: self.config.clone(),
+                        yard: self.yard.clone(),
+                        workers: self.shared.workers.clone(),
+                        tokens: self.shared.tokens.clone(),
+                        lane_tokens: super::tokens::LaneTokens::default(),
+                    }),
+                    shared: self.shared.clone(),
+                    request_timeout: super::server::REQUEST_TIMEOUT,
+                    response_timeout: super::server::RESPONSE_TIMEOUT,
+                };
+                let connection = connection.clone();
+                let host = host.to_string();
+                std::thread::spawn(move || {
+                    let (response, read_job) = server.answer_relay(&host, &connection, &command);
+                    if connection
+                        .send(&Message::RoleCommandReply { id, response })
+                        .is_ok()
+                    {
+                        server.delivered(read_job);
+                    }
+                });
+            }
             Message::Heartbeat {
                 seq,
                 gauges,

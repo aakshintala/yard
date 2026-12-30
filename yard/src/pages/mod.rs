@@ -202,6 +202,13 @@ pub enum Part {
         from: Option<BarSource>,
         format: Option<Format>,
     },
+    DonutChart {
+        id: String,
+        label: Option<String>,
+        slices: Option<Vec<Bar>>,
+        from: Option<BarFrom>,
+        format: Option<Format>,
+    },
     LineChart {
         id: String,
         label: Option<String>,
@@ -451,6 +458,7 @@ fn validate_parts(
         let part_id = match part {
             Part::Fold { id, .. }
             | Part::BarChart { id, .. }
+            | Part::DonutChart { id, .. }
             | Part::LineChart { id, .. }
             | Part::Table { id, .. }
             | Part::Diff { id, .. }
@@ -545,6 +553,23 @@ fn validate_parts(
                             size(f.series.len(), 1, 8, &format!("{p}.from.series"), out);
                         }
                     }
+                }
+            }
+            Part::DonutChart { slices, from, .. } => {
+                source(slices.is_some(), from.is_some(), &p, out);
+                if let Some(slices) = slices {
+                    size(slices.len(), 0, 8, &format!("{p}.slices"), out);
+                    for (j, slice) in slices.iter().enumerate() {
+                        if !slice.value.is_finite() || slice.value < 0.0 {
+                            out.push(refusal(
+                                &format!("{p}.slices[{j}].value"),
+                                "value must be finite and nonnegative",
+                            ));
+                        }
+                    }
+                }
+                if let Some(f) = from {
+                    query(&f.query, &format!("{p}.from.query"), queries, out);
                 }
             }
             Part::LineChart {
@@ -830,6 +855,44 @@ mod tests {
         assert!(!one_select("SELECT 1 -- '\n; SELECT 2 -- '"));
         assert!(one_select("SELECT 1; /* '; SELECT 2 */ -- done"));
         assert!(!one_select("SELECT 1 /* ' */; SELECT 2"));
+    }
+    #[test]
+    fn donut_checks_sources_limits_and_plain_text() {
+        let wrap = |part: &str| {
+            format!(r#"{{"v":1,"title":"Shares","queries":{{"q":"SELECT 1"}},"parts":[{part}]}}"#)
+        };
+        let written = wrap(
+            r#"{"type":"donut_chart","id":"share","slices":[{"name":"Used","value":3},{"name":"Left","value":1}]}"#,
+        );
+        let page = parse(written.as_bytes()).unwrap();
+        let text = plain_text(&page).unwrap();
+        assert!(text.contains("Used: 3 (75%)"));
+        assert!(text.contains("Left: 1 (25%)"));
+        let query = wrap(
+            r#"{"type":"donut_chart","id":"share","from":{"query":"q","name":"n","value":"v"}}"#,
+        );
+        assert!(
+            plain_text(&parse(query.as_bytes()).unwrap())
+                .unwrap()
+                .contains("Filled by query: q")
+        );
+        for bad in [
+            r#"{"type":"donut_chart","id":"share","slices":[{"name":"bad","value":-1}]}"#.to_string(),
+            r#"{"type":"donut_chart","id":"share","slices":[],"from":{"query":"q","name":"n","value":"v"}}"#.to_string(),
+            format!(r#"{{"type":"donut_chart","id":"share","slices":[{}]}}"#, [r#"{"name":"x","value":1}"#; 9].join(",")),
+        ] {
+            assert!(parse(wrap(&bad).as_bytes()).is_err(), "{bad}");
+        }
+        let eight = format!(
+            r#"{{"type":"donut_chart","id":"share","slices":[{}]}}"#,
+            [r#"{"name":"x","value":1}"#; 8].join(",")
+        );
+        assert!(parse(wrap(&eight).as_bytes()).is_ok());
+        for slices in [r#"[]"#, r#"[{"name":"none","value":0}]"#] {
+            let part = format!(r#"{{"type":"donut_chart","id":"share","slices":{slices}}}"#);
+            let page = parse(wrap(&part).as_bytes()).unwrap();
+            assert_eq!(plain_text(&page).unwrap(), "Shares\nshare\nNo figures");
+        }
     }
     #[test]
     fn stacked_bars_check_forms_and_limits() {

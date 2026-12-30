@@ -230,10 +230,9 @@ fn a_tick_that_ends_in_an_error_logs_its_line() {
         assert!(std::time::Instant::now() < limit, "the backup never ended");
         std::thread::sleep(Duration::from_millis(5));
     }
-    // Force the next main read to finish inside this tick: later reads normally
-    // run beside it and could advance the fake clock after the tick has ended.
+    // Main is read again, and the tick waits only for a repo's first read; the
+    // failed backup still ends the tick.
     rig.dispatcher.force_first_main_reads();
-    rig.dispatcher.clock.sleep(Duration::from_secs(60));
     assert!(rig.dispatcher.tick().is_err());
     let lines = rig.take();
     assert!(
