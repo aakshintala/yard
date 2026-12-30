@@ -2,7 +2,7 @@
 
 Status: draft 3, 2026-12-02. Makes spec 4.6 ("the owner signs in with a passkey; each role and each lane gets its own token; lanes run as their own Unix user") buildable. Items marked UNVERIFIED are claims nobody has checked.
 
-Not planned since 2026-12-25: yard is built only for its owner. What is not built here is kept for reference; what is built stays true. The unbuilt plans for a Mac as yard’s only home, browser and QR sign-in, and one GitHub App per install are not planned. Role accounts are still being built.
+Planned again since 2026-12-30: one GitHub App per install, for anyone to use on Ubuntu first. Its design is in section 5, "One App in place of two", and is not built. Browser approval for the planned Linux app is planned too ("Approving an app from the browser", below). The unbuilt plans for a Mac as yard's only home and QR sign-in come later and are not being built yet. Role accounts are still being built.
 
 ## 0. The one rule
 
@@ -102,7 +102,7 @@ The manual handoff uses a title-only new-issue link and the exact draft text to 
 | `config reload` (settings.md) | | yes | | | | |
 | `activation resume` (roles.md, startup-failure hold) | yes | yes | | | | |
 | `role host`, `role move` (role-machines.md) | yes | yes | | | | |
-| `slot run` (repos.md; a reviewer job's token too, for its own job on its host, copying nothing back: pipeline.md) | | | | own, on its host | held, not built: refused today (access-audit F9) | |
+| `slot run` (repos.md; a reviewer job's token too, for its own job on its host, copying nothing back: pipeline.md) | | | | own, on its host | held, not built: refused today | |
 | `commitment add`, `done`, `drop` (roles.md) | | yes | own role | | | |
 | `lesson add`, `rescope`, `retire` (roles.md) | | yes | own role | | | |
 | `commitment list`, `lesson list` (roles.md) | yes | yes | yes | yes | yes | yes |
@@ -176,7 +176,7 @@ Every use of a role command is recorded with its actor, which is what bounds it;
 What each identity may read, as the code admits it. The lists are the code's: `authorize` in `yard/src/service/authz.rs` applies `cli::reads_only` (`yard/src/cli.rs`) and then the table above.
 
 - **A `--slot` helper's token** (`helper:<key>`). `authorize` refuses it every command `reads_only` does not name, except `build slot` (`HELPER_ONLY`). It reads: `guide`; `ticket show`, `template`, `list` and `ready`; `events`; `waits`; `status`, without `--role` or `--note`; `stats`; `flake`; `card check`; `pipeline`, except `check`; `milestone list`; `work list`; `shelf ls`; `commitment list`; `lesson list`; `role mark`, without `--glyph` or `--colour`; and the entry reads. It is refused the board (`read`, `wait`), `search`, `query`, `page check`, `find`, `export --topic`, `journal`, `ledger`, `session`, `activation`, `file get` and `file read`, `job show`, `job wait` and `job output`, `topic list`, `owner list`, `token list`, `pipeline check`, and `deploy pick` and `deploy status`. The test `a_slot_helper_token_runs_builds_and_reads_and_writes_nothing` (`yard/src/service/authz/tests.rs`) checks that boundary.
-- **The owner token** (`owner_token_may`, `yard/src/service/authz.rs`). It reads: `ticket show`, `template`, `list` and `ready`; `pipeline`, except `check`; `events`; `status`, without `--note` or `--role`; `card check` alone (`card withdraw` is a write, so it is refused); `waits`; `stats`; `flake`; `read` and `wait`; `archive`; `search`, `query`, `page check` and `find`; `settings`; `export --topic`; `milestone list`; `work list`; `shelf ls`; `role mark`, without `--glyph` or `--colour`; `commitment list`; `lesson list`; `ledger list`; `journal`, except `add`; `file get` and `file read`; `session list`, `show` and `search`; and `activation brief`, `list`, `show` and `cost`. A role token has four reads it does not: entry reads, `topic list`, `deploy pick` and `deploy status`, and `job show` (access-audit F8). The owner token is refused all four. `status --role <role>` is a write of that role's status, so `owner_token_may` refuses it under every `enforce` value, as it refuses `card withdraw` (access-audit F3, F6).
+- **The owner token** (`owner_token_may`, `yard/src/service/authz.rs`). It reads: `ticket show`, `template`, `list` and `ready`; `pipeline`, except `check`; `events`; `status`, without `--note` or `--role`; `card check` alone (`card withdraw` is a write, so it is refused); `waits`; `stats`; `flake`; `read` and `wait`; `archive`; `search`, `query`, `page check` and `find`; `settings`; `export --topic`; `milestone list`; `work list`; `shelf ls`; `role mark`, without `--glyph` or `--colour`; `commitment list`; `lesson list`; `ledger list`; `journal`, except `add`; `file get` and `file read`; `session list`, `show` and `search`; and `activation brief`, `list`, `show` and `cost`. A role token has four reads it does not: entry reads, `topic list`, `deploy pick` and `deploy status`, and `job show`. The owner token is refused all four. `status --role <role>` is a write of that role's status, so `owner_token_may` refuses it under every `enforce` value, as it refuses `card withdraw`.
 - **Session logs and activation views.** The console's activation list, `GET /api/roles/{name}/activations` (`activations` in `yard/src/service/console/roles.rs`), is readable by any console reader: the owner's session, or any role's token. It gives each activation's id, subject, ticket, end reason, whether it resumed, its start time, token counts and a short hash, and each day's usage. It carries no transcript. The session runs and transcripts are read by the store's reader rule, `READABLE` in `yard/src/store/session_read.rs`, behind `GET /api/tickets/{id}/sessions`, `GET /api/sessions/{run}/events`, `GET /api/sessions/search` (`session_reader` in `yard/src/service/console/sessions.rs`), and behind `yard session list`, `show` and `search`. The owner and admin read every run. A role reads every run except another role's direct-message session (`kind = 'dm'`), so a role's log is not limited to its own runs. A lane reads the author side of its own ticket's runs, unless the run or its ticket is outside text.
 
 ### Stopping a job
@@ -1062,6 +1062,170 @@ The `workflows` permission: roles, not lanes.
 - Conductor and lane tokens never carry `workflows` because the conductor acts on a lane's diff without judgement, so a lane could then rewrite the required check.
 - The agents App's installation must hold `workflows` write for this; granting it is the owner's step.
 
+### One App in place of two (not built)
+
+**One App can hold the guarantee, with one loss, once review trust is on.** The guarantee: nobody but yard can make a review count as passed. With two Apps, GitHub's rule tells the agents App from the reviewer App. With one App the rule cannot, so the split moves to the tokens: `yardd` alone holds the App's key, and no token it hands out can write a commit status or a check result. GitHub enforces what a token may do. What is lost is a second barrier ("What is lost", below). An install with two Apps keeps working and need not move.
+
+Until tickets 1 to 4 below land, make two Apps. Today's config accepts the same App in both tables, but nothing yet checks the tokens as this design asks.
+
+#### Review trust comes first
+
+**The guarantee holds only while review trust is on, with one App or two.** Before `yard review trust-on`, `yardd` posts `yard/review` from every review record, and a lane can tamper with those (section 7). It then posts the false pass itself, so neither GitHub's rule nor a cut-down token stops it. Two Apps do not close this gap.
+
+So one App needs review trust, and what trust needs: `enforce = "on"`, jobs run by a worker and not by `yardd`, and the review worker and its runner under their own accounts (section 6, steps 5 to 7).
+
+- `yardd` refuses to start, or to load a config, with one App and any repo configured while review trust is off. The error names `yard review trust-on`. With no repo it starts, so trust can be turned on first. `yard doctor` reports the same.
+- Setup turns trust on before the first repo (ticket 4). Setup makes one App only once that is built.
+- An install with two Apps and trust off keeps running as today. It does not have the guarantee until it turns trust on, and it cannot move to one App before that.
+
+#### What GitHub's rule can still tell apart
+
+A required check in a branch rule may name the App it must come from. That is an App and not a token: the API field is one `integration_id` (GitHub docs, "REST API endpoints for rules"), and "if the status is set by any other person or integration, merging won't be allowed" ("Available rules for rulesets").
+
+| Who sets `yard/review` | Two Apps | One App |
+|---|---|---|
+| A person, or another App | Does not count | Does not count |
+| A workflow's `GITHUB_TOKEN`, which belongs to an App of GitHub's own ("GITHUB_TOKEN") | Does not count | Does not count |
+| An agent's token | Refused, and would not count | Refused, but **would count** if GitHub took it |
+| `yardd`'s token for posting | Counts | Counts |
+
+So the rule stays, and its source is still set. It no longer guards against yard's own tokens.
+
+#### How the tokens are kept apart
+
+An installation token can be made with fewer permissions than the App holds, and for one repo. Made with no `permissions`, it gets everything the App has. GitHub's answer lists the permissions the token got ("Generating an installation access token for a GitHub App").
+
+| Rule | Why |
+|---|---|
+| Every token is asked for with its permissions written out. `yardd`'s own are today asked for with none, so they carry the installation's whole grant | With one App that grant includes writing statuses |
+| `yardd` keeps two tokens per repo. The working one has the conductor's set, plus `workflows` write when the installation holds it, which merging a PR that changes a workflow needs. The posting one has `statuses` write and nothing else, and is used only to post `yard/review` and `yard/ci` | A leaked working token cannot post a result |
+| For its working token `yardd` reads the installation's grant first and asks for no more than that | GitHub does not give a permission the App lacks, so an install that granted less would otherwise stop working |
+| `yardd` compares the permissions in GitHub's answer with those it asked for. If the answer has no list, or anything more than was asked (`metadata` read aside), the token is dropped, the request fails, and the outcome is recorded | A mistake is caught before the token is used |
+| The code behind `yard gh-token` refuses to ask for `statuses`, `checks` or `administration` write, whoever the caller is | One place to read, and one test |
+| The posting token has no command and is never handed out, printed or logged. It is masked in outbound text like the others | As the reviewer key today |
+| The App is never given `checks` write or `administration`. `yard doctor` fails when the installation has either | No token can then have them |
+
+These rules apply to an install with two Apps as well.
+
+#### Every way round it
+
+"Role" means a role, the chief included, or a lane-host worker: those whose tokens can write. A lane's or review worker's token only reads contents, so GitHub refuses it every write below. Which permission each call needs is from "Permissions required for GitHub Apps".
+
+| An agent tries to | Two Apps, today | One App |
+|---|---|---|
+| Post `yard/review` or `yard/ci` as a commit status | Needs `statuses` write. No agent's token has it, nor does the agents App, and the rule names the other App | Its token lacks `statuses` write. That is the only barrier (UNVERIFIED, test 1) |
+| Create or change a check run named `yard/review` | Needs `checks` write, which neither App has | The same. If a check and a status share a name, both must pass ("Troubleshooting required status checks"), so a false check could not replace the status |
+| Change a workflow so that its `GITHUB_TOKEN` posts the status | Pushing the file needs `workflows` write, which only a grant holder gets, and the owner is asked when a job gains write scope. The status comes from GitHub's own App, so the rule rejects it | The same |
+| Run or rerun a workflow (`actions` write) | It runs with `GITHUB_TOKEN`: as above | The same |
+| Make CI report a false pass that `yardd` then repeats as `yard/ci` | Reading and review of workflow changes, above. `yard/review` is separate and still needed | The same |
+| Change the branch rule, its named App or its bypass list, or the default rights of `GITHUB_TOKEN` | Needs `administration` write, which neither App has | The same |
+| Use a bypass | Neither App is on the rule's bypass list (`deploy/INSTALL.md` section 5) | The same. The one App must never be on it, since every role's token would then pass |
+| Merge through GitHub, or push to the base branch, with no passed review | A role's `contents` write is enough for the call; the branch rule refuses it. In a repo with no such rule nothing on GitHub does (repo-add.md section 6) | The same |
+| Leave the merge to GitHub's auto-merge | Off on every repo `yardd` gates | The same |
+| Reuse a pass on other code | A status belongs to one commit. `yardd` posts on the exact head reviewed and merges with that head's sha | The same |
+| Ask `yardd` for a wider token | `gh-token` gives fixed sets. The only wider one is `workflows`, for a grant holder | The same, and it refuses the three writes above for everyone |
+| Ask GitHub for a wider token | Making one needs a JWT signed with the App's key ("REST API endpoints for GitHub Apps"). A token cannot make another | The same |
+| Take the App's key | Only root and the running `yardd` can read it (above). The agents key alone cannot post a result | The same protection, but the one key can post a result |
+| Take a token from `yardd`'s memory or from text it sends | Tokens are masked in outbound text. The working token cannot post | The same, because of the two tokens above |
+| Get a user token, by having a person authorize the App | It has what both the App and the person may do ("Generating a user access token for a GitHub App"). The reviewer App could give one that writes statuses | Treated as if its status would count. Making one needs the App's client secret or its device flow, so yard keeps no client secret and the device flow stays off |
+| Write a false review record, so that `yardd` posts the pass itself | The receipt rules below, **once review trust is on**. Before that nothing stops it | The receipt rules. `yardd` does not run one App with a repo while trust is off |
+
+#### What is lost
+
+- **A second barrier.** Today, if yard handed an agent too wide a token, GitHub would still refuse the status: the agents App does not have that permission. With one App, such a bug would let an agent pass its own work. The checks above exist for this, but they are yard's own code.
+- **A separate key.** Today the agents key alone cannot post a result. Both keys sit in one folder, so someone who reads that folder has both already. The difference is a key that leaks alone, from a download folder for example.
+- **A separate rate limit.** Posting shares the working calls' allowance. It is one small call per result.
+
+An owner who wants the second barrier keeps two Apps. Setup makes one.
+
+#### Who may be given what
+
+The App itself holds: `contents`, `pull_requests`, `issues`, `actions` and `statuses` write; `checks` and `metadata` read; and `workflows` write only when a role holds that grant.
+
+| Holder | Repos | `contents` | `pull_requests`, `issues`, `actions` | `checks` | `statuses` | `workflows` |
+|---|---|---|---|---|---|---|
+| Lane | Its ticket's | read | none | none | none | none |
+| Review worker | A review job's, once it has a receipt | read | none | none | none | none |
+| Lane-host worker (the conductor's set) | Configured repos | write | write | read | read | none |
+| Role | Configured repos that name it as `role`, import `triage` or `second_review.role` | write | write | read | read | none |
+| The chief | Every configured repo | write | write | read | read | none |
+| Role or chief with the `workflows` grant, asking with `--workflows` | As its row above | write | write | read | read | write |
+| Admin | Every configured repo | write | write | read | read | none |
+| Any of these, asking with `--read-only` | As its row above | read | none | none | none | none |
+| `yardd`, working token | One each | write | write | read | read | write, if the installation has it |
+| `yardd`, posting token | One each | none | none | none | **write** | none |
+
+GitHub adds `metadata` read to an App. Nobody gets `checks` write or `administration`. Apart from `yardd`'s two rows, this is what `gh-token` gives today.
+
+#### Config
+
+- One App: `[github.agents]` names it, and `[github.reviewer]` is left out. The key file keeps the name `agents.pem`. The unit needs no change: a missing `reviewer.pem` matters only when the config names it.
+- Two Apps: both tables, as today, with the same meaning.
+- Both tables with the same `app_id` also mean one App. An older `yardd` needs both tables, so this is the form to use before going back to an older release.
+- With one App, `yard status`, `yard doctor` and `github_calls` name it `agents`. The route shows which calls posted a result.
+- `[github] earlier_logins`, empty by default, lists logins yard's App had before a move. Yard finds its own earlier issues by their author (`sync.rs`), and a move changes that author.
+
+#### Moving from two Apps to one, and back
+
+**Keep the reviewer App and widen it.** The branch rules already name it and its posted statuses still count, so no rule changes and no review is repeated. Widening the agents App instead would mean changing every repo's rule, and every open head's pass would stop counting.
+
+To move:
+
+1. Run a `yardd` that has tickets 2 and 3, with review trust on (`deploy/INSTALL.md` section 12).
+2. On the reviewer App's page, add the permissions listed above. Accept them on each installation: until then it keeps its old ones ("Approving updated permissions for a GitHub App"). Check that it is installed on every repo and that its device flow is off.
+3. In the config, put the reviewer App's `app_id` and `key_credential = "reviewer.pem"` under `[github.agents]`, and remove `[github.reviewer]`. Add the old agents App's login to `earlier_logins`, and the kept App's login to each repo's `team_logins`.
+4. Restart `yardd`. A reload is not enough: tokens of the old App can stay cached for 50 minutes.
+5. Run `yard doctor`. See one ticket open its PR, get `yard/review` and merge.
+6. After an hour, when the last token of the old App has expired, uninstall the old App and delete its key.
+
+To go back:
+
+1. Install the agents App again if it was removed, with a new key if the old one was deleted.
+2. Restore both tables, and put the kept App's login in `earlier_logins`. Restart `yardd` and run `yard doctor`.
+3. After an hour, take every permission but `statuses` write off the reviewer App. A removal takes effect at once ("Modifying a GitHub App registration").
+
+Review trust stays on when going back.
+
+An install that began with one App goes to two by making a new agents App and following steps 2 and 3. The App it has becomes the reviewer, so its rules stay as they are.
+
+#### GitHub's one-click form
+
+**One App can be made this way.** GitHub calls it a manifest: a web form sends the App's settings, permissions included, and the person only names the App and presses a button ("Registering a GitHub App from a manifest"). Each run makes one App, so with two Apps it would be done twice. This rests on GitHub's documentation. This repo has no result from t-1787, which was to look at the form.
+
+- `yard-setup` writes a small page with the form. It asks for the permissions above, `public: false`, and no webhook.
+- GitHub then sends the browser to the form's `redirect_url` with a code in the address. Within an hour that code can be exchanged, once, for the App's ID and private key. The code is as secret as the key, so it goes to `yard-setup`'s hidden prompt and never to the chat.
+- `yard-setup` makes the exchange (`POST /app-manifests/{code}/conversions`), stores the key and shows the ID. The answer also holds a client secret and a webhook secret; it drops both unread.
+- The person still installs the App on their repos and sets the branch rule.
+
+If the redirect does not work on a machine with no web server (test 5), setup keeps the steps by hand.
+
+#### What must be tried on GitHub
+
+UNVERIFIED until run, on a test account with one private repo and one App holding the permissions above. A branch rule on the base branch requires `yard/review` from that App.
+
+| # | Claim | Test | Passes when |
+|---|---|---|---|
+| 1 | A cut-down token cannot post a result | Make a token with the conductor's set. With it, `POST /repos/{r}/statuses/{sha}` for `yard/review` with `success`; `POST /repos/{r}/check-runs` with the same name; and `POST /app/installations/{id}/access_tokens` asking for `statuses` write | All three are refused (403, 403, 401), and the commit shows no status or check of that name. **If either of the first two is accepted, one App is unsafe: keep two** |
+| 2 | The answer lists exactly what was asked | Make a token for each set in the table above and read `permissions` in the answers | Each equals the set asked for, `metadata` read aside |
+| 3 | A status from the posting token meets the rule. The rules page says the named App "must have recently submitted a check run", and yard's posts only statuses | Post `yard/review` with a `statuses`-only token, choose the App as the check's source, then merge a PR through the API with the conductor's set: once on a head with no status, once on a head with it | The App can be chosen, the first merge is refused and the second goes through |
+| 4 | A push that changes `.github/workflows/` is refused without `workflows` | Push such a commit with the conductor's set, then with `workflows` write added | The first is refused, the second accepted |
+| 5 | The form works with no web server | Send the form from a local file, with a `redirect_url` on `http://127.0.0.1` where nothing listens, and exchange the code read from the address bar | The App exists with the permissions asked for, and its key signs `GET /app` |
+
+#### The build
+
+Paths are under `yard/`. Each ticket also changes this section and removes "not built" from what it builds.
+
+| # | Ticket | Files | Needs |
+|---|---|---|---|
+| 1 | Run tests 1 to 5 on a test account and record the answers here. The account is the owner's to provide | `docs/design/identities.md` | |
+| 2 | Tokens kept apart: written-out permissions, the working and posting tokens, the check of GitHub's answer, the refusal in `gh-token`. For two Apps too | `src/ports/github/live/request.rs`, `src/ports/github/live/port.rs`, `src/ports/github/live/artifact.rs`, `src/ports/github/live.rs`, `src/service/authz.rs`, `src/ports/github/live/tests/tokens.rs`, `docs/contracts.md` | Test 2 |
+| 3 | One App in the config: `reviewer` optional, the same `app_id` twice, `earlier_logins`, and one App in `status`, `doctor` and the key checks. `doctor` checks the installation's grant. One App with a repo is refused at start and reload while review trust is off | `src/config/hosts.rs`, `src/config/load.rs`, `src/cli/live.rs`, `src/cli/doctor.rs`, `src/cli/check_perms.rs`, `src/service/daemon.rs`, `src/service/reload.rs`, `src/service/server/status/github.rs`, `src/ports/github/redact.rs`, `src/ports/github/live/request.rs`, `src/sync.rs`, their tests, `yard.example.toml`, `docs/contracts.md`, `docs/spec.md` | 2; tests 1 and 3 |
+| 4 | Setup turns review trust on: `yard-setup base` makes `yard-review` and `yard-review-run`, runs `yard review trust-on` once, then issues the `worker:review` token and starts both units; `yard-setup login` covers `yard-review-run`; `yard-setup status` shows trust | `deploy/setup/yard-setup`, `deploy/setup/review-worker.toml`+, their tests, `deploy/INSTALL.md`, `docs/design/setup.md` | Row 4 of setup.md section 8 |
+| 5 | Setup makes one App; the install guide says one, with two as a choice, and has the move and the way back | `deploy/setup/yard-setup`, its tests, `deploy/INSTALL.md`, `docs/design/setup.md` | 3, 4; row 6 of setup.md section 8 |
+| 6 | The one-click form in `yard-setup key github-app` | `deploy/setup/yard-setup`, its tests, `docs/design/setup.md` | 5; test 5 |
+
+A `+` marks a new file. Ticket 2 needs a test that fails if any token is asked for without permissions, and one where GitHub's answer lists more than was asked. Ticket 3 needs a test that a config with two Apps behaves as before, and one that one App with a repo is refused while review trust is off. Ticket 4 needs a test that a second run of `base` neither runs `trust-on` nor issues the token again.
+
 ### Review trust comes from the worker's receipt
 
 - Only `worker:review` may append `review.done` and `verify.done`: one from a lane, worker or role token is refused. Admin's is written with its real actor and does not count, and nor does one whose job has no receipt.
@@ -1109,7 +1273,7 @@ Where this shows elsewhere:
 | Events | `review.receipt` (job, repo, head), `review.receipt_refused` (id, key, why), `review.pass_fenced` (ticket, what it was about to do) |
 | worker.md section 2 | A review or verify `order` gains `nonce`. From a `review` registration, `started`, a `find` answer with a handle and a `result` answer carry `nonce` and `head`, and each is the receipt; `result` needs no handle |
 
-UNVERIFIED: that the two Apps' installed permissions match the lists above; that GitHub refuses a push touching `.github/workflows/` from an installation token without `workflows`.
+UNVERIFIED: that the two Apps' installed permissions match the lists above; that GitHub refuses a push touching `.github/workflows/` from an installation token without `workflows` (test 4 of "What must be tried on GitHub").
 
 ## 6. Migration
 
@@ -1131,7 +1295,7 @@ Answers recorded in session before lives (section 4a, A record has a life) read 
 
 - A lane reads or edits another lane's worktree, or takes its lane token: possible with one `yard-lane` user, and accepted (section 3); it can then act as that lane with the lane permission set, recorded under the victim's name; pushes show in the victim's diff and review.
 - A lane posts as a role: its lane token resolves to `lane:t-123`; a stolen role token is refused from the lane uid and over the network.
-- A lane approves itself: no lane can reach the reviewer key, and `yardd` posts `yard/review` only from records whose actor is `worker:review`. That token sits with `yard-review`; the jobs run as `yard-review-run` on a commit fetched from GitHub. Review records count only from migration step 7, after no job is admin (step 5) and every rule is enforced (step 6). Before step 7 the status is posted from every review record, which a lane can tamper with.
+- A lane approves itself: no lane can reach the reviewer key (with one App, no lane's token can write a status: section 5, "One App in place of two"), and `yardd` posts `yard/review` only from records whose actor is `worker:review`. That token sits with `yard-review`; the jobs run as `yard-review-run` on a commit fetched from GitHub. Review records count only from migration step 7, after no job is admin (step 5) and every rule is enforced (step 6). Before step 7 the status is posted from every review record, which a lane can tamper with.
 - A verify job's repository code reads the review worker token: it cannot; the job runs as `yard-review-run`, which holds no yard token. It can shape its own job's verdict, which `yardd` binds to that one ticket and head; that is the prompt-injection case below.
 - A role session reads another role's token and ratifies its own decision: possible for a role with no account set, whose sessions share yardd's owner uid and admin access. Setting its account closes it (section 3, A Unix user per role).
 - A lane lifts a brake: lane `unpark` excludes `round_limit`, `spend.stopped`, `questions` and `surveyor`.

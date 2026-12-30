@@ -1672,3 +1672,94 @@ fn the_factory_lines_name_each_repos_own_role_as_its_parks_taker() {
         "{lines}"
     );
 }
+
+#[test]
+fn parks_costs_the_same_however_long_the_ticket_has_lived() {
+    let taken = |cycles: usize| {
+        let (mut store, _) = store();
+        let id = ticket(&store, "long lived", &[]).id;
+        for _ in 0..cycles {
+            park(&store, id, "ci_failed", "red");
+            store
+                .append_event(id, crate::values::constants::UNPARKED, &json!({}))
+                .unwrap();
+        }
+        // Stops nothing released, and an `--until` set before all of them.
+        for _ in 0..cycles {
+            park(&store, id, "job_failed", "again");
+        }
+        let released = store
+            .newest_named(id, &[crate::values::constants::UNPARKED], i64::MAX)
+            .unwrap()[0]
+            .seq;
+        store
+            .conn
+            .execute(
+                "INSERT INTO park_untils (ticket_id, trigger, stopped_by, set_seq, set_post, set_at)
+                 VALUES (?1, 'in:1h', 'flywheel', ?2, 0, 0)",
+                [id.0, released],
+            )
+            .unwrap();
+        let work = crate::store::work::count_operation(&mut store);
+        let open = store.parks().unwrap();
+        assert_eq!(open.len(), 1);
+        let (first, _) = store.parked_from(id).unwrap().unwrap();
+        assert!(first > released);
+        assert!(store.until_waits(&open[0]).unwrap());
+        work.taken()
+    };
+    crate::testing::history_cost::hold(
+        "parks",
+        crate::testing::history_cost::Axis::TicketEvents,
+        &taken(10),
+        &taken(100),
+    );
+}
+
+/// The kept stop is what the whole history gives, both as appends keep it and
+/// as the migration fills it for the events an older store already holds.
+#[test]
+fn the_kept_stop_is_the_one_the_history_gives() {
+    let (store, _) = store();
+    let id = ticket(&store, "stops", &[]).id;
+    let history = [
+        ("parked", json!({"reason": "ci_failed"})),
+        ("parked", json!({"reason": "ci_failed"})),
+        ("ticket.edited", json!({})),
+        ("parked", json!({"reason": "job_failed"})),
+        ("spend.stopped", json!({})),
+        ("close.requested", json!({})),
+        ("parked", json!({"reason": 7})),
+        ("parked", json!({})),
+        ("unparked", json!({})),
+        ("unparked", json!({})),
+        ("parked", json!({"reason": "stopped"})),
+        ("parked", json!({"reason": "stopped"})),
+    ];
+    let kept = || {
+        store
+            .kept_stop(id)
+            .unwrap()
+            .map(|stop| (stop.row.seq, stop.reason, stop.since_seq, stop.since))
+    };
+    let derived = || {
+        let events = store.events(id).unwrap();
+        open_stop(&events).map(|at| {
+            let stop = &events[at];
+            let reason = stop_reason(&stop.name, &stop.payload).unwrap();
+            let start = run_start(&events, stop, &reason);
+            (stop.seq, reason.clone(), start.seq, start.at)
+        })
+    };
+    let migration = include_str!("../migrations/202612301300_ticket_stops.sql");
+    let (_, fill) = migration.split_once("-- The stops open now.").unwrap();
+    let fill = &fill[fill.find("INSERT").unwrap()..];
+    for (name, payload) in history {
+        store.append_event(id, name, &payload).unwrap();
+        let expected = derived();
+        assert_eq!(kept(), expected, "appended {name} {payload}");
+        store.conn.execute("DELETE FROM ticket_stops", []).unwrap();
+        store.conn.execute_batch(fill).unwrap();
+        assert_eq!(kept(), expected, "filled after {name} {payload}");
+    }
+}

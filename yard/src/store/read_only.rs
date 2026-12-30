@@ -31,7 +31,14 @@ impl Store {
     /// migration runs, so a store of an older schema is read as it stands
     /// and any write through it fails.
     pub(crate) fn open_read_only(path: &Path, clock: Arc<dyn Clock>) -> Result<Store, StoreError> {
-        Store::bare(connect(path)?, clock)
+        let mut store = Store::bare(connect(path)?, clock)?;
+        store.stops_unkept = !store.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM sqlite_master
+             WHERE type = 'table' AND name = 'ticket_stops')",
+            [],
+            |row| row.get(0),
+        )?;
+        Ok(store)
     }
 
     /// The rows of `pragma quick_check` on the store file at `path`, read on
