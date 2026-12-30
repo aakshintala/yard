@@ -41,6 +41,28 @@ fn a_fresh_worktree_asks_yard_for_github_credentials_and_its_clone_does_not() {
 }
 
 #[test]
+fn git_writes_use_durable_settings_even_with_local_overrides() {
+    let sandbox = Sandbox::new();
+    let clone = sandbox.git.clones.join(REPO);
+    sandbox.run(&clone, &["config", "core.fsync", "none"]);
+    sandbox.run(&clone, &["config", "core.fsyncMethod", "fsync"]);
+    assert_eq!(
+        sandbox
+            .git
+            .git(&clone, &["config", "--get", "core.fsync"])
+            .unwrap(),
+        "committed"
+    );
+    assert_eq!(
+        sandbox
+            .git
+            .git(&clone, &["config", "--get", "core.fsyncMethod"])
+            .unwrap(),
+        "batch"
+    );
+}
+
+#[test]
 fn git_reaches_the_helper_with_its_config_from_a_clean_environment() {
     let mut sandbox = Sandbox::new();
     let config = sandbox.root.join("yard.toml");
