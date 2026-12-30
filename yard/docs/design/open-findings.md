@@ -4,7 +4,7 @@ Unsettled findings are open, not claims that an incident occurred. The last
 commit containing both retired audits, `simplify-plan.md` and
 `restart-audit.md`, is `3168078a6ddbc23d44e57c05b0da38b1ec83c1c6`.
 The IDs below refer to those snapshots. The last commit containing the retired
-`access-audit.md` is `225ff0f1e81b2429b84d69f305f9f187750189fb`; access IDs
+`access-audit.md` is `67cfbe191a36c2f8b3c34be57ce9e398371fd539`; access IDs
 below refer to that snapshot. Preserve the existing permission,
 review, spend, recovery and data-loss safeguards when addressing any item.
 

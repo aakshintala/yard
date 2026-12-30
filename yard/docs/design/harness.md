@@ -360,17 +360,23 @@ The harness's own log files stay where the harness writes them. Yard does not co
 ### Saved job output and repair briefs
 
 For newly saved check stdout and stderr, model stderr and final records and
-text, the job-output remover applies known secret values of at least eight
-bytes and built-in secret shapes before persistence. Removed text reads
-`[secret removed]`. It scrubs output again before it enters a repair brief.
-The inventory includes secret-named supervisor and order environment values,
-the job token and available configured credentials; it goes to the supervisor
-on stdin, not in arguments, recorded orders or scratch files. It is a snapshot,
-not a promise to know every secret elsewhere in yardd.
+text, and formatter diagnostics, the job-output remover applies known secret
+values of at least eight bytes and built-in secret shapes before persistence.
+Removed text reads `[secret removed]`. It scrubs output again before it enters
+a repair brief. The inventory includes secret-named supervisor and order
+environment values, the job token and available configured credentials; it goes
+to the supervisor on stdin, not in arguments, recorded orders or scratch
+files. The `--output-secrets-stdin` flag is supervisor-only: model and
+formatter children do not inherit it or the inventory input. The inventory is
+a snapshot, not a promise to know every secret elsewhere in yardd.
 
 Check streams are buffered until EOF and scrubbed before writing; a stream over
 16 MiB or one still open after bounded cleanup is replaced by an omission
-notice. JSON string values and keys are scrubbed before serialization. Old
+notice. After command cleanup, the drain is bounded by one second and a 100 ms
+idle read timeout. Timeout and lease-loss notes are saved after buffered child
+output, so the reason for stopping remains at the end of the log. JSON string
+values and keys are scrubbed before serialization; a JSON number matching a
+secret becomes a string containing the scrubbed value. Old
 logs are not rewritten. Arbitrary attachments, provider-native session files,
 source files and files a child writes itself are outside this boundary. Unknown
 passwords, transformed secrets and values learned later without a recognized
