@@ -182,7 +182,7 @@ impl Store {
     }
 
     /// Each test that failed on a ticket of `repo` since `since`, with its
-    /// failures, by [`crate::conductor::test_identity`].
+    /// failures, by [`crate::values::failure_identity::identity`].
     fn failed_tests(
         &self,
         repo: &str,
