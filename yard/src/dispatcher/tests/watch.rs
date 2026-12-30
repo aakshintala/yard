@@ -1677,6 +1677,24 @@ fn three_main_merges_with_no_green_head_are_alerted_as_churn() {
     assert!(!watched.open().contains(&churn), "{:?}", watched.open());
 }
 
+#[test]
+fn merge_churn_does_not_alert_while_a_job_is_running() {
+    let (mut watched, _dir) = Watched::new("watch-running-merge-churn");
+    let id = ticket(&watched.store, "a", &[]).id;
+    watched.store.append_event(id, "wait_ci.done", &json!({"commit": "abc"})).unwrap();
+    for (name, payload) in [
+        ("wait_ci.merged_main", json!({"commit": "c1"})),
+        ("merge.repair_started", json!({"main": "c2", "files": ["a"]})),
+        ("wait_ci.merged_main_before_rerun", json!({"commit": "c3"})),
+    ] {
+        watched.store.append_event(id, name, &payload).unwrap();
+    }
+    watched.run_job(id);
+    assert!(crate::dispatcher::hosts::running_jobs(&watched.dispatcher.config, &watched.dispatcher.shared).contains(&id));
+    watched.tick_after(0);
+    assert!(!watched.open().contains(&format!("churn:{id}")), "{:?}", watched.open());
+}
+
 /// t-1267: a churn alert on a ticket a role has ruled on since its last
 /// green head wakes nobody until the ticket churns again after the ruling.
 #[test]
