@@ -167,8 +167,9 @@ pub(super) fn entry(
     phone: bool,
     thumbs: bool,
     open: &HashSet<u64>,
+    direct: Option<&str>,
 ) -> El {
-    entry_with(r, whole, origin, nav, k, phone, thumbs, open, None)
+    entry_with(r, whole, origin, nav, k, phone, thumbs, open, direct, None)
 }
 
 /// "Show more" on a cut root reads the thread and draws its whole root, with "Show less" at its
@@ -256,6 +257,7 @@ pub(super) fn entry_with(
     phone: bool,
     thumbs: bool,
     open: &HashSet<u64>,
+    direct: Option<&str>,
     root: Option<(El, bool)>,
 ) -> El {
     let from = r.text_sender().to_owned();
@@ -279,7 +281,7 @@ pub(super) fn entry_with(
                 ),
         );
     }
-    let recipients = crate::ui::conversation::recipients(&r.for_names, &r.fyi, None, r.kind == "question" && r.needs_you());
+    let recipients = crate::ui::conversation::recipients(&r.for_names, &r.fyi, direct, r.kind == "question" && r.needs_you());
     head = head.child(text(hm(r.text_at())).font(k.ty.small).color(k.c.text_faint))
         .children(recipients.clone().map(|words| crate::ui::conversation::recipient_text(words, k)))
         .flex_wrap();

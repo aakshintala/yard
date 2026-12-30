@@ -11,6 +11,8 @@
       "from": "owner",
       "place": "Direct",
       "to": "coordinator",
+      "for": ["coordinator"],
+      "fyi": [],
       "ticket": null,
       "ticket_title": null,
       "label": "note",

@@ -294,6 +294,10 @@ pub(super) fn message(
                 phone,
                 false,
                 &c.ticks,
+                match &c.place {
+                    super::Place::Role(role) => Some(role.as_str()),
+                    _ => None,
+                },
                 Some(root),
             ))
         }
