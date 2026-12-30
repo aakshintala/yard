@@ -175,6 +175,9 @@ pub(crate) struct Thread {
     pub(crate) posts: Vec<Post>,
     #[serde(default)]
     pub(crate) activity: Vec<Activity>,
+    /// Where each role taking part is to run and runs, for this thread.
+    #[serde(default)]
+    pub(crate) role_machines: Vec<super::machines::InThread>,
     /// It holds the owner's unread mark.
     #[serde(default)]
     pub(crate) marked: bool,

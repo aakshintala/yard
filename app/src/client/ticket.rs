@@ -132,6 +132,9 @@ pub(crate) struct Run {
     /// How its job ended: `done`, `failed` or `stopped`; none while it runs.
     #[serde(default)]
     pub(crate) outcome: Option<String>,
+    /// Its selected and actual machines, account and state; nothing recorded for a job reader.
+    #[serde(default)]
+    pub(crate) machines: super::machines::Machines,
 }
 
 /// The ticket's one comment thread, absent on older servers.

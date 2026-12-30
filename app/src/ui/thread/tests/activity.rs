@@ -87,3 +87,53 @@ fn queued_working_after_reply_two_roles_and_ended() {
         }
     }
 }
+
+#[test]
+fn a_thread_tells_the_selected_machine_from_the_actual_one_and_never_calls_a_wait_working() {
+    let fake = Arc::new(Fake::console());
+    let mut thread: Value =
+        serde_json::from_str(crate::fixtures::thread::serve("/api/topics/10").unwrap()).unwrap();
+    thread["activity"] = json!([
+        {"role": "flywheel", "state": "working", "since": 0},
+        {"role": "switchyard", "state": "queued", "since": 0},
+    ]);
+    let role = |role: &str, own: Value, selected: &str, sessions: Value| {
+        json!({"role": role, "default_host": "box", "saved_override": own,
+            "selected_host": selected, "generation": 2, "sessions": sessions})
+    };
+    thread["role_machines"] = json!([
+        role(
+            "flywheel",
+            json!("mac"),
+            "mac",
+            json!([{"activation": 8, "machines": {
+            "selected_host": "mac", "actual_host": "box", "state": "stop pending",
+            "blocking_reason": "waiting for confirmed termination",
+            "delivery_state": "pending"}}])
+        ),
+        role(
+            "switchyard",
+            Value::Null,
+            "box",
+            json!([{"activation": 9, "machines": {
+            "selected_host": "box", "actual_host": null, "state": "queued",
+            "blocking_reason": null, "delivery_state": "pending"}}])
+        ),
+        role("surveyor", json!("mac"), "mac", json!([])),
+        role("design", Value::Null, "box", json!([])),
+    ]);
+    fake.serve("/api/topics/10", thread.to_string());
+    let mut rt = opened(&fake, PHONE, 10);
+    let words = texts(&rt).join("\n");
+    for line in [
+        "Flywheel A-8 · selected machine mac · actual machine box · stop pending: waiting for confirmed termination · delivery pending",
+        "Switchyard A-9 · selected machine box · actual machine unknown · queued · delivery pending",
+        "Selected machine for Surveyor: mac, set for this thread (default box)",
+        "Selected machine for Design: box",
+        "Switchyard is waiting to start",
+    ] {
+        assert!(words.contains(line), "{line}: {words}");
+    }
+    assert!(!words.contains("Flywheel is working"), "{words}");
+    compare(&mut rt, "thread-machines-phone");
+}
