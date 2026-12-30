@@ -499,7 +499,7 @@ impl Conductor<'_> {
         // A head past the record is the work a stopped job left, which the
         // merge committed: the repair merges onto it, and reviews see it.
         let head = self.git.current_head(worktree)?;
-        let recorded = Facts::fold(&self.events(ticket)?).head;
+        let recorded = self.recorded_facts(ticket)?.head;
         if recorded.is_some_and(|recorded| recorded != head) {
             self.append(ticket, &Event::WorktreeMoved { commit: head })?;
         }

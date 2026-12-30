@@ -90,6 +90,8 @@ fn an_old_environment_cause_with_no_command_goes_to_a_fix_and_a_later_command_pa
         )
         .unwrap();
     drop(database);
+    // A changed history is not what the kept state was folded from.
+    world.store.rebuild_states(None).unwrap();
     world
         .yard(&["unpark", "t-1", "--by", "surveyor", "--why", "go on"])
         .unwrap();

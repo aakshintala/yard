@@ -6,7 +6,7 @@ use super::words::{capitalised, current, stop};
 use super::*;
 use crate::conductor::ParkReport;
 use crate::config::Models;
-use crate::service::console::phases::{Tail, phases};
+use crate::service::console::phases::{Tail, phases, shown};
 use crate::store::{Cause, FindingState, PostFilter, PostKind, Spent, UNKNOWN_FILER};
 use crate::types::FindingId;
 
@@ -69,7 +69,9 @@ fn detail(
             })
         })
         .collect();
-    let (findings, round_causes) = rounds(store, read)?;
+    let rows = shown(store, ticket.id)?;
+    let events: Vec<Event> = rows.iter().map(Event::lenient).collect();
+    let (findings, round_causes) = rounds(store, read, &events)?;
     let without_session = store.jobs_without_session(ticket.id)?;
     let holds = store.holds(ticket.id)?;
     let fields = json!({
@@ -89,7 +91,7 @@ fn detail(
         "repo_milestones": store.milestone_names(&ticket.repo)?,
         "repo_labels": store.repo_ticket_labels(&ticket.repo)?,
         "revision": ticket.revision,
-        "review": review(store, models, read)?,
+        "review": review(store, models, read, &rows)?,
         "rounds": read.facts.fixes,
         "findings": findings,
         "round_causes": round_causes,
@@ -98,7 +100,7 @@ fn detail(
         // Whether the heading is there: with no list under it, `done_when` is
         // empty as it is with no heading.
         "has_done_when": section(&ticket.body, "done when").is_some(),
-        "phases": phases(store, ticket.id, ticket.created_at, &read.rows, &read.events, tail(store, read)?)?,
+        "phases": phases(store, ticket.id, ticket.created_at, read.last_at, &rows, &events, tail(store, read)?)?,
         // When it closed: its last `after_merge.done` or `close.requested`.
         "closed_at": read.closed_at.map(|at| at.0),
         "park": park(store, read)?,
@@ -175,14 +177,15 @@ pub(in crate::service::console) fn threads(
 
 /// The review, once one is recorded: its tier, its reviewers by display
 /// name, the newest round and the findings open and closed.
-fn review(store: &Store, models: &Models, read: &Read) -> Result<Value, StoreError> {
+fn review(
+    store: &Store,
+    models: &Models,
+    read: &Read,
+    rows: &[EventRow],
+) -> Result<Value, StoreError> {
     // `facts.reviewed` clears when a new head is adopted, until its review
     // runs; the record of a review stays.
-    if !store
-        .events(read.ticket.id)?
-        .iter()
-        .any(|row| row.name == "review.done")
-    {
+    if !rows.iter().any(|row| row.name == "review.done") {
         return Ok(Value::Null);
     }
     let mut reviewers: Vec<String> = Vec::new();
@@ -230,12 +233,12 @@ fn review(store: &Store, models: &Models, read: &Read) -> Result<Value, StoreErr
 /// null while the store shows it open. A round sent `n` findings gives
 /// 1/`n` of itself to each one's cause as the store reads now; a round sent
 /// none (a CI fix) has no causes.
-fn rounds(store: &Store, read: &Read) -> Result<(Value, Value), StoreError> {
+fn rounds(store: &Store, read: &Read, events: &[Event]) -> Result<(Value, Value), StoreError> {
     let stored = store.findings(read.ticket.id)?;
     let mut raised: BTreeMap<FindingId, u32> = BTreeMap::new();
     let mut closed: BTreeMap<FindingId, u32> = BTreeMap::new();
     let mut sent_by_round: Vec<Vec<FindingId>> = Vec::new();
-    for event in &read.events {
+    for event in events {
         let round = sent_by_round.len() as u32;
         match event {
             Event::Reviewed { findings, .. } => {
@@ -411,14 +414,14 @@ fn park(store: &Store, read: &Read) -> Result<Value, StoreError> {
             step, reason, seen, ..
         })) => json!({
             "step": step.to_string(),
-            "reason": capitalised(park_reason(*reason)),
+            "reason": capitalised(park_reason(reason)),
             "seen": seen,
             "who": who()?,
         }),
         Some(Event::Other { payload, .. }) => json!({
             "step": current(read).to_string(),
             "reason": "Stopped by the spend brake",
-            "seen": spend_seen(payload),
+            "seen": spend_seen(&payload),
             "who": who()?,
         }),
         _ => Value::Null,

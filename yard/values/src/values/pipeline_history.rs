@@ -412,14 +412,13 @@ impl Pipeline {
                 }
             }
             // The k-th visit is done by the k-th verify of a plan.
-            NodeType::Job(Brief::PlanVerify) => match facts
-                .plan_verdicts
-                .get(self.plan_base(facts).1 + visit as usize - 1)
-            {
-                Some(true) => State::Done("done"),
-                Some(false) => State::Done("findings"),
-                None => State::Run(Step::PlanVerify),
-            },
+            NodeType::Job(Brief::PlanVerify) => {
+                match facts.plan_verdict(self.plan_base(facts).1 + visit as usize - 1) {
+                    Some(true) => State::Done("done"),
+                    Some(false) => State::Done("findings"),
+                    None => State::Run(Step::PlanVerify),
+                }
+            }
             // A fix must be checked even when it leaves the head unchanged.
             // A failure of that check follows the normal fail edge.
             NodeType::Check
@@ -454,17 +453,16 @@ impl Pipeline {
                 if head.is_some_and(|head| {
                     let receipted = node.command.as_ref().is_some_and(|command| command.receipt);
                     // Without a receipt, only passes since the last fix count.
-                    let skip = if receipted {
-                        0
-                    } else {
-                        facts.commands_before_fix
-                    };
-                    let passes = facts
+                    let passes: u32 = facts
                         .commands
                         .iter()
-                        .skip(skip)
-                        .filter(|(name, commit)| *name == node.name && commit == head)
-                        .count() as u32;
+                        .filter(|pass| pass.node == node.name && pass.commit == *head)
+                        .map(|pass| match receipted {
+                            true => pass.passes,
+                            false if pass.fix == facts.command_fixes => pass.since,
+                            false => 0,
+                        })
+                        .sum();
                     passes >= visit
                 }) =>
             {

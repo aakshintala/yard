@@ -479,7 +479,7 @@ impl Dispatcher {
                 let idle = ticket.state == TicketState::Closed
                     || github_over
                     || unmarked
-                    || stopped(&self.store.history(id)?).is_some()
+                    || stopped(&self.store.lane_records(id)?).is_some()
                     || (main && ticket.fixes_main && !self.store.marked_earlier(&ticket)?)
                     || (main
                         && !closing.contains(&id)

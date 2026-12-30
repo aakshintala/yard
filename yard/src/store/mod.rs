@@ -222,6 +222,7 @@ pub(crate) use thread_costs::{MOVE_REASONS, ThreadCosts};
 #[cfg(test)]
 pub(crate) use thread_moves::ThreadMove;
 pub(crate) use thread_picks::RunPicks;
+pub(crate) mod ticket_state;
 mod tickets;
 mod tokens;
 mod tool_checks;

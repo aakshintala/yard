@@ -89,7 +89,7 @@ impl Conductor<'_> {
         // record shows the push, so a pass that cannot read the PR (GitHub
         // still shows the old head) lets it go too.
         if let Some(seen) = self.queue_stretch_head(ticket.id)? {
-            let pushed = Facts::fold(&self.events(ticket.id)?).pushed;
+            let pushed = self.recorded_facts(ticket.id)?.pushed;
             if pushed.is_none_or(|pushed| pushed.0 != seen) {
                 self.store.condition_release(&queued, ticket.id)?;
             }
@@ -164,7 +164,8 @@ impl Conductor<'_> {
         // `ci:<repo>`: the ticket's own clock on the head's checks, from the
         // step that began the wait, not from the push: a head that waited on
         // reviews is not late on its checks.
-        let waiting = wait_since(&self.store.events(ticket.id)?).filter(|_| on_checks);
+        let waiting =
+            wait_since(&self.store.events_named(ticket.id, &QUEUE_CLOCK)?).filter(|_| on_checks);
         match waiting {
             Some(since) if minutes(since) >= u64::from(waits.ci_minutes) => {
                 self.store.condition_hold(&checks, ticket.id)?;
@@ -311,7 +312,7 @@ impl Conductor<'_> {
         ticket: &Ticket,
         mut pending: Vec<Check>,
     ) -> Result<Vec<Check>, ConductorError> {
-        let Some(head) = Facts::fold(&self.events(ticket.id)?).pushed else {
+        let Some(head) = self.recorded_facts(ticket.id)?.pushed else {
             return Ok(pending);
         };
         let known = self
@@ -335,10 +336,8 @@ impl Conductor<'_> {
     ) -> Result<Option<String>, ConductorError> {
         Ok(self
             .store
-            .events(ticket)?
-            .into_iter()
-            .rev()
-            .find(|row| matches!(row.name.as_str(), QUEUED_SEEN | QUEUED_GONE))
+            .newest_named(ticket, &[QUEUED_SEEN, QUEUED_GONE], i64::MAX)?
+            .pop()
             .filter(|row| row.name == QUEUED_SEEN)
             .and_then(|row| row.payload["head"].as_str().map(str::to_string)))
     }
@@ -355,10 +354,10 @@ impl Conductor<'_> {
         queued: bool,
         may_write: bool,
     ) -> Result<Option<Timestamp>, ConductorError> {
-        let Some(head) = Facts::fold(&self.events(ticket)?).pushed else {
+        let Some(head) = self.recorded_facts(ticket)?.pushed else {
             return Ok(None);
         };
-        let rows = self.store.events(ticket)?;
+        let rows = self.store.events_named(ticket, &QUEUE_CLOCK)?;
         let last = queue_sighting(&rows, &head.0).cloned();
         let payload = serde_json::json!({ "head": head.0 });
         Ok(match (queued, last) {
@@ -846,7 +845,7 @@ impl Conductor<'_> {
                  on the issue and in its CI logs:\n",
             );
             for capture in &facts.captures {
-                let pr = Facts::fold(&self.events(*capture)?).pr;
+                let pr = self.recorded_facts(*capture)?.pr;
                 let pr = pr.map_or_else(|| "no PR yet".to_string(), |pr| format!("PR #{pr}"));
                 section.push_str(&format!("- {capture} ({pr})\n"));
             }
@@ -903,6 +902,21 @@ impl Conductor<'_> {
             .collect())
     }
 
+    /// The facts [`Conductor::events`] fold to, from the ticket's kept state.
+    /// The history is read where that state cannot answer: with review trust
+    /// on, which leaves some records out as they are read; with an event that
+    /// does not parse, for this pass's own error; or before a rebuild.
+    pub(super) fn recorded_facts(&self, ticket: TicketId) -> Result<Facts, ConductorError> {
+        if !self.store.review_trusted()? {
+            match self.store.facts(ticket) {
+                Ok(facts) => return Ok(facts),
+                Err(StoreError::BadEvent { .. } | StoreError::StateNotReady { .. }) => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+        Ok(Facts::fold(&self.events(ticket)?))
+    }
+
     pub(super) fn events(&self, ticket: TicketId) -> Result<Vec<Event>, ConductorError> {
         let rows = self.store.counting(self.store.events(ticket)?)?;
         let read = |row| {
@@ -937,10 +951,8 @@ impl Conductor<'_> {
     pub(super) fn carry_wip(&self, ticket: TicketId, job: JobId) -> Result<(), ConductorError> {
         let last = self
             .store
-            .events(ticket)?
-            .into_iter()
-            .rev()
-            .find(|event| event.name == WIP_SAVED);
+            .newest_named(ticket, &[WIP_SAVED], i64::MAX)?
+            .pop();
         if let Some(mut payload) = last.map(|event| event.payload) {
             payload["after_job"] = serde_json::json!(job.0);
             self.store
@@ -991,7 +1003,7 @@ impl Conductor<'_> {
         ticket: TicketId,
         job: JobId,
     ) -> Result<(&'static str, serde_json::Value), ConductorError> {
-        let Some(worktree) = Facts::fold(&self.events(ticket)?).worktree else {
+        let Some(worktree) = self.recorded_facts(ticket)?.worktree else {
             let error = "the ticket has no worktree recorded";
             return Ok((
                 WIP_FAILED,

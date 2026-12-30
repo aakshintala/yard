@@ -10,6 +10,17 @@ const CHAIN_MAX: usize = 64;
 /// A failed check must remain untouched for an hour before it stops a wait.
 const STALE_FAILURE_MS: i64 = 60 * 60 * 1000;
 
+/// The events that say whether a failed check has been left untouched.
+const CHECKS: [&str; 4] = [
+    "wait_ci.failed",
+    "push.done",
+    "wait_ci.rerun",
+    "wait_ci.done",
+];
+
+/// The events that open and end an overlap wait.
+const OVERLAP: [&str; 2] = ["merge.overlap_wait", "merge.overlap_done"];
+
 /// The open overlap wait in a ticket's record: its last `merge.overlap_wait`
 /// with no `merge.overlap_done` after it, and when it started.
 struct OpenOverlap {
@@ -51,29 +62,28 @@ pub(crate) fn overlap_stands(
     ticket: TicketId,
     wait: Duration,
 ) -> Result<bool, StoreError> {
-    let rows = store.counting(store.events(ticket)?)?;
+    let rows = store.counting(store.events_named(ticket, &OVERLAP)?)?;
     let Some(open) = open_overlap(&rows) else {
         return Ok(false);
     };
     let me = store.ticket(ticket)?;
-    let mine = crate::conductor::event_read::lenient(&rows);
+    let mine = crate::conductor::event_read::lenient_facts(store, ticket)?;
     let passed = config
         .repo_pipelines(&me.repo)
         .for_kind(me.kind)
-        .reviews_passed(&Facts::fold(&mine));
-    let rows = store.counting(store.events(open.behind)?)?;
-    let ahead = crate::conductor::event_read::lenient(&rows);
-    Ok(end_reason(store, &open, &Facts::fold(&ahead), &rows, passed, wait)?.is_none())
+        .reviews_passed(&mine);
+    let ahead = crate::conductor::event_read::lenient_facts(store, open.behind)?;
+    let checks = store.events_named(open.behind, &CHECKS)?;
+    Ok(end_reason(store, &open, &ahead, &checks, passed, wait)?.is_none())
 }
 
 /// Whether the latest failure has aged an hour without a push, rerun or pass.
 fn stale_failure(rows: &[EventRow], now: Timestamp) -> bool {
-    let Some(row) = rows.iter().rev().find(|row| {
-        matches!(
-            row.name.as_str(),
-            "wait_ci.failed" | "push.done" | "wait_ci.rerun" | "wait_ci.done"
-        )
-    }) else {
+    let Some(row) = rows
+        .iter()
+        .rev()
+        .find(|row| CHECKS.contains(&row.name.as_str()))
+    else {
         return false;
     };
     row.name == "wait_ci.failed" && now.0.saturating_sub(row.at.0) >= STALE_FAILURE_MS
@@ -201,9 +211,11 @@ impl Conductor<'_> {
     /// recording `merge.overlap_done` whether or not the merge then
     /// conflicts. Whether it ended now.
     pub(super) fn settle_overlap(&self, ticket: TicketId) -> Result<bool, ConductorError> {
-        let rows = self.store.counting(self.store.events(ticket)?)?;
+        let rows = self
+            .store
+            .counting(self.store.events_named(ticket, &OVERLAP)?)?;
         if let Some(open) = open_overlap(&rows)
-            && let Some(reason) = self.overlap_end(ticket, &rows, &open)?
+            && let Some(reason) = self.overlap_end(ticket, &open)?
         {
             self.append(ticket, &Event::MergeOverlapDone { reason })?;
             return Ok(true);
@@ -215,19 +227,16 @@ impl Conductor<'_> {
     fn overlap_end(
         &self,
         ticket: TicketId,
-        mine: &[EventRow],
         open: &OpenOverlap,
     ) -> Result<Option<OverlapDone>, ConductorError> {
         let me = self.store.ticket(ticket)?;
-        let events = crate::conductor::event_read::strict(mine)?;
         let passed = self
             .started()
             .pipelines()
             .for_kind(me.kind)
-            .reviews_passed(&Facts::fold(&events));
-        let rows = self.store.counting(self.store.events(open.behind)?)?;
-        let events = crate::conductor::event_read::strict(&rows)?;
-        let facts = Facts::fold(&events);
+            .reviews_passed(&self.recorded_facts(ticket)?);
+        let facts = self.recorded_facts(open.behind)?;
+        let rows = self.store.events_named(open.behind, &CHECKS)?;
         Ok(end_reason(
             self.store,
             open,
@@ -262,7 +271,7 @@ impl Conductor<'_> {
             return Ok(None);
         }
         let me = self.store.ticket(ticket)?;
-        let mine = Facts::fold(&self.events(ticket)?);
+        let mine = self.recorded_facts(ticket)?;
         let passed = |ticket: &Ticket, facts: &Facts| {
             self.started()
                 .pipelines()
@@ -275,10 +284,13 @@ impl Conductor<'_> {
             if other.id == ticket || other.repo != me.repo || other.state != TicketState::Open {
                 continue;
             }
-            let rows = self.store.counting(self.store.events(other.id)?)?;
-            let events = crate::conductor::event_read::strict(&rows)?;
-            let facts = Facts::fold(&events);
-            if my_passed && stale_failure(&rows, self.store.now()) {
+            let facts = self.recorded_facts(other.id)?;
+            if my_passed
+                && stale_failure(
+                    &self.store.events_named(other.id, &CHECKS)?,
+                    self.store.now(),
+                )
+            {
                 continue;
             }
             let (Some(pr), Some(pushed)) = (facts.pr, &facts.pushed) else {

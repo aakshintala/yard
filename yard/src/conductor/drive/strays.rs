@@ -12,7 +12,6 @@
 use serde_json::{Value, json};
 
 use super::{Conductor, ConductorError, leaves_no_work};
-use crate::conductor::position::Facts;
 use crate::types::{CommitSha, JobId, TicketId};
 
 /// The event a review or verify job that left the worktree dirty records:
@@ -50,7 +49,7 @@ impl Conductor<'_> {
         if self.others_review(ticket, job)? {
             return Ok(());
         }
-        let Some(worktree) = Facts::fold(&self.events(ticket)?).worktree else {
+        let Some(worktree) = self.recorded_facts(ticket)?.worktree else {
             return Ok(());
         };
         let head = match on {

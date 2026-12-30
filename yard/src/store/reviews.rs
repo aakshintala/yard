@@ -196,7 +196,7 @@ impl Store {
         let Some(now) = super::supersede::review_of(name, payload) else {
             return Ok(());
         };
-        let rows = self.events(ticket)?;
+        let rows = self.events_named(ticket, &["ticket.placed", "review.done"])?;
         let placed = rows.iter().rposition(|row| row.name == "ticket.placed");
         let earlier: Vec<super::supersede::Raised> = rows[placed.map_or(0, |at| at + 1)..]
             .iter()
