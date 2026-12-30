@@ -1541,20 +1541,11 @@ mod tests {
     #[test]
     fn a_retraction_park_gets_the_hints_its_text_matches() {
         let (store, _clock) = store();
-        let mut config = crate::config::Config::parse(
-            &crate::config::testing::full("yard.db"),
-            std::path::Path::new(""),
-        )
-        .unwrap();
-        config
-            .repos
-            .get_mut("example/widgets")
-            .unwrap()
-            .environment_hints = vec![crate::values::environment_hint::EnvironmentHint {
+        let hint = crate::values::environment_hint::EnvironmentHint {
             pattern: "retracted".to_string(),
             hint: "ask the owner what changed".to_string(),
-        }];
-        let store = store.with_environment_hints(&config);
+        };
+        let store = store.with_hint_inputs([("example/widgets".to_string(), vec![hint])].into());
         let id = ticket(&store, "one", &[]).id;
         let park = json!({"step": "questions", "reason": "questions", "seen": "q", "logs": []});
         store.append_event(id, "parked", &park).unwrap();

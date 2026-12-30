@@ -207,7 +207,9 @@ loader. Alerts, Questions, Standup and Sweep are lower routing inputs too,
 with their existing defaults and fallback rules; config retains parsing and
 role validation and re-exports the same types. Storage takes FormInputs and
 per-repo environment hints without Config conversion. Compatibility Store
-builders that accept Config live in `config::store_inputs`; routing refusals,
+builders that accept Config live in `config::store_inputs`; opening a
+configured store and the settings in force are in `settings/opening.rs`, which
+calls the store's own open with plain values; routing refusals,
 role-default synchronization and backfills remain in store.
 The pure history walk lives in `values/src/values/pipeline_history.rs`
 with facts, placement and group membership. Release-time maximum-round checks still

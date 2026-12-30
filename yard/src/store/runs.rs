@@ -575,7 +575,7 @@ impl Store {
         Ok(sent.map(|ids| serde_json::from_str(&ids)).transpose()?)
     }
 
-    /// Take no verdict from `job` from now on: [`Store::end_job_with_form`]
+    /// Take no verdict from `job` from now on: `Store::end_job_with_form`
     /// refuses one, across a restart too. One it already recorded stands
     /// (t-1537).
     pub(crate) fn close_verdict(&self, job: JobId) -> Result<(), StoreError> {

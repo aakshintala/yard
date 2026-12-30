@@ -68,21 +68,6 @@ pub(super) fn known() -> Vec<String> {
         .collect()
 }
 
-/// A copy of `testdata/pre_squash.db`, which the build before the newest
-/// squash wrote: its baseline and every migration that squash replaced
-/// recorded, and one ticket.
-pub(super) fn store_from_before(dir: &Path) -> std::path::PathBuf {
-    let _ = std::fs::remove_dir_all(dir);
-    std::fs::create_dir_all(dir).unwrap();
-    let path = dir.join("yard.db");
-    std::fs::copy(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("src/store/testdata/pre_squash.db"),
-        &path,
-    )
-    .unwrap();
-    path
-}
-
 #[test]
 fn push_credential_migration_preserves_existing_registrations_with_foreign_keys_on() {
     let conn = Connection::open_in_memory().unwrap();
@@ -443,7 +428,7 @@ fn an_up_to_date_or_fresh_store_makes_no_copy() {
 fn upgrade_race_rounds(part: usize) {
     for round in (part..20).step_by(4) {
         let dir = crate::testing::temp_path(&format!("race-{round}"));
-        let path = store_from_before(&dir);
+        let path = testing::store_from_before(&dir);
         // A real store is in WAL mode already; switching modes is a
         // separate race that the fixture would otherwise hit.
         drop(Store::connect(&path).unwrap());
@@ -499,7 +484,7 @@ upgrade_race_parts!(
 #[test]
 fn a_copy_that_cannot_be_written_leaves_the_store_unmigrated() {
     let dir = crate::testing::temp_path("copy-fails");
-    let path = store_from_before(&dir);
+    let path = testing::store_from_before(&dir);
     // A file where the backup directory should be.
     let backup_dir = dir.join("backups");
     std::fs::write(&backup_dir, "").unwrap();
@@ -571,35 +556,4 @@ fn a_name_recorded_between_two_migrations_stops_the_rest() {
     let error = store.migrate_with(&all).unwrap_err();
     assert!(matches!(&error, StoreError::UnknownMigration(name) if name == "209901010000_future"));
     assert!(!names(&store).contains(&"202612021300_second".to_string()));
-}
-
-/// t-1357: while `yardd`'s start runs a pending migration, `migrating` stands
-/// beside the store, and it is gone when the open returns, failed or not. With
-/// nothing pending none is written.
-#[test]
-fn the_migration_marker_stands_only_while_a_migration_runs() {
-    let dir = crate::testing::TempDir::new("store", "migration-marker");
-    let path = store_from_before(&dir);
-    let marker = dir.join("migrating");
-
-    let failed: Result<(), _> = migrate::marking(&path, || {
-        assert!(marker.exists());
-        Err(StoreError::NotWal("test".to_string()))
-    });
-    assert!(matches!(failed, Err(StoreError::NotWal(_))), "{failed:?}");
-    assert!(!marker.exists());
-
-    let text = crate::config::testing::full(&path.display().to_string());
-    let config = crate::config::Config::parse(&text, &dir).unwrap();
-    drop(Store::open_marking_migration(&config, Arc::new(SystemClock)).unwrap());
-    assert!(!marker.exists());
-
-    // Migrated: nothing is pending, and an earlier start's leftover goes.
-    migrate::marking(&path, || {
-        assert!(!marker.exists());
-        std::fs::write(&marker, "").unwrap();
-        Ok(())
-    })
-    .unwrap();
-    assert!(!marker.exists());
 }

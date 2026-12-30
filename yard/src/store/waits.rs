@@ -243,7 +243,11 @@ impl OpenWait {
     /// [`Self::json`] with the host as people see it, for the console.
     pub(crate) fn shown_json(&self) -> serde_json::Value {
         let mut value = self.json();
-        value["host"] = serde_json::json!(self.host.as_deref().map(crate::config::shown_host));
+        value["host"] = serde_json::json!(
+            self.host
+                .as_deref()
+                .map(crate::values::host_names::shown_host)
+        );
         value
     }
 
@@ -251,7 +255,7 @@ impl OpenWait {
     /// it names none.
     pub(crate) fn line(&self) -> String {
         let on = self.host.as_ref().map_or(String::new(), |host| {
-            format!(" on {}", crate::config::shown_host(host))
+            format!(" on {}", crate::values::host_names::shown_host(host))
         });
         format!(
             "waiting: {}{on} since {}",
