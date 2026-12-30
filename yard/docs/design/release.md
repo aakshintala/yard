@@ -1,8 +1,8 @@
 # What a release must pass, and its guides
 
-Status: design, 2026-12-25 (t-1995). Nothing here is built. Written against `4d13419f8`. OPEN marks an undecided point. UNVERIFIED marks a claim nobody has checked.
+Status: design (t-1995). The no-record-loss rule for an unconfirmed update is built; the remaining release design is not built. OPEN marks an undecided point. UNVERIFIED marks a claim nobody has checked.
 
-Not planned since 2026-12-25: yard is built only for its owner. What is not built here is kept for reference; what is built stays true. The unbuilt release design is not planned. The rule that no record is lost when an unconfirmed update is undone is built (t-2411, t-2412, t-2413).
+Planned again since 2026-12-30: this release design is for anyone to use, on Ubuntu first. The rule that no record is lost when an unconfirmed update is undone is built (t-2411, t-2412, t-2413).
 
 This page says how a release is numbered, what it must pass before it is published, how an update keeps a person's data, and which guides 1.0 comes with. How the archives are made and fetched is setup.md section 1 and worker.md section 9a. Section 7 lists the tickets.
 
@@ -15,12 +15,12 @@ Two kinds of install differ throughout:
 
 ## 1. What is already covered
 
-Open tickets build most of this. The right column is what this page adds.
+Open tickets and built work cover parts of this. The right column is what this page adds.
 
 | Subject | Open tickets | Left out by them |
 |---|---|---|
-| Making a release | t-1912, t-1807 (ARM) | Its number, its notes, and proof of what it passed (section 2) |
-| Updating from a release, and undoing it | t-1913 | Telling the person, asking them, service files and the helper itself (t-1934 too), and what an undo loses (section 5) |
+| Making a release | The public release producer and Linux ARM artifacts are built (t-1912, t-1807) | Its installer, number, notes, and proof of what it passed (section 2) |
+| Updating from a release, and undoing it | t-1913; the no-record-loss rule for an unconfirmed update is built (t-2411, t-2412, t-2413) | Telling the person, asking them, service files and the helper itself (t-1934 too), and the remaining data guarantees (section 5) |
 | Install and interview on clean Ubuntu | t-1919, t-1920 | Any tool but Claude Code, and ARM (section 4) |
 | Install and interview on a clean Mac | t-1938, t-1939, t-1941 | Any tool but Claude Code (section 4) |
 | One tool's role session | t-1820, t-1821 | All six together, a lane's job, and what the result does to a release (section 3) |
@@ -149,7 +149,7 @@ It runs once, on the last candidate, when everything else on the 1.0 list is mer
 | 6 | An update from `rc.1`, its undo, and a restore from a backup | Clean Ubuntu and a clean Mac |
 | 7 | Sleep, and a restart with FileVault on (t-1939, setup.md section 7) | A real Mac |
 | 8 | The apps by hand: web in Safari (t-1791) and in Chrome on Android (t-1792), Linux on a real desktop (t-1862), the Mac, the iPhone | Real devices, and Android's emulator |
-| 9 | A rented machine takes a real ticket (t-1894) | boat.dev |
+| 9 | A rented machine takes a real ticket (t-1894; rented machines remain unplanned) | boat.dev |
 | 10 | Each guide of section 6 is followed from its first line by someone who did not write it: a user guide by a person or a chief on a clean machine, an extension guide by a job told to add a made-up adapter from the guide alone | As each guide says |
 
 Steps already done by hand for an earlier build count only if nothing they cover has changed since. The row then names that build.
@@ -170,7 +170,7 @@ None of these is settled here. Each is a question for the owner, and the documen
 | The monthly cost of test logins | The same | What is the most they may cost, and with which daily limit? |
 | A test GitHub account with its App and a small repo | Steps 3 and 4 | Who holds the account? |
 | An Apple-chip Mac to run clean Mac images | Steps 4 to 6, and t-1941 on every release | Which one, and may it be busy for that long? |
-| An ARM Linux machine | Step 4 | Owned or rented, and at what cost? |
+| An ARM Linux machine | Step 4 | Owned; rental is not planned |
 | A boat.dev account and plan | Step 9 | machines.md section 6 gives $20 a month and $0.036 an hour. Is it bought for the test? |
 | A real Mac to sleep and restart; an iPhone | Steps 7 and 8 | The owner's time: about an hour is a guess, UNVERIFIED |
 
@@ -204,7 +204,7 @@ An install may go from 1.0 straight to 1.3. Every step since 1.0 is still there,
 - `yard deploy status` and `stop` still work. So do reads, without their usual seen or delivered marks.
 - The deploy's own records and posts to the chief may be written. The helper's result file already carries them over an undo. Worker `register` and `finished` keep the allowances in worker.md section 9a; no result is collected.
 
-This replaces D-1353-1, point 1, which accepted store-only commands and a small loss. The rule that an update never loses data is now built for this window, for the owner's install too. The cost is a few minutes in which posts wait.
+This replaces D-1353-1, point 1. The rule that an update never loses data is built for this window, for the owner's install too. The cost is a few minutes in which posts wait.
 
 **Going back after the update was kept.** With no change to the store's form, `yard deploy rollback` loses nothing, and stays as it is. With one, it already refuses, and the only way back is to restore the copy, which loses everything since. So the way on is forward: a new release with the fix. Restoring a copy is not part of an update. It needs its own yes, asked as a permanent deletion, that names the time from which records would be lost.
 
@@ -321,27 +321,27 @@ Whether yard takes changes from outside at all is OPEN (section 9). Without that
 
 ## 7. The tickets
 
-Paths are under `yard/` unless they start with `app/` or `.github/`. "Waits for" gives rows of this table by number.
+Paths are under `yard/` unless they start with `app/` or `.github/`. `+` marks a new path. "Waits for" gives rows of this table by number. A row is built only when its full behaviour is built.
 
 | # | Ticket | Files | Waits for |
 |---|---|---|---|
-| 1 | A release has a number, notes and proof of its checks: candidates, the tag's rule, `checks.jsonl`, what `--publish` refuses | `deploy/release.sh`, its tests, `deploy/releases/`+, `Cargo.toml`, `harness/Cargo.toml`, `app/Cargo.toml`, `docs/design/setup.md` section 1 | t-1912 |
-| 2 | Tell the person a release is out, and update only at their yes | `src/service/deploy_pick.rs`, `src/service/deploy/start.rs`, `src/service/release_check.rs`+, `src/store/` with a migration, `src/service/authz.rs`, `src/config/load.rs`, `deploy/setup/yard-setup`, the starter charter, `docs/contracts.md`, `docs/design/worker.md` | 1, t-1913, t-1916, t-1917 |
+| 1 | **Not built.** A release has a number, notes and proof of its checks: candidates, the tag's rule, `checks.jsonl`, what `--publish` refuses | `deploy/release.sh`, its tests, `deploy/releases/`+, `Cargo.toml`, `harness/Cargo.toml`, `app/Cargo.toml`, `docs/design/setup.md` section 1 | t-1912 |
+| 2 | **Not built.** Tell the person a release is out, and update only at their yes | `src/service/deploy_pick.rs`, `src/service/deploy/start.rs`, `src/service/release_check.rs`+, `src/store/` with a migration, `src/service/authz.rs`, `src/config/load.rs`, `deploy/setup/yard-setup`, the starter charter, `docs/contracts.md`, `docs/design/worker.md` | 1, t-1913, t-1916, t-1917 |
 | 3 | Built (t-2411, t-2412, t-2413). An undone update loses no record: every write is refused until the deploy is kept; `yard job end` and the app send again | `src/service/server.rs`, `src/service/server/`, `src/service/console/writes.rs`, `src/cli/job_end.rs`, `app/src/client/`, `docs/design/worker.md` section 9a | Nothing |
-| 4 | An install that updates from releases gets the new release's service files, helper, helper config and `yard-setup` by one pasted command, and an undo puts the old ones back. t-1913 and t-1934 leave this out | `deploy/setup/yard-setup`, `deploy/yard-update.py`, `deploy/install-update-helper.sh`, their tests, `src/service/deploy/checks.rs`, `deploy/UPDATE.md`, `docs/design/worker.md` section 9a | t-1730, t-1911, t-1912, t-1913; t-1934 for a Mac |
-| 5 | Released data steps and config keys are kept: `released.txt`, its check, the stores made by releases with their script and test, a store from before each released step with a Rust part with the rows expected after it and its test, retired config keys | `src/store/migrations/released.txt`+, `src/store/release_stores.rs`+, `src/store/testdata/releases/`+, `src/store/migration_checks.rs`, `src/config/load.rs`, `scripts/repo-checks.sh`, `eval/second_yardd.py`, `deploy/release.sh`, `.github/workflows/yard.yml` (the tags), `docs/contracts.md` | 1 |
-| 6 | Test an update and its undo on a clean machine, by one command before each release | `deploy/setup/test/` | 1 to 5, t-1920; t-1941 for a Mac |
-| 7 | The short check of the six tools, by one command | `eval/release_tools.py`+, its test, `eval/canary.py`, `eval/canary/config.json`, `docs/design/eval.md` section 12 | 1, t-1820, t-1822 to t-1831, t-1789. Can be built with the tools that have drivers |
-| 8 | The interview's test takes any of the six tools, and runs on ARM | `deploy/setup/test/` | t-1920, t-1921 to t-1926, t-1807; t-1941 and t-1942 for a Mac; step 5 of the unattended run, not filed yet |
-| 9 | The last squash, then the full round and the tag of 1.0.0 | `src/store/migrations/`, `src/store/testdata/`, `src/store/baseline/tests.rs`, `docs/contracts.md`; then `deploy/releases/1.0.0.md`, `deploy/releases/1.0.0-round.md` | Every other row, and every open 1.0 ticket. The owner's answers in section 9 |
-| 10 | Guide: start here, with the guides' index and a new top for the repo's README, which today says yard is not a product | `docs/guides/README.md`+, `docs/guides/start.md`+, the repo's `README.md` | t-1917, t-1918, t-1940, the interview's last two steps |
-| 11 | Guide: agent tools | `docs/guides/tools.md`+ | 10, t-1822 to t-1831, t-1921 to t-1926, t-1942 |
-| 12 | Guide: repos and their rules | `docs/guides/repos.md`+ | 10, t-1788, the tickets of repo-policy.md section 5 |
-| 13 | Guide: every day | `docs/guides/every-day.md`+ | 10, t-1783, t-1852 to t-1861, t-1907, t-1908, t-1976 to t-1978 |
-| 14 | Guide: updates, backups and when something breaks | `docs/guides/updates.md`+, `deploy/UPDATE.md` | 2, 3, 4, 10, t-1916, t-1920 |
-| 15 | Adding a code host: the shared tests, the guide, and "Sending a change" | `src/ports/code_host/contract_tests.rs`+, `src/ports/github/live/tests/`, `docs/guides/add-code-host.md`+, `docs/guides/sending-a-change.md`+ | 10, the last of t-1834 to t-1847 |
-| 16 | Adding an agent tool: required streams per driver, and the guide | `harness/tests/contract.rs`, `harness/tests/streams/`, `docs/guides/add-agent-tool.md`+ | 10, 15 for the shared page, t-1817 to t-1820, one of t-1822 to t-1831 |
-| 17 | Adding a machine provider: the shared tests, and the guide | `src/ports/rental/contract_tests.rs`+, `src/ports/rental/`, `docs/guides/add-machine-provider.md`+ | 10, 15 for the shared page, t-1881 to t-1892 |
+| 4 | **Not built.** An install that updates from releases gets the new release's service files, helper, helper config and `yard-setup` by one pasted command, and an undo puts the old ones back. t-1913 and t-1934 leave this out | `deploy/setup/yard-setup`, `deploy/yard-update.py`, `deploy/install-update-helper.sh`, their tests, `src/service/deploy/checks.rs`, `deploy/UPDATE.md`, `docs/design/worker.md` section 9a | t-1730, t-1911, t-1912, t-1913; t-1934 for a Mac |
+| 5 | **Not built.** Released data steps and config keys are kept: `released.txt`, its check, the stores made by releases with their script and test, a store from before each released step with a Rust part with the rows expected after it and its test, retired config keys | `src/store/migrations/released.txt`+, `src/store/release_stores.rs`+, `src/store/testdata/releases/`+, `src/store/migration_checks.rs`, `src/config/load.rs`, `scripts/repo-checks.sh`, `eval/second_yardd.py`, `deploy/release.sh`, `.github/workflows/yard.yml` (the tags), `docs/contracts.md` | 1 |
+| 6 | **Not built.** Test an update and its undo on a clean machine, by one command before each release | `deploy/setup/test/`+ | 1 to 5, t-1920; t-1941 for a Mac |
+| 7 | **Not built.** The short check of the six tools, by one command | `eval/release_tools.py`+, its test, `eval/canary.py`, `eval/canary/config.json`, `docs/design/eval.md` section 12 | 1, t-1820, t-1822 to t-1831, t-1789. Can be built with the tools that have drivers |
+| 8 | **Not built.** The interview's test takes any of the six tools, and runs on ARM | `deploy/setup/test/`+ | t-1920, t-1921 to t-1926; t-1941 and t-1942 for a Mac; step 5 of the unattended run, not filed yet |
+| 9 | **Not built.** The last squash, then the full round and the tag of 1.0.0 | `src/store/migrations/`, `src/store/testdata/`, `src/store/baseline/tests.rs`, `docs/contracts.md`; then `deploy/releases/1.0.0.md`+, `deploy/releases/1.0.0-round.md`+ | Every other row, and every open 1.0 ticket. The owner's answers in section 9 |
+| 10 | **Not built.** Guide: start here, with the guides' index and a new top for the repo's README, which today says yard is not a product | `docs/guides/README.md`+, `docs/guides/start.md`+, the repo's `README.md` | t-1917, t-1918, t-1940, the interview's last two steps |
+| 11 | **Not built.** Guide: agent tools | `docs/guides/tools.md`+ | 10, t-1822 to t-1831, t-1921 to t-1926, t-1942 |
+| 12 | **Not built.** Guide: repos and their rules | `docs/guides/repos.md`+ | 10, t-1788, the tickets of repo-policy.md section 5 |
+| 13 | **Not built.** Guide: every day | `docs/guides/every-day.md`+ | 10, t-1783, t-1852 to t-1861, t-1907, t-1908, t-1976 to t-1978 |
+| 14 | **Not built.** Guide: updates, backups and when something breaks | `docs/guides/updates.md`+, `deploy/UPDATE.md` | 2, 3, 4, 10, t-1916, t-1920 |
+| 15 | **Not built.** Adding a code host: the shared tests, the guide, and "Sending a change"; build on today's GitHub names | `src/ports/github/`, `src/ports/github/live/tests/`, `docs/guides/add-code-host.md`+, `docs/guides/sending-a-change.md`+ | 10 |
+| 16 | **Not built.** Adding an agent tool: required streams per driver, and the guide | `harness/tests/contract.rs`, `harness/tests/streams/`, `docs/guides/add-agent-tool.md`+ | 10, 15 for the shared page, t-1817 to t-1820, one of t-1822 to t-1831 |
+| 17 | **Not built; rented machines remain unplanned.** Adding a machine provider: the shared tests, and the guide | `src/ports/rental/contract_tests.rs`+, `src/ports/rental/`, `docs/guides/add-machine-provider.md`+ | 10, 15 for the shared page, t-1881 to t-1892 |
 
 `+` marks a new file. Row 9 is cut in two when it is filed: the squash merges before `rc.1`, and the round needs both candidates. Rows 3 and 5 are the ones to start early: row 3 waits for nothing and protects the team's own store as well, and after the tag a missing row 5 can't be made up.
 

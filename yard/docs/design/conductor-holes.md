@@ -4,14 +4,7 @@ Status: proposal, 2026-12-03. Each is a way a ticket gets past a check, or loses
 
 ## 1. A merge of main that carries more than the merge
 
-Today: when main is merged into a lane's branch, the new head counts as "a merge of main" and keeps the reviews the branch already had (contracts.md, Conductor: a moved worktree is reviewed again "unless" the new head is a merge of main). That is right for a clean merge, whose content follows from its two parents. It is wrong in two cases:
-
-| Case | What gets past |
-|---|---|
-| The merge had conflicts and a merge-repair job, or a person, resolved them | The resolution is new code no review read |
-| A person merged by hand and edited other files in the same commit | The same, in files that had no conflict at all |
-
-Both reach main on CI alone.
+A merge can contain conflict resolutions or hand edits no review has read. A clean merge's content follows from its two parents.
 
 The rule: a merge of main keeps the branch's reviews only when the conductor can make the same commit itself.
 
@@ -33,20 +26,7 @@ What this test is not. A merge that is clean by this test is clean as text only.
 
 ## 2. A review that is lost with its last message
 
-Superseded (t-642). Every job below now ends through `yard job end`, with its result in the form, so no block is parsed and the `no_block` retry this section proposes was never reached. It is removed, with its resume and short ask. A job that ends through the tool and exits clean with no form gets the `no_result` retry instead (contracts.md, Conductor; parks.md).
-
-Today: a review, behaviour review or verify answers with one fenced block in its last message, and only the last message is read (the briefs say so). A job whose last message is lost, cut short, or followed by one stray line fails its parse, and the ticket parks `job_failed`. The review's work was done; only its delivery failed. A role then has to unpark it to run the same review again.
-
-| Rule | Detail |
-|---|---|
-| A parse that fails | The conductor runs the job once more, recorded as `job.retried` with `rule` `no_block`. Where the harness can resume a session, the retry resumes the same one with a short ask: "your last message did not end with the one block the brief asks for; reply with that block and the `STATUS:` line only". The review is not done again, so it costs little and cannot return different findings. Where the harness cannot resume, the same job starts fresh. It is counted apart from the other retries (models.md section 3) |
-| A second failure | Parks `job_failed`, as today. `seen` holds the parse error and the first job's last message, cut to 2,000 bytes: a block cut short by a full context says a fresh run will fail the same way |
-| What gets the retry | Only a missing or malformed block gets the `no_block` retry; an unsent finding id, a finding listed twice, or a status other than DONE parks `job_failed` at once. The unit is one per kind and commit. A resume that cannot start falls back to a fresh start, still the one retry |
-| What does not change | Only the last message is read. An earlier complete block is not used: a reviewer may write a draft block and then correct it, and reading the draft would record findings it withdrew |
-
-Applies to the jobs whose output is a block: `review`, `review-behaviour`, `verify`, `questions` and `diagnose` (review-rounds.md section 2a).
-
-Rejected: having the reviewer write its block to a file. Reviewers write nothing (contracts.md, Reviews), and a file adds a second place for the answer to be wrong.
+Every job ends through `yard job end` with its result in the form. A job that ends through the tool and exits clean with no form gets the `no_result` retry (contracts.md, Conductor; parks.md).
 
 ## 3. A pass that panics
 
@@ -62,7 +42,7 @@ UNVERIFIED: whether this is already so after #165. A test that makes a pass pani
 
 ## 4. A conflict with main is repaired every time
 
-There is no cap on repairs or on clean merges of main. At 30 merges a day a conflict is a normal event for a ticket that waits on CI. In one run of the trial set 23 repairs were started and 22 succeeded, while 32 conflicts were parked for a person across 19 tickets, six of them on one ticket.
+There is no cap on repairs or on clean merges of main. A conflict is a normal event for a ticket that waits on CI.
 
 | Rule | Decision |
 |---|---|

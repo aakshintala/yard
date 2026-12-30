@@ -1,8 +1,8 @@
 # Each repo's rules, and the owner's yes to a merge
 
-Status: design, 2026-12-25 (t-1994, D-1994-1). Nothing here is built. Written against `410d7c3da`. OPEN marks an undecided point. UNVERIFIED marks a claim nobody has checked.
+Status: design, 2026-12-25 (t-1994, D-1994-1). The new per-repo policy and approval rules are not built; `check` and `required_checks` already exist. OPEN marks an undecided point. UNVERIFIED marks a claim nobody has checked.
 
-Not planned since 2026-12-25: yard is built only for its owner. What is not built here is kept for reference; what is built stays true. The unbuilt repo policy design is not planned.
+Planned again since 2026-12-30: this repository policy design is for anyone to use, on Ubuntu first. What is built stays true.
 
 Yard carries out the rules a repo has and assumes none. This page says where those rules live, who may change them, how the owner approves a merge from a card, and which tickets build it. How a repo is added is its own page: [repo-add.md](repo-add.md).
 
@@ -241,28 +241,25 @@ The yes needs a console. `merge_approval = "owner"` is therefore refused by the 
 
 Paths are under `yard/`. "Needs" names rows of this table unless it says otherwise. New files are marked `+`.
 
-The GitHub clean-up (t-1846) moves files in named batches (code-hosts.md section 8). The rule used here:
+The code host rename (t-1846) is deferred. These rows build on today's GitHub names and paths rather than waiting for its batches; their functional dependencies remain in "Needs". A row is built only when its full behaviour is built.
 
-- **Waits** when the ticket rewrites functions the batch rewrites, or asks GitHub something new. Doing it first means doing it twice.
-- **Beside** when its logic is in files no batch touches, or in new ones, and it adds only a few lines to a batched file. A merge of main then meets a small conflict at worst.
+| # | Ticket | Files | Needs |
+|---|---|---|---|
+| 1 | **Not built.** Read `repos.d`, and the keys `review`, `merge_approval`, `added_checks`, `on` | `src/config/repos_d.rs`+, `src/config/repo_policy.rs`+, `src/config/load.rs`, `src/config/repo.rs`, `src/config.rs`, `yard.example.toml`, `docs/contracts.md` | |
+| 2 | **Not built.** `no_ci`: the CI wait, merge and load refusals | `src/conductor/drive/checks.rs`, `src/conductor/drive/wait_ci.rs`, `src/conductor/drive/merging.rs`, `src/config/repo_policy.rs`+, `tests/end_to_end/` | 1 |
+| 3 | **Not built.** A bug's proof with `no_ci`: refuse `ci_job`, and run the reproduction once where there is no check | `src/cli/job_end.rs`, `src/cli/park.rs`, `src/conductor/drive/proof.rs`+, `src/ticket_state/event.rs`, `src/conductor/drive/steps.rs`, `briefs/diagnose.md` | 1, 2 |
+| 4 | **Not built.** `review` per repo: which models a review may take, and `off` | `src/conductor/review_gate.rs`, `src/ticket_state/pipeline.rs`, `src/ticket_state/position.rs`, `src/conductor/drive/pick.rs`, `src/config/repo_policy.rs`+; the call that posts `yard/review` | 1 |
+| 5 | **Not built.** The yes as data: table, card, press, close, dismiss, refusals, `yard ticket ask-merge` | `src/store/merge_approval.rs`+, `src/store/merge_card.rs`+, a migration, `src/store/close_note.rs`, `src/store/typed_answer.rs`, `src/store/owner_said.rs`, `src/store/question_card.rs`, `src/service/console/writes.rs`, `src/service/authz.rs`, `src/cli/merge_approval.rs`+, `src/cli.rs`, `src/service/server/commands.rs` | 1 |
+| 6 | **Not built.** The wait: ask, hold no lane, carry or withdraw, merge | `src/conductor/drive/merging.rs`, `src/conductor/drive/pr.rs`, `src/conductor/drive/steps/check.rs`, `src/ticket_state/event.rs`, `src/ticket_state/position.rs`, `values/src/values/position/facts.rs`, `src/dispatcher.rs`, `src/dispatcher/waits.rs`, `src/dispatcher/watch.rs`, `src/store/waits.rs`, `src/service/server/status.rs`, `tests/end_to_end/` | 5 |
+| 7 | **Not built.** The card on the page and in the app: one button, the link, the states after a press | `console/`, `console/fixtures/`, `app/src/ui/`, `app/src/client/` tests (app paths are relative to the repo root) | 5 |
+| 8 | **Not built.** Change the rules: `yard repo rules`, `yard repo checks`, the proposal, its card, writing `repos.d`, the record | `src/cli/repo.rs`+, `src/service/repos_d.rs`+, `src/service/repo_rules.rs`+, `src/store/rule_proposals.rs`+, a migration, `src/service/authz.rs`, `src/service/console/writes.rs`, `src/cli.rs`, `src/service/server/commands.rs`, `deploy/INSTALL.md` | 1; t-1746 for `yard repo checks` |
+| 9 | **Not built.** What yard asks GitHub about a repo: `yard repo look`, the merge block's state, and what `yard doctor` says | `src/ports/github/`, `src/cli/repo.rs`+, `src/service/repo_look.rs`+, `src/cli/doctor.rs` | |
+| 10 | **Not built.** Yard makes its own clones: `yardd`'s, and each host's by its runner | `src/worker/protocol.rs`, `src/worker/runner.rs`, `src/ports/git/`, `src/service/workers.rs`, `docs/design/worker.md` | 1 |
+| 11 | **Not built.** Add a repo: `yard repo add`, `try`, `status`, `on`, `remove`; a repo that is off starts nothing | `src/cli/repo.rs`+, `src/service/repo_add.rs`+, `src/store/repo_adds.rs`+, a migration, `src/service/authz.rs`, `src/dispatcher.rs` | 5, 8, 9, 10; 2, 4 and 6 before a repo may be turned on with those rules |
+| 12 | **Not built.** The parts that need root: `yard-setup tool`, `role`, `repo` | `deploy/setup/yard-setup`, its tests | setup.md section 8, tickets 4 and 6; t-1727's tickets for a role's account; 11 |
+| 13 | **Not built.** The interview's step 8 and the merge block's words | setup.md section 8, ticket 7, which has the files | 11, 12; t-1788 for which of the two texts is shown first |
 
-| # | Ticket | Files | Needs | t-1846 |
-|---|---|---|---|---|
-| 1 | Read `repos.d`, and the keys `review`, `merge_approval`, `added_checks`, `on` | `src/config/repos_d.rs`+, `src/config/repo_policy.rs`+; a few lines in `src/config/load.rs`, `src/config/repo.rs`, `src/config.rs`; `yard.example.toml`, `docs/contracts.md` | | Beside: the reading is in new files, and the batch's edits to `load.rs` are about the host's name and keys |
-| 2 | `no_ci`: the CI wait, the merge step, and the refusals at load (`required_checks`, `added_checks`, `ci_verdict`, `own_repo`) | `src/conductor/drive/checks.rs`, `wait_ci.rs`, `merging.rs`, `src/config/repo_policy.rs`, `tests/end_to_end/` | 1 | Waits for `checks` and `pull-requests`: they rewrite how the check list is read and the merge step |
-| 3 | A bug's proof with `no_ci`: refuse `ci_job`, and run the reproduction once where there is no check | `src/cli/job_end.rs`, `src/cli/park.rs`, `src/conductor/drive/proof.rs`+, `src/conductor/event.rs`, `src/conductor/drive/steps.rs`, `briefs/diagnose.md` | 1, 2 | Waits for `checks`, through row 2 |
-| 4 | `review` per repo: which models a review may take, and `off` | `src/conductor/review_gate.rs`, `src/conductor/pipeline.rs`, `src/conductor/position/fold.rs`, `src/conductor/drive/pick.rs`, `src/config/repo_policy.rs`; the call that posts `yard/review` | 1 | Beside: no batch touches these but the posting call, which is one condition |
-| 5 | The yes as data: table, card, press, close, dismiss, refusals, `yard ticket ask-merge` | `src/store/merge_approval.rs`+, `src/store/merge_card.rs`+, a migration, `src/store/close_note.rs`, `typed_answer.rs`, `owner_said.rs`, `question_card.rs`, `src/service/console/writes.rs`, `src/service/authz.rs`, `src/cli/merge_approval.rs`+; one line each in `src/cli.rs`, `src/service/server/commands.rs` | 1 | Beside: tested against the store alone, with no call to GitHub. The link is the stored pull request address plus `/files` until the host gives it |
-| 6 | The wait: ask, hold no lane, carry or withdraw, merge | `src/conductor/drive/merging.rs`, `pr.rs`, `steps/check.rs`, `src/conductor/event.rs`, `src/conductor/position/facts.rs`, `fold.rs`, `src/dispatcher.rs`, `src/dispatcher/waits.rs`, `watch.rs`, `src/store/waits.rs`, `src/service/server/status.rs`, `tests/end_to_end/` | 5 | Waits for `pull-requests`, `checks` and `dispatcher-service`: it changes the merge step, the facts it reads and who holds a lane |
-| 7 | The card on the page and in the app: one button, the link, the states after a press | `console/`, `console/fixtures/`, `app/src/ui/`, `app/src/client/` tests | 5 | Beside: it draws an existing kind of card. That both clients draw a card with one button well is UNVERIFIED and is this ticket's first step |
-| 8 | Change the rules: `yard repo rules`, `yard repo checks`, the proposal, its card, writing `repos.d`, the record | `src/cli/repo.rs`+, `src/service/repos_d.rs`+, `src/service/repo_rules.rs`+, `src/store/rule_proposals.rs`+, a migration, `src/service/authz.rs`, `src/service/console/writes.rs`; one line each in `src/cli.rs`, `src/service/server/commands.rs`; `deploy/INSTALL.md` for the folder | 1; t-1746 for `yard repo checks` | Beside: files of its own |
-| 9 | What yard asks GitHub about a repo: `yard repo look`, the merge block's state, and what `yard doctor` says about it | `src/ports/code_host/`, `src/ports/github/`, `src/cli/repo.rs`, `src/service/repo_look.rs`+, `src/cli/doctor.rs` | | Waits for all of it: it adds questions to the interface the clean-up settles last, and edits `doctor.rs` from the `cli` batch |
-| 10 | Yard makes its own clones: `yardd`'s, and each host's by its runner | `src/worker/protocol.rs`, `src/worker/runner.rs`, `src/ports/git/`, `src/service/workers.rs`, `docs/design/worker.md` | 1 | Waits for `git-workers` and `dispatcher-service`: they rewrite the same git calls and the token they run with |
-| 11 | Add a repo: `yard repo add`, `try`, `status`, `on`, `remove`; a repo that is off starts nothing | `src/cli/repo.rs`, `src/service/repo_add.rs`+, `src/store/repo_adds.rs`+, a migration, `src/service/authz.rs`; one condition in `src/dispatcher.rs` | 5, 8, 9, 10; 2, 4 and 6 before a repo may be turned on with those rules | Waits only through rows 9 and 10 |
-| 12 | The parts that need root: `yard-setup tool`, `role`, `repo` | `deploy/setup/yard-setup`, its tests | setup.md section 8, tickets 4 and 6; t-1727's tickets for a role's account; 11 | Beside: shell files no batch touches |
-| 13 | The interview's step 8 and the merge block's words | setup.md section 8, ticket 7, which has the files | 11, 12; t-1788 for which of the two texts is shown first | Beside |
-
-Rows 1, 4, 5, 7, 8 can start before the clean-up ends, in that order of need. Rows 2, 3, 6, 9 and 10 wait, each for the batch named and no other, save row 9.
+The row 5 link is the stored pull request address plus `/files` until the host gives it. For row 7, that both clients draw a card with one button well is UNVERIFIED and is the ticket's first step.
 
 If row 11 is ready before 2, 4 or 6, `yard repo on` refuses a repo whose rules yard cannot yet carry out, and names the rule. It never turns a repo on with a rule that does nothing.
 

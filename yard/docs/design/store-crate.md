@@ -41,20 +41,6 @@ Old redaction paths re-export the same definitions; the old adapter TokenCache
 path specializes the same lower primitive, not a copied definition.
 The current head already places some ticket values
 under `ticket_state`; those are not evidence that the whole leaf is closed.
-The t-2955 inventory was repeated against fetched main `10145ba3b`: the two
-scans below found 347 named upward references and 1,444 `crate::` references
-in store. The slice's worktree finds 347 and 1,445 respectively (old paths
-remain re-exports); every `crate::` path under `src/values/`, tests included,
-stays within `crate::values`. Relative module imports were also inspected.
-The t-2956 scan repeated on fetched main `7c7cfdcd7` finds 350 named upward
-references and 1,452 `crate::` references in store. These lexical counts remain
-unchanged by this slice because compatibility paths stay in use; the payload
-closure below them now has no reverse imports.
-The t-2957 inventory repeated on fetched main `8dc21fca8` finds 353 named
-upward references and 1,464 `crate::` references in store. This slice's
-worktree has 344 and 1,463 respectively. Lower redaction and token holdings
-import only values and external libraries, tests included;
-configured assembly and token fetching remain above them.
 The pipeline/round slice (t-2997) lowers the schema, built-in order, labels,
 round values and pure pipeline/form loader and validation into `values`.
 The old `ticket_state::pipeline`, `ticket_state::rounds` and
@@ -66,11 +52,6 @@ The compact-window minimum is shared with config, not copied. Release still
 resolves the ticket's current configured pipeline in
 `Store::current_max_round`, so raising its maximum releases an old park just
 as before; no validation error or acknowledgement rule changes.
-The t-2997 inventory repeated on fetched main `40dc2b0fa` finds 353 named
-upward references and 1,484 `crate::` references in store; this worktree has
-347 and 1,468. The moved rules and tests import only values and external
-libraries, including relative imports. Packaging `yard-values` waits for the
-remaining history-interpretation slices and their reverse-import audit.
 The history slice (t-2998) now lowers `position` (including Facts/fold and
 `members_at`), ordered member operations, review supersession, group park
 interpretation and the pipeline history walk into `values`. The fold and walk
@@ -83,13 +64,6 @@ logging/drop counts now live in `store::event_read` (t-3045), with the conductor
 path re-exporting the same readers. Pure fold,
 member, supersession and walk tests move with their rules; the placement tests
 stay at their existing paths, including the store-backed verify scenario.
-The t-2998 inventory repeated on fetched main `581f8f886` finds 373 named
-upward references and 1,507 `crate::` references in store; this worktree has
-373 and 1,506. The moved history closure, tests included, imports only values
-and external libraries, including relative imports. The wider values audit
-still finds two pre-existing `crate::config::shown_host` references in
-`values/port.rs`; packaging remains for the final slice, along with failure
-identity and workflow assessment. No checks or test selections change.
 The final interpretation slice (t-2999) lowers canonical failure identity and
 matching and pure workflow assessment, including its existing tests. Old
 conductor paths re-export the same definitions. Permission questions, held-push
@@ -105,13 +79,6 @@ redactor and hint assembly use application-owned extension traits, rather than
 illegal inherent implementations on external types or callbacks into yard.
 Shared pipeline examples and fake-clock/token helpers remain available to the
 application's existing tests without a dev cycle or feature-selection change.
-The t-2999 inventory repeated on fetched main `445c816bd` finds 373 named
-upward references and 1,509 `crate::` references in store. This worktree finds
-375 and 1,511: the added edges import application assembly traits, not values
-back into yard. Every `crate::` reference under `yard/values/src/`, tests
-included, stays within the values leaf. Relative imports and Cargo dependencies
-were inspected too. Standalone validation copies only this crate outside the
-workspace and runs its tests without yard or its build script.
 The passive configuration-input slice (t-3032) lowers `Quota` (including
 provider policy, defaults and pure pattern validation) and `EnvironmentHint`
 into `yard-values`. Config retains the same type re-exports and parsing
@@ -119,11 +86,6 @@ checks. Store now names the lower quota/hint, RepoOf, bare-token authority,
 Limits and shared split/workflow defaults directly. SQL freshness/floor checks,
 selector resolution and transactional permissions stay in store. Configured
 opening, effective-settings caching and routing assembly remain for later slices.
-The repeated inventory on fetched main `b4aa7aa28` finds 377 named upward
-references and 1,522 `crate::` references in store; this slice finds 363 and
-1,521. The new leaf modules import only serde, collections and regex; there
-is no reverse dependency on config or store. Existing config and store tests
-remain in their owners, unchanged apart from one hint type path.
 
 The routing/form slice (t-3033) moves Alerts, Questions, Standup and Sweep,
 including their defaults and pure fallback rules, into `yard-values::routing`.
@@ -138,9 +100,6 @@ refusals, role-default synchronization, budgeted-post cleanup and backfills
 stay in store, as do SQL checks and transactions. Existing integration and
 invariant tests remain in place without weakened assertions. Configured
 opening and effective-settings caching remain for the final assembly slice.
-The repeated scans on fetched main `496cb9ded` and this worktree find
-363/1,524 and 340/1,524 named-upward/all-crate references respectively; the
-lower routing and pipeline definitions import no application modules.
 
 The opening slice (t-3034) moves configured assembly to `settings/opening.rs`,
 which holds `Store::open_configured`, `open_marking_migration`, `split_lines`,
@@ -159,8 +118,6 @@ account mapping reaches storage as `RoleMapping`. Tests of configured opening
 and settings first moved beside that code. The configured-opening scenarios
 now live in `store_integration` (t-3055, mapped below); store-local tests stay
 with literal inputs. Store now names nothing in `config` or `settings`, tests included.
-The repeated scans find 341/1,532 named-upward/all-crate references on fetched
-main `5ee96dc04` and 283/1,483 on this worktree.
 
 The admission/history slice of piece 4 (t-3045) puts reviewer, build-slot and
 job-slot classification on the shared runner values, with the conductor and
