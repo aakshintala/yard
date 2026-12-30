@@ -33,6 +33,18 @@ pub trait OtherHosts {
         run: &mut dyn FnMut(&dyn Git, &dyn JobRunner),
     ) -> Result<(), PortError>;
 
+    /// Whether `ticket` is to start no further job where it is placed, so
+    /// that `yardd` can move it.
+    fn yields(&self, _ticket: TicketId) -> Result<bool, StoreError> {
+        Ok(false)
+    }
+
+    /// Keeps any ticket from being noted to move while the guard lives, so
+    /// that what [`Self::yields`] said still holds when a job is reserved.
+    fn hold_notes(&self) -> Option<std::sync::MutexGuard<'_, ()>> {
+        None
+    }
+
     /// Whether `host` is in the fleet, connected or not.
     fn in_fleet(&self, _host: &str) -> bool {
         true
@@ -175,6 +187,10 @@ impl Conductor<'_> {
                     step,
                 }));
             };
+            // A ticket that is to move starts no check either.
+            if others.yields(ticket.id)? {
+                return Err(Halt::Wait(step, Wait::Moving));
+            }
             // The check is work: the ticket counts before any of it starts.
             if !self.takes_lane_back().map_err(Halt::Error)? {
                 return Err(Halt::Wait(step, Wait::Lane));
@@ -200,7 +216,8 @@ impl Conductor<'_> {
                     config: self.settings().config(),
                     fresh: None,
                     hosts: None,
-                    others: None,
+                    // Its job start asks again whether the ticket is to move.
+                    others: self.others,
                     retake: None,
                 };
                 ran = Some(there.host_check_there(ticket, run, step, check, pushed));
@@ -591,13 +608,17 @@ impl Conductor<'_> {
                 step,
                 reason: ParkReason::JobFailed,
                 seen: format!(
-                    "the host check {name} on {host} did not run to a result on {short}: {exit}{refusal}"
+                    "the host check {name} on {host} did not run to a result on {short}: {exit}{refusal}",
+                    host = crate::config::shown_host(host)
                 ),
                 logs: vec![result.log],
             }));
         }
         let output = last_lines(&read_report(&result.log), HOST_CHECK_SEEN_LINES);
-        let seen = format!("the host check {name} failed on {host} on {short}:\n{output}");
+        let seen = format!(
+            "the host check {name} failed on {host} on {short}:\n{output}",
+            host = crate::config::shown_host(host)
+        );
         let park = |seen: String, log: String| {
             Halt::Park(ParkReport {
                 step,
@@ -628,7 +649,10 @@ impl Conductor<'_> {
             return Ok(Halt::Superseded);
         }
         self.append(ticket.id, &recorded)?;
-        let names = format!("the host check {name} failed on {host}");
+        let names = format!(
+            "the host check {name} failed on {host}",
+            host = crate::config::shown_host(host)
+        );
         match self.mark_placed(ticket, host, &names, |refusal| {
             refusal.is_none().then(|| failed.clone())
         }) {

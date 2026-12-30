@@ -105,6 +105,59 @@ fn overflowing(rt: &Runtime<Shown>) -> Vec<String> {
 }
 
 #[test]
+fn trends_draw_and_expose_figures_on_phone() {
+    let page = r#"{"v":1,"title":"Trends","parts":[{"type":"stats","items":[{"label":"Runs","value":3,"trend":[1,2,3]},{"label":"Once","value":1,"trend":[1]}]}]}"#;
+    let mut rt = drawn(page, PHONE, false);
+    assert!(overflowing(&rt).is_empty());
+    let elements = rt.elements();
+    assert!(
+        elements
+            .iter()
+            .any(|e| e.key.as_deref() == Some("trend-Runs"))
+    );
+    assert!(
+        !elements
+            .iter()
+            .any(|e| e.key.as_deref() == Some("trend-Once"))
+    );
+    let rect = elements
+        .iter()
+        .find(|e| e.key.as_deref() == Some("trend-Runs"))
+        .unwrap()
+        .rect;
+    let root = elements
+        .iter()
+        .find(|e| e.key.as_deref() == Some("kit-root"))
+        .unwrap()
+        .rect;
+    let (width, _, pixels) = rt
+        .capture_subtree_pixels("kit-root")
+        .unwrap()
+        .to_rgba()
+        .unwrap();
+    let scale = width as f32 / root[2];
+    let x0 = ((rect[0] - root[0]) * scale).round() as usize;
+    let y0 = ((rect[1] - root[1]) * scale).round() as usize;
+    let w = (rect[2] * scale).round() as usize;
+    let h = (rect[3] * scale).round() as usize;
+    let pixel = |x: usize, y: usize| &pixels[((y0 + y) * width as usize + x0 + x) * 4..][..3];
+    let background = pixel(0, 0);
+    assert!(
+        (0..h).any(|y| (0..w).any(|x| pixel(x, y) != background)),
+        "trend has no visible ink"
+    );
+    assert!(
+        rt.accessibility_json()
+            .to_string()
+            .contains("Runs trend: 1, 2, 3")
+    );
+    let too_many = serde_json::json!({"v":1,"title":"x","parts":[{"type":"stats","items":[{"label":"x","value":1,"trend":vec![1;65]}]}]});
+    assert!(check(too_many.to_string().as_bytes()).is_err());
+    let query = r#"{"v":1,"title":"x","queries":{"q":"SELECT 1"},"parts":[{"type":"stats","items":[{"label":"x","value":1,"trend":{"query":"q","column":"x"}}]}]}"#;
+    assert!(check(query.as_bytes()).is_ok());
+}
+
+#[test]
 fn every_part_draws_at_both_sizes_and_themes_with_errors_in_their_places() {
     let good = Path::new(env!("CARGO_MANIFEST_DIR")).join("../yard/tests/pages/good");
     let mut pages: Vec<String> = std::fs::read_dir(good)
@@ -163,6 +216,29 @@ fn every_part_draws_at_both_sizes_and_themes_with_errors_in_their_places() {
 }
 
 #[test]
+fn empty_state_is_drawn_and_read_on_a_phone() {
+    let page = r#"{"v":1,"title":"Report","parts":[{"type":"empty","title":"No runs yet","text":"Try again later"}]}"#;
+    let rt = drawn(page, PHONE, false);
+    let seen = texts(&rt);
+    assert!(seen.contains("No runs yet"));
+    assert!(seen.contains("Try again later"));
+    assert!(overflowing(&rt).is_empty());
+    let tree = rt.accessibility_tree();
+    assert!(
+        tree.nodes
+            .iter()
+            .any(|(_, n)| n.label() == Some("No runs yet. Try again later"))
+    );
+    for part in [
+        r#"{"type":"empty","text":"Missing title"}"#,
+        r#"{"type":"empty","title":"No runs","query":"q"}"#,
+    ] {
+        let input = format!(r#"{{"v":1,"title":"Report","parts":[{part}]}}"#);
+        assert!(check(input.as_bytes()).is_err());
+    }
+}
+
+#[test]
 fn a_fold_opens_when_pressed() {
     let mut rt = drawn(FILLED, PHONE, false);
     rt.click_by_role("button", "Details");
@@ -185,6 +261,56 @@ fn bars_lie_flat_only_under_500_points() {
     assert!(second > first, "one bar under the other");
     let (first, second) = tops(MAC);
     assert_eq!(first, second, "bars side by side");
+}
+
+#[test]
+fn stacked_bars_show_scaled_segments_legend_and_figures_at_both_widths() {
+    let page = r#"{"v":1,"title":"T","parts":[{"type":"bar_chart","id":"a","labels":["Mon","Tue"],"series":[{"name":"Build","values":[1,2]},{"name":"Review","values":[3,2]}]}]}"#;
+    for size in [PHONE, MAC] {
+        let rt = drawn(page, size, false);
+        assert_eq!(overflowing(&rt), Vec::<String>::new());
+        let elements = rt.elements();
+        let segment = |key: &str| {
+            elements
+                .iter()
+                .find(|e| e.key.as_deref() == Some(key))
+                .unwrap()
+                .rect
+        };
+        let a = segment("page.0.segment.0.0");
+        let b = segment("page.0.segment.0.1");
+        let axis = if size == PHONE { 2 } else { 3 };
+        assert!((b[axis] - 3.0 * a[axis]).abs() < 1.0, "{a:?} {b:?}");
+        let seen = texts(&rt);
+        assert!(seen.contains("Build") && seen.contains("Review"));
+        assert!(
+            elements
+                .iter()
+                .any(|e| e.label.as_deref() == Some("Mon: Build 1, Review 3"))
+        );
+        let mon = elements
+            .iter()
+            .find(|e| e.text.as_deref() == Some("Mon"))
+            .unwrap()
+            .rect;
+        let tue = elements
+            .iter()
+            .find(|e| e.text.as_deref() == Some("Tue"))
+            .unwrap()
+            .rect;
+        if size == PHONE {
+            assert!(tue[1] > mon[1]);
+        } else {
+            assert_eq!(tue[1], mon[1]);
+        }
+    }
+    let negative = page.replace("[1,2]", "[-1,2]");
+    assert!(check(negative.as_bytes()).is_err());
+    let mixed = page.replace(
+        "\"labels\":[",
+        "\"bars\":[{\"name\":\"x\",\"value\":1}],\"labels\":[",
+    );
+    assert!(check(mixed.as_bytes()).is_err());
 }
 
 #[test]
@@ -231,6 +357,32 @@ fn invalid_pages_are_refused_with_their_reason() {
         let refused = check(page(parts).as_bytes()).unwrap_err();
         assert!(refused.contains(reason), "{refused}");
     }
+    // The app repeats the service's limits: otherwise it can draw misleading figures.
+    let make_page = |part: serde_json::Value| {
+        serde_json::json!({"v":1,"title":"T","queries":{"q":"SELECT 1"},"parts":[part]}).to_string()
+    };
+    let mut written = serde_json::json!({"type":"bar_chart","id":"a","labels":vec!["d"; 64],"series":[{"name":"A","values":vec![1;64]}]});
+    assert!(check(make_page(written.clone()).as_bytes()).is_ok());
+    written["labels"] = serde_json::json!(vec!["d"; 65]);
+    written["series"][0]["values"] = serde_json::json!(vec![1; 65]);
+    assert_eq!(
+        check(make_page(written.clone()).as_bytes()).unwrap_err(),
+        "parts[0].labels: must contain 0 to 64 items"
+    );
+    written["labels"] = serde_json::json!(vec!["d"; 64]);
+    assert_eq!(
+        check(make_page(written).as_bytes()).unwrap_err(),
+        "parts[0].series[0].values: must contain 0 to 64 items"
+    );
+    let mut queried = serde_json::json!({"type":"bar_chart","id":"a","from":{"query":"q","label":"day","series":vec![serde_json::json!({"name":"A","column":"a"}); 8]}});
+    assert!(check(make_page(queried.clone()).as_bytes()).is_ok());
+    queried["from"]["series"] =
+        serde_json::json!(vec![serde_json::json!({"name":"A","column":"a"}); 9]);
+    assert_eq!(
+        check(make_page(queried).as_bytes()).unwrap_err(),
+        "parts[0].from.series: must contain 1 to 8 items"
+    );
+
     // A filled page holds figures, never where they come from.
     for (part, reason) in [
         (

@@ -809,7 +809,10 @@ pub(super) fn waiting_on(wait: &Wait) -> String {
             check,
             host,
             detail,
-        } => format!("the host check {check} on {host}: {detail}"),
+        } => format!(
+            "the host check {check} on {host}: {detail}",
+            host = crate::config::shown_host(host)
+        ),
         Wait::Blockers(why) => format!("open blockers: {why}"),
         Wait::Overlap(why) => format!("an overlapping ticket ahead: {why}"),
         Wait::ChecksPending => "checks are still running".to_string(),
@@ -818,12 +821,22 @@ pub(super) fn waiting_on(wait: &Wait) -> String {
             format!("{holder} holds {repo}'s merge lock: one merge at a time")
         }
         Wait::Held(wait, _) => format!("yardd held the call, for {}s", wait.as_secs()),
-        Wait::HostDown(host) => format!("the worker for {host} is not connected"),
-        Wait::BuildSlot(host) => format!("a free build slot on {host}"),
+        Wait::HostDown(host) => format!(
+            "the worker for {host} is not connected",
+            host = crate::config::shown_host(host)
+        ),
+        Wait::BuildSlot(host) => format!(
+            "a free build slot on {host}",
+            host = crate::config::shown_host(host)
+        ),
         Wait::NoTools(host) => {
-            format!("no tools version is installed on {host} yet: run `yard tools deploy <sha>`")
+            format!(
+                "no tools version is installed on {host} yet: run `yard tools deploy <sha>`",
+                host = crate::config::shown_host(host)
+            )
         }
         Wait::Lane => "its merge wait ended: it waits for a free lane".to_string(),
+        Wait::Moving => "its host's own work waits: it is to move".to_string(),
         Wait::PassRunning => "another pass over the ticket is running on this host".to_string(),
         Wait::CiHistoryRead => {
             "the CI failure's git history could not be read; retrying".to_string()
@@ -844,8 +857,9 @@ pub(super) fn waiting_on(wait: &Wait) -> String {
         }
         Wait::MainRed(failed) => format!("main is red, and what fails is main's: {failed}"),
         Wait::Marked(host) => format!(
-            "the diagnosis found the bug only on {host}'s platform: marked host:{host}, \
-             and it builds there"
+            "the diagnosis found the bug only on {shown}'s platform: marked host:{host}, \
+             and it builds there",
+            shown = crate::config::shown_host(host)
         ),
         Wait::Fenced => "review trust was turned on during the pass: the next pass reads \
                          the record again"
@@ -1403,7 +1417,7 @@ pub(super) fn flake_list(store: &Store) -> Result<Output, CliError> {
         let hosts: Vec<String> = line
             .hosts
             .iter()
-            .map(|(host, seen)| format!("{host} {seen}"))
+            .map(|(host, seen)| format!("{host} {seen}", host = crate::config::shown_host(host)))
             .collect();
         let hosts = match hosts.is_empty() {
             true => "none recent".to_string(),
@@ -1449,10 +1463,9 @@ pub(super) fn waits(store: &Store, days: u32) -> Result<Output, CliError> {
         text += "\nno waits recorded";
     }
     for line in &report.held {
-        let on = line
-            .host
-            .as_ref()
-            .map_or(String::new(), |host| format!(" on {host}"));
+        let on = line.host.as_ref().map_or(String::new(), |host| {
+            format!(" on {}", crate::config::shown_host(host))
+        });
         text += &format!(
             "\n{}{on}: {} over {} tickets, median {}, p90 {}, at most {} at once, {} holding a lane",
             line.reason,

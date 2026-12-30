@@ -1,0 +1,26 @@
+# Opt-in target-machine runner. Legacy yard-role-runner@ stays unchanged.
+[Unit]
+Description=yard target runner for role %i
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=yard-role-%i
+Group=yard-role-%i
+WorkingDirectory=/var/lib/yard-role-%i
+UMask=0077
+RuntimeDirectory=yard-role-%i
+RuntimeDirectoryMode=0750
+RuntimeDirectoryPreserve=yes
+LimitNOFILE=65536:524288
+# No administrator login environment, agent, browser or tool configuration.
+ExecStart=/usr/bin/env -i HOME=/var/lib/yard-role-%i PATH=/usr/local/bin:/usr/bin:/bin /usr/local/bin/yard runner --confined --config /etc/yard/target-role-%i.toml
+Restart=always
+RestartSec=5
+Delegate=yes
+KillMode=process
+OOMPolicy=continue
+
+[Install]
+WantedBy=multi-user.target

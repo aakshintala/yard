@@ -83,7 +83,7 @@ pub(crate) fn report(store: &Store, days: i64) -> Result<Value, StoreError> {
         .into_iter()
         .map(|w| {
             json!({
-                "condition": w.condition,
+                "condition": crate::config::shown_condition(&w.condition),
                 "opened": w.opened,
                 "open_secs": w.open_secs,
                 "peak_tickets": w.peak_tickets,
@@ -140,7 +140,14 @@ pub(crate) fn report(store: &Store, days: i64) -> Result<Value, StoreError> {
         "waits": waits,
         "waits_from": waits_from.0,
         "unassisted": { "count": unassisted, "total": merged },
-        "held": held_report.held,
+        "held": held_report
+            .held
+            .into_iter()
+            .map(|mut line| {
+                line.host = line.host.as_deref().map(crate::config::shown_host);
+                line
+            })
+            .collect::<Vec<_>>(),
         "unseen_secs": held_report.unseen_secs,
         "held_from": held_report.held_from.0,
         "blocked": blocked_report.blocked,

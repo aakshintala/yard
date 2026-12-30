@@ -32,6 +32,7 @@ impl Live {
     /// `config` in force, with the file's keys as [`Config::load_with_file`]
     /// read them.
     pub(crate) fn loaded(config: Config, file: toml::Table) -> Live {
+        super::publish_host_names(None, &config.hosts);
         Live(Arc::new(RwLock::new(Loaded {
             config: Arc::new(config),
             file,
@@ -60,6 +61,7 @@ impl Live {
     /// Put `config`, read from `file`, in force, in one step.
     pub fn replace(&self, config: Config, file: toml::Table) {
         let mut loaded = self.0.write().unwrap_or_else(PoisonError::into_inner);
+        super::publish_host_names(Some(&loaded.config.hosts), &config.hosts);
         *loaded = Loaded {
             config: Arc::new(config),
             file,

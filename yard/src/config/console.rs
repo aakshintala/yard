@@ -444,6 +444,10 @@ pub struct Service {
     /// expands it: over SSH a relative path is from the login's home.
     #[serde(default)]
     pub backup_push: Vec<String>,
+    /// The `backup_push` destinations that also get every hourly copy, in
+    /// `hourly/`. The load refuses one that is not in `backup_push`.
+    #[serde(default)]
+    pub(crate) backup_push_hourly: Vec<String>,
     /// How many nightly copies each destination's `daily/` keeps.
     #[serde(default = "default_backup_push_days")]
     pub(crate) backup_push_days: usize,

@@ -13,7 +13,7 @@ mod words;
 
 pub(crate) use detail::one;
 pub(super) use detail::threads;
-pub(crate) use list::{Filter, list, merging, waiting};
+pub(crate) use list::{Filter, list, open_figures, waiting};
 
 pub(super) use words::park_reason;
 use words::{derived, doing, park_words, position};
@@ -30,9 +30,80 @@ use crate::dispatcher::STOPS;
 use crate::ports::job_runner::JobKind;
 use crate::store::{
     DecisionKind, Effective, EventRow, ExternalHold, Hold, OWNER, Store, StoreError, Ticket,
-    TicketKind, TicketState,
+    TicketEdit, TicketKind, TicketState,
 };
 use crate::types::{TicketId, Timestamp};
+
+/// Owner's session write of ticket text. The caller holds the write transaction.
+pub(super) fn edit(
+    store: &Store,
+    id: &str,
+    body: &[u8],
+) -> Result<(Value, Option<i64>), super::writes::Refusal> {
+    use super::writes::{self, Refusal};
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Edit {
+        at: i64,
+        title: Option<String>,
+        body: Option<String>,
+        #[serde(default)]
+        running: bool,
+    }
+    let edit: Edit = writes::parse(body)?;
+    let id = writes::ticket_id(id)?;
+    let before = store.ticket(id)?;
+    if before.state == TicketState::Closed {
+        return Err(Refusal::coded(409, "closed", "The ticket is closed"));
+    }
+    if edit.at != before.revision {
+        let mut refusal = Refusal::new(409, "stale");
+        refusal.fields.extend([
+            ("revision".into(), json!(before.revision)),
+            ("title".into(), json!(before.title)),
+            ("body".into(), json!(before.body)),
+        ]);
+        return Err(refusal);
+    }
+    if let Some(title) = &edit.title {
+        let length = title.chars().count();
+        let max = crate::config::DEFAULT_TITLE_MAX;
+        if length > max {
+            return Err(Refusal::coded(
+                400,
+                "title",
+                &format!("the title is {length} characters, over the limit of {max}"),
+            ));
+        }
+    }
+    if edit.title.as_deref().unwrap_or(&before.title) == before.title
+        && edit.body.as_deref().unwrap_or(&before.body) == before.body
+    {
+        return Ok((
+            json!({"ok": true, "revision": before.revision, "text": "No changes"}),
+            None,
+        ));
+    }
+    if !edit.running && !store.unfinished_jobs(id)?.is_empty() {
+        return Err(Refusal::confirm(vec![
+            "The running job keeps the old text".to_string(),
+        ]));
+    }
+    let (ticket, _) = store.edit_ticket(
+        id,
+        &TicketEdit {
+            at: Some(edit.at),
+            title: edit.title.as_deref(),
+            body: edit.body.as_deref(),
+            by: OWNER,
+            running: edit.running,
+        },
+    )?;
+    Ok((
+        json!({"ok": true, "revision": ticket.revision, "text": "Ticket edited"}),
+        None,
+    ))
+}
 
 /// The events that close a ticket: a merge's after-merge step, or a close
 /// asked for with no merge.
@@ -267,7 +338,7 @@ pub(crate) fn running(
         "title": read.ticket.title,
         "group": group(store, &read.ticket)?,
         "step": doing(&read),
-        "host": host,
+        "host": crate::config::shown_host(host),
         "since": since.0,
         "stuck": stuck,
     }))

@@ -124,6 +124,7 @@ pub(crate) fn now(
             &copier.store,
             &config.service,
             destinations,
+            &config.service.backup_push_hourly,
             &mut written,
             clock.now(),
         ),
@@ -208,12 +209,13 @@ fn take_copy(store: &Store, partial: &Path) -> std::io::Result<BTreeSet<String>>
 }
 
 /// Bring the backup's `files/` up to the live one, then push `written` and it
-/// to `destinations`. When `files/` cannot be brought up, nothing is sent, as
+/// to `daily` and `hourly`. When `files/` cannot be brought up, nothing is sent, as
 /// the copy would lack attachments, and each destination's push failed.
 fn sync_and_push(
     store: &Store,
     service: &Service,
-    destinations: &[String],
+    daily: &[String],
+    hourly: &[String],
     written: &mut Written,
     at: Timestamp,
 ) -> Vec<BackupPushed> {
@@ -224,9 +226,9 @@ fn sync_and_push(
     match synced {
         Ok(()) => {
             let limits = backup_push::Limits::of(service);
-            backup_push::push(store, destinations, copy, &files, at, limits)
+            backup_push::push(store, daily, hourly, copy, &files, at, limits)
         }
-        Err(why) => backup_push::not_sent(store, destinations, copy, at, &why),
+        Err(why) => backup_push::not_sent(store, daily, hourly, copy, at, &why),
     }
 }
 
@@ -497,7 +499,8 @@ impl Copier {
 }
 
 impl Dispatcher {
-    /// Push `copy` to the destinations due one, on its own thread, unless
+    /// Push `copy` to the destinations due a daily one and to every hourly
+    /// one, on its own thread, unless
     /// the last push or `yard backup now` is still running: then the next
     /// hourly backup does.
     pub(super) fn start_push(&mut self, now: Timestamp, mut written: Written) {
@@ -518,7 +521,7 @@ impl Dispatcher {
                 return;
             }
         };
-        if due.is_empty() {
+        if due.is_empty() && self.config.service.backup_push_hourly.is_empty() {
             return;
         }
         let Some(run) = self.shared.backups.scheduled() else {
@@ -537,7 +540,8 @@ impl Dispatcher {
                     // The backup may have left `files/` unsynced while the
                     // last push ran; it is brought up to the copy before it
                     // is read, here and not on the tick's thread.
-                    sync_and_push(&store, &service, &due, &mut written, now);
+                    let hourly = &service.backup_push_hourly;
+                    sync_and_push(&store, &service, &due, hourly, &mut written, now);
                 }
                 Err(error) => eprintln!("yardd: opening the store to push the backup: {error}"),
             }
