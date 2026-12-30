@@ -37,7 +37,7 @@ bar-home "" 16 736 90 94 bg=#e0e0e0 ink=#2080e0 label="Home"
 bar-recent "" 106 736 90 94 bg=#e0e0e0 ink=#806000 label="Recent, 4 need you"
 bar-recent-icon "" 139 736 22 22 bg=#e0e0e0 ink=#806000
 bar-recent-count "" 148 730 30 16 bg=#e0e0e0 ink=#806000
-- "4" 152 720 22 36 bg=#e0e0e0 ink=#806000
+- "4" 152 720 22 36 bg=#806000 ink=#e0e0e0
 - "Recent" 111 758 78 72 bg=#e0e0e0 ink=#606060
 bar-tickets "" 195 736 90 94 bg=#e0e0e0 ink=#606060 label="Tickets"
 - "Tickets" 197 758 85 72 bg=#e0e0e0 ink=#606060

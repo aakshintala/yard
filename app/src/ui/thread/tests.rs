@@ -100,7 +100,15 @@ fn recipients_on_adjacent_posts_keep_their_headers() {
             if device == "phone" {
                 rt.set_system_text_scale(3.0);
                 rt.frame(1.0 / 60.0);
-                compare(&mut rt, &format!("recipients-phone-largest-{theme}"));
+                let platform = if !cfg!(target_os = "macos") && !dark {
+                    "-linux"
+                } else {
+                    ""
+                };
+                compare(
+                    &mut rt,
+                    &format!("recipients-phone-largest-{theme}{platform}"),
+                );
             }
         }
     }
