@@ -40,6 +40,7 @@ mod quota;
 mod quota_feed;
 mod release_waits;
 mod reserve;
+mod role_logs;
 mod saved_cleanup;
 mod share;
 mod slot_wakes;
@@ -300,6 +301,96 @@ fn a_slow_failed_backup_waits_the_retry_delay_after_it_ends() {
         alerts[0].detail.clone().unwrap_or_default()
     );
     assert!(whole.contains("no space left"), "{}", whole);
+}
+
+/// A role runner's events remain visible even though its job directory is not
+/// in yardd's state directory.
+#[test]
+fn the_tick_stores_a_role_runners_session_log() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::net::UnixListener;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::time::Instant;
+
+    let (config, _dir) = config("role-log");
+    let clock: Arc<dyn Clock> =
+        Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+    let store = Store::open(&config.database, clock.clone()).unwrap();
+    let key = "t-0-activation-1000-1";
+    let dir = config.jobs.state.join(key);
+    std::fs::create_dir_all(&dir).unwrap();
+    let socket = config.jobs.state.join("role.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    // SAFETY: geteuid has no preconditions.
+    let user = crate::accounts::user_name(unsafe { libc::geteuid() }).unwrap();
+    std::fs::write(
+        dir.join("runner"),
+        serde_json::json!({"account":user,"socket":socket}).to_string(),
+    )
+    .unwrap();
+    std::fs::write(dir.join("exit"), "ended").unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let stopping = stop.clone();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let called = calls.clone();
+    let server = std::thread::spawn(move || {
+        while !stopping.load(Ordering::Relaxed) {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    called.fetch_add(1, Ordering::SeqCst);
+                    let mut line = String::new();
+                    BufReader::new(stream.try_clone().unwrap())
+                        .read_line(&mut line)
+                        .unwrap();
+                    let request: serde_json::Value = serde_json::from_str(&line).unwrap();
+                    let from = request["from"].as_u64().unwrap();
+                    let lines = if from == 0 {
+                        vec![serde_json::json!({"kind":"said","at":1000,"text":"role work"})]
+                    } else {
+                        Vec::new()
+                    };
+                    writeln!(stream, "{}", serde_json::json!({"type":"reply","id":request["id"],"ok":{"lines":lines,"eof":true,"partial":false}})).unwrap();
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(10))
+                }
+                Err(error) => panic!("{error}"),
+            }
+        }
+    });
+    let mut dispatcher = Dispatcher::new(
+        config.clone(),
+        clock.clone(),
+        Arc::new(Failing),
+        Arc::new(Shared::new(1)),
+    )
+    .unwrap();
+    let until = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < until && !store.session_log_whole(key).unwrap() {
+        dispatcher.keep_session_log();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    dispatcher.settle();
+    dispatcher.keep_session_log();
+    dispatcher.settle();
+    drop(dispatcher);
+    let mut dispatcher =
+        Dispatcher::new(config, clock, Arc::new(Failing), Arc::new(Shared::new(1))).unwrap();
+    dispatcher.keep_session_log();
+    dispatcher.settle();
+    stop.store(true, Ordering::Relaxed);
+    server.join().unwrap();
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        1,
+        "an ended log without an end event is requested only once, even after restart"
+    );
+    let run = store
+        .session_run(key)
+        .unwrap()
+        .expect("role session must be stored");
+    assert_eq!(store.session_events(run.id).unwrap()[0].text, "role work");
 }
 
 /// The tick stores the session log of a job this host ran itself, and

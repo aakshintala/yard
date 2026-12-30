@@ -1,13 +1,14 @@
-//! Inbox's "Mark all read", at the right of the Unread heading (app.md, Inbox rows; t-1521):
+//! Recent's "Mark all read", at the right of its head on All and Unread (app.md, Recent rows;
+//! t-1521):
 //! one write, `POST /api/seen?in=inbox`, with the newest post and the newest unread mark the
-//! Inbox's read held. The rows
-//! stay while it is out and go once the console takes it; a refusal leaves them, with its
-//! words under the heading.
+//! `GET /api/inbox` read held. The rows stay
+//! while it is out and go once the console takes it; a refusal leaves them, with its
+//! words under the button.
 
-use rune::{El, col, el, row, text};
+use rune::{El, col, el, text};
 use rune_kit::{ButtonVariant, Kit};
 
-use super::{Dismissing, heading, sync};
+use super::{Dismissing, sync};
 use crate::client::inbox::Unread;
 use crate::client::picture::WriteError;
 use crate::client::{Fetch, topics};
@@ -28,65 +29,23 @@ pub(in crate::ui) fn through(unread: &[Unread]) -> Option<Through> {
     Some(Through { post, mark })
 }
 
-/// The Unread heading. With rows listed, `through` is given and the control is at its right, at
-/// least 44 points tall on the iPhone, and a refusal is under both.
-pub(super) fn unread_heading(through: Option<Through>, d: &Dismissing, mac: bool, k: &Kit) -> El {
-    let words = heading("Unread", "inbox-unread", k);
-    let Some(through) = through else {
-        return words;
-    };
-    let busy = d.writes.reading_all;
-    let mut button = crate::ui::wrapping("Mark all read".into(), k, |b| {
-        b.variant(ButtonVariant::Ghost)
-            .disabled(busy)
-            .on_press(move |st: &mut State| read_all(st, through))
-    })
-    .key("inbox-mark-all-read");
-    if !mac {
-        button = button.min_h(k.text_size(24.0).max(44.0));
-    }
-    // The heading's own padding goes, so its words and the control's share a middle.
-    let top = row()
-        .w_full()
-        .flex_wrap()
-        .center_y()
-        .pt(if mac { 8.0 } else { 0.0 })
-        .pr(8.0)
-        .child(words.pt(0.0).pb(0.0))
-        .child(el().grow(1.0))
-        .child(button);
-    col()
-        .w_full()
-        .child(top)
-        .children(d.writes.read_all_line.as_ref().map(|line| {
-            text(line.clone())
-                .font(k.ty.small)
-                .color(k.c.danger.fg)
-                .wrap()
-                .w_full()
-                .px(16.0)
-                .pb(4.0)
-                .key("inbox-read-all-line")
-        }))
-}
-
+/// The control, at least 44 points tall, with a refusal under it; nothing while no thread it
+/// can mark is unread.
 pub(in crate::ui) fn recent_control(through: Option<Through>, d: &Dismissing, k: &Kit) -> El {
     let Some(through) = through else { return el() };
+    let button = crate::ui::wrapping("Mark all read".into(), k, |b| {
+        b.variant(ButtonVariant::Ghost)
+            .disabled(d.writes.reading_all)
+            .on_press(move |st: &mut State| read_all(st, through))
+    });
     col()
-        .child(
-            crate::ui::wrapping("Mark all read".into(), k, |b| {
-                b.variant(ButtonVariant::Ghost)
-                    .disabled(d.writes.reading_all)
-                    .on_press(move |st: &mut State| read_all(st, through))
-            })
-            .min_h(44.0)
-            .key("recent-mark-all-read"),
-        )
+        .child(button.min_h(44.0).key("recent-mark-all-read"))
         .children(d.writes.read_all_line.as_ref().map(|line| {
             text(line.clone())
                 .font(k.ty.small)
                 .color(k.c.danger.fg)
                 .wrap()
+                .key("recent-read-all-line")
         }))
 }
 
@@ -134,7 +93,6 @@ fn settled(st: &mut State, through: Through, answer: Result<(), WriteError>) {
             let later = |u: &Unread| u.last_id.is_some_and(|id| id > through.post);
             for (_, s) in &mut st.screens {
                 let held = match s {
-                    Screen::Needs(n) => n.unread.as_mut(),
                     Screen::Home(Home {
                         read: Read::Ready(lists),
                         ..
@@ -146,6 +104,9 @@ fn settled(st: &mut State, through: Through, answer: Result<(), WriteError>) {
                 }
             }
             super::super::recent::sync_inbox(st);
+            if let Some(origin) = st.kept() {
+                super::super::recent::all_read(st, &origin, through.post);
+            }
             home::refresh(st);
         }
         Err(e) => st.dismissals.read_all_line = Some(e.line()),
