@@ -73,6 +73,19 @@ fn a_double_tap_in_the_open_phone_box_selects_a_word_that_stays_selected() {
 }
 
 #[test]
+fn a_triple_tap_in_the_open_phone_box_selects_a_paragraph_that_stays_selected() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = with_draft(&fake, PHONE);
+    crate::ui_tests::finger_tap(&mut rt, "reply");
+    rt.frame(1.0);
+    let at = word_on(&rt, 1);
+    finger_tap_at(&mut rt, at);
+    finger_tap_at(&mut rt, at);
+    finger_tap_at(&mut rt, at);
+    stays_selected(&fake, &mut rt, "charlie delta\n");
+}
+
+#[test]
 fn a_double_tap_on_the_closed_phone_box_only_opens_it() {
     let fake = Arc::new(Fake::console());
     let mut rt = with_draft(&fake, PHONE);
