@@ -106,8 +106,9 @@ fn a_thread_tells_the_selected_machine_from_the_actual_one_and_never_calls_a_wai
             "flywheel",
             json!("mac"),
             "mac",
+            // Its session keeps the machine it was started for.
             json!([{"activation": 8, "machines": {
-            "selected_host": "mac", "actual_host": "box", "state": "stop pending",
+            "selected_host": "box", "actual_host": "box", "state": "stop pending",
             "blocking_reason": "waiting for confirmed termination",
             "delivery_state": "pending"}}])
         ),
@@ -121,15 +122,18 @@ fn a_thread_tells_the_selected_machine_from_the_actual_one_and_never_calls_a_wai
         ),
         role("surveyor", json!("mac"), "mac", json!([])),
         role("design", Value::Null, "box", json!([])),
+        // Set to the default's own machine: it stays when the default changes.
+        role("yard", json!("box"), "box", json!([])),
     ]);
     fake.serve("/api/topics/10", thread.to_string());
     let mut rt = opened(&fake, PHONE, 10);
     let words = texts(&rt).join("\n");
     for line in [
-        "Flywheel A-8 · selected machine mac · actual machine box · stop pending: waiting for confirmed termination · delivery pending",
+        "Flywheel A-8 · selected machine box · actual machine box · stop pending: waiting for confirmed termination · delivery pending",
         "Switchyard A-9 · selected machine box · actual machine unknown · queued · delivery pending",
-        "Selected machine for Surveyor: mac, set for this thread (default box)",
-        "Selected machine for Design: box",
+        "Selected machine for Flywheel, Surveyor: mac, set for this thread (default box)",
+        "Selected machine for Switchyard, Design: box\n",
+        "Selected machine for Yard: box, set for this thread (default box)",
         "Switchyard is waiting to start",
     ] {
         assert!(words.contains(line), "{line}: {words}");

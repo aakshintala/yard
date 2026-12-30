@@ -149,7 +149,7 @@ pub(crate) fn row_activity(
 }
 
 /// Quiet live work at the foot of either view of a thread, then each session's machines and the
-/// machine selected for the roles with none.
+/// machine now selected for each role.
 pub(crate) fn activity(thread: &crate::client::thread::Thread, now: i64, k: &Kit) -> Option<El> {
     // A session held up on its machine is not "working": its own line below says what it is.
     let held = |role: &str| {
@@ -188,7 +188,8 @@ pub(crate) fn activity(thread: &crate::client::thread::Thread, now: i64, k: &Kit
     })
 }
 
-/// A line per session, then one per selected machine with the roles that have no session here.
+/// A line per session, whose route never changes, then one per machine the thread now selects,
+/// with its roles: a role's next session goes there, whatever its sessions run on.
 fn machine_lines(machines: &[InThread]) -> Vec<String> {
     let mut out: Vec<String> = machines
         .iter()
@@ -202,16 +203,16 @@ fn machine_lines(machines: &[InThread]) -> Vec<String> {
             )
         })
         .collect();
-    let mut idle: Vec<(String, Vec<String>)> = Vec::new();
-    for m in machines.iter().filter(|m| m.sessions.is_empty()) {
+    let mut now: Vec<(String, Vec<String>)> = Vec::new();
+    for m in machines {
         let (host, name) = (m.selected(), home::name(&m.role));
-        match idle.iter_mut().find(|(h, _)| *h == host) {
+        match now.iter_mut().find(|(h, _)| *h == host) {
             Some((_, names)) => names.push(name),
-            None => idle.push((host, vec![name])),
+            None => now.push((host, vec![name])),
         }
     }
     out.extend(
-        idle.into_iter()
+        now.into_iter()
             .map(|(host, names)| format!("Selected machine for {}: {host}", names.join(", "))),
     );
     out

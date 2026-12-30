@@ -102,8 +102,8 @@ JSON; session machine words are absent for job readers. An active row is `{activ
 machines}`. Topic/thread detail has `role_machines[]`: `{role, default_host,
 saved_override, selected_host, generation, sessions}`, with sessions carrying
 `{activation, machines}`. Direct and channel threads use their own root, not the
-whole conversation or channel. Thread-list activity, Needs you summaries and
-Activity post rows also carry `role_machines`; failed-twice alerts name the
+whole conversation or channel. Thread-list activity, Needs you summaries,
+search's thread results and Activity post rows also carry `role_machines`; failed-twice alerts name the
 execution machine in their text, retained by these reads.
 
 Activation history, running activity rows and session/log reads include
@@ -2207,7 +2207,7 @@ One row per thread, with its best matching line and a count of matches: a thread
 
 | Read | Rule |
 |---|---|
-| `GET /api/search?q=<words>&kind=<topic or ticket>&in=<work slug, "general" or "role:<name>">&from=<role or "owner">&before=<cursor>` | Returns `{"results": [...], "next_before": <cursor or null>}`. 400 `kind`, `in`, `from` or `before` for a value it does not know, and `q` past 200 bytes; the error names the parameter. With `from`, only that sender's posts are searched, not the title; with `in` or `from`, no tickets. A thread's `matches` counts its posts that hold a word of the query, and `line` is its post holding the most words, newest first on a tie, or the root when only the title matched. Its `activity` is as in the thread list |
+| `GET /api/search?q=<words>&kind=<topic or ticket>&in=<work slug, "general" or "role:<name>">&from=<role or "owner">&before=<cursor>` | Returns `{"results": [...], "next_before": <cursor or null>}`. 400 `kind`, `in`, `from` or `before` for a value it does not know, and `q` past 200 bytes; the error names the parameter. With `from`, only that sender's posts are searched, not the title; with `in` or `from`, no tickets. A thread's `matches` counts its posts that hold a word of the query, and `line` is its post holding the most words, newest first on a tie, or the root when only the title matched. Its `activity` and `role_machines` are as in the thread list |
 | A `topic` result | `{"kind": "topic", "id", "title", "place": {"kind": "work", "general", "role" or "direct", "name", "slug", "hidden"}, "matches": <count>, "line": {"post", "sender", "text", "at"}, "last_at", "in_title": <bool>}`. `direct` is a role's Direct conversation itself: its place is `{"kind": "direct", "name": "Direct", "slug": null, "hidden": false}` and its `title` the role's id, which the app shows as the display name when there is one, with "Direct" under it; `line` holds the renamed title that matched. A message or a thread inside the conversation keeps the kind `role` |
 | A `ticket` result | `{"kind": "ticket", "id", "title", "state", "line": <text or null>, "last_at", "in_title"}` |
 | `GET /api/topics/{id}?q=<words>` | Adds `"matches": [<post id>, ...]`, oldest first |

@@ -628,7 +628,7 @@ A thread whose root names a ticket says which, as "About t-1484: <title>". The t
 - In an open thread it is the first line of the first block, wraps, and the whole of it is a link that opens the ticket's page.
 - A channel's entry, and every entry of a role's Direct conversation whose root names a ticket, draws it on one quiet line under the starter's name, cut at the end with "…"; pressing it opens the ticket. A message of the conversation whose own post names a ticket draws the line too, with a thread or without one. A reply drawn under its root does not repeat it.
 - A thread's queued or working roles appear as quiet elapsed-time lines at its foot; a short reply leaves them there until the session ends. Recent's rows under each filter and thread search results show the first such line instead of their preview. A role held up on its machine has other words (Role machines, below). Pick-ups alone draw no activity line (console-api.md, Whether anything is being done).
-- A Recent row draws the same quiet line, which is no link of its own: the row opens the thread. Home's Needs you rows and Search do not draw it.
+- A Recent row draws the same quiet line, which is no link of its own: the row opens the thread. Home's Needs you rows do not draw it.
 
 At a text size over the plain one the quiet line wraps, as other cut lines do. Ticket ids inside a message stay links of their own.
 
@@ -790,15 +790,17 @@ selected machine and the actual one are always said apart, an unknown one as
   reason, delivery, generation and account. An older server sends none, and the
   section is not drawn.
 - An open thread's foot, Direct or channel, has a line per session: "Flywheel A-8 ·
-  selected machine mac · actual machine box · stop pending: waiting for confirmed
-  termination · delivery pending". Roles with no session there share a line per
-  machine, "Selected machine for Surveyor, Design: box", which says when the thread
-  has its own machine and what the default is.
+  selected machine box · actual machine box · stop pending: waiting for confirmed
+  termination · delivery pending". That route is the session's own and never
+  changes. Under them each machine the thread selects now has a line with its
+  roles, those with a session too: "Selected machine for Flywheel, Surveyor: mac, set
+  for this thread (default box)". A machine set for the thread is always said so,
+  one equal to the default too, since it stays when the default changes.
 - A role held up on its machine is never drawn as "is working" or "is waiting to
   start". Held up means blocked, waiting for a machine, stop pending, state
   unknown, running elsewhere than selected, or started with a message not known to
-  be delivered. Recent, its Needs you filter and a channel's entries then say the
-  state first: "Flywheel: waiting for machine · …".
+  be delivered. Recent, its Needs you filter, a channel's entries and thread search
+  results then say the state first: "Flywheel: waiting for machine · …".
 - A session's page has the same words on a line under its facts, and says its state
   in place of "running". A ticket's Sessions rows name both machines in place of
   the one host. Where nothing is recorded there is no line.

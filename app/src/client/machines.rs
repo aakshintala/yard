@@ -150,14 +150,16 @@ impl InThread {
         Some(out.join(" · "))
     }
 
-    /// The machine selected for this thread, beside the default when the thread has its own.
+    /// The machine now selected for this thread, beside the default when the thread has its own:
+    /// one equal to the default too, since it stays when the default changes.
     pub(crate) fn selected(&self) -> String {
         let selected = self.selected_host.as_deref().unwrap_or("unknown");
-        match (&self.saved_override, &self.default_host) {
-            (Some(own), Some(default)) if own != default => {
+        match self.saved_override {
+            Some(_) => {
+                let default = self.default_host.as_deref().unwrap_or("unknown");
                 format!("{selected}, set for this thread (default {default})")
             }
-            _ => selected.to_owned(),
+            None => selected.to_owned(),
         }
     }
 }
