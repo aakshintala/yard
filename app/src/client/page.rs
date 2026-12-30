@@ -172,6 +172,10 @@ pub(crate) struct Edge {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Part {
+    Empty {
+        title: String,
+        text: Option<String>,
+    },
     Heading {
         text: String,
     },

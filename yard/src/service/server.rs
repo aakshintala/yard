@@ -767,6 +767,11 @@ impl Server {
                 crate::conductor::check_run_ended_add(&config, when, |repo, run| {
                     Ok::<_, CliError>(self.lanes.workflow_run(repo, run)?)
                 })?;
+                crate::conductor::check_release_add::<_, CliError>(
+                    &store,
+                    when,
+                    &crate::service::LaneReleases(&*self.lanes),
+                )?;
             }
         }
         match &request.command {
@@ -813,6 +818,10 @@ impl Server {
                 *read_only,
                 &self.shared.tokens,
             ),
+            Command::Gh(_) => {
+                let store = Store::open_configured(&self.config.get(), self.clock.clone())?;
+                status::gh_record(&store, caller, &request.stdin)
+            }
             Command::Run(_) => self.run_command(&request.command),
             Command::Adopt(args) => adopted(
                 &self

@@ -16,8 +16,8 @@ use rusqlite::{Row, params};
 use serde::{Deserialize, Serialize};
 
 use super::{Store, StoreError, parsed};
-use crate::ports::github::redact::Known;
 use crate::types::{TicketId, Timestamp};
+use crate::values::redact::Known;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -294,6 +294,11 @@ pub struct Topic {
     pub(crate) settled_by: Option<Post>,
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static ANSWER_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl Topic {
     fn new(root: Post, replies: Vec<Post>, subscriptions: Vec<(String, Timestamp)>) -> Topic {
         let (subscribers, subscribed_at) = subscriptions.into_iter().unzip();
@@ -361,6 +366,8 @@ impl Topic {
     /// Whether `question`, the root or one inside the topic, has an answer.
     pub(crate) fn is_answered(&self, question: &Post) -> bool {
         self.replies.iter().any(|answer| {
+            #[cfg(test)]
+            ANSWER_VISITS.with(|visits| visits.set(visits.get() + 1));
             answer.kind == PostKind::Answer
                 && answered_by(answer, &self.root, &self.replies) == question.id
         })

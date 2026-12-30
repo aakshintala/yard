@@ -415,14 +415,22 @@ fn three_equal_events_park_as_no_progress_until_an_unpark() {
 }
 
 #[test]
-fn a_wip_save_between_equal_events_does_not_break_the_run() {
+fn bookkeeping_between_equal_events_does_not_break_the_run() {
     let pushed = || Event::Pushed { commit: sha("h1") };
     let saved = || Event::Other {
         name: "wip.saved".to_string(),
         payload: serde_json::json!({"commit": "h1", "after_job": 1}),
     };
     let mut events = checked_c1();
-    events.extend([pushed(), saved(), pushed(), saved(), pushed()]);
+    events.extend([
+        pushed(),
+        saved(),
+        other("check_machine.reserved"),
+        pushed(),
+        saved(),
+        other("check_machine.usage"),
+        pushed(),
+    ]);
     assert_eq!(reason(at(&events, None)), Some(ParkReason::NoProgress));
 }
 
@@ -492,7 +500,7 @@ fn equal_events_with_different_payloads_are_progress() {
 /// t-762: passes that each end on the same head with a check and a wip save
 /// and nothing else are a loop, though no two events are equal.
 #[test]
-fn checks_of_one_head_with_only_wip_saves_between_park_no_progress() {
+fn checks_of_one_head_with_only_bookkeeping_between_park_no_progress() {
     let checked = |job: i64| Event::Checked {
         job: JobId(job),
         commit: sha("c1"),
@@ -505,12 +513,14 @@ fn checks_of_one_head_with_only_wip_saves_between_park_no_progress() {
     let mut events = checked_c1();
     events.extend([
         saved(),
+        other("check_machine.reserved"),
         checked(3),
         Event::Other {
             name: "lane.over_cap".to_string(),
             payload: serde_json::json!({"host": "rh2"}),
         },
         saved(),
+        other("check_machine.usage"),
     ]);
     assert_eq!(reason(at(&events, None)), None);
     events.push(checked(4));

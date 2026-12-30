@@ -1,9 +1,25 @@
 # Design: role sessions on worker machines
 
-Status: decided, not built (t-2809). Extends roles.md section 7. Nothing here
+Status: placement-record foundation built and tested by t-2832; opt-in target
+account/runner provisioning and protected-policy boundary built by t-2833;
+remote execution not built
+(t-2809). Ticket 1 adds configured role defaults, durable thread-root placements
+and queued snapshots, owner/admin-only storage gates and immutable local job
+route records. A reload does not move queued or returning work; a changed
+account/runner is refused by the activation engine. All nonlocal placements
+remain refused. Tickets 2–7 and the selected tool's role support must land
+before remote placement is exposed or enabled. Extends roles.md section 7. Nothing here
 moves an existing role, creates an exploring role, installs a login or grants
 access. Existing local placements, including the legacy shared account, remain
-unchanged until explicitly migrated. The chief's outside-yard repair session
+unchanged until explicitly migrated. Ticket 2 adds administrator-only fresh
+account provisioning on Linux/macOS, private directories and actual protected
+read probes, root-owned account mappings and immutable policy bundles. The
+target runner checks its own account and the service peer uid, refuses another
+role or policy digest and lane/git calls, and drops inherited login environment.
+Legacy local runner configuration remains unchanged. Installer tests use fake
+OS account/service commands; native administrator probes remain a required
+pre-rollout check, not evidence of a production deployment. Tickets 3–7 remain
+unbuilt; no target placement is enabled. The chief's outside-yard repair session
 remains outside this mechanism.
 
 ## 1. Placement

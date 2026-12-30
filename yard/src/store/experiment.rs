@@ -528,6 +528,8 @@ impl Store {
         let Some(first) = window.last() else {
             return Ok(Vec::new());
         };
+        // Earlier than `first` begins: `zone_date` makes the exact cut.
+        let since = self.now().0 - (i64::from(days) + 2) * 86_400_000;
         let mut out = Vec::new();
         for role in roles {
             for day in &window {
@@ -704,13 +706,13 @@ impl Store {
             "SELECT j.caller, zone_date(j.ended_at) AS day, count(*),
                     SUM(j.tokens), SUM(j.tokens IS NULL), SUM(j.cost_usd),
                     SUM(j.cost_usd IS NOT NULL)
-             FROM jobs j
+             FROM jobs j INDEXED BY jobs_called_helpers
              WHERE j.kind = 'helper' AND j.parent IS NULL AND j.caller IS NOT NULL
                AND j.ended_at IS NOT NULL
-               AND zone_date(j.ended_at) >= ?1
+               AND j.ended_at >= ?2 AND zone_date(j.ended_at) >= ?1
              GROUP BY j.caller, day",
         )?;
-        let mut rows = statement.query(params![first])?;
+        let mut rows = statement.query(params![first, since])?;
         while let Some(row) = rows.next()? {
             let (role, day): (String, String) = (row.get(0)?, row.get(1)?);
             let Some(at) = find(&mut out, &role, &day) else {
@@ -737,11 +739,12 @@ impl Store {
         // Attribute standalone helpers to their own model.
         let mut statement = self.conn.prepare(
             "SELECT caller, zone_date(ended_at), coalesce(model, 'unknown'), SUM(cost_usd)
-             FROM jobs WHERE kind = 'helper' AND parent IS NULL AND caller IS NOT NULL
+             FROM jobs INDEXED BY jobs_called_helpers
+             WHERE kind = 'helper' AND parent IS NULL AND caller IS NOT NULL
                AND ended_at IS NOT NULL AND cost_usd IS NOT NULL
-               AND zone_date(ended_at) >= ?1 GROUP BY 1, 2, 3",
+               AND ended_at >= ?2 AND zone_date(ended_at) >= ?1 GROUP BY 1, 2, 3",
         )?;
-        let mut rows = statement.query(params![first])?;
+        let mut rows = statement.query(params![first, since])?;
         while let Some(row) = rows.next()? {
             let (role, day, model, cost): (String, String, String, f64) =
                 (row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?);
@@ -836,8 +839,8 @@ impl Store {
                     u.at - (SELECT MAX(p.at) FROM events p
                             WHERE p.ticket_id = u.ticket_id AND p.name = 'parked'
                               AND p.seq < u.seq)
-             FROM events u
-             WHERE u.name = 'unparked' AND zone_date(u.at) >= ?1
+             FROM events u INDEXED BY events_unparked
+             WHERE u.name = 'unparked' AND u.at >= ?2 AND zone_date(u.at) >= ?1
                AND NOT ((json_extract(u.payload, '$.ruling') IS NULL
                          OR json_extract(u.payload, '$.ruling') NOT LIKE 'D-%')
                         AND (SELECT b.name FROM events b
@@ -845,7 +848,7 @@ impl Store {
                              ORDER BY b.seq DESC LIMIT 1) IN ({skipped}))"
         ))?;
         let mut waits: std::collections::HashMap<(String, String), Vec<i64>> = Default::default();
-        let mut rows = statement.query(params![first])?;
+        let mut rows = statement.query(params![first, since])?;
         while let Some(row) = rows.next()? {
             let (role, day, wait): (Option<String>, String, Option<i64>) =
                 (row.get(0)?, row.get(1)?, row.get(2)?);

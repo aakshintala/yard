@@ -163,9 +163,11 @@ pub(crate) struct Role {
     /// Cache lifetimes by the wake of each run.
     #[serde(default)]
     pub(crate) wake_cache: WakeCache,
+    /// Default execution machine; absent means `[service] host`.
+    #[serde(default)]
+    pub(crate) host: Option<String>,
     /// The account this role's sessions and plain helpers run in, through
-    /// that account's own runner (roles.md section 7). Unset: `yardd` starts
-    /// them as its own children.
+    /// that account's own runner. Unset preserves the local shared account.
     #[serde(default)]
     pub(crate) account: Option<String>,
     /// The socket of `account`'s runner, where it is not
@@ -281,7 +283,7 @@ pub(crate) const MIN_COMMAND_OUTPUT_CHARS: u64 = 4_000;
 pub(crate) const MAX_COMMAND_OUTPUT_CHARS: u64 = 150_000;
 
 /// The smallest `compact_window_tokens` Claude Code accepts.
-pub(crate) const MIN_COMPACT_WINDOW_TOKENS: u64 = 100_000;
+pub(crate) use crate::values::pipeline::MIN_COMPACT_WINDOW_TOKENS;
 
 fn default_compact_window_tokens() -> u64 {
     150_000
@@ -362,6 +364,7 @@ impl Default for Role {
             owner_threads: None,
             keep_cache_warm_minutes: None,
             wake_cache: WakeCache::default(),
+            host: None,
             account: None,
             runner: None,
         }

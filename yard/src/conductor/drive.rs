@@ -107,6 +107,7 @@ mod ci_verdict;
 pub use ci_ended::{check_ci_ended_add, end_unwaited_ci};
 pub(crate) use ci_verdict::{Decider, Posted};
 pub use main_green::{MainSince, check_main_green_add, main_since};
+pub use released::{PortReleases, Releases, check_release_add, first_containing};
 pub use run_ended::{check_run_ended_add, run_end_line, run_unreadable_line};
 mod close;
 mod conditions;
@@ -133,6 +134,7 @@ mod pr;
 mod quarantine;
 mod questions;
 mod red_main_brief;
+mod released;
 mod repair;
 mod run_ended;
 mod run_job;
@@ -301,7 +303,11 @@ pub enum ConductorError {
         path: String,
         source: std::io::Error,
     },
-    #[error("ticket {ticket} is placed on {placed}, not {host}: a lapsed claim does not move it")]
+    #[error(
+        "ticket {ticket} is placed on {}, not {}: a lapsed claim does not move it",
+        crate::config::shown_host(.placed),
+        crate::config::shown_host(.host)
+    )]
     PlacedElsewhere {
         ticket: TicketId,
         placed: String,

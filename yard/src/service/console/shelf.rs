@@ -259,7 +259,10 @@ fn item_with_ready(
                     value["title"] = json!(ticket.title);
                     let state = super::tickets::state_with_ready(store, ticket, ready)?;
                     let lane = match state {
-                        "running" => store.runs(id)?.pop().map(|run| run.host),
+                        "running" => store
+                            .runs(id)?
+                            .pop()
+                            .map(|run| crate::config::shown_host(&run.host)),
                         _ => None,
                     };
                     (Some(state), lane)

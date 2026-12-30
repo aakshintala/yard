@@ -165,12 +165,14 @@ fn find(
             (None, None) if running => {
                 return Err(refuse(format!(
                     "job {job} is still running and host {host} is not connected, so its log \
-                     cannot be read yet"
+                     cannot be read yet",
+                    host = crate::config::shown_host(&host)
                 )));
             }
             (None, None) => {
                 return Err(refuse(format!(
-                    "host {host} is not connected, so job {job}'s log cannot be read"
+                    "host {host} is not connected, so job {job}'s log cannot be read",
+                    host = crate::config::shown_host(&host)
                 )));
             }
         }
@@ -221,13 +223,16 @@ fn read(found: &Found, job: i64, offset: u64) -> Result<(Vec<u8>, bool), CliErro
             let host = &found.host;
             let unread = |error: PortError| match error {
                 PortError::HostDown { .. } => refuse(format!(
-                    "host {host} is not connected, so job {job}'s log cannot be read"
+                    "host {host} is not connected, so job {job}'s log cannot be read",
+                    host = crate::config::shown_host(host)
                 )),
                 _ if found.running => refuse(format!(
-                    "job {job} is still running on {host} and its log cannot be read yet"
+                    "job {job} is still running on {host} and its log cannot be read yet",
+                    host = crate::config::shown_host(host)
                 )),
                 error => refuse(format!(
-                    "job {job}'s log has been cleaned up or cannot be read on {host}: {error}"
+                    "job {job}'s log has been cleaned up or cannot be read on {host}: {error}",
+                    host = crate::config::shown_host(host)
                 )),
             };
             let reply = worker
