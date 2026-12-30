@@ -25,15 +25,24 @@ pub(crate) fn comment(
     origin: &str,
     id: &str,
     text: &str,
+    model: Option<&str>,
+    effort: Option<&str>,
 ) -> Result<(), WriteError> {
     if !is_id(id) {
         return Err(WriteError::Refused("Not a ticket id".into()));
+    }
+    let mut body = serde_json::json!({"text": text});
+    if let Some(model) = model {
+        body["model"] = model.into();
+    }
+    if let Some(effort) = effort {
+        body["effort"] = effort.into();
     }
     super::picture::write(
         fetch,
         Method::Json,
         &format!("{origin}/api/tickets/{id}/comments"),
-        serde_json::json!({"text": text}).to_string().as_bytes(),
+        body.to_string().as_bytes(),
     )
     .map(|_| ())
 }
@@ -660,19 +669,24 @@ mod tests {
     #[test]
     fn comments_write_the_ticket_endpoint_and_return_the_consoles_refusal() {
         let fake = Fake::console();
-        comment(&fake, ORIGIN, "t-1", "Hello").unwrap();
+        comment(&fake, ORIGIN, "t-1", "Hello", None, None).unwrap();
         assert_eq!(fake.written()[0].1, "https://y/api/tickets/t-1/comments");
         assert_eq!(fake.written()[0].2, br#"{"text":"Hello"}"#);
+        comment(&fake, ORIGIN, "t-1", "Picked", Some("sonnet"), Some("high")).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&fake.written()[1].2).unwrap(),
+            serde_json::json!({"text": "Picked", "model": "sonnet", "effort": "high"})
+        );
         fake.answer_each(
             "/api/tickets/t-1/comments",
             &[(409, r#"{"ok":false,"error":"No role"}"#)],
         );
         assert_eq!(
-            comment(&fake, ORIGIN, "t-1", "Keep me"),
+            comment(&fake, ORIGIN, "t-1", "Keep me", None, None),
             Err(WriteError::Refused("No role".into()))
         );
-        assert!(comment(&fake, ORIGIN, "../x", "Hello").is_err());
-        assert_eq!(fake.written().len(), 2);
+        assert!(comment(&fake, ORIGIN, "../x", "Hello", None, None).is_err());
+        assert_eq!(fake.written().len(), 3);
     }
 
     #[test]

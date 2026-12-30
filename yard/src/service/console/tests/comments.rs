@@ -58,8 +58,36 @@ fn the_first_comment_opens_a_direct_thread_and_starts_the_repos_role() {
         read(&world, id),
         json!({"topic": null, "to": "flywheel", "count": 0})
     );
-    let sent = comment(&world, &phone, id, "Why this?");
+    let sent = ok(
+        &world,
+        &phone,
+        &path(id),
+        json!({
+            "text": "Why this?", "model": "sonnet", "effort": "high"
+        }),
+    );
     let root = sent["topic"].as_i64().unwrap();
+    assert_eq!(
+        world.store.thread_pick(root).unwrap(),
+        ("sonnet".into(), "high".into())
+    );
+    ok(
+        &world,
+        &phone,
+        &path(id),
+        json!({
+            "text": "Use less effort.", "model": "haiku", "effort": "low"
+        }),
+    );
+    assert_eq!(
+        world.store.thread_pick(root).unwrap(),
+        ("haiku".into(), "low".into())
+    );
+    comment(&world, &phone, id, "Older app.");
+    assert_eq!(
+        world.store.thread_pick(root).unwrap(),
+        ("haiku".into(), "low".into())
+    );
     assert_eq!(
         sent,
         json!({"ok": true, "text": "Reply sent to flywheel", "topic": root, "post": root})
@@ -78,7 +106,7 @@ fn the_first_comment_opens_a_direct_thread_and_starts_the_repos_role() {
     assert_eq!(started(&world), [("flywheel".to_string(), Some(id))]);
     assert_eq!(
         read(&world, id),
-        json!({"topic": root, "to": "flywheel", "count": 1})
+        json!({"topic": root, "to": "flywheel", "count": 3})
     );
 }
 
@@ -169,6 +197,12 @@ fn a_refused_comment_writes_nothing() {
     let (world, phone) = console("comment-refused");
     let id = widgets(&world);
     refused(&world, &phone, &path(id), json!({"text": "  "}), "400");
+    for picks in [
+        json!({"text": "Hello.", "model": "unknown"}),
+        json!({"text": "Hello.", "effort": "unknown"}),
+    ] {
+        refused(&world, &phone, &path(id), picks, "400");
+    }
     let body = json!({"text": "Hello."}).to_string();
     let answer = request(world.addr, None, "POST", &path(id), &body, None);
     assert_eq!(status(&answer), "401", "{answer}");

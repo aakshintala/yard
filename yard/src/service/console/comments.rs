@@ -16,6 +16,10 @@ struct Comment {
     text: String,
     #[serde(default)]
     seen: Option<i64>,
+    #[serde(default)]
+    model: Option<String>,
+    #[serde(default)]
+    effort: Option<String>,
 }
 
 pub(super) fn write(
@@ -24,7 +28,14 @@ pub(super) fn write(
     body: &[u8],
     by: By<'_>,
 ) -> Result<(Value, Option<i64>), Refusal> {
-    let Comment { text, seen } = writes::parse(body)?;
+    let Comment {
+        text,
+        seen,
+        model,
+        effort,
+    } = writes::parse(body)?;
+    let pick = Pick { model, effort };
+    pick.check()?;
     let ticket: TicketId = writes::ticket_id(id)?;
     // One transaction, so two first comments make one thread.
     let (root, post, answered) = store.joined(|| -> Result<_, Refusal> {
@@ -54,23 +65,15 @@ pub(super) fn write(
                     Some(_) => Vec::new(),
                     None => vec![role.to_string()],
                 };
-                let (post, answered) = writes::send_reply(
-                    store,
-                    by,
-                    root,
-                    new,
-                    &tags,
-                    &[],
-                    seen,
-                    None,
-                    &Pick::default(),
-                )?;
+                let (post, answered) =
+                    writes::send_reply(store, by, root, new, &tags, &[], seen, None, &pick)?;
                 Ok((root, post, answered))
             }
             None => {
                 new.addressee = Some(role.to_string());
                 let post = store.new_post_files(&new, &[], &[], OWNER, seen)?;
                 store.open_comment_thread(ticket, post.id, role)?;
+                pick.set(store, post.id)?;
                 Ok((post.id, post, None))
             }
         }

@@ -74,7 +74,7 @@ fn send_as(st: &mut State, at: u64, again: bool) {
     if !st.comment_sends.insert(target.clone()) { return }
     let cleanup = target.clone();
     let started = crate::ui::run(st, move |f: &dyn client::Fetch| {
-        client::ticket::comment(f, &origin, &id, &words)
+        client::ticket::comment(f, &origin, &id, &words, None, None)
     }, move |st, result, _| {
         st.comment_sends.remove(&target);
         let pages: Vec<_> = st.screens.iter_mut().filter_map(|(_, s)| {
