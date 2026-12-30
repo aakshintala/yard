@@ -2,7 +2,7 @@
 
 Unsettled findings are open, not claims that an incident occurred. The last
 commit containing both retired audits, `simplify-plan.md` and
-`restart-audit.md`, is `2dd61263c9168d1cd230fec82ec60eb5b8802500`.
+`restart-audit.md`, is `3168078a6ddbc23d44e57c05b0da38b1ec83c1c6`.
 The IDs below refer to those snapshots. Preserve the existing permission,
 review, spend, recovery and data-loss safeguards when addressing any item.
 
@@ -150,10 +150,6 @@ one. Locations below are in `yard/src/` unless prefixed by `yard/`.
   transfer child surviving daemon death while a later prune runs are not
   settled. Exercise interrupted transfer and pruning; protect publication or
   process-group cleanup if those cases can lose a restorable generation.
-- **Writes refused during deploy:** App retry of a refused write and refusing
-  writes until a deploy is kept remain tracked by t-2412 and t-2413
-  (`yard/docs/design/worker.md`, `yard/docs/design/console-api.md`). Do not
-  weaken the write gate to make a retry succeed.
 - **Installed deploy helper:** `yard/src/service/deploy/run.rs` and
   `yard/src/update_helper.rs` recover request identities, not necessarily each
   installed helper action. Exercise interrupted fetch, install/binary swap,
