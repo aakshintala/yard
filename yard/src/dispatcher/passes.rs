@@ -100,7 +100,9 @@ pub fn pass(
         &result,
         Ok(Report {
             outcome: Outcome::Wait {
-                on: Wait::BuildSlot(_) | Wait::Held(_, crate::ports::HeldBy::BuildSlot { .. }),
+                on: Wait::BuildSlot(_)
+                    | Wait::Held(_, crate::ports::HeldBy::BuildSlot { .. })
+                    | Wait::HostCheck { .. },
                 ..
             },
             ..

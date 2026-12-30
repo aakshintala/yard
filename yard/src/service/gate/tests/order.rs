@@ -434,22 +434,30 @@ fn of_two_equal_builds_waiting_the_earlier_gets_the_slot_the_later_polls_for_fir
 
 #[test]
 fn an_absent_check_holds_a_slot_for_at_most_fifteen_seconds_after_wake() {
-    let (slots, clock) = timed(1);
-    slots.reserve("running", None);
-    let absent = of(1, check());
-    let asking = of(2, check());
-    assert_eq!(ask(&slots, "absent", &absent), Err(HeldBack::Full));
-    clock.advance(Duration::from_secs(1));
-    assert_eq!(ask(&slots, "asking", &asking), Err(HeldBack::Full));
-    slots.free_key("running");
-    assert_eq!(
-        ask(&slots, "asking", &asking),
-        Err(HeldBack::Queued {
-            ticket: Some(TicketId(1))
-        })
-    );
-    clock.advance(Duration::from_secs(15));
-    assert_eq!(ask(&slots, "asking", &asking), Ok(1));
+    for retry in [0, 10, 15, 60] {
+        let (slots, clock) = timed(1);
+        slots.reserve("running", None);
+        let absent = of(
+            1,
+            Need {
+                retry_secs: retry,
+                ..check()
+            },
+        );
+        let asking = of(2, check());
+        assert_eq!(ask(&slots, "absent", &absent), Err(HeldBack::Full));
+        clock.advance(Duration::from_secs(1));
+        assert_eq!(ask(&slots, "asking", &asking), Err(HeldBack::Full));
+        slots.free_key("running");
+        assert_eq!(
+            ask(&slots, "asking", &asking),
+            Err(HeldBack::Queued {
+                ticket: Some(TicketId(1))
+            })
+        );
+        clock.advance(Duration::from_secs(15));
+        assert_eq!(ask(&slots, "asking", &asking), Ok(1), "retry={retry}");
+    }
 }
 
 #[test]

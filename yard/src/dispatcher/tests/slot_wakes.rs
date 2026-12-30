@@ -147,6 +147,14 @@ fn only_build_slot_retries_are_brought_forward_even_when_the_wake_races_a_pass()
                 None,
             ),
             (
+                Some(Wait::HostCheck {
+                    check: "check".into(),
+                    host: "lane-host".into(),
+                    detail: "waiting for a slot".into(),
+                }),
+                None,
+            ),
+            (
                 Some(Wait::RateLimited(Duration::from_secs(120))),
                 Some(Duration::from_secs(120)),
             ),

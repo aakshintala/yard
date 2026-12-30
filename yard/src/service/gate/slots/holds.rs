@@ -113,9 +113,17 @@ impl BuildSlots {
                     .get(&hold.ticket)
                     .is_none_or(|wake| now >= wake.again);
                 if fresh {
+                    // A short retry must not renew the same absent hold when
+                    // its 15-second protection expires. Keep its allowance
+                    // consumed until that absence's original deadline.
+                    let retry = Duration::from_secs(hold.retry);
+                    let again = if retry <= WOKEN_FOR {
+                        (now + retry).max(hold.until)
+                    } else {
+                        now + retry
+                    };
                     if let Some(wake) = &taken.slot_wake
-                        && let Err(again) =
-                            wake.claim_slot(hold.ticket, now, Duration::from_secs(hold.retry))
+                        && let Err(again) = wake.claim_slot(hold.ticket, now, again - now)
                     {
                         taken.woken.insert(hold.ticket, Woken { until: now, again });
                         continue;
@@ -124,7 +132,7 @@ impl BuildSlots {
                         hold.ticket,
                         Woken {
                             until: hold.until.min(now + WOKEN_FOR),
-                            again: now + Duration::from_secs(hold.retry),
+                            again,
                         },
                     );
                     wanted.push(hold.ticket);
