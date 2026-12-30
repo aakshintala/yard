@@ -717,6 +717,10 @@ The reply box and the new-thread box on iPhone take the whole width, so the text
 
 - Every control in the row is an icon of 22px with a target of at least 44 by 44 points, and a VoiceOver label: "Attach" and "Send".
 - The Mac's box is described in The box on the Mac. iPhone keeps a plain text field: it has no formatting row.
+- Selecting and the cursor, in every message box (t-1413):
+  - A double tap selects the word. The selection, its handles and the edit menu stay until a tap elsewhere, typing, or a pick from the menu; Cut, Copy and Paste act on the selection.
+  - In the closed one-line box the taps only open the card (D-1413-1): no later tap of the same double or triple tap selects anything or opens the menu, since the text has moved under the finger. Selection starts with the next tap in the card. An empty box behaves the same as before. One exception is Rune's: a second tap that lands before the keyboard has raised the card may open Paste | Select All, and selects nothing (D-1413-4).
+  - The cursor of a focused box is dragged by touch within its paragraph. Rune's drag stops at a line break; crossing one waits for Rune (t-3039). So does a triple tap to select a paragraph (t-3031).
 
 ## The box on the Mac
 
@@ -731,6 +735,7 @@ The box is one rounded rectangle (radius 22, padding 2, hairline border, the she
 | Controls | At the left: + (Attach, opening the picker), Aa (shows or hides the formatting row), the emoji button, @. At the right: the model picker, where the box has one (The model and effort picker), then Send as the up arrow, dimmed while the box holds no text and no file. In a box too narrow for every control, the picker and Send go to a line of their own together, still at the right |
 
 - The controls row has one inset at both ends (t-1055): +'s glyph sits 14 points in from the box's left border and its foot (the padding and +'s 44 point target around its 20 point glyph), and Send's filled 44 point square sits 14 points in from the right border and the foot. Send's corner radius is the box's less that inset, 8, so the two corners are concentric; the box's radius is 22 so that this stays above nought. Send's square sits 12 points higher than the glyphs' targets, which reach the padding; the padding is 2 points so the box grows by only those 12.
+- A double click selects the word and a triple click the paragraph, the text between two line breaks, on the first one whether or not the box had focus (D-1413-1, t-1413).
 - Aa's choice is kept in the app's settings. The formatting row is shown at first.
 - Shortcuts: Command-B, Command-I, Command-Shift-X (strikethrough), Command-Shift-U (link, with the selection as its text; Command-K stays search), Command-Shift-7 and Command-Shift-8 (numbered and bulleted list), Command-Shift-9 (quote), Command-E (code), Command-Option-Shift-C (code block). Return sends; Shift-Return starts a new line, and inside a list or a quote a new item or quote line (Lists and quotes, below). Tab moves focus from the text to Send, and Shift-Tab from the text back through the box's controls, as in any Mac form; Tab never inserts a character in plain text. The exceptions: inside a list item, Tab and Shift-Tab indent and outdent the item; inside a code block, Tab inserts a tab; with the @ list open, Tab picks the highlighted role.
 - Link (D-938-1): the control and Command-Shift-U open a popover at the selection with two fields, Text and Link, Text filled from the selection. Return applies and Escape cancels. With no selection, an empty Text uses the URL as the text. With the caret in a link, the same popover edits it and adds Remove, which keeps the words and drops the link. A URL pasted over a selection makes the selection a link to it.
