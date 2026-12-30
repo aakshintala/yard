@@ -167,6 +167,7 @@ pub(crate) fn view(st: &State, cx: &mut Cx<State>) -> El {
     pause::layer(st, &k, width, &mut layer);
     ticket::edit::layer(st, &k, cx, &mut layer);
     ticket::picks::layer(st, &k, cx, &mut layer);
+    ticket::actions::layer(st, &k, cx, &mut layer);
     hide::layer(st, &k, &mut layer);
     new_thread::layer(st, &k, &mut layer);
     shelf::layer(st, &k, &mut layer);
