@@ -61,6 +61,8 @@ A copy built with the `page-viewer` Cargo feature accepts `--show-page <file>` f
 
 ## How a channel draws its list
 
+Channels, Direct conversations and open threads mount their complete message list and composer through `app/src/ui/conversation.rs`'s `Conversation` component (t-2994). The host supplies its header and navigation shell, not a second message list or send box. Another screen can attach channel/Direct or thread state under its own navigation id and draw it with `Conversation::hosted`; callbacks resolve that state even though the host is neither `Screen::Channel` nor `Screen::Thread`. The nearest open host receives draft edits and sends; asynchronous thread answers retain their instance and read-sequence guards. Hosted state survives covering sheets and is dropped with its host after navigation's exit transition. Channel/Direct and thread adapters keep their existing row layouts, scroll/read tracking, threading controls, drafts, send errors, attachments, model choices and platform keyboard hooks; mounting adds no layout node. Ticket comments still use their existing implementation in this slice.
+
 A channel, a role's page and a Direct conversation build and lay out only the rows near the screen, however many are loaded (t-2224), through Rune's virtualised list, which takes rows of differing heights and stays at the foot. A row is a day line, a thread's entry or a message.
 
 - A jump (the unread pill's step, a link to a post, the place a page was left) names its row, built or not, and scrolls to it.
@@ -106,7 +108,7 @@ The owner changes the text of one of their own posts in place. `console-api.md`,
 | Sign-in | A Save refused for sign-in asks for it, and once signed in is sent once more without a second press |
 | A lost reply | With no answer to a Save, the app reads the post back before it offers Save again ("Checking whether the edit was saved"). If the post holds the typed text, the edit is done |
 | Typed while saving | Text typed while a Save is out stays in the box, as an edit of the new revision |
-| The mark | "edited", a small secondary-colour line directly under the post's text, on every edited post, on a channel entry's root and a Direct message too. A grouped post stays grouped. On iPhone its press area is 44 points; its accessible name is "Edited, show history" |
+| The mark | "edited", a small secondary-colour line directly under the post's text, on every edited post, on a channel entry's root and a Direct message too. On iPhone its press area is 44 points; its accessible name is "Edited, show history" |
 | History | Pressing the mark opens a dialog titled History, newest first: the text now, marked "Current", then each earlier version, each with the time it was written, which for the first is the post's own time. Each is shown as its Markdown source |
 
 ## Links in a post

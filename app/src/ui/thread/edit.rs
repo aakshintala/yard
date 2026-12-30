@@ -203,7 +203,7 @@ fn screens<'a>(
     origin: &'a str,
     id: u64,
 ) -> impl Iterator<Item = &'a mut Thread> + 'a {
-    st.screens.iter_mut().filter_map(move |(_, s)| match s {
+    st.conversation_screens_mut().filter_map(move |(_, s)| match s {
         crate::ui::Screen::Thread(t) if t.id == id && t.origin == origin => Some(t),
         _ => None,
     })

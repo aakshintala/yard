@@ -348,6 +348,10 @@ pub enum Command {
     /// expires_at}`. yardd only.
     GhToken(GhTokenArgs),
 
+    /// Run `gh` with a token as `gh-token` makes, and record each request
+    /// it sends in the call log: `yard gh --repo <owner/name> -- pr list`.
+    Gh(GhArgs),
+
     /// git's credential helper: answers `get` for a GitHub repo the config
     /// names with a token from `gh-token`, and nothing else. `store` and
     /// `erase` do nothing.

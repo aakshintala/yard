@@ -2162,6 +2162,61 @@ fn read_topic_after_shows_only_the_posts_above_it() {
         .yard(&["read", "--topic", &root, "--after", "P-999999"])
         .unwrap();
     assert_eq!(missing.text, format!("{topic_line}\nseen: {seen}"));
+
+    // Settling after earlier replies must remain visible even when the cursor
+    // hides the settling event itself; it is also the latest seen post.
+    world.store.resolve_topic(id(&root), "yardd", None).unwrap();
+    let full = world.yard(&["read", "--topic", &root]).unwrap();
+    let latest = full.value["seen"].as_i64().unwrap().to_string();
+    let caught_up = world
+        .yard(&["read", "--topic", &root, "--after", &latest])
+        .unwrap();
+    assert_eq!(caught_up.value["open"], json!(false));
+    assert_eq!(caught_up.value["seen"], full.value["seen"]);
+    assert_eq!(caught_up.value["replies"], json!([]));
+}
+
+#[test]
+fn read_topic_after_latest_has_bounded_history_work() {
+    fn measure(count: i64) -> usize {
+        let mut world = World::new("topic-after-history-cost");
+        let root = world
+            .yard(&[
+                "post", "--from", "owner", "--to", "flywheel", "--kind", "post", "--text", "root",
+            ])
+            .unwrap()
+            .text;
+        let root_id: i64 = root.parse().unwrap();
+        crate::store::testing::execute(
+            &world.store,
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i < ?1)
+             INSERT INTO posts (at, sender, addressee, kind, reply_to, topic, body)
+             SELECT 1000, 'flywheel', 'all', 'post', ?2, ?2, 'ordinary reply' FROM n",
+            rusqlite::params![count, root_id],
+        );
+        let latest = world
+            .store
+            .topic(root_id)
+            .unwrap()
+            .replies
+            .last()
+            .unwrap()
+            .id
+            .to_string();
+        let work = crate::store::testing::count_operation(&mut world.store);
+        let result = world
+            .yard(&["read", "--topic", &root, "--after", &latest])
+            .unwrap();
+        assert_eq!(result.value["replies"], json!([]));
+        assert_eq!(result.value["seen"], json!(latest.parse::<i64>().unwrap()));
+        work.taken().steps
+    }
+    let small = measure(1000);
+    let large = measure(10000);
+    assert!(
+        large <= small * 12 / 10,
+        "SQL steps: 1x={small}, 10x={large}"
+    );
 }
 
 /// `--after` with `--topic` and `--decisions` is refused, both through the

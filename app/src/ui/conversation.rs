@@ -1,5 +1,11 @@
-//! Shared conversation controls: the post row's author layout and the message box's
-//! platform-specific shell. Screens supply their own text, actions and send state.
+//! Shared conversations: complete message lists and composers mounted below a screen's header.
+//! Channel/Direct and thread adapters retain their state, actions and platform keyboard hooks;
+//! callers mount the whole conversation rather than rebuilding its rows or send controls.
+//! The author layout and field/box primitives also serve the existing ticket comments.
+
+mod host;
+#[cfg(test)]
+mod tests;
 
 use super::model_pick;
 use rune::{Align, El, TextEdit, col, el, row, text};
@@ -8,6 +14,47 @@ use rune_kit::{Kit, TextArea};
 use super::{Device, home, image, mac_box, mark, phone_box};
 use crate::client::nav::Nav;
 use crate::client::thread::Post;
+
+/// A complete message list and composer, including controls between them (such as find).
+/// Keeping these together lets another screen host a conversation without drawing its own
+/// messages or send controls. The screen owns only the header and outer navigation hooks.
+pub(crate) struct Conversation {
+    messages: El,
+    controls: Option<El>,
+    composer: El,
+}
+
+impl Conversation {
+    pub(crate) fn new(messages: El, composer: El) -> Self {
+        Self {
+            messages,
+            controls: None,
+            composer,
+        }
+    }
+
+    pub(crate) fn controls(mut self, controls: Option<El>) -> Self {
+        self.controls = controls;
+        self
+    }
+
+    pub(crate) fn channel(c: &super::channel::Channel, k: &Kit, device: &Device) -> Self {
+        super::channel::conversation::conversation(c, k, device)
+    }
+
+    pub(crate) fn thread(t: &super::thread::Thread, k: &Kit, device: &Device) -> Self {
+        super::thread::conversation(t, k, device)
+    }
+
+    /// Mount without an extra layout node: scroll identity, focus and keyboard avoidance
+    /// remain those of the original list and platform composer.
+    pub(crate) fn mount(self, shell: El) -> El {
+        shell
+            .child(self.messages)
+            .children(self.controls)
+            .child(self.composer)
+    }
+}
 
 /// The time displayed alongside a post's author.
 pub(crate) fn hm(at: i64) -> String {
@@ -27,11 +74,12 @@ pub(crate) fn event(p: &Post, k: &Kit) -> El {
     )
 }
 
-/// A post's author, time and content; grouped posts omit the repeated author.
+/// A post's picture, author, time and content. `first` is true for the first post under a day
+/// line, which keeps the smaller space above its header.
 pub(crate) fn post(
     p: &Post,
     nav: Option<&Nav>,
-    grouped: bool,
+    first: bool,
     extra: Option<El>,
     said: El,
     k: &Kit,
@@ -40,43 +88,38 @@ pub(crate) fn post(
         .key(format!("post-{}", p.id))
         .w_full()
         .gap(10.0)
-        .pt(if grouped { 2.0 } else { 10.0 });
-    let side = el().w(28.0);
-    out = if grouped {
-        out.child(side)
-    } else {
-        let picture = nav.and_then(|n| n.drawn(&p.sender));
-        let drawn = mark::view(
-            nav.and_then(|n| n.mark(&p.sender)),
-            picture,
-            &p.sender,
-            28.0,
-            false,
-            k,
-        );
-        out.child(side.child(image::face::button(drawn, &p.sender, picture, 28.0)))
-    };
-    let mut main = col().grow(1.0).min_w(0.0).gap(2.0);
-    if !grouped {
-        let mut head = row()
-            .gap(6.0)
-            .center_y()
-            .child(
-                text(home::name(&p.sender))
-                    .font(k.ty.ui_medium)
-                    .color(k.c.text_base),
-            )
-            .child(text(hm(p.at)).font(k.ty.small).color(k.c.text_faint))
-            .children(model_name(p, nav, k));
-        // At a large text size the model's name goes to a line of its own.
-        if p.model.is_some() {
-            head = head.flex_wrap();
-        }
-        if let Some(extra) = extra {
-            head = head.w_full().child(el().grow(1.0)).child(extra);
-        }
-        main = main.child(head);
+        .pt(if first { 10.0 } else { 16.0 });
+    let picture = nav.and_then(|n| n.drawn(&p.sender));
+    let drawn = mark::view(
+        nav.and_then(|n| n.mark(&p.sender)),
+        picture,
+        &p.sender,
+        28.0,
+        false,
+        k,
+    );
+    out = out.child(
+        el().w(28.0)
+            .child(image::face::button(drawn, &p.sender, picture, 28.0)),
+    );
+    let mut head = row()
+        .gap(6.0)
+        .center_y()
+        .child(
+            text(home::name(&p.sender))
+                .font(k.ty.ui_medium)
+                .color(k.c.text_base),
+        )
+        .child(text(hm(p.at)).font(k.ty.small).color(k.c.text_faint))
+        .children(model_name(p, nav, k));
+    // At a large text size the model's name goes to a line of its own.
+    if p.model.is_some() {
+        head = head.flex_wrap();
     }
+    if let Some(extra) = extra {
+        head = head.w_full().child(el().grow(1.0)).child(extra);
+    }
+    let main = col().grow(1.0).min_w(0.0).gap(2.0).child(head);
     out.child(main.child(said))
 }
 

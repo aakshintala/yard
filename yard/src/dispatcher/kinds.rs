@@ -51,7 +51,8 @@ impl KindRule {
                 Some(on),
             ) if on != *wanted => Some(format!(
                 "placed on {host}, a {on} host, but labelled {label} for a {wanted} host; \
-                 remove the label or mark it for {host}"
+                 remove the label or mark it for {host}",
+                host = crate::config::shown_host(host)
             )),
             (
                 KindRule::Needs {
@@ -61,7 +62,8 @@ impl KindRule {
                 None,
             ) => Some(format!(
                 "placed on {host}, whose kind is not known, but labelled {label} for a \
-                 {wanted} host; waits until it reports {wanted}, or mark it for {host}"
+                 {wanted} host; waits until it reports {wanted}, or mark it for {host}",
+                host = crate::config::shown_host(host)
             )),
             (KindRule::Both(kinds), _) => Some(held_line(kinds)),
             _ => None,

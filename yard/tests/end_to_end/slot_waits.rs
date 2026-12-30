@@ -1380,6 +1380,50 @@ fn a_review_waits_for_its_execution_pool_not_the_lanes_host() {
     assert_eq!(world.run(ticket), done());
 }
 
+/// A ticket moved since its job timed out waits for its new host's slots,
+/// and starts its next job there (t-2804).
+#[test]
+fn a_moved_tickets_job_starts_by_its_new_hosts_slots() {
+    for full in ["test-host", "other-host"] {
+        let world = World::new();
+        let ticket = world.ticket(TicketKind::Task, &[]);
+        blocked(&world, ticket, Some("full"));
+        occupy_on(&world, full);
+        world
+            .store
+            .set_caps(
+                "other-host",
+                yard::store::Caps {
+                    lanes: 4,
+                    builds: 1,
+                },
+            )
+            .unwrap();
+        let payload = serde_json::json!(
+            { "from": "test-host", "to": "other-host", "by": "yardd", "saved": "abc123" }
+        );
+        world
+            .store
+            .append_event(ticket, "placement.moved", &payload)
+            .unwrap();
+        world.store.release_claim(ticket, "lane-a").unwrap();
+        let before = world.job_kinds().len();
+        let mut conductor = world.conductor("run@other-host");
+        conductor.host = "other-host".to_string();
+        let outcome = conductor.run(ticket).unwrap().outcome;
+        if full == "test-host" {
+            assert!(world.job_kinds().len() > before, "{outcome:?}");
+            assert_eq!(outcome, Outcome::Done);
+        } else {
+            assert!(
+                matches!(outcome, Outcome::Wait { on: Wait::BuildSlot(ref host), .. } if host == full),
+                "{outcome:?}"
+            );
+            assert_eq!(world.job_kinds().len(), before);
+        }
+    }
+}
+
 fn occupy(world: &World) -> TicketId {
     occupy_on(world, "test-host")
 }

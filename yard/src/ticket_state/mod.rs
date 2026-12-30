@@ -1,7 +1,8 @@
 //! Pure ticket event interpretation, shared by the store and conductor.
 //!
-//! Holds: full-history facts, supersede rules, pipeline/round selection and
-//! their independent expectations. Event, step and passive supporting records
+//! Holds: full-history facts, supersede rules and history walking. Pipeline
+//! schema/loading and round rules live in values; former paths re-export them.
+//! Event, step and passive supporting records
 //! live in values; the former paths here re-export them. Configured park hints
 //! and merge measurement stay here, outside the passive values leaf.
 //! No storage, service, dispatcher or conductor execution dependencies.

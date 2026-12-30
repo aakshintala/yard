@@ -269,7 +269,7 @@ fn ask_role(st: &mut State, role: &str, quote: &str) {
 /// The ticket sheet over the thread, which it reads again once its write is taken.
 fn sheet(st: &mut State, thread: u64, ticket: &str, which: Which) {
     let open = st.nav.entries().to_vec();
-    let page = st.screens.iter().find_map(|(i, s)| match s {
+    let page = st.conversation_screens().find_map(|(i, s)| match s {
         Screen::Thread(t) if t.id == thread && open.contains(i) => Some(*i),
         _ => None,
     });
@@ -281,7 +281,7 @@ fn sheet(st: &mut State, thread: u64, ticket: &str, which: Which) {
 /// The ticket sheet's write over thread screen `page` was taken: the card says so, and the
 /// thread reads again.
 pub(super) fn sheet_landed(st: &mut State, page: u64, said: &str) {
-    let id = match st.screens.iter_mut().find(|(i, _)| *i == page) {
+    let id = match st.conversation_screens_mut().find(|(i, _)| *i == page) {
         Some((_, Screen::Thread(t))) => {
             t.owner.line = Some(said.to_owned());
             t.id

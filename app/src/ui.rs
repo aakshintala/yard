@@ -321,6 +321,8 @@ pub struct State {
     /// it has popped stays here until its slide out is over.
     nav: NavigationStackState<u64>,
     screens: Vec<(u64, Screen)>,
+    /// Conversation state mounted by another screen, keyed by that host's navigation id.
+    hosted_conversations: Vec<(u64, Screen)>,
     next: u64,
     /// The frame clock, in seconds, at the last frame.
     clock: f64,
@@ -559,6 +561,7 @@ impl State {
             pick_writes: 0,
             nav: stack(0),
             screens: vec![(0, screen)],
+            hosted_conversations: Vec::new(),
             next: 1,
             clock: 0.0,
             due: None,
@@ -640,11 +643,17 @@ impl State {
         };
         let entries = self.nav.entries().to_vec();
         let session = (!self.signin.ended()).then(|| signin::signed(self));
-        for (i, screen) in &mut self.screens {
+        for (i, screen) in self
+            .hosted_conversations
+            .iter_mut()
+            .chain(self.screens.iter_mut())
+        {
             if let Screen::Channel(c) = screen {
                 channel::visit::left(&mut self.pages, c, entries.contains(i), session);
             }
         }
+        self.hosted_conversations
+            .retain(|(i, _)| entries.contains(i) || leaving == Some(*i));
         self.screens
             .retain(|(i, _)| entries.contains(i) || leaving == Some(*i));
         if !self
@@ -767,7 +776,7 @@ fn poll(st: &mut State, now: f64, tx: &mut Tx) -> bool {
         st.thread_due = Some(now + thread::EVERY);
         changed = true;
     }
-    if thread(st.top()) || matches!(st.top(), Screen::Ticket(_)) {
+    if thread(st.conversation_top()) || matches!(st.top(), Screen::Ticket(_)) {
         match st.thread_due {
             Some(due) if now >= due => {
                 st.thread_due = Some(now + thread::EVERY);

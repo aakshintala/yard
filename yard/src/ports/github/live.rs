@@ -136,11 +136,12 @@ pub(crate) struct LiveConfig {
 /// reported on stderr once; it never fails the call.
 pub(crate) type CallLog = Box<dyn Fn(&GithubCall) -> Result<(), StoreError>>;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-enum App {
-    Agents,
-    Reviewer,
-}
+use crate::values::tokens::{App, Holdings, Token};
+
+pub use crate::values::tokens::TokenCache as SharedTokenCache;
+/// Compatibility specialization: HTTP/workflow state stays in the adapter;
+/// token holdings and the shared cache primitive are defined below storage.
+pub type TokenCache = SharedTokenCache<Shared>;
 
 impl App {
     fn name(self) -> &'static str {
@@ -159,82 +160,38 @@ struct Installation {
     login: String,
 }
 
-struct Token {
-    value: String,
-    renew_at: Timestamp,
-}
-
 #[derive(Default)]
 struct Caches {
     responses: conditional::Responses,
     /// Installation ids by App and repo; they do not change.
     installations: HashMap<(App, String), Installation>,
-    tokens: HashMap<(App, String), Token>,
     /// Immutable Actions job metadata, bounded across all adapters.
     jobs: HashMap<(String, i64), (RunAttempt, Option<String>)>,
     /// Latest completed workflow results and hourly history scan, per base.
     main_runs: HashMap<(String, String), main_read::FinishedCache>,
     /// A finished main run's failed logs, by repo, run and attempt.
     run_logs: HashMap<(String, i64, u32), Vec<crate::ports::github::FailedLog>>,
-    /// Tokens never used for a request again: those `yard gh-token` handed
-    /// out, and those renewed or dropped from `tokens`. Text yard sends may
-    /// still hold one, so each is held until it has expired, for
-    /// [`GitHub::held_tokens`].
-    scoped: Vec<Token>,
 }
 
 impl Caches {
-    /// Hold `old`, taken out of `tokens`, until [`SCOPED_HELD`] after it was
-    /// made, and let go of every held token past its time.
-    fn retire(&mut self, old: Token, now: Timestamp) {
+    /// Keep a replaced token masked until its original expiry plus slack.
+    fn retire(&mut self, held: &mut Holdings, old: Token, now: Timestamp) {
         self.responses.drop_token(&old.value);
-        self.scoped.push(Token {
+        held.scoped.push(Token {
             value: old.value,
-            // `renew_at` is `TOKEN_LIFE` after it was made.
             renew_at: old.renew_at.plus(SCOPED_HELD - TOKEN_LIFE),
         });
-        self.scoped.retain(|held| now < held.renew_at);
+        held.scoped.retain(|token| now < token.renew_at);
     }
 }
 
-/// The installation ids and tokens, kept by App and repo. One cache is shared
-/// by every [`LiveGitHub`] a process builds, so a token is made once and
-/// renewed on schedule, not made again for each pass.
-#[derive(Clone, Default)]
-pub struct TokenCache(Arc<Shared>);
-
-impl TokenCache {
-    /// Hold `value` until `until`, as a scoped token is, for a test.
-    #[cfg(test)]
-    pub(crate) fn hold(&self, value: &str, until: Timestamp) {
-        let mut caches = self.0.caches.lock().unwrap_or_else(PoisonError::into_inner);
-        caches.scoped.push(Token {
-            value: value.to_string(),
-            renew_at: until,
-        });
-    }
-
-    /// Every cached token, and every scoped, renewed or dropped one still
-    /// held at `now`: the values redaction must remove from any text.
-    pub(crate) fn held(&self, now: Timestamp) -> Vec<String> {
-        let caches = self.0.caches.lock().unwrap_or_else(PoisonError::into_inner);
-        let scoped = caches.scoped.iter().filter(|held| now < held.renew_at);
-        caches
-            .tokens
-            .values()
-            .chain(scoped)
-            .map(|token| token.value.clone())
-            .collect()
-    }
-}
-
+/// Adapter-only state shared alongside the lower live token holdings.
 #[derive(Default)]
-struct Shared {
+pub struct Shared {
     main_verdict_runs: super::main_run_cache::MainRunCache,
     main_state: super::main_state_cache::MainStateCache,
     caches: Mutex<Caches>,
-    /// Held while a token is made, so passes that find the same token missing
-    /// make one between them.
+    /// Serializes minting across passes sharing this cache.
     minting: Mutex<()>,
 }
 

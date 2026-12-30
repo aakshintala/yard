@@ -136,7 +136,7 @@ pub(super) fn sync(st: &mut State) {
 
 /// The open thread's id.
 fn open_thread(st: &State) -> Option<u64> {
-    match st.top() {
+    match st.conversation_top() {
         Screen::Thread(t) => Some(t.id),
         _ => None,
     }

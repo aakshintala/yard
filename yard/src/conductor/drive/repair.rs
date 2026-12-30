@@ -201,11 +201,12 @@ impl Conductor<'_> {
                 }
                 // Blocked on main: no round is spent, and the check runs
                 // again once main is green and merged in.
-                // A job adopted as it ran was told by the pass that
-                // started it: main is read now to say whether it is red.
+                // An adopted job received its brief in the earlier pass;
+                // main may have changed since then.
                 if let (JobState::Failed, JobOutput::MainRed { what }) = (state, &result.output)
                     && !ticket.fixes_main
-                    && (self.told_main_red.load(Ordering::Relaxed)
+                    && (running && !left_running
+                        || self.told_main_red.load(Ordering::Relaxed)
                         || self.local_main_read(ticket)?.0.is_some())
                 {
                     let event = self.check_main_red(
@@ -352,14 +353,64 @@ impl Conductor<'_> {
         // stopped judged nothing either: a new one carries on with the merge
         // (parks.md section 2).
         let stopped = self.stopped_jobs(ticket.id)?;
-        let newest = self
+        let repair_jobs: Vec<_> = self
             .store
             .jobs(ticket.id)?
             .into_iter()
             .rev()
             .take_while(|job| pending.after_job.is_none_or(|after| job.id > after))
-            .find(|job| job.kind == JobKind::Fix && job.commit.as_ref() == Some(main));
+            .filter(|job| job.kind == JobKind::Fix && job.commit.as_ref() == Some(main))
+            .collect();
+        let newest = repair_jobs.first().cloned();
         let has_job = newest.is_some();
+        let mut interrupted = false;
+        let mut newest_blocked = false;
+        for (index, job) in repair_jobs.iter().enumerate() {
+            let blocked = self
+                .store
+                .handoff(job.id)?
+                .is_some_and(|handoff| handoff.outcome == "blocked");
+            if index == 0 {
+                newest_blocked = blocked;
+            }
+            if blocked || stopped.iter().any(|(id, _)| *id == job.id) {
+                interrupted = true;
+                break;
+            }
+        }
+        // A stopped or blocked job can have committed its merge before it ended.
+        // Unpark adopts that commit as the head, but the repair is still owed.
+        // Judge a replacement job against the head at which the merge began,
+        // and only when the adopted head actually contains that merge. This
+        // also holds after a restart while the replacement job is running.
+        let mut original_head = None;
+        if !pending.rerooted && interrupted {
+            let events = self.events(ticket.id)?;
+            if let Some(start) = events
+                .iter()
+                .rposition(|event| matches!(event, Event::MergeRepairStarted { .. }))
+                && let Some(before) = Facts::fold(&events[..start]).head
+                && &before != head
+                && let Some((merge, _, _)) = self.repair_lineage(worktree, &before, main, head)?
+            {
+                let mut at = head.clone();
+                loop {
+                    if events[start + 1..].iter().any(|event| {
+                        matches!(event, Event::WorktreeMoved { commit } | Event::MainMerged { commit, .. } if commit == &at)
+                    }) {
+                        original_head = Some(before);
+                        break;
+                    }
+                    if at == merge {
+                        break;
+                    }
+                    match &self.git.parents(worktree, &at)?[..] {
+                        [first, ..] => at = first.clone(),
+                        _ => break,
+                    }
+                }
+            }
+        }
         let running = newest.as_ref().is_some_and(|job| job.state.is_none());
         let finished = match newest {
             _ if mechanical => None,
@@ -367,6 +418,7 @@ impl Conductor<'_> {
                 if job.state.is_some()
                     && !job.never_started()
                     && !stopped.iter().any(|(id, _)| *id == job.id)
+                    && !(newest_blocked && original_head.is_some())
                     && !self.asked_question(job.id) =>
             {
                 let events = self.events(ticket.id)?;
@@ -527,7 +579,8 @@ impl Conductor<'_> {
             {
                 commit = job;
             }
-            let merged = self.repair_lineage(worktree, head, main, &commit)?;
+            let repair_head = original_head.as_ref().unwrap_or(head);
+            let merged = self.repair_lineage(worktree, repair_head, main, &commit)?;
             // Generated files are not read as markers. A resumed merge has
             // no recorded paths, so reconstruct them without changing files.
             let markers = match &merged {

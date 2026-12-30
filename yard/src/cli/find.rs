@@ -236,6 +236,7 @@ struct Source {
 
 fn git(dir: &Path, args: &[&str]) -> Option<String> {
     let output = Process::new("git")
+        .args(["-c", "core.fsync=committed", "-c", "core.fsyncMethod=batch"])
         .arg("-C")
         .arg(dir)
         .args(args)
@@ -408,6 +409,7 @@ fn run(program: &Path, config: Option<&Path>, dir: &Path, prompt: &str) -> Resul
         },
     });
     let mut command = Process::new(program);
+    harness::env::clean(harness::Driver::Claude, &mut command);
     command
         .arg("-p")
         .args(["--model", FIND_MODEL, "--restricted", "--strict-mcp-config"])
@@ -438,14 +440,7 @@ fn run(program: &Path, config: Option<&Path>, dir: &Path, prompt: &str) -> Resul
         command.env("YARD_CONFIG", config);
     }
     // The finder is no part of the asking job or session.
-    for name in [
-        "YARD_JOB",
-        "YARD_ACTIVATION",
-        "CLAUDECODE",
-        "CLAUDE_CODE_SESSION_ID",
-        "CLAUDE_CODE_MESSAGING_SOCKET",
-        "CLAUDE_CODE_MESSAGING_TOKEN",
-    ] {
+    for name in ["YARD_JOB", "YARD_ACTIVATION"] {
         command.env_remove(name);
     }
     let mut child = command

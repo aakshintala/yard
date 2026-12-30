@@ -5,6 +5,10 @@ use super::*;
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Host {
+    /// Optional: what people see in place of the host's key (contracts.md,
+    /// Config). Default the key.
+    #[serde(default)]
+    pub(crate) display_name: Option<String>,
     /// How many lanes may run at once.
     pub(crate) lanes: u32,
     /// How many builds and checks may run at once, apart from lanes.

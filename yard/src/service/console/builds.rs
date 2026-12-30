@@ -54,7 +54,7 @@ fn entry(measured: &RepoHostBuilds, dirs: &BTreeMap<String, Vec<SlotDirSize>>) -
         .collect();
     json!({
         "repo": measured.repo,
-        "host": measured.host,
+        "host": crate::config::shown_host(&measured.host),
         "checks_per_ticket": measured.checks_per_ticket.map(|pair| {
             json!({"mean": tenth(pair.mid), "p90": tenth(pair.high)})
         }),
