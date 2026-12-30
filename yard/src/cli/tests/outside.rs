@@ -156,6 +156,14 @@ fn outside_issue_and_comment_approval_preserve_the_draft_and_prepare_only_manual
     }
 }
 
+#[test]
+fn outside_owner_reply_starts_asking_role() {
+    let w = outside_world("outside-owner-reply");
+    let root = ask(&w, "other/project", &["--issue", "42"], TEXT).unwrap();
+    answer(&w, root, OWNER, PostKind::Post, "change the second line").unwrap();
+    assert!(w.store.activations(None, None).unwrap().iter().any(|a| a.role == "surveyor" && a.subject == format!("topic:{root}")));
+}
+
 // Prevents a loose yes, a declined/closed question or another role's words authorizing work.
 #[test]
 fn outside_other_answers_never_prepare_a_handoff_or_start_the_asker() {
