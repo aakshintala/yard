@@ -258,9 +258,11 @@ The call log keeps the wire status (304) and that response's allowance headers.
 The key is the token plus the full URL and query. Renewal or dropping a token
 also drops its answers; the token's 50-minute life is unchanged.
 
-The LRU holds at most 2 MiB of answer bodies, validators, keys and entry
+The LRU holds at most 16 MiB of answer bodies, validators, keys and entry
 accounting, small against yardd's memory limit; an oversized answer is not
-kept. Only 200s with ETags qualify. Writes, GraphQL, tokens, job logs and
+kept. The limit is 16 MiB because one repo's page of 100 runs is about 1.3 MB:
+at 2 MiB, two repos' run pages evicted each other every minute, so no answer
+survived to its next read. Only 200s with ETags qualify. Writes, GraphQL, tokens, job logs and
 artifacts are not conditional. Answers containing null `mergeable` are not
 kept: it is UNVERIFIED whether GitHub changes their ETag when its background
 calculation finishes. A 304 without a saved answer fails rather than exposing
