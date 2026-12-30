@@ -52,7 +52,8 @@ pub(super) fn view(t: &Ticket, d: &client::ticket::Detail, k: &Kit, device: &Dev
             .role("link").label("Comments").key("ticket-comments-heading")
             .on_press(move |st: &mut State| open(st, at)),
     );
-    if meta.count > 20 {
+    if meta.count > 20 || t.comments.thread().is_some_and(|c| matches!(&c.read,
+        thread::Read::Ready(r) if r.posts.iter().filter(|p| p.kind != "event").count() > 20)) {
         out = out.child(Button::new("Show earlier").variant(ButtonVariant::Ghost)
             .on_press(move |st: &mut State| open(st, at)).build(k).key("ticket-comments-earlier"));
     }

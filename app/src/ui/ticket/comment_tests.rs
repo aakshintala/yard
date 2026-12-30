@@ -155,13 +155,14 @@ fn events_are_thread_lines_and_do_not_use_up_the_twenty_comment_limit() {
 fn replies_and_working_state_arrive_on_the_thread_schedule_without_manual_refresh() {
     let f = fixture(1);
     let mut rt = open(&f,MAC);
-    let mut reply: Value = serde_json::from_str(&posts(2)).unwrap();
+    let mut reply: Value = serde_json::from_str(&posts(21)).unwrap();
     reply["activity"] = json!([{"role":"design","state":"working","since":1742200000000_i64}]);
     f.serve("/api/topics/800",reply.to_string());
     for _ in 0..330 { rt.frame(1.0/60.0); }
-    until(&mut rt,|st| matches!(st.top(),Screen::Ticket(t) if t.comments.thread().is_some_and(|c| matches!(&c.read, thread::Read::Ready(r) if r.posts.len()==2))));
+    until(&mut rt,|st| matches!(st.top(),Screen::Ticket(t) if t.comments.thread().is_some_and(|c| matches!(&c.read, thread::Read::Ready(r) if r.posts.len()==21))));
     assert!(has(&rt,"post-801"));
     assert!(has(&rt,"thread-working"));
+    assert!(has(&rt,"ticket-comments-earlier"), "live replies crossing twenty still offer older comments");
     assert!(texts(&rt).iter().any(|s|s.contains("is working")));
 }
 
