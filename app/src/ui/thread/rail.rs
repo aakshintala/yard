@@ -300,7 +300,8 @@ pub(super) fn details_label(st: &State, id: u64) -> Option<String> {
         return None;
     }
     let open = st.nav.entries();
-    let thread = st.conversation_screens()
+    let thread = st
+        .conversation_screens()
         .filter(|(i, _)| open.contains(i))
         .find_map(|(_, s)| match s {
             Screen::Thread(t) if t.id == id => match &t.read {
