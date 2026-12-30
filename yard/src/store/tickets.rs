@@ -1208,20 +1208,19 @@ impl Store {
         repo: Option<&str>,
         count: usize,
     ) -> Result<Option<Vec<Ticket>>, StoreError> {
-        if let Some(before) = before {
-            match self.ticket(before) {
-                Ok(ticket) if ticket.state == TicketState::Closed => {}
-                Ok(_) | Err(StoreError::NoTicket(_)) => return Ok(None),
-                Err(error) => return Err(error),
-            }
-        }
         let (cursor_at, cursor_id) = match before {
             Some(id) => {
-                let at = self.conn.query_row(
-                    "SELECT at FROM closed_order WHERE ticket = ?1",
-                    [id.0],
-                    |row| row.get::<_, i64>(0),
-                )?;
+                let at = self
+                    .conn
+                    .query_row(
+                        "SELECT at FROM closed_order WHERE ticket = ?1",
+                        [id.0],
+                        |row| row.get::<_, i64>(0),
+                    )
+                    .optional()?;
+                let Some(at) = at else {
+                    return Ok(None);
+                };
                 (at, id.0)
             }
             None => (i64::MAX, i64::MAX),

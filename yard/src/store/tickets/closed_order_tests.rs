@@ -73,6 +73,48 @@ fn closing_events_and_ticket_changes_keep_done_pages_current() {
 }
 
 #[test]
+fn cursor_reopened_during_lookup_is_not_found() {
+    use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    let path = crate::store::testing::temp_path("closed-cursor-race.db");
+    let clock = Arc::new(crate::values::clock::fake::FakeClock::new(
+        crate::values::ids::Timestamp(1000),
+    ));
+    let mut store = Store::open(&path, clock).unwrap();
+    let id = ticket(&store, "cursor", &[]).id;
+    store.close_ticket(id).unwrap();
+    let writer = rusqlite::Connection::open(&path).unwrap();
+    let reopened = Arc::new(AtomicBool::new(false));
+    let did_reopen = reopened.clone();
+    // Authorize the lookup only after any earlier cursor check has finished.
+    // The second connection reopens the ticket before the lookup executes.
+    store
+        .conn
+        .authorizer(Some(move |context: AuthContext<'_>| {
+            if matches!(
+                context.action,
+                AuthAction::Read {
+                    table_name: "closed_order",
+                    ..
+                }
+            ) && !did_reopen.swap(true, Ordering::SeqCst)
+            {
+                writer
+                    .execute("UPDATE tickets SET state = 'open' WHERE id = ?1", [id.0])
+                    .unwrap();
+            }
+            Authorization::Allow
+        }))
+        .unwrap();
+    assert!(store.closed_page(Some(id), None, 50).unwrap().is_none());
+    assert!(reopened.load(Ordering::SeqCst));
+}
+
+#[test]
 fn migration_backfills_last_event_by_sequence_and_unstamped_tickets() {
     let (store, _) = store();
     let a = ticket(&store, "a", &[]).id;
