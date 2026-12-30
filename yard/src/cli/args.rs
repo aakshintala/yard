@@ -18,6 +18,8 @@ mod output_tests {
             |extra: &[&str]| Cli::try_parse_from(base.iter().copied().chain(extra.iter().copied()));
         assert!(parse(&["--output"]).is_err());
         assert!(parse(&["--edit", "--repo", "o/r", "--output"]).is_err());
+        assert!(parse(&["--host", "h"]).is_err());
+        assert!(parse(&["--edit", "--repo", "o/r", "--host", "h"]).is_err());
         let command = parse(&["--slot", "--output"]).unwrap().command;
         assert!(matches!(
             command,
@@ -189,6 +191,12 @@ pub struct CardArgs {
 pub enum PageCommand {
     /// Validate a page and print its text form without running queries.
     Check { file: PathBuf },
+    /// Fill a checked page with current figures, without storing it.
+    Fill {
+        file: PathBuf,
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
 }
 
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
@@ -509,6 +517,9 @@ pub enum JobCommand {
     /// ends, with `YARD_JOB` set to its key so `yard slot run` builds in that
     /// host's build slots. Its token runs those builds and reads, and
     /// nothing else; it is given no credential to push or open a PR.
+    /// The chief may use `--slot` outside any activation; the owner token
+    /// may not. It goes to the host with the most free build slots, or to
+    /// `--host`, which also takes an `only_marked` host; stderr names it.
     /// With `--keep`, from an activation only, it goes on running when the
     /// activation ends, until the job timeout, and a commitment on its end
     /// is recorded: the end starts your role on the same subject again.
@@ -530,6 +541,11 @@ pub enum JobCommand {
         #[arg(long, conflicts_with = "edit")]
         #[serde(default)]
         slot: bool,
+        /// The host a `--slot` job runs on, refused when it cannot run it.
+        /// Default: the host with the most free build slots.
+        #[arg(long, requires = "slot", conflicts_with = "edit")]
+        #[serde(default)]
+        host: Option<String>,
         /// Keep bounded files written to YARD_OUTPUT_DIR.
         #[arg(long, requires = "slot", conflicts_with = "edit")]
         #[serde(default)]
@@ -613,9 +629,9 @@ pub enum SlotCommand {
     /// gone.
     Run {
         /// The job it runs for, by the key it was started under. Default:
-        /// `YARD_JOB`.
+        /// `YARD_JOB`, then the Fiber session's job file.
         #[arg(long, env = "YARD_JOB")]
-        job: String,
+        job: Option<String>,
         /// Give up, exit 75 and say to run it again, past this many seconds
         /// waiting before the command starts; 0: no cap (repos.md section 3).
         #[arg(long, env = "CARGO_SLOT_MAX_WAIT", default_value_t = super::slot_run::MAX_WAIT_SECS)]
@@ -923,15 +939,25 @@ pub enum CommitmentCommand {
         /// yardd), job:<id>:ended, ticket:<id>:job_ended,
         /// ticket:<id>:ci_ended, main:<owner>/<name>:green:<sha> (main has
         /// passed at that commit or a later one),
-        /// run:<owner>/<name>:<run id>:ended (a workflow run), host:<name>:free,
-        /// deploy:done, or, for a deadline only and with --no-event,
+        /// run:<owner>/<name>:<run id>:ended (a workflow run),
+        /// release:<ticket> (a published release holds its merge; with a
+        /// final :prerelease pre-releases count too, with :nightly nightlies),
+        /// host:<name>:free, deploy:done, or, for a deadline only and with --no-event,
         /// at:<YYYY-MM-DDTHH:MM> (the owner's time zone; with a final Z,
         /// UTC), in:<n>m, in:<n>h, in:<n>d (stored as at:...Z). With --repeat:
         /// ticket:*:new, ticket:*:closed, ticket:*:merged,
         /// ticket:*:parked[:<reason>], post:<kind> (not post:due),
-        /// every:<n>h or every:<n>d.
+        /// every:<n>h or every:<n>d. count:<n>, with --query, once or with
+        /// --repeat: waits for a number to reach n, checked at each
+        /// sweep boundary.
         #[arg(long)]
         when: String,
+        /// For count:<n> only: one SELECT of one whole number (NULL is 0),
+        /// reading what `yard query` lets the role read, in at most 1
+        /// second. At most 10 open count: ones per role.
+        #[arg(long)]
+        #[serde(default)]
+        query: Option<String>,
         /// What to do when it fires, at most 400 bytes.
         #[arg(long)]
         then: String,
@@ -1412,9 +1438,11 @@ pub enum TopicCommand {
     /// add: your activation then ends settled with no post. Runs from an
     /// activation's token. Refused on a post the owner addressed to you by
     /// name, or wrote in a Direct thread with you: those need a reply. Writes no
-    /// post; `yard activation list` shows the pass and its reason.
+    /// post; `yard activation list` shows the pass and its reason. In a shared
+    /// sweep, pass an open role-post member with no answer to add; this handles
+    /// only that member and does not end the run.
     Pass {
-        /// The post: your activation's subject post, or a post in its topic, `P-<n>` or `<n>`.
+        /// The subject post, a post in its topic, or an open role post in its sweep, `P-<n>` or `<n>`.
         #[arg(value_parser = super::lessons::parse_post)]
         post: i64,
         /// Why you have nothing to add, in one line.
@@ -1686,9 +1714,15 @@ pub enum ActivationCommand {
         #[arg(long)]
         quality: bool,
         /// With --quality, only this day (`YYYY-MM-DD`), in place of
-        /// --days.
-        #[arg(long, requires = "quality")]
+        /// --days. With --threads, the last day of the --days span.
+        /// Default with --threads: today.
+        #[arg(long)]
         day: Option<String>,
+        /// Print the role's owner threads first posted in the span: what
+        /// they cost, their moves up and the owner's picks (roles.md
+        /// section 6).
+        #[arg(long, requires = "role", conflicts_with = "quality")]
+        threads: bool,
     },
 }
 

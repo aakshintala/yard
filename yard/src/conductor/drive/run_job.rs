@@ -21,8 +21,31 @@ impl Conductor<'_> {
     /// The ticket's facts, boxed and folded apart from `run_job`, whose
     /// frame they would grow past the stack limit.
     #[inline(never)]
-    fn folded(&self, ticket: TicketId) -> Result<Box<Facts>, ConductorError> {
+    pub(super) fn folded(&self, ticket: TicketId) -> Result<Box<Facts>, ConductorError> {
         Ok(Box::new(Facts::fold(&self.events(ticket)?)))
+    }
+
+    /// Which source a review may use for its ordered head, read from one history.
+    #[inline(never)]
+    fn review_head_sources(
+        &self,
+        ticket: TicketId,
+        head: &CommitSha,
+    ) -> Result<(bool, bool), ConductorError> {
+        let events = self.events(ticket)?;
+        let published = Facts::fold(&events).pushed_all.contains(head);
+        let kept = !published
+            && events
+                .iter()
+                .rev()
+                .find_map(|event| match event {
+                    Event::Other { name, payload } if name == WIP_SAVED => Some(payload),
+                    _ => None,
+                })
+                .is_some_and(|saved| {
+                    saved["kept"] == true && saved["commit"].as_str() == Some(head.0.as_str())
+                });
+        Ok((published, kept))
     }
 
     /// Record the first build's baseline outside the large job runner frame.
@@ -254,7 +277,8 @@ impl Conductor<'_> {
         if is_reviewer(kind)
             && let Some(head) = &filled.head
         {
-            filled.lane.head_published = self.folded(spec.ticket)?.pushed_all.contains(head);
+            (filled.lane.head_published, filled.lane.head_kept) =
+                self.review_head_sources(spec.ticket, head)?;
         }
         // The turn after one that recorded no result: a job told what the
         // first left uncommitted and the way to end. On a `continue` node the
@@ -450,6 +474,17 @@ impl Conductor<'_> {
                     // section 3), so a restart keeps it on that slot.
                     if let Some(slot) = self.jobs.slot(&job.key) {
                         let (name, payload) = Event::CheckStarted { job: job.id, slot }
+                            .to_row()
+                            .map_err(StoreError::Json)?;
+                        self.store
+                            .append_held(self.held(spec.ticket), &name, &payload)?;
+                    }
+                    // The rule the check started under judges its failure.
+                    if step == Step::Check
+                        && spec.kind == JobKind::Check
+                        && self.settings().fix_before_full_check()
+                    {
+                        let (name, payload) = Event::CheckDirect { job: job.id }
                             .to_row()
                             .map_err(StoreError::Json)?;
                         self.store

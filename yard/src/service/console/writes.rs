@@ -1087,9 +1087,8 @@ fn open_write(
             "a thread to a role is Direct and has no piece of work: send `to` or `work`, not both",
         ));
     }
-    // A list names each role once, in the order given. One role is
-    // the string form; with several the root is addressed to `all`
-    // and each is tagged, so each owes (D-275-1).
+    // A list names each role once, in the order given. With several,
+    // address the first and tag each, so only those named receive it.
     let named = match to {
         None => Vec::new(),
         Some(To::One(name)) => vec![name],
@@ -1113,7 +1112,7 @@ fn open_write(
                     tags.insert(0, name.clone());
                 }
             }
-            Some("all".to_string())
+            Some(several[0].clone())
         }
     };
     if let Some(slug) = &work {
@@ -1151,10 +1150,14 @@ fn open_write(
             reply_to: None,
             body: text,
         };
-        let write = || store.new_post_placed(&new, &tags, work.as_deref(), None);
-        // A note to be triaged opens a thread that is not Direct; any other
-        // note to one role opens a Direct one (roles.md section 10).
-        let post = match triaged {
+        let write = || {
+            store.with_pick(pick.model.clone(), pick.effort.clone(), || {
+                store.new_post_placed(&new, &tags, work.as_deref(), None)
+            })
+        };
+        // Triage and multi-role notes are not Direct; a note to one role is
+        // Direct (roles.md section 10).
+        let post = match triaged || named.len() > 1 {
             true => store.outside_standing(write)?,
             false => write()?,
         };
@@ -1378,7 +1381,11 @@ pub(super) fn send_reply(
             true => None,
             false => store.typed_answer(id, quote, &new.body)?,
         };
-        let write = || store.new_post_files(&new, tags, files, OWNER, seen);
+        let write = || {
+            store.with_pick(pick.model.clone(), pick.effort.clone(), || {
+                store.new_post_files(&new, tags, files, OWNER, seen)
+            })
+        };
         let post = match &typed {
             Some(typed) => store.before_answer(&typed.question.sender, write),
             None => write(),

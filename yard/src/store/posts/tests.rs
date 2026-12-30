@@ -316,8 +316,10 @@ fn a_post_body_headline_and_title_are_redacted_on_write() {
         None,
         vec!["lane-host".to_string()],
     ));
-    let leak = "yard on acme/app: ghp_loadedsecret1234 in /Users/someone/notes on LANE-HOST";
-    let clean = "yard on acme/app: [redacted] in ~/notes on [host]";
+    let key = format!("sk-ant-{}", "a1B2".repeat(8));
+    let leak = format!("yard on acme/app: {key} in /Users/someone/notes on LANE-HOST");
+    let leak = leak.as_str();
+    let clean = "yard on acme/app: [secret removed] in ~/notes on [host]";
     let note = store
         .new_post(&post("owner", "all", PostKind::Post, leak))
         .unwrap();
@@ -364,7 +366,7 @@ fn a_renamed_title_is_redacted_like_a_post() {
         .unwrap();
     assert_eq!(
         store.topic(root.id).unwrap().title(),
-        "token [redacted] here"
+        "token [secret removed] here"
     );
 }
 
@@ -397,9 +399,12 @@ fn a_question_is_redacted_by_field_so_json_escapes_and_paths_cannot_slip_through
     assert!(!stored.contains("loadedsecret"), "{stored}");
     assert_eq!(
         QuestionBody::parse(&stored).unwrap().title,
-        "[redacted] now"
+        "[secret removed] now"
     );
-    assert_eq!(store.post(asked.id).unwrap().headline(), "[redacted] now");
+    assert_eq!(
+        store.post(asked.id).unwrap().headline(),
+        "[secret removed] now"
+    );
     // Escaped slashes in a home path.
     let home = question_json("Look in", "see HOME").replace("HOME", "\\/Users\\/someone\\/notes");
     assert!(home.contains("\\/Users"));
@@ -431,7 +436,7 @@ fn github_tokens_are_removed_by_shape_as_well_as_by_value_from_a_post() {
     let (store, _) = store();
     let store = store
         .with_redactor(Known::new(vec![], None, vec![]))
-        .with_held_tokens(crate::ports::github::live::TokenCache::default());
+        .with_held_tokens(crate::values::tokens::TokenCache::<()>::default());
     let token = format!("ghs_{}", "a1B2".repeat(9));
     let note = store
         .new_post(&post(
@@ -441,23 +446,27 @@ fn github_tokens_are_removed_by_shape_as_well_as_by_value_from_a_post() {
             &format!("token {token} here"),
         ))
         .unwrap();
-    assert_eq!(store.post(note.id).unwrap().body, "token [redacted] here");
+    assert_eq!(
+        store.post(note.id).unwrap().body,
+        "token [secret removed] here"
+    );
 }
 
 #[test]
 fn a_github_token_yardd_holds_is_redacted_from_a_post() {
     let (store, _) = store();
-    let tokens = crate::ports::github::live::TokenCache::default();
+    let tokens = crate::values::tokens::TokenCache::<()>::default();
     let held = "ghs_runtimeissued0123456789";
-    tokens.hold(held, Timestamp(i64::MAX / 2));
     let store = store
         .with_redactor(Known::new(vec![], None, vec![]))
-        .with_held_tokens(tokens);
+        .with_held_tokens(tokens.clone());
+    // Mint after storage takes its view: a snapshot would leak this token.
+    tokens.hold(held, Timestamp(i64::MAX / 2));
     let leak = format!("token {held} here");
     let note = store
         .new_post(&post("surveyor", "owner", PostKind::Post, &leak))
         .unwrap();
-    assert_eq!(note.body, "token [redacted] here");
+    assert_eq!(note.body, "token [secret removed] here");
     let headed = store
         .new_post_headed(
             &post("surveyor", "owner", PostKind::Post, "body"),
@@ -467,7 +476,7 @@ fn a_github_token_yardd_holds_is_redacted_from_a_post() {
         .unwrap();
     assert_eq!(
         store.post(headed.id).unwrap().headline(),
-        "token [redacted] here"
+        "token [secret removed] here"
     );
     let asked = store
         .new_post(&post(
@@ -478,7 +487,7 @@ fn a_github_token_yardd_holds_is_redacted_from_a_post() {
         ))
         .unwrap();
     let stored = QuestionBody::parse(&store.post(asked.id).unwrap().body).unwrap();
-    assert_eq!(stored.title, "token [redacted] here");
+    assert_eq!(stored.title, "token [secret removed] here");
 }
 
 #[test]
@@ -1071,6 +1080,62 @@ fn open_topics_reads_roots_and_replies_in_one_snapshot() {
 }
 
 #[test]
+fn incremental_topic_read_does_not_skip_a_concurrent_reply() {
+    use crate::ports::clock::SystemClock;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let dir = crate::testing::TempDir::new("topics", "incremental-snapshot");
+    let path = dir.join("yard.db");
+    let mut store = Store::open(&path, Arc::new(SystemClock)).unwrap();
+    let root = store
+        .new_post(&post("surveyor", "owner", PostKind::Post, "root"))
+        .unwrap();
+    let other = rusqlite::Connection::open(&path).unwrap();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let fire_at = Arc::new(AtomicUsize::new(usize::MAX));
+    let (counter, target) = (calls.clone(), fire_at.clone());
+    let root_id = root.id;
+    store
+        .conn
+        .progress_handler(
+            1,
+            Some(move || {
+                if counter.fetch_add(1, Ordering::SeqCst) + 1 == target.load(Ordering::SeqCst) {
+                    other
+                        .execute(
+                            "INSERT INTO posts (at, sender, addressee, kind, reply_to, body, topic)
+                 VALUES (0, 'surveyor', 'owner', 'post', ?1, 'new reply', ?1)",
+                            [root_id],
+                        )
+                        .unwrap();
+                }
+                false
+            }),
+        )
+        .unwrap();
+    store.topic_after(root.id, root.id).unwrap();
+    let total = calls.load(Ordering::SeqCst);
+    for k in 1..=total {
+        fire_at.store(usize::MAX, Ordering::SeqCst);
+        store
+            .conn
+            .execute("DELETE FROM posts WHERE topic = ?1", [root.id])
+            .unwrap();
+        calls.store(0, Ordering::SeqCst);
+        fire_at.store(k, Ordering::SeqCst);
+        let (topic, seen) = store.topic_after(root.id, root.id).unwrap();
+        fire_at.store(usize::MAX, Ordering::SeqCst);
+        let (next, _) = store.topic_after(root.id, seen).unwrap();
+        assert_eq!(
+            topic.replies.len() + next.replies.len(),
+            1,
+            "reply skipped or repeated at callback {k}; seen={seen}"
+        );
+    }
+}
+
+#[test]
 fn open_topics_are_the_ones_a_name_takes_part_in_oldest_first() {
     let (store, _) = store();
     let t = ticket(&store, "one", &[]).id;
@@ -1304,7 +1369,97 @@ fn posts_in_one_millisecond_are_ordered_by_id() {
 }
 
 #[test]
-fn a_read_closed_thread_is_pruned_after_its_unread_reply_is_seen() {
+fn live_topics_is_read_only() {
+    let (mut store, _) = store();
+    store
+        .new_post(&post(OWNER, "flywheel", PostKind::Post, "Root"))
+        .unwrap();
+    let counted = crate::store::testing::count_operation(&mut store);
+    assert_eq!(store.live_topics().unwrap().len(), 1);
+    let taken = counted.taken();
+    assert_eq!(taken.writes, 0, "write tables: {:?}", taken.write_tables);
+}
+
+#[test]
+fn thread_list_reads_running_activations_once() {
+    use rusqlite::hooks::{AuthAction, Authorization};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    let (mut store, _) = store();
+    for _ in 0..3 {
+        store
+            .new_post(&post(OWNER, "flywheel", PostKind::Post, "Root"))
+            .unwrap();
+        store
+            .new_post(&post("flywheel", OWNER, PostKind::Question, "Question"))
+            .unwrap();
+        store
+            .new_post(&post(
+                "flywheel",
+                "switchyard",
+                PostKind::Post,
+                "Between roles",
+            ))
+            .unwrap();
+    }
+    let reads = Arc::new(AtomicUsize::new(0));
+    let counted = reads.clone();
+    store
+        .conn
+        .authorizer(Some(move |context: rusqlite::hooks::AuthContext<'_>| {
+            if let AuthAction::Read {
+                table_name: "activations",
+                column_name: "state",
+            } = context.action
+            {
+                counted.fetch_add(1, Ordering::SeqCst);
+            }
+            Authorization::Allow
+        }))
+        .unwrap();
+    store.running_activations().unwrap();
+    let one_read = reads.swap(0, Ordering::SeqCst);
+    assert!(one_read > 0);
+    use crate::service::console::topics::{self, Query};
+    let roles = &["flywheel", "switchyard"];
+    type Request<'a> = (&'a str, Box<dyn Fn() -> serde_json::Value + 'a>);
+    let requests: [Request<'_>; 5] = [
+        (
+            "topics",
+            Box::new(|| topics::list(&store, roles, &Query::parse("").unwrap()).unwrap()),
+        ),
+        (
+            "between",
+            Box::new(|| {
+                topics::list(&store, roles, &Query::parse("between=roles").unwrap()).unwrap()
+            }),
+        ),
+        (
+            "inbox",
+            Box::new(|| topics::inbox::inbox(&store, roles).unwrap()),
+        ),
+        (
+            "recent",
+            Box::new(|| topics::recent::recent(&store, roles, None).unwrap()),
+        ),
+        ("needs-you", Box::new(|| topics::needs_you(&store).unwrap())),
+    ];
+    for (name, request) in requests {
+        let page = request();
+        let rows = if name == "inbox" {
+            &page["needs"]
+        } else {
+            &page["topics"]
+        };
+        assert!(rows.as_array().unwrap().len() >= 3, "{name}: {page}");
+        assert_eq!(reads.swap(0, Ordering::SeqCst), one_read, "{name}");
+    }
+}
+
+#[test]
+fn stale_live_roots_are_hidden_before_upkeep_and_pruned_afterwards() {
     let (store, _) = store();
     let root = store
         .new_post(&post(OWNER, "flywheel", PostKind::Post, "Root"))
@@ -1325,12 +1480,32 @@ fn a_read_closed_thread_is_pruned_after_its_unread_reply_is_seen() {
             .any(|t| t.root.id == root)
     );
     store.mark_read(root, reply).unwrap();
+    // Simulate a stale candidate left by deferred pruning.
+    store
+        .conn
+        .execute(
+            "INSERT OR IGNORE INTO live_roots (root) VALUES (?1)",
+            [root],
+        )
+        .unwrap();
+    let open = store
+        .new_post(&post(OWNER, "flywheel", PostKind::Post, "Still open"))
+        .unwrap()
+        .id;
     assert!(
         !store
             .live_topics()
             .unwrap()
             .iter()
             .any(|t| t.root.id == root)
+    );
+    assert_eq!(store.prune_live_roots().unwrap(), 1);
+    assert!(
+        store
+            .live_topics()
+            .unwrap()
+            .iter()
+            .any(|t| t.root.id == open)
     );
     let count: i64 = store
         .conn

@@ -69,10 +69,14 @@ fn config() -> &'static Config {
 
 #[test]
 fn page_check_is_for_roles_owner_and_admin_only() {
-    let args = ["page", "check", "page.json"];
-    row(&args, &Fixed::default(), "yyyyy----");
-    assert!(always_applied(&command(&args)));
-    assert!(owner_token_may(&command(&args)));
+    for args in [
+        ["page", "check", "page.json"],
+        ["page", "fill", "page.json"],
+    ] {
+        row(&args, &Fixed::default(), "yyyyy----");
+        assert!(always_applied(&command(&args)));
+        assert!(owner_token_may(&command(&args)));
+    }
 }
 
 fn command(args: &[&str]) -> Command {
@@ -999,6 +1003,9 @@ fn a_github_token_is_for_admin_workers_and_a_lane_on_its_own_repo() {
     row(&["gh-token", "--repo", "o/other"], &facts, "-y----y--");
     row(&["credential", "get"], &facts, "---------");
     assert!(always_applied(&command(&["gh-token", "--repo", "o/r"])));
+    // A role's `yard gh` reports rows for the call log; no lane or worker may.
+    row(&["gh", "--repo", "o/r"], &facts, "-yyyy----");
+    assert!(always_applied(&command(&["gh", "--repo", "o/r"])));
     // Identities 6: turning review trust on is admin's alone.
     row(&["review", "trust-on"], &facts, "-y-------");
     assert!(always_applied(&command(&["review", "trust-on"])));

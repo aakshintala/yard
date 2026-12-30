@@ -143,10 +143,7 @@ fn put(table: &mut toml::Table, path: &[String], value: toml::Value) -> Result<(
     Ok(())
 }
 
-/// The roles whose tokens were once stored under a bare name, with no
-/// `role:` before it: for reading those old rows only. They are not roles
-/// unless `[roles]` names them.
-pub(crate) const BARE_TOKEN_ROLES: [&str; 3] = ["surveyor", "flywheel", "switchyard"];
+pub(crate) use crate::values::authority::BARE_TOKEN_ROLES;
 
 impl Config {
     /// Render the common and member portions of a shared charter, if configured.
@@ -340,6 +337,18 @@ impl Config {
             }
         }
         crate::store::ParkRouting {
+            role_host: self.service.host.clone(),
+            role_hosts: roles
+                .iter()
+                .map(|name| {
+                    (
+                        name.clone(),
+                        self.role(name)
+                            .host
+                            .unwrap_or_else(|| self.service.host.clone()),
+                    )
+                })
+                .collect(),
             set_up: self
                 .roles
                 .iter()
@@ -964,6 +973,13 @@ impl Config {
                  outside yard"
             )));
         }
+        super::rentals::validate(
+            &mut config.rentals,
+            &mut config.check_machines,
+            &config.repos,
+            base,
+        )
+        .map_err(serde::de::Error::custom)?;
         let resolve = |path: &mut PathBuf| *path = base.join(&*path);
         let jobs = &mut config.jobs;
         for path in [
@@ -1079,6 +1095,18 @@ impl Config {
                 resolve(path);
             }
             role.authority_max_bytes = config.authority.max_bytes;
+            if let Some(host) = &role.host {
+                if !config.hosts.contains_key(host) {
+                    return Err(serde::de::Error::custom(format!(
+                        "[roles.{name}] host {host:?} names no configured host"
+                    )));
+                }
+                if host != &config.service.host {
+                    return Err(serde::de::Error::custom(format!(
+                        "[roles.{name}] remote placement is not enabled; keep host at [service] host"
+                    )));
+                }
+            }
             let role_part = config
                 .shared_charters
                 .values()
@@ -1150,8 +1178,21 @@ impl Config {
             .activating_roles()
             .first()
             .map(|(name, _)| name.to_string());
-        super::auto_mode::check(&config.authority, activating.as_deref())
-            .map_err(serde::de::Error::custom)?;
+        let on_claude = config
+            .activating_roles()
+            .iter()
+            .find(|(_, role)| {
+                super::role_tools::reached(&config, role)
+                    .iter()
+                    .any(|(harness, _)| *harness == "claude")
+            })
+            .map(|(name, _)| name.to_string());
+        super::auto_mode::check(
+            &config.authority,
+            activating.as_deref(),
+            on_claude.as_deref(),
+        )
+        .map_err(serde::de::Error::custom)?;
         config
             .models
             .check_families()
@@ -1184,6 +1225,9 @@ impl Config {
             regex::Regex::new(pattern).map_err(|error| {
                 serde::de::Error::custom(format!("[session_log] remove {pattern:?}: {error}"))
             })?;
+        }
+        if config.started_limit == Some(0) {
+            return Err(serde::de::Error::custom("started_limit must be at least 1"));
         }
         if !(MIN_MERGE_LOCK_LEASE_SECS..=600).contains(&config.merge_lock_lease_secs) {
             return Err(serde::de::Error::custom(format!(
@@ -1266,6 +1310,13 @@ impl Config {
         }
         for (name, host) in &config.hosts {
             check_reserve(name, host, &config.repos).map_err(serde::de::Error::custom)?;
+            if let Some(shown) = &host.display_name
+                && (shown.trim().is_empty() || shown.chars().any(char::is_control))
+            {
+                return Err(serde::de::Error::custom(format!(
+                    "[hosts.{name}] display_name is one line of text, not empty"
+                )));
+            }
         }
         if config.service.worker_listen.is_none()
             && let Some((name, _)) = config
@@ -1291,6 +1342,10 @@ impl Config {
                 config.identity.worker_token_days
             )));
         }
+        // Before the account checks of `enforce = "on"`, so a role on a tool
+        // with no reviewer is told everything it is missing.
+        super::role_tools::check(&config, &super::role_tools::declared)
+            .map_err(serde::de::Error::custom)?;
         if config.identity.enforce == Enforce::On && in_process {
             return Err(serde::de::Error::custom(format!(
                 "[identity] enforce = \"on\" while yardd runs jobs and checks as its own \

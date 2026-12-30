@@ -6,6 +6,7 @@ mod ci_verdict;
 mod generated;
 mod models_and_roles;
 mod owner_threads;
+mod rentals;
 mod sections;
 mod shared_charter;
 mod split_check;
@@ -444,6 +445,7 @@ fn a_full_config_parses_and_relative_paths_follow_the_file() {
     assert_eq!(
         config.hosts["lane-host"],
         Host {
+            display_name: None,
             lanes: 2,
             builds: 1,
             jobs: None,
@@ -1349,6 +1351,7 @@ fn a_deep_path_prefix_matches_whole_components_only() {
         merge_check: None,
         ci_covers_check_on: Vec::new(),
         skip_check_after_ci_failed: false,
+        fix_before_full_check: false,
         host_checks: Vec::new(),
         merge_method: Default::default(),
         migrations: None,
@@ -1395,6 +1398,7 @@ fn a_deep_path_prefix_matches_whole_components_only() {
         red_main_holds_merges: true,
         flake: FlakePolicy::PassOnRerun,
         file_flake_tickets: true,
+        merge_skip_repeat: false,
         gate_jobs: Vec::new(),
         failure_group_hours: 24,
         ci_verdict: None,

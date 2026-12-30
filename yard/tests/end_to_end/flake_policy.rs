@@ -247,14 +247,16 @@ fn a_listed_gate_is_never_sighted_and_an_unlisted_job_still_files() {
 #[test]
 fn a_cancelled_runs_job_that_passes_its_rerun_neither_fails_nor_files() {
     let world = World::new();
-    for (pr, commit) in [(1, "c1"), (2, "c2")] {
+    for (pr, commit, recorded, reread) in [
+        (1, "c1", "job:CI/CI", "widgets::cancelled"),
+        (2, "c2", "widgets::cancelled", "job:CI/CI"),
+    ] {
         let ticket = world.ticket(TicketKind::Task, &[]);
+        world.code_host.set_failed_tests(&sha(commit), &[recorded]);
+        // The failed attempt's log can give a different name later.
         world
             .code_host
-            .set_failed_tests(&sha(commit), &["job:CI/CI"]);
-        world
-            .code_host
-            .add_job_failure(&sha(commit), "CI/CI", &["job:CI/CI"], true);
+            .add_job_failure(&sha(commit), "CI/CI", &[reread], true);
         rerun_then(&world, ticket, pr, commit, CheckState::Passed);
         assert_eq!(world.run_with(ticket, fail), done());
         assert_eq!(sightings(&world, ticket).len(), 0);

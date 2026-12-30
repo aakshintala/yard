@@ -80,11 +80,17 @@ pub(in crate::ui) fn fetch(st: &mut State, range: Range, token: u64) {
 }
 
 /// Takes an answer into the week that asked for it, if that week still waits for it.
-pub(super) fn land(st: &mut State, token: u64, answer: Result<reports::Week, crate::client::ReadError>) {
+pub(super) fn land(
+    st: &mut State,
+    token: u64,
+    answer: Result<reports::Week, crate::client::ReadError>,
+) {
     for w in weeks(st) {
         if w.token == token {
             w.reading = false;
-            if let Ok(r) = &answer { w.repos = r.repos.clone(); }
+            if let Ok(r) = &answer {
+                w.repos = r.repos.clone();
+            }
             w.read = match (&answer, &w.read) {
                 (Ok(r), _) => Read::Ready(Box::new(r.clone())),
                 // A read again that fails leaves what is drawn.
@@ -117,7 +123,8 @@ pub(in crate::ui) fn choose_repo(st: &mut State, repo: Option<String>) {
         w.shown = None;
         w.token = token;
     }
-    if matches!(st.top(), crate::ui::Screen::Report(r) if repo.as_deref().is_some_and(|name| name != r.standing.repo)) {
+    if matches!(st.top(), crate::ui::Screen::Report(r) if repo.as_deref().is_some_and(|name| name != r.standing.repo))
+    {
         crate::ui::back(st);
     }
     fetch(st, range, token);
@@ -247,7 +254,11 @@ pub(super) fn sentences(w: &reports::Week, range: Range) -> Vec<String> {
         if merged > 0 {
             s.push_str(&format!(", {:.1} a merge", parks as f64 / merged as f64));
         }
-        let top: Vec<String> = causes.iter().take(2).map(|(c, _)| lower(&cause(c))).collect();
+        let top: Vec<String> = causes
+            .iter()
+            .take(2)
+            .map(|(c, _)| lower(&cause(c)))
+            .collect();
         s.push_str(&format!("; most from {}.", top.join(" and ")));
         out.push(s);
     }
@@ -270,8 +281,7 @@ pub(super) fn date(day: &str) -> String {
         "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
     ];
     let mut parts = day.splitn(3, '-').map(str::parse::<i64>);
-    let (Some(Ok(y)), Some(Ok(m)), Some(Ok(d))) = (parts.next(), parts.next(), parts.next())
-    else {
+    let (Some(Ok(y)), Some(Ok(m)), Some(Ok(d))) = (parts.next(), parts.next(), parts.next()) else {
         return day.to_owned();
     };
     if !(1..=12).contains(&m) {
@@ -371,14 +381,30 @@ fn plots(w: &reports::Week, k: &Kit) -> Vec<Plot> {
     };
     let has_kinds = w.days.iter().any(|d| d.spend_by_kind.is_some());
     let names = ["Build", "Fix", "Review", "Prepare", "Roles", "Other"];
-    let colors = [k.c.success.fg, k.c.danger.fg, k.c.info.fg, k.c.warning.fg, k.c.text_accent, k.c.text_faint];
+    let colors = [
+        k.c.success.fg,
+        k.c.danger.fg,
+        k.c.info.fg,
+        k.c.warning.fg,
+        k.c.text_accent,
+        k.c.text_faint,
+    ];
     let series = if has_kinds {
-        names.iter().enumerate().map(|(i, name)| Series {
-            name: (*name).into(), color: colors[i],
-            values: per(&|d| d.spend_by_kind.as_ref().map_or(0.0, |s| s.values()[i])),
-        }).collect()
+        names
+            .iter()
+            .enumerate()
+            .map(|(i, name)| Series {
+                name: (*name).into(),
+                color: colors[i],
+                values: per(&|d| d.spend_by_kind.as_ref().map_or(0.0, |s| s.values()[i])),
+            })
+            .collect()
     } else {
-        vec![Series { name: "Spend".into(), color: k.c.text_accent, values: per(&|d| d.spend_usd) }]
+        vec![Series {
+            name: "Spend".into(),
+            color: k.c.text_accent,
+            values: per(&|d| d.spend_usd),
+        }]
     };
     let spend = Plot {
         chart: Chart::Spend,
@@ -400,11 +426,18 @@ fn numbers(p: &Plot, day: Option<usize>) -> String {
         Chart::Flow => format!("{} merged, {} filed", of(&p.series[0]), of(&p.series[1])),
         Chart::Spend => {
             let total: f64 = p.series.iter().map(of).sum();
-            let each: Vec<_> = p.series.iter().filter(|s| p.stacked && of(s) > 0.0)
-                .map(|s| format!("{} {}", s.name, dollars(of(s)))).collect();
-            if each.is_empty() { format!("{} spent", dollars(total)) }
-            else { format!("{} spent: {}", dollars(total), each.join(", ")) }
-        },
+            let each: Vec<_> = p
+                .series
+                .iter()
+                .filter(|s| p.stacked && of(s) > 0.0)
+                .map(|s| format!("{} {}", s.name, dollars(of(s))))
+                .collect();
+            if each.is_empty() {
+                format!("{} spent", dollars(total))
+            } else {
+                format!("{} spent: {}", dollars(total), each.join(", "))
+            }
+        }
         Chart::Parks => {
             let all: f64 = p.series.iter().map(of).sum();
             if all == 0.0 {
@@ -549,7 +582,11 @@ fn values(
             let total: f64 = p.series.iter().map(|s| at(s, i)).sum();
             vec![(0, (p.value)(total))]
         } else {
-            p.series.iter().enumerate().map(|(j, s)| (j, (p.value)(at(s, i)))).collect()
+            p.series
+                .iter()
+                .enumerate()
+                .map(|(j, s)| (j, (p.value)(at(s, i))))
+                .collect()
         }
     };
     let lines: Vec<Line> = if range == Range::Week {
@@ -631,7 +668,8 @@ fn value_line(
         } else if x + bar / 2.0 + half >= w {
             line.child(el().grow(1.0)).child(t)
         } else {
-            line.child(el().w(x)).child(row().w(bar).justify_center().child(t))
+            line.child(el().w(x))
+                .child(row().w(bar).justify_center().child(t))
         };
         out = out.child(line.a11y_hidden());
     }
@@ -650,8 +688,15 @@ pub(super) fn day_at(x: f32, w: f32, n: usize) -> usize {
 fn plot(p: &Plot, w: &reports::Week, week: &Week, k: &Kit, device: &Device) -> El {
     let top = (0..w.days.len())
         .map(|i| {
-            let v = p.series.iter().map(|s| s.values.get(i).copied().unwrap_or(0.0));
-            if p.stacked { v.sum() } else { v.fold(0.0, f64::max) }
+            let v = p
+                .series
+                .iter()
+                .map(|s| s.values.get(i).copied().unwrap_or(0.0));
+            if p.stacked {
+                v.sum()
+            } else {
+                v.fold(0.0, f64::max)
+            }
         })
         .fold(0.0, f64::max);
     let shown = match week.shown {
@@ -693,7 +738,18 @@ fn plot(p: &Plot, w: &reports::Week, week: &Week, k: &Kit, device: &Device) -> E
     }
     let mut bars = row().w_full().px(SIDE).gap(gap).items_end();
     for (i, d) in w.days.iter().enumerate() {
-        bars = bars.child(slot(p, i, d, Scale { top, values: inline }, shown == Some(i), k, device));
+        bars = bars.child(slot(
+            p,
+            i,
+            d,
+            Scale {
+                top,
+                values: inline,
+            },
+            shown == Some(i),
+            k,
+            device,
+        ));
     }
     if device.phone {
         let (chart, n) = (p.chart, w.days.len());
@@ -706,7 +762,11 @@ fn plot(p: &Plot, w: &reports::Week, week: &Week, k: &Kit, device: &Device) -> E
     let foot = if tags {
         let mut r = row().w_full().px(16.0).gap(gap);
         for d in &w.days {
-            let short = date(&d.day).split(' ').next().unwrap_or_default().to_owned();
+            let short = date(&d.day)
+                .split(' ')
+                .next()
+                .unwrap_or_default()
+                .to_owned();
             r = r.child(
                 text(short)
                     .font(k.ty.small)
@@ -723,8 +783,16 @@ fn plot(p: &Plot, w: &reports::Week, week: &Week, k: &Kit, device: &Device) -> E
             .w_full()
             .px(16.0)
             .justify_between()
-            .child(text(end(w.days.first())).font(k.ty.small).color(k.c.text_faint))
-            .child(text(end(w.days.last())).font(k.ty.small).color(k.c.text_faint))
+            .child(
+                text(end(w.days.first()))
+                    .font(k.ty.small)
+                    .color(k.c.text_faint),
+            )
+            .child(
+                text(end(w.days.last()))
+                    .font(k.ty.small)
+                    .color(k.c.text_faint),
+            )
     };
     out.child(foot.a11y_hidden())
 }
@@ -771,7 +839,12 @@ pub(in crate::ui) fn view(week: &Week, k: &Kit, device: &Device) -> El {
         Read::Failed => return out.child(failed(k)),
         Read::Ready(w) => w,
     };
-    let mut said = col().key("week-sentences").w_full().px(16.0).py(12.0).gap(6.0);
+    let mut said = col()
+        .key("week-sentences")
+        .w_full()
+        .px(16.0)
+        .py(12.0)
+        .gap(6.0);
     for s in sentences(w, week.range) {
         said = said.child(text(s).font(k.ty.ui).color(k.c.text_base).w_full().wrap());
     }
@@ -780,22 +853,57 @@ pub(in crate::ui) fn view(week: &Week, k: &Kit, device: &Device) -> El {
         out = out.child(plot(&p, w, week, k, device));
         if p.chart == Chart::Spend {
             if p.stacked {
-                let mut kinds: Vec<_> = p.series.iter().enumerate().map(|(i, s)| (i, s, s.values.iter().sum::<f64>())).filter(|(_, _, v)| *v > 0.0).collect();
+                let mut kinds: Vec<_> = p
+                    .series
+                    .iter()
+                    .enumerate()
+                    .map(|(i, s)| (i, s, s.values.iter().sum::<f64>()))
+                    .filter(|(_, _, v)| *v > 0.0)
+                    .collect();
                 kinds.sort_by(|a, b| b.2.total_cmp(&a.2).then(a.0.cmp(&b.0)));
                 let total: f64 = kinds.iter().map(|(_, _, v)| v).sum();
                 for (_, s, value) in kinds {
-                    out = out.child(row().w_full().px(16.0).gap(8.0).center_y()
-                        .child(el().w(10.0).h(10.0).radius(2.0).fill(s.color))
-                        .child(text(s.name.clone()).font(k.ty.ui).color(k.c.text_base).grow(1.0))
-                        .child(text(format!("{} · {:.0}%", dollars(value), value / total * 100.0)).font(k.ty.ui).color(k.c.text_base)));
+                    out = out.child(
+                        row()
+                            .w_full()
+                            .px(16.0)
+                            .gap(8.0)
+                            .center_y()
+                            .child(el().w(10.0).h(10.0).radius(2.0).fill(s.color))
+                            .child(
+                                text(s.name.clone())
+                                    .font(k.ty.ui)
+                                    .color(k.c.text_base)
+                                    .grow(1.0),
+                            )
+                            .child(
+                                text(format!(
+                                    "{} · {:.0}%",
+                                    dollars(value),
+                                    value / total * 100.0
+                                ))
+                                .font(k.ty.ui)
+                                .color(k.c.text_base),
+                            ),
+                    );
                 }
             }
             if week.repo.is_none()
                 && let Some(value) = w.not_tied_usd.filter(|v| *v > 0.0)
             {
-                out = out.child(row().w_full().px(16.0).pt(8.0).justify_between()
-                    .child(text("Not tied to a repo").font(k.ty.ui).color(k.c.text_muted))
-                    .child(text(dollars(value)).font(k.ty.ui).color(k.c.text_muted)));
+                out = out.child(
+                    row()
+                        .w_full()
+                        .px(16.0)
+                        .pt(8.0)
+                        .justify_between()
+                        .child(
+                            text("Not tied to a repo")
+                                .font(k.ty.ui)
+                                .color(k.c.text_muted),
+                        )
+                        .child(text(dollars(value)).font(k.ty.ui).color(k.c.text_muted)),
+                );
             }
         }
     }

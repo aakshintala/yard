@@ -72,7 +72,7 @@ fn detail(
     let (findings, round_causes) = rounds(store, read)?;
     let without_session = store.jobs_without_session(ticket.id)?;
     let fields = json!({
-        "host": host,
+        "host": host.as_deref().map(crate::config::shown_host),
         "pr": pr,
         "pr_url": link("pull", pr),
         "issue": issue,
@@ -116,7 +116,7 @@ fn detail(
         // Why it waits now (worker.md section 6b), or null.
         "waiting": store
             .shown_wait(ticket.id)?
-            .map_or(Value::Null, |waiting| waiting.json()),
+            .map_or(Value::Null, |waiting| waiting.shown_json()),
     });
     if let (Value::Object(value), Value::Object(fields)) = (&mut value, fields) {
         value.extend(fields);

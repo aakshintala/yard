@@ -4,6 +4,7 @@
 //! added later gets its reason before it builds.
 
 use std::fmt;
+use std::time::Duration;
 
 use crate::conductor::Wait;
 use crate::gauges::Limit;
@@ -87,6 +88,13 @@ pub enum Refusal {
         open: usize,
         limit: u32,
     },
+    /// Work in progress is at `started_limit`, or its free places are owed to
+    /// other repos' minimums (order.md section 3).
+    StartedLimit {
+        count: usize,
+        limit: u32,
+        owed: usize,
+    },
     Unread(String),
     Guard {
         host: String,
@@ -119,14 +127,27 @@ impl fmt::Display for Refusal {
             Refusal::NotInHosts { id, host } => f.write_str(&super::not_in_hosts(*id, host)),
             Refusal::Unregistered(host) => write!(
                 f,
-                "the worker for {host} has not registered since yardd started"
+                "the worker for {host} has not registered since yardd started",
+                host = crate::config::shown_host(host)
             ),
-            Refusal::Disconnected(host) => write!(f, "the worker for {host} is not connected"),
+            Refusal::Disconnected(host) => write!(
+                f,
+                "the worker for {host} is not connected",
+                host = crate::config::shown_host(host)
+            ),
             Refusal::PlacedElsewhere { id, pinned, asked } => {
                 write!(f, "{id} is placed on {pinned}, not {asked}")
             }
-            Refusal::HostNotInHosts(host) => write!(f, "host {host} is not in [hosts]"),
-            Refusal::NotListed { host, repo } => write!(f, "{host} does not list {repo}"),
+            Refusal::HostNotInHosts(host) => write!(
+                f,
+                "host {host} is not in [hosts]",
+                host = crate::config::shown_host(host)
+            ),
+            Refusal::NotListed { host, repo } => write!(
+                f,
+                "{host} does not list {repo}",
+                host = crate::config::shown_host(host)
+            ),
             Refusal::Marked { bar, .. } => f.write_str(bar),
             Refusal::Stopped { id, by } => {
                 write!(f, "{id} is stopped by {by}: yard unpark it first")
@@ -141,24 +162,49 @@ impl fmt::Display for Refusal {
                     by.join(", ")
                 )
             }
-            Refusal::JobCap { host } => write!(f, "the job cap on {host} is full"),
-            Refusal::LaneCap { host, lanes } => write!(f, "all {lanes} lanes on {host} are taken"),
+            Refusal::JobCap { host } => write!(
+                f,
+                "the job cap on {host} is full",
+                host = crate::config::shown_host(host)
+            ),
+            Refusal::LaneCap { host, lanes } => write!(
+                f,
+                "all {lanes} lanes on {host} are taken",
+                host = crate::config::shown_host(host)
+            ),
             Refusal::Reserved { host, lanes, held } => write!(
                 f,
                 "the free lanes on {host} are held for other repos' waiting tickets: \
-                 {held} of its {lanes} lanes are held"
+                 {held} of its {lanes} lanes are held",
+                host = crate::config::shown_host(host)
             ),
             Refusal::RepoLanes { host, repo, most } => {
-                write!(f, "{repo} has its {most} lanes on {host}")
+                write!(
+                    f,
+                    "{repo} has its {most} lanes on {host}",
+                    host = crate::config::shown_host(host)
+                )
             }
             Refusal::OpenPrs { repo, open, limit } => {
                 write!(f, "open ticket PRs of {repo}: {open} of {limit}")
+            }
+            Refusal::StartedLimit { count, limit, owed } => {
+                write!(f, "work in progress: {count} of {limit}")?;
+                match owed {
+                    0 => Ok(()),
+                    owed => write!(f, ", {owed} held for other repos' ready tickets"),
+                }
             }
             Refusal::Unread(host) => {
                 write!(f, "{host} has sent no reading of its disks and memory yet")
             }
             Refusal::Guard { host, limit, why } => {
-                write!(f, "{host} is past its {} floor: {why}", limit.name())
+                write!(
+                    f,
+                    "{host} is past its {} floor: {why}",
+                    limit.name(),
+                    host = crate::config::shown_host(host)
+                )
             }
             Refusal::Sweep { repo, .. } => write!(f, "a sweep keeps {repo} to itself"),
             Refusal::Spend { id, .. } => write!(f, "the spend brake stopped {id}"),
@@ -191,6 +237,7 @@ impl Refusal {
             Refusal::LaneCap { .. } | Refusal::Reserved { .. } => Some(Reason::LaneCap),
             Refusal::RepoLanes { .. } => Some(Reason::RepoLanes),
             Refusal::OpenPrs { .. } => Some(Reason::OpenPrs),
+            Refusal::StartedLimit { .. } => Some(Reason::StartedLimit),
             Refusal::Guard { limit, .. } => Some(limit_reason(*limit)),
             Refusal::Sweep { .. } => Some(Reason::Sweep),
             Refusal::Spend { .. } => Some(Reason::Spend),
@@ -209,7 +256,8 @@ impl Refusal {
             | Refusal::RunMarked(_)
             | Refusal::Held(_)
             | Refusal::Blocked { .. }
-            | Refusal::OpenPrs { .. } => None,
+            | Refusal::OpenPrs { .. }
+            | Refusal::StartedLimit { .. } => None,
             Refusal::NotInHosts { host, .. }
             | Refusal::Unregistered(host)
             | Refusal::Disconnected(host)
@@ -257,6 +305,9 @@ pub enum Unplaced {
         repo: String,
     },
     Unread(String),
+    OwnWork {
+        hosts: Vec<String>,
+    },
     NoHost {
         repo: String,
     },
@@ -292,7 +343,12 @@ impl fmt::Display for Unplaced {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Unplaced::Guard { host, limit, why } => {
-                write!(f, "{host} is past its {} floor: {why}", limit.name())
+                write!(
+                    f,
+                    "{host} is past its {} floor: {why}",
+                    limit.name(),
+                    host = crate::config::shown_host(host)
+                )
             }
             Unplaced::HeldFor { marked, why } => {
                 write!(f, "held for host {marked}: ")?;
@@ -311,6 +367,11 @@ impl fmt::Display for Unplaced {
             Unplaced::Unread(host) => {
                 write!(f, "{host} has sent no reading of its disks and memory yet")
             }
+            Unplaced::OwnWork { hosts } => write!(
+                f,
+                "ordinary work waits: {} has host-specific work of equal or higher priority",
+                hosts.join(", ")
+            ),
             Unplaced::NoHost { repo } => write!(f, "no connected host lists {repo}"),
             Unplaced::KindWait { kind, label, repo } => write!(
                 f,
@@ -360,6 +421,7 @@ impl Unplaced {
                 }
             },
             Unplaced::OnlyMarked { .. }
+            | Unplaced::OwnWork { .. }
             | Unplaced::Unread(_)
             | Unplaced::NoHost { .. }
             | Unplaced::KindWait { .. }
@@ -378,6 +440,7 @@ impl Unplaced {
             }
             Unplaced::HeldFor { marked, .. } => Some(marked),
             Unplaced::OnlyMarked { .. }
+            | Unplaced::OwnWork { .. }
             | Unplaced::NoHost { .. }
             | Unplaced::KindWait { .. }
             | Unplaced::KindHeld { .. }
@@ -444,6 +507,8 @@ pub(crate) struct LaneKey {
     /// directly ahead of it ([`LaneKey::promote_marked`], DECISION-1102-1).
     pub(crate) marked: bool,
     pub(crate) id: TicketId,
+    /// An active build-slot wait of at least two hours, if any.
+    pub(crate) slot_wait_age: Option<Duration>,
 }
 
 type LaneOrder = (
@@ -567,6 +632,19 @@ impl LaneKey {
 /// (conductor-holes.md section 4): it gives its lane up.
 pub(crate) const OVERLAP: &str = "overlap";
 
+/// The cause of a merge wait on a merge hold (move.md section 3).
+const MERGE_HOLD: &str = "merge_hold";
+
+/// The cause of a merge wait that gave its lane up and whose hold or overlap
+/// has since ended: the ticket waits for a lane (worker.md section 6a).
+pub(super) const HOLD_OVER: &str = "hold_over";
+
+/// Whether a merge wait with this `reason` and `cause` gives its lane up
+/// while its hold or overlap stands (worker.md section 6a).
+pub(super) fn off_lane_at_merge(reason: &str, cause: Option<&str>) -> bool {
+    reason == Reason::Merge.name() && matches!(cause, Some(MERGE_HOLD | OVERLAP))
+}
+
 /// Whether a row's `reason` is a wait on GitHub's checks, the one a ticket
 /// may give its lane up for (worker.md section 6a).
 pub(super) fn on_checks(reason: &str) -> bool {
@@ -591,7 +669,7 @@ pub(crate) fn wait_waiting(wait: &Wait, queued: bool, host: Option<&str>) -> Wai
         }
         Wait::MergeRefused(why) => Waiting::new(Reason::Merge).detail(why.clone()),
         Wait::MergeHeld(why) => Waiting::new(Reason::Merge)
-            .cause("merge_hold")
+            .cause(MERGE_HOLD)
             .detail(why.clone()),
         Wait::SecondReview(why) => Waiting::new(Reason::Merge)
             .cause("second_review")
@@ -646,6 +724,7 @@ pub(crate) fn wait_waiting(wait: &Wait, queued: bool, host: Option<&str>) -> Wai
             .on(host.clone())
             .cause("full"),
         Wait::NoTools(on_host) => Waiting::new(Reason::NoTools).on(on_host.clone()),
+        Wait::Lane => Waiting::new(Reason::Merge).cause(HOLD_OVER).holding(false),
         Wait::PassRunning | Wait::Fenced => Waiting::new(Reason::Pass),
         Wait::NoModel(why) => Waiting::new(Reason::NoModel).detail(why.clone()),
         Wait::Quota(kind, out) => Waiting::new(Reason::NoModel)

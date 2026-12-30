@@ -4,13 +4,18 @@
 //! Each holds the value within its bound, so the bound is never refused from here; the bound's
 //! words stay under the control. A required "why", Set, and "Use the default" when it is set. The
 //! console's refusal shows under the control in its own words.
+//!
+//! A number, bytes, one model and one role are held on their rows of a section (`section.rs`),
+//! and the rest on a screen of their own. Both draw the same control: a row's keys end in the
+//! setting's key, and its events go to that row.
 
 use rune::{El, InputMode, ScrollSpec, TextEdit, col, row, text};
 use rune_kit::{
-    Button, ButtonVariant, Kit, Menu, MenuItem, SortableItem, SortableList, SortableMove, SortableState, Switch,
-    TextInput,
+    Button, ButtonVariant, Kit, Menu, MenuItem, SortableItem, SortableList, SortableMove,
+    SortableState, Switch, TextInput,
 };
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 
 use super::settings::{self, note};
 use super::{Device, Fit, Screen, State, icons};
@@ -50,7 +55,19 @@ pub(crate) struct Setting {
     reload: Option<Value>,
     /// The value sent by the write in flight.
     sent: Option<Value>,
+    /// Held on its row of a section, not on a screen of its own.
+    row: bool,
+    /// What the control held when it last showed the value read, which a row is changed from.
+    start: Held,
+    /// A write was done: the next read replaces a row's value, even one equal to the last.
+    stale: bool,
 }
+
+/// What a control holds: the text, the unit, the list, the one picked, and whether it was.
+type Held = (String, usize, Vec<String>, Option<String>, bool);
+
+/// Who an event of a control is for: the editor on top (`None`), or a row by its key.
+type Target = Option<String>;
 
 impl Setting {
     pub(crate) fn new(op: &Operating) -> Setting {
@@ -70,15 +87,82 @@ impl Setting {
             line: None,
             reload: None,
             sent: None,
+            row: false,
+            start: Held::default(),
+            stale: false,
         };
-        s.show(&op.value.clone());
+        s.reset();
         s
+    }
+
+    /// The setting as held on its row, when its `input` is one a row takes.
+    pub(super) fn on_row(op: &Operating) -> Option<Setting> {
+        let takes = matches!(
+            op.input,
+            Some(
+                Input::Int { .. }
+                    | Input::Bytes { .. }
+                    | Input::Model { .. }
+                    | Input::Role { many: false, .. }
+            )
+        );
+        takes.then(|| Setting {
+            row: true,
+            ..Setting::new(op)
+        })
+    }
+
+    /// Puts the value read back in the control, as what a change is made from.
+    fn reset(&mut self) {
+        self.show(&self.op.value.clone());
+        self.start = self.now();
+        self.stale = false;
+    }
+
+    fn now(&self) -> Held {
+        (
+            self.value.text.clone(),
+            self.unit,
+            self.list.clone(),
+            self.one.clone(),
+            self.picked,
+        )
+    }
+
+    /// Whether it holds what was not sent, or what is being sent.
+    pub(super) fn unsent(&self) -> bool {
+        self.busy || self.now() != self.start || !self.why.text.trim().is_empty()
+    }
+
+    /// Puts the value read back and drops what was typed and said.
+    pub(super) fn cancel(&mut self) {
+        self.reset();
+        self.why = TextEdit::default();
+        self.refused = None;
+        self.line = None;
+        self.menu = false;
+    }
+
+    /// A control's key: a row's ends in the setting's, as several are drawn at once.
+    pub(super) fn id(&self, base: &str) -> String {
+        match self.row {
+            true => format!("{base}-{}", self.op.key),
+            false => base.to_owned(),
+        }
+    }
+
+    fn target(&self) -> Target {
+        self.row.then(|| self.op.key.clone())
     }
 
     /// Puts `value` in the control.
     fn show(&mut self, value: &Value) {
         let names = |v: &Value| match v {
-            Value::Array(v) => v.iter().filter_map(Value::as_str).map(str::to_owned).collect(),
+            Value::Array(v) => v
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect(),
             _ => Vec::new(),
         };
         match &self.op.input {
@@ -96,7 +180,10 @@ impl Setting {
                     Value::Array(v) if v.len() <= 1 => None,
                     value => Some(value.clone()),
                 };
-                self.one = names(value).into_iter().next().filter(|_| self.kept.is_none());
+                self.one = names(value)
+                    .into_iter()
+                    .next()
+                    .filter(|_| self.kept.is_none());
             }
             Some(Input::Role { .. }) => {
                 self.list = match value {
@@ -112,7 +199,12 @@ impl Setting {
     fn held(&self) -> Result<Value, String> {
         match &self.op.input {
             Some(Input::Int { min, max, off, .. }) => {
-                let n: i64 = self.value.text.trim().parse().map_err(|_| "Type a whole number".to_owned())?;
+                let n: i64 = self
+                    .value
+                    .text
+                    .trim()
+                    .parse()
+                    .map_err(|_| "Type a whole number".to_owned())?;
                 Ok(json!(held_int(n, *min, *max, *off)))
             }
             Some(Input::Bytes { min, max }) => {
@@ -124,13 +216,17 @@ impl Setting {
                 {
                     return Ok(json!(n));
                 }
-                let x: f64 = typed.parse().ok().filter(|x: &f64| x.is_finite() && *x >= 0.0).ok_or("Type a number")?;
+                let x: f64 = typed
+                    .parse()
+                    .ok()
+                    .filter(|x: &f64| x.is_finite() && *x >= 0.0)
+                    .ok_or("Type a number")?;
                 let n = (x * UNITS[self.unit].1 as f64).round() as u64;
                 Ok(json!(n.clamp(*min, *max)))
             }
-            Some(Input::Models { .. }) if !self.family_holds(&self.list) => {
-                Err("Keep a model whose family no author model shares, in every review list".to_owned())
-            }
+            Some(Input::Models { .. }) if !self.family_holds(&self.list) => Err(
+                "Keep a model whose family no author model shares, in every review list".to_owned(),
+            ),
             Some(Input::Models { .. } | Input::Kinds { .. }) => Ok(json!(self.list)),
             Some(Input::Model { .. }) => match (&self.kept, self.picked) {
                 (Some(Value::Array(kept)), false) => Ok(json!(kept)),
@@ -150,12 +246,22 @@ impl Setting {
     /// Whether `list` may stand as this setting's models under the family rule: the file keeps a
     /// reviewer family outside the authors'. A model whose family is not given counts as its own.
     fn family_holds(&self, list: &[String]) -> bool {
-        let Some(Input::Models { choices, family: Some(rule) }) = &self.op.input else {
+        let Some(Input::Models {
+            choices,
+            family: Some(rule),
+        }) = &self.op.input
+        else {
             return true;
         };
         let families: Vec<String> = list
             .iter()
-            .map(|name| choices.iter().find(|c| c.name == *name).and_then(|c| c.family.clone()).unwrap_or_else(|| name.clone()))
+            .map(|name| {
+                choices
+                    .iter()
+                    .find(|c| c.name == *name)
+                    .and_then(|c| c.family.clone())
+                    .unwrap_or_else(|| name.clone())
+            })
             .collect();
         rule.allows(&families)
     }
@@ -167,9 +273,20 @@ impl Setting {
         let Some(op) = read.and_then(|r| r.operating.iter().find(|o| o.key == self.op.key)) else {
             return;
         };
-        let reload = self.reload.take().filter(|sent| self.held().as_ref() == Ok(sent));
+        let reload = self
+            .reload
+            .take()
+            .filter(|sent| self.held().as_ref() == Ok(sent));
+        let moved = self.op.value != op.value;
         self.op = op.clone();
-        if reload.is_some() {
+        if self.row {
+            if !self.unsent() && (moved || self.stale) {
+                self.reset();
+            } else if moved {
+                // What is held stays; whether it is a change is judged against this read.
+                self.start = Setting::new(&self.op).start;
+            }
+        } else if reload.is_some() {
             self.show(&op.value.clone());
         }
     }
@@ -199,22 +316,41 @@ fn offered(max: u64) -> impl Iterator<Item = (usize, &'static str)> {
 
 /// `n` bytes as typed: in the largest unit offered that it reaches, to two places at most.
 fn bytes_shown(n: u64, max: u64) -> (String, usize) {
-    let unit = offered(max).map(|(i, _)| i).filter(|i| n >= UNITS[*i].1).last().unwrap_or(0);
+    let unit = offered(max)
+        .map(|(i, _)| i)
+        .filter(|i| n >= UNITS[*i].1)
+        .last()
+        .unwrap_or(0);
     let typed = format!("{:.2}", n as f64 / UNITS[unit].1 as f64);
     let typed = typed.trim_end_matches('0').trim_end_matches('.').to_owned();
     (typed, unit)
 }
 
 fn find(st: &mut State) -> Option<&mut Setting> {
-    match st.top_mut() {
-        Screen::Setting(s) => Some(s),
+    held_by(st, &None)
+}
+
+/// The setting `to` names, on the screen on top.
+fn held_by<'a>(st: &'a mut State, to: &Target) -> Option<&'a mut Setting> {
+    match (st.top_mut(), to) {
+        (Screen::Setting(s), None) => Some(s),
+        (Screen::Section(s), Some(key)) => s.row(key),
+        _ => None,
+    }
+}
+
+/// The setting `to` names, to change it: a row opens, unless another holds an unsent change.
+fn change<'a>(st: &'a mut State, to: &Target) -> Option<&'a mut Setting> {
+    match (st.top_mut(), to) {
+        (Screen::Setting(s), None) => Some(s),
+        (Screen::Section(s), Some(key)) => s.change(key),
         _ => None,
     }
 }
 
 /// Sends the value the control holds, or with `clear` the file's value, with the why typed.
-fn write(st: &mut State, clear: bool) {
-    let Some(s) = find(st) else {
+fn write(st: &mut State, to: &Target, clear: bool) {
+    let Some(s) = held_by(st, to) else {
         return;
     };
     if s.busy {
@@ -259,35 +395,62 @@ fn write(st: &mut State, clear: bool) {
 }
 
 fn landed(screen: &mut Screen, answer: Result<String, WriteError>) {
-    let Screen::Setting(s) = screen else {
-        return;
-    };
-    s.busy = false;
-    match answer {
-        Err(WriteError::Refused(words)) => {
-            s.refused = Some(words);
-            s.line = None;
+    match screen {
+        Screen::Setting(s) => {
+            s.answered(answer);
         }
-        answer => {
-            if answer.is_ok() {
-                s.reload = s.sent.take();
-                s.why = TextEdit::default();
+        Screen::Section(s) => s.answered(answer),
+        _ => {}
+    }
+}
+
+impl Setting {
+    /// What the write in flight came to. Returns whether it was done.
+    pub(super) fn answered(&mut self, answer: Result<String, WriteError>) -> bool {
+        self.busy = false;
+        let done = answer.is_ok();
+        match answer {
+            Err(WriteError::Refused(words)) => {
+                self.refused = Some(words);
+                self.line = None;
             }
-            s.line = Some(settings::said(answer, "Done"));
+            answer => {
+                if done {
+                    self.reload = self.sent.take();
+                    self.why = TextEdit::default();
+                    self.start = self.now();
+                    self.stale = true;
+                }
+                self.line = Some(settings::said(answer, "Done"));
+            }
         }
+        done
     }
 }
 
 /// The stepper: `by` steps from the number typed, or from the value read when none is.
-fn step(st: &mut State, by: i64) {
-    let Some(s) = find(st) else {
+fn step(st: &mut State, to: &Target, by: i64) {
+    let Some(s) = change(st, to) else {
         return;
     };
-    let Some(Input::Int { min, max, unit, off }) = &s.op.input else {
+    let Some(Input::Int {
+        min,
+        max,
+        unit,
+        off,
+    }) = &s.op.input
+    else {
         return;
     };
     let size = if unit == "seconds" { 60 } else { 1 };
-    let from = s.value.text.trim().parse().ok().or(s.op.value.as_i64()).unwrap_or(*min);
+    let from = s
+        .value
+        .text
+        .trim()
+        .parse()
+        .ok()
+        .or(s.op.value.as_i64())
+        .unwrap_or(*min);
     let next = from.saturating_add(by * size);
     // Off sits one step under `min`: down from `min` is off, up from off is `min`.
     let next = match *off && next < *min {
@@ -300,66 +463,122 @@ fn step(st: &mut State, by: i64) {
 
 /// A model's name as shown: its `display`, or the name when the pool does not hold it.
 fn display<'a>(choices: &'a [Choice], name: &'a str) -> &'a str {
-    choices.iter().find(|c| c.name == name).map_or(name, |c| c.display.as_str())
+    choices
+        .iter()
+        .find(|c| c.name == name)
+        .map_or(name, |c| c.display.as_str())
 }
 
-fn menu_trigger(label: String, key: &str, disabled: bool, k: &Kit) -> El {
-    let button = Button::new(label)
-        .disabled(disabled)
-        .on_press(|st: &mut State| {
-            if let Some(s) = find(st) {
+fn menu_trigger(s: &Setting, label: String, key: &str, disabled: bool, k: &Kit) -> El {
+    let to = s.target();
+    let press = |b: Button| {
+        b.disabled(disabled).on_press(move |st: &mut State| {
+            if let Some(s) = change(st, &to) {
                 s.menu = !s.menu;
             }
         })
-        .build(k)
-        .key(key);
-    Menu::new("setting-menu").trigger(button).open(false).build_trigger(k)
+    };
+    // On a row a long name wraps: the control's column is narrow.
+    let button = match s.row {
+        true => crate::ui::wrapping(label, k, press).w_full(),
+        false => press(Button::new(label)).build(k),
+    }
+    .key(s.id(key));
+    let trigger = Menu::new(s.id("setting-menu"))
+        .trigger(button)
+        .open(false)
+        .build_trigger(k);
+    match s.row {
+        true => trigger.w_full().min_w(0.0),
+        false => trigger,
+    }
 }
 
-/// The control the setting's `input` names.
-fn control(s: &Setting, k: &Kit) -> El {
+/// The control the setting's `input` names. `names` are the roles' display names, for a row.
+pub(super) fn control(s: &Setting, names: &BTreeMap<String, String>, k: &Kit) -> El {
     let number = |mode: InputMode| {
-        TextInput::new(&s.value).selection_color(crate::ui::theme::selection(k))
-            .label("Value")
-            .width(None)
+        let to = s.target();
+        let mut input = TextInput::new(&s.value)
+            .selection_color(crate::ui::theme::selection(k))
+            .label(match s.row {
+                true => format!("Value of {}", s.op.key),
+                false => "Value".to_owned(),
+            })
+            // Within the row's 232 point column at the largest text.
+            .width(s.row.then(|| (72.0 * k.text_scale()).min(220.0)))
             .invalid(s.refused.is_some())
             .read_only(s.busy)
             .input_mode(mode)
-            .on_edit_opt(|st: &mut State| match st.top_mut() {
-                Screen::Setting(s) => Some(&mut s.value),
-                // Rune may ask after the screen has gone (t-1177): the event is dropped.
-                _ => None,
-            })
-            .build(k)
-            .key("setting-value")
-            .grow(1.0)
+            // Rune may ask after the screen has gone (t-1177): the event is dropped.
+            .on_edit_opt(move |st: &mut State| held_by(st, &to).map(|s| &mut s.value));
+        if let Some(key) = s.target() {
+            input = input.on_change(move |st: &mut State, _| {
+                if let Screen::Section(s) = st.top_mut() {
+                    s.typed(&key);
+                }
+            });
+        }
+        let input = input.build(k).key(s.id("setting-value"));
+        match s.row {
+            true => input,
+            false => input.grow(1.0),
+        }
     };
     let held = |e: El| row().w_full().flex_wrap().gap(8.0).center_y().child(e);
     match &s.op.input {
         Some(Input::Int { unit, .. }) => {
             let mut out = held(number(InputMode::Numeric));
             if unit != "count" {
-                let unit = if unit == "percent" { "%" } else { unit.as_str() };
-                out = out.child(text(unit).font(k.ty.ui).color(k.c.text_muted).key("setting-unit"));
+                let unit = if unit == "percent" {
+                    "%"
+                } else {
+                    unit.as_str()
+                };
+                out = out.child(
+                    text(unit)
+                        .font(k.ty.ui)
+                        .color(k.c.text_muted)
+                        .key(s.id("setting-unit")),
+                );
             }
             let stepper = |svg, name: &str, key: &str, by: i64| {
-                icons::glyph(svg, name)
+                let to = s.target();
+                let name = match s.row {
+                    true => format!("{name} of {}", s.op.key),
+                    false => name.to_owned(),
+                };
+                icons::glyph(svg, &name)
                     .disabled(s.busy)
-                    .on_press(move |st: &mut State| step(st, by))
+                    .on_press(move |st: &mut State| step(st, &to, by))
                     .build(k)
-                    .key(key)
+                    .key(s.id(key))
             };
-            out.child(stepper(&icons::MINUS, "Less", "setting-less", -1))
-                .child(stepper(&icons::PLUS, "More", "setting-more", 1))
+            let less = stepper(&icons::MINUS, "Less", "setting-less", -1);
+            let more = stepper(&icons::PLUS, "More", "setting-more", 1);
+            match s.row {
+                // On a row the two wrap together.
+                true => out.child(row().child(less).child(more)),
+                false => out.child(less).child(more),
+            }
         }
-        Some(Input::Bytes { .. }) => held(number(InputMode::Decimal))
-            .child(menu_trigger(UNITS[s.unit].0.to_owned(), "setting-unit", s.busy, k)),
+        Some(Input::Bytes { .. }) => held(number(InputMode::Decimal)).child(menu_trigger(
+            s,
+            UNITS[s.unit].0.to_owned(),
+            "setting-unit",
+            s.busy,
+            k,
+        )),
         Some(Input::Models { choices, .. }) => {
             let last = s.list.len() == 1;
             let items = s.list.iter().map(|name| {
                 let shown = display(choices, name).to_owned();
                 // A model whose removal would leave the family rule unmet stays.
-                let kept = s.list.iter().filter(|n| *n != name).cloned().collect::<Vec<_>>();
+                let kept = s
+                    .list
+                    .iter()
+                    .filter(|n| *n != name)
+                    .cloned()
+                    .collect::<Vec<_>>();
                 let remove = Button::new("Remove")
                     .variant(ButtonVariant::Ghost)
                     .disabled(s.busy || last || !s.family_holds(&kept))
@@ -379,8 +598,17 @@ fn control(s: &Setting, k: &Kit) -> El {
                     .min_w(icons::TARGET)
                     .min_h(icons::TARGET)
                     .center()
-                    .child(super::icons::mark(&super::icons::GRIP, k.ty.ui.size, k.c.text_muted));
-                let words = text(shown.clone()).font(k.ty.ui).color(k.c.text_base).fit(k).min_w(0.0).grow(1.0);
+                    .child(super::icons::mark(
+                        &super::icons::GRIP,
+                        k.ty.ui.size,
+                        k.c.text_muted,
+                    ));
+                let words = text(shown.clone())
+                    .font(k.ty.ui)
+                    .color(k.c.text_base)
+                    .fit(k)
+                    .min_w(0.0)
+                    .grow(1.0);
                 SortableItem::with_handle(name.clone(), shown.clone(), move |handle| {
                     row()
                         .w_full()
@@ -410,6 +638,7 @@ fn control(s: &Setting, k: &Kit) -> El {
                 .build(k);
             let left = choices.iter().any(|c| addable(s, &c.name));
             col().w_full().gap(8.0).child(list).child(menu_trigger(
+                s,
                 "Add a model".into(),
                 "setting-add",
                 s.busy || !left,
@@ -425,16 +654,25 @@ fn control(s: &Setting, k: &Kit) -> El {
                     .collect::<Vec<_>>()
                     .join(", "),
                 (Some(_), false) => "Tiered models".to_owned(),
-                _ => s.one.as_deref().map_or("None", |n| display(choices, n)).to_owned(),
+                _ => s
+                    .one
+                    .as_deref()
+                    .map_or("None", |n| display(choices, n))
+                    .to_owned(),
             };
-            held(menu_trigger(shown, "setting-choice", s.busy, k))
+            held(menu_trigger(s, shown, "setting-choice", s.busy, k))
         }
         Some(Input::Role { .. }) => {
             let shown = match s.list.is_empty() {
                 true => "Pick a role".to_owned(),
-                false => s.list.join(", "),
+                false => s
+                    .list
+                    .iter()
+                    .map(|r| names.get(r).unwrap_or(r).as_str())
+                    .collect::<Vec<_>>()
+                    .join(", "),
             };
-            held(menu_trigger(shown, "setting-choice", s.busy, k))
+            held(menu_trigger(s, shown, "setting-choice", s.busy, k))
         }
         Some(Input::Kinds { choices }) => {
             let mut out = col().w_full().gap(4.0);
@@ -452,21 +690,28 @@ fn control(s: &Setting, k: &Kit) -> El {
             out
         }
         None => col()
-                .w_full()
-                .gap(4.0)
-                .child(text(client::typed(&s.op.value)).font(k.ty.ui).color(k.c.text_base).wrap().key("setting-value"))
-                .child(
-                    text("This yardd gives no way to edit it here")
-                        .font(k.ty.small)
-                        .color(k.c.text_muted)
-                        .wrap(),
-                ),
+            .w_full()
+            .gap(4.0)
+            .child(
+                text(client::typed(&s.op.value))
+                    .font(k.ty.ui)
+                    .color(k.c.text_base)
+                    .wrap()
+                    .key("setting-value"),
+            )
+            .child(
+                text("This yardd gives no way to edit it here")
+                    .font(k.ty.small)
+                    .color(k.c.text_muted)
+                    .wrap(),
+            ),
     }
 }
 
 /// Whether the model `name` may be added to the list: not in it, and the family rule holds with it.
 fn addable(s: &Setting, name: &str) -> bool {
-    !s.list.iter().any(|n| n == name) && s.family_holds(&[s.list.clone(), vec![name.to_owned()]].concat())
+    !s.list.iter().any(|n| n == name)
+        && s.family_holds(&[s.list.clone(), vec![name.to_owned()]].concat())
 }
 
 /// Turns the role `role` on or off in the list of roles, in the order picked; the last one on
@@ -507,8 +752,8 @@ fn toggle(st: &mut State, kind: &str) {
 }
 
 /// Sets what the menu picked and closes it.
-fn pick(st: &mut State, f: impl FnOnce(&mut Setting)) {
-    if let Some(s) = find(st) {
+fn pick(st: &mut State, to: &Target, f: impl FnOnce(&mut Setting)) {
+    if let Some(s) = change(st, to) {
         f(s);
         s.menu = false;
     }
@@ -516,24 +761,35 @@ fn pick(st: &mut State, f: impl FnOnce(&mut Setting)) {
 
 /// The open menu over the setting: units, models to add, or the choices.
 pub(super) fn layer(st: &State, k: &Kit, layer: &mut Vec<El>) {
-    let Some(s) = st
+    let none = BTreeMap::new();
+    let Some((s, names)) = st
         .open()
         .filter_map(|s| match s {
-            Screen::Setting(s) => Some(s),
+            Screen::Setting(s) => Some(Some((s, &none))),
+            Screen::Section(s) => Some(s.menu()),
             _ => None,
         })
         .last()
-        .filter(|s| s.menu)
+        .flatten()
+        .filter(|(s, _)| s.menu)
     else {
         return;
     };
-    let mut menu = Menu::new("setting-menu").open(true).on_close(|st: &mut State| {
-        if let Some(s) = find(st) {
-            s.menu = false;
-        }
-    });
+    let to = s.target();
+    let close = to.clone();
+    let mut menu = Menu::new(s.id("setting-menu"))
+        .open(true)
+        .on_close(move |st: &mut State| {
+            if let Some(s) = held_by(st, &close) {
+                s.menu = false;
+            }
+        });
     let item = |label: &str, key: String, checked: bool, f: Box<dyn Fn(&mut Setting)>| {
-        MenuItem::new(label).key(key).checked(checked).on_select(move |st: &mut State| pick(st, &f))
+        let to = to.clone();
+        MenuItem::new(label)
+            .key(s.id(&key))
+            .checked(checked)
+            .on_select(move |st: &mut State| pick(st, &to, &f))
     };
     match &s.op.input {
         Some(Input::Bytes { max, .. }) => {
@@ -546,7 +802,12 @@ pub(super) fn layer(st: &State, k: &Kit, layer: &mut Vec<El>) {
             for c in choices.iter().filter(|c| addable(s, &c.name)) {
                 let name = c.name.clone();
                 let f = Box::new(move |s: &mut Setting| s.list.push(name.clone()));
-                menu = menu.item(item(&c.display, format!("setting-add-{}", c.name), false, f));
+                menu = menu.item(item(
+                    &c.display,
+                    format!("setting-add-{}", c.name),
+                    false,
+                    f,
+                ));
             }
         }
         Some(Input::Model { choices }) => {
@@ -556,7 +817,12 @@ pub(super) fn layer(st: &State, k: &Kit, layer: &mut Vec<El>) {
                 s.one = None;
                 s.picked = true;
             });
-            menu = menu.item(item("None", "setting-choice-none".into(), shown && s.one.is_none(), f));
+            menu = menu.item(item(
+                "None",
+                "setting-choice-none".into(),
+                shown && s.one.is_none(),
+                f,
+            ));
             for c in choices {
                 let name = c.name.clone();
                 let f = Box::new(move |s: &mut Setting| {
@@ -564,7 +830,12 @@ pub(super) fn layer(st: &State, k: &Kit, layer: &mut Vec<El>) {
                     s.picked = true;
                 });
                 let on = shown && s.one.as_ref() == Some(&c.name);
-                menu = menu.item(item(&c.display, format!("setting-choice-{}", c.name), on, f));
+                menu = menu.item(item(
+                    &c.display,
+                    format!("setting-choice-{}", c.name),
+                    on,
+                    f,
+                ));
             }
         }
         Some(Input::Role { choices, many }) => {
@@ -583,7 +854,8 @@ pub(super) fn layer(st: &State, k: &Kit, layer: &mut Vec<El>) {
                     false => {
                         let held = name.clone();
                         let f = Box::new(move |s: &mut Setting| s.list = vec![held.clone()]);
-                        menu.item(item(name, format!("setting-choice-{name}"), on, f))
+                        let shown = names.get(name).unwrap_or(name);
+                        menu.item(item(shown, format!("setting-choice-{name}"), on, f))
                     }
                 };
             }
@@ -593,63 +865,115 @@ pub(super) fn layer(st: &State, k: &Kit, layer: &mut Vec<El>) {
     menu.build_overlay(k, layer);
 }
 
-pub(crate) fn view(s: &Setting, k: &Kit, back: bool, device: &Device) -> El {
-    let mut body = col().w_full().px(16.0).pt(8.0).gap(8.0).child(control(s, k));
+/// The bound's words and the console's refusal, the "why", and the buttons under them.
+pub(super) fn draft(s: &Setting, k: &Kit) -> Vec<El> {
+    let mut out = Vec::new();
     if let Some(bound) = &s.op.bound {
-        body = body.child(text(bound.clone()).font(k.ty.small).color(k.c.text_muted).wrap().key("setting-bound"));
+        out.push(
+            text(bound.clone())
+                .font(k.ty.small)
+                .color(k.c.text_muted)
+                .wrap()
+                .key(s.id("setting-bound")),
+        );
     }
     if let Some(r) = &s.refused {
-        body = body.child(text(r.clone()).font(k.ty.ui).color(k.c.danger.fg).wrap().key("setting-refused"));
+        out.push(
+            text(r.clone())
+                .font(k.ty.ui)
+                .color(k.c.danger.fg)
+                .wrap()
+                .key(s.id("setting-refused")),
+        );
     }
-    let why = TextInput::new(&s.why).selection_color(crate::ui::theme::selection(k))
+    let to = s.target();
+    let mut why = TextInput::new(&s.why)
+        .selection_color(crate::ui::theme::selection(k))
         .label("Why")
         .placeholder("Why are you changing it?")
         .width(None)
         .read_only(s.busy)
-        .on_edit_opt(|st: &mut State| match st.top_mut() {
-            Screen::Setting(s) => Some(&mut s.why),
-            // Rune may ask after the screen has gone (t-1177): the event is dropped.
-            _ => None,
-        })
-        .build(k)
-        .key("setting-why");
+        // Rune may ask after the screen has gone (t-1177): the event is dropped.
+        .on_edit_opt(move |st: &mut State| held_by(st, &to).map(|s| &mut s.why));
+    if let Some(key) = s.target() {
+        why = why.on_change(move |st: &mut State, _| {
+            if let Screen::Section(s) = st.top_mut() {
+                s.typed(&key);
+            }
+        });
+    }
+    out.push(why.build(k).key(s.id("setting-why")));
+    let button = |words: &str, key: &str, clear: bool| {
+        let to = s.target();
+        let mut button = Button::new(words);
+        if key == "setting-set" {
+            button = button.variant(ButtonVariant::Contrast);
+        }
+        button
+            .disabled(s.busy)
+            .on_press(move |st: &mut State| write(st, &to, clear))
+            .build(k)
+            .key(s.id(key))
+    };
     let mut buttons = row().w_full().flex_wrap().gap(8.0);
     if s.op.input.is_some() {
+        buttons = buttons.child(button("Set", "setting-set", false));
+    }
+    if s.row {
         buttons = buttons.child(
-            Button::new("Set")
-                .variant(ButtonVariant::Contrast)
+            Button::new("Cancel")
                 .disabled(s.busy)
-                .on_press(|st: &mut State| write(st, false))
+                .on_press(|st: &mut State| {
+                    if let Screen::Section(s) = st.top_mut() {
+                        s.cancel();
+                    }
+                })
                 .build(k)
-                .key("setting-set"),
+                .key(s.id("setting-cancel")),
         );
     }
     if s.op.is_set() {
-        buttons = buttons.child(
-            Button::new("Use the default")
-                .disabled(s.busy)
-                .on_press(|st: &mut State| write(st, true))
-                .build(k)
-                .key("setting-clear"),
-        );
+        buttons = buttons.child(button("Use the default", "setting-clear", true));
     }
-    body = body
-        .child(why)
-        .child(buttons)
-        .child(
-            text(format!("Default {}", client::typed(&s.op.default)))
-                .font(k.ty.small)
-                .color(k.c.text_muted)
-                .wrap(),
-        );
+    out.push(buttons);
+    out
+}
+
+pub(crate) fn view(s: &Setting, k: &Kit, back: bool, device: &Device) -> El {
+    let mut body = col()
+        .w_full()
+        .px(16.0)
+        .pt(8.0)
+        .gap(8.0)
+        .child(control(s, &BTreeMap::new(), k));
+    for part in draft(s, k) {
+        body = body.child(part);
+    }
+    body = body.child(
+        text(format!("Default {}", client::typed(&s.op.default)))
+            .font(k.ty.small)
+            .color(k.c.text_muted)
+            .wrap(),
+    );
     let mut out = col()
         .key("setting")
         .w_full()
         .h_full()
         .child(settings::head(&s.op.key, back, k))
-        .child(col().w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).child(super::settings::column(body.pb(16.0), k, device)));
+        .child(
+            col()
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .scroll(ScrollSpec::default())
+                .child(super::settings::column(body.pb(16.0), k, device)),
+        );
     if let Some(l) = &s.line {
-        out = out.child(super::settings::column(note(l.clone(), k).w_full().key("setting-line"), k, device));
+        out = out.child(super::settings::column(
+            note(l.clone(), k).w_full().key("setting-line"),
+            k,
+            device,
+        ));
     }
     out
 }
@@ -676,6 +1000,38 @@ mod tests {
         rt
     }
 
+    /// Opens the section `row` of Settings and brings the row of `key` into view.
+    fn on_row(fake: &Arc<Fake>, row: &str, key: &str) -> rune::Runtime<State> {
+        let mut rt = settings(fake);
+        click(&mut rt, row);
+        reach(&mut rt, &format!("setting-{key}"));
+        rt
+    }
+
+    /// Sets what the row of `key` holds with a why, and gives the value sent.
+    fn set_row(rt: &mut rune::Runtime<State>, fake: &Fake, key: &str) -> serde_json::Value {
+        reach(rt, &format!("setting-why-{key}"));
+        fill(rt, &format!("setting-why-{key}"), "test");
+        reach(rt, &format!("setting-set-{key}"));
+        click(rt, &format!("setting-set-{key}"));
+        settled(rt);
+        let (url, body) = sent(fake).pop().expect("a write was sent");
+        assert_eq!(url, format!("{KEPT}/api/settings"));
+        assert_eq!((&body["key"], &body["why"]), (&json!(key), &json!("test")));
+        assert!(!has(rt, "setting"), "no screen opens");
+        body["value"].clone()
+    }
+
+    fn row_value(rt: &mut rune::Runtime<State>, key: &str) -> String {
+        read(rt, |st| match st.top() {
+            Screen::Section(s) => s
+                .held(key)
+                .map(|s| s.value.text.clone())
+                .unwrap_or_default(),
+            _ => String::new(),
+        })
+    }
+
     /// Sets what the control holds with a why, and gives the value sent.
     fn set(rt: &mut rune::Runtime<State>, fake: &Fake) -> serde_json::Value {
         fill(rt, "setting-why", "test");
@@ -686,18 +1042,21 @@ mod tests {
         body["value"].clone()
     }
 
-    fn held(rt: &mut rune::Runtime<State>) -> String {
-        read(rt, |st| match st.top() {
-            Screen::Setting(s) => s.value.text.clone(),
-            _ => String::new(),
-        })
-    }
-
     #[test]
     fn the_thread_menu_and_the_steppers_are_44_point_glyphs() {
-        let want = [("setting-less", "Less"), ("setting-more", "More"), ("thread-more", "Thread actions")];
+        let want = [
+            (
+                "setting-less-jobs.job_timeout_secs",
+                "Less of jobs.job_timeout_secs",
+            ),
+            (
+                "setting-more-jobs.job_timeout_secs",
+                "More of jobs.job_timeout_secs",
+            ),
+            ("thread-more", "Thread actions"),
+        ];
         let fake = Arc::new(Fake::console());
-        let setting = open(&fake, "settings-limits", "jobs.job_timeout_secs");
+        let setting = on_row(&fake, "settings-limits", "jobs.job_timeout_secs");
         let fake = Arc::new(Fake::console());
         let thread = crate::ui::thread::tests::opened(&fake, crate::ui_tests::PHONE, 10);
         let screens = [&setting, &setting, &thread];
@@ -712,42 +1071,178 @@ mod tests {
                 (*key, e.rect[2], e.rect[3])
             })
             .collect();
-        assert!(sizes.iter().all(|(_, w, h)| *w >= 44.0 && *h >= 44.0), "under 44: {sizes:?}");
+        assert!(
+            sizes.iter().all(|(_, w, h)| *w >= 44.0 && *h >= 44.0),
+            "under 44: {sizes:?}"
+        );
         for ((key, name), rt) in want.iter().zip(screens) {
             crate::ui::icons::assert_glyph(rt, key, name);
         }
     }
 
     #[test]
-    fn a_number_steps_and_is_held_within_its_bound() {
+    fn a_number_steps_on_its_row_and_is_sent_only_on_set() {
         let fake = Arc::new(Fake::console());
-        let mut rt = open(&fake, "settings-limits", "jobs.job_timeout_secs");
-        assert!(texts(&rt).contains(&"seconds".to_owned()), "the unit beside the number");
-        click(&mut rt, "setting-more");
-        assert_eq!(held(&mut rt), "7260", "a minute a step");
-        click(&mut rt, "setting-less");
-        click(&mut rt, "setting-less");
-        assert_eq!(held(&mut rt), "7140");
-        fill(&mut rt, "setting-value", "4");
-        assert_eq!(set(&mut rt, &fake), json!(60), "below the bound goes as the bound");
-        assert!(!has(&rt, "setting-refused"));
+        let mut rt = on_row(&fake, "settings-limits", "jobs.job_timeout_secs");
+        assert!(
+            texts(&rt).contains(&"seconds".to_owned()),
+            "the unit beside the number"
+        );
+        assert!(
+            !has(&rt, "setting-set-jobs.job_timeout_secs"),
+            "a row not changed is closed"
+        );
+        click(&mut rt, "setting-more-jobs.job_timeout_secs");
+        assert_eq!(
+            row_value(&mut rt, "jobs.job_timeout_secs"),
+            "7260",
+            "a minute a step"
+        );
+        assert!(
+            has(&rt, "setting-set-jobs.job_timeout_secs")
+                && has(&rt, "setting-cancel-jobs.job_timeout_secs")
+                && has(&rt, "setting-bound-jobs.job_timeout_secs")
+        );
+        click(&mut rt, "setting-less-jobs.job_timeout_secs");
+        click(&mut rt, "setting-less-jobs.job_timeout_secs");
+        assert_eq!(row_value(&mut rt, "jobs.job_timeout_secs"), "7140");
+        fill(&mut rt, "setting-value-jobs.job_timeout_secs", "4");
+        assert!(sent(&fake).is_empty(), "nothing before Set");
+        assert_eq!(
+            set_row(&mut rt, &fake, "jobs.job_timeout_secs"),
+            json!(60),
+            "below the bound goes as the bound"
+        );
+        assert!(
+            !has(&rt, "setting-set-jobs.job_timeout_secs"),
+            "the row closes once it is done"
+        );
+        assert!(has(&rt, "setting-line-jobs.job_timeout_secs"));
     }
 
     #[test]
-    fn bytes_take_their_unit_from_a_menu() {
+    fn bytes_take_their_unit_from_a_menu_on_the_row() {
         let fake = Arc::new(Fake::console());
-        let mut rt = open(&fake, "settings-limits", "console.file_max_bytes");
-        assert_eq!(held(&mut rt), "9.54");
-        assert!(texts(&rt).contains(&"MB".to_owned()));
-        compare(&mut rt, "setting-bytes-phone");
+        let mut rt = on_row(&fake, "settings-limits", "console.file_max_bytes");
+        assert_eq!(row_value(&mut rt, "console.file_max_bytes"), "9.54");
         // The value read, shown rounded, goes back as it was read.
-        assert_eq!(set(&mut rt, &fake), json!(10_000_000));
-        click(&mut rt, "setting-unit");
-        assert!(has(&rt, "setting-unit-KB") && has(&rt, "setting-unit-MB"));
-        assert!(!has(&rt, "setting-unit-GB"), "a unit past the bound is not offered");
-        click(&mut rt, "setting-unit-KB");
-        fill(&mut rt, "setting-value", "2");
-        assert_eq!(set(&mut rt, &fake), json!(2048));
+        click(&mut rt, "setting-console.file_max_bytes");
+        assert_eq!(
+            set_row(&mut rt, &fake, "console.file_max_bytes"),
+            json!(10_000_000)
+        );
+        click(&mut rt, "setting-unit-console.file_max_bytes");
+        assert!(
+            has(&rt, "setting-unit-KB-console.file_max_bytes")
+                && has(&rt, "setting-unit-MB-console.file_max_bytes")
+        );
+        assert!(
+            !has(&rt, "setting-unit-GB-console.file_max_bytes"),
+            "a unit past the bound is not offered"
+        );
+        click(&mut rt, "setting-unit-KB-console.file_max_bytes");
+        fill(&mut rt, "setting-value-console.file_max_bytes", "2");
+        reach(&mut rt, "setting-set-console.file_max_bytes");
+        compare(&mut rt, "setting-bytes-phone");
+        assert_eq!(sent(&fake).len(), 1, "nothing more before Set");
+        assert_eq!(
+            set_row(&mut rt, &fake, "console.file_max_bytes"),
+            json!(2048)
+        );
+    }
+
+    #[test]
+    fn cancel_puts_the_value_back_and_closes_the_row() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = on_row(&fake, "settings-limits", "jobs.job_timeout_secs");
+        click(&mut rt, "setting-more-jobs.job_timeout_secs");
+        reach(&mut rt, "setting-cancel-jobs.job_timeout_secs");
+        click(&mut rt, "setting-cancel-jobs.job_timeout_secs");
+        assert_eq!(row_value(&mut rt, "jobs.job_timeout_secs"), "7200");
+        assert!(!has(&rt, "setting-set-jobs.job_timeout_secs"));
+        assert!(sent(&fake).is_empty());
+    }
+
+    #[test]
+    fn a_second_row_is_left_as_it_is_while_one_is_unsent() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = on_row(&fake, "settings-limits", "jobs.job_timeout_secs");
+        // Pressing a name opens its row with no change, which holds nothing back.
+        click(&mut rt, "setting-jobs.job_timeout_secs");
+        assert!(has(&rt, "setting-set-jobs.job_timeout_secs"));
+        reach(&mut rt, "setting-limits.git_timeout_secs");
+        click(&mut rt, "setting-more-limits.git_timeout_secs");
+        assert!(
+            has(&rt, "setting-set-limits.git_timeout_secs")
+                && !has(&rt, "setting-set-jobs.job_timeout_secs")
+        );
+        let typed = row_value(&mut rt, "limits.git_timeout_secs");
+        for other in ["jobs.job_timeout_secs", "service.lane_wait_move_secs"] {
+            let before = row_value(&mut rt, other);
+            reach(&mut rt, &format!("setting-{other}"));
+            click(&mut rt, &format!("setting-more-{other}"));
+            assert_eq!(row_value(&mut rt, other), before);
+            fill(&mut rt, &format!("setting-value-{other}"), "5");
+            assert_eq!(row_value(&mut rt, other), before, "typing is put back");
+            let words = texts(&rt);
+            let above = words.contains(&"Set or cancel the change above first".to_owned());
+            let below = words.contains(&"Set or cancel the change below first".to_owned());
+            assert!(above != below, "{other}: {words:?}");
+            assert!(has(&rt, &format!("setting-blocked-{other}")));
+        }
+        assert_eq!(row_value(&mut rt, "limits.git_timeout_secs"), typed);
+        // Nor does a row with a menu open it.
+        reach(&mut rt, "setting-choice-console.yardd_replies_to");
+        click(&mut rt, "setting-choice-console.yardd_replies_to");
+        assert!(!has(
+            &rt,
+            "setting-choice-flywheel-console.yardd_replies_to"
+        ));
+        assert!(has(&rt, "setting-blocked-console.yardd_replies_to"));
+        assert!(sent(&fake).is_empty());
+    }
+
+    #[test]
+    fn a_refusal_shows_on_the_row_and_keeps_what_was_typed() {
+        let fake = Arc::new(Fake::console());
+        fake.answer_writes(
+            400,
+            r#"{"ok":false,"error":"refused","detail":"jobs.job_timeout_secs must be 60 to 86400"}"#,
+        );
+        let mut rt = on_row(&fake, "settings-limits", "jobs.job_timeout_secs");
+        fill(&mut rt, "setting-value-jobs.job_timeout_secs", "99");
+        reach(&mut rt, "setting-set-jobs.job_timeout_secs");
+        click(&mut rt, "setting-set-jobs.job_timeout_secs");
+        assert!(texts(&rt).contains(&"Say why you are changing it".to_owned()));
+        assert!(sent(&fake).is_empty(), "nothing is sent without a why");
+        fill(&mut rt, "setting-why-jobs.job_timeout_secs", "test");
+        reach(&mut rt, "setting-set-jobs.job_timeout_secs");
+        click(&mut rt, "setting-set-jobs.job_timeout_secs");
+        settled(&mut rt);
+        assert!(texts(&rt).contains(&"jobs.job_timeout_secs must be 60 to 86400".to_owned()));
+        assert_eq!(row_value(&mut rt, "jobs.job_timeout_secs"), "99");
+        compare(&mut rt, "setting-refused-phone");
+    }
+
+    #[test]
+    fn a_roles_model_of_none_sends_an_empty_list() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = on_row(&fake, "settings-models", "roles.surveyor.model");
+        assert!(texts(&rt).contains(&"Claude Opus 5.5".to_owned()));
+        click(&mut rt, "setting-choice-roles.surveyor.model");
+        click(&mut rt, "setting-choice-none-roles.surveyor.model");
+        assert!(
+            !has(&rt, "setting-choice-none-roles.surveyor.model"),
+            "the menu closes on a pick"
+        );
+        assert!(sent(&fake).is_empty(), "nothing before Set");
+        assert_eq!(set_row(&mut rt, &fake, "roles.surveyor.model"), json!([]));
+        click(&mut rt, "setting-choice-roles.surveyor.model");
+        click(&mut rt, "setting-choice-gemini-4-pro-roles.surveyor.model");
+        assert_eq!(
+            set_row(&mut rt, &fake, "roles.surveyor.model"),
+            json!(["gemini-4-pro"])
+        );
     }
 
     #[test]
@@ -755,14 +1250,26 @@ mod tests {
         let fake = Arc::new(Fake::console());
         let mut rt = open(&fake, "settings-models", "models.fix");
         let shown = texts(&rt);
-        assert!(shown.contains(&"GPT-6.1 Terra".to_owned()) && shown.contains(&"Claude Sonnet 5.5".to_owned()));
-        assert!(has(&rt, "setting-bound"), "the bound's words stay under the list");
+        assert!(
+            shown.contains(&"GPT-6.1 Terra".to_owned())
+                && shown.contains(&"Claude Sonnet 5.5".to_owned())
+        );
+        assert!(
+            has(&rt, "setting-bound"),
+            "the bound's words stay under the list"
+        );
         compare(&mut rt, "setting-models-phone");
         click(&mut rt, "setting-remove-fiber/codex/gpt-6.1-terra");
         click(&mut rt, "setting-add");
-        assert!(!has(&rt, "setting-add-claude-sonnet-5-5"), "a model already listed is not offered");
+        assert!(
+            !has(&rt, "setting-add-claude-sonnet-5-5"),
+            "a model already listed is not offered"
+        );
         click(&mut rt, "setting-add-claude-opus-5-5");
-        assert_eq!(set(&mut rt, &fake), json!(["claude-sonnet-5-5", "claude-opus-5-5"]));
+        assert_eq!(
+            set(&mut rt, &fake),
+            json!(["claude-sonnet-5-5", "claude-opus-5-5"])
+        );
     }
 
     #[test]
@@ -773,7 +1280,11 @@ mod tests {
             .into_iter()
             .find(|e| e.key.as_deref() == Some("setting-models-handle-fiber/codex/gpt-6.1-terra"))
             .expect("model handle");
-        assert!(e.rect[2] >= 44.0 && e.rect[3] >= 44.0, "handle rect: {:?}", e.rect);
+        assert!(
+            e.rect[2] >= 44.0 && e.rect[3] >= 44.0,
+            "handle rect: {:?}",
+            e.rect
+        );
     }
 
     #[test]
@@ -784,12 +1295,21 @@ mod tests {
             rt.update(|st, _| super::super::home::refresh(st));
             crate::ui_tests::until(&mut rt, crate::ui_tests::home_settled);
             rt.update(|st, _| super::super::settings::open(st));
-            crate::ui_tests::until(&mut rt, |st| matches!(st.top(), Screen::Settings(s) if s.read.is_some()));
+            crate::ui_tests::until(
+                &mut rt,
+                |st| matches!(st.top(), Screen::Settings(s) if s.read.is_some()),
+            );
             click(&mut rt, "settings-models");
             reach(&mut rt, "setting-models.fix");
             click(&mut rt, "setting-models.fix");
-            let e = crate::ui_tests::element(&rt, "setting-models-handle-fiber/codex/gpt-6.1-terra").expect("model handle");
-            assert!(e.rect[2] >= 44.0 && e.rect[3] >= 44.0, "{size:?}: {:?}", e.rect);
+            let e =
+                crate::ui_tests::element(&rt, "setting-models-handle-fiber/codex/gpt-6.1-terra")
+                    .expect("model handle");
+            assert!(
+                e.rect[2] >= 44.0 && e.rect[3] >= 44.0,
+                "{size:?}: {:?}",
+                e.rect
+            );
         }
     }
 
@@ -798,19 +1318,43 @@ mod tests {
         let fake = Arc::new(Fake::console());
         let rt = open(&fake, "settings-models", "models.fix");
         let all = crate::ui_tests::on_screen(&rt);
-        let handle = all.iter().find(|e| e.key.as_deref() == Some("setting-models-handle-fiber/codex/gpt-6.1-terra")).unwrap();
-        let remove = all.iter().find(|e| e.key.as_deref() == Some("setting-remove-fiber/codex/gpt-6.1-terra")).unwrap();
-        let words = all.iter().find(|e| e.text.as_deref() == Some("GPT-6.1 Terra")).unwrap();
-        assert!(handle.rect[0] + handle.rect[2] <= words.rect[0], "handle {:?}, words {:?}", handle.rect, words.rect);
-        assert!(handle.rect[0] + handle.rect[2] <= remove.rect[0], "handle {:?}, remove {:?}", handle.rect, remove.rect);
+        let handle = all
+            .iter()
+            .find(|e| e.key.as_deref() == Some("setting-models-handle-fiber/codex/gpt-6.1-terra"))
+            .unwrap();
+        let remove = all
+            .iter()
+            .find(|e| e.key.as_deref() == Some("setting-remove-fiber/codex/gpt-6.1-terra"))
+            .unwrap();
+        let words = all
+            .iter()
+            .find(|e| e.text.as_deref() == Some("GPT-6.1 Terra"))
+            .unwrap();
+        assert!(
+            handle.rect[0] + handle.rect[2] <= words.rect[0],
+            "handle {:?}, words {:?}",
+            handle.rect,
+            words.rect
+        );
+        assert!(
+            handle.rect[0] + handle.rect[2] <= remove.rect[0],
+            "handle {:?}, remove {:?}",
+            handle.rect,
+            remove.rect
+        );
     }
 
     #[test]
     fn dragging_the_handle_reorders_the_list() {
         let fake = Arc::new(Fake::console());
         let mut rt = open(&fake, "settings-models", "models.fix");
-        let first = crate::ui_tests::element(&rt, "setting-models-handle-fiber/codex/gpt-6.1-terra").unwrap().rect;
-        let second = crate::ui_tests::element(&rt, "setting-models-handle-claude-sonnet-5-5").unwrap().rect;
+        let first =
+            crate::ui_tests::element(&rt, "setting-models-handle-fiber/codex/gpt-6.1-terra")
+                .unwrap()
+                .rect;
+        let second = crate::ui_tests::element(&rt, "setting-models-handle-claude-sonnet-5-5")
+            .unwrap()
+            .rect;
         let x = first[0] + first[2] / 2.0;
         let y = first[1] + first[3] / 2.0;
         let end = second[1] + second[3] / 2.0;
@@ -822,7 +1366,10 @@ mod tests {
         }
         rt.pointer_up(x, end);
         rt.frame(1.0 / 60.0);
-        assert_eq!(set(&mut rt, &fake), json!(["claude-sonnet-5-5", "fiber/codex/gpt-6.1-terra"]));
+        assert_eq!(
+            set(&mut rt, &fake),
+            json!(["claude-sonnet-5-5", "fiber/codex/gpt-6.1-terra"])
+        );
     }
 
     #[test]
@@ -830,9 +1377,18 @@ mod tests {
         let fake = Arc::new(Fake::console());
         let mut rt = open(&fake, "settings-models", "models.fix");
         click(&mut rt, "setting-models-handle-fiber/codex/gpt-6.1-terra");
-        rt.key(KeyEvent { key: Key::Down, mods: Mods { alt: true, ..Mods::default() } });
+        rt.key(KeyEvent {
+            key: Key::Down,
+            mods: Mods {
+                alt: true,
+                ..Mods::default()
+            },
+        });
         rt.frame(1.0 / 60.0);
-        assert_eq!(set(&mut rt, &fake), json!(["claude-sonnet-5-5", "fiber/codex/gpt-6.1-terra"]));
+        assert_eq!(
+            set(&mut rt, &fake),
+            json!(["claude-sonnet-5-5", "fiber/codex/gpt-6.1-terra"])
+        );
     }
 
     #[test]
@@ -845,30 +1401,22 @@ mod tests {
     }
 
     #[test]
-    fn a_roles_model_of_none_sends_an_empty_list() {
-        let fake = Arc::new(Fake::console());
-        let mut rt = open(&fake, "settings-models", "roles.surveyor.model");
-        assert!(texts(&rt).contains(&"Claude Opus 5.5".to_owned()));
-        click(&mut rt, "setting-choice");
-        click(&mut rt, "setting-choice-none");
-        assert!(!has(&rt, "setting-choice-none"), "the menu closes on a pick");
-        assert_eq!(set(&mut rt, &fake), json!([]));
-        click(&mut rt, "setting-choice");
-        click(&mut rt, "setting-choice-gemini-4-pro");
-        assert_eq!(set(&mut rt, &fake), json!(["gemini-4-pro"]));
-    }
-
-    #[test]
     fn a_role_is_picked_from_the_configured_roles() {
         let fake = Arc::new(Fake::console());
         let mut rt = open(&fake, "settings-limits", "alerts.host");
         click(&mut rt, "setting-choice");
         for role in ["surveyor", "flywheel", "switchyard", "design"] {
-            assert!(has(&rt, &format!("setting-choice-{role}")), "{role} offered");
+            assert!(
+                has(&rt, &format!("setting-choice-{role}")),
+                "{role} offered"
+            );
         }
         // The setting holds "switchyard": a pick adds a copy, in the order picked.
         click(&mut rt, "setting-choice-flywheel");
-        assert!(has(&rt, "setting-choice-design"), "the menu stays open for the next pick");
+        assert!(
+            has(&rt, "setting-choice-design"),
+            "the menu stays open for the next pick"
+        );
         press(&mut rt, Key::Escape);
         assert_eq!(set(&mut rt, &fake), json!(["switchyard", "flywheel"]));
         // Taking the first one off leaves the second, which goes as its name.
@@ -877,28 +1425,44 @@ mod tests {
         click(&mut rt, "setting-choice-flywheel");
         click(&mut rt, "setting-choice-switchyard");
         press(&mut rt, Key::Escape);
-        assert_eq!(set(&mut rt, &fake), json!("flywheel"), "one role goes as its name");
+        assert_eq!(
+            set(&mut rt, &fake),
+            json!("flywheel"),
+            "one role goes as its name"
+        );
         // The last one cannot be taken off.
         let mut rt = open(&fake, "settings-limits", "alerts.host");
         click(&mut rt, "setting-choice");
         click(&mut rt, "setting-choice-switchyard");
         press(&mut rt, Key::Escape);
-        assert_eq!(set(&mut rt, &fake), json!("switchyard"), "the last one stays on");
+        assert_eq!(
+            set(&mut rt, &fake),
+            json!("switchyard"),
+            "the last one stays on"
+        );
     }
 
     #[test]
     fn one_role_replaces_the_one_held() {
         let fake = Arc::new(Fake::console());
-        let mut rt = open(&fake, "settings-limits", "console.yardd_replies_to");
-        click(&mut rt, "setting-choice");
-        click(&mut rt, "setting-choice-flywheel");
-        assert!(!has(&rt, "setting-choice-design"), "the menu closes on a pick");
-        assert_eq!(set(&mut rt, &fake), json!("flywheel"));
+        let mut rt = on_row(&fake, "settings-limits", "console.yardd_replies_to");
+        click(&mut rt, "setting-choice-console.yardd_replies_to");
+        click(&mut rt, "setting-choice-flywheel-console.yardd_replies_to");
+        assert!(
+            !has(&rt, "setting-choice-design-console.yardd_replies_to"),
+            "the menu closes on a pick"
+        );
+        assert!(sent(&fake).is_empty(), "nothing before Set");
+        assert_eq!(
+            set_row(&mut rt, &fake, "console.yardd_replies_to"),
+            json!("flywheel")
+        );
     }
 
     /// A setting as the console reads it, with `value` and `input`.
     fn made(value: serde_json::Value, bound: &str, input: serde_json::Value) -> Setting {
-        let op = json!({"key": "k", "value": value, "default": value, "bound": bound, "input": input});
+        let op =
+            json!({"key": "k", "value": value, "default": value, "bound": bound, "input": input});
         Setting::new(&serde_json::from_value(op).expect("a setting"))
     }
 
@@ -931,24 +1495,19 @@ mod tests {
         // Tiers are a string in the read, and have no value to send back.
         let tiers = r#"small = ["a"], normal = ["b"], deep = ["c"]"#;
         let mut s = made(json!(tiers), "models", input.clone());
-        assert!(s.held().is_err(), "nothing is sent for the tiers unless the owner replaces them");
+        assert!(
+            s.held().is_err(),
+            "nothing is sent for the tiers unless the owner replaces them"
+        );
         s.picked = true;
         s.one = None;
         assert_eq!(s.held(), Ok(json!([])), "None replaces them");
         // One model, and none, are what the menu shows.
-        assert_eq!(made(json!(["b"]), "models", input.clone()).held(), Ok(json!(["b"])));
+        assert_eq!(
+            made(json!(["b"]), "models", input.clone()).held(),
+            Ok(json!(["b"]))
+        );
         assert_eq!(made(json!([]), "models", input).held(), Ok(json!([])));
-    }
-
-    #[test]
-    fn the_menu_of_models_never_offers_what_a_role_s_value_would_lose() {
-        let fake = Arc::new(Fake::console());
-        let mut rt = open(&fake, "settings-models", "roles.surveyor.model");
-        click(&mut rt, "setting-choice");
-        assert!(has(&rt, "setting-choice-none"));
-        // One model is shown checked and replaced by a pick.
-        click(&mut rt, "setting-choice-gemini-4-pro");
-        assert_eq!(set(&mut rt, &fake), json!(["gemini-4-pro"]));
     }
 
     #[test]
@@ -959,26 +1518,48 @@ mod tests {
         assert_eq!(s.held(), Ok(json!(1024)));
         let s = made(json!(2_000_000), "1024 to 1048576", input.clone());
         assert_eq!(s.held(), Ok(json!(1_048_576)));
-        assert_eq!(made(json!(4096), "1024 to 1048576", input).held(), Ok(json!(4096)));
+        assert_eq!(
+            made(json!(4096), "1024 to 1048576", input).held(),
+            Ok(json!(4096))
+        );
     }
 
     #[test]
     fn off_is_held_and_stepped_to() {
         let fake = Arc::new(Fake::console());
-        let mut rt = open(&fake, "settings-limits", "service.lane_wait_move_secs");
-        fill(&mut rt, "setting-value", "300");
-        click(&mut rt, "setting-less");
-        assert_eq!(held(&mut rt), "0", "down from the least is off");
-        click(&mut rt, "setting-more");
-        assert_eq!(held(&mut rt), "300", "up from off is the least");
-        fill(&mut rt, "setting-value", "100");
-        assert_eq!(set(&mut rt, &fake), json!(300), "between off and the least goes as the least");
-        fill(&mut rt, "setting-value", "0");
-        assert_eq!(set(&mut rt, &fake), json!(0));
+        let mut rt = on_row(&fake, "settings-limits", "service.lane_wait_move_secs");
+        fill(&mut rt, "setting-value-service.lane_wait_move_secs", "300");
+        click(&mut rt, "setting-less-service.lane_wait_move_secs");
+        assert_eq!(
+            row_value(&mut rt, "service.lane_wait_move_secs"),
+            "0",
+            "down from the least is off"
+        );
+        click(&mut rt, "setting-more-service.lane_wait_move_secs");
+        assert_eq!(
+            row_value(&mut rt, "service.lane_wait_move_secs"),
+            "300",
+            "up from off is the least"
+        );
+        fill(&mut rt, "setting-value-service.lane_wait_move_secs", "100");
+        assert_eq!(
+            set_row(&mut rt, &fake, "service.lane_wait_move_secs"),
+            json!(300),
+            "between off and the least goes as the least"
+        );
+        click(&mut rt, "setting-service.lane_wait_move_secs");
+        fill(&mut rt, "setting-value-service.lane_wait_move_secs", "0");
+        assert_eq!(
+            set_row(&mut rt, &fake, "service.lane_wait_move_secs"),
+            json!(0)
+        );
         // A setting with no off stays at its least.
-        let mut rt = open(&fake, "settings-limits", "limits.git_timeout_secs");
-        fill(&mut rt, "setting-value", "0");
-        assert_eq!(set(&mut rt, &fake), json!(30));
+        let mut rt = on_row(&fake, "settings-limits", "limits.git_timeout_secs");
+        fill(&mut rt, "setting-value-limits.git_timeout_secs", "0");
+        assert_eq!(
+            set_row(&mut rt, &fake, "limits.git_timeout_secs"),
+            json!(30)
+        );
     }
 
     /// Reads the list of models back from the control.
@@ -990,12 +1571,38 @@ mod tests {
     }
 
     #[test]
+    fn a_list_editor_shows_the_value_read_after_use_the_default() {
+        use super::super::settings::tests::with;
+        let fake = Arc::new(Fake::console());
+        fake.serve(
+            "/api/settings",
+            with("models.fix", json!(["claude-sonnet-5-5"]), json!("owner")),
+        );
+        let mut rt = open(&fake, "settings-models", "models.fix");
+        assert_eq!(listed(&mut rt), ["claude-sonnet-5-5"]);
+        let default = with(
+            "models.fix",
+            json!(["fiber/codex/gpt-6.1-terra"]),
+            json!(null),
+        );
+        fake.after_write("POST /api/settings", "/api/settings", default);
+        fill(&mut rt, "setting-why", "back to normal");
+        reach(&mut rt, "setting-clear");
+        click(&mut rt, "setting-clear");
+        settled(&mut rt);
+        assert_eq!(listed(&mut rt), ["fiber/codex/gpt-6.1-terra"]);
+    }
+
+    #[test]
     fn an_author_list_keeps_a_family_each_review_list_lacks() {
         let fake = Arc::new(Fake::console());
         let mut rt = open(&fake, "settings-models", "models.fix");
         click(&mut rt, "setting-add");
         // The reviews' google models are the ones that must stay outside the authors.
-        assert!(!has(&rt, "setting-add-gemini-4-pro"), "it would leave the small review no family outside");
+        assert!(
+            !has(&rt, "setting-add-gemini-4-pro"),
+            "it would leave the small review no family outside"
+        );
         assert!(has(&rt, "setting-add-claude-opus-5-5"));
         click(&mut rt, "setting-add-claude-opus-5-5");
         click(&mut rt, "setting-remove-fiber/codex/gpt-6.1-terra");
@@ -1022,7 +1629,11 @@ mod tests {
         click(&mut rt, "setting-add");
         click(&mut rt, "setting-add-claude-opus-5-5");
         click(&mut rt, "setting-remove-gemini-4-pro");
-        assert_eq!(listed(&mut rt), ["gemini-4-pro", "claude-opus-5-5"], "its removal is not offered");
+        assert_eq!(
+            listed(&mut rt),
+            ["gemini-4-pro", "claude-opus-5-5"],
+            "its removal is not offered"
+        );
         click(&mut rt, "setting-remove-claude-opus-5-5");
         assert_eq!(set(&mut rt, &fake), json!(["gemini-4-pro"]));
     }
@@ -1044,13 +1655,22 @@ mod tests {
         let fake = Arc::new(Fake::console());
         let mut rt = open(&fake, "settings-limits", "console.file_kinds");
         compare(&mut rt, "setting-kinds-phone");
-        let kinds = ["png", "jpeg", "webp", "gif", "pdf", "html", "svg", "markdown", "csv", "json", "text"];
+        let kinds = [
+            "png", "jpeg", "webp", "gif", "pdf", "html", "svg", "markdown", "csv", "json", "text",
+        ];
         for kind in kinds {
             click(&mut rt, &format!("setting-kind-{kind}"));
         }
-        assert!(read(&mut rt, |st| matches!(st.top(), Screen::Setting(s) if s.list == ["text"])));
+        assert!(read(
+            &mut rt,
+            |st| matches!(st.top(), Screen::Setting(s) if s.list == ["text"])
+        ));
         click(&mut rt, "setting-kind-pdf");
-        assert_eq!(set(&mut rt, &fake), json!(["pdf", "text"]), "in the order of the choices");
+        assert_eq!(
+            set(&mut rt, &fake),
+            json!(["pdf", "text"]),
+            "in the order of the choices"
+        );
     }
 
     #[test]
@@ -1058,11 +1678,17 @@ mod tests {
         let fake = Arc::new(Fake::console());
         let mut rt = settings(&fake);
         click(&mut rt, "settings-models");
-        assert!(has(&rt, "setting-group-models.review"));
-        assert!(!has(&rt, "setting-models.review"), "the step has no row of its own");
+        assert!(has(&rt, "Review"));
+        assert!(
+            !has(&rt, "setting-models.review"),
+            "the step has no row of its own"
+        );
         for tier in ["small", "normal", "deep"] {
             assert!(has(&rt, &format!("setting-models.review.{tier}")));
         }
-        assert!(!has(&rt, "setting-group-models.fix"), "an untiered step is one row");
+        assert!(
+            has(&rt, "setting-models.fix"),
+            "an untiered step is one row"
+        );
     }
 }

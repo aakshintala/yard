@@ -216,7 +216,7 @@ fn line(
 /// with the worker's row under it when that has something to say.
 fn block(h: &Host, yard: Option<&str>, width: f32, k: &Kit) -> El {
     let key = format!("machine-{}", h.name);
-    let name = text(h.name.clone())
+    let name = text(h.shown().to_owned())
         .font(k.ty.ui_medium)
         .color(k.c.text_base)
         .wrap();
@@ -255,12 +255,17 @@ fn block(h: &Host, yard: Option<&str>, width: f32, k: &Kit) -> El {
             .color(k.c.text_muted)
             .wrap(),
     };
+    let mut lanes = dot("lanes", h.lanes_busy, h.lanes, h.waiting.lanes, "lane");
+    if h.lanes_at_merge > 0 {
+        lanes = col().w_full().gap(2.0).child(lanes).child(
+            text(format!("{} waiting to merge", h.lanes_at_merge))
+                .font(k.ty.small)
+                .color(k.c.text_muted)
+                .wrap(),
+        );
+    }
     let rows = [
-        (
-            "Lanes",
-            dot("lanes", h.lanes_busy, h.lanes, h.waiting.lanes, "lane"),
-            h.waiting.lanes,
-        ),
+        ("Lanes", lanes, h.waiting.lanes),
         (
             "Builds",
             dot("builds", h.builds_busy, h.builds, h.waiting.builds, "build"),

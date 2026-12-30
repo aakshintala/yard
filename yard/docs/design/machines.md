@@ -1,6 +1,6 @@
 # Design: how yard uses a rented machine
 
-Status: design. Nothing here is built. Written against `cae4c95de964`. The services were checked against their public documentation on 2026-12-24. A boat.dev trial ran on 2026-12-24 and ended early on 2026-12-25, when rented machines were dropped.
+Status: design. The isolated check-machine rental port, fake and boat.dev adapter are built; rented lane hosts and their orchestration are not. Written against `cae4c95de964`. The services were checked against their public documentation on 2026-12-24. A boat.dev trial ran on 2026-12-24 and ended early on 2026-12-25, when rented machines were dropped.
 
 Not planned since 2026-12-25: yard is built only for its owner. What is not built here is kept for reference; what is built stays true. The rented machines design is not planned.
 
@@ -29,6 +29,52 @@ Words used here:
 | Adapter | The code that implements the operations for one service |
 
 One rule decides most of what follows, as in code-hosts.md: **the service reports facts, and yard judges them.** Whether a machine is idle, dead, over its limit or worth waking are yard's rules, written once. No adapter answers any of them.
+
+## Check machines
+
+A check machine is a smaller rental: it has no yard worker, private network, Yard, GitHub or AI key. Its isolated `Rental` port and boat.dev adapter do not send checks or contact the service on their own. Settings are built; a check scheduler is separate work. Create uses a unique label, reads every page before sending, adopts the one match and refuses multiple matches. The caller serializes creates for a label. It sends an idempotency key and requires disk retention, no account environment and no monitoring. There is no `machine_ops` table for check machines.
+
+The port reads machine state and costs, starts, stops and sets an absolute deadline, runs commands synchronously or detached, polls and stops detached commands and reads files. A missing answer to a command start does not mean the command failed to start. Unknown service states stay unknown. Deadlines are converted to the service's remaining seconds at the call; a repeated absolute deadline must not extend the machine's life. The key is read from its file for each request and is not logged or returned in an error. Check-machine pricing uses the service's current default rate and size multipliers; a missing rate stays missing. Real-service behaviour and the trial's timings remain unverified by these local-server tests.
+
+### Check-machine settings
+
+```toml
+[rentals.boat]
+kind = "boat"
+key_credential = "boat-key" # or key_path, relative to yard.toml
+
+[check_machines]
+enabled = false # dispatch remains unbuilt; do not turn on
+rental = "boat"
+repos = ["example/widgets"]
+machines = 1
+size = "default"
+monthly_limit_usd = 40.0
+timeout_mins = 40
+setup_script = "setup-check-machine.sh"
+env = ["FIBER_CHECK_DISK_FLOORS=ci"]
+need_free_gb = 32
+```
+
+Both tables are optional. With no settings, checks stay local. `enabled` defaults to false, `machines` to 1, `size` to `default`, and `timeout_mins` to 40. `env` defaults to an empty list of `NAME=value` entries; it is added to the repo's `check_env` only on a check machine, never to a local check. Names must be shell environment identifiers. `need_free_gb` defaults to 32 decimal GB and must be nonzero; it is the prepare script's free-space argument. For Fiber the intended machine-only value is `FIBER_CHECK_DISK_FLOORS=ci`; Fiber refuses other values with exit 2. The script is optional and names a file beside `yard.toml`, not `prepare-check.sh`. A rental uses exactly one nonempty `key_path` or file-name `key_credential`, and the key is not read at load. Load refuses unknown keys or rental kinds, an unknown rental, an unlisted repo, a nonpositive or nonfinite limit, zero machines or timeout, an empty size, and an enabled configuration without a rental or limit. These settings alone never start a machine or send a check.
+
+### Check-machine spending (built, dispatch off)
+
+`Store::reserve_check_machine` and `settle_check_machine` keep accounting in ticket events, with no new table. A reservation is an immediate transaction: it checks a fresh rental limits result, the job key, the machine and the total before appending `check_machine.reserved`. The payload is `{key, machine, max_seconds, hourly_dollars, dollars}`. The key is globally unique, normally the job key. Repeating it never authorizes another command, including after settlement. An unsettled machine cannot be reserved twice. Missing, unreadable, nonfinite or fewer than two `vmHoursRemaining` refuses a reservation without writing one.
+
+The caller supplies a bounded total lifetime and a known positive hourly price. Their product reserves the most the run could cost, including setup, check, idle time and the last machine deadline after a service crash. A scheduler must bound these phases before reserving; a check timeout alone is not that lifetime. The budget counts all usage recorded this UTC calendar month and every unsettled reservation, including those from earlier months and other tickets. Charges round up and the limit down to millionths of a dollar. Invalid prices or amounts refuse rather than become zero. Reservations do not expire on restart or at a month boundary.
+
+Settlement appends `check_machine.usage` on the reservation's ticket: `{key, machine, seconds, dollars, result}`, with result `pass`, `failed`, `no_result` or `stopped`. Setup and idle time count to the run that caused them. Only a known final bill releases a reservation; an unreadable bill leaves it held. Repeating the identical settlement is harmless; another ticket, machine or changed bill is refused. An actual overrun is recorded truthfully, not capped at the reservation. Late bills count in the month recorded. These events are accounting only, never merge receipts. The existing ticket event history exposes them; a dedicated check-location display belongs with dispatch.
+
+### Dispatch rules (not built in this slice)
+
+Only a listed repo's main Fiber check (`JobKind::Check`, no `spec.command`) may go when local launch returns `HeldBack::Full`. A free local slot, another repo, a merge-step check, a dirty worktree or an unsaved head stays local. `git ls-remote` must show that exact head at `refs/yard/wip/<branch>`; workflow edits that cannot be saved stay local. A reservation and a free machine are both required. Each machine runs one check; `machines` may be two or three, and all runs share the budget. No dispatch is wired yet, even with `enabled = true`.
+
+The detached command runs as `lane`, keyed by the job key, with the repo's check and `check_env` plus machine-only `env`, a machine-local `{slot_dir}`, the lane's base as `origin/main`, and `PATH="$HOME/.cargo/bin:$PATH"`. No lane token or key is sent in the command, environment or input. Preparation runs from outside lane's home. A remote pass will make a receipt accepted only for that head, naming the machine; ticket show will show place and cost.
+
+A failed check is queued locally with its original wait start. Named failed tests enter the existing rerun, base comparison and repair path, with both logs; without named tests the whole check runs here. A refusal, no hours, failed setup, disk shortage, timeout, missing machine, exit 75 or unreadable result also queues locally, never fails the ticket, and that head is not sent again. Three consecutive no-results stop new dispatch for an hour and notify the role once. No host mark is made. While remote execution runs the lane is running, not waiting; queue position and the app's waiting line must follow that state.
+
+Machines are created on first use and set up by script. A missing machine is recreated. After a check a machine takes another waiting check or stops after five idle minutes. Its deadline stays at most fifteen minutes ahead, refreshed during a run, so a dead service costs at most that tail. On restart the scheduler finds label and job key and polls, never starts a second command blindly. A stopped ticket or new head stops the command. Disabling sends nothing new but lets in-flight work finish. Yard's own checks, builds and model jobs are excluded; turning this on is outside this slice.
 
 ## Weak points
 
@@ -321,7 +367,7 @@ Setup, run once as root with the repo's public address and the commit of the old
 - All of the repo's code runs as `lane`, a user with no admin rights. The older Fiber binary is built as `lane` in a temporary worktree of its commit, with its own target directory, then copied to `/opt/yard-check/fiber`, owned by root. The worktree and that target directory are removed, and the commit is written beside the binary last, so a run whose removal fails builds again.
 - The last line of a successful run is a version marker, so yard can tell a machine set up by an older script. A failed run prints none.
 
-Preparing one check, run as `lane` before each check:
+Preparing one check, run as `lane` before each check, from a script kept outside lane's home (for example `/opt/yard-check/prepare-check.sh`). The script exports `$HOME/.cargo/bin` at the front of PATH itself; the check's separate command must do the same, since a child's export cannot change its caller:
 
 - It checks the saved commit against the sha asked for, from the `refs/yard/wip/` ref on origin, before it deletes anything.
 - It ends every `lane` process, makes the checkout afresh, and empties `lane`'s temp directory and the rest of its home. It keeps only the build directory, cargo's and rustup's downloads and tools.
@@ -329,7 +375,7 @@ Preparing one check, run as `lane` before each check:
 - The kept trees (the build directory, cargo's and rustup's downloads and tools) are writable by `lane`. Code from an earlier ticket can change them, and a later check trusts them. Only the older Fiber binary is root-owned.
 - Free space is checked against the amount the check needs. When short after that cleaning, it removes the build directory, then cargo's downloads if still short. It prints what it removed and the space left. If still short, it exits 75.
 
-The check-machine table's setting names the setup script: a copy of `setup-check-machine.sh` beside `yard.toml`. That setting is t-2689's and is not built yet; until it is, the setup script is run by hand. No setting names `prepare-check.sh`: how yard sends and runs it is t-2685's. Both scripts are run by hand until then.
+The check-machine table's `setup_script` names a copy of `setup-check-machine.sh` beside `yard.toml`. No setting names `prepare-check.sh`: how yard sends and runs it is t-2685's. Both scripts are run by hand until then.
 
 ## 6. Paper check
 

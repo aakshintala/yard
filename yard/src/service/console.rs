@@ -472,6 +472,20 @@ impl Console {
         } = *request;
         let api = path.starts_with("/api/");
         let read = method == "GET" || method == "HEAD";
+        // Before admission, uploads, sign-in challenges or any other route
+        // can write: an undo must have nothing to discard.
+        if !read && path != COMMAND {
+            let deploy = Store::open_read_only(&self.config.get().database, self.clock.clone())
+                .and_then(|store| store.unconfirmed_deploy());
+            match deploy {
+                Ok(None) => {}
+                Ok(Some(deploy)) => {
+                    return writes::Refusal::new(409, super::server::deploying_text(&deploy))
+                        .answer();
+                }
+                Err(error) => return writes::Refusal::from(error).answer(),
+            }
+        }
         if api && read {
             self.in_view(request);
             timing::mark("in view");

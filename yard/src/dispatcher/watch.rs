@@ -4,7 +4,7 @@
 //!
 //! | Condition | Holds while |
 //! |---|---|
-//! | `stall:<ticket>` | the open ticket, not stopped, held by no other wait condition, with no hold, and not waiting with no running job at its merge on a merge hold, an overlap or a second review's approval (nor on `lane_cap` over an open overlap, or over a merge hold with the merge next; t-1383; nor on a `lane_cap` wait on a connected host with no lane or job slot free, its window counting from when one frees; t-2774), has a running job whose own activity (its job dir's last `events.jsonl` write, or its stored session log) is [`STALL_MINUTES`] old, whatever its ticket events (a job whose supervisor is gone has no activity, so its ticket events decide), or an open PR with no running job, no ticket event inside [`STALL_MINUTES`] and, inside the same time, no read of its head's checks that showed one running (a check still running once the wait is `[waits] ci_minutes` old holds nothing back) |
+//! | `stall:<ticket>` | the open ticket, not stopped, held by no other wait condition, with no hold, and not waiting with no running job at its merge on a merge hold, an overlap, a blocker or a second review's approval (nor with an open overlap under any stored wait, or a merge hold or open blocker with the merge next; nor on a `lane_cap` wait on a connected host with no lane or job slot free, its window counting from when one frees; t-2774), has a running job whose own activity (its job dir's last `events.jsonl` write, or its stored session log) is [`STALL_MINUTES`] old, whatever its ticket events (a job whose supervisor is gone has no activity, so its ticket events decide), or an open PR with no running job, no ticket event inside [`STALL_MINUTES`] and, inside the same time, no read of its head's checks that showed one running (a check still running once the wait is `[waits] ci_minutes` old holds nothing back) |
 //! | `churn:<ticket>` | the open ticket's last two parks share a reason, or [`CHURN_MERGES`] main merges or repairs came since its last green head |
 //! | `build-blockage:<host>` | the same holders fill all build slots for two hours |
 //! | `idle:<host>` | the connected host has had a lane free [`IDLE_MINUTES`] while a ticket it may take has waited on a lane as long |
@@ -176,6 +176,7 @@ impl Dispatcher {
         self.end_unwaited_ci();
         self.fire_main_waits();
         self.fire_run_waits();
+        self.fire_release_waits();
     }
 }
 
@@ -213,10 +214,9 @@ pub(super) fn stall(
         )
     });
     let wait = wait.map_or(String::new(), |wait| {
-        let host = wait
-            .host
-            .as_deref()
-            .map_or(String::new(), |host| format!(" on {host}"));
+        let host = wait.host.as_deref().map_or(String::new(), |host| {
+            format!(" on {}", crate::config::shown_host(host))
+        });
         format!(" It waits on {}{host}.", wait.reason)
     });
     Some(format!(
@@ -297,7 +297,13 @@ pub(super) fn merge_held(wait: Option<&OpenWait>) -> bool {
             || (wait.reason == "merge"
                 && matches!(
                     wait.cause.as_deref(),
-                    Some("merge_hold" | waits::OVERLAP | "second_review" | "blocker")
+                    Some(
+                        "merge_hold"
+                            | waits::OVERLAP
+                            | waits::HOLD_OVER
+                            | "second_review"
+                            | "blocker"
+                    )
                 ))
     })
 }
@@ -690,7 +696,7 @@ impl Dispatcher {
             // ahead) runs no job and waits on that hold: no stall (t-1227).
             // The hold's clear is a ticket event, so the clock restarts there.
             if !running.contains(&id)
-                && (merge_held(wait) || self.lane_capped_merge_wait(ticket, events, wait)?)
+                && (merge_held(wait) || self.open_merge_gate(ticket, events)?)
             {
                 continue;
             }
@@ -783,23 +789,14 @@ impl Dispatcher {
         Ok(!hung && minutes(seen.running_at) < STALL_MINUTES)
     }
 
-    /// Whether a `lane_cap` `wait` stands over a merge wait that has not
-    /// ended (t-1383): a full host replaces the stored merge wait, so the
-    /// record's open overlap, or a merge hold on a ticket whose next step is
-    /// the merge (D-1383-1), says why it is quiet.
-    fn lane_capped_merge_wait(
-        &self,
-        ticket: &Ticket,
-        events: &[EventRow],
-        wait: Option<&OpenWait>,
-    ) -> Result<bool, StoreError> {
+    /// An open overlap holds regardless of the stored wait. A merge hold or
+    /// blocker explains quiet only when the merge is the next step.
+    fn open_merge_gate(&self, ticket: &Ticket, events: &[EventRow]) -> Result<bool, StoreError> {
         use crate::conductor::{Step, overlap_open};
-        if wait.is_none_or(|wait| wait.reason != "lane_cap") {
-            return Ok(false);
-        }
         Ok(overlap_open(events)
-            || (self.store.merge_hold(ticket.id)?.is_some()
-                && self.next_step(ticket, events) == Some(Step::Merge)))
+            || (self.next_step(ticket, events) == Some(Step::Merge)
+                && (self.store.merge_hold(ticket.id)?.is_some()
+                    || !self.store.open_blockers(ticket.id)?.is_empty())))
     }
 
     /// The step `ticket` runs or waits at next, by its record alone.

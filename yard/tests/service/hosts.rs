@@ -157,7 +157,7 @@ fn a_ready_ticket_goes_to_the_connected_host_with_free_lanes() {
     assert_eq!(hosts[0]["in_process"], true);
     assert_eq!(
         hosts[0]["lanes"],
-        json!({"in_use": 1, "cap": 1, "waiting": 1, "released": 0})
+        json!({"in_use": 1, "cap": 1, "waiting": 1, "released": 0, "at_merge": 0})
     );
     assert_eq!(hosts[1]["name"], "far-host");
     assert_eq!(hosts[1]["connected"], true);
@@ -165,7 +165,7 @@ fn a_ready_ticket_goes_to_the_connected_host_with_free_lanes() {
     assert_eq!(hosts[1]["down_since"], json!(null));
     assert_eq!(
         hosts[1]["lanes"],
-        json!({"in_use": 1, "cap": 1, "waiting": 1, "released": 0})
+        json!({"in_use": 1, "cap": 1, "waiting": 1, "released": 0, "at_merge": 0})
     );
     assert_eq!(hosts[1]["builds"], json!({"in_use": 0, "cap": 1}));
 }
@@ -260,6 +260,79 @@ fn outside_ticket(world: &World, title: &str) -> TicketId {
         ..Default::default()
     };
     world.store.new_ticket_moved(&new, &moved).unwrap().id
+}
+
+#[test]
+fn host_label_marks_and_places_on_only_marked_host() {
+    let mut world = two_hosts("host-label-only-marked", |text| {
+        text.replacen(
+            "builds = 1\n",
+            "builds = 1\nworker_token = \"keys/lane.token\"\n",
+            1,
+        )
+    });
+    let _far = fake_worker_with(&world.shared, "far-host", &["example/widgets"], None, true);
+    let ticket = world.ticket("labelled", TicketKind::Task);
+    world.ask(&["ticket", "label", "t-1", "host:far-host"]);
+    world.tick();
+    assert_eq!(
+        world.store.ticket(ticket).unwrap().host_mark.as_deref(),
+        Some("far-host")
+    );
+    assert_eq!(placed_on(&world, ticket).as_deref(), Some("far-host"));
+}
+
+/// identities.md section 3: a host label marks only when yard can vouch for
+/// its setter and `yard ticket mark` would not refuse; it never replaces or
+/// restores a mark.
+#[test]
+fn host_label_is_refused_with_a_reason_and_never_overrides_a_mark() {
+    let mut world = two_hosts("host-label-refused", |text| {
+        text.replacen(
+            "builds = 1\n",
+            "builds = 1\nworker_token = \"keys/lane.token\"\n",
+            1,
+        )
+    });
+    let _far = fake_worker_with(&world.shared, "far-host", &["example/widgets"], None, true);
+    let kept = world.ticket("kept", TicketKind::Task);
+    let unknown = world.ticket("unknown", TicketKind::Task);
+    let outside = outside_ticket(&world, "outside");
+    let lanes = world.ticket("lane label", TicketKind::Task);
+    let cleared = world.ticket("cleared", TicketKind::Task);
+    world.ask(&["ticket", "mark", "t-1", "host:far-host"]);
+    world.ask(&["ticket", "label", "t-1", "host:elsewhere"]);
+    world.ask(&["ticket", "label", "t-1", "host:other"]);
+    world.ask(&["ticket", "label", "t-2", "host:elsewhere"]);
+    world.ask(&["ticket", "label", "t-3", "host:far-host"]);
+    // No caller: the store cannot tell the setter from a lane.
+    world.store.label(lanes, "host:far-host", false).unwrap();
+    world.ask(&["ticket", "label", "t-5", "host:far-host"]);
+    world.tick();
+    world.ask(&["ticket", "mark", "t-5", "host", "--clear"]);
+    world.tick();
+
+    let mark = |world: &World, id| world.store.ticket(id).unwrap().host_mark;
+    assert_eq!(mark(&world, kept).as_deref(), Some("far-host"));
+    for (ticket, why) in [
+        (unknown, "host elsewhere is not in yardd's [hosts]"),
+        (outside, "came from outside the team"),
+        (lanes, "no role, admin or import is recorded"),
+    ] {
+        assert_eq!(mark(&world, ticket), None, "{ticket}");
+        let show = world.ask(&["ticket", "show", &ticket.to_string()]).text;
+        assert!(
+            show.contains("\nhost label: not marked: ") && show.contains(why),
+            "{show}"
+        );
+    }
+    assert_eq!(mark(&world, cleared), None);
+
+    world.ask(&["ticket", "label", "t-2", "host:far-host"]);
+    world.tick();
+    assert_eq!(mark(&world, unknown), None);
+    let show = world.ask(&["ticket", "show", "t-2"]).text;
+    assert!(show.contains("more than one host label"), "{show}");
 }
 
 /// identities.md section 3, ticket 12: a host whose worker sets
@@ -1030,4 +1103,32 @@ fn a_host_check_that_loses_its_connected_host_twice_parks_and_starts_the_role() 
     assert!(has_event(&world, ticket, "parked"));
     // A run whose start fails here is tried again, so there may be more.
     assert!(role_runs(&world) > 0);
+}
+
+/// identities.md section 3, D-2903-1: a lane's own token marks nothing
+/// through a label. `on` refuses the label; `warn` adds it and says why it
+/// does not mark.
+#[test]
+fn a_lane_tokens_host_label_never_marks() {
+    for enforce in ["warn", "on"] {
+        let mut world = enforcing(&format!("lane-host-label-{enforce}"), enforce);
+        let id = world.ticket("a", TicketKind::Task);
+        let lane = lane_token(&world, id);
+        let label = ["ticket", "label", "t-1", "host:far-host"];
+        let answer = ask_as(&world, &label, own() + 3, Some(&lane));
+        if enforce == "on" {
+            assert!(refusal(answer).contains("may not set a ticket's labels"));
+        } else {
+            assert!(matches!(answer, Response::Ok { .. }), "{answer:?}");
+        }
+        world.tick();
+
+        assert_eq!(world.store.ticket(id).unwrap().host_mark, None);
+        let show = world.ask(&["ticket", "show", "t-1"]).text;
+        assert_eq!(
+            show.contains("no role, admin or import is recorded as setting host:far-host"),
+            enforce == "warn",
+            "{show}"
+        );
+    }
 }

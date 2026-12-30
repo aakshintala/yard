@@ -163,6 +163,13 @@ fn a_thread_with_no_reply_is_read_after_its_foot_is_on_screen_for_a_second() {
             t["replies"] = 0.into();
         }
     });
+    let mut page: Value =
+        serde_json::from_str(crate::fixtures::recent::serve("/api/recent").unwrap()).unwrap();
+    page["topics"][2]["unread"] = true.into();
+    page["topics"][2]["last_id"] = 12.into();
+    let page = serde_json::from_value(page).unwrap();
+    rt.update(|st, _| st.last.keep_recent(KEPT, &page));
+    fake.hold_reads("/api/recent");
     assert!(foot_shown(&mut rt, 12));
     assert_eq!(channel(&mut rt, Channel::unseen), vec![12]);
     rt.frame(0.5);
@@ -178,6 +185,16 @@ fn a_thread_with_no_reply_is_read_after_its_foot_is_on_screen_for_a_second() {
     );
     assert!(channel(&mut rt, Channel::unseen).is_empty());
     assert!(!has(&rt, "new-replies"));
+    until(&mut rt, |st| st.last.recent_written(KEPT, 12) > 0);
+    rt.update(|st, _| crate::ui::recent::open(st));
+    until(&mut rt, |st| matches!(st.top(), Screen::Recent(_)));
+    rt.frame(1.0 / 60.0);
+    assert!(has(&rt, "unread-12"));
+    assert!(
+        !has(&rt, "recent-unread-12"),
+        "dwell must update the kept Recent row"
+    );
+    fake.release_reads();
 }
 
 #[test]

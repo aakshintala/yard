@@ -10,14 +10,7 @@ use crate::conductor::ParkReport;
 use crate::ports::job_runner::JobKind;
 use crate::types::TicketId;
 
-/// The entry a role pinned a step of a ticket to.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ModelPin {
-    /// The entry, `<model>[:<effort>]`.
-    pub(crate) model: String,
-    /// The role that named it.
-    pub(crate) by: String,
-}
+pub(crate) use crate::values::runner::ModelPin;
 
 impl Store {
     /// Release `ticket`'s park as [`Store::unpark`] does, with the entry

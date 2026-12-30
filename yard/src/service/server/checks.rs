@@ -3,9 +3,8 @@
 
 use crate::cli::{
     ActivationCommand, CliError, Command, CommitmentCommand, DecisionCommand, DiagnoseCommand,
-    HostCommand, ImportCommand, JobCommand, LaneCommand, LessonCommand, ParkCommand, PushCommand,
-    RoleCommand, SessionCommand, TicketCommand, TokenCommand, ToolsCommand, TopicCommand,
-    WorkCommand,
+    HostCommand, ImportCommand, JobCommand, LaneCommand, LessonCommand, ParkCommand,
+    SessionCommand, TicketCommand, ToolsCommand, TopicCommand, WorkCommand,
 };
 
 use super::*;
@@ -71,7 +70,8 @@ pub(super) fn names_a_path(command: &Command) -> Option<&'static str> {
         } => Some("file"),
         Command::Pipeline { .. } => None,
         Command::Page {
-            command: crate::cli::PageCommand::Check { file },
+            command:
+                crate::cli::PageCommand::Check { file } | crate::cli::PageCommand::Fill { file, .. },
         } => (file.as_os_str() != "-").then_some("file"),
         Command::Report {
             command: crate::cli::ReportCommand::Write { file, .. },
@@ -234,6 +234,7 @@ pub(super) fn names_a_path(command: &Command) -> Option<&'static str> {
         | Command::Restart { .. }
         | Command::Lane { .. }
         | Command::GhToken(_)
+        | Command::Gh(_)
         | Command::Credential(_)
         | Command::Waits(_)
         | Command::Stats { .. }
@@ -485,53 +486,7 @@ pub(super) fn wakes_dispatcher(command: &Command) -> bool {
     )
 }
 
-/// Whether `command` does more than write the store, so it is refused while a
-/// deploy is not confirmed (docs/design/worker.md, section 9a): its caller
-/// gets a job or a token, or it writes to GitHub, changes which tokens live,
-/// stops a job, collects a job's result, restarts workers or removes a build
-/// cache, or replaces the push key's file. A store restored from before the
-/// deploy would not know of any of it.
-pub(super) fn needs_confirmed(command: &Command) -> bool {
-    matches!(
-        command,
-        Command::Token {
-            command: TokenCommand::Issue { .. }
-                | TokenCommand::Rotate
-                | TokenCommand::Revoke { .. }
-        } | Command::GhToken(_)
-            | Command::Run(_)
-            | Command::Adopt(_)
-            | Command::Export(ExportArgs {
-                command: Some(_),
-                ..
-            })
-            | Command::Ticket {
-                command: TicketCommand::Return(_)
-            }
-            | Command::Job {
-                command: JobCommand::Run { .. }
-                    | JobCommand::Wait { .. }
-                    | JobCommand::Kill { .. }
-                    | JobCommand::Stop { .. }
-                    | JobCommand::Retool { .. }
-            }
-            | Command::Restart {
-                command: RestartCommand::Workers
-            }
-            | Command::Build(BuildCommand::Cache {
-                command: CacheCommand::Clear { .. }
-            })
-            | Command::Role {
-                command: RoleCommand::Remove { .. }
-            }
-            | Command::Lane {
-                command: LaneCommand::Stop { .. }
-            }
-            | Command::Push {
-                command: PushCommand::Rotate
-            }
-    )
-}
+pub(super) use super::deploy_gate::needs_confirmed;
 
 /// What a command refused for `deploy` answers.
 pub(in crate::service) fn deploying_text(deploy: &str) -> String {

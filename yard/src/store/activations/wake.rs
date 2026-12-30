@@ -66,7 +66,8 @@ impl WakeOn {
                 Trigger::At(_)
                 | Trigger::TopicClosed(_)
                 | Trigger::MainGreen { .. }
-                | Trigger::RunEnded { .. },
+                | Trigger::RunEnded { .. }
+                | Trigger::Released { .. },
             )
             | Err(_) => Err(bad()),
             Ok(trigger) => Ok(WakeOn::Trigger(trigger)),
@@ -194,8 +195,17 @@ impl Store {
                 self.mark_owner_caused(live)?;
             }
             if state == "running" {
-                self.conn
-                    .execute("UPDATE activations SET again = 1 WHERE id = ?1", [live])?;
+                self.conn.execute(
+                    "UPDATE activations SET again = 1,
+                         post_after_settled = CASE
+                             WHEN ?2 AND declared = 'settled' AND subject_kind IN ('post', 'topic')
+                             THEN 1 ELSE post_after_settled END,
+                         post_after_settled_owner = CASE
+                             WHEN ?2 AND ?3 AND declared = 'settled' AND subject_kind IN ('post', 'topic')
+                             THEN 1 ELSE post_after_settled_owner END
+                     WHERE id = ?1",
+                    params![live, self.post_wake.get(), self.owner_wake.get()],
+                )?;
             }
             if !kept {
                 self.conn.execute(
@@ -248,6 +258,7 @@ impl Store {
             ],
             |row| row.get(0),
         )?;
+        self.place_activation(id, role, subject)?;
         // Its session, by the table of section 10, in the same transaction.
         self.assign_session(id, role, subject, ticket, standup.is_some())?;
         Ok(id)

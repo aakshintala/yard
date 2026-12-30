@@ -225,17 +225,93 @@ impl Store {
         Ok(effective)
     }
 
-    /// A ticket's [`Effective`] priority. A closed ticket has its own level.
+    /// A ticket's [`Effective`] priority. Only its open dependents can affect
+    /// it; unrelated open tickets need not be read on a build-slot ask.
     pub fn effective_priority(&self, id: TicketId) -> Result<Effective, StoreError> {
-        if let Some(effective) = self.effective_priorities()?.remove(&id) {
-            return Ok(effective);
-        }
-        let ticket = self.ticket(id)?;
-        Ok(Effective {
-            level: ticket.priority,
-            urgent_at: ticket.priority_at,
-            from: None,
-            fixes_main_at: None,
+        self.reading(|| {
+            let ticket = self.ticket(id)?;
+            if ticket.state != TicketState::Open {
+                return Ok(Effective {
+                    level: ticket.priority,
+                    urgent_at: ticket.priority_at,
+                    from: None,
+                    fixes_main_at: None,
+                });
+            }
+            let mut statement = self.conn.prepare(
+                "WITH RECURSIVE dependents(id) AS (
+                   SELECT ?1
+                   UNION
+                   SELECT d.ticket_id FROM dependents p
+                   CROSS JOIN deps d ON d.blocked_by = p.id
+                   CROSS JOIN tickets t ON t.id = d.ticket_id AND t.state = ?2
+                 )
+                 SELECT t.id, t.priority, t.priority_at, t.repo, t.fixes_main_at
+                 FROM dependents d CROSS JOIN tickets t ON t.id = d.id",
+            )?;
+            let rows = statement
+                .query_map(params![id.0, text(&TicketState::Open)?], |row| {
+                    Ok((
+                        TicketId(row.get(0)?),
+                        parsed::<Priority>(row, 1)?,
+                        row.get::<_, Option<i64>>(2)?.map(Timestamp),
+                        row.get::<_, String>(3)?,
+                        row.get::<_, Option<i64>>(4)?.map(Timestamp),
+                    ))
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            let mut red = BTreeSet::new();
+            if rows.iter().any(|row| row.4.is_some()) {
+                red = self.release_held()?;
+                for (_, _, _, repo, mark) in &rows {
+                    if mark.is_some() && !red.contains(repo) && self.red_main(repo)? {
+                        red.insert(repo.clone());
+                    }
+                }
+            }
+            let mut own = None;
+            let mut best = None;
+            for (other, level, at, repo, mark) in rows {
+                let at = at.filter(|_| level == Priority::Urgent);
+                let fixing = mark.filter(|_| red.contains(&repo));
+                let (level, at) = match fixing {
+                    Some(mark) => (Priority::Urgent, Some(at.map_or(mark, |at| at.min(mark)))),
+                    None => (level, at),
+                };
+                if other == id {
+                    own = Some((level, at, fixing));
+                } else {
+                    let key = (level, at.map_or(i64::MAX, |at| at.0), other);
+                    if best.as_ref().is_none_or(|(previous, _)| key < *previous) {
+                        best = Some((key, at));
+                    }
+                }
+            }
+            let (level, at, fixing) = own.ok_or(StoreError::NoTicket(id))?;
+            match best {
+                Some(((other_level, _, other), other_at)) if other_level < level => Ok(Effective {
+                    level: other_level,
+                    urgent_at: other_at,
+                    from: Some(other),
+                    fixes_main_at: None,
+                }),
+                Some(((Priority::Urgent, _, other), Some(other_at)))
+                    if level == Priority::Urgent && at.is_none_or(|at| other_at < at) =>
+                {
+                    Ok(Effective {
+                        level,
+                        urgent_at: Some(other_at),
+                        from: Some(other),
+                        fixes_main_at: fixing,
+                    })
+                }
+                _ => Ok(Effective {
+                    level,
+                    urgent_at: at,
+                    from: None,
+                    fixes_main_at: fixing,
+                }),
+            }
         })
     }
 

@@ -4,6 +4,94 @@
 use super::*;
 
 #[test]
+fn a_saved_machine_is_not_replaced_by_a_reloaded_service_host() {
+    let mut h = harness("");
+    h.post("owner", ROLE, PostKind::Post, None);
+    let [queued] = h.rows().try_into().unwrap();
+    h.config.service.host = "different-machine".to_string();
+    assert!(h.tick().is_empty());
+    assert!(
+        h.jobs.started().is_empty(),
+        "must not launch on a fallback machine"
+    );
+    assert_eq!(h.row(queued.id).state, ActivationState::Queued);
+    assert_eq!(h.rows().len(), 1, "waiting must not create a failed retry");
+    assert_eq!(
+        h.store.activation_placement(queued.id).unwrap().host,
+        "lane-host"
+    );
+    h.config.service.host = "lane-host".to_string();
+    assert_eq!(h.tick(), vec![queued.id]);
+}
+
+#[test]
+fn a_running_job_is_observed_after_the_service_host_changes() {
+    let mut h = harness("");
+    let root = h.post("owner", ROLE, PostKind::Post, None);
+    let [id] = h.tick().try_into().unwrap();
+    let route = h.store.role_route(id).unwrap().unwrap();
+    h.config.service.host = "different-machine".to_string();
+    h.post(ROLE, "", PostKind::Post, Some(root));
+    assert!(h.tick().is_empty());
+    assert_eq!(h.row(id).end_reason, Some(EndReason::Settled));
+    assert_eq!(h.store.role_route(id).unwrap(), Some(route));
+    assert_eq!(h.jobs.started().len(), 1);
+}
+
+#[test]
+fn a_running_job_is_observed_after_its_account_or_runner_changes() {
+    for change_runner in [false, true] {
+        let mut h = harness("");
+        let root = h.post("owner", ROLE, PostKind::Post, None);
+        let [id] = h.tick().try_into().unwrap();
+        let route = h.store.role_route(id).unwrap().unwrap();
+        let role = h.config.roles.as_mut().unwrap().get_mut(ROLE).unwrap();
+        role.account = Some("another-role-account".into());
+        if change_runner {
+            role.runner = Some(h._dir.path().join("changed-runner.sock"));
+            h.store.stop_activation(id).unwrap();
+        } else {
+            h.post(ROLE, "", PostKind::Post, Some(root));
+        }
+        assert!(h.tick().is_empty());
+        assert_eq!(h.row(id).state, ActivationState::Ended);
+        assert_eq!(
+            h.row(id).end_reason,
+            Some(if change_runner {
+                EndReason::Stopped
+            } else {
+                EndReason::Settled
+            })
+        );
+        assert_eq!(h.store.role_route(id).unwrap(), Some(route));
+        assert_eq!(h.jobs.started().len(), 1);
+    }
+}
+
+#[test]
+fn a_waiting_machine_does_not_reserve_local_parallel_or_ticket_capacity() {
+    for parallel in [1, 2] {
+        let mut h = harness(&format!("max_parallel = {parallel}"));
+        let ticket = ticket(&h.store, "placement", &[]).id;
+        h.post_on("owner", ROLE, ticket);
+        let [waiting] = h.rows().try_into().unwrap();
+        h.config.service.host = "new-local".into();
+        h.store.set_routing(h.config.park_routing()).unwrap();
+        h.post_on("owner", ROLE, ticket);
+        let local = h
+            .rows()
+            .into_iter()
+            .find(|row| row.id != waiting.id)
+            .unwrap();
+        h.jobs.hold(true);
+        assert_eq!(h.tick(), vec![local.id], "max_parallel = {parallel}");
+        assert_eq!(h.row(waiting.id).state, ActivationState::Queued);
+        assert_eq!(h.row(local.id).state, ActivationState::Running);
+        assert_eq!(h.jobs.started().len(), 1);
+    }
+}
+
+#[test]
 fn a_triage_note_from_the_owner_starts_the_role_on_the_triage_brief() {
     let h = harness("");
     let note = h.store.joined(|| {

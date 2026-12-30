@@ -93,13 +93,20 @@ established; source-level risk alone does not establish public reachability.
    authentication without copying unrelated operator credentials. Proof: an
    inert extra secret is absent from model/finder children, while their intended
    credential and token-file workflows continue to work.
+   **Since t-2733, partly closed.** A model job's supervisor, the harness
+   processes yard starts and the `yard find` child get only the lists in
+   `yard/harness/src/env.rs` (`harness.md`, "A job's environment"). Fiber sessions stay open: a session still gets
+   whatever its hub's environment holds, which yard neither limits nor tests.
 6. **F13 — Posts and GitHub output do not have a universal password scrubber.**
    **Shown coverage limit; suspected actual disclosure.** The outbound redactor
    learns configured key/token values, held installation tokens and issued yard
-   tokens, and recognizes GitHub token shapes
-   (`yard/src/ports/github/redact.rs:94`, `:141`). That is not the session
-   logger's broader shape/environment policy. An arbitrary password, a newly
-   read provider key or an encoded secret may be unknown to it. A model may
+   tokens. Posts and GitHub text now use the shared job-output secret remover,
+   `session_log::Redactor::remove_output` (the counted variant for notices),
+   for known values of at least 8 characters and built-in token shapes,
+   including provider API keys, Bearer values, PEM and AWS keys. Removed
+   values read `[secret removed]`; host/path masks remain separate. An
+   unknown password or an encoded secret remains outside this protection.
+   Already saved logs are not rewritten and the pass keeps no unredacted copy. A model may
    repeat such text into a post, brief or public PR. Defensive trace: identify
    the secret's source, determine which redactor knows it, then check the exact
    output surface; a redacted post is not proof of a redacted archive or file.
@@ -930,7 +937,7 @@ source inspection can enumerate unknown live values. A protection marked
 | CLI token source and Git credential protocol | **Shown:** credentials select environment/token-file/client-file sources; token-file failure reports path/OS error. Git helper intentionally emits a password field for the scoped HTTPS exchange (`yard/src/cli/credentials.rs:64`, `yard/src/cli/credentials.rs:81`, `yard/src/cli/credentials.rs:91`, `yard/src/cli/credentials.rs:128`). | This protocol output must not become general logs or prompts. **Suspected:** Git tracing/proxy/tool capture; inspect redacted launch settings and a fake-helper transcript. Quoting paths is not token redaction. |
 | Lane/reviewer/helper job credential | **Shown:** dedicated order token and review fetch token are removed when recording inputs (`yard/src/ports/job_runner/live.rs:1221`). Builtin ending writes a private token file, passes its path rather than value in the brief, and tracks failed cleanup (`yard/src/ports/job_runner/builtin.rs:729`, `yard/src/ports/job_runner/builtin.rs:764`, `yard/src/ports/job_runner/builtin.rs:848`, `yard/src/ports/job_runner/builtin.rs:900`). | **Suspected:** live directory/uid access, crash residue, credential lifetime and remote copies. Synthetic crash/restart/cleanup fixtures and operator mode/binding summaries are needed. Dedicated-field exclusion does not cover arbitrary `env` entries. |
 | Activation role token in recorded environment | **Shown:** preparation inserts `YARD_TOKEN` into `order.env`, and order serialization retains it despite clearing the dedicated token field (`yard/src/ports/job_runner/live/launch.rs:131`, `yard/src/ports/job_runner/live.rs:1221`). It is later applied to the model command (`yard/src/ports/job_runner/live/runner.rs:400`). | F16: persistence is established; access by another principal is **suspected**. Omit secrets from recorded env and prove the in-memory spawn path with a fake token. No token value is reproduced here. |
-| Ambient provider keys, passwords and configured job/check environment | **Shown:** model/finder subprocess construction overlays inherited env, whereas check command construction has an explicit clear (`yard/src/ports/job_runner/live/runner.rs:333`, `yard/src/ports/job_runner/live/runner.rs:557`, `yard/harness/src/process.rs:54`, `yard/src/cli/find.rs:410`, `yard/src/worker/runner/cargo.rs:65`). | F12: actual extra credentials depend on the launch environment. **Suspected:** which variables are present and whether provider-native logs retain them. Verify only variable names/purpose and synthetic sentinel absence; check-env configuration is an intentional grant, not automatically harmless. |
+| Ambient provider keys, passwords and configured job/check environment | **Shown:** model/finder subprocess construction overlays inherited env, whereas check command construction has an explicit clear (`yard/src/ports/job_runner/live/runner.rs:333`, `yard/src/ports/job_runner/live/runner.rs:557`, `yard/harness/src/process.rs:54`, `yard/src/cli/find.rs:410`, `yard/src/worker/runner/cargo.rs:65`). | F12: actual extra credentials depend on the launch environment. **Suspected:** which variables are present and whether provider-native logs retain them. Verify only variable names/purpose and synthetic sentinel absence; check-env configuration is an intentional grant, not automatically harmless. Since t-2733 the model supervisors, harness processes and finder yard starts are limited by `yard/harness/src/env.rs`; a Fiber session still gets whatever its hub's environment holds, which yard neither limits nor tests. |
 | Structured session events | **Shown:** redactor knows secret-named env values and dedicated order token, including escaped spellings; shape rules cover several key/token families. Text is redacted before truncation; default tool input/result caps are 2,000 bytes, result also 20 lines (`yard/src/ports/job_runner/builtin.rs:934`, `yard/src/session_log.rs:27`, `yard/src/session_log.rs:84`, `yard/src/session_log.rs:115`, `yard/src/session_log.rs:251`, `yard/src/session_log.rs:328`). Existing tests cover kinds and crossing cuts (`yard/src/session_log.rs:518`, `yard/src/session_log.rs:623`). | **Suspected:** secrets learned after construction, transformed/encoded/split values and arbitrary unknown passwords. Use fake-value event fixtures for each added source. Redaction of text fields does not certify every metadata field or the provider's separate logs. Tests were read, not run. |
 | Raw stderr/stdout, errors, final model result and repair prompt | **Shown:** check files receive child output directly; model error/final output can enter stderr/record/text; repair reads check output into a new brief (`yard/src/ports/job_runner/supervise.rs:491`, `yard/src/ports/job_runner/builtin.rs:556`, `yard/src/ports/job_runner/builtin.rs:619`, `yard/src/ports/job_runner/live/job_runner.rs:472`, `yard/src/ports/job_runner/live/record.rs:215`). | F11: printing a secret would propagate it on these paths; actual printed secret is **suspected**, not observed. Redact before persistence and before re-prompting; a fake harness/check must prove both. Error tails and line limits are not sanitizers. |
 | Posts, decoded question/card fields, handoffs, journal and entries | **Shown:** configured store redaction learns known/issued/held tokens; question fields are scrubbed after JSON decoding (`yard/src/store/posts/rows.rs:173`, `yard/src/store/posts/rows.rs:201`); post writes, handoff parsing and journal/entry writes have redaction boundaries (`yard/src/store/posts/write.rs:161`, `yard/src/store/handoffs.rs:1313`, `yard/src/store/journal.rs:158`, `yard/src/store/entries.rs:190`). | F13: arbitrary unknown/encoded credentials may survive; stores without a configured redactor are not equivalent (`yard/src/store/mod.rs:711`). **Suspected:** every producer's effective inventory. Prove synthetic password/provider-key handling at decoded fields, without assuming JSON escaping removes secrets. |
@@ -941,6 +948,59 @@ source inspection can enumerate unknown live values. A protection marked
 | Passkey session, enrolment and native HTTP bearer | **Shown:** verified login stores a session hash, returns plaintext only to the authenticated app/cookie path, with Secure/HttpOnly/SameSite Strict cookie flags (`yard/src/service/console/passkey.rs:809`, `yard/src/service/console/passkey.rs:818`, `yard/src/service/console/passkey.rs:835`). Native HTTP selects its own origin's token and disables redirects (`app/src/client.rs:190`, `app/src/client.rs:214`); enrolment records hash codes (`yard/src/store/owner.rs:102`). | **Suspected:** effective TLS/proxy logs and browser storage; inspect redacted settings and an inert two-origin/redirect fixture. Native sign-in writes the origin-scoped session through its credentials abstraction before enabling HTTP, and supports memory-only sessions (`app/src/ui/signin.rs:302`, `app/src/ui/signin.rs:317`); actual OS credential protection remains deployment/library evidence. Do not infer private-key storage from a passkey's public credential record. |
 | Push/APNs keys and device credentials | **Shown source intent/boundaries:** push private key is outside DB/file backup and Debug hides it (`yard/src/push.rs:81`, `yard/src/push.rs:100`); APNs key Debug hides its contents (`yard/src/push/apns.rs:177`); notification private half uses platform Keychain storage (`app/src/platform/keychain.rs:23`, `app/src/platform/keychain.rs:36`). Device push address is transmitted to the service (`app/src/client/push.rs:16`). | **Suspected:** deployed key-file/backup permissions, OS Keychain entitlements and diagnostics from platform failures. Obtain redacted mode/entitlement evidence and synthetic failure fixtures. A push address is routing-sensitive data, not the notification private half. |
 | Settings, diagnostics, backups and copied prompts | **Shown:** console settings uses a deliberately limited view (`yard/src/service/console/settings.rs:1`); raw content files, orders and database records remain independent secret-retention surfaces described above. | **Suspected:** backup coverage, retention/access policy, service journaling, provider-native session files and operator debug traces. Inventory these outside the lane using names/modes only; verify fake secret absence in exported diagnostics. Request Debug redaction alone cannot settle them. |
+
+## Saved job output protection (t-2819)
+
+This section describes the implementation added after the audit snapshot above;
+its F11 evidence remains a record of the earlier code, not a claim of a live leak.
+
+`ports::job_runner::output::Redactor` is the boundary for newly saved check
+stdout/stderr, model stderr and final records/text, and output quoted in repair
+briefs. Its matching comes from `session_log::Redactor::remove_output`, using the
+session logger's built-in GitHub, API-key, Bearer, private-key and AWS shapes,
+plus Yard's token shape. An exact known value of at least eight bytes is removed
+wherever found; shorter values are left alone. Each removal reads
+`[secret removed]`, leaving surrounding diagnostics and failed-test names.
+Posts and GitHub retain their existing redaction behavior in this slice.
+
+The inventory includes secret-named values in the supervisor's environment,
+the model order's environment and dedicated job token. The live runner also
+loads configured credential files through its credential-config path when
+available and includes its own lane token. It sends that inventory to the
+supervisor over stdin, never through argv, a recorded order or a scratch file.
+Only a supervisor explicitly started with `--output-secrets-stdin` reads that
+inventory; the model, formatter and their children inherit no inventory-input
+mode from the supervisor.
+Tokens fetched or issued with a recognized token shape are caught by shape even
+when they were not in that initial inventory. The inventory is a snapshot, not
+an assertion that every secret held elsewhere in yardd reaches a worker.
+
+A check's output is drained through pipes, not connected to log files. Each
+stream is buffered in memory until EOF, including across arbitrary writes, then
+scrubbed before its first disk write. Merged stderr shares stdout's pipe and
+ordering. Each stream has a 16 MiB cap: over it, the stream is still drained but
+its entire output is replaced with an explicit omission notice; no unsafe
+partial secret prefix is saved. A pipe still held open after command cleanup
+is also replaced with an omission notice rather than holding the job open
+forever; after cleanup, draining has a one-second bound and 100 ms idle limit.
+This delays check-log visibility until the command tree closes its output.
+Timeout, lease-loss and cleanup notes are saved after the buffered child output,
+so they remain in the tail quoted by repair briefs. JSON and JSON-lines are
+decoded, their string values and keys scrubbed, and serialized again; a numeric
+value that matches a secret becomes a JSON string containing the removal marker,
+while other numbers keep their numeric type. Model records are scrubbed as
+values, so removed quotes or newlines cannot corrupt their structure. A failing
+formatter's diagnostic is scrubbed with the job's environment/token inventory
+before it is saved in `format`, stderr or the final text.
+
+Repair output is scrubbed before line/excerpt selection and its section is
+scrubbed again after filling. Already saved logs are not rewritten, including
+when an old log is quoted in a repair brief. No raw disk copy is created by this
+boundary. It does not sanitize arbitrary output attachments, provider-native
+session files, source files or logs a child independently writes. Unknown
+passwords without a recognized shape, encoded/transformed secrets and values
+learned after the snapshot without a known shape are not covered. This is
+secret removal, not prompt-injection protection or permission enforcement.
 
 ## Snapshot reconciliation and follow-up evidence
 

@@ -14,31 +14,7 @@ use ring::rand::{SecureRandom, SystemRandom};
 use crate::config::{BARE_TOKEN_ROLES, Config};
 use crate::store::{Store, StoreError, Token};
 
-/// Who a request runs as.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Actor {
-    /// The owner, proved by a passkey on the console. The socket never
-    /// resolves to it.
-    Owner,
-    /// The peer runs as yardd's own uid.
-    Admin,
-    /// A live token's identity: `role:surveyor`, `worker:mac`, `lane:t-1`.
-    Identity(String),
-    /// Another uid with no valid token. No rule counts it.
-    Uid(u32),
-}
-
-impl Actor {
-    /// The name records carry: a role's is its bare name.
-    pub(crate) fn name(&self) -> String {
-        match self {
-            Actor::Owner => crate::store::OWNER.to_string(),
-            Actor::Admin => "admin".to_string(),
-            Actor::Identity(name) => role_of(name).unwrap_or(name).to_string(),
-            Actor::Uid(uid) => format!("uid:{uid}"),
-        }
-    }
-}
+pub use crate::values::authority::Actor;
 
 /// The token a request presented.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -71,10 +47,7 @@ pub(crate) struct Caller {
     pub(crate) token: Presented,
 }
 
-/// The role an identity `role:<name>` names.
-pub(crate) fn role_of(identity: &str) -> Option<&str> {
-    identity.strip_prefix("role:")
-}
+pub(crate) use crate::values::authority::role_of;
 
 /// Resolve the caller: peer uid `own` is admin; otherwise a valid token's
 /// identity; otherwise `uid:<peer>`. A valid token is marked used. A row
@@ -143,6 +116,27 @@ pub(crate) fn resolve_bearer(
     token: &str,
     from: &str,
 ) -> Result<Option<Caller>, StoreError> {
+    resolve_bearer_using(store, token, |id| {
+        store.token_used(id, &format!("net:{from}"))
+    })
+}
+
+/// The same network authentication for a deploy-refused write, without
+/// recording use or completing a rotation, even for a worker token.
+pub(crate) fn resolve_bearer_unmarked(
+    store: &Store,
+    token: &str,
+) -> Result<Option<Caller>, StoreError> {
+    resolve_bearer_using(store, token, |id| {
+        Ok(store.usable_token_identity(id)?.is_some())
+    })
+}
+
+fn resolve_bearer_using(
+    store: &Store,
+    token: &str,
+    used: impl FnOnce(i64) -> Result<bool, StoreError>,
+) -> Result<Option<Caller>, StoreError> {
     let Some(row) = store.token_by_hash(&hash(token))? else {
         return Ok(None);
     };
@@ -158,10 +152,7 @@ pub(crate) fn resolve_bearer(
     // section 1), so it is refused here whatever it is bound to.
     let review_worker = row.identity == crate::store::REVIEW_WORKER;
     let network = job && !review_worker && row.bind_uid.is_none() && row.live(store.now());
-    if !network
-        || !claim_holds(store, &row)?
-        || !store.token_used(row.id, &format!("net:{from}"))?
-    {
+    if !network || !claim_holds(store, &row)? || !used(row.id)? {
         return Ok(None);
     }
     Ok(Some(Caller {

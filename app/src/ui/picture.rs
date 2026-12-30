@@ -9,7 +9,7 @@ use rune_kit::{Button, ButtonVariant, Kit};
 
 use super::{Device, Screen, State, home, mark, settings};
 use crate::client::Fetch;
-use crate::client::picture::{self, Written, WriteError};
+use crate::client::picture::{self, WriteError, Written};
 use crate::pictures;
 use crate::platform::{self, Picked};
 
@@ -43,7 +43,10 @@ fn find(st: &mut State) -> Option<&mut Picture> {
 }
 
 /// What a write came to: the console's answer, and the picture sent with it decoded for drawing.
-type Sent = (Result<Written, WriteError>, Option<(Vec<u8>, (u32, u32, Vec<u8>))>);
+type Sent = (
+    Result<Written, WriteError>,
+    Option<(Vec<u8>, (u32, u32, Vec<u8>))>,
+);
 
 /// A write, which may be made twice: once more after sign-in.
 type Job = Arc<dyn Fn(&dyn Fetch, &str) -> Result<Sent, String> + Send + Sync>;
@@ -51,7 +54,7 @@ type Job = Arc<dyn Fn(&dyn Fetch, &str) -> Result<Sent, String> + Send + Sync>;
 /// Runs `job` off the UI thread with the kept origin, and lands what it gives. `again` when it
 /// is the one made by itself after sign-in, which is not made a third time.
 fn work(st: &mut State, job: Job, again: bool) {
-    let (Some(handle), Some(origin)) = (st.handle.clone(), st.kept()) else {
+    let Some(origin) = st.kept() else {
         return;
     };
     let Some(p) = find(st) else {
@@ -59,13 +62,15 @@ fn work(st: &mut State, job: Job, again: bool) {
     };
     p.busy = true;
     p.line = Some("Sending".into());
-    let fetch = Arc::clone(&st.fetch);
     let retry = (!again).then(|| Arc::clone(&job));
-    let spawned = rune::task::spawn("picture", move || {
-        let answer = job(&*fetch, &origin);
-        handle.update(move |st, _| landed(st, answer, retry));
-    });
-    if spawned.is_err() {
+    let started = super::run(
+        st,
+        move |fetch| job(fetch, &origin),
+        move |st, answer, _| {
+            landed(st, answer, retry);
+        },
+    );
+    if !started {
         landed(st, Ok((Err(WriteError::NoAnswer), None)), None);
     }
 }
@@ -171,12 +176,16 @@ pub(crate) fn view(p: &Picture, k: &Kit, back: bool, device: &Device) -> El {
         "No picture: your mark is shown."
     };
     let mut buttons = row().w_full().flex_wrap().gap(8.0).child(
-        Button::new(if p.busy { "Sending" } else { "Choose a picture" })
-            .variant(ButtonVariant::Contrast)
-            .disabled(p.busy)
-            .on_press(choose)
-            .build(k)
-            .key("picture-choose"),
+        Button::new(if p.busy {
+            "Sending"
+        } else {
+            "Choose a picture"
+        })
+        .variant(ButtonVariant::Contrast)
+        .disabled(p.busy)
+        .on_press(choose)
+        .build(k)
+        .key("picture-choose"),
     );
     if p.hash.is_some() {
         buttons = buttons.child(
@@ -199,7 +208,12 @@ pub(crate) fn view(p: &Picture, k: &Kit, back: bool, device: &Device) -> El {
                 .gap(12.0)
                 .center_y()
                 .child(mark::view(None, p.hash.as_deref(), "owner", 48.0, false, k))
-                .child(text(now).font(k.ty.ui).color(k.c.text_base).key("picture-now")),
+                .child(
+                    text(now)
+                        .font(k.ty.ui)
+                        .color(k.c.text_base)
+                        .key("picture-now"),
+                ),
         )
         .child(buttons);
     if let Some(line) = &p.line {
@@ -237,8 +251,8 @@ mod tests {
     use super::*;
     use crate::client::Method;
     use crate::fixtures::Fake;
-    use crate::ui_tests::{click, 
-        KEPT, PHONE, WIDE, compare, has, home_settled, kept, read, runtime, texts, until,
+    use crate::ui_tests::{
+        KEPT, PHONE, WIDE, click, compare, has, home_settled, kept, read, runtime, texts, until,
     };
 
     const SET: &str = r#"{"ok":true,"text":"Your picture is set","picture":"5e7"}"#;
@@ -249,7 +263,6 @@ mod tests {
         until(&mut rt, home_settled);
         rt
     }
-
 
     /// Home, then Settings, then Your picture.
     fn sheet(fake: &Arc<Fake>) -> Runtime<State> {
@@ -332,7 +345,10 @@ mod tests {
             [(Method::Post, format!("{KEPT}/api/picture"), bytes)]
         );
         assert_eq!(line(&mut rt).as_deref(), Some("Your picture is set"));
-        assert!(has(&rt, "picture-owner"), "drawn from the bytes sent, with no fetch");
+        assert!(
+            has(&rt, "picture-owner"),
+            "drawn from the bytes sent, with no fetch"
+        );
         assert!(has(&rt, "picture-remove"));
         assert!(fake.asked().iter().all(|u| !u.contains("/api/pictures/")));
         compare(&mut rt, "picture-set-phone");
@@ -381,7 +397,10 @@ mod tests {
         let mut nav: serde_json::Value = serde_json::from_str(crate::fixtures::nav::NAV).unwrap();
         nav["owner"]["picture"] = "0e0e".into();
         fake.serve("/api/nav", nav.to_string());
-        fake.answer_writes(200, r#"{"ok":true,"text":"Your picture is cleared","picture":null}"#);
+        fake.answer_writes(
+            200,
+            r#"{"ok":true,"text":"Your picture is cleared","picture":null}"#,
+        );
         let mut rt = sheet(&fake);
         assert!(texts(&rt).contains(&"Your picture now.".to_owned()));
         click(&mut rt, "picture-remove");
@@ -401,16 +420,27 @@ mod tests {
         click(&mut rt, "back");
         click(&mut rt, "back");
         assert!(has(&rt, "home") && !has(&rt, "picture"));
-        let before = fake.asked().iter().filter(|u| u.ends_with("/api/nav")).count();
+        let before = fake
+            .asked()
+            .iter()
+            .filter(|u| u.ends_with("/api/nav"))
+            .count();
         let mut owner = None;
         rt.update(|st, _| {
-            let done = Written { text: String::new(), picture: Some("5e7".into()) };
+            let done = Written {
+                text: String::new(),
+                picture: Some("5e7".into()),
+            };
             landed(st, Ok((Ok(done), None)), None);
             owner = home::nav(st).and_then(|n| n.picture("owner").map(str::to_owned));
         });
         assert_eq!(owner.as_deref(), Some("5e7"));
         until(&mut rt, home_settled);
-        let after = fake.asked().iter().filter(|u| u.ends_with("/api/nav")).count();
+        let after = fake
+            .asked()
+            .iter()
+            .filter(|u| u.ends_with("/api/nav"))
+            .count();
         assert!(after > before, "Home reads the nav again");
     }
 
@@ -454,7 +484,10 @@ mod tests {
             .iter()
             .filter(|(m, url, _)| *m == Method::Post && url.ends_with("/api/picture"))
             .count();
-        assert_eq!(sets, 2, "the refused write, then the one made after sign-in");
+        assert_eq!(
+            sets, 2,
+            "the refused write, then the one made after sign-in"
+        );
         assert_eq!(line(&mut rt).as_deref(), Some("Your picture is set"));
         assert!(has(&rt, "picture-remove"));
     }

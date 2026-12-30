@@ -40,7 +40,8 @@ impl Console {
         let mut waits_on: std::collections::BTreeMap<(String, &str), usize> =
             std::collections::BTreeMap::new();
         let mut ready_any_lane = 0usize;
-        for wait in store.open_waits()? {
+        let open_waits = store.open_waits()?;
+        for wait in &open_waits {
             if wait.host.is_none()
                 && matches!(wait.reason.as_str(), "lane_cap" | "job_cap" | "outranked")
             {
@@ -52,8 +53,8 @@ impl Console {
                 "job_cap" => "jobs",
                 _ => continue,
             };
-            if let Some(host) = wait.host {
-                *waits_on.entry((host, resource)).or_default() += 1;
+            if let Some(host) = &wait.host {
+                *waits_on.entry((host.clone(), resource)).or_default() += 1;
             }
         }
         let held_on = |host: &str, resource: &str| {
@@ -146,10 +147,12 @@ impl Console {
             }
             hosts.push(json!({
                 "name": name,
+                "display_name": crate::config::shown_host(name),
                 "lanes": caps.lanes,
                 "lanes_busy": lanes.taking.len(),
                 "lanes_held_parked": lanes.held_parked.len(),
                 "lanes_released": lanes.released.len(),
+                "lanes_at_merge": lanes.at_merge.len(),
                 "builds": caps.builds,
                 "builds_busy": builds_busy,
                 "gauges": guards["gauges"],
@@ -188,6 +191,7 @@ impl Console {
                     "lanes_busy": 0,
                     "lanes_held_parked": 0,
                     "lanes_released": 0,
+                    "lanes_at_merge": 0,
                     "builds": 0,
                     "builds_busy": 0,
                     "past": [],
@@ -350,7 +354,7 @@ impl Console {
         // the part a slow `GET /api/system` spent its time in (t-1189).
         let repo_hosts = builds::repo_hosts(&store, &host_builds, &host_dirs)?;
         timing::mark("repo hosts");
-        let merging = tickets::merging(&store)?;
+        let open = tickets::open_figures(&store, &open_waits)?;
         timing::mark("merging");
         let stuck = store.jobs_running_since(Timestamp(self.clock.now().0 - stuck_ms))?;
         let waiting = tickets::waiting(&store)?;
@@ -383,7 +387,9 @@ impl Console {
             },
             "paused_repos": state.paused_repos_json(),
             "stalled": stalled.map(|stall| json!({"since": stall.since.0, "step": stall.step})),
-            "merging": merging,
+            "merging": open.merging,
+            "phases": open.phases,
+            "stopped": open.stopped,
             "stuck": stuck,
             "waiting": waiting,
             "mains": mains,

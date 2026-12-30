@@ -52,6 +52,8 @@ pub(crate) fn reset(st: &mut State, screen: Screen) {
     st.screens = vec![(id, screen)];
     st.nav = stack(id);
     places::forget(st);
+    // Another address: nothing read from the old one is shown.
+    st.pages.clear();
 }
 
 /// Whether a thread on top of the stack is drawn over the main column, as on a window too

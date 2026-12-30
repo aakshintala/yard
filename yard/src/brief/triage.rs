@@ -127,10 +127,8 @@ pub(super) fn triage_note(
 /// cannot be tagged or copied in right without its charter and budget, so
 /// the roles' charters shrink to fit their share, and a budget that cannot
 /// hold the instructions or the bare lines is an error. The other lists
-/// name every entry, whole while the room holds it and else as one line (a
-/// work's name and scope, a thread's id and headline); no entry is left out.
-/// A budget that cannot hold every one-line form is an error naming
-/// `subject_max_bytes` (D-125-5).
+/// name every entry when it fits; omit quiet threads and then old finished
+/// channels when their one-line forms exceed the budget.
 #[allow(clippy::too_many_arguments)] // each is one input of the subject, read by the caller
 pub(super) fn triage_subject(
     store: &Store,
@@ -160,7 +158,7 @@ pub(super) fn triage_subject(
     text += &cut_entry(&returning(&earlier, carried), each);
     text += &instructions;
     let roles = role_entries(&triage.roles, rest / 2)?;
-    let groups = triage_lines(store, note)?;
+    let (mut groups, mut omitted_threads) = triage_lines(store, note)?;
     let shortened_notice = |n: usize| match n {
         0 => String::new(),
         n => format!(
@@ -168,26 +166,60 @@ pub(super) fn triage_subject(
              of work's threads\n"
         ),
     };
-    // Every heading is shown, and the notice is reserved at its longest.
     let total: usize = groups.iter().map(|group| group.entries.len()).sum();
     let headings: usize = groups.iter().map(|group| group.heading.len()).sum();
     let roles_len: usize = roles.iter().map(String::len).sum();
-    let room = budget
-        .saturating_sub(text.len() + 1 + roles_len + headings + shortened_notice(total).len());
-    // Every entry is named: first each in its one line, which must all fit,
-    // then the whole forms in order, where the room left holds the
-    // difference. An entry whose whole form does not fit stays one line.
-    let lines: usize = groups
-        .iter()
-        .flat_map(|group| &group.entries)
-        .map(|entry| entry.short.len())
-        .sum();
-    if lines > room {
-        return Err(BriefError::TriageLists {
-            size: lines,
-            max: room,
-        });
-    }
+    let omitted_notice = |threads: usize, finished: usize| {
+        let mut notice = String::new();
+        if threads > 0 {
+            notice += &format!(
+                "{threads} open threads left out; search with `yard search --kind post <words>`\n"
+            );
+        }
+        if finished > 0 {
+            notice += &format!("{finished} finished channels left out\n");
+        }
+        notice
+    };
+    let thread_group = groups.len() - 1;
+    let finished_group = groups.iter().position(|group| {
+        group
+            .heading
+            .starts_with("\n### Finished in the last 30 days")
+    });
+    let mut omitted_finished = 0;
+    let (room, lines) = loop {
+        let room = budget.saturating_sub(
+            text.len()
+                + 1
+                + roles_len
+                + headings
+                + shortened_notice(total).len()
+                + omitted_notice(omitted_threads, omitted_finished).len(),
+        );
+        let lines: usize = groups
+            .iter()
+            .flat_map(|group| &group.entries)
+            .map(|entry| entry.short.len())
+            .sum();
+        if lines <= room {
+            break (room, lines);
+        }
+        if !groups[thread_group].entries.is_empty() {
+            groups[thread_group].entries.remove(0);
+            omitted_threads += 1;
+        } else if let Some(index) =
+            finished_group.filter(|&index| !groups[index].entries.is_empty())
+        {
+            groups[index].entries.pop();
+            omitted_finished += 1;
+        } else {
+            return Err(BriefError::TriageLists {
+                size: lines,
+                max: room,
+            });
+        }
+    };
     let mut used = lines;
     let mut shortened = 0;
     let mut shown: Vec<Vec<bool>> = Vec::new();
@@ -215,6 +247,7 @@ pub(super) fn triage_subject(
             };
         }
     }
+    text += &omitted_notice(omitted_threads, omitted_finished);
     text += &shortened_notice(shortened);
     roles.iter().for_each(|line| text.push_str(line));
     text.push('\n');
@@ -288,7 +321,7 @@ pub(super) fn role_entries(roles: &[RoleLine], room: usize) -> Result<Vec<String
 /// work in full, streams with keeper and key rule, pieces finished in the
 /// last 30 days by name and scope, and the owner's other open threads
 /// (D-125-1).
-fn triage_lines(store: &Store, note: &Post) -> Result<Vec<TriageGroup>, BriefError> {
+fn triage_lines(store: &Store, note: &Post) -> Result<(Vec<TriageGroup>, usize), BriefError> {
     let facts = store.triage_facts(note.id)?;
     let mut groups = Vec::new();
     let mut works = TriageGroup {
@@ -378,7 +411,7 @@ fn triage_lines(store: &Store, note: &Post) -> Result<Vec<TriageGroup>, BriefErr
         });
     }
     groups.push(threads);
-    Ok(groups)
+    Ok((groups, facts.older_threads))
 }
 
 /// The ask of a triage brief.

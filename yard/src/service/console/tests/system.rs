@@ -7,7 +7,7 @@ use super::*;
 use crate::conductor::{Event, ParkReason, ParkReport, Step};
 use crate::ports::git::Worktree;
 use crate::ports::job_runner::JobKind;
-use crate::store::ReviewKind;
+use crate::store::{Reason, ReviewKind, Waiting};
 use crate::types::{JobId, PrNumber, ReviewId};
 
 fn ticket(world: &World, title: &str, blocked_by: &[TicketId]) -> TicketId {
@@ -87,6 +87,123 @@ fn parked(world: &World, title: &str, to: &str) -> TicketId {
         .move_park(id, to, "flywheel", Some("yours"), || Ok(()))
         .unwrap();
     id
+}
+
+/// t-2911: the started, unmerged tickets of every repo, by phase.
+#[test]
+fn api_system_counts_the_started_tickets_of_every_repo_by_phase() {
+    let world = world("system-phases", Duration::from_secs(5));
+    world.store.start_yardd_run().unwrap();
+    world.store.yardd_ticked().unwrap();
+    let filed = |repo: &str| {
+        let mut new = crate::store::testing::new_ticket(repo, &[]);
+        new.repo = repo.to_string();
+        world.store.new_ticket(&new).unwrap().id
+    };
+    let (one, two) = ("example/widgets", "example/gadgets");
+    // Claimed, with nothing done since but the events given.
+    let started = |repo: &str, events: &[Event]| {
+        let id = filed(repo);
+        world.store.claim(id, &holder("lane-host"), LEASE).unwrap();
+        let claimed = Event::Claimed {
+            holder: holder("lane-host"),
+            worktree: Worktree {
+                path: "wt".into(),
+                branch: "lane".to_string(),
+            },
+        };
+        append(&world, id, &[claimed]);
+        append(&world, id, events);
+        id
+    };
+    let built = [
+        Event::QuestionsAsked {
+            job: JobId(1),
+            questions: Vec::new(),
+            description: Default::default(),
+            warning: None,
+            node: None,
+        },
+        Event::Built {
+            job: JobId(2),
+            commit: sha("a"),
+            node: None,
+        },
+    ];
+    let wait = |id, reason| {
+        world.store.wait_set(id, &Waiting::new(reason)).unwrap();
+    };
+
+    let empty = |phase: &str| {
+        json!({"phase": phase, "tickets": 0, "waiting": 0, "median_ms": null,
+               "longest_ms": null})
+    };
+    let phases = ["lane", "writing", "review", "checks", "github", "merge"];
+    // A ticket nothing has claimed is not started.
+    filed(one);
+    let value = json_of(&world, "/api/system");
+    assert_eq!(value["phases"], json!(phases.map(empty)));
+    assert_eq!(value["stopped"], 0);
+
+    // For a lane: the longest, a shorter one, and one asking its questions.
+    wait(started(one, &[]), Reason::LaneCap);
+    world.clock.advance(Duration::from_secs(60));
+    wait(started(two, &built), Reason::Outranked);
+    started(two, &[]);
+    // Checks, in the build slot queue.
+    wait(started(one, &built), Reason::BuildSlot);
+    let github = filed(two);
+    pushed(&world, github);
+    wait(github, Reason::Ci);
+    let review = filed(one);
+    pushed(&world, review);
+    append(&world, review, &[Event::CiPassed { commit: sha("a") }]);
+    let merge = filed(two);
+    reviewed(&world, merge);
+    wait(merge, Reason::MergeLock);
+    // Merged, with after-merge work still to do: in no phase, and a park of
+    // that work is not counted as stopped.
+    let merged = Event::Merged {
+        pr: PrNumber(7),
+        commit: sha("b"),
+    };
+    for (repo, stop) in [(one, false), (two, true)] {
+        let id = filed(repo);
+        reviewed(&world, id);
+        append(&world, id, std::slice::from_ref(&merged));
+        if stop {
+            let payload =
+                json!({"step": "after_merge", "reason": "ci_failed", "seen": "red", "logs": []});
+            world.store.append_event(id, "parked", &payload).unwrap();
+        }
+    }
+    // Stopped: in no phase.
+    for repo in [one, two] {
+        let id = started(repo, &[]);
+        let payload = json!({"step": "build", "reason": "ci_failed", "seen": "red", "logs": []});
+        world.store.append_event(id, "parked", &payload).unwrap();
+    }
+    world.clock.advance(Duration::from_secs(30));
+
+    let value = json_of(&world, "/api/system");
+    let row = |phase: &str, tickets: u32, waiting: u32, median: i64, longest: i64| {
+        json!({"phase": phase, "tickets": tickets, "waiting": waiting, "median_ms": median,
+               "longest_ms": longest})
+    };
+    assert_eq!(
+        value["phases"],
+        json!([
+            row("lane", 2, 2, 90_000, 90_000),
+            json!({"phase": "writing", "tickets": 1, "waiting": 0, "median_ms": null,
+                   "longest_ms": null}),
+            json!({"phase": "review", "tickets": 1, "waiting": 0, "median_ms": null,
+                   "longest_ms": null}),
+            row("checks", 1, 1, 30_000, 30_000),
+            row("github", 1, 1, 30_000, 30_000),
+            row("merge", 1, 1, 30_000, 30_000),
+        ])
+    );
+    assert_eq!(value["stopped"], 2);
 }
 
 #[test]
@@ -1635,6 +1752,68 @@ fn the_status_gives_the_outage_line_in_the_console_zone() {
     assert_eq!(api["outage"]["text"], text, "{api}");
 }
 
+/// worker.md section 6a: a ticket waiting at its merge without a lane is
+/// counted as waiting to merge, by `yard status` and System alike. One that
+/// keeps its lane, as unsaved work does, is a lane held.
+#[test]
+fn status_and_system_count_a_ticket_held_at_merge_as_waiting_to_merge() {
+    use crate::store::{Reason, Waiting};
+    let world = world("system-at-merge", Duration::from_secs(5));
+    world.store.start_yardd_run().unwrap();
+    world.store.yardd_ticked().unwrap();
+    let waits = |title: &str, reason: Reason, cause: Option<&str>, holds: bool| {
+        let id = ticket(&world, title, &[]);
+        world.store.claim(id, &holder("lane-host"), LEASE).unwrap();
+        let mut row = Waiting::new(reason).on("lane-host").holding(holds);
+        row.cause = cause.map(str::to_string);
+        world.store.wait_set(id, &row).unwrap();
+        id.to_string()
+    };
+    let checks = waits("checks", Reason::Ci, None, false);
+    waits("held", Reason::Merge, Some("merge_hold"), false);
+    // Its hold cleared and no lane has been free since.
+    waits("cleared", Reason::Merge, Some("hold_over"), false);
+    let unsaved = waits("unsaved", Reason::Merge, Some("merge_hold"), true);
+
+    let system = json_of(&world, "/api/system");
+    let host = &system["hosts"][0];
+    assert_eq!(
+        [
+            &host["lanes_busy"],
+            &host["lanes_released"],
+            &host["lanes_at_merge"],
+            &host["lanes_held_parked"]
+        ],
+        [1, 1, 2, 0]
+    );
+    let running: Vec<&str> = system["running"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["ticket"].as_str().unwrap())
+        .collect();
+    assert_eq!(running, [unsaved.as_str(), checks.as_str()]);
+
+    let clock: Arc<dyn Clock> = world.clock.clone();
+    let (value, text) =
+        crate::service::server::status(&world.config, &clock, &world.shared).unwrap();
+    for lanes in [&value["lanes"], &value["hosts"][0]["lanes"]] {
+        assert_eq!(
+            [&lanes["in_use"], &lanes["released"], &lanes["at_merge"]],
+            [1, 1, 2],
+            "{lanes}"
+        );
+    }
+    for line in [
+        "\non checks without a lane: 1\n",
+        "\nwaiting to merge without a lane: 2",
+        "; on checks without a lane 1",
+        "; waiting to merge without a lane 2",
+    ] {
+        assert!(text.contains(line), "{line}: {text}");
+    }
+}
+
 /// `stalled` and the nav's state appear 5 minutes after the last tick ended,
 /// or twice `tick_secs` when longer, not while paused, and go after the next
 /// tick.
@@ -1686,4 +1865,32 @@ fn a_stalled_dispatcher_shows_on_api_system_and_the_nav_until_a_tick_ends() {
     assert_eq!(shown().1, json!("stalled"));
     world.shared.lock().paused = true;
     assert_eq!(shown().1, json!("paused"));
+}
+
+/// A host's `display_name` is what `yard status` and `/api/system` show; a
+/// host with none shows its key. The keys stay in `name`. The host keys are
+/// this test's own: display names are kept for the whole process.
+#[test]
+fn api_system_and_status_show_a_hosts_display_name_or_its_key() {
+    let world = world_config(
+        "system-host-names",
+        "\n[hosts.shown-host]\nlanes = 1\nbuilds = 1\ndisplay_name = \"roundhouse-9\"\n\
+         \n[hosts.plain-host]\nlanes = 1\nbuilds = 1\n",
+    );
+    let system = json_of(&world, "/api/system");
+    let clock: Arc<dyn Clock> = world.clock.clone();
+    let (value, text) =
+        crate::service::server::status(&world.config, &clock, &world.shared).unwrap();
+    for hosts in [&system["hosts"], &value["hosts"]] {
+        let shown = |key: &str| {
+            let hosts = hosts.as_array().unwrap();
+            let host = hosts.iter().find(|h| h["name"] == key).expect(key);
+            host["display_name"].clone()
+        };
+        assert_eq!(shown("shown-host"), "roundhouse-9");
+        assert_eq!(shown("plain-host"), "plain-host");
+    }
+    assert!(text.contains("roundhouse-9"), "{text}");
+    assert!(!text.contains("shown-host"), "{text}");
+    assert!(text.contains("plain-host"), "{text}");
 }

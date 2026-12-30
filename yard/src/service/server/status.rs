@@ -1,7 +1,10 @@
 //! `yard gh-token`, `yard settings` and `yard status`.
 
+mod backup;
+mod gh_record;
 mod github;
-use github::github_status;
+pub(super) use gh_record::gh_record;
+use github::{github_status, insert_github_status};
 
 use std::sync::Arc;
 
@@ -13,7 +16,7 @@ use super::super::gate::BuildSlots;
 use super::super::{Shared, holder};
 use crate::cli::{CliError, Output};
 use crate::config::Config;
-use crate::dispatcher::{self, host_lanes, parked};
+use crate::dispatcher::{self, LaneUse, host_lanes, parked};
 use crate::ports::clock::Clock;
 use crate::ports::github::live::{GhToken, TokenCache};
 use crate::store::{Store, StoreError, TicketState};
@@ -148,6 +151,7 @@ pub(crate) fn settings(config: &Config, shared: &Shared) -> (Value, String) {
         if name != review && !config.remote(name) {
             hosts.push(json!({
                 "name": name,
+                "display_name": crate::config::shown_host(name),
                 "in_process": true,
                 "connected": true,
                 "version": crate::worker::protocol::VERSION,
@@ -155,19 +159,22 @@ pub(crate) fn settings(config: &Config, shared: &Shared) -> (Value, String) {
             }));
             lines.push(format!(
                 "host {name}: runs in yardd, version {}; test_threads {threads}",
-                crate::worker::protocol::VERSION
+                crate::worker::protocol::VERSION,
+                name = crate::config::shown_host(name)
             ));
             continue;
         }
         let Some(connection) = shared.workers.get(name) else {
             hosts.push(json!({
                 "name": name,
+                "display_name": crate::config::shown_host(name),
                 "in_process": false,
                 "connected": false,
                 "test_threads": test_threads,
             }));
             lines.push(format!(
-                "host {name}: not connected; test_threads {threads}"
+                "host {name}: not connected; test_threads {threads}",
+                name = crate::config::shown_host(name)
             ));
             continue;
         };
@@ -178,6 +185,7 @@ pub(crate) fn settings(config: &Config, shared: &Shared) -> (Value, String) {
             .map(|c| json!({"lanes": c.lanes, "builds": c.builds, "jobs": c.jobs}));
         hosts.push(json!({
             "name": name,
+            "display_name": crate::config::shown_host(name),
             "in_process": false,
             "connected": true,
             "version": version,
@@ -196,6 +204,7 @@ pub(crate) fn settings(config: &Config, shared: &Shared) -> (Value, String) {
         lines.push(format!(
             "host {name}: connected, worker version {}; {ceilings}; test_threads {threads}",
             version.as_deref().unwrap_or("unknown"),
+            name = crate::config::shown_host(name)
         ));
     }
     (json!({"hosts": hosts}), lines.join("\n"))
@@ -330,6 +339,30 @@ fn open_pr_status(
 /// paused, the text line `dispatcher: stopped: no tick has finished since
 /// <time>`).
 /// `GET /api/status` returns the same payload.
+fn work_status(
+    config: &Config,
+    store: &Store,
+    parks: &[crate::store::Park],
+) -> Result<(Value, String), StoreError> {
+    let mut work = store.work_in_progress(parks)?;
+    for repo in config.repos.keys() {
+        work.entry(repo.clone()).or_insert(0);
+    }
+    let total: usize = work.values().sum();
+    let limit = crate::settings::in_force(config, store)?.started_limit;
+    let mut text = format!(
+        "\nwork in progress: {total}, limit {}",
+        limit
+            .map(|n| n.to_string())
+            .unwrap_or_else(|| "unset".into())
+    );
+    for (repo, count) in &work {
+        text += &format!("\n  {repo}: {count}");
+    }
+    Ok((json!({"total": total, "limit": limit, "repos": work}), text))
+}
+
+#[allow(clippy::large_stack_frames)] // Status assembles its existing whole-service report; work adds one small value.
 pub(crate) fn status(
     config: &Config,
     clock: &Arc<dyn Clock>,
@@ -342,10 +375,9 @@ pub(crate) fn status(
     }
     let parked = parked(&store, &held)?;
     let parks = store.parks()?;
-    // Merge-held tickets keep their lanes (move.md, section 3): those that
-    // hold a claim and take a lane now are the lanes merge holds take. A
-    // parked ticket, or one waiting to be admitted, keeps its claim and takes
-    // none.
+    // A merge-held ticket keeps its lane only while its work is not saved or
+    // a job of it runs (move.md, section 3): those that hold a claim and take
+    // a lane now are the lanes merge holds take.
     let merge_held = store.merge_holds()?;
     // Tickets whose merge waits for a second review or a role's approval
     // (move.md, "A second review for named paths").
@@ -411,6 +443,7 @@ pub(crate) fn status(
         let here = host_lanes(&store, config, shared, name)?;
         // On GitHub's checks with no lane (worker.md section 6a).
         let released = here.released.len();
+        let at_merge = at_merge_text(here.at_merge.len());
         let taking = here.taking;
         let in_use = taking.len();
         let waiting_here = waiting(&taking, &host_slots);
@@ -458,6 +491,7 @@ pub(crate) fn status(
         };
         hosts.push(json!({
             "name": name,
+            "display_name": crate::config::shown_host(name),
             "connected": connected,
             "in_process": in_process,
             "slot_dirs": slot_dirs.iter().map(|size| json!({
@@ -465,10 +499,7 @@ pub(crate) fn status(
             })).collect::<Vec<_>>(),
             "down_since": down_since,
             "alert": alert,
-            "lanes": {
-                "in_use": in_use, "cap": caps.lanes, "waiting": waiting_here,
-                "released": released,
-            },
+            "lanes": lanes_json(in_use, caps.lanes, waiting_here, released, here.at_merge.len()),
             "lane_cap_waiting": lane_cap_waiting,
             "reserve": reserve.iter().map(|hold| json!({
                 "repo": hold.repo, "held": hold.held, "used": hold.used,
@@ -508,10 +539,10 @@ pub(crate) fn status(
             host_slots.in_use(),
             caps.builds,
             test_threads.map_or("unknown".to_string(), |n| n.to_string()),
-            past.concat()
-        ));
+            past.concat(), name = crate::config::shown_host(name)));
         host_lines.push(format!("; waiting for a lane {lane_cap_waiting}"));
         host_lines.push(format!("; on checks without a lane {released}"));
+        host_lines.push(at_merge);
         if !reserve.is_empty() {
             let holds: Vec<String> = reserve
                 .iter()
@@ -655,11 +686,10 @@ pub(crate) fn status(
         .iter()
         .map(|park| store.stop_sweep_wait(park.ticket))
         .collect::<Result<Vec<_>, _>>()?;
-    let (github, github_text) = github_status(&store)?;
+    let (github_usage, github_text) = github_status(&store)?;
     let outage = store.outage()?;
 
-    let value = json!({
-        "github": github,
+    let mut value = json!({
         "host": config.service.host,
         "paused": state.paused,
         "pause_reason": state.pause_reason,
@@ -711,11 +741,13 @@ pub(crate) fn status(
             "alerted": open.alerted,
             "detail": open.detail,
         })).collect::<Vec<_>>(),
-        "lanes": {
-            "in_use": lanes.taking.len(), "cap": lane_cap,
-            "waiting": waiting(&lanes.taking, &slots),
-            "released": lanes.released.len(),
-        },
+        "lanes": lanes_json(
+            lanes.taking.len(),
+            lane_cap,
+            waiting(&lanes.taking, &slots),
+            lanes.released.len(),
+            lanes.at_merge.len(),
+        ),
         "job_slots": {"in_use": slots.jobs_in_use(), "cap": job_cap},
         "builds": {"in_use": slots.in_use(), "cap": slots.cap()},
         "hosts": hosts,
@@ -725,6 +757,7 @@ pub(crate) fn status(
         "memory": crate::memory::own().map(|own| json!({
             "now_bytes": own.now_bytes,
             "peak_bytes": own.peak_bytes,
+            "allocator": crate::memory::allocator(),
         })),
         // The newest sample's, percent of one core; null for a run's first.
         "cpu_percent": store.latest_yardd_cpu_percent()?,
@@ -747,6 +780,7 @@ pub(crate) fn status(
             "step": tick.step,
         })),
     });
+    insert_github_status(&mut value, github_usage);
     let mut text = match (state.paused, &state.pause_reason) {
         (true, Some(reason)) => format!("launching: paused: {reason}"),
         (true, None) => "launching: paused".to_string(),
@@ -860,7 +894,7 @@ pub(crate) fn status(
     text += &format!("\nwaiting: {}", waiting(&lanes.taking, &slots));
     text += &format!("\njobs: {}", jobs_text(&slots, job_cap));
     text += &format!("\nbuilds: {} of {}", slots.in_use(), slots.cap());
-    text += &format!("\non checks without a lane: {}", lanes.released.len());
+    text += &without_lane_text(&lanes);
     if let Some(line) = crate::conductor::event_read::status_line() {
         text += &format!("\n{line}");
     }
@@ -929,6 +963,10 @@ pub(crate) fn status(
     for stop in &dispatch_stops {
         text += &format!("\n{}", stop.line());
     }
+    text += &backup::text(&store, &config.service.backup_push)?;
+    let (work_value, work_text) = work_status(config, &store, &parks)?;
+    value["work_in_progress"] = work_value;
+    text += &work_text;
     Ok((value, text))
 }
 
@@ -964,6 +1002,39 @@ pub(super) fn age(minutes: i64) -> String {
         m if m < 24 * 60 => format!("{}h {}m", m / 60, m % 60),
         m => format!("{}d {}h", m / (24 * 60), m / 60 % 24),
     }
+}
+
+/// A `lanes` object: a host's, or all hosts'.
+fn lanes_json(
+    in_use: usize,
+    cap: impl serde::Serialize,
+    waiting: impl serde::Serialize,
+    released: usize,
+    at_merge: usize,
+) -> Value {
+    json!({
+        "in_use": in_use, "cap": cap, "waiting": waiting,
+        "released": released, "at_merge": at_merge,
+    })
+}
+
+/// The host line's part for `count` tickets waiting at merge without a lane;
+/// empty when there is none.
+fn at_merge_text(count: usize) -> String {
+    if count == 0 {
+        return String::new();
+    }
+    format!("; waiting to merge without a lane {count}")
+}
+
+/// The global lines for the tickets without a lane (worker.md section 6a).
+fn without_lane_text(lanes: &LaneUse) -> String {
+    let at_merge = lanes.at_merge.len();
+    let mut text = format!("\non checks without a lane: {}", lanes.released.len());
+    if at_merge > 0 {
+        text += &format!("\nwaiting to merge without a lane: {at_merge}");
+    }
+    text
 }
 
 /// The build slot kept for a ticket that waited for one, with the seconds

@@ -108,7 +108,13 @@ pub(super) fn position(read: &Read) -> (String, &'static str) {
             _ => ("parked: spend brake".to_string(), "bad"),
         },
         Some(Group::Flight) => match &read.harness_wait {
-            Some(host) => (format!("waits for a harness on {host}"), "warn"),
+            Some(host) => (
+                format!(
+                    "waits for a harness on {host}",
+                    host = crate::config::shown_host(host)
+                ),
+                "warn",
+            ),
             None => (doing(read), "normal"),
         },
     }
@@ -219,7 +225,7 @@ pub(crate) fn step_text(event: &Event) -> Option<String> {
     Some(match event {
         Event::Claimed { holder, .. } => {
             let host = holder.strip_prefix("run@").unwrap_or(holder);
-            format!("Claimed on {host}")
+            format!("Claimed on {host}", host = crate::config::shown_host(host))
         }
         Event::QuestionsAsked { questions, .. } => match questions.len() {
             0 => "Questions: none".to_string(),
@@ -248,6 +254,9 @@ pub(crate) fn step_text(event: &Event) -> Option<String> {
             receipt: Some(job), ..
         } => format!("Checked locally: passed before on the same files (check job {job})"),
         Event::Checked { .. } => "Checked locally".to_string(),
+        Event::CheckRerunPassed { .. } => {
+            "What failed passed when run again: no full check".to_string()
+        }
         Event::CheckFileSizeOnly { .. } => {
             "Local check failed on file size alone: yard raises the ceilings".to_string()
         }
@@ -308,6 +317,9 @@ pub(crate) fn step_text(event: &Event) -> Option<String> {
         Event::CiFailed { checks, .. } => format!("CI failed: fix_ci on {}", checks.join(", ")),
         Event::FixCiBlocked { kind, .. } => format!("fix_ci job blocked: {kind}"),
         Event::FlakeRerunAsked { .. } => "fix_ci asks CI for a flake rerun".to_string(),
+        Event::FlakeRerunUnavailable { .. } => {
+            "No failed Actions run to rerun: CI will be read again".to_string()
+        }
         Event::FlakeSuspected { .. } => "fix_ci suspects a flake: CI rerun".to_string(),
         Event::CiFixSent { tests, .. } if tests.is_empty() => {
             "CI failed again: fix round sent".to_string()
@@ -506,6 +518,8 @@ pub(crate) fn step_text(event: &Event) -> Option<String> {
         | Event::JobModelPicked { .. }
         | Event::JobStarted { .. }
         | Event::CheckStarted { .. }
+        | Event::CheckDirect { .. }
+        | Event::CheckToFix { .. }
         | Event::MemberParked { .. }
         | Event::CheckSuperseded { .. }
         | Event::CiFailedSeen { .. }

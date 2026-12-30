@@ -21,6 +21,7 @@ pub(in crate::ui) struct Standing {
     title: String,
     pub(super) read: Read<Box<reports::Standing>>,
     pub(super) reading: bool,
+    pub(super) request: u64,
     /// The findings (`finding-<i>`) and detail rows (`report-detail-<i>`) opened.
     opened: BTreeSet<String>,
 }
@@ -32,6 +33,7 @@ impl Standing {
             title: title.to_owned(),
             read: Read::Loading,
             reading: false,
+            request: 0,
             opened: BTreeSet::new(),
         }
     }
@@ -91,16 +93,19 @@ pub(super) fn figure(f: &Figure) -> String {
 
 fn markdown(words: &str, repo: &str, key: &str, k: &Kit) -> El {
     let md = crate::ui::tables::build(
-Markdown::new(links::link(words, &links::Known::of(None, Some(repo), None)))
+        Markdown::new(links::link(
+            words,
+            &links::Known::of(None, Some(repo), None),
+        ))
         .html_as_text(true)
         .wrap_anywhere(true)
         .missing_image(MissingImage::AltText)
         .selectable(true)
         .on_link_tx(links::press),
-words,
-crate::ui::code::Doc::new(format!("report-{repo}-{key}")),
-k,
-);
+        words,
+        crate::ui::code::Doc::new(format!("report-{repo}-{key}")),
+        k,
+    );
     crate::ui::theme::select_tree(md, k)
 }
 
@@ -109,7 +114,11 @@ fn history(series: &[f64], k: &Kit) -> El {
     let top = series.iter().cloned().fold(0.0, f64::max);
     let mut out = row().h(16.0).gap(1.0).items_end().a11y_hidden();
     for v in series {
-        let h = if top > 0.0 { (v / top * 16.0) as f32 } else { 0.0 };
+        let h = if top > 0.0 {
+            (v / top * 16.0) as f32
+        } else {
+            0.0
+        };
         out = out.child(el().w(3.0).h(h.max(1.0)).fill(k.c.text_faint));
     }
     out
@@ -152,7 +161,12 @@ fn finding(f: &Finding, i: usize, s: &Standing, k: &Kit) -> El {
             .w_full()
             .min_w(0.0)
             .pl(24.0)
-            .child(markdown(&format!("Doing: {d}"), &s.repo, &format!("{key}-doing"), k)),
+            .child(markdown(
+                &format!("Doing: {d}"),
+                &s.repo,
+                &format!("{key}-doing"),
+                k,
+            )),
         None => text("Nothing to change.")
             .font(k.ty.small)
             .color(k.c.text_muted)
@@ -160,7 +174,13 @@ fn finding(f: &Finding, i: usize, s: &Standing, k: &Kit) -> El {
             .w_full()
             .fit(k),
     };
-    let mut out = col().w_full().px(16.0).py(8.0).gap(4.0).child(head).child(doing);
+    let mut out = col()
+        .w_full()
+        .px(16.0)
+        .py(8.0)
+        .gap(4.0)
+        .child(head)
+        .child(doing);
     if open {
         out = out.child(
             el().key(format!("{key}-body"))
@@ -180,7 +200,11 @@ fn detail(d: &reports::Detail, i: usize, s: &Standing, k: &Kit) -> El {
     let head = home::press_row(key.clone(), d.name.clone(), move |st| {
         toggle(st, &repo, &pressed)
     })
-    .child(crate::ui::icons::fold(open, k.ty.small.size, k.c.text_muted))
+    .child(crate::ui::icons::fold(
+        open,
+        k.ty.small.size,
+        k.c.text_muted,
+    ))
     .child(
         col()
             .grow(1.0)
@@ -228,14 +252,23 @@ fn path(stages: &[reports::Stage], k: &Kit) -> El {
         } else {
             dot.border(1.0, k.c.text_faint)
         };
-        let mut line = row().w_full().gap(10.0).center_y().child(dot.a11y_hidden()).child(
-            text(words)
-                .font(if s.here { k.ty.ui_medium } else { k.ty.ui })
-                .color(if s.here { k.c.text_base } else { k.c.text_muted })
-                .grow(1.0)
-                .min_w(0.0)
-                .fit(k),
-        );
+        let mut line = row()
+            .w_full()
+            .gap(10.0)
+            .center_y()
+            .child(dot.a11y_hidden())
+            .child(
+                text(words)
+                    .font(if s.here { k.ty.ui_medium } else { k.ty.ui })
+                    .color(if s.here {
+                        k.c.text_base
+                    } else {
+                        k.c.text_muted
+                    })
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .fit(k),
+            );
         if s.here {
             line = line.child(text("Now").font(k.ty.small_medium).color(k.c.text_accent));
         }

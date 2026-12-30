@@ -118,7 +118,10 @@ impl Conductor<'_> {
                     return Err(Halt::Park(ParkReport {
                         step,
                         reason: ParkReason::HostFit,
-                        seen: format!("host {host} can run no entry of the step: {why}"),
+                        seen: format!(
+                            "host {host} can run no entry of the step: {why}",
+                            host = crate::config::shown_host(host)
+                        ),
                         logs: Vec::new(),
                     }));
                 }
@@ -361,16 +364,18 @@ impl Conductor<'_> {
             Duration::from_secs(harness::Driver::default_cache_ttl_secs("")),
             |(name, harness)| harness.cache_ttl(name),
         );
+        // Lane sessions have always compared the underlying model, not its effort.
+        let model_id = crate::ports::job_runner::live::model_id;
         crate::session_age::decide(
             &LastTurn {
-                model: last,
+                model: last.map(model_id),
                 harness: serving(last).map(|(name, _)| name),
                 at,
                 size,
                 lifetime: None,
             },
             &NextTurn {
-                model,
+                model: model.map(model_id),
                 harness: next.map(|(name, _)| name),
                 now: self.store.now(),
                 ttl,
@@ -630,7 +635,7 @@ impl Conductor<'_> {
                 let generated = self.settings().generated();
                 let mut text = format!(
                     "\nThis repo's `split_lines` is {}.\n",
-                    self.store.split_lines(&self.store.ticket(ticket)?.repo)
+                    self.store.split_lines(&self.store.ticket(ticket)?.repo)?
                 );
                 if !generated.is_empty() {
                     text.push_str("Its generated paths, which the size does not count:\n");
