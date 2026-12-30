@@ -73,6 +73,13 @@ fn one_notice_at_two_hours_survives_restart_and_wakes_the_role() {
     let post = store.post(sent[0].1).unwrap();
     assert_eq!(post.ticket, Some(id));
     assert!(post.body.contains("still stopped"));
+    let events = store.events(id).unwrap();
+    assert_eq!(events.last().unwrap().name, "notice.sent");
+    assert_eq!(
+        crate::store::last_record(&events).unwrap().name,
+        "parked",
+        "the reminder must not hide the park from status, unpark or adopt"
+    );
     let queued: i64 = store.conn.query_row("SELECT COUNT(*) FROM activations WHERE role = 'flywheel' AND subject_kind = 'post' AND subject_id = ?1", [post.id.to_string()], |row| row.get(0)).unwrap();
     assert_eq!(queued, 1, "the notice queues a role activation");
     drop(store);
