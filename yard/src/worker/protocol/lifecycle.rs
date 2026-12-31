@@ -55,9 +55,10 @@ pub(crate) fn role_call(route: &RelayRoute, call: &Message) -> Result<(), String
         {
             key
         }
-        // The preflight of a role's tool and the listing of its own slot
+        // The preflight and check of a role's tool and the listing of its own slot
         // guards name no job: the route says whose.
         Message::Tool { .. }
+        | Message::ToolCheck { .. }
         | Message::Cache {
             call: CacheCall::Guards,
             ..

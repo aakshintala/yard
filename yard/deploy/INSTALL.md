@@ -322,7 +322,7 @@ auto_mode_rules = "auto-mode.json"
 
 A repo's `role` can name only a role that exists, so add your role first (section 8, after `yardd` is up) and then change `role`. Before adding a second role of your own, set `[roles] standup_chair` to the one that chairs the stand-up.
 
-Set `[jobs] activation_check = ["python3", "-I", "<checkout>/yard/eval/canary.py", "role"]` in `yard.toml` so that a role starts only on a version of its tool that has passed the activation check (`docs/design/harness.md`, "When a tool updates"). `yardd` runs it as its own user, so that user needs the checkout, `cargo` on `yardd`'s `PATH` and a sign-in to the tool. Unset, the version first seen goes on unchecked, the chief is alerted with the roles affected, and a role is held once its tool updates until a check passes. Failed checks alert the chief, except an explicit owner sign-in failure alerts the owner. Set, the version in use is checked first and roles wait for it; `yard activation list` says why. `[]` turns the hold off.
+Set `[jobs] activation_check = ["python3", "-I", "<checkout>/yard/eval/canary.py", "role"]` in `yard.toml` so that a role starts only on a version of its tool that has passed the activation check (`docs/design/harness.md`, "When a tool updates"). `yardd` runs it as its own user, so that user needs the checkout, `cargo` on `yardd`'s `PATH` and a sign-in to the tool. Unset, the version first seen goes on unchecked, the chief is alerted with the roles affected, and a role is held once its tool updates until a check passes. Failed checks alert the chief, except an explicit owner sign-in failure alerts the owner. Set, the version in use is checked first and roles wait for it; `yard activation list` says why. `[]` turns the hold off. A role placed on another machine is checked there instead, by the command that machine's administrator set ("A new target machine's role account").
 
 Each role's table is a file of its own in `/etc/yard/roles.d`, beside `yard.toml`: `roles.d/<name>.toml` holds the keys of the role's `[roles.<name>]` table with no table header, and `roles.d/<name>.md` is its charter. The file's name is the role's name. `[roles]` itself, with `standup_chair` and `standup_wait_minutes`, stays in `yard.toml`. Paths in a role's file, `charter` among them, are read against `yard.toml`'s directory, as every path of the config is.
 
@@ -966,6 +966,19 @@ sudo python3 deploy/provision-role.py --role <name> --service-user yard-worker \
   --worker-token <protected-worker-token> --settings <approved-settings.json> \
   --system <approved-fixed-brief.md>
 ```
+
+Add `--activation-check` with the command that checks a harness's tool, as a JSON list:
+
+```sh
+  --activation-check '["/usr/bin/python3", "-I", "<checkout>/yard/eval/canary.py", "role"]'
+```
+
+The role's runner runs it in the role's account before the role starts on a new version of its tool (`docs/design/harness.md`, "When a tool updates").
+Its program must be an absolute path, and that program and every absolute path in the list must exist, be root-owned and not be writable by others.
+The role's account must be able to read the checkout, and the check needs `cargo` on the runner's `PATH` and the role's own sign-in to the tool.
+It is written as `activation_check` under `[role.target]` in the runner's `.toml`.
+For an account provisioned without it, the administrator adds that line and restarts the runner.
+Until then a role placed there is held, and the reason says so.
 
 Repeat `--owner-home`, `--other-role-home`, `--key` and `--worker-token` for
 additional protected locations. Settings and fixed brief come from the trusted

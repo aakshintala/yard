@@ -42,7 +42,7 @@ pub(crate) fn probe(harness: &str, program: &str, path: &str) -> ToolReport {
     }
 }
 
-fn find(program: &str, path: &str) -> Option<PathBuf> {
+pub(super) fn find(program: &str, path: &str) -> Option<PathBuf> {
     let runs = |file: &Path| {
         let Ok(c_path) = std::ffi::CString::new(file.as_os_str().as_bytes()) else {
             return false;
@@ -68,7 +68,7 @@ fn succeeds(program: &Path, args: &[&str], path: &str) -> Option<bool> {
 /// The first line `program --version` prints, as the activation check reads
 /// it. It writes to a file with no name, so what it starts cannot keep a
 /// pipe open.
-fn version(harness: &str, program: &Path, path: &str) -> Option<String> {
+pub(super) fn version(harness: &str, program: &Path, path: &str) -> Option<String> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let next = NEXT.fetch_add(1, Ordering::Relaxed);
     let name = format!("yard-version-{}-{next}", std::process::id());

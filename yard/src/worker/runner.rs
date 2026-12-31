@@ -52,6 +52,7 @@ mod relay;
 mod remove;
 mod role;
 mod tool;
+mod tool_check;
 mod tools;
 mod watch;
 
@@ -258,6 +259,7 @@ impl Runner {
     pub(crate) fn serve(self: &Arc<Runner>, listener: UnixListener) -> std::io::Result<()> {
         self.adopt_unmarked_checks();
         self.watch_unfinished();
+        self.watch_tool_checks();
         for stream in listener.incoming() {
             let stream = stream?;
             if self.stopping.load(Ordering::SeqCst) {
@@ -449,6 +451,21 @@ impl Runner {
                     .map_err(|e| failed(e.to_string())),
             ),
             Message::Cargo { id, repos } => (id, self.cargo(&repos)),
+            Message::ToolCheck {
+                id,
+                harness,
+                program,
+                version,
+                run,
+            } => (
+                id,
+                self.tool_check(&tool_check::Ask {
+                    harness,
+                    program,
+                    version,
+                    run,
+                }),
+            ),
             Message::Tool {
                 id,
                 harness,

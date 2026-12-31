@@ -503,8 +503,8 @@ The repo's role writes one note per pack, so every pack is a fresh session (role
 
 **Machine extension — partly built (t-2809, t-2836):** activation start asks a
 placed role's account runner for its tool, login and version, and reads a pass
-kept for that host, account and policy revision; running the activation check
-on a target is not built.
+kept for that host, account and policy revision; with none, that runner runs
+the activation check there (t-3255, "When a tool updates").
 [role-machines.md](role-machines.md), section 7, applies these capabilities and
 t-1818's config/doctor checks in the selected machine's actual role account.
 A program or login on yardd's host proves nothing about another machine.
@@ -707,6 +707,14 @@ A failure alerts the chief, except an explicitly identified owner sign-in failur
 A held role shows its reason like any other hold.
 
 **Built (t-1821):** `[jobs] activation_check` names the check, and `yardd` runs it on the program the version was read from; a report of another tool or version passes nothing. With no check set, the version first seen on a host goes on unchecked, so that gaining the hold stops no role, and any later version is held until a check is set and passes it; the chief is alerted of both, with the roles affected and the hold on a later update. The chief sets up the check. `[]` turns the hold off. Once a check is set, the version in use is checked like a new one, and its roles wait that one run. The hold follows the tool of the model the run takes. A `--version` still running after 10 seconds is killed and holds the run. `yard activation list` and `show` give a held run's reason, and a failed step raises one alert per tool and version, to the chief or, for an explicit owner sign-in failure, to the owner. Existing alerts are not rewritten; a later pass resolves them. A version that did not pass is checked again after 30 minutes when the check could not say, and after 6 hours when it failed. A check running over an hour is killed and counts as unavailable.
+
+**Built for a role on another machine (t-3255):** the check runs on that machine, by the role's own account runner, in the role's account and with the tool and login it has there.
+Its command is `activation_check` in that runner's root-owned config, which the machine's administrator sets (`deploy/INSTALL.md`); `yardd` names the tool and sends no command.
+With none set there, the role is held and the reason and an alert say what the administrator must set.
+The limits, retry waits, reading of the report and alerts are those above, and the alerts also name the account and machine.
+The result counts for that host, account, policy digest and version only.
+A lost link or a restart of `yardd` or the runner records nothing and starts no second check: `yardd` asks again for the same attempt.
+`[jobs] activation_check = []` turns this hold off too, but leaving it unset lets no placed role through.
 
 The recorded streams in `harness/tests/contract.rs` catch a change of ours that breaks a parser. They can't catch a new version of the tool.
 

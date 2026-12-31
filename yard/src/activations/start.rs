@@ -432,7 +432,7 @@ fn held(
     if refused.is_some() {
         return Ok(refused);
     }
-    let unchecked = tool_check::holds(store, config, jobs, &key, name, versions)
+    let unchecked = tool_check::holds(store, config, jobs, (&row.role, &key), name, versions)
         .map_err(|error| error.to_string())?;
     if unchecked.is_some() {
         return Ok(unchecked);

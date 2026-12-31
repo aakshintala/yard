@@ -191,7 +191,8 @@ class ProvisionTests(unittest.TestCase):
                 service = SimpleNamespace(pw_uid=902, pw_gid=903, pw_name="service")
                 args = SimpleNamespace(role="alpha", service_user="service", owner_home=[],
                                        store=str(self.home), key=[], worker_token=[str(self.home)],
-                                       other_role_home=[], settings=None, system=None)
+                                       other_role_home=[], settings=None, system=None,
+                                       activation_check='["/usr/bin/env", "check"]')
                 with mock.patch.object(p, "Path", side_effect=path), \
                      mock.patch.object(p.sys, "platform", platform), \
                      mock.patch.object(p.pwd, "getpwnam", return_value=service), \
@@ -201,6 +202,9 @@ class ProvisionTests(unittest.TestCase):
                      mock.patch.object(p.os, "chown"), mock.patch.object(p.os, "fchown") as ownership, \
                      mock.patch.object(p, "run"), mock.patch("builtins.print"):
                     p.provision(args)
+                configs = [c for c in root.rglob("*.toml") if "[role.target]" in c.read_text()]
+                self.assertEqual(len(configs), 1)
+                self.assertIn('activation_check = ["/usr/bin/env", "check"]\n', configs[0].read_text())
                 mappings = list(root.rglob("target-role-alpha.json"))
                 self.assertEqual(len(mappings), 1)
                 mapping = mappings[0]
@@ -209,6 +213,17 @@ class ProvisionTests(unittest.TestCase):
                 # Second write is the mapping; its root owner and service
                 # group permit the worker read without allowing any writes.
                 self.assertEqual(ownership.call_args_list[1].args[1:], (0, 903))
+
+    def test_an_activation_check_the_role_could_change_is_refused(self):
+        self.assertEqual(p.check_command(None), [])
+        self.assertEqual(p.check_command('["/usr/bin/env", "role"]'), ["/usr/bin/env", "role"])
+        script = self.home / "check.py"
+        script.write_text("")
+        script.chmod(0o666)
+        for text in ("[]", '"env"', '["env"]', '["/usr/bin/env", ""]',
+                     json.dumps(["/usr/bin/env", str(script)])):
+            with self.subTest(text=text), self.assertRaises(ValueError):
+                p.check_command(text)
 
     def test_writable_policy_parent_is_refused(self):
         with self.assertRaisesRegex(ValueError, "root-owned"):
