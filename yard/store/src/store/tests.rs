@@ -176,10 +176,18 @@ fn removing_channel_fields_preserves_channels_threads_shelves_tickets_and_events
          UPDATE works SET keeper = 'flywheel' WHERE slug = 'kiln';
          INSERT INTO shelf_items(work, kind, ref, title, by, at) VALUES ('kiln', 'link', 'https://example.com', 'Reference', 'owner', 1);
          INSERT INTO work_events(work, name, payload, at) SELECT id, 'work.edited', '{\"keeper\":{\"old\":null,\"new\":\"flywheel\"}}', 1 FROM works WHERE slug = 'kiln';
-         DELETE FROM migrations WHERE name IN ('202612301001_remove_channel_keeper', '202612301102_remove_ticket_work');"
+         ALTER TABLE works DROP COLUMN answers;
+         DELETE FROM migrations WHERE name IN ('202612301001_remove_channel_keeper', '202612301102_remove_ticket_work', '202612312204_work_answers');"
     ).unwrap();
     store.migrate().unwrap();
     assert_eq!(store.work("kiln").unwrap().id, work.id);
+    let answers: Option<String> = store
+        .conn
+        .query_row("SELECT answers FROM works WHERE slug = 'kiln'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(answers, None);
     assert_eq!(store.ticket(ticket).unwrap().title, "Keep this ticket");
     assert_eq!(
         store

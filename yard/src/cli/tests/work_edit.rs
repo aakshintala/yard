@@ -41,6 +41,67 @@ fn owner_and_opener_edit_but_other_roles_cannot() {
 }
 
 #[test]
+fn answer_flags_set_clear_and_refuse_unknown_roles_without_opening() {
+    let world = World::new("answers-cli");
+    let error = world
+        .yard(&[
+            "work",
+            "open",
+            "--name",
+            "Kiln",
+            "--slug",
+            "kiln",
+            "--scope",
+            "S",
+            "--by",
+            "flywheel",
+            "--answers",
+            "missing",
+        ])
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("missing"), "{error}");
+    assert!(world.store.find_work("kiln").unwrap().is_none());
+    let opened = world
+        .yard(&[
+            "--json",
+            "work",
+            "open",
+            "--name",
+            "Kiln",
+            "--slug",
+            "kiln",
+            "--scope",
+            "S",
+            "--by",
+            "flywheel",
+            "--answers",
+            "surveyor",
+        ])
+        .unwrap();
+    assert_eq!(opened.value["answers"], "surveyor");
+    assert_eq!(opened.text, "kiln");
+    assert_eq!(
+        world.store.work("kiln").unwrap().answers.as_deref(),
+        Some("surveyor")
+    );
+    edit(&world, "owner", &["kiln", "--no-answers"]).unwrap();
+    assert_eq!(world.store.work("kiln").unwrap().answers, None);
+    assert!(
+        Cli::try_parse_from([
+            "yard",
+            "work",
+            "edit",
+            "kiln",
+            "--answers",
+            "surveyor",
+            "--no-answers"
+        ])
+        .is_err()
+    );
+}
+
+#[test]
 fn keeper_options_are_not_accepted() {
     for args in [
         vec![

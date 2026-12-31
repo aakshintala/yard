@@ -121,7 +121,7 @@ pub(crate) fn nav(
             Ok(json!({
                 "slug": work.slug, "name": work.name,
                 "kind": "work",
-                "scope": work.scope, "keeper": work.keeper,
+                "scope": work.scope, "keeper": work.keeper, "answers": work.answers,
                 "open": counts.open, "needs_you": counts.owed, "waiting": counts.waiting,
                 "unread": if work.hidden { 0 } else { counts.unread }, "hidden": work.hidden,
                 "last_at": last_at,
