@@ -10,7 +10,11 @@
   "direct_role": "switchyard",
   "direct_split": true,
   "effort_pick": null,
+  "for": [
+    "switchyard"
+  ],
   "from": "owner",
+  "fyi": [],
   "headline": "Check the Mac's free disk before the next Mac lane. It was at 88% yesterday.",
   "id": 103,
   "keep_list": false,
@@ -39,6 +43,10 @@
       "edited": false,
       "files": [],
       "folded": false,
+      "for": [
+        "switchyard"
+      ],
+      "fyi": [],
       "headline": "Check the Mac's free disk before the next Mac lane. It was at 88% yesterday.",
       "id": 103,
       "kind": "post",

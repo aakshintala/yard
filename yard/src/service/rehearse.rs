@@ -35,8 +35,13 @@ pub const ARG: &str = "rehearse";
 /// The first argument of the process a rehearsal starts.
 pub const CHILD_ARG: &str = "rehearse-start";
 
-/// How long a whole rehearsal may take, unpacking included.
-pub const LIMIT: Duration = Duration::from_secs(300);
+/// How long a whole rehearsal may take, unpacking and clean-up included. A
+/// deploy kills one that still runs then, with all it started.
+pub(crate) const WHOLE: Duration = Duration::from_secs(300);
+
+/// When a rehearsal ends itself: a little before [`WHOLE`], so that its own
+/// report of what took so long is still read.
+pub const LIMIT: Duration = WHOLE.saturating_sub(Duration::from_secs(5));
 
 /// How long a rehearsal that is over may still take to end its processes, and
 /// then to remove its directory. A disk that stalls for longer is reported.

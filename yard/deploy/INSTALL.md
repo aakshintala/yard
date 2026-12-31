@@ -1,5 +1,13 @@
 # Installing yardd
 
+## Opening the chief
+
+After `yard-setup base` has installed the chief, run `yard-chief` from the
+person's account. It resumes the previous chat; `yard-chief --new` starts a new
+one and `yard-chief --login` repeats Claude Code's login. The chat remains
+available when `yardd` or `yard` is broken. To replace the chief's role token,
+run `sudo yard-setup token chief` in a separate terminal.
+
 yardd runs as a systemd system unit, so it starts at boot with nobody logged in. These steps are for yardd's host (Linux). Run them from the `yard/` directory of a checkout. `owner/name` stands for each repo yard serves; repeat its steps per repo.
 
 On Ubuntu 24.04, the release's `deploy/setup/yard-setup` can set up the base from an unpacked release with `sudo sh deploy/setup/yard-setup base <release-folder>`. It is not yet a complete installer: this manual guide remains available for the other steps. After the base, `yard-setup status` checks progress (`--json` gives the same list); without sudo it reports checks it cannot access. In a separate terminal, `sudo yard-setup login yard-lane claude` starts Claude Code's own interactive lane login, and `sudo yard-setup login yard-review-run claude` the one for reviews; both are needed. `base` also turns review trust on (section 12), and `status` shows it. For each GitHub App, `sudo yard-setup key github-app <app-id>` asks which App and accepts its key at a hidden prompt or from a downloaded file; delete a downloaded file yourself afterwards. Never put credentials in a chat. A proposed config goes through `sudo yard-setup config <file>`; `--good` reviews the last accepted copy in the same way. `families`, `answer` and `report` are described in the [setup design](../docs/design/setup.md). The report redacts Yard's listed secrets and known patterns, but not every possible secret in a tool's own login or an arbitrary error.
@@ -17,7 +25,7 @@ Run `check-role-accounts.py` on the empty test machine, as root, after two roles
 sudo python3 deploy/check-role-accounts.py [flags] <role> <other role>
 ```
 
-It prints one `ok` or `FAIL` line per check and exits 1 on any `FAIL`. A forbidden action that succeeds is a `FAIL`, and so is a probe that could not run. It creates no account, login or long-lived token: it says what is missing and stops. Without flags it starts throwaway role sessions, posts throwaway messages to the board, restarts `yardd`, and stops the sessions it started. It refuses a store that holds any ticket. It posts as the first configured role in name order with `activations = false` that is not one of the two roles under test (`caretaker` in the config `yard-setup` writes). If there is none, it posts nothing and exits 1; `--read-only` does not need one.
+It prints one `ok` or `FAIL` line per check and exits 1 on any `FAIL`. A forbidden action that succeeds is a `FAIL`, and so is a probe that could not run. It creates no account, login or long-lived token: it says what is missing and stops. Without flags it starts throwaway role sessions, posts throwaway messages to the board, restarts `yardd`, and stops the sessions it started. It refuses a store that holds any ticket. It posts as the first configured role in name order with `activations = false` that is not one of the two roles under test (`chief` in the config `yard-setup` writes). If there is none, it posts nothing and exits 1; `--read-only` does not need one.
 
 | Flag | What it does |
 | --- | --- |
@@ -1343,11 +1351,11 @@ As the chief or admin, on yardd's host:
 
 ```sh
 yard deploy start     # the newest green commit; or name one by its full hash
-yard deploy status    # the step, what it waits on, each host's build
+yard deploy status    # the step, the rehearsal's result, what it waits on, each host's build
 yard deploy rollback  # back to the build before, on every host or none
 ```
 
-yardd then upgrades every host, or puts every host back, and posts the result to the chief. `yard deploy stop` ends it before any host has changed. `docs/design/worker.md`, section 9a, has the steps. Install the update helper on every host before the deploy starts ("The update helper", below). When `start` refuses because a unit, a plist, the helper or its installer changed, install the new ones on each host first: the units as below or in section 11, the helper by running its script again from the new commit. On the Mac, the chief can install a newer helper with `sudo -n /usr/local/sbin/yard-admin helper <full commit>`; without `yard-admin`, run the script by hand with the admin's password. A changed plist or any other admin step on the Mac is still the owner's. A helper from before `yard deploy start` needs that script run again on yardd's host too: it makes the fetched builds readable for `yardd`, which checks `yard.toml` with the new build. Then add `--units-by-hand`. `rollback` refuses in the same way when the older build's differ: install that build's first. `--without <host>`, for both, leaves out a lane host that is off: it takes no jobs until it connects and gets the build. A review worker (section 12) is one of the deploy's hosts while it has a live token and review trust is on; `--without worker:review` leaves it out. Where it runs on a lane host left out, name both.
+yardd then upgrades every host, or puts every host back, and posts the result to the chief. `yard deploy stop` ends it before any host has changed. `docs/design/worker.md`, section 9a, has the steps. Before anything stops, the new build is started on a private copy of the newest hourly backup; when that rehearsal fails, nothing is changed and `yard deploy status` gives the reason. It needs an hourly backup in `backup_dir` (`yard backup now` makes one) and free space beside the store of three times its size. The hand steps below do not rehearse. Install the update helper on every host before the deploy starts ("The update helper", below). When `start` refuses because a unit, a plist, the helper or its installer changed, install the new ones on each host first: the units as below or in section 11, the helper by running its script again from the new commit. On the Mac, the chief can install a newer helper with `sudo -n /usr/local/sbin/yard-admin helper <full commit>`; without `yard-admin`, run the script by hand with the admin's password. A changed plist or any other admin step on the Mac is still the owner's. A helper from before `yard deploy start` needs that script run again on yardd's host too: it makes the fetched builds readable for `yardd`, which checks `yard.toml` with the new build. Then add `--units-by-hand`. `rollback` refuses in the same way when the older build's differ: install that build's first. `--without <host>`, for both, leaves out a lane host that is off: it takes no jobs until it connects and gets the build. A review worker (section 12) is one of the deploy's hosts while it has a live token and review trust is on; `--without worker:review` leaves it out. Where it runs on a lane host left out, name both.
 
 `rollback` also refuses when a migration ran since the last deploy, and names the store's copy from before it. Going back then takes the hand steps below with the older commit and that copy, and loses every record made since the copy.
 

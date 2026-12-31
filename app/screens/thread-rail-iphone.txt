@@ -13,6 +13,7 @@ mark-owner "" 16 -685 28 28 empty
 - "Y" 26 -677 8 12 empty
 - "You" 54 -685 24 20 empty
 - "10:00" 84 -681 28 12 empty
+- "to surveyor" 118 -681 59 12 empty
 - "Can the merge queue run on the box now, or is the box still too small?\u{a0}\u{e000}" 54 -663 320 45 empty
 tick-30 "" 204 -632 8 8 empty label="Picked up by Surveyor, 10:00"
 - "Surveyor put this in Fiber cutover and added flywheel." 16 -612 358 12 empty
@@ -24,6 +25,7 @@ tick-30 "" 204 -632 8 8 empty label="Picked up by Surveyor, 10:00"
 - "Reply" 39 -300 29 12 empty
 - "Flywheel" 54 -435 56 20 empty
 - "10:15" 116 -431 26 12 empty
+- "to switchyard" 147 -431 70 12 empty
 question-34 "" 54 -413 320 277 empty
 - "Move the queue now, or after the third box worker?" 94 -401 30 200 empty
 - "A. Move now with 2 workers" 140 -307 147 12 empty
@@ -39,6 +41,7 @@ mark-owner "" 16 -12 28 28 bg=#c0c0c0 ink=#c0c0c0
 - "Y" 26 -4 8 12 cut by the top
 - "You" 54 -12 24 20 cut by the top
 - "10:52" 84 -8 28 12 cut by the top
+- "to flywheel, coordinator" 117 -8 123 12 cut by the top
 - "A third slower is fine for a week. Go ahead, \u{2068}@flywheel\u{2069}.\u{a0}\u{e000}" 54 10 320 45 bg=#c0c0c0 ink=#202020
 thread-working "Flywheel is working, 66 min" 16 662 358 12 bg=#e0e0e0 ink=#e0e0e0
 phone-shell "" 16 719 358 51 bg=#e0e0e0 ink=#e0e0e0
