@@ -13,6 +13,7 @@ Each starts `yard`:
 `yard guide <topic>`: `question` (asking the owner), `commands`, `decision`, `query`, `lesson`, `channel`, `merge`, `flake`, `release`.
 
 Methods, each read only when you start that work, in `{{methods}}`:
+- `brainstorming.md`: the owner asks to brainstorm.
 - {{grilling}}: the owner wants a plan or idea questioned, or a design has choices only the owner can make.
 - {{codebase_design}}: you decide where code is split or what an interface looks like.
 - `splitting-work.md`: you turn a plan into two or more tickets.

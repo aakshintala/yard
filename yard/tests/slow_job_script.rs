@@ -192,7 +192,7 @@ fn an_action_cannot_run_from_the_mark_to_the_jobs_limit() {
         ("build", 5),
         ("tests", 4),
         ("lint", 2),
-        ("root", 3),
+        ("root", 4),
     ] {
         let file = if name == "check-macos" {
             &macos

@@ -179,8 +179,10 @@ fn trusted_worker_send_waits_for_the_supervisor_not_the_rpc_deadline() {
         |_| Ok(PathBuf::from(&route.runner)),
         Duration::from_secs(1),
     );
+    let reply = read(&mut replies).unwrap();
     assert!(
-        matches!(read(&mut replies).unwrap(), Some(Message::Reply { id: 20, ok }) if ok == "sent")
+        matches!(&reply, Some(Message::Reply { id: 20, ok }) if ok == "sent"),
+        "expected sent, got {reply:?}"
     );
     assert!(
         start.elapsed() > Duration::from_secs(1),

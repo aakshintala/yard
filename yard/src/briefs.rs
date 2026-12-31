@@ -70,8 +70,12 @@ pub(crate) const CARDS_FILE: &str = "cards.md";
 /// (`docs/design/roles.md`, section 6). Their sources are in
 /// `briefs/methods/`, linked into `briefs/` so that an install, which copies
 /// `briefs/*.md` only, holds them beside the other files.
-pub(crate) const METHOD_FILES: [&str; 3] =
-    ["grilling.md", "codebase-design.md", "splitting-work.md"];
+pub(crate) const METHOD_FILES: [&str; 4] = [
+    "brainstorming.md",
+    "grilling.md",
+    "codebase-design.md",
+    "splitting-work.md",
+];
 /// The line on the skills pack, in `activation.md` when `[skills]` is set.
 pub(crate) const SKILLS_FILE: &str = "skills.md";
 /// The role names part of `activation.md` (console-api.md, Display names):
@@ -311,6 +315,7 @@ mod tests {
             .take_while(|line| line.starts_with("- `"))
             .map(|line| line.split('`').nth(1).unwrap())
             .collect();
+        assert!(named.contains(&"brainstorming.md"));
         assert_eq!(named, METHOD_FILES);
         for name in named {
             let text = std::fs::read_to_string(shipped.join(name)).expect(name);
@@ -330,26 +335,31 @@ mod tests {
             let (methods, _) = after.split_once("## Posting").unwrap();
             methods.split_once("`:\n").unwrap().1.to_string()
         };
+        let brainstorming = "- `brainstorming.md`: the owner asks to brainstorm.\n";
         let grilling = ": the owner wants a plan or idea questioned, or a design has choices \
                         only the owner can make.\n";
         let design = ": you decide where code is split or what an interface looks like.\n";
         let splitting = "- `splitting-work.md`: you turn a plan into two or more tickets.\n\n";
         assert_eq!(
             methods(None),
-            format!("- `grilling.md`{grilling}- `codebase-design.md`{design}{splitting}")
+            format!(
+                "{brainstorming}- `grilling.md`{grilling}- `codebase-design.md`{design}{splitting}"
+            )
         );
         let line = "When the owner names a skill or a way of working, or you start work a \
                     method may exist for: `yard skill list <words>`, then `yard skill show \
                     <name>`.\n\n";
         assert_eq!(
             methods(Some(&["tables".to_string()])),
-            format!("- `grilling.md`{grilling}- `codebase-design.md`{design}{splitting}{line}")
+            format!(
+                "{brainstorming}- `grilling.md`{grilling}- `codebase-design.md`{design}{splitting}{line}"
+            )
         );
         let pack = ["codebase-design", "grilling", "splitting-work"].map(str::to_string);
         assert_eq!(
             methods(Some(&pack)),
             format!(
-                "- `yard skill show grilling`{grilling}- `yard skill show codebase-design`\
+                "{brainstorming}- `yard skill show grilling`{grilling}- `yard skill show codebase-design`\
                  {design}{splitting}{line}"
             )
         );

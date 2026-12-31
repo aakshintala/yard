@@ -12,6 +12,11 @@ mod activation_host;
 mod activations;
 pub(crate) mod admission;
 pub(crate) mod alerts;
+mod app_approvals;
+mod app_notifications;
+pub use app_notifications::{
+    AppNotificationDevice, AppNotificationPage, NewAppNotification, WaitingAppNotification,
+};
 mod app_reports;
 mod archive;
 mod asked;
@@ -238,6 +243,7 @@ mod warmups;
 pub(crate) use parks::stop_reason;
 pub(crate) use verdicts::VERDICT_POSTED;
 pub(crate) use warmups::{OpenWarmup, WarmupDay, WarmupEnd};
+mod speed_figures;
 mod waits;
 mod wal;
 mod work_edit;
@@ -268,6 +274,7 @@ pub use activations::{
     ATTACH_STALE_SECS, Activating, Activation, ActivationState, DECLARED_WHY_MAX, Declare,
     Declared, EndReason, Ended, Exit, PostReach, Started, WAKE_ON_FORMS, WakeOn,
 };
+pub(crate) use app_approvals::AppStarted;
 pub(crate) use archive::ArchiveRow;
 #[cfg(test)]
 pub(crate) use backup_copy::gzip_copy;
@@ -384,6 +391,7 @@ pub(crate) use sends::{LANE, author_side, frame, takes_decisions};
 pub(crate) use service::{BrakeSpend, RepoSpends, UnfinishedJob};
 pub(crate) use severity::{Marks, Severity};
 pub use slots::{Caps, SlotHold, SlotWait};
+pub(crate) use speed_figures::RequestTallies;
 pub(crate) use stale_quarantine::entry_ticket;
 pub use tickets::{
     Effective, ExternalHold, HOLD_MAIN, HOLD_RELEASE, Hold, Milestones, Moved, NewExternalHold,
