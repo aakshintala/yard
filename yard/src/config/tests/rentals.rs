@@ -3,6 +3,137 @@
 use super::*;
 
 #[test]
+fn rented_hosts_load_and_refuse_bad_settings() {
+    let base = testing::full("yard.db").replace(
+        "[service]\n",
+        "[service]\nworker_listen = \"127.0.0.1:7879\"\n",
+    );
+    let account = "\n[rentals.boat]\nkind = \"boat\"\nkey_path = \"boat.key\"\n";
+    let network = "\n[network]\nkind = \"tailscale\"\ntag = \"tag:yard-rented\"\nkey_path = \"network.key\"\n";
+    let host = "\n[hosts.rented-1]\nlanes = 2\nbuilds = 1\n[hosts.rented-1.rented]\nrental = \"boat\"\nsize = \"default\"\nmonthly_limit_usd = 40\n";
+    let text = base.clone() + account + network + host;
+    let parse = |s: &str| Config::parse(s, Path::new("config"));
+    let config = parse(&text).unwrap();
+    assert_eq!(
+        config.hosts["rented-1"]
+            .rented
+            .as_ref()
+            .unwrap()
+            .idle_minutes,
+        20
+    );
+    assert!(config.remote("rented-1"));
+    let shared = crate::service::Shared::new(1);
+    shared.workers.note_sent(
+        "rented-1",
+        crate::ports::job_runner::remote::WorkerSent {
+            refused: Some("refused".into()),
+            ..Default::default()
+        },
+    );
+    assert!(!crate::dispatcher::connected(&config, &shared, "rented-1"));
+    let clock = std::sync::Arc::new(crate::ports::clock::fake::FakeClock::new(
+        crate::types::Timestamp(1000),
+    ));
+    let scratch = crate::testing::TempDir::new("rentals", "host");
+    let store = crate::store::Store::open(&scratch.path().join("yard.db"), clock).unwrap();
+    assert_eq!(
+        crate::service::hosts::down_since(&store, &config, &shared, "rented-1").unwrap(),
+        None
+    );
+    crate::service::hosts::alert_down(&store, &config, &shared, i64::MAX);
+    assert!(
+        store
+            .open_card_or_legacy("host rented-1", None)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        config.network.as_ref().unwrap().key_path.as_deref(),
+        Some(Path::new("config/network.key"))
+    );
+    let absent = parse(&base).unwrap();
+    assert!(absent.network.is_none());
+    assert!(absent.hosts.values().all(|host| host.rented.is_none()));
+    for (bad, expected) in [
+        (text.replace(network, ""), "[network]"),
+        (
+            text.replace("worker_listen = \"127.0.0.1:7879\"\n", ""),
+            "worker_listen",
+        ),
+        (
+            text.replace("rental = \"boat\"", "rental = \"missing\""),
+            "unknown rental",
+        ),
+        (
+            text.replace("kind = \"tailscale\"", "kind = \"other\""),
+            "unknown kind",
+        ),
+        (
+            text.replace("kind = \"boat\"", "kind = \"other\""),
+            "unknown kind",
+        ),
+        (
+            text.replace("key_path = \"network.key\"", "key_credential = \"../bad\""),
+            "key_credential",
+        ),
+        (text.replace("key_path = \"network.key\"", ""), "key_path"),
+        (
+            text.replace(
+                "key_path = \"network.key\"",
+                "key_path = \"network.key\"\nkey_credential = \"key\"",
+            ),
+            "key_path",
+        ),
+        (
+            text.replace(
+                "builds = 1\n[hosts.rented-1.rented]",
+                "builds = 1\nworker_token = \"worker\"\n[hosts.rented-1.rented]",
+            ),
+            "worker_token",
+        ),
+        (
+            text.replace("monthly_limit_usd = 40\n", ""),
+            "monthly_limit_usd",
+        ),
+        (
+            text.replace("monthly_limit_usd = 40", "monthly_limit_usd = 0"),
+            "monthly_limit_usd",
+        ),
+        (
+            text.replace(
+                "monthly_limit_usd = 40",
+                "monthly_limit_usd = 40\nidle_minutes = 0",
+            ),
+            "idle_minutes",
+        ),
+        (
+            text.replace(
+                "size = \"default\"\nmonthly_limit_usd",
+                "size = \"\"\nmonthly_limit_usd",
+            ),
+            "size",
+        ),
+        (
+            text.replace("[hosts.rented-1]", "[hosts.lane-host]")
+                .replace("[hosts.rented-1.rented]", "[hosts.lane-host.rented]")
+                .replace("[hosts.lane-host]\nlanes = 2\nbuilds = 1\n", ""),
+            "own host",
+        ),
+        (
+            text.replace(
+                "tag = \"tag:yard-rented\"",
+                "tag = \"tag:yard-rented\"\ntypo = 1",
+            ),
+            "unknown field",
+        ),
+    ] {
+        let error = parse(&bad).unwrap_err().to_string();
+        assert!(error.contains(expected), "expected {expected}: {error}");
+    }
+}
+
+#[test]
 fn check_machines_defaults_and_validation() {
     let base = testing::full("yard.db");
     let parse = |extra: &str| Config::parse(&(base.clone() + extra), Path::new("config"));
