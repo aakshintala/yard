@@ -279,6 +279,41 @@ impl Store {
         seen: Option<i64>,
         files: &[i64],
     ) -> Result<Post, StoreError> {
+        self.write_post_as(new, tags, fyi, (work, key), asked, seen, files, false)
+    }
+
+    /// [`Store::write_post_fyi`] for an answer to a post that answers no
+    /// question, which the CLI stores as a plain post replying to it
+    /// (t-3268). The reply may name a post in no topic: it is stored with
+    /// its pointer and starts no thread.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn write_converted_answer(
+        &self,
+        new: &NewPost,
+        tags: &[String],
+        fyi: &[String],
+        (work, key): (Option<&str>, Option<&str>),
+        asked: Option<&super::super::reach::NewReach>,
+        seen: Option<i64>,
+        files: &[i64],
+    ) -> Result<Post, StoreError> {
+        self.write_post_as(new, tags, fyi, (work, key), asked, seen, files, true)
+    }
+
+    /// The body of [`Store::write_post_fyi`]; `converted` is set only by
+    /// [`Store::write_converted_answer`].
+    #[allow(clippy::too_many_arguments)]
+    fn write_post_as(
+        &self,
+        new: &NewPost,
+        tags: &[String],
+        fyi: &[String],
+        (work, key): (Option<&str>, Option<&str>),
+        asked: Option<&super::super::reach::NewReach>,
+        seen: Option<i64>,
+        files: &[i64],
+        converted: bool,
+    ) -> Result<Post, StoreError> {
         // Taken before any write this one makes of its own.
         let quoted = self.quoting.take();
         self.check_outside(new)?;
@@ -558,8 +593,9 @@ impl Store {
                 if let Some(id) = reply_to {
                     self.post(id)?;
                     // A post that answers another is a post in its thread:
-                    // the one it answers must be in one.
-                    if new.kind == PostKind::Post && !pointer {
+                    // the one it answers must be in one, unless it is a
+                    // converted answer (t-3268).
+                    if new.kind == PostKind::Post && !pointer && !converted {
                         return Err(StoreError::NotInTopic(id));
                     }
                 }

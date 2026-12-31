@@ -1092,8 +1092,9 @@ impl Server {
                 match std::fs::read(job_dir.join(crate::ports::job_runner::live::outputs::MANIFEST))
                 {
                     Ok(bytes) => (bytes, true),
-                    // No manifest is written until the job ends, and none at
-                    // all when it kept nothing.
+                    // No manifest is written until the job ends. Once it has
+                    // ended and none is left, the outputs were either never
+                    // kept or removed by retention, and this cannot tell which.
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                         if helper.state.is_none() {
                             return Err(CliError::Service(format!(
@@ -1102,9 +1103,17 @@ impl Server {
                                  `yard job output {job}` lists them"
                             )));
                         }
+                        if let Some(name) = file {
+                            return Err(CliError::Service(format!(
+                                "no kept output named {name:?}"
+                            )));
+                        }
                         return Ok(Output {
                             value: serde_json::to_value(Manifest::default())?,
-                            text: format!("helper job {job} ended and kept no outputs"),
+                            text: format!(
+                                "helper job {job} ended and its outputs are not available: \
+                                 none were kept, or they were removed after output_keep_days"
+                            ),
                             code: 0,
                             raw: false,
                             notes: Vec::new(),
@@ -1143,9 +1152,15 @@ impl Server {
         for entry in &manifest.skipped {
             lines.push(format!("{}\t{}", entry.name, entry.reason));
         }
+        // An opted-in helper that produced no files writes an empty manifest.
+        let text = if lines.is_empty() {
+            format!("helper job {job} ended and kept no outputs")
+        } else {
+            lines.join("\n")
+        };
         Ok(Output {
             value: serde_json::to_value(&manifest)?,
-            text: lines.join("\n"),
+            text,
             code: 0,
             raw: false,
             notes: Vec::new(),

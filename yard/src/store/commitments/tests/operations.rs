@@ -841,6 +841,45 @@ fn printed_reminder_time_in_a_zone_the_owner_is_not_in_is_refused() {
     assert!(error.to_string().contains("at:"), "{error}");
 }
 
+/// Set in the child process that runs the test below with the owner's zone
+/// as its `TZ`: a zone is per process, so the test cannot change it itself.
+const ZONE_CHILD: &str = "YARD_T3268_ZONE_CHILD";
+
+/// In a zone that is not UTC, a printed PST time and the machine form of the
+/// same wall clock name one instant: 9:00 am PST is 17:00 UTC on 2027-01-06
+/// (t-3268). A parser that read the wall clock as UTC would store 09:00Z.
+#[test]
+fn printed_and_local_reminder_times_agree_in_a_zone_that_is_not_utc() {
+    // hermetic: the test itself sets it for this child.
+    if std::env::var_os(ZONE_CHILD).is_none() {
+        let out = crate::store::testing::command(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "store::commitments::tests::operations::printed_and_local_reminder_times_agree_in_a_zone_that_is_not_utc",
+            ])
+            .env("TZ", "America/Los_Angeles")
+            .env(ZONE_CHILD, "1")
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success() && text.contains("1 passed"),
+            "{text}{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        return;
+    }
+    let (store, _) = store();
+    let local = store
+        .add_commitment("surveyor", "at:2027-01-06T09:00", "remind", CAP)
+        .unwrap();
+    let printed = store
+        .add_commitment("surveyor", "at:2027-01-06 9:00 am PST", "remind", CAP)
+        .unwrap();
+    assert_eq!(local.trigger, "at:2027-01-06T17:00Z");
+    assert_eq!(printed.trigger, local.trigger);
+}
+
 #[test]
 fn post_due_is_refused_and_a_due_post_fires_no_commitment() {
     let (store, _) = store();
