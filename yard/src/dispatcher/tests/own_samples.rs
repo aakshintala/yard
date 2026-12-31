@@ -370,6 +370,25 @@ fn work_under_way_when_memory_rose_is_kept_over_a_restart() {
     assert!(rise >= Some(128 << 20), "{rise:?}");
 }
 
+#[test]
+fn a_dispatcher_pass_is_kept_over_a_restart() {
+    let mut rig = Rig::new();
+    let clock: Arc<dyn Clock> = rig.clock.clone();
+    let ran = crate::dispatcher::pass(
+        &super::Failing,
+        &rig.dispatcher.shared,
+        &clock,
+        &rig.dispatcher.config,
+        TicketId(1),
+    );
+    assert!(ran.is_err(), "the lanes' own error");
+    rig.dispatcher.tick().unwrap();
+    rig.restart();
+
+    let kept = rig.store.yardd_work(Timestamp(0)).unwrap();
+    assert_eq!(kept[0].kinds["dispatcher pass"].runs, 1);
+}
+
 /// Prints what noting costs, over real ticks and saves
 /// (`docs/research/yardd-work-t-3305.md`).
 #[test]

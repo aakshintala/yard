@@ -64,7 +64,7 @@ impl Requests {
             kind: "other".into(),
             began: Instant::now(),
             in_history: true,
-            span: self.work.span(time, "other"),
+            span: self.work.unnamed(time, "other"),
         }
     }
 
@@ -125,6 +125,12 @@ pub(super) struct Guard<'a> {
 impl Guard<'_> {
     pub(super) fn kind(&mut self, kind: String) {
         self.span.rename(kind.clone());
+        self.kind = kind;
+    }
+
+    /// The kind unless [`Guard::kind`] says another later.
+    pub(super) fn kind_for_now(&mut self, kind: String) {
+        self.span.rename_for_now(kind.clone());
         self.kind = kind;
     }
 }
@@ -296,7 +302,13 @@ mod tests {
         let clock: Arc<dyn Clock> = Arc::new(FakeClock::new(Timestamp(1_000)));
         let store = crate::store::Store::open(&dir.path().join("yard.db"), clock.clone()).unwrap();
         let requests = Requests::default();
-        requests.socket_guard(&*clock).kind("command status".into());
+        // A tick saves while the request is not yet named.
+        let mut request = requests.guard(&*clock);
+        requests.work.save(&store, &*clock, 0).unwrap();
+        request.kind_for_now("command refused".into());
+        requests.work.save(&store, &*clock, 0).unwrap();
+        request.kind("command status".into());
+        drop(request);
         requests.work.save(&store, &*clock, 0).unwrap();
         let kept = store.yardd_work(Timestamp(0)).unwrap();
         assert_eq!(kept[0].kinds.keys().collect::<Vec<_>>(), ["command status"]);

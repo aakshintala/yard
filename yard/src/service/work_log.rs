@@ -66,6 +66,9 @@ struct Running {
     start: Option<Own>,
     /// Listed only when memory rose over it.
     step: bool,
+    /// Its name may still change, so no save writes it while it runs: a
+    /// kept row could not be renamed.
+    provisional: bool,
     /// The last window that counted this run.
     counted: Option<i64>,
 }
@@ -89,9 +92,20 @@ pub(crate) struct Span<'a> {
 }
 
 impl Span<'_> {
+    /// Give the work the name it is kept under.
     pub(crate) fn rename(&self, name: String) {
+        self.set_name(name, false);
+    }
+
+    /// Name the work for now: a later [`Span::rename`] may replace it.
+    pub(crate) fn rename_for_now(&self, name: String) {
+        self.set_name(name, true);
+    }
+
+    fn set_name(&self, name: String, provisional: bool) {
         if let Some(running) = self.log.state().running.get_mut(&self.id) {
             running.name = name.into();
+            running.provisional = provisional;
         }
     }
 }
@@ -168,15 +182,27 @@ impl WorkLog {
         clock: &'a dyn Clock,
         name: impl Into<Cow<'static, str>>,
     ) -> Span<'a> {
-        self.start(clock, name.into(), false)
+        self.start(clock, name.into(), false, false)
+    }
+
+    /// [`WorkLog::span`] for work not yet named: it is kept under `name`
+    /// only if it ends without a [`Span::rename`].
+    pub(crate) fn unnamed<'a>(&'a self, clock: &'a dyn Clock, name: &'static str) -> Span<'a> {
+        self.start(clock, name.into(), false, true)
     }
 
     /// [`WorkLog::span`] for a step of the tick.
     pub(crate) fn step<'a>(&'a self, clock: &'a dyn Clock, name: String) -> Span<'a> {
-        self.start(clock, name.into(), true)
+        self.start(clock, name.into(), true, false)
     }
 
-    fn start<'a>(&'a self, clock: &'a dyn Clock, name: Cow<'static, str>, step: bool) -> Span<'a> {
+    fn start<'a>(
+        &'a self,
+        clock: &'a dyn Clock,
+        name: Cow<'static, str>,
+        step: bool,
+        provisional: bool,
+    ) -> Span<'a> {
         #[cfg(test)]
         let _timed = Timed(&self.cost, std::time::Instant::now());
         #[cfg(test)]
@@ -195,6 +221,7 @@ impl WorkLog {
                 at,
                 start,
                 step,
+                provisional,
                 counted: None,
             },
         );
@@ -233,7 +260,7 @@ impl WorkLog {
         let windows: Vec<WorkWindow> = {
             let mut state = self.state();
             let mut running = std::mem::take(&mut state.running);
-            for work in running.values_mut() {
+            for work in running.values_mut().filter(|work| !work.provisional) {
                 state.note(work, now, at);
             }
             state.running = running;
