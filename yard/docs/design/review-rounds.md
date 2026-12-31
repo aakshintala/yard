@@ -574,31 +574,13 @@ The review reads the test with the fix, as it reads any test, and the brief's ru
 ## 3. A fix job's evidence (#144)
 
 A finding can ask for a measurement or an explanation and not a change: a cause, a count of runs.
-A fix job that measures changes no file and makes no commit, and the PR body is built from commits, decisions and notes, so without a block its evidence would reach nothing.
-The fix brief asks for a block per such finding, after the `F-<id>:` lines:
+A fix job that measures changes no file and makes no commit, and the PR body is built from commits, decisions and notes, so without evidence its measurement would reach nothing.
 
 The fix gives its claims and its evidence in its form through `yard job end` (pipeline.md (The handoff form)): `claims`, one per finding, `fixed`, `not_a_defect` or `cannot` with one line, and `evidence`, keyed `F-<id>`, at most 20 lines each, which `yard job end` refuses past that.
-The block below gives the evidence in block form.
+The conductor ignores evidence for a finding the job was not sent and records a `not_sent` note with that finding's id on `fix.done` as `evidence_notes`.
+The verify brief shows the note beside the finding.
 
-```
-EVIDENCE F-<id>:
-what the job ran or read, and what it showed
-```
-
-At most 20 lines; it ends at the first blank line, code fence, next `EVIDENCE` header or labelled line (`F-3:`, `CHANGED:`, `STATUS:`).
-`EVIDENCE <id>:` with a bare id is read the same.
-
-The conductor reads it leniently and says what it did.
-Each case is recorded on the fix job's `fix.done` as `evidence_notes` (finding id and case), and the verify brief shows the note beside the finding:
-
-| Case | What is kept |
-|---|---|
-| `repeated`: more than one block for a finding | The last |
-| `not_sent`: a block for a finding the job was not sent | Nothing |
-| `cut`: more than 20 lines | The first 19, then `(cut)` as the 20th |
-| `empty`: no text | Nothing: an empty block is no evidence |
-
-Each kept block is appended as `finding.evidence` {`job`, `finding`, `text`} in `fix.done`'s transaction, whether or not the job made a commit.
+Each kept entry is appended as `finding.evidence` {`job`, `finding`, `text`} in `fix.done`'s transaction, whether or not the job made a commit.
 The latest per finding is shown in two places: the PR body's `## Evidence` section, and beside the finding in the next verify brief.
 A fix with no commit is not pushed, so the conductor sets the PR body again before that verify.
 
