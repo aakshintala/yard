@@ -95,7 +95,7 @@ impl<'a> Settings<'a> {
     /// pending. None: no check is required.
     pub(crate) fn required_checks(&self) -> Vec<String> {
         self.repo()
-            .map(|repo| repo.required_checks.clone())
+            .map(|repo| repo.all_required_checks())
             .unwrap_or_default()
     }
 

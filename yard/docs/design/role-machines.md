@@ -113,7 +113,7 @@ assuming a connected machine passed its account checks. Historical heartbeat
 information remains null when unavailable. Contracts, "Role machine reads",
 and console-api.md own the fields. In-memory store/API/command tests cover
 intended versus actual routes, pending delivery and independent host holds.
-Not built: the app's views (ticket 6, slice 3). Remote placement stays disabled.
+The app's views are built, to read only (t-3060; [app.md](app.md), Role machines). Not built: the app's controls for a default, an override or a move. Remote placement stays disabled.
 
 ## 1. Placement
 

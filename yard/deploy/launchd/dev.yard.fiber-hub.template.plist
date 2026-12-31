@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>dev.yard.fiber-hub.@ROLE@</string>
+  <key>UserName</key><string>yard-role-@ROLE@</string>
+  <key>GroupName</key><string>yard-role-@ROLE@</string>
+  <key>ProgramArguments</key><array><string>/bin/sh</string><string>-c</string><string>if [ -e /usr/local/sbin/yard-update ]; then /usr/local/sbin/yard-update --gate || exit 1; fi; exec /var/lib/yard-role-@ROLE@/.local/bin/fiber hub serve --installed</string></array>
+  <key>EnvironmentVariables</key><dict>
+    <key>HOME</key><string>/var/lib/yard-role-@ROLE@</string>
+    <key>FIBER_HOME</key><string>/var/lib/yard-role-@ROLE@/.fiber</string>
+    <key>TMPDIR</key><string>/var/lib/yard-role-@ROLE@/tmp</string>
+    <key>PATH</key><string>/var/lib/yard-role-@ROLE@/.local/bin:/var/lib/yard-role-@ROLE@/.cargo/bin:/usr/local/bin:/usr/sbin:/usr/bin:/bin</string>
+  </dict>
+  <key>WorkingDirectory</key><string>/var/lib/yard-role-@ROLE@</string>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>ThrottleInterval</key><integer>5</integer>
+  <key>AbandonProcessGroup</key><true/>
+  <key>ExitTimeOut</key><integer>90</integer>
+  <key>StandardOutPath</key><string>/var/lib/yard-role-@ROLE@/log/fiber-hub.log</string>
+  <key>StandardErrorPath</key><string>/var/lib/yard-role-@ROLE@/log/fiber-hub.log</string>
+</dict></plist>

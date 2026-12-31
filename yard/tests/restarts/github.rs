@@ -446,7 +446,7 @@ fn repo_route(state: &mut State, request: &Request, rest: &[&str]) -> Answer {
             let slug = issues::login(request.app).trim_end_matches("[bot]");
             (
                 200,
-                json!({ "id": request.app.unwrap_or(1), "app_slug": slug, "permissions": {} }),
+                json!({ "id": request.app.unwrap_or(1), "app_slug": slug, "permissions": { "contents": "write" } }),
             )
         }
         (_, ["pulls", ..]) => pulls::route(state, request, &rest[1..]),

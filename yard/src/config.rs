@@ -104,6 +104,9 @@ pub struct Config {
     pub(crate) rentals: BTreeMap<String, rentals::Rental>,
     #[serde(default)]
     pub(crate) check_machines: rentals::CheckMachines,
+    /// Private network used by rented lane hosts.
+    #[serde(default)]
+    pub(crate) network: Option<rentals::Network>,
     /// The hosts lanes run on, by name.
     pub(crate) hosts: BTreeMap<String, Host>,
     /// The `[hosts.<name>]` names in the order the file gives them: ties in

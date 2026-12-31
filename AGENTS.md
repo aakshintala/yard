@@ -53,6 +53,7 @@ Each rule has one owning doc. Read it before changing what it decides; where a m
 - Picking a job's model: `yard/docs/design/models.md`.
 - Starting, resuming or logging harness sessions: `yard/docs/design/harness.md`.
 - Anything the console or app reads, writes or shows: `yard/docs/design/console-api.md`, then `console-cards.md` for cards and `app.md` for the app.
+- The app's layers, its crates, or the order it is split in (not built): `yard/docs/design/app-crates.md`.
 - The look of a screen: `yard/docs/design/mocks/README.md`.
 - Measuring yard or model picks: `yard/docs/design/eval.md`, `yard/docs/design/bench.md`.
 - What to test, how thoroughly and with which kind of test, or deleting tests: `yard/docs/journeys.md`; which tests cover each line now: `yard/docs/journey-tests.md`.

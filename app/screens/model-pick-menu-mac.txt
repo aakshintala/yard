@@ -49,6 +49,7 @@ channel-list "" 301 89 318 382 bg=#e0e0e0 ink=#202020
 - "Yard" 355 223 28 20 bg=#e0e0e0 ink=#202020
 - "needs you" 397 227 55 12 bg=#e0e0e0 ink=#806000
 - "12:58" 466 227 28 12 bg=#e0e0e0 ink=#808080
+- "to you" 501 227 32 12 bg=#e0e0e0 ink=#606060
 - "The failing check is the socket test on Linux. It started with the merge at 15:37." 355 247 248 67 bg=#e0e0e0 ink=#202020
 - "Y" 413 324 8 12 bg=#e0e0e0 ink=#202020
 - "2 replies" 431 324 44 12 bg=#e0e0e0 ink=#2080e0
@@ -58,6 +59,7 @@ mark-owner "" 317 358 28 28 bg=#e0e0e0 ink=#202020
 - "Y" 327 366 8 12 bg=#e0e0e0 ink=#202020
 - "You" 355 358 24 20 bg=#e0e0e0 ink=#202020
 - "12:30" 387 362 28 12 bg=#e0e0e0 ink=#808080
+- "to surveyor, flywheel" 423 362 108 12 bg=#e0e0e0 ink=#606060
 - "Nothing has merged since noon. What's stuck?\u{a0}\u{e000}" 355 382 248 45 bg=#e0e0e0 ink=#202020
 tick-70 "" 452 413 8 8 bg=#e0e0e0 ink=#2080e0 label="Picked up by Surveyor, 12:31"
 mark-owner "" 409 435 16 16 bg=#e0e0e0 ink=#202020
@@ -85,26 +87,31 @@ thread-more "" 902 40 44 44 bg=#e0e0e0 ink=#202020 label="Thread actions"
 - "Expand" 966 52 46 20 bg=#e0e0e0 ink=#202020
 thread-close "" 1032 40 44 44 bg=#e0e0e0 ink=#202020 label="Close"
 thread-posts "" 628 89 464 447 bg=#e0e0e0 ink=#202020
-thread-top "" 644 236 432 16 bg=#e0e0e0 ink=#e0e0e0
-- "Wed 2 Dec 2026" 816 264 88 12 bg=#e0e0e0 ink=#606060
-- "Coordinator" 682 292 74 20 bg=#e0e0e0 ink=#202020
-- "11:10" 762 296 24 12 bg=#e0e0e0 ink=#808080
-- "· Sonnet" 791 296 43 12 bg=#e0e0e0 ink=#606060
-- "Reply 1" 682 314 394 22 bg=#e0e0e0 ink=#202020
-- "Reply" 667 363 29 12 bg=#e0e0e0 ink=#202020
-- "Coordinator" 682 355 74 20 bg=#e0e0e0 ink=#202020
-- "11:10" 762 359 24 12 bg=#e0e0e0 ink=#808080
-- "· Opus" 791 359 34 12 bg=#e0e0e0 ink=#606060
-- "Reply 2" 682 377 394 22 under the menu ink=#1a1c1fff
-- "Reply" 667 425 29 12 bg=#e0e0e0 ink=#202020
-- "Coordinator" 682 417 74 20 bg=#e0e0e0 ink=#202020
-- "11:10" 762 421 24 12 bg=#e0e0e0 ink=#808080
-- "· Opus" 791 421 34 12 bg=#e0e0e0 ink=#606060
-- "Reply 3" 682 439 394 22 under the menu ink=#1a1c1fff
-- "Reply" 667 488 29 12 bg=#e0e0e0 ink=#202020
-- "Coordinator" 682 480 74 20 bg=#e0e0e0 ink=#202020
-- "11:10" 762 484 24 12 bg=#e0e0e0 ink=#808080
-- "Reply 4" 682 502 394 22 under the menu ink=#1a1c1fff
+thread-top "" 644 203 432 16 bg=#e0e0e0 ink=#e0e0e0
+- "Wed 2 Dec 2026" 816 231 88 12 bg=#e0e0e0 ink=#606060
+- "Coordinator" 682 259 74 20 bg=#e0e0e0 ink=#202020
+- "11:10" 762 263 24 12 bg=#e0e0e0 ink=#808080
+- "· Sonnet" 791 263 43 12 bg=#e0e0e0 ink=#606060
+- "to surveyor" 840 263 59 12 bg=#e0e0e0 ink=#606060
+- "Reply 1" 682 281 394 22 bg=#e0e0e0 ink=#202020
+- "Reply" 667 330 29 12 bg=#e0e0e0 ink=#202020
+- "Coordinator" 682 322 74 20 bg=#e0e0e0 ink=#202020
+- "11:10" 762 326 24 12 bg=#e0e0e0 ink=#808080
+- "· Opus" 791 326 34 12 bg=#e0e0e0 ink=#606060
+- "to surveyor" 831 326 59 12 bg=#e0e0e0 ink=#606060
+- "Reply 2" 682 344 394 22 under the menu ink=#1a1c1fff
+- "Reply" 667 392 29 12 bg=#e0e0e0 ink=#202020
+- "Coordinator" 682 384 74 20 bg=#e0e0e0 ink=#202020
+- "11:10" 762 388 24 12 bg=#e0e0e0 ink=#808080
+- "· Opus" 791 388 34 12 bg=#e0e0e0 ink=#606060
+- "to surveyor" 831 388 59 12 bg=#e0e0e0 ink=#606060
+- "Reply 3" 682 406 394 22 under the menu ink=#1a1c1fff
+- "Reply" 667 455 29 12 bg=#e0e0e0 ink=#202020
+- "Coordinator" 682 447 74 20 bg=#e0e0e0 ink=#202020
+- "11:10" 762 451 24 12 bg=#e0e0e0 ink=#808080
+- "to surveyor" 791 451 59 12 bg=#e0e0e0 ink=#606060
+- "Reply 4" 682 469 394 22 under the menu ink=#1a1c1fff
+- "Selected machine for Surveyor, Switchyard, Flywheel: lane-host" 644 512 432 12 under the menu ink=#606369ff
 reply "" 646 595 428 51 bg=#e0e0e0 ink=#202020
 reply-model "" 909 656 109 24 under the menu ink=none label="Model: Opus, effort: High"
 - "Opus, High" 921 658 69 20 under the menu ink=#1a1c1fff

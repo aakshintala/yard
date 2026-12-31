@@ -163,7 +163,7 @@ impl Store {
                 text.len()
             )));
         }
-        let text = self.redacted(text);
+        let text = self.redacted(text)?;
         let tx = self.transaction()?;
         let (session, ticket, topic) = match activation {
             Some(activation) => {

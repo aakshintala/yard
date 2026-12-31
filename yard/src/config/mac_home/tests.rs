@@ -42,6 +42,12 @@ fn mac_home_names_each_unsafe_setting_and_other_contexts_are_unchanged() {
         Some("claude")
     );
     assert!(active.check_mac_home("macos", true).is_ok());
+    // Pi's file login is supported even though its role driver is not built yet.
+    let mut pi = active.clone();
+    let harness = pi.harness.remove("claude").unwrap();
+    pi.harness.insert("pi".into(), harness);
+    assert_eq!(pi.harness_for("model-a").map(|(name, _)| name), Some("pi"));
+    assert!(pi.check_mac_home("macos", true).is_ok());
 
     // Sharing an account defeats the separation, even with enforcement off.
     let mut shared = active.clone();

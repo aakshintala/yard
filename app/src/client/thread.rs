@@ -175,6 +175,9 @@ pub(crate) struct Thread {
     pub(crate) posts: Vec<Post>,
     #[serde(default)]
     pub(crate) activity: Vec<Activity>,
+    /// Where each role taking part is to run and runs, for this thread.
+    #[serde(default)]
+    pub(crate) role_machines: Vec<super::machines::InThread>,
     /// It holds the owner's unread mark.
     #[serde(default)]
     pub(crate) marked: bool,
@@ -383,6 +386,11 @@ pub(crate) struct Post {
     /// Milliseconds since 1970 UTC.
     pub(crate) at: i64,
     pub(crate) sender: String,
+    /// Names explicitly addressed and informed; absent on older servers.
+    #[serde(default, rename = "for")]
+    pub(crate) for_names: Vec<String>,
+    #[serde(default)]
+    pub(crate) fyi: Vec<String>,
     pub(crate) kind: String,
     pub(crate) text: String,
     /// Its first line, as `yardd` keeps it; the text's first line when absent.
@@ -622,6 +630,10 @@ mod tests {
             serde_json::from_value(b).unwrap()
         };
         let t = read(serde_json::json!({"direct_role": "design"}));
+        assert!(
+            t.posts[0].for_names.is_empty() && t.posts[0].fyi.is_empty(),
+            "older servers have no recipient fields"
+        );
         assert_eq!(t.direct_role(), Some("design"));
         assert!(
             t.is_root(1) && !t.is_root(2),

@@ -229,8 +229,12 @@ fn as_row(p: &Post, t: &DmThread) -> Row {
     Row {
         id: p.id,
         activity: Vec::new(),
+        role_machines: Vec::new(),
         reactions: p.reactions.clone(),
         title: title(p),
+        kind: p.kind.clone(),
+        for_names: Vec::new(),
+        fyi: Vec::new(),
         state: "open".to_owned(),
         at: p.at,
         last_at: t.last_at,
@@ -294,6 +298,10 @@ pub(super) fn message(
                 phone,
                 false,
                 &c.ticks,
+                match &c.place {
+                    super::Place::Role(role) => Some(role.as_str()),
+                    _ => None,
+                },
                 Some(root),
                 now,
             ))

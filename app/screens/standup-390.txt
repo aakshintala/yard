@@ -5,29 +5,32 @@ thread-heading "Thread" 68 14 48 21 bg=#e0e0e0 ink=#202020
 thread-place "General" 124 14 48 20 bg=#e0e0e0 ink=#606060 label="General"
 thread-more "" 330 2 44 44 bg=#e0e0e0 ink=#202020 label="Thread actions"
 thread-posts "" 0 48 390 658 bg=#e0e0e0 ink=#202020
-thread-top "" 16 314 358 16 bg=#e0e0e0 ink=#e0e0e0
-- "Fri 2 Jan 1970" 159 345 73 12 bg=#e0e0e0 ink=#606060
-- "Reply" 39 385 29 12 bg=#e0e0e0 ink=#202020
-- "Flywheel" 54 373 56 20 bg=#e0e0e0 ink=#202020
-- "00:00" 116 377 31 12 bg=#e0e0e0 ink=#808080
-- "All is well." 54 395 320 22 bg=#e0e0e0 ink=#202020
-- "What the roles wrote · 2 posts" 28 430 185 20 bg=#e0e0e0 ink=#202020
-- "Reply" 39 478 29 12 bg=#e0e0e0 ink=#202020
-- "Surveyor" 54 470 56 20 bg=#e0e0e0 ink=#202020
-- "00:00" 116 474 31 12 bg=#e0e0e0 ink=#808080
-- "The disk is full." 54 492 320 22 bg=#e0e0e0 ink=#202020
-- "Reply" 39 540 29 12 bg=#e0e0e0 ink=#202020
-mark-owner "" 16 532 28 28 bg=#e0e0e0 ink=#202020
-- "Y" 26 540 8 12 bg=#e0e0e0 ink=#202020
-- "You" 54 532 24 20 bg=#e0e0e0 ink=#202020
-- "00:00" 84 536 31 12 bg=#e0e0e0 ink=#808080
-- "Which disk?\u{a0}\u{e000}" 54 554 320 22 bg=#e0e0e0 ink=#202020
-- "Reply" 39 603 29 12 bg=#e0e0e0 ink=#202020
-- "Surveyor" 54 595 56 20 bg=#e0e0e0 ink=#202020
-- "00:00" 116 599 31 12 bg=#e0e0e0 ink=#808080
-- "The box's." 54 617 320 22 bg=#e0e0e0 ink=#202020
-- "Flywheel resolved this" 16 645 358 12 bg=#e0e0e0 ink=#808080
-thread-working "Flywheel is working, 29935439 min" 16 682 358 12 bg=#e0e0e0 ink=#606060
+thread-top "" 16 234 358 16 bg=#e0e0e0 ink=#e0e0e0
+- "Fri 2 Jan 1970" 159 265 73 12 bg=#e0e0e0 ink=#606060
+- "Reply" 39 305 29 12 bg=#e0e0e0 ink=#202020
+- "Flywheel" 54 293 56 20 bg=#e0e0e0 ink=#202020
+- "00:00" 116 297 31 12 bg=#e0e0e0 ink=#808080
+- "to you" 153 297 32 12 bg=#e0e0e0 ink=#606060
+- "All is well." 54 315 320 22 bg=#e0e0e0 ink=#202020
+- "What the roles wrote · 2 posts" 28 350 185 20 bg=#e0e0e0 ink=#202020
+- "Reply" 39 398 29 12 bg=#e0e0e0 ink=#202020
+- "Surveyor" 54 390 56 20 bg=#e0e0e0 ink=#202020
+- "00:00" 116 394 31 12 bg=#e0e0e0 ink=#808080
+- "to you" 153 394 32 12 bg=#e0e0e0 ink=#606060
+- "The disk is full." 54 412 320 22 bg=#e0e0e0 ink=#202020
+- "Reply" 39 460 29 12 bg=#e0e0e0 ink=#202020
+mark-owner "" 16 452 28 28 bg=#e0e0e0 ink=#202020
+- "Y" 26 460 8 12 bg=#e0e0e0 ink=#202020
+- "You" 54 452 24 20 bg=#e0e0e0 ink=#202020
+- "00:00" 84 456 31 12 bg=#e0e0e0 ink=#808080
+- "Which disk?\u{a0}\u{e000}" 54 474 320 22 bg=#e0e0e0 ink=#202020
+- "Reply" 39 523 29 12 bg=#e0e0e0 ink=#202020
+- "Surveyor" 54 515 56 20 bg=#e0e0e0 ink=#202020
+- "00:00" 116 519 31 12 bg=#e0e0e0 ink=#808080
+- "The box's." 54 537 320 22 bg=#e0e0e0 ink=#202020
+- "Flywheel resolved this" 16 565 358 12 bg=#e0e0e0 ink=#808080
+thread-working "Flywheel is working, 29935439 min" 16 602 358 12 bg=#e0e0e0 ink=#606060
+- "Flywheel A-8 · selected machine lane-host · actual machine lane-host · running\nFlywheel A-9 · selected machine lane-host · actual machine lane-host · running\nSelected machine for Flywheel, Surveyor: lane-host, set for this thread (default lane-host)" 16 622 358 72 bg=#e0e0e0 ink=#606060
 phone-shell "" 16 719 358 51 bg=#e0e0e0 ink=#202020
 attach-plus "" 20 723 44 44 bg=#e0e0e0 ink=#202020 label="Attach"
 reply "" 68 728 302 34 bg=#e0e0e0 ink=#808080

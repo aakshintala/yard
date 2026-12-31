@@ -899,6 +899,18 @@ fn a_new_test_in_a_job_main_fails_too_starts_fix_ci_with_that_test_only() {
         &[],
     );
 
+    let report = format!(
+        r#"<testsuites><testsuite name="{BINARY}"><testcase name="widget::holds_three"/><testcase name="widget::flaky_clock"><failure>main's failure</failure></testcase><testcase name="widget::holds_four"><failure message="assertion failed">thread panicked</failure><system-err><![CDATA[first differing drawing line: expected blue, got red]]></system-err></testcase></testsuite></testsuites>"#
+    );
+    let binaries = format!(
+        r#"{{"rust-build-meta": {{}}, "rust-binaries": {{"{BINARY}": {{"binary-id": "{BINARY}", "binary-name": "end_to_end", "kind": "test", "build-platform": "target"}}}}}}"#
+    );
+    world.code_host.put_artifact(
+        second,
+        ARTIFACT,
+        &[("junit.xml", &report), ("binaries.json", &binaries)],
+    );
+
     conductor.run(ticket).unwrap();
 
     let record = world.record(ticket);
@@ -914,6 +926,13 @@ fn a_new_test_in_a_job_main_fails_too_starts_fix_ci_with_that_test_only() {
     let brief = &fixes[0].brief;
     assert!(brief.contains("holds_four"), "{brief}");
     assert!(brief.contains("fails on main too"), "{brief}");
+    assert!(brief.contains("assertion failed"), "{brief}");
+    assert!(brief.contains("thread panicked"), "{brief}");
+    assert!(
+        brief.contains("first differing drawing line: expected blue, got red"),
+        "{brief}"
+    );
+    assert!(!brief.contains("main's failure"), "{brief}");
 }
 
 /// `wait_ci.failed` lists in `jobs` the entries of `new` that name a job, so
