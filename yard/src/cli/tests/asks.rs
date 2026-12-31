@@ -282,3 +282,34 @@ fn what_is_not_a_roles_plain_post_to_a_role_keeps_to() {
     let alert = ["--from", "yardd", "--to", "flywheel", "--kind", "alert"];
     post(&world, &alert).unwrap();
 }
+
+#[test]
+fn an_answer_to_a_post_that_asked_nothing_is_stored_as_a_plain_reply() {
+    let world = World::new("answer-plain-reply");
+    let root = says(&world, &["--to", "owner"]).unwrap().text;
+    let answer = post(
+        &world,
+        &[
+            "--from",
+            "surveyor",
+            "--kind",
+            "answer",
+            "--reply-to",
+            &root,
+            "--to",
+            "owner",
+        ],
+    )
+    .unwrap();
+    let stored = world.store.post(answer.text.parse().unwrap()).unwrap();
+    assert_eq!(stored.kind, PostKind::Post);
+    assert_eq!(stored.reply_to, Some(root.parse().unwrap()));
+    assert!(
+        answer
+            .notes
+            .iter()
+            .any(|note| note.contains("is not a question") && note.contains("plain reply")),
+        "{:?}",
+        answer.notes
+    );
+}

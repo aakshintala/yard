@@ -1088,11 +1088,33 @@ impl Server {
         let dir = job_dir.join("outputs");
         let (manifest_bytes, local) = match std::fs::read(dir.join("outputs.json")) {
             Ok(bytes) => (bytes, false),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (
-                std::fs::read(job_dir.join(crate::ports::job_runner::live::outputs::MANIFEST))
-                    .map_err(|e| CliError::Service(format!("helper output manifest: {e}")))?,
-                true,
-            ),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                match std::fs::read(job_dir.join(crate::ports::job_runner::live::outputs::MANIFEST))
+                {
+                    Ok(bytes) => (bytes, true),
+                    // No manifest is written until the job ends, and none at
+                    // all when it kept nothing.
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                        if helper.state.is_none() {
+                            return Err(CliError::Service(format!(
+                                "helper job {job} is still running: its outputs are listed \
+                                 once it ends; `yard job wait {job}` waits for it, then \
+                                 `yard job output {job}` lists them"
+                            )));
+                        }
+                        return Ok(Output {
+                            value: serde_json::to_value(Manifest::default())?,
+                            text: format!("helper job {job} ended and kept no outputs"),
+                            code: 0,
+                            raw: false,
+                            notes: Vec::new(),
+                        });
+                    }
+                    Err(e) => {
+                        return Err(CliError::Service(format!("helper output manifest: {e}")));
+                    }
+                }
+            }
             Err(e) => return Err(CliError::Service(format!("helper output manifest: {e}"))),
         };
         let manifest: Manifest = serde_json::from_slice(&manifest_bytes)?;

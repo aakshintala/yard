@@ -726,6 +726,22 @@ impl Store {
         Ok(())
     }
 
+    /// Whether an answer replying to post `id` answers a question, as
+    /// [`Self::answer_rules`] reads it: a question in a topic, or a post in a
+    /// topic whose root is a question. False for any other post, and for one
+    /// in no topic. Its rules on who may answer are not checked here.
+    pub(crate) fn answers_question(&self, id: i64) -> Result<bool, StoreError> {
+        let target = self.post(id)?;
+        let root = match self.topic_root(id) {
+            Err(StoreError::NotInTopic(_)) => return Ok(false),
+            root => root?,
+        };
+        Ok(
+            (target.kind == PostKind::Question && target.topic.is_some())
+                || root.kind == PostKind::Question,
+        )
+    }
+
     /// The addressee and topic of an answer replying to post `id`, or why
     /// it is refused. An answer naming a question inside a topic answers
     /// that question: its addressee or the owner answers it, once. Any

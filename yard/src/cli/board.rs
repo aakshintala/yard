@@ -41,6 +41,14 @@ pub(super) fn post_command(
     else {
         return Err(not_this_command(command));
     };
+    // An answer to a post that answers no question is stored as a plain reply
+    // to it, which the output says (t-3268). Every other answer is unchanged.
+    let plain_reply = *kind == PostKind::Answer
+        && match reply_to {
+            Some(id) => !store.answers_question(*id)?,
+            None => false,
+        };
+    let kind = &if plain_reply { PostKind::Post } else { *kind };
     // `--direct` reads the card file here; through yardd the client
     // read it and sends its text.
     let card = match (card_body, card) {
@@ -198,6 +206,12 @@ pub(super) fn post_command(
             crate::store::PostActivation::Starts(_) => None,
         })
         .collect();
+    if plain_reply && let Some(id) = reply_to {
+        notes.insert(
+            0,
+            format!("post {id} is not a question, so this answer is stored as a plain reply to it"),
+        );
+    }
     if let Some(reach) = &reach {
         let list = |names: &[String]| match names.is_empty() {
             true => "none".to_string(),

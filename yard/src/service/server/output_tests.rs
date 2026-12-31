@@ -354,4 +354,32 @@ fn job_run_resolves_slot_output_limits_into_worker_orders() {
             .job_output(helper.id.0, Some("stdout"), &other)
             .is_err()
     );
+
+    // With no manifest written yet, a helper still running says so and names the wait.
+    let _ = std::fs::remove_dir_all(job_dir.join("outputs"));
+    let _ = std::fs::remove_file(job_dir.join(crate::ports::job_runner::live::outputs::MANIFEST));
+    let err = server
+        .job_output(helper.id.0, None, &later_caller)
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("still running") && err.to_string().contains("yard job wait"),
+        "{err}"
+    );
+
+    // Once it ends having kept nothing, it says so.
+    store
+        .finish_helper(
+            helper.id,
+            crate::values::runner::JobState::Succeeded,
+            "",
+            (None, &crate::values::runner::Usage::default()),
+            None,
+        )
+        .unwrap();
+    let ended = server.job_output(helper.id.0, None, &later_caller).unwrap();
+    assert!(
+        ended.text.contains("ended and kept no outputs"),
+        "{}",
+        ended.text
+    );
 }

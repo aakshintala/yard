@@ -823,8 +823,22 @@ fn a_post_to_all_fires_the_senders_own_post_trigger() {
 fn printed_reminder_time_can_be_added() {
     let (store, _) = store();
     let printed = crate::store::local_time::shown_trigger("at:2099-01-06T09:00Z");
-    let added = store.add_commitment("surveyor", &printed, "remind", CAP).unwrap();
+    let added = store
+        .add_commitment("surveyor", &printed, "remind", CAP)
+        .unwrap();
     assert_eq!(added.trigger, "at:2099-01-06T09:00Z");
+}
+
+#[test]
+fn printed_reminder_time_in_a_zone_the_owner_is_not_in_is_refused() {
+    let (store, _) = store();
+    // The test zone is UTC: a PST reading does not fit it, so it is refused
+    // and the error names the accepted forms.
+    let error = store
+        .add_commitment("surveyor", "at:2099-01-06 9:00 am PST", "remind", CAP)
+        .unwrap_err();
+    assert!(matches!(error, StoreError::BadTrigger(_)), "{error}");
+    assert!(error.to_string().contains("at:"), "{error}");
 }
 
 #[test]
