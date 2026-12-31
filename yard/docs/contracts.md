@@ -427,7 +427,26 @@ The rows are in `live_pages` (t-3345, migration `202612310750_live_pages`), writ
 `yard query` does not read that table.
 A page whose role has left the config stays until admin removes it.
 
+## Live pages
+
+`src/service/console/pages.rs` owns the figures of the named pages, in memory; nothing writes them to the store (t-3346, `design/pages.md`, "Filling an open page").
+
+- Only `GET /api/pages/{name}` starts a fill, and only when `[console] pages` is on, the page's role is configured, and the page's last fill started 60 seconds ago or more by the monotonic clock.
+- The read never waits for a fill. It answers with the figures held, `filling` while newer ones are being read, and `refresh_secs` until the next read that may start a fill.
+- Queries run through `store::query_at` as the page's role, so they have the views and refusals of that role's `yard query`, one second and 500 rows each. They leave no lookup record.
+- The setting and the role are checked again before each query and before the result is kept.
+- `yard config reload` drops the held figures as it puts the config in force: all of them with pages off, else those of roles the config no longer names. A fill under way for a dropped page keeps nothing.
+- Held figures belong to one name, role, revision and pair of times. A fill of a definition that was since replaced or removed is thrown away.
+- Limits are on the JSON text held: 512 KiB a page, 8 MiB in all, the least recently opened dropped first. At most two fills run at once.
+- A failed part keeps the last figures it filled with under the same definition; `failures` gives the reason and those figures' time by the part's place, such as `parts[1]` or `parts[0].items[2].parts[0]`.
+- A fill holds neither the dispatcher's lock nor a write to the store.
+
 ## Migrations
+
+Rented lane-host storage (machines.md sections 1 and 4) uses `rented_machines` for machine identity, operational state and the yes snapshot; `machine_ops` for durable intents and answers, with at most one open intent per machine; `machine_runs` for priced time spans; `machine_costs` for service figures and notification state by UTC month; and `machine_host_capacity` for the worker's last reported lanes, repos and system.
+History remains after a machine is gone and its host name can be reused.
+These tables contain no secret columns.
+The store does not call a service or calculate costs.
 
 - A migration is one file in `store/src/store/migrations/`, named `<YYYYMMDDHHMM>_<slug>.sql`: the UTC date and time it was written, then lowercase letters, digits and `_`. The first is `0000_baseline.sql`, which sorts before every dated name.
 - `store/build.rs` lists the directory in name order at compile time. There is no list to edit, so two branches that each add a migration do not conflict.

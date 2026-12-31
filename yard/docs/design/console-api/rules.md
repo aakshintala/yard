@@ -1,15 +1,6 @@
 ## The page's end
 
-The page in `yard/console/` is deleted (t-1128): its script, stylesheet, markup and tests are gone.
-Its service worker, manifest, icon, typeface, vendored Markdown parser and the `/marks.json` route went next (t-1129), with the Web Push form of `POST /api/push/subscriptions`.
-The sections on screens stay as the layout the app follows.
-
-The page is deleted, with its tests and its notifications (`sw.js`, the manifest), once both hold:
-
-- the app enrols a passkey from a one-time code and adds one from Settings ("Add a device");
-- every screen this document describes is reachable in the app, and its posts and threads are acted on there as on the page (reply, quote, forward, rename, move, subscribe or unsubscribe).
-
-The page's notifications are not a condition: the owner receives none from it today.
+The console page is deleted; the sections on screens stay as the layout the app follows.
 
 Three break-glass pages stay, served by `yardd` from plain HTML with no framework.
 Each is for when the app cannot be used, the action cannot wait, and a phone has no other way to do it:

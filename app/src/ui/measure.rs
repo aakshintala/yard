@@ -263,7 +263,7 @@ fn enter(st: &mut State) {
 /// The listed channels, the one with the most open threads first: General, and each piece of work
 /// or stream not hidden. Open threads are only a guide to length, since a list holds closed
 /// threads too, so the run tries them in turn.
-fn by_length(nav: &Nav) -> Vec<Place> {
+pub(super) fn by_length(nav: &Nav) -> Vec<Place> {
     let general = (
         nav.general.open,
         Place::Channel(topics::Channel::General, "General".into()),
