@@ -782,6 +782,32 @@ fn tab_picks_the_marked_role_in_the_mac_box_and_leaves_focus_where_it_is() {
 }
 
 #[test]
+fn picking_from_a_restored_panel_uses_the_current_display_name() {
+    for size in [PHONE, MAC] {
+        let fake = Arc::new(Fake::console());
+        let mut nav: Value = serde_json::from_str(crate::fixtures::nav::NAV).unwrap();
+        nav["roles"]["surveyor"]["name"] = json!("Night Owl");
+        fake.serve("/api/nav", nav.to_string());
+        let mut rt = opened(&fake, size, "channel-identities");
+        crate::ui_tests::tap(&mut rt, "compose-text");
+        typed(&mut rt, "hello @sur");
+        rt.update(|st, _| {
+            let c = find(st).unwrap();
+            c.draft = Draft::restored(c.draft.saved()).placed(c.place.start());
+            pick(st, Named::Tag("surveyor".into()));
+        });
+        assert_eq!(
+            channel(&mut rt, |c| c.draft.text().to_owned()),
+            "hello @Night Owl "
+        );
+        let sent = channel(&mut rt, |c| c.draft.sending(&c.names));
+        assert_eq!(sent.text, "hello @surveyor");
+        assert_eq!(sent.tags, ["surveyor"]);
+        assert_eq!(sent.work.as_deref(), Some("identities"));
+    }
+}
+
+#[test]
 fn the_box_starts_a_thread_in_the_channel_naming_roles_by_at() {
     let fake = Arc::new(Fake::console());
     let mut rt = opened(&fake, PHONE, "channel-identities");

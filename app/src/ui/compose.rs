@@ -801,9 +801,15 @@ impl Draft {
         out
     }
 
+    /// Picks a panel row with the names of the nav at the time of the pick.
+    pub(crate) fn pick_with_names(&mut self, named: Named, names: &Names) {
+        self.names = names.clone();
+        self.pick(named);
+    }
+
     /// Picks `named` from the open panel: writes it over the sign and what was typed after it,
     /// and closes the panel.
-    pub(crate) fn pick(&mut self, named: Named) {
+    fn pick(&mut self, named: Named) {
         let Some(panel) = self.panel.take() else {
             return;
         };
