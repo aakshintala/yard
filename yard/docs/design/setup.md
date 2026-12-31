@@ -114,8 +114,8 @@ A draft is not the latest public release.
 The file is public, so a line names no machine, account or person, and a line with any other field or value is refused.
 For each gate, and each tool, the line with the newest date for the commit is the result.
 
-`release.sh` writes `suite` itself.
-It reads the local file and the `checks.jsonl` already on the draft (for a final release, the candidate's too), puts the commit's lines back on the draft, and adds to the local file what it did not hold.
+`release.sh` writes `suite` itself, and `eval/release_tools.py` the `tools` lines (release.md section 3).
+`release.sh` reads the local file and the `checks.jsonl` already on the draft (for a final release, the candidate's too), puts the commit's lines back on the draft, and adds to the local file what it did not hold.
 A candidate publishes with `suite` alone.
 What a final release needs is release.md sections 2 and 3.
 

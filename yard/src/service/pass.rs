@@ -1,5 +1,6 @@
 //! One conductor pass, and the jobs yardd reserves or stops around it.
 
+use crate::StoreConfig;
 use crate::ports::github::redact::RedactorConfig;
 
 use std::rc::Rc;

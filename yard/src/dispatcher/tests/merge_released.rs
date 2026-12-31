@@ -2,6 +2,7 @@
 //! up its lane, and takes the next one ahead of new work when the wait ends
 //! (worker.md section 6a).
 
+use crate::StoreConfig;
 use serde_json::json;
 
 use super::wait_rows::{Rig, job_cap, rig_with};

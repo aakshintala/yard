@@ -1,6 +1,7 @@
 //! Server wiring from helper requests to worker orders.
 use super::slot_host_tests;
 use super::*;
+use crate::StoreConfig;
 use crate::conductor::ConductorError;
 use crate::ports::{
     PortError,
@@ -354,4 +355,62 @@ fn job_run_resolves_slot_output_limits_into_worker_orders() {
             .job_output(helper.id.0, Some("stdout"), &other)
             .is_err()
     );
+
+    // With no manifest written yet, a helper still running says so and names the wait.
+    let _ = std::fs::remove_dir_all(job_dir.join("outputs"));
+    let _ = std::fs::remove_file(job_dir.join(crate::ports::job_runner::live::outputs::MANIFEST));
+    let err = server
+        .job_output(helper.id.0, None, &later_caller)
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("still running") && err.to_string().contains("yard job wait"),
+        "{err}"
+    );
+
+    // Ended with no manifest, its outputs are not available: it does not
+    // say they were never kept, and a file request is the missing-file error.
+    store
+        .finish_helper(
+            helper.id,
+            crate::values::runner::JobState::Succeeded,
+            "",
+            (None, &crate::values::runner::Usage::default()),
+            None,
+        )
+        .unwrap();
+    let ended = server.job_output(helper.id.0, None, &later_caller).unwrap();
+    assert!(
+        ended.text.contains("not available") && ended.text.contains("output_keep_days"),
+        "{}",
+        ended.text
+    );
+    let err = server
+        .job_output(helper.id.0, Some("stdout"), &later_caller)
+        .unwrap_err();
+    assert!(err.to_string().contains("no kept output named"), "{err}");
+
+    // The real collection path writes an empty manifest for a helper that
+    // kept nothing: the listing says so, and a file request still names none.
+    // A helper that wrote no files still has its empty `out` directory.
+    let _ = std::fs::remove_dir_all(job_dir.join("out"));
+    std::fs::create_dir_all(job_dir.join("out")).unwrap();
+    let _ = std::fs::remove_file(job_dir.join("stdout"));
+    crate::ports::job_runner::live::outputs::finish_for_test(
+        &job_dir,
+        &OutputLimits {
+            files: 7,
+            mb: 3,
+            total_mb: 11,
+        },
+    )
+    .unwrap();
+    let kept_nothing = server.job_output(helper.id.0, None, &later_caller).unwrap();
+    assert_eq!(
+        kept_nothing.text,
+        format!("helper job {} ended and kept no outputs", helper.id.0)
+    );
+    let err = server
+        .job_output(helper.id.0, Some("stdout"), &later_caller)
+        .unwrap_err();
+    assert!(err.to_string().contains("no kept output named"), "{err}");
 }

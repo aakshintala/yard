@@ -1,4 +1,4 @@
-//! The console's Recent fixture, shared by the fake and the web build.
+//! The console's Recent fixture, used by the fake.
 
 pub fn serve(path: &str) -> Option<&'static str> {
     (path == "/api/recent").then_some(fixture!("recent.json"))

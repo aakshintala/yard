@@ -2,6 +2,7 @@
 //! holds.
 
 use super::*;
+use crate::StoreConfig;
 
 #[test]
 fn a_later_blocked_main_read_does_not_hold_the_tick() {

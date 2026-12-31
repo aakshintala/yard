@@ -5,6 +5,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::StoreConfig;
 use crate::config::Config;
 use crate::ports::clock::SystemClock;
 use crate::store::outside::{OutsideDraft, UNCERTAIN};

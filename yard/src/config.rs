@@ -34,7 +34,7 @@ pub(crate) mod role_tools;
 pub(crate) mod route_check;
 pub(crate) mod routes;
 mod sections;
-mod store_inputs;
+pub mod store_inputs;
 pub(crate) mod sweep;
 
 pub use console::*;

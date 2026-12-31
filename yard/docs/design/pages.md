@@ -169,7 +169,6 @@ Groups come in the order of their first row, and totals sum the rows that pass t
 A diagram is Mermaid text the app builds, drawn with `rune-mermaid`.
 An error takes its place if the boxes or links drawn differ in number from the page's.
 A press opens it over the whole window, in a layer the screen showing the page adds, where it zooms.
-The web build leaves the renderer out and shows the boxes and links as lines of text.
 
 New figures for an open page keep search text, filters, sort, open folds and scroll position.
 

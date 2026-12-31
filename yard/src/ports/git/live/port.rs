@@ -2121,7 +2121,10 @@ impl Git for LiveGit {
         if !worktree.path.exists() {
             return Ok(None);
         }
-        let commit = self.closed_commit(&worktree, ticket)?;
+        let snapshot = self.closed_commit(&worktree, ticket)?;
+        let Some(commit) = self.prepare_closed(&worktree, ticket, &snapshot)? else {
+            return Ok(None);
+        };
         let _clone = self.lock_clone_of(&worktree)?;
         // The ref is yard's own: a second close replaces what a first one
         // that failed later left there.
@@ -2139,10 +2142,13 @@ impl Git for LiveGit {
         if !worktree.path.exists() {
             return Ok(None);
         }
-        let commit = self.closed_commit(&worktree, ticket)?;
+        let snapshot = self.closed_commit(&worktree, ticket)?;
+        let Some(commit) = self.prepare_closed(&worktree, ticket, &snapshot)? else {
+            return Ok(None);
+        };
         let reference = closed_ref(ticket);
         let files = self
-            .workflow_files_at(&worktree, &commit, Some(&reference))?
+            .workflow_files_at(&worktree, &snapshot, Some(&reference))?
             .files;
         Ok(Some(super::super::ClosedWorkflows { commit, files }))
     }

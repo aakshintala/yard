@@ -121,7 +121,7 @@ fn a_failed_needs_you_read_is_not_an_empty_inbox() {
     // Trying again, with the console back, reads it.
     console.fail(&[]);
     crate::ui_tests::click(&mut rt, "needs-try-again");
-    until(&mut rt, |st| !ui::home::reading(st));
+    until(&mut rt, home_settled);
     rt.frame(1.0 / 60.0);
     assert!(has(&rt, "unread-2"), "{:?}", texts(&rt));
 }
@@ -200,11 +200,11 @@ fn homes_poll_requests_no_ticket_list() {
     let fake = Arc::new(Fake::console());
     let mut rt = runtime(&fake, kept(KEPT), PHONE);
     rt.update(|st, _| ui::home::refresh(st));
-    until(&mut rt, |st| !ui::home::reading(st));
+    until(&mut rt, home_settled);
     // Two more timed reads.
     for _ in 0..2 {
         rt.frame(ui::home::EVERY + 0.1);
-        until(&mut rt, |st| !ui::home::reading(st));
+        until(&mut rt, home_settled);
     }
     let navs = fake
         .asked()
