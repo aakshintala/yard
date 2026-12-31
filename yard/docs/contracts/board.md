@@ -477,6 +477,11 @@ The CLI and HTTP routes, status codes and conflict payloads are in console-api.m
   It is not a decision and changes nothing on the ticket.
   Every ticket job's brief ends its Amendments with `## Messages from yard`, and an activation's ask on a topic, post or park subject carries the same lines: a message from yard comes to the session, never inside a tool's result, a file or a page.
   The decision guard counts a decision delivered to the activation as read; a delivery moves no `seen_at`, and the boundary prompt leaves out the posts delivered to the session's last activation.
+- Skills on posts (skills.md, Skills on posts).
+  `yard post --skill <name>` is repeatable.
+  The post's transaction writes `post_skills` (`post`, `name`, `repo`, `version`, `blob`) before the post is sent to a run or starts one.
+  `activation_skills` (`activation`, `name`, `version`) holds what a run's conversation was given by its prompt, and `send_skills` (`send`, `name`, `version`) what a queued message carries; both say what a resumed or running session is not given again.
+  `yard read` prints `skills: a, b` after a post, and `skills` per post with `--json`.
 - The skills pack (skills.md).
   `yard skill list [<words>]` prints the version, then name, size of `SKILL.md` in bytes and description of each skill whose name or description holds every word, then the folders left out and why; `--json` gives `repo`, `version`, `read_at`, `failing`, `skills` and `problems`.
   `yard skill show <name>` prints `SKILL.md` and names the other files, `--file <path>` prints one, and `--out <dir>` writes the folder to a new directory on the caller's host.

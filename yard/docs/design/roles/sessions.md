@@ -229,6 +229,9 @@ What changed since `shown_seq`, in a boundary prompt:
 - Each decision, by any role, that part 7 of a brief built now would carry and that was recorded after `shown_seq`, whole, within `decisions_max_bytes`, with the part's left-out line.
 - Each lesson matching the subject that was added, rescoped or retired after `shown_seq`, within `lessons_matched_max_bytes`.
 
+A thread's skills (skills.md, Skills on posts) are in a session's first brief and in a restore after a compaction.
+A boundary prompt, and a post sent to a running session, carry only those the session has not had at that version.
+
 An edit starts no session and wakes nobody.
 An edited owner post the session was already given is a correction as any other is, in yard's text, and not an owner's message again.
 For corrections, "delivered" means a post included by `yardd` in that session's full or boundary/resume prompt, at the revision that prompt rendered.

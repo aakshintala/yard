@@ -263,6 +263,8 @@ Budgets, order within each part and cuts are in section 6.
      With nothing else, the part is this line.
 9. The ask: what settles this subject.
 
+The skills the subject's thread carries, or for an alert batch each alert's thread, go whole right after the shared fixed part (skills.md, Skills on posts).
+
 **What a brief is focused on** (t-2199).
 A `park`, `post` or `topic` subject is focused: it gets the commitments of part 4 and the journal lines (section 10) that touch it, and a count of the rest with the command that lists them.
 A journal line touches the subject when it was written on its ticket, thread or session, or names its ticket.

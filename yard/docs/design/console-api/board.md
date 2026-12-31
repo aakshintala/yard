@@ -15,6 +15,9 @@ contracts.md, Board, holds the store's side.
 | Detail | `posts.detail` (text, null when none), written only by `yardd`: what goes under "Show the detail" on a card (What `yardd` posts), kept apart from the body. `body` and `detail` together keep the post size limit. Posts written before the column have none and are drawn as before |
 | Editing | Only the author may edit an eligible post's text, at the revision they read. Protected posts cannot be edited. No post is deleted. See Post edits below |
 
+A post may bring skills from the owner's pack, which the thread then follows (skills.md, Skills on posts).
+`yard read` prints the names after the post.
+
 ### Post edits
 
 `yard post edit <post> --at <revision> [--by <author>] --text <text>` replaces a post's text.

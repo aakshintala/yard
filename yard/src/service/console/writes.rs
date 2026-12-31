@@ -8,14 +8,15 @@
 //! is `yardd`'s.
 
 use super::picks::Pick;
+use crate::StoreConfig;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use crate::store::OWNER;
 use crate::store::{
-    ANSWER_MAX_BYTES, DecisionKind, NewPost, NewWork, Post, PostKind, QuestionBody, QuestionCard,
-    ShelfPlace, Store, StoreError, WorkEdit, check_title,
+    ANSWER_MAX_BYTES, DecisionKind, NewPost, NewWork, Post, PostKind, PostSkill, QuestionBody,
+    QuestionCard, ShelfPlace, Store, StoreError, WorkEdit, check_title,
 };
 use crate::types::TicketId;
 
@@ -381,6 +382,9 @@ struct Reply {
     model: Option<String>,
     #[serde(default)]
     effort: Option<String>,
+    /// Skills of the pack for the thread to follow.
+    #[serde(default)]
+    skills: Vec<String>,
 }
 
 /// The body of `POST /api/questions/{id}/close`.
@@ -431,6 +435,9 @@ struct Open {
     model: Option<String>,
     #[serde(default)]
     effort: Option<String>,
+    /// Skills of the pack for the thread to follow.
+    #[serde(default)]
+    skills: Vec<String>,
 }
 
 /// `to` of `POST /api/topics`: one role, or a list of roles.
@@ -1113,9 +1120,11 @@ fn open_write(
         files,
         model,
         effort,
+        skills,
     } = parse(body)?;
     let pick = Pick { model, effort };
     pick.check()?;
+    let skills = skills_of(store, &skills)?;
     let mut tags = every_role(tags, roles);
     if to.is_some() && work.is_some() {
         return Err(Refusal::new(
@@ -1187,8 +1196,10 @@ fn open_write(
             body: text,
         };
         let write = || {
-            store.with_pick(pick.model.clone(), pick.effort.clone(), || {
-                store.new_post_placed(&new, &tags, work.as_deref(), None)
+            store.with_skills(OWNER, skills, || {
+                store.with_pick(pick.model.clone(), pick.effort.clone(), || {
+                    store.new_post_placed(&new, &tags, work.as_deref(), None)
+                })
             })
         };
         // Triage and multi-role notes are not Direct; a note to one role is
@@ -1330,9 +1341,11 @@ fn reply_write(
         to,
         model,
         effort,
+        skills,
     } = parse(body)?;
     let pick = Pick { model, effort };
     pick.check()?;
+    let skills = skills_of(store, &skills)?;
     let tags = every_role(tags, roles);
     let id = post_id(id)?;
     // `reply_to` is named only after the Reply control, so it is the post the
@@ -1369,13 +1382,23 @@ fn reply_write(
         reply_to: Some(reply_to),
         body: text,
     };
-    let (post, answered) = send_reply(store, by, id, new, &tags, &files, seen, quote, &pick)?;
+    let (post, answered) = store.with_skills(OWNER, skills, || {
+        send_reply(store, by, id, new, &tags, &files, seen, quote, &pick)
+    })?;
     let reply = json!({
         "ok": true,
         "text": reply_text(&post, answered.as_ref()),
         "post": post.id,
     });
     Ok((reply, Some(post.id)))
+}
+
+/// The skills `names` asks for, or the 422 that says why not, before
+/// anything is written.
+pub(super) fn skills_of(store: &Store, names: &[String]) -> Result<Vec<PostSkill>, Refusal> {
+    store
+        .skills_for_post(names)
+        .map_err(|reason| Refusal::new(422, reason))
 }
 
 /// What a reply or a comment says was done.
