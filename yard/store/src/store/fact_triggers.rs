@@ -99,35 +99,35 @@ impl Store {
             [],
             |row| row.get(0),
         )?;
-        let Some(history) = history else {
-            return Ok(false);
-        };
-        let value: serde_json::Value = serde_json::from_str(&history)
-            .map_err(|error| StoreError::Board(format!("invalid live history: {error}")))?;
-        let Some(commits) = value.get("commits").and_then(|value| value.as_array()) else {
-            return Ok(false);
-        };
-        let repo = value
-            .get("repo")
-            .and_then(|value| value.as_str())
-            .unwrap_or("");
-        if self.ticket(ticket)?.repo == repo {
-            let mut statement = self.conn.prepare(
-                "SELECT json_extract(payload, '$.commit') FROM events
-                 WHERE ticket_id = ?1 AND name = 'merge.done'",
-            )?;
-            let merges = statement.query_map([ticket.0], |row| row.get::<_, Option<String>>(0))?;
-            for merge in merges {
-                if let Some(merge) = merge?
-                    && commits
-                        .iter()
-                        .filter_map(|commit| commit.as_str())
-                        .any(|commit| commit.eq_ignore_ascii_case(&merge))
-                {
-                    return Ok(true);
+        if let Some(history) = history {
+            let value: serde_json::Value = serde_json::from_str(&history)
+                .map_err(|error| StoreError::Board(format!("invalid live history: {error}")))?;
+            let repo = value
+                .get("repo")
+                .and_then(|value| value.as_str())
+                .unwrap_or("");
+            if self.ticket(ticket)?.repo == repo {
+                let Some(commits) = value.get("commits").and_then(|value| value.as_array()) else {
+                    return Ok(false);
+                };
+                let mut statement = self.conn.prepare(
+                    "SELECT json_extract(payload, '$.commit') FROM events
+                     WHERE ticket_id = ?1 AND name = 'merge.done'",
+                )?;
+                let merges =
+                    statement.query_map([ticket.0], |row| row.get::<_, Option<String>>(0))?;
+                for merge in merges {
+                    if let Some(merge) = merge?
+                        && commits
+                            .iter()
+                            .filter_map(|commit| commit.as_str())
+                            .any(|commit| commit.eq_ignore_ascii_case(&merge))
+                    {
+                        return Ok(true);
+                    }
                 }
+                return Ok(false);
             }
-            return Ok(false);
         }
         Ok(self.conn.query_row(
             "SELECT EXISTS (
@@ -796,15 +796,19 @@ mod tests {
         merge(&store, later, "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
         merge(&store, other, build);
         let repo = store.ticket(equal).unwrap().repo;
-        store.start_yardd_run_of("1.0+aaaaaaaaaaaa").unwrap();
-        assert_eq!(state(&store, &equal_wait), CommitmentState::Open);
-        assert_eq!(state(&store, &other_wait), CommitmentState::Open);
         store
             .start_yardd_run_with_history("1.0+aaaaaaaaaaaa", Some((&repo, None)))
             .unwrap();
         assert_eq!(state(&store, &equal_wait), CommitmentState::Open);
         assert_eq!(state(&store, &later_wait), CommitmentState::Open);
-        assert_eq!(state(&store, &other_wait), CommitmentState::Open);
+        assert_eq!(state(&store, &other_wait), CommitmentState::Fired);
+        assert!(
+            store
+                .add_commitment("coordinator", &format!("live:{other}"), "x", CAP)
+                .unwrap_err()
+                .to_string()
+                .contains("live in the running build")
+        );
         let history = vec![build.to_string()];
         store
             .start_yardd_run_with_history("1.0+aaaaaaaaaaaa", Some((&repo, Some(&history))))
@@ -815,6 +819,23 @@ mod tests {
         assert!(
             store
                 .add_commitment("coordinator", &format!("live:{equal}"), "x", CAP)
+                .unwrap_err()
+                .to_string()
+                .contains("live in the running build")
+        );
+
+        // Runs without a snapshot keep the legacy event-order rule too.
+        let (legacy, _) = crate::store::testing::store();
+        let id = ticket(&legacy, "legacy", &[]).id;
+        let waiting = legacy
+            .add_commitment("coordinator", &format!("live:{id}"), "x", CAP)
+            .unwrap();
+        merge(&legacy, id, build);
+        legacy.start_yardd_run_of("1.0+aaaaaaaaaaaa").unwrap();
+        assert_eq!(state(&legacy, &waiting), CommitmentState::Fired);
+        assert!(
+            legacy
+                .add_commitment("coordinator", &format!("live:{id}"), "x", CAP)
                 .unwrap_err()
                 .to_string()
                 .contains("live in the running build")
