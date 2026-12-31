@@ -108,6 +108,7 @@ pub(crate) use ci_verdict::{Decider, Posted};
 pub use main_green::{MainSince, check_main_green_add, main_since};
 pub use released::{PortReleases, Releases, check_release_add, first_containing};
 pub use run_ended::{check_run_ended_add, run_end_line, run_unreadable_line};
+mod ci_excerpt;
 mod close;
 mod conditions;
 mod context_full;

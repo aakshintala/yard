@@ -486,7 +486,7 @@ A fix job is not sent the diff. It wrote it.
 A long ticket fills the session. roles.md section 10 settled the approach for roles, and it holds here: compaction is not the loss; losing what was compacted away without putting the fixed state back is.
 
 - `[pipeline.<name>.<node>] compact_window_tokens` on a job node sets the window the harness compacts at, as roles.md's does for a role. Default 150,000; config load refuses a value below 100,000 or a non-integer, naming the key. A resumed job receives its node's value, subject to the harness limitation below.
-- After a compaction the harness layer reports `compacted` (harness.md section 3), and yard puts the brief back into the session: the ticket's id, title, body and done-when list, every decision on the ticket, and the open findings. It does not put a handoff back. The summary the compaction wrote already covers what a handoff would say, and the brief is the part a summary may not paraphrase.
+- After a compaction the harness layer reports `compacted` (harness.md section 3), and yard puts the brief back into a session that no longer holds it (harness.md section 1): the ticket's id, title, body and done-when list, every decision on the ticket, and the open findings. It does not put a handoff back. The summary the compaction wrote already covers what a handoff would say, and the brief is the part a summary may not paraphrase.
 
 | Harness | Result |
 |---|---|

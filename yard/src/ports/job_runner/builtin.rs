@@ -491,7 +491,14 @@ pub(crate) fn run(
         .format
         .as_ref()
         .and_then(|_| super::format::head(&order.worktree));
-    let restore = order.restore.as_deref().map(restored);
+    // A harness that keeps the person's messages whole through a compaction
+    // still holds the ticket: putting it back would pile up a copy each time
+    // (`docs/design/harness.md`, section 1).
+    let restore = order
+        .restore
+        .as_deref()
+        .filter(|_| !driver.keeps_person_messages())
+        .map(restored);
     // The order's token limit: once the turns' input plus output reach it,
     // the run is stopped (a summary job's reserve, console-api.md).
     let mut used = 0u64;

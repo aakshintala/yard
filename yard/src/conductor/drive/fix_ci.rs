@@ -3,8 +3,10 @@
 //! more rerun for a suspected flake (ci-throughput.md, section 3).
 
 use super::super::position::CiFailure;
+use super::ci_excerpt;
 use super::*;
 use crate::ports::github::{FailedRuns, RunAttempt};
+use crate::ports::job_runner::UNSENT_CHECK_LOG;
 use crate::store::earlier_handoffs_section;
 
 /// The brief section a `fix_ci` job is added, in the briefs dir:
@@ -42,9 +44,10 @@ impl Conductor<'_> {
             return self.request_rerun(ticket, facts, &commit, failure.checks.clone());
         }
         let round = facts.fix_ci_rounds + 1;
-        let section = self.fix_ci_brief(ticket, at.pr, failure, round)?;
+        let (section, ci_log) = self.fix_ci_brief(ticket, at.pr, failure, round)?;
         let brief = format!("{brief}\n\n{section}");
-        let spec = self.step_spec(at, JobKind::Fix, worktree, brief, Vec::new())?;
+        let mut spec = self.step_spec(at, JobKind::Fix, worktree, brief, Vec::new())?;
+        spec.lane.ci_log = ci_log;
         let (job, result) = loop {
             let ran = self.run_job(step, run, &spec, None, true);
             // A job that ended blocked parks for its taker; the round it
@@ -361,8 +364,8 @@ impl Conductor<'_> {
         }
     }
 
-    /// The `fix_ci` section of round `round`'s brief: the failed checks'
-    /// logs, whether the flake rerun failed, the earlier rounds' handoffs
+    /// The `fix_ci` section of round `round`'s brief, and the file of whole
+    /// logs it names: the failed checks' log excerpts, whether the flake rerun failed, the earlier rounds' handoffs
     /// from round 2, and from round 3 the rule to show the cause first.
     fn fix_ci_brief(
         &self,
@@ -370,7 +373,7 @@ impl Conductor<'_> {
         pr: Option<&PrRead>,
         failure: &CiFailure,
         round: u32,
-    ) -> Result<String, Halt> {
+    ) -> Result<(String, Option<String>), Halt> {
         let github = self.code_host.for_ticket(ticket.id);
         let checks: Vec<&Check> = match pr {
             Some(PrRead::Ready(snapshot)) if snapshot.head == failure.commit => snapshot
@@ -515,10 +518,25 @@ impl Conductor<'_> {
         if logs.is_empty() {
             log_text.push_str("\nGitHub gave no log for these checks.\n");
         }
-        for FailedLog { job, log, .. } in &logs {
-            let output = match log.trim().is_empty() {
+        let (file, too_large) = ci_excerpt::file(&logs);
+        if !file.is_empty() {
+            // The runner puts the path of the file it writes in place of
+            // this sentence.
+            log_text.push_str(&format!(
+                "\nEach part below is cut from its job's log. The whole logs are in one file, \
+                 a `===== <job> =====` line before each: open it for what a part leaves out, \
+                 a range at a time. {UNSENT_CHECK_LOG}\n"
+            ));
+        }
+        for job in too_large {
+            log_text.push_str(&format!(
+                "\nThe whole log of `{job}` is too large to send and is missing.\n"
+            ));
+        }
+        for (FailedLog { job, .. }, excerpt) in logs.iter().zip(ci_excerpt::excerpts(&logs)) {
+            let output = match excerpt.trim().is_empty() {
                 true => "(GitHub no longer has this log)",
-                false => log.as_str(),
+                false => excerpt.as_str(),
             };
             log_text.push_str(&format!("\n### {job}\n\n```text\n{output}\n```\n"));
         }
@@ -543,7 +561,8 @@ impl Conductor<'_> {
                 port: "briefs",
                 message,
             })?;
-        Ok(text.trim_end().to_string())
+        let file = (!file.is_empty()).then_some(file);
+        Ok((text.trim_end().to_string(), file))
     }
 
     /// The handoffs of this ticket's earlier `fix_ci` rounds, oldest first:
@@ -603,13 +622,19 @@ fn fix_ci_logs(logs: Vec<FailedLog>, checks: &[String]) -> Vec<FailedLog> {
 /// The report is bounded per test, not by the job log's tail: the panic and
 /// first differing line are normally at the start of captured output.
 const CI_FAILURE_CHARS: usize = 8000;
+/// The characters all the tests' messages share, and the least of each.
+const CI_FAILURES_CHARS: usize = 40_000;
+const CI_FAILURE_LEAST: usize = 600;
 
 fn failure_messages(
     new: &[String],
     reports: &[(String, String, crate::conductor::verdict::Report)],
 ) -> String {
     let mut text = String::new();
-    for name in new.iter().filter(|name| name.contains(": ")) {
+    let named = new.iter().filter(|name| name.contains(": "));
+    let share = (CI_FAILURES_CHARS / named.clone().count().max(1))
+        .clamp(CI_FAILURE_LEAST, CI_FAILURE_CHARS);
+    for name in named {
         let identity_name = name
             .strip_suffix(crate::conductor::verdict::FIXES_MAIN_TARGET)
             .unwrap_or(name);
@@ -622,8 +647,8 @@ fn failure_messages(
         text.push_str(&format!("### JUnit failure: {name}\n\n"));
         match output {
             Some(output) => {
-                let cut: String = output.chars().take(CI_FAILURE_CHARS).collect();
-                text.push_str(&format!("First {CI_FAILURE_CHARS} characters of the failure message and captured output:\n\n```text\n{cut}\n```\n\n"));
+                let cut: String = output.chars().take(share).collect();
+                text.push_str(&format!("First {share} characters of the failure message and captured output:\n\n```text\n{cut}\n```\n\n"));
             }
             None => text.push_str("The JUnit failure message is missing.\n\n"),
         }

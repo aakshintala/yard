@@ -114,6 +114,14 @@ fn serve(conn: UnixStream, home: &Path, turn: u32, env: &std::sync::Mutex<Vec<(S
         let Ok(line) = line else { return };
         let command: Value = serde_json::from_str(&line).unwrap();
         let args = &command["args"];
+        if command["command"] == "prompt" || command["command"] == "steer" {
+            let mut said = fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(home.join("said"))
+                .unwrap();
+            writeln!(said, "{args}").unwrap();
+        }
         if command["command"] == "close" && home.join("reject-close").exists() {
             fs::write(home.join("close-rejected"), "").unwrap();
             send(json!({"kind": "command_rejected", "payload": {
@@ -183,6 +191,14 @@ fn serve(conn: UnixStream, home: &Path, turn: u32, env: &std::sync::Mutex<Vec<(S
                     {"command_id": command["id"], "source": "driver", "type": "message",
                      "content": [{"type": "text", "text": "go"}]}]}}),
                 );
+                if fs::remove_file(home.join("compact")).is_ok() {
+                    for _ in 0..3 {
+                        send(json!({"kind": "compaction_completed", "turn_id": "t_1",
+                            "payload": {"outcome": "completed", "tokens_before": 9}}));
+                    }
+                    // Time for anything sent back to reach the hub.
+                    thread::sleep(Duration::from_millis(500));
+                }
                 send(
                     json!({"kind": "text_completed", "turn_id": "t_1", "action_id": "a_1",
                     "payload": {"text": "STATUS: DONE"}}),
@@ -231,6 +247,24 @@ fn key(id: i64) -> String {
 /// Nothing is at `path`, not even a symlink that leads nowhere.
 fn gone(path: &Path) -> bool {
     fs::symlink_metadata(path).is_err()
+}
+
+/// t-3306: Fiber keeps the person's messages through a compaction, so the
+/// ticket is not sent again.
+#[test]
+fn a_fiber_session_compacted_three_times_holds_the_ticket_once() {
+    let setup = Setup::new("fiber-compact");
+    let home = setup.root.join("f");
+    hub(&home);
+    fs::write(home.join("compact"), "").unwrap();
+    let runner = runner(&setup, &home);
+    let mut spec = setup.spec(JobKind::Build);
+    spec.brief = "TICKET-TEXT-7c1".to_string();
+    spec.lane.restore = Some(spec.brief.clone());
+    let job = runner.start(&key(9), &spec).unwrap();
+    assert_eq!(runner.wait(&job).unwrap(), JobState::Succeeded);
+    let said = fs::read_to_string(home.join("said")).unwrap();
+    assert_eq!(said.matches("TICKET-TEXT-7c1").count(), 1, "{said}");
 }
 
 /// A held turn's detached command is gone once `end` has ended its job as

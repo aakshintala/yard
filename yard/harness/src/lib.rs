@@ -377,6 +377,12 @@ impl Driver {
 
     pub const NAMES: [&str; 5] = ["claude", "fiber", "grok", "antigravity", "pi"];
 
+    /// Whether every message a person sent stays whole in the session's
+    /// context through a compaction. `false` also where nobody has checked.
+    pub fn keeps_person_messages(self) -> bool {
+        matches!(self, Driver::Fiber)
+    }
+
     /// The variable and value that make this harness compact a session at
     /// `tokens` of context, set in the job's environment. `None` for a
     /// harness that takes none: a Fiber session gets no environment, and
