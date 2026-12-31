@@ -173,7 +173,7 @@ impl LiveGitHub {
                         .and_then(|url| actions_run_id(url, repo, run.id))
                 })
                 .flatten();
-            let (run_attempt, platform) = match state {
+            let (mut run_attempt, mut platform) = match state {
                 CheckState::Failed if actions => self.job_run(repo, run.id)?,
                 CheckState::Pending if actions && url_run.is_none() => {
                     self.job_run(repo, run.id)?
@@ -199,6 +199,11 @@ impl LiveGitHub {
                     } else {
                         CheckState::Failed
                     };
+                    // A newly failed check needs its attempt and platform for
+                    // the same downstream handling as an already failed job.
+                    if state == CheckState::Failed && url_run.is_some() {
+                        (run_attempt, platform) = self.job_run(repo, run.id)?;
+                    }
                     // The verdict came from the run: carry how it ended.
                     conclusion = Some(ended);
                 }

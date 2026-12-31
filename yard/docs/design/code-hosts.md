@@ -45,7 +45,8 @@ No adapter answers any of them.
 
 For a pending Actions check on a PR, the GitHub adapter takes the run ID from its canonical details URL when it names that repo and job; a missing or malformed URL falls back to reading the job.
 It still reads the run to judge a pending job of a finished run.
-Failed checks and pending checks requested with run details still read the job for its attempt and platform (t-3296).
+If the run turns it failed, the adapter then reads the job for its attempt and platform; an unfinished or passing run needs no job read.
+Failed checks and pending checks requested with run details still read the job for its attempt and platform (t-3296, D-3296-1).
 
 ### The merge
 

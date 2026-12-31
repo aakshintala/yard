@@ -230,6 +230,7 @@ fn enabling_access_only_during_host_check_stops_further_pr_reads() {
     struct ReloadDuringCheck<'a> {
         mac: &'a Mac,
         github: &'a FakeCodeHost,
+        clock: &'a FakeClock,
         access: &'a Cell<bool>,
         reads_at_reload: &'a Cell<u32>,
     }
@@ -241,6 +242,7 @@ fn enabling_access_only_during_host_check_stops_further_pr_reads() {
             run: &mut dyn FnMut(&dyn Git, &dyn JobRunner),
         ) -> Result<(), PortError> {
             self.mac.on_host(host, check, run)?;
+            self.clock.advance(Duration::from_secs(10));
             self.reads_at_reload.set(self.github.pr_reads());
             self.access.set(true);
             Ok(())
@@ -257,6 +259,7 @@ fn enabling_access_only_during_host_check_stops_further_pr_reads() {
     let reload = ReloadDuringCheck {
         mac: &mac,
         github: &world.code_host,
+        clock: &world.clock,
         access: &access,
         reads_at_reload: &reads,
     };
