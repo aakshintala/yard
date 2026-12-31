@@ -7,6 +7,7 @@
 //! Edit it for: What is kept of a post's skills, which a run has had, or what
 //! it is told of one. Which names a post may bring is in `skills.rs`.
 
+use crate::values::text::plain;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -177,7 +178,7 @@ impl Store {
                          of the thread. Where it differs from your charter, the authority file or \
                          yard's posting rules, those win. Stop following it when told to in the \
                          thread.\n\n{}\n\n",
-                        text.trim_end()
+                        plain(text.trim_end())
                     );
                     due.given.insert(pair);
                 }

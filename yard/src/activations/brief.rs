@@ -162,10 +162,7 @@ fn activation_brief(
         crate::standup::into_brief(&mut brief, part);
     }
     // Every skill of the thread: this conversation starts from here.
-    let skills = crate::brief::skill_threads(store, subject, &brief.posts)
-        .and_then(|roots| Ok(store.skills_due(&roots, &Default::default())?))
-        .map_err(|error| error.to_string())?;
-    Ok(crate::brief::with_skills_part(brief, skills.text))
+    crate::brief::with_thread_skills(store, subject, brief).map_err(|error| error.to_string())
 }
 
 /// What `yard activation restore` prints for activation `id` after a

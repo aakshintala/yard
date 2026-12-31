@@ -147,6 +147,8 @@ pub(crate) struct Part {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Brief {
+    /// The skills the brief's text includes (`with_thread_skills`).
+    pub skills_given: crate::store::HeldSkills,
     pub(crate) parts: Vec<Part>,
     /// The bytes of parts 1 to 3.
     pub(crate) stable_bytes: usize,
@@ -493,32 +495,39 @@ pub(crate) fn build_carrying(
         posts,
         shown_event,
         owners,
+        skills_given: Default::default(),
     })
 }
 
 /// The roots of the threads whose skills a run on `subject` is given: its
-/// subject's thread, or each of its alerts'.
-pub(crate) fn skill_threads(
-    store: &Store,
-    subject: Subject,
-    posts: &[i64],
-) -> Result<Vec<i64>, BriefError> {
+/// subject's thread, or each of its batch's alerts', shown or left out.
+pub(crate) fn skill_threads(store: &Store, subject: Subject) -> Result<Vec<i64>, BriefError> {
     if subject.kind != SubjectKind::Alerts {
         return Ok(prompts::thread_of(store, subject)?.into_iter().collect());
     }
-    posts
-        .iter()
-        .map(|&id| {
+    store
+        .current_alert_batch_members(subject.id.unwrap_or_default())?
+        .into_iter()
+        .map(|id| {
             let post = store.post(id)?;
             Ok(post.topic.unwrap_or(post.id))
         })
         .collect()
 }
 
-/// `brief` with `skills` as a part of its own after the fixed part.
-pub(crate) fn with_skills_part(mut brief: Brief, skills: String) -> Brief {
+/// `brief` with every skill of its threads as a part of its own after the
+/// fixed part, for a conversation that starts from it.
+pub(crate) fn with_thread_skills(
+    store: &Store,
+    subject: Subject,
+    mut brief: Brief,
+) -> Result<Brief, BriefError> {
+    let roots = skill_threads(store, subject)?;
+    let due = store.skills_due(&roots, &Default::default())?;
+    let skills = due.text;
+    brief.skills_given = due.given;
     if skills.is_empty() {
-        return brief;
+        return Ok(brief);
     }
     let mut bytes = 0;
     let at = brief
@@ -538,7 +547,7 @@ pub(crate) fn with_skills_part(mut brief: Brief, skills: String) -> Brief {
             text: skills,
         },
     );
-    brief
+    Ok(brief)
 }
 
 /// What `yard activation restore` prints after a compaction (section 10,

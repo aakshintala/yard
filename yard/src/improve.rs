@@ -186,6 +186,7 @@ pub(crate) fn build(
         .map(|part: &Part| part.text.len())
         .sum();
     Ok(Brief {
+        skills_given: Default::default(),
         parts,
         stable_bytes,
         cache_bytes: None,

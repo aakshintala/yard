@@ -78,6 +78,7 @@ pub(crate) fn build(
     // cut what the owner is owed.
     parts.push(whole("The facts pack", &pack, PACK_MAX_BYTES));
     Ok(Brief {
+        skills_given: Default::default(),
         parts,
         stable_bytes,
         cache_bytes: None,

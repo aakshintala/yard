@@ -830,7 +830,6 @@ pub(super) fn start(
     let skills = RunSkills::due(
         store,
         subject,
-        &brief.posts,
         resume
             .as_ref()
             .map(|(before, ..)| before.id)
@@ -1124,7 +1123,7 @@ pub(super) fn start(
     store
         .set_activation_handle(row.id, &handle.0)
         .map_err(|error| error.to_string())?;
-    skills.record(store, row.id, fresh)?;
+    skills.record(store, row.id, fresh.then_some(&brief.skills_given))?;
     // The job is launched: this is a restart of what a failed-activation
     // alert was about.
     store
@@ -1178,28 +1177,22 @@ pub(super) fn cache_ttl(config: &Config, model: &str) -> Duration {
 /// The skills a run's thread carries (docs/design/skills.md): all of them for
 /// a fresh start, and after a resume only those the conversation has not had.
 struct RunSkills {
-    roots: Vec<i64>,
     held: HeldSkills,
     new: DueSkills,
 }
 
 impl RunSkills {
     /// What a run is due, where `from` is the run whose conversation it goes on.
-    fn due(
-        store: &Store,
-        subject: Subject,
-        posts: &[i64],
-        from: Option<i64>,
-    ) -> Result<Self, String> {
+    fn due(store: &Store, subject: Subject, from: Option<i64>) -> Result<Self, String> {
         let text = |error: crate::store::StoreError| error.to_string();
-        let roots = crate::brief::skill_threads(store, subject, posts)
-            .map_err(|error| error.to_string())?;
+        let roots =
+            crate::brief::skill_threads(store, subject).map_err(|error| error.to_string())?;
         let held = match from {
             Some(from) => store.held_skills(from, false).map_err(text)?,
             None => Default::default(),
         };
         let new = store.skills_due(&roots, &held).map_err(text)?;
-        Ok(Self { roots, held, new })
+        Ok(Self { held, new })
     }
 
     fn append(&self, prompt: &mut String) {
@@ -1208,19 +1201,16 @@ impl RunSkills {
         }
     }
 
-    /// Records what the launched run's conversation now holds.
-    fn record(&self, store: &Store, run: i64, fresh: bool) -> Result<(), String> {
-        let text = |error: crate::store::StoreError| error.to_string();
+    /// Records what the launched run's conversation now holds: for a fresh
+    /// start, what its brief included.
+    fn record(&self, store: &Store, run: i64, fresh: Option<&HeldSkills>) -> Result<(), String> {
         let had = match fresh {
-            true => {
-                store
-                    .skills_due(&self.roots, &Default::default())
-                    .map_err(text)?
-                    .given
-            }
-            false => &self.held | &self.new.given,
+            Some(given) => given.clone(),
+            None => &self.held | &self.new.given,
         };
-        store.record_skills(run, &had).map_err(text)
+        store
+            .record_skills(run, &had)
+            .map_err(|error| error.to_string())
     }
 }
 
