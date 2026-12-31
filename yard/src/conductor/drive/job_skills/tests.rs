@@ -12,6 +12,7 @@ use crate::ports::git::fake::FakeGit;
 use crate::ports::github::fake::FakeCodeHost;
 use crate::ports::job_runner::SkillText;
 use crate::ports::job_runner::fake::FakeJobRunner;
+use crate::ports::job_runner::live::tests::prompt_of;
 use crate::skills::Pack;
 use crate::store::testing::{store, ticket};
 use crate::store::{Cause, ReviewKind};
@@ -96,14 +97,14 @@ impl World<'_> {
         }
     }
 
-    /// The skills the job of `spec` started with, at `step` of `ticket`.
+    /// The job of `spec` as it started, at `step` of `ticket`.
     fn start(
         &self,
         ticket: &Ticket,
         step: Step,
         spec: JobSpec,
         head: Option<&CommitSha>,
-    ) -> SkillText {
+    ) -> JobSpec {
         // A test that wrote the ticket's history holds the claim already.
         let _ = self.store.claim(ticket.id, "lane", LEASE);
         let run = self.store.start_run(ticket.id, "lane").unwrap();
@@ -111,12 +112,7 @@ impl World<'_> {
         let _ = self
             .conductor(ticket)
             .run_job(step, run, &spec, head, false);
-        self.jobs
-            .started()
-            .pop()
-            .expect("a job started")
-            .lane
-            .skills
+        self.jobs.started().pop().expect("a job started")
     }
 }
 
@@ -183,12 +179,17 @@ fn a_build_and_a_merge_repair_get_their_own_nodes_skills() {
         &dir,
         &first.repo,
         "[pipeline.default.build]\nskills = { tdd = \"always\", design = \"useful\" }\n\
+         [pipeline.default.code_review]\nskills = { read = \"always\", design = \"useful\" }\n\
          [pipeline.default.fix]\nskills = { design = \"always\" }\n",
     );
     publish(
         &dir,
         &config,
-        &[("tdd", "Test first."), ("design", "Shape it.")],
+        &[
+            ("tdd", "Test first."),
+            ("design", "Shape it."),
+            ("read", "Read all."),
+        ],
     );
     let jobs = FakeJobRunner::new();
     let (git, code_host) = (FakeGit::new(), FakeCodeHost::new());
@@ -219,16 +220,41 @@ fn a_build_and_a_merge_repair_get_their_own_nodes_skills() {
             None,
         )
     };
-    let built = build(&first);
-    assert_eq!(
-        given(&built),
-        vec![("design", SkillUse::Useful), ("tdd", SkillUse::Always)]
-    );
-    assert_eq!(built.skills[0].2, "Shape it.");
-    assert!(built.skills[1].2.contains("# tdd"), "{:?}", built.skills);
-    // Another ticket's build reads the same words, so the two share them.
+    let review = |ticket: &Ticket| {
+        let spec = world.spec(ticket, JobKind::Review);
+        world.start(ticket, Step::Review, spec, Some(&head))
+    };
     let second = ticket(&store, "second", &[]);
-    assert_eq!(build(&second), built);
+    let third = ticket(&store, "third", &[]);
+    let fourth = ticket(&store, "fourth", &[]);
+    // Each node's brief, for two tickets: its own skills, in name order and
+    // ahead of the ticket, in the part the two briefs share.
+    for (jobs, listed, full) in [
+        (
+            [build(&first), build(&second)],
+            "- `yard skill show design`: Shape it.",
+            "### Skill: tdd\n\n---\nname: tdd",
+        ),
+        (
+            [review(&third), review(&fourth)],
+            "- `yard skill show design`: Shape it.",
+            "### Skill: read\n\n---\nname: read",
+        ),
+    ] {
+        let [one, two] = jobs.map(|spec| prompt_of(&spec));
+        let shared: String = one
+            .chars()
+            .zip(two.chars())
+            .take_while(|(a, b)| a == b)
+            .map(|(a, _)| a)
+            .collect();
+        // The two part only at their ticket numbers, past the skills.
+        assert!(shared.ends_with("## Ticket t-"), "{shared}");
+        assert!(shared.contains(listed), "{one}");
+        assert!(shared.contains(full), "{one}");
+        assert!(!shared.contains("yard skill show tdd"), "{one}");
+        assert!(!shared.contains("yard skill show read"), "{one}");
+    }
 
     let merging = ticket(&store, "merging", &[]);
     let mut spec = world.spec(&merging, JobKind::Fix);
@@ -237,7 +263,10 @@ fn a_build_and_a_merge_repair_get_their_own_nodes_skills() {
         files: vec!["a.rs".to_string()],
         generated: Vec::new(),
     });
-    let repair = world.start(&merging, Step::Merge, spec, Some(&head));
+    let repair = world
+        .start(&merging, Step::Merge, spec, Some(&head))
+        .lane
+        .skills;
     assert_eq!(given(&repair), vec![("design", SkillUse::Always)]);
 }
 
@@ -302,7 +331,10 @@ fn a_verify_gets_the_skills_of_the_review_that_owns_the_finding() {
         .unwrap();
 
     let spec = world.spec(&first, JobKind::Verify);
-    let verify = world.start(&first, Step::Verify, spec, Some(&head));
+    let verify = world
+        .start(&first, Step::Verify, spec, Some(&head))
+        .lane
+        .skills;
     assert_eq!(given(&verify), vec![("behaviour", SkillUse::Useful)]);
 }
 
@@ -337,7 +369,10 @@ fn a_resume_keeps_an_empty_pin_and_the_repository_it_started_on() {
         };
         let mut spec = world.spec(ticket, JobKind::Review);
         spec.lane.resume = resume;
-        world.start(ticket, Step::Review, spec, Some(&head))
+        world
+            .start(ticket, Step::Review, spec, Some(&head))
+            .lane
+            .skills
     };
     let key = |ticket: &Ticket| store.jobs(ticket.id).unwrap()[0].key.clone();
 
@@ -380,7 +415,10 @@ fn a_resumed_job_keeps_its_version_and_a_missing_name_alerts_once() {
         };
         let mut spec = world.spec(ticket, JobKind::Review);
         spec.lane.resume = resume;
-        world.start(ticket, Step::Review, spec, Some(&head))
+        world
+            .start(ticket, Step::Review, spec, Some(&head))
+            .lane
+            .skills
     };
     let useful = |description: &str| {
         vec![(
