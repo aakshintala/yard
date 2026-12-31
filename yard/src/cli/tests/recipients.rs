@@ -480,8 +480,55 @@ fn fyi_takes_a_role_with_activations_and_no_budget_that_to_refuses() {
 #[test]
 fn role_post_fyi_owner_is_accepted() {
     let world = World::new("fyi-owner-accepted");
-    post(&world, &["--from", "surveyor", "--kind", "post", "--text", "hi", "--fyi", "owner"])
-        .unwrap();
+    post(
+        &world,
+        &[
+            "--from", "surveyor", "--kind", "post", "--text", "hi", "--fyi", "owner",
+        ],
+    )
+    .unwrap();
+}
+
+/// `--fyi owner` on a role's plain post is `--to owner`: the same stored
+/// post, and naming the owner both ways is naming it once.
+#[test]
+fn role_post_fyi_owner_stores_what_to_owner_stores() {
+    let world = World::new("fyi-owner-is-to");
+    let stored = |out: &Output| world.store.post(out.text.parse().unwrap()).unwrap();
+    let to_owner = stored(
+        &post(
+            &world,
+            &[
+                "--from", "surveyor", "--kind", "post", "--text", "hi", "--to", "owner",
+            ],
+        )
+        .unwrap(),
+    );
+    let by_fyi = stored(
+        &post(
+            &world,
+            &[
+                "--from", "surveyor", "--kind", "post", "--text", "hi", "--fyi", "owner",
+            ],
+        )
+        .unwrap(),
+    );
+    let both = stored(
+        &post(
+            &world,
+            &[
+                "--from", "surveyor", "--kind", "post", "--text", "hi", "--to", "owner", "--fyi",
+                "owner",
+            ],
+        )
+        .unwrap(),
+    );
+    assert_eq!(to_owner.addressee, "owner");
+    for same in [&by_fyi, &both] {
+        assert_eq!(same.addressee, to_owner.addressee);
+        assert_eq!(same.tags, to_owner.tags);
+        assert!(same.fyi.is_empty(), "{:?}", same.fyi);
+    }
 }
 
 #[test]

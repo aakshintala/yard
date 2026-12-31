@@ -97,7 +97,30 @@ pub(super) fn post_command(
              act or answer, or --fyi {name} when it only needs to know"
         )));
     }
-    let named: Vec<String> = to.iter().chain(ask).cloned().collect();
+    // On a role's plain post `--fyi owner` is `--to owner` (console-api.md,
+    // Informing a role): named alone it takes the owner's place as the
+    // recipient, named with `--to owner` it is the same name once, and with
+    // any other name it is refused. The writer keeps `owner` out of `fyi`.
+    let owner_fyi =
+        fyi.iter().any(|name| name == OWNER) && *kind == PostKind::Post && roles.contains(from);
+    let fyi_roles: Vec<String> = fyi
+        .iter()
+        .filter(|name| *name != OWNER || !owner_fyi)
+        .cloned()
+        .collect();
+    let mut named: Vec<String> = to.iter().chain(ask).cloned().collect();
+    if owner_fyi {
+        if named.is_empty() {
+            named.push(OWNER.to_string());
+        } else if named.iter().any(|name| name != OWNER) {
+            store.discard_uploads(&file_ids[..], from)?;
+            return Err(CliError::Usage(
+                "--fyi owner goes with no other name: write --to owner alone, or --fyi <role> \
+                 for a role"
+                    .into(),
+            ));
+        }
+    }
     let asked = (reach.is_some()
         || *major
         || repo.is_some()
@@ -151,7 +174,7 @@ pub(super) fn post_command(
             store.write_post_fyi(
                 &new,
                 tags,
-                fyi,
+                &fyi_roles,
                 (work.as_deref(), key.as_deref()),
                 asked.as_ref(),
                 *seen,
