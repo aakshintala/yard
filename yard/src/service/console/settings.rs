@@ -115,7 +115,10 @@ impl Console {
                 (None, true) => None,
                 (Some(value), false) => {
                     Some(crate::settings::toml_text(value).ok_or_else(|| {
-                        Refusal::new(400, "a value is a whole number, a name, or a list of them")
+                        Refusal::new(
+                            400,
+                            "a value is a whole number, true or false, a name, or a list of them",
+                        )
                     })?)
                 }
             };

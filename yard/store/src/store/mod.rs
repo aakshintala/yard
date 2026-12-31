@@ -32,7 +32,7 @@ mod role_reads;
 pub use board_search::{
     BoardHit, BoardKey, BoardPlace, BoardQuery, TicketHit, TopicHit, board_words,
 };
-pub use posts::{BetweenFilter, TopicNav, TopicPage};
+pub use posts::{BetweenFilter, FILLED_PAGE_BYTES, FilledPage, TopicNav, TopicPage};
 pub use pr_written::PrWritten;
 pub use role_moves::{MoveAnswer, MoveAsk, RoleMove};
 pub use role_placements::{RemoteMapping, RoleMapping, RoleRoute};

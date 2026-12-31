@@ -41,6 +41,7 @@ pub(super) fn post_command(
         skills,
         card,
         card_body,
+        page,
         quote,
     } = &**post;
     // An answer to a post that answers no question is stored as a plain reply
@@ -59,6 +60,11 @@ pub(super) fn post_command(
             std::fs::read_to_string(path)
                 .map_err(|error| CliError::Usage(format!("{}: {error}", path.display())))?,
         ),
+        (None, None) => None,
+    };
+    let page = match (&page.body, &page.file) {
+        (Some(text), _) => Some(text.clone()),
+        (None, Some(path)) => Some(super::post_page::read(path)?),
         (None, None) => None,
     };
     // A quote is a post of the reply's own thread; a new root has
@@ -168,6 +174,19 @@ pub(super) fn post_command(
         reply_to: *reply_to,
         body,
     };
+    // Filled here, before the post's transaction: a slow query holds no
+    // write lock. A refused page leaves no post and no file.
+    store.take_masks();
+    let page = match page
+        .map(|page| super::post_page::snapshot(store, from, *kind, &page))
+        .transpose()
+    {
+        Ok(page) => page,
+        Err(error) => {
+            store.discard_uploads(&file_ids[..], from)?;
+            return Err(error);
+        }
+    };
     // `--direct` stores the files here; through yardd the client
     // uploaded them first and sends their ids.
     let mut ids = file_ids.clone();
@@ -190,7 +209,6 @@ pub(super) fn post_command(
     }
     // The quote is checked in the post's transaction: a refused one
     // leaves no post behind.
-    store.take_masks();
     let write = || {
         store.joined(|| {
             let post = store.with_quote(*quote, || {
@@ -220,6 +238,9 @@ pub(super) fn post_command(
                 Some(card) => store.put_card(post, card)?,
                 None => post,
             };
+            if let Some(page) = &page {
+                store.put_page(&post, page)?;
+            }
             store.attach_files(post.id, &ids, from)?;
             // A decision post on a ticket mints its `D-<ticket>-<n>` id, which
             // `yard ticket place` names (t-1231, pipeline.md). It records only.

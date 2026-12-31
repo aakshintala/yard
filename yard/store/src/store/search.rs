@@ -573,11 +573,17 @@ impl Store {
     /// counted, as one that returned no rows.
     pub fn query_within(&self, sql: &str, time: Duration) -> Result<QueryRows, StoreError> {
         let reader = self.lookup_reader("query")?;
-        let path = self.query_path()?;
-        let result = run_timed(path, reader.clone(), sql, time);
+        let result = run_timed(self.query_path()?, reader, sql, time);
         let counted = result.as_ref().map_or(0, |rows| rows.rows.len());
         self.record_lookup("query", counted)?;
         result
+    }
+
+    /// `query_within`, read as `role`'s `yard query` would read it, whoever
+    /// the caller is, and counted as no lookup: a posted page is filled with
+    /// its role's rights, and one that is refused writes nothing.
+    pub fn query_as(&self, role: &str, sql: &str, time: Duration) -> Result<QueryRows, StoreError> {
+        run_timed(self.query_path()?, Some(role.to_string()), sql, time)
     }
 }
 

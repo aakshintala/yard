@@ -130,11 +130,12 @@ pub(crate) fn operating(file: &Config, store: &Store) -> Result<Vec<Value>, Stor
         .collect())
 }
 
-/// A value the console sends as JSON (a whole number, a name, or a list of
-/// them), as the TOML text `yard set` takes; `None` for anything else.
+/// A value the console sends as JSON (a whole number, true or false, a
+/// name, or a list of them), as the TOML text `yard set` takes; `None` for anything else.
 pub(crate) fn toml_text(value: &Value) -> Option<String> {
     match value {
         Value::Number(n) => n.as_i64().map(|n| n.to_string()),
+        Value::Bool(on) => Some(on.to_string()),
         Value::String(text) => serde_json::to_string(text).ok(),
         Value::Array(list) => {
             let items: Option<Vec<String>> = list.iter().map(toml_text).collect();
@@ -248,6 +249,7 @@ pub(super) fn shown(config: &Config, key: &Key) -> String {
         ["parks", "absent_minutes"] => config.parks.absent_minutes.to_string(),
         ["service", "host_alert_secs"] => config.service.host_alert_secs.to_string(),
         ["service", "lane_wait_move_secs"] => config.service.lane_wait_move_secs.to_string(),
+        ["service", "pages"] => config.service.pages.to_string(),
         ["merge_lock_lease_secs"] => config.merge_lock_lease_secs.to_string(),
         ["alerts", "owner_after_minutes"] => config.alerts.owner_after_minutes.to_string(),
         ["alerts", "present_minutes"] => config.alerts.present_minutes.to_string(),
