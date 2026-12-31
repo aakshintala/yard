@@ -888,6 +888,8 @@ An `alert` from `yardd` to a role is both a post and a topic root, with `yardd` 
    - one line of counts for the rest (running, parked and waiting tickets, hosts connected of all, open conditions elsewhere), ending "yard status for the rest". With nothing else, the part is this line.
 9. The ask: what settles this subject.
 
+The skills the subject's thread carries, or for an alert batch each alert's thread, go whole right after the shared fixed part (skills.md, Skills on posts).
+
 **What a brief is focused on** (t-2199). A `park`, `post` or `topic` subject is focused: it gets the commitments of part 4 and the journal lines (section 10) that touch it, and a count of the rest with the command that lists them. A journal line touches the subject when it was written on its ticket, thread or session, or names its ticket. A triage note, and a post or thread that is an `alert`, keeps every commitment, journal line and factory line, within the budgets. Other subjects are as before. Help-page use before and after is measured with `eval/help_use.py` (eval/README.md).
 
 **For your information** (t-1464, D-1464-1) comes just before part 7a, when there is something to list. It holds reaction inbox items (console-api.md, Reactions), as well as the posts in threads that reached the role without starting it, because the post's `--fyi` names it (console-api.md, Informing a role) or another role wrote it and it does not concern this one (the `topic` row above), and the owner's replies that were for other roles (t-3019), shown as the owner's posts; and that no run of the role has been shown; section 10 says when one has been. The status note's brief and the self-improvement run's have no such list and mark nothing in it shown, so the posts wait for the role's next other run. In a park's thread, which starts its taker only and nobody once settled, another role's post is listed for every other subscriber too, named or not. Another role's post that does not concern this one is listed even when the role has no daily budget or a live session is attached to the thread. A post that does concern it, and that only one of those two kept from starting it, is not listed, nor is any post in a stand-up's topic, `--fyi` or not.
@@ -1587,6 +1589,9 @@ What changed since `shown_seq`, in a boundary prompt:
 - Headlines (below) of what the role's other sessions wrote.
 - Each decision, by any role, that part 7 of a brief built now would carry and that was recorded after `shown_seq`, whole, within `decisions_max_bytes`, with the part's left-out line.
 - Each lesson matching the subject that was added, rescoped or retired after `shown_seq`, within `lessons_matched_max_bytes`.
+
+A thread's skills (skills.md, Skills on posts) are in a session's first brief and in a restore after a compaction.
+A boundary prompt, and a post sent to a running session, carry only those the session has not had at that version.
 
 An edit starts no session and wakes nobody. An edited owner post the session was already given is a correction as any other is, in yard's text, and not an owner's message again. For corrections, "delivered" means a post included by `yardd` in that session's full or boundary/resume prompt, at the revision that prompt rendered. Posts pulled only by `yard read`, search or a query are not tracked: a pull returns current text. At the next boundary, repeated edits coalesce into the newest text once; successful delivery records that revision, so it is not repeated until edited again. A fresh conversation discards the earlier conversation's delivery ledger. Edits are checked independently of `shown_seq`, since they do not create new posts or wakes.
 

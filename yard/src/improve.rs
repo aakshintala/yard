@@ -289,16 +289,15 @@ pub(crate) fn refusal(store: &Store, role: &str, command: &Command, stdin: &str)
                 )),
             };
         }
-        Command::Post(PostArgs {
-            to,
-            ask,
-            kind,
-            reply_to: None,
-            reach: None,
-            tags,
-            text,
-            ..
-        }) => {
+        Command::Post(post) if post.reply_to.is_none() && post.reach.is_none() => {
+            let PostArgs {
+                to,
+                ask,
+                kind,
+                tags,
+                text,
+                ..
+            } = &**post;
             // `--ask` names a recipient as `--to` does, and a second name is
             // a tag (cli/board.rs, `recipients`).
             let names: Vec<String> = to.iter().chain(ask).cloned().collect();

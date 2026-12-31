@@ -257,6 +257,7 @@ impl Fixture {
             | Route::Activity
             | Route::Tickets
             | Route::Roles
+            | Route::Skills
             | Route::Rounds
             | Route::Standing
             | Route::NeedsYou

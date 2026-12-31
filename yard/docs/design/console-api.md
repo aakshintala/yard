@@ -26,7 +26,7 @@ The native app (app.md) is the second.
 - [console-api/read-role-machines.md](console-api/read-role-machines.md): Read endpoints · Role machine fields (t-3059)
 - [console-api/read-board.md](console-api/read-board.md): GET /api/needs-you · GET /api/inbox · GET /api/recent · GET /api/nav · GET /api/topics · GET /api/topics/{id} · GET /api/direct/{role}
 - [console-api/read-tickets.md](console-api/read-tickets.md): Model picks · GET /api/tickets · GET /api/tickets/{id}
-- [console-api/read-roles.md](console-api/read-roles.md): GET /api/roles · GET /api/roles/{name} · GET /api/roles/{name}/activations · GET /api/activity · GET /api/status · Running members
+- [console-api/read-roles.md](console-api/read-roles.md): GET /api/skills · GET /api/roles · GET /api/roles/{name} · GET /api/roles/{name}/activations · GET /api/activity · GET /api/status · Running members
 - [console-api/read-system.md](console-api/read-system.md): GET /api/system · GET /api/rounds
 - [console-api/writes.md](console-api/writes.md): Write endpoints · Comments on a ticket
 - [console-api/passkey.md](console-api/passkey.md): Passkey · Secure context · Enrol · Enrol by QR code · Approve an app · A code for another device · Sign in · Every read wants a reader · Each signed write

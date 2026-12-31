@@ -627,7 +627,7 @@ pub fn use_config_zone(cli: &Cli) -> Result<(), CliError> {
 pub fn run_in(cli: &Cli, env: &dyn Fn(&str) -> Option<String>) -> Result<Output, CliError> {
     let result = run_in_inner(cli, env);
     match &cli.command {
-        Command::Post(PostArgs { kind, .. }) => guide::post_result(*kind, result),
+        Command::Post(post) => guide::post_result(post.kind, result),
         _ => result,
     }
 }
@@ -781,12 +781,13 @@ fn run_remote(cli: &Cli, env: &dyn Fn(&str) -> Option<String>) -> Result<Output,
                     ..
                 },
         } => return job_log::write_out(*job, out, &mut ask),
-        Command::Post(PostArgs {
-            files,
-            file_ids,
-            from,
-            ..
-        }) if !files.is_empty() => {
+        Command::Post(post) if !post.files.is_empty() => {
+            let PostArgs {
+                files,
+                file_ids,
+                from,
+                ..
+            } = &**post;
             if files.len() + file_ids.len() > crate::store::FILES_PER_POST {
                 return Err(CliError::Usage(format!(
                     "a post takes at most {} files",
@@ -800,12 +801,9 @@ fn run_remote(cli: &Cli, env: &dyn Fn(&str) -> Option<String>) -> Result<Output,
                 // whoever's token carries it (t-837).
                 ids.push(file::upload(path, Some(from), &mut ask)?);
             }
-            if let Command::Post(PostArgs {
-                files, file_ids, ..
-            }) = &mut command
-            {
-                files.clear();
-                *file_ids = ids;
+            if let Command::Post(post) = &mut command {
+                post.files.clear();
+                post.file_ids = ids;
             }
             let mut request = request(&command)?;
             request.token = token.clone();
@@ -1190,12 +1188,10 @@ fn request_with_input(command: &Command, input: &mut dyn Read) -> Result<Request
         *out = None;
     }
     // A card file is read here into the card's text, beside the body.
-    if let Command::Post(PostArgs {
-        card, card_body, ..
-    }) = &mut command
-        && let Some(path) = card.take()
+    if let Command::Post(post) = &mut command
+        && let Some(path) = post.card.take()
     {
-        *card_body = Some(
+        post.card_body = Some(
             std::fs::read_to_string(&path)
                 .map_err(|error| CliError::Usage(format!("{}: {error}", path.display())))?,
         );
@@ -1213,8 +1209,8 @@ fn request_with_input(command: &Command, input: &mut dyn Read) -> Result<Request
                 | TicketCommand::Capture(TicketCaptureArgs { body_file, .. }),
         } => Some(body_file),
         Command::Answer(AnswerArgs { text_file, .. })
-        | Command::Edit(PostEditArgs { text_file, .. })
-        | Command::Post(PostArgs { text_file, .. }) => Some(text_file),
+        | Command::Edit(PostEditArgs { text_file, .. }) => Some(text_file),
+        Command::Post(post) => Some(&mut post.text_file),
         Command::Entry {
             command: EntryCommand::Set { file, .. },
         } => Some(file),

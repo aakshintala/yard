@@ -8,9 +8,9 @@
 use super::actor::{Actor, OWNER_IDENTITY, role_of};
 use crate::cli::{
     ActivationCommand, BuildCommand, Command, CommitmentCommand, DeployCommand, FileCommand,
-    JobCommand, JournalCommand, LessonCommand, MilestoneCommand, PostArgs, RepoCommand,
-    RepoLookArgs, RoleCommand, ShelfCommand, StateCommand, TicketCommand, TokenCommand, UnparkArgs,
-    WorkCommand, variant_args::*,
+    JobCommand, JournalCommand, LessonCommand, MilestoneCommand, RepoCommand, RepoLookArgs,
+    RoleCommand, ShelfCommand, StateCommand, TicketCommand, TokenCommand, UnparkArgs, WorkCommand,
+    variant_args::*,
 };
 use crate::conductor::{Event, ParkReason};
 use crate::config::Config;
@@ -805,10 +805,7 @@ pub(crate) fn authorize(
         // A decision post reaches every later brief, a lane's Amendments
         // included, and may replace another: only what may `answer` may
         // post one, as for a note on an unpark.
-        Command::Post(PostArgs {
-            kind: PostKind::Decision,
-            ..
-        }) => match who {
+        Command::Post(post) if post.kind == PostKind::Decision => match who {
             Owner | Admin => Ok(()),
             _ if role => Ok(()),
             _ => refuse("post a decision: only a role, the owner or admin may"),
@@ -1293,7 +1290,7 @@ pub(crate) fn sets_host_mark(command: &Command) -> bool {
 /// Whether `command` is a post to the lane: a note to the job doing a
 /// ticket's work (`docs/design/harness.md` section 2).
 pub(crate) fn notes_the_lane(command: &Command) -> bool {
-    matches!(command, Command::Post(PostArgs { to, ask, .. }) if to.iter().chain(ask).any(|to| to == crate::store::LANE))
+    matches!(command, Command::Post(post) if post.to.iter().chain(&post.ask).any(|to| to == crate::store::LANE))
 }
 
 /// Whether the design added `command`: its row holds under every `enforce`

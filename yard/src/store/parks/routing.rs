@@ -12,6 +12,8 @@ use super::super::{Activating, OWNER};
 pub struct ParkRouting {
     /// Whether approved outside drafts queue a service-only posting attempt.
     pub outside_posts: bool,
+    /// Where the skill packs are kept, with `[skills]`.
+    pub skills: Option<std::path::PathBuf>,
     /// Local role runner and each role's configured default placement.
     pub role_host: String,
     pub role_hosts: BTreeMap<String, String>,
@@ -84,6 +86,7 @@ impl Default for ParkRouting {
     /// nothing in it is sent to one.
     fn default() -> ParkRouting {
         ParkRouting {
+            skills: None,
             outside_posts: false,
             role_host: String::new(),
             role_hosts: BTreeMap::new(),

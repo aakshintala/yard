@@ -496,6 +496,51 @@ pub(crate) fn build_carrying(
     })
 }
 
+/// The roots of the threads whose skills a run on `subject` is given: its
+/// subject's thread, or each of its alerts'.
+pub(crate) fn skill_threads(
+    store: &Store,
+    subject: Subject,
+    posts: &[i64],
+) -> Result<Vec<i64>, BriefError> {
+    if subject.kind != SubjectKind::Alerts {
+        return Ok(prompts::thread_of(store, subject)?.into_iter().collect());
+    }
+    posts
+        .iter()
+        .map(|&id| {
+            let post = store.post(id)?;
+            Ok(post.topic.unwrap_or(post.id))
+        })
+        .collect()
+}
+
+/// `brief` with `skills` as a part of its own after the fixed part.
+pub(crate) fn with_skills_part(mut brief: Brief, skills: String) -> Brief {
+    if skills.is_empty() {
+        return brief;
+    }
+    let mut bytes = 0;
+    let at = brief
+        .parts
+        .iter()
+        .position(|part| {
+            let after = bytes >= brief.stable_bytes;
+            bytes += part.text.len();
+            after
+        })
+        .unwrap_or(brief.parts.len());
+    brief.parts.insert(
+        at,
+        Part {
+            name: "Skills",
+            budget: skills.len(),
+            text: skills,
+        },
+    );
+    brief
+}
+
 /// What `yard activation restore` prints after a compaction (section 10,
 /// After a compaction): `brief`, built now for `subject`, framed, with a
 /// subject header in place of part 6, then the subject's newest posts,

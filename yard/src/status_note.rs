@@ -109,7 +109,8 @@ pub(crate) fn refusal(store: &Store, id: i64, command: &Command) -> Option<Strin
                 | ActivationCommand::Restore
                 | ActivationCommand::Restored { .. },
         } => None,
-        Command::Post(PostArgs {
+        Command::Post(post)
+            if matches!(&**post, PostArgs {
             to,
             ask,
             kind: PostKind::Post,
@@ -120,14 +121,14 @@ pub(crate) fn refusal(store: &Store, id: i64, command: &Command) -> Option<Strin
             tags,
             fyi,
             ..
-        }) if to.len() == 1
+        } if to.len() == 1
             && to[0] == OWNER
             && tags.iter().all(|tag| tag == OWNER)
             && ask.is_empty()
             && fyi.is_empty()
             && store
                 .status_note(id)
-                .is_ok_and(|note| *work == status_slug(&note.repo)) =>
+                .is_ok_and(|note| *work == status_slug(&note.repo))) =>
         {
             None
         }

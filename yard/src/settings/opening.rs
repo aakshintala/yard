@@ -123,6 +123,21 @@ impl Store {
         self.kept_by_opener(|kept: &mut Kept| kept.file.clone())
     }
 
+    /// What a post asking for the skills `names` stores of each, by the
+    /// config this store was opened with; why it is refused otherwise.
+    pub(crate) fn skills_for_post(
+        &self,
+        names: &[String],
+    ) -> Result<Vec<crate::store::PostSkill>, String> {
+        if names.is_empty() {
+            return Ok(Vec::new());
+        }
+        match self.opened_with() {
+            Some(config) => crate::skills::attach(&config, names),
+            None => Err("no [skills] is set up, so a post takes no skill".to_string()),
+        }
+    }
+
     /// Whether the configured repo grants access without factory work.
     pub(crate) fn repo_access_only(&self, repo: &str) -> bool {
         self.opened_with()

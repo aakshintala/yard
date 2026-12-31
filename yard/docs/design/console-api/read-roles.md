@@ -1,3 +1,10 @@
+### GET /api/skills
+
+Returns `configured`, `version`, `read_at` and `skills` from the last read of the configured pack.
+Each skill has `name`, `description` and `bytes` (the size of `SKILL.md`).
+Without `[skills]`, `configured` is false, `version` and `read_at` are null and `skills` is empty.
+When configured but not yet read, `configured` is true with the same empty values.
+
 ### GET /api/roles
 
 Built by t-3059: [role-machines.md](../role-machines.md), section 9's placement reads separate selected and actual machines, including unreachable, waiting-for-machine and stop-pending states.
