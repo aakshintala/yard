@@ -538,6 +538,7 @@ fn a_failed_actions_check_carries_its_run_and_attempt() {
 fn a_failed_actions_check_names_the_platform_its_job_runs_on() {
     let runs = r#"{"total_count": 1, "check_runs": [
         {"id": 51, "name": "test", "status": "completed", "conclusion": "failure",
+         "details_url": "https://github.com/example/widgets/actions/runs/9/job/51",
          "app": {"slug": "github-actions"}}]}"#;
     let mut script = vec![installation(), token(1)];
     script.extend(read(
@@ -554,6 +555,7 @@ fn a_failed_actions_check_names_the_platform_its_job_runs_on() {
     let h = harness(&stub, "fetch-platform");
     let checks = h.code_host.fetch_pr(REPO, PrNumber(7)).unwrap().checks;
     assert_eq!(checks[0].platform.as_deref(), Some("ubuntu-latest"));
+    assert_eq!(checks[0].run.as_ref().unwrap().attempt, 2);
     assert_eq!(checks[0].named(), "test (run 9 on ubuntu-latest)");
 }
 
@@ -563,6 +565,7 @@ fn a_failed_actions_check_names_the_platform_its_job_runs_on() {
 fn pending_runs_names_the_run_and_platform_of_each_unfinished_actions_check() {
     let runs = r#"{"total_count": 3, "check_runs": [
         {"id": 61, "name": "test (macos-14)", "status": "queued", "conclusion": null,
+         "details_url": "https://github.com/example/widgets/actions/runs/8/job/61",
          "app": {"slug": "github-actions"}},
         {"id": 62, "name": "lint", "status": "completed", "conclusion": "success",
          "app": {"slug": "github-actions"}},
@@ -594,6 +597,7 @@ fn pending_runs_names_the_run_and_platform_of_each_unfinished_actions_check() {
     let stub = Stub::start(script);
     let h = harness(&stub, "pending-runs");
     let pending = h.code_host.pending_runs(REPO, "c1").unwrap();
+    assert_eq!(pending[0].run.as_ref().unwrap().attempt, 1);
     let named: Vec<String> = pending.iter().map(Check::named).collect();
     assert_eq!(
         named,
@@ -605,10 +609,20 @@ fn pending_runs_names_the_run_and_platform_of_each_unfinished_actions_check() {
 /// completed, is finished: it fails unless its run passed.
 #[test]
 fn an_in_progress_actions_check_of_a_finished_run_is_finished() {
-    let runs = r#"{"total_count": 2, "check_runs": [
+    let runs = r#"{"total_count": 5, "check_runs": [
         {"id": 71, "name": "a", "status": "in_progress", "conclusion": null,
+         "details_url": "https://github.com/example/widgets/actions/runs/9/job/71",
          "app": {"slug": "github-actions"}},
         {"id": 72, "name": "b", "status": "in_progress", "conclusion": null,
+         "details_url": "https://github.com/example/widgets/actions/runs/no/job/72",
+         "app": {"slug": "github-actions"}},
+        {"id": 73, "name": "c", "status": "queued", "conclusion": null,
+         "app": {"slug": "github-actions"}},
+        {"id": 74, "name": "d", "status": "in_progress", "conclusion": null,
+         "details_url": "https://github.com/example/widgets/actions/runs/11/job/74",
+         "app": {"slug": "github-actions"}},
+        {"id": 75, "name": "e", "status": "queued", "conclusion": null,
+         "details_url": "https://github.com/example/widgets/actions/runs/12/job/75",
          "app": {"slug": "github-actions"}}]}"#;
     let mut script = vec![installation(), token(1)];
     script.extend(read(
@@ -618,14 +632,14 @@ fn an_in_progress_actions_check_of_a_finished_run_is_finished() {
     ));
     script.extend([
         reply(
-            "GET /repos/example/widgets/actions/jobs/71",
-            200,
-            r#"{"id": 71, "run_id": 9, "run_attempt": 1}"#,
-        ),
-        reply(
             "GET /repos/example/widgets/actions/runs/9",
             200,
-            r#"{"id": 9, "run_attempt": 1, "status": "completed", "conclusion": "success"}"#,
+            r#"{"id": 9, "run_attempt": 1, "status": "completed", "conclusion": "failure"}"#,
+        ),
+        reply(
+            "GET /repos/example/widgets/actions/jobs/71",
+            200,
+            r#"{"id": 71, "run_id": 9, "run_attempt": 2, "labels": ["ubuntu-latest"]}"#,
         ),
         reply(
             "GET /repos/example/widgets/actions/jobs/72",
@@ -637,12 +651,38 @@ fn an_in_progress_actions_check_of_a_finished_run_is_finished() {
             200,
             r#"{"id": 10, "run_attempt": 1, "status": "in_progress", "conclusion": null}"#,
         ),
+        reply(
+            "GET /repos/example/widgets/actions/jobs/73",
+            200,
+            r#"{"id": 73, "run_id": 10, "run_attempt": 1}"#,
+        ),
+        reply(
+            "GET /repos/example/widgets/actions/runs/11",
+            200,
+            r#"{"id": 11, "run_attempt": 1, "status": "completed", "conclusion": "success"}"#,
+        ),
+        reply(
+            "GET /repos/example/widgets/actions/runs/12",
+            200,
+            r#"{"id": 12, "run_attempt": 1, "status": "in_progress", "conclusion": null}"#,
+        ),
     ]);
     let stub = Stub::start(script);
     let h = harness(&stub, "fetch-finished-run");
     let checks = h.code_host.fetch_pr(REPO, PrNumber(7)).unwrap().checks;
     let states: Vec<_> = checks.iter().map(|c| c.state).collect();
-    assert_eq!(states, [CheckState::Passed, CheckState::Pending]);
+    assert_eq!(
+        states,
+        [
+            CheckState::Failed,
+            CheckState::Pending,
+            CheckState::Pending,
+            CheckState::Passed,
+            CheckState::Pending
+        ]
+    );
+    assert_eq!(checks[0].run, Some(RunAttempt { run: 9, attempt: 2 }));
+    assert_eq!(checks[0].platform.as_deref(), Some("ubuntu-latest"));
 }
 
 /// A run or job with a conclusion but a status that is not completed, and a
