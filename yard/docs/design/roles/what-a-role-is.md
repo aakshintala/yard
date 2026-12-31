@@ -40,19 +40,6 @@ The classifier that sorted tool calls errs on about 10 to 16% of them.
 | Median run on one subject | n/a | 1 wake | 1 wake | 3 turns |
 | Subjects resumed after other work | n/a | 46% | 50% | 45% |
 
-| Finding | What it means for this design |
-|---|---|
-| Cost follows the number of turns: every turn re-reads the whole context | Fewer turns and a smaller context per turn both cut cost. A brief of at most about 20k tokens is a sixth to an eighth of the measured context (section 6) |
-| 14% to 57% of tool calls need no model | `yardd` takes them over (section "What yardd absorbs from a role") |
-| The scheduling role causes 48% and 38% of the other two roles' wakes, mostly forwards and status relays | Forwards become topics a lane and a role share; status relays stop (section 3, "What an activation posts") |
-| A subject runs for a median of 1 wake or 3 turns | Most activations are short; the brief, not the work, is most of an activation's tokens |
-| About half of all subjects come back after other work, hours later | A returning subject is the main case, and it arrives past the cache lifetime (section 3, "A returning subject") |
-| Rules in a state file were broken after compactions: one guard refusal recurred in 26 of 39 compaction periods; the state was re-read after 12 of 39 | Standing rules go in the charter, which opens every brief (section 1) |
-| Lessons re-learned after compaction were shell quirks, a tool's guard, a model name and command forms; one 300-character polling command was retyped 9 times | Lessons have a kind for command forms and tool quirks (section 2c) |
-| An append-only state log grows about 115 lines a day | No state file. Lessons are scoped: a brief carries the `always` set and the lessons that match its subject, each under a byte budget (section 2c) |
-| The build coordinator sent 171 unprompted status messages in 23 hours; about 40% only restated state a dashboard shows, about 75% were mostly state | A role does not post status (section 3, "What an activation posts") |
-| The owner asked 5 times in the window, across two roles, for a recap of a question they missed | Questions live on the board and the console's needs-you list, not in a session's scrollback |
-
 ## What yardd absorbs from a role
 
 | Work a role does today | Share of calls (from Evidence) | What replaces it | State of that feature |
@@ -181,18 +168,12 @@ Where the tools meet a repo is a deploy: a change to the tools reaching work in 
 Two things answer that.
 A job keeps the tools it started with (worker.md), and a change to the factory that alters another role's running work is a major decision (section 2b).
 
-Amended: owner 2026-12-19, one role per repo.
-It replaces three roles with split areas (a scheduling role, a design role and a tooling role) and the line drawn between the first two.
-
 ### Naming
 
 A new role names itself in its first activation or session, and sets its picture with `yard role picture <file>`.
 Admin then writes the name into `roles.d` (below, "Where a role's table lives").
 The role id in roles.d is fixed and has no rename command.
 A role sets or changes the display name the owner sees with `yard role name` (console-api.md, "Display names").
-The owner asked for the display name on 2026-12-22.
-
-Amended: owner 2026-12-19, one role per repo.
 
 ### Config
 
