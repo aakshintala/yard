@@ -1113,6 +1113,59 @@ account = "yard-role-<name>"
 
 `yardd` takes it at the next reload. It refuses the change while a session or a plain helper job of the role runs, a kept one included, and names each; a `--slot` helper does not count. From then on a start that cannot reach the runner fails and names it: `yardd` never runs the session itself. To undo it, take the line out, under the same rule.
 
+### A role's Fiber
+
+**Every step here needs the owner's yes, the sign-in above all, and no role has been moved to Fiber.** A real run of the activation check in the account comes before the owner is asked to move a role (`docs/design/eval.md`, "The activation check").
+
+For one role on Linux whose account and runner exist (above), with `[identity] enforce = "on"`. Its Fiber has its own home, login and hub and never uses the lanes'. The home may hold only what `docs/design/harness/tools.md`, "A role on Fiber", lists; a start refuses anything else and names it. `codex` below is the provider of the role's Fiber models: one per role.
+
+1. A shell as the account, for steps 2 to 4. Linger keeps its hub running with nobody logged in:
+
+   ```sh
+   sudo loginctl enable-linger yard-role-<name>
+   sudo -u yard-role-<name> -H env -u FIBER_HOME XDG_RUNTIME_DIR=/run/user/$(id -u yard-role-<name>) bash
+   cd && export USER=yard-role-<name> PATH="$HOME/.local/bin:$PATH"
+   ```
+
+2. Install Fiber without its setup questions, whose answers and imports would put refused items in the home. Then remove what the installer adds that a role may not have, every extension but the provider's and the `docs` folder:
+
+   ```sh
+   curl -fsSL https://github.com/aakshintala/fiber/releases/latest/download/install.sh | sh -s -- --no-path --no-setup
+   for dir in ~/.fiber/extensions/*/; do
+     name="$(basename "$dir")"
+     [ "$name" = codex ] || fiber extension remove --yes "$name"
+   done
+   rm -rf ~/.fiber/docs
+   ```
+
+   `fiber update` puts `docs` back, and running the installer again puts back the extensions too: repeat the removal after either.
+
+3. Sign in. It prints a code to enter in a browser, and may ask which model reviews calls:
+
+   ```sh
+   fiber login codex --device
+   ```
+
+4. The hub, as a service of that account:
+
+   ```sh
+   fiber hub install    # no --port: that setting is refused
+   fiber hub status
+   ```
+
+5. Leave that shell. Put `/var/lib/yard-role-<name>/.local/bin` first in `path` in `/etc/yard/role-<name>.toml`, and restart the runner: `sudo systemctl restart yard-role-runner@<name>`.
+
+Once the role's `account` is set and its model is a Fiber one, `yard doctor` checks the home, the login and the hub through the runner. Its line `[roles.<name>] fiber tool` passes, or names what is in the way.
+
+To undo it, first give the role a model on another tool and let its Fiber sessions end. Then, in a shell as in step 1:
+
+```sh
+fiber hub uninstall
+fiber logout codex --all
+```
+
+A hub still running after that holds no login. Look through `~/.fiber` for anything to keep, since it holds the role's Fiber conversations, then remove it and the two programs, `rm -r ~/.fiber ~/.local/bin/fiber ~/.local/bin/fiber-keeper`. Leave the shell, take the `path` entry out again, restart the runner, and run `sudo loginctl disable-linger yard-role-<name>` unless something else of the account needs it.
+
 ## 13. Moving a repo's tickets onto yard
 
 A repo whose tickets live as GitHub issues run by older tools moves onto yard in one evening of ordered steps (`docs/design/move.md`, section 7). The import runs once, with yard paused, and the roles correct its tickets before yard resumes. A repo whose import tables have never been read against real issues may be rehearsed first against a copy: its real issues read into a scratch store with `--dry-run`. Fiber's switch skips that (`move.md` section 7). `<owner>/<name>` is the repo, `<role>` the name of the role running a command, and `<ticket>` the ticket the move is worked under.

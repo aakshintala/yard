@@ -166,7 +166,63 @@ fn a_role_with_an_account_is_asked_of_its_own_runner() {
             id: 1,
             harness: "claude".to_string(),
             program: "claude".to_string(),
+            models: Vec::new(),
         })
     );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_role_on_fiber_reports_what_its_home_check_said() {
+    let dir = temp_dir("role-fiber");
+    let mut config = with_role(&dir, "exit 0");
+    let socket = dir.join("runner.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let answers = [
+        serde_json::json!({"Err": "no Fiber login for p in the role's own home"}),
+        serde_json::json!({"Ok": null}),
+    ];
+    let runner = std::thread::spawn(move || {
+        answers.map(|home| {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let asked = crate::worker::read(&mut reader).unwrap();
+            let ok = serde_json::json!({"found": true, "signed_in": null, "home": home});
+            let reply = Message::Reply { id: 1, ok };
+            stream.write_all(reply.line().as_bytes()).unwrap();
+            asked
+        })
+    });
+    let role = config
+        .roles
+        .as_mut()
+        .and_then(|roles| roles.get_mut("coordinator"))
+        .unwrap();
+    role.account = Some("yard-role-coordinator".to_string());
+    role.runner = Some(socket);
+    // The role's model, served by Fiber instead of Claude Code.
+    let model = role.model_steps()[0].1.get(crate::types::Tier::ALL[0])[0]
+        .model
+        .clone();
+    config.harness.retain(|name, _| name == "fiber");
+    config.harness.get_mut("fiber").unwrap().models = vec![model.clone()];
+    let said = || {
+        let found = checks(&config, None).remove(0);
+        assert_eq!(found.name, "[roles.coordinator] fiber tool");
+        (found.problem, found.note)
+    };
+    let whose = "in the account yard-role-coordinator";
+    let missing = format!("{whose}: no Fiber login for p in the role's own home");
+    assert_eq!(said(), (Some(missing), None));
+    let clean = format!("clean Fiber home with a login and a hub, {whose}");
+    assert_eq!(said(), (None, Some(clean)));
+    let fiber = &config.harness["fiber"].program;
+    let asked = Message::Tool {
+        id: 1,
+        harness: "fiber".to_string(),
+        program: fiber.clone(),
+        models: vec![model],
+    };
+    assert_eq!(runner.join().unwrap(), [Some(asked.clone()), Some(asked)]);
     let _ = fs::remove_dir_all(&dir);
 }

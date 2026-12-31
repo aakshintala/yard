@@ -22,14 +22,16 @@ const LOGIN_TIMEOUT: Duration = Duration::from_secs(30);
 /// Whether `program` is found on `path` (itself when it has a `/`), its
 /// version, and whether `harness`'s own status command says it is signed in. It starts no
 /// model, and nothing the command prints is read. `signed_in` is `None` when
-/// the tool has no way to ask, or the command did not finish.
-pub(crate) fn probe(harness: &str, program: &str, path: &str) -> ToolReport {
+/// the tool has no way to ask, or the command did not finish. With `models`,
+/// this user's Fiber home is checked for a role that runs on them.
+pub(crate) fn probe(harness: &str, program: &str, path: &str, models: &[String]) -> ToolReport {
     let Some(file) = find(program, path) else {
         return ToolReport {
             found: false,
             signed_in: None,
             login_unread: false,
             version: None,
+            home: None,
         };
     };
     let asks = harness::Driver::named(harness).and_then(harness::Driver::login_status_args);
@@ -39,7 +41,16 @@ pub(crate) fn probe(harness: &str, program: &str, path: &str) -> ToolReport {
         signed_in,
         login_unread: asks.is_some() && signed_in.is_none(),
         version: version(harness, &file, path),
+        home: (!models.is_empty()).then(|| fiber_home(models)),
     }
+}
+
+fn fiber_home(models: &[String]) -> Result<(), String> {
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .filter(|home| home.is_absolute())
+        .ok_or("this user has no HOME")?;
+    (models.iter()).try_for_each(|model| harness::fiber::check_role_home(&home, model))
 }
 
 pub(super) fn find(program: &str, path: &str) -> Option<PathBuf> {

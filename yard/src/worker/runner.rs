@@ -470,12 +470,14 @@ impl Runner {
                 id,
                 harness,
                 program,
-            } => (
-                id,
-                serde_json::to_value(tool::probe(&harness, &program, &self.config.path))
+                models,
+            } => {
+                let report = tool::probe(&harness, &program, &self.config.path, &models);
+                let answer = serde_json::to_value(report)
                     .map(Answer::Value)
-                    .map_err(|e| failed(e.to_string())),
-            ),
+                    .map_err(|e| failed(e.to_string()));
+                (id, answer)
+            }
             Message::Build { id } => (
                 id,
                 Ok(Answer::Value(serde_json::json!(super::protocol::BUILD))),

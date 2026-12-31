@@ -26,11 +26,13 @@
 //! `fiber_started`; the job's effort as Fiber's thinking level; the usage
 //! a lost hub leaves; `cost: null` read as an unknown cost; the window a
 //! lane's session compacts at as `compaction.tokens`; [`answers`], which says
-//! whether the hub answers; and [`forget`], which deletes a removed
+//! whether the hub answers; the check of a role's own Fiber home (`clean`,
+//! [`check_role_home`]); and [`forget`], which deletes a removed
 //! worktree's sessions through the hub; and the log events for the
 //! reviewer's decisions and calls (`reviewer`).
 
 pub mod answers;
+mod clean;
 pub mod forget;
 pub(crate) mod hub;
 mod reviewer;
@@ -182,11 +184,37 @@ fn start_overrides(spec: &Spec) -> Vec<String> {
     overrides
 }
 
-/// The hub's socket for a job: `FIBER_HOME` from the job's environment when
-/// it sets one, else the process's, else `~/.fiber`.
+/// A role always uses its account's home, not an inherited lane Fiber home.
+fn role_home(spec: &Spec) -> Result<PathBuf, String> {
+    spec.env
+        .iter()
+        .rev()
+        .find(|(name, _)| name == "HOME")
+        .map(|(_, value)| PathBuf::from(value))
+        .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
+        .filter(|home| home.is_absolute())
+        .ok_or_else(|| "Fiber role start needs an absolute HOME".to_string())
+}
+
+/// What `yard doctor` says of the Fiber home in `home`, a role's own: the
+/// check each start on `model` makes, and whether the hub there answers a
+/// connection, which a start finds out by itself.
+pub fn check_role_home(home: &std::path::Path, model: &str) -> Result<(), String> {
+    clean::check(home, model)?;
+    let socket = hub::hub_socket_path(&home.join(".fiber"))?;
+    std::os::unix::net::UnixStream::connect(&socket)
+        .map(drop)
+        .map_err(|e| {
+            let socket = socket.display();
+            format!("no Fiber hub answers in the role's own home: {socket}: {e}")
+        })
+}
+
+/// The hub's socket for a job: a role's own home, otherwise the lane's
+/// `FIBER_HOME` or its default home.
 pub(crate) fn socket(spec: &Spec) -> Result<PathBuf, String> {
-    if spec.startup.is_some() && !spec.env.iter().any(|(name, _)| name == "FIBER_HOME") {
-        return hub::hub_socket_path(&hub::fiber_home_from(None)?);
+    if spec.startup.is_some() {
+        return hub::hub_socket_path(&role_home(spec)?.join(".fiber"));
     }
     socket_in(&spec.env)
 }
@@ -269,6 +297,16 @@ pub(crate) fn attempt(
     clock: &dyn Clock,
     on: &mut dyn FnMut(&Event),
 ) -> Outcome {
+    if spec.startup.is_some() {
+        let checked = role_home(spec).and_then(|home| clean::check(&home, &spec.model));
+        if let Err(error) = checked {
+            return outcome(
+                crash(spec.resume.clone(), error),
+                spec.resume.as_deref(),
+                Ended::Exited,
+            );
+        }
+    }
     let socket = match socket(spec) {
         Ok(s) => s,
         Err(e) => {
@@ -1412,7 +1450,12 @@ mod tests {
             .push(("FIBER_HOME".into(), "/scratch/explicit".into()));
         assert_eq!(
             socket(&spec).unwrap(),
-            PathBuf::from("/scratch/explicit/run/hub")
+            PathBuf::from("/scratch/account/.fiber/run/hub")
+        );
+        spec.env.push(("HOME".into(), "/scratch/role".into()));
+        assert_eq!(
+            socket(&spec).unwrap(),
+            PathBuf::from("/scratch/role/.fiber/run/hub")
         );
     }
 
