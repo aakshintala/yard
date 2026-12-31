@@ -182,7 +182,6 @@ class WebBuild(unittest.TestCase):
             for name, body in {
                 'build-web.sh': 'printf "build:%s target:%s\\n" "$*" "${CARGO_TARGET_DIR:-default}" >> "$LOG"',
                 'node': 'printf "node:%s chrome:%s\\n" "$*" "$CHROME" >> "$LOG"',
-                'cargo': 'printf "cargo:%s web:%s chrome:%s\\n" "$*" "$YARD_WEB_DIR" "$CHROME" >> "$LOG"',
             }.items():
                 script = tmp / name
                 script.write_text('#!/bin/sh\n' + body + '\n')
@@ -198,8 +197,7 @@ class WebBuild(unittest.TestCase):
                 env.pop('CARGO_TARGET_DIR', None)
                 command = web.replace('${{ steps.scope.outputs.release }}', value)
                 subprocess.run(['bash', '-e', '-c', command], cwd=tmp, env=env, check=True)
-                self.assertEqual(log.read_text().splitlines(), [expected, 'node:web-test.mjs out/web chrome:google-chrome',
-                    'cargo:test --locked --lib live_tests::web_bundle_from_yardd -- --ignored --exact web:out/web chrome:google-chrome'])
+                self.assertEqual(log.read_text().splitlines(), [expected, 'node:web-test.mjs out/web chrome:google-chrome'])
 
     def test_web_artifact(self):
         workflow = (ROOT / '.github/workflows/app.yml').read_text()
@@ -218,6 +216,44 @@ class WebBuild(unittest.TestCase):
             '          if-no-files-found: error',
         ])
         self.assertEqual(workflow.count('name: yard-release-web'), 1)
+        self.assertNotIn('cargo test', app_job)
+        bundle = steps[web + 2].splitlines()
+        self.assertEqual(bundle[:8], [
+            "      - if: steps.scope.outputs.skip != 'true'",
+            '        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2',
+            '        with:',
+            '          name: app-web-bundle',
+            '          path: ${{ runner.temp }}/web',
+            '          retention-days: 1',
+            '          overwrite: true',
+            '          if-no-files-found: error',
+        ])
+
+    def test_web_job_reuses_archive_and_live_cache(self):
+        workflow = (ROOT / '.github/workflows/app.yml').read_text()
+        job = workflow.split('  app-web:\n', 1)[1].split('  app:\n', 1)[0]
+        parts = workflow.split('  app-tests:\n', 1)[1].split('  app-web:\n', 1)[0]
+        self.assertIn('needs: [app-build, app-lint]', job)
+        self.assertIn('if: ${{ always() }}', job)
+        self.assertIn('timeout-minutes: 20', job)
+        for shared in ('*app_checkout', '*app_scope', '*app_nextest'):
+            self.assertIn(shared, job)
+        for name in ('app-tests-archive', 'app-web-bundle'):
+            self.assertIn(f'name: {name}', job)
+        key = next(line.strip() for line in parts.splitlines() if 'key: live-v2-' in line)
+        self.assertIn(key, job)
+        self.assertIn('actions/cache/restore@', job)
+        self.assertNotIn('actions/cache/save@', job)
+        self.assertIn('mv "$RUNNER_TEMP/yard-live" target/yard-live', job)
+        self.assertIn('CHROME: google-chrome', job)
+        self.assertIn('YARD_WEB_DIR: ${{ runner.temp }}/web', job)
+        self.assertLess(job.index('python3 .config/live-build.py'), job.index('cargo nextest run'))
+        self.assertIn("--run-ignored only -E 'test(=live_tests::web_bundle_from_yardd)'", job)
+        self.assertIn('--archive-file "$RUNNER_TEMP/archive/app-tests.tar.zst" --extract-to . --extract-overwrite', job)
+        self.assertNotIn('cargo test', job)
+        self.assertNotIn('--no-tests', job)
+        aggregate = workflow.split('  app:\n', 1)[1].split('  platform-scope:', 1)[0]
+        self.assertIn('needs: [app-build, app-tests, app-lint, app-web]', aggregate)
 
 
 if __name__ == '__main__':

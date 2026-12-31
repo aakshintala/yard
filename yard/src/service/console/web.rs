@@ -121,6 +121,7 @@ pub(super) fn serve(
         gzip = true;
     }
     let mut hash = Context::new(&SHA256);
+    let mut length = 0_u64;
     let mut buffer = [0u8; 16384];
     loop {
         let n = file.read(&mut buffer)?;
@@ -128,6 +129,7 @@ pub(super) fn serve(
             break;
         }
         hash.update(&buffer[..n]);
+        length += n as u64;
     }
     let tag: String = hash
         .finish()
@@ -144,14 +146,13 @@ pub(super) fn serve(
     } else {
         "200 OK"
     };
-    let typ = match name.rsplit('.').next().unwrap_or("") {
-        "html" => "text/html; charset=utf-8",
-        "js" => "text/javascript; charset=utf-8",
-        "wasm" => "application/wasm",
-        "ttf" => "font/ttf",
+    let typ = match Path::new(name).extension().and_then(|ext| ext.to_str()) {
+        Some("html") => "text/html; charset=utf-8",
+        Some("js") => "text/javascript; charset=utf-8",
+        Some("wasm") => "application/wasm",
+        Some("ttf") => "font/ttf",
         _ => "application/octet-stream",
     };
-    let length = file.metadata()?.len();
     write!(
         out,
         "HTTP/1.1 {status}\r\nContent-Type: {typ}\r\nContent-Length: {}\r\nConnection: close\r\nContent-Security-Policy: {csp}\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nReferrer-Policy: no-referrer\r\nCache-Control: no-cache\r\nVary: Accept-Encoding\r\nETag: {tag}\r\n{}\r\n",
@@ -181,6 +182,7 @@ mod tests {
         std::fs::write(root.join("index.html.gz"), "packed").unwrap();
         std::fs::write(root.join("code.wasm"), "wasm").unwrap();
         std::fs::write(root.join("start.js"), "script").unwrap();
+        std::fs::write(root.join("js"), "extensionless").unwrap();
         std::fs::write(root.join("font.ttf"), "font").unwrap();
         std::fs::write(root.join("data.bin"), "data").unwrap();
         std::fs::create_dir(root.join("nested")).unwrap();
@@ -210,6 +212,7 @@ mod tests {
         assert!(plain.ends_with("first"));
         assert!(plain.contains("Content-Type: text/html"));
         assert!(call("/app/start.js", "", "").contains("Content-Type: text/javascript"));
+        assert!(call("/app/js", "", "").contains("Content-Type: application/octet-stream"));
         assert!(call("/app/font.ttf", "", "").contains("Content-Type: font/ttf"));
         assert!(call("/app/data.bin", "", "").contains("Content-Type: application/octet-stream"));
         assert!(call("/app/code.wasm", "", "").contains("Content-Type: application/wasm"));

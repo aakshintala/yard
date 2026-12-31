@@ -115,16 +115,22 @@ jobs:
             CARGO_TARGET_DIR=target/quick ./build-web.sh --quick "$RUNNER_TEMP/web"
           fi
           CHROME=google-chrome node web-test.mjs "$RUNNER_TEMP/web"
-          CHROME=google-chrome YARD_WEB_DIR="$RUNNER_TEMP/web" cargo test --locked --lib live_tests::web_bundle_from_yardd -- --ignored --exact
           echo "web: $(( $(date +%s) - start )) s"
-      # The release bundle that passed web-test.mjs, kept 30 days for download. Only a push to
-      # main uploads it: a PR's bundle is not kept. Nothing else publishes it.
+      # The release bundle that passed web-test.mjs, kept 30 days for download on main.
       - if: ${{ github.event_name == 'push' && steps.scope.outputs.skip != 'true' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: yard-release-web
           path: ${{ runner.temp }}/web
           retention-days: 30
+          if-no-files-found: error
+      - if: steps.scope.outputs.skip != 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: app-web-bundle
+          path: ${{ runner.temp }}/web
+          retention-days: 1
+          overwrite: true
           if-no-files-found: error
       # Keep the quick profile separate from release so main can cache both sets of dependencies.
       # Only main saves the cache, avoiding PR caches evicting it under the shared 10 GB limit.
@@ -267,8 +273,55 @@ jobs:
             app/target/nextest/ci/junit.xml
             app/target/nextest/ci/outcome
 
+  app-web:
+    needs: [app-build, app-lint]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - *app_checkout
+      - *app_scope
+      - if: steps.scope.outputs.skip != 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libxkbcommon0 libxkbcommon-x11-0 libwayland-client0 mesa-vulkan-drivers
+      - if: steps.scope.outputs.skip != 'true'
+        run: rustup toolchain install && cargo --version
+      - *app_nextest
+      - if: steps.scope.outputs.skip != 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: app-tests-archive
+          path: ${{ runner.temp }}/archive
+      - if: steps.scope.outputs.skip != 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: app-web-bundle
+          path: ${{ runner.temp }}/web
+      - if: steps.scope.outputs.skip != 'true'
+        uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+        with:
+          path: ${{ runner.temp }}/yard-live
+          key: live-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('yard/Cargo.lock', 'yard/Cargo.toml', 'yard/harness/Cargo.toml', 'yard/values/Cargo.toml', 'yard/rust-toolchain.toml', 'app/rust-toolchain.toml') }}
+      - if: steps.scope.outputs.skip != 'true'
+        run: |
+          if [ -d "$RUNNER_TEMP/yard-live" ]; then
+            mkdir -p target
+            mv "$RUNNER_TEMP/yard-live" target/yard-live
+          fi
+      - if: steps.scope.outputs.skip != 'true'
+        run: time python3 .config/live-build.py
+      - if: steps.scope.outputs.skip != 'true'
+        env:
+          CHROME: google-chrome
+          YARD_WEB_DIR: ${{ runner.temp }}/web
+        run: cargo nextest run --profile ci --run-ignored only -E 'test(=live_tests::web_bundle_from_yardd)' --archive-file "$RUNNER_TEMP/archive/app-tests.tar.zst" --extract-to . --extract-overwrite
+
   app:
-    needs: [app-build, app-tests, app-lint]
+    needs: [app-build, app-tests, app-lint, app-web]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     defaults:

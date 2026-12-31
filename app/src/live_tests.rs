@@ -43,7 +43,7 @@ mod message_journeys;
 #[ignore = "build the web bundle and set YARD_WEB_DIR before running"]
 fn web_bundle_from_yardd() {
     let dir = std::env::var_os("YARD_WEB_DIR").expect("YARD_WEB_DIR is required");
-    let live = Live::try_start_web(&built().yardd, Some(Path::new(&dir))).expect("yardd starts");
+    let live = Live::start_with_web("web bundle", &built().yardd, Some(Path::new(&dir)));
     let status = Command::new("node")
         .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("web-test.mjs"))
         .arg(format!("{}/app/", live.origin))
@@ -169,6 +169,33 @@ impl Drop for Live {
 /// Stores started by this process: each start takes the next count, so no two folders match.
 static STORES: AtomicUsize = AtomicUsize::new(0);
 
+/// Retry starts with a newly chosen port, returning the last failure after five attempts.
+fn retry_start<T>(mut start: impl FnMut() -> Result<T, String>) -> Result<T, String> {
+    let mut last = String::new();
+    for _ in 0..5 {
+        match start() {
+            Ok(live) => return Ok(live),
+            Err(stderr) => last = stderr,
+        }
+    }
+    Err(last)
+}
+
+#[test]
+fn start_retries_a_taken_port() {
+    let mut attempts = 0;
+    let result = retry_start(|| {
+        attempts += 1;
+        if attempts < 5 {
+            Err("port taken".into())
+        } else {
+            Ok(())
+        }
+    });
+    assert_eq!(result, Ok(()));
+    assert_eq!(attempts, 5);
+}
+
 impl Live {
     /// Starts `yardd` on a store of its own. `name` says who asked; it only reaches the panic.
     pub(crate) fn start(name: &str) -> Live {
@@ -177,23 +204,17 @@ impl Live {
 
     /// As [`Live::start`], with `yardd` as the program to run in place of the built one.
     fn start_with(name: &str, yardd: &Path) -> Live {
-        // The port is free when chosen, and another process may take it before `yardd` binds it:
-        // `yardd` then exits, and the whole start is tried again on a new port and a new store.
-        let mut last = String::new();
-        for _ in 0..5 {
-            match Live::try_start(yardd) {
-                Ok(live) => return live,
-                Err(stderr) => last = stderr,
-            }
-        }
-        panic!("yardd did not start in 5 tries for {name}; its last stderr:\n{last}");
+        Self::start_with_web(name, yardd, None)
     }
 
-    /// One start: the live `yardd`, or yardd's stderr when it exited before it answered.
-    fn try_start(yardd: &Path) -> Result<Live, String> {
-        Self::try_start_web(yardd, None)
+    fn start_with_web(name: &str, yardd: &Path, web_dir: Option<&Path>) -> Live {
+        // A port can be taken between selection and bind; use a fresh store and port each time.
+        retry_start(|| Live::try_start_web(yardd, web_dir)).unwrap_or_else(|last| {
+            panic!("yardd did not start in 5 tries for {name}; its last stderr:\n{last}")
+        })
     }
 
+    /// One start: yardd, or its stderr when it exited before it answered.
     fn try_start_web(yardd: &Path, web_dir: Option<&Path>) -> Result<Live, String> {
         let built = built();
         // The folder holds the pid and a count, never the caller's name: `yardd`'s socket is
