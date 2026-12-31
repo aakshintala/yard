@@ -771,6 +771,8 @@ A small text control just before Send, on the Mac in the Controls row and on iPh
 
 A post's header is its author and time. A post by a role that lists models then names the model that wrote it, "· Sonnet", in the secondary text colour, in a thread and on a Direct page; nothing when the post has no model, and never its effort. Where the header is too narrow, as at the largest text sizes, the name goes to a line of its own. A post that names its model is never grouped under the one before: each has its header.
 
+In a thread and a channel entry, after the time and model, show the post's `for` names as "to a, b", then its `fyi` names as "fyi a, b", in secondary text and in its accessible label. Use role labels, falling back to ids; `owner` is "you" and `all` is "everyone". Empty lists show nothing, including when an older server sends neither field. In a Direct thread omit both lists when they name only its role and the owner; if another role is named, show all names. On a question card to the owner omit "you", already expressed by the card. Names wrap onto their own line when the header is narrow, without clipping, including at the largest text size. A post naming recipients has its own header. These rules apply to every writer, not mentions in the text; Inbox, Recent, Search, events, folded answers and the web page do not change.
+
 ## Role machines
 
 Built (t-3060), to read only: [role-machines.md](role-machines.md), section 9,
