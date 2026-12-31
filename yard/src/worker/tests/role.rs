@@ -92,10 +92,10 @@ impl Serving {
 }
 
 /// One connection to a runner.
-struct Client(BufReader<UnixStream>);
+pub(super) struct Client(BufReader<UnixStream>);
 
 impl Client {
-    fn connect(config: &WorkerConfig) -> Client {
+    pub(super) fn connect(config: &WorkerConfig) -> Client {
         let stream = UnixStream::connect(&config.runner).unwrap();
         // macOS refuses this once a refusing runner has closed the peer.
         let _ = stream.set_read_timeout(Some(wait::bound()));
@@ -104,7 +104,7 @@ impl Client {
 
     /// The answer to `message`, past anything the runner sends unasked;
     /// `None` when the runner closed the connection instead.
-    fn call(&mut self, id: u64, message: Message) -> Option<Message> {
+    pub(super) fn call(&mut self, id: u64, message: Message) -> Option<Message> {
         // The write may find the peer gone already.
         let _ = self.0.get_mut().write_all(message.line().as_bytes());
         loop {
@@ -120,7 +120,7 @@ impl Client {
         }
     }
 
-    fn ok(&mut self, id: u64, message: Message) -> serde_json::Value {
+    pub(super) fn ok(&mut self, id: u64, message: Message) -> serde_json::Value {
         match self.call(id, message) {
             Some(Message::Reply { ok, .. }) => ok,
             other => panic!("{other:?}"),
@@ -138,6 +138,7 @@ fn target_role_protocol_refuses_wrong_identity_policy_and_lane_calls() {
         home: dir.to_path_buf(),
         policy: dir.join("policy"),
         protected: vec![dir.join("owner")],
+        activation_check: Vec::new(),
         policy_owner: None,
     });
     let serving = Serving::start(&config);
@@ -198,6 +199,7 @@ fn a_target_runner_lists_the_guards_in_its_state_folder() {
         home: dir.to_path_buf(),
         policy: dir.join("policy"),
         protected: vec![dir.join("owner")],
+        activation_check: Vec::new(),
         policy_owner: None,
     });
     let mut guard = crate::testing::command("sleep").arg("60").spawn().unwrap();

@@ -225,6 +225,7 @@ The CLI and HTTP routes, status codes and conflict payloads are in console-api.m
   The warning names the first such line: `line <n> looks laid out as plain text ("<its first 40 characters>"): a post's body is Markdown, which collapses spaces; put it inside a ``` fence`.
 - A `question` is a root addressed to `owner`, and only the owner answers it; a second answer is refused.
   `yard post --kind question` with a `reply_to`, or to a name but `owner`, is refused (console-api.md, Kinds).
+  The store already keeps a state for each question inside a thread, and settles it by its own id (console-api/board.md, One question's own state; t-3350).
 - A post in a thread (`yard post --reply-to <id>`) names any post in a topic; one whose target is in no topic is refused, except an answer to such a post, which the CLI stores as a plain reply to it, to the one name its `--to` gives; a post on a ticket names `yard note <ticket>` for it.
   `answer` answers the question that roots its topic; it may name any post in it.
   In a topic for `all` only the author may answer the root.
@@ -273,6 +274,7 @@ The CLI and HTTP routes, status codes and conflict payloads are in console-api.m
   It resolves the thread with `yardd`'s card-resolved event "Withdrawn by <role>: <why>" and records no answer; the question leaves Needs you and an answer to it is refused 409.
   Refused for a question another role asked, a post that is no question to the owner, an empty `--why`, and a thread already settled.
   A ticket's close withdraws its questions the same way, with "Withdrawn: t-<n> closed[: <reason>]", for every close without a merge (`yard ticket return` included); the owner's dismiss writes "Dismissed by the owner", and the owner's close with a note writes "Closed by the owner with a note" before the note (console-api.md, Kinds `question`, Dismiss).
+  `<id>` naming a question inside a thread withdraws that question alone (console-api/board.md, One question's own state).
 - `yard post --seen <id>`: the newest post in the thread the writer has read.
   It applies only to a post into an existing topic: a `post` with a `reply_to` and `answer`; `yard resolve <id> --by <name> [--seen <id>]` is checked the same way.
   When the topic holds a post after `<id>` that is not an `event` and not the writer's own, the post is refused, writing nothing, with exit code 3: it prints the topic's posts after `<id>` in the `read` format, each followed by its `file` lines, then `newer posts since <id>; read them and post again with --seen <newest id>`.

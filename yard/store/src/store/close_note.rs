@@ -10,11 +10,8 @@
 use rusqlite::OptionalExtension;
 
 use super::lessons::{Subject, SubjectKind};
-use super::posts::{OWNER, RESOLVED_DETAIL};
-use super::{NewPost, Post, PostKind, Store, StoreError, YARDD};
-
-/// The resolution of a question the owner closed with a note.
-const CLOSED_WITH_NOTE: &str = "Closed by the owner with a note";
+use super::posts::{CLOSED_WITH_NOTE, OWNER, RESOLVED_DETAIL};
+use super::{NewPost, Post, PostKind, QuestionState, Store, StoreError, YARDD};
 
 /// What a role is told before the note. It is derived when read
 /// ([`Store::close_line`]), never stored in the owner's post.
@@ -24,7 +21,9 @@ pub const CLOSE_LINE: &str = "The owner closed your question without choosing an
 impl Store {
     /// Resolve the open question `id` to the owner and write `text` as the
     /// owner's reply to it, addressed to its asker: both rows or neither.
-    /// Writes no answer and no decision. `NotAQuestion` for another post,
+    /// A question inside a thread is settled alone
+    /// ([`Store::settle_question`]), and the note quotes it. Writes no
+    /// answer and no decision. `NotAQuestion` for another post,
     /// `Settled` for a question already answered, dismissed, withdrawn or
     /// closed, `BlankPost` for a blank note, whatever `files` holds.
     pub fn close_with_note(&self, id: i64, text: &str, files: &[i64]) -> Result<Post, StoreError> {
@@ -33,13 +32,16 @@ impl Store {
         }
         self.joined(|| {
             let question = self.post(id)?;
-            if question.kind != PostKind::Question
-                || question.addressee != OWNER
-                || !self.is_root(&question)?
-            {
+            if question.kind != PostKind::Question || question.addressee != OWNER {
                 return Err(StoreError::NotAQuestion(id));
             }
-            self.resolve_topic_waking(id, YARDD, Some(CLOSED_WITH_NOTE), None, false)?;
+            let inside = question.topic.is_some();
+            if inside {
+                let state = QuestionState::ClosedWithNote;
+                self.settle_question(&question, state, CLOSED_WITH_NOTE)?;
+            } else {
+                self.resolve_topic_waking(id, YARDD, Some(CLOSED_WITH_NOTE), None, false)?;
+            }
             let note = NewPost {
                 sender: OWNER.to_string(),
                 addressee: None,
@@ -49,10 +51,15 @@ impl Store {
                 body: text.to_string(),
             };
             let was = self.closing_note.replace(Some(question.sender.clone()));
-            let written = self.new_post_files(&note, &[], files, OWNER, None);
+            let written = self.with_quote(inside.then_some(id), || {
+                self.new_post_files(&note, &[], files, OWNER, None)
+            });
             self.closing_note.replace(was);
             let post = written?;
-            self.mark_read(id, post.id)?;
+            // The rest of an unsettled thread may hold posts the owner has not read.
+            if !inside {
+                self.mark_read(id, post.id)?;
+            }
             Ok(post)
         })
     }
@@ -90,7 +97,8 @@ impl Store {
     }
 
     /// [`CLOSE_LINE`] when `post` is the note the owner closed a question
-    /// with: the owner's first post in the thread after that resolution.
+    /// with: the owner's first post in the thread after that resolution, or
+    /// the first replying to a question inside the thread after its own.
     pub fn close_line(&self, post: &Post) -> Result<Option<&'static str>, StoreError> {
         let (true, Some(root)) = (
             post.sender == OWNER && post.kind == PostKind::Post,
@@ -108,6 +116,28 @@ impl Store {
                        AND reply_to = ?1 AND detail = ?2 AND body = ?3)
                  ORDER BY id LIMIT 1",
                 rusqlite::params![root, RESOLVED_DETAIL, CLOSED_WITH_NOTE, OWNER, YARDD],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if note == Some(post.id) {
+            return Ok(Some(CLOSE_LINE));
+        }
+        let note: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT id FROM posts
+                 WHERE topic = ?1 AND sender = ?4 AND kind = 'post' AND reply_to = ?3 AND id > (
+                     SELECT id FROM posts
+                     WHERE topic = ?1 AND kind = 'event' AND sender = ?5
+                       AND reply_to = ?3 AND detail = ?2)
+                 ORDER BY id LIMIT 1",
+                rusqlite::params![
+                    root,
+                    QuestionState::ClosedWithNote.detail(),
+                    post.reply_to,
+                    OWNER,
+                    YARDD
+                ],
                 |row| row.get(0),
             )
             .optional()?;

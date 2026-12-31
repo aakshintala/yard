@@ -100,13 +100,27 @@ impl Store {
         Ok(())
     }
 
-    /// The names post `id` brought.
-    pub fn post_skills(&self, id: i64) -> Result<Vec<String>, StoreError> {
-        let mut statement = self
-            .conn
-            .prepare("SELECT name FROM post_skills WHERE post = ?1 ORDER BY name")?;
-        let rows = statement.query_map([id], |row| row.get(0))?;
-        Ok(rows.collect::<Result<_, _>>()?)
+    /// The names each of `posts` brought, sorted, in one read: `[]` for a
+    /// post with none.
+    pub fn post_skills(&self, posts: &[i64]) -> Result<BTreeMap<i64, Vec<String>>, StoreError> {
+        let mut names: BTreeMap<i64, Vec<String>> = posts.iter().map(|&id| (id, vec![])).collect();
+        if posts.is_empty() {
+            return Ok(names);
+        }
+        let list = posts
+            .iter()
+            .map(i64::to_string)
+            .collect::<Vec<_>>()
+            .join(",");
+        let mut statement = self.conn.prepare(&format!(
+            "SELECT post, name FROM post_skills WHERE post IN ({list}) ORDER BY post, name"
+        ))?;
+        let rows = statement.query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get(1)?)))?;
+        for row in rows {
+            let (post, name) = row?;
+            names.entry(post).or_default().push(name);
+        }
+        Ok(names)
     }
 
     /// The skills of the thread of root `root` and of those it continues,

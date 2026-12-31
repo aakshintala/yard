@@ -198,7 +198,7 @@ pub(crate) struct Channel {
     laid: u8,
     /// Where the list is and how far it can scroll, `[offset, max]`, as the last layout since its
     /// rows changed reported it.
-    reach: Rc<Cell<Option<[f32; 2]>>>,
+    pub(super) reach: Rc<Cell<Option<[f32; 2]>>>,
     /// As `reach`, but not forgotten when the rows change: says on leaving whether the reader was
     /// scrolled up.
     last: Rc<Cell<Option<[f32; 2]>>>,

@@ -103,6 +103,7 @@
         ],
         "recommendation": "A. Renaming is an explicit choice, and the tooltip keeps the command available. Surveyor would write the answer into docs/tabs.md in the same PR."
       },
+      "question_state": "open",
       "quote": null,
       "reactions": [],
       "reply_to": null,
@@ -141,6 +142,7 @@
       "picked_up": [],
       "picked_up_by_all": false,
       "question": null,
+      "question_state": null,
       "quote": null,
       "reactions": [],
       "reply_to": 1,
@@ -179,6 +181,7 @@
       "picked_up": [],
       "picked_up_by_all": false,
       "question": null,
+      "question_state": null,
       "quote": null,
       "reactions": [],
       "reply_to": 1,

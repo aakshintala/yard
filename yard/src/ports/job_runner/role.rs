@@ -33,7 +33,7 @@ use super::{
 };
 use crate::ports::PortError;
 use crate::worker::key_kind;
-use crate::worker::protocol::{Ended, Message, RelayRoute, SessionFacts};
+use crate::worker::protocol::{Ended, Message, RelayRoute, SessionFacts, TargetCheck};
 use crate::worker::runner::peer_ids;
 use std::sync::Arc;
 
@@ -541,6 +541,26 @@ impl JobRunner for RoleJobRunner<'_> {
         }))
     }
 
+    fn target_check(
+        &self,
+        key: &str,
+        harness: &str,
+        program: &str,
+        version: &str,
+        run: &str,
+    ) -> Result<TargetCheck, PortError> {
+        if self.remote.is_none() {
+            return Err(failed(format!("{key} runs on no other machine")));
+        }
+        self.typed(Message::ToolCheck {
+            id: 0,
+            harness: harness.to_string(),
+            program: program.to_string(),
+            version: version.to_string(),
+            run: run.to_string(),
+        })
+    }
+
     fn start(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError> {
         check_key(key)?;
         if let Some(handle) = self.find(key)? {
@@ -868,6 +888,19 @@ impl JobRunner for RoleRouter {
         program: &str,
     ) -> Result<Option<TargetTool>, PortError> {
         self.at(key)?.runner().target_tool(key, harness, program)
+    }
+
+    fn target_check(
+        &self,
+        key: &str,
+        harness: &str,
+        program: &str,
+        version: &str,
+        run: &str,
+    ) -> Result<TargetCheck, PortError> {
+        self.at(key)?
+            .runner()
+            .target_check(key, harness, program, version, run)
     }
 
     fn start(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError> {

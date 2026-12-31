@@ -28,7 +28,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
-mod probe;
+pub(crate) mod probe;
 mod report;
 
 pub(crate) use report::send;

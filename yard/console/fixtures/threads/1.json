@@ -107,6 +107,7 @@
       "ticket_title": null,
       "reply_to": null,
       "repo": null,
+      "question_state": "open",
       "quote": null,
       "question": {
         "context": [
