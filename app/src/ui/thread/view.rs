@@ -329,7 +329,20 @@ fn post(t: &Thread, p: &Post, first: bool, k: &Kit, phone: bool) -> El {
         home::name(&p.sender),
         p.text.lines().next().unwrap_or_default()
     );
-    let row = conversation::post(p, t.nav.as_ref(), first, extra, said, k);
+    let recipients = match &t.read {
+        Read::Ready(thread) => conversation::recipients(
+            &p.for_names,
+            &p.fyi,
+            thread.direct_role(),
+            p.question.is_some() && p.to.as_deref() == Some("owner"),
+        ),
+        _ => None,
+    };
+    let label = match &recipients {
+        Some(words) => format!("{label}, {words}"),
+        None => label,
+    };
+    let row = conversation::post(p, t.nav.as_ref(), first, extra, recipients, said, k);
     let row = post_link::dress(t, p.id, row, k);
     let row = post_actions::wrap(at, label, row, k);
     if t.comment.is_some() {

@@ -1271,7 +1271,11 @@ fn a_kept_helper_is_read_over_the_network_only_by_a_client_that_got_the_answer()
         client.write_all(request.as_bytes()).unwrap();
         let mut client = (!leaves).then_some(client);
         let names = Names::new(world.addr, None, None);
-        console.connection(&stream, &names, &mut console.shared.requests.guard());
+        console.connection(
+            &stream,
+            &names,
+            &mut console.shared.requests.guard(&*console.clock),
+        );
         drop(stream);
         if let Some(client) = &mut client {
             let mut answer = String::new();

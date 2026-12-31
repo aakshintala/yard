@@ -68,7 +68,7 @@ pub(crate) fn handle_of(key: &str) -> JobHandle {
 /// under way finishes after it is turned off.
 pub(crate) fn rental_of(config: &Config) -> Option<Boat> {
     let name = config.check_machines.rental.as_ref()?;
-    config.rentals.get(name)?.key_file().map(Boat::new)
+    super::rental_for(config, name)
 }
 
 fn failed(what: impl std::fmt::Display) -> PortError {
@@ -412,6 +412,7 @@ impl<'a> Remote<'a> {
                         name: reservation.machine.clone(),
                         label: reservation.machine.clone(),
                         size: self.settings.size.clone(),
+                        disk_gb: None,
                         key: reservation.key.clone(),
                         // Fixed by the reservation, so a repeated make asks
                         // for the same machine.
@@ -461,7 +462,13 @@ impl<'a> Remote<'a> {
                 "set -e; d=/opt/yard-check; install -d -m 755 $d; cat > $d/{name}.new; \
                  chmod 755 $d/{name}.new; mv -f $d/{name}.new $d/{name}"
             );
-            match self.rental.run(&machine.id, &write, "root", text, 60) {
+            match self.rental.run(
+                &machine.id,
+                &write,
+                "root",
+                crate::ports::rental::Input::new(text),
+                60,
+            ) {
                 Ok(status) if status.exit_code == Some(0) => {}
                 Ok(status) => {
                     let why = format!("writing {name} there failed: {}", status.stderr.trim());
@@ -702,7 +709,13 @@ pub(crate) fn stop(rental: Option<&dyn Rental>, store: &Store, key: &str) -> Res
                     Ok(()) | Err(Failure::Gone)
                 );
                 // Exit 1 is pkill's "no such process".
-                let killed = rental.run(id, "pkill -KILL -u lane", "root", "", 60);
+                let killed = rental.run(
+                    id,
+                    "pkill -KILL -u lane",
+                    "root",
+                    crate::ports::rental::Input::new(""),
+                    60,
+                );
                 stopped
                     && match killed {
                         Ok(status) => matches!(status.exit_code, Some(0 | 1)),
