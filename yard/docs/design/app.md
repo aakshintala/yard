@@ -785,13 +785,15 @@ selected machine and the actual one are always said apart, an unknown one as
   its generation, and each activation with its selected and actual machines, state,
   reason, delivery, generation and account. An older server sends none, and the
   section is not drawn.
-- An open thread's foot, Direct or channel, has a line per session: "Flywheel A-8 ·
-  selected machine box · actual machine box · stop pending: waiting for confirmed
+- An open thread's foot, Direct or channel, has a session line only when the
+  session is held up on its machine, as defined below: "Flywheel A-8 · selected
+  machine box · actual machine box · stop pending: waiting for confirmed
   termination · delivery pending". That route is the session's own and never
-  changes. Under them each machine the thread selects now has a line with its
-  roles, those with a session too: "Selected machine for Flywheel, Surveyor: mac, set
-  for this thread (default box)". A machine set for the thread is always said so,
-  one equal to the default too, since it stays when the default changes.
+  changes. A selected-machine line appears only for roles with a saved thread
+  machine different from the default: "Selected machine for Flywheel, Surveyor:
+  mac, set for this thread (default box)". A saved machine equal to the default
+  stays saved but draws no line. With no machine lines or working line, the foot
+  and its rule are absent.
 - A role held up on its machine is never drawn as "is working" or "is waiting to
   start". Held up means blocked, waiting for a machine, stop pending, state
   unknown, running elsewhere than selected, or started with a message not known to

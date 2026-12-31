@@ -85,19 +85,18 @@ thread-more "" 902 40 44 44 bg=#e0e0e0 ink=#202020 label="Thread actions"
 - "Expand" 966 52 46 20 bg=#e0e0e0 ink=#202020
 thread-close "" 1032 40 44 44 bg=#e0e0e0 ink=#202020 label="Close"
 thread-posts "" 628 89 464 447 bg=#e0e0e0 ink=#202020
-thread-top "" 644 259 432 16 bg=#e0e0e0 ink=#e0e0e0
-- "Wed 2 Dec 2026" 816 287 88 12 bg=#e0e0e0 ink=#606060
-- "Surveyor" 682 315 56 20 bg=#e0e0e0 ink=#202020
-- "11:10" 744 319 24 12 bg=#e0e0e0 ink=#808080
-- "to surveyor" 774 319 59 12 bg=#e0e0e0 ink=#606060
-- "Post 1, the first paragraph." 682 337 394 22 bg=#e0e0e0 ink=#202020
-- "A second paragraph." 682 372 394 22 bg=#e0e0e0 ink=#202020
-- "Reply" 667 438 29 12 bg=#e0e0e0 ink=#202020
-- "Surveyor" 682 412 56 20 bg=#e0e0e0 ink=#202020
-- "11:11" 744 416 21 12 bg=#e0e0e0 ink=#808080
-- "to surveyor" 771 416 59 12 bg=#e0e0e0 ink=#606060
-- "Post 2, the first paragraph." 682 434 394 22 bg=#e0e0e0 ink=#202020
-- "A second paragraph." 682 469 394 22 bg=#e0e0e0 ink=#202020
-- "Selected machine for Surveyor, Switchyard, Flywheel: lane-host" 644 512 432 12 bg=#e0e0e0 ink=#606060
+thread-top "" 644 292 432 16 bg=#e0e0e0 ink=#e0e0e0
+- "Wed 2 Dec 2026" 816 320 88 12 bg=#e0e0e0 ink=#606060
+- "Surveyor" 682 348 56 20 bg=#e0e0e0 ink=#202020
+- "11:10" 744 352 24 12 bg=#e0e0e0 ink=#808080
+- "to surveyor" 774 352 59 12 bg=#e0e0e0 ink=#606060
+- "Post 1, the first paragraph." 682 370 394 22 bg=#e0e0e0 ink=#202020
+- "A second paragraph." 682 405 394 22 bg=#e0e0e0 ink=#202020
+- "Reply" 667 471 29 12 bg=#e0e0e0 ink=#202020
+- "Surveyor" 682 445 56 20 bg=#e0e0e0 ink=#202020
+- "11:11" 744 449 21 12 bg=#e0e0e0 ink=#808080
+- "to surveyor" 771 449 59 12 bg=#e0e0e0 ink=#606060
+- "Post 2, the first paragraph." 682 467 394 22 bg=#e0e0e0 ink=#202020
+- "A second paragraph." 682 502 394 22 bg=#e0e0e0 ink=#202020
 reply "" 646 595 428 51 bg=#e0e0e0 ink=#808080
 send "" 1018 646 44 44 bg=#a0a0a0 ink=#e0e0e0 label="Send"
