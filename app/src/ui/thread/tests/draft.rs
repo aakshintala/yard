@@ -65,6 +65,43 @@ fn a_draft_is_kept_across_a_relaunch() {
 }
 
 #[test]
+fn unfinished_reply_name_is_tagged_after_leaving_and_returning() {
+    for size in [PHONE, MAC] {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, size, 10);
+        type_reply(&mut rt, "Hello @flywheel");
+        rt.update(|st, _| crate::ui::back(st));
+        rt.update(|st, _| open(st, KEPT.into(), 10, "Again".into()));
+        until(&mut rt, |st| {
+            shown(st).is_some_and(|t| !matches!(t.read, Read::Loading) && t.idle())
+        });
+        rt.update(|st, _| {
+            let t = find(st, 10).unwrap();
+            mention::finish(t);
+            assert_eq!(mention::tags(t), ["flywheel"]);
+        });
+
+        if size != MAC {
+            continue;
+        }
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, size, 10);
+        type_reply(&mut rt, "Hello @flywheel");
+        press(&mut rt, Key::Escape);
+        rt.update(|st, _| crate::ui::back(st));
+        rt.update(|st, _| open(st, KEPT.into(), 10, "Again".into()));
+        until(&mut rt, |st| {
+            shown(st).is_some_and(|t| !matches!(t.read, Read::Loading) && t.idle())
+        });
+        rt.update(|st, _| {
+            let t = find(st, 10).unwrap();
+            mention::finish(t);
+            assert!(mention::tags(t).is_empty());
+        });
+    }
+}
+
+#[test]
 fn a_refused_reply_says_why_and_keeps_the_draft() {
     let fake = Arc::new(Fake::console());
     fake.answer_writes(409, r#"{"ok":false,"error":"closed"}"#);
