@@ -20,6 +20,7 @@ use super::{DispatchError, Dispatcher, said};
 use crate::config::{Config, Service};
 use crate::ports::clock::Clock;
 use crate::service::backup_push;
+use crate::service::work_log::WorkLog;
 use crate::store::{BackupPushed, PRE_MIGRATION_KEEP, Store};
 use crate::types::Timestamp;
 
@@ -106,6 +107,7 @@ pub(crate) fn now(
     config: &Config,
     clock: Arc<dyn Clock>,
     runs: &BackupRuns,
+    work: &WorkLog,
 ) -> Result<Made, NowError> {
     let _run = runs.asked().ok_or(NowError::Running)?;
     let destinations = &config.service.backup_push;
@@ -128,6 +130,7 @@ pub(crate) fn now(
             &config.service.backup_push_hourly,
             &mut written,
             clock.now(),
+            work,
         ),
     };
     Ok(Made {
@@ -219,6 +222,7 @@ fn sync_and_push(
     hourly: &[String],
     written: &mut Written,
     at: Timestamp,
+    work: &WorkLog,
 ) -> Vec<BackupPushed> {
     let files = service.backup_dir.join("files");
     let synced = sync_copy_files(store, &service.backup_dir, written)
@@ -227,7 +231,7 @@ fn sync_and_push(
     match synced {
         Ok(()) => {
             let limits = backup_push::Limits::of(service);
-            backup_push::push(store, daily, hourly, copy, &files, at, limits)
+            backup_push::push(store, daily, hourly, copy, &files, at, limits, work)
         }
         Err(why) => backup_push::not_sent(store, daily, hourly, copy, at, &why),
     }
@@ -333,7 +337,9 @@ impl Dispatcher {
         let clock = self.clock.clone();
         let service = self.config.service.clone();
         let push_busy = self.push_busy.clone();
+        let work = self.shared.work.clone();
         let handle = crate::service::named_thread("backup", move || {
+            let _cpu = work.cpu_span("backup");
             let written = Store::open_configured(&file, clock.clone())
                 .map_err(DispatchError::from)
                 .and_then(|store| {
@@ -533,7 +539,9 @@ impl Dispatcher {
         let service = self.config.service.clone();
         let busy = self.push_busy.clone();
         busy.store(true, Ordering::SeqCst);
+        let work = self.shared.work.clone();
         self.push = Some(crate::service::named_thread("backup-push", move || {
+            let _cpu = work.cpu_span("backup push");
             let _run = run;
             let _clear = ClearOnDrop(busy);
             match Store::open_configured(&file, clock) {
@@ -542,7 +550,7 @@ impl Dispatcher {
                     // last push ran; it is brought up to the copy before it
                     // is read, here and not on the tick's thread.
                     let hourly = &service.backup_push_hourly;
-                    sync_and_push(&store, &service, &due, hourly, &mut written, now);
+                    sync_and_push(&store, &service, &due, hourly, &mut written, now, &work);
                 }
                 Err(error) => eprintln!("yardd: opening the store to push the backup: {error}"),
             }

@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use super::work_log::{Span, WorkLog};
+use super::work_log::{CpuSpan, Span, WorkLog};
 use crate::ports::clock::Clock;
 use crate::store::RequestTallies;
 
@@ -56,6 +56,10 @@ impl Requests {
 
     /// Measure a request; `time` says when it completed.
     pub(super) fn guard<'a>(&'a self, time: &'a dyn Clock) -> Guard<'a> {
+        self.measure(time, true, self.work.request_cpu())
+    }
+
+    fn measure<'a>(&'a self, time: &'a dyn Clock, in_history: bool, cpu: CpuSpan<'a>) -> Guard<'a> {
         Guard {
             time,
             totals: self,
@@ -63,17 +67,17 @@ impl Requests {
             clock: crate::cpu_time::thread,
             kind: "other".into(),
             began: Instant::now(),
-            in_history: true,
+            in_history,
             span: self.work.unnamed(time, "other"),
+            _cpu: cpu,
         }
     }
 
     /// A guard for a Unix socket command: kept in the daily figures, not in
-    /// the console totals of `yard status --history`.
+    /// the console request totals of `yard status --history`; its CPU is
+    /// under one kind there, whatever the command.
     pub(super) fn socket_guard<'a>(&'a self, time: &'a dyn Clock) -> Guard<'a> {
-        let mut guard = self.guard(time);
-        guard.in_history = false;
-        guard
+        self.measure(time, false, self.work.cpu_span("socket command"))
     }
 
     /// The tallies since the last take.
@@ -120,6 +124,8 @@ pub(super) struct Guard<'a> {
     in_history: bool,
     time: &'a dyn Clock,
     span: Span<'a>,
+    /// Last, so it drops after the rest of the guard's own work.
+    _cpu: CpuSpan<'a>,
 }
 
 impl Guard<'_> {
@@ -332,6 +338,10 @@ mod tests {
             .socket_guard(&SystemClock)
             .kind("command status".into());
         assert_eq!(requests.snapshot().0["kinds"], json!([]));
+        let (cpu, text) = requests.work.cpu_snapshot(|| None);
+        assert_eq!(cpu["kinds"][0]["kind"], "socket command");
+        assert_eq!(cpu["kinds"][0]["count"], 1);
+        assert!(text.contains("socket command: 1 runs"));
         assert_eq!(
             requests
                 .take_unsaved()

@@ -411,6 +411,8 @@ impl gate::HoldLedger for StoreHolds {
         }
         let (config, hold, shared) = (self.config.clone(), hold.clone(), self.shared.clone());
         named_thread("hold-expiry", move || {
+            let work = shared.upgrade().map(|shared| shared.work.clone());
+            let _cpu = work.as_ref().map(|work| work.cpu_span("slot hold expiry"));
             let left = shared
                 .upgrade()
                 .and_then(|shared| super::slot::expire_on_worker(&shared, &hold.host, &hold));
@@ -442,6 +444,8 @@ impl gate::HoldLedger for StoreHolds {
         let (config, hold, shared) = (self.config.clone(), hold.clone(), self.shared.clone());
         let expiring = self.expiring.clone();
         named_thread("hold-check", move || {
+            let work = shared.upgrade().map(|shared| shared.work.clone());
+            let _cpu = work.as_ref().map(|work| work.cpu_span("slot hold check"));
             if let Some(shared) = shared.upgrade() {
                 drop_if_unlisted(&config, &shared, &hold);
             }
@@ -541,6 +545,7 @@ fn start_reserver(config: &Config, yard: &Path, shared: &Arc<Shared>) {
     let (config, yard, shared) = (config.clone(), yard.to_path_buf(), shared.clone());
     named_thread("reserver", move || {
         loop {
+            let cpu = shared.work.cpu_span("local job reservation");
             let done = Store::open_configured(&config, Arc::new(SystemClock))
                 .map_err(ServiceError::from)
                 .and_then(|store| {
@@ -554,6 +559,7 @@ fn start_reserver(config: &Config, yard: &Path, shared: &Arc<Shared>) {
                 Ok(false) => {}
                 Err(error) => eprintln!("yardd: reserving the local jobs: {error}"),
             }
+            drop(cpu);
             std::thread::sleep(CONFIRM_POLL);
         }
         shared.wake.raise();
@@ -629,7 +635,7 @@ pub fn main() -> Result<(), ServiceError> {
     // The one config in force, which every component reads at each use and
     // `yard config reload` replaces (`docs/design/settings.md`).
     let current = crate::config::Live::loaded(config.clone(), file);
-    super::outside::start(&current);
+    super::outside::start(&current, &shared);
     let workers = shared.workers.clone();
     // The deployer runs whether or not `[tools]` is in the file now: it looks
     // at the config in force each time round, so a reload that adds or drops
@@ -654,6 +660,7 @@ pub fn main() -> Result<(), ServiceError> {
         clock: clock.clone(),
         lanes: lanes.clone(),
         busy: Default::default(),
+        work: shared.work.clone(),
     };
     named_thread("deliverer", move || deliverer.run());
     start_pusher(&current, &clock, &shared)?;
@@ -694,7 +701,8 @@ pub(super) fn start_pusher(
         &Store::open_configured(&config, clock.clone())?,
     )?
     .following(current.clone());
-    named_thread("pusher", move || pusher.run());
+    let work = shared.work.clone();
+    named_thread("pusher", move || pusher.run(&work));
     Ok(())
 }
 
@@ -736,7 +744,8 @@ pub(super) fn start_deployer(current: &crate::config::Live, yard: &Path, shared:
             Some((text.title, text.body))
         },
     ));
-    named_thread("tools", move || deployer.run());
+    let work = shared.work.clone();
+    named_thread("tools", move || deployer.run(&work));
 }
 
 /// Start the worker listener and the console, when the config asks for

@@ -286,6 +286,7 @@ impl Dispatcher {
         store.refresh_round_alerts()?;
         let started_at = clock.now().0;
         shared.tick.mark_ended(clock.as_ref());
+        let work = shared.work.clone();
         let mut dispatcher = Dispatcher {
             live,
             config: crate::settings::in_force(&file, &store)?,
@@ -301,7 +302,7 @@ impl Dispatcher {
             #[cfg(test)]
             backup_write: None,
             backup: None,
-            counts: count_checks::Checks::default(),
+            counts: count_checks::Checks::default().noting(work.clone()),
             next_backup: None,
             last_span_delete: None,
             last_output_delete: None,
@@ -321,7 +322,7 @@ impl Dispatcher {
             hand_reads: hand_ci::HandReads::default(),
             quarantine_reads: HashMap::new(),
             unplaced_log: Box::new(|line| eprintln!("{line}")),
-            quota_feed: quota_feed::Reader::live(),
+            quota_feed: quota_feed::Reader::live().noting(work),
             check_sweep_failed: BTreeSet::new(),
             update: crate::service::deploy::Watch::new(crate::service::deploy::result_file()),
             started_at,
@@ -461,7 +462,7 @@ impl Dispatcher {
     /// Read the `[quota] feed` through `fetch` instead of over HTTP.
     #[cfg(test)]
     pub(crate) fn read_quota_feed_with(&mut self, fetch: quota_feed::Fetch) {
-        self.quota_feed = quota_feed::Reader::new(fetch);
+        self.quota_feed = quota_feed::Reader::new(fetch).noting(self.shared.work.clone());
     }
 
     /// Tick forever: `tick_secs` apart, or sooner when the wake signal is
@@ -509,6 +510,7 @@ impl Dispatcher {
             };
             sleep(Duration::from_secs(1).min(left), !woken);
             let now = self.clock.monotonic();
+            let _cpu = shared.work.cpu_span("quota feed turn");
             self.quota_feed.turn(&self.store, &self.config.quota, now);
         }
     }
@@ -564,10 +566,11 @@ impl Dispatcher {
     /// One look for work. Returns the tickets it launched a pass for. Its
     /// steps share one load of each ticket's history.
     pub fn tick(&mut self) -> Result<Vec<TicketId>, DispatchError> {
-        *self.stop_targets.get_mut() = Some(HashMap::new());
-        self.store.keep_histories();
         let shared = self.shared.clone();
         let clock = self.clock.clone();
+        let _cpu = shared.work.cpu_span("dispatcher tick");
+        *self.stop_targets.get_mut() = Some(HashMap::new());
+        self.store.keep_histories();
         let launched = {
             let _span = shared.work.span(&*clock, "dispatcher tick");
             self.run_tick()
