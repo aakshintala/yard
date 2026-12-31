@@ -851,12 +851,6 @@ impl Store {
             (false, PostKind::Question) => root.clone(),
             (false, _) => return Err(StoreError::NotAQuestion(id)),
         };
-        if !inner && super::super::outside::outside_question(&question.body) {
-            let topic = self.topic(root.id)?;
-            if topic.question_state(&question) != QuestionState::Open {
-                return Err(StoreError::Settled(root.id));
-            }
-        }
         if inner {
             let answered: bool = self.conn.query_row(
                 "SELECT EXISTS (SELECT 1 FROM posts WHERE kind = 'answer' AND reply_to = ?1)",
@@ -909,6 +903,11 @@ impl Store {
                     "question {} is answered already",
                     root.id
                 )));
+            }
+            // Its own state, never whether its thread is open: another
+            // question can hold the thread of an ended root open.
+            if self.topic(root.id)?.question_state(&root) != QuestionState::Open {
+                return Err(StoreError::Settled(root.id));
             }
         }
         // An answer is sent to its question's writer; one to its own

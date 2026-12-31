@@ -272,6 +272,30 @@ fn a_question_in_a_settled_thread_reopens_it_and_brings_the_owner_back() {
     }
 }
 
+/// The question that reopens a thread does not reopen its root.
+#[test]
+fn a_root_that_ended_without_an_answer_takes_none_in_its_reopened_thread() {
+    let (store, _) = store();
+    let ask = |reply_to| {
+        let asked = store.new_post(&question("surveyor", "owner", reply_to));
+        asked.unwrap().id
+    };
+    let [gone, noted, moot] = [0; 3].map(|_| ask(None));
+    store.dismiss_waiting(&[gone]).unwrap();
+    store.close_with_note(noted, "Neither.", &[]).unwrap();
+    store.withdraw_question(moot, "surveyor", "Moot").unwrap();
+    for root in [gone, noted, moot] {
+        let inside = ask(Some(root));
+        assert!(store.topic(root).unwrap().open);
+        let late = store.new_post(&answer("owner", root));
+        assert!(
+            matches!(late, Err(StoreError::Settled(id)) if id == root),
+            "{late:?}"
+        );
+        store.new_post(&answer("owner", inside)).unwrap();
+    }
+}
+
 #[test]
 fn any_role_and_the_owner_post_in_any_thread_and_are_subscribed() {
     let (store, clock) = store();

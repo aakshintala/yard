@@ -172,6 +172,7 @@ pub(crate) struct Thread {
     /// Who owes the next move: `owner` among them while a question waits for the owner.
     #[serde(default)]
     pub(crate) owes: Vec<String>,
+    #[serde(deserialize_with = "posts")]
     pub(crate) posts: Vec<Post>,
     #[serde(default)]
     pub(crate) activity: Vec<Activity>,
@@ -448,6 +449,41 @@ pub(crate) struct Post {
     /// Its text was edited: `GET /api/posts/{id}/history` holds what it said before.
     #[serde(default)]
     pub(crate) edited: bool,
+}
+
+/// `posts[].open_question`: a waiting question whose post reads as text, for an app that answers
+/// only a thread's latest one (console-api/board.md, One question's own state).
+#[derive(Deserialize)]
+struct OpenQuestion {
+    text: String,
+    question: Question,
+}
+
+/// A thread's posts, each `open_question` put back as the card it is.
+fn posts<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Vec<Post>, D::Error> {
+    #[derive(Deserialize)]
+    struct Read {
+        #[serde(flatten)]
+        post: Post,
+        #[serde(default)]
+        open_question: Option<OpenQuestion>,
+    }
+    let read = Vec::<Read>::deserialize(from)?;
+    Ok(read
+        .into_iter()
+        .map(
+            |Read {
+                 mut post,
+                 open_question,
+             }| {
+                if let Some(open) = open_question {
+                    post.text = open.text;
+                    post.question = Some(open.question);
+                }
+                post
+            },
+        )
+        .collect())
 }
 
 impl Post {

@@ -207,9 +207,16 @@ fn each_open_question_of_a_thread_is_answered_or_closed_by_its_own_card() {
             let mut other = post(thread, 18).clone();
             other["id"] = 900.into();
             thread["posts"].as_array_mut().unwrap().push(other);
+            // As the console gives a question another waits after: text to an older app.
+            let earlier = post(thread, 18);
+            earlier["open_question"] =
+                json!({"text": earlier["text"], "question": earlier["question"]});
+            earlier["question"] = Value::Null;
+            earlier["text"] = "Update Yard to answer it here.".into();
         });
         let mut rt = opened(&fake, size, 10);
         assert!(has(&rt, "pick-18-A") && has(&rt, "pick-900-A"));
+        assert!(!shows(&rt, "Update Yard to answer it here."));
         // The earlier one, though another was asked since.
         click(&mut rt, "pick-18-B");
         assert!(has(&rt, "send-answer-18") && !has(&rt, "send-answer-900"));

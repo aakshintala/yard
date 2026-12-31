@@ -76,6 +76,28 @@ pub(super) fn ended_inside(topic: &Topic, post: &Post) -> bool {
         )
 }
 
+/// The line under a waiting question given as text to an app that offers an
+/// answer to a thread's latest waiting question alone.
+const UPDATE_TO_ANSWER: &str =
+    "This question still waits for your answer. Update Yard to answer it here.";
+
+/// Whether `post` is a question to the owner that waits while a later one in
+/// `topic` does too, and has no form card. An app from before
+/// `open_question` draws the controls of a thread's latest waiting question
+/// and of every form card, so this one would be a card with none.
+fn behind_another(topic: &Topic, post: &Post) -> bool {
+    post.kind == PostKind::Question
+        && post.addressee == OWNER
+        && post.card.is_none()
+        && topic.awaits_answer(post)
+        && topic.replies.iter().any(|later| {
+            later.id > post.id
+                && later.kind == PostKind::Question
+                && later.addressee == OWNER
+                && topic.awaits_answer(later)
+        })
+}
+
 /// A question as Markdown text, with everything its card held: its title,
 /// context, options with their prose or arguments, recommendation and diffs,
 /// then its form card's text form.
@@ -326,19 +348,26 @@ pub(super) fn post_json(
 ) -> Result<Value, StoreError> {
     let (picked, by_all) = picked_up(store, post, topic, pickups)?;
     let question = question_of(post);
-    let as_text = question.as_ref().filter(|_| ended_inside(topic, post));
+    let behind = behind_another(topic, post);
+    let as_text = question
+        .as_ref()
+        .filter(|_| behind || ended_inside(topic, post))
+        .map(|question| match behind {
+            true => format!("{}\n\n{UPDATE_TO_ANSWER}", question_text(post, question)),
+            false => question_text(post, question),
+        });
     let answered = question.as_ref().and_then(|_| {
         answers
             .iter()
             .find(|(question, _)| *question == post.id)
             .map(|(_, answer)| *answer)
     });
-    Ok(json!({
+    let mut value = json!({
         "id": post.id,
         "at": post.at.0,
         "sender": post.sender,
         "kind": post.kind.word(),
-        "text": as_text.map_or_else(|| text_of(post), |question| question_text(post, question)),
+        "text": as_text.clone().unwrap_or_else(|| text_of(post)),
         "revision": post.revision,
         "edited": post.edited,
         "repo": post.decision.as_ref().and_then(|reach| reach.repo.clone()),
@@ -355,7 +384,15 @@ pub(super) fn post_json(
         "picked_up": picked,
         "picked_up_by_all": by_all,
         "files": files,
-    }))
+    });
+    // The card itself, for an app that answers each question on its own.
+    if behind {
+        value["open_question"] = json!({
+            "text": text_of(post),
+            "question": question.as_ref().map(question_json),
+        });
+    }
+    Ok(value)
 }
 
 /// Each answer in `topic` with the question it answers: the question inside

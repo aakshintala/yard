@@ -295,6 +295,7 @@ For a question inside a thread:
   The thread, its root and its other questions stay as they were, and the thread's read mark does not move.
 - The first of these wins.
   A later answer, note or withdrawal is refused, and a later dismiss changes nothing.
+  This holds for a root question too, when a later question has reopened its thread.
 - An answer starts the asker once and no other subscriber: the others read it on a later run.
 - A note is a post in the thread that replies to the question and quotes it.
   It approves nothing, and starts the asker once and no other subscriber.
@@ -324,7 +325,11 @@ What waits on the owner:
 
 An app from before Needs you's `question` field:
 
-- An item's `id` is its thread's, so a press opens the thread, where every open question draws its own card, and each card answers by its own post's id.
+- An item's `id` is its thread's, so a press opens the thread, where each card answers by its own post's id.
+- Such an app draws controls on a thread's latest waiting question and on every form card, and none on an earlier question without a form card.
+  An earlier one is therefore read as text: `posts[].question` is `null`, and `posts[].text` holds all of it and ends "This question still waits for your answer. Update Yard to answer it here."
+  `posts[].open_question` holds its card's `text` and `question` for an app that answers each question on its own card.
+  Once the later ones are settled it is the latest, and is read as a card again.
 - The item's `kind` is `reply_question`, for which such an app offers no Dismiss: it would send `id`, which names the root.
 - When the root question has ended with no answer and its thread is still open, the root is given as text too, since such an app would draw it as waiting.
 
