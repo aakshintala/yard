@@ -1,6 +1,6 @@
 # What Yard's library tests cost to compile (t-2576)
 
-Compiling `rustc --crate-name yard --test` peaked near 7 GiB, so a few such builds reached the lane user's memory limit. No compiler setting reached the under-3-GB aim. The current store extraction gates pass on split `9590b22cd` plus the F-9589–F-9591 fixes against last-merged main `3168078a6`: standalone store test rustc 2.037 GB, whole cold build 6.741 GB, and paired median edit ratios 0.645x for yard and 0.786x for store including dependent yard. Earlier commit pairs and unpaired misses below are historical, not current gate evidence.
+Compiling `rustc --crate-name yard --test` peaked near 7 GiB, so a few such builds reached the lane user's memory limit. No compiler setting reached the under-3-GB aim. The current store extraction gates pass on split `e8313f201` plus the F-9775–F-9778 fixes against last-merged main `44f184e5f`: standalone store test rustc 2.200 GB, whole cold build 6.788 GB, and paired median edit ratios 0.608x for yard and 0.679x for store including dependent yard. Earlier commit pairs and unpaired misses below are historical, not current gate evidence.
 
 ## Before and after
 
@@ -390,7 +390,7 @@ Crates, bottom first, with lines of code and tests as they are today:
 
 Steps, each its own ticket, measured before the next:
 
-1. Cut store's upward references in the separately reviewable pieces in [store-crate.md](store-crate.md), including test-only and build-time dependencies. Then extract and measure store and remaining yard cold and after one-line edits. D-3057-4 accepts the first 1.624x store-edit result for memory saved (cold yard test rustc 7.251 to 5.747 GiB, store edit 5.325 to 3.945 GiB at about ten seconds' cost), because memory limits concurrent builds and no other cut is known to avoid dependent yard test recompilation. Store tests must stay below 3 GB; yard-root edits stay within 1.20x; the median of at least five paired store edits, dependent yard included, must stay within 1.75x its same-host unsplit median. The earlier unpaired repeats are history only under D-3057-5; the completed paired measurements decide the gate, without silently relaxing either limit. The full cold workspace sample refreshed after main `3168078a6` is 6.741 GB; top-insert and store-only probes are report-only. Ports still needs its own decision. Undo: revert the PR.
+1. Cut store's upward references in the separately reviewable pieces in [store-crate.md](store-crate.md), including test-only and build-time dependencies. Then extract and measure store and remaining yard cold and after one-line edits. D-3057-4 accepts the first 1.624x store-edit result for memory saved (cold yard test rustc 7.251 to 5.747 GiB, store edit 5.325 to 3.945 GiB at about ten seconds' cost), because memory limits concurrent builds and no other cut is known to avoid dependent yard test recompilation. Store tests must stay below 3 GB; yard-root edits stay within 1.20x; the median of at least five paired store edits, dependent yard included, must stay within 1.75x its same-host unsplit median. The earlier unpaired repeats are history only under D-3057-5; the completed paired measurements decide the gate, without silently relaxing either limit. The full cold workspace sample refreshed after main `44f184e5f` is 6.788 GB; top-insert and store-only probes are report-only. Ports still needs its own decision. Undo: revert the PR.
 2. **Ports is not worth an extraction ticket yet:** first require the measured store experiment to pass those limits and identify the remaining memory bottleneck. Its estimated peak alone is not a reason. If justified, audit and cut ports' upward closure before extraction, then reassess conductor.
 3. Cut the top: `service` and `cli` use each other today.
 
@@ -398,7 +398,7 @@ UNVERIFIED: every estimated peak above except the measured store extraction. Sto
 
 Until the split lands, the ways to stop the kills are fewer builds at once or a higher memory limit.
 
-## Current gates after merging main 3168078a6 (F-9592)
+## Historical gates after merging main 3168078a6 (F-9592)
 
 Measured on the box, Linux x86_64, 30–31 December 2026. Split source is
 `9590b22cdc97178308c55bb455844d6860eb3861` plus the F-9589 lint scopes,
@@ -501,4 +501,110 @@ r3-unsplit-cold 214.806 7882280960
 {'name': 'yard_values', 'kind': 'lib', 'user': '13.48', 'system': '1.11', 'wall': '0:08.54', 'rss': 848613376}
 {'name': 'harness', 'kind': 'lib', 'user': '3.70', 'system': '0.43', 'wall': '0:02.02', 'rss': 303312896}
 {'name': 'yard', 'kind': 'test', 'user': '327.60', 'system': '16.36', 'wall': '3:24.95', 'rss': 7885295616}
+```
+
+
+## Current gates after merging main 44f184e5f (F-9777)
+
+Measured on the box, Linux x86_64, 31 December 2026. Split source is
+`e8313f201897f2cf256453a1dd743b067746cbc2` plus the F-9775 release-path fix
+and F-9776/F-9778 documentation fixes. Unsplit source is an archive of
+last-merged main `44f184e5f3f9aafe1232020037ba407a699937e8`.
+Compiler: rustc 1.99.1 (58cf8f9c3 2026-10-13), target
+`x86_64-unknown-linux-gnu`, unchanged test/dev profiles, default Cargo jobs,
+locked dependencies, CARGO_INCREMENTAL=1, no requested features; workspace
+feature unification applies to the whole build. Each side has its own
+private target with external dependencies prepared. All compilations used
+slots launched from the worktree, changing directory inside for the archive.
+
+Commands: standalone `cargo test -p yard-store --lib --no-run --locked`;
+whole split `cargo test --all-targets --no-run --locked`; unsplit cold and
+both paired sides `cargo test -p yard --lib --no-run --locked`. Cold runs
+clean only workspace packages yard, yard-store where present, yard-values
+and harness. Standalone feature closure was prepared first. Linking is
+included; no external dependency recompiles in paired edits. The same
+`/usr/bin/time -v` wrapper records every rustc; descendant aggregate RSS is
+sampled every 0.5 seconds. Aggregate samples and per-process high-water RSS
+are distinct: a sample can miss a short-lived process peak.
+
+Release tests (all 11), their negative control, compiled inventory comparison
+and repository scans finished before timing. No Rust or Cargo file changed.
+Each pair has one slot, warming each unchanged side before its appended
+comment and restoring/warming afterward. Root edits append to `src/lib.rs`;
+store edits append to `src/store/events.rs` in unsplit and
+`store/src/store/events.rs` in split. All probe comments were removed. Odd
+pairs run unsplit first; even pairs split first. All observations are retained.
+Store pair 4 unsplit includes a Cargo package-cache lock wait; it is not
+excluded. Loads are 1/5/15-minute averages; CPU is user/system seconds for
+every rustc compiled in that measured edit.
+
+| Case / pair / side | Cargo wall s | Start load | rustc CPU user/system s | Sampled aggregate bytes |
+|---|---:|---|---|---:|
+| root 1 unsplit | 33.125 | 10.49/12.11/13.48 | yard 37.96/6.11 | 5925085184 |
+| root 1 split | 19.944 | 8.53/11.26/13.10 | yard 17.03/3.97 | 4421844992 |
+| root 2 unsplit | 28.580 | 6.51/10.16/12.58 | yard 32.80/4.51 | 5835665408 |
+| root 2 split | 14.238 | 8.23/10.77/12.84 | yard 12.90/2.72 | 4239245312 |
+| root 3 unsplit | 25.099 | 5.38/9.17/12.08 | yard 30.10/4.46 | 5798342656 |
+| root 3 split | 17.379 | 5.92/8.68/11.76 | yard 15.08/3.24 | 4375961600 |
+| root 4 unsplit | 20.849 | 3.43/7.39/11.08 | yard 25.42/3.69 | 5819752448 |
+| root 4 split | 13.709 | 4.36/7.96/11.38 | yard 12.39/2.84 | 4252446720 |
+| root 5 unsplit | 23.535 | 3.27/6.62/10.59 | yard 28.79/4.21 | 5924704256 |
+| root 5 split | 15.260 | 4.06/6.29/10.27 | yard 14.26/3.08 | 4281311232 |
+| store 1 unsplit | 21.886 | 3.91/5.95/9.96 | yard 25.87/3.91 | 5761073152 |
+| store 1 split | 18.359 | 3.34/5.54/9.65 | yard_store 1.59/0.48; yard 14.87/3.30 | 4399783936 |
+| store 2 unsplit | 27.836 | 4.92/5.47/9.26 | yard 31.71/5.11 | 5898031104 |
+| store 2 split | 17.326 | 4.27/5.44/9.40 | yard_store 1.63/0.39; yard 14.26/2.95 | 4216922112 |
+| store 3 unsplit | 20.894 | 4.42/5.29/8.96 | yard 25.16/3.76 | 5785206784 |
+| store 3 split | 19.986 | 4.55/5.15/8.74 | yard_store 1.67/0.44; yard 16.11/3.81 | 4315983872 |
+| store 4 unsplit | 30.724 | 5.33/5.23/8.43 | yard 37.60/5.36 | 5888516096 |
+| store 4 split | 19.997 | 4.90/5.15/8.55 | yard_store 1.87/0.48; yard 16.57/3.58 | 4251197440 |
+| store 5 unsplit | 32.213 | 7.64/5.91/8.43 | yard 38.83/5.56 | 5860384768 |
+| store 5 split | 18.892 | 8.80/6.62/8.50 | yard_store 1.84/0.48; yard 15.30/3.52 | 4416372736 |
+
+Root medians: 25.099 s unsplit, 15.260 s split, **0.608x** (limit 1.20x).
+Store medians including dependent yard: 27.836 s unsplit, 18.892 s split,
+**0.679x** (limit 1.75x). Standalone store test rustc peaks at
+**2,199,965,696 bytes (2.049 GiB)**, below 3,000,000,000; rustc wall 41.99 s,
+Cargo 54.568 s. Whole split cold sampled peak is **6,788,411,392 bytes**,
+Cargo **195.984 s**, below 7 GB; no concurrency cap is required. Largest
+whole-build rustc is yard test at 6,303,866,880 bytes. Unsplit cold yard
+test rustc peaks at 7,981,768,704 bytes, Cargo 213.221 s. The cap applies to
+the split build, not its unsplit baseline. All four gates pass. Ports still
+needs its own decision. Earlier measurements remain history.
+
+Cold records: label / Cargo wall seconds / sampled aggregate bytes, then
+each rustc's kind, CPU user/system seconds, wall time and peak RSS bytes:
+
+```text
+r4-store-cold-prepared 54.568 2153324544
+{'name': 'build_script_build', 'kind': 'other', 'user': '0.08', 'system': '0.11', 'wall': '0:00.13', 'rss': 101089280}
+{'name': 'yard_values', 'kind': 'lib', 'user': '19.57', 'system': '1.44', 'wall': '0:11.99', 'rss': 853803008}
+{'name': 'harness', 'kind': 'lib', 'user': '4.92', 'system': '0.53', 'wall': '0:02.78', 'rss': 307179520}
+{'name': 'yard_store', 'kind': 'test', 'user': '68.94', 'system': '3.85', 'wall': '0:41.99', 'rss': 2199965696}
+r4-whole-cold 195.984 6788411392
+{'name': 'harness', 'kind': 'lib', 'user': '5.16', 'system': '0.59', 'wall': '0:02.91', 'rss': 297619456}
+{'name': 'build_script_build', 'kind': 'other', 'user': '0.06', 'system': '0.11', 'wall': '0:00.13', 'rss': 100450304}
+{'name': 'yard_values', 'kind': 'lib', 'user': '22.30', 'system': '1.58', 'wall': '0:16.51', 'rss': 839876608}
+{'name': 'build_script_build', 'kind': 'other', 'user': '0.08', 'system': '0.12', 'wall': '0:00.14', 'rss': 104456192}
+{'name': 'yard_values', 'kind': 'test', 'user': '21.40', 'system': '1.60', 'wall': '0:14.65', 'rss': 895242240}
+{'name': 'harness', 'kind': 'test', 'user': '6.85', 'system': '0.76', 'wall': '0:04.83', 'rss': 322674688}
+{'name': 'canary_run', 'kind': 'test', 'user': '0.48', 'system': '0.21', 'wall': '0:00.35', 'rss': 167628800}
+{'name': 'suite', 'kind': 'test', 'user': '3.85', 'system': '0.52', 'wall': '0:02.73', 'rss': 264933376}
+{'name': 'yard_store', 'kind': 'lib', 'user': '46.51', 'system': '2.55', 'wall': '0:29.30', 'rss': 1517592576}
+{'name': 'yard_store', 'kind': 'test', 'user': '71.82', 'system': '3.66', 'wall': '0:46.01', 'rss': 2209951744}
+{'name': 'yard', 'kind': 'lib', 'user': '124.55', 'system': '6.40', 'wall': '1:17.01', 'rss': 3318091776}
+{'name': 'production_runtime', 'kind': 'test', 'user': '0.85', 'system': '0.43', 'wall': '0:00.56', 'rss': 396152832}
+{'name': 'yard', 'kind': 'test', 'user': '252.86', 'system': '13.24', 'wall': '2:32.36', 'rss': 6303866880}
+{'name': 'suite', 'kind': 'test', 'user': '43.80', 'system': '2.96', 'wall': '0:25.72', 'rss': 1454964736}
+{'name': 'lane_uid', 'kind': 'test', 'user': '2.34', 'system': '0.78', 'wall': '0:01.91', 'rss': 956137472}
+{'name': 'yardd', 'kind': 'other', 'user': '2.33', 'system': '0.78', 'wall': '0:01.64', 'rss': 1106202624}
+{'name': 'yardd', 'kind': 'test', 'user': '0.44', 'system': '0.35', 'wall': '0:01.03', 'rss': 474476544}
+{'name': 'app_store', 'kind': 'test', 'user': '0.47', 'system': '0.27', 'wall': '0:01.01', 'rss': 474427392}
+{'name': 'yard', 'kind': 'test', 'user': '1.47', 'system': '0.62', 'wall': '0:01.37', 'rss': 891756544}
+{'name': 'yard', 'kind': 'other', 'user': '2.52', 'system': '0.71', 'wall': '0:01.78', 'rss': 1039749120}
+r4-unsplit-cold 213.221 7985336320
+{'name': 'build_script_build', 'kind': 'other', 'user': '0.11', 'system': '0.11', 'wall': '0:00.15', 'rss': 105992192}
+{'name': 'yard_values', 'kind': 'lib', 'user': '14.59', 'system': '0.97', 'wall': '0:09.37', 'rss': 818941952}
+{'name': 'harness', 'kind': 'lib', 'user': '4.13', 'system': '0.45', 'wall': '0:02.28', 'rss': 300072960}
+{'name': 'yard', 'kind': 'test', 'user': '317.28', 'system': '15.30', 'wall': '3:23.32', 'rss': 7981768704}
 ```

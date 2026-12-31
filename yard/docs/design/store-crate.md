@@ -564,9 +564,9 @@ No production behaviour, CI selection or local-check selection changes here.
 Crate extraction, binary discovery changes and measurements belong to t-3057.
 
 [The full identity map](store-test-identities.tsv) originally recorded 1,475
-store and store-integration tests at t-3056. After merging main `3168078a6`,
-it has 1,520 historical/current rows, checked against all 1,504 compiled
-store/integration tests on that main and all 1,506 split library tests plus
+store and store-integration tests at t-3056. After merging main `44f184e5f`,
+it has 1,548 historical/current rows, checked against all 1,532 compiled
+store/integration tests on that main and all 1,534 split library tests plus
 the production-runtime integration test. Rows marked `not present (added in
 split)` have no unsplit identity; they record the two extraction assertions
 and the feature-enabled production-runtime regression.
@@ -649,13 +649,20 @@ replaced that earlier pair's gate evidence: root 24.811 / 44.253 s = **0.561x**;
 store including dependent yard 37.017 / 53.773 s = **0.688x**. Store test
 rustc is 2,114,142,208 bytes (1.969 GiB); whole-build sampled peak is
 6,277,783,552 bytes in 204.044 s. Those four gates passed; no cap was needed.
-The current F-9592 refresh compares last-merged main `3168078a6` with split
+The historical F-9592 refresh compares main `3168078a6` with split
 `9590b22cd` plus the F-9589–F-9591 fixes: five alternating pairs per case give
 root 23.447 / 36.341 s = **0.645x** (limit 1.20x), and store including
 dependent yard 27.874 / 35.458 s = **0.786x** (limit 1.75x). Standalone
 store test rustc is **2,036,617,216 bytes (1.897 GiB)**; the full cold split
-build peaks at **6,740,951,040 bytes** in **193.055 s**. All four current
-gates pass; no cap is required. Ports still needs its own decision.
+build peaks at **6,740,951,040 bytes** in **193.055 s**. All four historical
+gates passed; no cap was required. Ports still needs its own decision.
+The F-9777 refresh compares last-merged main `44f184e5f` with split
+`e8313f201` plus the release-path and documentation fixes. Five alternating
+pairs per case give root 15.260 / 25.099 s = **0.608x** (limit 1.20x), and
+store including dependent yard 18.892 / 27.836 s = **0.679x** (limit 1.75x).
+Standalone store test rustc is **2,199,965,696 bytes (2.049 GiB)**; whole
+cold split peak is **6,788,411,392 bytes** in **195.984 s**. All four current
+gates pass without a concurrency cap. Ports still needs its own decision.
 [compile-memory.md](compile-memory.md) records all current and historical
 observations, each rustc's CPU, start loads and cold commands.
 The earlier exact local-check command, `cargo test --lib -- store:: store_integration::
@@ -665,23 +672,24 @@ needed. The machine-status test and all-target clippy also pass; a child
 module's `use super::*` imports the parent's private `StoreConfig` use.
 
 
-### Refreshed discovery audit after main `3168078a6` (F-9591)
+### Refreshed discovery audit after main `44f184e5f` (F-9776)
 
 Compiled unsplit `cargo test -p yard --lib --locked -- --list --format terse`
 and split `cargo test --all-targets --locked -- --list --format terse` again,
-with separate private targets. All 1,504 main store/integration tests map to
-compiled split identities. The current split lists 1,454 store library tests
+with separate private targets. All 1,532 main store/integration tests map to
+compiled split identities. The current split lists 1,482 store library tests
 and 52 application integration tests, plus
 `yard-store (tests/production_runtime.rs)::fixture_feature_alone_preserves_production_runtime`.
-The 1,520-row map retains the historical preparation names; it adds all 15
+The 1,548-row map retains the historical preparation names; it includes all 15
 persisted-state tests, the production-runtime test and the two already
-existing extraction assertions. No test is missing, deleted or weakened.
+existing extraction assertions, and adds the 28 tests merged with `44f184e5f`.
+No test is missing, deleted or weakened.
 The two manual measurements named above stay ignored, as on main. CI's
 workspace list/run includes the feature-gated production-runtime test through
 feature unification; standalone execution needs `--features test-support`.
 
 A store-only local check now selects `base_branch::`, `store::` and
-`store_integration::`, listing 5, 1,454 and 52 tests respectively. The existing
+`store_integration::`, listing 5, 1,482 and 52 tests respectively. The existing
 selection regression fails without the new base-branch choice. Root rerun
 prefixes `cli::doctor::` and `ports::job_runner::live::` list 78 and 427 tests;
 the template-child exact filter and both privileged worker exact filters

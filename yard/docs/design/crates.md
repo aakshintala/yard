@@ -281,10 +281,10 @@ yard test compile remains the time bottleneck.
 D-3057-5 supersedes that historical stop: the old unpaired ratios cannot
 decide the gate. The original compiled-inventory audit mapped all 1,481
 store/integration tests at main `e7476d657ac8`, retaining historical names in
-1,494 identity rows. The refreshed audit after main `3168078a6` maps all
-1,504 unsplit identities to compiled split tests, with 1,454 store tests,
+1,494 identity rows. The refreshed audit after main `44f184e5f` maps all
+1,532 unsplit identities to compiled split tests, with 1,482 store tests,
 52 application integration tests and one feature-gated production-runtime
-regression. Its 1,520 map rows retain history and explicitly name the three
+regression. Its 1,548 map rows retain history and explicitly name the three
 split-only additions. Main's two ignored manual store-state measurements
 remain ignored, not omitted from the map; no store library identity is
 platform-gated. Exact privileged and template-child filters still match;
@@ -310,13 +310,20 @@ root medians 24.811 s split / 44.253 s unsplit (**0.561x**, limit 1.20x),
 and store including dependent yard 37.017 / 53.773 s (**0.688x**, limit 1.75x).
 Store test rustc peaks at 2,114,142,208 bytes; the complete cold split build
 samples 6,277,783,552 bytes and takes 204.044 s. All four gates pass; no cap
-is needed for that historical head. The current F-9592 refresh uses last-merged
+is needed for that historical head. The historical F-9592 refresh uses
 main `3168078a6ddbc23d44e57c05b0da38b1ec83c1c6` and split `9590b22cd` plus
 F-9589–F-9591 fixes, after all checks. Five alternating pairs per case give
 root 23.447 / 36.341 s = **0.645x** (limit 1.20x), and store including yard
 27.874 / 35.458 s = **0.786x** (limit 1.75x). Standalone store test rustc is
 **2,036,617,216 bytes**; whole cold split peak **6,740,951,040 bytes**, taking
-**193.055 s**. All four current gates pass without a cap. Every observation,
+**193.055 s**. Those four gates passed without a cap. The current F-9777
+refresh uses last-merged main `44f184e5f3f9aafe1232020037ba407a699937e8`
+and split `e8313f201` plus the release-path/documentation fixes. Five
+alternating pairs per case give root 15.260 / 25.099 s = **0.608x** (limit
+1.20x) and store including yard 18.892 / 27.836 s = **0.679x** (limit 1.75x).
+Standalone store test rustc peaks at **2,199,965,696 bytes**; the whole cold
+split peak is **6,788,411,392 bytes**, taking **195.984 s**. All four current
+gates pass without a cap. Every observation,
 start load, command and per-rustc CPU record is in
 [compile-memory.md](compile-memory.md). These results finish this memory
 experiment, not the separate approval or evidence needed for a ports cut.

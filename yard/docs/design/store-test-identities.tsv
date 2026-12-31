@@ -1519,3 +1519,31 @@ yard (src/lib.rs)	store::ticket_state::tests::two_connections_keep_one_state	yar
 not present (added in split)	-	yard (src/lib.rs)	store_integration::configured_opening::a_binary_run_records_its_version_and_deploy_time
 not present (added in split)	-	yard (src/lib.rs)	store_integration::configured_opening::configured_access_only_repos_are_passed_to_the_store
 not present (added in split)	-	yard-store (tests/production_runtime.rs)	fixture_feature_alone_preserves_production_runtime
+yard (src/lib.rs)	store::alerts::owner_pass::tests::absent_chief_alert_reaches_owner_with_opening_command	yard-store (src/lib.rs)	store::alerts::owner_pass::tests::absent_chief_alert_reaches_owner_with_opening_command
+yard (src/lib.rs)	store::app_notifications::tests::a_concurrent_enqueue_does_not_skip_a_notification	yard-store (src/lib.rs)	store::app_notifications::tests::a_concurrent_enqueue_does_not_skip_a_notification
+yard (src/lib.rs)	store::app_notifications::tests::queue_registration_paging_expiry_and_removal	yard-store (src/lib.rs)	store::app_notifications::tests::queue_registration_paging_expiry_and_removal
+yard (src/lib.rs)	store::handoffs::tests::unfinished_is_only_accepted_from_build_and_fix_jobs	yard-store (src/lib.rs)	store::handoffs::tests::unfinished_is_only_accepted_from_build_and_fix_jobs
+yard (src/lib.rs)	store::migrate::released_steps::fixture_checks_a_made_up_step_before_later_steps	yard-store (src/lib.rs)	store::migrate::released_steps::fixture_checks_a_made_up_step_before_later_steps
+yard (src/lib.rs)	store::migrate::released_steps::released_rust_steps_have_tested_stores	yard-store (src/lib.rs)	store::migrate::released_steps::released_rust_steps_have_tested_stores
+yard (src/lib.rs)	store::parks::tests::parks_costs_the_same_however_long_the_ticket_has_lived	yard-store (src/lib.rs)	store::parks::tests::parks_costs_the_same_however_long_the_ticket_has_lived
+yard (src/lib.rs)	store::parks::tests::settled_backfilled_park_repairs_do_not_slow_reopening	yard-store (src/lib.rs)	store::parks::tests::settled_backfilled_park_repairs_do_not_slow_reopening
+yard (src/lib.rs)	store::parks::tests::the_kept_stop_is_the_one_the_history_gives	yard-store (src/lib.rs)	store::parks::tests::the_kept_stop_is_the_one_the_history_gives
+yard (src/lib.rs)	store::posts::tests::a_failed_remover_refuses_the_post_and_alerts_the_chief_once	yard-store (src/lib.rs)	store::posts::tests::a_failed_remover_refuses_the_post_and_alerts_the_chief_once
+yard (src/lib.rs)	store::posts::tests::a_job_runner_that_could_not_build_the_remover_alerts_the_chief	yard-store (src/lib.rs)	store::posts::tests::a_job_runner_that_could_not_build_the_remover_alerts_the_chief
+yard (src/lib.rs)	store::posts::tests::a_post_is_saved_with_each_of_2000_held_tokens_removed	yard-store (src/lib.rs)	store::posts::tests::a_post_is_saved_with_each_of_2000_held_tokens_removed
+yard (src/lib.rs)	store::role_names::tests::retired_role_read_ignores_historical_lane_senders	yard-store (src/lib.rs)	store::role_names::tests::retired_role_read_ignores_historical_lane_senders
+yard (src/lib.rs)	store::runs::tests::placement_and_job_reservation_are_ordered	yard-store (src/lib.rs)	store::runs::tests::placement_and_job_reservation_are_ordered
+yard (src/lib.rs)	store::speed_figures::tests::a_day_with_too_few_readings_is_marked	yard-store (src/lib.rs)	store::speed_figures::tests::a_day_with_too_few_readings_is_marked
+yard (src/lib.rs)	store::speed_figures::tests::a_days_requests_survive_a_restart	yard-store (src/lib.rs)	store::speed_figures::tests::a_days_requests_survive_a_restart
+yard (src/lib.rs)	store::speed_figures::tests::a_missed_night_is_taken_once_at_the_next_start	yard-store (src/lib.rs)	store::speed_figures::tests::a_missed_night_is_taken_once_at_the_next_start
+yard (src/lib.rs)	store::speed_figures::tests::a_slowdown_past_its_floor_is_posted_once_after_17_nights	yard-store (src/lib.rs)	store::speed_figures::tests::a_slowdown_past_its_floor_is_posted_once_after_17_nights
+yard (src/lib.rs)	store::speed_figures::tests::every_day_missed_while_down_is_taken	yard-store (src/lib.rs)	store::speed_figures::tests::every_day_missed_while_down_is_taken
+yard (src/lib.rs)	store::speed_figures::tests::jobs_are_counted_and_timed_by_kind_on_the_day_they_ended	yard-store (src/lib.rs)	store::speed_figures::tests::jobs_are_counted_and_timed_by_kind_on_the_day_they_ended
+yard (src/lib.rs)	store::speed_figures::tests::the_first_save_reaches_back_to_the_oldest_sample_or_job	yard-store (src/lib.rs)	store::speed_figures::tests::the_first_save_reaches_back_to_the_oldest_sample_or_job
+yard (src/lib.rs)	store::stale_parks::reminder::tests::changes_of_waiting_role_and_moves_get_a_fresh_interval	yard-store (src/lib.rs)	store::stale_parks::reminder::tests::changes_of_waiting_role_and_moves_get_a_fresh_interval
+yard (src/lib.rs)	store::stale_parks::reminder::tests::one_notice_at_two_hours_survives_restart_and_wakes_the_role	yard-store (src/lib.rs)	store::stale_parks::reminder::tests::one_notice_at_two_hours_survives_restart_and_wakes_the_role
+yard (src/lib.rs)	store::stale_parks::reminder::tests::owner_holds_timed_stops_and_ticket_holds_are_not_reminded	yard-store (src/lib.rs)	store::stale_parks::reminder::tests::owner_holds_timed_stops_and_ticket_holds_are_not_reminded
+yard (src/lib.rs)	store::tickets::closed_order_tests::closing_events_and_ticket_changes_keep_done_pages_current	yard-store (src/lib.rs)	store::tickets::closed_order_tests::closing_events_and_ticket_changes_keep_done_pages_current
+yard (src/lib.rs)	store::tickets::closed_order_tests::cursor_reopened_during_lookup_is_not_found	yard-store (src/lib.rs)	store::tickets::closed_order_tests::cursor_reopened_during_lookup_is_not_found
+yard (src/lib.rs)	store::tickets::closed_order_tests::migration_backfills_last_event_by_sequence_and_unstamped_tickets	yard-store (src/lib.rs)	store::tickets::closed_order_tests::migration_backfills_last_event_by_sequence_and_unstamped_tickets
+yard (src/lib.rs)	store::tickets::closed_order_tests::repository_filtered_done_page_cost_is_independent_of_other_repositories	yard-store (src/lib.rs)	store::tickets::closed_order_tests::repository_filtered_done_page_cost_is_independent_of_other_repositories
