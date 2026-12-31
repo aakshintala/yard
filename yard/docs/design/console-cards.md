@@ -57,7 +57,8 @@ Field types:
 Every field but `note` has a `key`, unique in the card, and a `label`.
 A key is lowercase letters, digits and `_`.
 A value-taking field may have `required` (a boolean) and `show_when` (`{"field": "key", "equals": value}`); a text field may also have `min_len` and `max_len` (nonnegative character counts, inclusive).
-A field is shown only when the named field is visible and its value equals `equals`; a hidden field is omitted from the answer and is not required.
+A field is shown only when the named field is visible and its value equals `equals`; numbers compare by numeric value and multi-picks as sets, regardless of order.
+A hidden field is omitted from the answer and is not required.
 A required field cannot be empty: empty text or selection, null and false are empty.
 Length counts Unicode scalar values, and applies to empty text too.
 Starting values need not satisfy these answer-only rules, so an owner can fill a required field.

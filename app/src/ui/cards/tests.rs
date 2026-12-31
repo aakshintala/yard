@@ -758,6 +758,89 @@ fn conditional_field_and_length_error_follow_the_owners_edits() {
 }
 
 #[test]
+fn conditional_fields_follow_number_values_and_unordered_selections() {
+    let fake = Arc::new(Fake::console());
+    let card = json!({"v":1,
+        "fields":[
+            {"type":"number","key":"n","label":"Number"},
+            {"type":"pick","key":"p","label":"Pick","many":true,
+             "options":[{"label":"A","value":"a"},{"label":"B","value":"b"}]},
+            {"type":"text","key":"x","label":"X","show_when":{"field":"n","equals":1.0}},
+            {"type":"text","key":"y","label":"Y","show_when":{"field":"p","equals":["a","b"]}},
+            {"type":"text","key":"z","label":"Z","show_when":{"field":"n","equals":null}}
+        ],
+        "buttons":[{"id":"go","label":"Go","says":"Go"}],
+        "values":{"n":1,"p":["b","a"],"x":"x","y":"y","z":"z"}
+    });
+    serve(&fake, 10, with_card(card));
+    let mut rt = opened(&fake, TALL, 10);
+    assert!(has(&rt, "field-18-x") && has(&rt, "field-18-y"));
+    rt.update(|st, _| {
+        let t = find(st, 10).unwrap();
+        t.cards
+            .forms
+            .get_mut(&18)
+            .unwrap()
+            .edits
+            .insert("n".into(), TextEdit::new("NaN"));
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(!has(&rt, "field-18-x") && !has(&rt, "field-18-z"));
+    rt.update(|st, _| {
+        let t = find(st, 10).unwrap();
+        t.cards
+            .forms
+            .get_mut(&18)
+            .unwrap()
+            .edits
+            .insert("n".into(), TextEdit::new("1"));
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(has(&rt, "field-18-x"));
+    click(&mut rt, "button-18-go");
+    assert_eq!(
+        sent(&fake, "/api/questions/18/answer"),
+        [json!({"source":"go","values":{"n":1,"p":["b","a"],"x":"x","y":"y"}})]
+    );
+}
+
+#[test]
+fn restored_hidden_fields_keep_their_starting_values_when_revealed() {
+    let fake = Arc::new(Fake::console());
+    let card = json!({"v":1,
+        "fields":[
+            {"type":"check","key":"more","label":"More"},
+            {"type":"check","key":"c","label":"Check","show_when":{"field":"more","equals":true}},
+            {"type":"pick","key":"p","label":"Pick","many":true,"options":[{"label":"A","value":"a"},{"label":"B","value":"b"}],"show_when":{"field":"more","equals":true}},
+            {"type":"date","key":"d","label":"Date","show_when":{"field":"more","equals":true}},
+            {"type":"number","key":"n","label":"Number","min":1,"max":5,"show_when":{"field":"more","equals":true}}
+        ],
+        "buttons":[{"id":"go","label":"Go","says":"Go"}],
+        "values":{"more":false,"c":true,"p":["a"],"d":"2026-12-10","n":3}
+    });
+    serve(&fake, 10, with_card(card));
+    let mut rt = runtime(&fake, kept(KEPT), TALL);
+    rt.update(|st, _| {
+        let saved = std::collections::HashMap::from([(
+            18u64,
+            json!({"more":false}).as_object().unwrap().clone(),
+        )]);
+        st.put(&forms_key(KEPT, 10), &saved);
+        home::refresh(st);
+    });
+    until(&mut rt, home_settled);
+    rt.update(|st, _| open(st, KEPT.into(), 10, "Opened".into()));
+    until(&mut rt, settled);
+    assert!(!has(&rt, "field-18-c"));
+    press_words(&mut rt, "field-18-more", "More");
+    click(&mut rt, "button-18-go");
+    assert_eq!(
+        sent(&fake, "/api/questions/18/answer"),
+        [json!({"source":"go","values":{"more":true,"c":true,"p":["a"],"d":"2026-12-10","n":3}})]
+    );
+}
+
+#[test]
 fn a_form_card_draws_each_field_kind_and_sends_its_values_with_the_button() {
     let fake = Arc::new(Fake::console());
     serve(&fake, 10, with_card(every_field()));

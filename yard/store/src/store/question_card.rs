@@ -487,7 +487,7 @@ impl Field {
     /// its value, a `many` pick as a set.
     fn same(&self, a: &Value, b: &Value) -> bool {
         match (&self.kind, a, b) {
-            (Kind::Number { .. }, a, b) => a.as_f64() == b.as_f64(),
+            (Kind::Number { .. }, a, b) => a.as_f64().zip(b.as_f64()).is_some_and(|(a, b)| a == b),
             (Kind::Pick { many: true, .. }, Value::Array(a), Value::Array(b)) => {
                 a.len() == b.len() && a.iter().all(|value| b.contains(value))
             }
@@ -614,10 +614,13 @@ impl QuestionCard {
             let Some(key) = &field.key else { continue };
             let at = format!("{what} {}", field.named(index));
             if what == "the value of"
-                && field
-                    .show_when
-                    .as_ref()
-                    .is_some_and(|(other, expected)| values.get(other) != Some(expected))
+                && field.show_when.as_ref().is_some_and(|(other, expected)| {
+                    let actual = values.get(other);
+                    let source = self.fields.iter().find(|f| f.key.as_ref() == Some(other));
+                    !actual
+                        .zip(source)
+                        .is_some_and(|(value, source)| source.same(value, expected))
+                })
             {
                 if values.contains_key(key) {
                     return Err(format!("{at}: hidden field must be omitted"));
@@ -1054,6 +1057,85 @@ mod tests {
                 .unwrap_err()
                 .contains("cycle")
         );
+    }
+
+    #[test]
+    fn conditions_compare_numbers_and_multiple_selections_by_value() {
+        let mut value = json!({
+            "fields": [
+                {"type":"number","key":"n","label":"Number"},
+                {"type":"pick","key":"p","label":"Pick","many":true,
+                 "options":[{"label":"A","value":"a"},{"label":"B","value":"b"}]},
+                {"type":"text","key":"x","label":"X","show_when":{"field":"n","equals":1.0}},
+                {"type":"text","key":"y","label":"Y","show_when":{"field":"p","equals":["a","b"]}}
+            ],
+            "buttons":[{"id":"go","label":"Go","says":"Go"}],
+            "values":{"n":1.0,"p":["a","b"],"x":"","y":""}
+        });
+        let answer = json!({"n":1,"p":["b","a"],"x":"x","y":"y"});
+        let card = QuestionCard::parse_file(&value.to_string()).unwrap();
+        assert!(card.answer("go", answer.as_object().unwrap()).is_ok());
+        value["fields"][2]["show_when"]["equals"] = json!(1);
+        let card = QuestionCard::parse_file(&value.to_string()).unwrap();
+        let answer = json!({"n":1.0,"p":["a","b"],"x":"x","y":"y"});
+        assert!(card.answer("go", answer.as_object().unwrap()).is_ok());
+        let answer = json!({"n":2,"p":["a"],"x":"x","y":"y"});
+        assert!(
+            card.answer("go", answer.as_object().unwrap())
+                .unwrap_err()
+                .contains("hidden")
+        );
+    }
+
+    #[test]
+    fn required_is_independent_of_length_and_invalid_properties_are_refused() {
+        let options = json!([{"label":"A","value":"a"},{"label":"B","value":"b"}]);
+        for (field, empty) in [
+            (
+                json!({"key":"f","type":"text","label":"T","required":true}),
+                json!(""),
+            ),
+            (
+                json!({"key":"f","type":"check","label":"C","required":true}),
+                json!(false),
+            ),
+            (
+                json!({"key":"f","type":"pick","label":"P","required":true,"options":options}),
+                json!(null),
+            ),
+            (
+                json!({"key":"f","type":"pick","label":"P","required":true,"many":true,"options":options}),
+                json!([]),
+            ),
+        ] {
+            let card = QuestionCard::parse_file(&one(field, empty.clone()).to_string()).unwrap();
+            let values = json!({"f":empty});
+            let error = card.answer("go", values.as_object().unwrap()).unwrap_err();
+            assert!(
+                error.contains("field `f`") && error.contains("required"),
+                "{error}"
+            );
+        }
+        for (property, invalid) in [
+            ("required", json!("yes")),
+            ("show_when", json!(false)),
+            ("show_when", json!({"field":"f"})),
+            ("show_when", json!({"equals":true})),
+            ("show_when", json!({"field":"f","equals":true,"extra":1})),
+            ("min_len", json!(-1)),
+            ("min_len", json!(1.5)),
+            ("max_len", json!(-1)),
+            ("max_len", json!(1.5)),
+        ] {
+            let mut field = json!({"key":"f","type":"text","label":"T"});
+            field[property] = invalid;
+            refused(one(field, json!("")), "field `f`");
+        }
+        for property in ["min_len", "max_len"] {
+            let mut field = json!({"key":"f","type":"check","label":"C"});
+            field[property] = json!(1);
+            refused(one(field, json!(false)), "field `f`");
+        }
     }
 
     #[test]

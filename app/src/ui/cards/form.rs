@@ -37,7 +37,11 @@ impl Form {
         };
         for f in &card.fields {
             let Some((key, _)) = f.named() else { continue };
-            let v = values.get(key).cloned().unwrap_or(Value::Null);
+            let v = values
+                .get(key)
+                .or_else(|| card.values.get(key))
+                .cloned()
+                .unwrap_or(Value::Null);
             if let Field::Date { time, label, .. } = f {
                 form.labels.insert(key.to_owned(), label.clone());
                 // A start that is not a day (and minute) on the calendar starts the picker empty.
@@ -115,14 +119,29 @@ impl Form {
             if !visit(form, card, other, seen) {
                 return false;
             }
-            let mut value = form.value(&condition.field);
-            if matches!(other, Field::Number { .. })
-                && let Some(s) = value.as_str()
-                && let Ok(n) = s.trim().parse::<f64>()
-            {
-                value = number(n);
+            let value = form.value(&condition.field);
+            match other {
+                Field::Number { .. } => {
+                    let number = value.as_f64().or_else(|| {
+                        value
+                            .as_str()?
+                            .trim()
+                            .parse::<f64>()
+                            .ok()
+                            .filter(|n| n.is_finite())
+                    });
+                    number
+                        .zip(condition.equals.as_f64())
+                        .is_some_and(|(a, b)| a == b)
+                }
+                Field::Pick { many: true, .. } => {
+                    match (value.as_array(), condition.equals.as_array()) {
+                        (Some(a), Some(b)) => a.len() == b.len() && a.iter().all(|v| b.contains(v)),
+                        _ => false,
+                    }
+                }
+                _ => value == condition.equals,
             }
-            value == condition.equals
         }
         visit(self, card, field, &mut HashSet::new())
     }
