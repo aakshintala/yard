@@ -205,6 +205,7 @@ The count is kept in `role_thread_totals` by triggers on the topic page keys, so
 | `topics[].subscribers` | string[] | Its subscribers, in the order they subscribed | subscriptions |
 | `topics[].standup` | object or null | For a stand-up's thread, what its entry and thread show (Stand-ups); `null` off a stand-up | standups, posts |
 | `topics[].root_tags` | string[] | The names the root tagged | the root's `tags` |
+| `topics[].for`, `topics[].fyi` | string[] | The displayed root's recipients, as `posts[].for` and `posts[].fyi` | posts |
 | `topics[].triage_note` | boolean | Whether the root was sent with no role named, so it went to the triage role. A thread is Direct when it has no channel and its subscribers are the owner and one role, unless it is a triage note whose root tags a role: a General thread that tags the triage role, its addressee, adds no subscriber and stays in General. A thread sent `to` a role is Direct whatever it tags | triage_notes |
 | `topics[].sightings_7d` | integer or null | For a thread with a key, its root and posts from configured roles in the last 7 days (a reply carries no key; the owner's posts, a root included, and `yardd`'s events are not counted); `null` elsewhere | posts |
 | `topics[].last_id` | integer | The newest post's id | posts.id |
@@ -266,6 +267,8 @@ Beside the thread row's fields, `marked` says the thread holds the owner's unrea
 | `posts[].card_rule` | boolean | `true` for a post `yardd` wrote by the card rule, whether or not it has a detail; `false` for every other post and for posts from before cards. The console draws a card's text open and its detail, if any, under "Show the detail"; any other post is drawn as before: its first line is the headline and the rest is the detail. A card with no detail is stored with an empty one, which is how this read knows it is a card | posts.detail is not null |
 | `posts[].card`, `posts[].card_text`, `posts[].card_answer` | object, string, object; each or null | A role's card on a question, its text form, and on the answer the owner's press of a button (`console-cards.md`, Reads) | posts.card, posts.card_text, posts.card_answer |
 | `posts[].tags` | string[] | Names tagged by this post | posts.tags |
+| `posts[].for` | string[] | Its tags and, for a thread root, question or decision, its nonempty addressee first; each name once. A root to all includes `all`; a reply's default addressee does not count | posts.addressee, posts.tags |
+| `posts[].fyi` | string[] | Roles informed without starting them; empty when none | posts.fyi |
 | `posts[].reply_to` | integer or null | The post this one answers. What it quotes is `posts[].quote` (`console-cards.md`, A quoted post) | posts.reply_to |
 | `posts[].folded` | bool | In a stand-up's thread, the post goes under the row "What the roles wrote" (Stand-ups); `false` on every other post | standups, posts |
 | `posts[].quote` | object or null | The earlier post of the thread this one quotes, chosen by its writer: a role's `yard post --quote`, the owner's Reply control. `null` when it quotes none (`console-cards.md`, A quoted post) | posts.quote |

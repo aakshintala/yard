@@ -55,6 +55,7 @@ mark-owner "" 317 482 28 28 bg=#a0a0a0 ink=#202020
 - "Y" 327 490 8 12 bg=#a0a0a0 ink=#202020
 - "You" 355 482 24 20 bg=#c0c0c0 ink=#202020
 - "12:30" 387 486 28 12 bg=#c0c0c0 ink=#606060
+- "to surveyor, flywheel" 423 486 108 12 bg=#e0e0e0 ink=#404040
 - "Nothing has merged since noon. What's stuck?\u{a0}\u{e000}" 355 506 252 45 bg=#e0e0e0 ink=#202020
 tick-70 "" 452 537 8 8 bg=#e0e0e0 ink=#e0e0e0 label="Picked up by Surveyor, 12:31"
 mark-owner "" 409 559 16 16 bg=#a0a0a0 ink=#202020
@@ -77,18 +78,17 @@ mark-owner "" 987 50 24 24 bg=#a0a0a0 ink=#202020
 - "Expand" 1066 52 46 20 bg=#c0c0c0 ink=#202020
 thread-close "" 1132 40 44 44 bg=#c0c0c0 ink=#202020 label="Close"
 thread-posts "" 632 89 560 527 bg=#c0c0c0 ink=#202020
-thread-top "" 648 -26 528 16 empty
-- "Wed 2 Dec 2026" 868 3 88 12 bg=#c0c0c0 ink=#c0c0c0
-mark-owner "" 648 31 28 28 bg=#c0c0c0 ink=#202020
-- "Y" 658 39 8 12 bg=#c0c0c0 ink=#c0c0c0
-- "You" 686 31 24 20 bg=#c0c0c0 ink=#a0a0a0
-- "12:20" 716 35 28 12 bg=#c0c0c0 ink=#a0a0a0
-- "How long until the Touch ID prompt is gone?" 686 53 490 22 bg=#c0c0c0 ink=#202020
-tick-90 "" 686 449 8 8 bg=#e0e0e0 ink=#e0e0e0 label="Picked up by Coordinator, 12:21"
-- "12:23" 766 511 28 12 bg=#c0c0c0 ink=#606060
-- "About two hours." 686 529 490 22 bg=#c0c0c0 ink=#202020
-thread-working "Coordinator is working, 0 min" 648 572 528 12 bg=#c0c0c0 ink=#404040
-- "Selected machine for Surveyor, Switchyard, Flywheel: lane-host" 648 592 528 12 bg=#c0c0c0 ink=#404040
+thread-top "" 648 -6 528 16 bg=#c0c0c0 ink=#c0c0c0
+- "Wed 2 Dec 2026" 868 23 88 12 bg=#c0c0c0 ink=#c0c0c0
+mark-owner "" 648 51 28 28 bg=#c0c0c0 ink=#202020
+- "Y" 658 59 8 12 bg=#c0c0c0 ink=#202020
+- "You" 686 51 24 20 bg=#c0c0c0 ink=#202020
+- "12:20" 716 55 28 12 bg=#c0c0c0 ink=#404040
+- "How long until the Touch ID prompt is gone?" 686 73 490 22 bg=#c0c0c0 ink=#202020
+tick-90 "" 686 469 8 8 bg=#e0e0e0 ink=#e0e0e0 label="Picked up by Coordinator, 12:21"
+- "12:23" 766 531 28 12 bg=#c0c0c0 ink=#606060
+- "About two hours." 686 549 490 22 bg=#c0c0c0 ink=#202020
+thread-working "Coordinator is working, 0 min" 648 592 528 12 bg=#c0c0c0 ink=#404040
 reply "" 650 675 524 51 bg=#c0c0c0 ink=#606060
 send "" 1118 726 44 44 bg=#808080 ink=#c0c0c0 label="Send"
 - "Forward to" 456 183 270 16 bg=#e0e0e0 ink=#202020

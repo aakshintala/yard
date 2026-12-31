@@ -519,6 +519,8 @@ Split once: by step 3 or 4, within the crate, so the later move carries whole fi
 | `ui/recent.rs` | 13 | 2,159 | `recent/reads.rs` (184 to 540), `recent/rows.rs` (542 to 779), `recent/tests.rs` (from 833) | 4 |
 | `ui/mac_box.rs` | 13 | 1,920 | `mac_box/keys.rs` (22 to 180, 366 to 545), `mac_box/tests.rs` (from 626) | 4 |
 
+- **`ui/thread.rs` split (t-3251):** reading, seen markers and picks live in the three modules above; thread state and opening remain in `thread.rs`.
+  The move preserves behaviour, kept drawings, test names and the workspace test count.
 - **`ui.rs` split (t-3250):** device, state, polling, controls and reading live in the five modules above; `start` and the screens list remain in `ui.rs`.
   The move preserves behaviour, kept drawings and the workspace test count, and updates filters for moved tests.
 - **The four not checked before collide little**: 13 to 19 commits each, against 93 for `ui.rs`.

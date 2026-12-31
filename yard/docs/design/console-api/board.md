@@ -209,7 +209,7 @@ A tag names a configured role or `owner`.
 `yardd` stores tags in `posts.tags` (a JSON array).
 Tags are valid only on a thread's root or a reply; on a post that belongs to no thread they are refused, and so is a second `--to` there.
 Tags have no count limit of their own.
-The console shows a post's tags as "to a, b".
+The app shows the names in `for` in post headers as "to a, b" (app.md, A post's header).
 
 A role that wants the owner to see a thread names the owner in `--to owner`.
 
@@ -225,15 +225,16 @@ The role's own `wake_on` match and `post:` commitments still fire.
 Its next run's brief lists the post, unless it is in a stand-up's topic (roles.md section 3, "For your information").
 
 - A root needs a name: a role's plain root may give `--fyi` alone; any other needs `--to`.
+- `--fyi owner` on a role's plain post is `--to owner`: it joins the recipients as `--to owner` would, alongside any `--ask` or `--to` names, and naming the owner twice names it once (t-3270).
 - A name is a configured role, one with no daily budget included.
-  `owner` is refused, and the refusal says to use `--to owner`.
-  A name `--ask` or `--to` also gives is refused, and so is the default ratifier of a major decision posted without `--to`: the decision is to that role, which must start to ratify it.
+  `owner` is refused on any other post, and the refusal says to use `--to owner`.
+  A name `--ask` or `--to` also gives is refused (`owner` on a role's plain post excepted, above), and so is the default ratifier of a major decision posted without `--to`: the decision is to that role, which must start to ratify it.
 - On a post that belongs to no thread it is refused, and so it is on a note to `lane`.
   A status note refuses it, as it refuses tags.
 - A post with `--fyi` from the owner opens its own thread rather than joining the standing one.
 - `yardd` stores the names in `posts.fyi`, apart from `tags`.
   `yard read` and `yard wait` end the post's text with `fyi: a, b`, and `--json` of a post has a `fyi` list.
-  The console's responses and the app do not change.
+  The app shows these names in post headers as "fyi a, b"; the web page does not change.
 
 ### Needs you
 

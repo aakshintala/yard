@@ -1,8 +1,10 @@
 # Design: from one command to a chief who sets up yard
 
 Status: design.
-Built: starting without GitHub (section 8), the public release producer with candidates, numbers, notes and check records, and Linux ARM artifacts (section 1), and, in `yard-setup` (`deploy/setup/yard-setup`), `base` steps 5a to 5f and the spare file of 5g without the chief's parts, plus review trust with its worker and runner (section 4, step 7), `status`, and Claude Code `login` for the lanes and the reviews, as described below.
-The remaining setup design is not built.
+Built: starting without GitHub (section 8), the public release producer with candidates, numbers, notes and check records, Linux ARM artifacts (section 1), and `yard-setup base`, review trust, `status`, and Claude Code login for the lane, review runner and chief.
+Base installs a separate chief account, charter, desk, role and UID-bound token, with a one-way sudoers rule.
+`yard-chief` starts or resumes that session without `yardd` or `yard`; `yard-setup token chief` replaces its token.
+The interview and remaining setup design are not built.
 OPEN marks an undecided point.
 UNVERIFIED marks a claim nobody has checked.
 
@@ -172,11 +174,8 @@ The `yard.toml` it writes:
   Nothing can be reviewed under it: there is no repo and launching is paused.
   The interview asks (section 4, step 3), and the first repo waits for the answer.
 - `[alerts]` with `host`, `github_repo`, `ci_queued`, `activation_failed`, `token_cap`, `quota`, `idle` and `github` set to `chief`.
-  The defaults name roles that a new install does not have.
-  Until the chief's parts are built (t-1786) there is no `chief` to name, and config load takes no role that does not exist.
-  So the file has no `[alerts]`, and `[tickets] unknown_filer`, which must name a role, names a stand-in, `caretaker`, that never activates; alerts that name no role go to it.
-  t-1786 replaces it with `chief`.
-  `base` never overwrites `yard.toml`, so an install made before then keeps the stand-in until its file is edited.
+  `[tickets] unknown_filer` names `chief`.
+  `base` never overwrites `yard.toml`, so an install made before this keeps its stand-in until its file is edited.
 - `[service] worker_listen`, `[hosts.<name>] worker_token` and `[console] listen`, all on loopback.
 
 ### Running it again
@@ -905,9 +904,9 @@ A row is built only when its full behaviour is built.
 | 1 | **Not built in full.** The public release producer, its numbers, notes and check records, and ARM artifacts are built; the installer and updates from releases are not. t-1912: release programs, briefs, units, helper, `install.sh` and sums. t-1913: `yard deploy` and the helper take builds from it when `own_repo` is not set | `deploy/release.sh`, `deploy/release.py`, `deploy/checks_record.py`, `deploy/test_release.py`, `deploy/yard-update.py`, `deploy/install-update-helper.sh`, their tests, `deploy/UPDATE.md`, `src/service/deploy_pick.rs`, `src/service/deploy/`, `src/config/load.rs`, `docs/design/worker.md` | |
 | 2 | **Built.** `yardd` starts with no GitHub App. Below | `src/config.rs`, `src/config/hosts.rs`, `src/config/load.rs`, `src/service/daemon.rs`, `src/cli/doctor.rs`, `src/cli/check_perms.rs`, `deploy/systemd/yardd.service`, `docs/contracts.md` | |
 | 3 | **Not built in full.** Review trust in setup (its ticket 4) is built. One GitHub App in place of two, with cut-down tokens. Designed; its six tickets are in identities.md section 5, "The build" | As listed there: the GitHub adapter, `src/config/hosts.rs`, then `deploy/setup/yard-setup` | 2; 6 for its tickets 5 and 6 |
-| 4 | **Not built in full.** `yard-setup base` and its templates are built, with `status` for steps 1 and 2 and `login` for Claude Code; the public installer is not. Accounts, config, services, tokens, spare file | `deploy/setup/install.sh`+, `deploy/setup/yard-setup`, `deploy/setup/yard.toml`, `deploy/setup/worker.toml`, `deploy/setup/review-worker.toml`, their tests, `deploy/INSTALL.md` | 1, 2. `yard-setup base` does not wait for t-1913's part of row 1; the public script does. For a Mac, t-1804's tickets |
-| 5 | **Not built.** The chief on Claude Code: `yard-chief`, `chief-session`, the sudoers rule, the folder, its starter charter and role table | `deploy/setup/yard-chief`+, `deploy/setup/chief-session`+, `deploy/setup/desk/`+, `deploy/starter/chief.md`+ | 4 |
-| 6 | **Not built.** `yard-setup key`, `config`, `families`, `answer`, `token`, `report`, with the key search as a test | `deploy/setup/yard-setup`, its tests | 4 |
+| 4 | **Not built in full.** `yard-setup base` and its templates are built, with `status` for steps 1 and 2 and Claude Code `login` for the chief, lanes and reviews; the public installer is not. Accounts, config, services, tokens, spare file | `deploy/setup/install.sh`+, `deploy/setup/yard-setup`, `deploy/setup/yard.toml`, `deploy/setup/worker.toml`, `deploy/setup/review-worker.toml`, their tests, `deploy/INSTALL.md` | 1, 2. `yard-setup base` does not wait for t-1913's part of row 1; the public script does. For a Mac, t-1804's tickets |
+| 5 | **Built.** The chief on Claude Code: `yard-chief`, `chief-session`, the sudoers rule, the folder, its starter charter and role table | `deploy/setup/yard-chief`+, `deploy/setup/chief-session`+, `deploy/setup/desk/`+, `deploy/starter/chief.md`+ | 4 |
+| 6 | **Not built in full.** `yard-setup token chief` is built. `key`, `config`, `families`, `answer`, other tokens and `report` remain, with the key search as a test | `deploy/setup/yard-setup`, its tests | 4 |
 | 7 | **Not built.** The interview: its text, the checks behind `status`, resume. Calls the add-a-repo commands | `deploy/setup/interview.md`+, `deploy/setup/yard-setup`, `deploy/starter/chief.md`+ | 5, 6; 3 for one App; rows 11 and 12 of repo-policy.md section 5 for step 8; the t-1727 tickets for a role's own account on Linux |
 | 8 | **Not built.** The unattended run on clean Ubuntu, the three failures included; then on a clean Mac | `deploy/setup/test/`+, `.github/workflows/` for the parts with no model | 7; t-1804's tickets for the Mac |
 | 9 | **Not built.** Codex hosts the chief | `deploy/setup/chief-session`+, `deploy/setup/yard-setup`, section 3 here | 8 |

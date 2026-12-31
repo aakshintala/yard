@@ -82,6 +82,7 @@ pub(crate) fn post(
     nav: Option<&Nav>,
     first: bool,
     extra: Option<El>,
+    recipients: Option<String>,
     said: El,
     k: &Kit,
 ) -> El {
@@ -112,16 +113,59 @@ pub(crate) fn post(
                 .color(k.c.text_base),
         )
         .child(text(hm(p.at)).font(k.ty.small).color(k.c.text_faint))
-        .children(model_name(p, nav, k));
-    // At a large text size the model's name goes to a line of its own.
-    if p.model.is_some() {
-        head = head.flex_wrap();
-    }
+        .children(model_name(p, nav, k))
+        .children(recipients.map(|words| recipient_text(words, k)))
+        .flex_wrap();
     if let Some(extra) = extra {
         head = head.w_full().child(el().grow(1.0)).child(extra);
     }
     let main = col().grow(1.0).min_w(0.0).gap(2.0).child(head);
     out.child(main.child(said))
+}
+
+/// Recipient words shared by thread posts and channel entries.
+pub(crate) fn recipients(
+    for_names: &[String],
+    fyi: &[String],
+    direct: Option<&str>,
+    owner_card: bool,
+) -> Option<String> {
+    if direct.is_some_and(|role| {
+        for_names
+            .iter()
+            .chain(fyi)
+            .all(|n| n == "owner" || n == role)
+    }) {
+        return None;
+    }
+    let label = |name: &str| match name {
+        "owner" => "you".to_owned(),
+        "all" => "everyone".to_owned(),
+        _ => super::display_names::shown(name).unwrap_or_else(|| name.to_owned()),
+    };
+    let names: Vec<_> = for_names
+        .iter()
+        .filter(|n| !(owner_card && *n == "owner"))
+        .map(|n| label(n))
+        .collect();
+    let informed: Vec<_> = fyi.iter().map(|n| label(n)).collect();
+    let mut words = Vec::new();
+    if !names.is_empty() {
+        words.push(format!("to {}", names.join(", ")));
+    }
+    if !informed.is_empty() {
+        words.push(format!("fyi {}", informed.join(", ")));
+    }
+    (!words.is_empty()).then(|| words.join(" · "))
+}
+
+pub(crate) fn recipient_text(words: String, k: &Kit) -> El {
+    text(words)
+        .font(k.ty.small)
+        .color(k.c.text_muted)
+        .wrap_anywhere()
+        .min_w(0.0)
+        .shrink()
 }
 
 /// Words for one active job; pick-ups alone are already shown by the tick.
@@ -174,6 +218,7 @@ pub(crate) fn activity(thread: &crate::client::thread::Thread, now: i64, k: &Kit
     };
     (!working.is_empty() || !machines.is_empty()).then(|| {
         let mut out = col()
+            .key("thread-activity-foot")
             .w_full()
             .pt(12.0)
             .gap(8.0)
@@ -188,12 +233,12 @@ pub(crate) fn activity(thread: &crate::client::thread::Thread, now: i64, k: &Kit
     })
 }
 
-/// A line per session, whose route never changes, then one per machine the thread now selects,
-/// with its roles: a role's next session goes there, whatever its sessions run on.
+/// Exceptional session routes, then saved selections that differ from the role default.
 fn machine_lines(machines: &[InThread]) -> Vec<String> {
     let mut out: Vec<String> = machines
         .iter()
         .flat_map(|m| m.sessions.iter().map(|s| (&m.role, s)))
+        .filter(|(_, s)| s.machines.needs_words())
         .map(|(role, s)| {
             format!(
                 "{} A-{} · {}",
@@ -205,6 +250,9 @@ fn machine_lines(machines: &[InThread]) -> Vec<String> {
         .collect();
     let mut now: Vec<(String, Vec<String>)> = Vec::new();
     for m in machines {
+        if m.saved_override.is_none() || m.saved_override == m.default_host {
+            continue;
+        }
         let (host, name) = (m.selected(), home::name(&m.role));
         match now.iter_mut().find(|(h, _)| *h == host) {
             Some((_, names)) => names.push(name),

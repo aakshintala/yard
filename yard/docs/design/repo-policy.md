@@ -1,7 +1,7 @@
 # Each repo's rules, and the owner's yes to a merge
 
-Status: design, 2026-12-25 (t-1994, D-1994-1).
-The new per-repo policy and approval rules are not built; `check` and `required_checks` already exist.
+Status: partly built, 2026-12-30 (t-3118).
+Added checks and `no_ci` load and are enforced; review and approval changes are not built.
 OPEN marks an undecided point.
 UNVERIFIED marks a claim nobody has checked.
 
@@ -24,6 +24,8 @@ Each can be changed later.
 | Who merges? | `merge_approval` | `"owner"`: yard waits for the owner's yes on each merge. `"none"`: yard merges by itself. Unset: `"none"` |
 
 Any other value fails config load, naming the values allowed.
+Until built, load refuses any `review`, `merge_approval = "owner"`, and `on = false`, naming the repo and key and saying this version of yard cannot carry it out yet.
+`merge_approval = "none"` and `on = true` load.
 
 The unset values are what every repo does today, so yard's own repo stays automatic with no change to its config.
 A new repo never relies on them: the add writes `review` and `merge_approval` out, with a review and the owner's approval on unless the person chose otherwise (repo-add.md section 3).
@@ -77,6 +79,8 @@ A reload by hand that changes a key of section 1 is allowed, since root on the m
 The checks that must pass are `required_checks` and `added_checks` together, everywhere repos.md section 4 says `required_checks`.
 They are two keys so that a role can never take off a name the owner put there, and nobody has to work out later whose a name was.
 An entry of `added_checks` is `{ name = "<check>", decision = "D-<ticket>-<n>" }`.
+The decision is required but is not looked up in the store.
+Load refuses a blank name, a repeated name, a name also in `required_checks`, or a nonempty list with `ci_verdict`; an empty list is allowed.
 
 A role that wants one merge stopped does not change the rules.
 It uses `yard ticket hold <ticket> --merge-only` (move.md).
@@ -300,7 +304,7 @@ A row is built only when its full behaviour is built.
 | # | Ticket | Files | Needs |
 |---|---|---|---|
 | 1 | **Part built:** existing repo keys load from `repos.d`; `review`, `merge_approval`, `added_checks`, and `on` are not built | `src/config/repos_d.rs`, `src/config/repo_policy.rs`+, `src/config/load.rs`, `src/config/repo.rs`, `src/config.rs`, `yard.example.toml`, `docs/contracts.md` | |
-| 2 | **Not built.** `no_ci`: the CI wait, merge and load refusals | `src/conductor/drive/checks.rs`, `src/conductor/drive/wait_ci.rs`, `src/conductor/drive/merging.rs`, `src/config/repo_policy.rs`+, `tests/end_to_end/` | 1 |
+| 2 | Built (t-3118). `no_ci`: the CI wait, merge and load refusals | `src/conductor/drive/merging.rs`, `src/conductor/drive/close.rs`, `src/config/repo.rs`, `src/config/load.rs`, `tests/end_to_end/` | 1 |
 | 3 | **Not built.** A bug's proof with `no_ci`: refuse `ci_job`, and run the reproduction once where there is no check | `src/cli/job_end.rs`, `src/cli/park.rs`, `src/conductor/drive/proof.rs`+, `src/ticket_state/event.rs`, `src/conductor/drive/steps.rs`, `briefs/diagnose.md` | 1, 2 |
 | 4 | **Not built.** `review` per repo: which models a review may take, and `off` | `src/conductor/review_gate.rs`, `src/ticket_state/pipeline.rs`, `src/ticket_state/position.rs`, `src/conductor/drive/pick.rs`, `src/config/repo_policy.rs`+; the call that posts `yard/review` | 1 |
 | 5 | **Not built.** The yes as data: table, card, press, close, dismiss, refusals, `yard ticket ask-merge` | `src/store/merge_approval.rs`+, `src/store/merge_card.rs`+, a migration, `src/store/close_note.rs`, `src/store/typed_answer.rs`, `src/store/owner_said.rs`, `src/store/question_card.rs`, `src/service/console/writes.rs`, `src/service/authz.rs`, `src/cli/merge_approval.rs`+, `src/cli.rs`, `src/service/server/commands.rs` | 1 |

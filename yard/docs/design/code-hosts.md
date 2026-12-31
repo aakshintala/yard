@@ -4,7 +4,7 @@ Status: design.
 Section 1's "An answer that never comes" is built on today's `GitHub` trait (t-1847), as is the shared-field and fake rename in section 7 step 1 (t-1834).
 Written against `cae4c95de964`; every count below was taken there.
 
-A repo with no CI (section 4) is planned again since 2026-12-30, for anyone to use on Ubuntu first.
+A repo with no CI (section 4) can merge on yard's own check and reviews.
 The code host rename beyond what is built comes later and is not being built yet; what is built stays true.
 Section 1's “An answer that never comes” (t-1847) is built.
 
@@ -411,7 +411,7 @@ The merge block above stops another account from merging at all, and lacking one
 ### A repo with no CI
 
 A repo says it has no CI with one key (D-1778-1).
-**Not built**: the tickets for the per-repo test policy build it.
+The CI wait, merge and config refusals are built; bug proof is separate and not built.
 
 | Key, under `[repos."<owner>/<name>"]` | Default | Meaning |
 |---|---|---|
@@ -438,7 +438,7 @@ The host's part is only to report the checks it sees.
 "None" is an ordinary answer and not an error, and no adapter decides whether none is enough.
 
 `no_ci` is not the park reason `no_ci_job`, which is about a bug no CI job would catch.
-In a repo with `no_ci` no bug can be proved by a CI job, so its proof is a run by yard itself (review-rounds.md section 2c, "In a repo with `no_ci`").
+The planned proof for a bug in a repo with `no_ci` is a run by yard itself; that proof is not built (review-rounds.md section 2c, "In a repo with `no_ci`").
 
 Turning it on or off needs the owner's yes, in either direction (repo-policy.md section 3).
 
@@ -791,7 +791,7 @@ The decided `no_ci` rules are in [section 4](#a-repo-with-no-ci) and [review-rou
 
 | Where | Change |
 |---|---|
-| repos.md sections 2 and 4 | `no_ci`, marked not built |
+| repos.md sections 2 and 4 | `no_ci` |
 | contracts.md, the GitHub port | Becomes the code host port at step 5 |
 | console-api.md, `/api/nav` | Each repo's link shapes, in the `console` batch |
 | identities.md section 5 | `yard host-token` beside `yard gh-token`, in the `cli` batch |

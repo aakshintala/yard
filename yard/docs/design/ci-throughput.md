@@ -374,6 +374,21 @@ As scripts they run in seconds without a build, before the build starts, locally
 
 The check's receipt is keyed by the head and the base it was diffed against, since the tests chosen depend on both.
 
+### Prepared replacement: tracked lane check (t-3284)
+
+`yard/scripts/lane-check.sh` is a tested replacement, not yet the live check.
+It is run from the repo root and can be loaded from main with `check = 's="$(git show origin/main:yard/scripts/lane-check.sh)" && bash -c "$s" lane-check'`.
+The chief changes the live configuration after the replacement lands; a failed `git show` must not pass as an empty check.
+
+The replacement runs repo checks (leak scan, deploy, briefs, fixtures and hermetic), the quarantine bring-back check, app fmt, app clippy for app or console fixture changes, and on a Mac the iOS check and unquarantined app tests for app changes.
+It then runs yard fmt, console checks for console or app/console API documentation changes, eval tests for eval changes, and deploy and setup tests independently for their respective paths.
+Yard clippy runs for Rust, Cargo or migration changes and any deletion or rename; otherwise it reports a skip.
+On Linux, macOS clippy follows the historical script's `target_os` and `CHECK_SCOPE=all` conditions.
+No server tests run.
+Every part continues after a failure, reports its duration in the `local-check:` format and any failure fails the check.
+`--dry-run` accepts paths and prints selected parts.
+There is no file-size part: pipeline.md section 5 removed that gate (D-3284-1).
+
 ### As built: live configuration (checked for t-2632)
 
 The live `yard.toml` check runs source scans, fmt and clippy, and the app's tests for app changes.
