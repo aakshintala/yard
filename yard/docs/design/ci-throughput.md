@@ -291,9 +291,11 @@ The fix-CI brief differs from the review-findings fix brief in what it is given 
 
 - Given: the failed jobs, each failing test by full identity, an excerpt of each selected job's log, the file of whole logs, and the verdict's list of new failures.
   The brief carries the excerpts and the file carries every selected job's whole log, under a line naming the job (t-3306).
-  A log that fits its share stays whole; the excerpts share 50,000 bytes, at least 2,000 a job.
-  A longer log keeps every surviving mutant, then while they fit its panics and assertions with the lines after them, its failed tests, its last lines and its errors.
-  A line over 2,000 bytes is cut at its end.
+  Logs that fit 50,000 bytes together stay whole; otherwise the excerpts, their headings and left-out markers included, share that limit over all jobs.
+  Lines are taken a kind at a time over all the logs: surviving mutants, panic and assertion lines with their compared values, the rest of their messages, failed tests, last lines, errors.
+  So a job's context never displaces another's assertion.
+  Mutant lines past the limit are counted as only in the file, as is a job no line of which fits.
+  An assertion or message line is kept whole up to 8,000 bytes, less when there are many (at least 300), and a cut line keeps both ends; any other line, 2,000.
   The runner writes the file in the job's directory on the job's host and names it in the brief.
   A host that can't be sent it says the log is not available, and the job still runs; a log past the 16 MiB a host is sent is named as missing.
   main's failures are not its business: the verdict already left them out.

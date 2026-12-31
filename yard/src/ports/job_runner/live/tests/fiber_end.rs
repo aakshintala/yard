@@ -196,8 +196,6 @@ fn serve(conn: UnixStream, home: &Path, turn: u32, env: &std::sync::Mutex<Vec<(S
                         send(json!({"kind": "compaction_completed", "turn_id": "t_1",
                             "payload": {"outcome": "completed", "tokens_before": 9}}));
                     }
-                    // Time for anything sent back to reach the hub.
-                    thread::sleep(Duration::from_millis(500));
                 }
                 send(
                     json!({"kind": "text_completed", "turn_id": "t_1", "action_id": "a_1",
@@ -262,7 +260,10 @@ fn a_fiber_session_compacted_three_times_holds_the_ticket_once() {
     spec.brief = "TICKET-TEXT-7c1".to_string();
     spec.lane.restore = Some(spec.brief.clone());
     let job = runner.start(&key(9), &spec).unwrap();
+    // A message posted back at a compaction is owed to the session: the run
+    // does not end before the hub has it, as a steer or a further turn.
     assert_eq!(runner.wait(&job).unwrap(), JobState::Succeeded);
+    assert_eq!(runner.compactions_confirmed(&job, true).unwrap(), Some(3));
     let said = fs::read_to_string(home.join("said")).unwrap();
     assert_eq!(said.matches("TICKET-TEXT-7c1").count(), 1, "{said}");
 }
