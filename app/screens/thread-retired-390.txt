@@ -28,7 +28,7 @@ mark-scribe "" 16 617 28 28 bg=#e0e0e0 ink=#808080
 - "Scribe" 54 617 40 20 bg=#e0e0e0 ink=#202020
 - "11:58" 100 621 25 12 bg=#e0e0e0 ink=#808080
 - "Fine by me." 54 639 320 22 bg=#e0e0e0 ink=#202020
-- "Selected machine for Surveyor, Scribe, Mason: lane-host" 16 682 358 12 bg=#e0e0e0 ink=#202020
+- "Selected machine for Surveyor, Scribe, Mason: lane-host" 16 682 358 12 bg=#e0e0e0 ink=#606060
 phone-shell "" 16 719 358 51 bg=#e0e0e0 ink=#202020
 attach-plus "" 20 723 44 44 bg=#e0e0e0 ink=#202020 label="Attach"
 reply "" 68 728 302 34 bg=#e0e0e0 ink=#808080

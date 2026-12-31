@@ -66,12 +66,7 @@ pub(in crate::ui) fn view(t: &Thread, k: &Kit, device: &Device) -> El {
                     k,
                     device.phone,
                 ))
-                .children(conversation::activity(
-                    r,
-                    (device.now)(),
-                    &Default::default(),
-                    k,
-                ));
+                .children(conversation::activity(r, (device.now)(), k));
         }
         Read::Loading => {
             list = list.child(

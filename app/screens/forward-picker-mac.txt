@@ -88,7 +88,7 @@ tick-90 "" 686 449 8 8 bg=#e0e0e0 ink=#e0e0e0 label="Picked up by Coordinator, 1
 - "12:23" 766 511 28 12 bg=#c0c0c0 ink=#606060
 - "About two hours." 686 529 490 22 under the picker ink=#1a1c1fff
 thread-working "Coordinator is working, 0 min" 648 572 528 12 under the picker ink=#606369ff
-- "Selected machine for Surveyor, Switchyard, Flywheel: lane-host" 648 592 528 12 bg=#c0c0c0 ink=#202020
+- "Selected machine for Surveyor, Switchyard, Flywheel: lane-host" 648 592 528 12 bg=#c0c0c0 ink=#404040
 reply "" 650 675 524 51 bg=#c0c0c0 ink=#606060
 send "" 1118 726 44 44 bg=#808080 ink=#c0c0c0 label="Send"
 - "Forward to" 456 183 270 16 bg=#e0e0e0 ink=#202020

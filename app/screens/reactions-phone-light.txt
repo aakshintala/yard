@@ -21,7 +21,7 @@ tick-90 "" 54 507 8 8 bg=#e0e0e0 ink=#2080e0 label="Picked up by Coordinator, 12
 - "About two hours." 54 587 320 22 bg=#e0e0e0 ink=#202020
 - "🎉 1" 66 619 17 20 bg=#e0e0e0 ink=#202020
 thread-working "Coordinator is working, 0 min" 16 662 358 12 bg=#e0e0e0 ink=#606060
-- "Selected machine for Surveyor, Switchyard, Flywheel: lane-host" 16 682 358 12 bg=#e0e0e0 ink=#202020
+- "Selected machine for Surveyor, Switchyard, Flywheel: lane-host" 16 682 358 12 bg=#e0e0e0 ink=#606060
 phone-shell "" 16 719 358 51 bg=#e0e0e0 ink=#202020
 attach-plus "" 20 723 44 44 bg=#e0e0e0 ink=#202020 label="Attach"
 reply "" 68 728 302 34 bg=#e0e0e0 ink=#808080

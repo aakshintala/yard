@@ -1,4 +1,4 @@
-//! The machine controls on the role's sheet and the thread's foot, at both sizes, from the
+//! The machine controls on the role's sheet and in the thread's menu, at both sizes, from the
 //! console's fixtures.
 
 use std::sync::Arc;
@@ -15,11 +15,20 @@ use crate::ui_tests::{
 
 const THREAD: &str = "/api/topics/10";
 
+/// The fixtures' thread 10 with no subscribers, whose lines would push the iPhone sheet's
+/// Machine row below the half it opens at.
+fn subscriberless() -> Value {
+    let mut thread: Value =
+        serde_json::from_str(crate::fixtures::thread::serve(THREAD).unwrap()).unwrap();
+    thread["subscribers"] = json!([]);
+    thread.as_object_mut().unwrap().remove("members");
+    thread
+}
+
 /// The fixtures' thread 10 with flywheel's machine fields: `own` saved for the thread and
 /// `sessions` running for it.
 fn thread_on(own: Option<&str>, sessions: Value) -> String {
-    let mut thread: Value =
-        serde_json::from_str(crate::fixtures::thread::serve(THREAD).unwrap()).unwrap();
+    let mut thread = subscriberless();
     thread["role_machines"] = json!([{"role": "flywheel", "default_host": "box",
         "saved_override": own, "selected_host": own.unwrap_or("box"), "generation": 1,
         "sessions": sessions}]);
@@ -51,6 +60,25 @@ fn on_thread(fake: &Arc<Fake>, size: (f32, f32)) -> Runtime<State> {
     rt.frame(1.0 / 60.0);
     rt.frame(1.0 / 60.0);
     rt
+}
+
+/// Opens the thread's ⋯.
+fn menu(rt: &mut Runtime<State>) {
+    tap(rt, "thread-more");
+    rt.frame(1.0 / 60.0);
+    rt.frame(1.0 / 60.0);
+}
+
+/// Opens flywheel's choice of machine from the thread's ⋯, Machine.
+fn choose(rt: &mut Runtime<State>) {
+    menu(rt);
+    tap(rt, "thread-machine");
+    // The iPhone's sheet leaves before the dialog takes a press.
+    for _ in 0..60 {
+        rt.frame(1.0 / 60.0);
+    }
+    says(rt, "Flywheel: ");
+    press(rt, "placement-role-flywheel");
 }
 
 /// Presses `key` and waits for what it sends or reads to land.
@@ -116,7 +144,7 @@ fn a_thread_with_no_placement_is_given_a_machine() {
         let fake = Arc::new(Fake::console());
         fake.serve(THREAD, thread_on(None, json!([])));
         let mut rt = on_thread(&fake, size);
-        press(&mut rt, "thread-machine-flywheel");
+        choose(&mut rt);
         fake.answer_writes(
             200,
             r#"{"ok":true,"text":"flywheel on topic:10 starts on mac"}"#,
@@ -139,7 +167,7 @@ fn a_move_is_sent_again_only_once_its_confirmation_is_confirmed_and_shows_stop_p
         let fake = Arc::new(Fake::console());
         fake.serve(THREAD, thread_on(Some("box"), json!([])));
         let mut rt = on_thread(&fake, size);
-        press(&mut rt, "thread-machine-flywheel");
+        choose(&mut rt);
         fake.answer_writes(
             409,
             r#"{"error":"confirm","detail":["Logs already uploaded stay readable."]}"#,
@@ -185,7 +213,7 @@ fn a_refusal_shows_the_servers_reason() {
         let fake = Arc::new(Fake::console());
         fake.serve(THREAD, thread_on(None, json!([])));
         let mut rt = on_thread(&fake, size);
-        press(&mut rt, "thread-machine-flywheel");
+        choose(&mut rt);
         fake.answer_writes(
             409,
             r#"{"error":"placement","detail":"remote role placement is off"}"#,
@@ -204,14 +232,14 @@ fn a_lost_machine_is_abandoned_with_its_own_warning_and_only_then() {
             thread_on(Some("mac"), session("running", Value::Null)),
         );
         let mut rt = on_thread(&fake, size);
-        press(&mut rt, "thread-machine-flywheel");
+        choose(&mut rt);
         assert!(!has(&rt, "placement-abandon-box"));
         press(&mut rt, "placement-cancel");
 
         let reason = json!("machine unreachable; session state unknown");
         fake.serve(THREAD, thread_on(Some("mac"), session("unknown", reason)));
         let mut rt = on_thread(&fake, size);
-        press(&mut rt, "thread-machine-flywheel");
+        choose(&mut rt);
         says(&rt, "its code may still run there");
         fake.answer_writes(
             409,
@@ -237,7 +265,7 @@ fn an_unanswered_send_reads_the_state_back_before_it_can_be_sent_again() {
         let fake = Arc::new(Fake::console());
         fake.serve(THREAD, thread_on(None, json!([])));
         let mut rt = on_thread(&fake, size);
-        press(&mut rt, "thread-machine-flywheel");
+        choose(&mut rt);
         fake.lose_writes(true);
         fake.fail_reads(THREAD, Some(500));
         press(&mut rt, "placement-to-mac");
@@ -255,12 +283,39 @@ fn an_unanswered_send_reads_the_state_back_before_it_can_be_sent_again() {
 }
 
 #[test]
+fn an_unanswered_send_is_still_held_back_after_the_dialog_is_closed_and_reopened() {
+    for size in [PHONE, MAC] {
+        let fake = Arc::new(Fake::console());
+        fake.serve(THREAD, thread_on(None, json!([])));
+        let mut rt = on_thread(&fake, size);
+        choose(&mut rt);
+        fake.lose_writes(true);
+        fake.fail_reads(THREAD, Some(500));
+        press(&mut rt, "placement-to-mac");
+        press(&mut rt, "placement-cancel");
+
+        choose(&mut rt);
+        says(&rt, "what it holds could not be read");
+        tap(&mut rt, "placement-to-mac");
+        assert_eq!(sent(&fake).len(), 1);
+        press(&mut rt, "placement-cancel");
+
+        fake.fail_reads(THREAD, None);
+        choose(&mut rt);
+        says(&rt, "Yard did not answer. It now says: Thread 10 is on box");
+        fake.answer_writes(200, r#"{"ok":true,"text":"placed"}"#);
+        press(&mut rt, "placement-to-mac");
+        assert_eq!(sent(&fake).len(), 2);
+    }
+}
+
+#[test]
 fn nothing_offers_a_choice_without_machine_fields_or_with_one_machine() {
     let mut system: Value =
         serde_json::from_str(crate::fixtures::system::serve("/api/system").unwrap()).unwrap();
     system["hosts"].as_array_mut().unwrap().truncate(1);
     for size in [PHONE, MAC] {
-        // An older server: neither read has machine fields.
+        // An older server: no read has machine fields.
         let fake = Arc::new(Fake::console());
         let source = crate::fixtures::roles::ROLES
             .iter()
@@ -270,8 +325,30 @@ fn nothing_offers_a_choice_without_machine_fields_or_with_one_machine() {
         let mut role: Value = serde_json::from_str(source).unwrap();
         role.as_object_mut().unwrap().remove("machines");
         fake.serve("/api/roles/flywheel", role.to_string());
+        let mut thread = subscriberless();
+        thread.as_object_mut().unwrap().remove("role_machines");
+        fake.serve(THREAD, thread.to_string());
+        let mut old = system.clone();
+        old["hosts"] =
+            serde_json::from_str::<Value>(crate::fixtures::system::serve("/api/system").unwrap())
+                .unwrap()["hosts"]
+                .clone();
+        for host in old["hosts"].as_array_mut().unwrap() {
+            host.as_object_mut().unwrap().remove("role_readiness");
+        }
+        fake.serve("/api/system", old.to_string());
         let mut rt = started(&fake, size);
         rt.update(|st, _| thread::open(st, KEPT.into(), 10, "Opened".into()));
+        until(&mut rt, |st| {
+            matches!(st.top(), Screen::Thread(t)
+                if t.idle() && matches!(t.read, thread::Read::Ready(_)))
+        });
+        rt.frame(1.0 / 60.0);
+        menu(&mut rt);
+        assert!(has(&rt, "thread-rename"), "the menu is open");
+        assert!(!has(&rt, "thread-machine"));
+
+        let mut rt = started(&fake, size);
         rt.update(|st, _| sheet::open(st, "flywheel"));
         until(
             &mut rt,
@@ -279,36 +356,41 @@ fn nothing_offers_a_choice_without_machine_fields_or_with_one_machine() {
         );
         rt.frame(1.0 / 60.0);
         assert!(!has(&rt, "machines-default"));
-        assert!(!has(&rt, "thread-machine-flywheel"));
         assert!(read(&mut rt, |st| st.placement.hosts.is_none()));
 
         // One machine.
         let fake = Arc::new(Fake::console());
         fake.serve("/api/system", system.to_string());
         fake.serve(THREAD, thread_on(None, json!([])));
-        let rt = on_thread(&fake, size);
-        assert!(!has(&rt, "thread-machine-flywheel"));
+        let mut rt = on_thread(&fake, size);
+        menu(&mut rt);
+        assert!(has(&rt, "thread-rename"), "the menu is open");
+        assert!(!has(&rt, "thread-machine"));
     }
 }
 
 #[test]
-fn a_line_that_names_two_roles_asks_which_one() {
+fn the_menu_lists_each_roles_machine() {
     for size in [PHONE, MAC] {
         let fake = Arc::new(Fake::console());
-        let mut thread: Value =
-            serde_json::from_str(crate::fixtures::thread::serve(THREAD).unwrap()).unwrap();
-        let role = |role| {
-            json!({"role": role, "default_host": "box", "saved_override": null,
-                "selected_host": "box", "generation": null, "sessions": []})
+        let mut thread = subscriberless();
+        let role = |role, own: Option<&str>| {
+            json!({"role": role, "default_host": "box", "saved_override": own,
+                "selected_host": own.unwrap_or("box"), "generation": null, "sessions": []})
         };
-        thread["role_machines"] = json!([role("flywheel"), role("surveyor")]);
+        thread["role_machines"] = json!([role("flywheel", None), role("surveyor", Some("mac"))]);
         fake.serve(THREAD, thread.to_string());
         let mut rt = on_thread(&fake, size);
-        press(&mut rt, "thread-machine-line-0");
-        says(&rt, "Whose machine");
+        menu(&mut rt);
+        tap(&mut rt, "thread-machine");
+        for _ in 0..60 {
+            rt.frame(1.0 / 60.0);
+        }
+        says(&rt, "Flywheel: box");
+        says(&rt, "Surveyor: mac");
         press(&mut rt, "placement-role-surveyor");
-        fake.answer_writes(200, r#"{"ok":true,"text":"placed"}"#);
-        press(&mut rt, "placement-to-mac");
-        assert_eq!(sent(&fake)[0].0, "/api/roles/surveyor/host");
+        fake.answer_writes(409, r#"{"error":"confirm","detail":["why"]}"#);
+        press(&mut rt, "placement-to-box");
+        assert_eq!(sent(&fake)[0].0, "/api/roles/surveyor/move");
     }
 }

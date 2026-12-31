@@ -105,7 +105,7 @@ thread-top "" 644 203 432 16 bg=#e0e0e0 ink=#e0e0e0
 - "Coordinator" 682 447 74 20 bg=#e0e0e0 ink=#202020
 - "11:10" 762 451 24 12 bg=#e0e0e0 ink=#808080
 - "Reply 4" 682 469 394 22 under the menu ink=#1a1c1fff
-- "Selected machine for Surveyor, Switchyard, Flywheel: lane-host" 644 512 432 12 under the menu ink=#1a1c1fff
+- "Selected machine for Surveyor, Switchyard, Flywheel: lane-host" 644 512 432 12 under the menu ink=#606369ff
 reply "" 646 595 428 51 bg=#e0e0e0 ink=#202020
 reply-model "" 909 656 109 24 under the menu ink=none label="Model: Opus, effort: High"
 - "Opus, High" 921 658 69 20 under the menu ink=#1a1c1fff

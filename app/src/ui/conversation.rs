@@ -11,7 +11,7 @@ use super::model_pick;
 use rune::{Align, El, TextEdit, col, el, row, text};
 use rune_kit::{Kit, TextArea};
 
-use super::{Device, State, home, image, mac_box, mark, phone_box, placement};
+use super::{Device, home, image, mac_box, mark, phone_box};
 use crate::client::machines::InThread;
 use crate::client::nav::Nav;
 use crate::client::thread::Post;
@@ -150,12 +150,7 @@ pub(crate) fn row_activity(
 
 /// Quiet live work at the foot of either view of a thread, then each session's machines and the
 /// machine now selected for each role.
-pub(super) fn activity(
-    thread: &crate::client::thread::Thread,
-    now: i64,
-    choices: &placement::Choices,
-    k: &Kit,
-) -> Option<El> {
+pub(crate) fn activity(thread: &crate::client::thread::Thread, now: i64, k: &Kit) -> Option<El> {
     // A session held up on its machine is not "working": its own line below says what it is.
     let held = |role: &str| {
         thread
@@ -186,25 +181,8 @@ pub(super) fn activity(
         if !working.is_empty() {
             out = out.child(line(working.join("\n"), "thread-working"));
         }
-        if !placement::offers(choices) {
-            if !machines.is_empty() {
-                let words: Vec<_> = machines.into_iter().map(|(_, words, _)| words).collect();
-                out = out.child(line(words.join("\n"), "thread-machines"));
-            }
-        } else if !machines.is_empty() {
-            // Each line is the control for the roles it names (`placement.rs`).
-            let id = thread.id;
-            let lines = machines.into_iter().map(|(key, words, roles)| {
-                text(words)
-                    .font(k.ty.small)
-                    .color(k.c.text_base)
-                    .wrap()
-                    .role("button")
-                    .focusable(true)
-                    .on_press(move |st: &mut State| placement::open_thread(st, id, &roles))
-                    .key(key)
-            });
-            out = out.child(col().w_full().key("thread-machines").children(lines));
+        if !machines.is_empty() {
+            out = out.child(line(machines.join("\n"), "thread-machines"));
         }
         out
     })
@@ -212,42 +190,31 @@ pub(super) fn activity(
 
 /// A line per session, whose route never changes, then one per machine the thread now selects,
 /// with its roles: a role's next session goes there, whatever its sessions run on.
-/// Each line comes with its key, its words and its roles.
-fn machine_lines(machines: &[InThread]) -> Vec<(String, String, Vec<String>)> {
-    let mut out: Vec<(String, String, Vec<String>)> = machines
+fn machine_lines(machines: &[InThread]) -> Vec<String> {
+    let mut out: Vec<String> = machines
         .iter()
         .flat_map(|m| m.sessions.iter().map(|s| (&m.role, s)))
         .map(|(role, s)| {
-            let words = format!(
+            format!(
                 "{} A-{} · {}",
                 home::name(role),
                 s.activation,
                 s.machines.status()
-            );
-            let key = format!("thread-machine-a{}", s.activation);
-            (key, words, vec![role.clone()])
+            )
         })
         .collect();
     let mut now: Vec<(String, Vec<String>)> = Vec::new();
     for m in machines {
-        let (host, name) = (m.selected(), m.role.clone());
+        let (host, name) = (m.selected(), home::name(&m.role));
         match now.iter_mut().find(|(h, _)| *h == host) {
             Some((_, names)) => names.push(name),
             None => now.push((host, vec![name])),
         }
     }
-    out.extend(now.into_iter().enumerate().map(|(n, (host, roles))| {
-        let names: Vec<_> = roles.iter().map(|r| home::name(r)).collect();
-        let key = match roles.as_slice() {
-            [role] => format!("thread-machine-{role}"),
-            _ => format!("thread-machine-line-{n}"),
-        };
-        (
-            key,
-            format!("Selected machine for {}: {host}", names.join(", ")),
-            roles,
-        )
-    }));
+    out.extend(
+        now.into_iter()
+            .map(|(host, names)| format!("Selected machine for {}: {host}", names.join(", "))),
+    );
     out
 }
 

@@ -38,9 +38,21 @@ pub(super) struct Placement {
     /// The last read of them failed: asked again on the next tick.
     failed: bool,
     ask: Option<Ask>,
-    /// Tells one dialog from the next: an answer to a closed one changes nothing.
+    /// Tells one dialog from the next: an answer to a closed one changes nothing in it.
     seq: u64,
+    /// The writes whose outcome is not known, kept when the dialog closes: nothing more is sent
+    /// for one until it is answered or what it was to change is read back.
+    unanswered: Vec<Unanswered>,
 }
+
+struct Unanswered {
+    key: Key,
+    /// Its answer is still awaited.
+    flying: bool,
+}
+
+/// The console, role and target a write is for.
+type Key = (String, String, Target);
 
 /// What the dialog changes.
 #[derive(Clone, PartialEq)]
@@ -54,8 +66,8 @@ struct Ask {
     seq: u64,
     origin: String,
     role: String,
-    /// The roles to ask which of, while `role` is not chosen.
-    roles: Vec<String>,
+    /// Each role and its machine, to choose from while `role` is not chosen.
+    roles: Vec<(String, String)>,
     target: Target,
     /// The machine shown as current.
     current: String,
@@ -71,6 +83,12 @@ struct Ask {
     acting: bool,
     /// A write got no answer and the state is not read back yet: nothing may be sent.
     unread: bool,
+}
+
+impl Ask {
+    fn key(&self) -> Key {
+        (self.origin.clone(), self.role.clone(), self.target.clone())
+    }
 }
 
 #[derive(Clone)]
@@ -110,27 +128,43 @@ pub(super) fn open_default(st: &mut State, role: &str, current: &str) {
     );
 }
 
-/// Opens the choice of the machine one of `roles` is on for the thread of root post `id`: the
-/// dialog asks which role first when there are several.
-pub(super) fn open_thread(st: &mut State, id: u64, roles: &[String]) {
+/// Opens the list of the roles of the thread of root post `id` and their machines.
+pub(super) fn open_thread(st: &mut State, id: u64) {
     let Some(t) = thread::find(st, id) else {
         return;
     };
     let thread::Read::Ready(read) = &t.read else {
         return;
     };
-    if let [role] = roles {
-        let Some(m) = read.role_machines.iter().find(|m| m.role == *role) else {
-            return;
-        };
-        let standing = standing(m, &t.choices);
-        open(st, role, Target::Thread(id), standing);
-    } else {
-        open(st, "", Target::Thread(id), Default::default());
-        if let Some(a) = &mut st.placement.ask {
-            a.roles = roles.to_vec();
-        }
+    let roles = read
+        .role_machines
+        .iter()
+        .map(|m| (m.role.clone(), standing(m, &t.choices).0))
+        .collect();
+    open(st, "", Target::Thread(id), Default::default());
+    if let Some(a) = &mut st.placement.ask {
+        a.roles = roles;
     }
+}
+
+/// Opens the choice of `role`'s machine for that thread.
+fn open_role(st: &mut State, id: u64, role: &str) {
+    let Some(t) = thread::find(st, id) else {
+        return;
+    };
+    let thread::Read::Ready(read) = &t.read else {
+        return;
+    };
+    let Some(m) = read.role_machines.iter().find(|m| m.role == role) else {
+        return;
+    };
+    let standing = standing(m, &t.choices);
+    open(st, role, Target::Thread(id), standing);
+}
+
+/// Whether a thread's menu offers its roles' machines.
+pub(super) fn offered(read: &crate::client::thread::Thread, choices: &Choices) -> bool {
+    offers(choices) && !read.role_machines.is_empty()
 }
 
 fn open(st: &mut State, role: &str, target: Target, (current, placed, lost): (String, bool, bool)) {
@@ -151,6 +185,26 @@ fn open(st: &mut State, role: &str, target: Target, (current, placed, lost): (St
         acting: false,
         unread: false,
     });
+    held_back(st);
+}
+
+/// Holds the dialog back when the last write for its role and target has no outcome yet: waits
+/// for one still awaited, else reads the state back.
+fn held_back(st: &mut State) {
+    let Some(a) = &mut st.placement.ask else {
+        return;
+    };
+    let key = a.key();
+    let Some(u) = st.placement.unanswered.iter().find(|u| u.key == key) else {
+        return;
+    };
+    a.unread = true;
+    if u.flying {
+        a.acting = true;
+        a.note = Some("Waiting for Yard to answer the last send".into());
+    } else {
+        read_back(st);
+    }
 }
 
 fn cancel(st: &mut State) {
@@ -264,6 +318,11 @@ fn send(st: &mut State, request: Request, confirm: bool, again: bool) {
         Target::Default => (None, false),
         Target::Thread(id) => (Some(format!("topic:{id}")), a.placed),
     };
+    let key = a.key();
+    st.placement.unanswered.push(Unanswered {
+        key: key.clone(),
+        flying: true,
+    });
     let passkey = Arc::clone(&st.passkey);
     let sent = request.clone();
     let work = move |fetch: &dyn Fetch| {
@@ -281,11 +340,40 @@ fn send(st: &mut State, request: Request, confirm: bool, again: bool) {
         )
     };
     let then = request.clone();
+    let of = key.clone();
     let started = super::run(st, work, move |st, answer, _: &mut Tx| {
+        answered(st, &of, &answer);
         done(st, seq, then, confirm, answer, again)
     });
     if !started {
-        done(st, seq, request, confirm, Err(WriteError::NoAnswer), again);
+        let answer = Err(WriteError::NoAnswer);
+        answered(st, &key, &answer);
+        done(st, seq, request, confirm, answer, again);
+    }
+}
+
+/// Keeps `key`'s write as unanswered when no answer came, and drops it otherwise. A dialog opened
+/// for it since it was sent stops waiting.
+fn answered(st: &mut State, key: &Key, answer: &Result<Outcome, WriteError>) {
+    let lost = matches!(answer, Err(WriteError::NoAnswer));
+    let held = &mut st.placement.unanswered;
+    if lost {
+        for u in held.iter_mut().filter(|u| u.key == *key) {
+            u.flying = false;
+        }
+    } else {
+        held.retain(|u| u.key != *key);
+    }
+    let Some(a) = &mut st.placement.ask else {
+        return;
+    };
+    // The dialog that sent it is the one not held back: `done` answers that.
+    if a.key() != *key || !a.unread {
+        return;
+    }
+    (a.acting, a.unread, a.note) = (false, false, None);
+    if lost {
+        read_back(st);
     }
 }
 
@@ -401,6 +489,8 @@ fn landed(st: &mut State, seq: u64, held: Option<Held>) {
     };
     (a.current, a.placed, a.lost, a.unread) = (current, placed, lost, false);
     a.note = Some(format!("Yard did not answer. It now says: {words}"));
+    let key = a.key();
+    st.placement.unanswered.retain(|u| u.key != key);
     refresh(st);
 }
 
@@ -416,7 +506,7 @@ pub(super) fn layer(st: &State, k: &Kit, width: f32, layer: &mut Vec<El>) {
         .unwrap_or_default();
     let role = super::home::name(&a.role);
     let title = match (&a.target, a.placed) {
-        _ if !a.roles.is_empty() => "Whose machine".into(),
+        _ if !a.roles.is_empty() => "Machine".into(),
         (Target::Default, _) => format!("Default machine for {role}"),
         (Target::Thread(_), false) => format!("Machine for {role}"),
         (Target::Thread(_), true) => format!("Move {role}"),
@@ -432,13 +522,11 @@ pub(super) fn layer(st: &State, k: &Kit, width: f32, layer: &mut Vec<El>) {
     let mut body = col().w_full().gap(8.0).px(16.0).pb(16.0);
     let busy = a.acting || a.unread;
     if let (Target::Thread(id), false) = (&a.target, a.roles.is_empty()) {
-        for r in &a.roles {
+        for (r, current) in &a.roles {
             let (id, role) = (*id, r.clone());
             body = body.child(
-                Button::new(super::home::name(r))
-                    .on_press(move |st: &mut State| {
-                        open_thread(st, id, std::slice::from_ref(&role))
-                    })
+                Button::new(format!("{}: {current}", super::home::name(r)))
+                    .on_press(move |st: &mut State| open_role(st, id, &role))
                     .build(k)
                     .key(format!("placement-role-{r}")),
             );

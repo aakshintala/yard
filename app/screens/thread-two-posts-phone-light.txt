@@ -16,7 +16,7 @@ thread-top "" 16 429 358 16 bg=#e0e0e0 ink=#e0e0e0
 - "11:11" 116 586 21 12 bg=#e0e0e0 ink=#808080
 - "Post 2, the first paragraph." 54 604 320 22 bg=#e0e0e0 ink=#202020
 - "A second paragraph." 54 639 320 22 bg=#e0e0e0 ink=#202020
-- "Selected machine for Surveyor, Switchyard, Flywheel: lane-host" 16 682 358 12 bg=#e0e0e0 ink=#202020
+- "Selected machine for Surveyor, Switchyard, Flywheel: lane-host" 16 682 358 12 bg=#e0e0e0 ink=#606060
 phone-shell "" 16 719 358 51 bg=#e0e0e0 ink=#202020
 attach-plus "" 20 723 44 44 bg=#e0e0e0 ink=#202020 label="Attach"
 reply "" 68 728 302 34 bg=#e0e0e0 ink=#808080

@@ -23,7 +23,7 @@ mark-owner "" 16 469 28 28 bg=#e0e0e0 ink=#202020
 - "You" 54 469 24 20 bg=#e0e0e0 ink=#202020
 - "12:01" 84 473 26 12 bg=#e0e0e0 ink=#808080
 - "Good.\u{a0}\u{e000}" 54 491 829 22 bg=#e0e0e0 ink=#202020
-- "Selected machine for Surveyor, Switchyard, Flywheel: lane-host" 16 534 867 12 bg=#e0e0e0 ink=#202020
+- "Selected machine for Surveyor, Switchyard, Flywheel: lane-host" 16 534 867 12 bg=#e0e0e0 ink=#606060
 reply "" 18 617 863 51 bg=#e0e0e0 ink=#808080
 send "" 825 668 44 44 bg=#a0a0a0 ink=#e0e0e0 label="Send"
 home-bar "" 0 734 899 66 bg=#e0e0e0 ink=#806000

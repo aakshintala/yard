@@ -25,7 +25,7 @@ hand-60 "" 54 931 110 24 bg=#e0e0e0 ink=#202020 label="Hand to a role"
 - "Flywheel" 54 1025 56 20 bg=#e0e0e0 ink=#202020
 - "13:00" 116 1029 28 12 bg=#e0e0e0 ink=#808080
 - "Undoing the merge." 54 1047 320 22 bg=#e0e0e0 ink=#202020
-- "Selected machine for Surveyor, Switchyard, Flywheel: lane-host" 16 1090 358 12 bg=#e0e0e0 ink=#202020
+- "Selected machine for Surveyor, Switchyard, Flywheel: lane-host" 16 1090 358 12 bg=#e0e0e0 ink=#606060
 reply "" 18 1217 354 51 bg=#e0e0e0 ink=#808080
 send "" 316 1268 44 44 bg=#a0a0a0 ink=#e0e0e0 label="Send"
 home-bar "" 0 1334 390 66 bg=#e0e0e0 ink=#806000

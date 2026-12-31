@@ -105,8 +105,6 @@ mark-owner "" 644 307 28 28 bg=#e0e0e0 ink=#202020
 - "The box's." 682 391 394 22 bg=#e0e0e0 ink=#202020
 - "Flywheel resolved this" 644 420 432 12 bg=#e0e0e0 ink=#808080
 thread-working "Flywheel is working, 29935439 min" 644 457 432 12 bg=#e0e0e0 ink=#606060
-- "Flywheel A-8 · selected machine lane-host · actual machine lane-host · running" 644 477 432 12 bg=#e0e0e0 ink=#202020
-- "Flywheel A-9 · selected machine lane-host · actual machine lane-host · running" 644 489 432 12 bg=#e0e0e0 ink=#202020
-- "Selected machine for Flywheel, Surveyor: lane-host, set for this thread (default lane-host)" 644 501 432 24 bg=#e0e0e0 ink=#202020
+- "Flywheel A-8 · selected machine lane-host · actual machine lane-host · running\nFlywheel A-9 · selected machine lane-host · actual machine lane-host · running\nSelected machine for Flywheel, Surveyor: lane-host, set for this thread (default lane-host)" 644 477 432 48 bg=#e0e0e0 ink=#606060
 reply "" 646 595 428 51 bg=#e0e0e0 ink=#808080
 send "" 1018 646 44 44 bg=#a0a0a0 ink=#e0e0e0 label="Send"

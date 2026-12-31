@@ -85,7 +85,7 @@ recommended-18 "" 98 266 95 16 bg=#a0a0c0 ink=#2060a0 label="Design recommends t
 pick-18-B "" 70 429 288 56 bg=#e0e0e0 ink=#202020 label="Keep the touch for approvals and buttons only"
 - "One touch per approval, which is what you objected to." 98 519 260 45 bg=#c0c0c0 ink=#202020
 - "Add a note" 70 601 67 20 bg=#c0c0c0 ink=#202020
-- "Selected machine for Surveyor, Switchyard, Flywheel: lane-host" 16 666 358 12 bg=#c0c0c0 ink=#202020
+- "Selected machine for Surveyor, Switchyard, Flywheel: lane-host" 16 666 358 12 bg=#c0c0c0 ink=#404040
 - "Goes to design" 16 703 358 12 bg=#c0c0c0 ink=#404040
 phone-shell "" 16 719 358 51 bg=#c0c0c0 ink=#202020
 attach-plus "" 20 723 44 44 bg=#c0c0c0 ink=#202020 label="Attach"

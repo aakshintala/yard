@@ -106,7 +106,7 @@ mark-owner "" 16 2025 28 28 bg=#e0e0e0 ink=#202020
 - "You" 54 2025 24 20 bg=#e0e0e0 ink=#202020
 - "12:02" 84 2029 28 12 bg=#e0e0e0 ink=#808080
 - "Schedule the window\u{a0}\u{e000}" 54 2047 320 22 bg=#e0e0e0 ink=#202020
-- "Selected machine for Surveyor, Switchyard, Flywheel: lane-host" 16 2090 358 12 bg=#e0e0e0 ink=#202020
+- "Selected machine for Surveyor, Switchyard, Flywheel: lane-host" 16 2090 358 12 bg=#e0e0e0 ink=#606060
 reply "" 18 2217 354 51 bg=#e0e0e0 ink=#808080
 send "" 316 2268 44 44 bg=#a0a0a0 ink=#e0e0e0 label="Send"
 home-bar "" 0 2334 390 66 bg=#e0e0e0 ink=#806000

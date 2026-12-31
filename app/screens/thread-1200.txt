@@ -169,7 +169,7 @@ pick-18-B "" 706 431 403 22 bg=#e0e0e0 ink=#202020 label="Keep the touch for app
 - "Closes the gap in any browser." 734 457 422 22 bg=#e0e0e0 ink=#202020
 - "One touch per approval, which is what you objected to." 734 488 422 22 bg=#e0e0e0 ink=#202020
 - "Add a note" 706 537 67 20 bg=#e0e0e0 ink=#202020
-- "Selected machine for Surveyor, Switchyard, Flywheel: lane-host" 648 592 528 12 bg=#e0e0e0 ink=#202020
+- "Selected machine for Surveyor, Switchyard, Flywheel: lane-host" 648 592 528 12 bg=#e0e0e0 ink=#606060
 reply "" 650 675 524 51 bg=#e0e0e0 ink=#808080
 send "" 1118 726 44 44 bg=#a0a0a0 ink=#e0e0e0 label="Send"
 - "https://example.invalid/x.png" 932 -1678 192 23 empty label="https://example.invalid/x.png"

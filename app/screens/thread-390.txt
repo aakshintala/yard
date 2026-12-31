@@ -90,7 +90,7 @@ pick-18-B "" 70 445 288 56 bg=#e0e0e0 ink=#202020 label="Keep the touch for appr
 - "Closes the gap in any browser." 98 505 260 22 bg=#e0e0e0 ink=#202020
 - "One touch per approval, which is what you objected to." 98 535 260 45 bg=#e0e0e0 ink=#202020
 - "Add a note" 70 617 67 20 bg=#e0e0e0 ink=#202020
-- "Selected machine for Surveyor, Switchyard, Flywheel: lane-host" 16 682 358 12 bg=#e0e0e0 ink=#202020
+- "Selected machine for Surveyor, Switchyard, Flywheel: lane-host" 16 682 358 12 bg=#e0e0e0 ink=#606060
 phone-shell "" 16 719 358 51 bg=#e0e0e0 ink=#202020
 attach-plus "" 20 723 44 44 bg=#e0e0e0 ink=#202020 label="Attach"
 reply "" 68 728 302 34 bg=#e0e0e0 ink=#808080

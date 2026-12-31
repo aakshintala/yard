@@ -39,7 +39,7 @@ mark-owner "" 16 1982 28 28 bg=#e0e0e0 ink=#202020
 - "10:52" 84 1986 28 12 bg=#e0e0e0 ink=#808080
 - "A third slower is fine for a week. Go ahead, \u{2068}@flywheel\u{2069}.\u{a0}\u{e000}" 54 2004 320 45 bg=#e0e0e0 ink=#202020
 thread-working "Flywheel is working, 66 min" 16 2070 358 12 bg=#e0e0e0 ink=#606060
-- "Selected machine for Surveyor, Switchyard, Flywheel: lane-host" 16 2090 358 12 bg=#e0e0e0 ink=#202020
+- "Selected machine for Surveyor, Switchyard, Flywheel: lane-host" 16 2090 358 12 bg=#e0e0e0 ink=#606060
 reply "" 18 2217 354 51 bg=#e0e0e0 ink=#808080
 send "" 316 2268 44 44 bg=#a0a0a0 ink=#e0e0e0 label="Send"
 home-bar "" 0 2334 390 66 bg=#e0e0e0 ink=#806000

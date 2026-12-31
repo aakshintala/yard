@@ -94,6 +94,6 @@ dismiss-60 "Dismiss" 1135 396 41 12 bg=#e0e0e0 ink=#2080e0 label="Dismiss"
 - "Flywheel" 686 527 56 20 bg=#e0e0e0 ink=#202020
 - "13:00" 748 531 28 12 bg=#e0e0e0 ink=#808080
 - "Undoing the merge." 686 549 490 22 bg=#e0e0e0 ink=#202020
-- "Selected machine for Surveyor, Switchyard, Flywheel: lane-host" 648 592 528 12 bg=#e0e0e0 ink=#202020
+- "Selected machine for Surveyor, Switchyard, Flywheel: lane-host" 648 592 528 12 bg=#e0e0e0 ink=#606060
 reply "" 650 675 524 51 bg=#e0e0e0 ink=#808080
 send "" 1118 726 44 44 bg=#a0a0a0 ink=#e0e0e0 label="Send"
