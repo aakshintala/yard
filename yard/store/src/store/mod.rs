@@ -98,6 +98,7 @@ pub use host_serving::{SERVES_NONE_AFTER_MS, serves_none_condition, serves_none_
 mod host_workers;
 mod import;
 mod improve;
+mod live_pages;
 mod main_fixes;
 pub use main_fixes::{MAIN_FIX_FILED, MAIN_FIX_NOTED, MainFix};
 pub mod reviewer_forms;
@@ -241,7 +242,7 @@ mod typed_answer;
 mod verdicts;
 mod wake_models;
 mod warmups;
-pub use parks::stop_reason;
+pub use parks::{KeptStop, stop_reason};
 pub use verdicts::VERDICT_POSTED;
 pub use warmups::{OpenWarmup, WarmupDay, WarmupEnd};
 mod speed_figures;
@@ -252,6 +253,7 @@ mod workflow_alerts;
 mod workflow_edits;
 mod workflow_question;
 mod yardd_samples;
+mod yardd_work;
 #[cfg(any(test, feature = "test-support"))]
 pub use work_edit::WORK_EDITED;
 pub use work_edit::WorkEdit;
@@ -335,6 +337,7 @@ pub use lessons::{
     ALWAYS_HEADING, Lesson, LessonKind, Matched, NewLesson, SCOPE_FORMS, Scope, Subject,
     SubjectKind, Wake, always_part_len, park_reasons, render_always,
 };
+pub use live_pages::{LivePage, PAGE_NAME_MAX_BYTES};
 pub use local_time::instant_of;
 pub use local_time::{shown_at, shown_trigger};
 pub use major::DecisionStanding;
@@ -411,6 +414,7 @@ pub use workflow_edits::{BranchHeads, PUSH_HELD};
 pub use workflow_edits::{CLOSE_HELD, ParkCommit};
 pub use works::{NewWork, Work};
 pub use yardd_samples::YarddSample;
+pub use yardd_work::{WorkKind, WorkWindow};
 
 /// Every migration as `(name, sql)`, in name order: each file in
 /// `migrations/`, listed by `build.rs`. The `migrations` table records which

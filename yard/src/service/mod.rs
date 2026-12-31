@@ -44,6 +44,7 @@ mod skills;
 pub(crate) mod slot;
 pub(crate) mod tokens;
 pub(crate) mod tools;
+pub(crate) mod work_log;
 pub(crate) mod workers;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -166,6 +167,8 @@ pub struct Shared {
     /// `yard wait` requests being answered now.
     pub waits: AtomicUsize,
     requests: requests::Requests,
+    /// What yardd is doing, with its memory.
+    pub(crate) work: Arc<work_log::WorkLog>,
     /// The console's heavy reads being answered now.
     heavy: console::heavy::Reads,
     /// What the console answers at once, counted.
@@ -578,6 +581,7 @@ impl Shared {
     }
 
     pub fn new(build_cap: u32) -> Shared {
+        let work = Arc::<work_log::WorkLog>::default();
         Shared {
             milestones_told: Default::default(),
             state: Mutex::new(State::default()),
@@ -598,7 +602,8 @@ impl Shared {
             sizes: slot::SlotSizes::default(),
             sweeps: Default::default(),
             waits: AtomicUsize::new(0),
-            requests: requests::Requests::default(),
+            requests: requests::Requests::noting(work.clone()),
+            work,
             heavy: console::heavy::Reads::default(),
             places: console::places::Places::default(),
             tokens: TokenCache::default(),

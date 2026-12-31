@@ -159,7 +159,6 @@ impl Store {
     /// The step the position fold places `ticket` at, with the kind of its
     /// unfinished job if it has one.
     pub fn step_words(&self, ticket: TicketId) -> Result<String, StoreError> {
-        use crate::values::position::Facts;
         use crate::values::position::Position;
         use crate::values::position::Shape;
         use crate::values::position::place;
@@ -168,9 +167,9 @@ impl Store {
         // An unreadable event is logged, counted and skipped, as a park
         // after failed passes does: the line is a summary, not the
         // conductor's decision.
-        let events = crate::store::event_read::lenient(&self.events(ticket)?);
+        let facts = crate::store::event_read::lenient_facts(self, ticket)?;
         let shape = Shape::from(&self.ticket(ticket)?);
-        let step = match place(shape, &Facts::fold(&events), None).position {
+        let step = match place(shape, &facts, None).position {
             Position::Run(step) | Position::Wait { step, .. } => step,
             Position::Park(report) => report.step,
             Position::Finished => Step::AfterMerge,
@@ -217,5 +216,30 @@ impl Store {
                 .unwrap_or_else(|| holder.to_string()),
         };
         Ok((step, host))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::store::testing::{count_operation, store, ticket};
+    use serde_json::json;
+
+    #[test]
+    fn step_summary_does_not_read_a_long_ticket_history() {
+        let (mut store, _) = store();
+        let id = ticket(&store, "building", &[]).id;
+        store
+            .append_event(
+                id,
+                "claim.done",
+                &json!({"holder": "run@box", "worktree": {"path": "w", "branch": "yard/t-1"}}),
+            )
+            .unwrap();
+        for _ in 0..100 {
+            store.append_event(id, "note", &json!({})).unwrap();
+        }
+        let operation = count_operation(&mut store);
+        assert_eq!(store.step_words(id).unwrap(), "step questions");
+        assert_eq!(operation.taken().event_rows, 1);
     }
 }

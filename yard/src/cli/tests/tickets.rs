@@ -2783,6 +2783,57 @@ fn approve_takes_only_the_role_and_the_pushed_head() {
 }
 
 #[test]
+fn ack_and_approve_do_not_refold_a_long_ticket() {
+    let mut world = World::new("bounded-ack-approve");
+    world.new_ticket("Work", &[]);
+    let id = TicketId(1);
+    world
+        .config
+        .repos
+        .get_mut("example/widgets")
+        .unwrap()
+        .second_review = Some(crate::config::SecondReview {
+        paths: vec!["src".into()],
+        role: "surveyor".into(),
+        check_paths: Vec::new(),
+    });
+    world
+        .store
+        .append_event(id, "build.done", &json!({"job": 1, "commit": "c1"}))
+        .unwrap();
+    world
+        .store
+        .append_event(id, "push.done", &json!({"commit": "c1"}))
+        .unwrap();
+    world.store.append_event(id, "parked", &json!({
+        "step": "fix", "reason": "round_limit", "seen": "round is past max_round", "logs": []
+    })).unwrap();
+    world
+        .store
+        .append_event(id, crate::values::constants::SPEND_STOPPED, &json!({}))
+        .unwrap();
+    for _ in 0..100 {
+        world.store.append_event(id, "padding", &json!({})).unwrap();
+    }
+    let work = crate::store::testing::count_operation(&mut world.store);
+    let refused = world.yard(&["ack", "t-1", "--by", "flywheel"]).unwrap_err();
+    assert!(
+        refused
+            .to_string()
+            .contains("no unpark or ack admits another"),
+        "{refused}"
+    );
+    assert!(work.taken().event_rows < 20, "{:?}", work.taken());
+    drop(work);
+    let work = crate::store::testing::count_operation(&mut world.store);
+    let approved = world
+        .yard(&["approve", "t-1", "--head", "c1", "--by", "surveyor"])
+        .unwrap();
+    assert_eq!(approved.value[0]["name"], "second_review.approved");
+    assert!(work.taken().event_rows < 20, "{:?}", work.taken());
+}
+
+#[test]
 fn run_prints_done_and_exits_zero() {
     let world = World::new("run-done");
     world.new_ticket("Work", &[]);

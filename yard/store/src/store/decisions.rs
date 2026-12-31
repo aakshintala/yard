@@ -394,7 +394,24 @@ impl Store {
         ends_checks: bool,
         check: impl FnOnce(&[EventRow]) -> Result<(), String>,
     ) -> Result<Vec<EventRow>, StoreError> {
+        self.place_ticket_ending_checks_kept(ticket, node, by, decision, ends_checks, || {
+            let rows = self.events(ticket).map_err(|error| error.to_string())?;
+            check(&rows)
+        })
+    }
+
+    /// As above, with a guard that reads its own kept state in the transaction.
+    pub fn place_ticket_ending_checks_kept(
+        &self,
+        ticket: TicketId,
+        node: &str,
+        by: &str,
+        decision: &str,
+        ends_checks: bool,
+        check: impl FnOnce() -> Result<(), String>,
+    ) -> Result<Vec<EventRow>, StoreError> {
         let tx = self.join()?;
+        self.ticket(ticket)?;
         let refused = |reason: &str| StoreError::Refused {
             ticket,
             reason: reason.to_string(),
@@ -404,7 +421,17 @@ impl Store {
                 "the merge call is under way; place the ticket when it ends, if it did not merge",
             ));
         }
-        let rows = self.events(ticket)?;
+        let rows = self.newest_named(
+            ticket,
+            &[
+                "merge.done",
+                "ticket.reopened",
+                "parked",
+                "unparked",
+                "close.requested",
+            ],
+            i64::MAX,
+        )?;
         let last = rows
             .iter()
             .rev()
@@ -414,7 +441,7 @@ impl Store {
                 "the ticket has merged, so no node of its pipeline runs",
             ));
         }
-        check(&rows).map_err(|reason| StoreError::Refused { ticket, reason })?;
+        check().map_err(|reason| StoreError::Refused { ticket, reason })?;
         self.refuse_recorder_only(ticket, decision)?;
         let placed = Event::TicketPlaced {
             node: node.to_string(),
@@ -1354,6 +1381,20 @@ mod tests {
         team(Some("flywheel"));
         let row = store.unpark(id, "flywheel", || Ok(())).unwrap();
         assert_eq!(row.payload["ruling"], "D-1-2");
+    }
+
+    #[test]
+    fn placing_a_missing_ticket_reports_the_ticket_before_the_guard() {
+        let (store, _) = store();
+        let result = store.place_ticket_ending_checks_kept(
+            TicketId(9),
+            "fix",
+            "flywheel",
+            "D-9-1",
+            false,
+            || Err("guard ran".into()),
+        );
+        assert!(matches!(result, Err(StoreError::NoTicket(TicketId(9)))));
     }
 
     /// A park past the fix limit's `max_round` is released by no bare

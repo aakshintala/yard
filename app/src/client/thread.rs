@@ -523,6 +523,21 @@ impl FormCard {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Deserialize, Default)]
+pub(crate) struct FieldRules {
+    #[serde(default)]
+    pub(crate) required: bool,
+    pub(crate) show_when: Option<ShowWhen>,
+    pub(crate) min_len: Option<usize>,
+    pub(crate) max_len: Option<usize>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub(crate) struct ShowWhen {
+    pub(crate) field: String,
+    pub(crate) equals: Value,
+}
+
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
 pub(crate) enum Field {
@@ -535,6 +550,8 @@ pub(crate) enum Field {
         /// `one` (the default) or `many`.
         #[serde(default)]
         lines: Option<String>,
+        #[serde(flatten)]
+        rules: FieldRules,
     },
     Number {
         key: String,
@@ -545,6 +562,8 @@ pub(crate) enum Field {
         max: Option<f64>,
         #[serde(default)]
         step: Option<f64>,
+        #[serde(flatten)]
+        rules: FieldRules,
     },
     Date {
         key: String,
@@ -555,10 +574,14 @@ pub(crate) enum Field {
         min: Option<String>,
         #[serde(default)]
         max: Option<String>,
+        #[serde(flatten)]
+        rules: FieldRules,
     },
     Check {
         key: String,
         label: String,
+        #[serde(flatten)]
+        rules: FieldRules,
     },
     Pick {
         key: String,
@@ -566,10 +589,23 @@ pub(crate) enum Field {
         options: Vec<PickOption>,
         #[serde(default)]
         many: bool,
+        #[serde(flatten)]
+        rules: FieldRules,
     },
 }
 
 impl Field {
+    pub(crate) fn rules(&self) -> Option<&FieldRules> {
+        match self {
+            Self::Note { .. } => None,
+            Self::Text { rules, .. }
+            | Self::Number { rules, .. }
+            | Self::Date { rules, .. }
+            | Self::Check { rules, .. }
+            | Self::Pick { rules, .. } => Some(rules),
+        }
+    }
+
     /// The key and label of a field that takes a value.
     pub(crate) fn named(&self) -> Option<(&str, &str)> {
         match self {
@@ -577,7 +613,7 @@ impl Field {
             Field::Text { key, label, .. }
             | Field::Number { key, label, .. }
             | Field::Date { key, label, .. }
-            | Field::Check { key, label }
+            | Field::Check { key, label, .. }
             | Field::Pick { key, label, .. } => Some((key, label)),
         }
     }
