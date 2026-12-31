@@ -331,7 +331,9 @@ fn live_figures_check_retries_a_chrome_that_never_wrote_its_port() {
         &wrapper,
         format!(
             "#!/bin/sh\nif [ ! -e {} ]; then touch {}; exec /bin/sleep 60; fi\nexec {} \"$@\"\n",
-            quote(&marker), quote(&marker), quote(&chrome)
+            quote(&marker),
+            quote(&marker),
+            quote(&chrome)
         ),
     )
     .unwrap();
@@ -428,6 +430,11 @@ fn opened_in(
     std::fs::create_dir_all(&work).unwrap();
     let script = work.join("live_files_browser.js");
     std::fs::write(&script, include_str!("live_files_browser.js")).unwrap();
+    std::fs::write(
+        work.join("chrome_start.js"),
+        include_str!("../../../../console/chrome_start.js"),
+    )
+    .unwrap();
     std::fs::write(
         work.join("ready_file.js"),
         include_str!("../../../../console/ready_file.js"),

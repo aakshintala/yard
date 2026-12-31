@@ -13,7 +13,6 @@
 const dgram = require("node:dgram");
 const http = require("node:http");
 const path = require("node:path");
-const { spawn } = require("node:child_process");
 
 const [chrome, base, session, work, ...flags] = process.argv.slice(2);
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -47,15 +46,13 @@ const failed = what => { console.error("live_files_browser.js: " + what); proces
   let files = "";
   for await (const part of process.stdin) files += part;
 
-  const profile = path.join(work, "profile");
-  const browser = spawn(chrome, ["--headless=new", "--disable-gpu", "--no-sandbox", "--no-first-run", "--no-default-browser-check", "--use-mock-keychain",
-    `--user-data-dir=${profile}`, "--remote-debugging-port=0", "--ignore-certificate-errors", "--no-pings",
-    `--host-resolver-rules=MAP cdnjs.cloudflare.com 127.0.0.1:${server.address().port}, MAP far.example 127.0.0.1:${server.address().port}`, ...flags, "about:blank"],
-    { stdio: "ignore" });
+  // Leave room for both 20-second starts as well as the browser checks.
+  setTimeout(() => failed("timed out"), 120000);
+  const { browser, port } = await require(path.join(__dirname, "chrome_start.js")).startChrome(chrome,
+    ["--headless=new", "--disable-gpu", "--no-sandbox", "--no-first-run", "--no-default-browser-check", "--use-mock-keychain",
+      "--remote-debugging-port=0", "--ignore-certificate-errors", "--no-pings",
+      `--host-resolver-rules=MAP cdnjs.cloudflare.com 127.0.0.1:${server.address().port}, MAP far.example 127.0.0.1:${server.address().port}`, ...flags, "about:blank"], work);
   process.on("exit", () => browser.kill("SIGKILL"));
-  setTimeout(() => failed("timed out"), 80000);
-
-  const port = await require(path.join(__dirname, "ready_file.js")).devtoolsPort(profile);
   const pages = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
   const ws = new WebSocket(pages.find(p => p.type === "page").webSocketDebuggerUrl);
   await new Promise(r => ws.addEventListener("open", r));
