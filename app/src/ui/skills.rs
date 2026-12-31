@@ -115,7 +115,7 @@ pub(super) fn counts(edit: &TextEdit, at: usize) -> bool {
     let line = &before[before.rfind('\n').map_or(0, |i| i + 1)..];
     starts(before)
         // A code mark still open on the line: what is typed after it is meant as code.
-        && line.matches('`').count() % 2 == 0
+        && line.matches('`').count().is_multiple_of(2)
         && match edit.is_rich() {
             true => rich::name_counts(edit, at),
             false => links::skills(&edit.text).contains(&at),
