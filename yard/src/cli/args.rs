@@ -750,9 +750,10 @@ pub enum BackupCommand {
 #[serde(rename_all = "snake_case")]
 pub enum DeployCommand {
     /// Deploy yardd and every worker from the commit `pick` prints: fetch on
-    /// every host, drain, yardd, workers, caps restored. yardd runs it and
-    /// posts the result to the chief; this returns at once. The new build is
-    /// kept on every host or undone on every host.
+    /// every host, which ends with a rehearsal of the new build on a copy of
+    /// the newest backup, then drain, yardd, workers, caps restored. yardd
+    /// runs it and posts the result to the chief; this returns at once. The
+    /// new build is kept on every host or undone on every host.
     Start {
         /// A full commit hash to deploy. Default: the newest green commit.
         sha: Option<String>,
@@ -767,7 +768,8 @@ pub enum DeployCommand {
         #[arg(long)]
         units_by_hand: bool,
     },
-    /// The deploy's step, each host's build, and what it waits on.
+    /// The deploy's step, its rehearsal's result, each host's build, and what
+    /// it waits on.
     Status,
     /// End the deploy before any host has changed, and restore the caps.
     Stop,

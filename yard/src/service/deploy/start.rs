@@ -22,6 +22,7 @@ use crate::store::{
 };
 
 use super::checks::{Checks, review_worker_counts};
+use super::rehearsal;
 use super::run::{apply_all, back_by, drained_by, not_back, others, running_jobs};
 
 /// What `yard deploy start` was given.
@@ -186,8 +187,15 @@ pub(crate) fn status(
                 reason: format!("report unavailable: {reason}"),
             })
         });
+    let rehearsal = rehearsal::shown(&config.database, deploy.id, outcome.is_some());
     let waits = match outcome {
         Some(_) => Vec::new(),
+        // The rehearsal is the last part of the fetch.
+        None if deploy.step == DeployStep::Fetch
+            && rehearsal == Some(rehearsal::State::Running) =>
+        {
+            vec!["the new build's rehearsal".to_string()]
+        }
         None => waits_on(config, store, shared, clock, &deploy, verification.as_ref())?,
     };
     let state = match &outcome {
@@ -198,6 +206,9 @@ pub(crate) fn status(
         true => format!("{}, {}: {state}", deploy.name(), deploy.what()),
         false => format!("{} of {}: {state}", deploy.name(), deploy.commit),
     };
+    if let Some(state) = &rehearsal {
+        text.push_str(&format!("\n{}", rehearsal::describe(state)));
+    }
     if let Some(result) = &verification {
         text.push_str(&format!("\n{}", super::verification::describe(result)));
     }
@@ -208,7 +219,7 @@ pub(crate) fn status(
         text.push_str(&format!("\nleft out: {}", deploy.without.join(", ")));
     }
     let value = json!({
-        "verification": verification,
+        "rehearsal": rehearsal, "verification": verification,
         "deploy": deploy.name(), "sha": deploy.commit, "outcome": outcome,
         "step": deploy.step.as_str(), "waits_on": waits, "without": deploy.without,
         "started_at": deploy.started_at, "rollback": deploy.rollback, "hosts": hosts,
