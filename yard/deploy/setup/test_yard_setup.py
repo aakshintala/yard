@@ -89,16 +89,18 @@ elif name == "groupadd":
 elif name == "useradd":
     record()
     user, home = args[-1], args[args.index("--home-dir") + 1]
+    group = args[args.index("--gid") + 1] if "--gid" in args else user
     if "--user-group" in args:
         assert user not in data["groups"]
         data["groups"].append(user)
+    assert group in data["groups"]
     data["users"][user] = {"uid": 1001 + len(data["users"]), "home": home,
-                           "group": user, "groups": []}
+                           "group": group, "groups": []}
     save()
     if not os.path.isdir(root + home):
         os.mkdir(root + home)
         os.chmod(root + home, 0o750)
-        own(root + home, f"{user}:{user}")
+        own(root + home, f"{user}:{group}")
     if killed:
         die_now()
 elif name == "usermod":
@@ -176,19 +178,34 @@ elif name == "yard-cli":
         sys.exit("Permission denied")
     if "yardd.service" not in data["active"] or data.get("no_answer"):
         sys.exit("yardd is not answering")
-    token_file = root + "/var/lib/yard-worker/worker.token"
-    connected = ("yard-worker.service" in data["active"] and not data.get("no_worker")
-                 and os.path.exists(token_file)
-                 and open(token_file).read().strip() in data["tokens"])
+    def is_connected(identity, service, token_file):
+        return (service in data["active"] and os.path.exists(root + token_file)
+                and [identity, open(root + token_file).read().strip()] in data["tokens"])
+    connected = not data.get("no_worker") and is_connected(
+        "worker:home", "yard-worker.service", "/var/lib/yard-worker/worker.token")
+    review_connected = data["trust_on"] and "yard-review-runner.service" in data["active"] and (
+        is_connected("worker:review", "yard-review-worker.service", "/var/lib/yard-review/review.token"))
     if args == ["status"]:
         print(f"launching: {'paused: set up' if data.get('paused') else 'on'}")
         print(f"host home: {'connected' if connected else 'not connected'}; lanes 0 of 2")
+        if review_connected:
+            print("host worker:review: connected; jobs 0 of 2")
+    elif args == ["--json", "status"]:
+        print(json.dumps({"pause_reason": 'x "review_trust":true', "review_trust": data["trust_on"]}))
+    elif args == ["review", "trust-on"]:
+        record()
+        if data["trust_on"]:
+            sys.exit("review trust-on: refused: review trust is on already: admin turned it on at 1")
+        if data.get("trust_refused") or any(token[0] == "worker:review" for token in data["tokens"]):
+            sys.exit("review trust-on: refused: not now")
+        data["trust_on"] = True
+        save()
     elif args == ["config", "check"]:
         if data.get("bad_config"):
             sys.exit(1)
     elif args == ["token", "list"]:
-        for number, _ in enumerate(data["tokens"]):
-            print(f"{number}\tworker:home\t-\t-\t-\t-\t-")
+        for number, (identity, _) in enumerate(data["tokens"]):
+            print(f"{number}\t{identity}\t-\t-\t-\t-\t-")
         for number, _ in enumerate(data.get("chief_tokens", [])):
             print(f"{number}\trole:chief\t-\t-\t-\t-\t-")
     elif args == ["token", "revoke", "--identity", "role:chief"]:
@@ -198,16 +215,16 @@ elif name == "yard-cli":
     elif args[:4] == ["token", "issue", "--identity", "role:chief"]:
         assert args[4:] == ["--bind-uid", str(data["users"]["yard-chief"]["uid"]), "--expires-days", "90"]
         record()
-        data["issued"] += 1
-        token = f"chief-secret-{data['issued']}"
+        data["chief_issued"] = data.get("chief_issued", 0) + 1
+        token = f"chief-secret-{data['chief_issued']}"
         data.setdefault("chief_tokens", []).append(token)
         save()
         print(token)
-    elif args == ["token", "issue", "--identity", "worker:home"]:
+    elif args[:3] == ["token", "issue", "--identity"]:
         record()
         data["issued"] += 1
         token = f"secret-{data['issued']}"
-        data["tokens"].append(token)
+        data["tokens"].append([args[3], token])
         save()
         print(token)
     elif args[:2] == ["pause", "--reason"]:
@@ -251,6 +268,10 @@ FOLDERS = {
        for name in ("clones", "worktrees", "jobs", "tmp")},
     **{f"/var/lib/yard-lane/{name}": ("yard-lane:yard-lane", 0o700)
        for name in ("clones", "worktrees", "jobs", "tmp")},
+    "/var/lib/yard-review": ("yard-review:yard-review", 0o750),
+    "/var/lib/yard-review-run": ("yard-review-run:yard-review", 0o700),
+    **{f"/var/lib/yard-review-run/{name}": ("yard-review-run:yard-review", 0o700)
+       for name in ("clones", "worktrees", "jobs", "tmp")},
     "/srv/backup/yard": ("yard:yard", 0o700),
     "/etc/yard": ("root:root", 0o755),
     "/etc/yard/credentials": ("root:root", 0o700),
@@ -267,13 +288,17 @@ CONFIGS = {
     "yard.toml": ("setup/yard.toml", "yard-clients"),
     "yard.toml.good": ("setup/yard.toml", "yard-clients"),
     "worker.toml": ("setup/worker.toml", "yard-worker"),
+    "review-worker.toml": ("setup/review-worker.toml", "yard-review"),
     "authority.md": ("starter/authority.md", "yard-clients"),
     "auto-mode.json": ("starter/auto-mode.json", "yard-clients"),
 }
 UNITS = ("yardd.service", "yardd.service.d/socket-group.conf", "yard-lanes.slice",
-         "yard-runner.service", "yard-worker.service")
-SERVICES = ("yardd.service", "yard-runner.service", "yard-worker.service")
+         "yard-runner.service", "yard-worker.service",
+         "yard-review-runner.service", "yard-review-worker.service")
+SERVICES = ("yardd.service", "yard-runner.service", "yard-worker.service",
+            "yard-review-runner.service", "yard-review-worker.service")
 TOKEN = "/var/lib/yard-worker/worker.token"
+REVIEW_TOKEN = "/var/lib/yard-review/review.token"
 
 # Stands for deploy/install-update-helper.sh, which has tests of its own.
 INSTALLER = r'''#!/bin/sh
@@ -285,7 +310,7 @@ mkdir -p "$R/usr/local/sbin"
 cp "$(dirname "$0")/yard-update.py" "$R/usr/local/sbin/yard-update"
 chmod 755 "$R/usr/local/sbin/yard-update"
 [ -f "$R/etc/yard-update.json" ] || echo '{}' >"$R/etc/yard-update.json"
-for service in yardd yard-runner yard-worker; do
+for service in yardd yard-runner yard-worker yard-review-runner yard-review-worker; do
   mkdir -p "$R/etc/systemd/system/$service.service.d"
   : >"$R/etc/systemd/system/$service.service.d/yard-update.conf"
 done
@@ -323,7 +348,8 @@ class SetupTests(unittest.TestCase):
         self.store = self.temp / "store.json"
         self.store.write_text(json.dumps(
             {"users": {}, "groups": [], "owners": {}, "packages": ["python3"],
-             "enabled": [], "active": [], "tokens": [], "issued": 0}))
+             "enabled": [], "active": [], "tokens": [], "issued": 0,
+             "trust_on": False}))
         self.log = self.temp / "log"
         self.log.write_text("")
         self.release = self.temp / "release"
@@ -390,7 +416,9 @@ class SetupTests(unittest.TestCase):
             {"yard": ("/var/lib/yard", ["yard-clients", "yard-worker"]),
              "yard-worker": ("/var/lib/yard-worker", ["yard-clients"]),
              "yard-lane": ("/var/lib/yard-lane", ["yard-clients"]),
-             "yard-chief": ("/var/lib/yard-chief", ["yard-clients"])})
+             "yard-chief": ("/var/lib/yard-chief", ["yard-clients"]),
+             "yard-review": ("/var/lib/yard-review", ["yard-clients"]),
+             "yard-review-run": ("/var/lib/yard-review-run", [])})
         self.assertIn("yard-clients", self.data()["groups"])
         self.assertIn('useradd --system --user-group --create-home --home-dir /var/lib/yard-chief --shell /usr/sbin/nologin yard-chief', self.log.read_text())
         self.assertEqual(self.owner('/var/lib/yard-desk/CLAUDE.md'), ('root:root', 0o644))
@@ -424,12 +452,15 @@ class SetupTests(unittest.TestCase):
         for name in SERVICES:
             self.assertIn(name, self.data()["enabled"])
             self.assertIn(name, self.data()["active"])
-        self.assertEqual(self.owner(TOKEN), ("yard-worker:yard-worker", 0o400))
         self.assertEqual(self.owner('/var/lib/yard-chief/.config/yard/token'), ('yard-chief:yard-chief', 0o600))
         self.assertEqual(self.owner('/etc/sudoers.d/yard-chief'), ('root:root', 0o440))
         self.assertEqual(self.path('/etc/sudoers.d/yard-chief').read_text(),
                          'Defaults:person use_pty\nperson ALL=(yard-chief) NOPASSWD: /usr/local/libexec/yard/chief-session\n')
-        self.assertIn(self.path(TOKEN).read_text().strip(), self.data()["tokens"])
+        for identity, user, token in (("worker:home", "yard-worker", TOKEN),
+                                      ("worker:review", "yard-review", REVIEW_TOKEN)):
+            self.assertEqual(self.owner(token), (f"{user}:{user}", 0o400))
+            self.assertIn([identity, self.path(token).read_text().strip()], self.data()["tokens"])
+        self.assertTrue(self.data()["trust_on"])
         self.assertTrue(self.path("/usr/local/sbin/yard-update").exists())
         for name in ("yard-update-boot.service", "yard-update.path"):
             self.assertIn(name, self.data()["enabled"])
@@ -490,10 +521,14 @@ class SetupTests(unittest.TestCase):
         log = self.log.read_text()
         self.assertNotIn("secret-", out + log)
         order = [log.index(line) for line in (
-            "enable --now yardd.service", "pause --reason", "token issue", "enable --now yard-runner.service",
-            "enable --now yard-worker.service", "install-update-helper.sh", "fallocate")]
+            "enable --now yardd.service", "pause --reason", "token issue --identity worker:home",
+            "enable --now yard-runner.service", "enable --now yard-worker.service",
+            "review trust-on", "token issue --identity worker:review",
+            "enable --now yard-review-runner.service",
+            "enable --now yard-review-worker.service", "install-update-helper.sh", "fallocate")]
         self.assertEqual(order, sorted(order))
         self.assertIn("apt-get install -y -f git curl zstd\n", self.log.read_text())
+        # The snapshot has the log, with each trust-on and token issue.
         before = self.snapshot()
         again = self.base()
         self.assertEqual(self.snapshot(), before)
@@ -594,6 +629,35 @@ class SetupTests(unittest.TestCase):
 
     def test_killed_before_the_token_is_written(self):
         self.killed_then_finishes("mv:/yard-worker/worker.token", code=None)
+
+    def test_status_and_base_go_by_yardds_own_trust(self):
+        # Stopped the moment trust-on took effect, or turned on by hand: no
+        # review worker yet, and nothing of this script's has recorded it.
+        killed = self.run_setup(FAKE_KILL="runuser:review trust-on")
+        self.assertNotEqual(killed.returncode, 0)
+        self.assertIn("Review trust: off\n", self.run_setup("status").stdout)
+        self.set_data(trust_on=True)
+        self.assertNotIn("yard-review-worker.service", self.data()["active"])
+        self.assertIn("Review trust: on\n", self.run_setup("status").stdout)
+        self.base()
+        self.assert_installed()
+        # A backup from before trust, restored under the same setup folder.
+        tokens = [token for token in self.data()["tokens"] if token[0] != "worker:review"]
+        self.set_data(trust_on=False, tokens=tokens)
+        self.assertIn("Review trust: off\n", self.run_setup("status").stdout)
+        self.base()
+        self.assert_installed()
+        self.assertIn("Review trust: on\n", self.run_setup("status").stdout)
+        self.set_data(no_answer=True)
+        self.assertIn("Review trust: unknown\n", self.run_setup("status").stdout)
+
+    def test_trust_that_is_refused_stops_before_the_review_token(self):
+        self.set_data(trust_refused=True)
+        result = self.run_setup()
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("refused: not now", result.stderr)
+        self.assertEqual(self.data()["issued"], 1)
+        self.assertIn("Review trust: off\n", self.run_setup("status").stdout)
 
     def test_killed_before_the_worker_starts(self):
         self.killed_then_finishes("systemctl:--now yard-worker.service")
@@ -766,29 +830,30 @@ class SetupTests(unittest.TestCase):
         self.refused("unsupported account other", args=("login", "other", "claude"))
         self.refused("unsupported tool other", args=("login", "yard-lane", "other"))
         self.refused("requires a terminal", args=("login", "yard-lane", "claude"))
+        self.refused("requires a terminal", args=("login", "yard-review-run", "claude"))
         self.refused("usage", args=("status", "--bad"))
 
     def claude_fake(self):
         tool = self.path("/usr/local/bin/claude")
         tool.write_text(f'''#!{sys.executable}
 import json, os, sys
-assert os.environ["FAKE_USER"] == "yard-lane"
-assert os.environ["HOME"] == os.environ["YARD_SETUP_TEST_ROOT"] + "/var/lib/yard-lane"
+user = os.environ["FAKE_USER"]
+assert os.environ["HOME"] == os.environ["YARD_SETUP_TEST_ROOT"] + "/var/lib/" + user
 data = json.load(open(os.environ["FAKE_STORE"]))
 if sys.argv[1:] == ["auth", "status"]:
     print("secret status output")
-    sys.exit(not data.get("logged_in"))
+    sys.exit(user not in data.get("logged_in", []))
 assert sys.argv[1:] == ["auth", "login"]
 print("Interactive login")
 sys.exit(data.get("login_fails", False))
 ''')
         tool.chmod(0o755)
 
-    def terminal_login(self, **env):
+    def terminal_login(self, account="yard-lane", **env):
         master, slave = pty.openpty()
         try:
             return subprocess.run(
-                ["sh", str(SCRIPT), "login", "yard-lane", "claude"],
+                ["sh", str(SCRIPT), "login", account, "claude"],
                 stdin=slave, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                 cwd=self.temp, env={"PATH": f"{self.fakes}:/usr/bin:/bin",
                 "YARD_SETUP_TEST_ROOT": str(self.root), "FAKE_STORE": str(self.store),
@@ -800,16 +865,21 @@ sys.exit(data.get("login_fails", False))
     def test_status_checks_fresh_state_and_json_without_secrets(self):
         self.base()
         self.claude_fake()
-        self.set_data(logged_in=True)
+        # The reviews need a login of their own.
+        self.set_data(logged_in=["yard-lane"])
+        self.assertIn("[ask] 2 The lanes", self.run_setup("status").stdout)
+        self.set_data(logged_in=["yard-lane", "yard-review-run"])
         result = self.run_setup("status", "--json")
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["review_trust"], "on")
         steps = json.loads(result.stdout)["steps"]
         self.assertEqual([step["status"] for step in steps], ["done", "done"] + ["not built"] * 7)
         self.assertNotIn("secret", result.stdout)
-        self.set_data(no_worker=True, logged_in=False)
+        self.set_data(no_worker=True, logged_in=[])
         text = self.run_setup("status").stdout
         self.assertIn("[ask] 1 Yard runs", text)
         self.assertIn("[ask] 2 The lanes", text)
+        self.assertIn("Review trust: on\n", text)
         self.set_data(no_worker=False, bad_config=True)
         self.assertIn("[ask] 1 Yard runs", self.run_setup("status").stdout)
         unprivileged = self.run_setup("status", "--json", FAKE_UID="1000")
@@ -828,11 +898,14 @@ sys.exit(data.get("login_fails", False))
         self.assertNotEqual(failed.returncode, 0)
         self.assertNotIn("Logged in.", failed.stdout)
         self.assertNotIn("secret", failed.stdout + failed.stderr)
-        self.set_data(logged_in=True)
-        success = self.terminal_login()
+        self.set_data(logged_in=["yard-review-run"])
+        self.assertNotEqual(self.terminal_login().returncode, 0)
+        success = self.terminal_login("yard-review-run")
         self.assertEqual(success.returncode, 0, success.stderr)
         self.assertIn("Logged in.", success.stdout)
         self.assertNotIn("secret", success.stdout + success.stderr)
+        self.set_data(logged_in=["yard-lane"])
+        self.assertEqual(self.terminal_login().returncode, 0)
         self.set_data(login_fails=True)
         self.assertNotEqual(self.terminal_login().returncode, 0)
 

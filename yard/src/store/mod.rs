@@ -238,6 +238,7 @@ mod warmups;
 pub(crate) use parks::stop_reason;
 pub(crate) use verdicts::VERDICT_POSTED;
 pub(crate) use warmups::{OpenWarmup, WarmupDay, WarmupEnd};
+mod speed_figures;
 mod waits;
 mod wal;
 mod work_edit;
@@ -275,7 +276,7 @@ pub use backup_copy::{
     COMPRESS_ARG, COPY_SUFFIXES, PRE_MIGRATION_KEEP, compress_copy, compress_in_a_child,
     compress_main, copy_reader, copy_stem, hourly_copy_time, is_compressed, unpack_copy,
 };
-pub(crate) use backup_copy::{copy_schema, pre_migration_copy_time};
+pub(crate) use backup_copy::{copy_schema, own_binary, pre_migration_copy_time};
 pub(crate) use backup_events::BackupPushed;
 pub(crate) use brief_facts::EarlierActivation;
 pub(crate) use builds::{Pair, RepoHostBuilds};
@@ -384,6 +385,7 @@ pub(crate) use sends::{LANE, author_side, frame, takes_decisions};
 pub(crate) use service::{BrakeSpend, RepoSpends, UnfinishedJob};
 pub(crate) use severity::{Marks, Severity};
 pub use slots::{Caps, SlotHold, SlotWait};
+pub(crate) use speed_figures::RequestTallies;
 pub(crate) use stale_quarantine::entry_ticket;
 pub use tickets::{
     Effective, ExternalHold, HOLD_MAIN, HOLD_RELEASE, Hold, Milestones, Moved, NewExternalHold,

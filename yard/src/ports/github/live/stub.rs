@@ -100,7 +100,13 @@ impl Stub {
                 };
                 let mut reader = BufReader::new(stream);
                 let request = read_request(&mut reader);
-                let reply = next(&request.line);
+                let mut reply = next(&request.line);
+                if asks_for_every_permission(&request)
+                    && let Some(reply) = &mut reply
+                {
+                    reply.status = 599;
+                    reply.body = "a token was asked for without permissions".to_string();
+                }
                 log.lock().unwrap().push(request);
                 let Some(reply) = reply else {
                     return;
@@ -133,6 +139,16 @@ impl Stub {
     pub(crate) fn lines(&self) -> Vec<String> {
         self.sent().into_iter().map(|sent| sent.line).collect()
     }
+}
+
+/// Whether `request` makes a token and names no permissions, which GitHub
+/// answers with everything the App has. No test may send one.
+fn asks_for_every_permission(request: &Sent) -> bool {
+    let named = |body: &str| {
+        let body: serde_json::Value = serde_json::from_str(body).unwrap_or_default();
+        (body["permissions"].as_object()).is_some_and(|set| !set.is_empty())
+    };
+    request.line.ends_with("/access_tokens") && !named(&request.body)
 }
 
 fn read_request(reader: &mut impl BufRead) -> Sent {

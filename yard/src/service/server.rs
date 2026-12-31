@@ -188,6 +188,8 @@ impl Server {
             self.shared.drops.note(UNIX, &reason);
             Response::Error(reason.into())
         };
+        // Dropped once the answer is written.
+        let mut measured = None;
         let response = match read {
             Ok(line) if line.trim_end() == BUILD_QUERY => {
                 let build = super::deploy_pick::running_build();
@@ -196,6 +198,11 @@ impl Server {
             }
             Ok(line) => match (serde_json::from_str::<Request>(&line), uid) {
                 (Ok(request), Ok(uid)) => {
+                    let guard = measured.insert(self.shared.requests.socket_guard(&*self.clock));
+                    guard.kind(format!(
+                        "command {}",
+                        command_words_for_metrics(&request.command)
+                    ));
                     let gone = &mut || peer_closed(&stream);
                     let (response, name, job) = self.respond_named(&request, uid, gone);
                     read_job = job;

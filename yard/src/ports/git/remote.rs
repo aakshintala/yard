@@ -169,6 +169,13 @@ impl RemoteGit {
 }
 
 impl Git for RemoteGit {
+    fn fetch_named_saved(&self, worktree: &Worktree, body: &str) -> Result<Vec<String>, PortError> {
+        let body = body.to_string();
+        self.in_worktree(worktree, |worktree| GitCall::FetchNamedSaved {
+            worktree,
+            body,
+        })
+    }
     fn job_worktree(&self, repo: &str, job: i64, base: &str) -> Result<Worktree, PortError> {
         self.job_call(
             job,

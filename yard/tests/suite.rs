@@ -55,6 +55,7 @@ mod previous_store;
 mod process_clock;
 mod quarantine_check_script;
 mod quarantine_skips_script;
+mod rehearse;
 mod repo_checks_script;
 mod reports_zone;
 mod restarts;

@@ -1080,6 +1080,12 @@ fn the_setup_programs_config_files_load() {
     assert_eq!(worker.host, config.service.host);
     let listen = config.service.worker_listen.unwrap().to_string();
     assert_eq!(worker.yardd, listen);
+    let path = Path::new("deploy/setup/review-worker.toml");
+    let review = crate::worker::WorkerConfig::load(path).unwrap();
+    assert!(review.review);
+    assert_eq!(review.host, "worker:review");
+    assert_eq!(review.yardd, listen);
+    assert_eq!(review.socket, Some(config.service.socket));
 }
 
 #[test]

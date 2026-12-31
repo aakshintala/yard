@@ -160,6 +160,10 @@ pub enum JobGitCall {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", content = "args", rename_all = "snake_case")]
 pub enum GitCall {
+    FetchNamedSaved {
+        worktree: Worktree,
+        body: String,
+    },
     Worktree {
         repo: String,
     },
@@ -497,7 +501,8 @@ impl GitCall {
     /// The worktree the call works in, for the calls that take one.
     pub(crate) fn worktree(&self) -> Option<&Worktree> {
         match self {
-            GitCall::SetAsideSavedCopies { worktree }
+            GitCall::FetchNamedSaved { worktree, .. }
+            | GitCall::SetAsideSavedCopies { worktree }
             | GitCall::Changed { worktree }
             | GitCall::Commit { worktree, .. }
             | GitCall::CommitPatch { worktree, .. }
