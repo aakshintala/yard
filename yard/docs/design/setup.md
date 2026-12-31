@@ -431,8 +431,18 @@ No tool has hosted a chief yet, so every row is UNVERIFIED as a whole until its 
 | Codex (0.179.0) | `codex login --device-auth`. Check: `codex login status`, exit 0. Help. In a file with `cli_auth_credentials_store = "file"`, UNVERIFIED | `codex "<prompt>"`. Help | `codex resume <id>`, or `--last`. Help | Linux, Mac. The id is read after the first start |
 | Fiber (1.0.0) | `fiber login <name> --device`. Check: `fiber doctor`. Help | None: `fiber` takes no prompt. `fiber ask "<prompt>"`, then `fiber resume <id>`. Help | `fiber resume <id>`, `fiber continue`. Help | Linux, Mac |
 | Pi (1.11.0) | `pi auth login <provider>`; kept in `~/.pi/agent/auth.json`. Check: none found. UNVERIFIED | `pi --session-id <id> "<prompt>"`. UNVERIFIED | The same `--session-id`. UNVERIFIED | Linux, Mac. It has no permission questions at all, so only the account limits it. The person is told before picking it |
-| Grok Build (2.0.25) | `grok login --device-auth`. Check: `grok whoami`. An `XAI_API_KEY` may bill at API prices, and yard's jobs run without it. Help; a job on a login made this way was tested | `grok "<prompt>"`. Help | `grok --resume <id>`, `--continue`. Help | Linux; Mac UNVERIFIED |
+| Grok Build (2.0.25) | `grok login --device-auth`. Check: `grok whoami`. An `XAI_API_KEY` may bill at API prices, and yard's jobs run without it. Help; a job on a login made this way was tested | `grok "<prompt>"`. Help | `grok --resume <id>`, `--continue`. Help | Linux; Mac UNVERIFIED. Separate owner-account trial below; not ready for the chief |
 | Antigravity | First run, or `agy login --no-browser`; kept in the system's keyring. An API key works from the environment. UNVERIFIED | `agy -i "<prompt>"`, from a third party's page. UNVERIFIED | `agy --conversation <id>`. UNVERIFIED | Linux, Mac. A service account has no keyring, so a subscription login may not hold |
+
+### Separate Grok chief trial
+
+`deploy/setup/grok-chief-trial` is a separate owner-account experiment, not the service-account `yard-chief`, and does not change or install the running chief or the new-install picker.
+It checks login, starts or resumes its own named conversation and sends a boot message; its stand-in tests cover those paths and preserve an ID when resume fails.
+The template and owner-run evidence steps are in `deploy/setup/grok-chief-trial.md`, with a draft, unapproved policy in `deploy/setup/grok-chief-policy.md`.
+Interactive start with an assigned ID, a prompt on resume, boot, terminal attach, a wake hours later, compaction and the owner's host login, version and ARM support are UNVERIFIED.
+The existing 2.0.25 scratch trial showed a monitor waking on a post but also showed forbidden writes passing despite written rules (harness/tools.md).
+Therefore the draft is not an enforced policy, and Grok is not ready to take over the chief; a prompt alone does not make the trial read-only.
+Run a live trial only with independently enforced isolation and scratch credentials, and never move the real chief without the owner's separate yes.
 
 What the script offers is this table with two filters: the tool runs on this machine, and its login works in a service account here.
 A tool that fails the second is shown with the reason and cannot be picked.
