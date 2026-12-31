@@ -34,10 +34,12 @@ pub(crate) mod pass;
 pub mod quick_check;
 pub mod rehearse;
 pub(crate) mod reload;
+pub(crate) mod repo_look;
 mod requests;
 mod role_hosts;
 pub(crate) mod roles_d;
 pub mod server;
+mod skills;
 pub(crate) mod slot;
 pub(crate) mod tokens;
 pub(crate) mod tools;
@@ -81,6 +83,19 @@ pub use pass::{
     HostPorts, Ports, reserve_at_start, reserve_unfinished, run_pass, run_pass_on,
     run_pass_reaching, stop_jobs,
 };
+
+/// Construct the configured private network without enabling renting.
+/// The orchestration that uses it is not yet built.
+#[allow(dead_code)]
+pub(crate) fn private_network(
+    config: &Config,
+) -> Option<crate::ports::network::tailscale::Tailscale> {
+    let network = config.network.as_ref()?;
+    Some(crate::ports::network::tailscale::Tailscale::new(
+        network.key_file()?,
+        network.tag.clone(),
+    ))
+}
 
 /// Construct a configured rental without reading its key or enabling a host.
 pub(crate) fn rental_for(config: &Config, name: &str) -> Option<crate::ports::rental::boat::Boat> {
@@ -172,6 +187,8 @@ pub struct Shared {
     /// on, so the next tick need not wait out `tick_secs` (pipeline.md,
     /// "Tick cadence").
     pub(crate) wake: Arc<dispatcher::Wake>,
+    /// Raised by a config reload, so the skills pack is read at once.
+    pub(crate) skills_wake: Arc<dispatcher::Wake>,
     /// How long the dispatcher's tick has run and its step, for
     /// `yard status` to say when it is stuck.
     pub(crate) tick: dispatcher::TickProgress,
@@ -589,6 +606,7 @@ impl Shared {
             push: Arc::default(),
             drops: drops::Drops::default(),
             wake: Arc::new(dispatcher::Wake::default()),
+            skills_wake: Arc::default(),
             tick: dispatcher::TickProgress::default(),
             backups: dispatcher::BackupRuns::default(),
             issue_turns: Mutex::new(HashMap::new()),

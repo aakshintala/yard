@@ -506,11 +506,16 @@ if [ -e "$R/usr/local/bin/yard" ] && old=$(commit_of "$R/usr/local/bin/yard"); t
     die "the installed yard is of commit $old and the folder's of $new: base does not upgrade"
 fi
 # Refuse another chief before changing the installation.
-python3 - "$R/etc/yard" <<'PY' || die "an existing chief or invalid role configuration was found"
-import pathlib, sys, tomllib
+python3 -B - "$R/etc/yard" "$release/deploy/setup/vendor" <<'PY' || die "an existing chief or invalid role configuration was found"
+import pathlib, sys
+try:
+    import tomllib
+except ModuleNotFoundError:
+    sys.path.insert(0, sys.argv[2])
+    import tomli as tomllib
 root = pathlib.Path(sys.argv[1])
 for path in [root / 'yard.toml', *sorted((root / 'roles.d').glob('*.toml'))]:
-    if not path.exists():
+    if not path.exists() and not path.is_symlink():
         continue
     try:
         with path.open('rb') as f:

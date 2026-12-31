@@ -62,21 +62,22 @@ sheet-close "" 1032 40 44 44 bg=#e0e0e0 ink=#202020 label="Close"
 - "t-58's plan" 644 331 432 20 bg=#e0e0e0 ink=#202020
 - "Machines" 628 357 464 32 bg=#e0e0e0 ink=#808080
 - "Default machine lane-host" 644 395 432 20 bg=#e0e0e0 ink=#202020
-- "A-2 · improve" 644 427 432 20 bg=#e0e0e0 ink=#202020
-- "selected machine unknown · actual machine unknown · running · no pending delivery · generation unknown · account unknown" 644 449 432 24 bg=#e0e0e0 ink=#606060
-- "A-3 · improve" 644 485 432 20 bg=#e0e0e0 ink=#202020
-- "selected machine unknown · actual machine unknown · queued · delivery pending · generation unknown · account unknown" 644 507 432 24 bg=#e0e0e0 ink=#606060
-- "Today" 650 559 32 12 bg=#e0e0e0 ink=#202020
-- "4" 688 559 7 12 bg=#e0e0e0 ink=#606060
-- "Threads" 719 559 43 12 bg=#e0e0e0 ink=#202020
-- "3" 768 559 7 12 bg=#e0e0e0 ink=#606060
-- "To do" 799 559 29 12 bg=#e0e0e0 ink=#202020
-- "5" 834 559 7 12 bg=#e0e0e0 ink=#606060
-- "Lessons" 865 559 43 12 bg=#e0e0e0 ink=#202020
-- "3" 914 559 7 12 bg=#e0e0e0 ink=#606060
-- "t-38 parked twice on the same step: merge conflict after updating from main." 644 593 361 20 bg=#e0e0e0 ink=#202020
-- "2 Dec 13:55" 1015 597 61 12 bg=#e0e0e0 ink=#606060
-- "Can t-55 go before t-56? It is the smaller change." 644 629 365 20 bg=#e0e0e0 ink=#202020
-- "2 Dec 11:13" 1019 633 57 12 bg=#e0e0e0 ink=#606060
-- "Why is t-58 behind t-56? It is fiber and touches nothing in the dispatcher." 644 665 358 20 bg=#e0e0e0 ink=#202020
-- "2 Dec 08:26" 1012 669 64 12 bg=#e0e0e0 ink=#606060
+- "Change default" 656 423 95 20 bg=#e0e0e0 ink=#202020
+- "A-2 · improve" 644 459 432 20 bg=#e0e0e0 ink=#202020
+- "selected machine unknown · actual machine unknown · running · no pending delivery · generation unknown · account unknown" 644 481 432 24 bg=#e0e0e0 ink=#606060
+- "A-3 · improve" 644 517 432 20 bg=#e0e0e0 ink=#202020
+- "selected machine unknown · actual machine unknown · queued · delivery pending · generation unknown · account unknown" 644 539 432 24 bg=#e0e0e0 ink=#606060
+- "Today" 650 591 32 12 bg=#e0e0e0 ink=#202020
+- "4" 688 591 7 12 bg=#e0e0e0 ink=#606060
+- "Threads" 719 591 43 12 bg=#e0e0e0 ink=#202020
+- "3" 768 591 7 12 bg=#e0e0e0 ink=#606060
+- "To do" 799 591 29 12 bg=#e0e0e0 ink=#202020
+- "5" 834 591 7 12 bg=#e0e0e0 ink=#606060
+- "Lessons" 865 591 43 12 bg=#e0e0e0 ink=#202020
+- "3" 914 591 7 12 bg=#e0e0e0 ink=#606060
+- "t-38 parked twice on the same step: merge conflict after updating from main." 644 625 361 20 bg=#e0e0e0 ink=#202020
+- "2 Dec 13:55" 1015 629 61 12 bg=#e0e0e0 ink=#606060
+- "Can t-55 go before t-56? It is the smaller change." 644 661 365 20 bg=#e0e0e0 ink=#202020
+- "2 Dec 11:13" 1019 665 57 12 bg=#e0e0e0 ink=#606060
+- "Why is t-58 behind t-56? It is fiber and touches nothing in the dispatcher." 644 697 358 20 bg=#e0e0e0 ink=#202020
+- "2 Dec 08:26" 1012 701 64 12 bg=#e0e0e0 ink=#606060

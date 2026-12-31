@@ -15,6 +15,7 @@
 //! Edit it for: A new harness driver (`docs/design/harness.md`).
 
 pub mod antigravity;
+pub mod canary;
 pub mod claude;
 pub mod codex;
 pub mod env;
@@ -317,7 +318,9 @@ impl Driver {
                 compaction: Compaction::Reported,
                 resume_by_id: true,
                 clean_start: false,
-                environment: false,
+                // The scratch activation's post and end used its own identity
+                // (Fiber 1.2.0-nightly.20261229; harness.md).
+                environment: true,
                 system_text: true,
                 rules: false,
                 hooks: false,
@@ -545,11 +548,10 @@ pub struct Spec {
     /// Fiber's own. Claude Code takes its window in the environment
     /// instead ([`Driver::compact_window`]). None leaves the harness's own.
     pub compact_tokens: Option<u64>,
-    /// An activation's launch on Claude Code (`docs/design/harness.md`,
-    /// "An activation's launch"): none of the startup material a role does
-    /// not use, and the brief's fixed part in the system prompt, where it
-    /// is cached across sessions. None for every other job, and ignored by
-    /// Fiber.
+    /// An activation's launch (`docs/design/harness.md`, "An activation's
+    /// launch"): Claude Code's clean-start flags and system prompt, or a
+    /// marker for Grok Build and Fiber's role-only launch settings. None for
+    /// a lane job.
     pub startup: Option<Startup>,
     /// Whether the session `resume` names last ran at this spec's model and
     /// effort, as the job that left it was ordered. A resumed Fiber session
@@ -584,10 +586,11 @@ mod role_capability_tests {
             let _ = driver.role_capabilities();
         }
         assert!(Driver::Claude.role_capabilities().reviewer);
-        assert_eq!(
-            Driver::Fiber.role_capabilities().compaction,
-            Compaction::Reported
-        );
+        let fiber = Driver::Fiber.role_capabilities();
+        assert_eq!(fiber.compaction, Compaction::Reported);
+        assert!(fiber.environment);
+        assert!(!fiber.clean_start);
+        assert!(!fiber.reviewer);
         for (driver, reviewer) in [(Driver::Grok, true), (Driver::Antigravity, false)] {
             let capabilities = driver.role_capabilities();
             assert_eq!(capabilities.compaction, Compaction::Unseen);
@@ -688,7 +691,7 @@ mod role_capability_tests {
 }
 
 /// How an activation is started ([`Spec::startup`]). Claude Code takes every
-/// field; Grok Build and Antigravity take only the fact that it is set.
+/// field; Grok Build, Fiber and Antigravity take only the fact that it is set.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Startup {
     /// One request and no more: a single turn, and no session file kept

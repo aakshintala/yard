@@ -272,7 +272,13 @@ pub(crate) fn run(
             .map_err(invalid)?;
         // Capability declarations do not enable a role launch: the driver
         // has to have one.
-        if matches!(driver, harness::Driver::Fiber | harness::Driver::Pi) {
+        if !matches!(
+            driver,
+            harness::Driver::Claude
+                | harness::Driver::Grok
+                | harness::Driver::Fiber
+                | harness::Driver::Antigravity
+        ) {
             return Err(invalid(format!(
                 "{} cannot start an activation yet",
                 picked.name
@@ -336,10 +342,29 @@ pub(crate) fn run(
             spec.prompt = format!("{text}{}", spec.prompt);
         }
         // These role launches take nothing but the fact that they are one.
-        let marked = matches!(driver, harness::Driver::Grok | harness::Driver::Antigravity);
+        let marked = matches!(
+            driver,
+            harness::Driver::Grok | harness::Driver::Fiber | harness::Driver::Antigravity
+        );
         if order.kind == super::JobKind::Activation && marked {
             spec.startup = Some(harness::Startup::default());
         }
+    }
+    if order.kind == super::JobKind::Activation && driver == harness::Driver::Fiber {
+        let from = order.resume.as_ref().map(|from| dir.with_file_name(from));
+        let session = fiber_env::lead_to(dir, from.as_deref())?.ok_or_else(|| {
+            invalid("the resumed Fiber session has no activation environment".into())
+        })?;
+        let activation = order
+            .env
+            .iter()
+            .find(|(name, _)| name == "YARD_ACTIVATION")
+            .map(|(_, value)| value.as_str());
+        fiber_role_env(dir, &session, activation, &|name| std::env::var(name).ok())?;
+        spec.env.push((
+            "BASH_ENV".into(),
+            session.join("role-env").display().to_string(),
+        ));
     }
     // A lane's session compacts at its node's window, where the harness
     // takes one (`docs/design/pipeline.md`, section 4): Claude Code in its
@@ -860,6 +885,32 @@ fn ending(
         job: fill(job),
         env,
     }))
+}
+
+/// Prepare the private environment sourced by Fiber's noninteractive shells.
+/// The hub sees only the conversation path, never either identity value.
+fn fiber_role_env(
+    dir: &Path,
+    session: &Path,
+    activation: Option<&str>,
+    var: &dyn Fn(&str) -> Option<String>,
+) -> io::Result<()> {
+    let mut script =
+        String::from("unset YARD_TOKEN YARD_TOKEN_FILE YARD_ACTIVATION YARD_URL YARD_CONFIG\n");
+    if let Some(id) = activation {
+        let token = var("YARD_TOKEN")
+            .filter(|token| !token.is_empty())
+            .ok_or_else(|| invalid("Fiber activation has no token".into()))?;
+        write_private(&dir.join(TOKEN_FILE), &token)?;
+        let file = quote(&session.join(TOKEN_FILE).display().to_string());
+        script.push_str(&format!("[ -s {file} ] || exit 1\nYARD_TOKEN=$(< {file})\nexport YARD_TOKEN\nexport YARD_ACTIVATION={}\n", quote(id)));
+    }
+    for name in ["YARD_URL", "YARD_CONFIG"] {
+        if let Some(value) = var(name).filter(|value| !value.is_empty()) {
+            script.push_str(&format!("export {name}={}\n", quote(&value)));
+        }
+    }
+    write_private(&dir.join("role-env"), &script)
 }
 
 /// Remove the token file from the job dir `dir`; there being none is not an
@@ -1515,6 +1566,46 @@ mod tests {
     use super::*;
 
     #[test]
+    fn fiber_activation_identity_stays_in_private_files() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = crate::testing::TempDir::new("fiber-role", "environment");
+        let session = Path::new("/conversation/check");
+        let var = |name: &str| match name {
+            "YARD_TOKEN" => Some("yard_role_secret".to_string()),
+            "YARD_URL" => Some("http://scratch".to_string()),
+            _ => None,
+        };
+        fiber_role_env(&dir, session, Some("A-42"), &var).unwrap();
+        assert_eq!(
+            fs::read_to_string(dir.join(TOKEN_FILE)).unwrap(),
+            "yard_role_secret"
+        );
+        let script = fs::read_to_string(dir.join("role-env")).unwrap();
+        assert!(!script.contains("yard_role_secret"));
+        assert!(script.contains("/conversation/check/token"));
+        assert!(script.contains("export YARD_ACTIVATION='A-42'"));
+        assert!(script.contains("export YARD_URL='http://scratch'"));
+        assert_eq!(
+            fs::metadata(dir.join("role-env"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+        assert!(fiber_role_env(&dir, session, Some("A-43"), &|_| None).is_err());
+    }
+
+    #[test]
+    fn fiber_activation_warmup_clears_inherited_identity() {
+        let dir = crate::testing::TempDir::new("fiber-role", "warmup");
+        fiber_role_env(&dir, Path::new("/conversation/check"), None, &|_| None).unwrap();
+        let script = fs::read_to_string(dir.join("role-env")).unwrap();
+        assert!(script.starts_with("unset YARD_TOKEN YARD_TOKEN_FILE YARD_ACTIVATION"));
+        assert!(!dir.join(TOKEN_FILE).exists());
+    }
+
+    #[test]
     fn send_socket_is_not_published_before_it_listens() {
         use std::os::fd::{FromRawFd, OwnedFd};
         use std::os::unix::ffi::OsStrExt;
@@ -1835,11 +1926,7 @@ mod tests {
         fs::write(job.join("prompt.md"), "subject").unwrap();
         let hook_dir = root.path().join(".claude");
         fs::create_dir_all(&hook_dir).unwrap();
-        for (rules, hooks, expected) in [
-            (true, false, "rules"),
-            (false, true, "hooks"),
-            (false, false, "environment"),
-        ] {
+        for (rules, hooks, expected) in [(true, false, "rules"), (false, true, "hooks")] {
             let path = hook_dir.join("settings.json");
             if hooks {
                 fs::write(&path, r#"{"hooks":{"PreCompact":[]}}"#).unwrap();

@@ -37,10 +37,11 @@ role = "flywheel"
 # optional. A table goes after this repo's own keys:
 #   [[repos."example/widgets".alert_workflows]]
 #   workflow = "nightly.yml"
-# The local check, run with /bin/sh -c in the worktree. Yard's own repo runs
-# its scans, clippy, the build of every test target and the tests of the
-# modules the change touches (docs/design/ci-throughput.md section 4):
-#   check = "bash yard/scripts/local-check.sh"
+# The local check, run with /bin/sh -c in the worktree. Yard's tracked
+# replacement runs scans, fmt, conditional clippy and path-specific checks,
+# but no server tests (docs/design/ci-throughput.md section 4). After merge
+# the chief can adopt it from main with:
+#   check = 's="$(git show origin/main:yard/scripts/lane-check.sh)" && bash -c "$s" lane-check'
 check = "cargo test"
 # Optional: a shell command that runs the tests named in its arguments. A
 # failed check's failing tests run again once in the worktree, and those
@@ -831,6 +832,14 @@ absent_minutes = 30
 # --note <repo>` still starts one.
 [status]
 every_hours = 4
+
+# The owner's skills, one folder each in one GitHub repo, which roles search
+# with `yard skill list` and load with `yard skill show`
+# (docs/design/skills.md). It need not be in [repos]: yard files no tickets
+# there and runs nothing from it. The agents App must be installed on it.
+# Unset, there is no pack. In force at `yard config reload`.
+# [skills]
+# repo = "example/skills"
 
 # Who gets the alerts a role acts on (docs/design/console-api.md, Amendment
 # 15): each key names a configured role, or a list of them where the first

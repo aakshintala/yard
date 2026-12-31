@@ -23,7 +23,7 @@ fi
 app=0 app_clippy=0 console=0 eval_tests=0 deploy=0 setup=0 clippy=$deleted macos=0
 for path in ${paths[@]+"${paths[@]}"}; do
   case "$path" in app/*) app=1; app_clippy=1 ;; yard/console/fixtures/*) app_clippy=1 ;; esac
-  case "$path" in yard/console/*|yard/docs/design/console-api.md|yard/docs/design/app.md) console=1 ;; esac
+  case "$path" in yard/console/*|yard/docs/design/console-api.md|yard/docs/design/console-api/*|yard/docs/design/app.md|yard/docs/design/app/*) console=1 ;; esac
   case "$path" in yard/eval/*) eval_tests=1 ;; esac
   case "$path" in yard/deploy/setup/*) setup=1 ;; yard/deploy/*) deploy=1 ;; esac
   case "$path" in *.rs|Cargo.toml|Cargo.lock|*/Cargo.toml|*/Cargo.lock|*/migrations/*) clippy=1 ;; esac

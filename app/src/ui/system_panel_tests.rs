@@ -562,57 +562,361 @@ fn panel_fuel_figures_use_runway_and_critical_threshold() {
 }
 
 #[test]
-fn it_says_it_is_reading_or_could_not_and_never_shows_old_figures() {
+fn kept_figures_survive_a_failed_refresh_and_retry() {
     for size in [WIDE, PHONE] {
         let (fake, mut rt) = panel(SYSTEM, size);
-        assert!(has(&rt, "panel-fuel"));
         press(&mut rt, Key::Escape);
         settle(&mut rt);
-        // Opened again, the last read is not drawn while the next is out.
+        rt.update(|st, _| st.device.now = || NOW + 60_000);
         fake.hold_reads("/api/system");
         tap(&mut rt, glyph(size));
         settle(&mut rt);
-        assert!(has(&rt, "panel-loading") && !has(&rt, "panel-fuel") && !has(&rt, "panel-word"));
-        assert!(has(&rt, "panel-full"));
+        assert!(has(&rt, "panel-fuel") && has(&rt, "panel-as-of"));
+        assert!(!has(&rt, "panel-loading"));
         fake.fail_reads("/api/system", Some(500));
         fake.release_reads();
         until(&mut rt, |st| st.system_panel.landed());
         settle(&mut rt);
-        assert!(says(&rt, "Could not read System") && !has(&rt, "panel-fuel"));
-        assert!(has(&rt, "panel-full"));
+        assert!(has(&rt, "panel-fuel") && has(&rt, "panel-as-of"));
+        assert!(has(&rt, "panel-retry"));
         fake.fail_reads("/nothing", None);
+        fake.hold_reads("/api/system");
+        scroll_to(&mut rt, "panel-retry");
         click(&mut rt, "panel-retry");
+        until(&mut rt, |_| fake.blocked() == 1);
+        assert!(has(&rt, "panel-fuel") && has(&rt, "panel-as-of"));
+        assert!(!has(&rt, "panel-retry") && !has(&rt, "panel-loading"));
+        fake.release_reads();
         until(&mut rt, |st| st.system_panel.landed());
         settle(&mut rt);
-        assert!(has(&rt, "panel-fuel") && !has(&rt, "panel-failed"));
-        assert!(shown(&mut rt));
+        assert!(has(&rt, "panel-fuel") && !has(&rt, "panel-retry"));
     }
 }
 
 #[test]
-fn an_answer_to_an_earlier_opening_is_dropped() {
+fn opening_during_a_read_waits_and_closing_keeps_its_answer() {
     let fake = console(SYSTEM);
     let mut rt = home_on(&fake, WIDE);
+    until(&mut rt, |st| st.last.system(KEPT).is_some());
+    // Advance the device clock so the prefetched read expires.
+    rt.update(|st, _| st.device.now = || NOW + 60_000);
     fake.hold_next_read("/api/system", PAUSED);
     let asked = |fake: &Fake| {
-        let asked = fake.asked();
-        asked.iter().filter(|u| u.ends_with("/api/system")).count()
+        fake.asked()
+            .iter()
+            .filter(|u| u.ends_with("/api/system"))
+            .count()
     };
     let before = asked(&fake);
     tap(&mut rt, "side-glance");
-    // The first opening's read is the one held: it is out before the second is made.
     let watch = fake.clone();
     until(&mut rt, move |_| asked(&watch) > before);
+    assert!(has(&rt, "panel-as-of"));
+    press(&mut rt, Key::Escape);
+    settle(&mut rt);
+    tap(&mut rt, "side-glance");
+    settle(&mut rt);
+    assert_eq!(asked(&fake), before + 1);
+    press(&mut rt, Key::Escape);
+    fake.release_next_read();
+    until(&mut rt, |st| {
+        st.last
+            .system(KEPT)
+            .is_some_and(|(at, _)| at == NOW + 60_000)
+    });
+    tap(&mut rt, "side-glance");
+    settle(&mut rt);
+    assert!(says(&rt, "Paused"));
+    assert_eq!(asked(&fake), before + 1);
+}
+
+#[test]
+fn prefetch_and_expiry_only_read_when_the_panel_is_open() {
+    let fake = console(SYSTEM);
+    let mut rt = home_on(&fake, WIDE);
+    until(&mut rt, |st| st.last.system(KEPT).is_some());
+    let asked = |fake: &Fake| {
+        fake.asked()
+            .iter()
+            .filter(|u| u.ends_with("/api/system"))
+            .count()
+    };
+    assert_eq!(asked(&fake), 1, "Home prefetched System once");
+    tap(&mut rt, "side-glance");
+    assert!(has(&rt, "panel-fuel") && !has(&rt, "panel-loading"));
     settle(&mut rt);
     press(&mut rt, Key::Escape);
-    open(&mut rt, "side-glance");
-    assert!(says(&rt, "Running"));
-    let ran = read(&mut rt, |st| st.ran);
-    fake.release_next_read();
-    // The held answer has been taken in, so what is drawn next is what it left.
-    until(&mut rt, move |st| st.ran > ran);
     settle(&mut rt);
-    assert!(says(&rt, "Running") && !says(&rt, "Paused"));
+    tap(&mut rt, "side-glance");
+    assert!(has(&rt, "panel-fuel"));
+    assert_eq!(asked(&fake), 1, "a fresh second opening makes no read");
+    rt.update(|_, tx| tx.focus("panel-full", true));
+    fake.hold_reads("/api/system");
+    rt.update(|st, _| st.device.now = || NOW + 60_000);
+    rt.frame(1.0 / 60.0);
+    let watch = fake.clone();
+    until(&mut rt, move |_| asked(&watch) == 2);
+    assert!(has(&rt, "panel-as-of") && has(&rt, "panel-fuel"));
+    fake.release_reads();
+    until(&mut rt, |st| {
+        st.last
+            .system(KEPT)
+            .is_some_and(|(at, _)| at == NOW + 60_000)
+    });
+    assert_eq!(
+        focused(&rt).as_deref(),
+        Some("panel-full"),
+        "a new read keeps focus"
+    );
+    press(&mut rt, Key::Escape);
+    rt.update(|st, _| st.device.now = || NOW + 120_000);
+    settle(&mut rt);
+    assert_eq!(asked(&fake), 2, "a closed panel makes no scheduled read");
+}
+
+#[test]
+fn a_failed_prefetch_is_not_retried_until_open_and_retry_works_without_a_kept_read() {
+    let fake = console(SYSTEM);
+    fake.fail_reads("/api/system", Some(500));
+    let mut rt = home_on(&fake, WIDE);
+    let asked = |fake: &Fake| {
+        fake.asked()
+            .iter()
+            .filter(|u| u.ends_with("/api/system"))
+            .count()
+    };
+    let watch = fake.clone();
+    until(&mut rt, move |_| {
+        watch.answered().iter().any(|u| u.ends_with("/api/system"))
+    });
+    settle(&mut rt);
+    assert_eq!(asked(&fake), 1);
+    fake.hold_reads("/api/system");
+    tap(&mut rt, "side-glance");
+    until(&mut rt, |_| fake.blocked() == 1);
+    assert!(has(&rt, "panel-loading"));
+    assert!(!has(&rt, "panel-failed") && !has(&rt, "panel-retry"));
+    fake.release_reads();
+    until(&mut rt, |st| st.system_panel.landed());
+    settle(&mut rt);
+    assert!(has(&rt, "panel-failed") && has(&rt, "panel-retry"));
+    assert_eq!(asked(&fake), 2);
+    fake.fail_reads("/nothing", None);
+    fake.hold_reads("/api/system");
+    click(&mut rt, "panel-retry");
+    until(&mut rt, |_| fake.blocked() == 1);
+    assert!(has(&rt, "panel-loading"));
+    assert!(!has(&rt, "panel-failed") && !has(&rt, "panel-retry"));
+    fake.release_reads();
+    until(&mut rt, |st| st.system_panel.landed());
+    settle(&mut rt);
+    assert!(has(&rt, "panel-fuel") && !has(&rt, "panel-failed"));
+    assert_eq!(asked(&fake), 3);
+}
+
+#[test]
+fn prefetch_waits_for_restore_and_homes_first_lists() {
+    use crate::client::{Answer, Fetch, NoAnswer};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::{Condvar, Mutex};
+
+    struct RestoreGate {
+        fake: Arc<Fake>,
+        restoring: AtomicBool,
+        system_reads: AtomicUsize,
+        release: (Mutex<bool>, Condvar),
+    }
+    impl Fetch for RestoreGate {
+        fn get(&self, url: &str) -> Result<Answer, NoAnswer> {
+            if url.ends_with("/api/system") {
+                self.system_reads.fetch_add(1, Ordering::SeqCst);
+            }
+            self.fake.get(url)
+        }
+        fn set_token(&self, origin: &str, token: Option<String>) {
+            self.restoring.store(true, Ordering::SeqCst);
+            let released = self.release.0.lock().unwrap();
+            let _ = self
+                .release
+                .1
+                .wait_timeout_while(released, std::time::Duration::from_secs(10), |r| !*r)
+                .unwrap();
+            self.fake.set_token(origin, token);
+        }
+    }
+    let fake = console(SYSTEM);
+    let nav = crate::client::nav::get(&*fake, KEPT).unwrap();
+    fake.require_session("session");
+    fake.require_reader();
+    fake.hold_reads("/api/needs-you");
+    fake.hold_reads_also("/api/inbox");
+    let gate = Arc::new(RestoreGate {
+        fake: fake.clone(),
+        restoring: AtomicBool::new(false),
+        system_reads: AtomicUsize::new(0),
+        release: (Mutex::new(false), Condvar::new()),
+    });
+    // Keep Home on top while restore is held: a wide layout may open a channel beside it.
+    let mut rt = runtime(&fake, rune::prefs::Prefs::memory(), PHONE);
+    let fetch = gate.clone();
+    rt.update(move |st, _| {
+        st.prefs.set("origin", KEPT).unwrap();
+        st.keychain
+            .write(&super::signin::service(KEPT), KEPT, b"session")
+            .unwrap();
+        st.fetch = fetch;
+        super::reset(st, Screen::Home(home::Home::ready(KEPT.into(), nav)));
+        super::signin::restore(st);
+    });
+    until(&mut rt, |_| gate.restoring.load(Ordering::SeqCst));
+    settle(&mut rt);
+    assert_eq!(
+        gate.system_reads.load(Ordering::SeqCst),
+        0,
+        "no System read before restore"
+    );
+    *gate.release.0.lock().unwrap() = true;
+    gate.release.1.notify_all();
+    until(&mut rt, |_| fake.blocked() == 2);
+    settle(&mut rt);
+    assert_eq!(
+        gate.system_reads.load(Ordering::SeqCst),
+        0,
+        "wait for Home's lists"
+    );
+    fake.release_reads();
+    until(&mut rt, |st| st.last.system(KEPT).is_some());
+    assert_eq!(gate.system_reads.load(Ordering::SeqCst), 1);
+    tap(&mut rt, "home-glance");
+    assert!(has(&rt, "panel-fuel") && !has(&rt, "panel-loading"));
+}
+
+#[test]
+fn prefetch_requires_a_signed_in_home_and_an_address() {
+    let fake = console(SYSTEM);
+    let mut rt = runtime(&fake, rune::prefs::Prefs::memory(), WIDE);
+    settle(&mut rt);
+    assert!(!fake.asked().iter().any(|u| u.ends_with("/api/system")));
+
+    let fake = console(SYSTEM);
+    fake.require_session("session");
+    fake.require_reader();
+    let mut rt = runtime(&fake, kept(KEPT), WIDE);
+    rt.update(|st, _| home::refresh(st));
+    until(&mut rt, |st| st.signin.ended());
+    settle(&mut rt);
+    assert!(!fake.asked().iter().any(|u| u.ends_with("/api/system")));
+}
+
+#[test]
+fn a_later_page_read_clears_panel_failure_and_restores_its_schedule() {
+    let fake = console(SYSTEM);
+    let mut rt = home_on(&fake, WIDE);
+    until(&mut rt, |st| st.last.system(KEPT).is_some());
+    rt.update(|st, _| super::system::open(st));
+    until(&mut rt, page_settled);
+    rt.update(|st, _| st.device.now = || NOW + 60_000);
+    fake.fail_reads("/api/system", Some(500));
+    open(&mut rt, "side-glance");
+    assert!(has(&rt, "panel-retry") && has(&rt, "panel-as-of"));
+    fake.fail_reads("/nothing", None);
+    fake.serve("/api/system", PAUSED);
+    rt.update(|st, _| super::system::refresh(st));
+    until(&mut rt, page_settled);
+    settle(&mut rt);
+    assert!(says(&rt, "Paused"));
+    assert!(!has(&rt, "panel-retry") && !has(&rt, "panel-as-of"));
+    let before = fake
+        .asked()
+        .iter()
+        .filter(|u| u.ends_with("/api/system"))
+        .count();
+    fake.hold_reads("/api/system");
+    rt.update(|st, _| st.device.now = || NOW + 120_000);
+    rt.frame(1.0 / 60.0);
+    let watch = fake.clone();
+    until(&mut rt, move |_| {
+        watch
+            .asked()
+            .iter()
+            .filter(|u| u.ends_with("/api/system"))
+            .count()
+            > before
+    });
+    assert!(has(&rt, "panel-as-of"));
+    fake.release_reads();
+    until(&mut rt, |st| st.system_panel.landed());
+}
+
+#[test]
+fn page_and_panel_use_each_others_last_read() {
+    let (fake, mut rt) = panel(SYSTEM, WIDE);
+    press(&mut rt, Key::Escape);
+    settle(&mut rt);
+    fake.hold_next_read("/api/system", PAUSED);
+    rt.update(|st, _| super::system::open(st));
+    assert!(
+        read(&mut rt, |st| matches!(
+            super::system::shown(st).unwrap().read,
+            super::system::Read::Ready(_)
+        )),
+        "the page immediately draws the panel's read"
+    );
+    let watch = fake.clone();
+    until(&mut rt, move |_| {
+        watch
+            .asked()
+            .iter()
+            .filter(|u| u.ends_with("/api/system"))
+            .count()
+            >= 2
+    });
+    fake.release_next_read();
+    until(&mut rt, page_settled);
+    tap(&mut rt, "side-glance");
+    settle(&mut rt);
+    assert!(says(&rt, "Paused"), "the panel draws the page's read");
+    assert_eq!(
+        fake.asked()
+            .iter()
+            .filter(|u| u.ends_with("/api/system"))
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn an_answer_for_a_changed_address_is_not_drawn_or_kept() {
+    let fake = console(SYSTEM);
+    let mut rt = home_on(&fake, WIDE);
+    until(&mut rt, |st| st.last.system(KEPT).is_some());
+    rt.update(|st, _| st.device.now = || NOW + 60_000);
+    fake.hold_next_read("/api/system", PAUSED);
+    let before = fake
+        .asked()
+        .iter()
+        .filter(|u| u.ends_with("/api/system"))
+        .count();
+    tap(&mut rt, "side-glance");
+    let watch = fake.clone();
+    until(&mut rt, move |_| {
+        watch
+            .asked()
+            .iter()
+            .filter(|u| u.ends_with("/api/system"))
+            .count()
+            > before
+    });
+    rt.update(|st, _| st.prefs.set("origin", "http://other.example").unwrap());
+    rt.frame(1.0 / 60.0);
+    assert!(!has(&rt, "panel-fuel"));
+    fake.release_next_read();
+    until(&mut rt, |st| {
+        st.last.system("http://other.example").is_some()
+    });
+    settle(&mut rt);
+    assert!(!says(&rt, "Paused"));
+    assert_eq!(read(&mut rt, |st| st.last.system(KEPT).unwrap().0), NOW);
 }
 
 #[test]

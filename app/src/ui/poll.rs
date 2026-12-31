@@ -58,6 +58,10 @@ pub(super) fn poll(st: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= image::tick(st, now, tx);
     changed |= system::reveal(st, tx);
     changed |= system::retry(st, now, tx);
+    if home::first_lists_landed(st) {
+        system_panel::prefetch(st);
+    }
+    changed |= system_panel::tick(st, now, tx);
     changed |= answers::reveal(st, tx);
     changed |= search::tick(st, now, tx);
     channel::gate(st);
@@ -70,6 +74,7 @@ pub(super) fn poll(st: &mut State, now: f64, tx: &mut Tx) -> bool {
     mac::sync(st);
     changed |= shelf::sync(st);
     changed |= sheet::sync(st);
+    changed |= placement::sync(st);
     if home::pulled(st) {
         changed |= home::pull_read(st);
     }
@@ -95,6 +100,7 @@ pub(super) fn poll(st: &mut State, now: f64, tx: &mut Tx) -> bool {
             changed |= session::tick(st);
             changed |= reports::tick(st);
             changed |= sheet::tick(st);
+            changed |= placement::tick(st);
             changed |= shelf::tick(st);
             changed |= tickets::tick(st);
             changed |= recent::tick(st);
