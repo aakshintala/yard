@@ -248,7 +248,8 @@ A donut shows each slice's name, formatted figure and percent in a legend and in
 Rune's charts hold figures as 32-bit numbers, too coarse for a time, so a chart writes each figure from the page's own number; one whose figures read differently but are the same in 32 bits shows an error instead.
 Bars lie flat under 500 points wide, numbers wrap onto more rows and a diff wraps its lines.
 A link opens nothing until the app can show its address and ask.
-The Pages place shows them ("Pages in the app"); a message cannot hold one yet.
+The Pages place shows them ("Pages in the app").
+A message or question can hold a page ("A page on a post"), but the app does not draw it there yet: it shows the plain form.
 
 A page fills its space up to 760 points, aligned left.
 Its title, headings, body and labels use distinct theme styles; big numbers are larger than the headings and their labels.
