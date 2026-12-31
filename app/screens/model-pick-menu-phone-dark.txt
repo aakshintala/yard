@@ -10,20 +10,24 @@ thread-top "" 16 395 358 16 bg=#000000 ink=#000000
 - "Coordinator" 54 451 74 20 bg=#000000 ink=#e0e0e0
 - "11:10" 134 455 24 12 bg=#000000 ink=#c0c0c0
 - "· Sonnet" 163 455 43 12 bg=#000000 ink=#e0e0e0
+- "to surveyor" 212 455 59 12 bg=#000000 ink=#e0e0e0
 - "Reply 1" 54 473 320 22 under the menu ink=#feffffff
 - "Reply" 39 522 29 12 bg=#000000 ink=#e0e0e0
 - "Coordinator" 54 513 74 20 bg=#000000 ink=#e0e0e0
 - "11:10" 134 517 24 12 bg=#000000 ink=#c0c0c0
 - "· Opus" 163 517 34 12 under the menu ink=#d4d4d4ff
+- "to surveyor" 203 517 59 12 under the menu ink=#d4d4d4ff
 - "Reply 2" 54 535 320 22 under the menu ink=#feffffff
 - "Reply" 39 584 29 12 bg=#000000 ink=#e0e0e0
 - "Coordinator" 54 576 74 20 bg=#000000 ink=#e0e0e0
 - "11:10" 134 580 24 12 bg=#000000 ink=#c0c0c0
 - "· Opus" 163 580 34 12 under the menu ink=#d4d4d4ff
+- "to surveyor" 203 580 59 12 under the menu ink=#d4d4d4ff
 - "Reply 3" 54 598 320 22 under the menu ink=#feffffff
 - "Reply" 39 646 29 12 bg=#000000 ink=#e0e0e0
 - "Coordinator" 54 638 74 20 bg=#000000 ink=#e0e0e0
 - "11:10" 134 642 24 12 bg=#000000 ink=#c0c0c0
+- "to surveyor" 163 642 59 12 under the menu ink=#d4d4d4ff
 - "Reply 4" 54 660 320 22 under the menu ink=#feffffff
 - "Selected machine for Surveyor, Switchyard, Flywheel: lane-host" 16 704 358 12 under the menu ink=#d4d4d4ff
 phone-shell "" 16 741 358 96 bg=#000000 ink=#e0e0e0

@@ -286,7 +286,7 @@ fn arm_parts_use_the_archive_and_the_same_report_validator() {
         .iter()
         .map(|part| part.as_i64().unwrap())
         .collect();
-    assert_eq!(parts, [1, 2, 3, 4]);
+    assert_eq!(parts, [1, 2, 3, 4, 5, 6, 7, 8]);
     let runs = |job: &yaml_rust2::Yaml| -> String {
         job["steps"]
             .as_vec()
@@ -304,7 +304,16 @@ fn arm_parts_use_the_archive_and_the_same_report_validator() {
     assert!(ran.contains("--partition"));
     assert!(ran.contains("quarantine-skips.sh yard --nextest"));
     assert!(!ran.contains("CHROME_HEADLESS_SHELL"));
-    assert!(runs(join).contains("python3 scripts/merge-parts.py"));
+    let joined = runs(join);
+    let count = format!(r#" {} "$GITHUB_RUN_ATTEMPT""#, parts.len());
+    assert!(
+        joined
+            .lines()
+            .any(|line| line.contains("python3 scripts/merge-parts.py")
+                && line.trim().ends_with(&count)),
+        "{joined}"
+    );
+    assert!(joined.contains("arm-part-[0-9]*"));
     for job in [build, tests, join] {
         for step in job["steps"].as_vec().unwrap() {
             if let Some(name) = step["with"]["name"].as_str() {
@@ -411,8 +420,7 @@ fn the_parts_share_the_suite_and_the_quarantine_filter() {
         .iter()
         .map(|part| part.as_i64().unwrap())
         .collect();
-    let all: Vec<i64> = (1..=parts.len() as i64).collect();
-    assert_eq!(parts, all, "a share no part runs");
+    assert_eq!(parts, [1, 2, 3, 4, 5, 6, 7, 8], "a share no part runs");
     let suite = runs("tests", "cargo nextest run");
     assert_eq!(suite.len(), 1);
     for part in [
@@ -570,13 +578,13 @@ fn added(root: &Path) -> Vec<String> {
 fn the_parts_reports_become_one_with_every_result_once() {
     let root = downloaded(
         "merge-parts-whole",
-        &[PASSED_A, &[FAILED_B, PASSED_C].concat()],
+        &[PASSED_A, "", FAILED_B, "", "", PASSED_C, "", ""],
     );
     let (ok, said) = merge(&root);
     assert!(ok, "{said}");
     assert_eq!(
         said,
-        "test b ... FAILED\nmerge-parts: 3 results from 2 parts, 3 tests listed\n"
+        "test b ... FAILED\nmerge-parts: 3 results from 8 parts, 3 tests listed\n"
     );
     let report = std::fs::read_to_string(root.join("out/junit.xml")).unwrap();
     assert_eq!(report.matches("<testsuite name=\"yard\"").count(), 1);

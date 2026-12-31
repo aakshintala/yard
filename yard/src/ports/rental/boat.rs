@@ -67,7 +67,11 @@ impl Boat {
             req = req.header("Content-Type", "application/json");
         }
         if let Some(idem) = idem {
-            req = req.header("Idempotency-Key", idem);
+            if method == "DELETE" {
+                req = req.header("X-Ascii-Confirm-Delete", idem);
+            } else {
+                req = req.header("Idempotency-Key", idem);
+            }
         }
         let req = req
             .body(body.map(|v| v.to_string()).unwrap_or_default())
@@ -104,10 +108,13 @@ impl Boat {
                 }
                 500..=599 => Failure::NoAnswer,
                 _ => {
-                    let message = value["message"]
+                    let mut message = value["message"]
                         .as_str()
                         .unwrap_or("Service refused request")
                         .replace(key, "[redacted]");
+                    if matches!(status, 401 | 403) {
+                        message.push_str(". Check the key's permissions or make a new key.");
+                    }
                     Failure::Refused(message)
                 }
             });
@@ -248,10 +255,23 @@ impl Rental for Boat {
             self.action(id, "/stop", json!({"requireDiskRetention":true}))
         }
     }
-    fn delete(&self, _id: &str, _confirmation: &str) -> Result<State> {
-        Err(Failure::Refused(
-            "Machine deletion is not implemented by this adapter".into(),
-        ))
+    fn delete(&self, id: &str, confirmation: &str) -> Result<State> {
+        if id.is_empty() || id != confirmation {
+            return Err(Failure::Refused(
+                "Machine id confirmation does not match".into(),
+            ));
+        }
+        let answer = self.request(
+            "DELETE",
+            &Self::machine_path(id),
+            &[],
+            None,
+            Some(confirmation),
+        )?;
+        match answer["operation"]["status"].as_str() {
+            Some("pending" | "processing" | "blocked" | "completed") => Ok(State::Deleting),
+            _ => Err(Failure::NoAnswer),
+        }
     }
     fn set_deadline(&self, id: &str, ttl: u64) -> Result<Machine> {
         let v = self.request(
