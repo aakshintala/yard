@@ -5,11 +5,10 @@
 //! and what the yes writes. Whether a question is needed is decided in the
 //! service's `machines.rs`; nothing here calls a rental service.
 
-use rusqlite::OptionalExtension;
-
 use super::machines::RentedMachine;
 use super::{
-    AnswerSubject, KeepItem, NewPost, OWNER, Post, PostKind, QuestionBody, Store, StoreError,
+    AnswerSubject, KeepItem, NewPost, OWNER, Post, PostKind, QuestionBody, QuestionState, Store,
+    StoreError,
 };
 
 const RENT: &str = "Rent a machine";
@@ -250,24 +249,32 @@ impl Store {
             _ => return Ok(None),
         };
         // Filed only through `check_machine_ask`, so the field is exact.
-        Ok(self
-            .conn
-            .query_row(
-                "SELECT p.id FROM posts p JOIN topic_last l ON l.root = p.id
+        let mut stmt = self.conn.prepare(
+            "SELECT p.id FROM posts p JOIN topic_last l ON l.root = p.id
                  WHERE p.kind = 'question' AND l.closed_id IS NULL
                    AND CASE WHEN json_valid(p.body)
                        THEN json_extract(p.body, '$.topic') = ?1
                          AND EXISTS (SELECT 1 FROM json_each(p.body, '$.context') c
                                      WHERE c.value = ?2)
                        ELSE 0 END
-                 ORDER BY p.id DESC LIMIT 1",
-                [topic, &format!("Host: {host}")],
-                |row| row.get(0),
-            )
-            .optional()?)
+                 ORDER BY p.id DESC",
+        )?;
+        let asked = stmt
+            .query_map([topic, &format!("Host: {host}")], |row| row.get(0))?
+            .collect::<Result<Vec<i64>, _>>()?;
+        // A question asked inside its thread can hold the thread of one that
+        // ended open, so each is read by its own state.
+        for id in asked {
+            let topic = self.topic(id)?;
+            if topic.question_state(&topic.root) == QuestionState::Open {
+                return Ok(Some(id));
+            }
+        }
+        Ok(None)
     }
 
     /// Whether the owner chose this very question's yes, and it asks for `item`.
+    /// An answer to a question asked inside its thread is not one to it.
     pub(super) fn machine_ask_approved(
         &self,
         question: &Post,
@@ -281,8 +288,10 @@ impl Store {
             _ => DELETE_YES,
         };
         Ok(self.conn.query_row(
-            "SELECT EXISTS (SELECT 1 FROM posts WHERE topic = ?1 AND kind = 'answer'
-             AND sender = 'owner' AND body = ?2)",
+            "SELECT EXISTS (SELECT 1 FROM posts a WHERE a.topic = ?1 AND a.kind = 'answer'
+             AND a.sender = 'owner' AND a.body = ?2 AND NOT EXISTS (
+                 SELECT 1 FROM posts i WHERE i.id = a.reply_to AND i.kind = 'question'
+                   AND i.topic IS NOT NULL))",
             rusqlite::params![question.id, yes],
             |row| row.get(0),
         )?)
@@ -298,10 +307,10 @@ impl Store {
         {
             return Ok(());
         }
-        let Some(root) = post.topic else {
+        let Some(question) = self.question_replied(post)? else {
             return Ok(());
         };
-        let question = self.post(root)?;
+        let root = question.id;
         if let Some(ask) = RentAsk::from_body(&question.body)
             && self.approves(AnswerSubject::Topic(root), KeepItem::Spend)?
         {

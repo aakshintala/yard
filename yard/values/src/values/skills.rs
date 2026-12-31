@@ -30,6 +30,9 @@ pub struct Pin {
     pub version: String,
     /// In order of name.
     pub skills: Vec<PinnedSkill>,
+    /// A role may read the whole pack, not only the skills in its brief.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pack: Option<Index>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -52,6 +55,7 @@ impl Pin {
             repo: repo.to_string(),
             version: index.map(|index| index.version.clone()).unwrap_or_default(),
             skills: Vec::new(),
+            pack: None,
         };
         let mut missing = Vec::new();
         for (name, how) in named {
@@ -66,8 +70,23 @@ impl Pin {
         (pin, missing)
     }
 
-    /// The pack as this job may read it.
+    /// Pin a role's selected skills while retaining access to the whole pack.
+    pub fn for_role(
+        repo: &str,
+        role: &str,
+        named: &BTreeMap<String, SkillUse>,
+        index: Option<&Index>,
+    ) -> (Pin, Vec<String>) {
+        let (mut pin, missing) = Self::of(repo, role, named, index);
+        pin.pack = Some(index.cloned().unwrap_or_default());
+        (pin, missing)
+    }
+
+    /// The pack as this run may read it.
     pub fn index(&self) -> Index {
+        if let Some(index) = &self.pack {
+            return index.clone();
+        }
         Index {
             version: self.version.clone(),
             skills: self.skills.iter().map(|held| held.skill.clone()).collect(),

@@ -1502,6 +1502,63 @@ fn a_question_in_a_hidden_channel_is_sent() {
     );
 }
 
+/// A question asked inside a thread of an archived channel, or one the owner
+/// muted, is in Needs you and sends its notification (console-api/board.md,
+/// One question's own state).
+#[test]
+fn a_question_inside_an_archived_or_muted_thread_is_listed_and_sent() {
+    use crate::service::console::topics::{needs_you, needs_you_count};
+    let mut bench = bench("inside-hidden");
+    let phone = bench.device(1);
+    bench
+        .store
+        .open_work(&crate::store::NewWork {
+            slug: "design".to_string(),
+            name: "Design".to_string(),
+            scope: "The look".to_string(),
+            keeper: None,
+            by: OWNER.to_string(),
+        })
+        .unwrap();
+    let status = NewPost {
+        sender: "surveyor".to_string(),
+        addressee: Some(OWNER.to_string()),
+        kind: PostKind::Post,
+        ticket: None,
+        reply_to: None,
+        body: "Status".to_string(),
+    };
+    let archived = bench
+        .store
+        .new_post_placed(&status, &[], Some("design"), None)
+        .unwrap()
+        .id;
+    let muted = bench.post("surveyor", OWNER, PostKind::Post, None, "Status");
+    bench.store.set_hidden("design", true, OWNER).unwrap();
+    bench.store.unsubscribe_topic(muted, OWNER).unwrap();
+    bench.tick();
+    bench.pass(ONE_PER_THREAD);
+    assert_eq!(needs_you_count(&bench.store).unwrap(), 0);
+
+    for (n, root) in [archived, muted].into_iter().enumerate() {
+        let words = "Ship the docs today?";
+        let asked = bench.post("surveyor", OWNER, PostKind::Question, Some(root), words);
+        let got = bench.tick();
+        assert_eq!(got.len(), 1);
+        assert_eq!(
+            phone.open(&got[0]),
+            json!({
+                "role": "surveyor", "title": words, "thread": root, "question": asked
+            })
+        );
+        assert_eq!(needs_you_count(&bench.store).unwrap(), n + 1);
+        let listed = needs_you(&bench.store).unwrap();
+        let mut listed = listed["topics"].as_array().unwrap().iter();
+        assert!(listed.any(|entry| entry["id"] == root && entry["question"] == asked));
+    }
+    assert!(bench.store.work("design").unwrap().hidden);
+}
+
 mod apns;
 mod h2_live;
 mod text;

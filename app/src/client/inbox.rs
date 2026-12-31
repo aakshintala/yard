@@ -29,9 +29,11 @@ pub(crate) struct Inbox {
     pub(crate) mark: u64,
 }
 
-/// Needs-you entries use the topic summary's string `last`, unlike unread rows.
+/// Needs-you entries use the topic summary's string `last`, unlike unread rows. A thread comes
+/// once however many of its questions wait, under its own title.
 fn needs_threads<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Unread>, D::Error> {
     let entries = Vec::<serde_json::Value>::deserialize(d)?;
+    let mut seen = std::collections::HashSet::new();
     Ok(entries
         .into_iter()
         .filter_map(|mut entry| {
@@ -47,9 +49,12 @@ fn needs_threads<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Unread>, 
                 .unwrap_or("")
                 .to_owned();
             entry["last"] = serde_json::json!({"by": by, "line": last});
+            if let Some(title) = entry.get("thread_title").filter(|t| t.is_string()) {
+                entry["title"] = title.clone();
+            }
             let mut thread: Unread = serde_json::from_value(entry).ok()?;
             thread.read = read;
-            Some(thread)
+            seen.insert(thread.id).then_some(thread)
         })
         .collect())
 }

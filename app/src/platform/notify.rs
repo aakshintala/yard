@@ -36,6 +36,9 @@ pub(crate) const LABEL_MAX: usize = 40;
 pub(crate) struct Press {
     /// The thread it is about ([`thread_of`]); `None` opens the app at home.
     pub(crate) thread: Option<u64>,
+    /// The question inside `thread` it is about, which the press opens it at (`question` in the
+    /// user info); `None` for a thread's own root.
+    pub(crate) question: Option<u64>,
     /// The record that waits to be confirmed, by its decision: its confirm card in Needs you,
     /// which the press opens in the thread's place (`confirm` in the user info).
     pub(crate) confirm: Option<String>,
@@ -59,6 +62,7 @@ impl Press {
     pub(crate) fn of(id: &str, thread: Option<&str>, device: Option<&str>) -> Press {
         Press {
             thread: thread_of(id, thread),
+            question: None,
             confirm: None,
             device: device.and_then(|d| d.trim().parse().ok()),
         }
@@ -87,10 +91,11 @@ pub(crate) fn allowed_of(p: rune_notify::Permission) -> Allowed {
 }
 
 /// What the system's click says: [`Press::of`] its id and its `thread` and `device` fields, and
-/// its `confirm` field.
+/// its `question` and `confirm` fields.
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 pub(crate) fn press_of(c: &rune_notify::Click) -> Press {
     Press {
+        question: c.get("question").and_then(|q| q.trim().parse().ok()),
         confirm: c.get("confirm").map(str::to_owned),
         ..Press::of(&c.id, c.get("thread"), c.get("device"))
     }
@@ -264,6 +269,7 @@ pub(crate) fn click(info: &[(&str, &str)]) {
     let press = {
         let field = |name: &str| info.iter().find(|f| f.0 == name).map(|f| f.1);
         Press {
+            question: field("question").and_then(|q| q.trim().parse().ok()),
             confirm: field("confirm").map(str::to_owned),
             ..Press::of("", field("thread"), field("device"))
         }
@@ -426,6 +432,7 @@ mod tests {
             Press::of("A1B2", Some("412"), Some("9")),
             Press {
                 thread: Some(412),
+                question: None,
                 confirm: None,
                 device: Some(9),
             }
@@ -434,6 +441,7 @@ mod tests {
             Press::of("thread-412", None, None),
             Press {
                 thread: Some(412),
+                question: None,
                 confirm: None,
                 device: None,
             },
@@ -500,6 +508,7 @@ mod tests {
         };
         let to = |thread, device| Press {
             thread,
+            question: None,
             confirm: None,
             device,
         };
@@ -509,6 +518,9 @@ mod tests {
         );
         assert_eq!(press_of(&press("thread-412", &[])), to(Some(412), None));
         assert_eq!(press_of(&press("A1B2", &[])), to(None, None));
+        // A question inside the thread is named beside it.
+        let asked = press_of(&press("A1B2", &[("thread", "412"), ("question", "430")]));
+        assert_eq!((asked.thread, asked.question), (Some(412), Some(430)));
         // A record that waits names its decision, with its thread when it has one.
         let confirm = press_of(&press("A1B2", &[("confirm", "D-131-1")]));
         assert_eq!(confirm.confirm.as_deref(), Some("D-131-1"));

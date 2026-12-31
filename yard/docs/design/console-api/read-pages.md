@@ -2,7 +2,7 @@
 
 Part of [console-api.md](../console-api.md).
 What fills a page, and when, is in [pages.md](../pages.md), "Filling an open page".
-The app does not read these yet.
+The app reads both for its Pages place (pages.md, "Pages in the app"), and offers the place only when `GET /api/nav` says `pages` is true.
 
 ### GET /api/pages
 

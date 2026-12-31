@@ -9,9 +9,9 @@ use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
 
-use super::{Thread, inbox, last_at, shown, summary_with};
+use super::{Thread, inbox, label, last_at, question, shown, summary_with};
 use crate::conductor::STOP_AT;
-use crate::store::{OWNER, PostFilter, PostKind, Store, StoreError, Topic};
+use crate::store::{OWNER, Post, PostFilter, PostKind, Store, StoreError, Topic};
 use crate::types::Timestamp;
 
 /// How far back `needs-you` reads alert posts.
@@ -39,37 +39,33 @@ pub(super) fn needs_you_with(
         .filter(|thread| thread.mine() && thread.topic.open)
         .map(|thread| thread.topic.clone())
         .collect();
-    // The sender of the oldest post that waits on the owner: the one that
-    // has waited longest; `yardd` for its own alert.
-    let asked_by: BTreeMap<i64, Option<String>> = all
+    // What waits on the owner in each, the longest wait first: each open
+    // question, and an alert at the root.
+    let waits: BTreeMap<i64, Vec<Post>> = all
         .iter()
-        .filter_map(|topic| {
-            let post = topic.needs(OWNER)?;
-            Some((topic.root.id, Some(post.sender.clone())))
-        })
+        .map(|topic| (topic.root.id, topic.owed(OWNER).cloned().collect()))
         .collect();
     let open = shown(all);
     let thread_of = |root: i64| live.iter().find(|thread| thread.topic.root.id == root);
     let mut owed: Vec<&Topic> = open
         .iter()
-        .filter(|topic| topic.needs(OWNER).is_some())
+        .filter(|topic| !waits[&topic.root.id].is_empty())
         .collect();
     owed.sort_by_key(|topic| (last_at(topic), topic.root.id));
-    let topics_open = owed
-        .into_iter()
-        .map(|topic| {
-            let mut value = summary_with(store, topic, Some(jobs))?;
-            value["asked_by"] = json!(asked_by.get(&topic.root.id));
-            value["work"] = json!(store.work_of(topic.root.id)?.map(|work| work.slug));
-            if let Some(thread) = thread_of(topic.root.id) {
-                value["unread"] = json!(thread.unread());
-                value["last_from"] = json!(thread.last().sender);
-                value["place"] = json!(thread.place());
-                inbox::direct(&mut value);
-            }
-            Ok(value)
-        })
-        .collect::<Result<Vec<_>, StoreError>>()?;
+    let mut topics_open = Vec::new();
+    for topic in owed {
+        let mut value = summary_with(store, topic, Some(jobs))?;
+        value["work"] = json!(store.work_of(topic.root.id)?.map(|work| work.slug));
+        if let Some(thread) = thread_of(topic.root.id) {
+            value["unread"] = json!(thread.unread());
+            value["last_from"] = json!(thread.last().sender);
+            value["place"] = json!(thread.place());
+            inbox::direct(&mut value);
+        }
+        for post in &waits[&topic.root.id] {
+            topics_open.push(entry(store, topic, &value, post)?);
+        }
+    }
     // A park the owner takes opens no thread: its entry opens the ticket's
     // page (console-api.md, Read endpoints), the longest parked first.
     let mut topics: Vec<Value> = owner_parks(store)?
@@ -97,6 +93,37 @@ pub(super) fn needs_you_with(
         .map(super::super::recorded_row)
         .collect();
     Ok(json!({ "topics": topics, "alerts": alerts, "recorded_answers": waiting }))
+}
+
+/// The Needs you entry for `post`, which waits on the owner in `topic`, over
+/// `summary`, the thread's. The root's is the thread's summary as it is. A
+/// question inside the thread is its own: `question` holds its id, while `id`
+/// stays the thread's, which an app from before `question` opens. Its `kind`
+/// is a word such an app offers no Dismiss for, since it would send `id` and
+/// dismiss the root.
+fn entry(store: &Store, topic: &Topic, summary: &Value, post: &Post) -> Result<Value, StoreError> {
+    let mut value = summary.clone();
+    value["asked_by"] = json!(post.sender);
+    value["question"] = Value::Null;
+    value["thread_title"] = Value::Null;
+    if post.id == topic.root.id {
+        return Ok(value);
+    }
+    let body = question(post);
+    value["question"] = json!(post.id);
+    value["thread_title"] = summary["title"].clone();
+    value["kind"] = json!("reply_question");
+    value["title"] = json!(post.headline());
+    value["from"] = json!(post.sender);
+    value["to"] = json!(post.addressee);
+    value["at"] = json!(post.at.0);
+    value["label"] = json!(label(
+        store,
+        body.as_ref(),
+        post.ticket.or(topic.root.ticket)
+    )?);
+    value["keep_list"] = json!(body.is_some_and(|body| body.keep_list));
+    Ok(value)
 }
 
 /// The parks the owner takes, the longest parked first. A park thread of
@@ -176,7 +203,7 @@ fn round_alerts(store: &Store) -> Result<Vec<Value>, StoreError> {
 
 /// The Needs you count, as `nav.needs_you` gives it: the app's badge.
 pub(crate) fn needs_you_count(store: &Store) -> Result<usize, StoreError> {
-    let owed = store.owner_needs_roots(false)?.len();
+    let owed = store.owner_owed_count()?;
     Ok(owed + owner_parks(store)?.len() + store.pending_answers()?.len())
 }
 

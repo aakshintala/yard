@@ -111,7 +111,7 @@ pub(super) fn sync(st: &mut State) {
 /// Home's read has landed: forgets the rows that left. Recent takes the rows themselves
 /// (`recent::sync_inbox`).
 pub(super) fn land(st: &mut State, owed: &[Owed]) {
-    let held = |id: &u64| owed.iter().any(|t| t.id == *id);
+    let held = |id: &u64| owed.iter().any(|t| t.item() == *id);
     st.dismissals.left.retain(held);
     let sending = st.dismissals.sending.clone();
     for (_, s) in &mut st.screens {
@@ -200,7 +200,7 @@ fn dismiss(st: &mut State, topics: Vec<u64>, batch: bool) {
     w.batch = batch;
     w.row_lines.retain(|(id, _)| !topics.contains(id));
     for (at, t) in on_screen.into_iter().enumerate() {
-        if topics.contains(&t.id) && !w.held.iter().any(|(_, h)| h.id == t.id) {
+        if topics.contains(&t.item()) && !w.held.iter().any(|(_, h)| h.item() == t.item()) {
             w.held.push((at, t));
         }
     }
@@ -254,7 +254,8 @@ pub(super) fn tick(st: &mut State, now: f64, tx: &mut Tx) -> bool {
     w.shown = on;
     let (sending, shown) = (&w.sending, &w.shown);
     w.held.retain(|(_, t)| {
-        sending.contains(&t.id) || chosen.contains(&t.id) || shown.iter().any(|(s, _)| *s == t.id)
+        let id = t.item();
+        sending.contains(&id) || chosen.contains(&id) || shown.iter().any(|(s, _)| *s == id)
     });
     // The next row's second is still running when an earlier one ends.
     if let Some(at) = w.shown.iter().map(|(_, at)| *at).reduce(f64::min) {
@@ -320,8 +321,8 @@ fn choose(st: &mut State, id: u64) {
 fn choosable(owed: &[Owed], d: &Dismissing) -> Vec<u64> {
     drawn(owed, &d.writes.held)
         .iter()
-        .filter(|t| t.dismissable() && !gone(d, t.id))
-        .map(|t| t.id)
+        .filter(|t| t.dismissable() && !gone(d, t.item()))
+        .map(|t| t.item())
         .collect()
 }
 
@@ -476,7 +477,7 @@ fn entry(
     k: &Kit,
     now: i64,
 ) -> Option<El> {
-    let id = t.id;
+    let id = t.item();
     if d.writes.left.contains(&id) {
         return None;
     }
@@ -492,8 +493,10 @@ fn entry(
                 .child(text("Dismissed").font(k.ty.ui).color(k.c.text_muted)),
         );
     }
-    // A thread the Inbox's read does not hold yet, or could not give, draws from its own entry.
-    let thread = (!t.park()).then(|| thread.cloned().unwrap_or_else(|| t.thread()));
+    // A thread the Inbox's read does not hold yet, or could not give, draws from its own entry. A
+    // question inside a thread is drawn as itself: the thread's row may be there beside it.
+    let whole = !t.park() && t.question.is_none();
+    let thread = whole.then(|| thread.cloned().unwrap_or_else(|| t.thread()));
     let thread = thread.as_ref();
     // The row itself, with `line` under it.
     let drawn = |line: Option<El>| match thread {
@@ -585,7 +588,7 @@ fn drawn(owed: &[Owed], held: &[(usize, Owed)]) -> Vec<Owed> {
     let mut out = owed.to_vec();
     let mut gone: Vec<_> = held
         .iter()
-        .filter(|(_, t)| !owed.iter().any(|o| o.id == t.id))
+        .filter(|(_, t)| !owed.iter().any(|o| o.item() == t.item()))
         .collect();
     gone.sort_by_key(|(at, _)| *at);
     for (at, t) in gone {
@@ -873,18 +876,20 @@ pub(super) fn rows(
     rows
 }
 
-/// The threads whose rows are on screen, in order: not a park, nor a row a dismiss took.
+/// The threads whose rows are on screen, in order and each once: not a park, nor a row a dismiss
+/// took.
 pub(super) fn threads(owed: &[Owed], d: &Dismissing) -> Vec<(u64, String)> {
+    let mut seen = std::collections::HashSet::new();
     drawn(owed, &d.writes.held)
         .into_iter()
-        .filter(|t| !t.park() && !gone(d, t.id))
-        .map(|t| (t.id, t.title))
+        .filter(|t| !t.park() && !gone(d, t.item()) && seen.insert(t.id))
+        .map(|t| (t.id, t.thread_name().to_owned()))
         .collect()
 }
 
 /// What the filter's count says: the entries and cards it lists.
 pub(super) fn count(owed: &[Owed], recorded: &[Recorded], d: &Dismissing) -> usize {
-    owed.iter().filter(|t| !gone(d, t.id)).count() + recorded.len()
+    owed.iter().filter(|t| !gone(d, t.item())).count() + recorded.len()
 }
 
 /// The head's "Select", or "Done" while selecting; none with nothing to choose.

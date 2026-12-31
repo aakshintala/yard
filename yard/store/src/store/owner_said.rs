@@ -455,11 +455,10 @@ impl Store {
                 _ => {
                     let mut statement = self.conn.prepare(&format!(
                         "SELECT {} FROM posts p
-                         WHERE p.ticket = ?1 AND p.kind = 'question' AND p.topic IS NULL
-                           AND NOT EXISTS (SELECT 1 FROM posts c WHERE c.topic = p.id AND {})
+                         WHERE p.ticket = ?1 AND p.kind = 'question' AND {}
                          ORDER BY p.id",
                         super::posts::COLUMNS,
-                        super::posts::CLOSES
+                        super::posts::question_waits()
                     ))?;
                     let open: Vec<Post> = statement
                         .query_map([ticket.0], super::posts::row_post)?

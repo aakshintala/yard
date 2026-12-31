@@ -19,7 +19,7 @@ const fs = require("node:fs");
 const http = require("node:http");
 const https = require("node:https");
 const path = require("node:path");
-const { execFileSync, spawn } = require("node:child_process");
+const { execFileSync } = require("node:child_process");
 
 const [chrome, base, session, files, work] = process.argv.slice(2);
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -52,18 +52,17 @@ const listen = server => new Promise(r => server.listen(0, "127.0.0.1", () => r(
   });
   const listedPort = await listen(listed);
 
-  const profile = path.join(work, "profile");
   // The Rust test starts this with a HOME of its own and no Keychain in it; --use-mock-keychain keeps Chrome from
   // waiting on the login Keychain to store the session cookie, where it hung until the timeout (t-428).
-  const browser = spawn(chrome, ["--headless=new", "--disable-gpu", "--no-sandbox", "--no-first-run", "--no-default-browser-check", "--use-mock-keychain",
-    `--user-data-dir=${profile}`, "--remote-debugging-port=0", "--ignore-certificate-errors", "--no-pings",
-    `--host-resolver-rules=MAP cdnjs.cloudflare.com 127.0.0.1:${listedPort}, MAP far.example 127.0.0.1:${farPort}`, "about:blank"],
-    { stdio: "ignore" });
-  const finish = code => { browser.kill("SIGKILL"); farServer.close(); listed.close(); process.exit(code); };
+  let browser;
+  const finish = code => { if (browser) browser.kill("SIGKILL"); farServer.close(); listed.close(); process.exit(code); };
   setTimeout(() => { console.error("files_browser.js: timed out"); finish(1); }, 90000);
-
-  // ready_file.js sits beside this script: the Rust test writes both.
-  const port = await require(path.join(__dirname, "ready_file.js")).devtoolsPort(profile);
+  const started = await require(path.join(__dirname, "chrome_start.js")).startChrome(chrome,
+    ["--headless=new", "--disable-gpu", "--no-sandbox", "--no-first-run", "--no-default-browser-check", "--use-mock-keychain",
+      "--remote-debugging-port=0", "--ignore-certificate-errors", "--no-pings",
+      `--host-resolver-rules=MAP cdnjs.cloudflare.com 127.0.0.1:${listedPort}, MAP far.example 127.0.0.1:${farPort}`, "about:blank"], work);
+  browser = started.browser;
+  const port = started.port;
   const pages = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
   const ws = new WebSocket(pages.find(p => p.type === "page").webSocketDebuggerUrl);
   await new Promise(r => ws.addEventListener("open", r));

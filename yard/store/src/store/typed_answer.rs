@@ -99,6 +99,15 @@ fn open_keep_lists(topic: &Topic, named: Option<i64>) -> Vec<(Post, QuestionBody
         .collect()
 }
 
+/// How many questions of any kind `topic` holds open for the owner. With two
+/// or more, a yes or no that names none is an answer to none.
+fn open_questions(topic: &Topic) -> usize {
+    topic
+        .owed(OWNER)
+        .filter(|post| post.kind == PostKind::Question)
+        .count()
+}
+
 /// Whether `post` is a question to the owner with a card.
 fn carded(post: &Post) -> bool {
     post.kind == PostKind::Question && post.addressee == OWNER && post.card.is_some()
@@ -125,8 +134,8 @@ fn recorded(reply: &Post, topic: &Topic) -> bool {
 
 impl Store {
     /// The question the owner's reply `text` in the thread of post `thread`
-    /// answers: the open keep-list question `named` is, or the only one the
-    /// thread holds when the reply names no post and no role has posted in
+    /// answers: the open keep-list question `named` is, or the only question
+    /// open to the owner in the thread when the reply names no post and no role has posted in
     /// the thread since it. None for any other text,
     /// for a choice the question does not offer, and for a question with a
     /// card, which only a button answers.
@@ -152,7 +161,10 @@ impl Store {
             return Ok(None);
         }
         // A role that has posted since the question makes the owner's yes a plain reply.
-        if named.is_none() && newest_role_post(&topic) != Some(question.id) {
+        // With another question open there, of any kind, it says which to neither.
+        if named.is_none()
+            && (newest_role_post(&topic) != Some(question.id) || open_questions(&topic) != 1)
+        {
             return Ok(None);
         }
         Ok(fitting(asked, word).map(|body| TypedAnswer {
@@ -178,8 +190,8 @@ impl Store {
     /// it is told only for a yes or no: other words there are the role's to
     /// act on. A yes or no that names no post is stored as a reply to the
     /// root, so it is also told of a card question further down the thread,
-    /// and of the thread's keep-list question that a role's later post kept
-    /// the reply from answering, whatever was posted after the reply. Of the
+    /// and of the thread's newest keep-list question that a role's later post
+    /// or another open question kept the reply from answering, whatever was posted after the reply. Of the
     /// note that closed a question it is told that alone
     /// ([`Store::close_line`]).
     pub fn card_still_open(&self, reply: &Post) -> Result<Option<String>, StoreError> {
@@ -214,11 +226,12 @@ impl Store {
             // Later posts change neither what the reply answered nor this note.
             let then = topic.before(reply.id);
             let open = open_keep_lists(&then, None);
-            if let [(question, _)] = open.as_slice() {
+            let quote = self.quote_of(reply.id)?;
+            let quoted = open.iter().any(|(post, _)| Some(post.id) == quote);
+            if let Some((question, _)) = open.iter().rev().find(|(post, _)| !carded(post)) {
                 let passed_over = then.open
-                    && !carded(question)
-                    && newest_role_post(&then) != Some(question.id)
-                    && self.quote_of(reply.id)? != Some(question.id);
+                    && !quoted
+                    && (newest_role_post(&then) != Some(question.id) || open_questions(&then) != 1);
                 if passed_over {
                     let still = topic.awaits_answer(question);
                     return Ok(Some(waiting_for_a_quote(question.id, still)));
@@ -257,7 +270,8 @@ impl Store {
         let [(question, asked)] = open.as_slice() else {
             return Ok(None);
         };
-        let addressed = named.is_some() || newest_role_post(&then) == Some(question.id);
+        let addressed = named.is_some()
+            || (newest_role_post(&then) == Some(question.id) && open_questions(&then) == 1);
         if !then.open || carded(question) || !addressed || fitting(asked, word).is_some() {
             return Ok(None);
         }

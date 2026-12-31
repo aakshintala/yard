@@ -34,6 +34,9 @@ fn ask(store: &Store, issue: bool) -> i64 {
     ask_repo(store, issue, "other/project")
 }
 fn ask_repo(store: &Store, issue: bool, repo: &str) -> i64 {
+    ask_in(store, None, issue, repo)
+}
+fn ask_in(store: &Store, reply_to: Option<i64>, issue: bool, repo: &str) -> i64 {
     let draft = OutsideDraft {
         repo: repo.into(),
         login: "posting-owner".into(),
@@ -48,7 +51,7 @@ fn ask_repo(store: &Store, issue: bool, repo: &str) -> i64 {
             addressee: Some(OWNER.into()),
             kind: PostKind::Question,
             ticket: None,
-            reply_to: None,
+            reply_to,
             body: draft.question(),
         })
         .unwrap()
@@ -146,6 +149,40 @@ fn approved_issue_and_comment_send_exact_bytes_once_and_keep_the_key_out_of_reco
         assert_eq!(github.sent().len(), 2);
         assert_eq!(started(&store, root), 1);
     }
+}
+
+/// Of two drafts asked in one thread, **Post it** on the second sends that
+/// one alone, once, and the first still waits.
+#[test]
+fn post_it_on_one_of_two_drafts_in_a_thread_sends_only_that_one() {
+    let store = open(&crate::testing::temp_path("outside-inside.db"));
+    let root = store
+        .new_post(&NewPost {
+            sender: "surveyor".into(),
+            addressee: Some("surveyor".into()),
+            kind: PostKind::Post,
+            ticket: None,
+            reply_to: None,
+            body: "The upstream bug.".into(),
+        })
+        .unwrap()
+        .id;
+    let first = ask_in(&store, Some(root), false, "other/project");
+    let second = ask_in(&store, Some(root), true, "other/project");
+    answer(&store, second, OWNER, PostKind::Answer, "A. Post it");
+    let github = Stub::start(vec![
+        reply("GET /user", 200, r#"{"login":"posting-owner"}"#),
+        reply(
+            "POST /repos/other/project/issues/42/comments",
+            201,
+            r#"{"html_url":"https://github.com/other/project/issues/42#issuecomment-123"}"#,
+        ),
+    ]);
+    sweep(&store, &github.url, Some(KEY)).unwrap();
+    sweep(&store, &github.url, Some(KEY)).unwrap();
+    assert_eq!(github.sent().len(), 2);
+    let topic = store.topic(root).unwrap();
+    assert_eq!(topic.owed(OWNER).map(|p| p.id).collect::<Vec<_>>(), [first]);
 }
 
 #[test]

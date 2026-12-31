@@ -1,6 +1,5 @@
 //! Questions inside a thread (console-api/board.md, One question's own
-//! state): each is read and settled by its own id. `yard post` writes none
-//! yet, so these rows are written as the older ones stand.
+//! state): each is asked, listed, read and settled by its own id.
 
 use super::close::{activating, ask, asks, close, queued};
 use super::dismiss::{dismiss, needs_you};
@@ -23,7 +22,7 @@ fn ask_inside_with(world: &World, root: i64, body: String) -> i64 {
         reply_to: Some(root),
         body,
     };
-    world.store.insert_old_post(&question).unwrap().id
+    world.store.new_post(&question).unwrap().id
 }
 
 /// The state `GET /api/topics/{root}` gives each of `questions`.
@@ -35,6 +34,13 @@ fn states(world: &World, root: i64, questions: &[i64]) -> Vec<String> {
         post["question_state"].as_str().unwrap().to_string()
     };
     questions.iter().map(state).collect()
+}
+
+/// The question each Needs you entry is, none for a thread's own root.
+fn items(world: &World) -> Vec<Option<i64>> {
+    let read = json_of(world, "/api/needs-you");
+    let topics = read["topics"].as_array().unwrap().iter();
+    topics.map(|entry| entry["question"].as_i64()).collect()
 }
 
 #[test]
@@ -92,7 +98,9 @@ fn settling_one_question_leaves_the_thread_and_every_other_question() {
     expected.push("open");
     assert_eq!(states(&world, root, &all), expected);
     assert!(store.topic(root).unwrap().open);
-    assert_eq!(needs_you(&world), [root]);
+    // Each open question is an item of its own, on the thread it is in.
+    assert_eq!(needs_you(&world), [root, root]);
+    assert_eq!(items(&world), [None, Some(open)]);
 
     // An app from before `question_state` draws a card, with its controls,
     // for any post with a `question` or a `card` and no `answered`. The three
@@ -111,7 +119,7 @@ fn settling_one_question_leaves_the_thread_and_every_other_question() {
     assert_eq!(post(dismissed)["text"], words);
     let card_text = store.post(closed).unwrap().card_text.unwrap();
     assert_eq!(post(closed)["text"], format!("{words}\n\n{card_text}"));
-    for id in [root, answered, open] {
+    for id in [answered, open] {
         assert_eq!(post(id)["text"], "May I delete them?", "{id}");
         assert!(post(id)["question"].is_object(), "{id}");
     }
@@ -140,9 +148,102 @@ fn settling_one_question_leaves_the_thread_and_every_other_question() {
     assert!(answer(root).0.contains("200"));
     expected[0] = "answered";
     assert_eq!(states(&world, root, &all), expected);
-    assert!(needs_you(&world).is_empty());
+    assert_eq!(items(&world), [Some(open)]);
+    assert!(store.topic(root).unwrap().open);
     assert!(answer(open).0.contains("200"));
     assert_eq!(states(&world, root, &[open]), ["answered"]);
+    assert!(needs_you(&world).is_empty());
+}
+
+/// A root question that ended with no answer is no card while another question
+/// holds its thread open: an app from before `question_state` would answer it.
+#[test]
+fn an_ended_root_is_text_while_another_question_keeps_its_thread_open() {
+    let (world, phone) = enrolled_with("inside-root", false);
+    let root = ask(&world, &asks(false, true));
+    let shown = || {
+        let read = json_of(&world, &format!("/api/topics/{root}"));
+        let state = read["posts"][0]["question_state"].clone();
+        (state, read["posts"][0]["question"].is_object())
+    };
+    assert_eq!(shown(), (json!("open"), true));
+    let inside = ask_inside(&world, root);
+    dismiss(&world, &phone, &json!({"topics": [root]}).to_string());
+    assert_eq!(shown(), (json!("dismissed"), false));
+    assert_eq!(items(&world), [Some(inside)]);
+    // Dismissing the other leaves the thread as open as any conversation.
+    dismiss(&world, &phone, &json!({"topics": [inside]}).to_string());
+    assert_eq!(shown(), (json!("dismissed"), false));
+    assert!(needs_you(&world).is_empty());
+}
+
+/// An app from before `open_question` draws controls on the latest post that
+/// has a `question` and no `answered`, and on every form card. An earlier
+/// question is text telling its reader to update, until it is the latest.
+#[test]
+fn an_older_app_reads_a_question_another_waits_after_as_text_saying_to_update() {
+    let (world, phone) = enrolled_with("inside-older", false);
+    let root = ask(&world, &asks(false, true));
+    let form = ask_inside(&world, root);
+    let card = example_card().to_string();
+    let stored = world.store.post(form).unwrap();
+    world.store.put_card(stored, &card).unwrap();
+    let latest = ask_inside(&world, root);
+    let read = || json_of(&world, &format!("/api/topics/{root}"))["posts"].clone();
+    let cards = |posts: &Value| -> Vec<i64> {
+        let posts = posts.as_array().unwrap().iter();
+        let cards = posts.filter(|post| post["question"].is_object() && post["answered"].is_null());
+        cards.map(|post| post["id"].as_i64().unwrap()).collect()
+    };
+    let posts = read();
+    assert_eq!(cards(&posts), [form, latest]);
+    assert_eq!(
+        posts[0]["text"],
+        "May I delete them?\n\n- A. Delete (recommended)\n- B. Keep\n\nA\n\n\
+         This question still waits for your answer. Update Yard to answer it here."
+    );
+    // The newer app has the whole card beside it.
+    let open = &posts[0]["open_question"];
+    assert_eq!(open["text"], "May I delete them?");
+    assert_eq!(open["question"]["options"][1]["label"], "Keep");
+
+    let ids = json!({"topics": [form, latest]}).to_string();
+    dismiss(&world, &phone, &ids);
+    let posts = read();
+    assert_eq!(cards(&posts), [root]);
+    assert_eq!(posts[0]["text"], "May I delete them?");
+    assert!(posts[0].get("open_question").is_none());
+}
+
+/// A root that ended with no answer takes none once a later question reopens
+/// its thread, so no late press records an approval.
+#[test]
+fn an_ended_root_takes_no_answer_in_a_thread_a_later_question_reopened() {
+    let (world, phone) = enrolled_with("inside-late", true);
+    let store = &world.store;
+    let [gone, noted, moot] = [0; 3].map(|_| ask(&world, &asks(true, true)));
+    dismiss(&world, &phone, &json!({"topics": [gone]}).to_string());
+    store.close_with_note(noted, "Neither.", &[]).unwrap();
+    store.withdraw_question(moot, "switchyard", "Moot").unwrap();
+    for (root, state) in [
+        (gone, "dismissed"),
+        (noted, "closed_with_note"),
+        (moot, "withdrawn"),
+    ] {
+        let inside = ask_inside(&world, root);
+        assert!(store.topic(root).unwrap().open);
+        let path = format!("/api/questions/{root}/answer");
+        let body = json!({"option": "A"}).to_string();
+        let assertion = sign(world.addr, &phone, &path, &body);
+        let session = Some(phone.session.as_str());
+        let sent = Some(assertion.as_str());
+        let pressed = request(world.addr, session, "POST", &path, &body, sent);
+        assert!(status(&pressed).contains("409"), "{state}: {pressed}");
+        if root == moot {
+            assert_eq!(json_body(&pressed)["error"], "withdrawn");
+        }
+        assert_eq!(states(&world, root, &[root, inside]), [state, "open"]);
+    }
 }
 
 /// An ended question's text is all a reader has left of it, so it holds the

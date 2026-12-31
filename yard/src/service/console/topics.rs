@@ -49,16 +49,15 @@ pub(crate) const PAGE: usize = 20;
 
 /// A question's body, or, for one written before bodies were checked, its
 /// first line as the title and nothing else.
-fn question(topic: &Topic) -> Option<QuestionBody> {
-    let root = &topic.root;
-    if root.kind != PostKind::Question {
+fn question(post: &Post) -> Option<QuestionBody> {
+    if post.kind != PostKind::Question {
         return None;
     }
     Some(
-        QuestionBody::parse(&root.body).unwrap_or_else(|_| QuestionBody {
+        QuestionBody::parse(&post.body).unwrap_or_else(|_| QuestionBody {
             topic: String::new(),
             keep_list: false,
-            title: root.headline(),
+            title: post.headline(),
             context: Vec::new(),
             options: Vec::new(),
             recommendation: String::new(),
@@ -129,6 +128,20 @@ fn replies_shown(topic: &Topic) -> usize {
     topic.replies.len() - usize::from(topic.shown_root().id != topic.root.id)
 }
 
+/// The label of a post holding `question`, if it is one, on `ticket`.
+fn label(
+    store: &Store,
+    question: Option<&QuestionBody>,
+    ticket: Option<TicketId>,
+) -> Result<String, StoreError> {
+    Ok(match (question, ticket) {
+        (Some(question), _) if !question.topic.is_empty() => question.topic.clone(),
+        (_, Some(ticket)) => repo_name(&store.ticket(ticket)?.repo).to_string(),
+        (Some(_), None) => "question".to_string(),
+        (None, None) => "note".to_string(),
+    })
+}
+
 /// The topic summary: the shape needs-you and the lists share.
 fn summary_with(
     store: &Store,
@@ -136,13 +149,8 @@ fn summary_with(
     jobs: Option<&[crate::store::Activation]>,
 ) -> Result<Value, StoreError> {
     let root = &topic.root;
-    let question = question(topic);
-    let label = match (&question, root.ticket) {
-        (Some(question), _) if !question.topic.is_empty() => question.topic.clone(),
-        (_, Some(ticket)) => repo_name(&store.ticket(ticket)?.repo).to_string(),
-        (Some(_), None) => "question".to_string(),
-        (None, None) => "note".to_string(),
-    };
+    let question = question(root);
+    let label = label(store, question.as_ref(), root.ticket)?;
     // `id`, `ticket` and `label` are the thread's own; the rest is read off
     // the post it is shown as starting with (Turn messages).
     let first = topic.shown_root();

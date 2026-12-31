@@ -47,18 +47,6 @@ const LEFT_OUT: &[(&str, &str)] = &[
         "the app draws a file's bytes unread: its tests serve their own",
     ),
     (
-        "pages.json",
-        "the app does not read live pages yet: their screen is the next slice of t-3341",
-    ),
-    (
-        "pages/cost.json",
-        "the app does not read live pages yet: their screen is the next slice of t-3341",
-    ),
-    (
-        "pages/old-counts.json",
-        "the app does not read live pages yet: their screen is the next slice of t-3341",
-    ),
-    (
         "topics/1.json",
         "the page reads a thread from threads/<id>.json (app.js); the app does the same",
     ),

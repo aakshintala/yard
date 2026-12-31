@@ -89,7 +89,7 @@ pub(super) fn show(topic: Option<&str>) -> Result<Output, CliError> {
     };
     let examples = match topic {
         "question" => {
-            "`yard post --from <role> --to owner --kind question --text '<JSON>' [--card <file>]`\n`yard card check <file>`\nFor an outside GitHub issue or comment, use `yard outside ask`; yard posts the unchanged draft once on the owner's Post it approval, or supplies a manual fallback when the optional key is absent or rejected."
+            "`yard post --from <role> --to owner --kind question [--reply-to <id> --seen <id>] --text '<JSON>' [--card <file>]`\nAsk in the thread the question is about, with `--reply-to`; leave it out only when the subject has no thread.\n`yard card check <file>`\nFor an outside GitHub issue or comment, use `yard outside ask`, with `--reply-to` in the same way; yard posts the unchanged draft once on the owner's Post it approval, or supplies a manual fallback when the optional key is absent or rejected."
         }
         "decision" => {
             "`yard post --from <role> --to <role> --kind decision --ticket <id> --text <text> [--major]`\n`yard post --from <role> --to <role> --kind decision --reach repo --repo <owner/name> --doc <path> --text <text>`"
