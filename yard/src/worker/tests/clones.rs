@@ -190,6 +190,11 @@ fn a_new_clone_gets_the_one_call_token_and_nothing_shows_it() {
     let out = crate::testing::command(std::env::current_exe().unwrap())
         .args(["--exact", &test, "--test-threads=1", "--nocapture"])
         .env(CHILD, &dir)
+        // Or the child's `worker_config` would build `yard` with cargo.
+        .env(
+            crate::testing::YARD_TEST_BINARY,
+            crate::testing::handed(crate::testing::yard_binary()),
+        )
         .env("PATH", path)
         .output()
         .unwrap();
