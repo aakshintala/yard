@@ -275,6 +275,11 @@ fn fiber_lane_tmpdir_follows_the_resumed_job() {
         let output = crate::testing::command(std::env::current_exe().unwrap())
             .args(["--exact", &name])
             .env("YARD_TEST_FIBER_NO_TMP", "1")
+            // CI's archived tests have the binary, not a Cargo build cache.
+            .env(
+                crate::testing::YARD_TEST_BINARY,
+                crate::testing::handed(yard_binary()),
+            )
             .env_remove("TMPDIR")
             .output()
             .unwrap();
