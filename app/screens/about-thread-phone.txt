@@ -5,18 +5,17 @@ thread-heading "Thread" 68 14 48 21 bg=#e0e0e0 ink=#202020
 thread-place "#identities" 124 14 64 20 bg=#e0e0e0 ink=#606060 label="#identities"
 thread-more "" 330 2 44 44 bg=#e0e0e0 ink=#202020 label="Thread actions"
 thread-posts "" 0 48 390 658 bg=#e0e0e0 ink=#202020
-thread-top "" 16 494 358 60 bg=#e0e0e0 ink=#606060
-thread-about "" 16 506 358 44 bg=#e0e0e0 ink=#606060 label="About t-844: Panes keep their names when the window is split, moved or restored"
-- "About t-844: Panes keep their names when the window is split, moved or restored" 16 506 358 24 bg=#e0e0e0 ink=#606060
-- "Wed 2 Dec 2026" 151 566 88 12 bg=#e0e0e0 ink=#606060
-mark-owner "" 16 594 28 28 bg=#e0e0e0 ink=#202020
-- "Y" 26 602 8 12 bg=#e0e0e0 ink=#202020
-- "You" 54 594 24 20 bg=#e0e0e0 ink=#202020
-- "11:10" 84 598 24 12 bg=#e0e0e0 ink=#808080
-- "to surveyor" 113 598 59 12 bg=#e0e0e0 ink=#606060
-- "Touch ID needed for every decision I send is ridiculous. What's the threat model?\u{a0}\u{e000}" 54 616 320 45 bg=#e0e0e0 ink=#202020
-tick-10 "" 296 647 8 8 bg=#e0e0e0 ink=#2080e0 label="Picked up by Surveyor, 11:10"
-- "Selected machine for Surveyor, Switchyard, Flywheel: lane-host" 16 682 358 12 bg=#e0e0e0 ink=#606060
+thread-top "" 16 527 358 60 bg=#e0e0e0 ink=#606060
+thread-about "" 16 539 358 44 bg=#e0e0e0 ink=#606060 label="About t-844: Panes keep their names when the window is split, moved or restored"
+- "About t-844: Panes keep their names when the window is split, moved or restored" 16 539 358 24 bg=#e0e0e0 ink=#606060
+- "Wed 2 Dec 2026" 151 599 88 12 bg=#e0e0e0 ink=#606060
+mark-owner "" 16 627 28 28 bg=#e0e0e0 ink=#202020
+- "Y" 26 635 8 12 bg=#e0e0e0 ink=#202020
+- "You" 54 627 24 20 bg=#e0e0e0 ink=#202020
+- "11:10" 84 631 24 12 bg=#e0e0e0 ink=#808080
+- "to surveyor" 113 631 59 12 bg=#e0e0e0 ink=#606060
+- "Touch ID needed for every decision I send is ridiculous. What's the threat model?\u{a0}\u{e000}" 54 649 320 45 bg=#e0e0e0 ink=#202020
+tick-10 "" 296 680 8 8 bg=#e0e0e0 ink=#2080e0 label="Picked up by Surveyor, 11:10"
 phone-shell "" 16 719 358 51 bg=#e0e0e0 ink=#202020
 attach-plus "" 20 723 44 44 bg=#e0e0e0 ink=#202020 label="Attach"
 reply "" 68 728 302 34 bg=#e0e0e0 ink=#808080

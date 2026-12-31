@@ -5,30 +5,29 @@ thread-heading "Thread" 68 0 143 63 bg=#e0e0e0 ink=#202020
 thread-place "#identities" 219 2 192 60 bg=#e0e0e0 ink=#202020 label="#identities"
 thread-more "" 330 10 44 44 bg=#e0e0e0 ink=#202020 label="Thread actions"
 thread-posts "" 0 63 390 548 bg=#e0e0e0 ink=#202020
-thread-top "" 16 -1399 358 16 empty
-- "Wed 2 Dec 2026" 64 -1371 263 36 empty
-mark-owner "" 16 -1319 28 28 empty
-- "Y" 19 -1323 23 36 empty
-- "You" 54 -1319 71 60 empty
-- "11:10" 131 -1307 71 36 empty
-- "to unknown-role, you, everyone · fyi Nyx" 54 -1253 320 108 empty
-- "Touch ID needed for every decision I send is ridiculous. What's the threat model?\u{a0}\u{e000}" 54 -1143 320 470 empty
-tick-10 "" 337 -715 23 23 empty label="Picked up by Surveyor, 11:10"
-- "Reply" 10 -393 88 36 empty
-mark-owner "" 16 -655 28 28 empty
-- "Y" 19 -659 23 36 empty
-- "You" 54 -655 71 60 empty
-- "11:10" 131 -643 71 36 empty
-- "to unknown-role" 54 -589 256 36 empty
-- "Touch ID needed for every decision I send is ridiculous. What's the threat model?\u{a0}\u{e000}" 54 -551 320 470 empty
-- "Reply" 10 178 88 36 bg=#e0e0e0 ink=#202020
-mark-owner "" 16 -62 28 28 empty
-- "Y" 19 -66 23 36 empty
-- "You" 54 -62 71 60 empty
-- "11:10" 131 -50 71 36 empty
-- "fyi Nyx" 207 -50 110 36 empty
-- "Touch ID needed for every decision I send is ridiculous. What's the threat model?\u{a0}\u{e000}" 54 -0 320 470 cut by the top
-- "Selected machine for Surveyor, Switchyard, Nyx: lane-host" 16 491 358 108 bg=#e0e0e0 ink=#606060
+thread-top "" 16 -1270 358 16 empty
+- "Wed 2 Dec 2026" 64 -1242 263 36 empty
+mark-owner "" 16 -1190 28 28 empty
+- "Y" 19 -1194 23 36 empty
+- "You" 54 -1190 71 60 empty
+- "11:10" 131 -1178 71 36 empty
+- "to unknown-role, you, everyone · fyi Nyx" 54 -1124 320 108 empty
+- "Touch ID needed for every decision I send is ridiculous. What's the threat model?\u{a0}\u{e000}" 54 -1014 320 470 empty
+tick-10 "" 337 -586 23 23 empty label="Picked up by Surveyor, 11:10"
+- "Reply" 10 -264 88 36 empty
+mark-owner "" 16 -526 28 28 empty
+- "Y" 19 -530 23 36 empty
+- "You" 54 -526 71 60 empty
+- "11:10" 131 -514 71 36 empty
+- "to unknown-role" 54 -460 256 36 empty
+- "Touch ID needed for every decision I send is ridiculous. What's the threat model?\u{a0}\u{e000}" 54 -422 320 470 cut by the top
+- "Reply" 10 307 88 36 bg=#e0e0e0 ink=#202020
+mark-owner "" 16 67 28 28 bg=#e0e0e0 ink=#202020
+- "Y" 19 63 23 36 bg=#e0e0e0 ink=#202020
+- "You" 54 67 71 60 bg=#e0e0e0 ink=#202020
+- "11:10" 131 79 71 36 bg=#e0e0e0 ink=#808080
+- "fyi Nyx" 207 79 110 36 bg=#e0e0e0 ink=#606060
+- "Touch ID needed for every decision I send is ridiculous. What's the threat model?\u{a0}\u{e000}" 54 129 320 470 bg=#e0e0e0 ink=#202020
 phone-shell "" 16 624 358 76 bg=#e0e0e0 ink=#202020
 attach-plus "" 20 640 44 44 bg=#e0e0e0 ink=#202020 label="Attach"
 reply "" 68 628 302 69 bg=#e0e0e0 ink=#808080
