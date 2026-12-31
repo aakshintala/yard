@@ -8,12 +8,34 @@ use serde::Deserialize;
 
 use super::{ConfigError, inline, live::key_name, role_files};
 
+/// The directory of the repo files, beside the config file.
+pub(crate) const REPOS_DIR: &str = "repos.d";
+
+/// A repo file not in place yet: the config is read as if `staged` were
+/// already at `target`.
+pub(crate) struct Candidate<'a> {
+    pub(crate) target: &'a Path,
+    pub(crate) staged: &'a Path,
+}
+
 /// Join the repo files to the config's TOML, without applying repo defaults.
-pub(super) fn join(text: &str, path: &Path, dir: &Path) -> Result<String, ConfigError> {
-    let files = role_files(dir).map_err(|source| ConfigError::Read {
+/// With a `candidate`, its staged text is read in place of its target's, and
+/// an error in it names the target.
+pub(super) fn join(
+    text: &str,
+    path: &Path,
+    dir: &Path,
+    candidate: Option<&Candidate<'_>>,
+) -> Result<String, ConfigError> {
+    let mut files = role_files(dir).map_err(|source| ConfigError::Read {
         path: dir.to_path_buf(),
         source,
     })?;
+    if let Some(Candidate { target, .. }) = candidate
+        && let Some(stem) = target.file_stem()
+    {
+        files.insert(stem.to_string_lossy().into_owned(), target.to_path_buf());
+    }
     if files.is_empty() {
         return Ok(text.to_string());
     }
@@ -22,7 +44,11 @@ pub(super) fn join(text: &str, path: &Path, dir: &Path) -> Result<String, Config
         return Ok(text.to_string());
     };
     for (stem, file) in files {
-        let body = std::fs::read_to_string(&file).map_err(|source| ConfigError::Read {
+        let read = match candidate {
+            Some(candidate) if candidate.target == file => candidate.staged,
+            _ => &file,
+        };
+        let body = std::fs::read_to_string(read).map_err(|source| ConfigError::Read {
             path: file.clone(),
             source,
         })?;

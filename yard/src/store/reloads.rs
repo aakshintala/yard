@@ -1,7 +1,9 @@
 //! `config.reloaded`: the record of each `yard config reload`
 //! (`docs/design/settings.md`, "`yard config reload`"), and `role.added` and
-//! `role.removed`, of `yard role add` and `remove`. It has no ticket, so
-//! it is a row of the append-only `audit` record, whose `subject` is the
+//! `role.removed`, of `yard role add` and `remove`, and `repo.rules_changed`,
+//! of each repo whose rules a reload changed (`docs/design/repo-policy.md`,
+//! section 3), with its post to the repo's role. A reload has no ticket, so
+//! its record is a row of the append-only `audit` record, whose `subject` is the
 //! JSON object {`by`, `changed`, `roles`}: the key names that differ, never
 //! their values, and the names of the roles the config now in force holds.
 //!
@@ -12,12 +14,27 @@
 //! Edit it for: What a reload checks, refuses or records.
 
 use rusqlite::{OptionalExtension, params};
-use serde_json::json;
+use serde_json::{Map, Value, json};
 
-use super::{Store, StoreError};
+use super::{NewPost, PostKind, Store, StoreError, YARDD};
 
 /// The `audit` action of a reload.
 pub(crate) const CONFIG_RELOADED: &str = "config.reloaded";
+
+/// The `audit` action of a change to a repo's rules: {`repo`, `before`,
+/// `after`, `by`}, `before` and `after` with only the keys that changed. A
+/// value is null where the key is not set.
+pub(crate) const REPO_RULES_CHANGED: &str = "repo.rules_changed";
+
+/// What a reload changed in one repo's rules.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct RulesChange {
+    pub(crate) repo: String,
+    /// The repo's role in the config the reload read.
+    pub(crate) role: Option<String>,
+    /// Each changed key's value, before and after.
+    pub(crate) keys: Vec<(&'static str, Value, Value)>,
+}
 
 /// The `audit` action of `yard role add` (`docs/design/roles.md`,
 /// Amendment 2026-12-09): {`name`, `by`}.
@@ -29,18 +46,67 @@ pub(crate) const ROLE_REMOVED: &str = "role.removed";
 
 impl Store {
     /// Append `config.reloaded` for a reload `by` ran that changed the keys
-    /// `changed` and left `roles` as the configured roles.
+    /// `changed` and left `roles` as the configured roles; and, for each of
+    /// `rules`, `repo.rules_changed` and a post to the repo's role. All of
+    /// it is written, or none.
     pub(crate) fn record_config_reloaded(
         &self,
         by: &str,
         changed: &[String],
         roles: &[&str],
+        rules: &[RulesChange],
     ) -> Result<(), StoreError> {
+        self.joined(|| {
+            // First: a post to a role this reload adds needs it on record.
+            self.record(
+                by,
+                CONFIG_RELOADED,
+                &json!({ "by": by, "changed": changed, "roles": roles }),
+            )?;
+            for change in rules {
+                self.record_rules_changed(by, change)?;
+            }
+            Ok(())
+        })
+    }
+
+    fn record_rules_changed(&self, by: &str, change: &RulesChange) -> Result<(), StoreError> {
+        let RulesChange { repo, role, keys } = change;
+        let (mut before, mut after) = (Map::new(), Map::new());
+        let mut lines = vec![format!("A config reload by {by} changed:")];
+        for (key, old, new) in keys {
+            before.insert(key.to_string(), old.clone());
+            after.insert(key.to_string(), new.clone());
+            let shown = |value: &Value| match value {
+                Value::Null => "not set".to_string(),
+                value => value.to_string(),
+            };
+            lines.push(format!("- {key}: was {}, now {}", shown(old), shown(new)));
+        }
         self.record(
             by,
-            CONFIG_RELOADED,
-            &json!({ "by": by, "changed": changed, "roles": roles }),
-        )
+            REPO_RULES_CHANGED,
+            &json!({ "repo": repo, "before": before, "after": after, "by": by }),
+        )?;
+        // Config load refuses a repo with no role.
+        if let Some(role) = role {
+            let new = NewPost {
+                sender: YARDD.to_string(),
+                addressee: Some(role.clone()),
+                kind: PostKind::Post,
+                ticket: None,
+                reply_to: None,
+                body: lines.join("\n"),
+            };
+            self.new_post_headed(&new, &[], &format!("The rules of {repo} changed"))?;
+        }
+        Ok(())
+    }
+
+    /// Every `repo.rules_changed`, oldest first, as its payload.
+    #[cfg(test)]
+    pub(crate) fn rules_changes(&self) -> Result<Vec<Value>, StoreError> {
+        self.audit_payloads(REPO_RULES_CHANGED)
     }
 
     /// Every `config.reloaded`, oldest first, as its payload.

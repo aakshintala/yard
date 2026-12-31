@@ -1,6 +1,6 @@
 # Each repo's rules, and the owner's yes to a merge
 
-Status: partly built, 2026-12-30 (t-3117). Added checks load and are enforced; review and approval changes and `no_ci` are not built. OPEN marks an undecided point. UNVERIFIED marks a claim nobody has checked.
+Status: partly built, 2026-12-31 (t-3117, t-3288). Added checks load and are enforced; a reload records and posts the rules it changed, and `yardd` has a safe way to write a repo's file, which no command or card uses yet; review and approval changes and `no_ci` are not built. OPEN marks an undecided point. UNVERIFIED marks a claim nobody has checked.
 
 Planned again since 2026-12-30: this repository policy design is for anyone to use, on Ubuntu first. What is built stays true.
 
@@ -44,10 +44,11 @@ The rules are kept settings: they are in the config on `yardd`'s host. They are 
 | The same repo in both | The two are joined key by key. A key set in both fails load, naming the key and both files. So an existing repo can take `merge_approval` from `repos.d` while its other keys stay in `yard.toml` |
 | Who writes it | `yardd`, after the owner's yes (section 3) or for a repo not yet turned on (repo-add.md). A person with root may edit it by hand and run `yard config reload` |
 | Who reads it | Members of `yard-clients`, the chief among them. No lane can write it |
-| A write | The new file is written under another name in the folder, the whole config is checked with it, it is renamed into place, and it is put in force as `yard config reload` does. On any failure the old file is put back and nothing has changed |
-| The last good copy | The file it replaced is kept as `repos.d/previous/<owner>--<name>.toml` |
+| A write | The new file is written under another name in the folder, the whole config is checked with it, it is renamed into place, and it is put in force as `yard config reload` does. On any failure the old file is put back (or removed, when there was none) and nothing has changed. If it cannot be put back, the error says so |
+| The last good copy | The file it replaced is kept as `repos.d/previous/<owner>--<name>.toml`. A failed write leaves the copy that was there |
+| A crash during a write | There is no journal. The file is checked before the rename and `yardd` reads it at start, so a start after the rename has the new rules in force and a start before it the old ones. A file staged and never renamed is a dotfile: load ignores it and the next write replaces it. A start records no change, so rules first put in force by a start are not recorded |
 
-A reload by hand that changes a key of section 1 is allowed, since root on the machine is the owner's. `yardd` records it like any other change (section 3), with `admin` as who made it, and posts it to the repo's role.
+A reload by hand that changes a key of section 1 is allowed, since root on the machine is the owner's. `yardd` records it like any other change (section 3), with `admin` as who made it, and posts it to the repo's role. The record, the post and `config.reloaded` are written together, last of what can fail, so a refused reload records none of them. A repo the reload adds is recorded with its rules' old values null; a repo it removes is not recorded. Whoever's reload finds a hand edit is recorded as who made it, so a hand edit not yet reloaded when `yardd` writes a file goes under that write's name.
 
 ## 3. Changing the rules
 
@@ -92,7 +93,7 @@ The press makes `yardd` write `repos.d` and reload in one step. The proposal hol
 
 Only a press answers this card. A typed yes does not (D-1418-1), and `yard answer --owner-said` and `yard decision record --owner-said` are refused for it, since a role would then be giving the yes to its own proposal. With no passkey, the person at the machine runs `sudo yard-setup repo rules <owner/name>` (repo-add.md section 5), which shows the same text and asks at the terminal.
 
-Each change is recorded as `repo.rules_changed` {`repo`, `before`, `after`, `by`, `question` or `decision`, `why`} in the table that holds `config.reloaded`, with only the keys that changed.
+Each change is recorded as `repo.rules_changed` {`repo`, `before`, `after`, `by`, `question` or `decision`, `why`} in the table that holds `config.reloaded`, with only the keys that changed: those of section 1 and the other check commands (`check_build`, `check_test`, `check_tests`). A key that is not set is null. A reload by hand carries no `question`, `decision` or `why`. The record of a change made through a card or `yard repo checks` is to carry them (**not built**), and so is `no_ci`.
 
 ### Tickets under way
 
@@ -252,7 +253,7 @@ The code host rename (t-1846) is deferred. These rows build on today's GitHub na
 | 5 | **Not built.** The yes as data: table, card, press, close, dismiss, refusals, `yard ticket ask-merge` | `src/store/merge_approval.rs`+, `src/store/merge_card.rs`+, a migration, `src/store/close_note.rs`, `src/store/typed_answer.rs`, `src/store/owner_said.rs`, `src/store/question_card.rs`, `src/service/console/writes.rs`, `src/service/authz.rs`, `src/cli/merge_approval.rs`+, `src/cli.rs`, `src/service/server/commands.rs` | 1 |
 | 6 | **Not built.** The wait: ask, hold no lane, carry or withdraw, merge | `src/conductor/drive/merging.rs`, `src/conductor/drive/pr.rs`, `src/conductor/drive/steps/check.rs`, `src/ticket_state/event.rs`, `src/ticket_state/position.rs`, `values/src/values/position/facts.rs`, `src/dispatcher.rs`, `src/dispatcher/waits.rs`, `src/dispatcher/watch.rs`, `src/store/waits.rs`, `src/service/server/status.rs`, `tests/end_to_end/` | 5 |
 | 7 | **Not built.** The card on the page and in the app: one button, the link, the states after a press | `console/`, `console/fixtures/`, `app/src/ui/`, `app/src/client/` tests (app paths are relative to the repo root) | 5 |
-| 8 | **Not built.** Change the rules: `yard repo rules`, `yard repo checks`, the proposal, its card, writing `repos.d`, the record | `src/cli/repo.rs`+, `src/service/repos_d.rs`+, `src/service/repo_rules.rs`+, `src/store/rule_proposals.rs`+, a migration, `src/service/authz.rs`, `src/service/console/writes.rs`, `src/cli.rs`, `src/service/server/commands.rs`, `deploy/INSTALL.md` | 1; t-1746 for `yard repo checks` |
+| 8 | **Part built:** writing `repos.d`, and the record and post of a reload. Not built: `yard repo rules`, `yard repo checks`, the proposal, its card | `src/cli/repo.rs`+, `src/service/repos_d.rs`, `src/store/reloads.rs`, `src/service/repo_rules.rs`+, `src/store/rule_proposals.rs`+, a migration, `src/service/authz.rs`, `src/service/console/writes.rs`, `src/cli.rs`, `src/service/server/commands.rs`, `deploy/INSTALL.md` | 1; t-1746 for `yard repo checks` |
 | 9 | **Not built.** What yard asks GitHub about a repo: `yard repo look`, the merge block's state, and what `yard doctor` says | `src/ports/github/`, `src/cli/repo.rs`+, `src/service/repo_look.rs`+, `src/cli/doctor.rs` | |
 | 10 | **Not built.** Yard makes its own clones: `yardd`'s, and each host's by its runner | `src/worker/protocol.rs`, `src/worker/runner.rs`, `src/ports/git/`, `src/service/workers.rs`, `docs/design/worker.md` | 1 |
 | 11 | **Not built.** Add a repo: `yard repo add`, `try`, `status`, `on`, `remove`; a repo that is off starts nothing | `src/cli/repo.rs`+, `src/service/repo_add.rs`+, `src/store/repo_adds.rs`+, a migration, `src/service/authz.rs`, `src/dispatcher.rs` | 5, 8, 9, 10; 2, 4 and 6 before a repo may be turned on with those rules |

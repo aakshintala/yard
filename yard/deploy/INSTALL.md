@@ -320,7 +320,10 @@ Each role's table is a file of its own in `/etc/yard/roles.d`, beside `yard.toml
 
 ```sh
 sudo install -d -o yard -g yard-clients -m 2750 /etc/yard/roles.d
+sudo install -d -o yard -g yard-clients -m 2750 /etc/yard/repos.d
 ```
+
+`repos.d` holds repo settings beside `yard.toml`; its set-group bit gives files the group `yard-clients`. Keep its files mode 0640 so clients can read them without letting lanes write them.
 
 `/etc/yard/roles.d/coordinator.toml`:
 

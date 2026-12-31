@@ -4,16 +4,19 @@
 //!
 //! Holds: The config in force (`Live`), which every component of `yardd` reads
 //! at each use; `yard config reload` and its `config.reloaded` record
-//! (`docs/design/settings.md`).
+//! (`docs/design/settings.md`); which repos' rules it changed
+//! (`docs/design/repo-policy.md`, section 3).
 //!
 //! Edit it for: What a reload checks, refuses or records.
 
+use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 
 use super::Shared;
-use crate::config::{Config, Live, live::changed_keys};
+use crate::config::{Candidate, Config, Live, live::changed_keys};
 use crate::ports::job_runner::role;
 use crate::store::Store;
+use crate::store::reloads::RulesChange;
 
 /// The keys that cannot change while `yardd` runs: what it opened or bound
 /// at start. `github` is the `[github]` table being there or not: a change
@@ -87,17 +90,7 @@ fn reload_held_with_ignored(
         .source
         .clone()
         .ok_or("yardd's config was not read from a file, so there is none to read again")?;
-    let (new, file) = Config::load_with_file(&path).map_err(|error| error.to_string())?;
-    // SAFETY: geteuid has no preconditions.
-    new.check_daemon_role_uid(unsafe { libc::geteuid() })?;
-    let fixed = fixed_changed(&old, &new);
-    if !fixed.is_empty() {
-        return Err(format!(
-            "{} changes {}, which cannot change while yardd runs: restart yardd to change it",
-            path.display(),
-            fixed.join(", ")
-        ));
-    }
+    let (new, file) = read(&old, &path, None)?;
     // No session or plain helper starts between this look and the replace.
     let _accounts = shared.change_accounts();
     accounts_free(&old, &new, store).map_err(|why| format!("{} {why}", path.display()))?;
@@ -109,14 +102,16 @@ fn reload_held_with_ignored(
         crate::settings::at_start_with_ignored(&new, store).map_err(|error| error.to_string())?;
     let changed = changed_keys(&live.file(), &file);
     store
-        .record_config_reloaded(by, &changed, &new.role_names())
-        .map_err(|error| error.to_string())?;
-    store
         .resume_activations()
         .map_err(|error| error.to_string())?;
     // A role added under an id another role shows as its name has it.
     store
         .free_role_ids(&new.role_names())
+        .map_err(|error| error.to_string())?;
+    // The last step that can fail, so a refused reload records no change.
+    let rules = rules_changed(&old, &new);
+    store
+        .record_config_reloaded(by, &changed, &new.role_names(), &rules)
         .map_err(|error| error.to_string())?;
     // Worker pinning follows `[tools]` in the file now in force.
     shared.workers.set_pinning(new.tools.is_some());
@@ -126,6 +121,67 @@ fn reload_held_with_ignored(
     // cadence").
     shared.wake.raise();
     Ok((changed, ignored))
+}
+
+/// Load the config at `path`, with `candidate` as if it were in place, and
+/// refuse one that cannot take over from `old` while `yardd` runs.
+fn read(
+    old: &Config,
+    path: &Path,
+    candidate: Option<&Candidate<'_>>,
+) -> Result<(Config, toml::Table), String> {
+    let (new, file) =
+        Config::load_with_candidate(path, candidate).map_err(|error| error.to_string())?;
+    // SAFETY: geteuid has no preconditions.
+    new.check_daemon_role_uid(unsafe { libc::geteuid() })?;
+    let fixed = fixed_changed(old, &new);
+    if !fixed.is_empty() {
+        return Err(format!(
+            "{} changes {}, which cannot change while yardd runs: restart yardd to change it",
+            path.display(),
+            fixed.join(", ")
+        ));
+    }
+    Ok((new, file))
+}
+
+/// Check the whole config at `path` as a reload does, reading `candidate` as
+/// if it were in place. Changes nothing.
+pub(super) fn check_candidate(
+    live: &Live,
+    store: &Store,
+    path: &Path,
+    candidate: &Candidate<'_>,
+) -> Result<(), String> {
+    let (new, _) = read(&live.get(), path, Some(candidate))?;
+    checked(&new, store).map(|_| ())
+}
+
+/// The rules that differ between `old` and `new`, for each repo of `new`. A
+/// repo `old` does not hold had none set.
+fn rules_changed(old: &Config, new: &Config) -> Vec<RulesChange> {
+    let mut changes = Vec::new();
+    for (name, repo) in &new.repos {
+        let before = old.repos.get(name).map(|repo| repo.rules());
+        let keys: Vec<_> = repo
+            .rules()
+            .into_iter()
+            .enumerate()
+            .map(|(i, (key, after))| {
+                let before = before.as_ref().map(|rules| rules[i].1.clone());
+                (key, before.unwrap_or_default(), after)
+            })
+            .filter(|(_, before, after)| before != after)
+            .collect();
+        if !keys.is_empty() {
+            changes.push(RulesChange {
+                repo: name.clone(),
+                role: new.repo_role(name).map(str::to_string),
+                keys,
+            });
+        }
+    }
+    changes
 }
 
 /// Refuse a role's change of account, or of its runner, while one of its

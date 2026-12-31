@@ -73,7 +73,7 @@ pub(crate) fn read_live(path: &Path) -> Result<Table, ConfigError> {
         source,
     })?;
     let base = path.parent().unwrap_or(Path::new(""));
-    let text = super::repos_d::join(&text, path, &base.join("repos.d"))?;
+    let text = super::repos_d::join(&text, path, &base.join(super::REPOS_DIR), None)?;
     let mut table: Table = text.parse().map_err(|source| ConfigError::Parse {
         path: path.to_path_buf(),
         source: Box::new(source),

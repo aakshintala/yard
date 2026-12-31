@@ -162,7 +162,7 @@ pub(crate) use store_lock::held_elsewhere;
 mod reactions;
 mod read_only;
 mod receipts;
-mod reloads;
+pub(crate) mod reloads;
 mod report_figures;
 mod review_trust;
 mod reviews;

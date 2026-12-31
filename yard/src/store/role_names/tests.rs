@@ -165,7 +165,7 @@ fn a_name_is_checked_against_the_roles_of_the_latest_reload() {
     let (store, _dir) = store();
     let reloaded = ["flywheel", "surveyor", "switchyard", "lantern"];
     store
-        .record_config_reloaded("admin", &[], &reloaded)
+        .record_config_reloaded("admin", &[], &reloaded, &[])
         .unwrap();
     let reason = refused(&store, "flywheel", "Lantern");
     assert!(reason.contains("id of the role lantern"), "{reason}");

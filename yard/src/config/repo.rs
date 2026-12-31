@@ -7,6 +7,22 @@ fn default_policy_on() -> bool {
 }
 
 impl Repo {
+    /// The repo's rules (`docs/design/repo-policy.md`, sections 1 and 3): the
+    /// keys whose changes are recorded, each with its value, null when unset.
+    pub(crate) fn rules(&self) -> [(&'static str, serde_json::Value); 8] {
+        let check = Some(&self.check).filter(|check| !check.is_empty());
+        [
+            ("check", serde_json::json!(check)),
+            ("check_build", serde_json::json!(self.check_build)),
+            ("check_test", serde_json::json!(self.check_test)),
+            ("check_tests", serde_json::json!(self.check_tests)),
+            ("required_checks", serde_json::json!(self.required_checks)),
+            ("added_checks", serde_json::json!(self.added_checks)),
+            ("review", serde_json::json!(self.review)),
+            ("merge_approval", serde_json::json!(self.merge_approval)),
+        ]
+    }
+
     pub(crate) fn all_required_checks(&self) -> Vec<String> {
         self.required_checks
             .iter()
@@ -70,7 +86,7 @@ impl Generated {
 }
 
 /// A role-added CI check and the decision that authorized it.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct AddedCheck {
     pub name: String,

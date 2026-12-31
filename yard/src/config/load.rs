@@ -658,6 +658,15 @@ impl Config {
     /// [`Config::load`], with the file's keys as it read them: a reload
     /// names the keys that changed from them (`docs/design/settings.md`).
     pub(crate) fn load_with_file(path: &Path) -> Result<(Config, toml::Table), ConfigError> {
+        Config::load_with_candidate(path, None)
+    }
+
+    /// [`Config::load_with_file`], reading `candidate` as if its file were
+    /// already in `repos.d`.
+    pub(crate) fn load_with_candidate(
+        path: &Path,
+        candidate: Option<&super::Candidate<'_>>,
+    ) -> Result<(Config, toml::Table), ConfigError> {
         let text = std::fs::read_to_string(path).map_err(|source| ConfigError::Read {
             path: path.to_path_buf(),
             source,
@@ -669,7 +678,7 @@ impl Config {
         })?;
         let base = absolute.parent().unwrap_or(Path::new("/"));
         let (text, role_files) = with_role_files(&text, path, &base.join(ROLES_DIR))?;
-        let text = repos_d::join(&text, path, &base.join("repos.d"))?;
+        let text = repos_d::join(&text, path, &base.join(super::REPOS_DIR), candidate)?;
         let mut config = Config::parse(&text, base).map_err(|source| ConfigError::Parse {
             path: path.to_path_buf(),
             source: Box::new(source),

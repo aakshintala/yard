@@ -45,6 +45,7 @@ pub use limits::{DEFAULT_STUCK_MINUTES, Limits};
 pub use live::Live;
 pub(crate) use load::*;
 pub use repo::*;
+pub(crate) use repos_d::{Candidate, REPOS_DIR};
 pub(crate) use role::*;
 pub use routes::{Alerts, Questions, RepoOf, RoleList};
 pub(crate) use sections::*;

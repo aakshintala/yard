@@ -194,7 +194,7 @@ The diagnosis's method (a failing signal before any theory, then ranked causes) 
 
 These settings live in yard's config, not in a file checked in to the repo, so a lane cannot change its own check or its own required checks in the diff it is asking to merge.
 
-Who may change a repo's tests, review and merge approval, the file each repo gets beside the config, and what a change does to tickets under way: [repo-policy.md](repo-policy.md). How a repo is added: [repo-add.md](repo-add.md). Neither is built.
+Who may change a repo's tests, review and merge approval, the file each repo gets beside the config, and what a change does to tickets under way: [repo-policy.md](repo-policy.md). How a repo is added: [repo-add.md](repo-add.md). Both say what is built.
 
 ## 3. Build directories belong to slots, not lanes
 
