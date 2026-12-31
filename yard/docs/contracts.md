@@ -200,6 +200,8 @@ launches do not use them.
   receives its relay's URL instead of yardd's local socket URL. The socket's path
   depends only on the job key: opening a relay again on a newer link replaces
   the old one at the same URL.
+  A relay closes ten minutes after its job ended or was stopped, or after it
+  was opened when no job was ever launched under its key.
 - A placed role session's slot hold names no repo. Its runner sets
   `YARD_SLOT_GUARDS` on the session to the runner's own state folder, and
   `yard slot run` records its guard in `.guards` there, whatever folder it is

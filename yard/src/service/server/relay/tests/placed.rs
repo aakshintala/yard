@@ -9,6 +9,7 @@ use crate::ports::job_runner::JobRunner;
 use crate::service::{LiveLanes, tokens::LaneTokens};
 use crate::store::{Activation, ActivationState, NewPost, PostKind, RemoteRoles};
 use crate::testing::wait;
+use crate::worker::WorkerConfig;
 use crate::worker::protocol::{CallError, Message};
 use crate::worker::read;
 use crate::worker::runner::{RoleRunner, TargetAccount};
@@ -43,6 +44,7 @@ struct Placed {
     config: crate::config::Config,
     /// The account's runner on the second machine.
     runner: String,
+    account: WorkerConfig,
     /// Dropped last: it stops the runner.
     dir: crate::worker::tests::TempDir,
     target: Arc<Mutex<Target>>,
@@ -57,8 +59,8 @@ struct Yardd {
 }
 
 /// The account's runner on the second machine, its policy and its harness,
-/// all in `dir`. Returns the runner's socket.
-fn install(dir: &Path) -> String {
+/// all in `dir`. Returns the runner's settings.
+fn install(dir: &Path) -> WorkerConfig {
     let policy = dir.join("policy");
     let bundle = policy.join(DIGEST);
     std::fs::create_dir_all(&bundle).unwrap();
@@ -108,12 +110,13 @@ done
     });
     std::fs::create_dir_all(&config.state).unwrap();
     crate::worker::tests::runner_for(&config);
-    config.runner.display().to_string()
+    config
 }
 
 fn placed() -> Placed {
     let dir = crate::worker::tests::temp_dir("placed");
-    let runner = install(&dir);
+    let account = install(&dir);
+    let runner = account.runner.display().to_string();
     let charter = dir.join("charter.md");
     let may_decide = crate::config::testing::MAY_DECIDE;
     std::fs::write(
@@ -149,6 +152,7 @@ fn placed() -> Placed {
     Placed {
         config,
         runner,
+        account,
         dir,
         target: Default::default(),
     }
@@ -169,6 +173,7 @@ impl Placed {
             link: link.clone(),
             yardd: server.clone(),
             commands: Default::default(),
+            open: Default::default(),
         };
         std::thread::spawn(move || Arc::new(worker).serve(far));
         let jobs = LiveLanes {
@@ -231,12 +236,13 @@ struct Worker {
     /// The relay each command `yardd` has not answered came from, and its
     /// number there.
     commands: Mutex<HashMap<u64, (UnixStream, u64)>>,
+    /// The relays open now, by job key, with the runner's answer to each.
+    open: Mutex<HashMap<String, (UnixStream, serde_json::Value)>>,
 }
 
 impl Worker {
     fn serve(self: Arc<Self>, far: TcpStream) {
         let mut reader = BufReader::new(far);
-        let mut open: HashMap<String, (UnixStream, serde_json::Value)> = HashMap::new();
         while let Ok(Some(message)) = read(&mut reader) {
             let answer = match message {
                 Message::RoleCommandReply { id, response } => {
@@ -246,8 +252,13 @@ impl Worker {
                     continue;
                 }
                 Message::OpenRoleRelay { id, route } => {
-                    if let Some((_, ok)) = open.get(&route.key) {
-                        let ok = ok.clone();
+                    let known = self
+                        .open
+                        .lock()
+                        .unwrap()
+                        .get(&route.key)
+                        .map(|(_, ok)| ok.clone());
+                    if let Some(ok) = known {
                         Message::Reply { id, ok }
                     } else if let Some(reason) = &self.target.lock().unwrap().refuses {
                         refusal(id, reason)
@@ -257,9 +268,10 @@ impl Worker {
                         let (relay, answer) = self.ask(id, &Message::OpenRoleRelay { id, route });
                         if let Message::Reply { ok, .. } = &answer {
                             let stream = relay.get_ref().try_clone().unwrap();
-                            open.insert(key, (stream, ok.clone()));
+                            let entry = (stream, ok.clone());
+                            self.open.lock().unwrap().insert(key.clone(), entry);
                             let worker = self.clone();
-                            std::thread::spawn(move || worker.relay(relay));
+                            std::thread::spawn(move || worker.relay(&key, relay));
                         }
                         answer
                     }
@@ -281,7 +293,7 @@ impl Worker {
                     };
                     if launch
                         .as_ref()
-                        .is_some_and(|(key, _)| !open.contains_key(key))
+                        .is_some_and(|(key, _)| !self.open.lock().unwrap().contains_key(key))
                     {
                         refusal(id, "launched before its relay was open")
                     } else {
@@ -297,7 +309,7 @@ impl Worker {
             self.link.receive(answer);
         }
         // A lost link takes its relays with it.
-        for (relay, _) in open.values() {
+        for (relay, _) in self.open.lock().unwrap().values() {
             let _ = relay.shutdown(std::net::Shutdown::Both);
         }
     }
@@ -317,7 +329,7 @@ impl Worker {
 
     /// Pass the commands of one relay to `yardd`, which answers each over the
     /// link, until the runner or the link closes it.
-    fn relay(&self, mut relay: BufReader<UnixStream>) {
+    fn relay(&self, key: &str, mut relay: BufReader<UnixStream>) {
         while let Ok(Some(message)) = read(&mut relay) {
             let Message::RoleCommand { id, command } = message else {
                 continue;
@@ -333,6 +345,7 @@ impl Worker {
             let id = number;
             let _ = self.link.send(&Message::RoleCommandReply { id, response });
         }
+        self.open.lock().unwrap().remove(key);
     }
 }
 
@@ -410,6 +423,16 @@ fn a_placed_role_starts_once_there_and_its_relay_returns_after_a_restart() {
     placed.reaches_yardd("session");
     let answer = yardd.status(&route, uid() + 1, &token);
     assert!(matches!(&answer, Response::Error(e) if e.to_string() == "unauthorized"));
+
+    // The account's runner restarts; yardd and the link stay.
+    crate::worker::tests::restart_runner(&placed.account);
+    wait::wait_until("the relay on the new runner", || {
+        yardd.tick(&placed.config);
+        placed.target.lock().unwrap().relays.len() > 1
+    });
+    placed.reaches_yardd("session");
+    assert_eq!(yardd.row().state, ActivationState::Running);
+    assert_eq!(placed.launches().len(), 1);
 
     // The link and yardd both go; the machine keeps its job.
     yardd.link.close();

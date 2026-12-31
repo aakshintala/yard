@@ -130,6 +130,8 @@ As built (t-3254):
 - A plain helper (`yard job run` without `--slot`) runs on the machine of its activation, in the account's `session` folder unless it names one.
   It has a relay of its own, opened before launch and again after a lost link or a restart, and a token of its own bound to that relay, which reads and does no more.
   A kept helper's relay is also opened again after its activation ended.
+- A relay whose job is never launched, because the start failed after opening it, closes ten minutes after it was opened.
+  The next try opens it again.
 - Prompt-cache warm-ups run on yardd's machine, so a role whose default host is another one gets none.
 
 ## 3. Remote yard commands and credentials

@@ -292,3 +292,89 @@ fn worker_refuses_wrong_host_and_runner_refuses_wrong_peer_assertion() {
         bridge.join().unwrap();
     }
 }
+
+/// The account's runner restarts while the worker and its link to yardd stay:
+/// yardd's next ask opens the relay again rather than repeating the old answer.
+#[test]
+fn a_restarted_account_runner_gets_the_relay_again_on_the_same_link() {
+    let dir = crate::worker::tests::temp_dir("relay-runner-restart");
+    let worker = worker(&dir);
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let yardd = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    yardd
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let (writer, _) = listener.accept().unwrap();
+    *worker.lock_writer() = Some((1, writer));
+    worker.live.store(1, std::sync::atomic::Ordering::SeqCst);
+    let mut reader = BufReader::new(yardd);
+
+    let mut config = crate::worker::tests::worker_config(&dir, "unused", "worker-secret");
+    let mut route = route(&config.runner);
+    route.key = "t-0-activation-1000-1".into();
+    config.role = Some(runner::RoleRunner {
+        uid: route.uid,
+        store: dir.join("no-store"),
+        app_keys: vec![],
+        worker_tokens: vec![],
+        target: Some(runner::TargetAccount {
+            name: route.role.clone(),
+            account: route.account.clone(),
+            home: dir.to_path_buf(),
+            policy: dir.join("policy"),
+            protected: vec![],
+            policy_owner: None,
+        }),
+    });
+    fs::create_dir_all(&config.state).unwrap();
+    crate::worker::tests::runner_for(&config);
+
+    // yardd asks on each tick; the answer names the job's socket.
+    let mut id = 0;
+    let mut bridges = Vec::new();
+    let mut open = |reader: &mut BufReader<TcpStream>| {
+        id += 1;
+        let (behind, route) = (worker.clone(), route.clone());
+        bridges.push(std::thread::spawn(move || {
+            behind.relay_from_mapping(1, id, route, |route| Ok(PathBuf::from(&route.runner)))
+        }));
+        match read(reader).unwrap().unwrap() {
+            Message::Reply { id: got, ok } if got == id => {
+                PathBuf::from(ok["url"].as_str().unwrap().trim_start_matches("unix://"))
+            }
+            message => panic!("the relay did not open: {message:?}"),
+        }
+    };
+    let command = |reader: &mut BufReader<TcpStream>, socket: PathBuf| {
+        let cli = std::thread::spawn(move || {
+            let request = crate::service::server::Request {
+                command: crate::cli::Command::Ticket {
+                    command: crate::cli::TicketCommand::Ready,
+                },
+                stdin: String::new(),
+                token: Some("role-secret".into()),
+            };
+            crate::service::server::ask(&socket, &request)
+        });
+        let Message::RoleCommand { id, .. } = read(reader).unwrap().unwrap() else {
+            panic!("the CLI's command")
+        };
+        let answer = "{\"ok\":{\"value\":42,\"text\":\"accepted\",\"code\":0,\"raw\":false}}\n";
+        worker.relay.reply(id, answer.into());
+        assert_eq!(cli.join().unwrap().unwrap().text, "accepted");
+    };
+    let socket = open(&mut reader);
+    command(&mut reader, socket);
+
+    crate::worker::tests::restart_runner(&config);
+    crate::testing::wait::wait_until("the relay to open on the new runner", || {
+        open(&mut reader).exists()
+    });
+    let socket = open(&mut reader);
+    command(&mut reader, socket);
+
+    worker.live.store(0, std::sync::atomic::Ordering::SeqCst);
+    for bridge in bridges {
+        bridge.join().unwrap();
+    }
+}

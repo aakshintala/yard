@@ -173,6 +173,19 @@ fn stop_runner(socket: &Path) {
     }
 }
 
+/// Stop the runner of `config` and start a new one on the same socket, as a
+/// restart of its account's service does. The new one starts once the relays
+/// of the old are gone, as they are when its process ends.
+pub(crate) fn restart_runner(config: &WorkerConfig) {
+    stop_runner(&config.runner);
+    wait::wait_until("the old runner's relays to close", || {
+        fs::read_dir(&config.state)
+            .unwrap()
+            .all(|entry| entry.unwrap().path().extension() != Some("sock".as_ref()))
+    });
+    runner_for(config);
+}
+
 /// `yard.toml` for `dir`: lane-host runs through a worker with token
 /// [`RIGHT`], and the console is off.
 pub(crate) fn yard_config(dir: &Path, listen: &str) -> Config {

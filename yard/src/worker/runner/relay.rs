@@ -12,7 +12,8 @@ use std::sync::mpsc::{self, Sender};
 mod tests;
 
 /// How long a job's relay outlives it, for the slot clean-up that still
-/// calls `yardd` after the session ended.
+/// calls `yardd` after the session ended; also how long one waits for a
+/// launch that never comes, when the start failed after opening it.
 const AFTER_END: Duration = Duration::from_secs(600);
 
 #[derive(Default)]
@@ -101,7 +102,7 @@ impl Runner {
         let runner = self.clone();
         let peer = peer.clone();
         std::thread::spawn(move || {
-            let exit = runner.config.state.join(&route.key).join("exit");
+            let job = runner.config.state.join(&route.key);
             while peer.open() && !runner.stopping.load(Ordering::SeqCst) {
                 match listener.accept() {
                     Ok((stream, _)) => {
@@ -114,7 +115,7 @@ impl Runner {
                         std::thread::spawn(move || serve_cli(&peer, stream, route));
                     }
                     Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                        if ended_long_ago(&exit) {
+                        if unused_long(&job, &path) {
                             break;
                         }
                         std::thread::sleep(Duration::from_millis(20))
@@ -139,11 +140,24 @@ impl Runner {
     }
 }
 
-/// Whether the job whose exit record is `exit` ended over [`AFTER_END`] ago.
-fn ended_long_ago(exit: &Path) -> bool {
-    fs::metadata(exit)
-        .and_then(|meta| meta.modified())
-        .is_ok_and(|at| at.elapsed().is_ok_and(|age| age > AFTER_END))
+/// Whether the job in the folder `job` ended, or was stopped, over
+/// [`AFTER_END`] ago; for one never launched, whether its relay's `socket`
+/// was opened that long ago. A running job's relay stays.
+fn unused_long(job: &Path, socket: &Path) -> bool {
+    let old = |path: &Path| {
+        fs::metadata(path)
+            .and_then(|meta| meta.modified())
+            .is_ok_and(|at| at.elapsed().is_ok_and(|age| age > AFTER_END))
+    };
+    let lock = job.join("lock");
+    if old(&job.join("exit")) {
+        return true;
+    }
+    match fs::read_to_string(&lock) {
+        // Cancelled, perhaps before any launch, which leaves no exit record.
+        Ok(text) => text.trim() == STOPPED && old(&lock),
+        Err(error) => error.kind() == std::io::ErrorKind::NotFound && old(socket),
+    }
 }
 
 fn serve_cli(peer: &Peer, mut stream: UnixStream, route: RelayRoute) {
