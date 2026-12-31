@@ -70,8 +70,12 @@ pub(crate) const CARDS_FILE: &str = "cards.md";
 /// (`docs/design/roles.md`, section 6). Their sources are in
 /// `briefs/methods/`, linked into `briefs/` so that an install, which copies
 /// `briefs/*.md` only, holds them beside the other files.
-pub(crate) const METHOD_FILES: [&str; 3] =
-    ["grilling.md", "codebase-design.md", "splitting-work.md"];
+pub(crate) const METHOD_FILES: [&str; 4] = [
+    "brainstorming.md",
+    "grilling.md",
+    "codebase-design.md",
+    "splitting-work.md",
+];
 /// The role names part of `activation.md` (console-api.md, Display names):
 /// the sentence and its list, in the briefs dir.
 pub(crate) const ROLE_NAMES_FILE: &str = "role_names.md";
@@ -286,6 +290,7 @@ mod tests {
             .take_while(|line| line.starts_with("- `"))
             .map(|line| line.split('`').nth(1).unwrap())
             .collect();
+        assert!(named.contains(&"brainstorming.md"));
         assert_eq!(named, METHOD_FILES);
         for name in named {
             let text = std::fs::read_to_string(shipped.join(name)).expect(name);
