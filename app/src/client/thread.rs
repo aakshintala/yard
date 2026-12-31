@@ -404,6 +404,12 @@ pub(crate) struct Post {
     /// Its first line, as `yardd` keeps it; the text's first line when absent.
     #[serde(default)]
     pub(crate) headline: Option<String>,
+    /// It has a page, read on its own (board.md, "A post's page"); false while pages are off.
+    #[serde(default)]
+    pub(crate) page: bool,
+    /// The page's plain form, exactly as `text` (or a question's last context entry) holds it.
+    #[serde(default)]
+    pub(crate) page_text: Option<String>,
     /// A card's fold from `yardd`: a command and log names (Amendment 14, "The detail").
     #[serde(default)]
     pub(crate) detail: Option<String>,

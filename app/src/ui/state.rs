@@ -175,6 +175,8 @@ pub struct State {
     pub(super) unsaved: bool,
     /// A post's actions and a thread's ⋯ (`post_actions.rs`, `thread/menu.rs`).
     pub(super) acts: post_actions::Acts,
+    /// The posted pages read, and what the owner has done to them.
+    pub(super) posted: thread::pages::Pages,
     /// The app's own text size, in percent of the device's, kept on the device (`text_size`).
     pub(crate) text_size: u32,
     /// Light or dark as chosen in Settings, kept on the device (`theme`).
@@ -324,6 +326,7 @@ impl State {
             saving: HashSet::new(),
             history: None,
             acts: post_actions::Acts::new(),
+            posted: thread::pages::Pages::default(),
         }
     }
 
