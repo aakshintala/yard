@@ -649,10 +649,19 @@ impl Conductor<'_> {
         ) {
             (Some(pr), Some(pushed), Some(_), false) => {
                 let _reading = reading("conductor::read_pr");
-                let mut read =
-                    self.code_host
-                        .for_ticket(ticket.id)
-                        .read_pr(&ticket.repo, pr, pushed)?;
+                let github = self.code_host.for_ticket(ticket.id);
+                let snapshot = github.fetch_pr(&ticket.repo, pr)?;
+                // The host reports what it sees; only the repo policy can
+                // make an empty pushed-head list sufficient.
+                let mut read = if self.settings().no_ci()
+                    && snapshot.state == PrState::Open
+                    && snapshot.head == *pushed
+                    && snapshot.checks.is_empty()
+                {
+                    PrRead::Ready(snapshot)
+                } else {
+                    PrRead::judge(snapshot, pushed)
+                };
                 // A conflicting PR gets no checks, so it waits on none.
                 if let PrRead::Ready(snapshot) = &mut read
                     && snapshot.state == PrState::Open
@@ -680,11 +689,13 @@ impl Conductor<'_> {
                         }
                     }
                     let settings = self.settings();
-                    snapshot.expect(
-                        settings
-                            .pull_requests()
-                            .expected(&settings.required_checks(), snapshot.draft),
-                    );
+                    if !settings.no_ci() || !snapshot.checks.is_empty() {
+                        snapshot.expect(
+                            settings
+                                .pull_requests()
+                                .expected(&settings.required_checks(), snapshot.draft),
+                        );
+                    }
                 }
                 Ok(Some(read))
             }

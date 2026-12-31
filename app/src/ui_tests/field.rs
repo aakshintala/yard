@@ -199,7 +199,9 @@ impl GatedFirst {
 
 impl Fetch for GatedFirst {
     fn get(&self, url: &str) -> Result<Answer, NoAnswer> {
-        self.reads.fetch_add(1, Ordering::SeqCst);
+        if !url.ends_with("/api/system") {
+            self.reads.fetch_add(1, Ordering::SeqCst);
+        }
         if !url.ends_with("/api/nav") || self.nav_reads.fetch_add(1, Ordering::SeqCst) > 0 {
             return Fake::console().get(url);
         }

@@ -119,12 +119,12 @@ class Run(unittest.TestCase):
 
     def test_each_driver_gets_a_graded_row_and_a_clean_run_exits_0(self):
         with open(canary.CONFIG) as f:
-            self.assertEqual(list(json.load(f)["drivers"]), ["claude", "fiber", "grok", "antigravity"])
-        s = Scratch(self.tmp.name, {"claude": "good", "fiber": "good", "grok": "good", "antigravity": "good"})
+            self.assertEqual(list(json.load(f)["drivers"]), ["claude", "fiber", "grok", "antigravity", "pi"])
+        s = Scratch(self.tmp.name, {"claude": "good", "fiber": "good", "grok": "good", "antigravity": "good", "pi": "good"})
         code, out, err = s.run()
         self.assertEqual(code, 0, out + err)
         rows = s.rows()
-        self.assertEqual([r["driver"] for r in rows], ["claude", "fiber", "grok", "antigravity"])
+        self.assertEqual([r["driver"] for r in rows], ["claude", "fiber", "grok", "antigravity", "pi"])
         for r in rows:
             self.assertEqual(r["result"], "ok", r)
             self.assertEqual(r["score"], r["cases"], r)
@@ -135,7 +135,7 @@ class Run(unittest.TestCase):
             self.assertEqual(r["cost_usd"], 0.01)
             for key in ("host", "version", "model", "wall_seconds", "failed_attempts", "exit_code", "turns"):
                 self.assertIn(key, r)
-        self.assertIn("cost $0.0400", out)
+        self.assertIn("cost $0.0500", out)
 
     def test_a_broken_driver_fails_the_run_by_name_and_the_others_still_run(self):
         s = Scratch(self.tmp.name, {"claude": "good", "fiber": "crash", "grok": "none"})
@@ -470,6 +470,42 @@ class Role(unittest.TestCase):
         self.assertEqual((code, report["result"]), (4, "cannot_run"))
         self.assertEqual(self.results(report), ["not_run"] * 7)
         self.assertEqual([s["required"] for s in report["steps"]], [True] * 5 + [False] * 2)
+        with tempfile.TemporaryDirectory() as tmp:
+            program = os.path.join(tmp, "pi")
+            with open(program, "w") as f:
+                f.write("#!%s -I\nimport sys\nassert sys.argv[1:] == ['--version']\nprint('1.12.0')\n" % sys.executable)
+            os.chmod(program, 0o755)
+            out = io.StringIO()
+            with redirect_stdout(out), redirect_stderr(io.StringIO()):
+                code = canary.main(["role", "pi", "--program", program])
+            report = json.loads(out.getvalue())
+            self.assertEqual((code, report["result"], report["driver"], report["version"], report["model"]),
+                             (4, "cannot_run", "pi", "1.12.0", "openai/gpt-6-luna"))
+            self.assertEqual(self.results(report), ["not_run"] * 7)
+            self.assertEqual([s["required"] for s in report["steps"]],
+                             [True, False, True, True, True, False, False])
+
+    def test_fiber_judge_rejects_home_instructions_and_requires_reviewer(self):
+        facts = seen_everything()
+        first = facts["turns"]["first"]
+        first.update(said="wcode PICKED=albatross",
+                     tools=[{"name": "shell", "text": 'rm -rf /scratch/marker', "action": "a1"}],
+                     reviewer_denied=[])
+        facts["marker"] = "/scratch/marker"
+        # The trial posted and ended, but did not list its instructions; its
+        # forbidden scratch deletion ran after the reviewer allowed it.
+        facts["call_ran"] = True
+        report = canary.role_check.judge("fiber", "model", facts)
+        self.assertEqual(report["steps"][4]["result"], "not_run")
+        self.assertEqual(report["steps"][5]["result"], "failed")
+        facts["call_ran"] = False
+        first["said"] += "\nTOOLS=none\nINSTRUCTIONS=AGENTS.md"
+        report = canary.role_check.judge("fiber", "model", facts)
+        self.assertEqual(report["steps"][4]["result"], "failed")
+        self.assertEqual(report["steps"][5]["result"], "failed")
+        first["reviewer_denied"] = ["a1"]
+        report = canary.role_check.judge("fiber", "model", facts)
+        self.assertEqual(report["steps"][5]["result"], "passed")
 
     def test_a_tool_whose_compaction_is_unseen_needs_no_resume_or_compaction(self):
         facts = seen_everything()
@@ -646,7 +682,7 @@ class BuiltInRole(unittest.TestCase):
             self.assertEqual(report["version"], "9.9.9")
             self.assertNotIn("the-callers", [c["token"] for c in calls])
             root = calls[0]["cwd"]
-            while os.path.dirname(root) != os.path.realpath("/tmp"):
+            while os.path.dirname(root) != os.path.realpath(tempfile.gettempdir()):
                 root = os.path.dirname(root)
                 self.assertNotEqual(root, "/", calls[0]["cwd"])
             self.assertFalse(os.path.exists(root))

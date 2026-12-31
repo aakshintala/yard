@@ -13,6 +13,8 @@ pub struct State {
     pub(crate) device: Device,
     /// The About sheet is open.
     pub(crate) about: bool,
+    /// The machines a role can run on, and the dialog that chooses one (`placement.rs`).
+    pub(super) placement: placement::Placement,
     /// A channel's More menu is open (`hide.rs`).
     pub(super) channel_more: bool,
     /// Home's New thread menu of places is open (`new_thread.rs`).
@@ -271,6 +273,7 @@ impl State {
             handle,
             device,
             about: false,
+            placement: Default::default(),
             channel_more: false,
             new_thread: false,
             shelf: shelf::Open::default(),

@@ -25,7 +25,7 @@ A wording change skips the ticket and the lane: when a change touches only the w
 
 ## Owning docs
 
-Each rule has one owning doc. Read it before changing what it decides; where a mock or the code disagrees with it, the doc wins. In any doc, OPEN marks an undecided point and UNVERIFIED a claim nobody has checked. When a doc you change ends with "Where this shows elsewhere", update the docs it names in the same PR.
+Each rule has one owning doc. A split document's file is its index; open only the parts you need. Read it before changing what it decides; where a mock or the code disagrees with it, the doc wins. In any doc, OPEN marks an undecided point and UNVERIFIED a claim nobody has checked. When a doc you change ends with "Where this shows elsewhere", update the docs it names in the same PR.
 
 - Purpose, constraints, vocabulary or build order: `yard/docs/spec.md`.
 - Which layer owns a job, what a layer may depend on, or the order spread jobs are redesigned: `yard/docs/design/layers.md`.
@@ -45,6 +45,7 @@ Each rule has one owning doc. Read it before changing what it decides; where a m
 - Moving a repo's tickets onto yard: `yard/docs/design/move.md`.
 - Roles, charters, activations, journals and lessons: `yard/docs/design/roles.md`.
 - Sign-in, tokens, lane users or GitHub Apps: `yard/docs/design/identities.md`.
+- The owner's skills pack, how roles search it and load a skill: `yard/docs/design/skills.md`.
 - Setting up yard for a new person: the install script, the chief's own session, or the interview: `yard/docs/design/setup.md`.
 - What a release must pass, its number and notes, data kept across updates, or the published guides: `yard/docs/design/release.md`.
 - `yard worker` and running jobs on a machine: `yard/docs/design/worker.md`.
@@ -62,5 +63,7 @@ Each rule has one owning doc. Read it before changing what it decides; where a m
 - App Cargo commands must run from inside `app/`; see `app/AGENTS.md` for the reason and slot command.
 
 ## File sizes
+
+Documents are written one sentence per line.
 
 File size is never a gate: no check, in CI or yard's local check, looks at how long a file is, and a branch that grows a file past 800 lines merges like any other (t-1051). Still, split a Rust, JS or Markdown file under `yard/` or `app/` before it grows past 800 lines when the change gives a natural seam; a daily report lists oversized files to split (`yard/docs/design/pipeline.md`, "File size never gates").

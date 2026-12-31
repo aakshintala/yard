@@ -739,11 +739,11 @@ pub struct NewArgs {
     #[arg(long)]
     #[serde(default)]
     pub(crate) fixes_main: bool,
-    /// Mark the ticket for the one host it runs on, `host:<name>`, as it is
-    /// filed (a role or admin; it needs yardd). Refused, filing nothing, as
-    /// `yard ticket mark` refuses the mark: a host not in [hosts], one that
-    /// does not list the repo, and an `outside` ticket for an
-    /// `only_marked` host.
+    /// Mark the ticket for the one host it runs on, `host:<name>` or the
+    /// bare `<name>`, as it is filed (a role or admin; it needs yardd).
+    /// Refused, filing nothing, as `yard ticket mark` refuses the mark: a
+    /// host not in [hosts], one that does not list the repo, and an
+    /// `outside` ticket for an `only_marked` host.
     #[arg(long)]
     #[serde(default)]
     pub(crate) host: Option<String>,

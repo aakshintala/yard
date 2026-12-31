@@ -28,9 +28,9 @@ use super::tokens::token_command;
 use super::{Lanes, Shared};
 use crate::cli::{
     BackupCommand, BuildCommand, CacheCommand, CliError, Command, ConfigCommand, HostCommand,
-    JobCommand, LaneCommand, Output, ParkCommand, RestartCommand, ReviewCommand, SlotCommand,
-    StateCommand, TicketCommand, ToolsCommand, UntilArg, adopted, named, set_by, stop_jobs,
-    variant_args::*,
+    JobCommand, LaneCommand, Output, ParkCommand, RepoCommand, RepoLookArgs, RestartCommand,
+    ReviewCommand, SlotCommand, StateCommand, TicketCommand, ToolsCommand, UntilArg, adopted,
+    named, set_by, stop_jobs, variant_args::*,
 };
 use crate::conductor::ParkReason;
 use crate::config::Enforce;
@@ -764,6 +764,22 @@ impl Server {
         Ok(())
     }
 
+    /// `yard skill`, with a role held to its own output cap.
+    #[inline(never)]
+    fn skill(
+        &self,
+        command: &crate::cli::SkillCommand,
+        caller: &Caller,
+    ) -> Result<Output, CliError> {
+        let config = self.config.get();
+        let role = match &caller.actor {
+            actor::Actor::Identity(identity) => crate::values::authority::role_of(identity),
+            _ => None,
+        };
+        let cap = role.map(|role| crate::cli::skill::output_cap(&config, role));
+        crate::cli::skill::skill_command(command, &config, self.clock.now(), cap)
+    }
+
     #[allow(clippy::large_stack_frames)] // the stored-settings read grew the frame past the lint; it runs once on a big thread stack
     fn execute(
         &self,
@@ -824,6 +840,7 @@ impl Server {
                 }
                 Ok(out)
             }
+            Command::Skill { command } => self.skill(command, caller),
             Command::Owner { command } => {
                 let store = Store::open_configured(&self.config.get(), self.clock.clone())?;
                 owner_command(command, caller, &store)
@@ -843,6 +860,15 @@ impl Server {
                 repo,
                 *workflows,
                 *read_only,
+                &self.shared.tokens,
+            ),
+            Command::Repo {
+                command: RepoCommand::Look(RepoLookArgs { repo, file }),
+            } => super::repo_look::repo_look(
+                &self.config.get(),
+                &caller.actor.name(),
+                repo,
+                file.as_deref(),
                 &self.shared.tokens,
             ),
             Command::Gh(_) => {

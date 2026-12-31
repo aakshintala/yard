@@ -1,7 +1,8 @@
 //! A thread's ⋯ (console-api.md, Screens, The thread's bar, row "⋯"): Mark unread or Mark read,
-//! Rename, Move and Subscribe or Unsubscribe (whichever the owner's follow of the thread
+//! Rename, Move, Machine and Subscribe or Unsubscribe (whichever the owner's follow of the thread
 //! is), from the thread's bar or a long press or right click on a thread's row in a list. A menu on the Mac and a sheet
-//! on iPhone (app.md). Threads never close: there is no Mark done, Reopen, Mute or Close.
+//! on iPhone (app.md). Machine is in the bar's menu alone, when the thread has a choice of
+//! machine. Threads never close: there is no Mark done, Reopen, Mute or Close.
 
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -16,7 +17,7 @@ use serde_json::{Value, json};
 use crate::client::picture::WriteError;
 use crate::client::thread as client;
 use crate::ui::post_actions::sheet_row;
-use crate::ui::{Screen, State, attach, home, icons};
+use crate::ui::{Screen, State, attach, home, icons, placement};
 
 /// The longest title, in bytes.
 const TITLE_MAX: usize = 120;
@@ -135,6 +136,12 @@ fn read_follow(st: &mut State, id: u64) {
     );
 }
 
+/// The menu's row Machine.
+fn choose_machine(st: &mut State, id: u64) {
+    st.acts.thread.close();
+    placement::open_thread(st, id);
+}
+
 /// The ⋯ button for the thread's bar. None until the thread is read, since only the read says
 /// whether it is a standing topic, and none when its menu would be empty: a standing topic's
 /// holds, in a window under 900 points only, the subscribers and Details when the rail holds
@@ -185,6 +192,19 @@ fn ready(st: &State, id: u64) -> Option<&client::Thread> {
                 _ => None,
             },
             _ => None,
+        })
+}
+
+/// Whether thread `id`'s own ⋯ holds Machine: its open screen has a choice to offer.
+fn machine(st: &State, id: u64) -> bool {
+    let open = st.nav.entries();
+    st.conversation_screens()
+        .filter(|(i, _)| open.contains(i))
+        .any(|(_, s)| match s {
+            Screen::Thread(t) if t.id == id => {
+                matches!(&t.read, super::Read::Ready(th) if placement::offered(th, &t.choices))
+            }
+            _ => false,
         })
 }
 
@@ -440,6 +460,13 @@ pub(in crate::ui) fn layer(st: &State, k: &Kit, cx: &Cx<State>, layer: &mut Vec<
                         .on_select(move |st: &mut State| start_move(st, id)),
                 );
             }
+            if movable && point.is_none() && machine(st, id) {
+                menu = menu.item(
+                    MenuItem::new("Machine")
+                        .key("thread-machine")
+                        .on_select(move |st: &mut State| choose_machine(st, id)),
+                );
+            }
             if whole {
                 menu = menu.item(follow_item(known(st, id), id));
             }
@@ -520,6 +547,11 @@ fn actions_sheet(
     if movable {
         rows = rows.child(sheet_row("thread-move", "Move", k, move |st, _| {
             start_move(st, id)
+        }));
+    }
+    if movable && from_bar && machine(st, id) {
+        rows = rows.child(sheet_row("thread-machine", "Machine", k, move |st, _| {
+            choose_machine(st, id)
         }));
     }
     if whole {

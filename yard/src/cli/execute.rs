@@ -312,6 +312,16 @@ fn page_check(stdin: &mut dyn Read, store: &Store, fill: bool) -> Result<Output,
     Output::new(json!({"text": text}), text)
 }
 
+/// The name of a command about GitHub that only yardd answers.
+fn github_command(command: &Command) -> &'static str {
+    match command {
+        Command::Push { .. } => "push",
+        Command::GhToken(_) => "gh-token",
+        Command::Gh(_) => "gh",
+        _ => "repo look",
+    }
+}
+
 /// [`execute_store_guarded`] with `on_base`, the git read `yard unpark
 /// --not-a-gap` needs.
 pub(crate) fn execute_store_on(
@@ -370,6 +380,9 @@ pub(crate) fn execute_store_on(
             full,
         }) => search::query(store, select.as_deref(), *schema, *full),
         Command::Find(args) => find::stored(store, &find::known(config), args),
+        Command::Skill { command } => {
+            super::skill::skill_command(command, config, store.now(), None)
+        }
         Command::Activation {
             command: ActivationCommand::Restore,
         } => restore_command(store, config, stdin),
@@ -473,9 +486,9 @@ pub(crate) fn execute_store_on(
         Command::Status(_) => Err(CliError::NeedsService("status")),
         Command::Token { .. } => Err(CliError::NeedsService("token")),
         Command::Owner { .. } => Err(CliError::NeedsService("owner")),
-        Command::Push { .. } => Err(CliError::NeedsService("push")),
-        Command::GhToken(_) => Err(CliError::NeedsService("gh-token")),
-        Command::Gh(_) => Err(CliError::NeedsService("gh")),
+        Command::Push { .. } | Command::GhToken(_) | Command::Gh(_) | Command::Repo { .. } => {
+            Err(CliError::NeedsService(github_command(command)))
+        }
         Command::Credential(_) => Err(CliError::Usage(
             "credential is git's helper and runs in the client".to_string(),
         )),

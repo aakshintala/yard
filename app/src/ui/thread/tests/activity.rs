@@ -135,14 +135,40 @@ fn a_thread_tells_the_selected_machine_from_the_actual_one_and_never_calls_a_wai
     let words = texts(&rt).join("\n");
     for line in [
         "Flywheel A-8 · selected machine box · actual machine box · stop pending: waiting for confirmed termination · delivery pending",
-        "Switchyard A-9 · selected machine box · actual machine unknown · queued · delivery pending",
         "Selected machine for Flywheel, Surveyor: mac, set for this thread (default box)",
-        "Selected machine for Switchyard, Design: box\n",
-        "Selected machine for Yard: box, set for this thread (default box)",
         "Switchyard is waiting to start",
     ] {
         assert!(words.contains(line), "{line}: {words}");
     }
     assert!(!words.contains("Flywheel is working"), "{words}");
+    assert!(!words.contains("Switchyard A-9"), "{words}");
+    assert!(
+        !words.contains("Selected machine for Switchyard"),
+        "{words}"
+    );
+    assert!(!words.contains("Selected machine for Yard"), "{words}");
     compare(&mut rt, "thread-machines-phone");
+}
+
+#[test]
+fn normal_machine_routes_leave_no_foot_on_phone_or_mac() {
+    for saved in [Value::Null, json!("box")] {
+        for size in [PHONE, MAC] {
+            let fake = Arc::new(Fake::console());
+            let mut thread: Value =
+                serde_json::from_str(crate::fixtures::thread::serve("/api/topics/10").unwrap())
+                    .unwrap();
+            thread["activity"] = json!([]);
+            thread["role_machines"] = json!([{
+                "role": "flywheel", "default_host": "box", "saved_override": saved,
+                "selected_host": "box", "sessions": [{"activation": 8, "machines": {
+                    "selected_host": "box", "actual_host": "box", "state": "running"
+                }}]
+            }]);
+            fake.serve("/api/topics/10", thread.to_string());
+            let rt = opened(&fake, size, 10);
+            assert!(!has(&rt, "thread-machines"));
+            assert!(!has(&rt, "thread-activity-foot"));
+        }
+    }
 }

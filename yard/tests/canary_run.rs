@@ -29,7 +29,7 @@ fn it_names_its_drivers_runs_a_request_and_refuses_bad_input() {
     assert_eq!(named.status.code(), Some(0));
     assert_eq!(
         String::from_utf8_lossy(&named.stdout),
-        "claude\nfiber\ngrok\nantigravity\n"
+        "claude\nfiber\ngrok\nantigravity\npi\n"
     );
 
     let dir = hermetic::TempDir::new("canary-run", "session");
