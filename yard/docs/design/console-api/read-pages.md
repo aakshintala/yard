@@ -6,6 +6,8 @@ The app does not read these yet.
 
 ### GET /api/pages
 
+Fixture: `fixtures/pages.json`.
+
 Runs no page's queries.
 
 | Field | Type | Meaning | Source |
@@ -18,6 +20,8 @@ Runs no page's queries.
 | `pages[].role_configured` | boolean | False when the config has no such role any more; the page then never fills | the config in force |
 
 ### GET /api/pages/{name}
+
+Fixture: `fixtures/pages/*.json`: `cost.json` a page whose second part's last query failed, `old-counts.json` one whose role is no longer configured.
 
 404 when there is no such page, and for every name when pages are off.
 Reading it is what keeps a page open: read it again about once a minute while it is on a screen, sooner while `filling` is true, and not at all once it is closed.

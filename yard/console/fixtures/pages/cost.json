@@ -1,0 +1,51 @@
+{
+  "name": "cost",
+  "role": "flywheel",
+  "revision": 2,
+  "created_at": 1796127000000,
+  "updated_at": 1796209800000,
+  "role_configured": true,
+  "filling": false,
+  "refresh_secs": 42,
+  "failure": null,
+  "failures": {
+    "parts[1]": {
+      "error": "query returned no rows",
+      "figures_at": 1796213100000
+    }
+  },
+  "page": {
+    "v": 1,
+    "title": "Tickets now",
+    "queries": {
+      "open": "SELECT count(*) AS n FROM tickets WHERE state != 'closed'",
+      "oldest": "SELECT id AS n FROM tickets WHERE state = 'parked' ORDER BY id LIMIT 1"
+    },
+    "parts": [
+      {
+        "type": "stats",
+        "items": [
+          {
+            "label": "Open",
+            "value": 11,
+            "format": null,
+            "hint": null
+          }
+        ]
+      },
+      {
+        "type": "stats",
+        "items": [
+          {
+            "label": "Oldest parked",
+            "value": "t-44",
+            "format": null,
+            "hint": null
+          }
+        ]
+      }
+    ],
+    "filled_at": 1796213400000,
+    "errors": {}
+  }
+}
