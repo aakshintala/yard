@@ -34,7 +34,30 @@ What is left out:
 - A start or opening that the app goes off screen during, that waits on sign-in or the address field, or that takes over 60 seconds.
 - The start when iOS launched the process ahead of the owner opening the app.
 - Measuring runs (`--measure-app`, `--measure-state`), a run on a copy (`--data-dir`) and debug builds, so automated navigation never counts.
-- What Apple's MetricKit reports: that is a later ticket.
+
+What Apple reports, through MetricKit:
+
+- The system measures the app itself and hands it reports, each over a period of Apple's choosing, usually a day.
+- `app.cpu_ms.total` is the report's cumulative CPU time, and `app.memory_bytes.peak` its peak memory.
+- `app.animation_hitch.ratio` is its hitch time ratio over the animations the system tracks, on iOS 26 and macOS 26 and later.
+- `app.launch_ms.count` and `app.hang_ms.count` are how many launches and hangs its histograms hold.
+  `app.launch_ms.from_X` and `app.hang_ms.from_X` are how many of them fell in an Apple bucket that starts at X ms or later and before the next X, of 0, 250, 500, 1000, 2000, 5000 and 9000.
+  A histogram with nothing in it sends no figure.
+- The figures count on the day the report arrives, if that day is still open, and describe Apple's report period, not that day; the versions beside them are the app's and system's on arrival.
+  A report that arrives for a day the service already has, because the clock moved back, is dropped.
+- Two reports that arrive on one day add up their time and counts and keep the higher peak; the hitch ratio is then left out, since two ratios cannot be joined exactly.
+- A report delivered again is ignored: the app remembers the last 32 it counted, past their day and a restart.
+- The app takes them at subscription and whenever the system delivers them, with no timer or wake-up of its own, and saves them at once.
+- Apple does not promise delivery: it expects at least one report a day when conditions permit.
+  Its documents give daily reports from iOS 13 and macOS 26; an earlier Mac sends none of these figures.
+  They name no limit for a development-signed app; that reports reach yard's development-signed builds is UNVERIFIED.
+- Apple marks these classes deprecated from iOS and macOS 27.3, in favour of a Swift interface; they still work.
+
+What Apple's reports do not give, so nothing is sent for it:
+
+- A median, 95th percentile or slowest launch or hang: a histogram gives counts by bucket only.
+- A battery percentage: CPU time is the figure here that bears on battery use.
+- Hitches in yard's own lists: Apple's scroll hitch ratio covers only the system's scroll views, and Rune draws its own, so `app.scroll.*` stands for it.
 
 A summary holds the day, `mac` or `iphone` (an iPad counts as `iphone`), the app and system versions and the fixed figure names with their numbers.
 It holds no text, title, id, address or device name.
@@ -60,7 +83,8 @@ What it costs, measured on a Mac with a release build and no window:
 - About 0.1 microseconds a drawn frame, and about 0.2 while a list scrolls, of the 16.7 ms a frame has.
 - About 5 KB saved for a day with 30 readings of each timing, and at most about 165 KB for 14 full days.
 - About 5 to 9 ms for a save, which writes the settings file on the UI thread as the app leaves the front, and only when there is something new.
-- One request of about 1.7 KB for each finished day.
+- One request of about 1.7 KB for each finished day, and at most about 1.0 KB more with every figure of Apple's.
+- UNVERIFIED: what taking in Apple's reports costs in time, and how much the reports remembered add to the settings file.
 - UNVERIFIED on an iPhone: its cost there, and that its frame callback arrives as the Mac's does.
 
 ## Stopping things

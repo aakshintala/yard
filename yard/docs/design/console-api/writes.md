@@ -4,13 +4,17 @@
 It takes at most 16 KiB of JSON, with no unknown fields: `{"day":"YYYY-MM-DD","device":"iphone","app_version":"1.2","system_version":"18.0","figures":{"app.start_ms.median":{"value":120,"samples":10}}}`.
 The device is `iphone` or `mac`; the day must be real, no later than today and at most 400 days old, and both versions are 1–32 ASCII digits or dots.
 A summary has 1–128 figures; values are finite nonnegative numbers, and samples are positive 32-bit integers.
-The only figure names are `app.{start_ms,content_ms,home_ms,channel_ms,thread_ms,direct_ms,system_ms,launch_ms,hang_ms,hitch_ms,memory_bytes,cpu_ms}.{count,median,p95,max}`, `app.scroll.frames`, and `app.scroll.over_16_7`.
+The only figure names are `app.{start_ms,content_ms,home_ms,channel_ms,thread_ms,direct_ms,system_ms}.{count,median,p95,max}`, `app.scroll.frames`, `app.scroll.over_16_7`, and those of Apple's reports: `app.cpu_ms.total`, `app.memory_bytes.peak`, `app.animation_hitch.ratio` and `app.{launch_ms,hang_ms}.{count,from_0,from_250,from_500,from_1000,from_2000,from_5000,from_9000}`.
+Figures of Apple's reports describe Apple's report period, not the summary's day; [app.md](../app.md), Daily speed figures, says what each means and what Apple does not give (percentiles, a slowest, a battery percentage).
+For `total`, `peak` and `ratio`, `samples` is the number of reports; for launches and hangs, it is how many there were in all.
+An older service refuses a day that holds a name it does not know, and the app keeps the day and tries again until the service is updated.
 These names and metadata contain no device name, title, address or identifier.
 Unknown names or invalid contents are refused with 400, and a body over 16 KiB with 413; neither changes the stored day.
 A successful send returns `{"ok":true,"text":"Summary taken"}` and atomically replaces the summary for the day and device kind, so resending does not count twice.
 Two devices of the same kind share that key; no device identifier is stored.
 The service retains these rows and metadata for 400 days and shows the figures by source and device in `yard stats speed`.
-A figure with fewer than five samples is marked `few`; timing and memory figures use the existing comparison rule and floors, while counts and frame totals are not compared.
+A figure with fewer than five samples is marked `few`, except `total`, `peak` and `ratio`, which are whole from one report.
+Timing and peak memory figures use the existing comparison rule and floors, while counts, frame totals, total CPU time and the hitch ratio are not compared.
 
 ## Write endpoints
 
