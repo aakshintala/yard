@@ -2,7 +2,6 @@
 
 A lane's job calls tools between its turns: scripts, and the text of the skills its harness loads.
 Where those are one live checkout, a merge to the tools' repo changes them under every running job.
-That has cost work: a gate script changed between a lane's dispatch and its collect, the finished run was not recognised, and a duplicate was started.
 
 The rule: pin the tools a job runs, and never pin what a role or `yardd` uses to control the job.
 
@@ -21,7 +20,7 @@ The rule: pin the tools a job runs, and never pin what a role or `yardd` uses to
 Config: `yard.toml` gains `[tools] repo` (`owner/name`, a configured repo), `notify` (roles, default all) and `forbid` (strings, default none); `worker.toml` gains `tools`, a directory the worker's user owns and the lane's user can read and not write.
 
 A version is a commit of the tools' repo, named by its first 12 hex characters (harness.md section 1).
-Before yard started harnesses itself, a version also carried the `delegate` program of its moment and was named `<12-hex sha>-<8 hex of the program's hash>`; a version installed under such a name is still read, and its commit is the part before the hash, but it is never made again: a job that needs it gone fails as below.
+A version installed under the old `<12-hex sha>-<8 hex of the program's hash>` name is still read, and its commit is the part before the hash, but it is never made again: a job that needs it gone fails as below.
 
 | Step | What happens |
 |---|---|
@@ -105,7 +104,6 @@ No role session is needed, and no role logs in to a lane host.
 - When every connected worker has answered, or 5 minutes after the send, `yardd` appends `tools.deployed` {`sha`, `n`, `hosts`} and writes one `note` post to the roles in `notify`.
   It holds: the merged pull request's title; the text under the heading `## For running work` in its body, or the line "no `## For running work` section"; each host that has not answered; and, per host, each job still on an older version as job id, ticket and version, the first 30 and then a count.
   A job on a host that has not answered is listed unless its version is this commit's.
-  That post replaces the message the deploying role sent by hand.
 - Jobs started after a host's `tools_ok` use the new version.
   Nothing running is touched, so a deploy waits for nothing.
 
@@ -120,7 +118,7 @@ With twelve lanes there may be no such moment, and a forced cutoff brings the fa
 Rejected: a notice with no pin, which reports the fault and does not prevent it.
 Rejected: a pin with no `retool`, which leaves stopping a lane, and losing its session, as the only way to give it a fix.
 Rejected: giving the scripts of today's factory a pinned path.
-Eighty-six places name their checkout by its full path and the harness's allow rules name tools by path, so a pinned copy would need a widened rule; yard's runner sets the path for a job instead, and those scripts go at the cutover.
+A pinned copy would need a widened allow rule; yard's runner sets the path for a job instead.
 
 ## 9a. Deploying yardd and workers
 
@@ -159,7 +157,6 @@ Every role and admin may run it (identities.md, section 1).
 
 ### The chief deploys
 
-Decided 2026-12-22.
 `start`, `status` and `stop` are built (t-1429), and so is `rollback` (t-1430).
 The chief deploys yard itself, with one command and without sudo.
 The chief's session has no root (setup.md section 2), and the deploy ends the yardd it is talking to.
@@ -540,8 +537,4 @@ On the Mac: create `yard-worker` and `yard-lane` with sudo (`deploy/macos/instal
 
 ## Old amendment numbers
 
-| Old amendment | Now in |
-|---|---|
-| Amendment of 2026-12-07: a cap on jobs, beside the cap on lanes | Section 6a |
-| Amendment of 2026-12-07: why a ticket waited | Section 6b |
-| Amendment of 2026-12-08: test threads per job | Section 6c |
+The current rules for job caps, wait reasons and test threads are in [capacity](capacity.md).

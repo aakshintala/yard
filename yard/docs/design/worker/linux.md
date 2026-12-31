@@ -31,7 +31,7 @@ Such a call is not listed in `register.jobs`: it can never start.
 A `launch` goes on with what is left of its `start_within_secs`.
 Recovery is unchanged: a job's supervisor is the runner's child and outlives both units.
 
-A check outlives its runner as a model job does (t-2330, which replaces that part of D-755-1), so a deploy of yard ends no check.
+A check outlives its runner as a model job does (t-2330), so a deploy of yard ends no check.
 Its supervisor sees it to its end and writes `exit` and its output; the runner that starts next finds it by key, waits on it and collects its result once.
 Its build slot or test slot and its checkout stay held until that wait ends (ci-throughput.md section 5, "After a restart").
 A registration keeps the check's test job, rerun and base run while it keeps the check, and stops them with it when the ticket closed, moved host or got a new commit.
@@ -135,7 +135,7 @@ Without the line, a message to such a job is answered `ended` and never reaches 
 `restart` alone does not cover it, since it stops the unit the same way.
 `tests/runner_units.rs` fails when a runner unit has a `RuntimeDirectory=` without that line.
 
-Rejected: one worker process as `yard-lane`, which this section proposed first and the first worker builds used.
+Rejected: one worker process as `yard-lane`.
 Repository code a job runs then shares a uid with the worker, reads its token from its file or `/proc/<pid>/environ`, registers as the worker, and can record an approving review.
 No host runs a repo other than yard's own without the split.
 
@@ -197,7 +197,7 @@ WantedBy=multi-user.target
   It would put one harness's layout into yard's units.
   Slice 5's test starts a job of that harness from the runner after a boot with nobody logged in.
 - The uid split is the only containment.
-  A harness sandbox using `bubblewrap` can start on the servers (Grok's `strict` one was tried on a Linux server on 2026-12-25), and a new user does not change what contains a lane.
+  A harness sandbox using `bubblewrap` can start on the servers, and a new user does not change what contains a lane.
   Nothing in this design counts on a harness sandbox.
 - A test that must not descend from a model session runs as the conductor's check, never inside a job's own session: a check the runner starts has no harness for a parent.
   A repo with such tests says so in its briefs (fiber#5398 is the case).
@@ -243,7 +243,6 @@ The lease binds as on a box, the worker's `capacity` says `split`, and the Mac s
   It needs that login, as auto-login does.
 - Rejected: the worker, runner and jobs as the owner's account, started by hand, with `only_marked = true`.
   A job could read the owner's home and Keychain, so the Mac took only marked tickets, and the lease did not bind.
-  It was the install before t-1254.
 - The worker sets `AbandonProcessGroup`-like behaviour itself on macOS: jobs are started in their own process group, so they outlive a worker restart.
 
 ## 8. A single-host install keeps working

@@ -1,7 +1,7 @@
 ## 6. Lane cap and build slots per host
 
 Both caps already exist per host: `[hosts.<name>] lanes` and `builds` in the config, and the `slots` table that a role sets with `yard caps`, never above the worker's `capacity`.
-What changes is that the dispatcher reads them for every host instead of only `[service] host`.
+The dispatcher reads them for every host, not only `[service] host`.
 
 - Effective cap for a host = the lower of a role's cap (`slots`, else config) and the worker's `capacity`.
   The host's ceiling lets whoever runs it lower the load without touching `yardd`.
@@ -14,10 +14,6 @@ What changes is that the dispatcher reads them for every host instead of only `[
 - Hold logging (t-2981): when a free slot is withheld, `build slot hold_start` names `host`, `ticket` and `rule` (`absent_check`, `seeker` or `kept_job`).
   `build slot hold_end` names the same fields and `held_ms`; repeated polls do not repeat the lines.
   The started job's five-minute kept-slot limit is unchanged.
-  To measure after deploy, reconstruct the free-slot timeline from the numbered grant/free lines and the configured cap, restrict it to periods with a build-slot waiter, and intersect it with these hold intervals, grouped by host and rule.
-  Count overlapping intervals only once for total empty-slot time; keep per-rule totals separate, including unclassified empty time and intervals cut by a restart or the measurement window.
-  Compare the same duration and workload windows before and after deploy, and report the free-to-grant median and 90th percentile as well as empty slot-hours.
-  The reproduced mechanism is not proof that it explains all the reported production gaps.
 - `Shared.slots` becomes one `BuildSlots` per host; `Gated` takes the pass's host's.
 - Slot order: first, while its repo's main is red, a build of the ticket marked as main's fix (`fixes_main`) takes the next free build slot ahead of every other waiting build, merge checks included (order.md section 4, The fix of a red main goes first for a build slot).
   Then a build of an effective-urgent ticket goes before merge checks and other builds, on every host; priority is reread while it waits, and an urgent build that does not fit holds nobody back.
@@ -136,16 +132,8 @@ What changes is that the dispatcher reads them for every host instead of only `[
 
 ## 6a. A cap on jobs, beside the cap on lanes
 
-The lane cap counted a ticket from its claim until it is parked or done, "whether it is running or waiting on CI".
-A lane therefore stands for two things at once: a worktree, which costs disk, and a running model session, which costs memory and a subscription's rate.
+A lane stands for two things at once: a worktree, which costs disk, and a running model session, which costs memory and a subscription's rate.
 They are not used together.
-Measured over five days on the busiest host: six or more tickets held its six lanes two thirds of the time, and about three jobs were running on average.
-A ticket waiting on CI or between two steps kept a lane from a ticket that had work to run.
-
-A second fault, in the same place.
-A ticket that is unparked needs a free lane, and held tickets are tried before ready ones.
-A claim lapses when its lease does, so a ticket parked longer than the lease came back as an ordinary ready ticket and waited behind every ticket claimed since.
-One waited fifteen hours after its unpark while ten others started.
 
 | Item | Rule |
 |---|---|
@@ -182,7 +170,6 @@ A red main's fix may take a waiting ticket's lane (ci-throughput.md section 6, o
 ### A ticket waiting on GitHub's checks
 
 A ticket that waits on GitHub's checks runs nothing on yard's machines, so it gives up its lane (t-1808, D-1808-2).
-In one day tickets held lanes for 39 hours that way, with every lane full and both servers at about a quarter of their load.
 
 | Item | Rule |
 |---|---|
@@ -199,7 +186,6 @@ In one day tickets held lanes for 39 hours that way, with every lane full and bo
 ### A ticket held at its merge
 
 A ticket at its merge with a merge hold, or waiting for an overlapping ticket to merge first, has nothing to run, so it gives up its lane (t-2803).
-On 28 December one wide change had 18 of 48 lanes tied up this way while ready tickets waited.
 
 | Item | Rule |
 |---|---|
@@ -214,8 +200,7 @@ On 28 December one wide change had 18 of 48 lanes tied up this way while ready t
 
 Rejected: raising the lane caps.
 That admits more building tickets even when none waits on GitHub; this frees a lane only while one does.
-It was rejected here before, because a ticket one fix from done would then wait behind new work for a lane.
-It does not: it comes back over the cap, and new work waits for it.
+A ticket one fix from done comes back over the cap, and new work waits for it.
 More open work can lengthen GitHub's own queue.
 If it does, the bound fills, waiting tickets hold lanes again and new starts slow.
 
@@ -224,8 +209,6 @@ If it does, the bound fills, waiting tickets hold lanes again and new starts slo
 The problem.
 A ticket that could run and does not is held by one limit at a time: a cap, a floor, a build slot, GitHub, the spend brake.
 `yardd` works out which one every tick and keeps none of it.
-The reason a ticket is not placed lives in memory (`unplaced`), a run that ended in a wait records only the word `wait`, and a condition's row is deleted when it closes.
-So nobody can say where a week's waiting went, and a cap is tuned by guess.
 
 The rule: `yardd` records each stretch a ready ticket spent waiting, with the one limit that held it.
 
@@ -316,8 +299,7 @@ Rejected:
 The problem.
 A host's `builds` cap counts yard's own checks.
 A builder or fix agent can still run the full `cargo test` from its lane's shell, and nothing counts that.
-Rust's test harness starts one thread per core, so one full run of yard's suite holds four or five of the Mac's eleven cores for about ten minutes.
-Two such runs beside a capped check put the Mac at load 37, the load behind most test timeouts filed as flakes.
+Rust's test harness starts one thread per core, so concurrent full runs can overload a host and cause test timeouts.
 
 The rule: every model job a worker launches runs with `RUST_TEST_THREADS` set to its host's `test_threads`, so one `cargo test` in a lane uses about that many cores.
 
@@ -332,13 +314,11 @@ The rule: every model job a worker launches runs with `RUST_TEST_THREADS` set to
 | Where it is shown | The worker sends its `test_threads` in its `capacity`, and `yard status` prints each host's value beside its ceilings (`test_threads <n>`, or `unknown` for a worker that has not sent it). `yard settings` prints it from the same place once that command exists (settings.md) |
 
 Rejected: 2 threads.
-A targeted run barely slows at 4, and a full run still finishes in reasonable time (owner, 2026-12-08).
+A targeted run barely slows at 4, and a full run still finishes in reasonable time.
 Rejected: counting an agent's own `cargo test` against the build slots.
 Yard does not see a command an agent runs in its shell.
 
 ## 6d. A build or fix job tests its own change
-
-Decision P-2795, a light-gate trial (owner, posts 2785 and 2793).
 
 The problem.
 The local check does not run the whole test suite, and a CI failure costs a round trip.

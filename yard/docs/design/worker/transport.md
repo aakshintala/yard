@@ -20,8 +20,7 @@ Only the two disk ports move.
 
 Rejected: running the conductor on the lane host.
 It would need a remote store client, claim-checked writes over the network and buffered events, which is the hardest part of spec 4.1 for no gain.
-This design drops the spec 4.1 line "A conductor on the Mac buffers its events locally": no lane host writes events.
-Edit that line in slice 1.
+No lane host writes events.
 
 Rejected: keeping worktrees on yardd's host and syncing the lane host through GitHub.
 Every build would need a push and a fetch, and unpushed work would live in two places.
@@ -158,7 +157,7 @@ This avoids repeated opens without delaying messages or changing when a token ta
 Every message gets a version: `register.version` must equal `yardd`'s `YARD_VERSION`: `<CARGO_PKG_VERSION>+<12 hex>`, the commit it was built from (`build.rs`; a hash of the source, harness crate included, when built outside a git checkout).
 A skewed worker is refused, which is stricter than spec 4.1's alert and simpler: one parse rule at a time.
 The version check is the only gate: workers and `yardd` deploy at the same commit, so a worker from any other commit is refused whatever its messages are.
-There is no protocol number (t-960): the one there was, and the test that guarded it by fingerprinting every type a message carries, refused nothing the version did not, and the types it walked changed with tickets that never touched a message, so their merges conflicted on its history.
+There is no protocol number: the build and version check already refuses incompatible workers, without a second fingerprint that changes with unrelated message types.
 A `register` that still carries a `protocol` field (a worker from before t-960) has it ignored; that worker is refused by its version.
 After the token is proven, a worker at another version is refused with "worker build <b> (<version>) is not yardd's <b2> (<VERSION>): upgrade the worker", where `<b>` is `register.build` (`unknown` when absent), `<version>` its `register.version`, and `<b2>` and `<VERSION>` are `yardd`'s; the host shows as not connected with that reason: the host-down card carries it as its last evidence line ("Refused: ...")
 and ends its meaning with it (a refusal that comes after the card opened, or a card that outlived a restart, adds one line saying so to the card's thread), and System's Workers card shows it under the host as "worker refused" in the warning colour.
