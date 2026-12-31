@@ -3,6 +3,8 @@
     {
       "direct_role": null,
       "id": 1,
+      "for": ["owner"],
+      "fyi": [],
       "kind": "question",
       "at": 1796213400000,
       "last_at": 1796213400000,
@@ -52,6 +54,8 @@
     {
       "direct_role": null,
       "id": 10,
+      "for": ["surveyor"],
+      "fyi": [],
       "kind": "note",
       "at": 1796209800000,
       "last_at": 1796213160000,
@@ -114,6 +118,8 @@
     {
       "direct_role": null,
       "id": 30,
+      "for": ["surveyor"],
+      "fyi": [],
       "kind": "note",
       "at": 1796205600000,
       "last_at": 1796208720000,
@@ -200,6 +206,8 @@
     {
       "direct_role": null,
       "id": 50,
+      "for": ["all"],
+      "fyi": [],
       "kind": "note",
       "at": 1796198400000,
       "last_at": 1796205600000,
@@ -250,6 +258,8 @@
     {
       "direct_role": null,
       "id": 55,
+      "for": ["all"],
+      "fyi": [],
       "kind": "note",
       "at": 1796212800000,
       "last_at": 1796212800000,
@@ -296,6 +306,8 @@
     {
       "direct_role": null,
       "id": 58,
+      "for": ["all"],
+      "fyi": [],
       "kind": "note",
       "at": 1796132400000,
       "last_at": 1796132400000,
@@ -342,6 +354,8 @@
     {
       "direct_role": null,
       "id": 60,
+      "for": ["owner"],
+      "fyi": [],
       "kind": "note",
       "at": 1796216280000,
       "last_at": 1796216400000,
@@ -394,6 +408,8 @@
     {
       "direct_role": null,
       "id": 70,
+      "for": ["surveyor","flywheel"],
+      "fyi": [],
       "kind": "note",
       "at": 1796214600000,
       "last_at": 1796215680000,
@@ -451,6 +467,8 @@
     {
       "direct_role": null,
       "id": 75,
+      "for": ["surveyor"],
+      "fyi": [],
       "kind": "note",
       "at": 1796212200000,
       "last_at": 1796212860000,
@@ -499,6 +517,8 @@
     {
       "direct_role": null,
       "id": 80,
+      "for": ["surveyor"],
+      "fyi": [],
       "kind": "note",
       "at": 1795976400000,
       "last_at": 1795977600000,
@@ -553,6 +573,8 @@
     {
       "direct_role": null,
       "id": 85,
+      "for": ["design"],
+      "fyi": [],
       "kind": "note",
       "at": 1796215200000,
       "last_at": 1796215200000,
@@ -617,6 +639,8 @@
     {
       "direct_role": "coordinator",
       "id": 90,
+      "for": ["coordinator"],
+      "fyi": [],
       "kind": "note",
       "at": 1796214000000,
       "last_at": 1796214180000,

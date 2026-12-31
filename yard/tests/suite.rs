@@ -45,6 +45,7 @@ mod job_cost;
 mod job_end;
 mod job_lease;
 mod job_stop;
+mod lane_check_script;
 mod macos_due_script;
 mod macos_install_services;
 mod macos_install_users;

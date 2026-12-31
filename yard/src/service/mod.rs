@@ -95,6 +95,15 @@ pub(crate) fn private_network(
     ))
 }
 
+/// Construct a configured rental without reading its key or enabling a host.
+pub(crate) fn rental_for(config: &Config, name: &str) -> Option<crate::ports::rental::boat::Boat> {
+    config
+        .rentals
+        .get(name)?
+        .key_file()
+        .map(crate::ports::rental::boat::Boat::new)
+}
+
 /// The name passes on `host` hold their claims under. `yard run` uses the
 /// same one, so a pass run by hand and one `yardd` runs share the claim and
 /// the host's pass lock.
@@ -149,6 +158,8 @@ pub struct Shared {
     pub workers: Arc<Workers>,
     /// The hosts' slot directories as last read, for `yard status`.
     pub(crate) sizes: slot::SlotSizes,
+    /// The sweeps of the hosts' slot directories over their cap.
+    pub(crate) sweeps: slot::CacheSweeps,
     /// `yard wait` requests being answered now.
     pub waits: AtomicUsize,
     requests: requests::Requests,
@@ -580,6 +591,7 @@ impl Shared {
             disk: Mutex::new(()),
             workers: Arc::new(Workers::default()),
             sizes: slot::SlotSizes::default(),
+            sweeps: Default::default(),
             waits: AtomicUsize::new(0),
             requests: requests::Requests::default(),
             heavy: console::heavy::Reads::default(),

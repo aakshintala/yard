@@ -10,7 +10,11 @@
   "direct_role": "switchyard",
   "direct_split": true,
   "effort_pick": null,
+  "for": [
+    "owner"
+  ],
   "from": "switchyard",
+  "fyi": [],
   "headline": "A. Pause on battery",
   "id": 95,
   "keep_list": false,
@@ -39,6 +43,10 @@
       "edited": false,
       "files": [],
       "folded": false,
+      "for": [
+        "owner"
+      ],
+      "fyi": [],
       "headline": "Should lanes on the Mac pause while it runs on battery?",
       "id": 95,
       "kind": "question",
@@ -100,6 +108,8 @@
       "edited": false,
       "files": [],
       "folded": false,
+      "for": [],
+      "fyi": [],
       "headline": "A. Pause on battery",
       "id": 199,
       "kind": "answer",
