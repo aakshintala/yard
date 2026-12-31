@@ -68,12 +68,18 @@ fn from_github(
         .with_actor(crate::store::YARDD.to_string())
         .scoped_token(&pack.repo, &json!({"contents": "read"}))
         .map_err(|error| error.to_string())?;
+    let git = fetcher(live_git(config, yard, &base), pack, token.token);
+    Ok((git, format!("https://github.com/{}.git", pack.repo)))
+}
+
+/// The pack's git, with the credential helper of yardd's own (`wired`), which
+/// answers with `token`.
+fn fetcher(wired: LiveGit, pack: &Pack, token: String) -> LiveGit {
     let mut git = pack.git();
-    let wired = live_git(config, yard, &base);
     git.credential_config = wired.credential_config;
     git.yard = wired.yard;
-    git.github_token = Some(token.token);
-    Ok((git, format!("https://github.com/{}.git", pack.repo)))
+    git.github_token = Some(token);
+    git
 }
 
 impl Refresher {

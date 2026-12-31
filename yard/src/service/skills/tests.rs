@@ -235,6 +235,27 @@ fn a_role_lists_searches_and_loads_the_skills_of_the_newest_version_read() {
 }
 
 #[test]
+fn a_skill_loaded_during_a_fetch_leaves_the_fetch_its_credential_helper() {
+    let world = World::new("during");
+    world.file("tables/SKILL.md", &skill("tables", "Tables"));
+    world.push();
+    world.refresher.round();
+    let config = world.refresher.config.get();
+    let pack = Pack::of(&config).unwrap();
+    let wired = live_git(&config, Path::new("/opt/yard/yardd"), "trunk");
+    let env = fetcher(wired, &pack, "token".to_string()).env().unwrap();
+    let (_, file) = env
+        .into_iter()
+        .find(|(name, _)| *name == "GIT_CONFIG_GLOBAL")
+        .unwrap();
+
+    world.show("tables", None).unwrap();
+
+    let held = std::fs::read_to_string(file.unwrap()).unwrap();
+    assert!(held.contains("/opt/yard/yard' --config"), "{held}");
+}
+
+#[test]
 fn a_skill_over_the_roles_output_cap_says_so_first_and_names_out() {
     let world = World::new("cap");
     let long = skill("long", "Long") + &"word ".repeat(2_000);

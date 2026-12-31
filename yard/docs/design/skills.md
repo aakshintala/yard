@@ -40,7 +40,9 @@ that is refused. Both are in `skills/<owner>/<name>/` of the state directory:
 `pack.git`, and `pack.json`, which holds the index of the version read, the
 time of the last fetch that worked, and the failure since then with whether
 it was alerted. A different `repo` has a folder of its own, so it never
-serves the old one's skills.
+serves the old one's skills. The fetch and the commands' reads each have a git
+config of their own, so loading a skill during a fetch never takes away the
+sign-in the fetch uses.
 
 ## Commands and access
 

@@ -174,9 +174,19 @@ impl Pack {
             .unwrap_or_default()
     }
 
-    /// A git adapter whose own config is kept with the pack.
+    /// The git adapter the round fetches with. Its config, kept with the
+    /// pack, names the credential helper.
     pub(crate) fn git(&self) -> LiveGit {
         LiveGit::new(&self.root, &self.root)
+    }
+
+    /// The git adapter a command reads a file with, which signs in nowhere.
+    /// Each adapter writes its own config before every git process, so this
+    /// one's is a file apart: a read during a fetch must not take the
+    /// fetch's helper away. No GitHub owner's name starts with a dot.
+    fn reader(&self) -> LiveGit {
+        let root = self.root.join(".read");
+        LiveGit::new(&root, &root)
     }
 
     /// Read the default branch once. `source` gives the git to fetch with
@@ -225,7 +235,7 @@ impl Pack {
 
     /// The bytes of a file the index lists.
     pub(crate) fn bytes(&self, file: &SkillFile) -> Result<Vec<u8>, String> {
-        self.git()
+        self.reader()
             .pack_blob(&self.clone_dir(), &file.blob)
             .map_err(|error| error.to_string())
     }
