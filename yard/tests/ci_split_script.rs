@@ -30,7 +30,7 @@ fn app_split_needs_every_job_and_each_must_succeed() {
         .iter()
         .map(|v| v.as_str().unwrap())
         .collect();
-    assert_eq!(needs, ["app-build", "app-tests", "app-lint"]);
+    assert_eq!(needs, ["app-build", "app-tests", "app-lint", "app-web"]);
     assert_eq!(join["if"].as_str(), Some("${{ always() }}"));
     assert_eq!(
         jobs["app-tests"]["strategy"]["fail-fast"].as_bool(),
@@ -53,11 +53,11 @@ fn app_split_needs_every_job_and_each_must_succeed() {
             .success()
     };
     assert!(passes(
-        r#"{"app-build":{"result":"success"},"app-tests":{"result":"success"},"app-lint":{"result":"success"}}"#
+        r#"{"app-build":{"result":"success"},"app-tests":{"result":"success"},"app-lint":{"result":"success"},"app-web":{"result":"success"}}"#
     ));
-    for name in ["app-build", "app-tests", "app-lint"] {
+    for name in ["app-build", "app-tests", "app-lint", "app-web"] {
         for result in ["failure", "skipped", "cancelled"] {
-            let mut needs = serde_json::json!({"app-build":{"result":"success"},"app-tests":{"result":"success"},"app-lint":{"result":"success"}});
+            let mut needs = serde_json::json!({"app-build":{"result":"success"},"app-tests":{"result":"success"},"app-lint":{"result":"success"},"app-web":{"result":"success"}});
             needs[name]["result"] = result.into();
             assert!(!passes(&needs.to_string()), "{name} {result}");
         }
