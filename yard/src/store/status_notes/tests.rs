@@ -575,6 +575,44 @@ fn repo_helper_spend_is_included_in_status_cost() {
 }
 
 #[test]
+fn progress_gives_the_last_day_and_the_daily_average_of_merges() {
+    let (store, clock) = activating();
+    let now = store.now().0;
+    ordinary_week(&store, &clock, now, 2);
+    work(&store, &clock, now - HOUR_MS, "build", 1.0, true);
+    clock.step(Timestamp(now));
+    let activation = note_now(&store);
+    let subject = store.activation(activation).unwrap().subject;
+    let id: i64 = subject.strip_prefix("status:").unwrap().parse().unwrap();
+    let pack = store.status_facts(&store.status_note(id).unwrap()).unwrap();
+    end(&store, activation);
+    let from = pack.split_once("### Progress\n\n").expect(&pack).1;
+    let section = from.split_once("\n\n### ").unwrap().0;
+    assert_eq!(
+        section,
+        "- Tickets merged, last 24 hours: 1.\n\
+         - Tickets merged, daily average of the 7 days before: 2.0."
+    );
+}
+
+#[test]
+fn progress_is_given_even_when_nothing_merged() {
+    let (store, _) = activating();
+    let activation = note_now(&store);
+    let subject = store.activation(activation).unwrap().subject;
+    let id: i64 = subject.strip_prefix("status:").unwrap().parse().unwrap();
+    let pack = store.status_facts(&store.status_note(id).unwrap()).unwrap();
+    end(&store, activation);
+    assert!(
+        pack.contains(
+            "### Progress\n\n- Tickets merged, last 24 hours: 0.\n\
+             - Tickets merged, daily average of the 7 days before: 0.0."
+        ),
+        "{pack}"
+    );
+}
+
+#[test]
 fn a_wasteful_day_gives_both_periods_and_what_added_most() {
     let (store, clock) = activating();
     let now = store.now().0;
