@@ -70,7 +70,7 @@ fn random_key() -> Result<String, SetupError> {
 
 fn close_run(store: &Store, id: i64, at: i64) -> Result<(), StoreError> {
     match store.open_machine_run(id)? {
-        Some(run) => store.end_machine_run(run, at),
+        Some((run, _)) => store.end_machine_run(run, at),
         None => Ok(()),
     }
 }
@@ -188,6 +188,10 @@ pub fn create(
             // The cost counts from the send, so a lost answer counts too.
             let op = store.atomically(|| {
                 store.begin_machine_run(id, millis(now), row.hourly_price)?;
+                // The pass keeps the machine within it from its first look on.
+                let mut watch = store.machine_watch(id)?;
+                watch.deadline = Some(millis(deadline));
+                store.put_machine_watch(id, &watch)?;
                 store.begin_machine_op(id, "make", &key, millis(now))
             })?;
             Intent {
