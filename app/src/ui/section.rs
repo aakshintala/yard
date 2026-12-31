@@ -216,7 +216,7 @@ fn title(word: &str) -> String {
         .unwrap_or_default()
 }
 
-fn display(
+pub(super) fn display(
     value: &serde_json::Value,
     input: Option<&client::Input>,
     names: &BTreeMap<String, String>,

@@ -949,12 +949,20 @@ pub(crate) fn view(s: &Setting, k: &Kit, back: bool, device: &Device) -> El {
     for part in draft(s, k) {
         body = body.child(part);
     }
-    body = body.child(
-        text(format!("Default {}", client::typed(&s.op.default)))
-            .font(k.ty.small)
-            .color(k.c.text_muted)
-            .wrap(),
-    );
+    let models = matches!(s.op.input, Some(Input::Models { .. } | Input::Model { .. }));
+    if !models || s.op.value != s.op.default || s.op.is_set() {
+        let default = if models || s.op.default.is_array() {
+            super::section::display(&s.op.default, s.op.input.as_ref(), &BTreeMap::new())
+        } else {
+            client::typed(&s.op.default)
+        };
+        body = body.child(
+            text(format!("Default {default}"))
+                .font(k.ty.small)
+                .color(k.c.text_muted)
+                .wrap(),
+        );
+    }
     let mut out = col()
         .key("setting")
         .w_full()
@@ -1253,6 +1261,32 @@ mod tests {
         assert!(
             shown.contains(&"Default Claude Sonnet 5.5".to_owned()),
             "expected a display name for the default, got {shown:?}"
+        );
+    }
+
+    #[test]
+    fn model_setting_default_visibility_and_order() {
+        let fake = Arc::new(Fake::console());
+        let rt = open(&fake, "settings-models", "models.review.small");
+        assert!(
+            !texts(&rt).iter().any(|t| t.starts_with("Default ")),
+            "an unchanged and unset model has no default line"
+        );
+
+        let mut data: Value = serde_json::from_str(crate::fixtures::settings::SETTINGS).unwrap();
+        let op = data["operating"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|o| o["key"] == "models.fix")
+            .unwrap();
+        op["default"] = json!(["claude-sonnet-5-5", "gemini-4-pro", "unknown"]);
+        let fake = Arc::new(Fake::console());
+        fake.serve("/api/settings", data.to_string());
+        let rt = open(&fake, "settings-models", "models.fix");
+        assert!(
+            texts(&rt)
+                .contains(&"Default Claude Sonnet 5.5, then Gemini 4 Pro, then unknown".to_owned())
         );
     }
 
