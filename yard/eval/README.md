@@ -80,6 +80,15 @@ Nothing is held or marked on the product repo: the pool's issues are closed, so 
 
 `bench.subscriptions` in `config` lists the providers yard has a subscription on; a configuration on any other is refused.
 
+## A release's store
+
+`release_store.py` makes the store the compatibility test opens (`docs/design/release.md`, section 5) with the release's own programs, on the made-up config `release_store.toml`. `release_store_fill.py` adds the rows no command can make. `eval/test_release_store.py` tests them.
+
+| Command | Does |
+|---|---|
+| `python3 eval/release_store.py make --archive <yard-linux-x86_64.tar.gz> --out src/store/testdata/releases --name <name>` | Runs the fixed commands on the archive's `yardd` in a temporary directory, then writes `<name>.db`, `<name>.txt` (every row) and `<name>.toml`. Fails when a table has too few rows, or a file holds a detail of this machine |
+| `python3 eval/release_store.py compare <one.txt> <other.txt>` | Names the tables in which two runs differ, times and random ids apart. Exit 1 when any does |
+
 ## The bench's report
 
 `bench_report.py` turns a run's measures into its report (`docs/design/bench.md`, section 7; D-570-1). It reads `run.json`, each `<ticket>.<configuration>.json` and, for a `run` suite, the judges' `judges/<ticket>.<configuration>.json`, and names one result per candidate against the first configuration: Not settled first, then Replace, Fallback and Keep.

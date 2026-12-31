@@ -1,0 +1,179 @@
+# The made-up config eval/release_store.py runs a release's yardd on. Every name is
+# invented, every path is inside the instance's own folder, and GitHub's address is a
+# closed port, so nothing outside the instance is read or written.
+database = "yard.db"
+lease_secs = 7200
+merge_lock_lease_secs = 60
+clones = "clones"
+worktrees = "worktrees"
+
+[repos."example/widgets"]
+base_branch = "main"
+role = "flywheel"
+check = "cargo test"
+check_tests = "cargo test -- --exact"
+deep_paths = ["yard/src/conductor", "yard/src/store", "yard/src/service", "yard/src/ports"]
+ci_start_minutes = 15
+required_checks = ["ci"]
+added_checks = []
+main_checks = ["ci"]
+merge_full_review_lines = 30
+merge_uncounted = ["Cargo.lock"]
+
+[hosts.lane-host]
+lanes = 2
+builds = 1
+worker_token = "keys/worker-lane-host"
+
+[github]
+api = "http://127.0.0.1:9"
+
+[github.agents]
+app_id = 1
+key_path = "keys/agents.pem"
+
+[github.reviewer]
+app_id = 2
+key_path = "keys/reviewer.pem"
+
+[jobs]
+state = "jobs"
+briefs = "briefs"
+check_tmp = "tmp"
+check_timeout_secs = 1800
+job_timeout_secs = 14400
+session_keep_days = 60
+check_env = []
+path = "/usr/local/bin:/usr/bin:/bin"
+resume_max_tokens = 100000
+role_resume_max_tokens = 40000
+
+[harness.claude]
+program = "claude"
+models = ["claude-", "model-a", "model-b"]
+cache_ttl_minutes = 60
+
+[harness.fiber]
+program = "fiber"
+models = ["fiber/"]
+carries_env = false
+
+[models]
+diagnose = { model = "model-a", effort = "high", family = "family-a" }
+questions = { model = "model-a", family = "family-a" }
+
+[[models.pool]]
+model = "model-a"
+family = "family-a"
+
+[models.build]
+small = [{ model = "model-a-small", family = "family-a" }]
+normal = [{ model = "model-a", family = "family-a" }]
+deep = [{ model = "model-a-large", family = "family-a" }]
+
+[models.fix]
+small = [{ model = "model-a-small", family = "family-a" }]
+normal = [{ model = "model-a", family = "family-a" }]
+deep = [{ model = "model-a-large", family = "family-a" }]
+
+[models.review.small]
+model = "model-b"
+family = "family-b"
+
+[models.review.normal]
+model = "model-b"
+family = "family-b"
+
+[models.review.deep]
+model = "model-b"
+effort = "high"
+family = "family-b"
+
+[models.behaviour.small]
+model = "model-b"
+family = "family-b"
+
+[models.behaviour.normal]
+model = "model-b"
+family = "family-b"
+
+[models.behaviour.deep]
+model = "model-b"
+effort = "high"
+family = "family-b"
+
+[models.verify.small]
+model = "model-b"
+family = "family-b"
+
+[models.verify.normal]
+model = "model-b"
+family = "family-b"
+
+[models.verify.deep]
+model = "model-b"
+effort = "high"
+family = "family-b"
+
+[tickets]
+unknown_filer = "surveyor"
+
+[service]
+socket = "yardd.sock"
+host = "lane-host"
+worker_listen = "127.0.0.1:7878"
+tick_secs = 3600
+wait_secs = 60
+backup_dir = "backups"
+backup_secs = 3600
+backup_retry_secs = 300
+backup_keep = 6
+backup_push_days = 7
+backup_push_weeks = 4
+backup_push_secs = 1800
+worker_lease_secs = 7200
+host_alert_secs = 3600
+deploy_drain_minutes = 45
+lane_wait_move_secs = 1800
+
+[identity]
+enforce = "on"
+role_token_days = 90
+worker_token_days = 30
+
+[client]
+
+[roles]
+standup_chair = "surveyor"
+sweep_minutes = 15
+
+[roles.surveyor]
+activations = false
+ratifier = "flywheel"
+
+[roles.flywheel]
+activations = false
+ratifier = "surveyor"
+
+[roles.switchyard]
+activations = false
+ratifier = "surveyor"
+may = ["workflows"]
+
+[waits]
+alert_after_minutes = 30
+ci_minutes = 60
+
+[store]
+wait_days = 90
+github_call_days = 30
+
+[parks]
+stale_hours = 4
+absent_minutes = 30
+
+[status]
+every_hours = 4
+
+[console]
+listen = "127.0.0.1:7879"

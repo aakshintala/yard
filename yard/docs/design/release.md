@@ -1,6 +1,6 @@
 # What a release must pass, and its guides
 
-Status: design (t-1995). The numbers, notes and check records of section 2, the no-record-loss rule for an unconfirmed update, and the released-data-step checks of section 5 are built; the remaining release design is not built. OPEN marks an undecided point. UNVERIFIED marks a claim nobody has checked.
+Status: design (t-1995). The numbers, notes and check records of section 2, the no-record-loss rule for an unconfirmed update, the released-data-step checks of section 5, and that section's script that makes a release's store, with a trial store, are built; the remaining release design is not built. OPEN marks an undecided point. UNVERIFIED marks a claim nobody has checked.
 
 Planned again since 2026-12-30: this release design is for anyone to use, on Ubuntu first. The rule that no record is lost when an unconfirmed update is undone is built (t-2411, t-2412, t-2413).
 
@@ -259,11 +259,13 @@ The pull request that sets the release's number adds both, and their lines in `r
 
 `src/store/testdata/releases/` also holds one store per kept release, made by that release's own published program and never by today's code:
 
-- A script unpacks the release's archive, starts its `yardd` on an empty folder with a config of made-up names (`eval/second_yardd.py` already does this), and runs a fixed list of `yard` commands: tickets with checklists, posts, replies and files, decisions, findings, parks, journals, commitments. Rows no command can make without a model or GitHub are then added straight to the store, so that every table has at least two.
+- A script, `eval/release_store.py`, unpacks the release's archive, starts its `yardd` on an empty folder with a config of made-up names (`eval/second_yardd.py` already does this), and runs a fixed list of `yard` commands: tickets with checklists, posts, replies and files, decisions, findings, parks, journals, commitments. Rows no command can make without a model or GitHub are then added straight to the store, so that every table has at least two, or one where its constraints allow only one (`yardd_outage`, for example). No constraint is changed or turned off for this. The script fails when a table has fewer, and names it.
 - Beside each store is a text file with every row, and the `yard.toml` it ran with.
 - 1.0.0's store is kept for good. So is one for each later release that changed the store's form. The size of each is about that of today's fixture, just under 1 MB.
 
-The test, in the ordinary suite on every change to main, opens a copy of each one with today's code and checks:
+**The trial.** There is no release yet, so the folder holds an interim store, `trial.db`, with `trial.txt` and `trial.toml`. The same script made it from an archive of main's own build. It shows that the script works and gives the test something to be built on; it doesn't show that a release's store still opens. The ticket that merges the old steps before 1.0 makes it again. The first candidate's store replaces it.
+
+The test (not built), in the ordinary suite on every change to main, opens a copy of each one with today's code and checks:
 
 1. It opens, and the copy before a migration was written first.
 2. Its form is that of a new store: the same tables, columns, indexes and triggers.
@@ -274,7 +276,7 @@ The test, in the ordinary suite on every change to main, opens a copy of each on
 
 A step dropped from the code fails number 1: a store that records a name the build doesn't know is refused.
 
-The test can't exist before there is a release, so it is built against `rc.1`. The store of 1.0.0 comes from the last candidate, whose files are the release's.
+The test is built against the trial, then runs on `rc.1`'s store. The store of 1.0.0 comes from the last candidate, whose files are the release's.
 
 ### The update on a real machine
 
@@ -335,7 +337,7 @@ Paths are under `yard/` unless they start with `app/` or `.github/`. `+` marks a
 | 2 | **Not built.** Tell the person a release is out, and update only at their yes | `src/service/deploy_pick.rs`, `src/service/deploy/start.rs`, `src/service/release_check.rs`+, `src/store/` with a migration, `src/service/authz.rs`, `src/config/load.rs`, `deploy/setup/yard-setup`, the starter charter, `docs/contracts.md`, `docs/design/worker.md` | 1, t-1913, t-1916, t-1917 |
 | 3 | Built (t-2411, t-2412, t-2413). An undone update loses no record: every write is refused until the deploy is kept; `yard job end` and the app send again | `src/service/server.rs`, `src/service/server/`, `src/service/console/writes.rs`, `src/cli/job_end.rs`, `app/src/client/`, `docs/design/worker.md` section 9a | Nothing |
 | 4 | **Not built.** An install that updates from releases gets the new release's service files, helper, helper config and `yard-setup` by one pasted command, and an undo puts the old ones back. t-1913 and t-1934 leave this out | `deploy/setup/yard-setup`, `deploy/yard-update.py`, `deploy/install-update-helper.sh`, their tests, `src/service/deploy/checks.rs`, `deploy/UPDATE.md`, `docs/design/worker.md` section 9a | t-1730, t-1911, t-1912, t-1913; t-1934 for a Mac |
-| 5 | Part built (t-3144): released data-step list, checks and Rust-step fixtures. **Not built:** stores made by whole releases with their script and test, and retired config keys | `src/store/migrations/released.txt`, `src/store/released_steps.rs`, `src/store/testdata/releases/`, `src/store/release_stores.rs`+, `src/store/migration_checks.rs`, `src/config/load.rs`, `scripts/repo-checks.sh`, `eval/second_yardd.py`, `deploy/release.py`, `.github/workflows/yard.yml` (the tags), `docs/contracts.md` | 1 |
+| 5 | Part built (t-3144): released data-step list, checks and Rust-step fixtures; (t-3291): the script that makes a release's store, and a trial store. **Not built:** the test that opens the stores, and retired config keys | `src/store/migrations/released.txt`, `src/store/released_steps.rs`, `src/store/testdata/releases/`, `src/store/release_stores.rs`+, `src/store/migration_checks.rs`, `src/config/load.rs`, `scripts/repo-checks.sh`, `eval/release_store.py`, `eval/second_yardd.py`, `deploy/release.py`, `.github/workflows/yard.yml` (the tags), `docs/contracts.md` | 1 |
 | 6 | **Not built.** Test an update and its undo on a clean machine, by one command before each release | `deploy/setup/test/`+ | 1 to 5, t-1920; t-1941 for a Mac |
 | 7 | **Not built.** The short check of the six tools, by one command | `eval/release_tools.py`+, its test, `eval/canary.py`, `eval/canary/config.json`, `docs/design/eval.md` section 12 | 1, t-1820, t-1822 to t-1831, t-1789. Can be built with the tools that have drivers |
 | 8 | **Not built.** The interview's test takes any of the six tools, and runs on ARM | `deploy/setup/test/`+ | t-1920, t-1921 to t-1926; t-1941 and t-1942 for a Mac; step 5 of the unattended run, not filed yet |

@@ -1,0 +1,2007 @@
+{
+"activation_cap_alerts": {
+"columns": ["role","day"],
+"rows": [
+["flywheel","2026-01-02"],
+["surveyor","2026-01-01"]
+]
+},
+"activation_host": {
+"columns": ["singleton","host","failures","held"],
+"rows": [
+[1,"lane-host",0,0]
+]
+},
+"activation_hosts": {
+"columns": ["host","failures","held"],
+"rows": [
+["control",0,0],
+["lane-host",0,0]
+]
+},
+"activation_placements": {
+"columns": ["activation","host","generation"],
+"rows": [
+[1,"lane-host",1],
+[2,"spare-host",2]
+]
+},
+"activation_role_restarts": {
+"columns": ["activation"],
+"rows": [
+[1],
+[2]
+]
+},
+"activations": {
+"columns": ["id","role","subject_kind","subject_id","ticket","resumes","resumed","state","end_reason","key","handle","model","family","brief_bytes","stable_bytes","stable_hash","lessons_applied","lessons_left_out","seen_at","queued_at","started_at","ended_at","tokens_in","cache_read","cache_write","tokens_out","wall_ms","log","tokens","usage_unknown","retry_of","again","uncapped","started_by","stop_requested_at","cost_usd","cost_per_session","session_id","standup","last_context","pass_post","wait_ticket","wait_why","declared","declared_on","declared_why","declared_at","call1_input","call1_cache_write","call1_cache_read","for_kept","prompt_cache","owner_caused","owner_again","wake_model","hand_up","to_normal","handed_from","wake_reason","owner_thread","owner_normal","picks","repick","post_after_settled","post_after_settled_owner","held"],
+"rows": [
+[1,"surveyor","topic","1",null,null,0,"running",null,null,null,null,null,null,null,null,"[]","[]",null,1767225600000,1767225600000,null,null,null,null,null,null,null,null,0,null,0,0,"yardd",null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,0,null,0,0,0,null,0,null,null,null,null,null,0,0,0,null],
+[2,"flywheel","topic","1",null,null,0,"running",null,null,null,null,null,null,null,null,"[]","[]",null,1767225600000,1767225600000,null,null,null,null,null,null,null,null,0,null,0,0,"yardd",null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,0,null,0,0,0,null,0,null,null,null,null,null,0,0,0,null]
+]
+},
+"alert_batch_members": {
+"columns": ["batch","post"],
+"rows": [
+[1,1],
+[2,2]
+]
+},
+"alert_batches": {
+"columns": ["id","role","sweep_at","ended_at"],
+"rows": [
+[1,"surveyor",1767225600000,1767225600000],
+[2,"flywheel",1767226200000,1767226200000]
+]
+},
+"alert_copies": {
+"columns": ["key","post"],
+"rows": [
+["key 1",1],
+["key 2",2]
+]
+},
+"alert_delivery": {
+"columns": ["post","role","answered_by","batched"],
+"rows": [
+[1,"surveyor",1,0],
+[2,"flywheel",null,1]
+]
+},
+"alert_records": {
+"columns": ["post","kind","record"],
+"rows": [
+[10,"park",10],
+[11,"park",12],
+[12,"park",12]
+]
+},
+"alert_work": {
+"columns": ["id","alert","work","line","at"],
+"rows": [
+[1,1,"work 1","A made-up line.",1767225600001],
+[2,2,"work 2","A made-up line.",1767225600002]
+]
+},
+"app_notification_devices": {
+"columns": ["id","kind","token","label"],
+"rows": [
+[1,"app","0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","Phone"],
+[2,"app","fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210","Tablet"]
+]
+},
+"app_reports": {
+"columns": ["id","post"],
+"rows": [
+["id 1",1],
+["id 2",2]
+]
+},
+"app_waiting_notifications": {
+"columns": ["id","device_id","title","subtitle","body","thread","record","created_at"],
+"rows": [
+[1,1,"title 1","subtitle 1","body 1",1,"record 1",1767225600001],
+[2,2,"title 2",null,"body 2",null,null,1767225600002]
+]
+},
+"archive": {
+"columns": ["id","repo","issue","comment","title","author","body","url"],
+"rows": [
+[1,"example/widgets",1,0,"title 1","surveyor","body 1","https://example.com/1"],
+[2,"example/gears",2,1,"title 2","flywheel","body 2","https://example.com/2"]
+]
+},
+"archive_text": {
+"columns": ["title","body"],
+"rows": [
+["title 1","body 1"],
+["title 2","body 2"]
+]
+},
+"archive_text_config": {
+"columns": ["k","v"],
+"rows": [
+["usermerge",4],
+["version",4]
+]
+},
+"archive_text_data": {
+"columns": ["id","block"],
+"rows": [
+[1,{"blob":"020404"}],
+[10,{"blob":"000000010102020002010101020101"}],
+[137438953473,{"blob":"000000220230310108030101030104626f6479010601010201057469746c6501020204090b"}],
+[274877906945,{"blob":"000000220230320208030101030104626f6479020601010201057469746c6502020204090b"}]
+]
+},
+"archive_text_docsize": {
+"columns": ["id","sz"],
+"rows": [
+[1,{"blob":"0202"}],
+[2,{"blob":"0202"}]
+]
+},
+"archive_text_idx": {
+"columns": ["segid","term","pgno"],
+"rows": [
+[1,{"blob":""},2],
+[2,{"blob":""},2]
+]
+},
+"audit": {
+"columns": ["seq","actor","action","subject","at"],
+"rows": [
+[1,"flywheel","file.added","{\"file\":1,\"kind\":\"markdown\",\"name\":\"notes.md\",\"post\":3,\"size\":36}",1798687609044],
+[2,"surveyor","file.added","{\"file\":2,\"kind\":\"csv\",\"name\":\"sizes.csv\",\"post\":4,\"size\":27}",1798687609302],
+[3,"surveyor","role.name_set","surveyor",1798687610615],
+[4,"surveyor","role.mark_changed","{\"new\":{\"colour\":\"blue\",\"glyph\":\"star\"},\"old\":{\"colour\":\"green\",\"glyph\":\"key\"},\"role\":\"surveyor\"}",1798687610699],
+[5,"flywheel","role.name_set","flywheel",1798687610782],
+[6,"flywheel","role.mark_changed","{\"new\":{\"colour\":\"teal\",\"glyph\":\"moon\"},\"old\":{\"colour\":\"rose\",\"glyph\":\"crown\"},\"role\":\"flywheel\"}",1798687610852]
+]
+},
+"backup_events": {
+"columns": ["seq","name","payload","at"],
+"rows": [
+[1,"backup_pushed","{\"destination\":\"spare\",\"file\":\"yard-1.db\",\"ok\":true,\"error\":null,\"hourly\":false}",1767225600001],
+[2,"backup_pushed","{\"destination\":\"spare\",\"file\":\"yard-1.db\",\"ok\":true,\"error\":null,\"hourly\":false}",1767225600002]
+]
+},
+"between_keys": {
+"columns": ["member","place","root","last_id"],
+"rows": [
+["","",2,3],
+["","",4,4],
+["","",8,8],
+["","none",8,8],
+["","w:1",4,4],
+["","w:2",2,3],
+["flywheel","",2,3],
+["flywheel","",4,4],
+["flywheel","w:1",4,4],
+["flywheel","w:2",2,3],
+["surveyor","",2,3],
+["surveyor","",4,4],
+["surveyor","",8,8],
+["surveyor","none",8,8],
+["surveyor","w:1",4,4],
+["surveyor","w:2",2,3]
+]
+},
+"board_text": {
+"columns": ["title","text"],
+"rows": [
+["Blue paint has come.","Blue paint has come. sizes.csv"],
+["Blue suits the shape.","Blue suits the shape."],
+["Corner size","How round should a corner be?"],
+["Paused launching: Making a release store","Paused launching: Making a release store"],
+["Two millimetres.","Two millimetres. notes.md"],
+["Which colour?","Widget colour Which colour? Two paints are in. a Blue It is in stock. b Green It is dear. Blue, as it is in stock."],
+["Widget shape","Widget shape\n\nThe owner said: \"Always round\""],
+["t-1 Round all the widget corners","## Problem\nCorners snag.\n\n## After this\nCorners are round.\n\n## Done when\n- [ ] The small widget is round.\n- [x] The large widget is round.\n"],
+["t-1 stopped in build: The builder has questions before it can go on","t-1 stopped in build: The builder has questions before it can go on\n\nNext: answer it (yard answer t-1 --text <text>)."],
+["t-2 Paint the widget blue","## Problem\nCorners snag.\n\n## After this\nCorners are round.\n\n## Done when\n- [ ] The small widget is round.\n- [x] The large widget is round.\n"],
+["t-3 Weigh the widget","## Problem\nCorners snag.\n\n## After this\nCorners are round.\n\n## Done when\n- [ ] The small widget is round.\n- [x] The large widget is round.\n"],
+["t-3 stopped in build: The builder has questions before it can go on","t-3 stopped in build: The builder has questions before it can go on\n\nNext: answer it (yard answer t-3 --text <text>)."],
+["t-3 stopped in build: The builder has questions before it can go on","t-3 stopped in build: The builder has questions before it can go on\n\nSurveyor handed it to flywheel at 03:26: The scale is flywheel's.\n\nNext: answer it (yard answer t-3 --text <text>)."],
+["t-4 Pack the widget","## Problem\nCorners snag.\n\n## After this\nCorners are round.\n\n## Done when\n- [ ] The small widget is round.\n- [x] The large widget is round.\n"],
+["t-5 Ship the widget","## Problem\nCorners snag.\n\n## After this\nCorners are round.\n\n## Done when\n- [ ] The small widget is round.\n- [x] The large widget is round.\n"]
+]
+},
+"board_text_config": {
+"columns": ["k","v"],
+"rows": [
+["usermerge",4],
+["version",4]
+]
+},
+"board_text_content": {
+"columns": ["id","c0","c1"],
+"rows": [
+[10,"Which colour?","Widget colour Which colour? Two paints are in. a Blue It is in stock. b Green It is dear. Blue, as it is in stock."],
+[11,"t-5 Ship the widget","## Problem\nCorners snag.\n\n## After this\nCorners are round.\n\n## Done when\n- [ ] The small widget is round.\n- [x] The large widget is round.\n"],
+[12,"Blue suits the shape.","Blue suits the shape."],
+[16,"Widget shape","Widget shape\n\nThe owner said: \"Always round\""],
+[2,"Paused launching: Making a release store","Paused launching: Making a release store"],
+[20,"t-1 stopped in build: The builder has questions before it can go on","t-1 stopped in build: The builder has questions before it can go on\n\nNext: answer it (yard answer t-1 --text <text>)."],
+[22,"t-3 stopped in build: The builder has questions before it can go on","t-3 stopped in build: The builder has questions before it can go on\n\nNext: answer it (yard answer t-3 --text <text>)."],
+[24,"t-3 stopped in build: The builder has questions before it can go on","t-3 stopped in build: The builder has questions before it can go on\n\nSurveyor handed it to flywheel at 03:26: The scale is flywheel's.\n\nNext: answer it (yard answer t-3 --text <text>)."],
+[3,"t-1 Round all the widget corners","## Problem\nCorners snag.\n\n## After this\nCorners are round.\n\n## Done when\n- [ ] The small widget is round.\n- [x] The large widget is round.\n"],
+[4,"Corner size","How round should a corner be?"],
+[5,"t-2 Paint the widget blue","## Problem\nCorners snag.\n\n## After this\nCorners are round.\n\n## Done when\n- [ ] The small widget is round.\n- [x] The large widget is round.\n"],
+[6,"Two millimetres.","Two millimetres. notes.md"],
+[7,"t-3 Weigh the widget","## Problem\nCorners snag.\n\n## After this\nCorners are round.\n\n## Done when\n- [ ] The small widget is round.\n- [x] The large widget is round.\n"],
+[8,"Blue paint has come.","Blue paint has come. sizes.csv"],
+[9,"t-4 Pack the widget","## Problem\nCorners snag.\n\n## After this\nCorners are round.\n\n## Done when\n- [ ] The small widget is round.\n- [x] The large widget is round.\n"]
+]
+},
+"board_text_data": {
+"columns": ["id","block"],
+"rows": [
+[1,{"blob":"0f5c8175"}],
+[10,{"blob":"0000000102051400051101010101010201010301010401010000"}],
+[137438953473,{"blob":"000000580730616c77617973100601010701056f776e657210060101050105726f756e6410060101080104736169641006010106020468617065100803010103010374686510060101040106776964676574100802010102040d0c0c0b0c0a"}],
+[2336462209025,{"blob":"000003e90230310303030101320502030101330702030101340902030101350b02030101610208050101050207010105060601010a0204667465720307010105020601010502060101050206010105020601010502026c6c030205020272650307010108020601010802060101080206010108010601010801060101080201730a060101160101620a06010110020165040701010702036c7565050207030902010102020801010b0c0208020101020106636f6c6f75720a0a030101030403026d650808050101050304726e6572040902010106070173030b08010103060208010103060208010103060208010103060208010103060202737608070101070104646561720a0601011402036f6e65030701010a020601010a020601010a020601010a020601010a0105677265656e0a06010111010368617308080401010402026f7704070101020102696e0a0a010109070d020173030901010f08020801010f08020801010f08020801010f08010a01010d0807010801010f080201740a0a01010c080701056c61726765030701011302060101130206010113020601011302060101130307756e6368696e6702080301010301066d616b696e670208040101040201640606010105020a696c6c696d657472657306090301010301056e6f746573060601010401047061636b0902040303696e740502040309030101030601730a060101070304757365640208020101020206726f626c656d03070101020206010102020601010202060101020206010102010772656c6561736502080601010602046f756e64030d0401010909080107010103010a0101090908020a0101090908020a0101090908020a0101090908010573686170650c0805010105030269700b020403046f756c6404070101040203697a65040203050173080701010602046d616c6c030701010d020601010d020601010d020601010d020601010d02036e6167030701010402060101040206010104020601010402060101040204746f636b0a0801010f0d040272650208070101070204756974730c080301010301017403030202020202020202020202020202026865030b0601010c08020a0501010c08020a0501010c08020a0501010c08020a0501010c0801080401010403026973030701010602060101060206010106020601010602060101060202776f060902010102040601010601057765696768070204020368656e030701010b020601010b020601010b020601010b020601010b03036963680a080201010402056964676574030b0701010e08020a0601010e08020a0601010e08020a0601010e080106010102010a0601010e0801017803070101110206010111020601011102060101110206010111040606060606131f07220808081a0f0a0c22090b1e0c0b090b280a200f0e08120c090e080c210f2f0d070b08081f1e0c0a0c122d1d0f0a1e0b2f"}],
+[274877906945,{"blob":"000000d3023031140a03010103150106616e7377657214080101110501066265666f726514080b01010b020475696c6414080601010606026572140808010108010363616e14080d01010d0102676f14080e01010e01036861731408090101090102696e140805010105020174140a0c01010c0801046e657874140601011001026f6e14080f01010f01097175657374696f6e7314080a01010a010773746f70706564140804010104010174140a02010102150203657874140801011703020268651408070101070104796172641406010113040a0e0e0c0a0b0a0b0a0a0b0a110f0a0b0a"}],
+[412316860417,{"blob":"000000d3023033160a03010103150106616e7377657216080101110501066265666f726516080b01010b020475696c6416080601010606026572160808010108010363616e16080d01010d0102676f16080e01010e01036861731608090101090102696e160805010105020174160a0c01010c0801046e657874160601011001026f6e16080f01010f01097175657374696f6e7316080a01010a010773746f70706564160804010104010174160a02010102150203657874160801011703020268651608070101070104796172641606010113040a0e0e0c0a0b0a0b0a0a0b0a110f0a0b0a"}],
+[549755813889,{"blob":"0000013a033030331806010116010232361806010117010133180a03010103220106616e73776572180801011e05020174180601011501066265666f726518080b01010b020475696c6418080601010606026572180808010108010363616e18080d01010d0108666c79776865656c1808010114090102676f18080e01010e010668616e64656418060101110301731808090101090102696e180805010105020173180601011a020174180c0c01010c080f01046e657874180601011d01026f6e18080f01010f01097175657374696f6e7318080a01010a010173180601011c020463616c6518060101190206746f70706564180804010104020775727665796f721806010110010174180a0201010222020365787418080101240302026865180a070101071302016f180601011301047961726418060101200409090a0e080e0c0a0b100a0d090a080b0b0a11080b0e0e0a0b0b08"}]
+]
+},
+"board_text_docsize": {
+"columns": ["id","sz"],
+"rows": [
+[10,{"blob":"0219"}],
+[11,{"blob":"0515"}],
+[12,{"blob":"0404"}],
+[16,{"blob":"0207"}],
+[2,{"blob":"0606"}],
+[20,{"blob":"0e17"}],
+[22,{"blob":"0e17"}],
+[24,{"blob":"0e24"}],
+[3,{"blob":"0715"}],
+[4,{"blob":"0206"}],
+[5,{"blob":"0615"}],
+[6,{"blob":"0204"}],
+[7,{"blob":"0515"}],
+[8,{"blob":"0406"}],
+[9,{"blob":"0515"}]
+]
+},
+"board_text_idx": {
+"columns": ["segid","term","pgno"],
+"rows": [
+[1,{"blob":""},2],
+[17,{"blob":""},2],
+[2,{"blob":""},2],
+[3,{"blob":""},2],
+[4,{"blob":""},2]
+]
+},
+"build_caps": {
+"columns": ["id","host","cap","at_ms"],
+"rows": [
+[1,"lane-host",1,1798687607418],
+[2,"lane-host",1,1767225600001]
+]
+},
+"builds": {
+"columns": ["id","key","host","repo","ticket","kind","slot","waited_ms","taken_ms","claimed_ms","freed_ms","run_ms","base_ms","peak_mem_mb","rerun_peak_mem_mb","base_peak_mem_mb","test_peak_mem_mb","test_disk_mb"],
+"rows": [
+[1,"key 1","lane-host","example/widgets",1,"check",1,1767225600001,1767225600001,1767225600001,1767225600009,1767225600001,1767225600001,1,1,1,1,1],
+[2,"key 2","spare-host","example/gears",null,"job",2,null,1767225600002,null,1767225600009,null,null,null,null,null,null,null]
+]
+},
+"cache_warmups": {
+"columns": ["id","role","model","handle","sent_at","ended_at","failed","cost_usd","cache_read","cache_write"],
+"rows": [
+[1,"surveyor","model-a","handle 1",1767225600001,1767225600001,0,0.25,1,1],
+[2,"flywheel","model-b",null,1767225600002,null,0,null,null,null]
+]
+},
+"check_receipts": {
+"columns": ["id","repo","tree","command_hash","tools","host","job","at"],
+"rows": [
+[1,"example/widgets","tree 1","123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0","tools-1","lane-host",1,1767225600001],
+[2,"example/gears","tree 2","23456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef01","tools-1","spare-host",2,1767225600002]
+]
+},
+"check_sightings": {
+"columns": ["ticket","running_at","still_running"],
+"rows": [
+[1,1767225600001,0],
+[2,1767225600002,1]
+]
+},
+"ci_ends": {
+"columns": ["ticket_id","commit_sha","draft","outcome"],
+"rows": [
+[1,"123456789abcdef0123456789abcdef001234567",1,"the full set on 0123456: pass"],
+[2,"23456789abcdef0123456789abcdef0101234567",2,"the full set on 0123456: pass"]
+]
+},
+"claims": {
+"columns": ["ticket_id","holder","claimed_at","expires_at","gen","seen_seq"],
+"rows": [
+[1,"surveyor",1767225600001,1767225600001,1,1],
+[2,"flywheel",1767225600002,1767225600002,0,0]
+]
+},
+"closed_order": {
+"columns": ["ticket","repo","at"],
+"rows": [
+[1,"example/widgets",1767225600001],
+[5,"example/widgets",1798687608632]
+]
+},
+"commitment_listings": {
+"columns": ["activation","commitment"],
+"rows": [
+[1,1],
+[2,2]
+]
+},
+"commitments": {
+"columns": ["id","role","trigger","ticket","fire_at","text","state","created_at","created_by","activation","fired_at","fired_post","closed_at","closed_by","closed_text","repeat","fires","closed_activation","subject_kind","subject_id","held_until","even_if_closed","listed_at","on_time","waiting_since","clean_runs","about_ticket","no_event","normal_model","count_query","count_last","count_read_at","count_failures","count_armed"],
+"rows": [
+[1,"surveyor","ticket:t-1:closed",1,null,"Say the corners are done","open",1798687610324,"surveyor",1,null,null,null,null,null,0,0,null,null,null,null,0,null,0,null,0,null,null,0,null,null,null,null,null],
+[2,"flywheel","ticket:t-2:closed",2,null,"Say the paint is dry","open",1798687610402,"flywheel",2,null,null,null,null,null,0,0,null,null,null,null,0,null,0,null,0,null,null,0,null,null,null,null,null]
+]
+},
+"compactions": {
+"columns": ["id","session_id","activation","at","tokens_before","tokens_after","mark"],
+"rows": [
+[1,1,1,1767225600001,1,1,"mark 1"],
+[2,null,2,1767225600002,null,null,null]
+]
+},
+"condition_holders": {
+"columns": ["key","ticket","kind","tier","skipped","reasons"],
+"rows": [
+["ci:example/widgets",1,"build","normal",null,null],
+["main:example/gears",2,"build","normal",null,null]
+]
+},
+"condition_spans": {
+"columns": ["id","condition","opened_at","closed_at","peak_tickets"],
+"rows": [
+[1,"ci:example/widgets",1767225600001,1767225600009,1],
+[2,"main:example/gears",1767225600002,1767225600009,0]
+]
+},
+"condition_spans_cut": {
+"columns": ["id","cut_at"],
+"rows": [
+[1,1790911611079]
+]
+},
+"conditions": {
+"columns": ["key","opened_at","alert","role","detail"],
+"rows": [
+["ci:example/widgets",1767225600001,null,"surveyor",null],
+["main:example/gears",1767225600002,null,null,null]
+]
+},
+"console_general_last": {
+"columns": ["root","last_at"],
+"rows": [
+[1,1767225600001],
+[2,1767225600002]
+]
+},
+"console_sessions": {
+"columns": ["hash","credential","created_at","expires_at"],
+"rows": [
+["123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0",1,1767225600001,1767225600001],
+["23456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef01",2,1767225600002,1767225600002]
+]
+},
+"counters": {
+"columns": ["name","value"],
+"rows": [
+["claim_gen",0],
+["name 1",1]
+]
+},
+"cpu_readings": {
+"columns": ["host","at","pressure"],
+"rows": [
+["lane-host",1767225600001,1],
+["spare-host",1767225600002,2]
+]
+},
+"decision_events": {
+"columns": ["id","decision","name","actor","payload","at"],
+"rows": [
+[1,1,"decision.used","surveyor","{\"why\":\"The widgets ended.\"}",1767225600001],
+[2,2,"decision.ended","flywheel","{\"why\":\"The widgets ended.\"}",1767225600002]
+]
+},
+"decisions": {
+"columns": ["id","ticket_id","topic","n","kind","text","doc","ratified_by","at","decided_by","ratified_at","after_seq","recorded_by","said_at","unparked","retracted_at","retracted_by","ref","url","activation","asked","covers","life","until_at","ends_when","keep_list","for_roles","needs_confirm","post","recorder_only","on_confirm"],
+"rows": [
+[1,2,null,1,"owner_session","Yes, blue",null,null,1798687610024,null,null,null,"surveyor",1767225600000,0,null,null,null,null,null,"Which colour?","The paint","once",null,null,null,"[]",0,null,0,null],
+[2,null,8,1,"owner_session","Always round",null,null,1798687610107,null,null,null,"surveyor",1767225600000,0,null,null,null,null,null,"Which shape?","The shape","standing",null,"Widgets end",null,"[]",0,null,0,null],
+[3,1,null,1,"role","The ticket names no size.",null,null,1798687612082,"surveyor",null,5,null,null,0,null,null,null,null,1,null,null,null,null,null,null,"[]",0,null,0,null],
+[4,1,null,2,"role","A flat large corner is fine.",null,null,1798687612167,"surveyor",null,10,null,null,0,null,null,null,null,1,null,null,null,null,null,null,"[]",0,null,0,null],
+[5,3,null,1,"role","The scale rounds it.",null,null,1798687612250,"surveyor",null,12,null,null,0,null,null,null,null,1,null,null,null,null,null,null,"[]",0,null,0,null],
+[6,1,null,3,"role","The small corner first.",null,null,1798687612388,"surveyor",null,10,null,null,0,null,null,null,null,1,null,null,null,null,null,null,"[]",0,null,0,null]
+]
+},
+"deploy_hosts_told": {
+"columns": ["request","host","outcome","told_at"],
+"rows": [
+["request 1","lane-host","done",1767225600001],
+["request 2","spare-host","done",1767225600002]
+]
+},
+"deploys": {
+"columns": ["id","commit_sha","step","request","caps","started_at","confirmed_at","ended_at","outcome","told_at","without","step_at","drained_at","ending","rollback","schema_before","own_repo"],
+"rows": [
+[1,"123456789abcdef0123456789abcdef001234567","fetch",1,"{\"lane-host\":{\"lanes\":2,\"builds\":1,\"jobs\":4}}",1767225600001,1767225600005,1767225600009,"done",1767225600001,"[]",1767225600001,1767225600001,"keep",1,"schema before 1","own repo 1"],
+[2,"23456789abcdef0123456789abcdef0101234567","drain",0,"{\"lane-host\":{\"lanes\":2,\"builds\":1,\"jobs\":4}}",1767225600002,1767225600005,1767225600009,"done",null,"[]",null,null,null,0,null,null]
+]
+},
+"deps": {
+"columns": ["ticket_id","blocked_by"],
+"rows": [
+[2,1],
+[3,1]
+]
+},
+"direct_splits": {
+"columns": ["root","role"],
+"rows": [
+[1,"surveyor"],
+[5,"surveyor"]
+]
+},
+"dispatch_events": {
+"columns": ["seq","name","payload","at"],
+"rows": [
+[1,"dispatch.stopped","{\"host\":\"lane-host\",\"node\":\"build\",\"model\":\"model-a\",\"by\":\"surveyor\"}",1767225600001],
+[2,"dispatch.resumed","{\"host\":\"lane-host\",\"node\":\"build\",\"model\":\"model-a\",\"by\":\"surveyor\"}",1767225600002]
+]
+},
+"dispatch_stops": {
+"columns": ["id","host","node","model","error","count","at","alert","resumed_by","resumed_at"],
+"rows": [
+[1,"lane-host","build","model-a","error 1",1,1767225600001,1,"surveyor",1767225600009],
+[2,"spare-host","review","model-b","error 2",2,1767225600002,null,"surveyor",1767225600009]
+]
+},
+"dispatch_streaks": {
+"columns": ["host","node","model","key","error","job","count","jobs"],
+"rows": [
+["lane-host","build","model-a","key 1","error 1",1,1,"1"],
+["spare-host","review","model-b","key 2","error 2",2,2,"2"]
+]
+},
+"entry_rows": {
+"columns": ["id","scope","name","kind","version","text","by","why","at"],
+"rows": [
+[1,"yard","name 1","set",1,"text 1","surveyor","why 1",1767225600001],
+[2,"yard","name 3","set",3,"text 3","surveyor","why 3",1767225600003]
+]
+},
+"events": {
+"columns": ["seq","ticket_id","name","payload","at"],
+"rows": [
+[1,1,"ticket.edited","{\"body\":\"## Problem\\nCorners snag.\\n\\n## After this\\nCorners are round.\\n\\n## Done when\\n- [ ] The small widget is round.\\n- [x] The large widget is round.\\n\",\"by\":\"surveyor\",\"revision\":2,\"ticket\":\"t-1\",\"title\":\"Round the widget corners\"}",1798687608499],
+[10,1,"parked","{\"for\":\"surveyor\",\"logs\":[],\"reason\":\"questions\",\"seen\":\"Which corner comes first?\",\"step\":\"build\"}",1798687612154],
+[11,3,"findings.settled","{\"by\":\"surveyor\",\"cause\":\"disputed\",\"findings\":[3],\"ruling\":\"The scale rounds it.\"}",1798687612235],
+[12,3,"parked","{\"for\":\"surveyor\",\"logs\":[],\"reason\":\"questions\",\"seen\":\"Which corner comes first?\",\"step\":\"build\"}",1798687612237],
+[13,3,"park.moved","{\"by\":\"surveyor\",\"from\":\"surveyor\",\"ruling\":\"The scale is flywheel's.\",\"to\":\"flywheel\"}",1798687612317],
+[14,1,"questions.answered","{\"by\":\"surveyor\"}",1798687612389],
+[15,1,"unparked","{\"by\":\"surveyor\"}",1798687612391],
+[2,5,"close.requested","{\"by\":\"surveyor\",\"reason\":\"won't-do: the widget stays here\"}",1798687608629],
+[3,5,"after_merge.done","{\"note_owed\":false,\"unblocked\":[]}",1798687608632],
+[4,1,"review.done","{\"job\": 2, \"review\": 1, \"commit\": \"cccccccccccccccccccccccccccccccccccccccc\", \"findings\": [1, 2], \"kind\": \"code\", \"causes\": [\"implementation\", \"implementation\"]}",1767225600000],
+[5,1,"parked","{\"step\": \"build\", \"reason\": \"questions\", \"seen\": \"Which corner comes first?\", \"logs\": [], \"for\": \"surveyor\"}",1767225600000],
+[6,3,"review.done","{\"job\": 4, \"review\": 2, \"commit\": \"cccccccccccccccccccccccccccccccccccccccc\", \"findings\": [3, 4], \"kind\": \"code\", \"causes\": [\"implementation\", \"implementation\"]}",1767225600000],
+[7,3,"parked","{\"step\": \"build\", \"reason\": \"questions\", \"seen\": \"Which corner comes first?\", \"logs\": [], \"for\": \"surveyor\"}",1767225600000],
+[8,1,"findings.cause_set","{\"by\":\"surveyor\",\"cause\":\"spec_gap\",\"findings\":[1],\"ruling\":\"D-1-1\"}",1798687612082],
+[9,1,"findings.settled","{\"by\":\"surveyor\",\"cause\":\"disputed\",\"findings\":[2],\"ruling\":\"A flat large corner is fine.\"}",1798687612151]
+]
+},
+"external_holds": {
+"columns": ["ticket_id","repo","number","url","state","checked_at","comment_at","comment_url","set_at","why"],
+"rows": [
+[1,"example/widgets",1,"https://example.com/1","open",1767225600001,1767225600001,"comment url 1",1767225600001,"why 1"],
+[2,"example/gears",2,"https://example.com/2","closed",1767225600002,null,null,1767225600002,null]
+]
+},
+"file_uploads": {
+"columns": ["id","by","name","size","at"],
+"rows": [
+[3,"surveyor","name 1",1,1767225600001],
+[4,"flywheel","name 2",2,1767225600002]
+]
+},
+"files": {
+"columns": ["id","post","name","kind","size","hash","width","height","by","at","removed","unnamed"],
+"rows": [
+[1,3,"notes.md","markdown",36,"d2aeb7ecfd195686df0131b23106fcb0921943777b9713abc3d2dd491f118f8e",null,null,"flywheel",1798687608986,0,0],
+[2,4,"sizes.csv","csv",27,"f533a31a72337d69e8725f536a1edddb1776c9b33a90903973eee1382c3dfd31",null,null,"surveyor",1798687609232,0,0]
+]
+},
+"findings": {
+"columns": ["id","review_id","body","state","cause","blocks_main","follow_up","unasked","severity"],
+"rows": [
+[1,1,"The small corner is sharp.","open","spec_gap",0,null,0,"blocks"],
+[2,1,"The large corner is flat.","closed","disputed",0,null,0,"blocks"],
+[3,2,"The small corner is sharp.","closed","disputed",0,null,0,"blocks"],
+[4,2,"The large corner is flat.","open","implementation",0,null,0,"blocks"]
+]
+},
+"finds": {
+"columns": ["id","at","by","session","ticket","repo","question","answer","chars","cost_micro_usd","ms","sources","activation"],
+"rows": [
+[1,1767225600001,"surveyor","session 1",1,"example/widgets","question 1","answer 1",1,1,1,"[\"P-2\"]",1],
+[2,1767225600002,"flywheel",null,null,null,"question 2","answer 2",2,null,2,"[]",null]
+]
+},
+"fire_waits": {
+"columns": ["post","waiting_since"],
+"rows": [
+[1,1],
+[2,2]
+]
+},
+"fyi_unstarted": {
+"columns": ["post","role"],
+"rows": [
+[1,"surveyor"],
+[2,"flywheel"]
+]
+},
+"github_calls": {
+"columns": ["id","at","app","method","route","status","remaining","ticket","actor","outcome","rate_limit","rate_reset","rate_resource","installation_token","caller"],
+"rows": [
+[1,1767225600001,"write","GET","/repos/{repo}/pulls",200,1,1,"surveyor","ok",1,1,"core",1,"caller 1"],
+[2,1767225600002,"write","GET","/repos/{repo}/pulls",200,null,null,null,"ok",null,null,"core",null,null]
+]
+},
+"hand_verdicts": {
+"columns": ["repo","pr","head","payload","posted_at"],
+"rows": [
+["example/gears",2,"23456789abcdef0123456789abcdef0101234567","{\"state\":\"success\",\"description\":\"All checks passed\"}",1767225600002],
+["example/widgets",1,"123456789abcdef0123456789abcdef001234567","{\"state\":\"success\",\"description\":\"All checks passed\"}",1767225600001]
+]
+},
+"handoffs": {
+"columns": ["id","job","ticket","node","outcome","form","at"],
+"rows": [
+[1,1,1,"build","done","{\"changed\":\"The corners are round.\",\"check\":\"Look at a corner.\"}",1767225600001],
+[2,2,2,"review","done","{\"changed\":\"The corners are round.\",\"check\":\"Look at a corner.\"}",1767225600002]
+]
+},
+"holds": {
+"columns": ["ticket_id","kind","issue","until","set_at","runs_asked_at","why"],
+"rows": [
+[3,"issue",3,null,1767225600003,null,null],
+[5,"date",0,2082844800000,1798687608561,null,null]
+]
+},
+"host_build_starts": {
+"columns": ["host","started_ms"],
+"rows": [
+["lane-host",1767225600001],
+["spare-host",1767225600002]
+]
+},
+"host_labels": {
+"columns": ["ticket","by_whom","done","why"],
+"rows": [
+[1,"{\"host:lane-host\":\"surveyor\"}","host:lane-host",null],
+[2,"{\"host:lane-host\":\"surveyor\"}","host:lane-host",null]
+]
+},
+"host_serves_none_since": {
+"columns": ["host","since"],
+"rows": [
+["lane-host",1767225600001],
+["spare-host",1767225600002]
+]
+},
+"host_workers": {
+"columns": ["host","version","threads","down_at"],
+"rows": [
+["lane-host","1.0.0",1,1767225600001],
+["spare-host","1.0.0",null,null]
+]
+},
+"issue_imports": {
+"columns": ["repo","began","only_label","had_tickets"],
+"rows": [
+["example/gears",2,null,2],
+["example/widgets",1,"only label 1",1]
+]
+},
+"issue_polls": {
+"columns": ["repo","since","only_label"],
+"rows": [
+["example/gears","since 2",null],
+["example/widgets","since 1","only label 1"]
+]
+},
+"issue_published": {
+"columns": ["ticket_id","title","body","labels","milestone","filing","claimed_until"],
+"rows": [
+[1,null,null,null,null,"36bf61300730b4b8d135b44369099a78",null],
+[2,null,null,null,null,null,null],
+[3,null,null,null,null,null,null],
+[4,null,null,null,null,null,null],
+[5,null,null,null,null,null,null]
+]
+},
+"job_caps": {
+"columns": ["host","jobs"],
+"rows": [
+["lane-host",1],
+["spare-host",2]
+]
+},
+"job_tools": {
+"columns": ["job_id","version","unpinned","moving"],
+"rows": [
+[1,"tools-1","[]",null],
+[2,"tools-1","[]",null]
+]
+},
+"jobs": {
+"columns": ["id","run_id","kind","key","handle","state","log","tokens","started_at","ended_at","model","family","commit_sha","provider","input_tokens","output_tokens","cache_read_tokens","cache_write_tokens","cost_usd","cost_estimated","tier","session_id","harness","harness_version","model_reported","retries","sends_refused","briefed_at","node","parent","reason","cost_source","review_nonce","review_head","producer","worktree_build_mb","host","caller","edit","edit_result","edit_claimed_at","slot_repo","slot_host","slot_removed_at","keep","sent_findings","verdict_closed"],
+"rows": [
+[1,1,"build","t-1-build",null,"succeeded",null,null,1767225600000,1767225600000,"model-a","family-a",null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,0,null,0],
+[2,1,"review","t-1-review",null,"succeeded",null,null,1767225600000,1767225600000,"model-a","family-a",null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,0,null,0],
+[3,2,"build","t-3-build",null,"succeeded",null,null,1767225600000,1767225600000,"model-a","family-a",null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,0,null,0],
+[4,2,"review","t-3-review",null,"succeeded",null,null,1767225600000,1767225600000,"model-a","family-a",null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,0,null,0]
+]
+},
+"journal": {
+"columns": ["id","role","activation","session_id","ticket","topic","text","at","closed_by"],
+"rows": [
+[1,"surveyor",1,"topic:1",null,1,"The blue paint is on the second shelf.",1798687610184,null],
+[2,"flywheel",2,"topic:1",null,1,"Two millimetres is the corner size.",1798687610253,null]
+]
+},
+"lane_reserves": {
+"columns": ["host","repo","lanes"],
+"rows": [
+["lane-host","example/widgets",1],
+["spare-host","example/gears",2]
+]
+},
+"ledger": {
+"columns": ["id","standup","change","lesson_change","by","evidence","state","measure","role","repo","reason","value_then","events_then","measured_at","check_after","due_at","outcome","outcome_at","note","at"],
+"rows": [
+[1,1,"change 1",1,"surveyor","evidence 1","proposed","measure 1","surveyor","example/widgets","reason 1",0.25,1,1767225600001,1,1767225600001,"helped",1767225600001,"note 1",1767225600001],
+[2,2,"change 2",null,"flywheel",null,"applied",null,null,null,null,null,null,null,7,null,null,null,null,1767225600002]
+]
+},
+"lesson_changes": {
+"columns": ["id","standup","role","op","lesson","args","evidence","state","activation","at","result","closed_at","why"],
+"rows": [
+[1,1,"surveyor","add",1,"{\"text\":\"Measure twice.\",\"kind\":\"command\",\"scopes\":[\"all\"]}","evidence 1","dropped",1,1767225600001,1,1767225600009,"why 1"],
+[2,null,"flywheel","rescope",null,"{\"text\":\"Measure twice.\",\"kind\":\"command\",\"scopes\":[\"all\"]}",null,"dropped",2,1767225600002,null,1767225600009,null]
+]
+},
+"lesson_scopes": {
+"columns": ["lesson","scope"],
+"rows": [
+[1,"all"],
+[2,"repo:example/widgets"]
+]
+},
+"lessons": {
+"columns": ["id","role","kind","text","evidence","created_at","created_by","activation","last_applied_at","last_applied_activation","replaces","retired_at","retired_by","retired_why","retired_evidence","retired_activation"],
+"rows": [
+[1,"surveyor","command","text 1","evidence 1",1767225600001,"created by 1",1,1767225600001,1,null,1767225600001,"retired by 1","retired why 1","retired evidence 1",1],
+[2,"flywheel","quirk","text 2","evidence 2",1767225600002,"created by 2",null,null,null,null,null,null,null,null,null]
+]
+},
+"live_roots": {
+"columns": ["root"],
+"rows": [
+[1],
+[2],
+[4],
+[5],
+[8]
+]
+},
+"lookups": {
+"columns": ["id","role","activation","kind","rows","at"],
+"rows": [
+[1,"surveyor",1,"search",1,1767225600001],
+[2,"flywheel",null,"query",2,1767225600002]
+]
+},
+"main_failed": {
+"columns": ["repo","detail"],
+"rows": [
+["example/gears","detail 2"],
+["example/widgets","detail 1"]
+]
+},
+"main_states": {
+"columns": ["seq","repo","state","at"],
+"rows": [
+[1,"example/widgets","red",1767225600001],
+[2,"example/gears","green",1767225600002]
+]
+},
+"merge_attempts": {
+"columns": ["ticket_id"],
+"rows": [
+[1],
+[2]
+]
+},
+"merge_holds": {
+"columns": ["ticket_id","by","why","since","until_trigger","until_seq","until_post","until_met_at","until_never_at"],
+"rows": [
+[1,"surveyor","why 1",1767225600001,"ticket:t-2:closed",1,1,1767225600001,1767225600001],
+[2,"flywheel","why 2",1767225600002,"ticket:t-2:closed",1,1,null,null]
+]
+},
+"merge_locks": {
+"columns": ["repo","ticket_id","holder","expires_at"],
+"rows": [
+["example/gears",2,"flywheel",1767225600002],
+["example/widgets",1,"surveyor",1767225600001]
+]
+},
+"merge_ready": {
+"columns": ["repo","since"],
+"rows": [
+["example/gears",1767225600002],
+["example/widgets",1767225600001]
+]
+},
+"migrations": {
+"columns": ["name","applied_at"],
+"rows": [
+["0000_baseline",1798687607019],
+["202612270000_finds",1798687607024],
+["202612270001_cache_warmups",1798687607025],
+["202612271200_external_holds",1798687607026],
+["202612271201_stop_sweeps",1798687607047],
+["202612271202_post_sweeps",1798687607077],
+["202612272140_activity_events",1798687607079],
+["202612272141_thread_picks",1798687607080],
+["202612281200_activation_role_restarts",1798687607080],
+["202612281242_small_pictures",1798687607081],
+["202612281300_pr_written",1798687607081],
+["202612281301_ticket_comments",1798687607082],
+["202612281302_github_call_caller",1798687607089],
+["202612281400_push_credential",1798687607097],
+["202612281555_registration_placement",1798687607099],
+["202612282152_jobs_history_cost",1798687607100],
+["202612282359_push_delivery",1798687607101],
+["202612290000_merge_ready",1798687607102],
+["202612290001_thread_pick_runs",1798687607122],
+["202612290003_post_after_settled",1798687607128],
+["202612290004_post_after_settled_owner",1798687607133],
+["202612291200_count_commitments",1798687607167],
+["202612291300_run_posts",1798687607168],
+["202612291301_host_label",1798687607169],
+["202612291302_yardd_allocator",1798687607176],
+["202612291303_start_hold_why",1798687607183],
+["202612291304_external_hold_why",1798687607191],
+["202612291305_release_waits",1798687607192],
+["202612291306_role_placements",1798687607194],
+["202612292010_topic_visible",1798687607195],
+["202612292011_history_read_indexes",1798687607197],
+["202612292012_sweep_post_pass",1798687607205],
+["202612292013_ticket_edit_reads",1798687607206],
+["202612300110_current_work_lookups",1798687607207],
+["202612300111_host_placement",1798687607209],
+["202612301000_console_history_cost",1798687607210],
+["202612301001_remove_channel_keeper",1798687607241],
+["202612301002_tool_checks",1798687607250],
+["202612301100_role_host_holds",1798687607252],
+["202612301101_session_log_complete",1798687607253],
+["202612301102_remove_ticket_work",1798687607293],
+["202612301103_check_machine_events",1798687607295],
+["202612301200_role_moves",1798687607305],
+["202612301201_owner_ticket_activity",1798687607306],
+["202612301202_ticket_state",1798687607308],
+["202612301300_ticket_stops",1798687607310],
+["202612301958_thread_read_indexes",1798687607311],
+["202612301959_park_reminders",1798687607312],
+["202612302000_closed_order",1798687607314],
+["202612302001_speed_figures",1798687607315],
+["202612302123_app_waiting_notifications",1798687607317]
+]
+},
+"milestone_events": {
+"columns": ["id","name","payload","at"],
+"rows": [
+[1,"milestone.ranked","{\"repo\":\"example/widgets\",\"name\":\"name 1\",\"from\":2,\"to\":1,\"by\":\"surveyor\",\"why\":\"Sooner\"}",1767225600001],
+[2,"milestone.ranked","{\"repo\":\"example/widgets\",\"name\":\"name 1\",\"from\":2,\"to\":1,\"by\":\"surveyor\",\"why\":\"Sooner\"}",1767225600002]
+]
+},
+"milestones": {
+"columns": ["repo","name","rank"],
+"rows": [
+["example/gears","name 2",2],
+["example/widgets","name 1",1]
+]
+},
+"milestones_config_pending": {
+"columns": ["pending"],
+"rows": [
+[1]
+]
+},
+"misses": {
+"columns": ["id","post_id","kind","by","why","at","ticket","finding","against","activation"],
+"rows": [
+[1,null,"spec_gap","surveyor","why 1",1767225600001,1,1,"surveyor",1],
+[2,2,"context","flywheel","why 2",1767225600002,null,null,null,null]
+]
+},
+"moved_conversations": {
+"columns": ["role","topic","at"],
+"rows": [
+["flywheel",2,1767225600002],
+["surveyor",1,1767225600001]
+]
+},
+"open_park_roots": {
+"columns": ["root"],
+"rows": [
+[1],
+[2]
+]
+},
+"owner_credentials": {
+"columns": ["id","credential_id","passkey","label","created_at","last_used_at","revoked_at","sign_count"],
+"rows": [
+[1,"credential id 1","{}","label 1",1767225600001,1767225600001,1767225600009,1],
+[2,"credential id 2","{}","label 2",1767225600002,null,1767225600009,0]
+]
+},
+"owner_enrolments": {
+"columns": ["code_hash","label","expires_at","used_at","state"],
+"rows": [
+["123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0","label 1",1767225600001,1767225600000,null],
+["23456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef01","label 2",1767225600002,1767225600000,null]
+]
+},
+"owner_writes": {
+"columns": ["post","passkey","signed"],
+"rows": [
+[1,"passkey 1",0],
+[2,"passkey 2",1]
+]
+},
+"park_reminders": {
+"columns": ["park_notice","interval_activation","post"],
+"rows": [
+[1,1,1],
+[2,2,2]
+]
+},
+"park_untils": {
+"columns": ["ticket_id","trigger","stopped_by","set_seq","set_post","set_at","met_at","outcome","ended_at"],
+"rows": [
+[1,"ticket:t-2:closed","surveyor",1,1,1767225600001,1767225600000,"met",1767225600000],
+[2,"ticket:t-2:closed","surveyor",2,2,1767225600002,1767225600000,"met",1767225600000]
+]
+},
+"park_untils_held": {
+"columns": ["id","trigger","set_at","met_at"],
+"rows": [
+[1,"ticket:t-2:closed",1767225600001,1767225600001],
+[2,"ticket:t-2:closed",1767225600002,null]
+]
+},
+"pause": {
+"columns": ["id","paused_by","reason","since"],
+"rows": [
+[1,"admin","Making a release store",1798687608015]
+]
+},
+"pictures": {
+"columns": ["name","type","bytes","size","hash","at"],
+"rows": [
+["name 1","type 1",{"blob":"6d6164652075702031"},1,"123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0",1767225600001],
+["name 2","type 2",{"blob":"6d6164652075702032"},2,"23456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef01",1767225600002]
+]
+},
+"placement_fault_cursor": {
+"columns": ["id","seq"],
+"rows": [
+[1,7]
+]
+},
+"placement_fault_holds": {
+"columns": ["host","detail"],
+"rows": [
+["lane-host","detail 1"],
+["spare-host","detail 2"]
+]
+},
+"placement_fault_windows": {
+"columns": ["host","fault","ticket","at"],
+"rows": [
+["lane-host","disk",1,1767225600001],
+["spare-host","disk",2,1767225600002]
+]
+},
+"post_events": {
+"columns": ["seq","post","name","payload","at"],
+"rows": [
+[1,4,"post.edited","{\"post\":4,\"revision\":2,\"replaced_text\":\"Blue paint is in.\",\"by\":\"surveyor\",\"at\":1798687609701}",1798687609701],
+[2,2,"post.edited","{}",1767225600002]
+]
+},
+"post_names": {
+"columns": ["ticket","root","post"],
+"rows": [
+[1,1,1],
+[2,2,2]
+]
+},
+"post_pickups": {
+"columns": ["post","role","at"],
+"rows": [
+[3,"surveyor",1798687609634],
+[5,"flywheel",1798687609520]
+]
+},
+"post_recipients": {
+"columns": ["post","name"],
+"rows": [
+[1,"flywheel"],
+[1,"owner"],
+[1,"surveyor"],
+[1,"switchyard"],
+[2,"flywheel"],
+[2,"surveyor"],
+[3,"flywheel"],
+[3,"surveyor"],
+[4,"flywheel"],
+[4,"owner"],
+[4,"surveyor"],
+[4,"switchyard"],
+[5,"owner"],
+[5,"surveyor"],
+[6,"flywheel"],
+[6,"owner"],
+[6,"surveyor"],
+[7,"flywheel"],
+[7,"surveyor"],
+[8,"surveyor"],
+[9,"surveyor"]
+]
+},
+"post_waits": {
+"columns": ["role","post","waiting_since"],
+"rows": [
+["flywheel",2,2],
+["surveyor",1,1]
+]
+},
+"posts": {
+"columns": ["id","at","sender","addressee","kind","ticket","reply_to","body","topic","tags","cc","reach","repo","doc","doc_ticket","replaces","work","key","quiet","activation","title","detail","lane","major","verdict","quote","card","card_text","card_answer","promoted","revision","turn","fyi"],
+"rows": [
+[1,1798687608015,"admin","all","post",null,null,"Paused launching: Making a release store",null,"[]","[]",null,null,null,null,null,null,null,0,null,null,null,0,null,null,null,null,null,null,0,1,0,"[]"],
+[10,1798687612156,"yardd","surveyor","park",1,null,"t-1 stopped in build: The builder has questions before it can go on\n\nNext: answer it (yard answer t-1 --text <text>).",null,"[]","[]",null,null,null,null,null,null,null,0,null,null,"Ticket: Round all the widget corners\n\nt-1 Round all the widget corners\nreason: questions\nstep: build\nseen: Which corner comes first?\nparked with questions: 2 time(s)\nends with: yard unpark t-1, yard answer t-1, yard settle t-1, yard ticket close t-1",0,null,null,null,null,null,null,0,1,0,"[]"],
+[11,1798687612239,"yardd","surveyor","park",3,null,"t-3 stopped in build: The builder has questions before it can go on\n\nNext: answer it (yard answer t-3 --text <text>).",null,"[]","[]",null,null,null,null,null,null,null,0,null,null,"Ticket: Weigh the widget\n\nt-3 Weigh the widget\nreason: questions\nstep: build\nseen: Which corner comes first?\nparked with questions: 2 time(s)\nends with: yard unpark t-3, yard answer t-3, yard settle t-3, yard ticket close t-3",0,null,null,null,null,null,null,0,1,0,"[]"],
+[12,1798687612319,"yardd","flywheel","park",3,null,"t-3 stopped in build: The builder has questions before it can go on\n\nSurveyor handed it to flywheel at 03:26: The scale is flywheel's.\n\nNext: answer it (yard answer t-3 --text <text>).",null,"[]","[]",null,null,null,null,null,null,null,0,null,null,"Ticket: Weigh the widget\n\nt-3 Weigh the widget\nreason: questions\nstep: build\nseen: Which corner comes first?\nparked with questions: 2 time(s)\nends with: yard unpark t-3, yard answer t-3, yard settle t-3, yard ticket close t-3\nmoved by surveyor: The scale is flywheel's.",0,null,null,null,null,null,null,0,1,0,"[]"],
+[2,1798687608810,"surveyor","flywheel","post",1,null,"How round should a corner be?",null,"[\"flywheel\"]","[]",null,null,null,null,null,2,null,0,1,"Corner size",null,0,null,null,null,null,null,null,0,1,0,"[]"],
+[3,1798687609034,"flywheel","all","post",null,2,"Two millimetres.",2,"[]","[]",null,null,null,null,null,null,null,0,2,null,null,0,null,null,null,null,null,null,0,1,0,"[]"],
+[4,1798687609289,"surveyor","all","post",null,null,"Blue paint has come.",null,"[]","[]",null,null,null,null,null,1,null,0,1,null,null,0,null,null,null,null,null,null,0,2,0,"[]"],
+[5,1798687609451,"surveyor","owner","question",2,null,"{\"topic\": \"Widget colour\", \"keep_list\": false, \"title\": \"Which colour?\", \"context\": [\"Two paints are in.\"], \"options\": [{\"key\": \"a\", \"label\": \"Blue\", \"recommended\": true, \"body\": [\"It is in stock.\"]}, {\"key\": \"b\", \"label\": \"Green\", \"recommended\": false, \"body\": [\"It is dear.\"]}], \"recommendation\": \"Blue, as it is in stock.\"}",null,"[\"owner\"]","[]",null,null,null,null,null,null,null,0,1,null,null,0,null,null,null,null,null,null,0,1,0,"[]"],
+[6,1798687609578,"flywheel","all","post",null,5,"Blue suits the shape.",5,"[]","[]",null,null,null,null,null,null,null,0,2,null,null,0,null,null,null,null,null,null,0,1,0,"[]"],
+[7,1798687609956,"yardd","all","event",1,2,"Surveyor renamed this thread from How round should a corner be?",2,"[]","[]",null,null,null,null,null,null,null,0,null,null,null,0,null,null,null,null,null,null,0,1,0,"[]"],
+[8,1798687610093,"surveyor","surveyor","post",null,null,"Widget shape\n\nThe owner said: \"Always round\"",null,"[]","[]",null,null,null,null,null,null,null,0,1,null,null,0,null,null,null,null,null,null,0,1,0,"[]"],
+[9,1798687610108,"yardd","all","event",null,null,"surveyor recorded your answer: \"Always round\"",8,"[]","[]",null,null,null,null,null,null,null,0,null,null,null,0,null,null,null,null,null,null,0,1,0,"[]"]
+]
+},
+"pr_written": {
+"columns": ["ticket_id","changed","checked"],
+"rows": [
+[1,"changed 1","checked 1"],
+[2,"changed 2","checked 2"]
+]
+},
+"push_delivery": {
+"columns": ["id","state"],
+"rows": [
+[1,"{\"seen_post\":9,\"seen_records\":[],\"retries\":[]}"]
+]
+},
+"push_settings": {
+"columns": ["id","needs_you","alerts","replies"],
+"rows": [
+[1,1,1,0]
+]
+},
+"push_subscriptions": {
+"columns": ["id","endpoint","p256dh","auth","label","bound_to","added_at","last_sent_at","failing_since","kind","environment","device_key","credential"],
+"rows": [
+[1,"endpoint 1","p256dh 1","auth 1","label 1","bound to 1",1767225600001,1767225600001,1,"web","sandbox","device key 1",1],
+[2,"endpoint 2","p256dh 2","auth 2","label 2","bound to 2",1767225600002,null,null,"web",null,null,null]
+]
+},
+"quota_history": {
+"columns": ["provider","quota_key","at","percent_left","resets_at"],
+"rows": [
+["provider 1","daily",1767225600001,80,1767225600001],
+["provider 2","weekly",1767225600002,60,null]
+]
+},
+"quota_readings": {
+"columns": ["provider","status","left_pct","resets_at","at","source","service","label","period_minutes","left_hundredths"],
+"rows": [
+["provider 1","healthy",80,1767225600001,1767225600001,"feed","service 1","label 1",1,8000],
+["provider 2","warning",60,null,1767225600002,"job",null,null,null,6000]
+]
+},
+"reaction_windows": {
+"columns": ["post_id","opened_at"],
+"rows": [
+[1,1767225600001],
+[2,1798687609752]
+]
+},
+"reactions": {
+"columns": ["post_id","by","emoji","at"],
+"rows": [
+[1,"surveyor","+1",1767225600001],
+[2,"flywheel","+1",1798687609752]
+]
+},
+"reads": {
+"columns": ["topic","post","at","marked"],
+"rows": [
+[1,1,1767225600001,1],
+[2,2,1767225600002,null]
+]
+},
+"recent_keys": {
+"columns": ["root","last_id"],
+"rows": [
+[1,1],
+[5,6]
+]
+},
+"refusals": {
+"columns": ["id","activation","command","error","at"],
+"rows": [
+[1,1,"command 1","error 1",1767225600001],
+[2,2,"command 2","error 2",1767225600002]
+]
+},
+"release_compared": {
+"columns": ["commitment_id","tag","sha"],
+"rows": [
+[1,"tag 1","123456789abcdef0123456789abcdef001234567"],
+[2,"tag 2","23456789abcdef0123456789abcdef0101234567"]
+]
+},
+"release_waits": {
+"columns": ["commitment_id","failures","told"],
+"rows": [
+[1,1,0],
+[2,2,1]
+]
+},
+"reminder_batch_members": {
+"columns": ["batch","commitment","waiting_since"],
+"rows": [
+[1,1,1],
+[2,2,2]
+]
+},
+"reminder_batches": {
+"columns": ["id","role","sweep_at","ended_at"],
+"rows": [
+[1,"surveyor",1767225600000,1767225600000],
+[2,"flywheel",1767226200000,1767226200000]
+]
+},
+"repo_pauses": {
+"columns": ["repo","paused_by","reason","since"],
+"rows": [
+["example/gears","paused by 2",null,1767225600002],
+["example/widgets","paused by 1","reason 1",1767225600001]
+]
+},
+"repo_ticket_labels": {
+"columns": ["repo","label","uses"],
+"rows": [
+["example/widgets","area:paint",1],
+["example/widgets","label 1",1]
+]
+},
+"reports": {
+"columns": ["repo","by","at","body"],
+"rows": [
+["example/gears","flywheel",1767225600002,"body 2"],
+["example/widgets","surveyor",1767225600001,"body 1"]
+]
+},
+"request_days": {
+"columns": ["day","kind","tally"],
+"rows": [
+["2026-01-01","kind 1","{\"count\":2,\"cpu_us\":900,\"slowest_us\":1500,\"buckets\":{\"30\":2}}"],
+["2026-01-02","kind 2","{\"count\":2,\"cpu_us\":900,\"slowest_us\":1500,\"buckets\":{\"30\":2}}"]
+]
+},
+"review_posts": {
+"columns": ["seq","ticket_id","repo","head","epoch","at"],
+"rows": [
+[1,1,"example/widgets","123456789abcdef0123456789abcdef001234567",1,1767225600001],
+[2,2,"example/gears","23456789abcdef0123456789abcdef0101234567",2,1767225600002]
+]
+},
+"review_receipts": {
+"columns": ["job_id","key","ticket_id","repo","head","connection","answer","at"],
+"rows": [
+[1,"key 1",1,"example/widgets","123456789abcdef0123456789abcdef001234567","connection 1","started",1767225600001],
+[2,"key 2",2,"example/gears","23456789abcdef0123456789abcdef0101234567","connection 2","started",1767225600002]
+]
+},
+"review_trust": {
+"columns": ["id","at","by"],
+"rows": [
+[1,1767225600001,"surveyor"]
+]
+},
+"review_trust_epoch": {
+"columns": ["id","epoch","event_seq"],
+"rows": [
+[1,0,0]
+]
+},
+"reviews": {
+"columns": ["id","ticket_id","kind","commit_id","job_id","at"],
+"rows": [
+[1,1,"code","cccccccccccccccccccccccccccccccccccccccc",2,1767225600000],
+[2,3,"code","cccccccccccccccccccccccccccccccccccccccc",4,1767225600000]
+]
+},
+"role_alerts": {
+"columns": ["id","kind","key","role","ticket","post","owner","handed_by","card","at","ended_at","closed_by","away","reminded_at"],
+"rows": [
+[1,"host","key 1","surveyor",1,1,1,"handed by 1","{\"first\":\"A made-up host is down.\",\"means\":\"No job starts there.\",\"act\":[\"Start it.\"],\"controls\":[],\"evidence\":[],\"detail\":null,\"key\":null}",1767225600001,1767225600009,"closed by 1",null,1767225600001],
+[2,"stale_park","key 2","flywheel",null,null,null,null,"{\"first\":\"A made-up host is down.\",\"means\":\"No job starts there.\",\"act\":[\"Start it.\"],\"controls\":[],\"evidence\":[],\"detail\":null,\"key\":null}",1767225600002,1767225600009,null,null,null]
+]
+},
+"role_batch_members": {
+"columns": ["batch","kind","item","waiting_since","handed","launched","pass_why"],
+"rows": [
+[1,"reminder",1,1,0,0,"pass why 1"],
+[2,"fire",2,2,0,0,null]
+]
+},
+"role_batches": {
+"columns": ["id","role","sweep_at","part","normal","members","handed_why","clean","ended_at"],
+"rows": [
+[1,"surveyor",1767225600000,1,0,1,"handed why 1",0,1767225600000],
+[2,"flywheel",1767225660000,2,0,null,null,0,1767225660000]
+]
+},
+"role_defaults": {
+"columns": ["role","host","configured"],
+"rows": [
+["flywheel","lane-host","lane-host"],
+["surveyor","lane-host","lane-host"],
+["switchyard","lane-host","lane-host"]
+]
+},
+"role_lost_jobs": {
+"columns": ["key","move","activation","reconciled_at"],
+"rows": [
+["key 1",1,1,1767225600001],
+["key 2",2,null,null]
+]
+},
+"role_marks": {
+"columns": ["role","glyph","colour","at"],
+"rows": [
+["flywheel","moon","teal",1798687610852],
+["surveyor","star","blue",1798687610699]
+]
+},
+"role_move_stops": {
+"columns": ["activation"],
+"rows": [
+[1],
+[2]
+]
+},
+"role_moves": {
+"columns": ["id","role","subject","from_host","from_generation","to_host","requested_by","requested_at","state","finished_at","last_error"],
+"rows": [
+[1,"surveyor","subject 1","lane-host",1,"spare-host","requested by 1",1767225600001,"done",1767225600009,"last error 1"],
+[2,"flywheel","subject 2","lane-host",2,"spare-host","requested by 2",1767225600002,"done",1767225600009,null]
+]
+},
+"role_names": {
+"columns": ["role","name","at"],
+"rows": [
+["flywheel","Flywheel",1798687610782],
+["surveyor","Surveyor",1798687610615]
+]
+},
+"role_placements": {
+"columns": ["role","subject","host","generation"],
+"rows": [
+["flywheel","subject 2","spare-host",2],
+["surveyor","subject 1","lane-host",1]
+]
+},
+"role_routes": {
+"columns": ["activation","key","host","generation","account","runner","mapping_revision"],
+"rows": [
+[1,"key 1","lane-host",1,"account 1","runner 1","mapping revision 1"],
+[2,"key 2","spare-host",2,null,null,"mapping revision 2"]
+]
+},
+"role_status": {
+"columns": ["name","doing","since","waiting"],
+"rows": [
+["name 1","doing 1",1767225600001,"waiting 1"],
+["name 2","doing 2",1767225600002,"waiting 2"]
+]
+},
+"role_thread_totals": {
+"columns": ["member","total"],
+"rows": [
+["flywheel",1],
+["owner",1],
+["surveyor",1]
+]
+},
+"round_alerts": {
+"columns": ["ticket","round","stop"],
+"rows": [
+[1,1,1],
+[2,2,2]
+]
+},
+"run_posts": {
+"columns": ["activation","post"],
+"rows": [
+[1,1],
+[2,2]
+]
+},
+"runs": {
+"columns": ["id","ticket_id","host","started_at","ended_at","outcome","after_seq"],
+"rows": [
+[1,1,"lane-host",1767225600000,1767225600000,"done",null],
+[2,3,"lane-host",1767225600000,1767225600000,"done",null]
+]
+},
+"search_text": {
+"columns": ["text","kind","name","role","ticket","at"],
+"rows": [
+["A flat large corner is fine.","decision","D-1-2","surveyor",1,1798687612167],
+["Always round","decision","D-P8-1","surveyor",null,1798687610107],
+["Blue paint has come.","post","P-4","surveyor",null,1798687609289],
+["Blue suits the shape.","post","P-6","flywheel",null,1798687609578],
+["How round should a corner be?","post","P-2","surveyor",1,1798687608810],
+["Paused launching: Making a release store","post","P-1","admin",null,1798687608015],
+["Say the corners are done","commitment","C-1","surveyor",1,1798687610324],
+["Say the paint is dry","commitment","C-2","flywheel",2,1798687610402],
+["Surveyor renamed this thread from How round should a corner be?","post","P-7","yardd",1,1798687609956],
+["The blue paint is on the second shelf.","journal","J-1","surveyor",null,1798687610184],
+["The scale rounds it.","decision","D-3-1","surveyor",3,1798687612250],
+["The small corner first.","decision","D-1-3","surveyor",1,1798687612388],
+["The ticket names no size.","decision","D-1-1","surveyor",1,1798687612082],
+["Two millimetres is the corner size.","journal","J-2","flywheel",null,1798687610253],
+["Two millimetres.","post","P-3","flywheel",null,1798687609034],
+["Widget shape\n\nThe owner said: \"Always round\"","post","P-8","surveyor",null,1798687610093],
+["Yes, blue","decision","D-2-1","surveyor",2,1798687610024],
+["surveyor recorded your answer: \"Always round\"","post","P-9","yardd",null,1798687610108],
+["t-1 stopped in build: The builder has questions before it can go on\n\nNext: answer it (yard answer t-1 --text <text>).","post","P-10","yardd",1,1798687612156],
+["t-3 stopped in build: The builder has questions before it can go on\n\nNext: answer it (yard answer t-3 --text <text>).","post","P-11","yardd",3,1798687612239],
+["t-3 stopped in build: The builder has questions before it can go on\n\nSurveyor handed it to flywheel at 03:26: The scale is flywheel's.\n\nNext: answer it (yard answer t-3 --text <text>).","post","P-12","yardd",3,1798687612319],
+["text 1","lesson","L-1","surveyor",null,1767225600001],
+["text 2","lesson","L-2","flywheel",null,1767225600002],
+["{\"topic\": \"Widget colour\", \"keep_list\": false, \"title\": \"Which colour?\", \"context\": [\"Two paints are in.\"], \"options\": [{\"key\": \"a\", \"label\": \"Blue\", \"recommended\": true, \"body\": [\"It is in stock.\"]}, {\"key\": \"b\", \"label\": \"Green\", \"recommended\": false, \"body\": [\"It is dear.\"]}], \"recommendation\": \"Blue, as it is in stock.\"}","post","P-5","surveyor",2,1798687609451]
+]
+},
+"search_text_config": {
+"columns": ["k","v"],
+"rows": [
+["usermerge",4],
+["version",4]
+]
+},
+"search_text_content": {
+"columns": ["id","c0","c1","c2","c3","c4","c5"],
+"rows": [
+[10,"Yes, blue","decision","D-2-1","surveyor",2,1798687610024],
+[11,"The blue paint is on the second shelf.","journal","J-1","surveyor",null,1798687610184],
+[12,"text 1","lesson","L-1","surveyor",null,1767225600001],
+[13,"Say the corners are done","commitment","C-1","surveyor",1,1798687610324],
+[17,"How round should a corner be?","post","P-2","surveyor",1,1798687608810],
+[18,"Always round","decision","D-P8-1","surveyor",null,1798687610107],
+[19,"Two millimetres is the corner size.","journal","J-2","flywheel",null,1798687610253],
+[20,"text 2","lesson","L-2","flywheel",null,1767225600002],
+[21,"Say the paint is dry","commitment","C-2","flywheel",2,1798687610402],
+[25,"Two millimetres.","post","P-3","flywheel",null,1798687609034],
+[26,"The ticket names no size.","decision","D-1-1","surveyor",1,1798687612082],
+[33,"Blue paint has come.","post","P-4","surveyor",null,1798687609289],
+[34,"A flat large corner is fine.","decision","D-1-2","surveyor",1,1798687612167],
+[41,"{\"topic\": \"Widget colour\", \"keep_list\": false, \"title\": \"Which colour?\", \"context\": [\"Two paints are in.\"], \"options\": [{\"key\": \"a\", \"label\": \"Blue\", \"recommended\": true, \"body\": [\"It is in stock.\"]}, {\"key\": \"b\", \"label\": \"Green\", \"recommended\": false, \"body\": [\"It is dear.\"]}], \"recommendation\": \"Blue, as it is in stock.\"}","post","P-5","surveyor",2,1798687609451],
+[42,"The scale rounds it.","decision","D-3-1","surveyor",3,1798687612250],
+[49,"Blue suits the shape.","post","P-6","flywheel",null,1798687609578],
+[50,"The small corner first.","decision","D-1-3","surveyor",1,1798687612388],
+[57,"Surveyor renamed this thread from How round should a corner be?","post","P-7","yardd",1,1798687609956],
+[65,"Widget shape\n\nThe owner said: \"Always round\"","post","P-8","surveyor",null,1798687610093],
+[73,"surveyor recorded your answer: \"Always round\"","post","P-9","yardd",null,1798687610108],
+[81,"t-1 stopped in build: The builder has questions before it can go on\n\nNext: answer it (yard answer t-1 --text <text>).","post","P-10","yardd",1,1798687612156],
+[89,"t-3 stopped in build: The builder has questions before it can go on\n\nNext: answer it (yard answer t-3 --text <text>).","post","P-11","yardd",3,1798687612239],
+[9,"Paused launching: Making a release store","post","P-1","admin",null,1798687608015],
+[97,"t-3 stopped in build: The builder has questions before it can go on\n\nSurveyor handed it to flywheel at 03:26: The scale is flywheel's.\n\nNext: answer it (yard answer t-3 --text <text>).","post","P-12","yardd",3,1798687612319]
+]
+},
+"search_text_data": {
+"columns": ["id","block"],
+"rows": [
+[1,{"blob":"18815e0000000000"}],
+[10,{"blob":"00000001020a19000a1101010101010201010301010401010501010601010701010801010901010000"}],
+[1099511627777,{"blob":"000000130230310c02030104746578740c02020406"}],
+[1236950581249,{"blob":"000000130230321402030104746578741402020406"}],
+[137438953473,{"blob":"0000002f06306e616d65731a020402016f1a0205010473697a651a020601037468651a0202020569636b65741a0203040a060908"}],
+[2336462209025,{"blob":"000002ba02306109020508020518021210020a02056c776179731202022f020708020602056e73776572490205020272650d02051c020e02017329022801016229021d02016511020728020c02036c75650a02030102031603020804141508020202036f64792904170d0106636f6c6f75722904040803026d6521020503056e7465787429020b0304726e657211020602020626020b0701730d020401046465617229022502036f6e650d020602027279150206010566616c73652904071c0203726f6d3902060105677265656e29021f010368617321020402026f771102022802070102696e29060f0d130201730b02050802040202051406190d080201742906180d0801046b6565702902050301792904110d01056c6162656c2904130d0307756e6368696e67090203020369737429020601066d616b696e67090204020a696c6c696d657472657313020306020301026f6e0b020602067074696f6e732902100204776e657241020501057061696e740b02040a02040c030306017329020d030475736564090202010e7265636f6d6d656e646174696f6e2902260a0265642904150d05047264656449020303056c6561736509020603056e616d656439020302046f756e641102030102032702080802080802070104736169644102060301790d0202080202020565636f6e640b02080204686170653102051002030303656c660b020903046f756c641102042802090203697a651302070204746f636b29041b13040272650902070204756974733102030306727665796f7239020210020201037468650b0402070202030602050202031c020410020403026973390204030472656164390205020469746c6529020802046f70696329020202037275652902160202776f13020206020210020c010577686963682902090205696467657429020318020201037965730a020202036f7572490204040f100a0a06060915090c070a0f060908070b080a080a09110809070b0c080b12070b091006091308090a0a1509090a0c080c080a07090e1807090909080d0a0d08"}],
+[274877906945,{"blob":"000000a1023031510403150106616e737765725104110501066265666f726551020b020475696c6451020606026572510208010363616e51020d0102676f51020e01036861735102090102696e51020502017451040c0801046e65787451021001026f6e51020f01097175657374696f6e7351020a010773746f70706564510204010174510402150203657874510417030202686551020701047961726451021304070c0b0907080708070709070e0c070907"}],
+[412316860417,{"blob":"000000370230612202020106636f726e6572220205010466696e6522020702036c61742202030102697322020601056c6172676522020404060b090807"}],
+[549755813889,{"blob":"000000a1023033590403150106616e737765725904110501066265666f726559020b020475696c6459020606026572590208010363616e59020d0102676f59020e01036861735902090102696e59020502017459040c0801046e65787459021001026f6e59020f01097175657374696f6e7359020a010773746f70706564590204010174590402150203657874590417030202686559020701047961726459021304070c0b0907080708070709070e0c070907"}],
+[687194767361,{"blob":"00000028033069742a02050106726f756e64732a020401057363616c652a020301037468652a020204070b0a"}],
+[824633720833,{"blob":"000000f40330303361021601023236610217010133610403220106616e7377657261041e0502017461021501066265666f726561020b020475696c6461020606026572610208010363616e61020d0108666c79776865656c610414090102676f61020e010668616e6465646102110301736102090102696e61020502017361021a02017461060c080f01046e65787461021d01026f6e61020f01097175657374696f6e7361020a01017361021c020463616c656102190206746f70706564610204020775727665796f7261021001017461040222020365787461042403020268656104071302016f610213010479617264610220040707070c060b0907080e070b0607060809070e06090b0c07090806"}],
+[962072674305,{"blob":"0000002b0730636f726e6572320204010566697273743202050105736d616c6c3202030103746865320202040b0a0a"}]
+]
+},
+"search_text_docsize": {
+"columns": ["id","sz"],
+"rows": [
+[10,{"blob":"020000000000"}],
+[11,{"blob":"080000000000"}],
+[12,{"blob":"020000000000"}],
+[13,{"blob":"050000000000"}],
+[17,{"blob":"060000000000"}],
+[18,{"blob":"020000000000"}],
+[19,{"blob":"060000000000"}],
+[20,{"blob":"020000000000"}],
+[21,{"blob":"050000000000"}],
+[25,{"blob":"020000000000"}],
+[26,{"blob":"050000000000"}],
+[33,{"blob":"040000000000"}],
+[34,{"blob":"060000000000"}],
+[41,{"blob":"2b0000000000"}],
+[42,{"blob":"040000000000"}],
+[49,{"blob":"040000000000"}],
+[50,{"blob":"040000000000"}],
+[57,{"blob":"0b0000000000"}],
+[65,{"blob":"070000000000"}],
+[73,{"blob":"060000000000"}],
+[81,{"blob":"170000000000"}],
+[89,{"blob":"170000000000"}],
+[9,{"blob":"060000000000"}],
+[97,{"blob":"240000000000"}]
+]
+},
+"search_text_idx": {
+"columns": ["segid","term","pgno"],
+"rows": [
+[1,{"blob":""},2],
+[17,{"blob":""},2],
+[2,{"blob":""},2],
+[3,{"blob":""},2],
+[4,{"blob":""},2],
+[5,{"blob":""},2],
+[6,{"blob":""},2],
+[7,{"blob":""},2],
+[8,{"blob":""},2],
+[9,{"blob":""},2]
+]
+},
+"sends": {
+"columns": ["id","job","ticket","activation","item","kind","text","state","rearm","at","answered_at","sending","revision","hand_over","repick"],
+"rows": [
+[1,"t-1-build",1,1,"P-2","post","text 1","ended",0,1767225600001,1767225600001,0,1,0,0],
+[2,"t-3-build",null,null,"P-3","post","text 2","ended",0,1767225600002,null,0,null,0,0]
+]
+},
+"service_start": {
+"columns": ["id","at","judged"],
+"rows": [
+[1,1798687611030,0]
+]
+},
+"session_days": {
+"columns": ["role","day","tokens_in","cache_read","cache_write","tokens_out","wall_ms","turns","recorded_by","recorded_at","cost_usd"],
+"rows": [
+["flywheel","2026-01-02",2,2,2,2,1767225600002,2,"recorded by 2",1767225600002,null],
+["surveyor","2026-01-01",1,1,1,1,1767225600001,1,"recorded by 1",1767225600001,0.25]
+]
+},
+"session_events": {
+"columns": ["id","run","n","at","kind","text","meta"],
+"rows": [
+[1,1,1,1767225600001,"said","text 1","{}"],
+[2,2,2,1767225600002,"ran","text 2","{\"result\":\"result 2\"}"]
+]
+},
+"session_events_fts": {
+"columns": ["text","result"],
+"rows": [
+["text 1",""],
+["text 2","result 2"]
+]
+},
+"session_events_fts_config": {
+"columns": ["k","v"],
+"rows": [
+["usermerge",4],
+["version",4]
+]
+},
+"session_events_fts_content": {
+"columns": ["id","c0","c1"],
+"rows": [
+[1,"text 1",""],
+[2,"text 2","result 2"]
+]
+},
+"session_events_fts_data": {
+"columns": ["id","block"],
+"rows": [
+[1,{"blob":"020402"}],
+[10,{"blob":"000000010102020002010101020101"}],
+[137438953473,{"blob":"000000130230310102030104746578740102020406"}],
+[274877906945,{"blob":"000000230230320208030101030106726573756c74020601010201047465787402020204090d"}]
+]
+},
+"session_events_fts_docsize": {
+"columns": ["id","sz"],
+"rows": [
+[1,{"blob":"0200"}],
+[2,{"blob":"0202"}]
+]
+},
+"session_events_fts_idx": {
+"columns": ["segid","term","pgno"],
+"rows": [
+[1,{"blob":""},2],
+[2,{"blob":""},2]
+]
+},
+"session_log_complete": {
+"columns": ["job","at"],
+"rows": [
+["job 1",1767225600001],
+["job 2",1767225600002]
+]
+},
+"session_posts": {
+"columns": ["session","post","revision","given_in","unread"],
+"rows": [
+[1,1,1,1,1],
+[2,2,2,null,0]
+]
+},
+"session_runs": {
+"columns": ["id","job","session_id","ticket","role","kind","side","outside","harness","model","started_at","ended_at","removed","events","pruned_at"],
+"rows": [
+[1,"t-1-build","session id 1",1,"surveyor","build","author",1,"claude","model-a",1767225600001,1767225600009,1,1,1767225600001],
+[2,"t-1-review",null,null,null,"review","review",0,null,null,1767225600002,1767225600009,0,0,null]
+]
+},
+"sessions": {
+"columns": ["id","role","kind","key","job","fixed_hash","shown_seq","last_ended_at","compactions","reset_at","reset_by","reset_why","created_at","model","host","worktree","prompted_at","revision","shown_event","transcript_tokens","transcript_estimated","shown_action","wake_key"],
+"rows": [
+[1,"surveyor","ticket","key 1","job 1","123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0",1,1767225600001,1,1767225600001,"reset by 1","reset why 1",1767225600001,"model-a","lane-host","worktree 1",1767225600001,1,1,1,0,1,"wake key 1"],
+[2,"flywheel","topic","key 2","job 2","23456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef01",2,1767225600002,2,1767225600002,"reset by 2","reset why 2",1767225600002,"model-b","spare-host","worktree 2",1767225600002,2,2,2,1,2,"wake key 2"]
+]
+},
+"setting_events": {
+"columns": ["seq","name","payload","at"],
+"rows": [
+[1,"setting.changed","{\"key\":\"tick_secs\",\"from\":null,\"to\":\"3600\",\"by\":\"admin\",\"why\":\"Slower\",\"decision\":null}",1767225600001],
+[2,"setting.changed","{\"key\":\"tick_secs\",\"from\":null,\"to\":\"3600\",\"by\":\"admin\",\"why\":\"Slower\",\"decision\":null}",1767225600002]
+]
+},
+"settings": {
+"columns": ["key","value","by","why","at","ignored"],
+"rows": [
+["models.build","[\"model-a\"]","surveyor","why 1",1767225600001,null],
+["models.fix","[\"model-a\"]","flywheel","why 2",1767225600002,null]
+]
+},
+"shelf_items": {
+"columns": ["id","work","kind","ref","title","by","at","topic","pinned_by","pinned_at","direct"],
+"rows": [
+[1,"shape","file","1","notes.md","flywheel",1798687609044,2,null,null,null],
+[2,"paint","file","2","sizes.csv","surveyor",1798687609302,4,null,null,null],
+[3,"paint","ticket","t-2","Paint the widget blue","surveyor",1798687610473,null,null,null,null],
+[4,null,"link","https://example.com/widgets","Widgets","surveyor",1798687610544,null,null,null,null]
+]
+},
+"slot_holds": {
+"columns": ["key","host","ticket","repo","slot","builds","mem_mb","disk_gb","until_ms","claim_by_ms","guard_pid","started_ms"],
+"rows": [
+["key 1","lane-host",1,"example/widgets",1,1,1,1,1767225600001,1767225600001,1,1767225600001],
+["key 2","spare-host",null,"example/gears",2,null,2,2,null,null,null,null]
+]
+},
+"slot_waits": {
+"columns": ["ticket","job","cause","count","since_ms"],
+"rows": [
+[1,"job 1","no build slot",1,1767225600001],
+[2,"job 2","no build slot",0,null]
+]
+},
+"slots": {
+"columns": ["host","lane_cap","build_cap"],
+"rows": [
+["lane-host",1,1],
+["spare-host",2,2]
+]
+},
+"small_pictures": {
+"columns": ["name","type","bytes","size","hash","at"],
+"rows": [
+["name 1","type 1",{"blob":"6d6164652075702031"},1,"123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0",1767225600001],
+["name 2","type 2",{"blob":"6d6164652075702032"},2,"23456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef01",1767225600002]
+]
+},
+"speed_figures": {
+"columns": ["day","source","device","name","value","samples","few"],
+"rows": [
+["2026-12-30","service","","service.cpu_percent.max",null,0,1],
+["2026-12-30","service","","service.cpu_percent.median",null,0,1],
+["2026-12-30","service","","service.cpu_percent.p90",null,0,1],
+["2026-12-30","service","","service.memory_bytes.max",null,0,1],
+["2026-12-30","service","","service.memory_bytes.median",null,0,1],
+["2026-12-30","service","","service.memory_bytes.p90",null,0,1]
+]
+},
+"sqlite_sequence": {
+"columns": ["name","seq"],
+"rows": [
+["app_notification_devices",2],
+["app_waiting_notifications",2],
+["audit",6],
+["backup_events",2],
+["deploys",2],
+["dispatch_events",2],
+["entry_rows",2],
+["events",15],
+["file_uploads",4],
+["files",2],
+["findings",4],
+["jobs",4],
+["main_states",2],
+["push_subscriptions",2],
+["reviews",2],
+["role_moves",2],
+["runs",2],
+["session_events",2],
+["session_runs",2],
+["setting_events",2],
+["shelf_items",4],
+["ticket_actions",13],
+["tickets",5],
+["tools_wanted",2],
+["work_events",2],
+["writes",24]
+]
+},
+"stale_quarantine": {
+"columns": ["repo","path","ticket","seen_at"],
+"rows": [
+["example/gears","path 2",2,1767225600002],
+["example/widgets","path 1",1,1767225600001]
+]
+},
+"standing_topics": {
+"columns": ["role","topic","at"],
+"rows": [
+["flywheel",2,1767225600002],
+["surveyor",1,1767225600001]
+]
+},
+"standup_objections": {
+"columns": ["id","change","role","post","at","withdrawn_post","answer_activation","hold_activation"],
+"rows": [
+[1,1,"surveyor",1,1767225600001,1,1,1],
+[2,2,"flywheel",2,1767225600002,null,null,null]
+]
+},
+"standups": {
+"columns": ["id","started_at","opened_at","topic","missing","chair_queued_at","summary","closed_at","chair_alert"],
+"rows": [
+[1,1767225600001,1767225600001,1,"[]",1767225600001,1,1767225600009,1],
+[2,1767225600002,null,null,"[]",null,null,1767225600009,null]
+]
+},
+"status_notes": {
+"columns": ["id","repo","role","by","at","through_event","through_post","through_ticket"],
+"rows": [
+[1,"example/widgets","surveyor","surveyor",1767225600001,1,1,1],
+[2,"example/gears","flywheel","flywheel",1767225600002,0,0,0]
+]
+},
+"status_preps": {
+"columns": ["id","repo","role","by","at","note"],
+"rows": [
+[1,"example/widgets","surveyor","surveyor",1767225600001,1],
+[2,"example/gears","flywheel","flywheel",1767225600002,null]
+]
+},
+"stop_waits": {
+"columns": ["ticket","stop","role","waiting_since"],
+"rows": [
+[1,1,"surveyor",1],
+[2,2,"flywheel",2]
+]
+},
+"subscriptions": {
+"columns": ["topic","name","since"],
+"rows": [
+[2,"flywheel",1798687608817],
+[2,"surveyor",1798687608815],
+[4,"flywheel",1798687609819],
+[4,"surveyor",1798687609297],
+[5,"flywheel",1798687609585],
+[5,"owner",1798687609468],
+[5,"surveyor",1798687609467],
+[8,"surveyor",1798687610101]
+]
+},
+"summary_jobs": {
+"columns": ["id","topic","upto","state","reserve","tokens","key","handle","error","at","started_at","ended_at","stopping"],
+"rows": [
+[1,1,1,"succeeded",1,null,null,null,null,1767225600001,null,1767225600009,null],
+[2,2,2,"succeeded",2,null,null,null,null,1767225600002,null,1767225600009,null]
+]
+},
+"thread_moves": {
+"columns": ["seq","role","root","activation","reason","from_model","to_model","at"],
+"rows": [
+[1,"surveyor",1,1,"reason 1","from model 1","to model 1",1767225600001],
+[2,"flywheel",2,2,"reason 2","from model 2","to model 2",1767225600002]
+]
+},
+"thread_picks": {
+"columns": ["root","model","effort"],
+"rows": [
+[1,"auto","auto"],
+[2,"auto","auto"]
+]
+},
+"ticket_actions": {
+"columns": ["seq","ticket_id","action","activation","at","event"],
+"rows": [
+[1,2,"label area:paint added",1,1798687608183,null],
+[10,3,"parked",1,1798687612238,12],
+[11,3,"park.moved",1,1798687612318,13],
+[12,1,"questions.answered",1,1798687612390,14],
+[13,1,"unparked",1,1798687612392,15],
+[2,1,"ticket.edited",1,1798687608499,1],
+[3,5,"hold set",1,1798687608561,null],
+[4,5,"close.requested",1,1798687608630,2],
+[5,5,"after_merge.done",1,1798687608633,3],
+[6,1,"findings.cause_set",1,1798687612084,8],
+[7,1,"findings.settled",1,1798687612153,9],
+[8,1,"parked",1,1798687612155,10],
+[9,3,"findings.settled",1,1798687612236,11]
+]
+},
+"ticket_blocks": {
+"columns": ["id","ticket","blocked_by","started_at","ended_at"],
+"rows": [
+[1,2,1,1798687608182,null],
+[2,1,1,1767225600001,null]
+]
+},
+"ticket_blocks_from": {
+"columns": ["id","from_at"],
+"rows": [
+[1,1798687607019]
+]
+},
+"ticket_comments": {
+"columns": ["ticket","root"],
+"rows": [
+[1,1],
+[2,2]
+]
+},
+"ticket_note_sequences": {
+"columns": ["post","after_seq"],
+"rows": [
+[1,1],
+[2,2]
+]
+},
+"ticket_notes": {
+"columns": ["ticket_id","text","author","url","at"],
+"rows": [
+[1,"text 1","surveyor","https://example.com/1",1767225600001],
+[2,"text 2","flywheel","https://example.com/2",1767225600002]
+]
+},
+"ticket_state": {
+"columns": ["ticket","seq","record","state","bad_seq","bad_name","bad_reason","rebuild"],
+"rows": [
+[1,15,15,"{\"continuation\":{\"close_parked\":false,\"last_park\":null,\"park_step\":null},\"facts\":{\"acknowledged\":false,\"acknowledged_fixes\":null,\"answering\":null,\"branch_deleted\":false,\"build_refresh_pending\":false,\"cause_ruled\":false,\"check_before_fix\":false,\"check_direct\":null,\"check_failed\":null,\"check_fixes\":0,\"check_main_red\":null,\"check_merged_failure\":null,\"check_to_fix\":null,\"checked\":null,\"ci_failure\":null,\"ci_fix\":null,\"ci_fix_sent\":false,\"ci_fix_verify\":null,\"ci_history_failures\":null,\"ci_job\":null,\"ci_merged_failure\":null,\"ci_passed\":null,\"close_reason\":null,\"close_save_released\":false,\"closed_by\":null,\"command_failed\":null,\"command_fixes\":0,\"diagnose_deep\":false,\"diagnosed_again\":false,\"diagnosis\":null,\"diagnosis_built\":false,\"finished\":false,\"fix_base\":null,\"fix_ci_rounds\":0,\"fix_owed\":null,\"fix_report\":null,\"fix_unverified\":false,\"fixes\":0,\"flake_asked\":null,\"flake_no_runs\":null,\"flake_owed\":null,\"flake_rerun\":null,\"free_evidence\":null,\"head\":null,\"head_job\":null,\"head_moving\":false,\"held_park\":null,\"host_refused\":null,\"issue_closed\":false,\"last_check_failed\":null,\"last_done\":{\"known\":{\"name\":\"review.done\",\"payload\":{\"causes\":[\"implementation\",\"implementation\"],\"commit\":\"cccccccccccccccccccccccccccccccccccccccc\",\"findings\":[1,2],\"job\":2,\"kind\":\"code\",\"review\":1}}},\"main_merged_head\":null,\"main_red_snapshot\":null,\"marked_ready\":false,\"merge_commit\":null,\"merge_grant\":false,\"merge_owed\":false,\"merge_refusals\":0,\"merge_repair\":null,\"merged\":false,\"noted\":false,\"owed_failure\":null,\"park_releases\":0,\"parked_failure\":null,\"parked_unrecorded\":null,\"placed\":null,\"placed_after\":null,\"placed_built\":false,\"placed_decision\":null,\"placed_fixed\":false,\"placed_over\":null,\"placed_plan_base\":[0,0],\"placed_repaired\":false,\"placements\":0,\"plan\":null,\"pr\":null,\"pr_closed\":false,\"proof_host\":null,\"proof_needed\":false,\"pushed\":null,\"questions_answered\":true,\"questions_asked\":false,\"raised\":null,\"ready_retried\":false,\"recheck\":false,\"refused\":null,\"reopened\":false,\"repair_unchanged\":null,\"repaired\":false,\"repaired_merge\":null,\"repeat_due\":false,\"repeated\":null,\"rerun\":null,\"rerun_failure\":null,\"rerun_unchanged\":false,\"ruled_check\":null,\"same_head_checks\":null,\"save_unused\":false,\"second_review\":null,\"sent_back\":null,\"stop_pending\":null,\"unnamed_checks\":0,\"unparked\":true,\"verdict\":null,\"verify_job\":null,\"verify_reading\":null,\"worktree\":null,\"worktree_removed\":false}}",null,null,null,0],
+[3,13,12,"{\"continuation\":{\"close_parked\":false,\"last_park\":\"questions\",\"park_step\":\"build\"},\"facts\":{\"acknowledged\":false,\"acknowledged_fixes\":null,\"answering\":null,\"branch_deleted\":false,\"build_refresh_pending\":false,\"cause_ruled\":false,\"check_before_fix\":false,\"check_direct\":null,\"check_failed\":null,\"check_fixes\":0,\"check_main_red\":null,\"check_merged_failure\":null,\"check_to_fix\":null,\"checked\":null,\"ci_failure\":null,\"ci_fix\":null,\"ci_fix_sent\":false,\"ci_fix_verify\":null,\"ci_history_failures\":null,\"ci_job\":null,\"ci_merged_failure\":null,\"ci_passed\":null,\"close_reason\":null,\"close_save_released\":false,\"closed_by\":null,\"command_failed\":null,\"command_fixes\":0,\"diagnose_deep\":false,\"diagnosed_again\":false,\"diagnosis\":null,\"diagnosis_built\":false,\"finished\":false,\"fix_base\":null,\"fix_ci_rounds\":0,\"fix_owed\":null,\"fix_report\":null,\"fix_unverified\":false,\"fixes\":0,\"flake_asked\":null,\"flake_no_runs\":null,\"flake_owed\":null,\"flake_rerun\":null,\"free_evidence\":null,\"head\":null,\"head_job\":null,\"head_moving\":false,\"held_park\":null,\"host_refused\":null,\"issue_closed\":false,\"last_check_failed\":null,\"last_done\":{\"known\":{\"name\":\"review.done\",\"payload\":{\"causes\":[\"implementation\",\"implementation\"],\"commit\":\"cccccccccccccccccccccccccccccccccccccccc\",\"findings\":[3,4],\"job\":4,\"kind\":\"code\",\"review\":2}}},\"main_merged_head\":null,\"main_red_snapshot\":null,\"marked_ready\":false,\"merge_commit\":null,\"merge_grant\":false,\"merge_owed\":false,\"merge_refusals\":0,\"merge_repair\":null,\"merged\":false,\"noted\":false,\"owed_failure\":null,\"park_releases\":0,\"parked_failure\":null,\"parked_unrecorded\":null,\"placed\":null,\"placed_after\":null,\"placed_built\":false,\"placed_decision\":null,\"placed_fixed\":false,\"placed_over\":null,\"placed_plan_base\":[0,0],\"placed_repaired\":false,\"placements\":0,\"plan\":null,\"pr\":null,\"pr_closed\":false,\"proof_host\":null,\"proof_needed\":false,\"pushed\":null,\"questions_answered\":false,\"questions_asked\":false,\"raised\":null,\"ready_retried\":false,\"recheck\":false,\"refused\":null,\"reopened\":false,\"repair_unchanged\":null,\"repaired\":false,\"repaired_merge\":null,\"repeat_due\":false,\"repeated\":[{\"other\":[\"park.moved\",{\"by\":\"surveyor\",\"from\":\"surveyor\",\"ruling\":\"The scale is flywheel's.\",\"to\":\"flywheel\"}]},1],\"rerun\":null,\"rerun_failure\":null,\"rerun_unchanged\":false,\"ruled_check\":null,\"same_head_checks\":null,\"save_unused\":false,\"second_review\":null,\"sent_back\":null,\"stop_pending\":null,\"unnamed_checks\":0,\"unparked\":false,\"verdict\":null,\"verify_job\":null,\"verify_reading\":null,\"worktree\":null,\"worktree_removed\":false}}",null,null,null,0],
+[5,3,3,"{\"continuation\":{\"close_parked\":false,\"last_park\":null,\"park_step\":null},\"facts\":{\"acknowledged\":false,\"acknowledged_fixes\":null,\"answering\":null,\"branch_deleted\":false,\"build_refresh_pending\":false,\"cause_ruled\":false,\"check_before_fix\":false,\"check_direct\":null,\"check_failed\":null,\"check_fixes\":0,\"check_main_red\":null,\"check_merged_failure\":null,\"check_to_fix\":null,\"checked\":null,\"ci_failure\":null,\"ci_fix\":null,\"ci_fix_sent\":false,\"ci_fix_verify\":null,\"ci_history_failures\":null,\"ci_job\":null,\"ci_merged_failure\":null,\"ci_passed\":null,\"close_reason\":\"won't-do: the widget stays here\",\"close_save_released\":false,\"closed_by\":\"surveyor\",\"command_failed\":null,\"command_fixes\":0,\"diagnose_deep\":false,\"diagnosed_again\":false,\"diagnosis\":null,\"diagnosis_built\":false,\"finished\":true,\"fix_base\":null,\"fix_ci_rounds\":0,\"fix_owed\":null,\"fix_report\":null,\"fix_unverified\":false,\"fixes\":0,\"flake_asked\":null,\"flake_no_runs\":null,\"flake_owed\":null,\"flake_rerun\":null,\"free_evidence\":null,\"head\":null,\"head_job\":null,\"head_moving\":false,\"held_park\":null,\"host_refused\":null,\"issue_closed\":false,\"last_check_failed\":null,\"last_done\":null,\"main_merged_head\":null,\"main_red_snapshot\":null,\"marked_ready\":false,\"merge_commit\":null,\"merge_grant\":false,\"merge_owed\":false,\"merge_refusals\":0,\"merge_repair\":null,\"merged\":false,\"noted\":false,\"owed_failure\":null,\"park_releases\":0,\"parked_failure\":null,\"parked_unrecorded\":null,\"placed\":null,\"placed_after\":null,\"placed_built\":false,\"placed_decision\":null,\"placed_fixed\":false,\"placed_over\":null,\"placed_plan_base\":[0,0],\"placed_repaired\":false,\"placements\":0,\"plan\":null,\"pr\":null,\"pr_closed\":false,\"proof_host\":null,\"proof_needed\":false,\"pushed\":null,\"questions_answered\":false,\"questions_asked\":false,\"raised\":null,\"ready_retried\":false,\"recheck\":false,\"refused\":null,\"reopened\":false,\"repair_unchanged\":null,\"repaired\":false,\"repaired_merge\":null,\"repeat_due\":false,\"repeated\":[{\"known\":{\"name\":\"after_merge.done\",\"payload\":{\"unblocked\":[]}}},1],\"rerun\":null,\"rerun_failure\":null,\"rerun_unchanged\":false,\"ruled_check\":null,\"same_head_checks\":null,\"save_unused\":false,\"second_review\":null,\"sent_back\":null,\"stop_pending\":null,\"unnamed_checks\":0,\"unparked\":false,\"verdict\":null,\"verify_job\":null,\"verify_reading\":null,\"worktree\":null,\"worktree_removed\":false}}",null,null,null,0]
+]
+},
+"ticket_state_members": {
+"columns": ["ticket","collection","ordinal","key","value"],
+"rows": [
+[1,"causes",0,"1","[1,\"spec_gap\"]"],
+[1,"causes",1,"2","[2,\"implementation\"]"],
+[1,"clean_repeats",0,"code","[\"code\",false]"],
+[1,"last_reviews",0,"code/code_review/cccccccccccccccccccccccccccccccccccccccc","{\"commit\":\"cccccccccccccccccccccccccccccccccccccccc\",\"findings\":[1,2],\"kind\":\"code\",\"node\":\"code_review\"}"],
+[1,"open_findings",0,"1","1"],
+[1,"raised_under",0,"1","[\"code_review\",1]"],
+[1,"raised_under",1,"2","[\"code_review\",2]"],
+[1,"reviewed",0,"code","\"code\""],
+[1,"reviewed_nodes",0,"code_review","\"code_review\""],
+[1,"settled",0,"2","2"],
+[3,"causes",0,"3","[3,\"implementation\"]"],
+[3,"causes",1,"4","[4,\"implementation\"]"],
+[3,"clean_repeats",0,"code","[\"code\",false]"],
+[3,"last_reviews",0,"code/code_review/cccccccccccccccccccccccccccccccccccccccc","{\"commit\":\"cccccccccccccccccccccccccccccccccccccccc\",\"findings\":[3,4],\"kind\":\"code\",\"node\":\"code_review\"}"],
+[3,"open_findings",0,"4","4"],
+[3,"raised_under",0,"3","[\"code_review\",3]"],
+[3,"raised_under",1,"4","[\"code_review\",4]"],
+[3,"reviewed",0,"code","\"code\""],
+[3,"reviewed_nodes",0,"code_review","\"code_review\""],
+[3,"settled",0,"3","3"]
+]
+},
+"ticket_state_version": {
+"columns": ["id","version","unchecked"],
+"rows": [
+[1,2,0]
+]
+},
+"ticket_stops": {
+"columns": ["ticket","seq","reason","since_seq","since_at"],
+"rows": [
+[1,1,"reason 1",1,1767225600001],
+[3,12,"questions",7,1767225600000]
+]
+},
+"ticket_waits": {
+"columns": ["id","ticket","reason","host","cause","detail","holds_lane","started_at","ended_at"],
+"rows": [
+[1,1,"paused",null,null,null,0,1798687609489,1798687609492],
+[2,3,"paused",null,null,null,0,1798687609491,1798687609492],
+[3,4,"paused",null,null,null,0,1798687609492,1798687609492],
+[4,4,"paused",null,null,null,0,1798687611122,null]
+]
+},
+"ticket_waits_cut": {
+"columns": ["id","cut_at"],
+"rows": [
+[1,1790911611079]
+]
+},
+"tickets": {
+"columns": ["id","github_issue","repo","title","body","state","kind","internal","created_at","tier","filed_by","priority","priority_by","priority_why","priority_at","revision","labels","milestone","branch","rounds_before","diagnose_first","fixes_main_by","fixes_main_why","fixes_main_at","imported_label","outside","host_mark","not_harness","activation","run_mark","summary","visible"],
+"rows": [
+[1,null,"example/widgets","Round all the widget corners","## Problem\nCorners snag.\n\n## After this\nCorners are round.\n\n## Done when\n- [ ] The small widget is round.\n- [x] The large widget is round.\n","open","task",0,1798687608093,"normal","surveyor","normal",null,null,null,2,"[]",null,null,0,0,null,null,null,null,0,null,"[]",1,0,"Round the widget corners",0],
+[2,null,"example/widgets","Paint the widget blue","## Problem\nCorners snag.\n\n## After this\nCorners are round.\n\n## Done when\n- [ ] The small widget is round.\n- [x] The large widget is round.\n","open","task",0,1798687608182,"normal","surveyor","normal",null,null,null,1,"[\"area:paint\"]",null,null,0,0,null,null,null,null,0,null,"[]",1,0,"Paint the widget blue",0],
+[3,null,"example/widgets","Weigh the widget","## Problem\nCorners snag.\n\n## After this\nCorners are round.\n\n## Done when\n- [ ] The small widget is round.\n- [x] The large widget is round.\n","open","task",0,1798687608263,"normal","surveyor","normal",null,null,null,1,"[]",null,null,0,0,null,null,null,null,0,null,"[]",1,0,"Weigh the widget",0],
+[4,null,"example/widgets","Pack the widget","## Problem\nCorners snag.\n\n## After this\nCorners are round.\n\n## Done when\n- [ ] The small widget is round.\n- [x] The large widget is round.\n","open","task",0,1798687608344,"normal","surveyor","normal",null,null,null,1,"[]",null,null,0,0,null,null,null,null,0,null,"[]",1,0,"Pack the widget",0],
+[5,null,"example/widgets","Ship the widget","## Problem\nCorners snag.\n\n## After this\nCorners are round.\n\n## Done when\n- [ ] The small widget is round.\n- [x] The large widget is round.\n","closed","task",0,1798687608428,"normal","surveyor","normal",null,null,null,1,"[]",null,null,0,0,null,null,null,null,0,null,"[]",1,0,"Ship the widget",0]
+]
+},
+"tokens": {
+"columns": ["id","identity","hash","scope","bind_uid","ticket_id","claim_gen","created_at","expires_at","revoked_at","revoked_by","last_used_at","last_used_from","replaces","activation_id"],
+"rows": [
+[1,"role:surveyor","f95f793859dd4d0e6e97c9c6c51820b6cc816fdbcbc5eb5d1216e3872760c7a9","{}",null,null,null,1767225600000,null,null,null,1798687612361,"net:127.0.0.1:42850",null,1],
+[2,"role:flywheel","664ff93fef185837b42440ca0692738e06d8c497ae1ebc48420dce6f9fe82252","{}",null,null,null,1767225600000,null,null,null,1798687610821,"net:127.0.0.1:42802",null,2]
+]
+},
+"tool_checks": {
+"columns": ["host","tool","passed","unchecked","failed","failed_why","tried","tried_why","tried_at"],
+"rows": [
+["lane-host","tool 1","passed 1","unchecked 1","failed 1","failed why 1","tried 1","tried why 1",1767225600001],
+["spare-host","tool 2",null,null,null,null,null,null,null]
+]
+},
+"tools_deployed": {
+"columns": ["n","unanswered","at"],
+"rows": [
+[1,"[]",1767225600001],
+[2,"[\"spare-host\"]",1767225600002]
+]
+},
+"tools_wanted": {
+"columns": ["n","repo","sha","ticket","pr","by","at"],
+"rows": [
+[1,"example/widgets","123456789abcdef0123456789abcdef001234567",1,1,"surveyor",1767225600001],
+[2,"example/gears","23456789abcdef0123456789abcdef0101234567",null,null,"flywheel",1767225600002]
+]
+},
+"topic_last": {
+"columns": ["root","work","last_at","owner_sub","direct_role","last_id","closed_id","read_id"],
+"rows": [
+[2,2,1798687609034,0,"flywheel",3,null,2],
+[4,1,1798687609289,0,null,4,null,0],
+[5,null,1798687609578,1,"surveyor",6,null,0],
+[8,null,1798687610093,0,null,8,null,0]
+]
+},
+"topic_page_keys": {
+"columns": ["member","place","mine","root","last_id","closed_id"],
+"rows": [
+["","",0,2,3,null],
+["","",0,4,4,null],
+["","",0,8,8,null],
+["","",1,5,6,null],
+["","d:surveyor",1,5,6,null],
+["","g",0,8,8,null],
+["","w:1",0,4,4,null],
+["","w:2",0,2,3,null],
+["flywheel","",0,2,3,null],
+["flywheel","",0,4,4,null],
+["flywheel","",1,5,6,null],
+["flywheel","d:surveyor",1,5,6,null],
+["flywheel","w:1",0,4,4,null],
+["flywheel","w:2",0,2,3,null],
+["owner","",1,5,6,null],
+["owner","d:surveyor",1,5,6,null],
+["surveyor","",0,2,3,null],
+["surveyor","",0,4,4,null],
+["surveyor","",0,8,8,null],
+["surveyor","",1,5,6,null],
+["surveyor","d:surveyor",1,5,6,null],
+["surveyor","g",0,8,8,null],
+["surveyor","w:1",0,4,4,null],
+["surveyor","w:2",0,2,3,null]
+]
+},
+"topic_roots": {
+"columns": ["root"],
+"rows": [
+[2],
+[4],
+[5],
+[8]
+]
+},
+"topic_summaries": {
+"columns": ["topic","upto","text","at","job"],
+"rows": [
+[1,1,"text 1",1767225600001,1],
+[2,2,"text 2",1767225600002,2]
+]
+},
+"topics_attached": {
+"columns": ["topic_id","role","since","heartbeat_at"],
+"rows": [
+[1,"surveyor",1767225600001,1767225600001],
+[4,"flywheel",1798687609904,1798687609904]
+]
+},
+"triage_notes": {
+"columns": ["post"],
+"rows": [
+[1],
+[2]
+]
+},
+"unread_marks": {
+"columns": ["last"],
+"rows": [
+[0],
+[1]
+]
+},
+"unstarted_posts": {
+"columns": ["post","role"],
+"rows": [
+[1,"surveyor"],
+[2,"flywheel"]
+]
+},
+"wait_sequences": {
+"columns": ["kind","ref","after_seq"],
+"rows": [
+["commitment",1,3],
+["commitment",2,3],
+["question",5,3]
+]
+},
+"waiters": {
+"columns": ["id","name","addr","opened_at","closed_at","lost"],
+"rows": [
+[1,"name 1","addr 1",1767225600001,1767225600001,1],
+[2,"name 2",null,1767225600002,null,0]
+]
+},
+"webauthn_challenges": {
+"columns": ["challenge","action_hash","state","expires_at","session_hash"],
+"rows": [
+["challenge 1","123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0","state 1",1767225600001,"123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0"],
+["challenge 2","23456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef01","state 2",1767225600002,null]
+]
+},
+"work_events": {
+"columns": ["seq","work","name","payload","at"],
+"rows": [
+[1,1,"work.edited","{\"scope\":{\"old\":\"Colours\",\"new\":\"Colours of widgets\"}}",1767225600001],
+[2,2,"work.edited","{\"scope\":{\"old\":\"Colours\",\"new\":\"Colours of widgets\"}}",1767225600002]
+]
+},
+"workflow_alerts": {
+"columns": ["repo","workflow","run","attempt","created_at"],
+"rows": [
+["example/gears","workflow 2",2,2,1767225600002],
+["example/widgets","workflow 1",1,1,1767225600001]
+]
+},
+"works": {
+"columns": ["id","slug","name","scope","opened_by","at","last_at","hidden"],
+"rows": [
+[1,"paint","Paint","Colours of widgets","surveyor",1798687608695,1798687609301,0],
+[2,"shape","Shape","Corners of widgets","flywheel",1798687608756,1798687608822,0]
+]
+},
+"writes": {
+"columns": ["seq","kind","ref","op","activation","at"],
+"rows": [
+[1,"post",1,"new",null,1798687608015],
+[10,"decision",2,"new",null,1798687610107],
+[11,"post",9,"new",null,1798687610108],
+[12,"journal",1,"new",1,1798687610184],
+[13,"journal",2,"new",2,1798687610253],
+[14,"commitment",1,"new",1,1798687610324],
+[15,"commitment",2,"new",2,1798687610402],
+[16,"decision",3,"new",1,1798687612082],
+[17,"post",10,"new",null,1798687612156],
+[18,"decision",4,"new",1,1798687612167],
+[19,"post",11,"new",null,1798687612239],
+[2,"post",2,"new",1,1798687608810],
+[20,"decision",5,"new",1,1798687612250],
+[21,"post",12,"new",null,1798687612319],
+[22,"decision",6,"new",1,1798687612388],
+[23,"lesson",1,"new",1,1767225600001],
+[24,"lesson",2,"new",null,1767225600002],
+[3,"post",3,"new",2,1798687609034],
+[4,"post",4,"new",1,1798687609289],
+[5,"post",5,"new",1,1798687609451],
+[6,"post",6,"new",2,1798687609578],
+[7,"post",7,"new",null,1798687609956],
+[8,"decision",1,"new",null,1798687610024],
+[9,"post",8,"new",1,1798687610093]
+]
+},
+"yardd_outage": {
+"columns": ["id","from_ms","to_ms"],
+"rows": [
+[1,1767225600001,1767225600001]
+]
+},
+"yardd_runs": {
+"columns": ["id","started_at","first_tick_at","last_seen_at","version"],
+"rows": [
+[1,1798687607364,1798687607415,1798687609492,"0.1.0+324a1f8cf0a9"],
+[2,1798687611054,1798687611110,1798687611122,"0.1.0+324a1f8cf0a9"]
+]
+},
+"yardd_samples": {
+"columns": ["id","at","run_started","now_bytes","peak_bytes","cpu_percent","allocator"],
+"rows": [
+[1,1767225600001,1,1,1,0.25,"allocator 1"],
+[2,1767225600002,2,null,null,null,null]
+]
+}
+}
