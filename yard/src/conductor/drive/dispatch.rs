@@ -762,12 +762,16 @@ impl Conductor<'_> {
         // is the merge of main the push step made for it. A branch that
         // edited a workflow and put it back is refused for its history,
         // and parks as an ordinary refusal.
-        let merges = self
+        let merged_for_behind = self
             .store
-            .events_named(ticket.id, &["wait_ci.merged_main"])?;
-        let merged_for_behind = merges
-            .iter()
-            .any(|row| row.payload["commit"].as_str() == Some(head.0.as_str()));
+            .newest_keyed(
+                ticket.id,
+                &["wait_ci.merged_main"],
+                EventKey::Commit,
+                &head.0,
+                i64::MAX,
+            )?
+            .is_some();
         let held = if remote.is_none() && (behind_now || merged_for_behind) {
             HeldFor::Behind
         } else {

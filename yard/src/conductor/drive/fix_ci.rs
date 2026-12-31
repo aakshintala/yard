@@ -442,18 +442,7 @@ impl Conductor<'_> {
             false => String::new(),
         };
         let earlier = match round >= 2 {
-            true => {
-                let handoffs = self.fix_ci_handoffs(ticket.id)?;
-                let section = earlier_handoffs_section(
-                    &handoffs,
-                    "earlier fix_ci rounds on this ticket: what they tried, rejected and \
-                     were misled by",
-                );
-                match section.is_empty() {
-                    true => String::new(),
-                    false => format!("\n{section}"),
-                }
-            }
+            true => self.earlier_fix_ci_rounds(ticket.id)?,
             false => String::new(),
         };
         let mut log_text = String::new();
@@ -559,26 +548,18 @@ impl Conductor<'_> {
         Ok((text.trim_end().to_string(), file))
     }
 
-    /// The handoffs of this ticket's earlier `fix_ci` rounds, oldest first:
-    /// each `fix.done` its node names `fix_ci`, each suspected flake and
-    /// each blocked job.
-    fn fix_ci_handoffs(&self, ticket: TicketId) -> Result<Vec<crate::store::Handoff>, Halt> {
-        let mut handoffs = Vec::new();
-        for event in self.events(ticket)? {
-            let job = match event {
-                Event::Fixed {
-                    job,
-                    node: Some(node),
-                    ..
-                } if node == FIX_CI_NODE => job,
-                Event::FlakeSuspected { job, .. } | Event::FixCiBlocked { job, .. } => job,
-                _ => continue,
-            };
-            if let Some(handoff) = self.store.handoff(job)? {
-                handoffs.push(handoff);
-            }
-        }
-        Ok(handoffs)
+    /// What the earlier `fix_ci` rounds handed on, for the next round's brief.
+    pub(super) fn earlier_fix_ci_rounds(&self, ticket: TicketId) -> Result<String, ConductorError> {
+        let handoffs = self.store.fix_ci_handoffs(ticket, FIX_CI_NODE)?;
+        let section = earlier_handoffs_section(
+            &handoffs,
+            "earlier fix_ci rounds on this ticket: what they tried, rejected and \
+             were misled by",
+        );
+        Ok(match section.is_empty() {
+            true => section,
+            false => format!("\n{section}"),
+        })
     }
 }
 
