@@ -273,10 +273,8 @@ impl Store {
             return Ok(None);
         }
         Ok(self
-            .events(ticket)?
-            .iter()
-            .rev()
-            .find(|event| event.name == "close.requested")
+            .newest_named(ticket, &["close.requested"], i64::MAX)?
+            .first()
             .map(|event| event.at))
     }
 
@@ -796,4 +794,26 @@ fn last_close_reason(events: &[EventRow]) -> Option<String> {
         .find(|event| event.name == "close.requested")
         .and_then(|event| event.payload.get("reason").and_then(Value::as_str))
         .map(str::to_string)
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::store::testing::{count_operation, store, ticket};
+    use serde_json::json;
+
+    #[test]
+    fn quiet_close_time_does_not_load_unrelated_history() {
+        let (mut store, _) = store();
+        let id = ticket(&store, "flake", &[]).id;
+        let close = store
+            .append_event(id, "close.requested", &json!({"reason": "quiet"}))
+            .unwrap();
+        store.close_ticket(id).unwrap();
+        for _ in 0..100 {
+            store.append_event(id, "padding", &json!({})).unwrap();
+        }
+        let operation = count_operation(&mut store);
+        assert_eq!(store.quiet_closed_at(id).unwrap(), Some(close.at));
+        assert!(operation.taken().event_rows < 20);
+    }
 }

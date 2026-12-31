@@ -128,6 +128,7 @@ The fallback in `lenient` and `kept_stop` is retained for an unreadable or not-y
 - `decisions.rs::unpark_moving`: workflow snapshot, retry, ruling and round guards share the transaction's full record; replacing them needs their missing guard state and must not weaken the race check.
 - `decisions.rs::unpark_with_ruling_rechecking`: the workflow snapshot and ruling, retry and round guards share the transaction's full record; replacing them needs their missing guard state and must not weaken the race check.
 - `parks/moves.rs::move_ticket`: its atomic move combines placement and stop guards with work-save and reviewer ordering; the current projection does not retain the complete save continuation needed to preserve those choices.
+- `stale_parks/backup.rs::last_by`: the taker's last record can have any event name and its caller supplies a predicate; replacing the full decode with a filtered query would change which malformed records cause an error and needs a different reader contract.
 - `status_notes/failures.rs::running_section`: it finds the beginning of the current step by checking prior prefixes and reports failed rounds; current state does not retain that step-transition time or the full historical reasons.
 
 The service lane, host, worker, pass, gate and command readers use the kept open stop and indexed placement or named-event queries; the authorization reader keeps the last meaningful record and checks named merge receipts.

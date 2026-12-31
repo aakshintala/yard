@@ -12,7 +12,7 @@ use std::time::Duration;
 #[test]
 fn closing_a_merged_ticket_without_its_repo_keeps_its_owner_question() {
     use crate::store::{NewPost, PostKind};
-    let (store, _) = store();
+    let (mut store, _) = store();
     let id = ticket(&store, "merged", &[]).id;
     store
         .append_event(id, "merge.done", &serde_json::json!({}))
@@ -39,7 +39,15 @@ fn closing_a_merged_ticket_without_its_repo_keeps_its_owner_question() {
             &serde_json::json!({"reason": "done"}),
         )
         .unwrap();
+    for _ in 0..100 {
+        store
+            .append_event(id, "padding", &serde_json::json!({}))
+            .unwrap();
+    }
+    let operation = crate::store::testing::count_operation(&mut store);
     store.close_without_repo(id).unwrap();
+    assert!(operation.taken().event_rows < 150);
+    drop(operation);
     assert!(
         store.topic(question).unwrap().open,
         "merged ticket's question was withdrawn"
