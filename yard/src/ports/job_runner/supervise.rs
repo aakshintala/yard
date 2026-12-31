@@ -138,10 +138,14 @@ pub(crate) use crate::values::constants::LOST;
 /// the epoch, is past, or the file cannot be read. A worker writes it before
 /// any job starts, so a missing file is a lease nobody renewed.
 pub(crate) fn lease_past(path: &Path) -> bool {
+    lease_past_at(path, std::time::SystemTime::now())
+}
+
+fn lease_past_at(path: &Path, now: std::time::SystemTime) -> bool {
     let until = fs::read_to_string(path)
         .ok()
         .and_then(|text| text.trim().parse::<u128>().ok());
-    let now = std::time::SystemTime::now()
+    let now = now
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| since.as_millis());
     until.is_none_or(|until| now >= until)
@@ -781,17 +785,21 @@ fn phase_deadline(
         .min()
 }
 
-/// The clock the phase deadlines read: the real one, and in a test that of
-/// `skew(dir)` ahead of it, so a test moves a job's time by hand instead of
-/// sleeping.
+/// How far ahead of the real clock the phase deadlines and the lease are
+/// read: nothing, and in a test `skew(dir)`, so a test moves a job's time by
+/// hand instead of sleeping.
 #[cfg(not(test))]
-fn now(_: &Args) -> Instant {
-    Instant::now()
+fn ahead(_: &Args) -> Duration {
+    Duration::ZERO
 }
 
 #[cfg(test)]
+fn ahead(args: &Args) -> Duration {
+    tests::skew(&args.dir).unwrap_or_default()
+}
+
 fn now(args: &Args) -> Instant {
-    Instant::now() + tests::skew(&args.dir).unwrap_or_default()
+    Instant::now() + ahead(args)
 }
 
 /// Whether the check's end may kill every process in this one's tree
@@ -830,7 +838,7 @@ fn wait_child(
             && lease_read.elapsed() >= args.lease_check
         {
             lease_read = Instant::now();
-            if lease_past(lease) {
+            if lease_past_at(lease, std::time::SystemTime::now() + ahead(args)) {
                 kill_group(child.id(), Some(&mut *child));
                 notes.push(lease_note().to_string());
                 return Ok(LOST.to_string());
@@ -923,7 +931,7 @@ pub(super) fn command(yard: &Path, dir: &Path) -> Command {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::ffi::OsStr;
     use std::sync::{Arc, Barrier};
 
@@ -1125,6 +1133,54 @@ mod tests {
         match skews.iter_mut().find(|(at, _)| at == dir) {
             Some((_, now)) => *now += by,
             None => skews.push((dir.to_path_buf(), by)),
+        }
+    }
+
+    /// A job under a supervisor whose host's lease was last renewed as it
+    /// began, for a test that moves the job's clock with its own.
+    pub(crate) struct LeasedJob {
+        dir: PathBuf,
+        running: thread::JoinHandle<String>,
+    }
+
+    impl LeasedJob {
+        pub(crate) fn start(lease: Duration) -> LeasedJob {
+            let dir = crate::testing::temp_path("leased-job");
+            fs::create_dir_all(&dir).unwrap();
+            advance(&dir, Duration::ZERO);
+            let file = dir.join("lease");
+            let until = std::time::SystemTime::now() + lease;
+            let until = until.duration_since(std::time::UNIX_EPOCH).unwrap();
+            fs::write(&file, until.as_millis().to_string()).unwrap();
+            let script = gated(&dir, "job");
+            let argv = [
+                "--dir",
+                dir.to_str().unwrap(),
+                "--lease",
+                file.to_str().unwrap(),
+                "--lease-check-ms",
+                "1",
+                "--",
+                "/bin/sh",
+                "-c",
+                &script,
+            ];
+            let args = parse(&argv.map(OsString::from)).unwrap();
+            let running = thread::spawn(move || run(&args, false).unwrap());
+            wait_for(&dir.join("job.started"));
+            LeasedJob { dir, running }
+        }
+
+        pub(crate) fn advance(&self, by: Duration) {
+            advance(&self.dir, by);
+        }
+
+        /// How the job ended, once it has. One nothing stops ends by itself
+        /// with `0`.
+        pub(crate) fn end(self) -> String {
+            let result = self.running.join().unwrap();
+            fs::remove_dir_all(&self.dir).unwrap();
+            result
         }
     }
 

@@ -2,8 +2,10 @@
 
 Status: rented lane-host settings, validation and storage are built; the four host commands, their owner questions and the record of each yes are built, for the chief of staff and admin only and never over the network.
 Outside tests, `rent`, `sleep` and `delete` answer "Renting machines isn't ready yet", behind one switch in the code (`READY` in `src/service/machines/asks.rs`) that a later ticket removes; `list` works.
-No machine is made, started, stopped or deleted by the host commands yet.
+The pass that keeps a machine's state and deadline is built behind the same switch (`src/service/machines/pass.rs`): every row of "Asleep, waking or dead" (section 3), the wake that keeps a disk, the price read before each start and deadline move, and section 4, "A machine nobody remembers", points 1, 2, 4 and 5.
 Making a machine, all nine setup steps, joining and the check at each start are built and tested with the fakes, but nothing calls them yet; leaving and the rest of orchestration remain unbuilt.
+Also not built: sleep after 20 idle minutes, the wake a ticket asks for, placement on an asleep host, the monthly limit and deleting.
+So outside tests no machine is made, started, stopped or deleted yet.
 No setup script has run on a real rented machine yet.
 Boat's adapter states neither a storage price nor a plan yet, and `rent` refuses a storage price it can't read, so the adapter must state them before the switch goes.
 A configured rented host receives no tickets or down alerts, and doctor reports renting is not ready.
@@ -85,7 +87,7 @@ need_free_gb = 32
 
 Both tables are optional.
 Rented lane hosts and check machines use the same `[rentals]` account settings and `Rental` port and adapter and may select the same account; a host's `monthly_limit_usd` and `[check_machines] monthly_limit_usd` are separate spending limits, not a shared budget.
-The lane-host use is planned, not built.
+The lane-host use is partly built and switched off (Status, above).
 With no settings, checks stay local.
 `enabled` defaults to false, `machines` to 1, `size` to `default`, and `timeout_mins` to 40.
 `env` defaults to an empty list of `NAME=value` entries; it is added to the repo's `check_env` only on a check machine, never to a local check.
@@ -213,12 +215,16 @@ Every call has a time limit, and every failure is one of these:
 | `Gone` | No machine with this id | Section 3, "Asleep, waking or dead" |
 | `NoAnswer` | Timed out or cut off. The service may have done it | Reads first, then repeats, as below |
 
+The pass waits at most 90 seconds for any call, also one its adapter never ends, and then reads it as `NoAnswer`.
+Until that call ends, the machine's other calls read as `NoAnswer` at once, so its alert and its deadline are still kept.
+
 **A lost answer.**
 Before each call that changes something, yard writes a row to `machine_ops`: the operation, the machine, a random key and the time.
 It writes the answer to the same row.
 After a lost answer or a restart of `yardd`, an open row says what may have happened, and yard reads the machine's state before it sends anything again.
+The answer to a `start` is written in one transaction with the fact that the machine ran, so a later stop is never read as a machine that never started.
 One machine has one open row at a time.
-The store enforces this with a partial unique index; the lane-host callers are not built yet.
+The store enforces this with a partial unique index; the pass over lane hosts writes it for `start`, `stop` and `set_deadline`, and the callers for `make` and `delete` are not built yet.
 
 | Operation | Takes | Returns | Fails | Safe to repeat because |
 |---|---|---|---|---|
@@ -242,7 +248,8 @@ How long a machine ran is yard's own clock: no running time is taken from a serv
 **Two machines.**
 The random key guards against a second machine only as long as the service remembers it, 24 hours on boat.dev.
 After that the label is the guard.
-If `find` ever returns two, yard keeps the one whose id it recorded, or else the older, stops the other and asks the person to have it deleted.
+If `find` ever returns two, yard keeps the one whose id it recorded, or else the older, stops the other and asks the person whether to delete it.
+The other gets a row of its own, named `<host>-extra-<its id>`, so its stop is recorded before it is sent and the question names it.
 It never deletes one by itself.
 While a second machine is still running, its hours are not in yard's own count; the service's figure for the month has them where there is one.
 
@@ -445,6 +452,7 @@ A machine that slept through a deploy is refused for its old version and updated
 
 - After a restart, `yardd` reads what it wanted before it calls a host with no worker down.
 - `yard host forget` refuses an asleep host and names `yard host delete`.
+  It reads that in the same transaction that parks the host's tickets, so a sleep asked for meanwhile is seen.
 - Jobs on a machine that stopped under them end as lost and uncounted, as after a host's reboot.
 
 ## 4. Money
@@ -514,6 +522,7 @@ It takes only what the service states now: nothing worked out from past cost, wh
 
 On boat.dev the price is `overagePrices.vmHourDollars` of [`GET /limits`](https://docs.boat.dev/api/reference/account/get-boat-limits), the dollars for an hour of a `default` machine, times the size's multiplier: 0.5 `small`, 1 `default`, 2 `large`, 50/9 `xlarge`.
 A machine also reports its multiplier as `billingMultiplier`, and a higher one than the adapter's counts as a higher price.
+The question for a new yes then states the price the machine is billed at.
 The `seconds` of a usage answer already carry the multiplier (a `large` machine that ran ten minutes reads 1200), so dollars over seconds is never a price.
 An account whose answer has no `vmHourDollars` cannot rent.
 
@@ -524,6 +533,7 @@ Five things end it, each without the ones above it:
 1. Idle: it sleeps after `idle_minutes`.
 2. **The deadline.**
    While yard wants a machine up it moves the deadline every 10 minutes to `worker_lease_secs` plus 10 minutes from now.
+   Until yard first moves it, the deadline the machine was made with is the one yard stops its jobs before.
    If `yardd` dies, or the laptop it runs on closes, the service stops the machine.
    By then the lease has already ended its jobs, so nothing running is cut.
    Where the service allows less (2 hours in a boat.dev trial), yard does not start the machine until `worker_lease_secs` is set at least 10 minutes shorter than that.
@@ -734,7 +744,7 @@ Each remaining ticket carries its own tests; 2 to 9 use the fakes and need no ac
 | 3 | **Built:** `[rentals]`, `[network]`, `rented` host settings and validation; rented hosts remain unavailable until orchestration is built | 1 | `src/config.rs`, `src/config/hosts.rs`, `src/config/load.rs`, `src/config/rentals.rs`, `yard.example.toml`, `docs/contracts.md` |
 | 4 | **Built:** rented-host machine records, operations, runs and cost storage; orchestration and cost calculation remain in later tickets | 2 | New `src/store/machines.rs` and a new migration in `src/store/migrations/`; `src/store/mod.rs`, `src/store/host_workers.rs` |
 | 5 | **Built, switched off:** the four commands, the `spend` and `deletion` questions, what a yes records and the new-yes check; outside tests all but `list` refuse until a later ticket removes the switch | 3, 4 | `src/cli/args.rs`, `src/cli/roles.rs`, `src/service/authz.rs`, `src/service/machines.rs`, `src/service/machines/asks.rs`, `store/src/store/machine_asks.rs`; `docs/design/identities.md` |
-| 6 | **Not built:** add sleep, wake, deadline and asleep-host handling | 5 | New `src/service/machines/pass.rs`; `src/service/mod.rs`, `src/service/hosts.rs`, `src/service/server/status.rs`, `src/dispatcher/hosts.rs`, `src/dispatcher/waits.rs`, `src/dispatcher/wake.rs`, `docs/design/worker.md` |
+| 6 | **Partly built, switched off:** the pass that reads each machine, handles every row of section 3's table, keeps its deadline and finds forgotten or unused machines is built; sleep when idle, waking for a ticket and placement on an asleep host are not | 5 | `src/service/machines/pass.rs`, `src/service/machines/pass/`, `src/service/machines/watcher.rs`, `src/service/machines/bounded.rs`; `src/service/mod.rs`, `src/service/hosts.rs`, `src/service/server/status.rs`, `src/dispatcher/hosts.rs`, `src/dispatcher/waits.rs`, `src/dispatcher/wake.rs`, `docs/design/worker.md` |
 | 7 | **Not built:** add the lane-host cost count and limit, separate from checks | 6 | New `src/service/machines/cost.rs` and `src/service/machines/pass.rs`; `src/dispatcher/admits.rs`, `src/dispatcher/hosts.rs`, `src/dispatcher/waits.rs`, `docs/design/worker.md` |
 | 8 | **Partly built, switched off:** making a machine, recovering a lost answer, stopping a second machine, the nine setup steps, the stop after three failures, joining, the worker token under the yes and its renewal at a start; leaving and integration remain unbuilt | 5 | `src/service/machines/setup.rs`, `src/service/machines/setup/`, new `src/service/machines/leave.rs`, and scripts in `deploy/rented/`; `src/service/tokens.rs`, `src/service/hosts.rs`, `deploy/install-update-helper.sh`, `deploy/INSTALL.md` |
 | 9 | **Not built:** leave asleep hosts out of deploys and update them on waking | 6 | `src/service/deploy/run.rs`, `src/service/deploy/helpers.rs`, `src/service/workers/register.rs`, `docs/design/worker.md` |
@@ -791,7 +801,7 @@ Its guide and the tests every adapter must pass are release.md section 6.
 |---|---|
 | `AGENTS.md`, "Owning docs" | A line for this document |
 | spec.md section 4.9 | A lane host may be rented, marked not built |
-| worker.md section 5 | An asleep host is not a host that is gone, marked not built |
+| worker.md section 5 | An asleep host is not a host that is gone, and `yard host forget` refuses it |
 | worker.md section 6b | The reasons `host_waking` and `host_spend`, in tickets 6 and 7 |
 | worker.md section 9a | Asleep hosts are left out of a deploy, in ticket 9 |
 | identities.md, "Commands by identity" and worker tokens | The new commands, and the token `yardd` issues itself, in tickets 5 and 8 |

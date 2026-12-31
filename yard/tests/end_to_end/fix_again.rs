@@ -167,3 +167,48 @@ fn a_ci_fix_after_a_repeat_fix_reads_none_of_the_method() {
     );
     assert_eq!(fixes[2], (false, Vec::new()));
 }
+
+/// A pass of a ticket with a long record must not load that record: it would
+/// slow every step of a busy ticket until the lane stops. This one runs from
+/// the claim to the merge, through a fix that did not hold.
+#[test]
+fn a_whole_run_loads_no_more_events_of_a_longer_history() {
+    let loaded = |size: usize| {
+        let mut world = World::new();
+        let ticket = reviewed(
+            &world,
+            vec![
+                verify(&[FindingId(1)], quoted(&[FindingId(1)]), &[]),
+                verify(&[], Vec::new(), &[]),
+            ],
+        );
+        for n in 0..size {
+            let head = format!("old{n}");
+            for (name, payload) in [
+                (
+                    "ticket.edited",
+                    serde_json::json!({"by": format!("role {n}")}),
+                ),
+                (
+                    "verdict.posted",
+                    serde_json::json!({"head": head, "state": "failure"}),
+                ),
+                (
+                    "flake.seen",
+                    serde_json::json!({"test": "widget::holds_three", "commit": head,
+                                       "host": "ci"}),
+                ),
+                ("worktree.moved", serde_json::json!({"commit": head})),
+            ] {
+                world.store.append_event(ticket, name, &payload).unwrap();
+            }
+        }
+        let operation = yard::store::testing::count_operation(&mut world.store);
+        assert_eq!(drive_quoted(&world, ticket), Outcome::Done);
+        let rows = operation.taken().event_rows;
+        let again: Vec<bool> = fixes(&world).iter().map(|(again, _)| *again).collect();
+        assert_eq!(again, [false, true], "{size}");
+        rows
+    };
+    assert_eq!(loaded(3), loaded(30));
+}

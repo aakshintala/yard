@@ -207,6 +207,7 @@ fn post_bytes(p: &Post) -> usize {
         + p.kind.capacity()
         + p.text.capacity()
         + opt(&p.headline)
+        + opt(&p.page_text)
         + opt(&p.detail)
         + value_bytes(&p.card)
         + opt(&p.card_text)

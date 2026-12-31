@@ -19,6 +19,7 @@ mod edit;
 mod escape;
 mod files;
 mod images;
+mod pages;
 mod read;
 mod recipients;
 mod saves;

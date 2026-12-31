@@ -77,20 +77,24 @@ impl Conductor<'_> {
         {
             let worktree = self.worktree_of(spec.ticket)?;
             let question_start = build_start_head(self.store, spec.ticket, "questions.start_head")?;
-            let saves = self.store.events_named(spec.ticket, &[WIP_SAVED])?;
             let question_job = self
                 .store
                 .newest_named(spec.ticket, &["questions.done"], i64::MAX)?
                 .last()
                 .and_then(|row| row.payload["job"].as_i64());
+            let saves = match question_job {
+                Some(job) => {
+                    self.store
+                        .events_keyed(spec.ticket, &[WIP_SAVED], EventKey::AfterJob, job)?
+                }
+                None => Vec::new(),
+            };
             let saved_work = question_start.as_ref().is_some_and(|head| {
-                question_job.is_some()
-                    && saves.iter().any(|row| {
-                        row.payload["after_job"].as_i64() == question_job
-                            && row.payload["commit"]
-                                .as_str()
-                                .is_some_and(|saved| saved != head.0)
-                    })
+                saves.iter().any(|row| {
+                    row.payload["commit"]
+                        .as_str()
+                        .is_some_and(|saved| saved != head.0)
+                })
             });
             let head = match (saved_work, question_start) {
                 (true, Some(head)) => head,
@@ -715,8 +719,7 @@ impl Conductor<'_> {
         // A job `yard job stop` stopped parks, with no retry or check repair,
         // also when it ended well before the stop reached it.
         self.jobs.await_stop(spec.ticket);
-        let stopped = self.stopped_jobs(spec.ticket)?;
-        let stopped = stopped.into_iter().find(|(stopped, _)| *stopped == job);
+        let stopped = self.stopped_job(spec.ticket, job)?;
         // A build or fix that succeeded is saved once the conductor has
         // committed what it left, so the saved head is the one `build.done`
         // or `fix.done` records. A job that did not succeed, or was stopped
@@ -744,7 +747,7 @@ impl Conductor<'_> {
         } else if !commits_after {
             self.save_wip(spec.ticket, job)?;
         }
-        if let Some((_, by)) = stopped {
+        if let Some(by) = stopped {
             return Err(self.park_stopped(step, spec, job, state, result, &by)?);
         }
         // A job that recorded a result went past a model turn: the run of
@@ -1352,17 +1355,26 @@ impl Conductor<'_> {
     /// Whether `job` ran in the lane's session resumed: its pick recorded
     /// `session` `resumed`.
     pub(super) fn resumed_lane_job(&self, ticket: TicketId, job: JobId) -> Result<bool, Halt> {
-        Ok(self
-            .events_named(ticket, &["job.model_picked"])?
-            .iter()
-            .rev()
-            .find_map(|event| match event {
-                Event::JobModelPicked {
-                    job: id, session, ..
-                } if *id == job => Some(session.as_deref() == Some("resumed")),
-                _ => None,
-            })
-            == Some(true))
+        Ok(matches!(
+            self.model_picked(ticket, job)?,
+            Some(Event::JobModelPicked { session: Some(session), .. }) if session == "resumed"
+        ))
+    }
+
+    /// The latest `job.model_picked` of `job`.
+    pub(super) fn model_picked(
+        &self,
+        ticket: TicketId,
+        job: JobId,
+    ) -> Result<Option<Event>, ConductorError> {
+        let picked = self.store.newest_keyed(
+            ticket,
+            &["job.model_picked"],
+            EventKey::Job,
+            job.0,
+            i64::MAX,
+        )?;
+        Ok(self.counted(picked.into_iter().collect())?.pop())
     }
 
     /// What a failed wait on, or read of, the job under `key` halts with.
@@ -1554,8 +1566,7 @@ impl Conductor<'_> {
         job: &Job,
     ) -> Result<Option<Halt>, Halt> {
         self.jobs.await_stop(spec.ticket);
-        let stopped = self.stopped_jobs(spec.ticket)?;
-        let Some((_, by)) = stopped.into_iter().find(|(id, _)| *id == job.id) else {
+        let Some(by) = self.stopped_job(spec.ticket, job.id)? else {
             return Ok(None);
         };
         let log = format!("stopped by {by} before it started");
@@ -1822,9 +1833,12 @@ impl Conductor<'_> {
         let Some(last) = last else {
             return Ok(false);
         };
-        let retried = self.events_named(spec.ticket, &["job.retried"])?;
-        Ok(retried.iter().any(|event| {
-            matches!(event, Event::JobRetried { job, rule: r, .. } if *job == last.id && r == rule)
-        }))
+        let retried =
+            self.store
+                .events_keyed(spec.ticket, &["job.retried"], EventKey::Job, last.id.0)?;
+        Ok(self
+            .counted(retried)?
+            .iter()
+            .any(|event| matches!(event, Event::JobRetried { rule: r, .. } if r == rule)))
     }
 }

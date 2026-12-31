@@ -14,7 +14,7 @@
 use super::{Conductor, ConductorError};
 use crate::conductor::event::Event;
 use crate::ports::github::GitHub;
-use crate::store::{Cause, FindingState, Ticket};
+use crate::store::{Cause, EventKey, FindingState, Ticket};
 use crate::types::{IssueNumber, JobId, PrNumber};
 
 /// What every notes comment's marker starts with.
@@ -110,8 +110,25 @@ impl Conductor<'_> {
         pr: PrNumber,
     ) -> Result<(), ConductorError> {
         let findings = self.store.findings(ticket.id)?;
+        let mut reviews: Vec<_> = findings
+            .iter()
+            .filter(|finding| finding.state == FindingState::Noted)
+            .map(|finding| finding.review)
+            .collect();
+        reviews.sort_unstable();
+        reviews.dedup();
+        let mut rows = Vec::new();
+        for review in reviews {
+            rows.extend(self.store.events_keyed(
+                ticket.id,
+                &["review.done"],
+                EventKey::Review,
+                review.0,
+            )?);
+        }
+        rows.sort_by_key(|row| row.seq);
         let mut jobs: Vec<(JobId, Vec<(String, Cause)>)> = Vec::new();
-        for row in self.store.events(ticket.id)? {
+        for row in rows {
             let Ok(Event::Reviewed { job, review, .. }) = Event::from_row(&row) else {
                 continue;
             };
