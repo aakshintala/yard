@@ -192,6 +192,7 @@ fn a_role_with_no_activations_ends_the_search_and_nothing_starts() {
     let (store, _) = set_up();
     let root = three(&store);
     post(&store, OWNER, root, &[CHIEF]);
+    post(&store, A, root, &[]);
     let by_chief = post(&store, CHIEF, root, &[]);
     assert_eq!(says(&store, root, &[], None), expect(&[], &[B, A, C]));
     post(&store, A, root, &[]);
