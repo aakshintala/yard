@@ -564,6 +564,9 @@ impl Console {
         }
         if let (Some(by), "POST") = (&by, method) {
             match writes::Target::of(path) {
+                Some(writes::Target::SkillSet) => {
+                    return self.skill_set(by, content_type, body);
+                }
                 Some(writes::Target::Settings) => {
                     return self.settings_write(by, content_type, body);
                 }

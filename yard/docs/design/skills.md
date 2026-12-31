@@ -6,6 +6,8 @@ A role can discover a method when it needs one, without loading the pack into it
 Yard, not a harness's own skills mechanism, serves the text.
 Harnesses continue to start with their own skills disabled.
 The composer's `/` and an app Skills page are separate work.
+The shared Skills settings API reads the collection and the role and pipeline selections in force, and its owner-signed one-skill write uses the operating settings path and records the owner.
+It preserves other selections, including names no longer in the collection, and permits a missing name only to be turned off; the wire contract is in `console-api/read-roles.md` and `console-api/writes.md`.
 
 ## Pack and refresh
 

@@ -204,6 +204,39 @@ pub fn set(
     set_decided(file, store, name, text, (by, why), None)
 }
 
+/// Change one skill without losing the other selections, in the same transaction.
+pub(crate) fn set_one_skill(
+    file: &Config,
+    store: &Store,
+    name: &str,
+    skill: &str,
+    value: &str,
+    by: &str,
+) -> Result<SettingEvent, StoreError> {
+    store.joined(|| {
+        let key = Key::of(file, name).map_err(StoreError::SettingRefused)?;
+        if !matches!(key.path.as_slice(), [table, _, field] if table == "roles" && field == "skills")
+            && !matches!(key.path.as_slice(), [table, _, _, field] if table == "pipeline" && field == "skills")
+        {
+            return Err(StoreError::SettingRefused("target must be a role or pipeline skill selection".into()));
+        }
+        if skill.is_empty() || !matches!(value, "off" | "useful" | "always") {
+            return Err(StoreError::SettingRefused("give a skill and off, useful or always".into()));
+        }
+        let current = in_force(file, store)?;
+        let mut table = parse_value(&shown(&current, &key)).map_err(StoreError::SettingRefused)?
+            .as_table().cloned().ok_or_else(|| StoreError::SettingRefused("invalid skill selection".into()))?;
+        let mut retained = table.clone();
+        retained.remove(skill);
+        match value {
+            "off" => { table.remove(skill); }
+            _ => { table.insert(skill.to_owned(), toml::Value::String(value.to_owned())); }
+        }
+        let text = written(&toml::Value::Table(table)).ok_or_else(|| StoreError::SettingRefused("invalid skill selection".into()))?;
+        approval::set_retaining(file, store, name, Some(&text), (by, "Skills selection"), None, Some(&retained))
+    })
+}
+
 /// `yard set --dry-run` for a repo's key: every check [`set`] makes but
 /// `--why` and decision approval, writing nothing. The two lines are the state now and
 /// the state asked for, each written from the value as yard parsed it.
@@ -215,7 +248,7 @@ pub(crate) fn dry_run(
     by: &str,
 ) -> Result<(String, String), StoreError> {
     let refused = StoreError::SettingRefused;
-    let (key, value) = asked(file, name, text, by).map_err(refused)?;
+    let (key, value) = asked(file, name, text, by, None).map_err(refused)?;
     let [table, named, field] = &key.path[..] else {
         return Err(refused(format!(
             "{name}: --dry-run is for the repos.<name>.* keys"
@@ -248,6 +281,7 @@ fn asked(
     name: &str,
     text: Option<&str>,
     by: &str,
+    retained: Option<&toml::Table>,
 ) -> Result<(Key, Option<String>), String> {
     let key = Key::of(file, name)?;
     if let ("repos", Some(named)) = (key.path[0].as_str(), key.path.get(1)) {
@@ -306,8 +340,10 @@ fn asked(
                     .state()
                     .index
                     .ok_or_else(|| format!("{name}: skills pack has not been read"))?;
-                for skill in held.as_table().into_iter().flat_map(|table| table.keys()) {
-                    if index.skill(skill).is_none() {
+                for (skill, value) in held.as_table().into_iter().flatten() {
+                    if index.skill(skill).is_none()
+                        && retained.and_then(|table| table.get(skill)) != Some(value)
+                    {
                         return Err(format!("{name}: no skill named {skill} in the pack"));
                     }
                 }

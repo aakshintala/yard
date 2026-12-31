@@ -416,7 +416,8 @@ impl Console {
             // tier of an answer to a keep-list question.
             // Where a role runs is the owner's choice, and a move stops work.
             Some(
-                Target::Unpark(_)
+                Target::SkillSet
+                | Target::Unpark(_)
                 | Target::ParkMove(_)
                 | Target::Confirm(_)
                 | Target::RoleHost(_)
