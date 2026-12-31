@@ -1,1 +1,0 @@
-{"after":"A visitor can return to the same tour place.","done_when":["A visitor can return to the same tour place."],"filed":1767225005000,"group":"ready","has_done_when":true,"id":"t-105","position":"ready","problem":"A visitor cannot resume the tour where they left it.","title":"Remember the tour place","visible":true}

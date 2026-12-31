@@ -15,7 +15,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # Lint and web checks run beside the test archive and parts.
+  # Lint checks run beside the test archive and parts.
   app-lint:
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -62,12 +62,6 @@ jobs:
               skip=true
             fi
           fi
-          release=true
-          if [ "$EVENT" = pull_request ] && [ "$skip" = false ] && [ "$diff_ok" = true ] \
-            && ! printf '%s\n' "$files" | grep -qE '^(app/(build-web\.sh|Cargo\.toml|Cargo\.lock)|\.github/workflows/app\.yml)$'; then
-            release=false
-          fi
-          echo "release=$release" >> "$GITHUB_OUTPUT"
           echo "skip=$skip" >> "$GITHUB_OUTPUT"
           printf 'changed:\n%s\nskip: %s\n' "$files" "$skip"
       # The libraries Rune loads at run time on Linux (its README, "Linux system packages").
@@ -82,56 +76,17 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: app
-          # A new key makes main save target/quick; an exact cache match is never saved again.
           key: app-lint
           # Only main saves the cache: PR caches evicted main's under the 10 GB limit.
           save-if: ${{ github.event_name == 'push' }}
       - if: steps.scope.outputs.skip != 'true'
         run: |
           python3 tests/test_ci_safeguards.py
-          python3 tests/test_web_build.py
           PYTHONDONTWRITEBYTECODE=1 python3 tests/test_measure_viewer_mac.py
       - if: steps.scope.outputs.skip != 'true'
         run: cargo fmt --check
       - if: steps.scope.outputs.skip != 'true'
         run: cargo clippy --locked --all-targets -- -D warnings
-      # The web build, opened in the runner's Chrome, has to draw the sample
-      # Home with no error in the browser's console. wasm-bindgen's command has to be the version
-      # Cargo.lock holds; `ring` compiles with the runner's clang.
-      - id: bindgen
-        if: steps.scope.outputs.skip != 'true'
-        run: |
-          echo "version=$(awk '$0 == "name = \"wasm-bindgen\"" { getline; gsub(/version = |"/, ""); print; exit }' Cargo.lock)" >> "$GITHUB_OUTPUT"
-          rustup target add wasm32-unknown-unknown
-      - if: steps.scope.outputs.skip != 'true'
-        uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
-        with:
-          tool: wasm-bindgen@${{ steps.bindgen.outputs.version }}
-      - if: steps.scope.outputs.skip != 'true'
-        run: |
-          start=$(date +%s)
-          if [ "${{ steps.scope.outputs.release }}" != false ]; then
-            ./build-web.sh "$RUNNER_TEMP/web"
-          else
-            CARGO_TARGET_DIR=target/quick ./build-web.sh --quick "$RUNNER_TEMP/web"
-          fi
-          CHROME=google-chrome node web-test.mjs "$RUNNER_TEMP/web"
-          echo "web: $(( $(date +%s) - start )) s"
-      # The release bundle that passed web-test.mjs, kept 30 days for download. Only a push to
-      # main uploads it: a PR's bundle is not kept. Nothing else publishes it.
-      - if: ${{ github.event_name == 'push' && steps.scope.outputs.skip != 'true' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: yard-web
-          path: ${{ runner.temp }}/web
-          retention-days: 30
-          if-no-files-found: error
-      # Keep the quick profile separate from release so main can cache both sets of dependencies.
-      # Only main saves the cache, avoiding PR caches evicting it under the shared 10 GB limit.
-      - if: ${{ github.event_name == 'push' && steps.scope.outputs.skip != 'true' }}
-        run: |
-          CARGO_TARGET_DIR=target/quick ./build-web.sh --quick "$RUNNER_TEMP/web-quick"
-          echo "quick target: $(du -sh target/quick | cut -f1); total target: $(du -sh target | cut -f1) (uncompressed; shared cache limit 10 GB)"
   # One archive and one unpartitioned list establish the suite's identity.
   app-build:
     runs-on: ubuntu-latest
@@ -152,7 +107,7 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: app
-          key: web-quick
+          key: app-build
           save-if: ${{ github.event_name == 'push' }}
       - &app_nextest
         if: steps.scope.outputs.skip != 'true'

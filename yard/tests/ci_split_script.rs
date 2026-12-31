@@ -117,7 +117,7 @@ fn app_parts_cover_the_suite_and_save_distinct_caches() {
         );
         keys.push(cache["with"]["key"].as_str().unwrap());
     }
-    assert_eq!(keys, ["web-quick", "app-lint"]);
+    assert_eq!(keys, ["app-build", "app-lint"]);
     let join = jobs["app"]["steps"].as_vec().unwrap();
     assert!(
         join.iter()

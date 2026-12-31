@@ -2,7 +2,8 @@
 
 # The Yard app: Mac, iPhone and planned Linux desktop
 
-The Linux desktop app and the web version are planned again since 2026-12-30.
+The Linux desktop app is planned again since 2026-12-30.
+The app builds for Mac and iPhone; the console retains its independent browser pages.
 What is built stays true.
 
 `console-api.md` is the console's contract and stands.
@@ -11,7 +12,7 @@ The page in the browser takes no new work and is deleted once the app covers it,
 
 - [app/toolkit.md](app/toolkit.md): Decisions · What is fixed and what is not · The toolkit
 - [app/threads.md](app/threads.md): How a channel draws its list · Thread and post controls · Editing a post · Links in a post · A stand-up · Dialog surfaces · Glyphs and words on buttons
-- [app/platforms.md](app/platforms.md): On the Mac · Theme · Text size · Tables · Code blocks · Accessibility · Where the code lives · How it is checked · Platforms · Linux desktop · The web · Android and Windows · Budget
+- [app/platforms.md](app/platforms.md): On the Mac · Theme · Text size · Tables · Code blocks · Accessibility · Where the code lives · How it is checked · Platforms · Linux desktop · Android and Windows · Budget
 
 ## Setting up the address
 
