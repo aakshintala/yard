@@ -1,7 +1,7 @@
 # Pages: charts, tables and screens a role describes
 
-Status: step 1 in build, step 3 built on the Mac; of step 2, a role can post a page and every reader gets its plain form.
-The app does not draw a posted page yet: it shows the plain form.
+Status: step 1 in build, step 3 built on the Mac; of step 2, a role can post a page, the Mac app draws it, and every other reader gets its plain form.
+On iPhone and iPad the app shows the plain form until the figures under "Apple runtime figures for the inspection slice" are measured on a real iPhone and recorded there.
 Of step 3, roles keep named pages, `yardd` fills the ones being read, and the Mac app shows them under Pages; the iPhone shows none until it is measured ("Pages in the app").
 
 A **page** is one JSON file of parts and figures.
@@ -20,7 +20,7 @@ What no part can show goes in an HTML file, opened in the browser.
 | Under Pages | Screens with a name and live figures. The owner asks a role for one, or for a change to one, in chat. No app build |
 | In the browser | An HTML page for the rare thing no part can draw, with live figures too |
 
-Every page shows which role made it, the time of its figures, and Reload.
+Every page shows which role made it and the time of its figures; a live page also has Reload, and one on a post does not, since its figures never change.
 The app draws that line, not the page.
 
 ## Buttons
@@ -122,6 +122,19 @@ It points to `briefs/spend-page.md`, which holds the whole spend dashboard ready
   Off, the app is not offered the page itself; the post's text and the plain form stay everywhere, and a page posted meanwhile is checked, filled and kept as usual, so it shows once pages are back on.
 
 `yard query` does not read `post_pages`.
+
+On the Mac the app draws the page under the message's text, or in the question's card above its options, in place of the plain form.
+
+- It reads each page once, after its thread, and draws the figures it was posted with.
+  Until the page is read, and when it cannot be read or is of a version the app does not know, the plain form stays.
+- A line over the page says the role and "Figures from" with the time they were read (`filled_at`).
+- "Full screen" opens it over the whole window; Close or Escape goes back to the thread.
+- "Ask about this" adds a line naming the part and the page to the reply's draft and puts the cursor there.
+  It sends nothing.
+- A link shows its full address in a dialog, and only Open there opens it, in the browser.
+  Only an `http` or `https` address has Open.
+- When `service.pages` is turned off, the next read of the thread puts the plain form back and closes a page, diagram or link dialog that is open over the window.
+- The card's options, note and send button are the same with a page or without one.
 
 ## Named pages
 
@@ -247,9 +260,8 @@ Heading, text, note, Markdown, code, fold, diff, big numbers, timeline and chart
 A donut shows each slice's name, formatted figure and percent in a legend and in the chart's accessibility label; an empty or zero-total donut says "No figures".
 Rune's charts hold figures as 32-bit numbers, too coarse for a time, so a chart writes each figure from the page's own number; one whose figures read differently but are the same in 32 bits shows an error instead.
 Bars lie flat under 500 points wide, numbers wrap onto more rows and a diff wraps its lines.
-A link opens nothing until the app can show its address and ask.
-The Pages place shows them ("Pages in the app").
-A message or question can hold a page ("A page on a post"), but the app does not draw it there yet: it shows the plain form.
+The Mac app draws pages on posts ("A page on a post") and named pages in the Pages place ("Pages in the app").
+A link in a named page opens nothing until the Pages place can show its address and ask, as a page on a post does.
 
 A page fills its space up to 760 points, aligned left.
 Its title, headings, body and labels use distinct theme styles; big numbers are larger than the headings and their labels.
@@ -318,8 +330,8 @@ The test viewer's miss blocks nothing; the release targets are measured again on
 1. The format, the check and the guide, with queries filling parts, tried blind by our own models.
    Drawing on the Mac and iPhone, measured.
 2. Pages in messages, and the four card properties.
-   Built: storing a page with a post and its plain form for every reader.
-   Not built: drawing it in the app, and the card properties.
+   Built: storing a page with a post, its plain form for every reader, and drawing it in threads on the Mac.
+   Not built: drawing it on iPhone and iPad, which waits for the real-device figures, and the card properties.
 3. Live pages, starting with spend: today against the last 7 days, cost per merged pull request, spend by model and by kind of work, and what is left of each subscription.
 4. HTML with live figures.
 

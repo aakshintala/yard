@@ -17,6 +17,7 @@ pub(crate) mod needs_you;
 pub(crate) mod page;
 pub(crate) mod pages;
 pub(crate) mod picture;
+pub(crate) mod post_page;
 pub(crate) mod push;
 pub(crate) mod reactions;
 pub(crate) mod recent;

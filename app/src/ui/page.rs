@@ -1,20 +1,26 @@
 //! A checked page's parts (`yard/docs/design/pages.md`), drawn in the app's theme. Generic over
-//! the state that holds the [`PageView`]: the Pages screen (`pages.rs`) and the opt-in inspection
-//! window. Tables are in `page/table.rs` and diagrams in `page/graph.rs`.
+//! the state that holds the [`PageView`]: the Pages screen (`pages.rs`), a post's page
+//! (`thread/pages.rs`) and the opt-in inspection window. Tables are in `page/table.rs`, diagrams in
+//! `page/graph.rs` and a part's name in `page/ask.rs`.
 
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use rune::shape::Shape;
-use rune::{El, col, el, row, text};
+use rune::{El, Tx, col, el, row, text};
 use rune_kit::diff::{DiffState, DiffView, FileDiff};
 use rune_kit::markdown::MissingImage;
-use rune_kit::{BarChart, Callout, Collapsible, Kit, LineChart, Markdown, ZoomPan};
+use rune_kit::{
+    BarChart, Button, ButtonVariant, Callout, Collapsible, ControlSize, Kit, LineChart, Markdown,
+    ZoomPan,
+};
 
 use crate::client::page::{Figure, Format, Page, Part, Stat, Trend};
 use crate::profile::Zone;
 use crate::time::format_local;
 use crate::ui::theme::{page_heading, page_number, page_title, select_tree};
 
+mod ask;
 mod donut;
 mod graph;
 mod stacked;
@@ -25,6 +31,9 @@ const NARROW: f32 = 500.0;
 
 /// What a chart shows when [`Draw::formatter`] cannot write its figures.
 const TOO_CLOSE: &str = "These figures are too close together to chart";
+
+/// Called with a part's name when "Ask about this" is pressed under it.
+pub(crate) type Ask<S> = Rc<dyn Fn(&mut S, &mut Tx, &str)>;
 
 /// A page and what the reader has done to it.
 pub(crate) struct PageView {
@@ -42,6 +51,8 @@ pub(crate) struct PageView {
     /// The place of the diagram that is full screen, and how it is zoomed.
     full: Option<String>,
     zoom: ZoomPan,
+    /// The address of the link pressed, until the host has shown it and asked.
+    pub(crate) link: Option<String>,
 }
 
 /// What every part is drawn with.
@@ -52,6 +63,7 @@ struct Draw<'a, S, F, G> {
     k: &'a Kit,
     width: f32,
     zone: Zone,
+    ask: Option<&'a Ask<S>>,
 }
 
 impl PageView {
@@ -65,12 +77,14 @@ impl PageView {
             tables: HashMap::new(),
             full: None,
             zoom: ZoomPan::default(),
+            link: None,
         };
         view.prepare();
         view
     }
 
     /// Shows `page`, new figures for the same page, keeping what the reader has done.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn update(&mut self, page: Page) {
         self.page = page;
         self.prepare();
@@ -93,8 +107,22 @@ impl PageView {
             .collect();
     }
 
+    pub(crate) fn page(&self) -> &Page {
+        &self.page
+    }
+
+    /// Whether one of its diagrams is over the whole window.
+    pub(crate) fn diagram_open(&self) -> bool {
+        self.full.is_some()
+    }
+
+    /// Closes what the page has open over the window: a diagram, or the question about a link.
+    pub(crate) fn dismiss(&mut self) {
+        self.full = None;
+        self.link = None;
+    }
+
     /// Gives the page its own control keys when several pages share a window.
-    #[cfg(feature = "page-viewer")]
     pub(crate) fn set_root(&mut self, root: String) {
         self.root = root;
         self.prepare();
@@ -129,7 +157,8 @@ impl PageView {
         ))
     }
 
-    /// The page in `s`, `width` points wide.
+    /// The page in `s`, `width` points wide, with "Ask about this" under every part when the host
+    /// takes `ask`.
     pub(crate) fn view<S: 'static, F, G>(
         s: &S,
         get: F,
@@ -137,6 +166,7 @@ impl PageView {
         k: &Kit,
         width: f32,
         zone: Zone,
+        ask: Option<&Ask<S>>,
     ) -> El
     where
         F: for<'a> Fn(&'a S) -> &'a PageView + Copy + 'static,
@@ -150,6 +180,7 @@ impl PageView {
             k,
             width,
             zone,
+            ask,
         };
         let page = &get(s).page;
         let mut root = col().w_full().max_w(760.0).min_w(0.0);
@@ -442,23 +473,36 @@ where
             Part::Graph { nodes, edges, .. } => self.graph(nodes, edges, &at),
         };
         let note = (self.get)(self.s).notes.get(&at);
+        let ask = self.ask.map(|ask| {
+            let (ask, name) = (Rc::clone(ask), ask::name(part));
+            row().w_full().justify_end().child(
+                Button::new("Ask about this")
+                    .variant(ButtonVariant::Ghost)
+                    .control_size(ControlSize::Regular)
+                    .on_press(move |s: &mut S, tx: &mut Tx| ask(s, tx, &name))
+                    .build(k)
+                    .key(format!("ask.{at}")),
+            )
+        });
         col()
             .key(at)
             .w_full()
             .min_w(0.0)
             .child(el)
             .children(note.map(|note| col().w_full().pt(6.0).child(failed(note, self.k))))
+            .children(ask)
     }
 
     fn markdown(&self, source: &str) -> El {
-        // Links open nothing until the page can show an address and ask first.
+        // A press opens nothing: the host shows the address and asks first.
+        let get_mut = self.get_mut;
         let markdown = Markdown::new(source)
             .scroll_wide(true)
             .html_as_text(true)
             .wrap_anywhere(true)
             .missing_image(MissingImage::AltText)
             .selectable(true)
-            .on_link_tx(|_: &mut S, _, _| {})
+            .on_link_tx(move |s: &mut S, url, _| get_mut(s).link = Some(url.to_string()))
             .build(self.k);
         select_tree(markdown, self.k)
     }

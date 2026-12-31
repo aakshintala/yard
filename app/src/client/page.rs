@@ -16,7 +16,7 @@ pub(crate) struct Page {
     queries: BTreeMap<String, String>,
     pub parts: Vec<Part>,
     /// Set by filling; without it the page's sources have no figures yet.
-    filled_at: Option<i64>,
+    pub filled_at: Option<i64>,
     #[serde(default)]
     errors: BTreeMap<String, String>,
 }

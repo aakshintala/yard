@@ -163,6 +163,7 @@ pub(super) fn landed(
     mark_seen(st, id);
     if landed_read {
         edit::read_back(st, id, seq);
+        pages::landed(st);
     }
     edit_chosen(st, id, tx);
 }
