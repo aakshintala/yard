@@ -1,0 +1,2 @@
+{"type":"session","id":"handmade-limit"}
+{"type":"agent_end","messages":[{"role":"assistant","stopReason":"error","errorMessage":"You've hit your usage limit"}]}

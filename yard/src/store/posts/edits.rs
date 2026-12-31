@@ -95,7 +95,7 @@ impl Store {
             }
             // Use the same decoded-string redaction as a new post. Compare
             // the stored text, not the unredacted input.
-            let body = self.redacted_body(post.kind, text);
+            let body = self.redacted_body(post.kind, text)?;
             if body.len() > max {
                 return Err(refused("size", "a post's text is over 65536 bytes"));
             }

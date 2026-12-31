@@ -710,6 +710,24 @@ fn status_says_the_step_what_it_waits_on_and_each_hosts_build() {
     let waits = fetch.value["waits_on"].to_string();
     assert!(waits.contains(&own) && waits.contains("lane-b"), "{waits}");
 
+    // The rehearsal is the fetch's last part, and its result outlives it.
+    let database = world.server.config.get().database.clone();
+    let record = |result: serde_json::Value| {
+        let record = serde_json::json!({"deploy": deploy.id, "result": result});
+        let path = database.with_extension("deploy-rehearsal.json");
+        std::fs::write(path, record.to_string()).unwrap();
+    };
+    record(serde_json::json!({"state": "running"}));
+    let rehearsing = status();
+    assert!(rehearsing.text.contains("\nRehearsal running"));
+    let waits = serde_json::json!(["the new build's rehearsal"]);
+    assert_eq!(rehearsing.value["waits_on"], waits);
+    let passed = serde_json::json!({
+        "state": "passed", "total_ms": 21100, "migration_ms": 13900,
+        "backup": {"name": "copy.db.zst", "age_ms": 2460000},
+    });
+    record(passed.clone());
+
     // The drain names each job that runs, and how long it still has.
     let ticket = crate::store::testing::ticket(&world.store, "one", &[]).id;
     let run = world.store.start_run(ticket, "lane-b").unwrap();
@@ -727,4 +745,7 @@ fn status_says_the_step_what_it_waits_on_and_each_hosts_build() {
     let ended = world.deploy(&["stop"]).map(|_| status()).unwrap();
     assert_eq!(ended.value["outcome"], "stopped");
     assert_eq!(ended.value["waits_on"], serde_json::json!([]));
+    assert_eq!(ended.value["rehearsal"], passed);
+    let line = "\nRehearsal passed: total 21.1 s, migration 13.9 s, copy.db.zst, 41 min old\n";
+    assert!(ended.text.contains(line), "{}", ended.text);
 }
