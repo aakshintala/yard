@@ -30,7 +30,7 @@ impl Conductor<'_> {
                     failed.push(name.to_string());
                 }
             }
-            let brief = match self.to_mac(ticket, &failed)? {
+            let brief = match self.ci_platform(ticket, &failed)? {
                 Some(section) => format!("{brief}\n\n{section}"),
                 None => brief,
             };
@@ -95,7 +95,7 @@ impl Conductor<'_> {
                         // host.
                         let failed: Vec<String> =
                             fix.checks.iter().chain(&fix.no_log).cloned().collect();
-                        let brief = match self.to_mac(ticket, &failed)? {
+                        let brief = match self.ci_platform(ticket, &failed)? {
                             Some(section) => format!("{brief}\n\n{section}"),
                             None => brief,
                         };
@@ -109,7 +109,7 @@ impl Conductor<'_> {
                             .into_iter()
                             .map(str::to_string)
                             .collect();
-                        let brief = match self.to_mac(ticket, &failed)? {
+                        let brief = match self.ci_platform(ticket, &failed)? {
                             Some(section) => format!("{brief}\n\n{section}"),
                             None => brief,
                         };

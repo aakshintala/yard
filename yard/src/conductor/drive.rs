@@ -169,6 +169,8 @@ pub struct HostFacts {
     /// host not heard from yet or too old to say: the diagnose brief's
     /// Hosts section names it.
     pub kinds: std::collections::BTreeMap<String, Option<crate::config::HostKind>>,
+    /// Hosts that do not take unmarked work.
+    pub only_marked: std::collections::BTreeSet<String>,
 }
 
 pub struct Conductor<'a> {
