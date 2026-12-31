@@ -108,13 +108,17 @@ It fetches that release's archive for this machine, checks its sums, and runs it
 It adds a lane's job and a verdict for the release to what t-1820 builds.
 A candidate whose `yard` has no `canary-run` is too old: the check stops with an error and writes no record.
 
-- **Settings.** `~/.config/yard/release-tools.json`, or the file `--settings` names, gives a tool's `program` and its homes (`HOME`, `CLAUDE_CONFIG_DIR`, `FIBER_HOME`), as `{"Claude Code": {"env": {"HOME": "..."}}}`.
+- **Settings.**
+  `~/.config/yard/release-tools.json`, or the file `--settings` names, gives a tool's `program` and its homes (`HOME`, `CLAUDE_CONFIG_DIR`, `FIBER_HOME`), as `{"Claude Code": {"env": {"HOME": "..."}}}`.
   A tool with no entry runs with the logins of the user who started the check, and with no settings file the check says so.
   It takes no key, and prints and copies no login.
-- **Logs.** They stay on the machine, in a new folder under `$XDG_STATE_HOME/yard/release-tools` (else `~/.local/state`; `--logs` changes it) that only its user can read.
+- **Logs.**
+  They stay on the machine, in a new folder under `$XDG_STATE_HOME/yard/release-tools` (else `~/.local/state`; `--logs` changes it) that only its user can read.
   They are searched for keys before the record is written; a key found stops the check with no record.
-- **Record.** The six lines are added to `checks.jsonl` in the current folder, or the file `--checks` names, once every tool is done.
-- **Exit.** 0 when all six passed, 1 when the record holds any other result, 2 for an error of the check itself, which writes no record.
+- **Record.**
+  The six lines are added to `checks.jsonl` in the current folder, or the file `--checks` names, once every tool is done.
+- **Exit.**
+  0 when all six passed, 1 when the record holds any other result, 2 for an error of the check itself, which writes no record.
 
 ### Steps
 
