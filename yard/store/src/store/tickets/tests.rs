@@ -468,7 +468,7 @@ fn edit<'a>(at: i64, by: &'a str) -> TicketEdit<'a> {
 
 #[test]
 fn an_edit_by_a_role_that_did_not_file_the_ticket_keeps_the_old_text_in_its_event() {
-    let (store, _) = store();
+    let (mut store, _) = store();
     let blocker = ticket(&store, "blocker", &[]).id;
     let filed = store
         .new_ticket_by(Some("owner"), &new_ticket("Old title", &[blocker]))
@@ -522,6 +522,17 @@ fn an_edit_by_a_role_that_did_not_file_the_ticket_keeps_the_old_text_in_its_even
         Some(("New title".to_string(), "A new body.".to_string()))
     );
     assert_eq!(at(4), None);
+    for _ in 0..100 {
+        store
+            .append_event(filed.id, "padding", &serde_json::json!({}))
+            .unwrap();
+    }
+    let operation = crate::store::testing::count_operation(&mut store);
+    assert_eq!(
+        store.ticket_text_at(filed.id, 1).unwrap(),
+        Some(("Old title".to_string(), filed.body.clone()))
+    );
+    assert!(operation.taken().event_rows <= 2);
 }
 
 #[test]
@@ -1333,7 +1344,7 @@ fn a_merge_under_the_mark_waits_for_an_earlier_marked_ticket_of_the_repo() {
 
 #[test]
 fn a_merge_is_recorded_once_and_a_cleared_mark_passes_nothing() {
-    let (store, _) = crate::store::testing::store();
+    let (mut store, _) = crate::store::testing::store();
     let id = ticket(&store, "fix", &[]).id;
     let steps = |store: &Store| {
         let events = store.events(id).unwrap();
@@ -1346,7 +1357,15 @@ fn a_merge_is_recorded_once_and_a_cleared_mark_passes_nothing() {
         .set_fixes_main(id, true, "surveyor", Some("x"))
         .unwrap();
     let first = store.record_hold_passed(id, "merge").unwrap().unwrap();
+    for _ in 0..100 {
+        store
+            .append_event(id, "padding", &serde_json::json!({}))
+            .unwrap();
+    }
+    let operation = crate::store::testing::count_operation(&mut store);
     let again = store.record_hold_passed(id, "merge").unwrap().unwrap();
+    assert!(operation.taken().event_rows <= 2);
+    drop(operation);
     assert_eq!(first.seq, again.seq);
     assert_eq!(steps(&store), 1);
     // Cleared a moment before the merge: nothing passes, nothing is

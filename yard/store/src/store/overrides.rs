@@ -169,8 +169,7 @@ impl Store {
         let refuse = |reason: String| StoreError::Refused { ticket, reason };
         self.atomically(|| {
             check().map_err(refuse)?;
-            let rows = self.events(ticket)?;
-            let Some(park) = open_park(&rows) else {
+            let Some(park) = self.open_park_event(ticket)? else {
                 return Err(refuse(format!("{ticket} is not parked")));
             };
             let reason = park.payload["reason"].as_str().unwrap_or_default();
@@ -250,11 +249,8 @@ impl Store {
         let mut branches = vec![format!("yard/{ticket}")];
         branches.extend(found.branch.clone());
         let pr = self
-            .events(ticket)?
-            .iter()
-            .rev()
-            .find(|row| row.name == "open_pr.done")
-            .and_then(|row| row.payload["pr"].as_i64());
+            .last_event_named(ticket, "open_pr.done")?
+            .and_then(|payload| payload["pr"].as_i64());
         Ok(RanScope {
             repo: found.repo,
             branches,
@@ -765,6 +761,25 @@ mod tests {
 
     fn ruled(text: &str) -> String {
         format!("The guard is wrong to refuse a push of the ticket's own branch: {text}")
+    }
+
+    #[test]
+    fn ran_scope_reads_only_the_latest_pr_without_loading_history() {
+        let (mut store, _) = store();
+        let id = ticket(&store, "one", &[]).id;
+        store
+            .append_event(id, "open_pr.done", &json!({"pr": 12}))
+            .unwrap();
+        for _ in 0..100 {
+            store.append_event(id, "padding", &json!({})).unwrap();
+        }
+        store
+            .append_event(id, "open_pr.done", &json!({"pr": 34}))
+            .unwrap();
+        let pushed = clean();
+        let operation = crate::store::testing::count_operation(&mut store);
+        assert_eq!(store.ran_scope(id, &pushed).unwrap().pr, Some(34));
+        assert!(operation.taken().event_rows <= 2);
     }
 
     #[test]
