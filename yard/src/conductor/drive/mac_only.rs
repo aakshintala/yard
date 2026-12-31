@@ -81,16 +81,13 @@ impl Conductor<'_> {
             .join(", ");
         let on_mac = facts.kinds.get(&self.host).copied().flatten() == Some(HostKind::Mac);
         if !on_mac {
-            let events = self.store.events(ticket.id)?;
-            let moved_here = events
-                .iter()
-                .rev()
-                .find(|event| event.name == "placement.moved" || event.name == "fix.done")
-                .is_some_and(|event| {
-                    event.name == "placement.moved"
-                        && event.payload["why"] == "linux_ci"
-                        && event.payload["to"] == self.host
-                });
+            let placed = ["placement.moved", "fix.done"];
+            let events = self.store.newest_named(ticket.id, &placed, i64::MAX)?;
+            let moved_here = events.last().is_some_and(|event| {
+                event.name == "placement.moved"
+                    && event.payload["why"] == "linux_ci"
+                    && event.payload["to"] == self.host
+            });
             return Ok(moved_here.then(|| format!("## CI fails only on Linux\n\nCI failed only in {names}, which run on Linux; this job moved here to reproduce them.\n")));
         }
         let note = format!(

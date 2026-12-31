@@ -512,8 +512,8 @@ impl Conductor<'_> {
         result: JobResult,
     ) -> Result<Halt, Halt> {
         let kind = spec.kind;
-        let events = self.events(spec.ticket)?;
-        let facts = Facts::fold(&events);
+        let facts = self.recorded_facts(spec.ticket)?;
+        let events = self.events_named(spec.ticket, &["job.retried"])?;
         // The job the retry under `rule` on this head started again.
         let first = |rule: &str| {
             events.iter().rev().find_map(|event| match event {

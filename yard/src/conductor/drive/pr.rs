@@ -1002,7 +1002,8 @@ impl Conductor<'_> {
         ticket: &Ticket,
         recorded: &Worktree,
     ) -> Result<Located, ConductorError> {
-        let events = self.store.events(ticket.id)?;
+        let names = ["placement.moved", "worktree.rerooted", WIP_SAVED];
+        let events = self.store.newest_named(ticket.id, &names, i64::MAX)?;
         let moved = crate::dispatcher::unrooted_move(&events);
         if moved.is_some() {
             self.git.remove_worktree(&ticket.repo, ticket.id)?;

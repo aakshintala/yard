@@ -149,7 +149,7 @@ impl Conductor<'_> {
                     .store
                     .unfinished_job(ticket.id, JobKind::Build)?
                     .is_none();
-                let fresh = idle && build_baseline(&events).is_none();
+                let fresh = idle && build_baseline(self.store, ticket.id)?.is_none();
                 // An open overlap wait owns this merge until it ends.
                 // Check it before touching the worktree or recording
                 // another preflight head.
@@ -216,7 +216,7 @@ impl Conductor<'_> {
         };
         // All attempts in this build share its recorded starting head.
         // Older jobs have no baseline and retain the old recovery rule.
-        let baseline = build_baseline(&self.store.events(ticket.id)?);
+        let baseline = build_baseline(self.store, ticket.id)?;
         let commit = match self.git.changed(worktree)? {
             true => {
                 let message = format!("{}: {}", ticket.id, ticket.title);

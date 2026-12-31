@@ -155,7 +155,9 @@ impl Conductor<'_> {
         // timeout passed, or its checks went stale) the repair follows at once,
         // with no other ticket picked to wait for. A later conflict goes
         // through the rule again; stale failures can exceed the N-1 bound.
-        let record = self.store.events(ticket)?;
+        let [wait, done] = OVERLAP;
+        let names = [wait, done, "merge.repair_started"];
+        let record = self.store.newest_named(ticket, &names, i64::MAX)?;
         if let Some(open) = open_overlap(&record) {
             self.git.abort_merge(worktree)?;
             return Err(overlap_wait(step, open.behind, &open.files));
@@ -197,12 +199,10 @@ impl Conductor<'_> {
         if self.settle_overlap(ticket)? {
             return Ok(Some(Position::Run(Step::MergeMain)));
         }
-        Ok(
-            open_overlap(&self.store.events(ticket)?).map(|open| Position::Wait {
-                step,
-                on: overlap_on(open.behind, &open.files),
-            }),
-        )
+        Ok(self.kept_overlap(ticket)?.map(|open| Position::Wait {
+            step,
+            on: overlap_on(open.behind, &open.files),
+        }))
     }
 
     /// Before a merge of main: end the ticket's open overlap wait when the
@@ -211,10 +211,7 @@ impl Conductor<'_> {
     /// recording `merge.overlap_done` whether or not the merge then
     /// conflicts. Whether it ended now.
     pub(super) fn settle_overlap(&self, ticket: TicketId) -> Result<bool, ConductorError> {
-        let rows = self
-            .store
-            .counting(self.store.events_named(ticket, &OVERLAP)?)?;
-        if let Some(open) = open_overlap(&rows)
+        if let Some(open) = self.kept_overlap(ticket)?
             && let Some(reason) = self.overlap_end(ticket, &open)?
         {
             self.append(ticket, &Event::MergeOverlapDone { reason })?;
@@ -329,11 +326,17 @@ impl Conductor<'_> {
         Ok(first.map(|candidate| (candidate.id, candidate.files)))
     }
 
+    /// [`open_overlap`] of `ticket`, read from its newest wait and end alone.
+    fn kept_overlap(&self, ticket: TicketId) -> Result<Option<OpenOverlap>, StoreError> {
+        let rows = self.store.newest_named(ticket, &OVERLAP, i64::MAX)?;
+        Ok(open_overlap(&rows))
+    }
+
     /// Whether `from`'s chain of open overlap waits comes to `to`.
     fn waits_on(&self, from: TicketId, to: TicketId) -> Result<bool, ConductorError> {
         let mut at = from;
         for _ in 0..CHAIN_MAX {
-            match open_overlap(&self.store.events(at)?) {
+            match self.kept_overlap(at)? {
                 Some(open) if open.behind == to => return Ok(true),
                 Some(open) => at = open.behind,
                 None => return Ok(false),

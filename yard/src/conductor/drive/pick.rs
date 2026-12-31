@@ -498,7 +498,7 @@ impl Conductor<'_> {
         why: &str,
     ) -> Result<(), Halt> {
         let picked = self
-            .events(ticket)?
+            .events_named(ticket, &["job.model_picked"])?
             .into_iter()
             .rev()
             .find_map(|event| match event {
