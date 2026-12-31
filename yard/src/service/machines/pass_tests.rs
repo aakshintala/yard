@@ -1,5 +1,5 @@
 use std::net::{TcpListener, TcpStream};
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::time::Duration;
 
 use super::super::watcher::Watcher;
@@ -92,6 +92,10 @@ struct World {
     network: Arc<FakeNetwork>,
     now: Arc<AtomicI64>,
     peers: Vec<TcpStream>,
+    /// Whether the host's runner answers that it is ready for a stop, and
+    /// how often it was asked.
+    ready: AtomicBool,
+    prepares: AtomicI64,
 }
 
 impl World {
@@ -110,6 +114,8 @@ impl World {
             network: Arc::default(),
             now: Arc::new(AtomicI64::new(START)),
             peers: Vec::new(),
+            ready: AtomicBool::new(true),
+            prepares: AtomicI64::new(0),
         };
         world.new_workers_clock();
         world
@@ -151,6 +157,11 @@ impl World {
             rental: &|_| Some(self.fake.clone()),
             network: Some(self.network.clone()),
             stop_jobs: &|_, _| Ok(()),
+            prepare: &|_, _| {
+                self.prepares.fetch_add(1, Ordering::SeqCst);
+                let ready = self.ready.load(Ordering::SeqCst);
+                ready.then_some(()).ok_or_else(|| "no answer".into())
+            },
             now: self.now(),
         })
     }
@@ -464,6 +475,7 @@ fn a_machine_sleeps_after_its_jobs() {
     world.store.update_rented_machine(&row).unwrap();
     world.run(HOUR);
     assert_eq!(world.sent("stop"), 0);
+    assert_eq!(world.prepares.load(Ordering::SeqCst), 0, "a job still runs");
     assert!(
         world.deadline() > world.now() + 2 * HOUR,
         "a job outlives the deadline"
@@ -819,6 +831,7 @@ fn a_command_during_the_pass_wins() {
         },
         network: None,
         stop_jobs: &|_, _| Ok(()),
+        prepare: &|_, _| Ok(()),
         now: world.now(),
     };
     assert!(matches!(pass.look(HOST), Err(PassError::Changed)));
@@ -922,6 +935,68 @@ fn a_hanging_service_does_not_hold_up_another_host() {
         (ASLEEP, "slow gave no price in time")
     );
     drop(hold);
+}
+
+/// The watcher asks the host's own worker to settle, and sends the stop only
+/// when it has answered.
+#[test]
+fn the_watcher_stops_a_machine_once_its_worker_says_it_is_ready() {
+    use crate::StoreConfig;
+    use crate::worker::protocol::{CacheCall, Message};
+    use std::io::BufRead;
+    let dir = crate::testing::TempDir::new("machines", "settle");
+    let config = config_in(&dir, &format!("{RENTAL}{}", rented_host(HOST)));
+    let clock = testing::store().1;
+    let store = Store::open_configured(&config, clock.clone()).unwrap();
+    let asleep = row(HOST, ASLEEP, SLEEP_WHEN_DONE);
+    let id = store.create_rented_machine(&asleep).unwrap();
+    let fake = Arc::new(Fake::default());
+    fake.insert_machine("yard-rented-1".into(), machine("m-rented-1", State::Up));
+    let mut world = World::new(ASLEEP, SLEEP_WHEN_DONE, State::Up);
+    let worker = world.connect();
+    let watcher = Arc::new(Watcher::new(
+        crate::config::Live::loaded(config, toml::Table::new()),
+        clock,
+        world.shared.clone(),
+        Arc::new(NoLanes),
+        Box::new(move |_, _| Some(fake.clone())),
+        Box::new(|_| None),
+    ));
+    let looks = watcher.tick().unwrap();
+    let peer = world.peers.remove(0);
+    peer.set_read_timeout(Some(Duration::from_secs(20)))
+        .unwrap();
+    let mut line = String::new();
+    std::io::BufReader::new(peer).read_line(&mut line).unwrap();
+    let Message::Cache { id: call, call: op } = serde_json::from_str(&line).unwrap() else {
+        panic!("{line}");
+    };
+    assert_eq!(op, CacheCall::Settle);
+    let stops = || {
+        let ops = store.machine_ops(id).unwrap();
+        ops.iter().filter(|op| op.operation == "stop").count()
+    };
+    assert_eq!(stops(), 0, "stopped before the answer");
+    let ok = serde_json::Value::Null;
+    worker.receive(Message::Reply { id: call, ok });
+    for look in looks {
+        look.join().unwrap();
+    }
+    assert_eq!(stops(), 1);
+}
+
+/// A worker that is there and never answers holds a bounded call no longer
+/// than its limit.
+#[test]
+fn a_bounded_call_to_a_silent_worker_ends_at_its_limit() {
+    use crate::worker::protocol::{CacheCall, Message};
+    let mut world = World::new(ASLEEP, SLEEP_WHEN_DONE, State::Up);
+    let worker = world.connect();
+    let call = CacheCall::Settle;
+    let limit = Duration::from_millis(20);
+    let answer = worker.call_within("cache", limit, |id| Message::Cache { id, call });
+    let error = answer.unwrap_err().to_string();
+    assert!(error.contains("no answer within"), "{error}");
 }
 
 /// `yard status` says why a host sleeps, and never offers to forget it:

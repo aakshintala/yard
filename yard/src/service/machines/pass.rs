@@ -15,6 +15,7 @@ pub(super) mod idle;
 mod stopped;
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use crate::config::{Config, shown_host};
 use crate::ports::network::PrivateNetwork;
@@ -35,6 +36,8 @@ const DAY: i64 = 24 * 60 * MINUTE;
 /// How often a deadline moves, how much it adds to the lease, how long a stop
 /// or a wake may take, and how long before an old deadline yard stops first.
 const TEN_MINUTES: i64 = 10 * MINUTE;
+/// How long a runner has to stop its build daemons and flush the disk.
+const PREPARE_LIMIT: i64 = 2 * MINUTE;
 /// Two unasked stops this close hold the machine.
 const HOUR: i64 = 60 * MINUTE;
 /// How long before the service drops a stopped disk yard wakes the machine.
@@ -138,6 +141,10 @@ enum Start {
 /// Stops the jobs under these keys of a ticket on a host whose worker is there.
 pub(crate) type StopJobs<'a> = &'a dyn Fn(TicketId, &[String]) -> Result<(), String>;
 
+/// Has the runner of a host stop its build daemons and flush the disk, and
+/// waits for it no longer than this.
+pub(crate) type Prepare<'a> = &'a dyn Fn(&str, Duration) -> Result<(), String>;
+
 /// One look at one machine. No lock and no transaction is held while a
 /// service is asked.
 pub(crate) struct Pass<'a> {
@@ -147,6 +154,7 @@ pub(crate) struct Pass<'a> {
     pub rental: &'a dyn Fn(&str) -> Option<Arc<dyn Rental>>,
     pub network: Option<Arc<dyn PrivateNetwork>>,
     pub stop_jobs: StopJobs<'a>,
+    pub prepare: Prepare<'a>,
     pub now: i64,
 }
 
@@ -333,6 +341,8 @@ impl Look<'_> {
             started: false,
             up_since: None,
             draining_since: None,
+            preparing_since: None,
+            prepared: false,
             // A stop sent before a wake is still under way.
             stop_sent_at: old.stop_sent_at.filter(|_| self.wanted_up()),
             stop_tries: 0,

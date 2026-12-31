@@ -18,6 +18,7 @@ use crate::service::daemon::named_thread;
 use crate::service::{Lanes, Shared};
 use crate::store::{Store, StoreError};
 use crate::values::clock::Clock;
+use crate::worker::protocol::{CacheCall, Message};
 
 use super::bounded::{Bounded, Calls, LIMIT};
 use super::pass::{Pass, PassError};
@@ -168,6 +169,13 @@ impl Watcher {
             stop_jobs: &|ticket, keys| {
                 let stopped = self.lanes.stop_jobs(ticket, Some(keys), &self.shared);
                 stopped.map_err(|error| error.to_string())
+            },
+            prepare: &|host, limit| {
+                let worker = self.shared.workers.get(host);
+                let worker = worker.ok_or("its worker is not connected")?;
+                let call = CacheCall::Settle;
+                let answer = worker.call_within("cache", limit, |id| Message::Cache { id, call });
+                answer.map(|_| ()).map_err(|error| error.to_string())
             },
             now: self.clock.now().0,
         })

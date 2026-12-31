@@ -61,6 +61,38 @@ fn a_machine_nothing_needs_sleeps_after_its_idle_minutes() {
     assert!(world.alerts().is_empty());
 }
 
+/// Slept when idle or by a person, a machine is stopped only once its runner
+/// has stopped the build daemons and flushed the disk, or has had two minutes.
+#[test]
+fn a_machine_is_made_ready_before_it_is_stopped() {
+    for asked in [false, true] {
+        for answers in [true, false] {
+            let (mut world, _worker) = World::up();
+            world.ready.store(false, Ordering::SeqCst);
+            if asked {
+                let mut row = world.row();
+                (row.wanted, row.why) = (ASLEEP.into(), SLEEP_WHEN_DONE.into());
+                world.store.update_rented_machine(&row).unwrap();
+                world.look();
+            } else {
+                world.after(IDLE - MINUTE);
+                world.after(MINUTE);
+            }
+            let case = format!("asked {asked}, answers {answers}");
+            assert_eq!(world.wants().0, ASLEEP, "{case}");
+            assert_eq!(world.sent("stop"), 0, "{case}");
+            // The two minutes go on over a restart of yardd.
+            world.restart();
+            world.ready.store(answers, Ordering::SeqCst);
+            world.after(MINUTE);
+            assert_eq!(world.sent("stop"), usize::from(answers), "{case}");
+            world.after(MINUTE);
+            assert_eq!(world.sent("stop"), 1, "{case}");
+            assert_eq!(world.prepares.load(Ordering::SeqCst), 2, "{case}");
+        }
+    }
+}
+
 /// Each line of what counts as idle that keeps the machine up. Once the need
 /// is over, the whole idle time passes again before it sleeps.
 #[test]

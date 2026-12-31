@@ -9,7 +9,7 @@ use super::*;
 
 impl Look<'_> {
     /// Wanted asleep and not there yet: send the first stop once its jobs have
-    /// ended.
+    /// ended and its runner is ready for it.
     pub(super) fn go_to_sleep(&mut self, machine: Option<&Machine>) -> Result<(), PassError> {
         if self.watch.settled || self.watch.stop_tries > 0 {
             return Ok(());
@@ -23,10 +23,32 @@ impl Look<'_> {
             self.watch.up_since = None;
             return self.keep_up(machine);
         }
-        if self.jobs_stopped()? {
+        if self.jobs_stopped()? && self.prepared()? {
             self.stop()?;
         }
         Ok(())
+    }
+
+    /// Whether the machine may be stopped now its jobs have ended: its runner
+    /// has stopped the build daemons and flushed the disk, or has had its two
+    /// minutes. A runner that is away or refuses is asked again at each look
+    /// until then.
+    fn prepared(&mut self) -> Result<bool, PassError> {
+        let now = self.pass.now;
+        let since = *self.watch.preparing_since.get_or_insert(now);
+        let left = since + PREPARE_LIMIT - now;
+        if self.watch.prepared || left <= 0 {
+            return Ok(true);
+        }
+        // Kept first: a restart goes on with the same two minutes.
+        self.save()?;
+        let host = &self.row.host;
+        match (self.pass.prepare)(host, Duration::from_millis(left as u64)) {
+            Ok(()) => self.watch.prepared = true,
+            Err(error) => eprintln!("yardd: preparing {host} for its stop: {error}"),
+        }
+        self.save()?;
+        Ok(self.watch.prepared)
     }
 
     pub(super) fn stop(&mut self) -> Result<(), PassError> {
@@ -61,7 +83,7 @@ impl Look<'_> {
                 "Stop it at the service.",
             )?;
         }
-        if self.jobs_stopped()? {
+        if self.jobs_stopped()? && self.prepared()? {
             self.stop()?;
         }
         Ok(())
@@ -82,6 +104,8 @@ impl Look<'_> {
         let sent = self.watch.stop_sent_at.take();
         let up_since = self.watch.up_since.take();
         self.watch.draining_since = None;
+        self.watch.preparing_since = None;
+        self.watch.prepared = false;
         self.watch.down_since = None;
         // Yard may see the stop days late, so its disk's days count from the
         // earliest it can have stopped: when yard sent the stop, else its
