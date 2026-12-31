@@ -351,6 +351,7 @@ pub(crate) fn app_with(
         app = app.on_frame_drawn(|rt| daily_speed::drawn(&rt.state));
     }
     let handle = app.handle();
+    let reports = handle.clone();
     let ready = handle.clone();
     let clock = handle.clone();
     let count = handle.clone();
@@ -369,6 +370,9 @@ pub(crate) fn app_with(
         }
         if ordinary {
             st.speed = Some(daily_speed::Tracker::new(&st).into());
+            crate::platform::on_reports(move |found| {
+                reports.update(move |st, _| daily_speed::reported(st, &found));
+            });
         }
         st
     })

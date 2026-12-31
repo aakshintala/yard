@@ -136,14 +136,32 @@ fn app_figure_allowed(name: &str) -> bool {
             | "app.thread_ms"
             | "app.direct_ms"
             | "app.system_ms"
-            | "app.launch_ms"
-            | "app.hang_ms"
-            | "app.hitch_ms"
-            | "app.memory_bytes"
-            | "app.cpu_ms"
     );
+    // Apple's launches and hangs, counted by where its histogram bucket starts.
+    let counted = matches!(base, "app.launch_ms" | "app.hang_ms");
     (timing && matches!(stat, "count" | "median" | "p95" | "max"))
+        || (counted
+            && matches!(
+                stat,
+                "count"
+                    | "from_0"
+                    | "from_250"
+                    | "from_500"
+                    | "from_1000"
+                    | "from_2000"
+                    | "from_5000"
+                    | "from_9000"
+            ))
+        || app_figure_whole(name)
         || matches!(name, "app.scroll.frames" | "app.scroll.over_16_7")
+}
+
+/// A figure Apple works out over its whole report, so one report is enough readings.
+fn app_figure_whole(name: &str) -> bool {
+    matches!(
+        name,
+        "app.cpu_ms.total" | "app.memory_bytes.peak" | "app.animation_hitch.ratio"
+    )
 }
 
 /// One figure of one day.
@@ -220,6 +238,10 @@ fn floor(name: &str) -> Option<f64> {
     // App timings are in milliseconds and memory in bytes, like their
     // service counterparts. Other app figures need their own comparison rule.
     if rest.starts_with("app.") {
+        // Counts by band and total CPU time rise with use, which is no slowdown.
+        if figure == "total" || figure.starts_with("from_") {
+            return None;
+        }
         if rest.ends_with("_ms") {
             return Some(50.0);
         }
@@ -274,7 +296,8 @@ impl Store {
             self.conn.execute("DELETE FROM speed_figures WHERE day = ?1 AND source = 'app' AND device = ?2", params![summary.day, summary.device])?;
             self.conn.execute("INSERT OR REPLACE INTO app_speed_days (day, device, app_version, system_version) VALUES (?1, ?2, ?3, ?4)", params![summary.day, summary.device, summary.app_version, summary.system_version])?;
             for (name, figure) in &summary.figures {
-                self.conn.execute("INSERT INTO speed_figures (day, source, device, name, value, samples, few) VALUES (?1, 'app', ?2, ?3, ?4, ?5, ?6)", params![summary.day, summary.device, name, figure.value, figure.samples, figure.samples < 5])?;
+                let few = figure.samples < 5 && !app_figure_whole(name);
+                self.conn.execute("INSERT INTO speed_figures (day, source, device, name, value, samples, few) VALUES (?1, 'app', ?2, ?3, ?4, ?5, ?6)", params![summary.day, summary.device, name, figure.value, figure.samples, few])?;
             }
             Ok(())
         })
