@@ -478,6 +478,13 @@ fn fyi_takes_a_role_with_activations_and_no_budget_that_to_refuses() {
 }
 
 #[test]
+fn role_post_fyi_owner_is_accepted() {
+    let world = World::new("fyi-owner-accepted");
+    post(&world, &["--from", "surveyor", "--kind", "post", "--text", "hi", "--fyi", "owner"])
+        .unwrap();
+}
+
+#[test]
 fn fyi_is_refused_for_a_name_in_to_the_owner_and_outside_a_thread() {
     let world = World::new("fyi-refused");
     let refused = |args: &[&str]| {
