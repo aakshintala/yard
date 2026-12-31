@@ -1,6 +1,7 @@
 # Design: how yard uses a rented machine
 
-Status: rented lane hosts and their orchestration are planned again since 2026-12-30, but not built.
+Status: rented lane-host settings and their validation are built; renting and orchestration are not yet built.
+A configured rented host receives no tickets or down alerts, and doctor reports renting is not ready.
 The `Rental` port and fake cover check-machine operations and lane-host deletion; `PrivateNetwork` and its fake provide join keys, lookup and removal, with shared redaction in `src/ports/redact.rs`.
 The boat.dev deletion and Tailscale adapters are not built.
 Check machines are built and off by default (Check machines, below).
@@ -542,6 +543,10 @@ toolchain = "rented-toolchain.sh"   # optional: beside yard.toml, holds no secre
   A host with no `rented` table loads and behaves as today.
 - Refused at load: a `rental` that names no `[rentals]` entry, an unknown `kind`, a `rented` host with no `[network]` or no `[service] worker_listen`, no `monthly_limit_usd`, and `yardd`'s own host as a rented one.
   Like the rest of the file these tables refuse unknown keys.
+- `idle_minutes` defaults to 20 and must be at least 1; `monthly_limit_usd` must be positive and finite.
+  Load requires exactly one nonempty `key_path` or file-name `key_credential` for each account and network, resolves paths beside the config, and never opens a key.
+  Doctor reports a missing or widely readable key by path, never content.
+  Until renting is ready, rented hosts take no tickets, raise no down alerts, and doctor reports renting is not ready.
 - When the config and the yes differ, the lower limit holds and the size stays the agreed one, until a new yes.
 - **Keys** follow a GitHub App's: `key_path`, or `key_credential`, a name under `$CREDENTIALS_DIRECTORY`.
   They are files on `yardd`'s host that only its user can read, read at each use and never copied to the store, a log or any lane host.
@@ -700,7 +705,7 @@ Each remaining ticket carries its own tests; 2 to 9 use the fakes and need no ac
 |---|---|---|---|
 | 1 | **Partly built:** the trial and findings are recorded in section 6; the unanswered portions still need a trial | The owner's account | `docs/design/machines.md` |
 | 2 | **Partly built:** the rental and private-network ports, their fakes and shared redaction exist; boat.dev's lane-host operations remain in ticket 11 | 1 | `src/ports/mod.rs`, `src/ports/rental/`, `src/ports/network/`, `src/ports/redact.rs`, `docs/contracts.md` |
-| 3 | **Partly built:** `[rentals]` and its credentials exist for checks. Add `[network]`, `rented` host settings and their validation | 1 | `src/config.rs`, `src/config/hosts.rs`, `src/config/load.rs`, `src/config/rentals.rs`, `yard.example.toml`, `docs/contracts.md` |
+| 3 | **Built:** `[rentals]`, `[network]`, `rented` host settings and validation; rented hosts remain unavailable until orchestration is built | 1 | `src/config.rs`, `src/config/hosts.rs`, `src/config/load.rs`, `src/config/rentals.rs`, `yard.example.toml`, `docs/contracts.md` |
 | 4 | **Not built:** add rented-host machine records, operations, runs and cost | 2 | New `src/store/machines.rs` and a new migration in `src/store/migrations/`; `src/store/mod.rs`, `src/store/host_workers.rs` |
 | 5 | **Not built:** add `yard host rent`, `sleep`, `delete`, `list` and the two questions | 3, 4 | `src/cli/args.rs`, `src/cli/roles.rs`, `src/service/authz.rs`; new `src/service/machines.rs` and `src/service/machines/asks.rs`; `docs/design/identities.md` |
 | 6 | **Not built:** add sleep, wake, deadline and asleep-host handling | 5 | New `src/service/machines/pass.rs`; `src/service/mod.rs`, `src/service/hosts.rs`, `src/service/server/status.rs`, `src/dispatcher/hosts.rs`, `src/dispatcher/waits.rs`, `src/dispatcher/wake.rs`, `docs/design/worker.md` |

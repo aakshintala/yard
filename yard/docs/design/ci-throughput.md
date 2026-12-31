@@ -149,12 +149,12 @@ On pull requests and main pushes yard.yml runs these jobs at once, each on a sta
 | Job | What it runs | Waits for |
 |---|---|---|
 | `build` | `cargo nextest archive`, once, and the full test list | |
-| `tests (1)` to `tests (4)` | one part of the suite each, `--partition hash:<n>/4`, from the archive | `build` |
+| `tests (1)` to `tests (8)` | one part of the suite each, `--partition hash:<n>/8`, from the archive | `build` |
 | `root` | the two reruns as root and with a lane user, from the archive | `build` |
 | `lint` | clippy, fmt, repo-checks, the quarantine check, the console's checks and contract, eval | |
 | `check` | no check of its own: joins the parts' reports, holds the quarantine entries against the full list, and passes only if every job above ended `success` | all of them |
 | `arm-build` | on main only, build the ARM archive and test list without a cache | |
-| `arm-tests (1)` to `arm-tests (4)` | on main only, run one ARM part each without browser setup | `arm-build` |
+| `arm-tests (1)` to `arm-tests (8)` | on main only, run one ARM part each without browser setup | `arm-build` |
 | `check-linux-arm64` | on main only, join ARM reports and fail for any missing, failed, skipped or cancelled part, or missing or duplicate result | `arm-build`, `arm-tests` |
 
 On pull requests **and main**, app.yml runs the app's suite in four parts (t-3167):
@@ -203,13 +203,13 @@ How the verdict reads it:
 - yardd reads one report, `yard-junit-linux` from `check`, so a test keeps the identity it has on main (`yard`/`check`/binary/test) and a failure main has is still forgiven.
   `scripts/merge-parts.py` joins the parts' `junit.xml` files and holds them against the list.
   Each part uploads beside its report an `outcome` file: its `job.status` after its last step that can fail it, and the run attempt.
-  `check` uploads nothing, fails and names the part when any of the four parts left no readable report and outcome, or ended other than `success` without a failed test in its own report: else another part's known failure would forgive the broken part.
+  `check` uploads nothing, fails and names the part when any of the eight parts left no readable report and outcome, or ended other than `success` without a failed test in its own report: else another part's known failure would forgive the broken part.
   With every report there, a test with no result or two and a result not on the list each fail `check`, and each is written into `binaries.json` as a binary with no result, so rule 3 fails the head by name even where every failed test is forgiven.
   With no list (`build` failed) nothing is uploaded, which fails too.
 - A part whose test fails is itself red, so a rerun of the failed jobs runs its tests again and then `check`.
   A part that ended green with only `check` red would run no test again.
 - A red part is therefore a failed job the verdict has to judge by the report of `check`, not as a job outside `ci_test_jobs`.
-  The entry for `check` names them: `parts = ["tests (1)", "tests (2)", "tests (3)", "tests (4)"]` (t-2333).
+  The entry for `check` names them: `parts = ["tests (1)", "tests (2)", "tests (3)", "tests (4)", "tests (5)", "tests (6)", "tests (7)", "tests (8)"]` (t-2333).
   A pull request that changes the number of parts needs that list changed first; a name on it that no run has does no harm.
 - A rerun's uploads replace the same-named artifacts of the earlier attempt (`overwrite: true`); a part that passed keeps its report.
   A failed part's report from an earlier attempt is stale, since a rerun of the failed jobs runs that part again, and counts as none.
