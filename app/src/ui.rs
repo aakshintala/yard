@@ -300,6 +300,7 @@ pub(crate) fn app_with(
     };
     // Whether the owner can see the window decides whether a post drawn is seen (app.md, Direct).
     let mut app = App::new(spec)
+        .release_surface_when_hidden(std::time::Duration::from_secs(5))
         .on_key_capture(keys)
         .on_visibility(shown)
         .on_focus(front)
@@ -354,6 +355,21 @@ pub(crate) fn app_with(
             mac::keep_count_fresh(count.clone());
         }
     })
+}
+
+#[cfg(test)]
+mod surface_tests {
+    use super::*;
+    use crate::fixtures::Fake;
+
+    #[test]
+    fn app_requests_surface_release_after_five_seconds() {
+        let app = app(Arc::new(Fake::console()), Prefs::memory(), Device::this());
+        assert_eq!(
+            app.release_surface_hidden,
+            Some(std::time::Duration::from_secs(5))
+        );
+    }
 }
 
 /// Test only: counts the answers a read has posted to the UI thread, so a test waits for the

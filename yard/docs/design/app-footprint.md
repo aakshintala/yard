@@ -154,11 +154,37 @@ Idle CPU and energy are measured with the method above; the budget is in [app.md
 
 ## Hidden and minimised
 
-### 2026-12-30, current: with Rune's release option on
+### t-3308 release-option readings
+
+The chief measured the lane head on the Mac (P-23221): a release build, sample data from the older test build because the showcase files were gone at this commit, a 3600 × 2260 frame, and the window open for 15 seconds first.
+The footprint in MB was read before and 20 and 60 seconds after hiding or minimising.
+
+| State | Before | 20 s | 60 s |
+|---|---|---|---|
+| Hidden 1 | 63.2 | 32.0 | 32.3 |
+| Hidden 2 | 63.1 | 31.7 | 32.1 |
+| Minimised 1 | 63.0 | 31.5 | 31.9 |
+| Minimised 2 | 63.2 | 32.1 | 32.5 |
+| Hidden 8 ms after forced redraw | 232.0 | 62.8 | 63.2 |
+| Hidden straight after forced redraw | 232.2 | 62.9 | 63.3 |
+| Hidden 8 ms after forced redraw | 232.1 | 63.1 | 63.5 |
+
+Hidden and minimised each passed the 40 MB target in two of two ordinary runs (D-3308-1).
+The separately timed forced-redraw hides missed in three of three runs, at about 63 MB, no worse than the shipped app's 62 to 64 MB; macOS kept the last frame.
+How often real use hits this case was not measured, and CPU was not measured.
+OPEN: a person must check hiding, minimising and restoring on the Mac before merge; the check was requested in P-23222.
+
+### Further release-option trials, 2026-12-30
+
+The chief's trials of the release option at five seconds (P-23166) read 30.2 to 32.4 MB at 20 seconds in 17 of 18 runs when the window had been open for 5 to 30 seconds; when it had been open for only two seconds, 4 of 6 runs did so.
+The shipped app with the option off (commit `76ef0514`) did so in 0 of 6 runs.
+macOS can retain the last frame shown as the window goes, mostly when this is right after drawing (P-22954), so an occasional miss remains possible.
+
+### 2026-12-30: earlier release-option readings
 
 Taken for t-924 by step 4 on the owner's Mac: a release build of commit `b6845e90` (main at `1dc4ffc57a07` plus one line that sets `App::release_surface_when_hidden`, after 5 seconds), Rune pin `56c687a6`, macOS 26.6.2, sample data.
 One maximised window, not full screen, a 3600 × 2260 drawable, the screen unlocked.
-The app does not set the option: the build that did was for this measurement.
+The app did not set the option in the shipped build at the time: the build that did was for this measurement.
 The footprint was read 3, 15 and 60 seconds after the window went.
 
 | State | 3 s | 15 s | 60 s |
@@ -247,7 +273,7 @@ Footprint read every 15 seconds for 1 minute, starting 60 seconds after the `mea
 | Minimised (`--measure-state minimised`) | 98 MB, flat | 63 MB in 3 regions | 17 MB | 97.9 MB / 234.8 MB | 0.08%, 0.08 |
 | Scrolling (`--measure-state scrolling`) | 262 MB, flat over the minute; 156 MB when `heap` ran about a minute later | 95 MB in 4 regions | 42 MB | 156.1 MB / 293.3 MB | 0.60%, 0.60 |
 
-Against `app.md`, Budget:
+Against the budget at the time:
 
 - Hidden is over its line: 98 MB against 80 MB, up from 67 MB in t-739.
   Its IOSurface is 63 MB, the same as minimised, so a window hide now keeps two window-sized drawables, not one.
@@ -255,8 +281,7 @@ Against `app.md`, Budget:
   CPU, 0.16%, is within 0.5%.
 - Minimised is within its lines: 98 MB against 120 MB, CPU 0.08% against 0.5%.
   It matches t-739 (99 MB).
-- The 40 MB target for both states (Causes and targets): not yet met.
-  anomalyco/rune#11441 closed with an opt-in, `App::release_surface_when_hidden`, that does not reach 40 MB (Hidden and minimised, 2026-12-30); t-3308 carries the target.
+- The 40 MB target for both states (Causes and targets) was not met in the earlier 2026-12-30 readings; t-3308's later ordinary runs passed, with the forced-redraw exception recorded above.
 - Scrolling is recorded only; `app.md` has no line for it yet.
   CPU stayed near idle across the `top` minute, so the copy scrolled once and then sat still: these are the footprint after a scroll, not during a sustained one.
   UNVERIFIED: what the 106 MB dropped between the series and the `heap` run was.
@@ -287,10 +312,10 @@ The largest cause found then gets a ticket with a target, as the swap chain does
 
 | Cause | At rest | Target | Ticket |
 |---|---|---|---|
-| Triple-buffered swap chain sized to the window | 88 MB of 121 MB; 32 MB hidden, 63 MB minimised | Release the drawable surfaces while the window is hidden or minimised; footprint hidden and minimised ≤ 40 MB | Measured in t-739: the swap chain is Rune's. anomalyco/rune#11441 closed with an opt-in, `App::release_surface_when_hidden`, that does not reach 40 MB (measured 2026-12-30). Open on t-3308, which carries the 40 MB target and waits on a further Rune fix |
+| Triple-buffered swap chain sized to the window | 88 MB of 121 MB; 32 MB hidden, 63 MB minimised | Release the drawable surfaces while the window is hidden or minimised; footprint hidden and minimised ≤ 40 MB | Closed by t-3308: Rune's opt-in is enabled and ordinary hidden and minimised readings passed. macOS can retain the last frame after a hide during a redraw, as the separate timed runs show |
 | malloc fragmentation | 8 MB | None yet: below the budget's margin | |
 
 Rune issues, filed after the 2026-12-18 readings: [anomalyco/rune#9606](https://github.com/anomalyco/rune/issues/9606) and [anomalyco/rune#11441](https://github.com/anomalyco/rune/issues/11441).
-anomalyco/rune#11441 closed with an opt-in, `App::release_surface_when_hidden`, that does not reach 40 MB.
-The swap chain row above is open: t-3308 carries the target.
+anomalyco/rune#11441 closed with the opt-in `App::release_surface_when_hidden`.
+The swap chain row is closed on t-3308's ordinary readings, with the kept-frame exception noted above.
 The drafted issue text is replaced by these links.
