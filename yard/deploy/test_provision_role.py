@@ -79,6 +79,15 @@ class ProvisionTests(unittest.TestCase):
                            b"User may not run sudo on this machine."):
                 with self.subTest(platform=platform, denial=denial):
                     self.assertEqual(self.check(platform, sudo=(1, b"", denial)), self.account)
+            # sudo-rs prints the denial and exits 0 for a user with no rights.
+            with self.subTest(platform=platform, sudo_rs=True):
+                denial = b"User yard-role-alpha is not allowed to run sudo on host.\n"
+                self.assertEqual(self.check(platform, sudo=(0, denial, b"")), self.account)
+                for result in ((0, b"User yard-role-alpha may run the following commands on host:\n    (ALL) ALL\n", b""),
+                               (0, b"", b""), (2, denial, b"")):
+                    with self.subTest(result=result):
+                        with self.assertRaisesRegex(ValueError, "sudo permissions or sudo denial"):
+                            self.check(platform, sudo=result)
 
     def test_linux_and_mac_refuse_inherited_groups_or_readable_owner_files(self):
         for platform in ("linux", "darwin"):
