@@ -243,7 +243,7 @@ The lease binds as on a box, the worker's `capacity` says `split`, and the Mac s
   It needs that login, as auto-login does.
 - Rejected: the worker, runner and jobs as the owner's account, started by hand, with `only_marked = true`.
   A job could read the owner's home and Keychain, so the Mac took only marked tickets, and the lease did not bind.
-  - The worker sets `AbandonProcessGroup`-like behaviour itself on macOS: jobs are started in their own process group, so they outlive a worker restart.
+- The worker sets `AbandonProcessGroup`-like behaviour itself on macOS: jobs are started in their own process group, so they outlive a worker restart.
 
 ## 8. A single-host install keeps working
 
