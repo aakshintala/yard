@@ -242,7 +242,8 @@ How long a machine ran is yard's own clock: no running time is taken from a serv
 **Two machines.**
 The random key guards against a second machine only as long as the service remembers it, 24 hours on boat.dev.
 After that the label is the guard.
-If `find` ever returns two, yard keeps the one whose id it recorded, or else the older, stops the other and asks the person to have it deleted.
+If `find` ever returns two, yard keeps the one whose id it recorded, or else the older, stops the other and asks the person whether to delete it.
+The other gets a row of its own, named `<host>-extra-<its id>`, so its stop is recorded before it is sent and the question names it.
 It never deletes one by itself.
 
 ### First-time setup

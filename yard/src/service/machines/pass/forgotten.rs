@@ -10,100 +10,110 @@ use super::*;
 impl Pass<'_> {
     /// Look for machines yard has forgotten at one service (machines.md
     /// section 4, "A machine nobody remembers", point 4), under the label of
-    /// every host yard rents or ever rented there. `true` once every one found
-    /// is stopped; else the caller looks again soon.
+    /// every host yard rents or ever rented there. `true` once every label was
+    /// read; else the caller looks again soon.
     pub(crate) fn find_forgotten(&self, service: &str) -> Result<bool, PassError> {
         let Some(rental) = (self.rental)(service) else {
             return Ok(true);
         };
-        let mut labels: std::collections::BTreeSet<(String, String)> = self
-            .store
-            .machine_labels()?
-            .into_iter()
-            .filter(|(at, _, _)| at == service)
-            .map(|(_, host, label)| (host, label))
-            .collect();
-        for (host, wanted) in &self.config.hosts {
-            if wanted.rented.as_ref().is_some_and(|r| r.rental == service) {
-                labels.insert((host.clone(), format!("yard-{host}")));
+        let mut labels = std::collections::BTreeMap::<String, String>::new();
+        let recorded = self.store.machine_labels()?.into_iter();
+        let recorded = recorded.filter(|(at, _, _)| at == service);
+        for (_, host, label) in recorded {
+            // A second machine's row shares the label under a longer name
+            // ([`extra_host`]): the label is the host's own.
+            let of = labels.entry(label).or_insert_with(|| host.clone());
+            if host.len() < of.len() {
+                *of = host;
             }
         }
-        let mut settled = true;
-        for (host, label) in labels {
-            settled &= match rental.find(&label) {
-                Ok(found) => self.keep_one(rental.as_ref(), service, &host, &label, found)?,
-                Err(_) => false,
-            };
+        for (host, wanted) in &self.config.hosts {
+            if wanted.rented.as_ref().is_some_and(|r| r.rental == service) {
+                labels.insert(format!("yard-{host}"), host.clone());
+            }
         }
-        Ok(settled)
+        let mut read = true;
+        for (label, host) in labels {
+            match rental.find(&label) {
+                Ok(found) => self.record_found(service, &host, &label, found)?,
+                Err(_) => read = false,
+            }
+        }
+        Ok(read)
     }
 
-    /// Of the machines under one label keep the recorded one, else the older,
-    /// and stop the others. Yard deletes none of them.
-    pub(super) fn keep_one(
+    /// Record every machine under one label that has no row. The host keeps
+    /// the recorded one, else the older; each other gets a row of its own. The
+    /// looks at those rows stop the machines and ask about deleting them.
+    fn record_found(
         &self,
-        rental: &dyn Rental,
         service: &str,
         host: &str,
         label: &str,
         mut found: Vec<Machine>,
-    ) -> Result<bool, PassError> {
-        found.retain(|machine| machine.state != State::Deleting);
+    ) -> Result<(), PassError> {
+        let rows = self.store.live_rented_machines()?;
+        found.retain(|machine| {
+            let id = Some(&machine.id);
+            machine.state != State::Deleting
+                && !rows
+                    .iter()
+                    .any(|row| row.service == service && row.service_id.as_ref() == id)
+        });
         found.sort_by_key(|m| (m.created.is_none(), m.created.clone(), m.id.clone()));
-        let Some(older) = found.first() else {
-            return Ok(true);
-        };
-        let live = self.store.live_rented_machine(host)?;
-        // The host's record may be of a machine at another service.
-        let live_here = live.as_ref().filter(|live| live.service == service);
-        let recorded = live_here.and_then(|live| live.service_id.clone());
-        let keep = recorded.unwrap_or_else(|| older.id.clone());
-        if live.is_none() {
-            // Terms of zero: nobody said yes to spending anything on it.
-            self.store.create_rented_machine(&RentedMachine {
-                id: 0,
-                host: host.into(),
-                service: service.into(),
-                service_id: Some(keep.clone()),
-                label: label.into(),
-                wanted: ASLEEP.into(),
-                why: NO_RECORD.into(),
-                setup_step: None,
-                leaving_step: None,
-                question: "none".into(),
-                size: older.size.clone().unwrap_or_else(|| "unknown".into()),
-                hourly_price: 0.0,
-                storage_price: 0.0,
-                plan: String::new(),
-                monthly_limit: 0.0,
-                gone: false,
-            })?;
-        }
-        let mut settled = true;
-        let kept_here = live.is_none() || live_here.is_some();
-        for extra in found.iter().filter(|m| !kept_here || m.id != keep) {
-            self.tell(
-                host,
-                &format!("extra {}", extra.id),
-                format!(
-                    "{service} has another machine for {}: {}",
-                    shown_host(host),
-                    extra.id
-                ),
-                "Yard keeps the one it has on record, or the older, and stops this one.",
-                "Delete it at the service if you do not need its disk.",
-            )?;
-            if extra.state != State::Stopped {
-                // Stopping twice is harmless and this machine has no row, so
-                // the send is not recorded: the next look reads it again.
-                settled = false;
-                if let Err(failure) = rental.stop(&extra.id) {
-                    eprintln!("yardd: stopping {}: {}", extra.id, said(&failure));
+        let mut found = found.into_iter();
+        match rows.iter().find(|row| row.host == host) {
+            None => {
+                if let Some(older) = found.next() {
+                    self.record(service, host.into(), label, older)?;
                 }
             }
+            // Its machine is being made: setup records the older.
+            Some(row) if row.service == service && row.service_id.is_none() => {
+                found.next();
+            }
+            Some(_) => {}
         }
-        Ok(settled)
+        for extra in found {
+            self.record(service, extra_host(host, &extra.id), label, extra)?;
+        }
+        Ok(())
     }
+
+    fn record(
+        &self,
+        service: &str,
+        host: String,
+        label: &str,
+        machine: Machine,
+    ) -> Result<(), PassError> {
+        // Terms of zero: nobody said yes to spending anything on it.
+        self.store.create_rented_machine(&RentedMachine {
+            id: 0,
+            host,
+            service: service.into(),
+            service_id: Some(machine.id),
+            label: label.into(),
+            wanted: ASLEEP.into(),
+            why: NO_RECORD.into(),
+            setup_step: None,
+            leaving_step: None,
+            question: "none".into(),
+            size: machine.size.unwrap_or_else(|| "unknown".into()),
+            hourly_price: 0.0,
+            storage_price: 0.0,
+            plan: String::new(),
+            monthly_limit: 0.0,
+            gone: false,
+        })?;
+        Ok(())
+    }
+}
+
+/// The name a second machine under `host`'s label is recorded and asked about
+/// under. No host in the config has it, so no ticket runs there.
+fn extra_host(host: &str, id: &str) -> String {
+    format!("{host}-extra-{id}")
 }
 
 impl Look<'_> {
@@ -121,6 +131,18 @@ impl Look<'_> {
                     let seen = format!("{host}'s machine is gone, and its worktree with it");
                     hosts::park_lost(store, &host, &seen)?;
                     hosts::end_lost_jobs(store, shared, &host, &seen)?;
+                    // Told here: the steps below may wait on the network.
+                    store.end_alerts(&hosts::down_key(&host), "Its machine is gone.")?;
+                    self.tell(
+                        "gone",
+                        format!(
+                            "{}'s machine is gone from {}",
+                            shown_host(&host),
+                            self.row.service
+                        ),
+                        "Its tickets are parked; work there that was not pushed is lost.",
+                        "Rent it again if you still want it.",
+                    )?;
                 }
                 "token" => {
                     let worker = format!("worker:{host}");
@@ -138,17 +160,6 @@ impl Look<'_> {
         if let Some((run, _)) = store.open_machine_run(self.row.id)? {
             store.end_machine_run(run, self.pass.now)?;
         }
-        store.end_alerts(&hosts::down_key(&host), "Its machine is gone.")?;
-        self.tell(
-            "gone",
-            format!(
-                "{}'s machine is gone from {}",
-                shown_host(&host),
-                self.row.service
-            ),
-            "Its tickets are parked; work there that was not pushed is lost.",
-            "Rent it again if you still want it.",
-        )?;
         self.put_row(|row| {
             row.leaving_step = None;
             row.gone = true;
@@ -197,7 +208,7 @@ impl Look<'_> {
             self.want(ASLEEP, "its host is not in the config".into())?;
         }
         if self.watch.asked_left.is_none() {
-            let why = match in_config {
+            let why = match self.row.why == NO_RECORD {
                 true => "Yard had no record of this machine, so it stops it.",
                 false => "No host in the config uses this machine, so yard stops it.",
             };

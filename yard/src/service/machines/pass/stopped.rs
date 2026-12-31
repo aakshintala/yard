@@ -79,11 +79,19 @@ impl Look<'_> {
         }
         self.watch.settled = true;
         self.watch.stop_tries = 0;
-        self.watch.stop_sent_at = None;
-        self.watch.up_since = None;
+        let sent = self.watch.stop_sent_at.take();
+        let up_since = self.watch.up_since.take();
         self.watch.draining_since = None;
         self.watch.down_since = None;
-        let stopped = *self.watch.stopped_at.get_or_insert(now);
+        // Yard may see the stop days late, so its disk's days count from the
+        // earliest it can have stopped: when yard sent the stop, else its
+        // deadline, unless that is of an earlier start.
+        let passed = self.watch.deadline.filter(|at| *at <= now);
+        let passed = passed.filter(|at| up_since.is_none_or(|up| up < *at));
+        let stopped = *self
+            .watch
+            .stopped_at
+            .get_or_insert(sent.or(passed).unwrap_or(now));
         if self.row.why == PRICE_UP
             && self.watch.asked_price.is_none()
             && let Err(Unpriced::Higher(price)) = self.priced(machine)
@@ -164,6 +172,9 @@ impl Look<'_> {
                     return Ok(());
                 }
                 self.watch.recovery = 1;
+                if !self.wanted_up() {
+                    self.watch.stop_sent_at = Some(self.pass.now);
+                }
                 self.save()?;
                 if let Err(Failure::Busy(_)) = self.send("stop", |rental, id| rental.stop(id))? {
                     self.watch.recovery = 0;
