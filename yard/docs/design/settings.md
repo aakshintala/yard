@@ -139,7 +139,7 @@ No release and no restart, but each change waits for the owner, for a decision t
 
 `pipeline.<name>.<node>.skills` and `roles.<name>.skills` are operating settings, shown with their file and in-force values by `yard settings`.
 They select existing instructions rather than changing the pipeline's graph, commands, checks or review rules, so they are the sole exception to the pipeline's kept keys.
-A role may change a pipeline node's selection only when it owns every repo using that pipeline, or is the chief; a role may change its own selection, and the chief may change any role's.
+A role may change a pipeline node's selection only when at least one repo uses that pipeline and it owns every repo using it, or it is the chief; a role may change its own selection, and the chief may change any role's.
 Admin and the owner may also change these selections.
 Each value is a whole table of skill names to `"always"` or `"useful"`; every name must be in the last-read pack, and a missing pack or unknown name is refused.
 A clear returns to the file's value.

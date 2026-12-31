@@ -249,6 +249,37 @@ fn role_skill_selection_is_owned_validated_and_applies_on_next_read() {
     let mut grouped = Config::parse(&text, Path::new("/srv/yard")).unwrap();
     grouped.jobs.state = dir.path().to_path_buf();
     let (other_store, _) = crate::store::testing::store();
+    let unused = "pipeline.default.build.skills";
+    for value in [Some("{ tdd = \"useful\" }"), None] {
+        let why = refusal(set(
+            &grouped,
+            &other_store,
+            unused,
+            value,
+            "switchyard",
+            "w",
+        ));
+        assert!(why.contains("no repo uses default"), "{why}");
+    }
+    assert!(other_store.settings().unwrap().is_empty());
+    let mut grouped_chief = grouped.clone();
+    grouped_chief
+        .roles
+        .as_mut()
+        .unwrap()
+        .get_mut("surveyor")
+        .unwrap()
+        .chief = true;
+    set(
+        &grouped_chief,
+        &other_store,
+        unused,
+        Some("{ tdd = \"useful\" }"),
+        "surveyor",
+        "w",
+    )
+    .unwrap();
+    set(&grouped_chief, &other_store, unused, None, "surveyor", "w").unwrap();
     set(
         &grouped,
         &other_store,

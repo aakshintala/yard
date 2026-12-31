@@ -271,6 +271,7 @@ fn asked(
         && file.chief() != Some(by)
     {
         use crate::values::ticket::TicketKind;
+        let mut used = false;
         for (repo, settings) in &file.repos {
             let uses = [TicketKind::Task, TicketKind::Bug, TicketKind::Sweep]
                 .into_iter()
@@ -281,11 +282,17 @@ fn asked(
                         .map_or("default", |choice| choice.name(kind))
                         == pipeline
                 });
+            used |= uses;
             if uses && file.repo_role(repo) != Some(by) {
                 return Err(format!(
                     "{name}: {by} does not own {repo}, which uses {pipeline}"
                 ));
             }
+        }
+        if !used {
+            return Err(format!(
+                "{name}: no repo uses {pipeline}, so only the chief, owner or admin may change it"
+            ));
         }
     }
     // Stored as TOML writes it, so `from` and `to` read alike.
