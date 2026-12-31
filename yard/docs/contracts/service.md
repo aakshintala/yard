@@ -378,14 +378,16 @@
   - `request.<kind>.{count,cpu_ms,ms_median,ms_p90,ms_max}`: the requests, their total CPU, and the time to answer (median and 90th percentile at most 5% over, the slowest exact);
   - `job.<kind>.{count,secs_median,secs_p90}`: the jobs that ended that day by `jobs.kind`, checks included, and their lengths from start to end.
 
+  App summaries are source `app` and have metadata in `app_speed_days` (day, device kind, app version and system version), kept 400 days.
+  An app figure is `few` below five samples.
   A request or job kind with none that day has no row.
   A figure that could not be read is null.
-  A day is marked `few` below 144 samples, 20 requests of a kind or 5 jobs of a kind, and is never compared.
+  A service day is marked `few` below 144 samples, 20 requests of a kind or 5 jobs of a kind, and is never compared.
 
-  In the same transaction as the save, once 17 days have any reading, `yardd` compares each figure's median over the last 3 days (at least 2 usable) with its median over the 14 before (at least 7 usable).
-  `cpu_ms` is compared per request.
+  In the same transaction as the save, once 17 days have any reading for a source and device, `yardd` compares each figure's median over the last 3 days (at least 2 usable) with its median over the 14 before (at least 7 usable).
+  Only the service's `cpu_ms` is compared per request.
   Counts are not compared; the times to answer of commands that wait by design are compared like any other.
-  A figure is worse when the recent median is over 25% above the earlier one and also over its floor: 5% of one core, 100 MiB, 50 ms to answer, 10 ms of CPU per request, 60 s of job.
+  A figure is worse when the recent median is over 25% above the earlier one and also over its floor: 5% of one core, 100 MiB, 50 ms to answer, 10 ms of CPU per request, 60 s of job; app `_ms` figures have a 50 ms floor and app memory 100 MiB.
   One alert names every worse figure and goes to the role that takes `yardd:cpu` (`[alerts] yardd`, else `[alerts] host`), so at most one post a day; when that resolves to the owner, none is written.
 
   `yard stats speed` prints each figure's last 14 days, `?`
