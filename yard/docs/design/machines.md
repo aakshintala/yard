@@ -1,6 +1,6 @@
 # Design: how yard uses a rented machine
 
-Status: rented lane hosts and their orchestration are planned again since 2026-12-30, but not built. The `Rental` port and fake cover check-machine operations and lane-host deletion; `PrivateNetwork` and its fake provide join keys, lookup and removal, with shared redaction in `src/ports/redact.rs`. The boat.dev deletion and Tailscale adapters are not built. Check machines are built and off by default (Check machines, below). The services were checked against their public documentation on 2026-12-24. A boat.dev trial ran on 2026-12-24 and ended early on 2026-12-25, when rented lane hosts were taken out of plan.
+Status: rented lane-host storage is built; orchestration is planned again since 2026-12-30, but not built. The `Rental` port and fake cover check-machine operations and lane-host deletion; `PrivateNetwork` and its fake provide join keys, lookup and removal, with shared redaction in `src/ports/redact.rs`. The boat.dev deletion and Tailscale adapters are not built. Check machines are built and off by default (Check machines, below). The services were checked against their public documentation on 2026-12-24. A boat.dev trial ran on 2026-12-24 and ended early on 2026-12-25, when rented lane hosts were taken out of plan.
 
 Someone with only a laptop can rent a machine from a service such as boat.dev and have yard use it as a lane host. This document says what yard asks of such a service, how a rented machine joins, sleeps, wakes and leaves, and what it may cost.
 
@@ -111,7 +111,7 @@ A service is a port, `Rental`, in `src/ports/rental/`, with one adapter per serv
 | `Gone` | No machine with this id | Section 3, "Asleep, waking or dead" |
 | `NoAnswer` | Timed out or cut off. The service may have done it | Reads first, then repeats, as below |
 
-**A lost answer.** Before each call that changes something, yard writes a row to `machine_ops`: the operation, the machine, a random key and the time. It writes the answer to the same row. After a lost answer or a restart of `yardd`, an open row says what may have happened, and yard reads the machine's state before it sends anything again. One machine has one open row at a time.
+**A lost answer.** Before each call that changes something, yard writes a row to `machine_ops`: the operation, the machine, a random key and the time. It writes the answer to the same row. After a lost answer or a restart of `yardd`, an open row says what may have happened, and yard reads the machine's state before it sends anything again. One machine has one open row at a time. The store enforces this with a partial unique index; the lane-host callers are not built yet.
 
 | Operation | Takes | Returns | Fails | Safe to repeat because |
 |---|---|---|---|---|
@@ -276,7 +276,7 @@ A waking ticket has the wait reason `host_waking`, with `cause` `starting`, `set
 
 > Rent a machine for yard? Service boat.dev, size `default` (4 vCPU, 8 GB, 51 GB disk). $0.036 an hour while it runs, nothing while it sleeps. Needs boat.dev's $20 a month plan, which you buy yourself and which includes $20 of running time. Yard will use at most $40 a month. Yard will start and stop it without asking, put it on your private network where it can reach only yard, and give it yard's own access to your repos. boat.dev can read what is on its disk.
 
-The question holds the service, size, hourly price, storage price, plan and limit as fields, and the yes copies them to the machine's row. Later edits of the config change nothing until a new yes.
+The question holds the service, size, hourly price, storage price, plan and limit as fields, and the yes copies them to the machine's row. Later edits of the config change nothing until a new yes. The store keeps the snapshot separately from operational updates, retains gone machines and permits the host name to be reused. It keeps priced run spans, service figures and notification state per month, and last reported lanes, repos and system. Its interval read clips spans to requested UTC boundaries without computing cost; the caller records the send, stop and price-change times.
 
 | Without asking, inside the yes | A new yes |
 |---|---|
@@ -463,7 +463,7 @@ Paths are relative to `yard/`; `new` marks a path that does not exist yet. Statu
 | 1 | **Partly built:** the trial and findings are recorded in section 6; the unanswered portions still need a trial | The owner's account | `docs/design/machines.md` |
 | 2 | **Partly built:** the rental and private-network ports, their fakes and shared redaction exist; boat.dev's lane-host operations remain in ticket 11 | 1 | `src/ports/mod.rs`, `src/ports/rental/`, `src/ports/network/`, `src/ports/redact.rs`, `docs/contracts.md` |
 | 3 | **Partly built:** `[rentals]` and its credentials exist for checks. Add `[network]`, `rented` host settings and their validation | 1 | `src/config.rs`, `src/config/hosts.rs`, `src/config/load.rs`, `src/config/rentals.rs`, `yard.example.toml`, `docs/contracts.md` |
-| 4 | **Not built:** add rented-host machine records, operations, runs and cost | 2 | New `src/store/machines.rs` and a new migration in `src/store/migrations/`; `src/store/mod.rs`, `src/store/host_workers.rs` |
+| 4 | **Built:** rented-host machine records, operations, runs and cost storage; orchestration and cost calculation remain in later tickets | 2 | New `src/store/machines.rs` and a new migration in `src/store/migrations/`; `src/store/mod.rs`, `src/store/host_workers.rs` |
 | 5 | **Not built:** add `yard host rent`, `sleep`, `delete`, `list` and the two questions | 3, 4 | `src/cli/args.rs`, `src/cli/roles.rs`, `src/service/authz.rs`; new `src/service/machines.rs` and `src/service/machines/asks.rs`; `docs/design/identities.md` |
 | 6 | **Not built:** add sleep, wake, deadline and asleep-host handling | 5 | New `src/service/machines/pass.rs`; `src/service/mod.rs`, `src/service/hosts.rs`, `src/service/server/status.rs`, `src/dispatcher/hosts.rs`, `src/dispatcher/waits.rs`, `src/dispatcher/wake.rs`, `docs/design/worker.md` |
 | 7 | **Not built:** add the lane-host cost count and limit, separate from checks | 6 | New `src/service/machines/cost.rs` and `src/service/machines/pass.rs`; `src/dispatcher/admits.rs`, `src/dispatcher/hosts.rs`, `src/dispatcher/waits.rs`, `docs/design/worker.md` |

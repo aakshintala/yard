@@ -89,6 +89,10 @@ mod handoffs;
 mod headline_writes;
 mod helpers;
 mod host_serving;
+pub mod machines;
+#[cfg(test)]
+#[path = "machines_tests.rs"]
+mod machines_tests;
 pub(crate) use host_serving::{SERVES_NONE_AFTER_MS, serves_none_condition, serves_none_host};
 mod host_workers;
 mod import;

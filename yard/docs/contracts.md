@@ -410,6 +410,8 @@ Check-machine accounting lives in `src/store/check_machines.rs`. `check_machine.
 
 ## Migrations
 
+Rented lane-host storage (machines.md sections 1 and 4) uses `rented_machines` for machine identity, operational state and the yes snapshot; `machine_ops` for durable intents and answers, with at most one open intent per machine; `machine_runs` for priced time spans; `machine_costs` for service figures and notification state by UTC month; and `machine_host_capacity` for the worker's last reported lanes, repos and system. History remains after a machine is gone and its host name can be reused. These tables contain no secret columns. The store does not call a service or calculate costs.
+
 - A migration is one file in `src/store/migrations/`, named `<YYYYMMDDHHMM>_<slug>.sql`: the UTC date and time it was written, then lowercase letters, digits and `_`. The first is `0000_baseline.sql`, which sorts before every dated name.
 - `build.rs` lists the directory in name order at compile time. There is no list to edit, so two branches that each add a migration do not conflict.
 - The store records each applied migration by name in the `migrations` table (`name`, `applied_at`). At open it applies, in name order, every known migration not recorded, each in its own transaction with its record. A migration that merges after one that sorts later has been applied still runs.

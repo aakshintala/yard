@@ -1,0 +1,266 @@
+//! Persistent rented lane-host facts, operations and priced running spans.
+//! The service and the caller decide state; this module only records facts.
+//!
+//! Edit it for: the durable record of rented hosts (machines.md sections 1 and 4).
+
+use rusqlite::{OptionalExtension, params};
+
+use super::{Store, StoreError};
+
+/// One machine and the terms of the person's yes. Times are UTC milliseconds.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RentedMachine {
+    pub id: i64,
+    pub host: String,
+    pub service: String,
+    pub service_id: Option<String>,
+    pub label: String,
+    pub wanted: String,
+    pub why: String,
+    pub setup_step: Option<String>,
+    pub leaving_step: Option<String>,
+    pub question: String,
+    pub size: String,
+    pub hourly_price: f64,
+    pub storage_price: f64,
+    pub plan: String,
+    pub monthly_limit: f64,
+    pub gone: bool,
+}
+
+/// A durable intent and, when received, its answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MachineOp {
+    pub id: i64,
+    pub machine: i64,
+    pub operation: String,
+    pub key: String,
+    pub sent_at: i64,
+    pub answer: Option<String>,
+    pub answered_at: Option<i64>,
+}
+
+/// One interval at one running price. An absent end means it is still open.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MachineRun {
+    pub id: i64,
+    pub machine: i64,
+    pub started_at: i64,
+    pub ended_at: Option<i64>,
+    pub hourly_price: f64,
+}
+
+/// The service's monthly figure and whether the person was told.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MachineCost {
+    pub month: String,
+    pub service_cost: Option<f64>,
+    pub told: bool,
+}
+
+/// The last capacity reported by a machine's worker.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MachineCapacity {
+    pub lanes: Option<u32>,
+    pub repos: Vec<String>,
+    pub system: Option<String>,
+}
+
+fn machine_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<RentedMachine> {
+    Ok(RentedMachine {
+        id: row.get(0)?,
+        host: row.get(1)?,
+        service: row.get(2)?,
+        service_id: row.get(3)?,
+        label: row.get(4)?,
+        wanted: row.get(5)?,
+        why: row.get(6)?,
+        setup_step: row.get(7)?,
+        leaving_step: row.get(8)?,
+        question: row.get(9)?,
+        size: row.get(10)?,
+        hourly_price: row.get(11)?,
+        storage_price: row.get(12)?,
+        plan: row.get(13)?,
+        monthly_limit: row.get(14)?,
+        gone: row.get(15)?,
+    })
+}
+
+impl Store {
+    /// Create a new machine and copy the yes. The id is assigned by the store.
+    pub fn create_rented_machine(&self, m: &RentedMachine) -> Result<i64, StoreError> {
+        self.conn.execute("INSERT INTO rented_machines (host, service, service_id, label, wanted, why, setup_step, leaving_step, question, size, hourly_price, storage_price, plan, monthly_limit, gone) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)", params![m.host, m.service, m.service_id, m.label, m.wanted, m.why, m.setup_step, m.leaving_step, m.question, m.size, m.hourly_price, m.storage_price, m.plan, m.monthly_limit, m.gone])?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    /// Read one machine, including a deleted or vanished machine.
+    pub fn rented_machine(&self, id: i64) -> Result<Option<RentedMachine>, StoreError> {
+        Ok(self.conn.query_row("SELECT id, host, service, service_id, label, wanted, why, setup_step, leaving_step, question, size, hourly_price, storage_price, plan, monthly_limit, gone FROM rented_machines WHERE id = ?1", [id], machine_row).optional()?)
+    }
+
+    /// Read every machine associated with a host, including history.
+    pub fn rented_machines_for_host(&self, host: &str) -> Result<Vec<RentedMachine>, StoreError> {
+        let mut s = self.conn.prepare("SELECT id, host, service, service_id, label, wanted, why, setup_step, leaving_step, question, size, hourly_price, storage_price, plan, monthly_limit, gone FROM rented_machines WHERE host = ?1 ORDER BY id")?;
+        Ok(s.query_map([host], machine_row)?
+            .collect::<Result<_, _>>()?)
+    }
+
+    /// Change operational facts, without changing the yes.
+    pub fn update_rented_machine(&self, m: &RentedMachine) -> Result<(), StoreError> {
+        self.conn.execute("UPDATE rented_machines SET service_id = ?2, wanted = ?3, why = ?4, setup_step = ?5, leaving_step = ?6, gone = ?7 WHERE id = ?1", params![m.id, m.service_id, m.wanted, m.why, m.setup_step, m.leaving_step, m.gone])?;
+        Ok(())
+    }
+
+    /// A newly approved yes replaces the old terms explicitly.
+    pub fn update_machine_yes(&self, m: &RentedMachine) -> Result<(), StoreError> {
+        let n = self.conn.execute("UPDATE rented_machines SET question = ?2, size = ?3, hourly_price = ?4, storage_price = ?5, plan = ?6, monthly_limit = ?7 WHERE id = ?1", params![m.id, m.question, m.size, m.hourly_price, m.storage_price, m.plan, m.monthly_limit])?;
+        if n != 1 {
+            return Err(rusqlite::Error::QueryReturnedNoRows.into());
+        }
+        Ok(())
+    }
+
+    /// Write the intent before sending; SQLite refuses a second open intent.
+    pub fn begin_machine_op(
+        &self,
+        machine: i64,
+        operation: &str,
+        key: &str,
+        sent_at: i64,
+    ) -> Result<i64, StoreError> {
+        self.conn.execute("INSERT INTO machine_ops (machine, operation, operation_key, sent_at) VALUES (?1, ?2, ?3, ?4)", params![machine, operation, key, sent_at])?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    /// Record an answer on the intent, not on a separate row.
+    pub fn answer_machine_op(&self, id: i64, answer: &str, at: i64) -> Result<(), StoreError> {
+        let n = self.conn.execute(
+            "UPDATE machine_ops SET answer = ?2, answered_at = ?3 WHERE id = ?1 AND answer IS NULL",
+            params![id, answer, at],
+        )?;
+        if n != 1 {
+            return Err(rusqlite::Error::QueryReturnedNoRows.into());
+        }
+        Ok(())
+    }
+
+    /// Read a machine's operations in send order, including any open intent.
+    pub fn machine_ops(&self, machine: i64) -> Result<Vec<MachineOp>, StoreError> {
+        let mut s = self.conn.prepare("SELECT id, machine, operation, operation_key, sent_at, answer, answered_at FROM machine_ops WHERE machine = ?1 ORDER BY id")?;
+        Ok(s.query_map([machine], |r| {
+            Ok(MachineOp {
+                id: r.get(0)?,
+                machine: r.get(1)?,
+                operation: r.get(2)?,
+                key: r.get(3)?,
+                sent_at: r.get(4)?,
+                answer: r.get(5)?,
+                answered_at: r.get(6)?,
+            })
+        })?
+        .collect::<Result<_, _>>()?)
+    }
+
+    /// Begin a span at the send time, with the price then in force.
+    pub fn begin_machine_run(&self, machine: i64, at: i64, price: f64) -> Result<i64, StoreError> {
+        self.conn.execute(
+            "INSERT INTO machine_runs (machine, started_at, hourly_price) VALUES (?1, ?2, ?3)",
+            params![machine, at, price],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    /// Close a span when the machine stops or its price changes.
+    pub fn end_machine_run(&self, id: i64, at: i64) -> Result<(), StoreError> {
+        let n = self.conn.execute(
+            "UPDATE machine_runs SET ended_at = ?2 WHERE id = ?1 AND ended_at IS NULL",
+            params![id, at],
+        )?;
+        if n != 1 {
+            return Err(rusqlite::Error::QueryReturnedNoRows.into());
+        }
+        Ok(())
+    }
+
+    /// Split a running span on a price change, atomically.
+    pub fn change_machine_run_price(
+        &self,
+        machine: i64,
+        run: i64,
+        at: i64,
+        price: f64,
+    ) -> Result<i64, StoreError> {
+        self.atomically(|| {
+            let n = self.conn.execute("UPDATE machine_runs SET ended_at = ?3 WHERE id = ?1 AND machine = ?2 AND ended_at IS NULL", params![run, machine, at])?;
+            if n != 1 { return Err(StoreError::from(rusqlite::Error::QueryReturnedNoRows)); }
+            self.begin_machine_run(machine, at, price)
+        })
+    }
+
+    /// Return spans clipped to the UTC interval [from, until), without pricing them.
+    pub fn machine_runs_between(
+        &self,
+        machine: i64,
+        from: i64,
+        until: i64,
+    ) -> Result<Vec<MachineRun>, StoreError> {
+        let mut s = self.conn.prepare("SELECT id, machine, MAX(started_at, ?2), MIN(COALESCE(ended_at, ?3), ?3), hourly_price FROM machine_runs WHERE machine = ?1 AND started_at < ?3 AND (ended_at IS NULL OR ended_at > ?2) ORDER BY started_at, id")?;
+        Ok(s.query_map(params![machine, from, until], |r| {
+            Ok(MachineRun {
+                id: r.get(0)?,
+                machine: r.get(1)?,
+                started_at: r.get(2)?,
+                ended_at: r.get(3)?,
+                hourly_price: r.get(4)?,
+            })
+        })?
+        .collect::<Result<_, _>>()?)
+    }
+
+    /// Save the service's figure and notification state for a UTC month.
+    pub fn put_machine_cost(&self, machine: i64, cost: &MachineCost) -> Result<(), StoreError> {
+        self.conn.execute("INSERT INTO machine_costs (machine, month, service_cost, told) VALUES (?1, ?2, ?3, ?4) ON CONFLICT(machine, month) DO UPDATE SET service_cost = excluded.service_cost, told = excluded.told", params![machine, cost.month, cost.service_cost, cost.told])?;
+        Ok(())
+    }
+
+    /// Read the figure and notification state, if recorded.
+    pub fn machine_cost(
+        &self,
+        machine: i64,
+        month: &str,
+    ) -> Result<Option<MachineCost>, StoreError> {
+        Ok(self.conn.query_row("SELECT month, service_cost, told FROM machine_costs WHERE machine = ?1 AND month = ?2", params![machine, month], |r| Ok(MachineCost { month: r.get(0)?, service_cost: r.get(1)?, told: r.get(2)? })).optional()?)
+    }
+
+    /// Save the last reported placement facts, retaining them across sleep.
+    pub fn put_machine_capacity(
+        &self,
+        machine: i64,
+        capacity: &MachineCapacity,
+    ) -> Result<(), StoreError> {
+        let repos = serde_json::to_string(&capacity.repos)?;
+        self.conn.execute("INSERT INTO machine_host_capacity (machine, lanes, repos, system) VALUES (?1, ?2, ?3, ?4) ON CONFLICT(machine) DO UPDATE SET lanes = excluded.lanes, repos = excluded.repos, system = excluded.system", params![machine, capacity.lanes, repos, capacity.system])?;
+        Ok(())
+    }
+
+    /// Read the last reported placement facts.
+    pub fn machine_capacity(&self, machine: i64) -> Result<Option<MachineCapacity>, StoreError> {
+        let row: Option<(Option<u32>, String, Option<String>)> = self
+            .conn
+            .query_row(
+                "SELECT lanes, repos, system FROM machine_host_capacity WHERE machine = ?1",
+                [machine],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+        row.map(|(lanes, repos, system)| {
+            Ok(MachineCapacity {
+                lanes,
+                repos: serde_json::from_str(&repos)?,
+                system,
+            })
+        })
+        .transpose()
+    }
+}
