@@ -121,7 +121,7 @@ Yard merges only what the repo's rules allow, by its own merge step. That does n
 | `not_offered` | GitHub does not offer it for this repo on its plan |
 | `unknown` | GitHub did not let yard read it |
 
-UNVERIFIED: whether a private repo on GitHub's free plan has one, and how GitHub answers when it has not. t-1788 tests both. Both texts are here, so nothing waits for it. If a free private repo has a block, `not_offered` is never shown.
+A free private repo gets `not_offered`. On 2026-12-30 GitHub refused to save a ruleset, and a branch protection rule through the API, on a free private repo: both 403 "Upgrade to GitHub Pro or make this repository public to enable this feature." A merge with no status went through there. How GitHub answers a read of the rules on such a repo was not tried, so `not_offered` comes from the plan, not from such a read. Both texts are here, so nothing waits for it. If a free private repo has a block, `not_offered` is never shown.
 
 **When GitHub offers it**, the chief says:
 

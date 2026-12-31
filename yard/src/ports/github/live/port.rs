@@ -46,23 +46,7 @@ impl LiveGitHub {
         &self,
         repo: &str,
     ) -> Result<std::collections::BTreeMap<String, String>, PortError> {
-        #[derive(Deserialize)]
-        struct Installation {
-            #[serde(default)]
-            permissions: std::collections::BTreeMap<String, String>,
-        }
-        let what = format!("read the installation on {repo}");
-        let installation: Installation = self
-            .send_as_app(
-                App::Agents,
-                "GET",
-                "/repos/{owner}/{repo}/installation",
-                &format!("/repos/{repo}/installation"),
-                None,
-            )?
-            .expect_ok(&what)?
-            .json(&what)?;
-        Ok(installation.permissions)
+        self.find_installation(App::Agents, repo)
     }
 }
 

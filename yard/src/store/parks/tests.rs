@@ -1531,6 +1531,43 @@ fn t941_a_ticket_unparked_before_the_repair_is_not_parked() {
 /// same however many parks, threads, posts and answers the store holds
 /// (t-1989).
 #[test]
+fn settled_backfilled_park_repairs_do_not_slow_reopening() {
+    let measure = |count: usize| {
+        let (mut store, _) = store();
+        let id = ticket(&store, "old", &[]).id;
+        store.close_ticket(id).unwrap();
+        for _ in 0..count {
+            stale_root(&store, id);
+        }
+        store
+            .conn
+            .execute(
+                "UPDATE posts SET body = body || ?1 WHERE kind = 'park'",
+                [BACKFILLED],
+            )
+            .unwrap();
+        let open = ticket(&store, "still parked", &[]).id;
+        park(&store, open, "ci_failed", "red");
+        stale_root(&store, open);
+        store.conn.execute("UPDATE posts SET body = body || ?1 WHERE id = (SELECT MAX(id) FROM posts WHERE kind = 'park' AND ticket = ?2)", params![BACKFILLED, open.0]).unwrap();
+        store.route_backfilled().unwrap();
+        assert!(
+            store
+                .open_park(open)
+                .unwrap()
+                .unwrap()
+                .body
+                .ends_with(ROUTED)
+        );
+        let work = crate::store::testing::count_work(&mut store);
+        store.route_backfilled().unwrap();
+        work.taken()
+    };
+    let (small, big) = (measure(100), measure(1000));
+    assert!(big.1 * 5 <= small.1.max(1) * 6, "{small:?} vs {big:?}");
+}
+
+#[test]
 fn a_store_opens_clean_at_the_same_cost_when_it_is_larger() {
     let open = |settled: i64| {
         let (mut store, _) = store();

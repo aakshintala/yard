@@ -2,7 +2,7 @@
 
 Status: draft 3, 2026-12-02. Makes spec 4.6 ("the owner signs in with a passkey; each role and each lane gets its own token; lanes run as their own Unix user") buildable. Items marked UNVERIFIED are claims nobody has checked.
 
-Planned again since 2026-12-30: one GitHub App per install, for anyone to use on Ubuntu first. Its design is in section 5, "One App in place of two", and is not built. Browser approval for the planned Linux app is planned too ("Approving an app from the browser", below). The unbuilt plans for a Mac as yard's only home and QR sign-in come later and are not being built yet. Role accounts are still being built.
+Planned again since 2026-12-30: one GitHub App per install, for anyone to use on Ubuntu first. Its design is in section 5, "One App in place of two": the tokens it needs and setup turning review trust on are built, and running with one App is not. A Mac as yard's only home, browser approval and QR sign-in are planned too (sections 3 and 4). Browser approval is for the planned Linux app; the unbuilt parts of the Mac-only home and of QR sign-in come later and are not being built yet. Role accounts are still being built.
 
 ## 0. The one rule
 
@@ -359,7 +359,7 @@ lost-machine fencing and the ordered implementation tickets are in that design.
 
 ### yardd's host (a Mac)
 
-Decided (owner, P-12828: a Mac with an Apple chip can be yard's home in 1.0, with no other machine; P-12836: start from the Mac install that worked), not built. This part says "a Mac home" for one Mac that is yardd's host and its own lane host. Until the tickets at its end land, the update helper, its config and its install script refuse one, and nothing here changes a Linux install.
+Decided (owner, P-12828: a Mac with an Apple chip can be yard's home in 1.0, with no other machine; P-12836: start from the Mac install that worked), planned and partly built: the accounts and sleep advice are built, but a Mac home as a whole is not. This part says "a Mac home" for one Mac that is yardd's host and its own lane host. Until the remaining tickets at its end land, the update helper, its config and its install script refuse one, and nothing here changes a Linux install.
 
 Yard's production ran on a Mac until 2026-12-22. The store, the console, the apps, the backups, and the worker and runner under launchd are kept from it. Four things are new: `yardd` has its own account, it starts by itself, no role can read its keys, and updates go through the helper.
 
@@ -420,6 +420,8 @@ Every setting of `deploy/systemd/yardd.service` and its drop-ins, and what stand
 | `WantedBy=multi-user.target` | The plist's place in `/Library/LaunchDaemons`, and `RunAtLoad` | Nothing |
 
 Set as well, because launchd's defaults differ: `ExitTimeOut` 90, the time systemd gives a stop; `ProcessType` `Interactive` for `yardd`, the worker and the runners, since launchd slows the CPU and disk of a daemon that names none; `Umask` 077 for `yardd`; and `StandardOutPath` in the account's own folder, since there is no journal. macOS cuts these logs only when told, so the install adds a `newsyslog` rule.
+
+`deploy/macos/install-services.sh`, run as root after the accounts exist, installs the new plists and log rule without starting them. Repeat `--role <name>` for each role and add `--fiber <name>` for each such role using Fiber. It creates the keys' folder and service log directories, refuses missing accounts and preserves a differing installed file unless `--replace` is given; it shows the difference either way. It neither reads nor installs keys. The existing lane worker, runner, hub and update plists remain unchanged.
 
 The memory and CPU limits that systemd's `yard-lanes.slice` puts on all lanes together have no launchd form. What is left is yard's own: the job cap, the build slots, and no new job while free memory is under `min_avail_mem_pct`. So one runaway build can slow the whole Mac, which it cannot do to a Linux host.
 
@@ -595,14 +597,14 @@ Paths are under `yard/`. "Needs" names what must be merged first; numbers are ro
 
 | # | Ticket | Files | Needs |
 |---|---|---|---|
-| 1 | Make a Mac home's accounts, groups and folders | `deploy/macos/install-users.sh` | t-1728 for the runner's socket and group |
-| 2 | launchd services for `yardd`, the role runners, a role's Fiber hub and the review pair, with the keys' folder and log rules | `deploy/launchd/`, `deploy/macos/` | 1; t-1728, t-1729 |
-| 3 | A macOS `yardd` that runs as `yard` refuses a config with a role that has no account of its own, a missing `worker_token`, a `key_path`, or a tool with no file login | `src/config/load.rs`, `src/config/role.rs`, `src/service/daemon.rs`, `docs/contracts.md` | t-1729, t-1731 |
-| 4 | The update helper with a store on macOS | `deploy/yard-update.py`, `deploy/install-update-helper.sh`, their tests, `deploy/UPDATE.md` | 2; t-1730 |
-| 5 | `check-perms`, `yard doctor` and `check-home.sh` on a Mac home | `src/cli/check_perms.rs`, `src/cli/doctor.rs`, `deploy/macos/check-home.sh` | 2, 3; t-1730, t-1731, t-1732, whose script it follows |
-| 6 | Tell the person about sleep, FileVault and restarts | `src/cli/doctor.rs`, the status page in `console/` | None |
-| 7 | Install steps for a Mac home, with the app's push key moved to the keys' folder and `[console] apns_key_file` set to it | `deploy/INSTALL.md` | 1 to 5 |
-| 8 | Prove it on a clean Mac: the two UNVERIFIED tests above, 20 groups, an update, an undo and a power cut at each step; then sleep and FileVault on a real one | A script in `deploy/macos/`; the results go here | 1 to 7 |
+| 1 | **Built.** Make a Mac home's accounts, groups and folders | `deploy/macos/install-users.sh` | t-1728 for the runner's socket and group |
+| 2 | **Built.** Mac home `yardd`, role and review plists, keys folder and log rule; existing lane and update plists stay in place | `deploy/launchd/`, `deploy/macos/` | 1; t-1728, t-1729 |
+| 3 | **Not built.** A macOS `yardd` that runs as `yard` refuses a config with a role that has no account of its own, a missing `worker_token`, a `key_path`, or a tool with no file login | `src/config/load.rs`, `src/config/role.rs`, `src/service/daemon.rs`, `docs/contracts.md` | t-1729, t-1731 |
+| 4 | **Partly built.** The update helper works on a Mac lane host, but refuses a store on macOS | `deploy/yard-update.py`, `deploy/install-update-helper.sh`, their tests, `deploy/UPDATE.md` | 2; t-1730 |
+| 5 | **Partly built.** `yard doctor` has Mac sleep notes; Mac-home permission checks and `check-home.sh` remain | `src/cli/check_perms.rs`, `src/cli/doctor.rs`, `deploy/macos/check-home.sh` (new) | 2, 3; t-1730, t-1731, t-1732, whose script it follows |
+| 6 | **Built.** Tell the person about sleep, FileVault and restarts; the status page shows the outage | `src/cli/doctor/sleep.rs`, the status page in `console/` | None |
+| 7 | **Not built.** Install steps for a Mac home, with the app's push key moved to the keys' folder and `[console] apns_key_file` set to it | `deploy/INSTALL.md` | 1 to 5 |
+| 8 | **Not built.** Prove it on a clean Mac: the two UNVERIFIED tests above, 20 groups, an update, an undo and a power cut at each step; then sleep and FileVault on a real one | A new script in `deploy/macos/`; the results go here | 1 to 7 |
 
 t-1733 (whether a role can loosen its own Claude Code rules) is not needed first. Its answer would hold on a Mac too, where Claude Code's system-wide settings are at another path.
 
@@ -920,9 +922,9 @@ The first lands before the other two, which run side by side.
 
 | Ticket | What it does | Files |
 |---|---|---|
-| 1. The shared page | `/enrol` and `/approve` as one page; the approve and collect routes; signing in at enrolment; the alert for each new passkey. Until `/app/` is served (t-1783), a finished enrolment stays on the page and says "This device is added and signed in." | `yard/console/connect.html` and `connect.js` (in place of `enrol.html` and `enrol.js`), `yard/console/home.html`, `yard/console/check.sh`; `yard/src/service/console.rs`, `yard/src/service/console/passkey.rs`, `yard/src/service/console/tests/`; `yard/src/store/owner.rs`, a migration in `yard/src/store/migrations/`; `yard/docs/contracts.md` (Console: the pages and the `/auth/` routes) |
-| 2. The Linux app | First tries the UNVERIFIED points of the approval above. Then the listener, opening the browser, collecting the token, and the sheet's words. Keeping the session across a restart is a ticket of its own | `app/src/platform.rs`, a new file under `app/src/platform/`, `app/src/client/auth.rs`, `app/src/ui/signin.rs`; `yard/docs/design/app.md` |
-| 3. The QR code | The QR code and address in `yard owner enroll`; the route that issues a code, with its always-signed tier; the "Add a device" sheet | `yard/Cargo.toml` (a QR crate), `yard/src/service/owner.rs`, `yard/src/service/console/passkey.rs`, `writes.rs` and `settings.rs`, `yard/src/store/owner.rs`; `app/Cargo.toml`, `app/src/client/auth.rs`, `app/src/ui/settings.rs`, a new sheet beside `app/src/ui/enrol.rs`; `yard/docs/contracts.md` (Console: the write tiers) |
+| 1. The shared page | **Partly built.** `/enrol` and its passkey enrolment exist. A shared page, `/approve`, approve and collect routes, sign-in at enrolment and the new-passkey alert remain. Until `/app/` is served (t-1783), a finished enrolment stays on the page and says "This device is added and signed in." | New `yard/console/connect.html` and `connect.js` (in place of `enrol.html` and `enrol.js`), `yard/console/home.html`, `yard/console/check.sh`; `yard/src/service/console.rs`, `yard/src/service/console/passkey.rs`, `yard/src/service/console/tests/`; `yard/src/store/owner.rs`, a new migration in `yard/src/store/migrations/`; `yard/docs/contracts.md` (Console: the pages and the `/auth/` routes) |
+| 2. The Linux app | **Not built.** First tries the UNVERIFIED points of the approval above. Then the listener, opening the browser, collecting the token, and the sheet's words. Keeping the session across a restart is a ticket of its own | `app/src/platform.rs`, a new file under `app/src/platform/`, `app/src/client/auth.rs`, `app/src/ui/signin.rs`; `yard/docs/design/app.md` |
+| 3. The QR code | **Partly built.** `yard owner enroll` issues a one-time text code and the app has code enrolment. The QR code and address, route issuing a code with its always-signed tier, and "Add a device" sheet remain | `yard/Cargo.toml` (a new QR crate), `yard/src/service/owner.rs`, `yard/src/service/console/passkey.rs`, `writes.rs` and `settings.rs` in `yard/src/service/console/`, `yard/src/store/owner.rs`; `app/Cargo.toml`, `app/src/client/auth.rs`, `app/src/ui/settings.rs`, a new sheet beside `app/src/ui/enrol.rs`; `yard/docs/contracts.md` (Console: the write tiers) |
 
 Tickets 2 and 3 both touch `app/src/client/auth.rs`, each adding calls of its own. The web version's use of the cookie goes with the ticket that builds its sign-in.
 
@@ -1022,23 +1024,23 @@ On a Linux host, the activations of a role with no account set are trusted owner
 - On a Mac home, decided and not built, launchd has no `LoadCredential=`. Both files sit in `/etc/yard/credentials`, which only `yard` can open (folder 0700, files 0400, owner `yard`), and the `dev.yard.yardd` plist sets `CREDENTIALS_DIRECTORY` to it. A shell as `yard` can read them there, so nothing but `yardd` runs as `yard` (section 3, yardd's host (a Mac), Keys). The rest of this section holds for both.
 - Config: `[github.agents] key_credential = "agents.pem"` (and the same for `reviewer`), read from `$CREDENTIALS_DIRECTORY`. yardd's host uses it in place of `key_path`; `key_path` stays for tests and the scratch setup. Each App has exactly one of `key_path` and `key_credential`, or the config fails to load. `deploy/systemd/yardd.service` has `User=yard`, both `LoadCredential=` lines and both `SetCredential=` lines. With no repo, `[github]` may be left out and no key is loaded (setup.md section 8).
 - `yardd` keeps the key in memory only while signing a JWT.
-- Agents App tokens reach the conductor and lanes through `yard gh-token --repo owner/name`, which returns a 1-hour installation token limited to that repo and to the caller's permission set:
+- Agents App tokens reach the conductor and lanes through `yard gh-token --repo owner/name`, which returns an installation token limited to that repo and to the caller's permission set. GitHub's tokens last 1 hour. `yardd` gives the same token again to the same caller for the same repo and the same permissions until it is 50 minutes old, so one it hands out has at least 10 minutes left; another caller, repo or permission set gets its own. A restart of `yardd` starts afresh. The sets:
   - conductor (worker): `contents`, `pull_requests`, `issues` and `actions` write; `checks` and `statuses` read.
   - role: the conductor's set, for a configured repo naming it as `role`, import `triage` or `second_review.role`; the role with `chief = true` gets every configured repo. Other repos are refused by name. The set carries no `workflows` unless explicitly requested by a grant holder.
   - lane: `contents` read, for its ticket's repo. A job fetches; it does not push, open a PR or comment. The conductor does every GitHub write (contracts.md), so repo code running in a job holds nothing that can write to GitHub.
   - review worker: `contents` read, for the repo of a ticket `yardd` sent it.
-  - no token carries `administration` or `statuses` write; only a grant holder's explicit `workflows` request adds `workflows` write.
+  - no token `gh-token` gives carries `administration`, `checks` or `statuses` write, and the code behind it refuses to ask for them; only a grant holder's explicit `workflows` request adds `workflows` write.
   - admin: any configured repo, the conductor's permission set, never `workflows`.
-- `yard gh-token` prints the bare token; with `--json` it prints `{token, expires_at}`. The socket and HTTP command answers that JSON. `expires_at` is the ISO 8601 UTC string GitHub gives. Each call goes to `github_calls` with the actor.
+- `yard gh-token` prints the bare token; with `--json` it prints `{token, expires_at}`. The socket and HTTP command answers that JSON. `expires_at` is the ISO 8601 UTC string GitHub gives. Each request for a new token to GitHub goes to `github_calls` with the actor.
 - `worker:review` gets `gh-token` only once review trust is on, only for the repo of a review, behaviour review or verify job `yardd` launched on it, and only after the review worker's receipt for that job is recorded (Review trust comes from the worker's receipt, below). A job that is reserved but not sent, or that ran in a lane before `trust-on`, gets no token.
 - The config load does not read a `key_credential`. `yardd` reads it at startup and refuses to start when `$CREDENTIALS_DIRECTORY` is unset or the file is missing. `yard doctor` asks `yardd` which keys it loaded; with `yardd` down it says it cannot check and that systemd loads the key (on a Mac home, that `yardd` reads it from its keys' folder).
 - A `key_credential` file systemd gives a `User=` service is root-owned with its access in an ACL, which `stat` shows as 0440. So a key file directly inside `$CREDENTIALS_DIRECTORY` that root owns, with no access for others and no write for group, is read in any mode; every other key file needs no group or other bits (t-1422, `push::apns::mode_allows`). The Yard app's push key (`[console] apns_key_file`, app.md Notifications) follows the same rule. `yardd` gives why it refuses that key in its status (`push`, with `off` and `key_refused`). It tries the key at each ask, from the config in force, as each send does, so a chmod or a config reload shows without a restart; and it tries the key even while another `apns_*` setting is unset. `yard doctor` asks it: a refused key fails with that reason; a loaded one passes; with `yardd` down, or an older `yardd` that does not answer, it passes and says it cannot check. Unset, push is off and the check passes. The answer never carries the key or its contents (D-1422-1).
 - A role activation's git uses its activation token and the network API, with its own git config and a helper without `--socket`; it never falls back to the socket's admin identity. yardd's git and lane, review and worker jobs retain their existing helpers.
-- `yard credential` is a git credential helper that calls `gh-token` for the remote's repo, so a long lane never holds a stale token. It reaches `yardd` by what its environment and config give it: the network API when `YARD_URL` or `[client] url` is set (section 2, The network API), the socket otherwise. It speaks git's credential helper protocol for `get` only; `store` and `erase` do nothing. The token it presents decides what it gets back: the lane's token gets `contents` read, the worker's own token gets the conductor's set. Git sends a helper no URL path by default, so the worker sets `credential.https://github.com.helper = !yard credential` and `credential.https://github.com.useHttpPath = true` in each worktree, a reused one included. Until the network API is in place, a local job reaches `yardd` only by the socket and a check's environment is clean, so the launch puts the config on the command line, and names the `yard` binary it is running by absolute path, since a check's `PATH` need not hold yard's directory: `!'<yard>' --config '<yard.toml>' credential`. An empty `helper =` comes first, on purpose: it drops any helper configured earlier, so a stale one cannot hand a lane a long-lived token. The helper answers only `protocol=https`, `host=github.com` and a `path` of `<owner>/<name>` or `<owner>/<name>.git` naming a configured repo; for anything else it prints nothing, so git falls through and gets no token. `gh` gets `GH_TOKEN="$(yard gh-token --repo owner/name)"`.
+- `yard credential` is a git credential helper that calls `gh-token` for the remote's repo, so a long lane never holds a stale token: what it gets has at least 10 minutes left. It reaches `yardd` by what its environment and config give it: the network API when `YARD_URL` or `[client] url` is set (section 2, The network API), the socket otherwise. It speaks git's credential helper protocol for `get` only; `store` and `erase` do nothing. The token it presents decides what it gets back: the lane's token gets `contents` read, the worker's own token gets the conductor's set. Git sends a helper no URL path by default, so the worker sets `credential.https://github.com.helper = !yard credential` and `credential.https://github.com.useHttpPath = true` in each worktree, a reused one included. Until the network API is in place, a local job reaches `yardd` only by the socket and a check's environment is clean, so the launch puts the config on the command line, and names the `yard` binary it is running by absolute path, since a check's `PATH` need not hold yard's directory: `!'<yard>' --config '<yard.toml>' credential`. An empty `helper =` comes first, on purpose: it drops any helper configured earlier, so a stale one cannot hand a lane a long-lived token. The helper answers only `protocol=https`, `host=github.com` and a `path` of `<owner>/<name>` or `<owner>/<name>.git` naming a configured repo; for anything else it prints nothing, so git falls through and gets no token. `gh` gets `GH_TOKEN="$(yard gh-token --repo owner/name)"`.
 - No git process that holds a token that can write runs in a repository a job could have written. A job can plant a hook, a filter, an `fsmonitor` command, a `credential.helper` or a rewritten remote URL in its worktree's git config, and git would run it with whatever is in the environment. A worktree shares its clone's git directory, so what a job plants there is the clone's config and hooks too: the clone a lane's worktree hangs off counts as written by the job. So every git command in a lane's worktree or in that clone, the conductor's included, runs with the lane's token and no other; that token reads and cannot push. Every write to GitHub through git, the push of a commit and the deletion of a branch, is made from a bare repository per repo that the worker owns and no job's user can write: the commit to push crosses from the worktree as a bundle file (`git bundle create`, run in the worktree with no write token), the worker fetches it from the bundle into its own repository, and pushes by refspec from there with its own token. A bundle is data: fetching from one runs nothing of the lane's. A bundle that holds a ref other than the expected commit is refused. This binds from migration step 5; before it, jobs and `yardd` share a user and a job can already read the store. Turning off hooks and `fsmonitor` with `-c` on each command is not enough, since the list of settings that run a program is long and grows with git.
 - The reviewer key never leaves `yardd` and has no command. `yardd` posts `yard/review` on a commit when the store shows the reviews on that ticket recorded on that exact head with no open finding, counting only `review.done` and `verify.done` records whose actor is `worker:review` and whose job has a receipt for that head (below). The actor is resolved from the review worker's token, which only `yard-review` holds; no job, lane or lane-host worker can read it (section 3). This rule and the review worker land together, and the rule turns on only through `yard review trust-on` (migration step 7); until then `yard/review` is posted from every review record, as section 7 says.
 - The reviewer key also posts `yard/ci` on a PR's head, for a repo that sets `ci_verdict`: `yardd`'s verdict on that head's CI (ci-throughput.md section 1). It is a commit status like `yard/review`, so the App's `statuses` permission covers it and nothing widens. It is never posted on main.
-- Every `gh-token` call goes to `github_calls` with the actor. Each request also writes one row of its own, with method `gh-token`, the repo as its route, the actor and an `outcome` of `granted`, `refused`, `unconfigured` or `github_error`, so a refused request leaves a record too.
+- Every token made at GitHub goes to `github_calls` with the actor. Each `gh-token` request, a reused token's included, also writes one row of its own, with method `gh-token`, the repo as its route, the actor and an `outcome` of `granted`, `refused`, `unconfigured` or `github_error`, so a refused request leaves a record too.
 - A Mac that is a lane host only holds neither key once its worker uses `gh-token`.
 
 The `workflows` permission: roles, not lanes.
@@ -1062,11 +1064,11 @@ The `workflows` permission: roles, not lanes.
 - Conductor and lane tokens never carry `workflows` because the conductor acts on a lane's diff without judgement, so a lane could then rewrite the required check.
 - The agents App's installation must hold `workflows` write for this; granting it is the owner's step.
 
-### One App in place of two (not built)
+### One App in place of two (built in part)
 
 **One App can hold the guarantee, with one loss, once review trust is on.** The guarantee: nobody but yard can make a review count as passed. With two Apps, GitHub's rule tells the agents App from the reviewer App. With one App the rule cannot, so the split moves to the tokens: `yardd` alone holds the App's key, and no token it hands out can write a commit status or a check result. GitHub enforces what a token may do. What is lost is a second barrier ("What is lost", below). An install with two Apps keeps working and need not move.
 
-Until tickets 1 to 4 below land, make two Apps. Today's config accepts the same App in both tables, but nothing yet checks the tokens as this design asks.
+Built: the tokens ("How the tokens are kept apart", below, except `yard doctor`'s check of the grant), for two Apps too; and setup turning review trust on (ticket 4). Not built: the config, the setup of one App and the move that make one App a supported choice. Until ticket 3 below lands, make two Apps. Today's config accepts the same App in both tables, but nothing yet refuses it while review trust is off.
 
 #### Review trust comes first
 
@@ -1097,13 +1099,13 @@ An installation token can be made with fewer permissions than the App holds, and
 
 | Rule | Why |
 |---|---|
-| Every token is asked for with its permissions written out. `yardd`'s own are today asked for with none, so they carry the installation's whole grant | With one App that grant includes writing statuses |
+| Every token is asked for with its permissions written out | Asked for with none, a token carries the installation's whole grant, and with one App that includes writing statuses |
 | `yardd` keeps two tokens per repo. The working one has the conductor's set, plus `workflows` write when the installation holds it, which merging a PR that changes a workflow needs. The posting one has `statuses` write and nothing else, and is used only to post `yard/review` and `yard/ci` | A leaked working token cannot post a result |
-| For its working token `yardd` reads the installation's grant first and asks for no more than that | GitHub does not give a permission the App lacks, so an install that granted less would otherwise stop working |
-| `yardd` compares the permissions in GitHub's answer with those it asked for. If the answer has no list, or anything more than was asked (`metadata` read aside), the token is dropped, the request fails, and the outcome is recorded | A mistake is caught before the token is used |
+| For its working token `yardd` reads the installation's grant first and asks for no more than that. It reads the grant again each time it makes one, so a changed grant counts from the next token, within 50 minutes. If the grant has nothing yard needs, no token is asked for | GitHub does not give a permission the App lacks, so an install that granted less would otherwise stop working |
+| `yardd` compares the permissions in GitHub's answer with those it asked for. If the answer has no list, or anything more than was asked (`metadata` read aside), the token is dropped, the request fails, and the outcome is recorded: `wrong_permissions` on the token request's row in `github_calls` | A mistake is caught before the token is used |
 | The code behind `yard gh-token` refuses to ask for `statuses`, `checks` or `administration` write, whoever the caller is | One place to read, and one test |
 | The posting token has no command and is never handed out, printed or logged. It is masked in outbound text like the others | As the reviewer key today |
-| The App is never given `checks` write or `administration`. `yard doctor` fails when the installation has either | No token can then have them |
+| The App is never given `checks` write or `administration`. `yard doctor` fails when the installation has either (not built: ticket 3) | No token can then have them |
 
 These rules apply to an install with two Apps as well.
 
@@ -1113,7 +1115,7 @@ These rules apply to an install with two Apps as well.
 
 | An agent tries to | Two Apps, today | One App |
 |---|---|---|
-| Post `yard/review` or `yard/ci` as a commit status | Needs `statuses` write. No agent's token has it, nor does the agents App, and the rule names the other App | Its token lacks `statuses` write. That is the only barrier (UNVERIFIED, test 1) |
+| Post `yard/review` or `yard/ci` as a commit status | Needs `statuses` write. No agent's token has it, nor does the agents App, and the rule names the other App | Its token lacks `statuses` write. That is the only barrier, and GitHub refused a cut-down token's post on 2026-12-30 (test 1 below) |
 | Create or change a check run named `yard/review` | Needs `checks` write, which neither App has | The same. If a check and a status share a name, both must pass ("Troubleshooting required status checks"), so a false check could not replace the status |
 | Change a workflow so that its `GITHUB_TOKEN` posts the status | Pushing the file needs `workflows` write, which only a grant holder gets, and the owner is asked when a job gains write scope. The status comes from GitHub's own App, so the rule rejects it | The same |
 | Run or rerun a workflow (`actions` write) | It runs with `GITHUB_TOKEN`: as above | The same |
@@ -1123,7 +1125,7 @@ These rules apply to an install with two Apps as well.
 | Merge through GitHub, or push to the base branch, with no passed review | A role's `contents` write is enough for the call; the branch rule refuses it. In a repo with no such rule nothing on GitHub does (repo-add.md section 6) | The same |
 | Leave the merge to GitHub's auto-merge | Off on every repo `yardd` gates | The same |
 | Reuse a pass on other code | A status belongs to one commit. `yardd` posts on the exact head reviewed and merges with that head's sha | The same |
-| Ask `yardd` for a wider token | `gh-token` gives fixed sets. The only wider one is `workflows`, for a grant holder | The same, and it refuses the three writes above for everyone |
+| Ask `yardd` for a wider token | `gh-token` gives fixed sets. The only wider one is `workflows`, for a grant holder, and it refuses the three writes above for everyone | The same |
 | Ask GitHub for a wider token | Making one needs a JWT signed with the App's key ("REST API endpoints for GitHub Apps"). A token cannot make another | The same |
 | Take the App's key | Only root and the running `yardd` can read it (above). The agents key alone cannot post a result | The same protection, but the one key can post a result |
 | Take a token from `yardd`'s memory or from text it sends | Tokens are masked in outbound text. The working token cannot post | The same, because of the two tokens above |
@@ -1190,7 +1192,7 @@ An install that began with one App goes to two by making a new agents App and fo
 
 #### GitHub's one-click form
 
-**One App can be made this way.** GitHub calls it a manifest: a web form sends the App's settings, permissions included, and the person only names the App and presses a button ("Registering a GitHub App from a manifest"). Each run makes one App, so with two Apps it would be done twice. This rests on GitHub's documentation. This repo has no result from t-1787, which was to look at the form.
+**One App can be made this way.** GitHub calls it a manifest: a web form sends the App's settings, permissions included, and the person only names the App and presses a button ("Registering a GitHub App from a manifest"). Each run makes one App, so with two Apps it would be done twice. GitHub's form made the App from a local file on 2026-12-30 (test 5 below).
 
 - `yard-setup` writes a small page with the form. It asks for the permissions above, `public: false`, and no webhook.
 - GitHub then sends the browser to the form's `redirect_url` with a code in the address. Within an hour that code can be exchanged, once, for the App's ID and private key. The code is as secret as the key, so it goes to `yard-setup`'s hidden prompt and never to the chat.
@@ -1199,17 +1201,20 @@ An install that began with one App goes to two by making a new agents App and fo
 
 If the redirect does not work on a machine with no web server (test 5), setup keeps the steps by hand.
 
-#### What must be tried on GitHub
+#### What GitHub answered (2026-12-30)
 
-UNVERIFIED until run, on a test account with one private repo and one App holding the permissions above. A branch rule on the base branch requires `yard/review` from that App.
+The owner ran the tests on 2026-12-30, in a free organization with one private repo and one public repo, and one App made from the form with the permissions above. Test 3 ran in the public repo, because a free plan has no branch rules on a private repo (the last row). The App's ruleset names the App as the source of `yard/review`.
 
-| # | Claim | Test | Passes when |
-|---|---|---|---|
-| 1 | A cut-down token cannot post a result | Make a token with the conductor's set. With it, `POST /repos/{r}/statuses/{sha}` for `yard/review` with `success`; `POST /repos/{r}/check-runs` with the same name; and `POST /app/installations/{id}/access_tokens` asking for `statuses` write | All three are refused (403, 403, 401), and the commit shows no status or check of that name. **If either of the first two is accepted, one App is unsafe: keep two** |
-| 2 | The answer lists exactly what was asked | Make a token for each set in the table above and read `permissions` in the answers | Each equals the set asked for, `metadata` read aside |
-| 3 | A status from the posting token meets the rule. The rules page says the named App "must have recently submitted a check run", and yard's posts only statuses | Post `yard/review` with a `statuses`-only token, choose the App as the check's source, then merge a PR through the API with the conductor's set: once on a head with no status, once on a head with it | The App can be chosen, the first merge is refused and the second goes through |
-| 4 | A push that changes `.github/workflows/` is refused without `workflows` | Push such a commit with the conductor's set, then with `workflows` write added | The first is refused, the second accepted |
-| 5 | The form works with no web server | Send the form from a local file, with a `redirect_url` on `http://127.0.0.1` where nothing listens, and exchange the code read from the address bar | The App exists with the permissions asked for, and its key signs `GET /app` |
+| # | Claim | What GitHub answered |
+|---|---|---|
+| 1 | A cut-down token cannot post a result | In both repos, with the conductor's set: a commit status POST 403 and a check run POST 403, both "Resource not accessible by integration"; asking for `statuses` write through `access_tokens` 401, "A JSON web token could not be decoded". No status or check was left on the commit |
+| 2 | The answer lists exactly what was asked | The answer equalled the set asked for, `metadata` read aside, for the lane, working, working with `workflows`, and posting sets |
+| 3 | Only the App's status meets the rule (public repo) | With the working set, a merge through the API: with no status, 405 "Required status check "yard/review" is expected."; with that status set by a person, 405 "was not set by the expected GitHub app."; with it set by the posting token, 200, merged |
+| 4 | A push that changes `.github/workflows/` is refused without `workflows` | The working set's ordinary push was accepted, and its push of a workflow file refused ("refusing to allow a GitHub App to create or update workflow ... without `workflows` permission"). With `workflows` write added it was accepted |
+| 5 | The form works with no web server | The form, sent from a local file with `redirect_url` on `127.0.0.1` where nothing listened, made the App; the code read from the address bar was exchanged; the key signed `GET /app`; the permissions were those asked for |
+| Free plan, private repo | Whether a free private repo has a block | Saving a ruleset and saving a branch protection rule through the API: both 403 "Upgrade to GitHub Pro or make this repository public to enable this feature." A merge with no status went through. The rules page said only "You haven't created any rulesets", with no word about the plan |
+
+Not tried: whether the two installed Apps' permissions match the lists above.
 
 #### The build
 
@@ -1217,10 +1222,10 @@ Paths are under `yard/`. Each ticket also changes this section and removes "not 
 
 | # | Ticket | Files | Needs |
 |---|---|---|---|
-| 1 | Run tests 1 to 5 on a test account and record the answers here. The account is the owner's to provide | `docs/design/identities.md` | |
-| 2 | Tokens kept apart: written-out permissions, the working and posting tokens, the check of GitHub's answer, the refusal in `gh-token`. For two Apps too | `src/ports/github/live/request.rs`, `src/ports/github/live/port.rs`, `src/ports/github/live/artifact.rs`, `src/ports/github/live.rs`, `src/service/authz.rs`, `src/ports/github/live/tests/tokens.rs`, `docs/contracts.md` | Test 2 |
+| 1 | Done 2026-12-30: tests 1 to 5 and the free-plan check ran; the answers are under "What GitHub answered" | `docs/design/identities.md` | |
+| 2 | Done 2026-12-30. Tokens kept apart: written-out permissions, the working and posting tokens, the check of GitHub's answer, the refusal in `gh-token`. For two Apps too | `src/ports/github/live/request.rs`, `src/ports/github/live/port.rs`, `src/ports/github/live/artifact.rs`, `src/ports/github/live.rs`, `src/service/authz.rs`, `src/ports/github/live/tests/tokens.rs`, `docs/contracts.md` | Test 2 |
 | 3 | One App in the config: `reviewer` optional, the same `app_id` twice, `earlier_logins`, and one App in `status`, `doctor` and the key checks. `doctor` checks the installation's grant. One App with a repo is refused at start and reload while review trust is off | `src/config/hosts.rs`, `src/config/load.rs`, `src/cli/live.rs`, `src/cli/doctor.rs`, `src/cli/check_perms.rs`, `src/service/daemon.rs`, `src/service/reload.rs`, `src/service/server/status/github.rs`, `src/ports/github/redact.rs`, `src/ports/github/live/request.rs`, `src/sync.rs`, their tests, `yard.example.toml`, `docs/contracts.md`, `docs/spec.md` | 2; tests 1 and 3 |
-| 4 | Setup turns review trust on: `yard-setup base` makes `yard-review` and `yard-review-run`, runs `yard review trust-on` once, then issues the `worker:review` token and starts both units; `yard-setup login` covers `yard-review-run`; `yard-setup status` shows trust | `deploy/setup/yard-setup`, `deploy/setup/review-worker.toml`+, their tests, `deploy/INSTALL.md`, `docs/design/setup.md` | Row 4 of setup.md section 8 |
+| 4 | **Built.** Setup turns review trust on: `yard-setup base` makes `yard-review` and `yard-review-run`, runs `yard review trust-on` once, then issues the `worker:review` token and starts both units; `yard-setup login` covers `yard-review-run`; `yard-setup status` shows trust | `deploy/setup/yard-setup`, `deploy/setup/review-worker.toml`+, their tests, `deploy/INSTALL.md`, `docs/design/setup.md` | Row 4 of setup.md section 8 |
 | 5 | Setup makes one App; the install guide says one, with two as a choice, and has the move and the way back | `deploy/setup/yard-setup`, its tests, `deploy/INSTALL.md`, `docs/design/setup.md` | 3, 4; row 6 of setup.md section 8 |
 | 6 | The one-click form in `yard-setup key github-app` | `deploy/setup/yard-setup`, its tests, `docs/design/setup.md` | 5; test 5 |
 
@@ -1273,7 +1278,7 @@ Where this shows elsewhere:
 | Events | `review.receipt` (job, repo, head), `review.receipt_refused` (id, key, why), `review.pass_fenced` (ticket, what it was about to do) |
 | worker.md section 2 | A review or verify `order` gains `nonce`. From a `review` registration, `started`, a `find` answer with a handle and a `result` answer carry `nonce` and `head`, and each is the receipt; `result` needs no handle |
 
-UNVERIFIED: that the two Apps' installed permissions match the lists above; that GitHub refuses a push touching `.github/workflows/` from an installation token without `workflows` (test 4 of "What must be tried on GitHub").
+UNVERIFIED: that the two Apps' installed permissions match the lists above.
 
 ## 6. Migration
 

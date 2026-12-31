@@ -9,6 +9,23 @@ use super::{nav, needs_you};
 use crate::store::testing::count_work;
 use crate::store::{Ended, Exit, NewPost, OWNER, PostKind, Store, Subject, YARDD};
 
+#[test]
+fn standup_lookup_ignores_closed_standup_history() {
+    let measure = |count: i64| {
+        let (mut store, _) = crate::store::testing::store();
+        crate::store::testing::execute(
+            &store,
+            "WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x < ?1) INSERT INTO standups (started_at, closed_at) SELECT x, x FROM n",
+            [count],
+        );
+        let work = count_work(&mut store);
+        assert!(store.standup_state(42).unwrap().is_none());
+        work.taken()
+    };
+    let (small, big) = (measure(1000), measure(10000));
+    assert!(big.1 * 5 <= small.1.max(1) * 6, "{small:?} vs {big:?}");
+}
+
 pub(super) const ROLES: [&str; 2] = ["flywheel", "switchyard"];
 
 pub(super) fn post(store: &Store, sender: &str, to: &str, reply_to: Option<i64>) -> i64 {

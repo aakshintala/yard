@@ -1,7 +1,5 @@
-//! A pull request's checks split over several jobs (t-2306): what `check`
-//! needs of them in `.github/workflows/yard.yml`, and
-//! `scripts/merge-parts.py`, which joins the parts' reports into one and fails
-//! unless every listed test has exactly one result.
+//! Push and pull request checks split over several jobs: what the joins need
+//! and `scripts/merge-parts.py`, which validates the parts' reports.
 
 use crate::hermetic;
 use std::path::{Path, PathBuf};
@@ -16,55 +14,35 @@ fn workflow() -> yaml_rust2::Yaml {
         .remove(0)
 }
 
-/// A pull request's checks are split over several jobs and `check` is the one
-/// GitHub requires (t-2306): it needs each of them, runs whatever they ended
-/// as, since GitHub takes a skipped required check as passed, and fails unless
-/// each succeeded. Each has a time limit, as a hung job gives no verdict.
+/// The app's join cannot pass when a split job failed, was skipped or cancelled.
 #[test]
-fn check_needs_every_job_of_the_split_and_each_has_a_time_limit() {
-    let workflow = workflow();
+fn app_split_needs_every_job_and_each_must_succeed() {
+    let text =
+        std::fs::read_to_string(Path::new(CRATE).join("../.github/workflows/app.yml")).unwrap();
+    let workflow = yaml_rust2::YamlLoader::load_from_str(&text)
+        .unwrap()
+        .remove(0);
     let jobs = &workflow["jobs"];
-    let mut split: Vec<&str> = Vec::new();
-    for (name, job) in jobs.as_hash().unwrap() {
-        if job["if"].as_str() == Some("github.event_name == 'pull_request'") {
-            split.push(name.as_str().unwrap());
-        }
-    }
-    assert_eq!(split, ["build", "tests", "lint", "root"]);
-    let check = &jobs["check"];
-    let needs: Vec<&str> = check["needs"]
+    let join = &jobs["app"];
+    let needs: Vec<_> = join["needs"]
         .as_vec()
         .unwrap()
         .iter()
-        .map(|job| job.as_str().unwrap())
+        .map(|v| v.as_str().unwrap())
         .collect();
-    assert_eq!(needs, split);
-    assert_eq!(check["if"].as_str(), Some("${{ always() }}"));
-    // The Linux suite outgrew 25 minutes on one machine (t-1527), as it still
-    // runs on main.
-    assert_eq!(check["timeout-minutes"].as_i64(), Some(35));
-    for name in split {
-        let job = &jobs[name];
-        assert!(
-            job["timeout-minutes"].as_i64().is_some_and(|m| m <= 30),
-            "{name}"
-        );
-        assert_eq!(job["runs-on"].as_str(), Some("ubuntu-latest"), "{name}");
-        assert!(job["permissions"].is_badvalue(), "{name}");
-        assert!(job["continue-on-error"].is_badvalue(), "{name}");
-    }
-
-    // The step that judges them, run on what GitHub would hand it.
-    let judge = check["steps"]
+    assert_eq!(needs, ["app-build", "app-tests", "app-lint"]);
+    assert_eq!(join["if"].as_str(), Some("${{ always() }}"));
+    assert_eq!(
+        jobs["app-tests"]["strategy"]["fail-fast"].as_bool(),
+        Some(false)
+    );
+    let judge = join["steps"]
         .as_vec()
         .unwrap()
         .iter()
-        .find(|step| step["env"]["NEEDS"].as_str() == Some("${{ toJSON(needs) }}"))
-        .expect("a step that reads `needs`");
-    assert_eq!(
-        judge["if"].as_str(),
-        Some("${{ always() && github.event_name == 'pull_request' }}")
-    );
+        .find(|s| s["env"]["NEEDS"].as_str() == Some("${{ toJSON(needs) }}"))
+        .unwrap();
+    assert_eq!(judge["if"].as_str(), Some("${{ always() }}"));
     let passes = |needs: &str| {
         hermetic::command("bash")
             .args(["-ec", judge["run"].as_str().unwrap()])
@@ -75,14 +53,347 @@ fn check_needs_every_job_of_the_split_and_each_has_a_time_limit() {
             .success()
     };
     assert!(passes(
-        r#"{"build":{"result":"success"},"tests":{"result":"success"}}"#
+        r#"{"app-build":{"result":"success"},"app-tests":{"result":"success"},"app-lint":{"result":"success"}}"#
     ));
-    for result in ["failure", "skipped", "cancelled"] {
-        let needs =
-            format!(r#"{{"build":{{"result":"success"}},"tests":{{"result":"{result}"}}}}"#);
-        assert!(!passes(&needs), "{result}");
+    for name in ["app-build", "app-tests", "app-lint"] {
+        for result in ["failure", "skipped", "cancelled"] {
+            let mut needs = serde_json::json!({"app-build":{"result":"success"},"app-tests":{"result":"success"},"app-lint":{"result":"success"}});
+            needs[name]["result"] = result.into();
+            assert!(!passes(&needs.to_string()), "{name} {result}");
+        }
     }
-    assert!(!passes("{}"));
+}
+
+/// The app parts partition the non-live set and run its complement separately.
+#[test]
+fn app_parts_cover_the_suite_and_save_distinct_caches() {
+    let text =
+        std::fs::read_to_string(Path::new(CRATE).join("../.github/workflows/app.yml")).unwrap();
+    let workflow = yaml_rust2::YamlLoader::load_from_str(&text)
+        .unwrap()
+        .remove(0);
+    let jobs = &workflow["jobs"];
+    let tests = &jobs["app-tests"];
+    let parts: Vec<_> = tests["strategy"]["matrix"]["part"]
+        .as_vec()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_i64().unwrap())
+        .collect();
+    assert_eq!(parts, [1, 2, 3, 4]);
+    let run = tests["steps"]
+        .as_vec()
+        .unwrap()
+        .iter()
+        .filter_map(|s| s["run"].as_str())
+        .find(|s| s.contains("cargo nextest run"))
+        .unwrap();
+    for expected in [
+        "tomllib.load",
+        "o.get(\"test-group\") == \"live-build\"",
+        "($quarantine) & ($live)",
+        "($quarantine) & !($live)",
+        "hash:${{ matrix.part }}/3",
+        "--archive-file",
+        "--extract-to . --extract-overwrite",
+    ] {
+        assert!(run.contains(expected), "missing {expected}");
+    }
+    let mut keys = Vec::new();
+    for job in ["app-build", "app-lint"] {
+        let steps = jobs[job]["steps"].as_vec().unwrap();
+        let cache = steps
+            .iter()
+            .find(|s| {
+                s["uses"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .starts_with("Swatinem/rust-cache@")
+            })
+            .unwrap();
+        assert_eq!(
+            cache["with"]["save-if"].as_str(),
+            Some("${{ github.event_name == 'push' }}")
+        );
+        keys.push(cache["with"]["key"].as_str().unwrap());
+    }
+    assert_eq!(keys, ["web-quick", "app-lint"]);
+    let join = jobs["app"]["steps"].as_vec().unwrap();
+    assert!(
+        join.iter()
+            .filter_map(|s| s["run"].as_str())
+            .any(|s| s.contains("merge-parts.py") && s.contains("app-part"))
+    );
+    assert!(
+        join.iter()
+            .filter_map(|s| s["run"].as_str())
+            .any(|s| s.contains("--check-listed"))
+    );
+}
+
+/// The app prefix joins app reports without accidentally reading yard's parts.
+#[test]
+fn app_prefix_selects_app_artifacts() {
+    let root = downloaded(
+        "merge-app-prefix",
+        &[PASSED_A, &[FAILED_B, PASSED_C].concat()],
+    );
+    for n in 1..=2 {
+        std::fs::rename(
+            root.join(format!("parts/yard-part-{n}")),
+            root.join(format!("parts/app-part-{n}")),
+        )
+        .unwrap();
+    }
+    let output = hermetic::command("python3")
+        .arg(Path::new(CRATE).join("scripts/merge-parts.py"))
+        .arg(root.join("parts"))
+        .arg(root.join("out"))
+        .args(["2", "2", "app-part"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{:?}", output);
+    assert!(root.join("out/junit.xml").exists());
+    std::fs::remove_dir_all(root.join("parts/app-part-2")).unwrap();
+    let output = hermetic::command("python3")
+        .arg(Path::new(CRATE).join("scripts/merge-parts.py"))
+        .arg(root.join("parts"))
+        .arg(root.join("out"))
+        .args(["2", "2", "app-part"])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8(output.stdout)
+            .unwrap()
+            .contains("app-tests (2) uploaded no")
+    );
+    std::fs::remove_dir_all(root.join("parts/yard-part-list")).unwrap();
+    let output = hermetic::command("python3")
+        .arg(Path::new(CRATE).join("scripts/merge-parts.py"))
+        .arg(root.join("parts"))
+        .arg(root.join("out"))
+        .args(["2", "2", "app-part"])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8(output.stdout)
+            .unwrap()
+            .contains("`app-build` failed")
+    );
+}
+
+/// Both joins run even when a dependency fails, and refuse every non-success.
+#[test]
+fn check_needs_every_job_of_the_split_and_each_has_a_time_limit() {
+    let workflow = workflow();
+    let jobs = &workflow["jobs"];
+    let split = ["build", "tests", "lint", "root"];
+    for name in split {
+        let job = &jobs[name];
+        assert!(job["if"].is_badvalue(), "{name} must run on both events");
+        assert!(job["timeout-minutes"].as_i64().is_some_and(|m| m <= 30));
+        assert_eq!(job["runs-on"].as_str(), Some("ubuntu-latest"));
+        assert!(job["permissions"].is_badvalue());
+        assert!(job["continue-on-error"].is_badvalue());
+    }
+    for (name, expected) in [
+        ("check", &split[..]),
+        ("check-linux-arm64", &["arm-build", "arm-tests"][..]),
+    ] {
+        let check = &jobs[name];
+        let needs: Vec<&str> = check["needs"]
+            .as_vec()
+            .unwrap()
+            .iter()
+            .map(|job| job.as_str().unwrap())
+            .collect();
+        assert_eq!(needs, expected);
+        assert!(check["if"].as_str().unwrap().contains("always()"));
+        let judge = check["steps"]
+            .as_vec()
+            .unwrap()
+            .iter()
+            .find(|step| step["env"]["NEEDS"].as_str() == Some("${{ toJSON(needs) }}"))
+            .expect("a step that reads needs");
+        assert_eq!(judge["if"].as_str(), Some("${{ always() }}"));
+        let passes = |needs: &str| {
+            hermetic::command("bash")
+                .args(["-ec", judge["run"].as_str().unwrap()])
+                .env("NEEDS", needs)
+                .output()
+                .unwrap()
+                .status
+                .success()
+        };
+        let all: serde_json::Map<String, serde_json::Value> = expected
+            .iter()
+            .map(|key| (key.to_string(), serde_json::json!({"result":"success"})))
+            .collect();
+        assert!(passes(&serde_json::to_string(&all).unwrap()));
+        for key in expected {
+            for result in ["failure", "skipped", "cancelled"] {
+                let mut bad = all.clone();
+                bad.insert(key.to_string(), serde_json::json!({"result":result}));
+                assert!(
+                    !passes(&serde_json::to_string(&bad).unwrap()),
+                    "{name} {key} {result}"
+                );
+            }
+        }
+        assert!(!passes("{}"));
+    }
+    for name in ["arm-build", "arm-tests", "check-linux-arm64"] {
+        let job = &jobs[name];
+        let condition = job["if"].as_str().unwrap();
+        assert!(condition.contains("github.event_name == 'push'"));
+        assert!(condition.contains("github.ref == 'refs/heads/main'"));
+        assert_eq!(job["runs-on"].as_str(), Some("ubuntu-22.04-arm"));
+    }
+}
+
+#[test]
+fn exactly_one_job_saves_each_cache_on_push() {
+    let workflow = workflow();
+    let mut saves = Vec::new();
+    for (name, job) in workflow["jobs"].as_hash().unwrap() {
+        for step in job["steps"].as_vec().into_iter().flatten() {
+            if let Some(key) = step["with"]["shared-key"].as_str() {
+                assert_eq!(
+                    step["with"]["save-if"].as_str(),
+                    Some("${{ github.event_name == 'push' }}")
+                );
+                saves.push((name.as_str().unwrap(), key));
+            }
+        }
+    }
+    assert_eq!(saves, [("build", "check"), ("lint", "lint")]);
+}
+
+#[test]
+fn arm_parts_use_the_archive_and_the_same_report_validator() {
+    let workflow = workflow();
+    let jobs = &workflow["jobs"];
+    let build = &jobs["arm-build"];
+    let tests = &jobs["arm-tests"];
+    let join = &jobs["check-linux-arm64"];
+    assert_eq!(tests["needs"].as_str(), Some("arm-build"));
+    assert_eq!(tests["strategy"]["fail-fast"].as_bool(), Some(false));
+    let parts: Vec<i64> = tests["strategy"]["matrix"]["part"]
+        .as_vec()
+        .unwrap()
+        .iter()
+        .map(|part| part.as_i64().unwrap())
+        .collect();
+    assert_eq!(parts, [1, 2, 3, 4, 5, 6, 7, 8]);
+    let runs = |job: &yaml_rust2::Yaml| -> String {
+        job["steps"]
+            .as_vec()
+            .unwrap()
+            .iter()
+            .filter_map(|step| step["run"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let built = runs(build);
+    assert!(built.contains("cargo nextest archive"));
+    assert!(built.contains("cargo nextest list --profile ci"));
+    let ran = runs(tests);
+    assert!(ran.contains("--archive-file"));
+    assert!(ran.contains("--partition"));
+    assert!(ran.contains("quarantine-skips.sh yard --nextest"));
+    assert!(!ran.contains("CHROME_HEADLESS_SHELL"));
+    let joined = runs(join);
+    let count = format!(r#" {} "$GITHUB_RUN_ATTEMPT""#, parts.len());
+    assert!(
+        joined
+            .lines()
+            .any(|line| line.contains("python3 scripts/merge-parts.py")
+                && line.trim().ends_with(&count)),
+        "{joined}"
+    );
+    assert!(joined.contains("arm-part-[0-9]*"));
+    for job in [build, tests, join] {
+        for step in job["steps"].as_vec().unwrap() {
+            if let Some(name) = step["with"]["name"].as_str() {
+                assert!(!name.starts_with("yard-part-") && name != "yard-tests");
+            }
+        }
+    }
+}
+
+/// Root-only failures must reach the counted check without making an older
+/// attempt's log look current.
+#[test]
+fn check_forwards_the_current_root_attempts_failed_test_names() {
+    let workflow = workflow();
+    let jobs = &workflow["jobs"];
+    let root = jobs["root"]["steps"].as_vec().unwrap();
+    let commands: String = root
+        .iter()
+        .filter_map(|step| step["run"].as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(commands.contains("tee \"$RUNNER_TEMP/yard-root-tests.log\""));
+    assert!(commands.contains("log=\"$RUNNER_TEMP/yard-root-tests.log\""));
+    let upload = root
+        .iter()
+        .find(|step| {
+            step["with"]["name"].as_str() == Some("yard-root-log-${{ github.run_attempt }}")
+        })
+        .unwrap();
+    assert!(
+        upload["if"]
+            .as_str()
+            .unwrap()
+            .contains("github.event_name == 'push'")
+    );
+    assert_eq!(
+        upload["with"]["path"].as_str(),
+        Some("${{ runner.temp }}/yard-root-tests.log")
+    );
+    let check = jobs["check"]["steps"].as_vec().unwrap();
+    let download = check
+        .iter()
+        .find(|step| {
+            step["with"]["pattern"].as_str() == Some("yard-root-log-${{ github.run_attempt }}")
+        })
+        .unwrap();
+    assert!(
+        download["if"]
+            .as_str()
+            .unwrap()
+            .contains("needs.root.result == 'failure'")
+    );
+    let forward = check
+        .iter()
+        .find(|step| {
+            step["run"]
+                .as_str()
+                .unwrap_or("")
+                .contains("-name yard-root-tests.log")
+        })
+        .unwrap();
+    assert_eq!(forward["if"].as_str(), download["if"].as_str());
+    let temp = hermetic::temp_path("root-failure-log");
+    let folder = temp.join("root-log/yard-root-log-2");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(
+        folder.join("yard-root-tests.log"),
+        "test worker::ok ... ok\ntest worker::root_only ... FAILED\n",
+    )
+    .unwrap();
+    let result = hermetic::command("bash")
+        .args(["-ec", forward["run"].as_str().unwrap()])
+        .env("RUNNER_TEMP", &temp)
+        .output()
+        .unwrap();
+    assert!(result.status.success());
+    assert_eq!(
+        String::from_utf8(result.stdout).unwrap(),
+        "test worker::root_only ... FAILED\n"
+    );
 }
 
 /// Each part of the split runs its share of the suite from the one archive,
@@ -109,8 +420,7 @@ fn the_parts_share_the_suite_and_the_quarantine_filter() {
         .iter()
         .map(|part| part.as_i64().unwrap())
         .collect();
-    let all: Vec<i64> = (1..=parts.len() as i64).collect();
-    assert_eq!(parts, all, "a share no part runs");
+    assert_eq!(parts, [1, 2, 3, 4, 5, 6, 7, 8], "a share no part runs");
     let suite = runs("tests", "cargo nextest run");
     assert_eq!(suite.len(), 1);
     for part in [
@@ -268,13 +578,13 @@ fn added(root: &Path) -> Vec<String> {
 fn the_parts_reports_become_one_with_every_result_once() {
     let root = downloaded(
         "merge-parts-whole",
-        &[PASSED_A, &[FAILED_B, PASSED_C].concat()],
+        &[PASSED_A, "", FAILED_B, "", "", PASSED_C, "", ""],
     );
     let (ok, said) = merge(&root);
     assert!(ok, "{said}");
     assert_eq!(
         said,
-        "merge-parts: 3 results from 2 parts, 3 tests listed\n"
+        "test b ... FAILED\nmerge-parts: 3 results from 8 parts, 3 tests listed\n"
     );
     let report = std::fs::read_to_string(root.join("out/junit.xml")).unwrap();
     assert_eq!(report.matches("<testsuite name=\"yard\"").count(), 1);
@@ -288,7 +598,11 @@ fn the_parts_reports_become_one_with_every_result_once() {
 fn refused(root: &Path, count: usize, why: &str) {
     let (ok, said) = merge_parts(root, count);
     assert!(!ok, "{said}");
-    assert_eq!(said, format!("merge-parts: error: {why}\n"));
+    assert!(
+        said.lines()
+            .any(|line| line == format!("merge-parts: error: {why}")),
+        "{said}"
+    );
     assert!(!root.join("out").exists());
 }
 
@@ -364,7 +678,8 @@ fn a_report_cut_short_fails() {
     let (ok, said) = merge(&root);
     assert!(!ok);
     let why = "merge-parts: error: tests (2) left a report that cannot be read";
-    assert!(said.starts_with(why), "{said}");
+    assert!(said.contains(why), "{said}");
+    assert!(said.contains("test b ... FAILED\n"), "{said}");
     assert!(!root.join("out").exists());
 }
 

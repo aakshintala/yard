@@ -50,6 +50,13 @@ fn api_role_thread_and_history_keep_intended_and_actual_routes_separate() {
         .unwrap();
     assert_eq!(thread["role_machines"][0]["saved_override"], "lane-host");
     assert!(thread["role_machines"][0]["sessions"][0]["machines"]["actual_host"].is_null());
+    let found = super::super::topics::search::answer(&store, &roles, "q=thread")
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        found["results"][0]["role_machines"],
+        thread["role_machines"]
+    );
     store
         .bind_role_route(
             &row,

@@ -34,6 +34,14 @@ pub(super) fn runway(q: &Quota, _now: i64) -> Runway {
     }
 }
 
+pub(super) fn rate_words(rate: f64) -> String {
+    let formatted = format!("{rate:.1}");
+    format!(
+        "{}% a day",
+        formatted.strip_suffix(".0").unwrap_or(&formatted)
+    )
+}
+
 pub(super) fn early_words(early: i64) -> String {
     if early == 0 {
         "less than a day early".into()
@@ -42,14 +50,25 @@ pub(super) fn early_words(early: i64) -> String {
     }
 }
 
+/// The figure's ink; unknown projections are neutral even at zero.
+pub(super) fn figure_ink(r: &Runway, left: u32, k: &Kit) -> rune::Color {
+    match r {
+        Runway::Unknown => k.c.text_base,
+        _ if left == 0 => k.c.danger.fg,
+        Runway::RunsOut { .. } if left <= 10 => k.c.danger.fg,
+        Runway::RunsOut { .. } => k.c.warning.fg,
+        Runway::Lasts { .. } => k.c.success.fg,
+    }
+}
+
 /// The runway, `w` wide: the percent left over the empty track, in the good colour where it lasts,
 /// the watch colour where it runs out and a neutral one where it cannot be told. The fill is
 /// keyed `key`.
 fn bar(r: &Runway, left: f32, w: f32, key: String, k: &Kit) -> El {
-    let colour = match r {
-        Runway::Lasts { .. } => k.c.success.fg,
-        Runway::RunsOut { .. } => k.c.warning.fg,
-        Runway::Unknown => k.c.text_faint,
+    let colour = if matches!(r, Runway::Unknown) {
+        k.c.text_faint
+    } else {
+        figure_ink(r, left as u32, k)
     };
     let mut track = row().w(w).h(8.0).radius(4.0).fill(k.c.border_muted);
     let left = left.clamp(0.0, 100.0);
@@ -114,14 +133,18 @@ pub(super) fn fuel(
                     .wrap(),
             );
         let mut foot = row().w_full().gap(10.0).center_y().flex_wrap().child(
-            text(format!("{}% left", q.left)).font(k.ty.small).color(
-                if matches!(r, Runway::RunsOut { .. }) {
-                    k.c.warning.fg
-                } else {
-                    k.c.text_base
-                },
-            ),
+            text(format!("{}% left", q.left))
+                .font(k.ty.small)
+                .color(figure_ink(&r, q.left, k)),
         );
+        if let Some(rate) = q.rate {
+            foot = foot.child(
+                text(rate_words(rate))
+                    .font(k.ty.small)
+                    .color(k.c.text_muted)
+                    .wrap(),
+            );
+        }
         match r {
             Runway::Lasts { spare } => {
                 foot = foot.child(
@@ -142,7 +165,10 @@ pub(super) fn fuel(
         let burn = q
             .rate
             .map(|r| format!("{r:.1}% a day over the last 24 hours"));
-        let rate = burn.as_ref().map_or(String::new(), |b| format!(", {b}"));
+        let rate = q
+            .rate
+            .map(rate_words)
+            .map_or(String::new(), |b| format!(", {b}"));
         let mut line = col()
             .key(format!("fuel-{}", q.name))
             .w_full()
@@ -151,14 +177,28 @@ pub(super) fn fuel(
             .child(head);
         let fill = format!("fuel-{}-fill", q.name);
         line = line.child(
-            bar(&r, q.left as f32, width.floor(), fill, k).key(format!("fuel-{}-runway", q.name)),
+            bar(
+                &r,
+                q.left as f32,
+                (width - if service.is_some() { 12.0 } else { 0.0 })
+                    .max(0.0)
+                    .floor(),
+                fill,
+                k,
+            )
+            .key(format!("fuel-{}-runway", q.name)),
         );
         line = line.child(foot);
         // Hover shows the burn rate, as the accessible name says it.
         if let Some(burn) = burn {
             line = line.help(burn);
         }
-        body = body.child(line);
+        body = body.child(
+            col()
+                .w_full()
+                .pl(if service.is_some() { 12.0 } else { 0.0 })
+                .child(line),
+        );
     }
     let summary = format!("{short} of {} run out before their reset", sys.quota.len());
     section(

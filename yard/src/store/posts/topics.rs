@@ -411,7 +411,7 @@ impl Store {
             (false, Some(text)) => format!("{} resolved this: {text}", role_name(by)),
             (false, None) => format!("{} resolved this", role_name(by)),
         };
-        let body = self.keeping_hosts_of(YARDD, || self.redacted(&body));
+        let body = self.keeping_hosts_of(YARDD, || self.redacted(&body))?;
         let event = self.insert_post(Post {
             id: 0,
             at: self.now(),
@@ -472,7 +472,7 @@ impl Store {
     /// as written. Fails, writing nothing, on a title [`check_title`]
     /// refuses.
     pub(crate) fn rename_topic(&self, id: i64, by: &str, title: &str) -> Result<Post, StoreError> {
-        let title = self.redacted(&check_title(title).map_err(StoreError::Board)?);
+        let title = self.redacted(&check_title(title).map_err(StoreError::Board)?)?;
         if by != OWNER && !self.routing.roles.iter().any(|role| role == by) {
             return Err(StoreError::Board(format!(
                 "{by} may not rename a thread: only a configured role or the owner may"

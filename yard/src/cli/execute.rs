@@ -147,6 +147,7 @@ fn file_issues(env: &Env<'_>, repo: &str) -> Result<(), String> {
     let github = Redacting {
         code_host: env.code_host,
         redactor: &redactor,
+        failed: &|| store.remover_failed(),
     };
     let clean = |text: &str| github.clean(text);
     crate::sync::publish(store, env.config, &github, repo, &clean)

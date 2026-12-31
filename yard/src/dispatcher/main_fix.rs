@@ -157,8 +157,11 @@ impl Dispatcher {
             self.store.main_run_filed(repo, key).unwrap_or(true)
         };
         let settings = self.config.repos.get(repo);
+        let required = settings
+            .map(|settings| settings.all_required_checks())
+            .unwrap_or_default();
         let named: &[String] = settings.map_or(&[], |settings| {
-            main_counted(&settings.main_checks, &settings.required_checks)
+            main_counted(&settings.main_checks, &required)
         });
         let Some(run) = self.lanes.main_run_from(repo, named, &filed, reading)? else {
             return Ok(());

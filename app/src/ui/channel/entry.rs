@@ -408,11 +408,7 @@ pub(super) fn entry_with(
     if let Some(line) = replies(r, nav, k, phone) {
         body = body.child(line);
     }
-    if let Some(line) = r
-        .activity
-        .first()
-        .and_then(|a| crate::ui::conversation::activity_line(a, now))
-    {
+    if let Some(line) = crate::ui::conversation::row_activity(&r.activity, &r.role_machines, now) {
         body = body.child(text(line).font(k.ty.small).color(k.c.text_muted).wrap());
     }
     let has_bubble = r.replies > 0 || r.needs_you() || r.marked;

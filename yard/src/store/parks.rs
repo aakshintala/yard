@@ -177,7 +177,9 @@ pub fn open_stop(events: &[EventRow]) -> Option<usize> {
 /// the ticket, and a block (`ticket.blocked`), unblock
 /// (`ticket.unblocked`), notes change (`ticket.notes`) or priority change
 /// (`ticket.priority`) is a role's triage; none is the ticket doing
-/// anything, so a park before one stays answerable (t-989). Unblock and
+/// anything, so a park before one stays answerable (t-989). A `notice.sent`
+/// records delivery on Activity, not a change in the ticket's work, so it is
+/// an annotation too. Unblock and
 /// notes write no record today; their names are here so one that does is
 /// still looked past.
 pub fn is_annotation(name: &str) -> bool {
@@ -216,6 +218,7 @@ pub fn is_annotation(name: &str) -> bool {
         super::REVIEW_PASS_FENCED,
         super::REVIEW_ASKED_AGAIN,
         "findings.cause_set",
+        "notice.sent",
         "pr.observed_closed",
         "pr.observed_open",
     ]
@@ -620,10 +623,11 @@ impl Store {
     /// topics no ticket is parked in ([`Store::resolve_stale_parks`]).
     pub(super) fn route_backfilled(&self) -> Result<(), StoreError> {
         self.resolve_stale_parks()?;
-        // The pattern is in the text, not bound, so that the index of the
-        // same condition serves it: it holds only the parks to route.
+        // The maintained open-root list excludes settled backfills, including
+        // ones resolved by the stale-park pass just above.
         let marked = format!(
-            "SELECT {COLUMNS} FROM posts r INDEXED BY posts_backfilled
+            "SELECT {COLUMNS} FROM open_park_roots o
+             CROSS JOIN posts r ON r.id = o.root
              WHERE r.kind = 'park' AND r.body LIKE '%{BACKFILLED}'
                AND NOT EXISTS (SELECT 1 FROM posts c
                                WHERE c.topic = r.id AND {CLOSES})"
@@ -1057,7 +1061,7 @@ impl Store {
             ticket,
             reply_to: topic,
             body: super::headed(
-                &self.keeping_hosts_of(YARDD, || self.redacted(headline)),
+                &self.keeping_hosts_of(YARDD, || self.redacted(headline))?,
                 body,
             ),
             topic,

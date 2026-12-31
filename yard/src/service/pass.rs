@@ -94,6 +94,7 @@ pub fn run_pass_reaching(
     let redacted = Redacting {
         code_host: ports.code_host,
         redactor: &redactor,
+        failed: &|| store.remover_failed(),
     };
     // Read at the merge from the config in force then, so a reload of
     // `red_main_holds_merges` is seen by a pass already running.
@@ -532,7 +533,7 @@ pub fn reserve_unfinished(
             if ended == crate::store::LOST_UNREAD {
                 Ok((None, Usage::default()))
             } else {
-                spent_by(jobs, &job)
+                store.heed_remover(spent_by(jobs, &job))
             }
         }) {
             Ok(spent) => {
@@ -955,7 +956,7 @@ pub(super) fn stop_listed(
         }
         match slots
             .stop(jobs, &job.key)
-            .and_then(|()| spent_by(jobs, &job))
+            .and_then(|()| store.heed_remover(spent_by(jobs, &job)))
         {
             Ok(spent) => {
                 store.end_job_unfenced(&job.key, STOPPED, spent)?;

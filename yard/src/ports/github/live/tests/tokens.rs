@@ -4,7 +4,7 @@ use super::*;
 
 #[test]
 fn a_scoped_token_names_its_one_repo_and_permissions_and_is_logged_with_the_actor() {
-    let stub = Stub::start(vec![installation(), token(1), token(2)]);
+    let stub = Stub::start(vec![installation(), token(1)]);
     let (store, clock) = store();
     let store = Rc::new(store);
     let logger = store.clone();
@@ -18,8 +18,6 @@ fn a_scoped_token_names_its_one_repo_and_permissions_and_is_logged_with_the_acto
     let permissions = serde_json::json!({ "contents": "read" });
 
     let issued = github.scoped_token(REPO, &permissions).unwrap();
-    // Never cached: each call makes a new one.
-    let again = github.scoped_token(REPO, &permissions).unwrap();
 
     assert_eq!(
         issued,
@@ -28,19 +26,59 @@ fn a_scoped_token_names_its_one_repo_and_permissions_and_is_logged_with_the_acto
             expires_at: "2026-12-01T13:00:00Z".to_string(),
         }
     );
-    assert_eq!(again.token, "tok-2");
     let sent: Value = serde_json::from_str(&stub.sent()[1].body).unwrap();
     assert_eq!(
         sent,
         serde_json::json!({ "repositories": ["widgets"], "permissions": { "contents": "read" } })
     );
     let calls = store.github_calls(Timestamp(0)).unwrap();
-    assert_eq!(calls.len(), 3);
+    assert_eq!(calls.len(), 2);
     assert!(
         calls
             .iter()
             .all(|(_, call)| call.actor.as_deref() == Some("lane:t-1"))
     );
+}
+
+#[test]
+fn a_scoped_token_is_reused_until_near_expiry_for_the_same_role_repo_and_permissions() {
+    let mut other_repo = installation();
+    other_repo.expect = other_repo.expect.replace(REPO, "example/gadgets");
+    let stub = Stub::start(vec![
+        installation(),
+        token(1),
+        token(2),
+        token(3),
+        other_repo,
+        token(4),
+        token(5),
+    ]);
+    let h = harness(&stub, "scoped-reuse");
+    let cache = TokenCache::default();
+    // Each `gh` call has an adapter of its own, on the shared cache.
+    let call = |actor: &str, repo: &str, access: &str| {
+        LiveGitHub::new(
+            live_config(&stub, h.key.to_path_buf()),
+            h.clock.clone(),
+            Box::new(|_| Ok(())),
+        )
+        .with_cache(cache.clone())
+        .with_actor(actor.to_string())
+        .scoped_token(repo, &serde_json::json!({ "contents": access }))
+        .unwrap()
+        .token
+    };
+
+    assert_eq!(call("chief", REPO, "read"), "tok-1");
+    assert_eq!(call("chief", REPO, "read"), "tok-1");
+    assert_eq!(call("chief", REPO, "write"), "tok-2");
+    assert_eq!(call("surveyor", REPO, "read"), "tok-3");
+    assert_eq!(call("chief", "example/gadgets", "read"), "tok-4");
+
+    h.clock.advance(Duration::from_secs(50 * 60 - 1));
+    assert_eq!(call("chief", REPO, "read"), "tok-1");
+    h.clock.advance(Duration::from_secs(1));
+    assert_eq!(call("chief", REPO, "read"), "tok-5");
 }
 
 #[test]
@@ -103,6 +141,183 @@ fn instances_sharing_a_cache_make_one_token() {
         .filter(|line| line.starts_with("POST /app/installations/42/access_tokens"))
         .count();
     assert_eq!(made, 1, "{lines:?}");
+}
+
+const FULL_GRANT: &str = r#"{"contents": "write", "pull_requests": "write", "issues": "write",
+    "actions": "write", "statuses": "write", "workflows": "write", "checks": "read",
+    "metadata": "read"}"#;
+const CONDUCTOR: &str = r#"{"contents": "write", "pull_requests": "write", "issues": "write",
+    "actions": "write", "checks": "read", "statuses": "read"}"#;
+const WITH_WORKFLOWS: &str = r#"{"contents": "write", "pull_requests": "write",
+    "issues": "write", "actions": "write", "checks": "read", "statuses": "read",
+    "workflows": "write"}"#;
+
+fn granted(permissions: &str) -> Reply {
+    let body = format!(r#"{{"id": 42, "app_slug": "agents", "permissions": {permissions}}}"#);
+    reply("GET /repos/example/widgets/installation", 200, &body)
+}
+
+/// A token answered with `rest` after its value and expiry.
+fn answered(value: &str, rest: &str) -> Reply {
+    reply(
+        "POST /app/installations/42/access_tokens",
+        201,
+        &format!(r#"{{"token": "{value}", "expires_at": "2026-12-01T13:00:00Z"{rest}}}"#),
+    )
+}
+
+/// What GitHub answers when it gives `permissions` as asked: `metadata` read
+/// comes with them.
+fn given(value: &str, permissions: &str) -> Reply {
+    let mut permissions: Value = serde_json::from_str(permissions).unwrap();
+    permissions["metadata"] = "read".into();
+    answered(value, &format!(r#", "permissions": {permissions}"#))
+}
+
+fn patched() -> Reply {
+    reply(
+        "PATCH /repos/example/widgets/pulls/7",
+        200,
+        r#"{"number": 7, "state": "open"}"#,
+    )
+}
+
+/// The permissions the token request `sent` names.
+fn asked(sent: &crate::ports::github::live::stub::Sent) -> Value {
+    assert_eq!(sent.line, "POST /app/installations/42/access_tokens");
+    let body: Value = serde_json::from_str(&sent.body).unwrap();
+    body["permissions"].clone()
+}
+
+/// An adapter on `stub` with two Apps, or with one App in both tables.
+fn with_apps(stub: &Stub, key: &KeyFile, one_app: bool) -> LiveGitHub {
+    let mut config = live_config(stub, key.to_path_buf());
+    if one_app {
+        config.reviewer.app_id = AGENTS_APP;
+    }
+    LiveGitHub::new(config, store().1, Box::new(|_| Ok(())))
+}
+
+/// The table of identities.md section 5, "Who may be given what".
+#[test]
+fn each_caller_is_asked_for_exactly_its_row_with_one_app_and_with_two() {
+    use crate::service::{actor::Actor, authz::gh_token_permissions};
+    let text = crate::config::testing::full("yard.db");
+    let config = crate::config::Config::parse(&text, Path::new("")).unwrap();
+    let key = key_file("table");
+    let id = |name: &str| Actor::Identity(name.to_string());
+    let read = r#"{"contents": "read"}"#;
+    // The caller, `--workflows`, `--read-only`, and its row.
+    let callers = [
+        (id("lane:t-1"), false, false, read),
+        (id("worker:review"), false, false, read),
+        (id("worker:mac"), false, false, CONDUCTOR),
+        (id("role:surveyor"), false, false, CONDUCTOR),
+        (id("role:chief"), false, false, CONDUCTOR),
+        (id("role:switchyard"), true, false, WITH_WORKFLOWS),
+        (Actor::Admin, false, false, CONDUCTOR),
+        (Actor::Admin, false, true, read),
+    ];
+    // What the installation holds, and what the working token is asked for.
+    let working = [
+        (FULL_GRANT, WITH_WORKFLOWS),
+        (CONDUCTOR, CONDUCTOR),
+        (
+            r#"{"contents": "write", "issues": "read", "administration": "write"}"#,
+            r#"{"contents": "write", "issues": "read"}"#,
+        ),
+    ];
+    let json = |text: &str| serde_json::from_str::<Value>(text).unwrap();
+    for one_app in [false, true] {
+        for (actor, workflows, read_only, row) in &callers {
+            let stub = Stub::start(vec![granted(FULL_GRANT), given("tok", row)]);
+            let set = gh_token_permissions(actor, *workflows, *read_only, &config).unwrap();
+            (with_apps(&stub, &key, one_app).scoped_token(REPO, &set)).unwrap();
+            assert_eq!(asked(&stub.sent()[1]), json(row), "{actor:?}");
+        }
+        for (grant, row) in working {
+            let posting = r#"{"statuses": "write"}"#;
+            let status = || reply("POST /repos/example/widgets/statuses/c1", 201, "{}");
+            let stub = Stub::start(vec![
+                granted(grant),
+                given("working", row),
+                patched(),
+                granted(grant),
+                given("posting", posting),
+                status(),
+                status(),
+                patched(),
+            ]);
+            let github = with_apps(&stub, &key, one_app);
+            let commit = CommitSha("c1".to_string());
+            github.set_pr_body(REPO, PrNumber(7), "one").unwrap();
+            (github.post_status(REPO, &commit, ReviewStatus::Approved)).unwrap();
+            (github.post_ci_status(REPO, &commit, "success", "ok")).unwrap();
+            github.set_pr_body(REPO, PrNumber(7), "two").unwrap();
+
+            let sent = stub.sent();
+            assert_eq!(asked(&sent[1]), json(row));
+            assert_eq!(asked(&sent[4]), json(posting));
+            for (at, token) in [
+                (2, "working"),
+                (5, "posting"),
+                (6, "posting"),
+                (7, "working"),
+            ] {
+                assert_eq!(sent[at].authorization, format!("Bearer {token}"));
+            }
+        }
+    }
+}
+
+#[test]
+fn a_token_answered_with_more_than_was_asked_or_no_list_is_dropped_and_recorded() {
+    for rest in [
+        r#", "permissions": {"contents": "write", "statuses": "write"}"#,
+        r#", "permissions": {"contents": "write", "administration": "read"}"#,
+        "",
+    ] {
+        let stub = Stub::start(vec![granted(CONDUCTOR), answered("too-wide", rest)]);
+        let h = harness(&stub, "too-wide");
+
+        let error = (h.code_host.set_pr_body(REPO, PrNumber(7), "text"))
+            .unwrap_err()
+            .to_string();
+
+        assert!(error.contains("the token is dropped"), "{error}");
+        assert!(!error.contains("too-wide"), "{error}");
+        assert_eq!(stub.sent().len(), 2, "{:?}", stub.lines());
+        let outcomes: Vec<_> = (h.store.github_calls(Timestamp(0)).unwrap().into_iter())
+            .map(|(_, call)| call.outcome)
+            .collect();
+        assert_eq!(outcomes, [None, Some("wrong_permissions".to_string())]);
+    }
+}
+
+/// GitHub reads an empty set as none named, and gives the whole grant.
+#[test]
+fn no_token_is_asked_for_when_the_installation_grants_nothing_yard_needs() {
+    let stub = Stub::start(vec![granted(r#"{"metadata": "read"}"#)]);
+    let h = harness(&stub, "no-grant");
+    let error = (h.code_host.set_pr_body(REPO, PrNumber(7), "text")).unwrap_err();
+    assert!(error.to_string().contains("grants none"), "{error}");
+    assert_eq!(stub.sent().len(), 1, "{:?}", stub.lines());
+}
+
+#[test]
+fn a_handed_out_token_never_writes_a_result_or_a_rule() {
+    let stub = Stub::start(vec![]);
+    let h = harness(&stub, "refused-write");
+    for name in ["statuses", "checks", "administration"] {
+        let error = (h.code_host)
+            .scoped_token(
+                REPO,
+                &serde_json::json!({ "contents": "read", name: "write" }),
+            )
+            .unwrap_err();
+        assert!(error.to_string().contains(name), "{error}");
+    }
+    assert!(stub.sent().is_empty(), "{:?}", stub.lines());
 }
 
 /// A clock that counts its reads: a pass reads it on its way to making a
@@ -194,7 +409,9 @@ fn text_holding_an_installation_token_the_adapter_holds_is_redacted_before_it_is
         reply(
             "POST /app/installations/42/access_tokens",
             201,
-            &format!(r#"{{"token": "{held}", "expires_at": "2026-12-01T13:00:00Z"}}"#),
+            &format!(
+                r#"{{"token": "{held}", "expires_at": "2026-12-01T13:00:00Z", "permissions": {{"metadata": "read"}}}}"#
+            ),
         ),
         patch(),
         patch(),
@@ -209,6 +426,7 @@ fn text_holding_an_installation_token_the_adapter_holds_is_redacted_before_it_is
     let github = crate::ports::github::redact::Redacting {
         code_host: &h.code_host,
         redactor: &redactor,
+        failed: &|| {},
     };
     // The first call makes the token; the second carries it in its text.
     github.set_pr_body(REPO, PrNumber(7), "first").unwrap();
@@ -234,16 +452,20 @@ fn a_renewed_token_and_a_dropped_one_are_held_until_their_hour_and_slack_pass() 
         reply(
             "POST /app/installations/42/access_tokens",
             201,
-            &format!(r#"{{"token": "later-shape-{n}", "expires_at": "2026-12-01T13:00:00Z"}}"#),
+            &format!(
+                r#"{{"token": "later-shape-{n}", "expires_at": "2026-12-01T13:00:00Z", "permissions": {{"metadata": "read"}}}}"#
+            ),
         )
     };
     let stub = Stub::start(vec![
         installation(),
         token(1),
         patch(200),
+        installation(),
         token(2),
         patch(200),
         patch(401),
+        installation(),
         token(3),
         patch(200),
     ]);
@@ -258,10 +480,12 @@ fn a_renewed_token_and_a_dropped_one_are_held_until_their_hour_and_slack_pass() 
         Vec::new(),
     );
     let cleaned = || {
-        redactor.redact_with(
-            "later-shape-1 later-shape-2 later-shape-3",
-            &cache.held(h.clock.now()),
-        )
+        redactor
+            .redact_with(
+                "later-shape-1 later-shape-2 later-shape-3",
+                &cache.held(h.clock.now()),
+            )
+            .unwrap()
     };
 
     code_host.set_pr_body(REPO, PrNumber(7), "first").unwrap();
