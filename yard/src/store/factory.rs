@@ -102,22 +102,14 @@ impl Store {
             .collect();
         let mut parked = Vec::new();
         for id in open {
-            let events = self.events(TicketId(id))?;
-            if crate::values::admission_history::stopped(&events).is_none() {
-                continue;
-            }
-            let Some(stop) = events
-                .iter()
-                .rev()
-                .find(|event| crate::values::constants::STOPS.contains(&event.name.as_str()))
-            else {
+            let Some(kept) = self.kept_stop(TicketId(id))? else {
                 continue;
             };
-            let reason = stop
-                .payload
-                .get("reason")
-                .and_then(|reason| reason.as_str())
-                .unwrap_or(&stop.name);
+            let stop = kept.row;
+            let reason = match stop.payload["reason"].is_string() {
+                true => kept.reason.as_str(),
+                false => stop.name.as_str(),
+            };
             let minutes = (now - stop.at.0).max(0) / 60_000;
             let taker = match takers.get(&id) {
                 Some(taker) => format!(" for {taker}"),

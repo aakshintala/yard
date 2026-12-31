@@ -561,13 +561,15 @@ fn the_network_api_answers_each_command_body() {
     use crate::ports::github::live::stub::{Stub, reply};
     use crate::ports::github::live::tests::key_file;
     let stub = Stub::serve(|line| match line {
-        "GET /repos/example/widgets/installation" => {
-            reply("", 200, r#"{"id": 42, "app_slug": "agents"}"#)
-        }
+        "GET /repos/example/widgets/installation" => reply(
+            "",
+            200,
+            r#"{"id": 42, "app_slug": "agents", "permissions": {"contents": "write"}}"#,
+        ),
         "POST /app/installations/42/access_tokens" => reply(
             "",
             201,
-            r#"{"token": "ghs_parity", "expires_at": "2099-01-01T00:00:00Z"}"#,
+            r#"{"token": "ghs_parity", "expires_at": "2099-01-01T00:00:00Z", "permissions": {"metadata": "read"}}"#,
         ),
         _ => reply("", 404, "{}"),
     });
@@ -1056,13 +1058,15 @@ fn gh_token_and_the_credential_helper_work_over_the_network_with_no_config() {
     use crate::ports::github::live::stub::{Stub, reply};
     use crate::ports::github::live::tests::key_file;
     let stub = Stub::serve(|line| match line {
-        "GET /repos/example/widgets/installation" => {
-            reply("", 200, r#"{"id": 42, "app_slug": "agents"}"#)
-        }
+        "GET /repos/example/widgets/installation" => reply(
+            "",
+            200,
+            r#"{"id": 42, "app_slug": "agents", "permissions": {"contents": "write"}}"#,
+        ),
         "POST /app/installations/42/access_tokens" => reply(
             "",
             201,
-            r#"{"token": "ghs_overthenetwork", "expires_at": "2099-01-01T00:00:00Z"}"#,
+            r#"{"token": "ghs_overthenetwork", "expires_at": "2099-01-01T00:00:00Z", "permissions": {"metadata": "read"}}"#,
         ),
         _ => reply("", 404, "{}"),
     });
@@ -1267,7 +1271,11 @@ fn a_kept_helper_is_read_over_the_network_only_by_a_client_that_got_the_answer()
         client.write_all(request.as_bytes()).unwrap();
         let mut client = (!leaves).then_some(client);
         let names = Names::new(world.addr, None, None);
-        console.connection(&stream, &names, &mut console.shared.requests.guard());
+        console.connection(
+            &stream,
+            &names,
+            &mut console.shared.requests.guard(&*console.clock),
+        );
         drop(stream);
         if let Some(client) = &mut client {
             let mut answer = String::new();
@@ -1291,13 +1299,15 @@ fn a_token_yardd_issued_for_a_host_registers_and_gets_git_tokens_over_the_networ
     use crate::ports::github::live::stub::{Stub, reply};
     use crate::ports::github::live::tests::key_file;
     let stub = Stub::serve(|line| match line {
-        "GET /repos/example/widgets/installation" => {
-            reply("", 200, r#"{"id": 42, "app_slug": "agents"}"#)
-        }
+        "GET /repos/example/widgets/installation" => reply(
+            "",
+            200,
+            r#"{"id": 42, "app_slug": "agents", "permissions": {"contents": "write"}}"#,
+        ),
         "POST /app/installations/42/access_tokens" => reply(
             "",
             201,
-            r#"{"token": "ghs_forthemac", "expires_at": "2099-01-01T00:00:00Z"}"#,
+            r#"{"token": "ghs_forthemac", "expires_at": "2099-01-01T00:00:00Z", "permissions": {"metadata": "read"}}"#,
         ),
         _ => reply("", 404, "{}"),
     });

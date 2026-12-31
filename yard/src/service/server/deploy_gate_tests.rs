@@ -65,6 +65,7 @@ const ACCEPTED: &[&str] = &[
     "card check",
     "flake list",
     "stats pipeline",
+    "stats speed",
     "role list",
     "role show",
     "role mark",

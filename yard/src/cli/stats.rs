@@ -1,5 +1,6 @@
 //! `yard stats pipeline` (`docs/design/pipeline.md`, section 6, D-233-1):
-//! the trial's measures beside the baseline's, then section 6's rule.
+//! the trial's measures beside the baseline's, then section 6's rule; and
+//! `yard stats speed`, the daily speed figures (`docs/contracts.md`, Service).
 
 use super::*;
 use crate::store::pipeline_stats::{Figures, PipelineStats, Window};
@@ -21,6 +22,9 @@ pub enum StatsCommand {
         #[arg(long, value_parser = check_start)]
         since: Option<String>,
     },
+    /// The last 14 days of each daily speed figure (`docs/contracts.md`,
+    /// Service), oldest first.
+    Speed,
 }
 
 /// Refuse a `--since` of no form it takes. The text goes on as written:
@@ -106,7 +110,10 @@ pub(super) fn stats_command(
     store: &Store,
     config: &Config,
 ) -> Result<Output, CliError> {
-    let StatsCommand::Pipeline { repo, since } = command;
+    let (repo, since) = match command {
+        StatsCommand::Pipeline { repo, since } => (repo, since),
+        StatsCommand::Speed => return speed(store),
+    };
     if let Some(repo) = repo
         && !config.repos.contains_key(repo)
     {
@@ -221,4 +228,31 @@ pub(super) fn stats_command(
         "baseline": [date(baseline.from), date(baseline.to)],
     });
     Output::new(value, text)
+}
+
+/// One line per figure: each day's value, `-` for none and `?` after one with
+/// too few readings to compare.
+fn speed(store: &Store) -> Result<Output, CliError> {
+    let trends = store.speed_trends()?;
+    let mut text = match trends.is_empty() {
+        true => "no speed figures yet".to_string(),
+        false => "speed figures, oldest first (? too few readings to compare)".to_string(),
+    };
+    for trend in &trends {
+        let days: Vec<String> = trend
+            .days
+            .iter()
+            .map(|d| {
+                let value = d.value.map_or("-".to_string(), |v| format!("{v:.1}"));
+                let few = if d.few { "?" } else { "" };
+                format!("{} {value}{few}", &d.day[5..])
+            })
+            .collect();
+        let source = match (trend.source.as_str(), trend.device.as_str()) {
+            ("service", "") => String::new(),
+            (source, device) => format!("{source} {device} "),
+        };
+        text += &format!("\n{source}{}: {}", trend.name, days.join(", "));
+    }
+    Output::new(json!({ "figures": trends }), text)
 }

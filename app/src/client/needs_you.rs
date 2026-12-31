@@ -57,6 +57,9 @@ pub(crate) struct Owed {
     pub(crate) last: String,
     #[serde(default)]
     pub(crate) activity: Vec<super::thread::Activity>,
+    /// Where each role taking part is to run and runs, for this thread.
+    #[serde(default)]
+    pub(crate) role_machines: Vec<super::machines::InThread>,
     /// The newest post's sender, empty with an older server.
     #[serde(default)]
     pub(crate) last_from: String,
@@ -87,6 +90,7 @@ impl Owed {
             root_text: String::new(),
             last_at: self.last_at,
             activity: self.activity.clone(),
+            role_machines: self.role_machines.clone(),
             last: super::inbox::Last {
                 by: self.last_from.clone(),
                 line: self.last.clone(),

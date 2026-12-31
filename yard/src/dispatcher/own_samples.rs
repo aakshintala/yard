@@ -1,10 +1,11 @@
-//! `yardd`'s own memory and processor use, sampled every 5 minutes
+//! `yardd`'s own memory and processor use, sampled every 5 minutes, and at
+//! the same time the request tallies and daily speed figures written
 //! (contracts.md, Service).
 //!
-//! Holds: When the next sample is due, the reading, and the CPU share between
+//! Holds: When the next sample and save are due, the reading, and the CPU share between
 //! two readings of one run.
 //!
-//! Edit it for: How often `yardd` samples itself, or what it reads.
+//! Edit it for: How often `yardd` samples itself and saves, or what it reads.
 
 use std::time::Duration;
 
@@ -80,6 +81,12 @@ impl Dispatcher {
         };
         if let Err(error) = self.store.note_yardd_sample(&sample) {
             eprintln!("yardd: keeping its own sample: {error}");
+        }
+        if let Err(error) = self.shared.save_request_tallies(&self.store) {
+            eprintln!("yardd: keeping its request tallies: {error}");
+        }
+        if let Err(error) = self.store.save_speed_figures() {
+            eprintln!("yardd: saving the daily speed figures: {error}");
         }
     }
 }

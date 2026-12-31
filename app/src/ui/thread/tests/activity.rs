@@ -35,10 +35,15 @@ fn elapsed_time_advances_while_the_thread_is_open() {
 
 #[test]
 fn activity_drawings_at_phone_and_wide_widths() {
-    for (size, name) in [
-        (PHONE, "thread-activity-phone"),
-        ((1280.0, 720.0), "thread-activity-wide"),
-    ] {
+    // On the phone the question's first line has scrolled up behind the header, so its place holds
+    // the foot of the header's own glyphs, which the Mac and Linux shade differently (`#a0a0a0`
+    // and `#808080`). Each host has its own exact drawing.
+    let phone = if cfg!(target_os = "linux") {
+        "thread-activity-phone-linux"
+    } else {
+        "thread-activity-phone"
+    };
+    for (size, name) in [(PHONE, phone), ((1280.0, 720.0), "thread-activity-wide")] {
         let fake = Arc::new(Fake::console());
         let mut thread: Value =
             serde_json::from_str(crate::fixtures::thread::serve("/api/topics/10").unwrap())
@@ -86,4 +91,58 @@ fn queued_working_after_reply_two_roles_and_ended() {
             assert!(words.contains(line), "{words}");
         }
     }
+}
+
+#[test]
+fn a_thread_tells_the_selected_machine_from_the_actual_one_and_never_calls_a_wait_working() {
+    let fake = Arc::new(Fake::console());
+    let mut thread: Value =
+        serde_json::from_str(crate::fixtures::thread::serve("/api/topics/10").unwrap()).unwrap();
+    thread["activity"] = json!([
+        {"role": "flywheel", "state": "working", "since": 0},
+        {"role": "switchyard", "state": "queued", "since": 0},
+    ]);
+    let role = |role: &str, own: Value, selected: &str, sessions: Value| {
+        json!({"role": role, "default_host": "box", "saved_override": own,
+            "selected_host": selected, "generation": 2, "sessions": sessions})
+    };
+    thread["role_machines"] = json!([
+        role(
+            "flywheel",
+            json!("mac"),
+            "mac",
+            // Its session keeps the machine it was started for.
+            json!([{"activation": 8, "machines": {
+            "selected_host": "box", "actual_host": "box", "state": "stop pending",
+            "blocking_reason": "waiting for confirmed termination",
+            "delivery_state": "pending"}}])
+        ),
+        role(
+            "switchyard",
+            Value::Null,
+            "box",
+            json!([{"activation": 9, "machines": {
+            "selected_host": "box", "actual_host": null, "state": "queued",
+            "blocking_reason": null, "delivery_state": "pending"}}])
+        ),
+        role("surveyor", json!("mac"), "mac", json!([])),
+        role("design", Value::Null, "box", json!([])),
+        // Set to the default's own machine: it stays when the default changes.
+        role("yard", json!("box"), "box", json!([])),
+    ]);
+    fake.serve("/api/topics/10", thread.to_string());
+    let mut rt = opened(&fake, PHONE, 10);
+    let words = texts(&rt).join("\n");
+    for line in [
+        "Flywheel A-8 · selected machine box · actual machine box · stop pending: waiting for confirmed termination · delivery pending",
+        "Switchyard A-9 · selected machine box · actual machine unknown · queued · delivery pending",
+        "Selected machine for Flywheel, Surveyor: mac, set for this thread (default box)",
+        "Selected machine for Switchyard, Design: box\n",
+        "Selected machine for Yard: box, set for this thread (default box)",
+        "Switchyard is waiting to start",
+    ] {
+        assert!(words.contains(line), "{line}: {words}");
+    }
+    assert!(!words.contains("Flywheel is working"), "{words}");
+    compare(&mut rt, "thread-machines-phone");
 }

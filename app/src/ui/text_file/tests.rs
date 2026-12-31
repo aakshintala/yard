@@ -10,8 +10,8 @@ use super::*;
 use crate::fixtures::Fake;
 use crate::ui::thread::tests::opened;
 use crate::ui_tests::{
-    KEPT, PHONE, WIDE, compare, has, home_settled, kept, on_screen, press, read, rect, runtime,
-    tap, texts, until,
+    KEPT, PHONE, WIDE, compare, element, has, home_settled, kept, on_screen, press, read, rect,
+    runtime, tap, texts, until,
 };
 
 /// Long enough to be wider than either window.
@@ -275,6 +275,15 @@ fn it_says_loading_then_that_a_read_failed_and_retry_reads_again() {
             "{:?}",
             texts(&rt)
         );
+        assert!(
+            element(&rt, "file-save").is_some_and(|e| e.disabled),
+            "the action is disabled while loading"
+        );
+        tap(&mut rt, "file-save");
+        assert!(
+            rt.core_mut().take_share(Arc::new(|| {})).is_none(),
+            "loading cannot open a share sheet"
+        );
         fake.release_reads();
         until(&mut rt, landed);
         frames(&mut rt, 1);
@@ -284,6 +293,7 @@ fn it_says_loading_then_that_a_read_failed_and_retry_reads_again() {
             texts(&rt)
         );
         assert!(has(&rt, "file-browser"), "the browser is still offered");
+        assert!(!has(&rt, "file-save"), "failed reads have no action");
         serve_text(&fake, 70, "read at last");
         rt.click("file-retry");
         until(&mut rt, landed);
@@ -408,6 +418,91 @@ fn the_text_can_be_selected() {
         };
         assert_eq!(copied.text(), selected, "{kind}");
     }
+}
+
+#[test]
+fn a_loaded_markdown_file_offers_to_save_a_copy() {
+    let fake = Arc::new(Fake::console());
+    serve_text(&fake, 70, "See t-44.");
+    let rt = open_file(
+        &fake,
+        WIDE,
+        From::Post,
+        &file(70, "notes.md", "markdown", 10),
+    );
+    assert!(
+        texts(&rt).iter().any(|text| text == "Save a copy…"),
+        "no save action: {:?}",
+        texts(&rt)
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn desktop_saves_original_text_and_handles_cancel_and_errors() {
+    for (id, name, kind, said) in [
+        (70, "notes.md", "markdown", "See t-44.\r\n"),
+        (71, "data.json", "json", "{\"ticks\":\"```\"}"),
+    ] {
+        let fake = Arc::new(Fake::console());
+        serve_text(&fake, id, said);
+        let mut rt = open_file(&fake, WIDE, From::Post, &file(id, name, kind, 30));
+        tap(&mut rt, "file-save");
+        assert_eq!(rt.file_dialog().unwrap().1.file_name.as_deref(), Some(name));
+        let dir = std::env::temp_dir().join(format!("yard-text-save-{}-{id}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(name);
+        rt.resolve_file_dialog(Some(path.clone())).unwrap();
+        frames(&mut rt, 1);
+        assert_eq!(std::fs::read(&path).unwrap(), said.as_bytes());
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        tap(&mut rt, "file-save");
+        rt.resolve_file_dialog(None).unwrap();
+        frames(&mut rt, 1);
+        assert!(read(&mut rt, |st| st.notice.is_none()));
+        tap(&mut rt, "file-save");
+        rt.resolve_file_dialog(Some(path)).unwrap();
+        frames(&mut rt, 1);
+        assert_eq!(
+            read(&mut rt, |st| st.notice.as_ref().map(|n| n.0.clone())),
+            Some(format!("Couldn't save {name}"))
+        );
+        tap(&mut rt, "file-save");
+        rt.core_mut().refuse_file_dialog("no portal");
+        frames(&mut rt, 1);
+        assert_eq!(
+            read(&mut rt, |st| st.notice.as_ref().map(|n| n.0.clone())).as_deref(),
+            Some("Couldn't open the file picker.")
+        );
+    }
+}
+
+#[test]
+fn phone_shares_original_text_under_its_name() {
+    let fake = Arc::new(Fake::console());
+    let said = "See t-44.\r\n";
+    serve_text(&fake, 70, said);
+    let mut rt = open_file(
+        &fake,
+        PHONE,
+        From::Post,
+        &file(70, "notes.md", "markdown", 20),
+    );
+    tap(&mut rt, "file-save");
+    let shown = rt
+        .core_mut()
+        .take_share(Arc::new(|| {}))
+        .expect("share sheet");
+    let [path] = shown.share.files.as_slice() else {
+        panic!("one file")
+    };
+    assert_eq!(path.file_name().unwrap(), "notes.md");
+    assert_eq!(std::fs::read(path).unwrap(), said.as_bytes());
+    let path = path.clone();
+    shown.reply.send(Ok(None));
+    frames(&mut rt, 1);
+    assert!(!path.exists());
 }
 
 #[test]
