@@ -47,6 +47,62 @@ fn marker(world: &World) -> i64 {
 }
 
 #[test]
+fn app_speed_requires_a_session_and_rejects_unbounded_or_unknown_data() {
+    let (world, phone) = console("app-speed", None);
+    let day = world.store.today().date();
+    let summary = json!({"day": day, "device": "iphone", "app_version": "1.2", "system_version": "18.0", "figures": {"app.start_ms.median": {"value": 120.0, "samples": 10}}});
+    let send_speed = |session: Option<&str>, body: &str| {
+        let reply = request(world.addr, session, "POST", "/api/app-speed", body, None);
+        status(&reply).to_string()
+    };
+    assert_eq!(send_speed(None, &summary.to_string()), "401");
+    let session = Some(phone.session.as_str());
+    assert_eq!(send_speed(session, &summary.to_string()), "200");
+    assert_eq!(send_speed(session, &summary.to_string()), "200");
+    let trends = world.store.speed_trends().unwrap();
+    let trend = trends
+        .iter()
+        .find(|t| t.name == "app.start_ms.median")
+        .unwrap();
+    assert_eq!(trend.days.len(), 1);
+    assert_eq!(trend.days[0].value, Some(120.0));
+    assert_eq!(trend.days[0].samples, 10);
+    let mut corrected = summary.clone();
+    corrected["figures"]["app.start_ms.median"]["value"] = json!(140.0);
+    assert_eq!(send_speed(session, &corrected.to_string()), "200");
+    let mut mac = summary.clone();
+    mac["device"] = json!("mac");
+    assert_eq!(send_speed(session, &mac.to_string()), "200");
+    let trends = world.store.speed_trends().unwrap();
+    assert_eq!(
+        trends
+            .iter()
+            .filter(|t| t.name == "app.start_ms.median")
+            .count(),
+        2
+    );
+    let mut bad = summary.clone();
+    bad["figures"] = json!({"private.title": {"value": 1, "samples": 1}});
+    assert_eq!(send_speed(session, &bad.to_string()), "400");
+    bad = summary.clone();
+    bad["system_version"] = json!("private device name");
+    assert_eq!(send_speed(session, &bad.to_string()), "400");
+    bad = summary.clone();
+    bad["app_version"] = json!("x".repeat(17000));
+    assert_eq!(send_speed(session, &bad.to_string()), "413");
+    let trends = world.store.speed_trends().unwrap();
+    assert_eq!(
+        trends
+            .iter()
+            .find(|t| t.name == "app.start_ms.median" && t.device == "iphone")
+            .unwrap()
+            .days[0]
+            .value,
+        Some(140.0)
+    );
+}
+
+#[test]
 fn a_report_is_yardds_thread_that_wakes_the_role_and_asks_nothing_of_the_owner() {
     let (world, phone) = console("app-report", Some("flywheel"));
     let session = Some(phone.session.as_str());
