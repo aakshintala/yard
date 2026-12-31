@@ -7,12 +7,12 @@
 
 use std::path::PathBuf;
 
-use super::{
+use crate::config::Config;
+use crate::ports::PortError;
+use crate::ports::github::{
     BaseCi, Check, FailedLog, GitHub, IssueClose, OpenPr, PrSnapshot, Rerun, Reruns, ReviewStatus,
     Squash,
 };
-use crate::config::Config;
-use crate::ports::PortError;
 use crate::types::{CommitSha, IssueNumber, PrNumber, TicketId, Timestamp};
 
 pub(crate) use crate::values::redact::{Known, origin_host};
@@ -151,7 +151,11 @@ impl GitHub for Redacting<'_> {
         self.code_host.find_pr(repo, branch, created_since)
     }
 
-    fn pr_state(&self, repo: &str, pr: PrNumber) -> Result<super::PrState, PortError> {
+    fn pr_state(
+        &self,
+        repo: &str,
+        pr: PrNumber,
+    ) -> Result<crate::ports::github::PrState, PortError> {
         self.code_host.pr_state(repo, pr)
     }
 
@@ -304,7 +308,7 @@ impl GitHub for Redacting<'_> {
         self.code_host.failed_logs(repo, commit)
     }
 
-    fn main_reading(&self, repo: &str) -> super::MainReading {
+    fn main_reading(&self, repo: &str) -> crate::ports::github::MainReading {
         self.code_host.main_reading(repo)
     }
 

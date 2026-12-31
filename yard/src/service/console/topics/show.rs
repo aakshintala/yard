@@ -170,6 +170,8 @@ pub(super) fn thread_summary_with(
         "direct_role": thread.split_role.clone(),
         "subscribers": topic.subscribers,
         "root_tags": first.tags,
+        "for": for_names(first, first.id == topic.root.id),
+        "fyi": first.fyi,
         "triage_note": thread.triage_note,
         "sightings_7d": sightings,
         "last_id": last.id,
@@ -237,6 +239,22 @@ fn quote_json(post: &Post, topic: &Topic, quotes: &HashMap<i64, i64>) -> Value {
     })
 }
 
+/// Names a post is for, with a root's or special post's addressee first.
+fn for_names(post: &Post, root: bool) -> Vec<String> {
+    let mut names = Vec::new();
+    if (root || matches!(post.kind, PostKind::Question | PostKind::Decision))
+        && !post.addressee.is_empty()
+    {
+        names.push(post.addressee.clone());
+    }
+    for name in &post.tags {
+        if !names.contains(name) {
+            names.push(name.clone());
+        }
+    }
+    names
+}
+
 /// A post as a thread shows it. `answers` are the topic's answers, each
 /// with the question it answers; `pickups` the topic's pick-ups by post;
 /// `quotes` what each of its posts that quotes one quotes.
@@ -268,6 +286,8 @@ pub(super) fn post_json(
         "repo": post.decision.as_ref().and_then(|reach| reach.repo.clone()),
         "headline": post.headline(),
         "tags": post.tags,
+        "for": for_names(post, post.id == topic.root.id),
+        "fyi": post.fyi,
         "reply_to": post.reply_to,
         "quote": quote_json(post, topic, quotes),
         "question": question.as_ref().map(question_json),

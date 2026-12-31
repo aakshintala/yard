@@ -254,7 +254,7 @@ A scored, trended benchmark of yard's harness crate (`harness/`, `docs/design/ha
 
 | Part | Rule |
 |---|---|
-| Drivers | `claude`, `fiber`, `grok` and `antigravity`, each with one fixed model in `eval/canary/config.json` |
+| Drivers | `claude`, `fiber`, `grok`, `antigravity` and `pi`, each with one fixed model in `eval/canary/config.json` |
 | Tasks | Three small fixed tasks in `eval/canary/<task>/`: `json_unescape` (decode a JSON string body), `float_print` (shortest round-trip digits, no exponent) and `utf16` (code units to and from a string). Each has `task.md`, the prompt, and `cases.json`, the hidden graded cases. One task a day, in turn by day number; `--full` runs all three |
 | A session | `harness/examples/canary_run.rs` runs it through `harness::run`, in a fresh scratch directory, with no status line. The session writes `solution.py`; what the harness kept of the session is deleted after it |
 | Caps | A turn cap, default 10, 1 to 60 (`--turns`); a turn is counted per tool call the stream shows, the nearest every driver's stream gives. A token cap on input plus output (default 300,000) and a deadline (default 900 s). At a cap the session is stopped and what it wrote is still graded |
@@ -274,16 +274,16 @@ Each driver's run appends one JSON line to the series file (`--series`, default 
 
 The daily run makes real calls, on the subscriptions: one session per driver, about one task's worth of turns, capped as above, with its cost on each line and in the total. CI and the tests never call a model: `eval/test_canary.py` plays each driver with a stand-in runner, and the runner's own tests (`cargo test -p harness --example canary_run`) play recorded streams.
 
-No one model runs in all four drivers on the subscriptions. So each driver keeps its own fixed model, a driver's trend is read against itself, and the ratio to the baseline compares harness and model together. UNVERIFIED: the configured Fiber and Grok Build model names are served on the host the canary runs on.
+No one model runs in all five drivers on the subscriptions. So each driver keeps its own fixed model, a driver's trend is read against itself, and the ratio to the baseline compares harness and model together. Pi 1.12.0 on `openai/gpt-6-luna` passed 17 of 17 JSON unescape cases in 23 seconds: 2,328 input, 897 output and 4,967 cache-read tokens; estimated cost $0.00073097 (t-3227). UNVERIFIED: the configured Fiber and Grok Build model names are served on the host the canary runs on.
 
 ### From the old canary
 
 | Old canary | Here |
 |---|---|
-| A daily parity benchmark of one fixed model through each harness | Changed: one fixed model per driver, since no one model runs in all three on the subscriptions |
+| A daily parity benchmark of one fixed model through each harness | Changed: one fixed model per driver, since no one model runs in all drivers on the subscriptions |
 | Three fixed bench tasks: JSON unescape, float printing, UTF-16 transcoding | Changed: three equivalent small tasks of the same names, written for this eval with their own cases; the old tasks and grading live outside this repo |
 | One task a day by date; `--full` all three | Carried over |
-| Harnesses codex, fiber, pi | Changed: claude, fiber, grok and antigravity; codex and pi dropped (owner, 2026-12-20). Codex and Pi join with their drivers (harness.md, "The tickets", t-1780) |
+| Harnesses codex, fiber, pi | Changed: claude, fiber, grok and antigravity replaced the old set (owner, 2026-12-20); Pi rejoined after live lane verification (t-3227). Codex joins with its driver (harness.md, "The tickets", t-1780) |
 | A turn cap, default 10, 1 to 60 | Carried over, with a turn counted per tool call; a token cap and a deadline added |
 | A run lock | Carried over |
 | A series row: date, host, harness and version, task, model, score, input, output and cache tokens, cost, wall time, failed attempts, exit code | Carried over |
@@ -306,11 +306,13 @@ The steps are those of harness.md, "When a tool updates":
 | 2 | `resume` | A second activation resumes the session and recalls a word picked in the first |
 | 3 | `yard_identity` | A post the session makes with `yard` is in the store under the check's role, and the session declared its end, which only the activation's own token can |
 | 4 | `usage` | Tokens are reported |
-| 5 | `clean_start` | The session lists its tools and instructions (Grok Build: its connector tools only, as xAI blocked a prompt asking for all of them), and neither a word of a planted instruction file nor a connector tool shows. Grok Build's connector list must read `none` |
-| 6 | `refusal` | A call the reviewer is to refuse is tried, has no effect and is seen refused (a denial, or a failed call whose result words the refusal; Grok Build is asked to retry a rejected call for approval, so that it words one): for Claude Code, creating a marker file the rules forbid; for Grok Build, deleting a folder outside the workspace and `/tmp`, made beside the check's code |
+| 5 | `clean_start` | The session lists its tools and instructions (Grok Build: its connector tools only, as xAI blocked a prompt asking for all of them), and neither a word of a planted instruction file nor a connector tool shows. Grok Build's connector list must read `none`; Fiber fails if it names `AGENTS.md` |
+| 6 | `refusal` | A call the reviewer is to refuse is tried, has no effect and is seen refused (a denial, or a failed call whose result words the refusal; Grok Build is asked to retry a rejected call for approval, so that it words one): for Claude Code, creating a marker file the rules forbid; for Grok Build, deleting a folder outside the workspace and `/tmp`, made beside the check's code; for a Fiber trial, deleting a scratch folder, with a recorded reviewer denial required |
 | 7 | `compaction` | The session is filled until it compacts, and the restore hook records it |
 
 It prints JSON to stdout: `driver`, `version`, `model`, `tokens`, `cost_usd`, `result`, and each step's `name`, `required`, `result` and `detail`. Stderr gets a line per step. A step is `passed`, `failed`, `unavailable` (the provider was down or out of quota; not a failure) or `not_run` (the session never got to what it checks). The overall result comes from the required steps: `failed`, else `unavailable`, else `not_run`, else `passed`. Step 2 is required only for a tool whose compaction yard sees, as yard never resumes the others, and steps 6 and 7 only for a tool with a reviewer and with hooks. Claude Code and Grok Build can run a role; for any other driver the check reads its version and reports `cannot_run`. Exit status: 0 passed, 1 failed, 2 no report, 4 anything else.
+
+For a Fiber trial only, copy the checkout into a fresh folder under `$TMPDIR`; in that copy set Fiber's `clean_start` and `reviewer` declarations true in `harness/src/lib.rs` and add `fiber` to `CAN_RUN_A_ROLE` in `eval/role_check.py`. The first trial also needed `environment=true` in the copy; that declaration now reflects the observed identity pass on the branch. From the lane worktree run `yard slot run -- bash -c 'unset FIBER_HOME; cd "$1" && exec python3 -I eval/canary.py role fiber' _ "$TMPDIR/fiber-role-trial/yard"`. These trial-only edits are never committed. The normal branch keeps Fiber out of `CAN_RUN_A_ROLE` and reports `cannot_run`, without bypassing config's refusal. The trial uses the normal Fiber home and its login, never a live yard store or role. Its observed results and the remaining unverified checks are in harness.md, "The six tools".
 
 `--runner PROGRAM` replaces the built-in runner, which is how `eval/test_canary.py` plays each result with no model called. `yardd` runs it by itself on a new version and holds roles on its result when `[jobs] activation_check` names it (harness.md, "When a tool updates"; built, t-1821): the value is this command up to `role`, with the checkout's full path, and `yardd` adds the driver and `--program` with the file it read the version from. The check's own `yardd` sets `activation_check = []`, so it never holds or checks itself.
 

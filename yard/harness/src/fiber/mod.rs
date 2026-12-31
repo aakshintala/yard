@@ -163,12 +163,31 @@ fn start_overrides(spec: &Spec) -> Vec<String> {
     if let Some(tokens) = spec.compact_tokens {
         overrides.push(format!("compaction.tokens={tokens}"));
     }
+    if spec.startup.is_some() {
+        // Exclude the home extensions and skill seen in the role trial; this
+        // is not a general clean start for other accounts (harness.md).
+        overrides.extend([
+            "reviewer.enabled=true".to_string(),
+            "sandbox.enabled=true".to_string(),
+            "sandbox.allow_write=[]".to_string(),
+            "sandbox.deny_read=[\"/etc/shadow\"]".to_string(),
+            "extensions.\"github.com/aakshintala/fiber/extensions/codemode\".enabled=false"
+                .to_string(),
+            "extensions.\"github.com/aakshintala/fiber/providers/codex\".enabled=false".to_string(),
+            "extensions.\"github.com/aakshintala/fiber/providers/opencode\".enabled=false"
+                .to_string(),
+            "skills.disabled=[\"code-review\"]".to_string(),
+        ]);
+    }
     overrides
 }
 
 /// The hub's socket for a job: `FIBER_HOME` from the job's environment when
 /// it sets one, else the process's, else `~/.fiber`.
 pub(crate) fn socket(spec: &Spec) -> Result<PathBuf, String> {
+    if spec.startup.is_some() && !spec.env.iter().any(|(name, _)| name == "FIBER_HOME") {
+        return hub::hub_socket_path(&hub::fiber_home_from(None)?);
+    }
     socket_in(&spec.env)
 }
 
@@ -1336,6 +1355,66 @@ fn usage_and_cost(payload: &serde_json::Value) -> (Option<Tokens>, Option<f64>, 
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn role_socket_ignores_the_process_fiber_home() {
+        // Test in a child: changing process environment would race other tests.
+        // hermetic: this marker is set for the child launched just below.
+        if std::env::var_os("YARD_TEST_ROLE_SOCKET").is_none() {
+            let result = crate::hermetic::command(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "fiber::tests::role_socket_ignores_the_process_fiber_home",
+                ])
+                .env("YARD_TEST_ROLE_SOCKET", "1")
+                .env("HOME", "/scratch/account")
+                .env("FIBER_HOME", "/scratch/wrong")
+                .output()
+                .unwrap();
+            assert!(
+                result.status.success(),
+                "{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+            return;
+        }
+        let mut spec = Spec {
+            driver: crate::Driver::Fiber,
+            program: "fiber".into(),
+            cwd: ".".into(),
+            model: "example/model".into(),
+            effort: None,
+            prompt: String::new(),
+            owner_messages: vec![],
+            status: false,
+            env: vec![],
+            resume: None,
+            idle: Duration::from_secs(1),
+            tool_idle: Duration::from_secs(1),
+            deadline: None,
+            grace: Duration::from_secs(1),
+            keep_days: None,
+            compact_tokens: None,
+            startup: Some(crate::Startup::default()),
+            resume_same_level: false,
+        };
+        assert_eq!(
+            socket(&spec).unwrap(),
+            PathBuf::from("/scratch/account/.fiber/run/hub")
+        );
+        spec.startup = None;
+        assert_eq!(
+            socket(&spec).unwrap(),
+            PathBuf::from("/scratch/wrong/run/hub")
+        );
+        spec.startup = Some(crate::Startup::default());
+        spec.env
+            .push(("FIBER_HOME".into(), "/scratch/explicit".into()));
+        assert_eq!(
+            socket(&spec).unwrap(),
+            PathBuf::from("/scratch/explicit/run/hub")
+        );
+    }
 
     #[test]
     fn the_steer_request_names_the_session_and_the_text() {

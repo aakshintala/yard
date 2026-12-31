@@ -5,14 +5,15 @@ root=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/yard/scripts" "$tmp/yard/src/store/migrations"
-cp "$root/yard/scripts/repo-checks.sh" "$tmp/yard/scripts/"
+cp "$root/yard/scripts/repo-checks.sh" "$root/yard/scripts/released-steps.py" "$tmp/yard/scripts/"
+cp "$root/yard/src/store/migrations/released.txt" "$tmp/yard/src/store/migrations/"
 cp "$root/yard/src/store/migration_checks.rs" "$tmp/yard/src/store/"
 printf '#!/bin/sh\nexit 0\n' > "$tmp/yard/scripts/merge-check.sh"
 touch "$tmp/yard/src/store/migrations/0000_baseline.sql"
 touch "$tmp/yard/src/store/migrations/replaced.txt"
 cd "$tmp"
 check() {
-  output=$(sh yard/scripts/repo-checks.sh merge-check)
+  output=$(CI= sh yard/scripts/repo-checks.sh merge-check)
   case "$2:$output" in
     yes:*'warning: 51 migrations follow the baseline'*) ;;
     no:*warning:*) echo "unexpected warning at $1" >&2; exit 1 ;;

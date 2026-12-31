@@ -4,6 +4,8 @@
   "at": 1796213400000,
   "last_at": 1796213400000,
   "from": "coordinator",
+  "for": ["owner"],
+  "fyi": [],
   "to": "owner",
   "ticket": null,
   "ticket_title": null,
@@ -82,6 +84,8 @@
   "posts": [
     {
       "id": 1,
+      "for": ["owner"],
+      "fyi": [],
       "at": 1796213400000,
       "revision": 1,
       "edited": false,
