@@ -1301,6 +1301,18 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn selecting_role_clears_pick_validation() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = settings(&fake);
+        reach(&mut rt, "settings-restart-role");
+        click(&mut rt, "settings-restart-role");
+        click(&mut rt, "act-confirm");
+        assert!(texts(&rt).contains(&"Pick one first".to_owned()));
+        click(&mut rt, "pick-design");
+        assert!(!texts(&rt).contains(&"Pick one first".to_owned()), "validation remains after picking a role");
+    }
+
+    #[test]
     fn the_stopping_controls_send_nothing_until_confirm() {
         let fake = Arc::new(Fake::console());
         let mut rt = settings(&fake);
