@@ -28,6 +28,8 @@ struct Data {
     stopped_monthly: Option<f64>,
     plan: Option<String>,
     commands: Vec<Sent>,
+    silent: bool,
+    no_price: bool,
 }
 /// A command as the rental was sent it, by `run` or `start_command`.
 #[derive(Clone, PartialEq, Eq)]
@@ -52,6 +54,7 @@ impl std::fmt::Debug for Sent {
 #[derive(Default)]
 pub struct Fake {
     data: Mutex<Data>,
+    hung: Mutex<()>,
 }
 impl Data {
     fn remaining(&self, deadline: u64) -> Result<u64> {
@@ -86,6 +89,14 @@ impl Fake {
     /// Make the next changing machine operation report a wait without doing it.
     pub fn busy_next(&self, seconds: u64) {
         self.lock().busy = Some(seconds);
+    }
+    /// Give no answer to any machine operation, and do none of them.
+    pub fn silence(&self, silent: bool) {
+        self.lock().silent = silent;
+    }
+    /// State no hourly price.
+    pub fn hide_price(&self, hidden: bool) {
+        self.lock().no_price = hidden;
     }
     /// Set the test clock and stop machines whose absolute deadlines have passed.
     pub fn set_time(&self, now: u64) {
@@ -161,6 +172,17 @@ impl Fake {
     pub fn remove(&self, id: &str) {
         self.lock().machines.remove(id);
     }
+    /// Hold every read back until the guard is dropped, as a service that
+    /// hangs does.
+    pub fn hang(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.hung.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    fn answers(&self) -> Result<()> {
+        match self.lock().silent {
+            true => Err(Failure::NoAnswer),
+            false => Ok(()),
+        }
+    }
     fn lock(&self) -> std::sync::MutexGuard<'_, Data> {
         self.data.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -224,6 +246,7 @@ impl Rental for Fake {
         }
     }
     fn find(&self, label: &str) -> Result<Vec<Machine>> {
+        self.answers()?;
         Ok(self
             .lock()
             .machines
@@ -233,6 +256,8 @@ impl Rental for Fake {
             .collect())
     }
     fn read(&self, id: &str) -> Result<Machine> {
+        drop(self.hung.lock());
+        self.answers()?;
         self.lock()
             .machines
             .get(id)
@@ -240,6 +265,7 @@ impl Rental for Fake {
             .ok_or(Failure::Gone)
     }
     fn start(&self, id: &str, deadline: u64) -> Result<Machine> {
+        self.answers()?;
         let mut d = self.lock();
         if let Some(wait) = d.busy.take() {
             return Err(Failure::Busy(Some(wait)));
@@ -269,6 +295,7 @@ impl Rental for Fake {
         }
     }
     fn stop(&self, id: &str) -> Result<Machine> {
+        self.answers()?;
         if let Some(wait) = self.lock().busy.take() {
             return Err(Failure::Busy(Some(wait)));
         }
@@ -301,6 +328,7 @@ impl Rental for Fake {
         }
     }
     fn set_deadline(&self, id: &str, ttl: u64) -> Result<Machine> {
+        self.answers()?;
         let mut d = self.lock();
         if !d.machines.contains_key(id) {
             return Err(Failure::Gone);
@@ -325,6 +353,7 @@ impl Rental for Fake {
         Ok(Some(0.0))
     }
     fn price(&self, size: &str) -> Result<Option<f64>> {
+        self.answers()?;
         let multiplier = match size {
             "small" => 0.5,
             "default" => 1.0,
@@ -332,6 +361,9 @@ impl Rental for Fake {
             "xlarge" => 50.0 / 9.0,
             _ => return Err(Failure::Refused("Unknown machine size".into())),
         };
+        if self.lock().no_price {
+            return Ok(None);
+        }
         Ok(self.limits()?.hourly_dollars.map(|rate| rate * multiplier))
     }
     fn price_details(&self, size: &str) -> Result<Price> {
