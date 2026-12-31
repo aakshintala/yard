@@ -1,12 +1,8 @@
 ## Notifications
 
-The installed page's notifications are gone (t-1129): `sw.js` and the manifest are deleted, and `POST /api/push/subscriptions` takes only the app's `apns` form (app.md, Notifications); the Web Push form is refused 400 `kind`.
+`POST /api/push/subscriptions` takes only the app's `apns` form (app.md, Notifications); the Web Push form is refused 400 `kind`.
 What is sent, and to which device, stands for the app.
 The key pair and `yard push rotate` stay: an app device is stored under the key's fingerprint and the console's origin, so a new pair or origin ends app devices too, and the sender still serves a Web Push row stored before.
-The Web Push lines below record what was built.
-
-The console is installed on the owner's phone from the browser, and an installed web page can receive push notifications.
-What decides what is sent, and to which device, is in `yardd` and serves a later app unchanged.
 
 ### What is sent
 
@@ -28,7 +24,6 @@ A third, "Every reply in my threads", starts off.
 | Opening | A press opens the thread; a press of a record to confirm opens Needs you on its card (app.md, Notifications). A notification has no buttons |
 | One per thread | A newer notification for a thread replaces the older one on the device. At most one is sent per thread in 60 seconds |
 | Console in view | A device whose installed console has been in view in the last 15 seconds is sent nothing: the page already shows it. Only that device is skipped; a tab open on a laptop does not silence the phone |
-| Count on the icon | The installed console sets its icon's badge to the Needs you count (`nav.needs_you`), and clears it at zero |
 | After the fact | A notification is not taken back when the owner answers on another device |
 | Quiet times | None of yard's own. The phone's focus and schedule settings do this already |
 | The payload | The role, the title and the thread's id, and nothing else. The id is an identifier, not content: it is the notification's tag, so a newer one for a thread replaces the older, and its link, so a press opens the thread. An alert to all, which is in no thread, is sent with its headline and no id. So is a record to confirm that names no thread. The app is also given a record's name, and a keyed app device is sealed the thread's title and the start of the message (app.md, Server) |
@@ -36,12 +31,7 @@ A third, "Every reply in my threads", starts off.
 
 ### How
 
-- The console has a service worker and a web app manifest.
-  Notifications are offered only in the installed console; in a browser tab the sheet says to add Yard to the Home Screen first.
-- "Turn on" is a press, since a device grants permission only to one.
-  It asks the device for permission and registers a push subscription, which the console sends to `yardd` with a label for the device.
-  "Turn off" removes it.
-  A device is listed in the sheet with its label and when it was last sent to, and any can be removed.
+- A device is listed in the sheet with its label and when it was last sent to, and any can be removed.
   "Send a test" sends one.
 - `yardd` sends by Web Push: an HTTPS request to the subscription's endpoint with the payload encrypted to that device's key, so the push service that carries it cannot read it.
   No outside notification service carries the thread titles.
@@ -60,8 +50,7 @@ A third, "Every reply in my threads", starts off.
   A 429 is retried after the time its `Retry-After` gives.
   A 404 or 410 is "gone".
 - The encryption and the request signing use an existing implementation of the two standards (RFC 8291 and RFC 8292), not one written here.
-- Every push that reaches a device shows a notification.
-  A browser withdraws a subscription whose pushes are handled silently, so everything that holds a notification back happens in `yardd` and the service worker never drops one.
+- Every push that reaches a device shows a notification: everything that holds one back happens in `yardd`.
 - A subscription belongs to the console's origin and to the key pair it was made with.
   A change to the console's host name or port, or a new key pair, ends every subscription, and each device turns notifications on again.
   System shows the public key's fingerprint and when the pair was made, so a change is seen.
@@ -88,10 +77,7 @@ A third, "Every reply in my threads", starts off.
 ### The sheet
 
 "Notifications", in Settings.
-In the console added to the Home Screen: a label field and "Turn on", or "Turn off" for the device this browser turned on; in a browser tab, how to add Yard to the Home Screen in its place.
-Then where the contact goes (to Apple, Google and Mozilla, whose services carry the notifications), the three switches, each device with Remove, and "Send a test".
-
-The service worker (`/sw.js`) shows a notification for every push: the role's name as its title, the thread's title as its body, the thread's id as its tag, and a press opens `#needs/topic/<id>`; a push it cannot read shows "Something new in Yard" and opens Recent.
+It holds the three switches, each device with Remove, and "Send a test"; app.md (Notifications) owns turning them on.
 
 ### GET /api/push
 
@@ -122,7 +108,7 @@ It wants a reader, as every read (Passkey, Every read wants a reader); the priva
 | Writes | `POST /api/push/subscriptions`, `{"kind": "apns", "token", "environment", "label", "key"}` (app.md, Server): the write binds the registration to the session's passkey, read in its transaction; re-registering the same token transfers it to that passkey (D-2602-3). Any other form or kind is 400 `kind`; the Web Push form, `{"endpoint", "keys", "label"}`, is no longer taken (t-1129). `key` is optional, the device's P-256 public key as a raw X9.63 point in standard base64, to which `yardd` encrypts the thread's title, card id, the console's origin and the start of the message (app.md, Encrypted notifications); a malformed one is 400 `key`. `DELETE /api/push/subscriptions/{id}`. `POST /api/push/test`. `POST /api/push/settings`, `{"needs_you", "alerts", "replies"}`; a `permission` field from an older client is ignored (D-1184-1) |
 | Requests | A client may send `X-Yard-Visible: <subscription id>` on a poll while it is in view; the deleted page did, and no client sends it now |
 | Config | `[console] push_hosts`, `[console] push_contact`: kept settings |
-| Store | `push_subscriptions` and the three switches (the old `permission` column is dropped by t-1185). A nullable `credential` references the registering passkey; NULL means a legacy registration of unknown passkey. Revoking a live passkey removes its registrations and every NULL registration, each with `push.removed`, in the revocation transaction; revoking a non-live passkey removes none (D-2602-3). Other passkeys' registrations stay. The key pair is a file, not a row |
+| Store | `push_subscriptions` and the three switches. A nullable `credential` references the registering passkey; NULL means a legacy registration of unknown passkey. Revoking a live passkey removes its registrations and every NULL registration, each with `push.removed`, in the revocation transaction; revoking a non-live passkey removes none (D-2602-3). Other passkeys' registrations stay. The key pair is a file, not a row |
 | `yard push` | `rotate` |
 | Events | `push.subscribed`, `push.removed`, `push.failed` (device, status) |
 | `system` | `trouble[].kind` includes `push` |

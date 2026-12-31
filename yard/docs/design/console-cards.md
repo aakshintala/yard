@@ -9,18 +9,8 @@ It also says what is fixed and what is not while the interface is still being fo
 
 ## What it is for
 
-Today a role can put two things in front of the owner: text, and a question with a fixed list of options.
-Everything else the owner types into a reply box.
-That fits a yes or no.
-It fits badly when the role needs several values at once, a pick from a list with a note, a date or a number.
-
+A question with a fixed list of options fits badly when the role needs several values at once, a pick from a list with a note, a date or a number.
 A card lets the role build the form that fits what it needs, and gives it back the owner's answers as data, not as a sentence to parse.
-
-Example.
-Switchyard needs a maintenance window.
-Today it writes three paragraphs and the owner types "Thursday, but keep the Mac up".
-With a card the owner sees a date picker, a tick list of machines and a note field, sets them, and presses "Schedule it".
-Switchyard reads `{"day": "2026-12-10", "hosts": ["box"], "note": "..."}`.
 
 ## Words
 
@@ -76,16 +66,10 @@ The app shows validation errors while typing, and yardd checks the answer again.
 | The same checks everywhere | `yard card check`, the post and the answer run the same checks: the field types' rules above. Each refusal names the field's key and the rule it breaks |
 | Options with a card | A question with a card may have `options`, but they are arguments in its text, not answers. The card's buttons are the only way to answer it by button: an answer with `option` to a card's question is 400 and names the card, and `source` or `values` to a question with no card is 400 as an unknown key. A reply in words stays allowed on both. A typed yes or no answers a keep-list question without a card (identities.md section 4), never one with a card |
 
-Rejected for now: A2UI (`a2ui-project/a2ui`), the open format for agent-built interfaces.
-It has stock renderers for SwiftUI, Flutter and React, and a card in it would draw in any of them.
-No client planned here uses one: the page draws cards with its own code, and the app's toolkit is not chosen.
-Without a stock renderer A2UI costs more and buys nothing yet.
-The same card is about twice the JSON (1,010 characters against 506 for the example below), a role must get 19 objects right where this needs 9, and each client implements thirteen components and thirteen functions where this needs six controls.
+Rejected for now: A2UI (`a2ui-project/a2ui`); without a stock renderer for a planned client it costs more without benefit.
 
-The door stays open.
 Every field type here has one A2UI component it maps to, so adopting A2UI later is a translation `yardd` applies when a stored card is read; no post is rewritten, and button ids and keys carry over, so recorded answers still line up.
 The other direction would lose A2UI's layout and functions.
-The choice is made again when the app is designed.
 
 | Here | A2UI 1.0 basic catalog |
 |---|---|
@@ -165,7 +149,7 @@ A card is one decision.
 Its fields are the parts of that decision (which day, which machines), and every button answers the whole of it.
 A second decision is a second question, with its own context, options and recommendation.
 Rejected: several decisions on one card, such as ten pull requests to approve or hold.
-It is one screen and one press, but the decisions lose their separate arguments and one press signs all of them.
+The decisions lose their separate arguments and one press signs all of them.
 
 Rejected: a card that takes many presses, or that the role updates in place.
 Both need state outside posts, and "no post is edited" is what lets a signed answer mean one thing.
@@ -234,60 +218,31 @@ Rejected: the three cards inside the preamble, read by every activation, most of
 
 ## What is fixed, and what is not
 
-The interface is still being found: which screens the owner needs, on which device, is learned by using it.
-So this page fixes the parts every client shares and leaves every screen free to change.
+This page fixes the parts every client shares and leaves every screen free to change.
 
 | Part | Standing |
 |---|---|
 | The API of `console-api.md` | Fixed. Every client reads it |
 | The card format and the answer, above | Fixed for version 1. A card stored today is drawn by any later client, as it is or through a translation at read time |
-| The page | The place to learn. It stays one hand-written script with no framework and no build step, because a change to it is seen on a reload, on any device, and any host can build and test it |
-| A native app | Its own design, `app.md`: built beside the page, on Rune. A screen's layout is still decided on the page first |
 
-What was known about the app when this was written.
-`app.md` now decides each point, and differs on sign-in and the stack:
-- The Mac is the owner's main device and the phone the fallback, so the app is designed for the Mac first: several threads open, the keyboard, long replies, a diff beside a thread.
-  The phone app is a smaller thing built from the same parts: what needs the owner, threads, cards, short replies.
-- Sign-in was thought unable to be a passkey (`app.md`, Sign-in, finds a way).
-  An installed app's passkey needs an association file that Apple fetches from the public internet, and the console is reachable only on the tailnet.
-  The app holds a key in the device's secure hardware, unlocked by the device's own check.
-  That is a change to identities.md section 4, made by the app's design.
-- Notifications need only outbound requests from `yardd`.
-- The stack is chosen by building one screen, a thread with Markdown and a card, in each candidate, and using them.
-  A first round built it in SwiftUI, Flutter and Rune; Flutter was dropped on feel, and the other two remain.
+[app.md](app.md) owns the app's design, including sign-in and the stack.
+Notifications need only outbound requests from `yardd`.
 
-Rejected: moving the page to React now.
-It was proposed for a stock card renderer and for a larger shell.
-The page draws cards itself (below), and a rewrite of screens that are still changing, in a stack the app will not use, is work done twice.
-
-Rejected then, and since reversed by `app.md`, which builds the app beside the page and not in place of it: a native app now, in place of the page.
-A change to a native screen is a build on a Mac and an install on each device, where a change to the page is a reload.
-That cost is worth paying once the screens are settled, and not before.
-
-Rejected: an installed shell around the page (a web view with an icon).
-It adds notifications and changes nothing about how the interface feels, which is the reason for a native app.
-
-Rejected: forking the web client of an open-source agent chat app.
-The two read tie their screens to their own protocol or to a client layer of several hundred methods; one is AGPL.
-Their layouts are worth reading.
+Rejected: forking an agent chat client; the clients read tie their screens to their own protocol or a large client layer.
 
 ## Cards in the page
 
-The page draws a card with its own code: one function per field type, six in all.
+[app/cards-and-files.md](app/cards-and-files.md) owns how the app draws a card; these rules hold for any client.
 
 | Part | Rule |
 |---|---|
-| Controls | Each is the browser's own: `<input>`, `<textarea>`, `<select>`, a checkbox, a range, a date input. Dictation and the keyboard work as they do in the reply box |
 | Text | A `note` and every label are drawn as text. Nothing in them becomes a link, an image or markup |
 | Layout | A card fits 390px with 44px hit targets, and uses the page's type and colour |
-| Press | The page reads the controls and sends `source` and `values` |
 | Read-only | An answered card is drawn with its controls disabled |
-| Unknown | A card whose version the page does not draw shows its text form and the reply box |
 
 ## Markdown in the page
 
-Roles write Markdown, and the page shows it as plain text today.
-The page draws it.
+Roles write Markdown, and the page draws it.
 
 | Part | Rule |
 |---|---|
@@ -299,27 +254,20 @@ The page draws it.
 | Fields | A question's context items, an option's For and Against, and the recommendation are Markdown; an option's label is plain. A decision's text is Markdown where it is drawn in full and plain where one line stands for it |
 | Code | A fenced block keeps its spacing, scrolls sideways and is not coloured |
 | Long posts | The headline and "Show the detail" rule is unchanged; the Markdown is drawn inside the detail. A card from `yardd` with a `detail` (console-api.md (One rule for every card to the owner)) draws its text open, in Markdown, below the headline its first line repeats, and its `detail` closed under "Show the detail" in the fixed-width face, as written and never as Markdown |
-| How | One Markdown parser, vendored: a single pinned file committed under `yard/console/vendor/` with its licence, its version and its SHA-256 in `check.sh` (deleted with the page, t-1129). It is configured with HTML off. No package manager and no build step is added |
 | The owner's posts | Drawn the same way. The reply box stays a plain `<textarea>` |
 
-Rejected: a parser of our own.
-Tables, nested lists and code fences are where a hand-written parser goes wrong, and the owner reads Markdown all day.
+Rejected: a parser of our own; tables, nested lists and code fences are where a hand-written one goes wrong.
 
 Rejected: colouring code.
 It needs a second, larger library; it comes with the diff view in the app.
 
 ## Changes on a ticket's page
 
-The ticket's page shows `pr_url` today.
-It gains a second link, "Changes", to the pull request's files view.
+Beside `pr_url`, the ticket's page has a second link, "Changes", to the pull request's files view.
 A diff drawn in the client waits for the app.
 
 ## A quoted post
 
-`console-api.md`, Screen, says a quoted post is one line above the reply.
-A role's reply always names a post in `reply_to`, so in a Direct conversation every message carries a quote line of the message just above it.
-
-That rule is replaced.
 A quote is shown only when the writer chose to quote.
 `reply_to` says which thread a reply belongs to and which post it answers, and by itself draws nothing: replies sit in a thread, and the thread already says what they are about.
 
@@ -337,10 +285,7 @@ A press opens the thread at that post, loading earlier posts until it is on scre
 The owner's reply stores a quote only when `POST /api/topics/{id}/reply` names a post in `reply_to`, which the page sends after the Reply control and after the passage Quote control; a reply written without either stores none.
 Roles are told to quote only when a reply answers a post that is not the latest in a long thread.
 
-Rejected: no quote at all.
-Pointing at an earlier post is useful in a long thread with several writers.
-Rejected: a quote drawn from `reply_to` whenever the post answered is not adjacent.
-A role's reply always names a post, so in a busy thread most replies would carry a quote nobody chose.
+Do not draw a quote from `reply_to` alone: a role's reply always names a post, so in a busy thread most replies would carry a quote nobody chose.
 
 A quote row is not drawn when the quoted post is the thread's root or the post drawn directly above, skipping events: the reader can already see it, whoever chose the quote.
 In a Direct conversation only the second test applies, as it has no root everything answers.
@@ -353,33 +298,22 @@ The app is called Yard everywhere a name is shown: the page title, the header, t
 It is one word, capitalised, with no "console" after it on screen.
 "The console" stays the documents' word for the page.
 
-Rejected: a name of its own, such as Signal Box.
-The service, the CLI, the repo and the address are all `yard`, and a second name is one more thing to learn.
-It is the name to come back to only if the app ever fronts more than yard.
+A separate name, such as Signal Box, can be reconsidered if the app ever fronts more than yard.
 
 ## Not verified
 
 | Claim | How it is checked |
 |---|---|
-| A Markdown parser exists as one self-contained browser file, with tables, HTML off by default or by one option, under a licence yard can vendor | The ticket that adds Markdown to the page (#256) names the file, its version and its licence in its pull request before building on it; if none fits, it stops and says so |
-| A date input, a range and a multi-select built from the browser's controls are usable at 390px on the owner's phone | Screenshots in the ticket that adds cards to the page (#257), and the owner's use |
-| An installed app cannot use a passkey against a host that is only on the tailnet | Read in Apple's documentation on 2026-12-05, not tried. The app's design tries it |
 | Each field type maps to the A2UI component the table names with nothing lost | Read against A2UI 1.0's basic catalog on 2026-12-05; no translator is written. The app's design writes one if it adopts A2UI |
 
 ## Later
 
-- The app: its own design, Mac first (see "What is fixed, and what is not").
-  That design decides again between this format and A2UI.
 - An A2UI renderer for the app's toolkit, as a contribution to it, if A2UI is adopted and the toolkit has none.
 - A diff drawn in the client, with coloured code.
 - A card with no button on a role's report: a comparison or a table to read.
 - An approval that names one exact command and runs it once, as approved.
-- Notifications.
-  Since built for the installed page: console-api.md (Notifications).
 
 ## Owner's steps
 
 - None.
   No credential, permission, spend or build tool is added.
-- Use the page, and say what is missing or wrong.
-  That is what decides when the app is designed.
