@@ -636,6 +636,7 @@ The runner retains the output identity only in process memory and uses the resol
 
 ## Service
 
+- `yard repo look <owner/name> [--file <path>]` runs in `yardd`, reads GitHub with the two Apps and writes nothing but its rows in `github_calls`. `--json` gives the fields of `docs/design/repo-add.md` section 4; who may run it is in `docs/design/identities.md`, under every `enforce` value.
 - Each host in `yard status` JSON and `GET /api/status` has `lane_cap_waiting`, the number of open `lane_cap` waits assigned to it, also shown as `waiting for a lane` in text. This agrees with System's host lane-wait count and is distinct from `lanes.waiting`, which counts held lanes with no running job (worker.md sections 6a and 6b).
 
 - `yard status`, its JSON and `GET /api/status` include `github`, one entry per App (`agents`, `reviewer`): `{app, allowance, routes}`. `allowance` is `{remaining, limit, reset}` (reset in Unix seconds), from the newest complete installation-token `core` answer, or null once its reset has passed or before any such answer. `routes` lists `{app, method, route, count}` for the last hour, counted in SQL, largest first (ties by app, method, route); retries count, `gh-token` handouts do not. Text names each App's current allowance and reset, or says no current allowance, followed by its route counts.
