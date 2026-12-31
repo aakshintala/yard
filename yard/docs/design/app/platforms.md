@@ -25,7 +25,7 @@ A command that cannot run on the screen drawn is disabled.
 - The thread sits beside its channel while the left column's current width plus 320 plus 460 plus the 16 points of the cards' gaps fits the window (1096 points at the default left column); otherwise the thread covers the channel and the left column stays (console-api.md, A narrow window).
   A kept width that no longer fits is narrowed for drawing and kept as stored, so widening the window brings it back.
   A role's sheet does not cover its Direct page from 900 points: its card narrows to what the channel's 320 leaves (console-api.md, A role's sheet).
-- From 900 points each content pane (a channel, a thread, Tickets, a ticket, System, a report, Settings, Recent) is a card (console-api.md, A card; t-1016): an 8-point gap to the window and to the next card, a hairline border, corners of 14, and a 52-point header row with the title at 17, one quiet line and the controls at the right.
+- From 900 points each content pane (a channel, a thread, Tickets, a ticket, Pages, System, a report, Settings, Recent) is a card (console-api.md, A card; t-1016): an 8-point gap to the window and to the next card, a hairline border, corners of 14, and a 52-point header row with the title at 17, one quiet line and the controls at the right.
   The line under the header is drawn only while the pane's content is scrolled off its top; a pane with no scrolling content has none.
   Every pane's header holds a quiet line: a channel its counts, a thread its place, Tickets how many rows it shows, a ticket its title, a report its kind (and repo), Settings what it covers (t-1035).
   Recent's head has no quiet line.
@@ -63,9 +63,9 @@ A command that cannot run on the screen drawn is disabled.
   A role's page has the same glyph at its top for its Direct shelf (`GET /api/direct/<role>/shelf`), with the same sections, rows and menus (t-1566); a retired role's is there too, though no picker offers the role.
   A ticket page's "Direct · <role>" row opens the role's page, and a retired role's row has no press.
 - A place keeps its thread (D-1004-1).
-  A place is a channel, a role's page or Direct conversation, Needs you, System, Tickets or a page not built yet.
+  A place is a channel, a role's page or Direct conversation, Needs you, System, Tickets, Pages or a page not built yet.
   Each keeps its own open thread for the session.
-  - Every move to another place closes the open thread: another channel, a role's page or Direct conversation, Recent, Needs you, Home, System, Tickets, a ticket page, and Search when a result is picked.
+  - Every move to another place closes the open thread: another channel, a role's page or Direct conversation, Recent, Needs you, Home, System, Tickets, Pages, a ticket page, and Search when a result is picked.
     The new place opens with no thread, unless the move opens a thread.
   - Choosing the place already on screen keeps the thread.
     What opens over the window without changing place keeps it too: the Settings sheet, the System panel, the Command-K panel while it is open, menus and popovers.

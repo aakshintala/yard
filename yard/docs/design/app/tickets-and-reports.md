@@ -80,7 +80,7 @@ What is sent and stored is the id (t-1448).
 The Tickets place (console-api.md, Tickets) is built from `GET /api/tickets` (t-713).
 Where the app draws it differently, it is recorded here.
 
-- It opens from the phone bar's Tickets tab and from a Tickets row in the Mac's left column, above System.
+- It opens from the phone bar's Tickets tab and from a Tickets row in the Mac's left column, above Pages and System.
   The ticket page's milestone and each label open it over the ticket with only that filter set, on the tab that holds the ticket ("A filtered arrival"); Back returns to the ticket at every width.
 - From 900 points a row opens the ticket in a second card beside the list, 560 points wide at first and at least 460 (console-api.md, Two cards).
   Its edge drags as the thread's does, and the width is kept on the device (console-api.md, Resizing); where the list cannot keep 320 beside 460 there is no handle.

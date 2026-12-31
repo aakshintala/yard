@@ -46,6 +46,7 @@ pub(in crate::ui) fn keep_place(st: &mut State, screen: &Screen) {
         Screen::System(_) => "system".to_owned(),
         Screen::Recent(_) => "recent".to_owned(),
         Screen::Tickets(_) => "tickets".to_owned(),
+        Screen::Pages(_) => "pages".to_owned(),
         _ => return,
     };
     let _ = crate::prefs::set(&mut st.prefs, PLACE, &kept);
@@ -67,6 +68,7 @@ pub(in crate::ui) fn open_kept(st: &mut State) -> bool {
         return false;
     }
     let kept = crate::prefs::get::<String>(&st.prefs, PLACE).unwrap_or_default();
+    let phone = st.device.phone;
     let Some(home) = find(st) else { return false };
     let Read::Ready(lists) = &home.read else {
         return false;
@@ -80,6 +82,7 @@ pub(in crate::ui) fn open_kept(st: &mut State) -> bool {
     }
     home.opened = true;
     let nav = &lists.nav;
+    let pages = nav.pages && !phone;
     let general = Place::Channel(Channel::General, "General".into());
     let place = match kept.split_once(':') {
         Some(("work", slug)) => nav
@@ -99,6 +102,8 @@ pub(in crate::ui) fn open_kept(st: &mut State) -> bool {
         // Inbox was a place of its own; Recent has it now.
         "recent" | "inbox" => ui::recent::open(st),
         "tickets" => ui::tickets::open(st),
+        // Turned off since, Pages is a place that is gone.
+        "pages" if pages => ui::pages::open(st),
         // Reports was a place of its own; it is System's tab now.
         "reports" => ui::reports::open(st),
         _ => channel::open(st, place.unwrap_or(general)),

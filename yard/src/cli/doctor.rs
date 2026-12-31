@@ -113,6 +113,7 @@ pub(crate) fn brief_files() -> Vec<String> {
             crate::brief::PREAMBLE_FILE,
             crate::briefs::CARDS_FILE,
             "pages.md",
+            "spend-page.md",
             "guides.md",
             crate::briefs::ROLE_NAMES_FILE,
             crate::briefs::CHEAPER_RUN_FILE,

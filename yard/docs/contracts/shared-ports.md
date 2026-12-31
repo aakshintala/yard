@@ -140,3 +140,19 @@ A page whose role has left the config stays until admin removes it.
   At most two fills run at once.
 - A failed part keeps the last figures it filled with under the same definition; `failures` gives the reason and those figures' time by the part's place, such as `parts[1]` or `parts[0].items[2].parts[0]`.
 - A fill holds neither the dispatcher's lock nor a write to the store.
+
+## Query views for figures
+
+`yard query`, and so a page's query, also reads three views made for figures (t-3347).
+They are temporary views on the caller's read-only connection, defined in `store/src/store/search/figures.rs`: they add no table, no migration and no write.
+Every role reads the same rows.
+A `day` is `YYYY-MM-DD` in the owner's local time, and every other time is epoch milliseconds.
+
+| View | One row for | Columns |
+|---|---|---|
+| `spend` | Each run that ended, of a ticket's job or a role | `at`, `day`, `work` (`build`, `fix`, `review`, `prepare`, `roles` or `other`), `kind`, `model`, `cost_usd`, `no_cost` (1 when the run recorded no cost, whose `cost_usd` is then NULL) |
+| `merges` | Each merged ticket, at its first merge | `at`, `day`, `ticket`, `repo` |
+| `quota` | Each quota window last read from a subscription | `service`, `quota`, `percent_left`, `resets_at`, `read_at` |
+
+Costs are at list price.
+A column is added, never renamed or removed, because pages roles keep name them.

@@ -23,6 +23,7 @@ pub mod direct;
 pub mod inbox;
 pub mod nav;
 pub mod needs_you;
+pub mod pages;
 pub mod push;
 pub mod recent;
 pub mod reports;
@@ -52,6 +53,7 @@ reads! {
     inbox,
     nav,
     needs_you,
+    pages,
     push,
     recent,
     reports,
