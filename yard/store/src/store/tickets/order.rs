@@ -367,6 +367,7 @@ impl Store {
 
     /// Count ready-list reads for this database across store connections in a test.
     #[cfg(any(test, feature = "test-support"))]
+    #[allow(clippy::unwrap_used, clippy::expect_used)]
     pub fn count_ready_reads(&self, start: bool) -> usize {
         let mut counts = READY_READS.lock().unwrap();
         let counts = counts.get_or_insert_with(BTreeMap::new);
@@ -384,6 +385,7 @@ impl Store {
     /// [`Store::ready_ordered`].
     pub fn ready_list(&self) -> Result<Vec<Ticket>, StoreError> {
         #[cfg(any(test, feature = "test-support"))]
+        #[allow(clippy::unwrap_used, clippy::expect_used)]
         if let Some(counts) = READY_READS.lock().unwrap().as_mut()
             && let Some(count) = counts.get_mut(&self.gate_key())
         {

@@ -314,6 +314,7 @@ impl Store {
 }
 
 #[cfg(any(test, feature = "test-support"))]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 pub mod tests {
     use super::*;
     #[cfg(test)]

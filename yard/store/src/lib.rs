@@ -2,7 +2,7 @@
 //! SQL, atomic checks and migrations belong in store; configured assembly stays in yard.
 
 #![cfg_attr(
-    not(any(test, feature = "test-support")),
+    not(test),
     deny(
         clippy::unwrap_used,
         clippy::expect_used,

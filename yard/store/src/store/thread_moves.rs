@@ -278,6 +278,7 @@ impl Store {
     /// Put `value` in `column` of post `id`: a shape that today's board
     /// writes no more, such as a question inside a thread.
     #[cfg(any(test, feature = "test-support"))]
+    #[allow(clippy::unwrap_used, clippy::expect_used)]
     pub fn rewrite_post(&self, id: i64, column: &str, value: &str) {
         let update = format!("UPDATE posts SET {column} = ?2 WHERE id = ?1");
         self.conn.execute(&update, params![id, value]).unwrap();

@@ -203,6 +203,7 @@ impl Store {
 
     /// Activation `id`'s `seen_at`, for tests.
     #[cfg(any(test, feature = "test-support"))]
+    #[allow(clippy::unwrap_used, clippy::expect_used)]
     pub fn seen_at_of(&self, id: i64) -> Option<i64> {
         self.conn
             .query_row(

@@ -99,6 +99,7 @@ impl Store {
 }
 
 #[cfg(any(test, feature = "test-support"))]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 impl Store {
     /// Make `sender` the sender of post `post`, as no command would: a
     /// ratification by a role the store refuses as ratifier.

@@ -552,6 +552,7 @@ pub mod connection_counts {
 }
 
 #[cfg(any(test, feature = "test-support"))]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 pub mod open_counts {
     use std::collections::HashMap;
     use std::path::{Path, PathBuf};
@@ -913,9 +914,11 @@ fn parsed<T: DeserializeOwned>(row: &Row<'_>, index: usize) -> rusqlite::Result<
 }
 
 #[cfg(any(test, feature = "test-support"))]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod work;
 
 #[cfg(any(test, feature = "test-support"))]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 pub mod testing;
 
 #[cfg(test)]

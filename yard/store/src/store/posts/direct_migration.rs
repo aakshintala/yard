@@ -165,6 +165,7 @@ mod tests;
 /// A role's old conversation as the move left it: a root no list shows, and
 /// the record of the role it was with.
 #[cfg(any(test, feature = "test-support"))]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 pub fn moved_conversation(store: &Store, role: &str) -> i64 {
     let root = store
         .insert_post(Post {
@@ -210,6 +211,7 @@ pub fn moved_conversation(store: &Store, role: &str) -> i64 {
 
 /// A test's role session turned into the old conversation's kind.
 #[cfg(any(test, feature = "test-support"))]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 impl crate::store::Store {
     pub fn make_dm_session(&self, id: i64) {
         let changed = self

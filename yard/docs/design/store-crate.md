@@ -607,19 +607,28 @@ No production behaviour, CI selection or local-check selection changes here.
 Crate extraction, binary discovery changes and measurements belong to t-3057.
 
 [The full identity map](store-test-identities.tsv) originally recorded 1,475
-store and store-integration tests at t-3056. It now has 1,494 historical/current
-rows, checked against all 1,481 store/integration tests on merged main.
+store and store-integration tests at t-3056. After merging main `3168078a6`,
+it has 1,520 historical/current rows, checked against all 1,504 compiled
+store/integration tests on that main and all 1,506 split library tests plus
+the production-runtime integration test. Rows marked `not present (added in
+split)` have no unsplit identity; they record the two extraction assertions
+and the feature-enabled production-runtime regression.
 The 24 t-3055 tests already had their new names at that slice's start;
 the preceding table preserves their earlier names. All programs were yard
 at t-3056; t-3057 changes store rows to yard-store and maps the five application
 contracts to their new names. Both compiled inventories were compared,
 not inferred from a module filter. The following 13 are historical t-3056 moves.
 
-Static source inspection found no platform-gated or `#[ignore]` tests under
-store or these integration modules: these same identities apply on Linux and
-macOS. `backup_copy` has a platform-dependent executable lookup, not a test
-identity gate. This host verified the compiled Linux list; no macOS execution
-is claimed. Store template's child-process opt-in keeps the same identity and
+At the t-3056 baseline, static source inspection found no platform-gated or
+`#[ignore]` tests under store or these integration modules. Main `3168078a6`
+later adds two ignored manual measurements in `store::ticket_state::tests`:
+`seed_a_store_of_live_size` writes a live-sized store, and `time_a_fill` times
+a store explicitly supplied by the operator. Both identities are retained,
+not newly ignored by extraction. No store library identity is platform-gated;
+the separate production-runtime regression requires `test-support`. This host
+verified the compiled Linux lists; no macOS execution is claimed.
+`backup_copy` has a platform-dependent executable lookup, not a test identity
+gate. Store template's child-process opt-in keeps the same identity and
 runs through its parent test. Its hardcoded exact self-filter
 `store::template::tests::a_second_test_process_reuses_the_migrated_template`
 must follow that test's module prefix at extraction.
@@ -663,7 +672,8 @@ Five contracts moved to `store_integration::source_contracts`; 1,439 store
 tests retain names in yard-store and 44 application tests live in yard.
 Two additions cover configured access-only and application binary version;
 the store's literal-version assertion stays. No compiled test was lost.
-No store test is ignored or platform-gated; quarantine has no entries.
+No store test was ignored or platform-gated at that baseline; quarantine had
+no entries. See the refreshed inventory below for the later manual measurements.
 Workspace-wide CI list/archive/run includes yard-store via default members.
 Exact template-child and both privileged worker filters each match once.
 `cli::doctor::` and `ports::job_runner::live::` match 77 and 427 tests;
@@ -677,18 +687,52 @@ No assertion was weakened. Five fresh pairs per case pass: root median
 14.174 / 18.834 s = **0.753x** (limit 1.75x). The retained 2.10 GB store and
 6.57 GB whole-build memory passes stood for that baseline; no cap was needed.
 [compile-memory.md](compile-memory.md) retains every original observation.
-After merging main `2bf70024f`, refreshed measurements of split `b6a2e1796`
-replace that pair's gate evidence: root 24.811 / 44.253 s = **0.561x**;
+After merging main `2bf70024f`, the historical measurements of split `b6a2e1796`
+replaced that earlier pair's gate evidence: root 24.811 / 44.253 s = **0.561x**;
 store including dependent yard 37.017 / 53.773 s = **0.688x**. Store test
 rustc is 2,114,142,208 bytes (1.969 GiB); whole-build sampled peak is
-6,277,783,552 bytes in 204.044 s. All four gates pass; no cap is needed.
-The same document records every new pair, CPU/load value and cold command.
-The exact local-check command, `cargo test --lib -- store:: store_integration::
---list --format terse`, lists 1,439 store and 52 application tests after the
-merge. Cargo's default members include yard-store, so no package switch is
+6,277,783,552 bytes in 204.044 s. Those four gates passed; no cap was needed.
+The current F-9592 refresh compares last-merged main `3168078a6` with split
+`9590b22cd` plus the F-9589–F-9591 fixes: five alternating pairs per case give
+root 23.447 / 36.341 s = **0.645x** (limit 1.20x), and store including
+dependent yard 27.874 / 35.458 s = **0.786x** (limit 1.75x). Standalone
+store test rustc is **2,036,617,216 bytes (1.897 GiB)**; the full cold split
+build peaks at **6,740,951,040 bytes** in **193.055 s**. All four current
+gates pass; no cap is required. Ports still needs its own decision.
+[compile-memory.md](compile-memory.md) records all current and historical
+observations, each rustc's CPU, start loads and cold commands.
+The earlier exact local-check command, `cargo test --lib -- store:: store_integration::
+--list --format terse`, listed 1,439 store and 52 application tests after that
+merge (the current inventory follows below). Cargo's default members include yard-store, so no package switch is
 needed. The machine-status test and all-target clippy also pass; a child
 module's `use super::*` imports the parent's private `StoreConfig` use.
 
+
+### Refreshed discovery audit after main `3168078a6` (F-9591)
+
+Compiled unsplit `cargo test -p yard --lib --locked -- --list --format terse`
+and split `cargo test --all-targets --locked -- --list --format terse` again,
+with separate private targets. All 1,504 main store/integration tests map to
+compiled split identities. The current split lists 1,454 store library tests
+and 52 application integration tests, plus
+`yard-store (tests/production_runtime.rs)::fixture_feature_alone_preserves_production_runtime`.
+The 1,520-row map retains the historical preparation names; it adds all 15
+persisted-state tests, the production-runtime test and the two already
+existing extraction assertions. No test is missing, deleted or weakened.
+The two manual measurements named above stay ignored, as on main. CI's
+workspace list/run includes the feature-gated production-runtime test through
+feature unification; standalone execution needs `--features test-support`.
+
+A store-only local check now selects `base_branch::`, `store::` and
+`store_integration::`, listing 5, 1,454 and 52 tests respectively. The existing
+selection regression fails without the new base-branch choice. Root rerun
+prefixes `cli::doctor::` and `ports::job_runner::live::` list 78 and 427 tests;
+the template-child exact filter and both privileged worker exact filters
+still match once. Quarantine has no entries. Privileged execution remains
+CI's obligation. The changed selection test file passes all 18 tests, and
+the feature-enabled production-runtime test passes once. The production
+crate's four panic/placeholder lints remain enabled with `test-support`;
+only explicitly gated fixture code allows unwrap/expect.
 
 The same-host unsplit baseline at `500968c864701d65c01f4a05b99da03e1436b45c`
 remains recorded in [compile-memory.md](compile-memory.md). D-3057-1 permits

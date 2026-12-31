@@ -56,7 +56,11 @@ fn a_module_maps_to_its_lib_tests_and_its_test_binary() {
     assert_eq!(chosen(&["yard/harness/src/lib.rs"]), ["harness"]);
     assert_eq!(
         chosen(&["yard/store/src/store/commitments.rs"]),
-        ["lib store::", "lib store_integration::"]
+        [
+            "lib base_branch::",
+            "lib store::",
+            "lib store_integration::"
+        ]
     );
 }
 
@@ -84,18 +88,21 @@ fn a_path_it_cannot_map_selects_every_test() {
     );
 }
 
-/// t-1590: `base_branch`'s scan reads every file under `src`, so a change in
-/// any module chooses it beside the module's own tests.
+/// t-1590: `base_branch`'s scan reads both source trees, so a change in
+/// either chooses it beside the module's own tests.
 #[test]
 fn a_source_change_also_chooses_the_literal_main_scan() {
-    let lines = chosen(&["yard/src/conductor/drive/checks.rs"]);
-    for line in ["lib base_branch::", "lib conductor::"] {
+    let lines = chosen(&["yard/store/src/store/commitments.rs"]);
+    for line in [
+        "lib base_branch::",
+        "lib store::",
+        "lib store_integration::",
+    ] {
         assert!(lines.contains(&line.to_string()), "{line}: {lines:?}");
     }
 }
 
-/// t-1590: the scan reads only `yard/src`, so a path outside it does not
-/// choose it.
+/// t-1590: a path outside the two scanned source trees does not choose it.
 #[test]
 fn a_path_outside_src_does_not_choose_the_literal_main_scan() {
     let lines = chosen(&["yard/eval/x"]);

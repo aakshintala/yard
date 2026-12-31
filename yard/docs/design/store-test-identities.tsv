@@ -1501,3 +1501,21 @@ yard (src/lib.rs)	store::role_reads::tests::job_session_commands_do_not_restore_
 yard (src/lib.rs)	store::role_reads::tests::activation_and_role_commands_show_selected_separately_from_actual	yard (src/lib.rs)	store_integration::role_reads::activation_and_role_commands_show_selected_separately_from_actual
 yard (src/lib.rs)	store::role_reads::tests::role_reads_bound_placements_to_current_work_and_keep_idle_thread_overrides	yard (src/lib.rs)	store_integration::role_reads::role_reads_bound_placements_to_current_work_and_keep_idle_thread_overrides
 yard (src/lib.rs)	store::role_reads::tests::session_and_role_commands_write_words_not_machine_json	yard (src/lib.rs)	store_integration::role_reads::session_and_role_commands_write_words_not_machine_json
+yard (src/lib.rs)	store::ticket_state::tests::a_failed_state_update_keeps_the_event_and_marks_the_ticket	yard-store (src/lib.rs)	store::ticket_state::tests::a_failed_state_update_keeps_the_event_and_marks_the_ticket
+yard (src/lib.rs)	store::ticket_state::tests::a_full_database_fails_the_append	yard-store (src/lib.rs)	store::ticket_state::tests::a_full_database_fails_the_append
+yard (src/lib.rs)	store::ticket_state::tests::a_malformed_event_makes_its_own_ticket_unreadable_and_no_other	yard-store (src/lib.rs)	store::ticket_state::tests::a_malformed_event_makes_its_own_ticket_unreadable_and_no_other
+yard (src/lib.rs)	store::ticket_state::tests::a_rollback_or_a_savepoints_undoes_event_and_state_together	yard-store (src/lib.rs)	store::ticket_state::tests::a_rollback_or_a_savepoints_undoes_event_and_state_together
+yard (src/lib.rs)	store::ticket_state::tests::a_start_of_the_same_version_replays_nothing	yard-store (src/lib.rs)	store::ticket_state::tests::a_start_of_the_same_version_replays_nothing
+yard (src/lib.rs)	store::ticket_state::tests::a_ticket_marked_by_another_build_is_rebuilt_alone	yard-store (src/lib.rs)	store::ticket_state::tests::a_ticket_marked_by_another_build_is_rebuilt_alone
+yard (src/lib.rs)	store::ticket_state::tests::an_append_costs_the_same_at_400_and_4000_events	yard-store (src/lib.rs)	store::ticket_state::tests::an_append_costs_the_same_at_400_and_4000_events
+yard (src/lib.rs)	store::ticket_state::tests::an_unreadable_ticket_is_parked_unparked_and_closed_with_the_same_checks	yard-store (src/lib.rs)	store::ticket_state::tests::an_unreadable_ticket_is_parked_unparked_and_closed_with_the_same_checks
+yard (src/lib.rs)	store::ticket_state::tests::another_versions_state_is_never_read_and_is_filled_at_the_next_start	yard-store (src/lib.rs)	store::ticket_state::tests::another_versions_state_is_never_read_and_is_filled_at_the_next_start
+yard (src/lib.rs)	store::ticket_state::tests::growing_collections_cost_an_append_and_a_read_nothing	yard-store (src/lib.rs)	store::ticket_state::tests::growing_collections_cost_an_append_and_a_read_nothing
+yard (src/lib.rs)	store::ticket_state::tests::seed_a_store_of_live_size	yard-store (src/lib.rs)	store::ticket_state::tests::seed_a_store_of_live_size
+yard (src/lib.rs)	store::ticket_state::tests::the_check_names_each_open_ticket_that_differs_and_a_rebuild_mends_it	yard-store (src/lib.rs)	store::ticket_state::tests::the_check_names_each_open_ticket_that_differs_and_a_rebuild_mends_it
+yard (src/lib.rs)	store::ticket_state::tests::the_state_after_each_append_is_a_full_fold	yard-store (src/lib.rs)	store::ticket_state::tests::the_state_after_each_append_is_a_full_fold
+yard (src/lib.rs)	store::ticket_state::tests::time_a_fill	yard-store (src/lib.rs)	store::ticket_state::tests::time_a_fill
+yard (src/lib.rs)	store::ticket_state::tests::two_connections_keep_one_state	yard-store (src/lib.rs)	store::ticket_state::tests::two_connections_keep_one_state
+not present (added in split)	-	yard (src/lib.rs)	store_integration::configured_opening::a_binary_run_records_its_version_and_deploy_time
+not present (added in split)	-	yard (src/lib.rs)	store_integration::configured_opening::configured_access_only_repos_are_passed_to_the_store
+not present (added in split)	-	yard-store (tests/production_runtime.rs)	fixture_feature_alone_preserves_production_runtime

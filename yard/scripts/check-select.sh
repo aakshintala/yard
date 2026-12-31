@@ -14,8 +14,8 @@
 # It prints one line per choice, sorted and unique:
 #   all                  every test of yard's crates (yard and harness)
 #   lib <module>::       yard's lib tests under that top-level module
-#                        (every change under yard/src also chooses
-#                        `lib base_branch::`: its scan reads all of src, t-1590)
+#                        (every change under yard/src or yard/store/src/store also
+#                        chooses `lib base_branch::`: its scan reads both trees)
 #   test <name>          yard's integration tests in tests/<name>.rs or tests/<name>/main.rs:
 #                        the module <name> of the `suite` program, but lane_uid,
 #                        a program of its own, and suite, the whole program
@@ -99,6 +99,8 @@ map_yard() {
     yard/store/src/store/*)
       # Default workspace members include yard-store. Keep its test prefix
       # and the application-owned integration tests in the library selection.
+      # The literal-main scan reads this tree as well as yard/src.
+      choose "lib base_branch::"
       choose "lib store::"
       choose "lib store_integration::" ;;
     yard/harness/*)

@@ -237,6 +237,7 @@ pub(super) fn share(db: &Path) -> Result<Option<Share>, StoreError> {
 /// descriptors, even in one process) and write `pid` into it. Dropping the
 /// returned file releases the lock.
 #[cfg(any(test, feature = "test-support"))]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 pub fn held_elsewhere(db: &Path, pid: u32) -> File {
     let lock = lock_path(db).unwrap();
     let mut file = OpenOptions::new()
