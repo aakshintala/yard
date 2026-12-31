@@ -312,6 +312,33 @@ fn a_page_given_figures_can_send_them_nowhere() {
     }
 }
 
+/// A transient Chrome startup failure must not stop the security check.
+#[cfg(unix)]
+#[test]
+fn live_figures_check_retries_a_chrome_that_never_wrote_its_port() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (browsers, node) = browser_tools();
+    let Some(chrome) = browsers.into_iter().find_map(|(_, chrome)| chrome.ok()) else {
+        return;
+    };
+    let Ok(node) = node else { return };
+    let (world, _) = enrolled_with("live-files-retry", false);
+    let wrapper = world.dir.join("chrome-retry");
+    let marker = world.dir.join("chrome-started");
+    let quote = |path: &Path| format!("'{}'", path.display().to_string().replace('\'', "'\\''"));
+    std::fs::write(
+        &wrapper,
+        format!(
+            "#!/bin/sh\nif [ ! -e {} ]; then touch {}; exec /bin/sleep 60; fi\nexec {} \"$@\"\n",
+            quote(&marker), quote(&marker), quote(&chrome)
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    sends_nothing_in("retry", &wrapper, &node);
+}
+
 fn sends_nothing_in(browser: &str, chrome: &Path, node: &Path) {
     let (world, phone) = enrolled_with(&format!("live-files-{browser}"), false);
     // A file here that may load from a listed host: the frame must not become it.
