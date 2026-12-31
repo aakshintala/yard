@@ -377,9 +377,8 @@ What a role needs beyond that is checked by the activation check ("When a tool u
 - A message sent mid-run is read as part of a turn that was going to happen.
   A `held` message costs one more turn of a session whose cache is live.
 - The session log is written by the supervisor and adds no model call.
-  By the one measurement, a busy role's day is about 4 MB before the full-text index.
 - Build time: the `harness` crate and its recorded streams add to this repo's check.
-  The first harness's build measured it; the recorded streams are kept small enough that the check stays within a few minutes.
+  The recorded streams are kept small enough that the check stays within a few minutes.
 
 ## Where this shows elsewhere
 
@@ -411,9 +410,3 @@ What a role needs beyond that is checked by the activation check ("When a tool u
 | `src/conductor/event.rs` | `message.delivered` |
 | contracts.md Config | `[harness.<name>]` (`program`, `models`, `carries_env`); `[jobs] idle_secs`, `tool_idle_secs`, `output_max_files`, `output_max_mb`, `output_total_mb`, `output_keep_days`; `worker.toml` `refuse_harness`; `[hosts.<name>] send_mid_run`; `[session_log]` (`keep_days`, `remove`, `tool_input_max_bytes`, `tool_result_max_lines`) |
 | contracts.md CLI | `yard job run` (with `--slot`, `--host`, `--output`, `--edit`, `--repo`, `--base`, `--gate`), `yard job wait`, `yard job kill`, `yard job output`, `yard session list`, `show`, `search`; `yard post --to lane` |
-
-## Old amendment numbers
-
-| Old amendment | Now in |
-|---|---|
-| Amendment 2026-12-05: a permission prompt reaches the owner | Section 4, "Permission prompts" |

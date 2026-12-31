@@ -122,8 +122,6 @@ One row per run of a session, and its events in order.
 | `reviewer_usage` | Fiber only. One model call of the reviewer: `generation`, `purpose` (`stage_1`, `stage_2` or `compaction`), `action` (none on `compaction`), `model`, the four token counts, `cost` (null when unknown) and `subscription`. A cost settled late is a second event with the same `generation`: a reader counts the last. `usage` already holds these tokens, so the two are never added | An identical repeat |
 | `end` | The outcome and the harness's own error or limit message | |
 
-By the one measurement in Evidence this is under a tenth of what the harness logs.
-
 ### Secrets are removed before anything is written
 
 The supervisor removes secrets from each event before it appends it to `events.jsonl`, so no file on the lane host and no row in the store holds the original.

@@ -8,18 +8,7 @@ Unresolved observations about settings are tracked in `docs/design/open-findings
 ## The problem
 
 Running yard means changing things in answer to the day: a provider is out of quota, a host is short of memory, a check has become slower, a model is too weak for a step.
-Three things stand in the way.
-
-| What | Today |
-|---|---|
-| Some of those values are compiled in | A read of the non-test source on 2026-12-05 found no model name, program path, label or host in code. It found about 60 numbers: how many errors park a ticket, the spend brake, git's and GitHub's timeouts, how long saved work is kept, the console's alert windows. Changing one is a release |
-| The file is read once | `yardd` loads `yard.toml` at start and hands each component its own copy. A changed key takes a restart. Only the worker rereads its file, and only its two ceilings |
-| The file is not a role's | identities.md section 1 keeps the config file for the owner, because it also holds each role's grants, the identities and the token budgets. So a change of model for the fix step is an edit only the owner can make |
-
-Example.
-On 2026-12-05 a second host was given lanes.
-Its jobs were refused because the model each step runs was allowed on one host and not the other, by a list compiled into another program.
-Fixing it needed no judgement, and took three sessions and an owner.
+Those changes must need no release, no restart and, for a role's decisions, no owner edit.
 
 ## The rule
 
@@ -34,7 +23,6 @@ A value is a constant in code only when it is one of:
 | A format | The grammar of an imported issue's body; how a brief's sections are cut |
 
 A new number in code that fits none of these is a review finding.
-contracts.md, Rules, gains this paragraph.
 
 ## Two kinds of setting
 
@@ -326,10 +314,9 @@ Backing one repo out and pausing all of yard are separate decisions by possibly 
 ## The other program's list
 
 Yard starts every harness itself (harness.md (The harness layer)), and which harness serves which model is `[harness.<name>]` in the file.
-No lane host needs a wrapper that names a ruling for each model.
 
 Rejected: a key that carries a ruling per model, passed by `yardd`.
-It is code for another program's guard, which yard no longer runs, to save copying nine lines to each host.
+It is code for another program's guard, which yard no longer runs.
 
 ## Later
 

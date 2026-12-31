@@ -26,20 +26,6 @@ All of these are launch flags and environment of the one process.
 None changes `~/.claude/settings.json`, a credential or a permission.
 Rejected: `--bare`, which drops the OAuth sign-in; `--safe-mode`, which also turns off the compaction hooks (roles.md section 10, What the harness must do); `--setting-sources` without `user`, which drops the owner's permissions.
 The Agent tool is unnecessary for roles: helper jobs run through `yard job run` (roles.md section 7).
-With Bash only, a session under the auto-mode rules read a public documentation page using curl with a timeout and output limited to 3000 bytes, without denial (D-2097-1).
-
-On 2026-12-25, one run each as the service user with Claude Code 2.1.354, Opus 5.6 low, live flags and an 18,816-byte brief gave these total first-call token counts (D-2097-1):
-
-| Launch | With brief | Without brief |
-|---|---:|---:|
-| Default, 24 tools | 29,438 | 22,575 |
-| Bash | 12,142 | 5,279 |
-| Bash, WebFetch | 12,552 | not measured |
-| Bash, auto memory disabled | 11,259 | not measured |
-| Default, auto memory disabled | 28,555 | not measured |
-
-The default tool set and accompanying text cost 17,296 tokens over Bash; the empty automatic memory block costs another 883.
-These are single-run measurements, not a growth guarantee.
 
 One settings file.
 Checked against the installed CLI (2.1.347): with two `--settings` flags only the last one is in force, the other's `autoMode` entries missing from `claude auto-mode config`; so an activation gets one file.
@@ -59,20 +45,7 @@ A resume carries no `system`: the session keeps the system prompt it started wit
 Checked against the real CLI: a session started with `--session-id` and `--append-system-prompt-file` naming a codeword, then resumed with `--resume` and no system flag, answered the codeword.
 A harness with no system prompt file gets `system` first in its prompt.
 
-Measured on a lane, one activation brief, call 1 (12-19):
-
-| Launch | Cache write (tokens) |
-|---|---|
-| Plain, fixed part in the prompt, a second subject | about 9,100 rewritten every run |
-| Stripped, fixed part in `system.md`, first run | 29,729 |
-| Stripped, fixed part in `system.md`, a second subject | 2,732 |
-
-The strip flags took about 1,300 tokens off the lane's own startup (24.2k to 22.9k: slash commands 1.6k, CLAUDE.md files 1.0k).
-A lane has none of the owner's skills or connectors; on the owner's machine they were about 13k of an activation's 29k (t-1164).
-
-Before, on the coordinator (12-19): 120 activations cost $48.39, about $0.40 each, with about 35.7k total cache-write tokens each (43.2M read, 4.29M written, 275k out at $0.20, $8 and $20 a million).
-The t-1175 sample after t-1164 measured 18.8k total cache-write tokens and $0.249 per fresh activation, meeting the $0.25 cost target.
-Neither total is a call-1 figure.
+The fresh activation cost target is $0.25.
 UNVERIFIED: that call-1 cache writes average under 15k tokens; the coordinator will take a new 24-hour sample after the t-1297 migration deploy (D-1297-2).
 
 The default cache lifetime is 1 hour (D-1164-1, 2c).
@@ -82,7 +55,7 @@ The 5-minute and 1-hour entries are kept apart: switching one session's lifetime
 With the fixed part in the system prompt, it is one 1-hour entry the role's activations share, read at $0.20 a million.
 A 5-minute activation would write that prefix again, about 25k tokens or $0.12 more, whenever no activation of the role ran in the last 5 minutes.
 All it saves is on the subject, about 8k tokens at $3 a million less: $0.024 an activation, under the $0.03 D-1164-1 set.
-Only ticketless commitment and wake firings are never resumed (roles.md section 10), and they cost $3.59 of the coordinator's day.
+Only ticketless commitment and wake firings are never resumed (roles.md section 10).
 
 A role's cache warm-up (roles.md section 6, "Keeping the fixed part cached") is this launch with two more flags, `--max-turns 1 --no-session-persistence` (`Startup::one_shot`), and no `YARD_ACTIVATION` or `YARD_TOKEN`.
 
@@ -96,4 +69,4 @@ What the owner is owed is never cut, so the pack passes the limit when that alon
 No lessons, commitments, headlines or factory lines are added, and of the journal only the role's lines about the repo's tickets: a note is one read and at most one post, so the role's other parts would be paid for and not used.
 
 The repo's role writes one note per pack, so every pack is a fresh session (roles.md section 10, Sessions): a fixed part shared with the role's other activations is read from the cache, and the pack is the only part written.
-Measured on the live store: the first status activation (A-692, 2026-12-22 UTC, `claude-opus-5-6:medium`, a 15,116-byte brief) cost $0.12, under the $0.50 limit t-1181 set.
+The status activation cost limit is $0.50.
