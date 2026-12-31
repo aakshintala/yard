@@ -28,7 +28,9 @@ pub(crate) fn reached<'a>(config: &'a Config, role: &'a Role) -> Vec<(&'a str, &
 
 /// Why yard can't run a role on a tool with these capabilities at all.
 fn cannot_run(tool: RoleCapabilities) -> Option<&'static str> {
-    if !tool.clean_start {
+    if tool.refused.is_some() {
+        tool.refused
+    } else if !tool.clean_start {
         Some("yard can't start it without your own connectors")
     } else if !tool.environment {
         Some("yard can't pass it the job's environment")

@@ -154,6 +154,7 @@ mod owner_cards;
 #[cfg_attr(not(test), allow(dead_code))]
 mod page;
 mod page_cache;
+mod page_frame;
 #[cfg(all(feature = "page-viewer", not(target_arch = "wasm32")))]
 pub mod page_viewer;
 mod pause;

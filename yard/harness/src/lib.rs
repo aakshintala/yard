@@ -15,6 +15,7 @@
 //! Edit it for: A new harness driver (`docs/design/harness.md`).
 
 pub mod antigravity;
+pub mod canary;
 pub mod claude;
 pub mod codex;
 pub mod env;
@@ -237,7 +238,8 @@ pub enum Driver {
     /// Grok Build, `grok -p`: it bills the plan `grok` is signed in to. Its
     /// runs take no message mid-run, so a send is `held`.
     Grok,
-    /// Antigravity lane driver; role launch is not yet supported.
+    /// Antigravity, `agy`: lane runs, and a role launch that config refuses
+    /// ([`RoleCapabilities::refused`]).
     Antigravity,
     /// Pi JSON lane sessions; role launch is not supported.
     Pi,
@@ -264,6 +266,9 @@ pub struct RoleCapabilities {
     pub system_text: bool,
     pub rules: bool,
     pub hooks: bool,
+    /// Why no role may run on the tool, whatever its account and access
+    /// rules. None refuses nothing.
+    pub refused: Option<&'static str>,
 }
 
 /// Material supplied to an activation's driver.
@@ -278,6 +283,9 @@ pub struct RoleMaterial {
 impl RoleCapabilities {
     /// Refuse to discard activation material, naming the tool and input.
     pub fn check(self, tool: &str, material: RoleMaterial) -> Result<(), String> {
+        if let Some(why) = self.refused {
+            return Err(format!("{tool} cannot run an activation: {why}"));
+        }
         for (supplied, supported, name) in [
             (material.system_text, self.system_text, "system text"),
             (material.rules, self.rules, "rules"),
@@ -316,6 +324,7 @@ impl Driver {
                 system_text: true,
                 rules: false,
                 hooks: false,
+                refused: None,
             },
             // Seen on 2.0.25 (`docs/design/harness.md`, "What a role needs
             // from its tool"): its reviewer refused a call unattended, and
@@ -329,6 +338,7 @@ impl Driver {
                 system_text: true,
                 rules: false,
                 hooks: false,
+                refused: None,
             },
             Driver::Pi => RoleCapabilities {
                 reviewer: false,
@@ -339,16 +349,23 @@ impl Driver {
                 system_text: false,
                 rules: false,
                 hooks: false,
+                refused: None,
             },
+            // Seen on 1.6.5 (the same section): its reviewer let an upload
+            // out of the sandbox that it should have refused (D-1831-1).
             Driver::Antigravity => RoleCapabilities {
                 reviewer: false,
                 compaction: Compaction::Unseen,
                 resume_by_id: true,
-                clean_start: false,
-                environment: false,
+                clean_start: true,
+                environment: true,
                 system_text: true,
                 rules: false,
                 hooks: false,
+                refused: Some(
+                    "its reviewer let through an upload it should have refused, and no other \
+                     protection has been agreed",
+                ),
             },
         }
     }
@@ -580,16 +597,17 @@ mod role_capability_tests {
         assert!(fiber.environment);
         assert!(!fiber.clean_start);
         assert!(!fiber.reviewer);
-        for (driver, seen) in [(Driver::Grok, true), (Driver::Antigravity, false)] {
+        for (driver, reviewer) in [(Driver::Grok, true), (Driver::Antigravity, false)] {
             let capabilities = driver.role_capabilities();
             assert_eq!(capabilities.compaction, Compaction::Unseen);
             assert!(capabilities.resume_by_id);
             assert!(capabilities.system_text);
-            assert_eq!(capabilities.reviewer, seen);
-            assert_eq!(capabilities.clean_start, seen);
-            assert_eq!(capabilities.environment, seen);
+            assert_eq!(capabilities.reviewer, reviewer);
+            assert!(capabilities.clean_start);
+            assert!(capabilities.environment);
             assert!(!capabilities.rules);
             assert!(!capabilities.hooks);
+            assert_eq!(capabilities.refused.is_none(), reviewer);
         }
     }
 
@@ -631,6 +649,14 @@ mod role_capability_tests {
             environment: true,
         };
         assert!(capable.check("test-tool", all).is_ok());
+        let refused = RoleCapabilities {
+            refused: Some("why not"),
+            ..capable
+        };
+        assert_eq!(
+            refused.check("test-tool", all).unwrap_err(),
+            "test-tool cannot run an activation: why not"
+        );
         for (capabilities, thing) in [
             (
                 RoleCapabilities {
@@ -671,7 +697,7 @@ mod role_capability_tests {
 }
 
 /// How an activation is started ([`Spec::startup`]). Claude Code takes every
-/// field; Grok Build and Fiber take only the fact that it is set.
+/// field; Grok Build, Fiber and Antigravity take only the fact that it is set.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Startup {
     /// One request and no more: a single turn, and no session file kept
