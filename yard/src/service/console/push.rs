@@ -218,31 +218,37 @@ impl Console {
         let Some(device) = device else {
             return writes::Refusal::new(400, "name the device: device=<id>").answer();
         };
-        match store.app_notification_devices() {
-            Ok(devices) if devices.iter().any(|held| held.id == device) => {}
-            Ok(_) => return writes::Refusal::new(404, "not_found").answer(),
+        // One snapshot: a device removed meanwhile is never an empty queue.
+        let page = store.reading(|| {
+            let devices = store.app_notification_devices()?;
+            if !devices.iter().any(|held| held.id == device) {
+                return Ok(None);
+            }
+            store.waiting_app_notifications(device, after).map(Some)
+        });
+        let page = match page {
+            Ok(Some(page)) => page,
+            Ok(None) => return writes::Refusal::new(404, "not_found").answer(),
             Err(error) => return writes::Refusal::from(error).answer(),
-        }
-        self.read(WAITING, |store| {
-            let page = store.waiting_app_notifications(device, after)?;
-            let notifications: Vec<Value> = page
-                .rows
-                .into_iter()
-                .map(|row| {
-                    json!({
-                        "n": row.id,
-                        "title": row.content.title,
-                        "subtitle": row.content.subtitle,
-                        "body": row.content.body,
-                        "thread": row.content.thread,
-                        "confirm": row.content.record,
-                    })
+        };
+        let notifications: Vec<Value> = page
+            .rows
+            .into_iter()
+            .map(|row| {
+                json!({
+                    "n": row.id,
+                    "title": row.content.title,
+                    "subtitle": row.content.subtitle,
+                    "body": row.content.body,
+                    "thread": row.content.thread,
+                    "confirm": row.content.record,
                 })
-                .collect();
-            Ok(Some(
-                json!({ "last": page.last, "notifications": notifications }),
-            ))
-        })
+            })
+            .collect();
+        Answer::json(
+            200,
+            &json!({ "last": page.last, "notifications": notifications }),
+        )
     }
 
     /// `POST /api/push/subscriptions` with `"kind": "app"`. It needs no
@@ -255,7 +261,8 @@ impl Console {
         };
         let hex = |b: u8| matches!(b, b'0'..=b'9' | b'a'..=b'f');
         if app.token.len() != 64 || !app.token.bytes().all(hex) {
-            return writes::Refusal::new(400, "token is 64 lower-case hex digits").answer();
+            return writes::Refusal::coded(400, "token", "token is 64 lower-case hex digits")
+                .answer();
         }
         let label = match label_of(&app.label) {
             Ok(label) => label,

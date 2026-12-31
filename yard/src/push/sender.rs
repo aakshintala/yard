@@ -186,10 +186,11 @@ impl Pusher {
         self.born = self.clock.now();
         store.expire_app_notifications(self.born.0)?;
         while self.hub.take_test() {
-            if let Err(error) = self
-                .notify(store, &Notice::test())
-                .and_then(|()| self.save(store))
-            {
+            let done = store.joined(|| {
+                self.notify(store, &Notice::test())?;
+                self.save(store)
+            });
+            if let Err(error) = done {
                 self.hub.ask_test();
                 return Err(error);
             }
@@ -197,13 +198,18 @@ impl Pusher {
         for post in store.posts_after(self.seen_post)? {
             self.source = Some(post.id);
             self.born = post.at;
-            if self.eligible(store, Some(post.id), post.at, None)?
-                && let Some(notice) = notice_for(store, &post)?
-            {
-                self.notify(store, &notice)?;
-            }
-            self.seen_post = post.id;
-            self.save(store)?;
+            let notice = match self.eligible(store, Some(post.id), post.at, None)? {
+                true => notice_for(store, &post)?,
+                false => None,
+            };
+            // Waiting rows and the progress past them commit together.
+            store.joined(|| {
+                if let Some(notice) = &notice {
+                    self.notify(store, notice)?;
+                }
+                self.seen_post = post.id;
+                self.save(store)
+            })?;
         }
         self.source = None;
         self.born = self.clock.now();
@@ -214,11 +220,14 @@ impl Pusher {
             if self.seen_records.contains(&answer.record.row) {
                 continue;
             }
-            if let Some(notice) = named(store, record_notice(store, &answer)?)? {
-                self.notify(store, &notice)?;
-            }
-            self.seen_records.insert(answer.record.row);
-            self.save(store)?;
+            let notice = named(store, record_notice(store, &answer)?)?;
+            store.joined(|| {
+                if let Some(notice) = &notice {
+                    self.notify(store, notice)?;
+                }
+                self.seen_records.insert(answer.record.row);
+                self.save(store)
+            })?;
         }
         self.save(store)?;
         self.send_due(store)
@@ -329,7 +338,11 @@ impl Pusher {
             && self.apns_settings().is_some();
         let mut devices = Vec::new();
         if contact || app {
-            self.key(store)?;
+            // A key that cannot be read holds back no open app: the retries
+            // are queued, and `send_due` reports the key and keeps them.
+            if let Err(error) = self.key(store) {
+                eprintln!("yardd: notifications: {error}");
+            }
             for device in store.push_devices()? {
                 let reached = if device.is_app() { app } else { contact };
                 if reached && !self.held_back(store, notice, Some(device.id), now)? {
@@ -338,8 +351,7 @@ impl Pusher {
             }
         }
         // An open app needs no setting and no key: where an Apple device
-        // gets a request, it gets a row. Made last, so a key that cannot be
-        // read leaves no row for the next tick to make again.
+        // gets a request, it gets a row.
         let mut open_apps = Vec::new();
         for device in store.app_notification_devices()? {
             if !self.held_back(store, notice, Some(device.id), now)? {
@@ -383,12 +395,10 @@ impl Pusher {
             record: notice.confirm.clone(),
             created_at: self.clock.now().0,
         };
-        store.joined(|| {
-            for device in devices {
-                store.enqueue_app_notification(*device, &content)?;
-            }
-            Ok(())
-        })
+        for device in devices {
+            store.enqueue_app_notification(*device, &content)?;
+        }
+        Ok(())
     }
 
     /// The app's settings and key, or `None` while push to the app is off.

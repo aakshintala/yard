@@ -237,6 +237,7 @@ fn an_open_app_registers_reads_what_waits_and_is_removed() {
     for bad in [token.to_uppercase(), "0f".repeat(31)] {
         let (code, reply) = write(&world, session, subscriptions, &form(&bad, "Laptop"));
         assert_eq!(code, "400", "{reply}");
+        assert_eq!(reply["error"], "token", "{reply}");
     }
     let (code, reply) = write(&world, session, subscriptions, &form(&token, "Laptop"));
     assert_eq!(code, "200", "{reply}");

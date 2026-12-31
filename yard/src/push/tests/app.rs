@@ -79,3 +79,49 @@ fn an_open_app_gets_a_row_under_every_sending_rule() {
         [("yard".into(), TEST_TITLE.into(), None)]
     );
 }
+
+/// With both kinds registered each is delivered to. A key that cannot be
+/// read holds back only the Apple device, which is sent once the key is back.
+#[test]
+fn an_unreadable_key_holds_back_no_open_app_and_loses_no_apple_send() {
+    let mut bench = bench("open-app-key");
+    bench.device(1);
+    let device = open_app(&bench);
+    let mut after = 0;
+    let path = key_path(&bench.config);
+    let good = std::fs::read(&path).unwrap();
+    std::fs::write(&path, b"not a key").unwrap();
+    let root = bench.post("surveyor", OWNER, PostKind::Question, None, "One?");
+    assert!(bench.pusher.tick(&bench.store).is_err());
+    assert_eq!(
+        waited(&bench, device, &mut after),
+        [("surveyor".into(), "One?".into(), Some(root))]
+    );
+    std::fs::write(&path, good).unwrap();
+    assert_eq!(bench.tick().len(), 1);
+    assert!(waited(&bench, device, &mut after).is_empty());
+}
+
+/// Progress that cannot be saved leaves no row behind, so the next tick
+/// makes the notification once.
+#[test]
+fn a_failed_progress_save_does_not_repeat_a_waiting_row() {
+    let mut bench = bench("open-app-save");
+    let device = open_app(&bench);
+    let mut after = 0;
+    let root = bench.post("surveyor", OWNER, PostKind::Question, None, "One?");
+    let other = rusqlite::Connection::open(&bench.config.database).unwrap();
+    other
+        .execute_batch(
+            "CREATE TRIGGER refuse_save BEFORE INSERT ON push_delivery
+             BEGIN SELECT RAISE(ABORT, 'refused'); END",
+        )
+        .unwrap();
+    assert!(bench.pusher.tick(&bench.store).is_err());
+    other.execute_batch("DROP TRIGGER refuse_save").unwrap();
+    bench.tick();
+    assert_eq!(
+        waited(&bench, device, &mut after),
+        [("surveyor".into(), "One?".into(), Some(root))]
+    );
+}
