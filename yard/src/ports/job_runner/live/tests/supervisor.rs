@@ -267,7 +267,22 @@ fn a_lost_job_whose_token_file_cannot_be_removed_is_not_recorded_ended() {
     kill_supervisor(&setup, key);
     let dir = setup.root.join(format!("state/{key}"));
     let token = dir.join(super::super::builtin::TOKEN_FILE);
-    fs::create_dir_all(token.join("held")).unwrap();
+    fs::write(&token, "yard_lane_left").unwrap();
+    // Restore the directory even if an assertion fails, so the temp dir can
+    // still be cleaned up. Removing the token needs write access to its parent.
+    struct RestorePermissions(PathBuf, fs::Permissions);
+    impl Drop for RestorePermissions {
+        fn drop(&mut self) {
+            fs::set_permissions(&self.0, self.1.clone()).unwrap();
+        }
+    }
+    let permissions = fs::metadata(&dir).unwrap().permissions();
+    let restore = RestorePermissions(dir.clone(), permissions.clone());
+    fs::set_permissions(
+        &dir,
+        fs::Permissions::from_mode(permissions.mode() & !0o222),
+    )
+    .unwrap();
 
     assert_eq!(
         runner.wait_for(&job, Duration::from_millis(300)).unwrap(),
@@ -281,8 +296,7 @@ fn a_lost_job_whose_token_file_cannot_be_removed_is_not_recorded_ended() {
         wait_until("a retried removal", || {
             super::super::builtin::failed_removals(&dir) > failed
         });
-        fs::remove_dir_all(&token).unwrap();
-        fs::write(&token, "yard_lane_left").unwrap();
+        drop(restore);
         assert_eq!(waiting.join().unwrap().unwrap(), JobState::Failed);
     });
     assert_eq!(fs::read_to_string(dir.join("exit")).unwrap(), "lost");
