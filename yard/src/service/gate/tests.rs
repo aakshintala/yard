@@ -918,6 +918,11 @@ fn a_waiting_build_is_a_fix_as_of_when_the_slot_frees() {
 #[test]
 fn a_stale_refresh_does_not_hand_the_freed_slot_to_the_wrong_waiter() {
     let slots = Arc::new(BuildSlots::new(1));
+    // Equal arrival times let either stale reader take the slot if the
+    // free-time re-read is missing, regardless of which one queued first.
+    slots.set_clock(Arc::new(crate::ports::clock::fake::FakeClock::new(
+        crate::types::Timestamp(0),
+    )));
     // Do not start a refresh until both waiters are present.
     slots.set_refresh(FOREVER);
     assert_eq!(slots.take("b1", Duration::ZERO, &need("r", 0, 0)), Ok(1));
