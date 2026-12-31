@@ -12,6 +12,7 @@ mod activation_host;
 mod activations;
 pub(crate) mod admission;
 pub(crate) mod alerts;
+mod app_approvals;
 mod app_notifications;
 pub use app_notifications::{
     AppNotificationDevice, AppNotificationPage, NewAppNotification, WaitingAppNotification,
@@ -273,6 +274,7 @@ pub use activations::{
     ATTACH_STALE_SECS, Activating, Activation, ActivationState, DECLARED_WHY_MAX, Declare,
     Declared, EndReason, Ended, Exit, PostReach, Started, WAKE_ON_FORMS, WakeOn,
 };
+pub(crate) use app_approvals::AppStarted;
 pub(crate) use archive::ArchiveRow;
 #[cfg(test)]
 pub(crate) use backup_copy::gzip_copy;

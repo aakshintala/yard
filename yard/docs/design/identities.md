@@ -820,7 +820,7 @@ Passkeys: one is enough, enrolled from the phone. A passkey kept in a synced sto
 
 ### Signing in through the browser, and by QR code
 
-Designed in t-1784, not built. A device whose app cannot use a passkey (Linux) signs in by the owner approving it in their own browser; a new phone is added by scanning a QR code. Both are one page with one set of rules. The passkey stays the only way in: no password, no account with us. The routes, with their inputs, answers and refusals, are in `console-api.md`, Passkey.
+Designed in t-1784. The approve and collect routes are built (`console-api.md`, Approve an app); the pages, the Linux app and the QR code are not. A device whose app cannot use a passkey (Linux) signs in by the owner approving it in their own browser; a new phone is added by scanning a QR code. Both are one page with one set of rules. The passkey stays the only way in: no password, no account with us. The routes, with their inputs, answers and refusals, are in `console-api.md`, Passkey.
 
 One page file is served at two addresses, and the address decides what it shows: `/enrol` adds this browser's passkey for a one-time code, `/approve` lets an app in. Rules for both:
 - The page works only at `[console] origin`, and only a browser on the tailnet can load it.
@@ -832,7 +832,7 @@ One page file is served at two addresses, and the address decides what it shows:
 
 The known weakness of approving in a browser is a person approving a request someone else started: in the device flow (RFC 8628, section 5.4) whoever started the request collects the session, and the standard offers only warnings against it. So the session here needs two things that meet only on the computer that asked: a secret the app keeps, and a code sent to that computer's own loopback address by the browser that approved. A request started on another computer gets nothing, even when the owner approves it.
 
-1. The owner presses "Sign in" in the app. The app makes a random 32-byte verifier, which it keeps in memory and shows to nobody, its `challenge` (base64url of the verifier's SHA-256) and a random `state`. It listens on `127.0.0.1`, on a free port, for this request only. It posts the `challenge` and its name, such as "Yard on <computer>", to `yardd`, which keeps the request for 5 minutes from then, by its own clock. After that it can be neither approved nor collected, however often the link is opened. A request already waiting is not started again, so its time cannot be put back.
+1. The owner presses "Sign in" in the app. The app makes a random 32-byte verifier, which it keeps in memory and shows to nobody, its `challenge` (base64url of the SHA-256 of those 32 bytes) and a random `state`. It listens on `127.0.0.1`, on a free port, for this request only. It posts the `challenge` and its name, such as "Yard on <computer>", to `yardd`, which keeps the request for 5 minutes from then, by its own clock. After that it can be neither approved nor collected, however often the link is opened. A challenge is started once: while its request waits, its time cannot be put back, and once it is approved or has run out, `yardd` keeps it and refuses it for good, so neither an old link nor an assertion made for it comes back to life.
 2. The app opens the browser at `<origin>/approve#challenge=<challenge>&port=<port>&state=<state>&app=<name>`. It shows a check code of six characters, made from the SHA-256 of the challenge.
 3. The page makes the same check code and shows: "<name> asks to sign in to Yard", the check code, and "Approve only if you just pressed Sign in in the Yard app on this computer and it shows this code." The name is the app's own claim, and the page says so. The buttons are "Approve" and "Refuse".
 4. "Approve" asks for the passkey. The assertion is over a challenge issued for this approval alone (its action is `approve`, the app's challenge and the name), so an assertion made for a sign-in or a write cannot approve, and an approval's cannot sign in or write. Only `[console] origin` is accepted in it. `yardd` gives that challenge, and takes the approval, only while the request it was told of in step 1 is waiting, with that name; an approval ends the request, so a link approves once.
@@ -909,7 +909,7 @@ Rejected: a token kept in the browser's storage, as the installed app keeps one 
 
 #### Stored
 
-One new migration:
+The approval's two tables are built; the two columns are not:
 - `app_requests`: `challenge` (the app's), `name`, `expires_at`. A row is deleted by the approval, in the transaction that stores its code; one that has run out is dead, and the next start removes it.
 - `app_approvals`: `code_hash`, `challenge` (the app's), `credential_id`, `name`, `expires_at`. A row is deleted by the attempt that collects it, in the transaction that makes the session.
 - `owner_enrolments.issued_by` and `owner_credentials.added_by`: a passkey's id, or NULL.
