@@ -49,3 +49,29 @@ fn a_node_naming_a_skill_needs_the_skills_repo() {
         "{error}"
     );
 }
+
+#[test]
+fn role_skills_need_a_pack_and_accept_only_known_modes() {
+    let parse =
+        |extra: &str| Config::parse(&(testing::full("yard.db") + extra), Path::new("config"));
+    let role = "\n[roles.reader]\nskills = { tdd = \"always\", design = \"useful\" }\n";
+    let error = parse(role).unwrap_err().to_string();
+    assert!(
+        error.contains("roles.reader.skills is set and there is no [skills] repo"),
+        "{error}"
+    );
+    let config = parse(&(role.to_string() + "\n[skills]\nrepo = \"example/skills\"\n")).unwrap();
+    let named = config.roles.unwrap()["reader"].skills.clone().unwrap();
+    assert_eq!(named["tdd"], crate::values::pipeline::SkillUse::Always);
+    assert_eq!(named["design"], crate::values::pipeline::SkillUse::Useful);
+    let empty = "\n[roles.reader]\nskills = {}\n";
+    assert!(
+        parse(empty)
+            .unwrap_err()
+            .to_string()
+            .contains("roles.reader.skills")
+    );
+    let invalid =
+        "\n[roles.reader]\nskills = { tdd = \"sometimes\" }\n[skills]\nrepo = \"example/skills\"\n";
+    assert!(parse(invalid).is_err());
+}

@@ -445,6 +445,49 @@ fn held(
         .map(|error| format!("its relay cannot be opened: {error}")))
 }
 
+/// Pin the full pack for command reads and the selected skills for the brief.
+fn pin_skills(
+    store: &Store,
+    config: &Config,
+    role: &Role,
+    row: &Activation,
+    prior: Option<i64>,
+) -> Result<(), String> {
+    let existing = store
+        .activation_skills(row.id)
+        .map_err(|error| error.to_string())?;
+    let inherited = match prior {
+        Some(id) => store
+            .activation_skills(id)
+            .map_err(|error| error.to_string())?,
+        None => None,
+    };
+    let pin = if let Some(pin) = existing.or(inherited) {
+        pin
+    } else if let Some(pack) = crate::skills::Pack::of(config) {
+        let index = pack.state().index;
+        let named = role.skills.clone().unwrap_or_default();
+        let (pin, missing) =
+            crate::skills::Pin::for_role(&pack.repo, &row.role, &named, index.as_ref());
+        for skill in missing {
+            let key = format!("roles.{}.skills.{skill}", row.role);
+            let quoted = format!("`{key}`");
+            let body = format!(
+                "A role started without a configured skill\n\n{quoted} names a skill the pack does not hold. `yard skill list` shows what the pack holds."
+            );
+            store
+                .alert_once(&row.role, None, &quoted, &body)
+                .map_err(|error| error.to_string())?;
+        }
+        pin
+    } else {
+        crate::skills::Pin::for_role("", &row.role, &Default::default(), None).0
+    };
+    store
+        .set_activation_skills(row.id, &pin)
+        .map_err(|error| error.to_string())
+}
+
 /// Build `row`'s brief, record it with the row running, and start its job.
 pub(super) fn start(
     store: &Store,
@@ -700,6 +743,14 @@ pub(super) fn start(
         (Some(before), Some(Verdict::Handoff)) => Some(before),
         _ => None,
     };
+    // A resumed conversation keeps the pack it started with, including skills
+    // it may look up later that were not selected for its brief.
+    let prior = resume
+        .as_ref()
+        .map(|(run, _, _)| run.id)
+        .or_else(|| adopt.as_ref().map(|(run, _)| run.id));
+    pin_skills(store, config, &role, row, prior)?;
+
     let (brief, handoff) = start_brief(
         store,
         config,
