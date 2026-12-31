@@ -254,6 +254,66 @@ fn a_ticket_waiting_on_ci_gives_its_lane_to_the_fix_and_has_it_back() {
     assert_eq!(rig.stop(victim), None, "unparked once the fix closed");
 }
 
+/// Access-only work stays at its step, including an existing eviction park.
+#[test]
+fn access_only_tickets_are_neither_evicted_nor_unparked() {
+    let (mut config, dir) = config("fix-first-access-only-victim");
+    config = one_build_entry(config, 1);
+    let other = config.repos["example/widgets"].clone();
+    config.repos.insert("example/other".into(), other);
+    config.repos.get_mut("example/widgets").unwrap().access_only = true;
+    let rig = rig_with(config, dir);
+    let host = rig.config.service.host.clone();
+    let waiting = rig.held("waiting on ci", &host, Some(Reason::Ci));
+    let parked = ticket(&rig.store, "already evicted", &[]).id;
+    park_here(
+        &rig.store,
+        parked,
+        ParkReason::Evicted,
+        "earlier eviction".into(),
+    )
+    .unwrap();
+    let mut new = new_ticket("active fix", &[]);
+    new.repo = "example/other".into();
+    let fix = rig.store.new_ticket(&new).unwrap().id;
+    rig.store.record_main("example/other", true).unwrap();
+    rig.store
+        .set_fixes_main(fix, true, "surveyor", Some("main is red"))
+        .unwrap();
+
+    assert!(rig.dispatcher.evict_for_fixes().unwrap().is_empty());
+    rig.dispatcher.end_evictions().unwrap();
+
+    assert_eq!(rig.stop(waiting), None);
+    assert_eq!(rig.evicted(waiting), None);
+    assert!(rig.store.is_claimed(waiting).unwrap());
+    assert_eq!(rig.stop(parked).as_deref(), Some("parked"));
+}
+
+/// A retained fix from an access-only repo cannot displace active work.
+#[test]
+fn access_only_fix_does_not_evict_another_repos_ticket() {
+    let (mut config, dir) = config("fix-first-access-only-fix");
+    config = one_build_entry(config, 1);
+    let mut other = config.repos["example/widgets"].clone();
+    other.access_only = true;
+    config.repos.insert("example/other".into(), other);
+    let rig = rig_with(config, dir);
+    let host = rig.config.service.host.clone();
+    let waiting = rig.held("waiting on ci", &host, Some(Reason::Ci));
+    let mut new = new_ticket("access-only fix", &[]);
+    new.repo = "example/other".into();
+    let fix = rig.store.new_ticket(&new).unwrap().id;
+    rig.store.record_main("example/other", true).unwrap();
+    rig.store
+        .set_fixes_main(fix, true, "surveyor", Some("main is red"))
+        .unwrap();
+
+    assert!(rig.dispatcher.evict_for_fixes().unwrap().is_empty());
+    assert_eq!(rig.stop(waiting), None);
+    assert_eq!(rig.evicted(waiting), None);
+}
+
 /// A ticket waiting on CI that gave its lane up is never evicted, since
 /// that frees no lane: the one still holding its lane is, though it began
 /// to wait later (worker.md section 6a).

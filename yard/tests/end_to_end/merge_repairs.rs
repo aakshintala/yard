@@ -1565,6 +1565,7 @@ fn each_job_starts_with_its_own_lane_token_and_every_one_dies_at_after_merge() {
         retry: LEASE,
         spend_factor: yard::config::Limits::DEFAULT.spend_factor,
         paused: &|| None,
+        remote: None,
         host_check: None,
         need: &|_| yard::service::gate::Need::default(),
     };

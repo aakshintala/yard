@@ -8,6 +8,7 @@
 
 use std::time::Duration;
 
+#[allow(unused_imports)] // Keep the former constant path.
 pub(crate) use crate::values::constants::CPU_LIMIT_PERCENT;
 
 /// The processor time this process has used, user and system, or `None` where

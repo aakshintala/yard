@@ -1,0 +1,78 @@
+home "" 0 28 300 692 bg=#e0e0e0 ink=#202020
+home-title "Yard" 16 40 30 21 bg=#e0e0e0 ink=#202020
+home-health "" 54 44 14 14 bg=#008020 ink=#e0e0e0 label="Yard running"
+side-search "" 16 69 268 32 bg=#e0e0e0 ink=#606060 label="Search"
+- "Search" 28 75 216 20 bg=#e0e0e0 ink=#606060
+- "⌘K" 254 79 18 12 bg=#e0e0e0 ink=#808080
+home-list "" 0 109 300 567 bg=#e0e0e0 ink=#202020
+recent "" 0 109 300 36 bg=#e0e0e0 ink=#202020 label="Recent, 4"
+- "Recent" 16 117 251 20 bg=#e0e0e0 ink=#202020
+- "4" 277 121 7 12 bg=#e0e0e0 ink=#806000
+- "Channels" 0 145 300 32 bg=#e0e0e0 ink=#808080
+- "General" 48 185 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 189 5 12 bg=#e0e0e0 ink=#202020
+- "Eval" 48 221 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 225 5 12 bg=#e0e0e0 ink=#202020
+- "Identities" 48 257 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 261 5 12 bg=#e0e0e0 ink=#202020
+- "Fiber cutover" 48 293 236 20 bg=#e0e0e0 ink=#202020
+- "Release notes" 48 329 236 20 bg=#e0e0e0 ink=#202020
+- "Flaky tests" 48 365 236 20 bg=#e0e0e0 ink=#202020
+- "Direct" 0 393 300 32 bg=#e0e0e0 ink=#808080
+working-coordinator "" 30 447 11 11 bg=#e0e0e0 ink=#008020
+- "Coordinator" 48 434 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 438 5 12 bg=#e0e0e0 ink=#202020
+idle-surveyor "" 30 485 11 11 bg=#e0e0e0 ink=#208040
+- "Surveyor" 48 472 236 20 bg=#e0e0e0 ink=#202020
+working-flywheel "" 30 523 11 11 bg=#e0e0e0 ink=#008020
+- "Flywheel" 48 510 236 20 bg=#e0e0e0 ink=#202020
+stuck-switchyard "" 30 561 11 11 bg=#e0e0e0 ink=#008060
+- "Switchyard" 48 548 236 20 bg=#e0e0e0 ink=#202020
+- "Design" 48 586 236 20 bg=#e0e0e0 ink=#202020
+- "Yard" 0 615 300 32 bg=#e0e0e0 ink=#808080
+home-tickets "" 0 647 300 36 bg=#e0e0e0 ink=#202020 label="Tickets"
+- "Tickets" 16 655 249 20 bg=#e0e0e0 ink=#202020
+- "11" 275 659 9 12 bg=#e0e0e0 ink=#606060
+home-system "" 0 683 300 36 bg=#e0e0e0 ink=#202020 label="System"
+- "System" 16 691 268 20 bg=#e0e0e0 ink=#202020
+side-settings "" 5 676 44 44 bg=#e0e0e0 ink=#202020 label="Settings"
+side-glance "" 49 676 44 44 bg=#e0e0e0 ink=#202020 label="System at a glance"
+main "" 300 28 800 692 bg=#e0e0e0 ink=#202020
+recent-page "" 300 36 792 676 bg=#e0e0e0 ink=#202020
+recent-title "Recent" 316 52 57 21 bg=#e0e0e0 ink=#202020
+recent-filters "" 381 40 222 44 bg=#e0e0e0 ink=#202020
+recent-filter-all "" 381 40 37 44 bg=#e0e0e0 ink=#202020 label="All"
+- "All" 393 56 13 12 bg=#e0e0e0 ink=#202020
+recent-filter-unread "" 426 40 76 44 bg=#202020 ink=#e0e0e0 label="Unread 4"
+- "Unread" 438 56 38 12 bg=#202020 ink=#e0e0e0
+- "4" 482 56 7 12 bg=#202020 ink=#e0e0e0
+recent-filter-needs "" 510 40 94 44 bg=#e0e0e0 ink=#202020 label="Needs you 4"
+- "Needs you" 522 56 56 12 bg=#e0e0e0 ink=#202020
+- "4" 584 56 7 12 bg=#e0e0e0 ink=#806000
+recent-mark-all-read "" 971 40 105 44 bg=#e0e0e0 ink=#202020 label="Mark all read"
+- "Mark all read" 983 52 81 20 bg=#e0e0e0 ink=#202020
+recent-unread-list "" 300 89 792 623 bg=#e0e0e0 ink=#202020
+unread-50 "" 300 89 791 118 bg=#e0e0e0 ink=#202020 label="Socket test fails on the box only"
+recent-unread-50 "" 304 121 8 8 bg=#2080e0 ink=#e0e0e0 label="Unread"
+- "Surveyor" 362 107 56 20 bg=#e0e0e0 ink=#202020
+- "in #console" 422 112 587 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 13:43" 1013 112 62 12 bg=#e0e0e0 ink=#808080
+- "Found it: the runner keeps /run between jobs." 362 133 713 20 bg=#e0e0e0 ink=#202020
+- "Replying to: Socket test fails on the box only" 362 159 713 12 bg=#e0e0e0 ink=#606060
+unread-about-50 "About t-844: Panes keep their names when the window is split, moved or restored" 362 177 713 12 bg=#e0e0e0 ink=#606060
+- "Switchyard" 362 226 69 20 bg=#e0e0e0 ink=#202020
+- "in General" 435 231 574 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 13:26" 1014 231 62 12 bg=#e0e0e0 ink=#808080
+- "The queue runs on the box from tonight." 362 252 713 20 bg=#e0e0e0 ink=#202020
+- "Replying to: Moving the merge queue to the box" 362 278 713 12 bg=#e0e0e0 ink=#606060
+mark-owner "" 316 327 36 36 bg=#e0e0e0 ink=#202020
+- "Y" 330 339 8 12 bg=#e0e0e0 ink=#202020
+- "You" 362 327 24 20 bg=#e0e0e0 ink=#202020
+- "Direct" 390 332 622 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 13:10" 1016 332 59 12 bg=#e0e0e0 ink=#808080
+- "Only for the signed writes." 362 353 713 20 bg=#e0e0e0 ink=#202020
+- "Replying to: Touch ID on every answer" 362 379 713 12 bg=#e0e0e0 ink=#606060
+- "Design" 362 428 43 20 bg=#e0e0e0 ink=#202020
+- "Direct" 409 433 601 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 12:53" 1014 433 61 12 bg=#e0e0e0 ink=#808080
+- "Filed t-1166: the Inbox row." 362 454 713 20 bg=#e0e0e0 ink=#202020

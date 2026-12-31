@@ -59,9 +59,9 @@
     {
       "slug": "flaky-tests",
       "name": "Flaky tests",
-      "kind": "stream",
+      "kind": "work",
       "scope": "One thread for each flaky test, by its test id.",
-      "keeper": "switchyard",
+      "keeper": null,
       "open": 3,
       "needs_you": 0,
       "waiting": true,

@@ -5,8 +5,8 @@
 #     "### GET" section's `Fixture:` glob against its table of field paths; a
 #     row marked "not built (t-<n>)" is skipped);
 #   - a ticket, role or topic in a list has no detail fixture, or a topic's
-#     closed_post is not its closing post, or needs-you.json names a topic
-#     topics.json does not list;
+#     closed_post is not its closing post, needs-you.json names a topic
+#     topics.json does not list, or its unread differs from the topic fixtures;
 #   - a null appears where the contract does not say "or null";
 #   - a fixture names a home directory.
 # Bad fixtures, written to a temp directory, must be rejected first (self-test).
@@ -47,7 +47,7 @@ if [ -n "$base" ]; then
   if mb="$(git -C "$crate" merge-base HEAD "$base" 2>/dev/null)"; then
     # Pathspecs are read from $crate, the directory above the console. A new
     # fixture not yet added to git counts as a change.
-    paths=(docs/design/console-api.md docs/design/app.md console/fixtures)
+    paths=(docs/design/console-api.md docs/design/console-api docs/design/app.md docs/design/app console/fixtures)
     if git -C "$crate" diff --quiet "$mb" -- "${paths[@]}" &&
       [ -z "$(git -C "$crate" ls-files --others --exclude-standard -- "${paths[@]}")" ]; then
       echo "contract.sh: the contract and the fixtures are unchanged against $base; skipped"
@@ -66,11 +66,27 @@ HOME_RE = re.compile(r"(?<![\w.-])/(Users|home)(?![\w-])")
 NOT_BUILT_RE = re.compile(r"not built \(t-\d+\)")
 
 
+def read_contract(doc):
+    """Expand indexed parts in order; ordinary contract files remain supported."""
+    text = open(doc).read()
+    folder = os.path.splitext(os.path.basename(doc))[0]
+    part = re.compile(r"^- \[(" + re.escape(folder) + r"/[^\]]+\.md)\]\(\1\): ")
+    lines = []
+    for line in text.splitlines(keepends=True):
+        match = part.match(line)
+        if match:
+            lines.append(open(os.path.join(os.path.dirname(doc), match.group(1))).read())
+            lines.append("\n")
+        else:
+            lines.append(line)
+    return "".join(lines)
+
+
 def check_all(root, doc):
     """Returns (errors, number of fixtures checked)."""
     errors = []
     # Each "### GET" section names its fixture glob and a table of field paths.
-    sections = re.split(r"^### ", open(doc).read(), flags=re.M)[1:]
+    sections = re.split(r"^### ", read_contract(doc), flags=re.M)[1:]
     checked = 0
     for sec in sections:
         if not sec.startswith("GET "):
@@ -128,6 +144,14 @@ def check_all(root, doc):
     for t in [x["id"] for x in needs["topics"]] + [a["topic"] for a in needs["alerts"] if a["topic"] is not None]:
         if t not in listed:
             errors.append(f"needs-you.json names topic {t} but topics.json does not list it")
+    topics = {t["id"]: t for t in json.load(open(os.path.join(root, "fixtures", "topics.json")))["topics"]}
+    for t in needs["topics"]:
+        root_id = t["id"]
+        detail = os.path.join(root, "fixtures", "topics", f"{root_id}.json")
+        if root_id in topics and t.get("unread") != topics[root_id].get("unread"):
+            errors.append(f"needs-you.json: topic {root_id} unread differs from topics.json")
+        if os.path.exists(detail) and t.get("unread") != json.load(open(detail)).get("unread"):
+            errors.append(f"needs-you.json: topic {root_id} unread differs from topics/{root_id}.json")
 
     for f in glob.glob(os.path.join(root, "fixtures", "**", "*.json"), recursive=True):
         text = open(f).read()
@@ -195,6 +219,7 @@ def selftest(root, doc):
         ("closed_post wrong", "topics.json", lambda d: d["topics"][2].update(closed_post=1), "closed_post"),
         ("non-nullable object null", "system.json", lambda d: d.update(launching=None), "launching"),
         ("non-nullable leaf null", "needs-you.json", lambda d: d["topics"][0].update(title=None), "title"),
+        ("needs-you unread mismatch", "needs-you.json", lambda d: d["topics"][0].update(unread=False), "unread differs"),
         ("home dir without slash", "topics/1.json", lambda d: d["question"]["context"].append("/Users/alice"), "home directory"),
         ("lessons[].scope missing", "roles/flywheel.json", lambda d: d["lessons"][0].pop("scope"), "lessons[].scope"),
         ("commitments[].id null", "roles/flywheel.json", lambda d: d["commitments"][0].update(id=None), "commitments[].id"),
@@ -222,7 +247,7 @@ def selftest(root, doc):
 
     # A row marked "not built (<ticket>)" needs no fixture field; the same row unmarked, or marked
     # without a ticket, does. The row is found by its field name, not its prose.
-    text = open(doc).read()
+    text = read_contract(doc)
     row = re.search(r"^\| `lessons_changed_7d` \| [^|]* \| ", text, flags=re.M)
     assert row, "contract.sh: self-test: the lessons_changed_7d row moved"
     drop = lambda d: d.pop("lessons_changed_7d")

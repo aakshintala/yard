@@ -5,6 +5,7 @@
 
 use super::thread_costs::thread_cost_lines;
 use super::*;
+use crate::values::host_names::shown_host;
 
 /// One role's fresh-activation call-1 cache-write measurement.
 fn call1_line(role: &str, hours: u32, average: Option<f64>, count: i64) -> String {
@@ -238,8 +239,12 @@ pub(crate) fn activation_line(row: &crate::store::Activation) -> String {
         Some(wait) => format!(" waiting on {}: {}", wait.ticket, wait.why),
         None => String::new(),
     };
+    let held = match &row.held {
+        Some(why) => format!(" held: {why}"),
+        None => String::new(),
+    };
     format!(
-        "A-{} {} {} {}{tokens}{delegated} queued {}{declared}{wait}",
+        "A-{} {} {} {}{tokens}{delegated} queued {}{declared}{wait}{held}",
         row.id,
         row.role,
         row.subject,
@@ -318,10 +323,20 @@ pub(super) fn activation_command(
             let rows = store.activations(role.as_deref(), since)?;
             let text = rows
                 .iter()
-                .map(activation_line)
-                .collect::<Vec<_>>()
+                .map(|row| {
+                    Ok(format!(
+                        "{}; {}",
+                        activation_line(row),
+                        store.activation_machine_words(row)?
+                    ))
+                })
+                .collect::<Result<Vec<_>, StoreError>>()?
                 .join("\n");
-            return Output::new(rows, text);
+            let values = rows
+                .iter()
+                .map(|row| store.activation_read(row))
+                .collect::<Result<Vec<_>, _>>()?;
+            return Output::new(values, text);
         }
         ActivationCommand::Cost {
             role,
@@ -411,7 +426,11 @@ pub(super) fn activation_command(
         }
         ActivationCommand::Show { id } => {
             let row = store.activation(*id)?;
-            let mut text = activation_line(&row);
+            let mut text = format!(
+                "{}; {}",
+                activation_line(&row),
+                store.activation_machine_words(&row)?
+            );
             if let Some(declared) = &row.declared {
                 text.push_str(&format!("\n{}", declared_line(declared)));
             }
@@ -422,7 +441,7 @@ pub(super) fn activation_command(
                 ));
             }
             text.push_str(&format!("\nlog: {}", row.log.as_deref().unwrap_or("-")));
-            return Output::new(row, text);
+            return Output::new(store.activation_read(&row)?, text);
         }
         ActivationCommand::HandUp {
             why,
@@ -496,26 +515,43 @@ pub(super) fn activation_command(
             };
             return Output::new(row, text);
         }
-        ActivationCommand::Resume => {
+        ActivationCommand::Resume { host: None } => {
             store.resume_activations()?;
             return Output::new(
                 serde_json::json!({"resumed": true}),
                 "Activations resumed".to_string(),
             );
         }
+        ActivationCommand::Resume { host: Some(host) } => {
+            store.resume_activations_on(host)?;
+            return Output::new(
+                serde_json::json!({"resumed": true, "host": host}),
+                format!("Activations on {} resumed", shown_host(host)),
+            );
+        }
         ActivationCommand::Start { role, subject, by } => {
             let subject = crate::store::Subject::parse(subject)?;
             let row = store.start_activation(role, subject, named(by)?)?;
-            let text = activation_line(&row);
-            return Output::new(row, text);
+            let text = format!(
+                "{}; {}",
+                activation_line(&row),
+                store.activation_machine_words(&row)?
+            );
+            return Output::new(store.activation_read(&row)?, text);
         }
         ActivationCommand::Stop { id } => {
             let row = store.stop_activation(*id)?;
-            let text = match row.state {
-                crate::store::ActivationState::Ended => format!("A-{id} stopped"),
-                _ => format!("A-{id} stops once yardd stops its job"),
+            // Where it was started, whatever its thread's placement says now.
+            let host = match store.role_route(*id)? {
+                Some(route) => route.placement.host,
+                None => store.activation_placement(*id)?.host,
             };
-            return Output::new(row, text);
+            let host = shown_host(&host);
+            let text = match row.state {
+                crate::store::ActivationState::Ended => format!("A-{id} stopped, on {host}"),
+                _ => format!("A-{id}: stop pending on {host}, until yardd confirms its job ended"),
+            };
+            return Output::new(store.activation_read(&row)?, text);
         }
     };
     if !config.role_names().contains(&role.as_str()) {
@@ -580,8 +616,12 @@ pub(super) fn activation_command(
         .iter()
         .map(|(id, name)| (id.as_str(), name.as_str()))
         .collect();
-    let preamble =
-        crate::briefs::activation_preamble(&config.jobs.briefs, &names).map_err(CliError::Usage)?;
+    let preamble = crate::briefs::activation_preamble(
+        &config.jobs.briefs,
+        &names,
+        crate::skills::names(config).as_deref(),
+    )
+    .map_err(CliError::Usage)?;
     let triage = crate::brief::triage_for(store, config, role, subject).map_err(CliError::Usage)?;
     let is_standup = subject.kind == crate::store::SubjectKind::Topic
         && subject

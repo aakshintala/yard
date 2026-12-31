@@ -1,69 +1,68 @@
-needs "" 0 0 390 778 bg=#e0e0e0 ink=#202020
+recent-page "" 0 0 390 778 bg=#e0e0e0 ink=#202020
 back "" 16 2 44 44 bg=#e0e0e0 ink=#202020 label="Back"
-inbox-title "Inbox" 68 8 241 21 bg=#e0e0e0 ink=#202020
-inbox-counts "6 need you, 4 unread" 68 29 241 12 bg=#e0e0e0 ink=#606060
+recent-title "Recent" 68 14 47 21 bg=#e0e0e0 ink=#202020
 needs-done "" 317 12 57 24 bg=#e0e0e0 ink=#202020 label="Done"
 - "Done" 329 14 33 20 bg=#e0e0e0 ink=#202020
-- "Needs you" 0 48 390 28 bg=#e0e0e0 ink=#808080
-confirm-D-131-1 "" 16 84 358 210 bg=#e0e0e0 ink=#202020
-- "May I rotate the deploy key for the docs repo?" 28 96 334 20 bg=#e0e0e0 ink=#202020
-- "Yes, rotate the deploy key." 28 124 334 22 bg=#e0e0e0 ink=#202020
-- "Covers" 28 154 96 40 bg=#e0e0e0 ink=#606060
-- "rotating the docs repo's deploy key, once. Keep list: credentials." 136 154 226 40 bg=#e0e0e0 ink=#202020
-- "Lasts" 28 202 96 20 bg=#e0e0e0 ink=#606060
-- "Once" 136 202 226 20 bg=#e0e0e0 ink=#202020
-- "Recorded by" 28 230 96 20 bg=#e0e0e0 ink=#606060
-- "Coordinator, said 2 Dec 11:30" 136 230 226 20 bg=#e0e0e0 ink=#202020
-confirm-D-131-1-yes "" 28 258 74 24 bg=#e0e0e0 ink=#808080 label="Confirm: Yes, rotate the deploy key."
-- "Confirm" 40 260 50 20 bg=#e0e0e0 ink=#808080
-confirm-D-131-1-no "" 110 258 116 24 bg=#e0e0e0 ink=#808080 label="Not what I said: Yes, rotate the deploy key."
-- "Not what I said" 122 260 92 20 bg=#e0e0e0 ink=#808080
-- "May I install yardd as a systemd service on the box, so it starts at boot with no login?" 82 310 218 60 bg=#e0e0e0 ink=#202020
-- "Switchyard in Direct" 82 372 218 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 05:40" 310 341 64 12 bg=#e0e0e0 ink=#808080
-- "When a pane is renamed, should its tab show the new name only, or the name plus the running command?" 82 400 221 60 bg=#e0e0e0 ink=#202020
-- "Surveyor in Direct" 82 462 221 12 bg=#e0e0e0 ink=#606060
-owed-about-1 "About t-49: Renamed panes" 82 476 221 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 13:35" 313 438 61 12 bg=#e0e0e0 ink=#808080
-select-215 "" 0 496 390 104 bg=#e0e0e0 ink=#202020 label="t-38 parked twice on the same step: merge conflict after updating from main."
-- "t-38 parked twice on the same step: merge conflict after updating from main." 82 504 221 60 bg=#e0e0e0 ink=#202020
-- "Flywheel in Direct" 82 566 221 12 bg=#e0e0e0 ink=#606060
-owed-about-215 "About t-38: Split the panes" 82 580 221 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 13:55" 313 542 61 12 bg=#e0e0e0 ink=#808080
-- "t-61 has waited 3 hours for a lane" 82 608 221 20 bg=#e0e0e0 ink=#202020
-- "Flywheel in Direct" 82 630 221 12 bg=#e0e0e0 ink=#606060
-- "About t-38: Split the panes" 82 644 221 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 13:55" 313 626 61 12 bg=#e0e0e0 ink=#808080
-select-217 "" 0 664 390 64 bg=#e0e0e0 ink=#202020 label="Fiber's main is red"
-- "Fiber's main is red" 82 672 221 20 bg=#e0e0e0 ink=#202020
-- "Flywheel in Direct" 82 694 221 12 bg=#e0e0e0 ink=#606060
-- "About t-38: Split the panes" 82 708 221 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 13:55" 313 690 61 12 bg=#e0e0e0 ink=#808080
-inbox-unread "Unread" 0 744 70 12 bg=#e0e0e0 ink=#808080
-inbox-mark-all-read "" 277 728 105 44 bg=#e0e0e0 ink=#202020 label="Mark all read"
-- "Mark all read" 289 740 81 20 bg=#e0e0e0 ink=#202020
-unread-50 "" 0 772 390 80 bg=#e0e0e0 ink=#202020 label="Socket test fails on the box only"
-- "Surveyor" 62 784 56 20 bg=#e0e0e0 ink=#e0e0e0
-- "in #console" 122 789 186 12 bg=#e0e0e0 ink=#e0e0e0
-- "2 Dec 13:43" 312 789 62 12 bg=#e0e0e0 ink=#e0e0e0
-- "Found it: the runner keeps /run between jobs." 62 806 312 20 bg=#e0e0e0 ink=#202020
-- "Replying to: Socket test fails on the box only" 62 828 312 12 bg=#e0e0e0 ink=#e0e0e0
-- "Switchyard" 62 865 69 20 empty
-- "in General" 135 870 173 12 empty
-- "2 Dec 13:26" 313 870 62 12 empty
-- "The queue runs on the box from tonight." 62 887 312 20 empty
-- "Replying to: Moving the merge queue to the box" 62 909 312 12 empty
-mark-owner "" 16 946 36 36 empty
-- "Y" 30 958 8 12 empty
-- "You" 62 946 24 20 empty
-- "Direct" 90 951 221 12 empty
-- "2 Dec 13:10" 315 951 59 12 empty
-- "Only for the signed writes." 62 968 312 20 empty
-- "Replying to: Touch ID on every answer" 62 990 312 12 empty
-- "Design" 62 1027 43 20 empty
-- "Direct" 109 1032 200 12 empty
-- "2 Dec 12:53" 313 1032 61 12 empty
-- "Filed t-1166: the Inbox row." 62 1049 312 20 empty
+recent-filters "" 16 48 222 44 bg=#e0e0e0 ink=#202020
+recent-filter-all "" 16 48 37 44 bg=#e0e0e0 ink=#202020 label="All"
+- "All" 28 64 13 12 bg=#e0e0e0 ink=#202020
+recent-filter-unread "" 61 48 75 44 bg=#e0e0e0 ink=#202020 label="Unread 9"
+- "Unread" 73 64 38 12 bg=#e0e0e0 ink=#202020
+- "9" 118 64 7 12 bg=#e0e0e0 ink=#202020
+recent-filter-needs "" 145 48 93 44 bg=#202020 ink=#e0e0e0 label="Needs you 6"
+- "Needs you" 157 64 56 12 bg=#202020 ink=#e0e0e0
+- "6" 219 64 7 12 bg=#202020 ink=#e0e0e0
+recent-needs-list "" 0 96 390 682 bg=#e0e0e0 ink=#202020
+confirm-D-131-1 "" 16 104 358 210 bg=#e0e0e0 ink=#202020
+- "May I rotate the deploy key for the docs repo?" 28 116 334 20 bg=#e0e0e0 ink=#202020
+- "Yes, rotate the deploy key." 28 144 334 22 bg=#e0e0e0 ink=#202020
+- "Covers" 28 174 96 40 bg=#e0e0e0 ink=#606060
+- "rotating the docs repo's deploy key, once. Keep list: credentials." 136 174 226 40 bg=#e0e0e0 ink=#202020
+- "Lasts" 28 222 96 20 bg=#e0e0e0 ink=#606060
+- "Once" 136 222 226 20 bg=#e0e0e0 ink=#202020
+- "Recorded by" 28 250 96 20 bg=#e0e0e0 ink=#606060
+- "Coordinator, said 2 Dec 11:30" 136 250 226 20 bg=#e0e0e0 ink=#202020
+confirm-D-131-1-yes "" 28 278 74 24 bg=#e0e0e0 ink=#808080 label="Confirm: Yes, rotate the deploy key."
+- "Confirm" 40 280 50 20 bg=#e0e0e0 ink=#808080
+confirm-D-131-1-no "" 110 278 116 24 bg=#e0e0e0 ink=#808080 label="Not what I said: Yes, rotate the deploy key."
+- "Not what I said" 122 280 92 20 bg=#e0e0e0 ink=#808080
+- "Switchyard" 94 330 69 20 bg=#e0e0e0 ink=#202020
+- "Direct" 167 335 68 12 bg=#e0e0e0 ink=#606060
+- "needs you" 245 335 55 12 bg=#e0e0e0 ink=#806000
+- "2 Dec 05:40" 310 335 64 12 bg=#e0e0e0 ink=#808080
+- "May I install yardd as a systemd service on the box, so it starts at boot with no login?" 94 352 280 40 bg=#e0e0e0 ink=#202020
+- "Replying to: May I install yardd as a systemd service on the box, so it starts at boot with no login?" 94 394 280 12 bg=#e0e0e0 ink=#606060
+- "Surveyor" 94 423 56 20 bg=#e0e0e0 ink=#202020
+- "Direct" 154 428 84 12 bg=#e0e0e0 ink=#606060
+- "needs you" 248 428 55 12 bg=#e0e0e0 ink=#806000
+- "2 Dec 13:35" 313 428 61 12 bg=#e0e0e0 ink=#808080
+- "While it runs: t-49 keeps the tooltip as it is today, the command and its start time. Once it exits the tooltip shows the exit code." 94 445 280 40 bg=#e0e0e0 ink=#202020
+- "Replying to: When a pane is renamed, should its tab show the new name only, or the name plus the running command?" 94 487 280 12 bg=#e0e0e0 ink=#606060
+- "About t-49: Renamed panes" 94 501 280 12 bg=#e0e0e0 ink=#606060
+select-215 "" 0 522 390 106 bg=#e0e0e0 ink=#202020 label="t-38 parked twice on the same step: merge conflict after updating from main."
+- "Flywheel" 94 530 56 20 bg=#e0e0e0 ink=#202020
+- "Direct" 154 535 85 12 bg=#e0e0e0 ink=#606060
+recent-needs-you-215 "" 242 534 67 14 bg=#e0e0e0 ink=#806000
+- "needs you" 248 535 55 12 bg=#e0e0e0 ink=#806000
+- "2 Dec 13:55" 313 535 61 12 bg=#e0e0e0 ink=#808080
+- "t-38 parked twice on the same step: merge conflict after updating from main." 94 552 280 40 bg=#e0e0e0 ink=#202020
+- "Replying to: t-38 parked twice on the same step: merge conflict after updating from main." 94 594 280 12 bg=#e0e0e0 ink=#606060
+- "About t-38: Split the panes" 94 608 280 12 bg=#e0e0e0 ink=#606060
+- "Flywheel" 94 637 56 20 bg=#e0e0e0 ink=#202020
+- "Direct" 154 642 85 12 bg=#e0e0e0 ink=#606060
+- "needs you" 248 642 55 12 bg=#e0e0e0 ink=#806000
+- "2 Dec 13:55" 313 642 61 12 bg=#e0e0e0 ink=#808080
+- "t-38 parked twice on the same step: merge conflict after updating from main." 94 659 280 40 bg=#e0e0e0 ink=#202020
+- "Replying to: t-61 has waited 3 hours for a lane" 94 701 280 12 bg=#e0e0e0 ink=#606060
+- "About t-38: Split the panes" 94 715 280 12 bg=#e0e0e0 ink=#606060
+select-217 "" 0 736 390 106 bg=#e0e0e0 ink=#202020 label="Fiber's main is red"
+- "Flywheel" 94 744 56 20 bg=#e0e0e0 ink=#202020
+- "Direct" 154 749 85 12 bg=#e0e0e0 ink=#606060
+- "needs you" 248 749 55 12 bg=#e0e0e0 ink=#806000
+- "2 Dec 13:55" 313 749 61 12 bg=#e0e0e0 ink=#808080
+- "t-38 parked twice on the same step: merge conflict after updating from main." 94 766 280 40 bg=#e0e0e0 ink=#202020
+- "Replying to: Fiber's main is red" 94 808 280 12 bg=#e0e0e0 ink=#202020
+- "About t-38: Split the panes" 94 822 280 12 bg=#e0e0e0 ink=#202020
 select-bar "" 0 794 390 50 bg=#e0e0e0 ink=#202020
 - "Select all" 36 806 56 20 bg=#e0e0e0 ink=#202020
 dismiss-chosen "" 282 804 84 24 bg=#e0e0e0 ink=#202020 label="Dismiss 2"

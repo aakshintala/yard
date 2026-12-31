@@ -12,6 +12,7 @@ mod codex;
 mod contract;
 mod fiber;
 mod grok;
+mod pi;
 mod run;
 mod send;
 

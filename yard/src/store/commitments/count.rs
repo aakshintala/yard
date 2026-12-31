@@ -206,10 +206,10 @@ mod tests {
     use std::sync::Arc;
 
     use super::*;
-    use crate::ports::clock::fake::FakeClock;
     use crate::store::testing::{routing, ticket};
     use crate::store::{Activating, ParkRouting};
-    use crate::types::Timestamp;
+    use crate::values::clock::fake::FakeClock;
+    use crate::values::ids::Timestamp;
 
     /// Removes a store's files when dropped.
     struct Files(PathBuf);
@@ -246,7 +246,7 @@ mod tests {
 
     /// A store in a file of its own, which a check's connection can open.
     fn on_disk(name: &str) -> (Store, Files) {
-        let path = crate::testing::temp_path(&format!("count-{name}.db"));
+        let path = crate::store::testing::temp_path(&format!("count-{name}.db"));
         drop(Files(path.clone()));
         (open(&path), Files(path))
     }

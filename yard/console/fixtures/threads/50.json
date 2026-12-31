@@ -36,6 +36,8 @@
   "posts": [
     {
       "id": 50,
+      "for": ["all"],
+      "fyi": [],
       "at": 1796198400000,
       "revision": 1,
       "edited": false,
@@ -67,6 +69,8 @@
     },
     {
       "id": 51,
+      "for": ["switchyard"],
+      "fyi": [],
       "at": 1796204400000,
       "revision": 1,
       "edited": false,
@@ -100,6 +104,8 @@
     },
     {
       "id": 52,
+      "for": [],
+      "fyi": [],
       "at": 1796205600000,
       "revision": 1,
       "edited": false,
@@ -135,6 +141,12 @@
   "park_offer": null,
   "continued_in": [],
   "shelf": [],
+  "reply_goes_to": {
+    "lead": [
+      "switchyard"
+    ],
+    "waiting": []
+  },
   "refs": [],
   "reading": [],
   "root_text": "The test makes its socket under the run folder, which on the box sits 19 characters deeper than on the Mac.",
@@ -154,5 +166,31 @@
   "standup": null,
   "model_pick": null,
   "effort_pick": null,
-  "model_now": null
+  "model_now": null,
+  "role_machines": [
+    {
+      "default_host": "lane-host",
+      "generation": null,
+      "role": "surveyor",
+      "saved_override": null,
+      "selected_host": "lane-host",
+      "sessions": []
+    },
+    {
+      "default_host": "lane-host",
+      "generation": null,
+      "role": "switchyard",
+      "saved_override": null,
+      "selected_host": "lane-host",
+      "sessions": []
+    },
+    {
+      "default_host": "lane-host",
+      "generation": null,
+      "role": "flywheel",
+      "saved_override": null,
+      "selected_host": "lane-host",
+      "sessions": []
+    }
+  ]
 }

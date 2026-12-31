@@ -30,8 +30,6 @@ use crate::platform::{self, From, PickedFiles};
 pub(crate) enum Target {
     /// The reply box of thread `id`.
     Reply(u64),
-    /// A ticket page's comment box, before or after its thread exists.
-    Ticket(u64),
     /// The open channel's new-thread box.
     NewThread,
 }
@@ -157,7 +155,6 @@ pub(crate) fn key(draft: &str) -> String {
 fn slot(st: &mut State, to: Target) -> Option<(String, &mut Vec<Attached>)> {
     match to {
         Target::Reply(id) => thread::files(st, id),
-        Target::Ticket(_) => None,
         Target::NewThread => channel::files(st),
     }
 }
@@ -166,7 +163,6 @@ fn slot(st: &mut State, to: Target) -> Option<(String, &mut Vec<Attached>)> {
 fn busy(st: &mut State, to: Target) -> bool {
     match to {
         Target::Reply(id) => thread::busy(st, id),
-        Target::Ticket(at) => super::ticket::comments::busy(st, at),
         Target::NewThread => channel::busy(st),
     }
 }
@@ -655,7 +651,6 @@ pub(crate) fn chips(list: &[Attached], to: Target, sending: bool, k: &Kit) -> Op
 pub(super) fn send(st: &mut State, to: Target) {
     match to {
         Target::Reply(id) => thread::send(st, id),
-        Target::Ticket(at) => super::ticket::comments::send(st, at),
         Target::NewThread => channel::send(st),
     }
 }

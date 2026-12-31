@@ -7,8 +7,10 @@ mod generated;
 mod models_and_roles;
 mod owner_threads;
 mod rentals;
+mod repos_d;
 mod sections;
 mod shared_charter;
+mod skills;
 mod split_check;
 mod subjects;
 mod unnamed;
@@ -89,7 +91,7 @@ fn the_standup_keys_load_and_a_chair_that_is_not_a_configured_role_fails() {
     assert!(error.contains("standup_wait_minutes"), "{error}");
 }
 
-/// `[roles] sweep_minutes` and `sweep_max_members` sit beside the roles'
+/// `[roles] sweep_minutes`, `sweep_max_members` and `sweep_patient_minutes` sit beside the roles'
 /// tables, reach the store, and are off with no key; the example config
 /// ships 15 minutes (roles.md section 2a, t-2202).
 #[test]
@@ -108,6 +110,8 @@ fn the_sweep_keys_load_and_the_example_ships_fifteen_minutes() {
     let set = load("sweep_minutes = 15\nsweep_max_members = 4").unwrap();
     assert_eq!((set.sweep.minutes, set.sweep.max_members), (15, 4));
     assert_eq!(set.park_routing().sweep, set.sweep);
+    let patient = |roles: &str| load(roles).unwrap().sweep.patient_minutes;
+    assert_eq!((patient(""), patient("sweep_patient_minutes = 0")), (60, 0));
     assert_eq!(set.role_order, ["surveyor"]);
     assert_eq!(load("sweep_minutes = 0").unwrap().sweep.minutes, 0);
     for bad in [
@@ -115,6 +119,7 @@ fn the_sweep_keys_load_and_the_example_ships_fifteen_minutes() {
         "sweep_minutes = 1441",
         "sweep_minutes = \"15\"",
         "sweep_max_members = 0",
+        "sweep_patient_minutes = -1",
     ] {
         let error = load(bad).unwrap_err().to_string();
         assert!(error.contains(bad.split(' ').next().unwrap()), "{error}");
@@ -451,6 +456,7 @@ fn a_full_config_parses_and_relative_paths_follow_the_file() {
             jobs: None,
             reserve: BTreeMap::new(),
             worker_token: None,
+            rented: None,
             disks: Vec::new(),
             min_avail_mem_pct: 10,
             max_mem_pressure: None,
@@ -1346,6 +1352,21 @@ fn a_repos_check_settings_fall_back_to_the_global_ones() {
 }
 
 #[test]
+fn access_only_defaults_off_and_can_be_enabled() {
+    let dir = crate::testing::TempDir::new("config", "access-only");
+    let base = testing::full("yard.db");
+    let normal = Config::parse(&base, dir.path()).unwrap();
+    assert!(!normal.repos["example/widgets"].access_only);
+    let restricted = base.replacen(
+        "[repos.\"example/widgets\"]\n",
+        "[repos.\"example/widgets\"]\naccess_only = true\n",
+        1,
+    );
+    let restricted = Config::parse(&restricted, dir.path()).unwrap();
+    assert!(restricted.repos["example/widgets"].access_only);
+}
+
+#[test]
 fn a_deep_path_prefix_matches_whole_components_only() {
     let repo = Repo {
         merge_check: None,
@@ -1357,6 +1378,7 @@ fn a_deep_path_prefix_matches_whole_components_only() {
         migrations: None,
         generated: Vec::new(),
         base_branch: "main".to_string(),
+        access_only: false,
         role: Some("flywheel".to_string()),
         check: "true".to_string(),
         check_build: None,
@@ -1375,6 +1397,11 @@ fn a_deep_path_prefix_matches_whole_components_only() {
         deep_paths: vec!["yard/src/store/".to_string(), "yard/src/ports".to_string()],
         ci_start_minutes: 15,
         required_checks: Vec::new(),
+        no_ci: false,
+        added_checks: Vec::new(),
+        review: None,
+        merge_approval: None,
+        on: true,
         main_checks: Vec::new(),
         environment_hints: Vec::new(),
         docs: Default::default(),

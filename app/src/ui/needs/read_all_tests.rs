@@ -6,44 +6,30 @@ use serde_json::{Value, json};
 use crate::client::{Fetch, Method};
 use crate::fixtures::Fake;
 use crate::fixtures::inbox::INBOX;
-use crate::ui::home::{self, Read};
-use crate::ui::needs::Needs;
-use crate::ui::{Screen, State, open_place};
+use crate::ui::State;
+use crate::ui::home;
+use crate::ui::recent;
 use crate::ui_tests::{
     KEPT, PHONE, WIDE, click, has, home_settled, kept, rect, runtime, texts, until,
 };
 
 const TAKEN: &str = r#"{"ok":true,"text":"Marked 4 threads read","marked":4}"#;
 const NONE_UNREAD: &str = r#"{"needs":[],"unread":[]}"#;
-const BUTTON: &str = "inbox-mark-all-read";
+const BUTTON: &str = "recent-mark-all-read";
 
-/// Inbox over the console's fixtures: pushed over Home on the phone, the main column on the Mac.
+/// Recent on Unread over the console's fixtures.
 fn inbox(fake: &Arc<Fake>, size: (f32, f32)) -> Runtime<State> {
     fake.set_token(KEPT, Some("tok".into()));
     let mut rt = runtime(fake, kept(KEPT), size);
     rt.update(|st, _| home::refresh(st));
     until(&mut rt, home_settled);
-    if size == PHONE {
-        rt.update(|st, _| {
-            let lists = st.screens.iter().find_map(|(_, s)| match s {
-                Screen::Home(h) => match &h.read {
-                    Read::Ready(l) => Some((l.needs.clone()?, l.nav.clone(), l.unread.clone()?)),
-                    _ => None,
-                },
-                _ => None,
-            });
-            let (needs, nav, unread) = lists.unwrap();
-            let mut screen = Needs::new(needs.topics, nav).with_unread(unread);
-            screen.recorded = needs.recorded_answers;
-            open_place(st, Screen::Needs(screen));
-        });
-    } else {
+    if size.0 >= 900.0 {
         until(&mut rt, |st| st.depth() > 1);
-        rt.update(|st, _| home::open_needs(st));
     }
-    until(&mut rt, |st| {
-        home_settled(st) && matches!(st.top(), Screen::Needs(_))
-    });
+    rt.update(|st, _| recent::open(st));
+    rt.frame(1.0 / 60.0);
+    click(&mut rt, "recent-filter-unread");
+    until(&mut rt, home_settled);
     rt.frame(1.0 / 60.0);
     rt
 }
@@ -75,13 +61,14 @@ fn rows(rt: &Runtime<State>) -> Vec<bool> {
         .collect()
 }
 
-/// The texts of the Needs you section, as drawn.
-fn owed(rt: &Runtime<State>) -> Vec<String> {
-    texts(rt)
-        .into_iter()
-        .skip_while(|t| t != "Needs you")
-        .take_while(|t| t != "Unread")
-        .collect()
+/// The texts of the Needs you filter, as drawn, leaving Unread on screen.
+fn owed(rt: &mut Runtime<State>) -> Vec<String> {
+    click(rt, "recent-filter-needs");
+    rt.frame(1.0 / 60.0);
+    let shown = texts(rt);
+    click(rt, "recent-filter-unread");
+    rt.frame(1.0 / 60.0);
+    shown
 }
 
 #[test]
@@ -91,8 +78,9 @@ fn the_press_sends_one_write_and_empties_the_list_and_leaves_needs_you() {
         fake.answer_writes(200, TAKEN);
         let mut rt = inbox(&fake, size);
         assert_eq!(rows(&rt), [true; 4]);
-        let before = owed(&rt);
-        assert!(before.len() > 1, "{:?}", texts(&rt));
+        let before = owed(&mut rt);
+        assert!(before.len() > 1, "{before:?}");
+        assert!(!has(&rt, "needs-select"));
         fake.after_write("POST /api/seen?in=inbox", "/api/inbox", NONE_UNREAD);
         click(&mut rt, BUTTON);
         landed(&mut rt);
@@ -106,7 +94,22 @@ fn the_press_sends_one_write_and_empties_the_list_and_leaves_needs_you() {
         );
         assert_eq!(rows(&rt), [false; 4], "{:?}", texts(&rt));
         assert!(has(&rt, "all-read") && !has(&rt, BUTTON));
-        assert_eq!(owed(&rt), before, "Needs you is unchanged");
+        // From its pill on: the Unread pill before it loses its number.
+        let from_pill = |seen: &[String]| {
+            let at = seen
+                .iter()
+                .position(|t| t == "Needs you")
+                .expect("the pill");
+            seen[at..].to_vec()
+        };
+        assert_eq!(
+            from_pill(&owed(&mut rt)),
+            from_pill(&before),
+            "Needs you is unchanged"
+        );
+        click(&mut rt, "recent-filter-needs");
+        rt.frame(1.0 / 60.0);
+        assert!(!has(&rt, BUTTON));
     }
 }
 
@@ -156,6 +159,36 @@ fn a_thread_that_got_a_later_post_while_the_write_was_out_stays() {
 }
 
 #[test]
+fn a_taken_write_draws_alls_covered_rows_as_read_before_recent_reads_again() {
+    let fake = Arc::new(Fake::console());
+    fake.answer_writes(200, TAKEN);
+    let mut page: Value =
+        serde_json::from_str(crate::fixtures::recent::serve("/api/recent").unwrap()).unwrap();
+    // 13 is covered; 11 has a later post. 50 and 12 are marked, and the write does not say
+    // whether it cleared a mark: another client may have marked 50 again since the Inbox's read.
+    page["topics"][0]["id"] = 50.into();
+    for (row, marked) in [(0, true), (1, false), (2, true), (3, false)] {
+        page["topics"][row]["unread"] = true.into();
+        page["topics"][row]["marked"] = marked.into();
+    }
+    page["topics"][3]["last_id"] = 90.into();
+    fake.serve("/api/recent", page.to_string());
+    let mut rt = inbox(&fake, PHONE);
+    click(&mut rt, "recent-filter-all");
+    until(&mut rt, home_settled);
+    rt.frame(1.0 / 60.0);
+    let dots =
+        |rt: &Runtime<State>| [50, 13, 12, 11].map(|id| has(rt, &format!("recent-unread-{id}")));
+    assert_eq!(dots(&rt), [true; 4], "{:?}", texts(&rt));
+    fake.hold_reads("/api/recent");
+    click(&mut rt, BUTTON);
+    until(&mut rt, |st| !st.dismissals.reading_all);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(dots(&rt), [true, false, true, true], "{:?}", texts(&rt));
+    fake.release_reads();
+}
+
+#[test]
 fn a_failed_write_keeps_the_rows_and_says_why_until_the_next_press() {
     let fake = Arc::new(Fake::console());
     fake.answer_writes(500, r#"{"ok":false,"error":"the store is busy"}"#);
@@ -164,7 +197,7 @@ fn a_failed_write_keeps_the_rows_and_says_why_until_the_next_press() {
     landed(&mut rt);
     assert_eq!(rows(&rt), [true; 4], "{:?}", texts(&rt));
     assert!(
-        has(&rt, "inbox-read-all-line")
+        has(&rt, "recent-read-all-line")
             && texts(&rt).iter().any(|t| t.contains("the store is busy")),
         "{:?}",
         texts(&rt)
@@ -174,7 +207,7 @@ fn a_failed_write_keeps_the_rows_and_says_why_until_the_next_press() {
     click(&mut rt, BUTTON);
     landed(&mut rt);
     assert_eq!(sent(&fake).len(), 2);
-    assert!(!has(&rt, "inbox-read-all-line"));
+    assert!(!has(&rt, "recent-read-all-line"));
     assert_eq!(rows(&rt), [false; 4]);
 }
 

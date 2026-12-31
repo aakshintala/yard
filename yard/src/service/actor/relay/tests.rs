@@ -23,7 +23,9 @@ fn setup() -> (Store, Config, RelayRoute) {
         "INSERT INTO activation_placements (activation, host, generation) VALUES (?1, ?2, 1)",
         rusqlite::params![activation, config.service.host],
     );
-    store.bind_role_route(&row, &config).unwrap();
+    store
+        .bind_role_route(&row, &config.role_mapping(&row.role), &config.service.host)
+        .unwrap();
     let saved = store.role_route(activation).unwrap().unwrap();
     let route = RelayRoute {
         role: "flywheel".into(),
@@ -38,7 +40,8 @@ fn setup() -> (Store, Config, RelayRoute) {
     };
     store
         .issue_relay_token(
-            &config,
+            config.identity.enforce == Enforce::On,
+            &config.role_mapping(&route.role),
             &route,
             &hash(TOKEN),
             Timestamp(store.now().0 + 1000),
@@ -123,7 +126,13 @@ fn only_the_live_attested_route_may_run_the_role_command() {
         assert!(!accepted(&store, &config, &route, TOKEN));
         assert!(
             store
-                .issue_relay_token(&config, &route, &hash("refused"), Timestamp(i64::MAX))
+                .issue_relay_token(
+                    config.identity.enforce == Enforce::On,
+                    &config.role_mapping(&route.role),
+                    &route,
+                    &hash("refused"),
+                    Timestamp(i64::MAX)
+                )
                 .is_err()
         );
     }
@@ -220,7 +229,13 @@ fn persisted_moves_fence_existing_role_and_helper_grants() {
                 let (job, _) = store.new_kept_helper("model-a", 1).unwrap();
                 route.key = job.key;
                 store
-                    .issue_relay_token(&config, &route, &hash("moving-helper"), Timestamp(i64::MAX))
+                    .issue_relay_token(
+                        config.identity.enforce == Enforce::On,
+                        &config.role_mapping(&route.role),
+                        &route,
+                        &hash("moving-helper"),
+                        Timestamp(i64::MAX),
+                    )
                     .unwrap();
                 "moving-helper"
             } else {
@@ -275,7 +290,13 @@ fn a_kept_helper_has_its_own_grant_and_survives_only_until_its_own_end() {
     let (helper, _) = store.new_kept_helper("model-a", 1).unwrap();
     route.key = helper.key.clone();
     store
-        .issue_relay_token(&config, &route, &hash("helper"), Timestamp(i64::MAX))
+        .issue_relay_token(
+            config.identity.enforce == Enforce::On,
+            &config.role_mapping(&route.role),
+            &route,
+            &hash("helper"),
+            Timestamp(i64::MAX),
+        )
         .unwrap();
     assert!(accepted(&store, &config, &route, "helper"));
     assert!(!accepted(&store, &config, &route, TOKEN));

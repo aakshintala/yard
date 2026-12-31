@@ -6,6 +6,8 @@
       "title": "Moving the merge queue to the box",
       "place": {"kind": "work", "name": "Fiber cutover", "slug": "fiber-cutover", "hidden": false},
       "matches": 4,
+      "activity": [],
+      "role_machines": [],
       "line": {"post": 30, "sender": "owner", "text": "Can the merge queue run on the box now, or is the box still too small?", "at": 1796205600000},
       "last_at": 1796208720000,
       "in_title": true
@@ -16,6 +18,8 @@
       "title": "Socket test fails on the box only",
       "place": {"kind": "work", "name": "Flaky tests", "slug": "flaky-tests", "hidden": false},
       "matches": 2,
+      "activity": [],
+      "role_machines": [],
       "line": {"post": 50, "sender": "switchyard", "text": "The test makes its socket under the run folder, which on the box sits 19 characters deeper than on the Mac.", "at": 1796198400000},
       "last_at": 1796205600000,
       "in_title": true

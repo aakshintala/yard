@@ -6,31 +6,17 @@
 //! Edit it for: What the resolution note states.
 
 use rusqlite::params;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::Value;
 
 use super::workflow_edits::WorkflowSnapshot;
 use super::{EventRow, Store, StoreError, text};
-use crate::conductor::{Event, ParkReason};
-use crate::ports::job_runner::JobKind;
-use crate::types::{FindingId, TicketId, Timestamp};
+use crate::values::event::Event;
+use crate::values::ids::{FindingId, TicketId, Timestamp};
+use crate::values::runner::JobKind;
+use crate::values::step::ParkReason;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum DecisionKind {
-    /// An owner answer, recorded as the owner's.
-    Owner,
-    /// A team decision; it counts once a second role ratifies it.
-    Team,
-    /// A role's answer to the question pass, its ruling on findings held
-    /// for it, or its note on an unpark. Settled when recorded. The owner's
-    /// note on a console unpark is `Owner`.
-    Role,
-    /// An owner answer given in a role's session and recorded by that role
-    /// (`docs/design/identities.md`, section 4a). It counts as an owner
-    /// answer until the owner retracts it.
-    OwnerSession,
-}
+pub use crate::values::decision::{Decision, DecisionKind};
 
 /// What an unpark by `by` appends before `unparked`: `rounds.acknowledged` by
 /// the same actor when the park it releases is a `round_limit` one, since
@@ -56,10 +42,10 @@ pub(super) fn open_park(rows: &[EventRow]) -> Option<ParkReason> {
 }
 
 /// The park an unpark would release, as [`open_park`] finds it.
-pub(super) fn open_park_report(rows: &[EventRow]) -> Option<crate::conductor::ParkReport> {
+pub(super) fn open_park_report(rows: &[EventRow]) -> Option<crate::values::step::ParkReport> {
     let open = rows
         .iter()
-        .rposition(|row| crate::dispatcher::RELEASES.contains(&row.name.as_str()))
+        .rposition(|row| crate::values::constants::RELEASES.contains(&row.name.as_str()))
         .map_or(rows, |at| &rows[at + 1..]);
     // A park this build cannot read is none it knows the rules of.
     match open
@@ -78,7 +64,7 @@ pub(super) fn open_park_report(rows: &[EventRow]) -> Option<crate::conductor::Pa
 fn recheck_refusal(ticket: TicketId, rows: &[EventRow]) -> Result<(), StoreError> {
     let report = open_park_report(rows);
     if let Some(report) = &report
-        && report.step == crate::conductor::Step::Check
+        && report.step == crate::values::step::Step::Check
     {
         if report.reason == ParkReason::JobFailed {
             return Ok(());
@@ -88,7 +74,7 @@ fn recheck_refusal(ticket: TicketId, rows: &[EventRow]) -> Result<(), StoreError
                 .iter()
                 .map(Event::from_row)
                 .collect::<Result<Vec<_>, _>>()?;
-            if crate::conductor::Facts::fold(&events).failed_here(None) {
+            if crate::values::position::Facts::fold(&events).failed_here(None) {
                 return Ok(());
             }
         }
@@ -147,7 +133,7 @@ fn recorded_past_max(seen: &str) -> Option<(u32, u32)> {
         .lines()
         .next()?
         .strip_prefix("round ")?
-        .split_once(&format!(" {} ", crate::conductor::rounds::PAST_MAX_ROUND))?;
+        .split_once(&format!(" {} ", crate::values::rounds::PAST_MAX_ROUND))?;
     let max = max.split(':').next()?.trim();
     Some((round.trim().parse().ok()?, max.parse().ok()?))
 }
@@ -167,10 +153,7 @@ pub fn past_max_round_refusal(
     let Some(report) = open_park_report(rows) else {
         return Ok(());
     };
-    if !report
-        .seen
-        .contains(crate::conductor::rounds::PAST_MAX_ROUND)
-    {
+    if !report.seen.contains(crate::values::rounds::PAST_MAX_ROUND) {
         return Ok(());
     }
     if let (Some(current), Some((round, _))) = (current, recorded_past_max(&report.seen))
@@ -231,65 +214,6 @@ pub struct Ruled<'a> {
     pub body: Option<&'a str>,
     pub not_a_gap: bool,
     pub proof: Option<Proof<'a>>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct Decision {
-    /// The ticket it is on; none for a decision whose subject is a topic
-    /// that names no ticket.
-    pub(crate) ticket: Option<TicketId>,
-    /// The board topic it is on, for an owner answer recorded in session.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) topic: Option<i64>,
-    /// Counts from 1 per ticket, or per topic when there is no ticket.
-    pub(crate) n: i64,
-    pub(crate) kind: DecisionKind,
-    /// The decision in one sentence.
-    pub(crate) text: String,
-    /// The doc or ADR that holds the reason.
-    pub(crate) doc: Option<String>,
-    /// The role that decided, when recorded.
-    pub(crate) decided_by: Option<String>,
-    /// The role that ratified a team decision.
-    pub(crate) ratified_by: Option<String>,
-    /// When it was ratified.
-    pub(crate) ratified_at: Option<Timestamp>,
-    /// When it was recorded.
-    pub(crate) at: Timestamp,
-    /// The role that recorded an owner answer given in its session.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) recorded_by: Option<String>,
-    /// When the owner said an answer recorded in session.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) said_at: Option<Timestamp>,
-    /// When the owner retracted it; it no longer counts from then.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) retracted_at: Option<Timestamp>,
-    /// The id an imported ruling had before yard (move.md section 3). A
-    /// command that takes a decision's name takes this too.
-    #[serde(rename = "ref", skip_serializing_if = "Option::is_none")]
-    pub(crate) reference: Option<String>,
-    /// The comment an imported ruling or plan came from.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) url: Option<String>,
-}
-
-impl Decision {
-    /// The id the roles and the note use: `D-<ticket>-<n>`, or
-    /// `D-P<topic>-<n>` for one on a topic with no ticket.
-    pub fn name(&self) -> String {
-        match (self.ticket, self.topic) {
-            (None, Some(topic)) => format!("D-P{topic}-{}", self.n),
-            (ticket, _) => format!("D-{}-{}", ticket.map_or(0, |t| t.0), self.n),
-        }
-    }
-
-    /// An owner answer, or a team decision that has been ratified, and not
-    /// retracted.
-    pub fn settled(&self) -> bool {
-        self.retracted_at.is_none()
-            && (self.kind != DecisionKind::Team || self.ratified_by.is_some())
-    }
 }
 
 impl Store {
@@ -845,7 +769,7 @@ impl Store {
             .iter()
             .map(Event::from_row)
             .collect::<Result<Vec<_>, _>>()?;
-        let facts = crate::conductor::Facts::fold(&events);
+        let facts = crate::values::position::Facts::fold(&events);
         // A ruling on an `environment` park, which a verify's findings raise
         // ahead of a spec gap, answers the repair of the host: the verify
         // that runs after it decides whether a gap still stands and asks its
@@ -1202,7 +1126,7 @@ mod tests {
     /// other, with or without a ruling (parks.md section 3a).
     #[test]
     fn a_recheck_answers_only_a_job_failed_park_at_the_check_step() {
-        use crate::conductor::{ParkReport, Step};
+        use crate::values::step::{ParkReport, Step};
         let (store, _) = store();
         let id = ticket(&store, "one", &[]).id;
         let park = |reason, step| {
@@ -1267,8 +1191,8 @@ mod tests {
 
     #[test]
     fn host_fit_after_failed_check_can_be_rechecked() {
-        use crate::conductor::{ParkReport, Step};
-        use crate::types::{CommitSha, JobId};
+        use crate::values::ids::{CommitSha, JobId};
+        use crate::values::step::{ParkReport, Step};
         let (store, _) = store();
         let id = ticket(&store, "one", &[]).id;
         let commit = CommitSha("c1".to_string());
@@ -1304,8 +1228,8 @@ mod tests {
     /// A host-fit park can be rechecked only for a current failed check.
     #[test]
     fn host_fit_recheck_requires_a_failed_check_on_the_head() {
-        use crate::conductor::{ParkReport, Step};
-        use crate::types::{CommitSha, JobId};
+        use crate::values::ids::{CommitSha, JobId};
+        use crate::values::step::{ParkReport, Step};
         let (store, _) = store();
         let id = ticket(&store, "one", &[]).id;
         let append = |event: Event| {
@@ -1441,7 +1365,7 @@ mod tests {
         let id = ticket(&store, "one", &[]).id;
         let seen = format!(
             "round 5 {} 4: no unpark admits another round",
-            crate::conductor::rounds::PAST_MAX_ROUND
+            crate::values::rounds::PAST_MAX_ROUND
         );
         let park =
             serde_json::json!({"step": "fix", "reason": "round_limit", "seen": seen, "logs": []});
@@ -1467,7 +1391,7 @@ mod tests {
     /// (parks.md, "Lift a brake"): the refusal reads the limit now in force.
     #[test]
     fn raising_max_round_releases_a_park_past_the_old_one() {
-        use crate::conductor::pipeline_load::{PipelineSetting, load, tests::DEFAULT};
+        use crate::values::pipeline_load::{PipelineSetting, fixtures::DEFAULT, load};
         let (mut store, _) = store();
         let id = ticket(&store, "one", &[]).id;
         let repo = store.ticket(id).unwrap().repo;
@@ -1482,7 +1406,7 @@ mod tests {
         };
         let seen = format!(
             "round 5 {} 4: no unpark admits another round",
-            crate::conductor::rounds::PAST_MAX_ROUND
+            crate::values::rounds::PAST_MAX_ROUND
         );
         let park =
             serde_json::json!({"step": "fix", "reason": "round_limit", "seen": seen, "logs": []});
@@ -1502,11 +1426,11 @@ mod tests {
     fn spec_gap_park(
         filer: Option<&str>,
         asked: bool,
-    ) -> (Store, TicketId, Vec<crate::types::FindingId>) {
-        use crate::ports::job_runner::JobKind;
+    ) -> (Store, TicketId, Vec<crate::values::ids::FindingId>) {
         use crate::store::testing::new_ticket;
         use crate::store::{Cause, Held, ParkRouting, ReviewKind};
-        use crate::types::{CommitSha, JobId};
+        use crate::values::ids::{CommitSha, JobId};
+        use crate::values::runner::JobKind;
 
         let (store, _) = store();
         let routing = ParkRouting {
@@ -1712,9 +1636,9 @@ mod tests {
     fn held_park(
         bodies: [&str; 2],
         reason: &str,
-    ) -> (Store, TicketId, Vec<crate::types::FindingId>) {
+    ) -> (Store, TicketId, Vec<crate::values::ids::FindingId>) {
         use crate::store::Cause;
-        use crate::types::{CommitSha, JobId};
+        use crate::values::ids::{CommitSha, JobId};
 
         let (store, id, findings) = spec_gap_park(Some("flywheel"), true);
         for (finding, body) in findings.iter().zip(bodies) {
@@ -1747,7 +1671,7 @@ mod tests {
         (store, id, findings)
     }
 
-    fn open_ids(store: &Store, id: TicketId) -> Vec<crate::types::FindingId> {
+    fn open_ids(store: &Store, id: TicketId) -> Vec<crate::values::ids::FindingId> {
         store
             .open_findings(id)
             .unwrap()
@@ -1796,8 +1720,8 @@ mod tests {
             warning: None,
             node: None,
             reading: None,
-            job: crate::types::JobId(10),
-            commit: crate::types::CommitSha("c1".to_string()),
+            job: crate::values::ids::JobId(10),
+            commit: crate::values::ids::CommitSha("c1".to_string()),
             open: findings.clone(),
             surveyor: vec![findings[0]],
             causes: findings
@@ -1844,8 +1768,8 @@ mod tests {
             warning: None,
             node: None,
             reading: None,
-            job: crate::types::JobId(10),
-            commit: crate::types::CommitSha("c1".to_string()),
+            job: crate::values::ids::JobId(10),
+            commit: crate::values::ids::CommitSha("c1".to_string()),
             open: findings.clone(),
             surveyor: findings.clone(),
             causes: findings

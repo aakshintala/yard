@@ -29,17 +29,19 @@ mod workflow_edit;
 pub(crate) mod settings_tests;
 
 pub use adopt::adopt;
+pub use drive::checks_queued;
 pub(crate) use drive::wait_since;
 pub use drive::{
     Conductor, ConductorError, EXISTING_WORK_BRIEF, FIX_CI_BRIEF, HostFacts, MainSince, OtherHosts,
     PortReleases, RERUN_FIRST_BRIEF, Releases, Report, SLOT_KEPT_BRIEF, check_ci_ended_add,
-    check_main_green_add, check_release_add, check_run_ended_add, checks_queued, end_unwaited_ci,
-    ends_by_form, ends_only_through_tool, first_containing, is_reviewer, log_failures, main_since,
-    run_end_line, run_outcome, run_unreadable_line,
+    check_main_green_add, check_release_add, check_run_ended_add, end_unwaited_ci, ends_by_form,
+    ends_only_through_tool, first_containing, is_reviewer, log_failures, main_since, run_end_line,
+    run_outcome, run_unreadable_line,
 };
-pub(crate) use drive::{
-    ParkedJob, amendment_items, decision_amendment, overlap_open, overlap_stands, parked_job,
-};
+pub(crate) use drive::{ParkedJob, amendment_items, overlap_open, overlap_stands, parked_job};
+// Compatibility path for branches still sending amendments through the conductor.
+#[allow(unused_imports)]
+pub(crate) use drive::decision_amendment;
 pub use event::{
     CI_CANCELLED_FOR_FIX, CI_CANCELLED_RERUN, CI_REQUEUED, Event, OverlapDone, TICKET_EVICTED,
     default_review_node, is_fix_first_note, names_decision,
@@ -50,9 +52,11 @@ pub(crate) use pipeline::Pipeline;
 pub use position::{Derived, Facts, MergeRepair, Position, Shape, members_at, place, position};
 pub use rounds::{ALERT_AT, Limit, Rounds, STOP_AT};
 pub use step::{Outcome, ParkReason, ParkReport, Step, Wait};
+#[allow(unused_imports)] // Compatibility paths for callers moving to values.
 pub(crate) use verdict::{
     identity as test_identity, is_stale_quarantine, is_target as is_main_fix_target, names_no_test,
 };
+#[allow(unused_imports)] // Compatibility paths for callers moving to values.
 pub(crate) use workflow_edit::{
     WorkflowChange, WorkflowEdits, WorkflowRisk, refused_for_workflows, workflow_edits,
 };

@@ -6,7 +6,7 @@
 use rusqlite::{OptionalExtension, Row, params};
 
 use super::{Store, StoreError};
-use crate::types::{TicketId, Timestamp};
+use crate::values::ids::{TicketId, Timestamp};
 
 /// A `sessions` row of kind `lane`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -29,9 +29,9 @@ pub struct LaneSession {
     pub(crate) compactions: i64,
     pub(crate) reset_at: Option<Timestamp>,
     /// When its last turn ended, and its transcript size then: what the
-    /// session-age rule reads (`crate::session_age`).
+    /// session-age rule reads (docs/design/pipeline.md, section 4).
     pub last_ended_at: Option<Timestamp>,
-    pub transcript: Option<crate::session_age::TranscriptSize>,
+    pub transcript: Option<crate::values::transcript::TranscriptSize>,
 }
 
 /// Where a lane's session runs: what a job must share with it to resume it.
@@ -61,7 +61,7 @@ fn row_lane(row: &Row<'_>) -> rusqlite::Result<LaneSession> {
         reset_at: at(8)?,
         last_ended_at: at(9)?,
         transcript: row.get::<_, Option<i64>>(10)?.map(|tokens| {
-            crate::session_age::TranscriptSize {
+            crate::values::transcript::TranscriptSize {
                 tokens: tokens.max(0) as u64,
                 estimated: row
                     .get::<_, Option<bool>>(11)

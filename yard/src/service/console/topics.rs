@@ -152,6 +152,12 @@ fn summary_with(
         None => title.clone(),
     };
     let closing = closing(topic);
+    let entries = match jobs {
+        Some(jobs) => activity_entries_with(store, topic, jobs)?,
+        None => activity_entries(store, topic)?,
+    };
+    let active_roles: Vec<&str> = entries.iter().map(|(_, _, role)| role.as_str()).collect();
+    let machines = store.thread_machines(&active_roles, root.id)?;
     Ok(json!({
         "id": root.id,
         "kind": first.kind.word(),
@@ -170,10 +176,8 @@ fn summary_with(
         "last": last,
         "closed_at": closing.map(|post| post.at.0),
         "closed_by": closing.map(|post| post.sender.clone()),
-        "activity": match jobs {
-            Some(jobs) => json!(activity_entries_with(store, topic, jobs)?.iter().map(entry_json).collect::<Vec<_>>()),
-            None => activity(store, topic)?,
-        },
+        "activity": entries.iter().map(entry_json).collect::<Vec<_>>(),
+        "role_machines": machines,
     }))
 }
 
@@ -189,14 +193,7 @@ fn named_at(post: &Post, name: &str) -> usize {
 /// The root of the park topic a job with subject `park:<seq>` works in, when
 /// the event `seq` is a stop that has one.
 pub(super) fn park_root(store: &Store, seq: i64) -> Result<Option<i64>, StoreError> {
-    let Some(ticket) = store.event_ticket(seq)? else {
-        return Ok(None);
-    };
-    let event = store
-        .events(TicketId(ticket))?
-        .into_iter()
-        .find(|event| event.seq == seq && crate::store::is_stop_event(&event.name));
-    match event {
+    match store.stop_event(seq)? {
         Some(event) => store.park_topic(&event),
         None => Ok(None),
     }
@@ -233,6 +230,7 @@ pub(crate) fn roles_running(store: &Store) -> Result<Vec<Value>, StoreError> {
             job.id,
             json!({
                 "role": job.role,
+                "machines": store.activation_machines(&job)?,
                 "topic": topic.as_ref().map(|topic| topic.root.id),
                 "title": topic.as_ref().map(Topic::shown_title),
                 "since": since,
@@ -243,17 +241,10 @@ pub(crate) fn roles_running(store: &Store) -> Result<Vec<Value>, StoreError> {
     Ok(rows.into_iter().map(|(.., row)| row).collect())
 }
 
-/// A thread's `activity` entries (console-api.md, Whether anything is being
-/// done; D-271-1, P-809), as `(state, since, role)`, 0 for `working` and 1
-/// for `has_it`: one per role. A role is `working` while a job of it started
-/// by this thread runs (a topic or post subject, or a park subject whose
-/// topic this is), since the job started; else `has_it` while it has picked
-/// up the owner's newest post in the open thread and posted nothing after
-/// it, since the pick-up. Ordered `working` first, then the earliest state,
-/// so the row does not flip between roles; a tie goes to the role the
-/// owner's newest post names first. Empty when no role is in either state.
+/// A thread's activity, ordered working, queued, then picked up, with one
+/// entry per role. Jobs count only when their subject belongs to this thread.
 fn activity_entries(store: &Store, topic: &Topic) -> Result<Vec<(u8, i64, String)>, StoreError> {
-    let jobs = store.running_activations()?;
+    let jobs = store.active_activations()?;
     activity_entries_with(store, topic, &jobs)
 }
 
@@ -280,10 +271,24 @@ fn activity_entries_with(
         if !started_here {
             continue;
         }
-        let since = job.started_at.unwrap_or(job.queued_at).0;
+        let state = if job.state == crate::store::ActivationState::Running {
+            0
+        } else {
+            1
+        };
+        let since = if state == 0 {
+            job.started_at.unwrap_or(job.queued_at).0
+        } else {
+            job.queued_at.0
+        };
         match held.iter_mut().find(|(_, _, role)| *role == job.role) {
-            Some(entry) => entry.1 = entry.1.min(since),
-            None => held.push((0, since, job.role.clone())),
+            Some(entry) if state < entry.0 => {
+                entry.0 = state;
+                entry.1 = since;
+            }
+            Some(entry) if state == entry.0 => entry.1 = entry.1.min(since),
+            Some(_) => {}
+            None => held.push((state, since, job.role.clone())),
         }
     }
     let asked = posts.iter().rev().find(|post| post.sender == OWNER);
@@ -296,7 +301,7 @@ fn activity_entries_with(
                 .iter()
                 .any(|post| post.id > asked.id && post.sender == pickup.role);
             if !posted && !held.iter().any(|(_, _, role)| *role == pickup.role) {
-                held.push((1, pickup.at.0, pickup.role.clone()));
+                held.push((2, pickup.at.0, pickup.role.clone()));
             }
         }
     }
@@ -308,12 +313,13 @@ fn activity_entries_with(
 fn entry_json((state, since, role): &(u8, i64, String)) -> Value {
     json!({
         "role": role,
-        "state": if *state == 0 { "working" } else { "has_it" },
+        "state": match *state { 0 => "working", 1 => "queued", _ => "has_it" },
         "since": since,
     })
 }
 
 /// A thread's `activity`: [`activity_entries`] as a list.
+#[cfg(test)]
 fn activity(store: &Store, topic: &Topic) -> Result<Value, StoreError> {
     let entries = activity_entries(store, topic)?;
     Ok(json!(entries.iter().map(entry_json).collect::<Vec<_>>()))
@@ -676,8 +682,16 @@ fn visit_threads(
 /// expired permissions not yet seen, and the Direct threads. Each read
 /// builds it once and applies its own rule to it (t-1189).
 fn live_threads(store: &Store) -> Result<Vec<Thread>, StoreError> {
-    let mut threads = store
-        .live_topics()?
+    read_live_threads(store, store.live_topics()?)
+}
+
+/// A Direct read needs only threads on that role's page.
+fn live_direct_threads(store: &Store, role: &str) -> Result<Vec<Thread>, StoreError> {
+    read_live_threads(store, store.live_direct_topics(role)?)
+}
+
+fn read_live_threads(store: &Store, topics: Vec<Topic>) -> Result<Vec<Thread>, StoreError> {
+    let mut threads = topics
         .into_iter()
         .map(|topic| Thread::read(store, topic))
         .collect::<Result<Vec<_>, _>>()?;
@@ -714,6 +728,7 @@ pub(crate) fn one(store: &Store, roles: &[&str], id: i64) -> Result<Option<Value
         return Ok(None);
     }
     let mut value = thread_summary(store, roles, &thread)?;
+    value["role_machines"] = store.thread_machines(roles, topic.root.id)?;
     // Events stay in the posts; turn messages do not.
     let mut topic = topic;
     topic.replies.retain(|post| !post.turn);
@@ -736,7 +751,7 @@ pub(crate) fn one(store: &Store, roles: &[&str], id: i64) -> Result<Option<Value
         .filter(|post| !post.turn)
         .map(|post| {
             let on = files.get(&post.id).map_or(&[][..], Vec::as_slice);
-            let mut value = post_json(post, &answers, &topic, &pickups, on, &quotes);
+            let mut value = post_json(store, post, &answers, &topic, &pickups, on, &quotes)?;
             if thread.hides(post) {
                 value["text"] = json!("");
                 value["headline"] = json!(thread.line_of(post));
@@ -773,7 +788,10 @@ pub(crate) fn one(store: &Store, roles: &[&str], id: i64) -> Result<Option<Value
         .map(|root| pointer(store, root))
         .collect::<Result<Vec<_>, _>>()?;
     let mut ready = super::tickets::ReadyList::default();
+    let goes_to = store.reply_goes_to(&topic.root)?;
     let fields = json!({
+        // Whom a reply with no tag and no quote goes to (roles.md section 3).
+        "reply_goes_to": {"lead": goes_to.lead, "waiting": goes_to.waiting},
         // The number of its newest mark, for the view's `/seen`; 0 unmarked.
         "mark": thread.marks.values().max().copied().unwrap_or(0),
         "question": question_of(&topic.root).as_ref().map(question_json),

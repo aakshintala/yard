@@ -21,6 +21,14 @@ def line(event, ms, **extra):
     return measure.PREFIX + json.dumps(dict(event=event, ms=ms, signal="frame_drawn", **extra))
 
 
+def scroll_line(disturbed=False, intervals=None):
+    if intervals is None:
+        intervals = [{"ms": 55, "offset": 40}, {"ms": 32, "offset": 80},
+                     {"ms": 10, "offset": 120}, {"ms": 20, "offset": 160}]
+    return measure.PREFIX + json.dumps(dict(event="scroll", signal="frame_drawn",
+                                            disturbed=disturbed, intervals=intervals))
+
+
 class ViewerMeasurements(unittest.TestCase):
     def test_only_one_valid_draw_signal_can_be_reported_as_a_measured_figure(self):
         valid = line("first_draw", 42)
@@ -35,7 +43,7 @@ class ViewerMeasurements(unittest.TestCase):
             with self.subTest(output=output):
                 event = "scroll" if '"scroll"' in output else "first_draw"
                 self.assertIsNone(measure.figure(output, event))
-        self.assertEqual(measure.figure(line("scroll", 32, intervals=2), "scroll"), 32)
+        self.assertIsNotNone(measure.figure(scroll_line(), "scroll"))
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             measure.report("First draw", None, 100)
@@ -45,7 +53,7 @@ class ViewerMeasurements(unittest.TestCase):
         self.assertNotIn("hit", out.getvalue())
 
     def test_missing_scroll_log_never_claims_memory_target_passed(self):
-        for scroll, expected in (("", "unmeasured"), (line("scroll", 32, intervals=2), "hit")):
+        for scroll, expected in (("", "unmeasured"), (scroll_line(), "hit")):
             out = io.StringIO()
             with patch.object(measure, "run", side_effect=[
                 (100, line("first_draw", 42)), (100, line("first_draw", 60)),
@@ -56,9 +64,42 @@ class ViewerMeasurements(unittest.TestCase):
             text = out.getvalue()
             if expected == "hit":
                 self.assertIn("Ten minus zero RSS: 300 KiB; 30 MB (decimal) target: hit", text)
-                self.assertIn("32.000 ms; target 16.667 ms: miss", text)
+                self.assertIn("Slowest frame scrolling ten pages: 32.000 ms at offset 80.000 points", text)
+                self.assertIn("Scroll: target 16.667 ms: miss", text)
             else:
                 self.assertIn("Ten minus zero RSS target: unmeasured", text)
+
+    def test_scroll_report_clean_disturbed_and_malformed(self):
+        clean = measure.figure(scroll_line(), "scroll")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            measure.report_scroll(clean)
+        self.assertIn("First interval: 55.000 ms at offset 40.000", out.getvalue())
+        self.assertIn("32.000 ms at offset 80.000 points; median 20.000 ms; count 3; above 16.667 ms: 2", out.getvalue())
+        self.assertIn("target 16.667 ms: miss", out.getvalue())
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            measure.report_scroll(measure.figure(scroll_line(
+                disturbed=True, intervals=[{"ms": 16, "offset": -8},
+                                           {"ms": 18, "offset": 32}]), "scroll"))
+        self.assertIn("First interval: 16.000 ms at offset -8.000", out.getvalue())
+        self.assertIn("disturbed by other scrolling; run again", out.getvalue())
+        self.assertNotIn("unmeasured", out.getvalue())
+        self.assertNotIn("target 16.667 ms: miss", out.getvalue())
+        self.assertNotIn("target 16.667 ms: hit", out.getvalue())
+        for malformed in (scroll_line(intervals=[]), scroll_line(intervals=[{"ms": 1, "offset": 40}]),
+                          scroll_line(intervals=[{"ms": 1, "offset": 40}, {"ms": 2}]),
+                          scroll_line(intervals=[{"ms": 1, "offset": 40}, {"ms": True, "offset": 80}]),
+                          scroll_line(intervals=[{"ms": 1, "offset": 40}, {"ms": -2, "offset": 80}]),
+                          scroll_line(intervals=[{"ms": 1, "offset": 40}, {"ms": 2, "offset": float("nan")}]),
+                          scroll_line(intervals=[{"ms": 1, "offset": 40}, {"ms": 2, "offset": True}]),
+                          scroll_line() + "\n" + scroll_line(), measure.PREFIX + "not json"):
+            with self.subTest(malformed=malformed):
+                self.assertIsNone(measure.figure(malformed, "scroll"))
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    measure.report_scroll(measure.figure(malformed, "scroll"))
+                self.assertIn("unmeasured", out.getvalue())
 
     def test_runner_samples_and_stops_only_the_process_it_started(self):
         for exited in (False, True):

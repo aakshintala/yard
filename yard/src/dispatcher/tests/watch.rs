@@ -444,7 +444,7 @@ fn a_ticket_with_its_pr_open_and_no_event_for_45_minutes_is_alerted_once() {
 fn the_same_park_reason_twice_is_alerted_as_churn() {
     let (mut watched, _dir) = Watched::new("watch-churn");
     let id = ticket(&watched.store, "a", &[]).id;
-    let park = json!({"step": "build", "reason": "tests_failed", "seen": "", "logs": []});
+    let park = json!({"step": "build", "reason": "tests_failed", "seen": "", "logs": [], "for": "surveyor"});
     for name in ["parked", "unparked", "parked"] {
         let payload = if name == "parked" {
             park.clone()
@@ -462,6 +462,97 @@ fn the_same_park_reason_twice_is_alerted_as_churn() {
     );
     watched.tick_after(2);
     assert_eq!(watched.alerts().len(), 1);
+}
+
+/// A repeated park already held by the alert's role needs no duplicate
+/// alert; its notice tells the role why the repetition matters.
+#[test]
+fn repeated_park_at_alert_role_is_named_on_the_notice_not_alerted() {
+    let (mut watched, _dir) = Watched::new("watch-park-repeat");
+    let id = ticket(&watched.store, "a", &[]).id;
+    let park =
+        json!({"step": "build", "reason": "job_failed", "seen": "", "logs": [], "for": "flywheel"});
+    watched.store.append_event(id, "parked", &park).unwrap();
+    watched
+        .store
+        .append_event(id, "unparked", &json!({}))
+        .unwrap();
+    watched.store.append_event(id, "parked", &park).unwrap();
+    let notice = watched.store.open_park(id).unwrap().unwrap();
+    assert!(
+        notice
+            .detail
+            .unwrap()
+            .contains("The previous park had the same reason: job_failed.")
+    );
+    let key = format!("churn:{id}");
+    // A pre-deploy alert is rechecked and closed.
+    watched
+        .dispatcher
+        .store
+        .condition_open(&key, Some("old alert"))
+        .unwrap();
+    watched
+        .dispatcher
+        .store
+        .condition_alert(&key, 0, Some("old alert"))
+        .unwrap();
+    watched.tick_after(0);
+    assert!(!watched.open().contains(&key));
+    // An independent merge cause still opens a churn condition.
+    for _ in 0..3 {
+        watched
+            .store
+            .append_event(id, "wait_ci.merged_main", &json!({}))
+            .unwrap();
+    }
+    watched.tick_after(2);
+    assert!(watched.open().contains(&key));
+}
+
+/// A multi-role route still alerts every recipient when one has the park.
+#[test]
+fn repeated_park_alerts_both_roles_when_one_holds_it() {
+    let dir = TempDir::new("disp", "watch-churn-two-roles");
+    let text = crate::config::testing::team_alerts(&crate::config::testing::full("yard.db"))
+        .replace(
+            "\n[alerts]\n",
+            "\n[alerts]\nchurn = [\"flywheel\", \"surveyor\"]\n",
+        );
+    let config = crate::config::testing::parse(&text, dir.path()).unwrap();
+    let mut watched = Watched::with(config, "watch-churn-two-roles");
+    let id = ticket(&watched.store, "a", &[]).id;
+    let park =
+        json!({"step": "build", "reason": "job_failed", "seen": "", "logs": [], "for": "flywheel"});
+    for name in ["parked", "unparked", "parked"] {
+        let payload = if name == "parked" {
+            park.clone()
+        } else {
+            json!({})
+        };
+        watched.store.append_event(id, name, &payload).unwrap();
+    }
+    watched.tick_after(0);
+    for role in ["flywheel", "surveyor"] {
+        let posts = watched
+            .store
+            .read_posts(&crate::store::PostFilter {
+                addressee: role,
+                after: 0,
+                kind: Some(crate::store::PostKind::Alert),
+                open_questions: false,
+            })
+            .unwrap();
+        let alerts: Vec<_> = posts
+            .iter()
+            .filter(|post| {
+                post.addressee == role
+                    && post.body.contains(&format!("churn:{id}"))
+                    && post.body.contains("both job_failed")
+            })
+            .collect();
+        assert_eq!(alerts.len(), 1, "{role}: {posts:?}");
+    }
 }
 
 /// A quiet watch, nothing holding, writes no post and opens nothing.
@@ -1287,7 +1378,7 @@ fn a_ticket_held_on_a_condition_for_45_minutes_is_still_stalled() {
 fn park_churn_clears_on_unpark_and_alerts_again_on_recurrence() {
     let (mut watched, _dir) = Watched::new("watch-churn-again");
     let id = ticket(&watched.store, "a", &[]).id;
-    let park = json!({"step": "build", "reason": "tests_failed", "seen": "", "logs": []});
+    let park = json!({"step": "build", "reason": "tests_failed", "seen": "", "logs": [], "for": "surveyor"});
     let churn = format!("churn:{id}");
     for name in ["parked", "parked"] {
         watched.store.append_event(id, name, &park).unwrap();
@@ -1908,6 +1999,46 @@ fn merge_history_does_not_add_watch_selects() {
         work.taken().selects
     }
     assert_eq!(selects(3), selects(30));
+}
+
+/// Pushes and PR observations since the ticket's last green head pile up
+/// without changing where it stands, so a watch pass reads none of them
+/// (ticket-state.md section 1).
+#[test]
+fn pushes_and_pr_observations_cost_a_watch_pass_nothing() {
+    let [small, large] = [50, 500].map(|turns| {
+        let (mut watched, _dir) = Watched::new("watch-observation-cost");
+        let id = ticket(&watched.store, "a", &[]).id;
+        let store = &watched.store;
+        let append = |name: &str, payload| store.append_event(id, name, &payload).unwrap();
+        append("open_pr.done", json!({"pr": 7}));
+        append("wait_ci.done", json!({"commit": "green"}));
+        for turn in 0..turns {
+            append("push.done", json!({"commit": format!("c{turn}")}));
+            append("pr.observed_closed", json!({"pr": 7}));
+            append("pr.observed_open", json!({"pr": 7}));
+        }
+        // And a run of observations with nothing after it.
+        for _ in 0..turns {
+            append("pr.observed_closed", json!({"pr": 7}));
+            append("pr.observed_open", json!({"pr": 7}));
+        }
+        let work = crate::store::testing::count_operation(&mut watched.store);
+        watched.dispatcher.watch_now().unwrap();
+        work.taken()
+    });
+    assert!(
+        large.event_rows <= small.event_rows
+            && large.selects <= small.selects
+            && large.steps * 5 <= small.steps * 6,
+        "rows {} -> {}, selects {} -> {}, steps {} -> {}",
+        small.event_rows,
+        large.event_rows,
+        small.selects,
+        large.selects,
+        small.steps,
+        large.steps
+    );
 }
 
 /// A new adopted or repaired head is not covered by an earlier head's CI.

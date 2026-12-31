@@ -22,7 +22,8 @@ impl Dispatcher {
             .repos
             .iter()
             .filter(|(repo, settings)| {
-                settings.merge_check.is_some()
+                !settings.access_only
+                    && settings.merge_check.is_some()
                     && self
                         .quarantine_reads
                         .get(*repo)

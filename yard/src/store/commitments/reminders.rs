@@ -13,7 +13,7 @@ use super::{
     text_of,
 };
 use crate::store::{EndReason, Store, StoreError, Subject, SubjectKind, Wake};
-use crate::types::{TicketId, Timestamp};
+use crate::values::ids::{TicketId, Timestamp};
 
 /// The refusal of `--on-time` on a repeating `every:` trigger.
 const ON_TIME_EVERY: &str = "--on-time works with at: or in: only; a repeating reminder waits \

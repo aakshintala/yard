@@ -2,7 +2,7 @@
 //! The waiting record or frozen, unlaunched member is authoritative; stale
 //! stops and started members have no sweep wait to display.
 use crate::store::{Store, StoreError};
-use crate::types::TicketId;
+use crate::values::ids::TicketId;
 use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
 

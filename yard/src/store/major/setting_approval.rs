@@ -2,7 +2,7 @@
 //! repo check commands; verdicts are those already parsed by `major`.
 
 use crate::store::{DecisionStanding, PostKind, Store, StoreError};
-use crate::types::Timestamp;
+use crate::values::ids::Timestamp;
 
 impl Store {
     /// Check an author's major decision for an exact whole line, ratified

@@ -10,7 +10,13 @@
 
 mod activation_host;
 mod activations;
+pub(crate) mod admission;
 pub(crate) mod alerts;
+mod app_approvals;
+mod app_notifications;
+pub use app_notifications::{
+    AppNotificationDevice, AppNotificationPage, NewAppNotification, WaitingAppNotification,
+};
 mod app_reports;
 mod archive;
 mod asked;
@@ -19,20 +25,26 @@ mod backup_events;
 mod baseline;
 mod blocks;
 mod board_search;
+pub(crate) mod event_read;
+mod role_moves;
 mod role_placements;
+mod role_reads;
 pub(crate) use board_search::{
     BoardHit, BoardKey, BoardPlace, BoardQuery, TicketHit, TopicHit, board_words,
 };
 pub(crate) use posts::{BetweenFilter, TopicNav, TopicPage};
 pub use pr_written::PrWritten;
+pub(crate) use role_moves::{MoveAnswer, MoveAsk, RoleMove};
+pub(crate) use role_placements::RoleMapping;
 mod brief_facts;
 mod builds;
 pub mod cards;
 mod check_machines;
 mod check_sightings;
+mod remover_alert;
 pub use check_machines::{
-    CHECK_MACHINE_RESERVED, CHECK_MACHINE_USAGE, CheckMachineReservation, CheckMachineResult,
-    CheckMachineUsage,
+    CHECK_MACHINE_RESERVED, CHECK_MACHINE_STARTED, CHECK_MACHINE_USAGE, CheckMachineReservation,
+    CheckMachineResult, CheckMachineRun, CheckMachineStart, CheckMachineUsage, NO_RESULT_LIMIT,
 };
 mod claims;
 mod close_note;
@@ -51,6 +63,7 @@ pub use decision_life::{
 };
 mod decisions;
 mod host_label;
+mod host_placement;
 pub(crate) use host_label::HostAsk;
 mod deploys;
 pub use deploys::{Deploy, DeployStep, Ending as DeployEnding, HostCaps, Stop as DeployStop};
@@ -101,10 +114,12 @@ pub(crate) mod major;
 mod marks;
 mod merge_holds;
 mod migrate;
+pub(crate) mod render;
+
 #[cfg(test)]
 use migrate::back_up_before_folding;
-pub(crate) use migrate::check_backup;
 use migrate::{back_up_before_migrating, copy_name};
+pub(crate) use migrate::{check_backup, marking};
 mod model_pins;
 pub(crate) mod pace;
 pub(crate) use merge_holds::{MergeHold, MergeStop, TICKET_MERGE_HOLD};
@@ -121,8 +136,8 @@ mod owner_rulings;
 #[cfg(test)]
 mod unread_marks_tests;
 pub(crate) use owner_rulings::OwnerRuling;
-#[cfg(test)]
-mod board_memory_tests;
+
+pub(crate) mod outside;
 mod owner_said;
 mod park_offers;
 mod park_until;
@@ -163,6 +178,7 @@ pub(crate) mod second_review;
 mod sends;
 mod service;
 mod session_log;
+mod session_log_complete;
 mod session_read;
 mod shelf;
 mod stale_quarantine;
@@ -184,7 +200,7 @@ pub(crate) use sessions::{Compaction, RoleSession};
 pub(crate) use settings::{ADMIN, SettingEvent, SettingRow, holds as holds_settings};
 mod slots;
 mod split;
-pub(crate) use split::{TICKET_SPLIT, TICKET_WHOLE, split_faults};
+pub(crate) use split::{SplitLimit, TICKET_SPLIT, TICKET_WHOLE, lacks_split, split_faults};
 mod stale_parks;
 mod status_notes;
 pub(crate) use status_notes::{StatusNote, status_slug};
@@ -212,8 +228,11 @@ pub(crate) use thread_costs::{MOVE_REASONS, ThreadCosts};
 #[cfg(test)]
 pub(crate) use thread_moves::ThreadMove;
 pub(crate) use thread_picks::RunPicks;
+pub(crate) mod ticket_state;
 mod tickets;
 mod tokens;
+mod tool_checks;
+pub(crate) use tool_checks::{ToolAlertAudience, ToolCheck};
 mod tools;
 pub(crate) use tools::{ToolsMove, ToolsWanted};
 mod triage;
@@ -224,6 +243,7 @@ mod warmups;
 pub(crate) use parks::stop_reason;
 pub(crate) use verdicts::VERDICT_POSTED;
 pub(crate) use warmups::{OpenWarmup, WarmupDay, WarmupEnd};
+mod speed_figures;
 mod waits;
 mod wal;
 mod work_edit;
@@ -240,19 +260,21 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
+use remover_alert::StoreTx;
 use rusqlite::types::Type;
-use rusqlite::{Connection, Row, Transaction, TransactionBehavior};
+use rusqlite::{Connection, Row};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
-use crate::ports::clock::Clock;
-use crate::types::Timestamp;
+use crate::values::clock::Clock;
+use crate::values::ids::Timestamp;
 
 pub use activations::{
     ATTACH_STALE_SECS, Activating, Activation, ActivationState, DECLARED_WHY_MAX, Declare,
     Declared, EndReason, Ended, Exit, PostReach, Started, WAKE_ON_FORMS, WakeOn,
 };
+pub(crate) use app_approvals::AppStarted;
 pub(crate) use archive::ArchiveRow;
 #[cfg(test)]
 pub(crate) use backup_copy::gzip_copy;
@@ -260,7 +282,7 @@ pub use backup_copy::{
     COMPRESS_ARG, COPY_SUFFIXES, PRE_MIGRATION_KEEP, compress_copy, compress_in_a_child,
     compress_main, copy_reader, copy_stem, hourly_copy_time, is_compressed, unpack_copy,
 };
-pub(crate) use backup_copy::{copy_schema, pre_migration_copy_time};
+pub(crate) use backup_copy::{copy_schema, own_binary, pre_migration_copy_time};
 pub(crate) use backup_events::BackupPushed;
 pub(crate) use brief_facts::EarlierActivation;
 pub(crate) use builds::{Pair, RepoHostBuilds};
@@ -293,7 +315,7 @@ pub(crate) use flakes::{ISSUE_REOPENED, TICKET_REOPENED};
 pub(crate) use fuel::reset_words;
 pub(crate) use github_calls::GithubCall;
 pub(crate) use handoffs::{
-    CONFIGURED_FORM, Handoff, QUESTION_KINDS, REVIEWER_CLAIMS, earlier_handoffs_section,
+    CONFIGURED_FORM, Handoff, JobEnd, QUESTION_KINDS, REVIEWER_CLAIMS, earlier_handoffs_section,
     finding_key, form, reviewer_claims,
 };
 #[cfg(test)]
@@ -327,8 +349,8 @@ pub use owner_said::{
 pub(crate) use park_until::Until;
 pub(crate) use park_waits::TicketWait;
 pub use parks::{
-    BUILD_CLEARED, LaneMove, MoveWhy, PARK_BUNDLED, PARK_MOVED, PARKED_SAVE_FAILED, Park,
-    ParkMoves, ParkRouting, WIP_FAILED, WIP_SAVED, is_annotation, is_stop_event, is_wip,
+    BUILD_CLEARED, FormInputs, LaneMove, MoveWhy, PARK_BUNDLED, PARK_MOVED, PARKED_SAVE_FAILED,
+    Park, ParkMoves, ParkRouting, WIP_FAILED, WIP_SAVED, is_annotation, is_stop_event, is_wip,
     last_record, open_stop,
 };
 pub(crate) use pause::Pause;
@@ -369,6 +391,7 @@ pub(crate) use sends::{LANE, author_side, frame, takes_decisions};
 pub(crate) use service::{BrakeSpend, RepoSpends, UnfinishedJob};
 pub(crate) use severity::{Marks, Severity};
 pub use slots::{Caps, SlotHold, SlotWait};
+pub(crate) use speed_figures::RequestTallies;
 pub(crate) use stale_quarantine::entry_ticket;
 pub use tickets::{
     Effective, ExternalHold, HOLD_MAIN, HOLD_RELEASE, Hold, Milestones, Moved, NewExternalHold,
@@ -416,6 +439,9 @@ pub struct Store {
     /// dispatcher last said: an alert to a role it cannot start is not
     /// reachable through an activation ([`Store::set_runner_up`]).
     runner_up: std::cell::Cell<bool>,
+    /// Set on a read-only open of a store with no `ticket_stops` table:
+    /// a stop is then read from the ticket's events.
+    stops_unkept: bool,
     /// Whether the post being written keeps configured host names: set
     /// around an alert whose subject is the hosts.
     keep_hosts: std::cell::Cell<bool>,
@@ -431,6 +457,8 @@ pub struct Store {
     /// The asker, while the post being written is the note that closes its
     /// question ([`Store::close_with_note`]).
     closing_note: std::cell::RefCell<Option<String>>,
+    /// The post that the one being written quotes ([`Store::with_quote`]).
+    quoting: std::cell::Cell<Option<i64>>,
     /// The pick the post being written came with ([`Store::with_pick`]).
     // Boxed: callers hold a `Store` on the stack, up to clippy's frame limit.
     pending_pick: std::cell::RefCell<Option<thread_picks::PendingPick>>,
@@ -441,24 +469,20 @@ pub struct Store {
     /// Who takes each park: from config in `yardd` and the CLI.
     routing: ParkRouting,
     /// Each repo's `environment_hints`, added to the park of its tickets.
-    hints: std::collections::BTreeMap<String, Vec<crate::config::EnvironmentHint>>,
+    hints:
+        std::collections::BTreeMap<String, Vec<crate::values::environment_hint::EnvironmentHint>>,
     /// The `[forms.<name>]` of config: what a job node's configured form
     /// checks a `yard job end` against.
-    forms: std::collections::BTreeMap<String, crate::conductor::pipeline_load::FormSpec>,
+    forms: std::collections::BTreeMap<String, crate::values::pipeline_load::FormSpec>,
     /// Each repo's `split_lines`: what a questions job's `estimate` is held
     /// against at `yard job end` (pipeline.md, "Splitting a big ticket").
     split_lines: std::collections::BTreeMap<String, u32>,
-    /// File config used to resolve operating split limits at each use.
-    split_config: Option<Arc<crate::config::Config>>,
     /// The pipelines config loaded and each repo's choice among them: what
     /// an unpark of a park past `max_round` reads the limit now in force
     /// from. Empty in a store opened without config.
     pipelines: Option<(
-        crate::conductor::pipeline_load::Loaded,
-        std::collections::BTreeMap<
-            String,
-            Option<crate::conductor::pipeline_load::PipelineSetting>,
-        >,
+        crate::values::pipeline_load::Loaded,
+        std::collections::BTreeMap<String, Option<crate::values::pipeline_load::PipelineSetting>>,
     )>,
     /// The redactor every board post's body and headline go through on
     /// write (descriptions.md, section 4): from config in `yardd` and the
@@ -468,6 +492,9 @@ pub struct Store {
     /// set where yardd writes a post for a caller that may have asked
     /// for one.
     held: Option<crate::values::tokens::LiveTokens>,
+    /// The secret remover could not be built and the chief is not told yet
+    /// ([`Store::remover_failed`]).
+    remover_alert_due: std::cell::Cell<bool>,
     /// The hosts whose claims (`run@<host>`) take only tickets marked for
     /// them whose text came from inside the team (identities.md section 3).
     /// [`Store::claim`] holds a claim to it inside its transaction. Empty
@@ -481,9 +508,9 @@ pub struct Store {
     branch_heads: Option<workflow_edits::BranchHeads>,
     /// The tools repo (`[tools] repo`): a merge into it asks for a deploy.
     tools_repo: Option<String>,
-    /// The config in force as of the last read of the stored settings that
-    /// succeeded, kept for a read that fails after it (settings.md).
-    pub(crate) last_settings: std::cell::RefCell<Option<Arc<crate::config::Config>>>,
+    /// What the store's opener keeps with it for as long as it is open, in
+    /// a type of its own ([`Store::kept_by_opener`]).
+    opener: std::cell::RefCell<Option<Box<dyn std::any::Any + Send>>>,
     /// The activation whose token this request carries, and its role: the
     /// posts that role writes are stamped with it (D-170-1, 1).
     activation: Option<(i64, String)>,
@@ -501,7 +528,7 @@ pub struct Store {
     caller_job: Option<String>,
     /// The `[quota]` keys a condition's detail reads readings with: their
     /// floors and how old a feed reading may be (models.md section 3).
-    quota: crate::config::Quota,
+    quota: crate::values::quota::Quota,
     /// `[owner] once_days`: how long a topic's `once` record, or a pending
     /// one, holds from when it was written.
     once_days: i64,
@@ -518,6 +545,24 @@ pub struct Store {
 pub(crate) fn next_instance() -> u64 {
     static INSTANCES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     INSTANCES.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Connections opened on this thread, for dispatcher diagnostics and tests.
+/// Storage records its own observations; no callback into its callers.
+pub(crate) mod connection_counts {
+    use std::cell::Cell;
+
+    thread_local! {
+        static OPENED: Cell<u64> = const { Cell::new(0) };
+    }
+
+    pub(crate) fn opened() {
+        OPENED.with(|count| count.set(count.get() + 1));
+    }
+
+    pub(crate) fn now() -> u64 {
+        OPENED.with(Cell::get)
+    }
 }
 
 #[cfg(test)]
@@ -603,63 +648,49 @@ impl Store {
         Store::prepare_for(conn, clock, roles)
     }
 
-    /// [`Store::open_backed_up`] with the database and backup directory the
-    /// config names: how `yardd` and the CLI open the live store.
-    pub fn open_configured(
-        config: &crate::config::Config,
+    /// [`Store::open_backed_up`] for the store at `path` that `yardd` and the
+    /// CLI share: the shared lock is taken before the database is touched and
+    /// is held for as long as the store. `roles` are the configured roles,
+    /// which go in before a migration runs. The caller installs what it read
+    /// from its config, then calls [`Store::settle_opening`].
+    pub(crate) fn open_shared(
+        path: &Path,
         clock: Arc<dyn Clock>,
+        backup_dir: &Path,
+        roles: Vec<String>,
     ) -> Result<Store, StoreError> {
         #[cfg(test)]
-        open_counts::opened(&config.database);
-        let share = store_lock::share(&config.database)?;
-        // The roles go in before a migration runs: no setting `yard set`
-        // stores adds or removes one, so the config alone names them.
-        let mut store = Store::open_backed_up_for(
-            &config.database,
-            clock,
-            &config.service.backup_dir,
-            config.role_names().into_iter().map(String::from).collect(),
-        )?;
+        open_counts::opened(path);
+        let share = store_lock::share(path)?;
+        let mut store = Store::open_backed_up_for(path, clock, backup_dir, roles)?;
         store.share = share;
-        store.split_config = Some(Arc::new(config.clone()));
-        // Who gets each alert, as `yard set` left it
-        // (`docs/design/settings.md`).
-        let routing = match store.settings()?.iter().any(|row| row.ignored.is_none()) {
-            false => config.park_routing(),
-            true => routed(config, &store)?,
-        };
-        let store = store
-            .try_with_routing(routing)?
-            .with_chief(config.chief())
-            .with_environment_hints(config)
-            .with_forms(config)
-            .with_redactor(crate::values::redact::Known::from_config(config))
-            .with_tools_repo(config.tools.as_ref().map(|tools| tools.repo.clone()))
-            .with_quota(config.quota.clone())
-            .with_once_days(config.owner.once_days)
-            // Until a caller that hears the workers says otherwise, a host
-            // that runs through a worker is taken to take only marked
-            // tickets, as `dispatcher::only_marked` takes one not heard from.
-            .with_only_marked(
-                config
-                    .hosts
-                    .keys()
-                    .filter(|host| config.remote(host))
-                    .cloned()
-                    .collect(),
-            )
-            .with_local_hosts(
-                config
-                    .hosts
-                    .keys()
-                    .filter(|host| !config.remote(host))
-                    .cloned()
-                    .collect(),
-            );
-        store.route_backfilled()?;
-        store.alert_old_records()?;
-        store.seed_milestones(&config.milestones())?;
         Ok(store)
+    }
+
+    /// The writes that end an opening, once the store has its routing, chief
+    /// and redactor: old parks get their takers, old records their alerts,
+    /// and the milestones of `lists` are seeded.
+    pub(crate) fn settle_opening(&self, lists: &Milestones) -> Result<(), StoreError> {
+        self.route_backfilled()?;
+        self.alert_old_records()?;
+        self.seed_milestones(lists)
+    }
+
+    /// Read or change what the store's opener keeps with it as a `T`, made
+    /// empty at first use. The store itself never looks inside. `with` must
+    /// not call this again.
+    pub(crate) fn kept_by_opener<T: Default + Send + 'static, R>(
+        &self,
+        with: impl FnOnce(&mut T) -> R,
+    ) -> R {
+        let mut slot = self.opener.borrow_mut();
+        let mut kept: Box<T> = slot
+            .take()
+            .and_then(|kept| kept.downcast().ok())
+            .unwrap_or_default();
+        let read = with(&mut kept);
+        *slot = Some(kept);
+        read
     }
 
     fn connect(path: &Path) -> Result<Connection, StoreError> {
@@ -677,7 +708,7 @@ impl Store {
                 .open(path);
         }
         let conn = Connection::open(path)?;
-        crate::dispatcher::counts::store_opened();
+        connection_counts::opened();
         conn.busy_timeout(wal::BUSY_WAIT)?;
         wal::into_wal(&conn)?;
         // A test store never outlives an OS crash (template.rs).
@@ -731,11 +762,13 @@ impl Store {
             ending: Default::default(),
             seen_running: Default::default(),
             runner_up: std::cell::Cell::new(true),
+            stops_unkept: false,
             keep_hosts: std::cell::Cell::new(false),
             masks: Default::default(),
             no_standing: std::cell::Cell::new(false),
             answer_follows: Default::default(),
             closing_note: Default::default(),
+            quoting: Default::default(),
             pending_pick: Default::default(),
             owner_wake: Default::default(),
             post_wake: Default::default(),
@@ -743,15 +776,15 @@ impl Store {
             hints: Default::default(),
             forms: Default::default(),
             split_lines: Default::default(),
-            split_config: None,
             pipelines: None,
             redactor: None,
             held: None,
+            remover_alert_due: Default::default(),
             only_marked: Default::default(),
             local_hosts: Default::default(),
             branch_heads: None,
             tools_repo: None,
-            last_settings: Default::default(),
+            opener: Default::default(),
             activation: None,
             caller: None,
             chief: None,
@@ -774,17 +807,14 @@ impl Store {
 
     /// A transaction that takes the write lock at once, so a check followed by
     /// a write inside it is atomic.
-    fn transaction(&self) -> Result<Transaction<'_>, StoreError> {
-        Ok(Transaction::new_unchecked(
-            &self.conn,
-            TransactionBehavior::Immediate,
-        )?)
+    fn transaction(&self) -> Result<StoreTx<'_>, StoreError> {
+        StoreTx::begin(self)
     }
 
     /// A transaction, or `None` inside the caller's, which then commits or
     /// rolls back the work with its own: a signed console write runs the
     /// write in the transaction that consumes its challenge.
-    fn join(&self) -> Result<Option<Transaction<'_>>, StoreError> {
+    fn join(&self) -> Result<Option<StoreTx<'_>>, StoreError> {
         match self.conn.is_autocommit() {
             true => Ok(Some(self.transaction()?)),
             false => Ok(None),
@@ -867,13 +897,6 @@ impl Store {
             |row| row.get(0),
         )?)
     }
-}
-
-/// The park routing of the config in force. Apart, so the config it
-/// builds is on this frame's stack only when a value is set.
-#[inline(never)]
-fn routed(config: &crate::config::Config, store: &Store) -> Result<ParkRouting, StoreError> {
-    Ok(crate::settings::in_force(config, store)?.park_routing())
 }
 
 /// The text a snake_case enum is stored as: the same word it has in JSON.

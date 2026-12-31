@@ -6,47 +6,16 @@
 //! read.
 
 use super::commitments::{format_at, parse_at};
-use crate::types::Timestamp;
+use crate::values::ids::Timestamp;
 
 const DAY_MS: i64 = 86_400_000;
 
-fn local(at: Timestamp) -> libc::tm {
-    let secs = at.0.div_euclid(1000) as libc::time_t;
-    // SAFETY: `localtime_r` writes only the `tm` it is given, and both
-    // pointers are valid for the call.
-    unsafe {
-        let mut tm: libc::tm = std::mem::zeroed();
-        libc::localtime_r(&secs, &mut tm);
-        tm
-    }
-}
+use crate::values::text::local;
 
 /// `at` as text shows it, in the zone: `2026-12-24 1:13 pm PST`, seconds
 /// dropped. The zone's short name tells the two passes of a repeated hour
 /// apart.
-pub fn shown_at(at: Timestamp) -> String {
-    let tm = local(at);
-    let zone = match tm.tm_zone.is_null() {
-        true => String::new(),
-        // SAFETY: a `tm_zone` that `localtime_r` set points to a
-        // NUL-terminated name the C library keeps.
-        false => unsafe { std::ffi::CStr::from_ptr(tm.tm_zone) }
-            .to_string_lossy()
-            .into_owned(),
-    };
-    let hour = match tm.tm_hour % 12 {
-        0 => 12,
-        hour => hour,
-    };
-    let half = if tm.tm_hour < 12 { "am" } else { "pm" };
-    format!(
-        "{:04}-{:02}-{:02} {hour}:{:02} {half} {zone}",
-        i64::from(tm.tm_year) + 1900,
-        tm.tm_mon + 1,
-        tm.tm_mday,
-        tm.tm_min,
-    )
-}
+pub use crate::values::text::shown_at;
 
 /// A stored trigger as text shows it: `at:` with its time in the zone, any
 /// other as stored.

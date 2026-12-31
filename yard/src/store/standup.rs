@@ -28,7 +28,7 @@ use super::{
     Activation, Lesson, LessonKind, NewLesson, NewPost, Post, PostKind, Store, StoreError, Subject,
     SubjectKind, TEXT_MAX_BYTES, Topic, text,
 };
-use crate::types::{TicketId, Timestamp};
+use crate::values::ids::{TicketId, Timestamp};
 
 const MINUTE_MS: i64 = 60 * 1000;
 const HOUR_MS: i64 = 60 * MINUTE_MS;

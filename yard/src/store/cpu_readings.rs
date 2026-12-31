@@ -6,7 +6,7 @@ use rusqlite::params;
 
 use super::rounds::nearest_rank;
 use super::{Store, StoreError};
-use crate::types::Timestamp;
+use crate::values::ids::Timestamp;
 
 /// How long a sample is kept, and the window the figures cover.
 pub(crate) const CPU_READING_DAYS: i64 = 7;

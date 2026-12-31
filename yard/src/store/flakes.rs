@@ -6,7 +6,7 @@ use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
 
 use super::{EventRow, Hold, Moved, NewTicket, Store, StoreError, Ticket, TicketState};
-use crate::types::{CommitSha, TicketId, Timestamp};
+use crate::values::ids::{CommitSha, TicketId, Timestamp};
 
 /// The close reason of a ticket whose sighting hold lasted the repo's
 /// `quiet_close` days and base-branch runs.
@@ -169,7 +169,7 @@ impl Store {
         let unparked = json!({ "by": by });
         let rows = vec![
             self.append_event(parent, CAPTURE_FILED, &filed)?,
-            self.append_event(parent, crate::dispatcher::UNPARKED, &unparked)?,
+            self.append_event(parent, crate::values::constants::UNPARKED, &unparked)?,
         ];
         tx.commit()?;
         Ok((capture, rows))
@@ -490,7 +490,7 @@ impl Store {
             let repo = self.ticket(on)?.repo;
             let mut opened = Vec::new();
             for name in failed {
-                let test = crate::conductor::test_identity(name);
+                let test = crate::values::failure_identity::identity(name);
                 let Some(known) = self.flake_ticket_in(&repo, test)? else {
                     continue;
                 };
@@ -728,7 +728,15 @@ impl Store {
         if self.ticket(ticket)?.state != TicketState::Closed {
             return Ok(false);
         }
-        let events = self.events(ticket)?;
+        let events = self.events_named(
+            ticket,
+            &[
+                TICKET_REOPENED,
+                "close.requested",
+                "merge.done",
+                FLAKE_SIGHTED,
+            ],
+        )?;
         let run_start = events
             .iter()
             .rposition(|event| event.name == "ticket.reopened")
@@ -767,11 +775,9 @@ impl Store {
     /// Whether `ticket` was reopened and its issue not yet opened again on
     /// GitHub.
     pub(crate) fn issue_reopen_owed(&self, ticket: TicketId) -> Result<bool, StoreError> {
-        let events = self.events(ticket)?;
-        Ok(events
-            .iter()
-            .rev()
-            .find(|event| matches!(event.name.as_str(), TICKET_REOPENED | ISSUE_REOPENED))
+        Ok(self
+            .newest_named(ticket, &[TICKET_REOPENED, ISSUE_REOPENED], i64::MAX)?
+            .last()
             .is_some_and(|event| event.name == TICKET_REOPENED))
     }
 }

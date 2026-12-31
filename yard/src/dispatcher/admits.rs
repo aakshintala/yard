@@ -76,7 +76,7 @@ pub fn admission(
     {
         return Ok(Err(Refusal::RunMarked(bar)));
     }
-    let events = store.events(id)?;
+    let events = store.lane_records(id)?;
     let host = match (pinned(&events, config), asked) {
         (Some(pinned), Some(asked)) if pinned != asked => {
             return Ok(Err(Refusal::PlacedElsewhere {
@@ -283,7 +283,7 @@ pub fn admission(
     }
     // A row that does not parse is an error for the ticket, not a skipped
     // row: the brake must not read a partial record (t-1090).
-    let about = Facts::fold(&crate::conductor::event_read::strict(&events)?).ci_fix_note(&[]);
+    let about = store.facts_at_head(id)?.ci_fix_note(&[]);
     if brake_noting(
         store,
         id,
@@ -566,109 +566,9 @@ pub(super) fn waits_at_merge(store: &Store, id: TicketId) -> Result<bool, StoreE
         .is_some_and(|open| waits::off_lane_at_merge(&open.reason, open.cause.as_deref())))
 }
 
-/// How a held ticket stands with the lane cap.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Standing {
-    /// It holds a lane.
-    Taking,
-    /// A park or a spend stop has no release after it: it keeps its claim
-    /// and takes no lane.
-    Parked,
-    /// An unpark followed its last park or spend stop and no run has
-    /// started since, whatever else was recorded after the unpark, or it
-    /// holds a `quota:<step>` condition its last pass left it waiting on, or
-    /// its open wait holds no lane (a `no_model` wait, models.md section 4,
-    /// and the refusal that replaces it), or it waits on a
-    /// `host:<name>:harness` condition: it needs a lane, and takes none until
-    /// its pass starts.
-    Waiting,
-    /// It waits on GitHub's checks, a merge hold or an overlapping ticket
-    /// and gave its lane up (worker.md section 6a): claimed, not stopped, its
-    /// open row `ci`, `ci_queued`, or `merge` with cause `merge_hold` or
-    /// `overlap`, with no lane. The row is the only record, so a restart counts it the same. It
-    /// needs no free lane: its pass takes one back, over the cap if need be.
-    Released,
-}
-
-pub(super) fn standing(store: &Store, id: TicketId) -> Result<Standing, StoreError> {
-    let events = store.events(id)?;
-    if stopped(&events).is_some() {
-        return Ok(Standing::Parked);
-    }
-    // The job ended and freed its lane while the host's build slots are
-    // full. The persisted wait makes this survive a dispatcher restart,
-    // even before the pass's display row has been written.
-    if store
-        .slot_wait(id)?
-        .is_some_and(|wait| wait.since_ms.is_some())
-    {
-        return Ok(Standing::Waiting);
-    }
-    let open = store.open_wait(id)?;
-    if open.as_ref().is_some_and(|open| {
-        !open.holds_lane
-            && (waits::on_checks(&open.reason)
-                || waits::off_lane_at_merge(&open.reason, open.cause.as_deref()))
-    }) && store.is_claimed(id)?
-    {
-        return Ok(Standing::Released);
-    }
-    let unpark = events
-        .iter()
-        .rposition(|event| STOPS.contains(&event.name.as_str()))
-        .and_then(|stop| {
-            events[stop + 1..]
-                .iter()
-                .find(|event| event.name == UNPARKED)
-        });
-    // A ticket that waits on a host's harness holds no lane (D-164-1): its
-    // claim stays, and its pass takes a lane again when it starts.
-    let harness = store
-        .conditions_held(id)?
-        .iter()
-        .any(|name| crate::store::harness_host(name).is_some());
-    // A pass that ended in a `no_model` wait gave its lane up (models.md
-    // section 4), and keeps it given until admission lets the ticket in: a
-    // refusal that replaces the row (`lane_cap`, `paused`) writes it
-    // without a lane too. The stored row says so, so a restart of yardd, a
-    // status and the console count it as admission does. Every row of a
-    // ticket that takes a lane holds one.
-    let no_model = open.is_some_and(|open| !open.holds_lane);
-    match unpark {
-        _ if harness || no_model => Ok(Standing::Waiting),
-        Some(unpark) if !store.ran_after(id, unpark.seq)? => Ok(Standing::Waiting),
-        // A pass that waited on `quota:<step>` gave its lane up with it: the
-        // ticket takes one again through admission when its pass starts
-        // (`docs/design/models.md`, section 4). Holding the condition ends
-        // when a pass goes past the wait.
-        _ if store
-            .conditions_held(id)?
-            .iter()
-            .any(|name| name.starts_with("quota:")) =>
-        {
-            Ok(Standing::Waiting)
-        }
-        _ => Ok(Standing::Taking),
-    }
-}
-
-/// Whether `id`, a held ticket, takes a lane now: it is not stopped, and
-/// not waiting on a run after its unpark.
-pub fn takes_lane(store: &Store, id: TicketId) -> Result<bool, StoreError> {
-    Ok(standing(store, id)? == Standing::Taking)
-}
-
-/// The tickets in `held` that are stopped by a park or a spend stop: they
-/// keep their claims but take no lane.
-pub fn parked(store: &Store, held: &[TicketId]) -> Result<Vec<TicketId>, StoreError> {
-    let mut parked = Vec::new();
-    for id in held {
-        if standing(store, *id)? == Standing::Parked {
-            parked.push(*id);
-        }
-    }
-    Ok(parked)
-}
+pub(super) use crate::store::admission::standing;
+pub use crate::store::admission::{parked, takes_lane};
+pub(super) use crate::values::admission::Standing;
 
 /// Why `state` refuses a pass over `id`: launching is paused, globally or
 /// for its `repo` when that is known, one runs, a
@@ -684,7 +584,13 @@ fn refused(
 ) -> Option<Refusal> {
     if state.paused {
         Some(Refusal::Paused)
-    } else if let Some(repo) = repo.filter(|repo| state.paused_repos.contains_key(*repo)) {
+    } else if let Some(repo) = repo.filter(|repo| {
+        state.paused_repos.contains_key(*repo)
+            || config
+                .repos
+                .get(*repo)
+                .is_some_and(|settings| settings.access_only)
+    }) {
         Some(Refusal::RepoPaused(repo.to_string()))
     } else if state.running.contains(&id) {
         Some(Refusal::PassRunning(id))
@@ -720,93 +626,7 @@ pub(super) fn said(panic: &(dyn Any + Send)) -> &str {
     }
 }
 
-/// The host the ticket's latest `placed` or `placement.moved` names, if
-/// any and if `yard host forget` has not taken the ticket from it since.
-pub fn placed(events: &[EventRow]) -> Option<&str> {
-    match forgotten(events) {
-        Some(_) => None,
-        None => last_placed(events).map(|(_, host)| host),
-    }
-}
-
-/// The host `yard host forget` took the ticket from: the last `placed`
-/// one, when a `host_lost` park follows it. Such a ticket is placed nowhere,
-/// so its passes and its git run on the service host.
-pub fn forgotten(events: &[EventRow]) -> Option<&str> {
-    let (at, host) = last_placed(events)?;
-    events[at + 1..]
-        .iter()
-        .any(|event| event.name == "parked" && event.payload["reason"] == HOST_LOST)
-        .then_some(host)
-}
-
-/// The reason `yard host forget` parks a ticket with.
-pub const HOST_LOST: &str = "host_lost";
-
-/// Whether the ticket's newest `placement.moved` gave its saved work up
-/// (`--from-branch`, `saved: "branch"`) and no `wip.saved` has come since:
-/// the new host then starts from the branch's head, not the wip ref
-/// (parks.md section 3). A later move with no save between records `branch`
-/// again, so the boundary holds across moves.
-pub fn saved_given_up(events: &[EventRow]) -> bool {
-    let Some(at) = events
-        .iter()
-        .rposition(|event| event.name == PLACEMENT_MOVED)
-    else {
-        return false;
-    };
-    events[at].payload["saved"] == "branch"
-        && !events[at..]
-            .iter()
-            .any(|event| event.name == crate::store::WIP_SAVED)
-}
-
-/// The ticket's newest `placement.moved`, when no `worktree.rerooted` has
-/// followed it: the new host has not yet made its worktree for the ticket,
-/// so one it holds is left from an earlier stay and is not current
-/// (parks.md section 3, "The old host").
-pub fn unrooted_move(events: &[EventRow]) -> Option<&EventRow> {
-    let at = events
-        .iter()
-        .rposition(|event| event.name == PLACEMENT_MOVED)?;
-    (!events[at..]
-        .iter()
-        .any(|event| event.name == "worktree.rerooted"))
-    .then(|| &events[at])
-}
-
-fn last_placed(events: &[EventRow]) -> Option<(usize, &str)> {
-    let at = events
-        .iter()
-        .rposition(|event| event.name == PLACED || event.name == PLACEMENT_MOVED)?;
-    let field = match events[at].name.as_str() {
-        PLACED => "host",
-        _ => "to",
-    };
-    events[at].payload[field].as_str().map(|host| (at, host))
-}
-
-/// Since when a placed ticket has waited to resume: its last unpark, else
-/// its last placement (worker.md section 6a). A ticket with neither, placed
-/// before placement was recorded, has waited since its first claim's
-/// worktree.
-pub(super) fn waited_since(events: &[EventRow]) -> Timestamp {
-    let named = |name: &str| events.iter().rev().find(|event| event.name == name);
-    named(UNPARKED)
-        .or_else(|| named(PLACED))
-        .or_else(|| events.iter().find(|event| event.name == "claim.done"))
-        .map_or(Timestamp(0), |event| event.at)
-}
-
-/// The name of the last stop in `events` when no release follows it: any
-/// other record after a park (a tier change, an ack, a settle) leaves the
-/// ticket stopped.
-pub fn stopped(events: &[EventRow]) -> Option<&str> {
-    let at = events
-        .iter()
-        .rposition(|event| STOPS.contains(&event.name.as_str()))?;
-    let released = events[at + 1..]
-        .iter()
-        .any(|event| RELEASES.contains(&event.name.as_str()));
-    (!released).then(|| events[at].name.as_str())
-}
+pub(super) use crate::values::admission_history::waited_since;
+pub use crate::values::admission_history::{
+    HOST_LOST, forgotten, placed, saved_given_up, stopped, unrooted_move,
+};

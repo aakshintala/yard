@@ -165,6 +165,10 @@ pub(crate) fn view(st: &State, cx: &mut Cx<State>) -> El {
     mac_box::layer(st, &k, cx, &mut layer);
     model_pick::menu(st, &k, &mut layer);
     pause::layer(st, &k, width, &mut layer);
+    placement::layer(st, &k, width, &mut layer);
+    ticket::edit::layer(st, &k, cx, &mut layer);
+    ticket::picks::layer(st, &k, cx, &mut layer);
+    ticket::actions::layer(st, &k, cx, &mut layer);
     hide::layer(st, &k, &mut layer);
     new_thread::layer(st, &k, &mut layer);
     shelf::layer(st, &k, &mut layer);
@@ -379,7 +383,7 @@ fn wide(
             draw(s, k, i > 0, &own)
         }
         (Some(s), Some(i)) => draw(s, k, i > 0, &main_device),
-        _ => needs::view_home(home, k, &main_device),
+        _ => home::view_main(home, k, &main_device),
     };
     // System, and Settings with the screens it opens, fill the main column; an open thread is
     // kept but not drawn while they show (console-api.md, System and Moving about). A standing

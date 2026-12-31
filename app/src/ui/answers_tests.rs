@@ -230,8 +230,10 @@ fn tap_card(rt: &mut Runtime<State>, key: &str) {
 }
 
 fn counts(rt: &Runtime<State>, needs: usize) -> bool {
-    let start = format!("{needs} need you");
-    texts(rt).iter().any(|t| t.starts_with(&start))
+    // The count on the Needs you pill.
+    texts(rt)
+        .windows(2)
+        .any(|w| w[0] == "Needs you" && w[1] == needs.to_string())
 }
 
 fn drawn(rt: &Runtime<State>, key: &str) -> usize {
@@ -360,7 +362,7 @@ fn a_press_on_the_notification_of_a_record_opens_needs_you_on_its_card() {
             super::super::notify::pressed(st, press);
         });
         until(&mut rt, |st| {
-            matches!(st.top(), Screen::Needs(_))
+            matches!(st.top(), Screen::Recent(_))
                 && needs_settled(st)
                 && st.confirms.reveal.is_none()
         });

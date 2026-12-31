@@ -4,16 +4,17 @@ The flows the daily QA run walks first (`brief.md`), in the driver's commands (`
 
 A step written `tap "Text size"` taps the element whose `label` is that text: read its `rect` from `elements` and tap its centre with `tap <x> <y>`. Keys with an id, such as `entry-<id>`, take the id a `store` step answered. After each `store` step run `frames 620`, so Home's next read lands. Take a `shot` at each step marked (shot), and of anything that looks wrong.
 
-## 1. Inbox and Unread
+## 1. Recent and its filters
 
-1. `store work qa-inbox`, `store thread qa-inbox Inbox thread` (answers the thread's `id`), `store note <id> A reply from flywheel` (a thread is unread only when someone else posted last), `store ask Pick a window`, `frames 620`.
-2. `size iphone`, `tap bar-inbox` (shot).
-   - Expected: "Inbox", "<n> need you, <m> unread"; Needs you first, then Unread (console-api.md, Inbox; Needs you; Unread). The bar's count is Needs you's alone (console-api.md, Inbox). Drawing: `inbox-unread.txt`, `needs-select.txt`.
-3. Tap the Unread entry of "Inbox thread", then `back` (shot).
-   - Expected: opening the thread clears its Unread mark (console-api.md, Unread), so it has left Unread; its Needs you entry stays until answered.
-4. `tap bar-recent` (shot): find "Inbox thread" again, now read, in latest-activity order; opening it and `back` returns to Recent at the same scroll position (console-api.md, Recent).
-5. `size mac`, then tap the left column's Inbox (shot).
-   - Expected: Inbox as a card from 900 points (app.md, On the Mac). Drawing: `needs-select-mac.txt`.
+1. `store work qa-recent`, `store thread qa-recent Recent thread` (answers the thread's `id`), `store note <id> A reply from flywheel` (a thread is unread only when someone else posted last), `store ask Pick a window`, `frames 620`.
+2. `size iphone`, `tap bar-recent` (shot).
+   - Expected: "Recent" opens on All, with pills All, Unread and Needs you; the bar's count is the Needs you count alone (console-api.md, Recent). Drawing: `recent-phone-light.txt`.
+3. `tap recent-filter-unread` (shot), tap "Recent thread", then `back`.
+   - Expected: Back returns to Unread; the opened thread has left it (console-api.md, Recent).
+4. `tap recent-filter-needs` (shot).
+   - Expected: what needs the owner, longest wait first, with Select (console-api.md, Recent; Needs you). Drawing: `recent-needs-phone-light.txt`, `needs-select.txt`.
+5. `size mac`, then tap the left column's Recent (shot).
+   - Expected: All, as a card from 900 points (app.md, On the Mac). Drawing: `recent-mac-light.txt`.
 6. On a channel with an unread entry: the unread pill and Mark all read (console-api.md, A channel and a role's page).
 
 ## 2. A channel
@@ -51,7 +52,7 @@ A step written `tap "Text size"` taps the element whose `label` is that text: re
 ## 5. Question cards
 
 1. `store ask Which day?`, `store card Pick a window`, `frames 620`.
-2. `size iphone`, `tap bar-inbox`; open each card's thread from its Needs you row, `tap owed-<thread>` (shot each).
+2. `size iphone`, `tap bar-recent`, `tap recent-filter-needs`; open each card's thread from its Needs you row, `tap unread-<thread>` while it is unread, else `tap owed-<thread>` (shot each).
    - Expected: the question card (console-api.md, The question card) and its form card (app.md, How the app draws cards). Drawing: `card-question-picked.txt`, `card-form.txt`.
 3. Answer the question: `tap pick-<id>-A`, its option's mark and name, then `tap send-answer-<id>` (shot).
    - Expected: it folds to one row: a tick, the question, the option and Show (app.md, How the app draws cards). Drawing: `card-question-folded.txt`.
@@ -80,8 +81,8 @@ A step written `tap "Text size"` taps the element whose `label` is that text: re
 2. `tap channel-qa-panes`, then `swipe entry-<id> 100` to Reply (shot).
    - Expected: at 1100 points the thread sits beside its channel when the left column plus 320 plus 460 plus 16 fits, else covers it (app.md, On the Mac; console-api.md, The thread beside its channel, from 900px). Drawing: `thread-1000.txt`, `thread-1200.txt`.
 3. `back`: Escape closes the thread first.
-4. A place keeps its thread (app.md, On the Mac): open the thread, tap Inbox: the thread closes. Tap the channel again: the thread is open again, scrolled where it was (app.md, On the Mac). Open it, open Settings and leave it: the thread stays (app.md, On the Mac).
-5. Each pane once: Inbox, Tickets, System, Reports, Settings, each as a card (app.md, On the Mac; Tickets in the app; Reports in the app). Drawing: `tickets-wide.txt`, `system-1200.txt`, `reports-wide.txt`.
+4. A place keeps its thread (app.md, On the Mac): open the thread, tap Recent: the thread closes. Tap the channel again: the thread is open again, scrolled where it was (app.md, On the Mac). Open it, open Settings and leave it: the thread stays (app.md, On the Mac).
+5. Each pane once: Recent, Tickets, System, Reports, Settings, each as a card (app.md, On the Mac; Tickets in the app; Reports in the app). Drawing: `tickets-wide.txt`, `system-1200.txt`, `reports-wide.txt`.
 6. `size ipad`: the iPad is drawn as a real iPad is, its device the iOS one (`device.phone` true) at 834 by 1194 points, so it is laid out as on iPhone and answers touch; the panes are not cards (app.md, On the Mac). The Mac under 900 points is not reachable here (`size mac` is 1100 points); its drawings are `pane-899-channel.txt` and `pane-899-thread.txt`, which the tests in `src/ui/card_tests.rs` compare.
 
 ## 8. A narrow iPhone

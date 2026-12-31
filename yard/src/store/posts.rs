@@ -16,7 +16,7 @@ use rusqlite::{Row, params};
 use serde::{Deserialize, Serialize};
 
 use super::{Store, StoreError, parsed};
-use crate::types::{TicketId, Timestamp};
+use crate::values::ids::{TicketId, Timestamp};
 use crate::values::redact::Known;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -592,7 +592,7 @@ const OUTSIDE_COMMENTS: &str = "Outside comments on #";
 
 /// The headline, and the body's first words, of the topic the issue poll
 /// opens with new comments on `issue` from outside the team.
-pub fn outside_comments_headline(issue: crate::types::IssueNumber) -> String {
+pub fn outside_comments_headline(issue: crate::values::ids::IssueNumber) -> String {
     format!("{OUTSIDE_COMMENTS}{}", issue.0)
 }
 
@@ -602,7 +602,7 @@ const REPLACED_TEXT: &str = "Outside text replaced on #";
 
 /// The headline of the topic the issue poll opens when it writes yard's
 /// text over an edit of `issue`'s title or body.
-pub fn replaced_text_headline(issue: crate::types::IssueNumber) -> String {
+pub fn replaced_text_headline(issue: crate::values::ids::IssueNumber) -> String {
     format!("{REPLACED_TEXT}{}", issue.0)
 }
 
@@ -668,15 +668,18 @@ pub fn first_line(text: &str) -> &str {
 /// one over 140 bytes is cut at a character boundary to at most 137 bytes
 /// with "…" appended. A template is never refused.
 pub fn fit_headline(text: &str) -> String {
-    let line = text.trim().replace(['\r', '\n'], " ");
+    let line = text.trim();
     if line.len() <= HEADLINE_MAX {
-        return line;
+        return line.replace(['\r', '\n'], " ");
     }
+    // Replacing CR/LF preserves byte length. Only normalize the prefix
+    // that can be displayed, not a potentially very long post body.
     let mut end = HEADLINE_MAX - "…".len();
     while !line.is_char_boundary(end) {
         end -= 1;
     }
-    format!("{}…", line[..end].trim_end())
+    let prefix = line[..end].replace(['\r', '\n'], " ");
+    format!("{}…", prefix.trim_end())
 }
 
 /// The most characters a headline `yardd` writes from a template holds
@@ -1054,6 +1057,7 @@ pub(crate) use pages::TopicPage;
 mod recent;
 mod rows;
 mod topics;
+pub(super) use topics::role_name;
 mod unstarted;
 mod write;
 

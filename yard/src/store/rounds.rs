@@ -5,7 +5,7 @@
 use rusqlite::params;
 
 use super::{Cause, Store, StoreError};
-use crate::types::{TicketId, Timestamp};
+use crate::values::ids::{TicketId, Timestamp};
 
 /// Fix rounds over a window. A fix round is a `fix.done`, as the position
 /// fold counts them.
@@ -58,8 +58,8 @@ pub(crate) struct ParkStat {
 /// are not counted (D-1260-1).
 pub(crate) const ASSISTED: &[&str] = &[
     "parked",
-    crate::dispatcher::SPEND_STOPPED,
-    crate::dispatcher::UNPARKED,
+    crate::values::constants::SPEND_STOPPED,
+    crate::values::constants::UNPARKED,
     "questions.answered",
     "findings.settled",
     "findings.cause_set",
@@ -193,7 +193,7 @@ impl Store {
                     }
                 } else if matches!(
                     event.name.as_str(),
-                    crate::dispatcher::UNPARKED | "close.requested" | "after_merge.done"
+                    crate::values::constants::UNPARKED | "close.requested" | "after_merge.done"
                 ) && let Some(park) = open
                 {
                     park.end = Some(event.at.0);
@@ -254,9 +254,9 @@ impl Store {
                     let review = event.name == "parked"
                         && event.payload["reason"].as_str() == Some("plan_review");
                     let accept = reviewing
-                        && event.name == crate::dispatcher::UNPARKED
+                        && event.name == crate::values::constants::UNPARKED
                         && event.payload["ruling"].is_null();
-                    if event.name == "parked" || event.name == crate::dispatcher::UNPARKED {
+                    if event.name == "parked" || event.name == crate::values::constants::UNPARKED {
                         reviewing = review;
                     }
                     let replan = reviewing && event.name == "ticket.placed";
@@ -379,11 +379,11 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::ports::job_runner::JobKind;
     use crate::store::testing::{store, ticket};
     use crate::store::{DecisionKind, Held, ReviewKind, WaitStat};
-    use crate::types::CommitSha;
-    use crate::types::TicketId;
+    use crate::values::ids::CommitSha;
+    use crate::values::ids::TicketId;
+    use crate::values::runner::JobKind;
     use std::time::Duration;
 
     fn rounds_of(report: &RoundsReport, cause: Cause) -> f64 {
@@ -468,8 +468,8 @@ mod tests {
     /// its pick was a fallback; an unmerged ticket gives none.
     #[test]
     fn each_round_of_a_merged_ticket_carries_the_model_it_was_picked_on() {
-        use crate::ports::job_runner::JobModel;
-        use crate::types::Tier;
+        use crate::values::ids::Tier;
+        use crate::values::runner::JobModel;
 
         let (store, _) = store();
         let id = ticket(&store, "merged", &[]).id;

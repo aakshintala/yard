@@ -27,9 +27,9 @@ use entry::{day, hm};
 
 pub(in crate::ui) use unread::{dwell, nav_landed, seek};
 
+pub(in crate::ui) mod conversation;
 pub(super) mod direct;
 mod entry;
-pub(in crate::ui) mod conversation;
 mod head;
 mod rows;
 mod send;
@@ -1075,15 +1075,19 @@ fn key(st: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
 }
 
 fn pick(st: &mut State, named: Named) {
+    rename(st);
     if let Some(c) = find(st) {
-        c.draft.pick(named);
+        c.draft.pick_with_names(named, &c.names);
     }
     keep(st);
 }
 
 pub(crate) fn view(c: &Channel, k: &Kit, back: bool, device: &Device) -> El {
     super::conversation::Conversation::channel(c, k, device).mount(
-        col().key("channel").w_full().h_full()
+        col()
+            .key("channel")
+            .w_full()
+            .h_full()
             .child(super::hide::head(c, back, k, device))
             .child(card::rule(device, k)),
     )

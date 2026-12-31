@@ -752,6 +752,10 @@ pub(crate) const TOOLS_LINK: &str = "tools";
 /// What a check's base run's key adds to the check's.
 pub(crate) const BASE_SUFFIX: &str = "-base";
 
+/// A check-machine fallback's combined remote and local evidence. The raw
+/// stdout files remain intact; workers expose this as the ordinary log.
+pub(crate) const MACHINE_LOG: &str = "machine-stdout";
+
 /// The suffix of a failed check's rerun's job dir: `<check key>-rerun`.
 pub(crate) const RERUN_SUFFIX: &str = "-rerun";
 
@@ -818,6 +822,9 @@ pub(crate) const START_WITHIN_SECS: u64 = 60;
 /// The repo's check settings a check job runs with.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct CheckOrder {
+    /// A named failure from a check machine. Its local job begins at rerun.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) first: Option<super::CheckRerun>,
     pub(crate) check: String,
     pub(crate) check_tests: Option<String>,
     pub(crate) base_branch: String,
@@ -1255,6 +1262,17 @@ fn fill_inputs(temp: &Path, dir: &Path, order: &Order) -> Result<(), PortError> 
         std::os::unix::fs::symlink(&tools.dir, &link).map_err(io_failed(&link))?;
     }
     if order.kind == JobKind::Check {
+        if let Some(first) = order.check.as_ref().and_then(|check| check.first.as_ref()) {
+            for (name, text) in [
+                ("stdout", first.log.as_str()),
+                (super::test_report::FILE, first.report.as_str()),
+                ("lock", "remote"),
+                ("exit", "exit 1"),
+            ] {
+                let path = temp.join(name);
+                fs::write(&path, text).map_err(io_failed(&path))?;
+            }
+        }
         let wait = temp.join(BASE_WAIT);
         fs::write(&wait, "").map_err(io_failed(&wait))?;
         let lane = order
@@ -1366,6 +1384,6 @@ mod machine_sccache;
 mod measure;
 mod sccache;
 mod temp_dir;
-use self::temp_dir::{activation_temp_dir, old_temp_dir, temp_dir};
+use self::temp_dir::{activation_temp_dir, fiber_temp_dir, old_temp_dir, temp_dir};
 #[cfg(test)]
 mod tests;

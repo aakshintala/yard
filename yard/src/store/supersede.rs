@@ -6,14 +6,14 @@ use serde_json::Value;
 
 use super::reviews::{FindingState, ReviewKind};
 use super::{StoreError, text};
-use crate::types::{CommitSha, FindingId};
+use crate::values::ids::{CommitSha, FindingId};
 
 /// One `review.done`: its kind, node, head and the findings it raised.
 pub(super) type Raised = (ReviewKind, String, CommitSha, Vec<FindingId>);
 
 /// The review a `review.done` event row records, when it parses as one.
 pub(super) fn review_of(name: &str, payload: &Value) -> Option<Raised> {
-    use crate::conductor::Event;
+    use crate::values::event::Event;
     let row = serde_json::json!({ "name": name, "payload": payload });
     match serde_json::from_value::<Event>(row).ok()? {
         Event::Reviewed {
@@ -24,7 +24,7 @@ pub(super) fn review_of(name: &str, payload: &Value) -> Option<Raised> {
             ..
         } => Some((
             kind,
-            node.unwrap_or_else(|| crate::conductor::default_review_node(kind).to_string()),
+            node.unwrap_or_else(|| crate::values::event::default_review_node(kind).to_string()),
             commit,
             findings,
         )),

@@ -352,6 +352,11 @@ fn a_start_whose_reply_was_lost_is_found_by_its_key_and_not_started_twice() {
     let [row] = h.rows().try_into().unwrap();
     assert_eq!(h.row(row.id).state, ActivationState::Running);
     assert_eq!(h.jobs.started().len(), 1, "the job launched");
+    h.jobs.drop_host_after_waits(0);
+    h.tick();
+    assert_eq!(h.row(row.id).state, ActivationState::Running);
+    assert_eq!((h.rows().len(), h.jobs.started().len()), (1, 1));
+    assert!(h.jobs.stopped().is_empty());
     h.tick();
     assert_eq!(h.row(row.id).state, ActivationState::Running);
     assert_eq!((h.rows().len(), h.jobs.started().len()), (1, 1));
@@ -363,6 +368,24 @@ fn a_start_whose_reply_was_lost_is_found_by_its_key_and_not_started_twice() {
     assert_eq!(h.row(row.id).end_reason, Some(EndReason::Settled));
     let log = h.row(row.id).log.unwrap();
     assert!(!log.contains("activation-start-errors"), "{log}");
+    assert_eq!((h.rows().len(), h.jobs.started().len()), (1, 1));
+}
+
+#[test]
+fn a_stop_without_termination_acknowledgement_stays_pending_until_recovery() {
+    let h = harness("");
+    h.jobs.hold(true);
+    h.post("owner", ROLE, PostKind::Post, None);
+    let [id] = h.tick().try_into().unwrap();
+    h.store.stop_activation(id).unwrap();
+    h.jobs.fail_next_stop();
+    h.tick();
+    let pending = h.row(id);
+    assert_eq!(pending.state, ActivationState::Running);
+    assert!(pending.stop_requested_at.is_some());
+    assert_eq!((h.rows().len(), h.jobs.started().len()), (1, 1));
+    h.tick();
+    assert_eq!(h.row(id).end_reason, Some(EndReason::Stopped));
     assert_eq!((h.rows().len(), h.jobs.started().len()), (1, 1));
 }
 

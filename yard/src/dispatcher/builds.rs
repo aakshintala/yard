@@ -23,7 +23,10 @@ use serde_json::json;
 use crate::config::park_clean::ParkCleanAfter;
 use crate::ports::git::ClearedPath;
 
-use super::{Dispatcher, PLACED, RELEASES, STOPS, connected, forgotten, pinned, running_jobs};
+use super::{
+    Dispatcher, PLACED, PLACEMENT_MOVED, RELEASES, SPEND_STOPPED, STOPS, UNPARKED, connected,
+    forgotten, pinned, running_jobs,
+};
 use crate::config::Config;
 use crate::service::Shared;
 use crate::store::{BUILD_CLEARED, EventRow, Store, StoreError, Ticket, TicketState};
@@ -107,13 +110,30 @@ pub(super) fn idle_worktrees(
     busy: &BTreeSet<TicketId>,
 ) -> Result<Vec<IdleWorktree>, StoreError> {
     let mut idle = Vec::new();
-    // Each candidate's whole record is read, so only those that still have a
+    // Each candidate's records are read, so only those that still have a
     // worktree are: most closed tickets' are gone (t-1748).
     for id in store.tickets_with_worktrees()? {
         idle.extend(idle_worktree(store, config, &store.ticket(id)?, busy)?);
     }
     Ok(idle)
 }
+
+/// The events that say where a ticket's worktree is, why it is idle and what
+/// was cleared of it.
+const WORKTREE_RECORDS: [&str; 12] = [
+    PLACED,
+    PLACEMENT_MOVED,
+    "claim.done",
+    "worktree.rerooted",
+    "after_merge.worktree_removed",
+    "parked",
+    SPEND_STOPPED,
+    UNPARKED,
+    "close.requested",
+    "merge.done",
+    "ticket.reopened",
+    BUILD_CLEARED,
+];
 
 /// `ticket` as an idle worktree, if it is one. A closed ticket counts: a
 /// return closes it and keeps its worktree. A ticket placed on a host may
@@ -129,10 +149,14 @@ fn idle_worktree(
     }
     // Its repo's git is not reached for a ticket the config no longer names:
     // its close does not touch the repo (t-1776).
-    if !config.repos.contains_key(&ticket.repo) {
+    if config
+        .repos
+        .get(&ticket.repo)
+        .is_none_or(|repo| repo.access_only)
+    {
         return Ok(None);
     }
-    let events = store.events(ticket.id)?;
+    let events = store.events_named(ticket.id, &WORKTREE_RECORDS)?;
     let Some(made) = events.iter().rposition(|event| {
         [PLACED, "claim.done", "worktree.rerooted"].contains(&event.name.as_str())
     }) else {

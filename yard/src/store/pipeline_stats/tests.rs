@@ -3,10 +3,10 @@ use std::time::Duration;
 use serde_json::json;
 
 use super::*;
-use crate::ports::clock::fake::FakeClock;
-use crate::ports::job_runner::{JobState, Usage};
 use crate::store::testing::{new_ticket, store};
-use crate::types::JobId;
+use crate::values::clock::fake::FakeClock;
+use crate::values::ids::JobId;
+use crate::values::runner::{JobState, Usage};
 
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 

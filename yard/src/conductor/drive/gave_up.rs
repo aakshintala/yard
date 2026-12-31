@@ -1,7 +1,6 @@
-//! A build job that quits with no edit: the one move to the next model of the
-//! step's list, what it reads of the worktree before and after, and what a
-//! later park says of it (`docs/design/models.md`, section 3).
-//! Edit it for: a change to when a build that gave up moves on.
+//! Retries for a build that quits with no edit and a build or fix that saves
+//! unfinished work: snapshots, retry limits, and later park reports.
+//! Edit it for changes to these moves (`docs/design/models.md`, section 3).
 
 use super::*;
 
@@ -9,8 +8,8 @@ use super::*;
 /// rules, and happens once per ticket: a build step is the only one it has.
 pub(super) const GAVE_UP: &str = "gave_up";
 
-/// The record of the worktree as a build job found it, `{job, head, clean}`:
-/// the job's last one holds.
+/// The starting worktree of a build or fix, `{job, head, clean, step, tree}`.
+/// The job's last record holds.
 pub(super) const START_STATE: &str = "build.start_state";
 
 /// The move a ticket's record holds.
@@ -39,24 +38,37 @@ impl Conductor<'_> {
         spec: &JobSpec,
         job: JobId,
     ) -> Result<(), Halt> {
-        if !builds(step, spec) {
+        if !matches!(spec.kind, JobKind::Build | JobKind::Fix) {
+            return Ok(());
+        }
+        // A restarted pass must retain the snapshot from before the job ran.
+        if self.start_state(spec.ticket, job)?.is_some() {
             return Ok(());
         }
         let repo = self.store.ticket(spec.ticket)?.repo;
         let state = self.git.state(&repo, spec.ticket).ok().flatten();
         let clean = state.as_ref().is_some_and(|s| s.uncommitted.is_empty());
-        let payload = json!({"job": job, "head": state.map(|s| s.head), "clean": clean});
-        // A held job is sent again each pass: the same record repeated would
-        // read as a ticket making no progress.
-        if self.start_state(spec.ticket, job)?.as_ref() != Some(&payload) {
-            self.append(
-                spec.ticket,
-                &Event::Other {
-                    name: START_STATE.to_string(),
-                    payload,
-                },
-            )?;
-        }
+        // Include any deferred save that is not visible in the worktree. A
+        // head-only snapshot would mistake that inherited work for this job's.
+        let snapshot = match self.worktree_of(spec.ticket)? {
+            Some(worktree)
+                if state.is_some()
+                    && worktree.path == spec.worktree
+                    && !self.others_review(spec.ticket, job)? =>
+            {
+                self.git.wip_tree(&worktree).ok()
+            }
+            _ => None,
+        };
+        let payload = json!({"job": job, "head": state.map(|s| s.head), "clean": clean,
+                             "step": step.to_string(), "tree": snapshot});
+        self.append(
+            spec.ticket,
+            &Event::Other {
+                name: START_STATE.to_string(),
+                payload,
+            },
+        )?;
         Ok(())
     }
 
@@ -134,7 +146,21 @@ impl Conductor<'_> {
         mut report: ParkReport,
         retry: bool,
     ) -> Result<(), Halt> {
-        if retry && let Some(event) = self.gave_up_move(step, spec, job)? {
+        let unfinished = if retry {
+            self.unfinished_move(step, spec, job)?
+        } else {
+            None
+        };
+        let event = if unfinished.is_some() {
+            unfinished
+        } else if retry {
+            self.gave_up_move(step, spec, job)?
+        } else {
+            None
+        };
+        if let Some(event) = event {
+            let resume_step =
+                matches!(&event, Event::JobRetried { rule, .. } if rule == "unfinished");
             let (name, payload) = event.to_row().map_err(StoreError::Json)?;
             let ended = (
                 JobState::Failed,
@@ -145,15 +171,195 @@ impl Conductor<'_> {
             let held = self.held(spec.ticket);
             self.store
                 .finish_job_held(held, job, ended, (&name, &payload))?;
-            return Ok(());
+            // Re-enter the conductor so the spend brake, holds and pauses
+            // are checked again before a new job is reserved.
+            return if resume_step {
+                Err(Halt::Superseded)
+            } else {
+                Ok(())
+            };
         }
         if report.reason == ParkReason::JobFailed {
             self.name_gave_up(step, spec, job, &mut report.seen)?;
+            self.name_unfinished(step, spec, &mut report.seen)?;
         }
         let spent = (result.tokens, result.usage.clone());
         self.store
             .end_job_with_next_write(spec.ticket, job, state, &result.log, spent);
         Err(Halt::Park(report))
+    }
+
+    /// The unfinished continuations of this step since a role restarted it.
+    fn unfinished_reports(
+        &self,
+        ticket: TicketId,
+        step: Step,
+    ) -> Result<Vec<(JobId, String)>, Halt> {
+        let rows = self.store.events(ticket)?;
+        let since = rows
+            .iter()
+            .rposition(|row| row.name == "unparked" || row.name == "ticket.placed")
+            .map_or(0, |at| at + 1);
+        let mut reports = Vec::new();
+        for row in &rows[since..] {
+            if row.name != "job.retried" || row.payload["rule"] != "unfinished" {
+                continue;
+            }
+            let Some(id) = row.payload["job"].as_i64() else {
+                continue;
+            };
+            let job = JobId(id);
+            let start = rows
+                .iter()
+                .rev()
+                .find(|start| start.name == START_STATE && start.payload["job"] == json!(job));
+            if start.is_some_and(|start| start.payload["step"] == step.to_string()) {
+                reports.push((
+                    job,
+                    row.payload["text"].as_str().unwrap_or_default().to_string(),
+                ));
+            }
+        }
+        Ok(reports)
+    }
+
+    /// Retry only work that was both changed during this job and saved.
+    fn unfinished_move(
+        &self,
+        step: Step,
+        spec: &JobSpec,
+        job: JobId,
+    ) -> Result<Option<Event>, Halt> {
+        if !matches!(spec.kind, JobKind::Build | JobKind::Fix) {
+            return Ok(None);
+        }
+        let Some(handoff) = self.store.handoff(job)? else {
+            return Ok(None);
+        };
+        if handoff.outcome != "blocked" || handoff.form["blocked"]["kind"] != "unfinished" {
+            return Ok(None);
+        }
+        if self.unfinished_reports(spec.ticket, step)?.len() >= 2 {
+            return Ok(None);
+        }
+        let Some(start) = self.start_state(spec.ticket, job)? else {
+            return Ok(None);
+        };
+        let old_tree = start["tree"].as_str();
+        let Some(old_head) = start["head"].as_str() else {
+            return Ok(None);
+        };
+        let Some(saved) = self.store.held_event(spec.ticket, WIP_SAVED) else {
+            return Ok(None);
+        };
+        if saved["after_job"].as_i64() != Some(job.0) {
+            return Ok(None);
+        }
+        let Some(commit) = saved["commit"].as_str() else {
+            return Ok(None);
+        };
+        if self.others_review(spec.ticket, job)? {
+            return Ok(None);
+        }
+        let Some(worktree) = self.worktree_of(spec.ticket)? else {
+            return Ok(None);
+        };
+        if worktree.path != spec.worktree {
+            return Ok(None);
+        }
+        let repo = self.store.ticket(spec.ticket)?.repo;
+        let Some(end) = self.git.state(&repo, spec.ticket).ok().flatten() else {
+            return Ok(None);
+        };
+        if end.head.0 == old_head {
+            let Some(old_tree) = old_tree else {
+                return Ok(None);
+            };
+            let Ok(tree) = self.git.tree(&worktree, &CommitSha(commit.to_string())) else {
+                return Ok(None);
+            };
+            if tree == old_tree {
+                return Ok(None);
+            }
+        }
+        let model = self
+            .store
+            .jobs(spec.ticket)?
+            .into_iter()
+            .find(|row| row.id == job)
+            .and_then(|row| row.model);
+        Ok(Some(Event::JobRetried {
+            job,
+            kind: spec.kind,
+            rule: "unfinished".to_string(),
+            commit: Facts::fold(&self.events(spec.ticket)?).head,
+            may_still_run: None,
+            model,
+            text: handoff.form["blocked"]["details"]
+                .as_str()
+                .map(str::to_string),
+            next: None,
+        }))
+    }
+
+    pub(super) fn unfinished_brief(
+        &self,
+        step: Step,
+        spec: &JobSpec,
+        job: JobId,
+    ) -> Result<Option<String>, Halt> {
+        let Some((_, text)) = self.unfinished_pending(spec.ticket, step, spec.kind, Some(job))?
+        else {
+            return Ok(None);
+        };
+        Ok(Some(format!(
+            "\n\n## Continue unfinished work\n\nThe previous job saved its work and said:\n\n{text}\n\nContinue from the saved branch."
+        )))
+    }
+
+    /// Whether the latest unfinished job is still being continued, including
+    /// intervening attempts that themselves were retried before finishing.
+    pub(super) fn unfinished_pending(
+        &self,
+        ticket: TicketId,
+        step: Step,
+        kind: JobKind,
+        before: Option<JobId>,
+    ) -> Result<Option<(JobId, String)>, Halt> {
+        let Some((previous, text)) = self.unfinished_reports(ticket, step)?.pop() else {
+            return Ok(None);
+        };
+        let retried: std::collections::BTreeSet<_> = self
+            .store
+            .events(ticket)?
+            .into_iter()
+            .filter(|row| row.name == "job.retried")
+            .filter_map(|row| row.payload["job"].as_i64().map(JobId))
+            .collect();
+        let jobs = self.store.jobs(ticket)?;
+        if !jobs
+            .iter()
+            .any(|row| row.id == previous && row.kind == kind)
+        {
+            return Ok(None);
+        }
+        let pending = jobs
+            .iter()
+            .filter(|row| {
+                row.kind == kind
+                    && row.id > previous
+                    && before.is_none_or(|id| row.id < id)
+                    && row.handle.is_some()
+            })
+            .all(|row| retried.contains(&row.id));
+        Ok(pending.then_some((previous, text)))
+    }
+
+    fn name_unfinished(&self, step: Step, spec: &JobSpec, seen: &mut String) -> Result<(), Halt> {
+        for (job, text) in self.unfinished_reports(spec.ticket, step)? {
+            seen.push_str(&format!("\nJob {job} continued with work left: {text}"));
+        }
+        Ok(())
     }
 
     /// Add to a park of the build `job` what the job that gave up before it
@@ -210,7 +416,7 @@ impl Conductor<'_> {
         let Some(next) = self.next_entry(spec, &model)? else {
             return Ok(None);
         };
-        let facts = Facts::fold(&self.events(spec.ticket)?);
+        let facts = self.recorded_facts(spec.ticket)?;
         Ok(Some(Event::JobRetried {
             job,
             kind: spec.kind,

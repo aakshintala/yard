@@ -56,14 +56,14 @@ system-version "" 16 796 358 41 under the bar
 - "Version" 16 796 51 21 under the bar
 - "0.1.0, deployed 1 Dec 04:40, 412 MB" 16 825 358 12 under the bar
 home-bar "" 0 778 390 66 bg=#000000 ink=#e0e0e0
-bar-home "" 16 786 72 44 bg=#002020 ink=#80c0e0 label="Home"
-- "Home" 36 813 31 12 bg=#002020 ink=#80c0e0
-bar-inbox "" 88 786 72 44 bg=#000000 ink=#e0e0e0 label="Inbox, 4 need you"
-- "4" 139 787 7 12 bg=#202020 ink=#e0a060
-- "Inbox" 109 813 29 12 bg=#000000 ink=#e0e0e0
-bar-recent "" 159 786 72 44 bg=#000000 ink=#e0e0e0 label="Recent"
-- "Recent" 177 813 36 12 bg=#000000 ink=#e0e0e0
-bar-tickets "" 231 786 72 44 bg=#000000 ink=#e0e0e0 label="Tickets"
-- "Tickets" 248 813 38 12 bg=#000000 ink=#e0e0e0
-bar-search "" 302 786 72 44 bg=#000000 ink=#e0e0e0 label="Search"
-- "Search" 320 813 37 12 bg=#000000 ink=#e0e0e0
+bar-home "" 16 786 90 44 bg=#002020 ink=#80c0e0 label="Home"
+- "Home" 45 813 31 12 bg=#002020 ink=#80c0e0
+bar-recent "" 106 786 90 44 bg=#000000 ink=#e0e0e0 label="Recent, 4 need you"
+bar-recent-icon "" 139 791 22 22 bg=#000000 ink=#e0e0e0
+bar-recent-count "" 161 785 16 16 bg=#202020 ink=#e0a060
+- "4" 166 787 7 12 bg=#202020 ink=#e0a060
+- "Recent" 132 813 36 12 bg=#000000 ink=#e0e0e0
+bar-tickets "" 195 786 90 44 bg=#000000 ink=#e0e0e0 label="Tickets"
+- "Tickets" 221 813 38 12 bg=#000000 ink=#e0e0e0
+bar-search "" 285 786 90 44 bg=#000000 ink=#e0e0e0 label="Search"
+- "Search" 311 813 37 12 bg=#000000 ink=#e0e0e0

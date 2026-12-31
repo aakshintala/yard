@@ -394,10 +394,27 @@ impl LiveJobRunner {
         let order = recorded.as_ref().unwrap_or(order);
         refuse(order, refused, &format!("job {key}"))?;
         let kind = self.kind(key)?;
+        // The atomic inputs already contain the remote log, report and exit.
+        if kind == JobKind::Check
+            && order
+                .check
+                .as_ref()
+                .is_some_and(|check| check.first.is_some())
+        {
+            if let Some(token) = token {
+                self.tokens
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .insert(key.to_string(), token);
+            }
+            return Ok(JobHandle(key.to_string()));
+        }
+        let mut slot = None;
         let mut command = match (kind, &order.check) {
             (JobKind::Check, Some(check)) => {
                 let rev = order.head.as_ref().map(|head| head.0.clone());
-                let (cwd, check) = self.ready_slot(key, order, check, rev.as_deref())?;
+                let (cwd, check, paths) = self.ready_slot(key, order, check, rev.as_deref())?;
+                slot = paths;
                 let mut command = self.whole_check_command(key, &dir, &cwd, None, &check)?;
                 self.tools_env(&mut command, &dir, &[]);
                 command
@@ -472,7 +489,7 @@ impl LiveJobRunner {
             // directory is no evidence of it.
             command.env("YARD_WORKTREE", &order.worktree);
         }
-        self.spawn_supervisor(&dir, command)?;
+        self.spawn_in_slot(&dir, command, slot)?;
         Ok(JobHandle(key.to_string()))
     }
 

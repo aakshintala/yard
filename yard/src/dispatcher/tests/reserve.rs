@@ -134,6 +134,27 @@ impl Rig {
 /// next lane that frees goes to it, not to the other repo's older ticket,
 /// which waits on the hold. No running ticket is stopped for it.
 #[test]
+fn access_only_repo_does_not_hold_lanes_or_places() {
+    let mut rig = rig("reserve-access-only", 1, |config| {
+        config.repos.get_mut(HELD).unwrap().access_only = true;
+    });
+    rig.ticket_of("inactive", HELD);
+    let first = rig.ticket_of("first", OTHER);
+    let second = rig.ticket_of("second", OTHER);
+    assert_eq!(rig.dispatcher.tick().unwrap(), [first, second]);
+    assert!(
+        !rig.shared
+            .lock()
+            .lane_wanted
+            .iter()
+            .any(|(_, repo)| repo == HELD)
+    );
+    assert!(!rig.shared.lock().place_wanted.contains(HELD));
+    rig.gate.open(first);
+    rig.gate.open(second);
+}
+
+#[test]
 fn a_held_lane_is_lent_while_idle_and_returned_at_the_next_free_lane() {
     let mut rig = rig("reserve-lend", 1, |_| {});
     let first = rig.ticket_of("first", OTHER);

@@ -141,7 +141,6 @@ pub(crate) fn keep(cwd: &Path, path: &str, dir: &Path) -> io::Result<()> {
 /// looks like a result is never read as one. Err when the text is not
 /// well-formed XML, its root is not `<testsuites>` or `<testsuite>`, or a
 /// testcase has no name.
-#[cfg(test)]
 pub(crate) fn parse(xml: &str) -> Result<(Vec<String>, Vec<String>), String> {
     parse_with_build_failures(xml).map(|(failed, passed, _)| (failed, passed))
 }

@@ -18,8 +18,31 @@ mod tests;
 pub(crate) struct Pending {
     next: AtomicU64,
     calls: Mutex<HashMap<u64, Sender<String>>>,
+    /// Routes seen by this worker process survive host-link reconnects. The
+    /// account runner owns the durable fence across worker restarts.
+    routes: Mutex<HashMap<String, RelayRoute>>,
 }
 impl Pending {
+    pub(crate) fn check_role_route(&self, route: &RelayRoute) -> Result<(), String> {
+        let routes = self.routes.lock().unwrap_or_else(PoisonError::into_inner);
+        if routes.get(&route.key).is_some_and(|saved| saved != route) {
+            return Err("worker job key belongs to another saved role route".into());
+        }
+        Ok(())
+    }
+
+    pub(crate) fn bind_role_route(&self, route: &RelayRoute) -> Result<(), String> {
+        let mut routes = self.routes.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(saved) = routes.get(&route.key) {
+            if saved != route {
+                return Err("worker job key belongs to another saved role route".into());
+            }
+        } else {
+            routes.insert(route.key.clone(), route.clone());
+        }
+        Ok(())
+    }
+
     pub(crate) fn reply(&self, id: u64, response: String) {
         if let Some(send) = self
             .calls
@@ -41,7 +64,7 @@ struct Mapping {
     service_uid: u32,
 }
 
-fn mapped(route: &RelayRoute) -> Result<PathBuf, String> {
+pub(super) fn mapped(route: &RelayRoute) -> Result<PathBuf, String> {
     if route.role.is_empty()
         || !route
             .role

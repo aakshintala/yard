@@ -36,6 +36,8 @@
   "posts": [
     {
       "id": 90,
+      "for": ["coordinator"],
+      "fyi": [],
       "at": 1796214000000,
       "revision": 1,
       "edited": false,
@@ -90,6 +92,8 @@
     },
     {
       "id": 91,
+      "for": [],
+      "fyi": [],
       "at": 1796214180000,
       "revision": 1,
       "edited": false,
@@ -125,6 +129,12 @@
   "park_offer": null,
   "continued_in": [],
   "shelf": [],
+  "reply_goes_to": {
+    "lead": [
+      "coordinator"
+    ],
+    "waiting": []
+  },
   "refs": [],
   "reading": [],
   "root_text": "How long until the Touch ID prompt is gone?",
@@ -167,5 +177,31 @@
   "standup": null,
   "model_pick": null,
   "effort_pick": null,
-  "model_now": null
+  "model_now": null,
+  "role_machines": [
+    {
+      "default_host": "lane-host",
+      "generation": null,
+      "role": "surveyor",
+      "saved_override": null,
+      "selected_host": "lane-host",
+      "sessions": []
+    },
+    {
+      "default_host": "lane-host",
+      "generation": null,
+      "role": "switchyard",
+      "saved_override": null,
+      "selected_host": "lane-host",
+      "sessions": []
+    },
+    {
+      "default_host": "lane-host",
+      "generation": null,
+      "role": "flywheel",
+      "saved_override": null,
+      "selected_host": "lane-host",
+      "sessions": []
+    }
+  ]
 }

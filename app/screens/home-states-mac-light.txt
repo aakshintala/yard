@@ -5,38 +5,36 @@ side-search "" 16 69 268 32 bg=#e0e0e0 ink=#606060 label="Search"
 - "Search" 28 75 216 20 bg=#e0e0e0 ink=#606060
 - "⌘K" 254 79 18 12 bg=#e0e0e0 ink=#808080
 home-list "" 0 109 300 647 bg=#e0e0e0 ink=#202020
-needs-you "" 0 109 300 36 bg=#e0e0e0 ink=#202020 label="Inbox, 4"
-- "Inbox" 16 117 251 20 bg=#e0e0e0 ink=#202020
+recent "" 0 109 300 36 bg=#e0e0e0 ink=#202020 label="Recent, 4"
+- "Recent" 16 117 251 20 bg=#e0e0e0 ink=#202020
 - "4" 277 121 7 12 bg=#e0e0e0 ink=#806000
-recent "" 0 145 300 36 bg=#e0e0e0 ink=#202020 label="Recent"
-- "Recent" 16 153 43 20 bg=#e0e0e0 ink=#202020
-- "Channels" 0 181 300 32 bg=#e0e0e0 ink=#808080
-- "General" 48 221 221 20 bg=#e0e0e0 ink=#202020
+- "Channels" 0 145 300 32 bg=#e0e0e0 ink=#808080
+- "General" 48 185 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 189 5 12 bg=#e0e0e0 ink=#202020
+- "Eval" 48 221 221 20 bg=#e0e0e0 ink=#202020
 - "1" 279 225 5 12 bg=#e0e0e0 ink=#202020
-- "Eval" 48 257 221 20 bg=#e0e0e0 ink=#202020
+- "Identities" 48 257 221 20 bg=#e0e0e0 ink=#202020
 - "1" 279 261 5 12 bg=#e0e0e0 ink=#202020
-- "Identities" 48 293 221 20 bg=#e0e0e0 ink=#202020
-- "1" 279 297 5 12 bg=#e0e0e0 ink=#202020
-- "Fiber cutover" 48 329 236 20 bg=#e0e0e0 ink=#202020
-- "Release notes" 48 365 236 20 bg=#e0e0e0 ink=#202020
-- "Flaky tests" 48 401 236 20 bg=#e0e0e0 ink=#202020
-- "Direct" 0 429 300 32 bg=#e0e0e0 ink=#808080
-stuck-coordinator "" 30 483 11 11 bg=#e0e0e0 ink=#a04040
-- "Coordinator" 48 470 221 20 bg=#e0e0e0 ink=#202020
-- "1" 279 474 5 12 bg=#e0e0e0 ink=#202020
-working-surveyor "" 30 521 11 11 bg=#e0e0e0 ink=#008020
-- "Surveyor" 48 508 236 20 bg=#e0e0e0 ink=#202020
-idle-flywheel "" 30 559 11 11 bg=#e0e0e0 ink=#606060
-- "Flywheel" 48 546 236 20 bg=#e0e0e0 ink=#202020
-stuck-switchyard "" 30 597 11 11 bg=#e0e0e0 ink=#008060
-- "Switchyard" 48 584 236 20 bg=#e0e0e0 ink=#202020
-- "Design" 48 622 236 20 bg=#e0e0e0 ink=#202020
-- "Yard" 0 651 300 32 bg=#e0e0e0 ink=#808080
-home-tickets "" 0 683 300 36 bg=#e0e0e0 ink=#202020 label="Tickets"
-- "Tickets" 16 691 249 20 bg=#e0e0e0 ink=#202020
-- "11" 275 695 9 12 bg=#e0e0e0 ink=#606060
-home-system "" 0 719 300 36 bg=#e0e0e0 ink=#202020 label="System"
-- "System" 16 727 268 20 bg=#e0e0e0 ink=#202020
+- "Fiber cutover" 48 293 236 20 bg=#e0e0e0 ink=#202020
+- "Release notes" 48 329 236 20 bg=#e0e0e0 ink=#202020
+- "Flaky tests" 48 365 236 20 bg=#e0e0e0 ink=#202020
+- "Direct" 0 393 300 32 bg=#e0e0e0 ink=#808080
+stuck-coordinator "" 30 447 11 11 bg=#e0e0e0 ink=#a04040
+- "Coordinator" 48 434 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 438 5 12 bg=#e0e0e0 ink=#202020
+working-surveyor "" 30 485 11 11 bg=#e0e0e0 ink=#008020
+- "Surveyor" 48 472 236 20 bg=#e0e0e0 ink=#202020
+idle-flywheel "" 30 523 11 11 bg=#e0e0e0 ink=#606060
+- "Flywheel" 48 510 236 20 bg=#e0e0e0 ink=#202020
+stuck-switchyard "" 30 561 11 11 bg=#e0e0e0 ink=#008060
+- "Switchyard" 48 548 236 20 bg=#e0e0e0 ink=#202020
+- "Design" 48 586 236 20 bg=#e0e0e0 ink=#202020
+- "Yard" 0 615 300 32 bg=#e0e0e0 ink=#808080
+home-tickets "" 0 647 300 36 bg=#e0e0e0 ink=#202020 label="Tickets"
+- "Tickets" 16 655 249 20 bg=#e0e0e0 ink=#202020
+- "11" 275 659 9 12 bg=#e0e0e0 ink=#606060
+home-system "" 0 683 300 36 bg=#e0e0e0 ink=#202020 label="System"
+- "System" 16 691 268 20 bg=#e0e0e0 ink=#202020
 side-settings "" 5 756 44 44 bg=#e0e0e0 ink=#202020 label="Settings"
 side-glance "" 49 756 44 44 bg=#e0e0e0 ink=#202020 label="System at a glance"
 main "" 300 28 900 772 bg=#e0e0e0 ink=#202020
@@ -51,6 +49,7 @@ channel-list "" 301 89 890 550 bg=#e0e0e0 ink=#202020
 - "Yard" 370 458 28 20 bg=#e0e0e0 ink=#202020
 - "needs you" 412 462 55 12 bg=#e0e0e0 ink=#806000
 - "12:58" 481 462 28 12 bg=#e0e0e0 ink=#808080
+- "to you" 516 462 32 12 bg=#e0e0e0 ink=#606060
 - "The failing check is the socket test on Linux. It started with the merge at 15:37." 370 482 790 22 bg=#e0e0e0 ink=#202020
 - "Y" 428 514 8 12 bg=#e0e0e0 ink=#202020
 - "2 replies" 446 514 44 12 bg=#e0e0e0 ink=#2080e0
@@ -60,6 +59,7 @@ mark-owner "" 332 548 28 28 bg=#e0e0e0 ink=#202020
 - "Y" 342 556 8 12 bg=#e0e0e0 ink=#202020
 - "You" 370 548 24 20 bg=#e0e0e0 ink=#202020
 - "12:30" 402 552 28 12 bg=#e0e0e0 ink=#808080
+- "to surveyor, flywheel" 438 552 108 12 bg=#e0e0e0 ink=#606060
 - "Nothing has merged since noon. What's stuck?\u{a0}\u{e000}" 370 572 790 22 bg=#e0e0e0 ink=#202020
 tick-70 "" 686 580 8 8 bg=#e0e0e0 ink=#2080e0 label="Picked up by Surveyor, 12:31"
 mark-owner "" 424 603 16 16 bg=#e0e0e0 ink=#202020

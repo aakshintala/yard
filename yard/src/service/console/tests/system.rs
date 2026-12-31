@@ -644,19 +644,8 @@ fn api_system_says_what_runs_by_group() {
     world.store.new_job(run, numbered, JobKind::Build).unwrap();
     world.clock.advance(Duration::from_secs(60));
     let job = world.store.new_job(run, numbered, JobKind::Build).unwrap();
-    // A title of another form in a piece of work, held with no record yet.
-    world
-        .store
-        .open_work(&crate::store::NewWork {
-            slug: "notes".to_string(),
-            name: "Release notes".to_string(),
-            scope: "What each release says".to_string(),
-            keeper: None,
-            by: "owner".to_string(),
-        })
-        .unwrap();
+    // A numbered title held with no record yet.
     let in_work = ticket(&world, "Console 46: the page", &[]);
-    world.store.set_ticket_work(in_work, "notes").unwrap();
     world
         .store
         .claim(in_work, &holder("lane-host"), LEASE)
@@ -694,7 +683,7 @@ fn api_system_says_what_runs_by_group() {
                "group": "Console", "step": "merging", "host": "lane-host",
                "since": job.started_at.0}),
         json!({"ticket": in_work.to_string(), "title": "Console 46: the page",
-               "group": "Release notes", "step": "claiming", "host": "lane-host",
+               "group": "Console", "step": "claiming", "host": "lane-host",
                "since": since_of(in_work)}),
         json!({"ticket": plain.to_string(), "title": "Fix the flaky upload test",
                "group": "widgets", "step": "merging", "host": "lane-host",
@@ -720,98 +709,29 @@ fn api_system_says_what_runs_by_group() {
     same_fields(&value["running"], &fixture["running"], "system.running");
 }
 
-/// `yard ticket file` (`new`) and `yard ticket edit` take `--work` and
-/// refuse a slug no piece of work has, writing nothing.
+/// Ticket commands no longer accept channel assignment.
 #[test]
-fn ticket_file_and_edit_take_work_and_refuse_an_unknown_slug() {
-    use crate::service::server::Response;
-    let world = world("system-ticket-work", Duration::from_secs(5));
-    world
-        .store
-        .open_work(&crate::store::NewWork {
-            slug: "notes".to_string(),
-            name: "Release notes".to_string(),
-            scope: "What each release says".to_string(),
-            keeper: None,
-            by: "owner".to_string(),
-        })
-        .unwrap();
-    let file = |title: &str, work: &str| {
-        yard(
-            &world,
-            &[
-                "ticket",
-                "file",
-                "--repo",
-                "example/widgets",
-                "--title",
-                title,
-                "--summary",
-                "S",
-                "--work",
-                work,
-            ],
-        )
-    };
-    let before = world.store.list_tickets().unwrap().len();
-    let answer = file("Refused", "nope");
+fn ticket_file_and_edit_reject_work() {
     assert!(
-        matches!(&answer, Response::Error(error) if error.contains("--work nope")),
-        "{answer:?}"
+        crate::cli::Cli::try_parse_from([
+            "yard",
+            "ticket",
+            "new",
+            "--repo",
+            "example/widgets",
+            "--title",
+            "New",
+            "--summary",
+            "S",
+            "--work",
+            "notes"
+        ])
+        .is_err()
     );
-    assert_eq!(
-        world.store.list_tickets().unwrap().len(),
-        before,
-        "nothing filed"
-    );
-
-    assert!(matches!(file("Filed", "notes"), Response::Ok(_)));
-    let filed = world.store.list_tickets().unwrap().last().unwrap().clone();
-    assert_eq!(
-        world
-            .store
-            .ticket_work(filed.id)
-            .unwrap()
-            .map(|work| work.slug),
-        Some("notes".to_string())
-    );
-    assert_eq!(
-        crate::service::console::tickets::group(&world.store, &filed).unwrap(),
-        "Release notes"
-    );
-
-    let other = ticket(&world, "Plain", &[]);
-    let id = other.to_string();
-    let answer = yard(&world, &["ticket", "edit", &id, "--work", "nope"]);
     assert!(
-        matches!(&answer, Response::Error(error) if error.contains("--work nope")),
-        "{answer:?}"
+        crate::cli::Cli::try_parse_from(["yard", "ticket", "edit", "t-1", "--work", "notes"])
+            .is_err()
     );
-    assert_eq!(world.store.ticket_work(other).unwrap(), None);
-    let answer = yard(&world, &["ticket", "edit", &id, "--work", "notes"]);
-    assert!(matches!(answer, Response::Ok(_)), "{answer:?}");
-    assert_eq!(
-        world
-            .store
-            .ticket_work(other)
-            .unwrap()
-            .map(|work| work.slug),
-        Some("notes".to_string())
-    );
-    assert_eq!(
-        world.store.ticket(other).unwrap().revision,
-        1,
-        "no text changed"
-    );
-    // With a new title too, refused whole on an unknown slug.
-    let answer = yard(
-        &world,
-        &[
-            "ticket", "edit", &id, "--at", "1", "--title", "New", "--work", "nope",
-        ],
-    );
-    assert!(matches!(answer, Response::Error(_)), "{answer:?}");
-    assert_eq!(world.store.ticket(other).unwrap().title, "Plain");
 }
 
 #[test]
@@ -1893,4 +1813,72 @@ fn api_system_and_status_show_a_hosts_display_name_or_its_key() {
     assert!(text.contains("roundhouse-9"), "{text}");
     assert!(!text.contains("shown-host"), "{text}");
     assert!(text.contains("plain-host"), "{text}");
+}
+
+/// A console request and a socket command, each answered by the service,
+/// flushed by the dispatcher, are in the day's figures after a restart
+/// (contracts.md, Service).
+#[test]
+fn answered_requests_are_in_the_days_figures_after_a_restart() {
+    use std::io::BufRead;
+    use std::os::unix::net::{UnixListener, UnixStream};
+
+    let world = world("speed-figures", Duration::from_secs(5));
+    let answer = owner_get(&world, "/api/tickets");
+    assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+
+    let socket = world.dir.join("s");
+    let server = crate::service::server::Server {
+        config: world.live.clone(),
+        clock: world.clock.clone(),
+        lanes: world.lanes.clone(),
+        shared: world.shared.clone(),
+        request_timeout: Duration::from_secs(5),
+        response_timeout: Duration::from_secs(5),
+    };
+    let listener = UnixListener::bind(&socket).unwrap();
+    std::thread::spawn(move || server.serve(listener));
+    let command = crate::cli::Cli::try_parse_from(["yard", "--config", "c", "status"])
+        .unwrap()
+        .command;
+    let request = crate::service::server::Request {
+        command,
+        stdin: String::new(),
+        token: None,
+    };
+    let mut stream = UnixStream::connect(&socket).unwrap();
+    writeln!(stream, "{}", serde_json::to_string(&request).unwrap()).unwrap();
+    let mut answer = String::new();
+    std::io::BufReader::new(stream)
+        .read_line(&mut answer)
+        .unwrap();
+    assert!(!answer.is_empty());
+
+    // The guards drop after the peers have their answers.
+    let tick = |shared: Arc<Shared>| {
+        crate::dispatcher::Dispatcher::new(
+            &world.live,
+            world.clock.clone(),
+            world.lanes.clone(),
+            shared,
+        )
+        .unwrap()
+        .tick()
+        .unwrap();
+    };
+    std::thread::sleep(Duration::from_millis(100));
+    tick(world.shared.clone());
+    world.clock.advance(Duration::from_secs(24 * 60 * 60));
+    tick(Arc::new(Shared::new(1)));
+
+    let trends = world.store.speed_trends().unwrap();
+    for name in [
+        "request.command status.count",
+        "request.GET /api/tickets.count",
+    ] {
+        let trend = trends.iter().find(|t| t.name == name);
+        let names: Vec<_> = trends.iter().map(|t| &t.name).collect();
+        let trend = trend.unwrap_or_else(|| panic!("{name} in {names:?}"));
+        assert_eq!(trend.days[0].value, Some(1.0), "{name}");
+    }
 }

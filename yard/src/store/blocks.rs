@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use rusqlite::{OptionalExtension, params};
 
 use super::{Store, StoreError, TicketState, text};
-use crate::types::{TicketId, Timestamp};
+use crate::values::ids::{TicketId, Timestamp};
 
 /// A row of `ticket_blocks`: `(ticket, blocked_by, started_at, ended_at)`.
 #[cfg(test)]
@@ -30,10 +30,7 @@ pub(crate) struct BlockedStat {
 }
 
 /// The data step of `0000_baseline`: the record starts when the store does.
-pub(super) fn start_record(
-    tx: &rusqlite::Transaction<'_>,
-    now: Timestamp,
-) -> Result<(), StoreError> {
+pub(super) fn start_record(tx: &rusqlite::Connection, now: Timestamp) -> Result<(), StoreError> {
     tx.execute(
         "INSERT INTO ticket_blocks_from (id, from_at) VALUES (1, ?1)
          ON CONFLICT (id) DO UPDATE SET from_at = MAX(from_at, excluded.from_at)",

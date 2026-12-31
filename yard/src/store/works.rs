@@ -1,6 +1,5 @@
-//! Channels (console-api.md, The board, "Channels"): a piece of work that
-//! ends, or a standing flow of like threads. Any channel may have a keeper
-//! role and keyed threads. A root post carries the channel it is placed in.
+//! Channels (console-api.md, The board, "Channels"): named places for
+//! threads. A channel may hold keyed threads.
 
 use rusqlite::{OptionalExtension, Row, params};
 use serde::Serialize;
@@ -9,11 +8,7 @@ use super::commitments::YARDD;
 use super::posts::{CLOSES, NewPost, OWNER, Post, PostKind, Topic, check_name};
 use super::triage::{MOVED_PREFIX, PLACED_PREFIX};
 use super::{Store, StoreError};
-use crate::types::{TicketId, Timestamp};
-
-/// How long a piece of work with no open thread stays current after a
-/// thread was last started in or placed into it.
-pub(crate) const CURRENT_MS: i64 = 7 * 24 * 60 * 60 * 1000;
+use crate::values::ids::Timestamp;
 
 /// The name the console gives the channel of threads with no work; no work
 /// it names can be hidden.
@@ -34,7 +29,7 @@ pub struct Work {
     /// One line saying what belongs in it.
     pub(crate) scope: String,
     pub(crate) opened_by: String,
-    /// The channel's keeper role, if it has one.
+    /// Retained as null for older readers.
     pub(crate) keeper: Option<String>,
     pub(crate) at: Timestamp,
     /// When a thread was last started in or placed into it; `at` until one
@@ -42,8 +37,7 @@ pub struct Work {
     pub(crate) last_at: Timestamp,
     /// Its open threads.
     pub(crate) open: i64,
-    /// A channel with a keeper always; any other while it holds an open thread or
-    /// `last_at` is under 7 days old. Otherwise it is listed as finished.
+    /// Every channel stays current until hidden.
     pub(crate) current: bool,
     /// Its channel is hidden (console-api.md, Amendment 2026-12-06 (10)):
     /// out of the Channels list and every count, every read of it working
@@ -56,13 +50,13 @@ pub(crate) struct NewWork {
     pub(crate) slug: String,
     pub(crate) name: String,
     pub(crate) scope: String,
-    /// The channel's keeper role, if it has one.
+    /// Legacy input, ignored. New callers do not assign channel keepers.
     pub(crate) keeper: Option<String>,
     /// Who opens it.
     pub(crate) by: String,
 }
 
-const COLUMNS: &str = "w.id, w.slug, w.name, w.scope, w.opened_by, w.keeper, w.at, \
+const COLUMNS: &str = "w.id, w.slug, w.name, w.scope, w.opened_by, NULL, w.at, \
      w.last_at, (SELECT COUNT(*) FROM topic_last l INDEXED BY topic_page_work_open WHERE l.work = w.id \
        AND l.closed_id IS NULL), w.hidden";
 
@@ -70,7 +64,7 @@ fn columns() -> String {
     COLUMNS.replace("{CLOSES}", CLOSES)
 }
 
-fn row_work(row: &Row<'_>, now: Timestamp) -> rusqlite::Result<Work> {
+fn row_work(row: &Row<'_>, _now: Timestamp) -> rusqlite::Result<Work> {
     let keeper: Option<String> = row.get(5)?;
     let last_at = Timestamp(row.get(7)?);
     let open: i64 = row.get(8)?;
@@ -80,7 +74,7 @@ fn row_work(row: &Row<'_>, now: Timestamp) -> rusqlite::Result<Work> {
         name: row.get(2)?,
         scope: row.get(3)?,
         opened_by: row.get(4)?,
-        current: keeper.is_some() || open > 0 || now.0 - last_at.0 < CURRENT_MS,
+        current: true,
         keeper,
         at: Timestamp(row.get(6)?),
         last_at,
@@ -120,8 +114,7 @@ impl Store {
         self.routing.roles.iter().any(|role| role == name)
     }
 
-    /// Open a channel, with or without a keeper. Any configured role or
-    /// the owner opens one; a keeper must be a configured role. Fails,
+    /// Open a channel. Any configured role or the owner opens one. Fails,
     /// writing nothing, on a bad slug, name or scope, on a name another
     /// place shows, and on a slug in use.
     pub(crate) fn open_work(&self, new: &NewWork) -> Result<Work, StoreError> {
@@ -129,11 +122,6 @@ impl Store {
         if by != OWNER && !self.is_role(by) {
             return Err(StoreError::Board(format!(
                 "{by} may not open a channel: only a configured role or the owner may"
-            )));
-        }
-        if let Some(keeper) = new.keeper.as_ref().filter(|keeper| !self.is_role(keeper)) {
-            return Err(StoreError::Board(format!(
-                "--keeper {keeper} is not a configured role"
             )));
         }
         check_line("name", &new.name)?;
@@ -162,16 +150,9 @@ impl Store {
         }
         let at = self.now().0;
         self.conn.execute(
-            "INSERT INTO works (slug, name, scope, opened_by, keeper, at, last_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
-            params![
-                new.slug,
-                new.name.trim(),
-                new.scope.trim(),
-                by,
-                new.keeper,
-                at
-            ],
+            "INSERT INTO works (slug, name, scope, opened_by, at, last_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?5)",
+            params![new.slug, new.name.trim(), new.scope.trim(), by, at],
         )?;
         let work = self.work(&new.slug)?;
         if let Some(tx) = tx {
@@ -180,7 +161,7 @@ impl Store {
         Ok(work)
     }
 
-    /// The channel with `slug`, current or finished.
+    /// The channel with `slug`.
     pub fn work(&self, slug: &str) -> Result<Work, StoreError> {
         self.find_work(slug)?
             .ok_or_else(|| StoreError::Board(format!("no channel has slug {slug}")))
@@ -209,14 +190,12 @@ impl Store {
         )?)
     }
 
-    /// Every channel without a keeper, then every one with, each in the
-    /// order opened.
+    /// Every channel, in the order opened.
     pub(crate) fn works(&self) -> Result<Vec<Work>, StoreError> {
         let now = self.now();
-        let mut statement = self.conn.prepare(&format!(
-            "SELECT {} FROM works w ORDER BY w.keeper IS NOT NULL, w.id",
-            columns()
-        ))?;
+        let mut statement = self
+            .conn
+            .prepare(&format!("SELECT {} FROM works w ORDER BY w.id", columns()))?;
         let rows = statement.query_map([], |row| row_work(row, now))?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
@@ -310,48 +289,6 @@ impl Store {
         self.work(slug)
     }
 
-    /// Put `ticket` in the piece of work `slug` (console-api.md, Amendment
-    /// 13): `yard ticket new --work` and `yard ticket edit --work`. Refused,
-    /// writing nothing, for a slug no channel has, for one with a keeper, and
-    /// for a ticket the store does not hold.
-    pub(crate) fn set_ticket_work(&self, ticket: TicketId, slug: &str) -> Result<Work, StoreError> {
-        self.ticket(ticket)?;
-        let work = self.work_for_ticket(slug)?;
-        self.conn.execute(
-            "UPDATE tickets SET work = ?1 WHERE id = ?2",
-            params![work.id, ticket.0],
-        )?;
-        Ok(work)
-    }
-
-    /// The channel `slug` names, for a ticket to go in; refused for a slug
-    /// no channel has and for a channel with a keeper.
-    pub(crate) fn work_for_ticket(&self, slug: &str) -> Result<Work, StoreError> {
-        let work = self
-            .work(slug)
-            .map_err(|_| StoreError::Board(format!("--work {slug}: no channel has that slug")))?;
-        if let Some(keeper) = &work.keeper {
-            return Err(StoreError::Board(format!(
-                "--work {slug} has a keeper ({keeper}): a ticket goes in a channel with none"
-            )));
-        }
-        Ok(work)
-    }
-
-    /// The piece of work `ticket` is in, if any.
-    pub(crate) fn ticket_work(&self, ticket: TicketId) -> Result<Option<Work>, StoreError> {
-        let id: Option<i64> = self
-            .conn
-            .query_row(
-                "SELECT work FROM tickets WHERE id = ?1",
-                [ticket.0],
-                |row| row.get(0),
-            )
-            .optional()?
-            .flatten();
-        id.map(|id| self.work_by_id(id)).transpose()
-    }
-
     /// The channel the topic of root `root` is in.
     pub fn work_of(&self, root: i64) -> Result<Option<Work>, StoreError> {
         let id: Option<i64> =
@@ -365,10 +302,8 @@ impl Store {
     /// The channel an alert `yardd` raises to the owner about a ticket goes
     /// in (console-api.md, amendment 2026-12-05, "Alerts"): that of the
     /// newest thread on the ticket, closed ones counted and newest by its
-    /// root's time, whose root is in a channel with no keeper. None, so
-    /// General, for any other post, for an alert about no ticket, and when
-    /// no thread on the ticket is in such a channel: a channel with a
-    /// keeper never takes one.
+    /// root's time. None, so General, for an alert about no ticket or when
+    /// no thread on the ticket is in a channel.
     pub(super) fn alert_work(&self, new: &NewPost) -> Result<Option<Work>, StoreError> {
         let Some(ticket) = new.ticket else {
             return Ok(None);
@@ -384,7 +319,7 @@ impl Store {
             .conn
             .query_row(
                 "SELECT r.work FROM posts r JOIN works w ON w.id = r.work
-                 WHERE r.topic IS NULL AND r.ticket = ?1 AND w.keeper IS NULL
+                 WHERE r.topic IS NULL AND r.ticket = ?1
                  ORDER BY r.at DESC, r.id DESC LIMIT 1",
                 [ticket.0],
                 |row| row.get(0),
@@ -404,9 +339,8 @@ impl Store {
 
     /// Place the topic `id` is in into the channel `work` names, or with none into General, and write an `event` in the
     /// topic naming who placed it; a thread never placed may be placed in
-    /// General. The triage role and the owner place any
-    /// thread; any configured role places a thread out of a channel with a
-    /// keeper. Fails, writing nothing, for anyone else, on a thread
+    /// General. The triage role and the owner place any thread. Fails,
+    /// writing nothing, for anyone else, on a thread
     /// already there, and on a keyed thread whose key the target channel
     /// holds open already. Returns the event.
     pub(crate) fn place_topic(
@@ -426,11 +360,9 @@ impl Store {
         let from = self.work_of(root.id)?;
         let to = work.map(|slug| self.work(slug)).transpose()?;
         let triage = self.routing.triage.as_str();
-        let out_of_kept = from.as_ref().is_some_and(|from| from.keeper.is_some());
-        if by != OWNER && by != triage && !out_of_kept {
+        if by != OWNER && by != triage {
             return Err(StoreError::Board(format!(
-                "{by} may not place thread {}: only the triage role ({triage}) or the owner \
-                 may, or any role for a thread in a channel with a keeper",
+                "{by} may not place thread {}: only the triage role ({triage}) or the owner may",
                 root.id
             )));
         }
@@ -615,14 +547,10 @@ mod tests {
             store.open_work(&kept("flakes", "flywheel", "lane-t-1")),
             "only a configured role",
         );
-        refused(
-            store.open_work(&kept("flakes", "nobody", "surveyor")),
-            "--keeper nobody is not a configured role",
-        );
         let flakes = store
-            .open_work(&kept("flakes", "flywheel", "flywheel"))
+            .open_work(&kept("flakes", "nobody", "flywheel"))
             .unwrap();
-        assert_eq!(flakes.keeper.as_deref(), Some("flywheel"));
+        assert_eq!(flakes.keeper, None);
         assert_eq!(flakes.opened_by, "flywheel");
         store
             .open_work(&kept("findings", "switchyard", "owner"))
@@ -677,7 +605,7 @@ mod tests {
                 .new_post_placed(&about(id), &[], Some(slug), None)
                 .unwrap()
         };
-        let alert = |id: Option<crate::types::TicketId>| {
+        let alert = |id: Option<crate::values::ids::TicketId>| {
             let post = store
                 .new_post(&NewPost {
                     sender: YARDD.to_string(),
@@ -693,14 +621,13 @@ mod tests {
         let kept_in = ticket(&store, "kept_in", &[]).id;
         let bare = ticket(&store, "bare", &[]).id;
 
-        // The newest thread in a channel decides, closed or not; a newer one
-        // in a channel with a keeper does not count.
+        // The newest thread in a channel decides, closed or not.
         thread_in(placed, "design");
         let newest = thread_in(placed, "other");
         store.resolve_topic(newest.id, "yardd", None).unwrap();
         thread_in(placed, "flakes");
         store.new_post(&about(placed)).unwrap();
-        assert_eq!(alert(Some(placed)).as_deref(), Some("other"));
+        assert_eq!(alert(Some(placed)).as_deref(), Some("flakes"));
         assert!(
             store
                 .alert_owner_once(Some(placed), "key-1", "Red head key-1")
@@ -717,11 +644,11 @@ mod tests {
             .into_iter()
             .find(|post| post.body.contains("key-1"))
             .unwrap();
-        assert_eq!(store.work_of(once.id).unwrap().unwrap().slug, "other");
+        assert_eq!(store.work_of(once.id).unwrap().unwrap().slug, "flakes");
 
-        // Only a kept channel's thread, no thread, or no ticket: General.
+        // A legacy kept channel is eligible; no thread or no ticket: General.
         thread_in(kept_in, "flakes");
-        assert_eq!(alert(Some(kept_in)), None);
+        assert_eq!(alert(Some(kept_in)).as_deref(), Some("flakes"));
         assert_eq!(alert(Some(bare)), None);
         assert_eq!(alert(None), None);
 
@@ -762,68 +689,18 @@ mod tests {
     }
 
     #[test]
-    fn a_piece_of_work_is_finished_after_7_days_with_no_open_thread_and_current_again_on_a_thread()
-    {
+    fn a_channel_stays_current_after_inactivity_and_closed_threads() {
         let (store, clock) = store();
         store.open_work(&work("design", "flywheel")).unwrap();
+        clock.advance(DAY * 100);
         assert!(store.work("design").unwrap().current);
-        clock.advance(DAY * 7);
-        assert!(
-            !store.work("design").unwrap().current,
-            "7 days after it opened"
-        );
-
-        // Started in while finished: current, and stays so while the thread
-        // is open.
         let root = post_in(&store, "flywheel", "design", None).unwrap();
-        assert!(store.work("design").unwrap().current);
-        clock.advance(DAY * 30);
+        assert_eq!(store.work("design").unwrap().open, 1);
+        store.resolve_topic(root.id, "yardd", None).unwrap();
+        clock.advance(DAY * 100);
         let work = store.work("design").unwrap();
         assert!(work.current);
-        assert_eq!(work.open, 1);
-        store.resolve_topic(root.id, "yardd", None).unwrap();
-        assert!(
-            !store.work("design").unwrap().current,
-            "no open thread, 30 days on"
-        );
-
-        // A thread placed into it makes it current.
-        let general = store.new_post(&note("surveyor", "owner")).unwrap();
-        store
-            .place_topic(general.id, Some("design"), "owner")
-            .unwrap();
-        assert!(store.work("design").unwrap().current);
-        store.resolve_topic(general.id, "yardd", None).unwrap();
-        clock.advance(DAY * 6);
-        assert!(
-            store.work("design").unwrap().current,
-            "placed under 7 days ago"
-        );
-        clock.advance(DAY);
-        assert!(!store.work("design").unwrap().current);
-
-        // A channel with a keeper never finishes.
-        store
-            .open_work(&kept("flakes", "flywheel", "surveyor"))
-            .unwrap();
-        clock.advance(DAY * 100);
-        assert!(store.work("flakes").unwrap().current);
-    }
-
-    #[test]
-    fn starting_a_thread_in_a_finished_work_restarts_its_7_day_clock() {
-        let (store, clock) = store();
-        store.open_work(&work("design", "flywheel")).unwrap();
-        clock.advance(DAY * 30);
-        assert!(!store.work("design").unwrap().current);
-        // Started and closed at once: the start is the last activity.
-        let root = post_in(&store, "flywheel", "design", None).unwrap();
-        store.resolve_topic(root.id, "yardd", None).unwrap();
-        assert!(store.work("design").unwrap().current);
-        clock.advance(DAY * 6);
-        assert!(store.work("design").unwrap().current, "started 6 days ago");
-        clock.advance(DAY);
-        assert!(!store.work("design").unwrap().current, "started 7 days ago");
+        assert_eq!(work.open, 0);
     }
 
     #[test]
@@ -905,18 +782,16 @@ mod tests {
             store.place_topic(root.id, Some("design"), "lane:t-1"),
             "only a configured role or the owner",
         );
-        // Switchyard is neither the keeper nor the triage role.
+        refused(
+            store.place_topic(root.id, Some("design"), "switchyard"),
+            "only the triage role (surveyor) or the owner",
+        );
         let event = store
-            .place_topic(root.id, Some("design"), "switchyard")
+            .place_topic(root.id, Some("design"), "surveyor")
             .unwrap();
         assert_eq!(
             event.body,
-            "Moved from The flakes to The design by switchyard"
-        );
-        // Out of the kept channel, it is no longer the keeper's to move.
-        refused(
-            store.place_topic(root.id, None, "switchyard"),
-            "only the triage role (surveyor) or the owner",
+            "Moved from The flakes to The design by surveyor"
         );
         // Back into the kept channel while it holds the key open is refused.
         post_in(&store, "flywheel", "flakes", Some("test::a")).unwrap();
@@ -1010,8 +885,8 @@ mod tests {
         store
             .conn
             .execute(
-                "INSERT INTO works (slug, name, scope, opened_by, keeper, at, last_at)
-                 VALUES ('general', 'The general', 'Scope', 'flywheel', NULL, 0, 0)",
+                "INSERT INTO works (slug, name, scope, opened_by, at, last_at)
+                 VALUES ('general', 'The general', 'Scope', 'flywheel', 0, 0)",
                 [],
             )
             .unwrap();

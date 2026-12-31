@@ -2,7 +2,7 @@ use serde_json::json;
 
 use super::*;
 use crate::store::cards::Card;
-use crate::store::testing::{store, ticket};
+use crate::store::testing::{open_park_roots, stale_root, store, ticket};
 use crate::store::{NewPost, OWNER, ParkRouting};
 
 fn park(store: &Store, id: TicketId, reason: &str, seen: &str) -> EventRow {
@@ -24,6 +24,10 @@ fn annotations_leave_the_last_park_answerable() {
                 "key": "check-job", "machine": "check-machine", "max_seconds": 3600,
                 "hourly_dollars": 1.0, "dollars": 1.0
             }),
+        ),
+        (
+            crate::store::CHECK_MACHINE_STARTED,
+            json!({"key": "check-job", "machine_id": "m1", "process": 7}),
         ),
         (
             crate::store::CHECK_MACHINE_USAGE,
@@ -334,14 +338,14 @@ fn taker(store: &Store, id: TicketId, row: &EventRow) -> String {
     root.addressee
 }
 
-/// Every reason a park is filed for: each `ParkReason`, as the config's
-/// route check lists them, not a list kept here (a reason added to the
-/// enum is tested at once). `spend.stopped` is an event of its own, parked
+/// Every reason a park is filed for: each `ParkReason`, not a list
+/// kept here (a reason added to the enum is tested at once). `spend.stopped` is an event of its own, parked
 /// by the test apart.
 fn reasons() -> Vec<String> {
-    crate::config::route_check::reasons()
-        .into_iter()
-        .filter(|reason| reason != "spend.stopped")
+    crate::values::step::ParkReason::ALL
+        .iter()
+        .map(|reason| serde_json::to_value(reason).unwrap())
+        .map(|name| name.as_str().unwrap().to_string())
         .collect()
 }
 
@@ -352,7 +356,7 @@ fn reasons() -> Vec<String> {
 #[test]
 fn each_reason_parks_to_its_repos_role() {
     let mut routed = routing(&["alpha", "beta", "hosts", "keys"], &["keys"], &[]);
-    routed.alerts.host = crate::config::RoleList::of(&["hosts"]);
+    routed.alerts.host = crate::values::authority::RoleList::of(&["hosts"]);
     routed.repo_roles = [
         ("example/a".to_string(), "alpha".to_string()),
         ("example/b".to_string(), "beta".to_string()),
@@ -550,7 +554,7 @@ fn a_questions_park_goes_to_the_repos_role_whoever_filed_it() {
 /// neither the repo's role takes every kind.
 #[test]
 fn a_question_goes_to_the_questions_role_then_a_parks_list_then_the_repos_role() {
-    use crate::ports::job_runner::JobKind;
+    use crate::values::runner::JobKind;
     let asking = |store: &Store, kind: &str| {
         let id = ticket(store, kind, &[]).id;
         let run = store.start_run(id, "test-host").unwrap();
@@ -681,7 +685,14 @@ fn the_same_stop_again_posts_nothing_and_keeps_its_taker() {
     park(&store, id, "job_failed", "  ");
     park(&store, id, "job_failed", "second");
     assert_eq!(notices(&store, id).len(), 1);
-    assert_eq!(store.open_park(id).unwrap().unwrap().id, first.id);
+    let current = store.open_park(id).unwrap().unwrap();
+    assert_eq!(current.id, first.id);
+    assert!(
+        current
+            .detail
+            .unwrap()
+            .contains("The previous park had the same reason: job_failed.")
+    );
 }
 
 #[test]
@@ -1034,7 +1045,7 @@ fn a_host_alert_from_before_cards_had_a_detail_is_found_and_closed() {
 /// taker gets its commit, which is the held head or what a close saves.
 #[test]
 fn a_park_bundle_is_for_the_taker_of_an_open_workflow_edit_park_only() {
-    use crate::ports::git::live::bundle::Outgoing;
+    use crate::values::git::Outgoing;
     let (store, _) = store();
     let store = store.with_routing(routing(&["switchyard", "flywheel"], &["switchyard"], &[]));
     let refused =
@@ -1050,7 +1061,7 @@ fn a_park_bundle_is_for_the_taker_of_an_open_workflow_edit_park_only() {
     assert!(error.contains("it is parked ci_failed"), "{error}");
     assert!(error.contains("only a workflow_edit park"), "{error}");
     store
-        .append_event(id, crate::dispatcher::UNPARKED, &json!({}))
+        .append_event(id, crate::values::constants::UNPARKED, &json!({}))
         .unwrap();
 
     // A held push: its head, to the branch it was going to.
@@ -1062,7 +1073,10 @@ fn a_park_bundle_is_for_the_taker_of_an_open_workflow_edit_park_only() {
     store.append_event(id, "parked", &payload).unwrap();
     let got = store.park_commit(id, "switchyard", false).unwrap();
     assert_eq!(got.outgoing, Outgoing::Head);
-    assert_eq!(got.held, Some(crate::types::CommitSha("c1".to_string())));
+    assert_eq!(
+        got.held,
+        Some(crate::values::ids::CommitSha("c1".to_string()))
+    );
     assert_eq!(got.reference, "refs/heads/yard/t-1");
     for caller in ["flywheel", "owner"] {
         let error = refused(store.park_commit(id, caller, false));
@@ -1075,7 +1089,7 @@ fn a_park_bundle_is_for_the_taker_of_an_open_workflow_edit_park_only() {
     // (D-419-1), and the bundle records admin with the taker beside it.
     let by_admin = store.park_commit(id, "admin", true).unwrap();
     assert_eq!(by_admin.taker, "switchyard");
-    let c1 = crate::types::CommitSha("c1".to_string());
+    let c1 = crate::values::ids::CommitSha("c1".to_string());
     let row = store
         .record_park_bundle(id, &by_admin, &c1, "admin", true)
         .unwrap();
@@ -1094,11 +1108,11 @@ fn a_park_bundle_is_for_the_taker_of_an_open_workflow_edit_park_only() {
         expires_at: None,
     };
     store
-        .issue_token(&bound(crate::service::actor::own_uid()), "admin")
+        .issue_token(&bound(crate::local_effects::own_uid()), "admin")
         .unwrap();
     assert!(store.park_commit(id, "admin", true).is_ok());
     let own = store
-        .issue_token(&bound(crate::service::actor::own_uid() + 1), "admin")
+        .issue_token(&bound(crate::local_effects::own_uid() + 1), "admin")
         .unwrap();
     let error = refused(store.park_commit(id, "admin", true));
     assert!(
@@ -1136,7 +1150,7 @@ fn a_park_bundle_is_for_the_taker_of_an_open_workflow_edit_park_only() {
 
     // Once released, there is nothing to bundle or record.
     store
-        .append_event(id, crate::dispatcher::UNPARKED, &json!({}))
+        .append_event(id, crate::values::constants::UNPARKED, &json!({}))
         .unwrap();
     let error = refused(store.park_commit(id, "flywheel", false));
     assert!(error.contains("it is not parked"), "{error}");
@@ -1164,7 +1178,7 @@ fn a_park_bundle_is_for_the_taker_of_an_open_workflow_edit_park_only() {
         .to_string();
     assert!(error.contains("the park's taker is flywheel"), "{error}");
     store
-        .append_event(id, crate::dispatcher::UNPARKED, &json!({}))
+        .append_event(id, crate::values::constants::UNPARKED, &json!({}))
         .unwrap();
     store
         .append_event(id, crate::store::PUSH_HELD, &held)
@@ -1181,7 +1195,7 @@ fn a_park_bundle_is_for_the_taker_of_an_open_workflow_edit_park_only() {
         .record_park_bundle(id, &again, &c1, "switchyard", false)
         .unwrap();
     store
-        .append_event(id, crate::dispatcher::UNPARKED, &json!({}))
+        .append_event(id, crate::values::constants::UNPARKED, &json!({}))
         .unwrap();
 
     // A close's park: what the close saves, for its ref. With no grant
@@ -1201,7 +1215,7 @@ fn a_park_bundle_is_for_the_taker_of_an_open_workflow_edit_park_only() {
     let got = store.park_commit(closing, "admin", true).unwrap();
     assert_eq!(got.taker, "owner");
     // The commit the close recorded, not a new snapshot.
-    let held = crate::types::CommitSha("abc123".to_string());
+    let held = crate::values::ids::CommitSha("abc123".to_string());
     assert_eq!(got.outgoing, Outgoing::Commit(held.clone()));
     assert_eq!(got.held, Some(held));
     assert_eq!(got.reference, format!("refs/yard/closed/{closing}"));
@@ -1224,7 +1238,7 @@ fn a_lane_wait_move_leaves_a_ticket_stopped_since_it_was_chosen() {
         let id = ticket(&store, "Waits", &blocked_by).id;
         let placed = json!({ "host": "box" });
         store
-            .append_event(id, crate::dispatcher::PLACED, &placed)
+            .append_event(id, crate::values::constants::PLACED, &placed)
             .unwrap();
         match stop {
             "marked" => {
@@ -1246,7 +1260,7 @@ fn a_lane_wait_move_leaves_a_ticket_stopped_since_it_was_chosen() {
                 .events(id)
                 .unwrap()
                 .iter()
-                .any(|event| event.name == crate::dispatcher::PLACEMENT_MOVED),
+                .any(|event| event.name == crate::values::constants::PLACEMENT_MOVED),
             "{stop}"
         );
     }
@@ -1259,16 +1273,16 @@ fn the_lane_wait_dry_run_reports_a_missing_save_and_writes_nothing() {
     let id = ticket(&store, "Waits", &[]).id;
     let placed = json!({ "host": "box" });
     store
-        .append_event(id, crate::dispatcher::PLACED, &placed)
+        .append_event(id, crate::values::constants::PLACED, &placed)
         .unwrap();
     let run = store.start_run(id, "box").unwrap();
     let job = store
-        .new_job(run, id, crate::ports::job_runner::JobKind::Build)
+        .new_job(run, id, crate::values::runner::JobKind::Build)
         .unwrap();
     store
         .finish_job(
             job.id,
-            crate::ports::job_runner::JobState::Succeeded,
+            crate::values::runner::JobState::Succeeded,
             "log",
             None,
         )
@@ -1298,7 +1312,7 @@ fn the_lane_wait_dry_run_reports_a_missing_save_and_writes_nothing() {
             .events(id)
             .unwrap()
             .iter()
-            .any(|e| e.name == crate::dispatcher::PLACEMENT_MOVED)
+            .any(|e| e.name == crate::values::constants::PLACEMENT_MOVED)
     );
 }
 
@@ -1307,16 +1321,16 @@ fn the_lane_wait_dry_run_reports_a_missing_save_and_writes_nothing() {
 fn placed_and_saved(store: &Store, id: TicketId, from: &str) {
     let placed = json!({ "host": from });
     store
-        .append_event(id, crate::dispatcher::PLACED, &placed)
+        .append_event(id, crate::values::constants::PLACED, &placed)
         .unwrap();
     let run = store.start_run(id, from).unwrap();
     let job = store
-        .new_job(run, id, crate::ports::job_runner::JobKind::Build)
+        .new_job(run, id, crate::values::runner::JobKind::Build)
         .unwrap();
     store
         .finish_job(
             job.id,
-            crate::ports::job_runner::JobState::Succeeded,
+            crate::values::runner::JobState::Succeeded,
             "log",
             None,
         )
@@ -1345,7 +1359,7 @@ fn a_lane_wait_move_posts_nothing_and_its_event_names_both_hosts() {
         .events(id)
         .unwrap()
         .into_iter()
-        .find(|event| event.name == crate::dispatcher::PLACEMENT_MOVED)
+        .find(|event| event.name == crate::values::constants::PLACEMENT_MOVED)
         .expect("placement.moved");
     assert_eq!(
         (
@@ -1383,37 +1397,13 @@ fn t941_status_counts_one_open_park_per_open_ticket() {
     assert_eq!(tickets, vec![open]);
 }
 
-/// The open park threads of `ticket`: a park opens none now, so these are
-/// threads an old store holds (t-697).
-fn open_park_roots(store: &Store, ticket: TicketId) -> i64 {
-    store
-        .conn
-        .query_row(
-            &format!(
-                "SELECT COUNT(*) FROM posts r WHERE r.kind = 'park' AND r.ticket = ?1
-                   AND r.id IN (SELECT root FROM topic_roots)
-                   AND NOT EXISTS (SELECT 1 FROM posts c WHERE c.topic = r.id AND {CLOSES})"
-            ),
-            [ticket.0],
-            |row| row.get(0),
-        )
-        .unwrap()
-}
-
-/// An open park thread on `ticket`, as an old store holds.
-fn stale_root(store: &Store, ticket: TicketId) {
-    store
-        .old_park_thread(ticket, "flywheel", &[], "stopped in build: older")
-        .unwrap();
-}
-
 #[test]
 fn t941_a_ticket_parked_unparked_and_parked_again_shows_once() {
     let (store, _) = store();
     let id = ticket(&store, "again", &[]).id;
     park(&store, id, "ci_failed", "red");
     store
-        .append_event(id, crate::dispatcher::UNPARKED, &json!({}))
+        .append_event(id, crate::values::constants::UNPARKED, &json!({}))
         .unwrap();
     park(&store, id, "job_failed", "again");
     let parks = store.parks().unwrap();
@@ -1431,7 +1421,7 @@ fn t941_closing_or_unparking_resolves_every_open_park_of_the_ticket() {
     stale_root(&store, unparked);
     assert_eq!(open_park_roots(&store, unparked), 2);
     store
-        .append_event(unparked, crate::dispatcher::UNPARKED, &json!({}))
+        .append_event(unparked, crate::values::constants::UNPARKED, &json!({}))
         .unwrap();
     assert_eq!(open_park_roots(&store, unparked), 0);
 
@@ -1495,7 +1485,7 @@ fn unparked_with_open_roots(store: &Store, name: &str, roots: usize) -> TicketId
     let id = ticket(store, name, &[]).id;
     park(store, id, "ci_failed", "red");
     store
-        .append_event(id, crate::dispatcher::UNPARKED, &json!({}))
+        .append_event(id, crate::values::constants::UNPARKED, &json!({}))
         .unwrap();
     for _ in 0..roots {
         stale_root(store, id);
@@ -1544,59 +1534,46 @@ fn t941_a_ticket_unparked_before_the_repair_is_not_parked() {
     assert_eq!(tickets, vec![parked]);
 }
 
-/// Opening the store, with no call of the pass, repairs a dirty store, and
-/// opening it again writes nothing.
-#[test]
-fn t941_opening_the_store_resolves_stale_parks_once() {
-    let dir = crate::testing::TempDir::new("parks", "t941-open");
-    let dir = dir.to_path_buf();
-    std::fs::create_dir_all(dir.join("backups")).unwrap();
-    let file =
-        crate::config::Config::parse(&crate::config::testing::full("yard.db"), &dir).unwrap();
-    let clock: std::sync::Arc<dyn crate::ports::clock::Clock> = std::sync::Arc::new(
-        crate::ports::clock::fake::FakeClock::new(crate::types::Timestamp(1_000)),
-    );
-    let (closed, twice, released, live) = {
-        let store = Store::open_configured(&file, clock.clone()).unwrap();
-        let closed = ticket(&store, "closed", &[]).id;
-        store.close_ticket(closed).unwrap();
-        stale_root(&store, closed);
-        let twice = ticket(&store, "twice", &[]).id;
-        park(&store, twice, "ci_failed", "red");
-        stale_root(&store, twice);
-        stale_root(&store, twice);
-        let released = unparked_with_open_roots(&store, "released", 1);
-        let live = ticket(&store, "live", &[]).id;
-        park(&store, live, "job_failed", "again");
-        assert_eq!(open_park_roots(&store, closed), 1);
-        assert_eq!(open_park_roots(&store, twice), 2);
-        assert_eq!(open_park_roots(&store, released), 1);
-        (closed, twice, released, live)
-    };
-
-    let store = Store::open_configured(&file, clock.clone()).unwrap();
-    assert_eq!(open_park_roots(&store, closed), 0);
-    assert_eq!(open_park_roots(&store, twice), 1);
-    assert_eq!(open_park_roots(&store, released), 0);
-    assert_eq!(open_park_roots(&store, live), 0);
-    let tickets: Vec<_> = store.parks().unwrap().iter().map(|p| p.ticket).collect();
-    assert_eq!(tickets, vec![twice, live]);
-    let posts = |store: &Store| -> i64 {
-        store
-            .conn
-            .query_row("SELECT COUNT(*) FROM posts", [], |row| row.get(0))
-            .unwrap()
-    };
-    let before = posts(&store);
-    drop(store);
-
-    let again = Store::open_configured(&file, clock).unwrap();
-    assert_eq!(posts(&again), before);
-}
-
 /// What every open of the store looks for, with nothing to find, costs the
 /// same however many parks, threads, posts and answers the store holds
 /// (t-1989).
+#[test]
+fn settled_backfilled_park_repairs_do_not_slow_reopening() {
+    let measure = |count: usize| {
+        let (mut store, _) = store();
+        let id = ticket(&store, "old", &[]).id;
+        store.close_ticket(id).unwrap();
+        for _ in 0..count {
+            stale_root(&store, id);
+        }
+        store
+            .conn
+            .execute(
+                "UPDATE posts SET body = body || ?1 WHERE kind = 'park'",
+                [BACKFILLED],
+            )
+            .unwrap();
+        let open = ticket(&store, "still parked", &[]).id;
+        park(&store, open, "ci_failed", "red");
+        stale_root(&store, open);
+        store.conn.execute("UPDATE posts SET body = body || ?1 WHERE id = (SELECT MAX(id) FROM posts WHERE kind = 'park' AND ticket = ?2)", params![BACKFILLED, open.0]).unwrap();
+        store.route_backfilled().unwrap();
+        assert!(
+            store
+                .open_park(open)
+                .unwrap()
+                .unwrap()
+                .body
+                .ends_with(ROUTED)
+        );
+        let work = crate::store::testing::count_work(&mut store);
+        store.route_backfilled().unwrap();
+        work.taken()
+    };
+    let (small, big) = (measure(100), measure(1000));
+    assert!(big.1 * 5 <= small.1.max(1) * 6, "{small:?} vs {big:?}");
+}
+
 #[test]
 fn a_store_opens_clean_at_the_same_cost_when_it_is_larger() {
     let open = |settled: i64| {
@@ -1614,46 +1591,6 @@ fn a_store_opens_clean_at_the_same_cost_when_it_is_larger() {
         large.0 <= small.0 + 1 && large.1 <= small.1 + 1,
         "(parks, old records) in thousands of steps: {small:?} grew to {large:?}"
     );
-}
-
-/// A park from before parks had takers gets its taker at the next open, and
-/// the open after that writes nothing.
-#[test]
-fn opening_the_store_routes_a_backfilled_park_once() {
-    let dir = crate::testing::TempDir::new("parks", "t1989-routed");
-    let dir = dir.to_path_buf();
-    std::fs::create_dir_all(dir.join("backups")).unwrap();
-    let file =
-        crate::config::Config::parse(&crate::config::testing::full("yard.db"), &dir).unwrap();
-    let clock: std::sync::Arc<dyn crate::ports::clock::Clock> = std::sync::Arc::new(
-        crate::ports::clock::fake::FakeClock::new(crate::types::Timestamp(1_000)),
-    );
-    let read = |store: &Store, root: i64| -> (String, String) {
-        store
-            .conn
-            .query_row(
-                "SELECT addressee, body FROM posts WHERE id = ?1",
-                [root],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .unwrap()
-    };
-    let (id, root, taker) = {
-        let store = Store::open_configured(&file, clock.clone()).unwrap();
-        let id = ticket(&store, "old", &[]).id;
-        park(&store, id, "ci_failed", "red");
-        let taker = store.park_taker("ci_failed", id).unwrap();
-        let body = format!("stopped in build: red\n\n{BACKFILLED}");
-        let root = store.old_park_thread(id, "nobody", &[], &body).unwrap();
-        (id, root, taker)
-    };
-    let routed = (taker, format!("stopped in build: red\n\n{ROUTED}"));
-    assert_ne!(routed.0, "nobody");
-    for _ in 0..2 {
-        let store = Store::open_configured(&file, clock.clone()).unwrap();
-        assert_eq!(read(&store, root), routed);
-        assert_eq!(open_park_roots(&store, id), 1);
-    }
 }
 
 /// The migration lists the park threads an old store left open, and no
@@ -1743,46 +1680,93 @@ fn the_factory_lines_name_each_repos_own_role_as_its_parks_taker() {
     );
 }
 
-/// D-1064-1: a park wakes its taker, the repo's role, and the improve
-/// run's `parks` input of each role (`improve::input_text`) holds the
-/// parks of its own repo and none of the other's.
 #[test]
-fn each_roles_improve_parks_input_holds_only_its_own_repos_parks() {
-    let activating = || crate::store::Activating {
-        wake_on: Vec::new(),
-        max_parallel: 4,
-        max_tokens_per_day: None,
-        improve_every_hours: 0,
-        always_max_bytes: 8000,
+fn parks_costs_the_same_however_long_the_ticket_has_lived() {
+    let taken = |cycles: usize| {
+        let (mut store, _) = store();
+        let id = ticket(&store, "long lived", &[]).id;
+        for _ in 0..cycles {
+            park(&store, id, "ci_failed", "red");
+            store
+                .append_event(id, crate::values::constants::UNPARKED, &json!({}))
+                .unwrap();
+        }
+        // Stops nothing released, and an `--until` set before all of them.
+        for _ in 0..cycles {
+            park(&store, id, "job_failed", "again");
+        }
+        let released = store
+            .newest_named(id, &[crate::values::constants::UNPARKED], i64::MAX)
+            .unwrap()[0]
+            .seq;
+        store
+            .conn
+            .execute(
+                "INSERT INTO park_untils (ticket_id, trigger, stopped_by, set_seq, set_post, set_at)
+                 VALUES (?1, 'in:1h', 'flywheel', ?2, 0, 0)",
+                [id.0, released],
+            )
+            .unwrap();
+        let work = crate::store::work::count_operation(&mut store);
+        let open = store.parks().unwrap();
+        assert_eq!(open.len(), 1);
+        let (first, _) = store.parked_from(id).unwrap().unwrap();
+        assert!(first > released);
+        assert!(store.until_waits(&open[0]).unwrap());
+        work.taken()
     };
-    let mut routed = routing(&["alpha", "beta"], &[], &[]);
-    routed.repo_roles = [
-        ("example/a".to_string(), "alpha".to_string()),
-        ("example/b".to_string(), "beta".to_string()),
-    ]
-    .into();
-    routed.activating = [
-        ("alpha".to_string(), activating()),
-        ("beta".to_string(), activating()),
-    ]
-    .into();
-    let store = crate::store::testing::store().0.with_routing(routed);
-    let mut a = crate::store::testing::new_ticket("a stopped", &[]);
-    a.repo = "example/a".to_string();
-    let mut b = crate::store::testing::new_ticket("b stopped", &[]);
-    b.repo = "example/b".to_string();
-    let a = store.new_ticket_by(Some("owner"), &a).unwrap().id;
-    let b = store.new_ticket_by(Some("owner"), &b).unwrap().id;
-    park(&store, a, "too_big", "big");
-    park(&store, b, "too_big", "big");
-    let input = |role: &str| crate::improve::input_text(&store, role, "parks").unwrap();
-    let (alpha, beta) = (input("alpha"), input("beta"));
-    assert!(
-        alpha.contains(&format!("{a} ")) && !alpha.contains(&format!("{b} ")),
-        "{alpha}"
+    crate::testing::history_cost::hold(
+        "parks",
+        crate::testing::history_cost::Axis::TicketEvents,
+        &taken(10),
+        &taken(100),
     );
-    assert!(
-        beta.contains(&format!("{b} ")) && !beta.contains(&format!("{a} ")),
-        "{beta}"
-    );
+}
+
+/// The kept stop is what the whole history gives, both as appends keep it and
+/// as the migration fills it for the events an older store already holds.
+#[test]
+fn the_kept_stop_is_the_one_the_history_gives() {
+    let (store, _) = store();
+    let id = ticket(&store, "stops", &[]).id;
+    let history = [
+        ("parked", json!({"reason": "ci_failed"})),
+        ("parked", json!({"reason": "ci_failed"})),
+        ("ticket.edited", json!({})),
+        ("parked", json!({"reason": "job_failed"})),
+        ("spend.stopped", json!({})),
+        ("close.requested", json!({})),
+        ("parked", json!({"reason": 7})),
+        ("parked", json!({})),
+        ("unparked", json!({})),
+        ("unparked", json!({})),
+        ("parked", json!({"reason": "stopped"})),
+        ("parked", json!({"reason": "stopped"})),
+    ];
+    let kept = || {
+        store
+            .kept_stop(id)
+            .unwrap()
+            .map(|stop| (stop.row.seq, stop.reason, stop.since_seq, stop.since))
+    };
+    let derived = || {
+        let events = store.events(id).unwrap();
+        open_stop(&events).map(|at| {
+            let stop = &events[at];
+            let reason = stop_reason(&stop.name, &stop.payload).unwrap();
+            let start = run_start(&events, stop, &reason);
+            (stop.seq, reason.clone(), start.seq, start.at)
+        })
+    };
+    let migration = include_str!("../migrations/202612301300_ticket_stops.sql");
+    let (_, fill) = migration.split_once("-- The stops open now.").unwrap();
+    let fill = &fill[fill.find("INSERT").unwrap()..];
+    for (name, payload) in history {
+        store.append_event(id, name, &payload).unwrap();
+        let expected = derived();
+        assert_eq!(kept(), expected, "appended {name} {payload}");
+        store.conn.execute("DELETE FROM ticket_stops", []).unwrap();
+        store.conn.execute_batch(fill).unwrap();
+        assert_eq!(kept(), expected, "filled after {name} {payload}");
+    }
 }

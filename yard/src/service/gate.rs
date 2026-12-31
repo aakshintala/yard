@@ -22,23 +22,7 @@ use crate::service::actor;
 use crate::store::{Held, NOT_STARTED, Reason, Store, StoreError, Waiting};
 use crate::types::TicketId;
 
-/// The kinds that take a build slot: a check, which is a build (repos.md
-/// section 3). A slot is a build, not a session: a build or fix job takes
-/// one for each build it runs through `yard slot run`, not for its session,
-/// and a diagnose, review or verify job takes none.
-pub(crate) fn takes_a_slot(kind: JobKind) -> bool {
-    matches!(kind, JobKind::Check)
-}
-
-/// The kinds that run a model session for a ticket, and so take a job slot
-/// (worker.md section 6a). A check runs no model; a role's activation is
-/// not a ticket's job and runs under its own limits, as do the helper jobs
-/// it starts, which count against its role's day; the console's summary
-/// is outside the cap too (D-340-1): the owner waits for it, it is short,
-/// and its own daily cap bounds what it spends.
-pub(crate) fn takes_a_job(kind: JobKind) -> bool {
-    !matches!(kind, JobKind::Check | JobKind::Activation | JobKind::Helper)
-}
+pub(crate) use crate::values::runner::{takes_a_job, takes_a_slot};
 
 /// Where `ticket` stands for a job slot of `host` and what it asks, given
 /// every open ticket's effective priority. `None` when the ticket is not
@@ -532,4 +516,4 @@ pub use starts::{Starting, Starts, Stopping};
 mod cpu_tests;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

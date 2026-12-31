@@ -278,9 +278,8 @@ fn legacy_nav(
             json!({
                 "slug": work.slug,
                 "name": work.name,
-                // Not in the contract: the app still sorts its channels by it
-                // until t-786. A channel with a keeper reads `stream`.
-                "kind": if work.keeper.is_some() { "stream" } else { "work" },
+                // Older apps use this constant to sort channels.
+                "kind": "work",
                 "scope": work.scope,
                 "keeper": work.keeper,
                 "open": held.len(),

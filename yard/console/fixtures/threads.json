@@ -3,6 +3,8 @@
     {
       "direct_role": null,
       "id": 1,
+      "for": ["owner"],
+      "fyi": [],
       "kind": "question",
       "at": 1796213400000,
       "last_at": 1796213400000,
@@ -46,11 +48,14 @@
       "unread": true,
       "reactions": [],
       "activity": [],
-      "standup": null
+      "standup": null,
+      "role_machines": []
     },
     {
       "direct_role": null,
       "id": 10,
+      "for": ["surveyor"],
+      "fyi": [],
       "kind": "note",
       "at": 1796209800000,
       "last_at": 1796213160000,
@@ -107,11 +112,14 @@
       "unread": true,
       "reactions": [],
       "activity": [],
-      "standup": null
+      "standup": null,
+      "role_machines": []
     },
     {
       "direct_role": null,
       "id": 30,
+      "for": ["surveyor"],
+      "fyi": [],
       "kind": "note",
       "at": 1796205600000,
       "last_at": 1796208720000,
@@ -175,11 +183,31 @@
           "since": 1796208900000
         }
       ],
-      "standup": null
+      "standup": null,
+      "role_machines": [
+        {
+          "default_host": "box",
+          "generation": null,
+          "role": "flywheel",
+          "saved_override": null,
+          "selected_host": "box",
+          "sessions": []
+        },
+        {
+          "default_host": "box",
+          "generation": null,
+          "role": "surveyor",
+          "saved_override": null,
+          "selected_host": "box",
+          "sessions": []
+        }
+      ]
     },
     {
       "direct_role": null,
       "id": 50,
+      "for": ["all"],
+      "fyi": [],
       "kind": "note",
       "at": 1796198400000,
       "last_at": 1796205600000,
@@ -224,11 +252,14 @@
       "unread": false,
       "reactions": [],
       "activity": [],
-      "standup": null
+      "standup": null,
+      "role_machines": []
     },
     {
       "direct_role": null,
       "id": 55,
+      "for": ["all"],
+      "fyi": [],
       "kind": "note",
       "at": 1796212800000,
       "last_at": 1796212800000,
@@ -269,11 +300,14 @@
       "unread": false,
       "reactions": [],
       "activity": [],
-      "standup": null
+      "standup": null,
+      "role_machines": []
     },
     {
       "direct_role": null,
       "id": 58,
+      "for": ["all"],
+      "fyi": [],
       "kind": "note",
       "at": 1796132400000,
       "last_at": 1796132400000,
@@ -314,11 +348,14 @@
       "unread": false,
       "reactions": [],
       "activity": [],
-      "standup": null
+      "standup": null,
+      "role_machines": []
     },
     {
       "direct_role": null,
       "id": 60,
+      "for": ["owner"],
+      "fyi": [],
       "kind": "note",
       "at": 1796216280000,
       "last_at": 1796216400000,
@@ -365,11 +402,14 @@
       "unread": false,
       "reactions": [],
       "activity": [],
-      "standup": null
+      "standup": null,
+      "role_machines": []
     },
     {
       "direct_role": null,
       "id": 70,
+      "for": ["surveyor","flywheel"],
+      "fyi": [],
       "kind": "note",
       "at": 1796214600000,
       "last_at": 1796215680000,
@@ -421,11 +461,14 @@
       "unread": true,
       "reactions": [],
       "activity": [],
-      "standup": null
+      "standup": null,
+      "role_machines": []
     },
     {
       "direct_role": null,
       "id": 75,
+      "for": ["surveyor"],
+      "fyi": [],
       "kind": "note",
       "at": 1796212200000,
       "last_at": 1796212860000,
@@ -468,11 +511,14 @@
       "unread": false,
       "reactions": [],
       "activity": [],
-      "standup": null
+      "standup": null,
+      "role_machines": []
     },
     {
       "direct_role": null,
       "id": 80,
+      "for": ["surveyor"],
+      "fyi": [],
       "kind": "note",
       "at": 1795976400000,
       "last_at": 1795977600000,
@@ -521,11 +567,14 @@
       "unread": false,
       "reactions": [],
       "activity": [],
-      "standup": null
+      "standup": null,
+      "role_machines": []
     },
     {
       "direct_role": null,
       "id": 85,
+      "for": ["design"],
+      "fyi": [],
       "kind": "note",
       "at": 1796215200000,
       "last_at": 1796215200000,
@@ -575,11 +624,23 @@
           "since": 1796215260000
         }
       ],
-      "standup": null
+      "standup": null,
+      "role_machines": [
+        {
+          "default_host": "box",
+          "generation": null,
+          "role": "design",
+          "saved_override": null,
+          "selected_host": "box",
+          "sessions": []
+        }
+      ]
     },
     {
       "direct_role": "coordinator",
       "id": 90,
+      "for": ["coordinator"],
+      "fyi": [],
       "kind": "note",
       "at": 1796214000000,
       "last_at": 1796214180000,
@@ -652,7 +713,17 @@
           "since": 1796214240000
         }
       ],
-      "standup": null
+      "standup": null,
+      "role_machines": [
+        {
+          "default_host": "box",
+          "generation": null,
+          "role": "coordinator",
+          "saved_override": null,
+          "selected_host": "box",
+          "sessions": []
+        }
+      ]
     }
   ],
   "next_before": null,

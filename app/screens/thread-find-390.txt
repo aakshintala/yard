@@ -11,6 +11,7 @@ mark-owner "" 16 58 28 28 bg=#e0e0e0 ink=#202020
 - "Y" 26 66 8 12 bg=#e0e0e0 ink=#202020
 - "You" 54 58 24 20 bg=#e0e0e0 ink=#202020
 - "10:00" 84 62 28 12 bg=#e0e0e0 ink=#808080
+- "to surveyor" 118 62 59 12 bg=#e0e0e0 ink=#606060
 - "Can the merge queue run on the box now, or is the box still too small?\u{a0}\u{e000}" 54 80 320 45 bg=#e0e0e0 ink=#202020
 tick-30 "" 204 111 8 8 bg=#e0e0e0 ink=#2080e0 label="Picked up by Surveyor, 10:00"
 - "Surveyor put this in Fiber cutover and added flywheel." 16 131 358 12 bg=#e0e0e0 ink=#808080
@@ -22,6 +23,7 @@ tick-30 "" 204 111 8 8 bg=#e0e0e0 ink=#2080e0 label="Picked up by Surveyor, 10:0
 - "Reply" 39 443 29 12 bg=#e0e0e0 ink=#e0e0e0
 - "Flywheel" 54 308 56 20 bg=#e0e0e0 ink=#202020
 - "10:15" 116 312 26 12 bg=#e0e0e0 ink=#808080
+- "to switchyard" 147 312 70 12 bg=#e0e0e0 ink=#606060
 question-34 "" 54 330 320 277 bg=#e0e0e0 ink=#202020
 - "Move the queue now, or after the third box worker?" 94 342 30 200 bg=#e0e0e0 ink=#202020
 - "A. Move now with 2 workers" 140 436 147 12 bg=#e0e0e0 ink=#008020
@@ -37,8 +39,9 @@ mark-owner "" 16 731 28 28 bg=#e0e0e0 ink=#202020
 - "Y" 26 739 8 12 bg=#e0e0e0 ink=#e0e0e0
 - "You" 54 731 24 20 bg=#e0e0e0 ink=#808080
 - "10:52" 84 735 28 12 bg=#e0e0e0 ink=#808080
+- "to flywheel, coordinator" 117 735 123 12 bg=#e0e0e0 ink=#808080
 - "A third slower is fine for a week. Go ahead, \u{2068}@flywheel\u{2069}.\u{a0}\u{e000}" 54 753 320 45 under the bar
-thread-working "Flywheel is working, 66 min · Surveyor has it, 65 min" 16 798 358 12 under the bar
+thread-working "Flywheel is working, 66 min" 16 819 358 12 under the bar
 find-bar "" 0 621 390 85 bg=#e0e0e0 ink=#202020
 - "the box" 24 632 342 16 bg=#e0e0e0 ink=#202020 label="Find in thread"
 find-count "1 of 4" 16 674 214 12 bg=#e0e0e0 ink=#202020
@@ -46,19 +49,19 @@ phone-shell "" 16 719 358 51 bg=#e0e0e0 ink=#202020
 attach-plus "" 20 723 44 44 bg=#e0e0e0 ink=#202020 label="Attach"
 reply "" 68 728 302 34 bg=#e0e0e0 ink=#808080
 home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#806000
-bar-home "" 16 786 72 44 bg=#e0e0e0 ink=#2080e0 label="Home"
-- "Home" 36 813 31 12 bg=#e0e0e0 ink=#2080e0
-bar-inbox "" 88 786 72 44 bg=#e0e0e0 ink=#806000 label="Inbox, 4 need you"
-- "4" 139 787 7 12 bg=#e0e0e0 ink=#806000
-- "Inbox" 109 813 29 12 bg=#e0e0e0 ink=#606060
-bar-recent "" 159 786 72 44 bg=#e0e0e0 ink=#606060 label="Recent"
-- "Recent" 177 813 36 12 bg=#e0e0e0 ink=#606060
-bar-tickets "" 231 786 72 44 bg=#e0e0e0 ink=#606060 label="Tickets"
-- "Tickets" 248 813 38 12 bg=#e0e0e0 ink=#606060
-bar-search "" 302 786 72 44 bg=#e0e0e0 ink=#606060 label="Search"
-- "Search" 320 813 37 12 bg=#e0e0e0 ink=#606060
+bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#2080e0 label="Home"
+- "Home" 45 813 31 12 bg=#e0e0e0 ink=#2080e0
+bar-recent "" 106 786 90 44 bg=#e0e0e0 ink=#806000 label="Recent, 4 need you"
+bar-recent-icon "" 139 791 22 22 bg=#e0e0e0 ink=#606060
+bar-recent-count "" 161 785 16 16 bg=#e0e0e0 ink=#806000
+- "4" 166 787 7 12 bg=#e0e0e0 ink=#806000
+- "Recent" 132 813 36 12 bg=#e0e0e0 ink=#606060
+bar-tickets "" 195 786 90 44 bg=#e0e0e0 ink=#606060 label="Tickets"
+- "Tickets" 221 813 38 12 bg=#e0e0e0 ink=#606060
+bar-search "" 285 786 90 44 bg=#e0e0e0 ink=#606060 label="Search"
+- "Search" 311 813 37 12 bg=#e0e0e0 ink=#606060
 - "#50" 158 668 26 23 bg=#e0e0e0 ink=#e0e0e0 label="#50"
-- "@flywheel" 56 776 79 23 bg=#e0e0e0 ink=#606060 label="@flywheel"
+- "@flywheel" 56 776 79 23 bg=#e0e0e0 ink=#2080e0 label="@flywheel"
 - "the" 84 80 21 23 bg=#e0e080 ink=#202020 label="the"
 - "the" 247 80 21 23 bg=#e0e080 ink=#202020 label="the"
 - "box" 272 80 24 23 bg=#e0e080 ink=#202020 label="box"

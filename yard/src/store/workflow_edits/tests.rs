@@ -221,7 +221,7 @@ fn later_session_answer_replaces_workflow_approval() {
 /// A remote-head read must not prevent an unrelated connection from writing.
 #[test]
 fn hand_push_restart_allows_writes_during_branch_read() {
-    let dir = crate::testing::TempDir::new("workflow_edits", "restart_write");
+    let dir = crate::store::testing::TempDir::new("workflow_edits", "restart_write");
     let path = dir.join("store.db");
     let (_, clock) = store();
     let store = Store::prepare(Store::connect(&path).unwrap(), clock)
@@ -268,7 +268,7 @@ fn hand_push_restart_allows_writes_during_branch_read() {
 
 #[test]
 fn ruling_allows_writes_during_branch_read() {
-    let dir = crate::testing::TempDir::new("workflow_edits", "ruling_write");
+    let dir = crate::store::testing::TempDir::new("workflow_edits", "ruling_write");
     let path = dir.join("store.db");
     let (_, clock) = store();
     let store = Store::prepare(Store::connect(&path).unwrap(), clock)
@@ -318,7 +318,7 @@ fn ruling_allows_writes_during_branch_read() {
 
 #[test]
 fn restart_refuses_if_park_changes_during_branch_read() {
-    let dir = crate::testing::TempDir::new("workflow_edits", "restart_changed");
+    let dir = crate::store::testing::TempDir::new("workflow_edits", "restart_changed");
     let path = dir.join("store.db");
     let (_, clock) = store();
     let store = Store::prepare(Store::connect(&path).unwrap(), clock.clone())
@@ -395,7 +395,7 @@ fn an_unpark_after_a_held_close_hand_push_records_its_sha() {
         .unwrap();
     assert_eq!(row.payload["pushed"], "saved-1");
     assert_eq!(row.payload["ruling"], "pushed by hand");
-    let closed = crate::ports::git::closed_ref(id);
+    let closed = crate::values::git::closed_ref(id);
     assert_eq!(*asked.lock().unwrap(), [closed]);
 }
 

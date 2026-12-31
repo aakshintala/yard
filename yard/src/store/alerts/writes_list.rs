@@ -480,13 +480,15 @@ mod tests {
 
     /// A store where surveyor activates and switchyard, which takes the
     /// alerts of a failed activation, is waiting.
-    fn routed() -> (Store, std::sync::Arc<crate::ports::clock::fake::FakeClock>) {
+    fn routed() -> (Store, std::sync::Arc<crate::values::clock::fake::FakeClock>) {
         routed_to(&["switchyard"])
     }
 
     /// [`routed`], with `[alerts] activation_failed` listing `takers`, each
     /// of them waiting.
-    fn routed_to(takers: &[&str]) -> (Store, std::sync::Arc<crate::ports::clock::fake::FakeClock>) {
+    fn routed_to(
+        takers: &[&str],
+    ) -> (Store, std::sync::Arc<crate::values::clock::fake::FakeClock>) {
         let (store, clock) = crate::store::testing::store();
         let mut routing = ParkRouting {
             roles: ["surveyor"]
@@ -496,7 +498,7 @@ mod tests {
                 .collect(),
             ..crate::store::testing::team()
         };
-        routing.alerts.activation_failed = crate::config::RoleList::of(takers);
+        routing.alerts.activation_failed = crate::values::authority::RoleList::of(takers);
         routing.activating.insert(
             "surveyor".to_string(),
             Activating {

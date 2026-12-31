@@ -123,7 +123,7 @@ fn a_ticket_filed_from_an_automatically_queued_direct_note_follows_its_thread() 
                 kind: crate::store::TicketKind::Task,
                 internal: false,
                 blocked_by: Vec::new(),
-                tier: crate::types::Tier::Normal,
+                tier: crate::values::ids::Tier::Normal,
             },
         )
         .unwrap();

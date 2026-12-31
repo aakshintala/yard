@@ -1,0 +1,102 @@
+//! Doctor's targeted role-machine report. Runtime facts come from yardd's
+//! status; a configured mapping is not evidence of a ready or running tool.
+
+use crate::config::Config;
+use crate::values::host_names::shown_host;
+use serde_json::Value;
+
+pub(super) fn lines(
+    config: &Config,
+    status: &Result<Value, String>,
+    role: Option<&str>,
+    host: Option<&str>,
+) -> Result<Vec<String>, String> {
+    if let Some(role) = role
+        && !config.role_names().contains(&role)
+    {
+        return Err(format!("unknown role {role}"));
+    }
+    if let Some(host) = host
+        && !config.hosts.contains_key(host)
+    {
+        return Err(format!("unknown host {}", shown_host(host)));
+    }
+    let mut lines = Vec::new();
+    for name in config
+        .role_names()
+        .into_iter()
+        .filter(|n| role.is_none_or(|r| r == *n))
+    {
+        let settings = config.role(name);
+        let configured = settings.host.as_deref().unwrap_or(&config.service.host);
+        let saved = status
+            .as_ref()
+            .ok()
+            .and_then(|s| s["role_machines"].as_array())
+            .and_then(|roles| roles.iter().find(|r| r["role"] == name));
+        let selected = saved
+            .and_then(|r| r["machines"]["default_host"].as_str())
+            .map(str::to_string)
+            .unwrap_or_else(|| shown_host(configured));
+        for machine in config
+            .host_order()
+            .into_iter()
+            .filter(|h| host.is_none_or(|wanted| wanted == h.as_str()))
+        {
+            let reading = status
+                .as_ref()
+                .ok()
+                .and_then(|s| s["hosts"].as_array())
+                .and_then(|hosts| hosts.iter().find(|h| h["name"] == machine.as_str()));
+            let connected = reading
+                .and_then(|r| r["connected"].as_bool())
+                .map_or("unknown", |c| if c { "connected" } else { "unreachable" });
+            let hold = reading
+                .and_then(|r| r["role_hold"]["held"].as_bool())
+                .map_or("unknown", |h| if h { "held" } else { "not held" });
+            let mapping = if machine != &config.service.host {
+                "unavailable (remote placement disabled)"
+            } else if settings.account.is_some() {
+                "role account configured"
+            } else {
+                "legacy shared account"
+            };
+            lines.push(format!("role {name}, machine {}: default {selected}; {connected}; startup {hold}; mapping {mapping}; harness readiness unknown (use the account tool checks; connectivity is not readiness)", shown_host(machine)));
+            if let Some(remedy) = reading.and_then(|r| r["role_hold"]["remedy"].as_str()) {
+                lines.push(format!("  remedy: {remedy}"));
+            }
+        }
+    }
+    if status.is_err() {
+        lines.push("role runtime state unavailable: yardd could not be asked".into());
+    }
+    Ok(lines)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    #[test]
+    fn selected_machine_is_not_a_running_or_ready_tool_and_hold_has_remedy() {
+        let config = Config::parse(
+            &crate::config::testing::full("test.db"),
+            std::path::Path::new("."),
+        )
+        .unwrap();
+        let host = &config.service.host;
+        let status = Ok(
+            json!({"role_machines": [{"role":"flywheel", "machines":{"default_host":"chosen"}}],
+            "hosts":[{"name":host, "connected":true,"role_hold":{"held":true,"remedy":"resume this machine"}}]}),
+        );
+        let text = lines(&config, &status, Some("flywheel"), Some(host))
+            .unwrap()
+            .join("\n");
+        assert!(text.contains("default chosen; connected; startup held"));
+        assert!(text.contains("harness readiness unknown"));
+        assert!(text.contains("remedy: resume this machine"));
+        assert!(!text.contains("running"));
+        assert!(lines(&config, &status, Some("missing"), None).is_err());
+        assert!(lines(&config, &status, None, Some("missing")).is_err());
+    }
+}

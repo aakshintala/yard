@@ -9,7 +9,7 @@ use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
 
 use super::{DECISION_ENDED, DecisionKind, LifeState, Post, Store, StoreError, Withheld};
-use crate::types::{TicketId, Timestamp};
+use crate::values::ids::{TicketId, Timestamp};
 
 /// One owner answer as the owner's rulings list it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

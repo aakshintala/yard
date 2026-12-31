@@ -5,34 +5,34 @@ thread-heading "Thread" 68 14 48 21 bg=#000000 ink=#e0e0e0
 thread-place "Coordinator" 124 14 73 20 bg=#000000 ink=#e0e0e0 label="Coordinator"
 thread-more "" 330 2 44 44 bg=#000000 ink=#e0e0e0 label="Thread actions"
 thread-posts "" 0 48 390 658 bg=#000000 ink=#e0e0e0
-thread-top "" 16 74 358 16 bg=#000000 ink=#000000
-- "Wed 2 Dec 2026" 151 102 88 12 bg=#000000 ink=#e0e0e0
-- "Reply" 39 348 29 12 bg=#404040 ink=#000000
-mark-owner "" 16 130 28 28 bg=#404040 ink=#e0e0e0
-- "Y" 26 138 8 12 bg=#404040 ink=#e0e0e0
-- "You" 54 130 24 20 bg=#000000 ink=#e0e0e0
-- "12:20" 84 134 28 12 bg=#000000 ink=#c0c0c0
-- "How long until the Touch ID prompt is gone?" 54 152 320 22 bg=#000000 ink=#e0e0e0
-tick-90 "" 54 548 8 8 bg=#000000 ink=#80c0e0 label="Picked up by Coordinator, 12:21"
-- "+1 1" 66 566 23 20 bg=#202020 ink=#e0e0e0
-- "Reply" 39 630 29 12 bg=#000000 ink=#e0e0e0
-- "Coordinator" 54 606 74 20 bg=#000000 ink=#e0e0e0
-- "12:23" 134 610 28 12 bg=#000000 ink=#c0c0c0
-- "About two hours." 54 628 320 22 bg=#000000 ink=#e0e0e0
-- "🎉 1" 66 660 17 20 bg=#000000 ink=#e0e0e0
+thread-top "" 16 53 358 16 bg=#000000 ink=#000000
+- "Wed 2 Dec 2026" 151 81 88 12 bg=#000000 ink=#e0e0e0
+- "Reply" 39 327 29 12 bg=#404040 ink=#000000
+mark-owner "" 16 109 28 28 bg=#404040 ink=#e0e0e0
+- "Y" 26 117 8 12 bg=#404040 ink=#e0e0e0
+- "You" 54 109 24 20 bg=#000000 ink=#e0e0e0
+- "12:20" 84 113 28 12 bg=#000000 ink=#c0c0c0
+- "How long until the Touch ID prompt is gone?" 54 131 320 22 bg=#000000 ink=#e0e0e0
+tick-90 "" 54 527 8 8 bg=#000000 ink=#80c0e0 label="Picked up by Coordinator, 12:21"
+- "+1 1" 66 545 23 20 bg=#202020 ink=#e0e0e0
+- "Reply" 39 609 29 12 bg=#000000 ink=#e0e0e0
+- "Coordinator" 54 585 74 20 bg=#000000 ink=#e0e0e0
+- "12:23" 134 589 28 12 bg=#000000 ink=#c0c0c0
+- "About two hours." 54 607 320 22 bg=#000000 ink=#e0e0e0
+- "🎉 1" 66 639 17 20 bg=#000000 ink=#e0e0e0
 thread-working "Coordinator is working, 0 min" 16 682 358 12 bg=#000000 ink=#e0e0e0
 phone-shell "" 16 719 358 51 bg=#000000 ink=#e0e0e0
 attach-plus "" 20 723 44 44 bg=#202020 ink=#e0e0e0 label="Attach"
 reply "" 68 728 302 34 bg=#000000 ink=#c0c0c0
 home-bar "" 0 778 390 66 bg=#000000 ink=#e0e0e0
-bar-home "" 16 786 72 44 bg=#002020 ink=#80c0e0 label="Home"
-- "Home" 36 813 31 12 bg=#002020 ink=#80c0e0
-bar-inbox "" 88 786 72 44 bg=#000000 ink=#e0e0e0 label="Inbox, 4 need you"
-- "4" 139 787 7 12 bg=#202020 ink=#e0a060
-- "Inbox" 109 813 29 12 bg=#000000 ink=#e0e0e0
-bar-recent "" 159 786 72 44 bg=#000000 ink=#e0e0e0 label="Recent"
-- "Recent" 177 813 36 12 bg=#000000 ink=#e0e0e0
-bar-tickets "" 231 786 72 44 bg=#000000 ink=#e0e0e0 label="Tickets"
-- "Tickets" 248 813 38 12 bg=#000000 ink=#e0e0e0
-bar-search "" 302 786 72 44 bg=#000000 ink=#e0e0e0 label="Search"
-- "Search" 320 813 37 12 bg=#000000 ink=#e0e0e0
+bar-home "" 16 786 90 44 bg=#002020 ink=#80c0e0 label="Home"
+- "Home" 45 813 31 12 bg=#002020 ink=#80c0e0
+bar-recent "" 106 786 90 44 bg=#000000 ink=#e0e0e0 label="Recent, 4 need you"
+bar-recent-icon "" 139 791 22 22 bg=#000000 ink=#e0e0e0
+bar-recent-count "" 161 785 16 16 bg=#202020 ink=#e0a060
+- "4" 166 787 7 12 bg=#202020 ink=#e0a060
+- "Recent" 132 813 36 12 bg=#000000 ink=#e0e0e0
+bar-tickets "" 195 786 90 44 bg=#000000 ink=#e0e0e0 label="Tickets"
+- "Tickets" 221 813 38 12 bg=#000000 ink=#e0e0e0
+bar-search "" 285 786 90 44 bg=#000000 ink=#e0e0e0 label="Search"
+- "Search" 311 813 37 12 bg=#000000 ink=#e0e0e0

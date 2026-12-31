@@ -1,6 +1,8 @@
 //! Loading the config: its errors, `[roles]`'s standup keys, and the checks
 //! and accessors on [`Config`].
 
+use crate::conductor::pipeline_load::LoadedConfig;
+
 use super::*;
 
 /// Why a config with no `PATH` for its jobs does not load: `key` names
@@ -46,6 +48,8 @@ pub enum ConfigError {
     Template { path: PathBuf, message: String },
     #[error("config {path}: {message}")]
     Roles { path: PathBuf, message: String },
+    #[error("config {path}: {message}")]
+    Repos { path: PathBuf, message: String },
 }
 
 /// Names that are not roles: the owner, yardd's own uid and every
@@ -60,29 +64,7 @@ pub(crate) const NO_JOB_API_URL: &str = "no address for yardd's network API, whi
 /// The keys of `[roles]` that are settings, not a role's table.
 pub(crate) const STANDUP_KEYS: [&str; 2] = ["standup_chair", "standup_wait_minutes"];
 
-/// The default `[roles] standup_wait_minutes`.
-pub(crate) const DEFAULT_STANDUP_WAIT_MINUTES: u64 = 30;
-
-/// `[roles] standup_chair` and `standup_wait_minutes` (roles.md section 4).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Standup {
-    /// The role that chairs the stand-up. Unset, config load makes it the
-    /// only configured role, refuses two or more, and leaves it empty, no
-    /// chair, when no role has a table.
-    pub(crate) chair: String,
-    /// Minutes after the stand-up opens that the chair's activation starts
-    /// though the others have not all ended.
-    pub(crate) wait_minutes: u64,
-}
-
-impl Default for Standup {
-    fn default() -> Standup {
-        Standup {
-            chair: String::new(),
-            wait_minutes: DEFAULT_STANDUP_WAIT_MINUTES,
-        }
-    }
-}
+pub use crate::values::routing::Standup;
 
 /// Take `[roles] standup_chair` and `standup_wait_minutes` out of the
 /// file's `[roles]` table: `None` when it has neither, so the text
@@ -205,7 +187,7 @@ impl Config {
     pub fn remote(&self, host: &str) -> bool {
         self.hosts
             .get(host)
-            .is_some_and(|host| host.worker_token.is_some())
+            .is_some_and(|host| host.worker_token.is_some() || host.rented.is_some())
     }
 
     /// Whether `yardd` starts some job as its own child: the service host,
@@ -337,6 +319,7 @@ impl Config {
             }
         }
         crate::store::ParkRouting {
+            outside_posts: self.github.as_ref().is_some_and(|g| g.outside.is_some()),
             role_host: self.service.host.clone(),
             role_hosts: roles
                 .iter()
@@ -542,7 +525,7 @@ impl Config {
         let floor_gb = self
             .hosts
             .values()
-            .filter(|host| host.worker_token.is_none())
+            .filter(|host| host.worker_token.is_none() && host.rented.is_none())
             .flat_map(|host| &host.disks)
             .filter(|disk| dir.starts_with(&disk.path))
             .max_by_key(|disk| disk.path.components().count())
@@ -686,6 +669,7 @@ impl Config {
         })?;
         let base = absolute.parent().unwrap_or(Path::new("/"));
         let (text, role_files) = with_role_files(&text, path, &base.join(ROLES_DIR))?;
+        let text = repos_d::join(&text, path, &base.join("repos.d"))?;
         let mut config = Config::parse(&text, base).map_err(|source| ConfigError::Parse {
             path: path.to_path_buf(),
             source: Box::new(source),
@@ -802,6 +786,13 @@ impl Config {
             return Err(serde::de::Error::custom(refused.join("\n")));
         }
         for (name, repo) in &config.repos {
+            if repo.no_ci && config.service.own_repo.as_deref() == Some(name.as_str()) {
+                return Err(serde::de::Error::custom(format!(
+                    "`no_ci` on {name}: yard deploys itself from it, and picks a commit by its finished CI run"
+                )));
+            }
+            repo.check_policy()
+                .map_err(|error| serde::de::Error::custom(format!("[repos.{name:?}] {error}")))?;
             repo.check_form()
                 .map_err(|error| serde::de::Error::custom(format!("[repos.{name:?}] {error}")))?;
             repo.import.check().map_err(|error| {
@@ -980,6 +971,10 @@ impl Config {
             base,
         )
         .map_err(serde::de::Error::custom)?;
+        if let Some(skills) = &config.skills {
+            skills.validate().map_err(serde::de::Error::custom)?;
+        }
+        super::rentals::validate_lane_hosts(&mut config, base).map_err(serde::de::Error::custom)?;
         let resolve = |path: &mut PathBuf| *path = base.join(&*path);
         let jobs = &mut config.jobs;
         for path in [
@@ -1003,6 +998,18 @@ impl Config {
         }
         match &mut config.github {
             Some(github) => {
+                if let Some(outside) = &github.outside {
+                    let name = &outside.key_credential;
+                    if name.is_empty()
+                        || name == "."
+                        || name == ".."
+                        || Path::new(name).file_name() != Some(name.as_ref())
+                    {
+                        return Err(serde::de::Error::custom(
+                            "[github.outside] key_credential must be a file name",
+                        ));
+                    }
+                }
                 for (table, app) in [
                     ("agents", &mut github.agents),
                     ("reviewer", &mut github.reviewer),
@@ -1766,7 +1773,7 @@ pub(super) fn check_reserve(
 /// The keys of `[hosts]` or `[roles]`, in the order the file gives them.
 /// Read as key spans, so a comment on a header or any valid TOML spelling of
 /// the key does not change the order.
-fn table_order(text: &str, table: &str) -> Result<Vec<String>, toml::de::Error> {
+pub(super) fn table_order(text: &str, table: &str) -> Result<Vec<String>, toml::de::Error> {
     type Keys = BTreeMap<toml::Spanned<String>, serde::de::IgnoredAny>;
     #[derive(Deserialize)]
     struct Tables {

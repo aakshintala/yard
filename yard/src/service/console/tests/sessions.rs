@@ -106,6 +106,11 @@ fn the_session_routes_apply_the_readers_by_token() {
     assert_eq!(value["events"][1]["meta"], json!({"name": "Bash"}));
     // Nor the run's host and cost, which the owner reads.
     assert_eq!(value["run"]["host"], Value::Null);
+    assert_eq!(value["run"]["machines"]["selected_host"], Value::Null);
+    assert_eq!(value["run"]["machines"]["actual_host"], Value::Null);
+    let listed: Value = serde_json::from_str(body(&with_bearer(addr, &sessions, BUILD))).unwrap();
+    assert_eq!(listed["runs"][0]["machines"]["selected_host"], Value::Null);
+    assert_eq!(listed["runs"][0]["machines"]["actual_host"], Value::Null);
     assert_eq!(value["run"]["cost_usd"], Value::Null);
     // A job knows its ticket's repo.
     assert_eq!(value["run"]["repo"], "example/widgets");

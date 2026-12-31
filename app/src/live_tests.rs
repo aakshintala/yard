@@ -538,7 +538,7 @@ fn the_phone_s_home_a_channel_a_thread_and_a_card_draw_what_yardd_holds() {
     );
     inbox(&mut rt);
     redrawn(&mut rt, "the question", |rt| {
-        has(rt, &format!("owed-{asked}"))
+        has(rt, &format!("unread-{asked}"))
     });
     assert!(
         shows(&rt, "Keep the phone build?"),
@@ -547,7 +547,7 @@ fn the_phone_s_home_a_channel_a_thread_and_a_card_draw_what_yardd_holds() {
     );
     let later = live.ask("Ship the phone build?");
     redrawn(&mut rt, "a new question in Needs you", |rt| {
-        has(rt, &format!("owed-{later}"))
+        has(rt, &format!("unread-{later}"))
     });
     crate::ui_tests::tap(&mut rt, "back");
     redrawn(&mut rt, "Home again", |rt| {
@@ -645,12 +645,12 @@ fn the_mac_s_left_column_draws_what_yardd_holds() {
     let asked = live.ask("Keep the Mac build?");
     let mut rt = live.app(MAC);
     redrawn(&mut rt, "the channel", |rt| {
-        has(rt, &format!("channel-{slug}")) && has(rt, "needs-you")
+        has(rt, &format!("channel-{slug}")) && has(rt, "recent")
     });
     // The Mac opens General: the Inbox row brings the owed questions to the main column.
     inbox(&mut rt);
     redrawn(&mut rt, "the question", |rt| {
-        has(rt, &format!("owed-{asked}"))
+        has(rt, &format!("unread-{asked}"))
     });
     assert!(
         shows(&rt, "Live mac"),
@@ -666,7 +666,7 @@ fn the_mac_s_left_column_draws_what_yardd_holds() {
     // A question asked later shows in the column on the next read.
     let later = live.ask("Ship the Mac build?");
     redrawn(&mut rt, "a new question in the left column", |rt| {
-        has(rt, &format!("owed-{later}"))
+        has(rt, &format!("unread-{later}"))
     });
 
     // A channel opened later shows in the column on the next read.

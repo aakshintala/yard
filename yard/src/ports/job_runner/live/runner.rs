@@ -2,6 +2,8 @@
 //! commands that start supervisors, waiting on them, and a check's rerun
 //! and base runs.
 
+use crate::ports::github::redact::KnownConfig;
+
 use super::*;
 
 /// `path` with the directory of `yard`, the build this process runs, put
@@ -451,11 +453,17 @@ impl LiveJobRunner {
                 .unwrap_or(super::SOCKET_URL);
             command.env("YARD_URL", url);
         }
-        // Activations all run as one user, so each gets a temp dir of its
-        // own, which the supervisor makes and removes (t-1691).
-        if kind == JobKind::Activation {
+        // Fiber lane sessions need their own path even when the host has no
+        // TMPDIR. Their namespace is separate from activations' IDs.
+        let fiber =
+            harness::Driver::named(&harness_of(order)?.name) == Some(harness::Driver::Fiber);
+        if kind == JobKind::Activation || fiber {
             let key = dir.file_name().unwrap_or_default().to_string_lossy();
-            let tmp = activation_temp_dir(&self.config.check_tmp, &key);
+            let tmp = if kind == JobKind::Activation {
+                activation_temp_dir(&self.config.check_tmp, &key)
+            } else {
+                fiber_temp_dir(&self.config.check_tmp, &key)
+            };
             command.arg("--tmp").arg(&tmp).env("TMPDIR", &tmp);
         }
         // The host's limit on one `cargo test`, not a default: it is set
@@ -678,13 +686,13 @@ impl LiveJobRunner {
         Ok(())
     }
 
-    /// Start the supervisor and return once it holds the job's lock, or
-    /// another supervisor does.
+    /// Start the supervisor and return its pid once it holds the job's lock,
+    /// or another supervisor does.
     pub(super) fn spawn_supervisor(
         &self,
         dir: &Path,
         mut command: Command,
-    ) -> Result<(), PortError> {
+    ) -> Result<u32, PortError> {
         let log_path = dir.join("supervise.log");
         let log = fs::File::create(&log_path).map_err(io_failed(&log_path))?;
         // The supervisor's inventory travels only through stdin, never its
@@ -723,8 +731,9 @@ impl LiveJobRunner {
             }
         };
         // Reap it when it ends, so it never lingers as a zombie of ours.
+        let pid = child.id();
         thread::spawn(move || child.wait());
-        outcome
+        outcome.map(|()| pid)
     }
 
     /// How the supervisor recorded the job ended, waiting at most `timeout`:
@@ -825,6 +834,10 @@ impl LiveJobRunner {
             }
             JobKind::Activation => {
                 let tmp = activation_temp_dir(check_tmp, key);
+                activation_tmp::remove(&dir, &tmp).map_err(io_failed(&tmp))
+            }
+            _ if ordered_harness(&dir).is_some_and(|picked| picked.name == "fiber") => {
+                let tmp = fiber_temp_dir(check_tmp, key);
                 activation_tmp::remove(&dir, &tmp).map_err(io_failed(&tmp))
             }
             _ => Ok(()),
@@ -1019,6 +1032,10 @@ impl LiveJobRunner {
                 "job {key} did not record its session's temp dir"
             )));
         }
+        // A session that could not reach yardd would not reach it resumed.
+        if crate::ports::job_runner::reach::lost(&dir) {
+            return Err(failed(format!("job {key}'s session could not reach yardd")));
+        }
         let id = match kind {
             JobKind::Check => None,
             _ => builtin::session(&dir),
@@ -1163,9 +1180,15 @@ impl LiveJobRunner {
         let (flaky, mut still) = self.passed_in(&rerun, passed, first)?;
         // A test whose first attempt could not build its program has not
         // demonstrated a flaky test. Keep that failure for repair instead.
-        let build_failed = match self.report(key) {
-            Some(report) => report.build_failed(),
-            None => {
+        let remote_first = self
+            .recorded_order(key)?
+            .and_then(|order| order.check)
+            .is_some_and(|check| check.first.is_some());
+        let build_failed = match (remote_first, self.report(key)) {
+            // A build error confined to the machine cannot fail this ticket.
+            (true, _) => Vec::new(),
+            (false, Some(report)) => report.build_failed(),
+            (false, None) => {
                 let log = read(&self.dir(key).join("stdout"))?.unwrap_or_default();
                 if crate::ports::job_runner::test_report::build_failed_output(&log) {
                     self.check_failed(key)?
@@ -1323,7 +1346,7 @@ impl LiveJobRunner {
         // ready again for the commit it checked, with `check_env` filled for
         // that slot (repos.md section 3). A check with no slot runs in its
         // lane's worktree.
-        let (cwd, order) = match &recorded {
+        let (cwd, order, slot) = match &recorded {
             Some(recorded) => {
                 let rev = recorded.head.as_ref().map(|head| head.0.as_str());
                 self.ready_slot(key, recorded, &order, rev)?
@@ -1333,7 +1356,7 @@ impl LiveJobRunner {
                     check_env: slots::fill_check_env(&order.check_env, None),
                     ..order
                 };
-                (self.lane(key)?, order)
+                (self.lane(key)?, order, None)
             }
         };
         let mut command = match &shell {
@@ -1343,7 +1366,7 @@ impl LiveJobRunner {
         // The rerun uses its check's tools.
         self.tools_env(&mut command, &self.dir(key), &[]);
         let command = self.with_lane_token(command, self.lane_token(key).as_ref())?;
-        self.spawn_supervisor(&dir, command)
+        self.spawn_in_slot(&dir, command, slot)
     }
 
     /// How long the job under `key` ran: from its supervisor taking the lock
@@ -1473,7 +1496,7 @@ impl LiveJobRunner {
             .ok_or_else(|| failed(format!("check {key} recorded no order")))?;
         let check = order.check.clone().unwrap_or_else(|| self.check_order());
         let rev = format!("refs/remotes/origin/{}", self.config.base_branch);
-        let (checkout, check) = match order.slot {
+        let (checkout, check, slot) = match order.slot {
             Some(_) => self.ready_slot(key, &order, &check, Some(&rev))?,
             // A check started with no slot, outside the gate, has its base
             // run in a checkout of its own, removed when it ends. Always
@@ -1490,7 +1513,7 @@ impl LiveJobRunner {
                     check_env: slots::fill_check_env(&check.check_env, None),
                     ..check
                 };
-                (checkout, check)
+                (checkout, check, None)
             }
         };
         // Read after the checkout: a stop that claimed the run before this
@@ -1529,7 +1552,7 @@ impl LiveJobRunner {
                 .unwrap_or_else(PoisonError::into_inner);
             started.insert(dir.clone());
             drop(started);
-            self.spawn_supervisor(&dir, command)?;
+            self.spawn_in_slot(&dir, command, slot)?;
         }
         Ok(())
     }
@@ -1585,17 +1608,19 @@ impl LiveJobRunner {
     /// removed first when over `cache_max_gb`. Any failure is the start's:
     /// no check runs. One with no slot, or no commit, runs in the lane's
     /// worktree, and the entries that use a placeholder are left out.
+    /// The paths returned keep the slot's directory from the sweeps: hand
+    /// them to the supervisor with [`Self::spawn_in_slot`].
     pub(super) fn ready_slot(
         &self,
         key: &str,
         order: &Order,
         check: &CheckOrder,
         rev: Option<&str>,
-    ) -> Result<(PathBuf, CheckOrder), PortError> {
+    ) -> Result<(PathBuf, CheckOrder, Option<slots::SlotPaths>), PortError> {
         let mut check = check.clone();
         let (Some(slot), Some(rev)) = (order.slot, rev) else {
             check.check_env = slots::fill_check_env(&check.check_env, None);
-            return Ok((order.worktree.clone(), check));
+            return Ok((order.worktree.clone(), check, None));
         };
         let worktrees = &self.config.worktrees;
         let repo = slots::repo_of(worktrees, &order.worktree).ok_or_else(|| {
@@ -1620,7 +1645,22 @@ impl LiveJobRunner {
                 .map_err(io_failed(&paths.slot_dir))?;
         }
         check.check_env = slots::fill_check_env(&check.check_env, Some(&paths));
-        Ok((paths.checkout, check))
+        Ok((paths.checkout.clone(), check, Some(paths)))
+    }
+
+    /// [`Self::spawn_supervisor`] for a job that builds in `slot`'s
+    /// directory: the supervisor keeps the directory from then on.
+    pub(super) fn spawn_in_slot(
+        &self,
+        dir: &Path,
+        command: Command,
+        slot: Option<slots::SlotPaths>,
+    ) -> Result<(), PortError> {
+        let pid = self.spawn_supervisor(dir, command)?;
+        if let Some(paths) = slot {
+            paths.hand_to(pid).map_err(io_failed(&paths.slot_dir))?;
+        }
+        Ok(())
     }
 
     /// The order recorded in the job dir `key`, if it can be read.
@@ -1633,6 +1673,7 @@ impl LiveJobRunner {
     pub(crate) fn check_order(&self) -> CheckOrder {
         let config = &self.config;
         CheckOrder {
+            first: None,
             check: config.check.clone(),
             check_tests: config.check_tests.clone(),
             base_branch: config.base_branch.clone(),

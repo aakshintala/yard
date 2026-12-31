@@ -1,5 +1,7 @@
 //! [`LiveLanes`], the real adapters a pass runs with.
 
+use crate::ports::github::redact::RedactorConfig;
+
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -17,7 +19,8 @@ use crate::ports::github::redact::{Redacting, Redactor};
 use crate::ports::github::{BaseCi, Check, GitHub};
 use crate::ports::job_runner::live::LiveJobRunner;
 use crate::ports::job_runner::remote::{LaneToken, RemoteJobRunner, ReviewRouter, Workers};
-use crate::ports::job_runner::{JobHandle, JobKind, JobRunner};
+use crate::ports::job_runner::{JobHandle, JobKind, JobRunner, Usage};
+use crate::ports::rental::Rental;
 use crate::store::{EventRow, Store, StoreError};
 use crate::types::TicketId;
 
@@ -102,6 +105,7 @@ impl Lanes for LiveLanes {
         // yardd opened the store configured, which migrated it with a copy
         // first; the plain open only refuses a store with a migration pending.
         let store = Store::open(&self.config.get().database, Arc::new(SystemClock))?;
+        self.stop_on_machines(&store, ticket, keys, shared)?;
         let repo = store.ticket(ticket)?.repo;
         // With its repo gone the ticket is only closing (t-1776): each job
         // is stopped where it was placed, not on the ticket's host.
@@ -341,6 +345,16 @@ impl Lanes for LiveLanes {
     }
 
     fn sync_issues(&self, repo: &str, poll: bool, shared: &Shared) -> Result<(), ConductorError> {
+        let access_only = || {
+            self.config
+                .get()
+                .repos
+                .get(repo)
+                .is_none_or(|settings| settings.access_only)
+        };
+        if access_only() {
+            return Ok(());
+        }
         let store = Store::open_configured(&self.config.get(), Arc::new(SystemClock))?
             .with_held_tokens(self.tokens.clone());
         let live = live_ports(&self.config.get(), &self.yard, Some(repo), &self.tokens)?;
@@ -350,18 +364,27 @@ impl Lanes for LiveLanes {
         let github = Redacting {
             code_host: &live.code_host,
             redactor: &redactor,
+            failed: &|| store.remover_failed(),
         };
         let clean = |text: &str| github.clean(text);
         if poll {
             shared.polling(repo, |go_on| {
-                crate::sync::poll(store, &self.config.get(), &github, repo, &clean, go_on)
+                crate::sync::poll(store, &self.config.get(), &github, repo, &clean, &|| {
+                    !access_only() && go_on()
+                })
             })?;
+        }
+        if access_only() {
+            return Ok(());
         }
         crate::sync::publish(store, &self.config.get(), &github, repo, &clean)?;
         // After the issues are written, so a milestone one of them made is
         // there to close. A poll is paced, so only it looks again for a
         // milestone GitHub did not have.
         shared.retiring(repo, |told| {
+            if access_only() {
+                return Ok(());
+            }
             crate::sync::retire_milestones(store, &github, repo, told, poll)
         })?;
         Ok(())
@@ -510,6 +533,8 @@ impl Lanes for LiveLanes {
             send_mid_run,
             accounts: crate::ports::job_runner::role::accounts(&config),
             role_of: Box::new(move |key| roles.role_of_job(key).map_err(failed)),
+            remote: Default::default(),
+            workers: Some(self.workers.clone()),
         });
         // A `--slot` helper runs on the host it was placed on, so every call
         // about it goes there (harness.md, section 1). An edit job runs on
@@ -617,6 +642,20 @@ impl Lanes for LiveLanes {
         Ok(self.git(&host, live.git)?.delete_closed(&repo, ticket)?)
     }
 
+    fn send_durable(
+        &self,
+        ticket: Option<TicketId>,
+        job: &crate::ports::job_runner::JobHandle,
+        delivery: i64,
+        text: &str,
+    ) -> Result<harness::Sent, PortError> {
+        if ticket.is_none() {
+            self.activation_jobs()?.send_durable(job, delivery, text)
+        } else {
+            self.send(ticket, job, text)
+        }
+    }
+
     fn send(
         &self,
         ticket: Option<TicketId>,
@@ -684,6 +723,11 @@ impl Lanes for LiveLanes {
     fn stop_job(&self, ticket: TicketId, key: &str) -> Result<crate::cli::JobStop, ConductorError> {
         let store = Store::open_configured(&self.config.get(), Arc::new(SystemClock))?
             .with_held_tokens(self.tokens.clone());
+        if store.check_machine_run(key)?.is_some() {
+            let rental = check_machines::rental_of(&self.config.get());
+            check_machines::stop(rental.as_ref().map(|r| r as &dyn Rental), &store, key)?;
+            return Ok(crate::cli::JobStop::Stopped);
+        }
         let repo = store.ticket(ticket)?.repo;
         let live = live_ports(&self.config.get(), &self.yard, Some(&repo), &self.tokens)?;
         let host = store
@@ -812,6 +856,40 @@ pub(super) fn live_ports(
 }
 
 impl LiveLanes {
+    /// Stop `ticket`'s checks that run on check machines, before its jobs on
+    /// hosts: no host has them. One that would not stop is tried again.
+    fn stop_on_machines(
+        &self,
+        store: &Store,
+        ticket: TicketId,
+        keys: Option<&[String]>,
+        shared: &Shared,
+    ) -> Result<(), ServiceError> {
+        let config = self.config.get();
+        let rental = check_machines::rental_of(&config);
+        check_machines::stop_ticket(
+            rental.as_ref().map(|rental| rental as &dyn Rental),
+            store,
+            ticket,
+            &|key| keys.is_none_or(|keys| keys.iter().any(|wanted| wanted == key)),
+            &mut |key| {
+                store.end_job_unfenced(key, pass::STOPPED, (None, Usage::default()))?;
+                shared.stopped(key);
+                Ok(())
+            },
+            &mut |key, error| {
+                eprintln!("yardd: stopping {key} on its check machine: {error}");
+                let error = PortError::Failed {
+                    port: "check machine",
+                    message: error.to_string(),
+                };
+                let host = &config.service.host;
+                shared.stop_failed(key.to_string(), ticket, host, &error, store.now());
+            },
+        )?;
+        Ok(())
+    }
+
     /// The git of `host` for `repo`, with no lane token: the ticket is no
     /// longer this host's.
     fn git_on(&self, host: &str, repo: &str) -> Result<Box<dyn Git>, PortError> {

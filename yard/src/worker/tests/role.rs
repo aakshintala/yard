@@ -181,6 +181,55 @@ fn target_role_protocol_refuses_wrong_identity_policy_and_lane_calls() {
     serving.stop();
 }
 
+/// A role's account runner answers its route's guard listing from its state
+/// folder, where its sessions' guards record. Refused or read from its
+/// worktrees, a live build loses its slot, or a killed guard's hold stays.
+#[test]
+fn a_target_runner_lists_the_guards_in_its_state_folder() {
+    use crate::ports::job_runner::slots;
+    use crate::worker::protocol::{CacheCall, RelayRoute};
+
+    let dir = temp_dir("target-guards");
+    let mut config = role_config(&dir, own_uid());
+    config.role.as_mut().unwrap().target = Some(runner::TargetAccount {
+        name: "alpha".into(),
+        account: "yard-role-alpha".into(),
+        home: dir.to_path_buf(),
+        policy: dir.join("policy"),
+        protected: vec![dir.join("owner")],
+    });
+    let mut guard = crate::testing::command("sleep").arg("60").spawn().unwrap();
+    slots::mark_guard(&config.state, "role-build", &[guard.id()]).unwrap();
+    slots::mark_guard(&config.worktrees, "lane-build", &[guard.id()]).unwrap();
+    let serving = Serving::start(&config);
+    let mut client = Client::connect(&config);
+    let listing = Message::RoleCall {
+        id: 1,
+        route: Box::new(RelayRoute {
+            role: "alpha".into(),
+            activation: 1,
+            key: "t-0-activation-1-1".into(),
+            host: "second".into(),
+            generation: 1,
+            uid: own_uid(),
+            account: "yard-role-alpha".into(),
+            runner: config.runner.display().to_string(),
+            mapping_revision: "mapping-1".into(),
+        }),
+        call: Box::new(Message::Cache {
+            id: 0,
+            call: CacheCall::Guards,
+        }),
+    };
+
+    let running = client.ok(1, listing.clone());
+    guard.kill().unwrap();
+    guard.wait().unwrap();
+    assert_eq!(running, serde_json::json!(["role-build"]));
+    assert_eq!(client.ok(1, listing), serde_json::json!([]));
+    serving.stop();
+}
+
 #[test]
 fn a_role_runner_serves_the_named_user_and_no_other() {
     let dir = temp_dir("role-peer");

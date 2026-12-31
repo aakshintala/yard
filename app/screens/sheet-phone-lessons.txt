@@ -8,30 +8,37 @@ back "" 16 6 44 44 bg=#e0e0e0 ink=#202020 label="Back"
 - "CI on t-41" 16 178 358 20 bg=#e0e0e0 ink=#202020
 - "t-38's lane agent to clear the conflict" 16 210 358 20 bg=#e0e0e0 ink=#202020
 - "t-58's plan" 16 242 358 20 bg=#e0e0e0 ink=#202020
-- "Today" 22 290 32 12 bg=#e0e0e0 ink=#202020
-- "4" 60 290 7 12 bg=#e0e0e0 ink=#606060
-- "Threads" 91 290 43 12 bg=#e0e0e0 ink=#202020
-- "3" 140 290 7 12 bg=#e0e0e0 ink=#606060
-- "To do" 170 290 29 12 bg=#e0e0e0 ink=#202020
-- "5" 206 290 7 12 bg=#e0e0e0 ink=#606060
-- "Lessons" 236 290 44 12 bg=#e0e0e0 ink=#202020
-- "3" 286 290 7 12 bg=#e0e0e0 ink=#606060
-- "4 changed this week" 0 316 390 36 bg=#e0e0e0 ink=#606060
-- "a merge-conflict park on a pane split clears after main is merged by hand" 16 360 328 20 bg=#e0e0e0 ink=#202020
-- "fact" 354 364 20 12 bg=#e0e0e0 ink=#606060
-- "`gh pr checks` lists a check twice while its rerun runs; read the newest" 16 396 322 20 bg=#e0e0e0 ink=#202020
-- "quirk" 348 400 26 12 bg=#e0e0e0 ink=#606060
-- "`yard wait --for flywheel` sleeps until a post arrives; do not loop on `yard read`" 16 432 296 20 bg=#e0e0e0 ink=#202020
-- "command" 322 436 52 12 bg=#e0e0e0 ink=#606060
+- "Machines" 0 268 390 32 bg=#e0e0e0 ink=#808080
+- "Default machine lane-host" 16 306 358 20 bg=#e0e0e0 ink=#202020
+- "Change default" 28 334 95 20 bg=#e0e0e0 ink=#202020
+- "A-2 · improve" 16 370 358 20 bg=#e0e0e0 ink=#202020
+- "selected machine unknown · actual machine unknown · running · no pending delivery · generation unknown · account unknown" 16 392 358 24 bg=#e0e0e0 ink=#606060
+- "A-3 · improve" 16 428 358 20 bg=#e0e0e0 ink=#202020
+- "selected machine unknown · actual machine unknown · queued · delivery pending · generation unknown · account unknown" 16 450 358 24 bg=#e0e0e0 ink=#606060
+- "Today" 22 502 32 12 bg=#e0e0e0 ink=#202020
+- "4" 60 502 7 12 bg=#e0e0e0 ink=#606060
+- "Threads" 91 502 43 12 bg=#e0e0e0 ink=#202020
+- "3" 140 502 7 12 bg=#e0e0e0 ink=#606060
+- "To do" 170 502 29 12 bg=#e0e0e0 ink=#202020
+- "5" 206 502 7 12 bg=#e0e0e0 ink=#606060
+- "Lessons" 236 502 44 12 bg=#e0e0e0 ink=#202020
+- "3" 286 502 7 12 bg=#e0e0e0 ink=#606060
+- "4 changed this week" 0 528 390 36 bg=#e0e0e0 ink=#606060
+- "a merge-conflict park on a pane split clears after main is merged by hand" 16 572 328 20 bg=#e0e0e0 ink=#202020
+- "fact" 354 576 20 12 bg=#e0e0e0 ink=#606060
+- "`gh pr checks` lists a check twice while its rerun runs; read the newest" 16 608 322 20 bg=#e0e0e0 ink=#202020
+- "quirk" 348 612 26 12 bg=#e0e0e0 ink=#606060
+- "`yard wait --for flywheel` sleeps until a post arrives; do not loop on `yard read`" 16 644 296 20 bg=#e0e0e0 ink=#202020
+- "command" 322 648 52 12 bg=#e0e0e0 ink=#606060
 home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#806000
-bar-home "" 16 786 72 44 bg=#e0e0e0 ink=#2080e0 label="Home"
-- "Home" 36 813 31 12 bg=#e0e0e0 ink=#2080e0
-bar-inbox "" 88 786 72 44 bg=#e0e0e0 ink=#806000 label="Inbox, 4 need you"
-- "4" 139 787 7 12 bg=#e0e0e0 ink=#806000
-- "Inbox" 109 813 29 12 bg=#e0e0e0 ink=#606060
-bar-recent "" 159 786 72 44 bg=#e0e0e0 ink=#606060 label="Recent"
-- "Recent" 177 813 36 12 bg=#e0e0e0 ink=#606060
-bar-tickets "" 231 786 72 44 bg=#e0e0e0 ink=#606060 label="Tickets"
-- "Tickets" 248 813 38 12 bg=#e0e0e0 ink=#606060
-bar-search "" 302 786 72 44 bg=#e0e0e0 ink=#606060 label="Search"
-- "Search" 320 813 37 12 bg=#e0e0e0 ink=#606060
+bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#2080e0 label="Home"
+- "Home" 45 813 31 12 bg=#e0e0e0 ink=#2080e0
+bar-recent "" 106 786 90 44 bg=#e0e0e0 ink=#806000 label="Recent, 4 need you"
+bar-recent-icon "" 139 791 22 22 bg=#e0e0e0 ink=#606060
+bar-recent-count "" 161 785 16 16 bg=#e0e0e0 ink=#806000
+- "4" 166 787 7 12 bg=#e0e0e0 ink=#806000
+- "Recent" 132 813 36 12 bg=#e0e0e0 ink=#606060
+bar-tickets "" 195 786 90 44 bg=#e0e0e0 ink=#606060 label="Tickets"
+- "Tickets" 221 813 38 12 bg=#e0e0e0 ink=#606060
+bar-search "" 285 786 90 44 bg=#e0e0e0 ink=#606060 label="Search"
+- "Search" 311 813 37 12 bg=#e0e0e0 ink=#606060

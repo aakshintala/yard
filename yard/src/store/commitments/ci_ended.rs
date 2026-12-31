@@ -12,7 +12,7 @@ use rusqlite::{OptionalExtension, named_params, params};
 use super::{CommitmentState, Trigger, YARDD, text_of};
 use crate::store::tickets::HELD;
 use crate::store::{Store, StoreError};
-use crate::types::{CommitSha, TicketId};
+use crate::values::ids::{CommitSha, TicketId};
 
 /// How CI ended on a head.
 #[derive(Debug, Clone, PartialEq, Eq)]

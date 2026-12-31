@@ -167,8 +167,12 @@ pub(super) fn entry(
     phone: bool,
     thumbs: bool,
     open: &HashSet<u64>,
+    direct: Option<&str>,
+    now: i64,
 ) -> El {
-    entry_with(r, whole, origin, nav, k, phone, thumbs, open, None)
+    entry_with(
+        r, whole, origin, nav, k, phone, thumbs, open, direct, None, now,
+    )
 }
 
 /// "Show more" on a cut root reads the thread and draws its whole root, with "Show less" at its
@@ -225,9 +229,15 @@ fn toggle_whole(id: u64) -> impl Fn(&mut State, &mut Tx) + 'static {
     }
 }
 
-/// The server cuts on a character boundary. Back up a partial final word for display only;
-/// keep a single long word and leave a cut at a Markdown marker to the renderer.
+/// The server cuts on a character boundary. Keep an unfinished link's words, but not its target;
+/// otherwise back up a partial final word, keeping a single long word and Markdown markers.
 fn cut_for_drawing(src: &str) -> String {
+    if let Some(label) = crate::ui::link_cut::unfinished_label(src) {
+        return label;
+    }
+    if crate::ui::link_cut::unfinished_url(src).is_some() {
+        return format!("{}…", src.trim_end());
+    }
     let end = if src.chars().last().is_some_and(char::is_alphanumeric) {
         let prefix = src
             .char_indices()
@@ -257,7 +267,9 @@ pub(super) fn entry_with(
     phone: bool,
     thumbs: bool,
     open: &HashSet<u64>,
+    direct: Option<&str>,
     root: Option<(El, bool)>,
+    now: i64,
 ) -> El {
     let from = r.text_sender().to_owned();
     let mut head = row().gap(8.0).center_y().child(
@@ -280,7 +292,20 @@ pub(super) fn entry_with(
                 ),
         );
     }
-    head = head.child(text(hm(r.text_at())).font(k.ty.small).color(k.c.text_faint));
+    let recipients = crate::ui::conversation::recipients(
+        &r.for_names,
+        &r.fyi,
+        direct,
+        r.kind == "question" && r.needs_you(),
+    );
+    head = head
+        .child(text(hm(r.text_at())).font(k.ty.small).color(k.c.text_faint))
+        .children(
+            recipients
+                .clone()
+                .map(|words| crate::ui::conversation::recipient_text(words, k)),
+        )
+        .flex_wrap();
     let id = r.id;
     // The foot of an entry with no reply: "Show more" when the root is cut, else its last part.
     let foot = move |part: El| {
@@ -400,6 +425,9 @@ pub(super) fn entry_with(
     if let Some(line) = replies(r, nav, k, phone) {
         body = body.child(line);
     }
+    if let Some(line) = crate::ui::conversation::row_activity(&r.activity, &r.role_machines, now) {
+        body = body.child(text(line).font(k.ty.small).color(k.c.text_muted).wrap());
+    }
     let has_bubble = r.replies > 0 || r.needs_you() || r.marked;
     let entry = row()
         .key(format!("entry-{id}"))
@@ -428,7 +456,8 @@ pub(super) fn entry_with(
     } else {
         entry
     };
-    crate::ui::post_actions::wrap(at, r.title.clone(), entry, k)
+    let label = recipients.map_or_else(|| r.title.clone(), |words| format!("{}, {words}", r.title));
+    crate::ui::post_actions::wrap(at, label, entry, k)
 }
 
 pub(super) fn day_line(words: String, k: &Kit) -> El {
@@ -1064,6 +1093,116 @@ mod tests {
         assert_eq!(super::cut_for_drawing("café él"), "café…");
         assert_eq!(super::cut_for_drawing("hello **"), "hello **…");
         assert_eq!(super::cut_for_drawing(""), "…");
+        assert_eq!(
+            super::cut_for_drawing("Read [the report](https://example.com/long"),
+            "Read the report…"
+        );
+        assert_eq!(super::cut_for_drawing("Read [the rep"), "Read the rep…");
+        assert_eq!(
+            super::cut_for_drawing("Read https://example.com/long"),
+            "Read https://example.com/long…"
+        );
+    }
+
+    #[test]
+    fn a_cut_link_shows_its_words_without_a_shortened_link() {
+        for (excerpt, expected) in [
+            ("Read [the report](https://example.com/part", "the report"),
+            (
+                "Read [wiki](https://en.wikipedia.org/wiki/Rust_(programming_language)",
+                "wiki",
+            ),
+            ("Read [wiki](<https://example.com/part)", "wiki"),
+            ("Read [the rep", "the rep"),
+            ("Read https://example.com/part", "https://example.com/part"),
+            ("Read https://example.com/part.", "https://example.com/part"),
+        ] {
+            let fake = Arc::new(Fake::console());
+            let mut row: Value = serde_json::from_str::<Value>(crate::fixtures::topics::THREADS)
+                .unwrap()["topics"][0]
+                .clone();
+            row["id"] = 500.into();
+            row["root_text"] = excerpt.into();
+            row["root_more"] = true.into();
+            fake.serve(
+                EVAL,
+                crate::fixtures::topics::page(&json!({ "topics": [row] }).to_string(), "work=eval"),
+            );
+            let mut rt = opened(&fake, PHONE, "channel-eval");
+            let words = texts(&rt);
+            assert!(words.iter().any(|w| w.contains(expected)), "{words:?}");
+            assert!(
+                !words.iter().any(|w| w.contains('[') || w.contains("](")),
+                "{words:?}"
+            );
+            assert_ne!(
+                rt.accessibility_action_by_role(
+                    "link",
+                    expected,
+                    rune::rune_a11y::Action::Click,
+                    None
+                ),
+                Ok(true)
+            );
+            assert!(rt.take_url_requests().is_empty());
+        }
+    }
+
+    #[test]
+    fn an_earlier_address_stays_pressable_when_a_longer_address_is_cut() {
+        for (excerpt, label, expected_url, partial_label) in [
+            (
+                "See https://github.com/org/repo and https://github.com/org/repo/issues/1.",
+                "https://github.com/org/repo",
+                "https://github.com/org/repo",
+                "https://github.com/org/repo/issues/1",
+            ),
+            (
+                "See www.example.com/repo and www.example.com/repo/issues/1.",
+                "www.example.com/repo",
+                "http://www.example.com/repo",
+                "www.example.com/repo/issues/1",
+            ),
+            (
+                "See [repo](https://example.com/repo) and https://example.com/repo",
+                "repo",
+                "https://example.com/repo",
+                "https://example.com/repo",
+            ),
+        ] {
+            let fake = Arc::new(Fake::console());
+            let mut row: Value = serde_json::from_str::<Value>(crate::fixtures::topics::THREADS)
+                .unwrap()["topics"][0]
+                .clone();
+            row["id"] = 500.into();
+            row["root_text"] = excerpt.into();
+            row["root_more"] = true.into();
+            fake.serve(
+                EVAL,
+                crate::fixtures::topics::page(&json!({ "topics": [row] }).to_string(), "work=eval"),
+            );
+            let mut rt = opened(&fake, PHONE, "channel-eval");
+            assert_ne!(
+                rt.accessibility_action_by_role(
+                    "link",
+                    partial_label,
+                    rune::rune_a11y::Action::Click,
+                    None
+                ),
+                Ok(true)
+            );
+            assert_eq!(
+                rt.accessibility_action_by_role(
+                    "link",
+                    label,
+                    rune::rune_a11y::Action::Click,
+                    None
+                ),
+                Ok(true)
+            );
+            rt.frame(1.0 / 60.0);
+            assert_eq!(rt.take_url_requests(), [expected_url]);
+        }
     }
 
     #[test]
@@ -1387,28 +1526,44 @@ mod tests {
     fn closing_a_long_channel_entry_returns_show_more_to_view() {
         let fake = Arc::new(Fake::console());
         fake.serve(EVAL, page_of(30, 527));
-        let mut thread: Value = serde_json::from_str(crate::fixtures::thread::THREADS[0].1).unwrap();
+        let mut thread: Value =
+            serde_json::from_str(crate::fixtures::thread::THREADS[0].1).unwrap();
         thread["id"] = 527.into();
         thread["posts"][0]["text"] = "A paragraph.\n\n".repeat(250).into();
         fake.serve("/api/topics/527", thread.to_string());
         let mut rt = opened(&fake, PHONE, "channel-eval");
         for _ in 0..30 {
-            if element(&rt, "more-527").is_some_and(|e| e.visible[3] > 0.0) { break; }
+            if element(&rt, "more-527").is_some_and(|e| e.visible[3] > 0.0) {
+                break;
+            }
             rt.wheel(PHONE.0 - 100.0, 400.0, 100.0);
-            for _ in 0..10 { rt.frame(1.0 / 60.0); }
+            for _ in 0..10 {
+                rt.frame(1.0 / 60.0);
+            }
         }
         rt.click("more-527");
-        until(&mut rt, |st| st.screens.iter().any(|(_, s)| matches!(s, Screen::Channel(c) if c.whole.get(&527).is_some_and(Option::is_some))));
+        until(&mut rt, |st| {
+            st.screens.iter().any(|(_, s)| matches!(s, Screen::Channel(c) if c.whole.get(&527).is_some_and(Option::is_some)))
+        });
         rt.update(|_, tx| tx.scroll_into_view("more-527"));
-        for _ in 0..60 { rt.frame(1.0 / 60.0); }
+        for _ in 0..60 {
+            rt.frame(1.0 / 60.0);
+        }
         let [x, y, w, h] = element(&rt, "more-527").unwrap().visible;
         rt.pointer_move(x + w / 2.0, y + h / 2.0);
         rt.pointer_down(x + w / 2.0, y + h / 2.0);
         rt.pointer_up(x + w / 2.0, y + h / 2.0);
-        for _ in 0..60 { rt.frame(1.0 / 60.0); }
+        for _ in 0..60 {
+            rt.frame(1.0 / 60.0);
+        }
         let button = element(&rt, "more-527").unwrap();
         let list = element(&rt, "channel-list").unwrap();
-        assert!(button.rect[1] >= list.rect[1] - 1.0 && button.rect[1] + button.rect[3] <= list.rect[1] + list.rect[3] + 1.0, "Show more must be fully visible: {:?}", button.rect);
+        assert!(
+            button.rect[1] >= list.rect[1] - 1.0
+                && button.rect[1] + button.rect[3] <= list.rect[1] + list.rect[3] + 1.0,
+            "Show more must be fully visible: {:?}",
+            button.rect
+        );
     }
 
     #[test]

@@ -25,6 +25,8 @@ mod jobs;
 /// Git with no repository behind it. Commits are named `c1`, `c2`, and so on,
 /// and `c0` is the base the branch starts from.
 pub struct FakeGit {
+    named_saved_missing: RefCell<Vec<String>>,
+    named_saved_bodies: RefCell<Vec<String>>,
     commits: Cell<u32>,
     head: RefCell<Option<CommitSha>>,
     /// Each commit's parent. `BASE` has none.
@@ -171,6 +173,7 @@ pub struct FakeGit {
     fail_ancestry: Cell<u32>,
     /// Commits whose tree reads fail.
     unread_trees: RefCell<Vec<CommitSha>>,
+    fail_wip_tree: Cell<bool>,
     moves_on_ancestor: RefCell<Option<(u32, CommitSha)>>,
     /// Calls to `changed` left before the head moves, and where to.
     moves_on_changed: RefCell<Option<(u32, CommitSha)>>,
@@ -261,6 +264,8 @@ pub struct FakeGit {
     /// Where every commit left main: `c0`, the fake's base, until
     /// [`FakeGit::set_merge_base`] says otherwise.
     merge_base: RefCell<Option<CommitSha>>,
+    /// What `main_head` answers.
+    main_head: RefCell<CommitSha>,
     /// The diff `follow_up` gives up to each commit given one, whatever it
     /// starts from: the PR's diff at that head.
     branch_diffs: RefCell<HashMap<CommitSha, String>>,
@@ -387,6 +392,7 @@ impl FakeGit {
             ancestry_error: RefCell::new(None),
             fail_ancestry: Cell::new(0),
             unread_trees: RefCell::new(Vec::new()),
+            fail_wip_tree: Cell::new(false),
             moves_on_ancestor: RefCell::new(None),
             moves_on_changed: RefCell::new(None),
             merging: RefCell::new(None),
@@ -403,6 +409,8 @@ impl FakeGit {
             scratch_gone: Cell::new(false),
             on_scratch: RefCell::new(None),
             vanishing: RefCell::new(Vec::new()),
+            named_saved_missing: RefCell::new(Vec::new()),
+            named_saved_bodies: RefCell::new(Vec::new()),
             started_on: RefCell::new(Vec::new()),
             tracking: RefCell::new(HashMap::new()),
             conflicted: RefCell::new(HashMap::new()),
@@ -430,6 +438,7 @@ impl FakeGit {
             on_push_saved: RefCell::new(None),
             trees: RefCell::new(HashMap::new()),
             merge_base: RefCell::new(Some(CommitSha(BASE.to_string()))),
+            main_head: RefCell::new(CommitSha(BASE.to_string())),
             branch_diffs: RefCell::new(HashMap::new()),
             branch_adds: RefCell::new(Vec::new()),
             dirty: Cell::new(None),
@@ -494,9 +503,8 @@ impl FakeGit {
         self.aside_copies.borrow().clone()
     }
 
-    /// Read `worktree_diff` and save `save_wip` from `worktree`, a real
-    /// checkout `git` works in, so a file a job wrote there is seen as live
-    /// git sees it.
+    /// A real checkout whose state, tree, diff and WIP save the fake reads
+    /// through live git, so a job's files are seen as live git sees them.
     pub fn use_real_worktree(&self, git: super::live::LiveGit, worktree: Worktree) {
         *self.real.borrow_mut() = Some((git, worktree));
     }
@@ -584,6 +592,11 @@ impl FakeGit {
         self.fail_save.set(true);
     }
 
+    /// Make the next pre-job WIP tree snapshot fail.
+    pub fn fail_next_wip_tree(&self) {
+        self.fail_wip_tree.set(true);
+    }
+
     /// Make the next `state` fail, as a worktree git cannot read.
     pub fn fail_next_state(&self) {
         self.fail_state.set(true);
@@ -645,6 +658,16 @@ impl FakeGit {
     /// From now on `scratch_checkout` finds no commit on the remote.
     pub fn lose_scratch(&self) {
         self.scratch_gone.set(true);
+    }
+
+    /// Set the saved refs a build is told have expired.
+    pub fn set_named_saved_missing(&self, refs: Vec<String>) {
+        *self.named_saved_missing.borrow_mut() = refs;
+    }
+
+    /// Ticket bodies sent to the saved-ref preflight.
+    pub fn named_saved_bodies(&self) -> Vec<String> {
+        self.named_saved_bodies.borrow().clone()
     }
 
     /// The remote branch each `worktree_on` started a worktree from.
@@ -876,6 +899,11 @@ impl FakeGit {
     /// against main.
     pub fn set_changed_paths(&self, paths: &[&str]) {
         *self.changed_paths.borrow_mut() = paths.iter().map(|path| path.to_string()).collect();
+    }
+
+    /// Move main past what `merge_base` answers.
+    pub fn set_main_head(&self, commit: CommitSha) {
+        *self.main_head.borrow_mut() = commit;
     }
 
     /// Make `pushed_paths`, `merge_base` and `tree` fail on `path`.
@@ -1255,6 +1283,14 @@ impl Default for FakeGit {
 }
 
 impl Git for FakeGit {
+    fn fetch_named_saved(
+        &self,
+        _worktree: &Worktree,
+        body: &str,
+    ) -> Result<Vec<String>, PortError> {
+        self.named_saved_bodies.borrow_mut().push(body.to_string());
+        Ok(self.named_saved_missing.borrow().clone())
+    }
     fn job_worktree_path(&self, repo: &str, job: i64) -> Result<PathBuf, PortError> {
         self.job_dir(repo, job)
     }
@@ -1828,6 +1864,19 @@ impl Git for FakeGit {
 
     /// The head, or the base before the first commit: a fake has no
     /// uncommitted files to save over it. The branch is not pushed.
+    fn wip_tree(&self, worktree: &Worktree) -> Result<String, PortError> {
+        if self.fail_wip_tree.replace(false) {
+            return Err(PortError::Failed {
+                port: "git",
+                message: "WIP tree snapshot failed".into(),
+            });
+        }
+        if let Some((git, real)) = self.real.borrow().as_ref() {
+            return git.wip_tree(real);
+        }
+        self.tree(worktree, &self.branch_head())
+    }
+
     fn save_wip(&self, _worktree: &Worktree) -> Result<CommitSha, PortError> {
         if self.fail_wip.get() > 0 {
             self.fail_wip.set(self.fail_wip.get() - 1);
@@ -2170,6 +2219,9 @@ impl Git for FakeGit {
     }
 
     fn tree(&self, worktree: &Worktree, commit: &CommitSha) -> Result<String, PortError> {
+        if let Some((git, real)) = self.real.borrow().as_ref() {
+            return git.tree(real, commit);
+        }
         if self.unread_trees.borrow().contains(commit) {
             return Err(PortError::Failed {
                 port: "git",
@@ -2182,6 +2234,16 @@ impl Git for FakeGit {
             .get(commit)
             .cloned()
             .unwrap_or_else(|| format!("tree-{}", commit.0)))
+    }
+
+    /// The last commit `save_wip` pushed.
+    fn saved_head(&self, _worktree: &Worktree) -> Result<Option<CommitSha>, PortError> {
+        Ok(self.saved.borrow().last().cloned())
+    }
+
+    fn main_head(&self, worktree: &Worktree) -> Result<Option<CommitSha>, PortError> {
+        self.read_on(worktree)?;
+        Ok(Some(self.main_head.borrow().clone()))
     }
 
     fn merge_base(
@@ -2350,7 +2412,10 @@ impl Git for FakeGit {
         Ok(branch)
     }
 
-    fn state(&self, _repo: &str, ticket: TicketId) -> Result<Option<WorktreeState>, PortError> {
+    fn state(&self, repo: &str, ticket: TicketId) -> Result<Option<WorktreeState>, PortError> {
+        if let Some((git, _)) = self.real.borrow().as_ref() {
+            return git.state(repo, ticket);
+        }
         if self.fail_state.replace(false) {
             return Err(PortError::Failed {
                 port: "git",

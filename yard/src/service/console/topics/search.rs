@@ -243,12 +243,13 @@ pub(crate) fn answer(
     let next_before = (hits.len() > PAGE).then(|| Key::of(&hits[PAGE - 1]).cursor());
     // Only the page's threads are loaded.
     hits.truncate(PAGE);
+    let jobs = store.active_activations()?;
     let results = hits
         .into_iter()
         .map(|hit| match hit {
             BoardHit::Topic(hit) => {
                 let thread = Thread::read(store, store.topic(hit.root)?)?;
-                topic_json(store, roles, &thread, &hit, &search.words)
+                topic_json(store, roles, &thread, &hit, &search.words, &jobs)
             }
             BoardHit::Ticket(hit) => Ok(ticket_json(&hit)),
         })
@@ -264,6 +265,7 @@ fn topic_json(
     thread: &Thread,
     hit: &TopicHit,
     words: &[String],
+    jobs: &[crate::store::Activation],
 ) -> Result<Value, StoreError> {
     let topic = &thread.topic;
     let title = topic.shown_title();
@@ -298,8 +300,12 @@ fn topic_json(
         None => (best, text),
     };
     let (text, _) = cut(&text, LINE_MAX);
+    let entries = super::activity_entries_with(store, topic, jobs)?;
+    let active: Vec<&str> = entries.iter().map(|(_, _, role)| role.as_str()).collect();
     Ok(json!({
         "kind": "topic",
+        "activity": entries.iter().map(super::entry_json).collect::<Vec<_>>(),
+        "role_machines": store.thread_machines(&active, topic.root.id)?,
         "id": topic.root.id,
         "title": title,
         "place": place,

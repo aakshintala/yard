@@ -631,6 +631,29 @@ fn a_guard_with_no_worktrees_root_is_not_recorded() {
     assert!(!record_guard(&root, "job.slot.1-1", &[1]));
 }
 
+/// A role session's guard is told no repo: it records in the folder its
+/// runner names, whether or not it was run inside a git checkout (which
+/// would give a worktrees root), and nowhere when no folder is named.
+#[test]
+fn a_role_session_s_guard_records_in_its_runner_s_folder_only() {
+    let state = crate::testing::TempDir::new("slot", "role-guard");
+    let checkout = || Ok(PathBuf::from("/checkout/worktrees"));
+    let outside = || Err(CliError::Usage("not in a checkout".to_string()));
+    let named = || Some(state.to_path_buf());
+
+    let inside = guard_root("", named(), checkout);
+    assert_eq!(inside, Ok(state.to_path_buf()));
+    assert_eq!(guard_root("", named(), outside), Ok(state.to_path_buf()));
+    assert!(record_guard(&inside, "job.slot.1-1", &[1]));
+    assert!(state.join(".guards/job.slot.1-1").is_file());
+
+    assert!(guard_root("", None, checkout).is_err());
+    assert_eq!(
+        guard_root("widgets", named(), checkout),
+        Ok(PathBuf::from("/checkout/worktrees"))
+    );
+}
+
 #[test]
 fn a_slot_that_was_given_back_makes_no_directory_and_runs_nothing() {
     let (code, events) = steps_run(false, Ok(vec![]), false, "exit 0");

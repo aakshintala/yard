@@ -108,17 +108,7 @@ pub(super) fn live_commitments(store: &Store, name: &str) -> Result<Vec<Commitme
 
 /// The one line a brief lists a `met` commitment on: what a run's brief
 /// carried is read back from its text by this line.
-pub(crate) fn met_line(commitment: &Commitment) -> String {
-    let text = plain(&commitment.text)
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
-    format!(
-        "- {} (met, closed by yardd) {}: {text}\n",
-        commitment.name(),
-        commitment.closed_text.as_deref().unwrap_or_default(),
-    )
-}
+pub(crate) use crate::store::render::met_line;
 
 /// The role's open and fired commitments, and the met ones not yet listed.
 /// A batch of timed reminders is only about its members, which its subject

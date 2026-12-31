@@ -1,5 +1,5 @@
-//! The owner-side activation host's startup-failure circuit breaker
-//! (roles.md, t-1292). Shared by all roles and store connections.
+//! Per-execution-host startup-failure circuit breakers for role activations
+//! (role-machines.md section 5). Shared by all roles and store connections.
 //!
 //! Edit for: holding, resuming and reporting a broken activation runner.
 
@@ -16,20 +16,74 @@ impl Store {
         Ok(())
     }
 
-    /// No activation, including a manual start, may launch while held.
+    /// Whether the service host's activation runner is held.
     pub(crate) fn activations_held(&self) -> Result<bool, StoreError> {
+        let host = self.local_activation_host()?;
+        self.activations_held_on(&host)
+    }
+
+    fn local_activation_host(&self) -> Result<String, StoreError> {
         Ok(self
             .conn
-            .query_row("SELECT held FROM activation_host", [], |row| row.get(0))?)
+            .query_row("SELECT host FROM activation_host", [], |row| row.get(0))?)
+    }
+
+    /// Unknown hosts have no failure streak. Running jobs are still polled.
+    pub(crate) fn activations_held_on(&self, host: &str) -> Result<bool, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT COALESCE((SELECT held FROM activation_hosts WHERE host = ?1), 0)",
+            [host],
+            |row| row.get(0),
+        )?)
     }
 
     /// Explicit resume, config reload and yardd restart all reset the streak.
     pub(crate) fn resume_activations(&self) -> Result<(), StoreError> {
         self.joined(|| {
             self.conn
-                .execute("UPDATE activation_host SET failures = 0, held = 0", [])?;
+                .execute("UPDATE activation_hosts SET failures = 0, held = 0", [])?;
+            let mut statement = self.conn.prepare("SELECT host FROM activation_hosts")?;
+            let hosts = statement
+                .query_map([], |row| row.get::<_, String>(0))?
+                .collect::<Result<Vec<_>, _>>()?;
+            for host in hosts {
+                self.resolve_card(
+                    &format!("{KEY}:{host}"),
+                    "Activations resumed; the startup failure hold was cleared.",
+                )?;
+            }
             self.resolve_card(
                 KEY,
+                "Activations resumed; the startup failure hold was cleared.",
+            )?;
+            Ok(())
+        })
+    }
+
+    /// `yard activation resume --host`: clear one machine's hold and streak.
+    /// Its queued work may start again; nothing moves.
+    pub(crate) fn resume_activations_on(&self, host: &str) -> Result<(), StoreError> {
+        self.joined(|| {
+            // A machine work is placed on, though it never failed a start.
+            let known: bool = self.conn.query_row(
+                "SELECT EXISTS (SELECT 1 FROM activation_hosts WHERE host = ?1
+                     UNION ALL SELECT 1 FROM activation_host WHERE host = ?1
+                     UNION ALL SELECT 1 FROM role_defaults WHERE host = ?1
+                     UNION ALL SELECT 1 FROM role_placements WHERE host = ?1)",
+                [host],
+                |row| row.get(0),
+            )?;
+            if !known {
+                return Err(StoreError::Activation(format!(
+                    "no role is placed on {host}"
+                )));
+            }
+            self.conn.execute(
+                "UPDATE activation_hosts SET failures = 0, held = 0 WHERE host = ?1",
+                [host],
+            )?;
+            self.resolve_card(
+                &format!("{KEY}:{host}"),
                 "Activations resumed; the startup failure hold was cleared.",
             )?;
             Ok(())
@@ -39,29 +93,42 @@ impl Store {
     /// Called inside the activation-end transaction, before any failure alert.
     /// Unknown usage is not evidence of a zero-token start: only known zero
     /// (including a launch that never happened) trips the breaker.
+    #[cfg(test)]
     pub(super) fn activation_host_ended(
         &self,
         reason: EndReason,
         ended: &Ended,
     ) -> Result<(), StoreError> {
-        if self.activations_held()? {
+        self.activation_host_ended_on(&self.local_activation_host()?, reason, ended)
+    }
+
+    pub(super) fn activation_host_ended_on(
+        &self,
+        host: &str,
+        reason: EndReason,
+        ended: &Ended,
+    ) -> Result<(), StoreError> {
+        if self.activations_held_on(host)? {
             return Ok(());
         }
         let failed = reason == EndReason::Failed && ended.tokens == Some(0);
         self.conn.execute(
-            "UPDATE activation_host SET failures = CASE WHEN ?1 THEN failures + 1 ELSE 0 END",
-            [failed],
+            "INSERT INTO activation_hosts (host, failures) VALUES (?1, CASE WHEN ?2 THEN 1 ELSE 0 END)
+             ON CONFLICT(host) DO UPDATE SET failures = CASE WHEN ?2 THEN failures + 1 ELSE 0 END",
+            rusqlite::params![host, failed],
         )?;
-        let (host, failures): (String, u32) =
-            self.conn
-                .query_row("SELECT host, failures FROM activation_host", [], |row| {
-                    Ok((row.get(0)?, row.get(1)?))
-                })?;
+        let failures: u32 = self.conn.query_row(
+            "SELECT failures FROM activation_hosts WHERE host = ?1",
+            [host],
+            |row| row.get(0),
+        )?;
         if failures < 3 {
             return Ok(());
         }
-        self.conn
-            .execute("UPDATE activation_host SET held = 1", [])?;
+        self.conn.execute(
+            "UPDATE activation_hosts SET held = 1 WHERE host = ?1",
+            [host],
+        )?;
         let last = ended
             .startup_error
             .clone()
@@ -69,9 +136,9 @@ impl Store {
         let card = Card {
             first: format!(
                 "Activations on {host} are held after three zero-token startup failures.",
-                host = crate::config::shown_host(&host)
+                host = crate::values::host_names::shown_host(host)
             ),
-            means: "All roles' queued activations wait; lanes are unaffected.".to_string(),
+            means: "This machine's queued role activations wait; other machines and lanes are unaffected.".to_string(),
             act: vec![
                 "The owner repairs the runner, then runs `yard activation resume`.".to_string(),
             ],
@@ -79,9 +146,9 @@ impl Store {
             evidence: vec![last],
             detail: Some(format!(
                 "Activation host: {host}\nResume: yard activation resume\nA yardd restart or config reload also clears the hold. No timed retry.",
-                host = crate::config::shown_host(&host)
+                host = crate::values::host_names::shown_host(host)
             )),
-            key: Some(KEY.to_string()),
+            key: Some(format!("{KEY}:{host}")),
         };
         // Direct to the owner: routing this through a role would start the loop again.
         self.write_card(PostKind::Alert, super::posts::OWNER, None, None, &card)?;
@@ -92,25 +159,13 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ports::clock::fake::FakeClock;
-    use crate::types::Timestamp;
+    use crate::store::testing::activation_failed_to_start as failed;
+    use crate::values::clock::fake::FakeClock;
+    use crate::values::ids::Timestamp;
     use std::sync::Arc;
 
     fn store() -> Store {
         Store::in_memory(Arc::new(FakeClock::new(Timestamp(1000)))).unwrap()
-    }
-
-    fn failed(store: &Store) {
-        store
-            .activation_host_ended(
-                EndReason::Failed,
-                &Ended {
-                    tokens: Some(0),
-                    startup_error: Some("claude: Permission denied (os error 13)".to_string()),
-                    ..Ended::default()
-                },
-            )
-            .unwrap();
     }
 
     #[test]
@@ -167,6 +222,8 @@ mod tests {
         assert!(text.contains("control-host"));
         assert!(text.contains("claude: Permission denied (os error 13)"));
         assert!(text.contains("yard activation resume"));
+        let key = format!("{KEY}:control-host");
+        assert!(store.open_card(&key).unwrap().is_some());
         assert!(
             store
                 .raise_alert(super::super::alerts::Raise {
@@ -174,6 +231,7 @@ mod tests {
                     key: "test-failure".to_string(),
                     card: super::super::cards::failed_twice_card(
                         "flywheel",
+                        "control-host",
                         vec![],
                         "failed",
                         Some("surveyor"),
@@ -189,7 +247,7 @@ mod tests {
         assert!(store.open_alert("test-failure").unwrap().is_none());
         store.resume_activations().unwrap();
         assert!(!store.activations_held().unwrap());
-        assert!(store.open_card(KEY).unwrap().is_none());
+        assert!(store.open_card(&key).unwrap().is_none());
         failed(&store);
         failed(&store);
         assert!(!store.activations_held().unwrap());
@@ -202,56 +260,8 @@ mod tests {
     }
 
     #[test]
-    fn activation_resume_command_clears_the_streak_and_hold() {
-        let store = store();
-        let config = crate::config::Config::parse(
-            &crate::config::testing::full("yard.db"),
-            std::path::Path::new(""),
-        )
-        .unwrap();
-        let command = crate::cli::Command::Activation {
-            command: crate::cli::ActivationCommand::Resume,
-        };
-        failed(&store);
-        failed(&store);
-        let output =
-            crate::cli::execute_store(&command, &store, &config, &mut "".as_bytes()).unwrap();
-        assert_eq!(output.value, serde_json::json!({"resumed": true}));
-        assert_eq!(output.text, "Activations resumed");
-        failed(&store);
-        assert!(!store.activations_held().unwrap());
-        failed(&store);
-        failed(&store);
-        assert!(store.activations_held().unwrap());
-        crate::cli::execute_store(&command, &store, &config, &mut "".as_bytes()).unwrap();
-        assert!(!store.activations_held().unwrap());
-    }
-
-    #[test]
-    fn successful_reload_clears_hold_but_a_refused_reload_does_not() {
-        use crate::service::reload;
-        use crate::service::reload::tests::{live, write};
-        let dir = crate::testing::TempDir::new("activation-host", "reload");
-        let path = write(&dir, |text| text);
-        let live = live(&path);
-        let store =
-            Store::open_configured(&live.get(), Arc::new(FakeClock::new(Timestamp(1000)))).unwrap();
-        for _ in 0..3 {
-            failed(&store);
-        }
-        std::fs::write(&path, "not valid toml").unwrap();
-        assert!(reload::reload(&live, &store, &crate::service::Shared::new(1), "admin").is_err());
-        assert!(store.activations_held().unwrap());
-        write(&dir, |text| text);
-        reload::reload(&live, &store, &crate::service::Shared::new(1), "admin").unwrap();
-        assert!(!store.activations_held().unwrap());
-        failed(&store);
-        assert!(!store.activations_held().unwrap());
-    }
-
-    #[test]
     fn hold_is_shared_by_database_connections() {
-        let dir = crate::testing::TempDir::new("activation-host", "connections");
+        let dir = crate::store::testing::TempDir::new("activation-host", "connections");
         let path = dir.join("yard.db");
         let clock = Arc::new(FakeClock::new(Timestamp(1000)));
         let first = Store::open(&path, clock.clone()).unwrap();

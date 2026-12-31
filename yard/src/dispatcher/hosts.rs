@@ -1,7 +1,5 @@
 //! Hosts' caps, connections and marks, tickets in flight, and placement.
 
-use std::cmp::Reverse;
-
 use super::*;
 
 /// The caps of `host`: the store's, else the config's, each lowered to
@@ -157,7 +155,8 @@ pub fn apply_review_job_cap(shared: &Shared) {
 /// this process and always can; any other needs its worker connected. A
 /// host not in `[hosts]` never can.
 pub fn connected(config: &Config, shared: &Shared, host: &str) -> bool {
-    config.hosts.contains_key(host) && (!config.remote(host) || shared.workers.get(host).is_some())
+    config.hosts.get(host).is_some_and(|h| h.rented.is_none())
+        && (!config.remote(host) || shared.workers.get(host).is_some())
 }
 
 /// The tickets with a model job holding a job slot on any host, the review
@@ -592,9 +591,6 @@ pub fn place_ready(
     )
 }
 
-/// A host's place among those that would take a ticket.
-type HostRank = (i64, Reverse<SlotQueue>, i64);
-
 /// [`place_ready`], with why no host takes the ticket typed.
 ///
 /// `unfit` says whether a host can run an entry of every step of the
@@ -610,9 +606,21 @@ pub fn placement(
     let repo = ticket.repo.as_str();
     let in_flight = in_flight(store, config, shared, Some(ticket.id))?;
     let awaiting = shared.lock().awaiting.clone();
+    let backlog = store.placement_backlog(&config.service.host)?;
+    let fault_holds = placement_pressure::fault_holds(store, config)?;
+    let parked_on = |host: &str| {
+        backlog
+            .iter()
+            .filter(|(on, id)| {
+                on == host
+                    && *id != ticket.id
+                    && !in_flight.iter().any(|(_, running)| running.id == *id)
+            })
+            .count()
+    };
     // Where the ticket is placed already: a guard that holds it there holds
     // this ticket, which the condition counts.
-    let events = store.events(ticket.id)?;
+    let events = store.lane_records(ticket.id)?;
     let placed_on = pinned(&events, config);
     let released = released_workflow_edit(store, ticket.id, &events)?;
     // The repo's `host_for_label` (worker.md section 6): a labelled ticket
@@ -624,11 +632,7 @@ pub fn placement(
             kinds: kinds.clone(),
         }));
     }
-    // Ranked by a lane free (a score of 2 or more), then the shorter
-    // build-slot queue, then the score.
-    let mut best: Option<(HostRank, String)> = None;
-    // The best of the hosts of a kind the rule spares for labelled tickets.
-    let mut spared: Option<(HostRank, String)> = None;
+    let mut choices = Vec::new();
     let mut barred = false;
     let mut own_work = Vec::new();
     // The best of the hosts past a guard, which are offered no ticket.
@@ -714,16 +718,15 @@ pub fn placement(
             own_work.push(host.clone());
             continue;
         }
-        let pick = match rule.spares(kind) {
-            true => &mut spared,
-            false => &mut best,
-        };
         let queue = slot_queue(store, config, shared, host, ticket.id)?;
-        let rank = (score.min(2), Reverse(queue), score);
-        if pick.as_ref().is_none_or(|(most, _)| rank > *most) {
-            *pick = Some((rank, host.clone()));
-        }
+        choices.push((score, host.clone(), rule.spares(kind), queue));
     }
+    let (mut best, spared) = placement_pressure::choose(
+        choices,
+        &fault_holds,
+        placed_on.is_some() || ticket.host_mark.is_some(),
+        &parked_on,
+    );
     // A spared host takes the ticket when no other host that would has a
     // lane free (a score under 2): none past a guard counts.
     if let Some(((_, _, score), _)) = &spared

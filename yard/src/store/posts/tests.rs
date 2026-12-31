@@ -38,9 +38,9 @@ fn filter(addressee: &str) -> PostFilter<'_> {
 
 #[test]
 fn passes_racing_for_one_key_write_one_owner_alert() {
-    use crate::ports::clock::SystemClock;
+    use crate::values::clock::SystemClock;
     use std::sync::Arc;
-    let path = crate::testing::temp_path("alert-race.db");
+    let path = crate::store::testing::temp_path("alert-race.db");
     let _ = std::fs::remove_file(&path);
     let ticket = {
         let store = Store::open(&path, Arc::new(SystemClock)).unwrap();
@@ -53,7 +53,7 @@ fn passes_racing_for_one_key_write_one_owner_alert() {
                 kind: crate::store::TicketKind::Task,
                 internal: false,
                 blocked_by: Vec::new(),
-                tier: crate::types::Tier::Normal,
+                tier: crate::values::ids::Tier::Normal,
             })
             .unwrap()
             .id
@@ -1024,9 +1024,9 @@ fn open_topics_reads_roots_and_replies_in_one_snapshot() {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use crate::ports::clock::SystemClock;
+    use crate::values::clock::SystemClock;
 
-    let path = crate::testing::temp_path("topics-snapshot.db");
+    let path = crate::store::testing::temp_path("topics-snapshot.db");
     for suffix in ["", "-wal", "-shm"] {
         let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
     }
@@ -1081,11 +1081,11 @@ fn open_topics_reads_roots_and_replies_in_one_snapshot() {
 
 #[test]
 fn incremental_topic_read_does_not_skip_a_concurrent_reply() {
-    use crate::ports::clock::SystemClock;
+    use crate::values::clock::SystemClock;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    let dir = crate::testing::TempDir::new("topics", "incremental-snapshot");
+    let dir = crate::store::testing::TempDir::new("topics", "incremental-snapshot");
     let path = dir.join("yard.db");
     let mut store = Store::open(&path, Arc::new(SystemClock)).unwrap();
     let root = store
@@ -1381,84 +1381,6 @@ fn live_topics_is_read_only() {
 }
 
 #[test]
-fn thread_list_reads_running_activations_once() {
-    use rusqlite::hooks::{AuthAction, Authorization};
-    use std::sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    };
-    let (mut store, _) = store();
-    for _ in 0..3 {
-        store
-            .new_post(&post(OWNER, "flywheel", PostKind::Post, "Root"))
-            .unwrap();
-        store
-            .new_post(&post("flywheel", OWNER, PostKind::Question, "Question"))
-            .unwrap();
-        store
-            .new_post(&post(
-                "flywheel",
-                "switchyard",
-                PostKind::Post,
-                "Between roles",
-            ))
-            .unwrap();
-    }
-    let reads = Arc::new(AtomicUsize::new(0));
-    let counted = reads.clone();
-    store
-        .conn
-        .authorizer(Some(move |context: rusqlite::hooks::AuthContext<'_>| {
-            if let AuthAction::Read {
-                table_name: "activations",
-                column_name: "state",
-            } = context.action
-            {
-                counted.fetch_add(1, Ordering::SeqCst);
-            }
-            Authorization::Allow
-        }))
-        .unwrap();
-    store.running_activations().unwrap();
-    let one_read = reads.swap(0, Ordering::SeqCst);
-    assert!(one_read > 0);
-    use crate::service::console::topics::{self, Query};
-    let roles = &["flywheel", "switchyard"];
-    type Request<'a> = (&'a str, Box<dyn Fn() -> serde_json::Value + 'a>);
-    let requests: [Request<'_>; 5] = [
-        (
-            "topics",
-            Box::new(|| topics::list(&store, roles, &Query::parse("").unwrap()).unwrap()),
-        ),
-        (
-            "between",
-            Box::new(|| {
-                topics::list(&store, roles, &Query::parse("between=roles").unwrap()).unwrap()
-            }),
-        ),
-        (
-            "inbox",
-            Box::new(|| topics::inbox::inbox(&store, roles).unwrap()),
-        ),
-        (
-            "recent",
-            Box::new(|| topics::recent::recent(&store, roles, None).unwrap()),
-        ),
-        ("needs-you", Box::new(|| topics::needs_you(&store).unwrap())),
-    ];
-    for (name, request) in requests {
-        let page = request();
-        let rows = if name == "inbox" {
-            &page["needs"]
-        } else {
-            &page["topics"]
-        };
-        assert!(rows.as_array().unwrap().len() >= 3, "{name}: {page}");
-        assert_eq!(reads.swap(0, Ordering::SeqCst), one_read, "{name}");
-    }
-}
-
-#[test]
 fn stale_live_roots_are_hidden_before_upkeep_and_pruned_afterwards() {
     let (store, _) = store();
     let root = store
@@ -1516,4 +1438,83 @@ fn stale_live_roots_are_hidden_before_upkeep_and_pruned_afterwards() {
         )
         .unwrap();
     assert_eq!(count, 0);
+}
+
+#[test]
+fn a_post_is_saved_with_each_of_2000_held_tokens_removed() {
+    let (store, _) = store();
+    let tokens = crate::values::tokens::TokenCache::<()>::default();
+    let store = store
+        .with_redactor(Known::new(vec![], None, vec![]))
+        .with_held_tokens(tokens.clone());
+    // No known shape, so only the held value can match.
+    let held: Vec<String> = (0..2_000)
+        .map(|n| format!("held-{n:04}-{}", "x".repeat(40)))
+        .collect();
+    for token in &held {
+        tokens.hold(token, Timestamp(i64::MAX / 2));
+    }
+    let saved = store
+        .new_post(&post("surveyor", "owner", PostKind::Post, &held.join(" ")))
+        .unwrap();
+    assert_eq!(
+        store.post(saved.id).unwrap().body,
+        vec!["[secret removed]"; 2_000].join(" ")
+    );
+}
+
+/// Every post in the store, as its sender, addressee and text.
+fn all_posts(store: &Store) -> Vec<(String, String, String)> {
+    let mut rows = store
+        .conn
+        .prepare("SELECT sender, addressee, body FROM posts ORDER BY id")
+        .unwrap();
+    rows.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+}
+
+#[test]
+fn a_failed_remover_refuses_the_post_and_alerts_the_chief_once() {
+    let (store, _) = store();
+    let mut store = store.with_redactor(Known::new(vec![], None, vec![]).unbuildable());
+    store.chief = Some("surveyor".to_string());
+    for _ in 0..2 {
+        let refused = store.new_post(&post("yard", "owner", PostKind::Post, "uncleaned text"));
+        assert!(
+            matches!(refused, Err(StoreError::RemoverFailed(_))),
+            "{refused:?}"
+        );
+    }
+    let posts = all_posts(&store);
+    assert_eq!(posts.len(), 1, "{posts:?}");
+    let (sender, addressee, body) = &posts[0];
+    assert_eq!((sender.as_str(), addressee.as_str()), ("yardd", "surveyor"));
+    assert!(
+        body.starts_with("Yard cannot remove secrets from text."),
+        "{body}"
+    );
+}
+
+#[test]
+fn a_job_runner_that_could_not_build_the_remover_alerts_the_chief() {
+    let (store, _) = store();
+    let failed = |why: &str| -> Result<(), crate::ports::PortError> {
+        Err(crate::ports::PortError::Failed {
+            port: "job runner",
+            message: why.to_string(),
+        })
+    };
+    store
+        .heed_remover(failed("the worker dropped"))
+        .unwrap_err();
+    assert_eq!(all_posts(&store), vec![]);
+    store
+        .heed_remover(failed(&format!(
+            "write log: {}",
+            crate::values::redact::RemoverFailed
+        )))
+        .unwrap_err();
+    assert_eq!(all_posts(&store).len(), 1);
 }

@@ -56,9 +56,10 @@ fn cli_frames_cross_only_the_installed_account_relay() {
     );
     let replying = peer.clone();
     let worker = std::thread::spawn(move || {
-        let Message::RoleCommand { id, command } =
-            read(&mut BufReader::new(theirs)).unwrap().unwrap()
-        else {
+        // Held until the join: once it drops, the relay sees its link closed
+        // and hangs up on the CLI without the reply.
+        let mut link = BufReader::new(theirs);
+        let Message::RoleCommand { id, command } = read(&mut link).unwrap().unwrap() else {
             panic!("CLI frame")
         };
         assert_eq!(command.route, route);
@@ -72,6 +73,7 @@ fn cli_frames_cross_only_the_installed_account_relay() {
             id,
             "{\"ok\":{\"value\":42,\"text\":\"accepted\",\"code\":0,\"raw\":false}}\n".into(),
         );
+        link
     });
     let request = crate::service::server::Request {
         command: crate::cli::Command::Ticket {
@@ -83,7 +85,7 @@ fn cli_frames_cross_only_the_installed_account_relay() {
     let answer = crate::service::server::ask(&socket, &request).unwrap();
     assert_eq!(answer.text, "accepted");
     assert_eq!(answer.value, serde_json::json!(42));
-    worker.join().unwrap();
+    drop(worker.join().unwrap());
     peer.open.store(false, Ordering::SeqCst);
     // The socket is closed when the authenticated route connection ends.
     let end = Instant::now() + Duration::from_secs(5);

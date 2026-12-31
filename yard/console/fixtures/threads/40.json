@@ -89,6 +89,8 @@
       "files": [],
       "headline": "Schedule the maintenance window this week?",
       "id": 40,
+      "for": ["owner"],
+      "fyi": [],
       "kind": "question",
       "reactions": [],
       "picked_up": [],
@@ -141,6 +143,8 @@
       "files": [],
       "headline": "Schedule the maintenance window",
       "id": 41,
+      "for": [],
+      "fyi": [],
       "kind": "answer",
       "reactions": [],
       "picked_up": [],
@@ -171,6 +175,12 @@
     "recommendation": "Thursday, both machines: the queue is shortest then."
   },
   "shelf": [],
+  "reply_goes_to": {
+    "lead": [
+      "coordinator"
+    ],
+    "waiting": []
+  },
   "refs": [],
   "reading": [],
   "repliers": [],
@@ -195,5 +205,31 @@
   "standup": null,
   "model_pick": null,
   "effort_pick": null,
-  "model_now": null
+  "model_now": null,
+  "role_machines": [
+    {
+      "default_host": "lane-host",
+      "generation": null,
+      "role": "surveyor",
+      "saved_override": null,
+      "selected_host": "lane-host",
+      "sessions": []
+    },
+    {
+      "default_host": "lane-host",
+      "generation": null,
+      "role": "switchyard",
+      "saved_override": null,
+      "selected_host": "lane-host",
+      "sessions": []
+    },
+    {
+      "default_host": "lane-host",
+      "generation": null,
+      "role": "flywheel",
+      "saved_override": null,
+      "selected_host": "lane-host",
+      "sessions": []
+    }
+  ]
 }

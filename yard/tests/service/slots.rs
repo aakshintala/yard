@@ -261,7 +261,9 @@ fn a_killed_slot_run_caller_frees_its_slot_to_the_next_build() {
             .current_dir(&lane)
             .env("YARD_URL", &url)
             .env("YARD_TOKEN", &token)
-            .env("YARD_JOB", &job)
+            // As a placed role session names itself, with no `YARD_JOB`.
+            .env("YARD_SLOT_JOB", &job)
+            .env_remove("YARD_JOB")
             .args(["slot", "run", "--", "sh", "-c", script])
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())

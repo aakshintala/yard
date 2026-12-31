@@ -16,7 +16,7 @@ use rusqlite::{OptionalExtension, Row, params};
 use serde::Serialize;
 
 use super::{OWNER, Store, StoreError};
-use crate::types::Timestamp;
+use crate::values::ids::Timestamp;
 
 /// The most bytes one version's text may hold.
 pub(crate) const ENTRY_TEXT_MAX: usize = 16 * 1024;
@@ -187,8 +187,8 @@ impl Store {
         if why.is_some_and(|why| why.trim().is_empty()) {
             return Err(StoreError::Entry("the --why is blank".to_string()));
         }
-        let text = self.redacted(text);
-        let why = why.map(|why| self.redacted(why));
+        let text = self.redacted(text)?;
+        let why = why.map(|why| self.redacted(why)).transpose()?;
         let tx = self.transaction()?;
         let version: i64 = self.conn.query_row(
             "SELECT coalesce(max(version), 0) + 1 FROM entry_rows WHERE scope = ?1 AND name = ?2",
@@ -222,7 +222,7 @@ impl Store {
         if why.trim().is_empty() {
             return Err(StoreError::Entry("the --why is blank".to_string()));
         }
-        let why = self.redacted(why);
+        let why = self.redacted(why)?;
         let tx = self.transaction()?;
         let newest = self
             .newest_entry_row(scope.word(), name)?

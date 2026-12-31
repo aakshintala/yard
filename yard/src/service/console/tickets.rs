@@ -7,6 +7,7 @@
 //! `tickets/words.rs`. Edit this module for the remaining ticket reads.
 
 mod body;
+pub(super) mod changes;
 mod detail;
 mod list;
 mod words;
@@ -139,9 +140,13 @@ struct Read {
     ticket: Ticket,
     /// Its shape on its repo's pipeline.
     shape: Shape,
-    rows: Vec<EventRow>,
-    events: Vec<Event>,
     facts: Facts,
+    /// When its last event was written, if it has one.
+    last_at: Option<Timestamp>,
+    /// Its last event that is not an annotation.
+    record: Option<EventRow>,
+    /// For a closed ticket: the PR it merged by.
+    merged_pr: Option<i64>,
     /// `None` for an open ticket that is blocked or held and unclaimed: it
     /// belongs to no segment of the frozen page.
     group: Option<Group>,
@@ -159,24 +164,30 @@ struct Read {
 }
 
 fn read(store: &Store, ticket: Ticket, ready: &[TicketId]) -> Result<Read, StoreError> {
-    let rows = store.events(ticket.id)?;
-    let events: Vec<Event> = rows
-        .iter()
-        .map(|row| {
-            Event::from_row(row).unwrap_or_else(|_| Event::Other {
-                name: row.name.clone(),
-                payload: row.payload.clone(),
-            })
-        })
-        .collect();
-    let facts = Facts::fold(&events);
+    let crate::store::ticket_state::Lenient {
+        last_at,
+        record,
+        facts,
+    } = store.lenient(ticket.id)?;
     // The history keeps a close a reopen undid: only a closed ticket has one.
-    let closed_at = rows
+    let closing = match ticket.state {
+        TicketState::Closed => {
+            store.events_named(ticket.id, &[CLOSES[0], CLOSES[1], "merge.done"])?
+        }
+        _ => Vec::new(),
+    };
+    let closed_at = closing
         .iter()
         .rev()
         .find(|row| CLOSES.contains(&row.name.as_str()))
-        .map(|row| row.at)
-        .filter(|_| ticket.state == TicketState::Closed);
+        .map(|row| row.at);
+    let merged_pr = closing
+        .iter()
+        .rev()
+        .find_map(|row| match Event::lenient(row) {
+            Event::Merged { pr, .. } => Some(pr.0),
+            _ => None,
+        });
     let blockers = if ticket.state == TicketState::Closed {
         Vec::new()
     } else {
@@ -185,7 +196,7 @@ fn read(store: &Store, ticket: Ticket, ready: &[TicketId]) -> Result<Read, Store
     let group = if ticket.state == TicketState::Closed {
         Some(Group::Done)
     } else if store.is_claimed(ticket.id)? {
-        match crate::store::last_record(&rows) {
+        match &record {
             Some(last) if STOPS.contains(&last.name.as_str()) => Some(Group::Parked),
             _ => Some(Group::Flight),
         }
@@ -214,9 +225,10 @@ fn read(store: &Store, ticket: Ticket, ready: &[TicketId]) -> Result<Read, Store
         shape,
         running,
         ticket,
-        rows,
-        events,
         facts,
+        last_at,
+        record,
+        merged_pr,
         group,
         blockers,
         closed_at,
@@ -283,14 +295,8 @@ fn state_of(store: &Store, ticket: Ticket) -> Result<&'static str, StoreError> {
     state_with_ready(store, ticket, &mut ReadyList::default())
 }
 
-/// A ticket's group as System reads it (console-api.md, Amendment 13, "A
-/// group"): the name of its piece of work when it has one; else the words of
-/// its title before its number, when the title reads `<words> <n>: <rest>`;
-/// else its repo's name.
-pub(crate) fn group(store: &Store, ticket: &Ticket) -> Result<String, StoreError> {
-    if let Some(work) = store.ticket_work(ticket.id)? {
-        return Ok(work.name);
-    }
+/// A ticket's group is its title prefix before a number, or its repo.
+pub(crate) fn group(_store: &Store, ticket: &Ticket) -> Result<String, StoreError> {
     Ok(title_group(&ticket.title)
         .unwrap_or_else(|| repo_name(&ticket.repo))
         .to_string())
@@ -327,10 +333,7 @@ pub(crate) fn running(
         Some(job) => job.started_at,
         None => match store.runs(ticket)?.last() {
             Some(run) => run.started_at,
-            None => read
-                .rows
-                .last()
-                .map_or(read.ticket.created_at, |row| row.at),
+            None => read.last_at.unwrap_or(read.ticket.created_at),
         },
     };
     Ok(json!({

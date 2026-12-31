@@ -639,19 +639,7 @@ const MERGE_HOLD: &str = "merge_hold";
 /// has since ended: the ticket waits for a lane (worker.md section 6a).
 pub(super) const HOLD_OVER: &str = "hold_over";
 
-/// Whether a merge wait with this `reason` and `cause` gives its lane up
-/// while its hold or overlap stands (worker.md section 6a).
-pub(super) fn off_lane_at_merge(reason: &str, cause: Option<&str>) -> bool {
-    reason == Reason::Merge.name() && matches!(cause, Some(MERGE_HOLD | OVERLAP))
-}
-
-/// Whether a row's `reason` is a wait on GitHub's checks, the one a ticket
-/// may give its lane up for (worker.md section 6a).
-pub(super) fn on_checks(reason: &str) -> bool {
-    [Reason::Ci, Reason::CiQueued]
-        .iter()
-        .any(|ci| ci.name() == reason)
-}
+pub(super) use crate::values::admission::{off_lane_at_merge, on_checks};
 
 /// The row a pass that ended in `wait` opens: `queued` when a required
 /// check of the pass's head and step was seen queued, `host` the host it

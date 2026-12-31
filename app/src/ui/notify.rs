@@ -388,7 +388,7 @@ pub(super) fn pressed(st: &mut State, press: impl Into<Press>) {
     };
     if let Some(decision) = confirm.filter(|_| from_here && here.is_some()) {
         super::answers::show(st, decision);
-        super::home::open_needs(st);
+        super::recent::open_needs(st);
         // The record is newer than the last read may be: its card comes with this one.
         super::home::refresh(st);
         return;

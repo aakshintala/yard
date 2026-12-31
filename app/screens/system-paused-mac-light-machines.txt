@@ -5,38 +5,36 @@ side-search "" 16 69 268 32 bg=#e0e0e0 ink=#606060 label="Search"
 - "Search" 28 75 216 20 bg=#e0e0e0 ink=#606060
 - "⌘K" 254 79 18 12 bg=#e0e0e0 ink=#808080
 home-list "" 0 109 300 647 bg=#e0e0e0 ink=#202020
-needs-you "" 0 109 300 36 bg=#e0e0e0 ink=#202020 label="Inbox, 4"
-- "Inbox" 16 117 251 20 bg=#e0e0e0 ink=#202020
+recent "" 0 109 300 36 bg=#e0e0e0 ink=#202020 label="Recent, 4"
+- "Recent" 16 117 251 20 bg=#e0e0e0 ink=#202020
 - "4" 277 121 7 12 bg=#e0e0e0 ink=#806000
-recent "" 0 145 300 36 bg=#e0e0e0 ink=#202020 label="Recent"
-- "Recent" 16 153 43 20 bg=#e0e0e0 ink=#202020
-- "Channels" 0 181 300 32 bg=#e0e0e0 ink=#808080
-- "General" 48 221 221 20 bg=#e0e0e0 ink=#202020
+- "Channels" 0 145 300 32 bg=#e0e0e0 ink=#808080
+- "General" 48 185 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 189 5 12 bg=#e0e0e0 ink=#202020
+- "Eval" 48 221 221 20 bg=#e0e0e0 ink=#202020
 - "1" 279 225 5 12 bg=#e0e0e0 ink=#202020
-- "Eval" 48 257 221 20 bg=#e0e0e0 ink=#202020
+- "Identities" 48 257 221 20 bg=#e0e0e0 ink=#202020
 - "1" 279 261 5 12 bg=#e0e0e0 ink=#202020
-- "Identities" 48 293 221 20 bg=#e0e0e0 ink=#202020
-- "1" 279 297 5 12 bg=#e0e0e0 ink=#202020
-- "Fiber cutover" 48 329 236 20 bg=#e0e0e0 ink=#202020
-- "Release notes" 48 365 236 20 bg=#e0e0e0 ink=#202020
-- "Flaky tests" 48 401 236 20 bg=#e0e0e0 ink=#202020
-- "Direct" 0 429 300 32 bg=#e0e0e0 ink=#808080
-working-coordinator "" 30 483 11 11 bg=#e0e0e0 ink=#008020
-- "Coordinator" 48 470 221 20 bg=#e0e0e0 ink=#202020
-- "1" 279 474 5 12 bg=#e0e0e0 ink=#202020
-idle-surveyor "" 30 521 11 11 bg=#e0e0e0 ink=#208040
-- "Surveyor" 48 508 236 20 bg=#e0e0e0 ink=#202020
-working-flywheel "" 30 559 11 11 bg=#e0e0e0 ink=#008020
-- "Flywheel" 48 546 236 20 bg=#e0e0e0 ink=#202020
-stuck-switchyard "" 30 597 11 11 bg=#e0e0e0 ink=#008060
-- "Switchyard" 48 584 236 20 bg=#e0e0e0 ink=#202020
-- "Design" 48 622 236 20 bg=#e0e0e0 ink=#202020
-- "Yard" 0 651 300 32 bg=#e0e0e0 ink=#808080
-home-tickets "" 0 683 300 36 bg=#e0e0e0 ink=#202020 label="Tickets"
-- "Tickets" 16 691 249 20 bg=#e0e0e0 ink=#202020
-- "11" 275 695 9 12 bg=#e0e0e0 ink=#606060
-home-system "" 0 719 300 36 bg=#e0e0e0 ink=#202020 label="System"
-- "System" 16 727 268 20 bg=#e0e0e0 ink=#202020
+- "Fiber cutover" 48 293 236 20 bg=#e0e0e0 ink=#202020
+- "Release notes" 48 329 236 20 bg=#e0e0e0 ink=#202020
+- "Flaky tests" 48 365 236 20 bg=#e0e0e0 ink=#202020
+- "Direct" 0 393 300 32 bg=#e0e0e0 ink=#808080
+working-coordinator "" 30 447 11 11 bg=#e0e0e0 ink=#008020
+- "Coordinator" 48 434 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 438 5 12 bg=#e0e0e0 ink=#202020
+idle-surveyor "" 30 485 11 11 bg=#e0e0e0 ink=#208040
+- "Surveyor" 48 472 236 20 bg=#e0e0e0 ink=#202020
+working-flywheel "" 30 523 11 11 bg=#e0e0e0 ink=#008020
+- "Flywheel" 48 510 236 20 bg=#e0e0e0 ink=#202020
+stuck-switchyard "" 30 561 11 11 bg=#e0e0e0 ink=#008060
+- "Switchyard" 48 548 236 20 bg=#e0e0e0 ink=#202020
+- "Design" 48 586 236 20 bg=#e0e0e0 ink=#202020
+- "Yard" 0 615 300 32 bg=#e0e0e0 ink=#808080
+home-tickets "" 0 647 300 36 bg=#e0e0e0 ink=#202020 label="Tickets"
+- "Tickets" 16 655 249 20 bg=#e0e0e0 ink=#202020
+- "11" 275 659 9 12 bg=#e0e0e0 ink=#606060
+home-system "" 0 683 300 36 bg=#e0e0e0 ink=#202020 label="System"
+- "System" 16 691 268 20 bg=#e0e0e0 ink=#202020
 side-settings "" 5 756 44 44 bg=#e0e0e0 ink=#202020 label="Settings"
 side-glance "" 49 756 44 44 bg=#e0e0e0 ink=#202020 label="System at a glance"
 main "" 300 28 900 772 bg=#e0e0e0 ink=#202020
@@ -65,7 +63,7 @@ system-tab-fuel "" 544 155 54 32 bg=#e0e0e0 ink=#202020 label="Fuel 2"
 system-tab-reports "" 603 155 60 32 bg=#e0e0e0 ink=#202020 label="Reports"
 - "Reports" 613 165 40 12 bg=#e0e0e0 ink=#202020
 system-list "" 300 195 892 597 bg=#e0e0e0 ink=#202020
-system-panel "" 300 195 892 435 bg=#e0e0e0 ink=#202020 label="Machines"
+system-panel "" 300 195 892 471 bg=#e0e0e0 ink=#202020 label="Machines"
 - "Machines" 332 215 65 21 bg=#e0e0e0 ink=#202020
 - "2 connected" 405 220 755 12 bg=#e0e0e0 ink=#606060
 - "box" 344 256 23 20 bg=#e0e0e0 ink=#202020
@@ -77,19 +75,23 @@ system-panel "" 300 195 892 435 bg=#e0e0e0 ink=#202020 label="Machines"
 - "180 GB free" 435 337 61 12 bg=#e0e0e0 ink=#202020
 - "Memory" 344 356 64 14 bg=#e0e0e0 ink=#808080
 - "39 GB free" 435 357 56 12 bg=#e0e0e0 ink=#202020
-- "mac" 344 406 26 20 bg=#e0e0e0 ink=#202020
-- "connected" 378 410 55 12 bg=#e0e0e0 ink=#606060
-- "Lanes" 344 432 64 12 bg=#e0e0e0 ink=#808080
-- "Off" 416 432 16 12 bg=#e0e0e0 ink=#808080
-- "Builds" 344 450 64 12 bg=#e0e0e0 ink=#808080
+- "Roles" 344 376 64 12 bg=#e0e0e0 ink=#808080
+- "remote role placement disabled" 416 376 644 12 bg=#e0e0e0 ink=#606060
+- "mac" 344 424 26 20 bg=#e0e0e0 ink=#202020
+- "connected" 378 428 55 12 bg=#e0e0e0 ink=#606060
+- "Lanes" 344 450 64 12 bg=#e0e0e0 ink=#808080
 - "Off" 416 450 16 12 bg=#e0e0e0 ink=#808080
-- "Jobs" 344 468 64 12 bg=#e0e0e0 ink=#808080
+- "Builds" 344 468 64 12 bg=#e0e0e0 ink=#808080
 - "Off" 416 468 16 12 bg=#e0e0e0 ink=#808080
-- "Disk" 344 486 64 12 bg=#e0e0e0 ink=#808080
-- "not known" 416 486 644 12 bg=#e0e0e0 ink=#808080
-- "Memory" 344 504 64 12 bg=#e0e0e0 ink=#808080
+- "Jobs" 344 486 64 12 bg=#e0e0e0 ink=#808080
+- "Off" 416 486 16 12 bg=#e0e0e0 ink=#808080
+- "Disk" 344 504 64 12 bg=#e0e0e0 ink=#808080
 - "not known" 416 504 644 12 bg=#e0e0e0 ink=#808080
-- "Worker" 344 522 64 28 bg=#e0e0e0 ink=#808080
-- "0.1.0, 2 threads" 416 522 644 12 bg=#e0e0e0 ink=#606060
-- "no token issued" 435 537 82 12 bg=#e0e0e0 ink=#202020
-- "Check times by repo" 332 580 137 21 bg=#e0e0e0 ink=#202020
+- "Memory" 344 522 64 12 bg=#e0e0e0 ink=#808080
+- "not known" 416 522 644 12 bg=#e0e0e0 ink=#808080
+- "Worker" 344 540 64 28 bg=#e0e0e0 ink=#808080
+- "0.1.0, 2 threads" 416 540 644 12 bg=#e0e0e0 ink=#606060
+- "no token issued" 435 555 82 12 bg=#e0e0e0 ink=#202020
+- "Roles" 344 574 64 12 bg=#e0e0e0 ink=#808080
+- "remote role placement disabled" 416 574 644 12 bg=#e0e0e0 ink=#606060
+- "Check times by repo" 332 616 137 21 bg=#e0e0e0 ink=#202020

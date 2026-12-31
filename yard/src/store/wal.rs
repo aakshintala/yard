@@ -59,7 +59,7 @@ mod tests {
 
     #[test]
     fn many_connections_switching_a_new_store_at_once_all_get_wal() {
-        let dir = crate::testing::TempDir::new("store-wal", "race");
+        let dir = crate::store::testing::TempDir::new("store-wal", "race");
         for round in 0..40 {
             let path = dir.join(format!("round-{round}.db"));
             let barrier = Arc::new(Barrier::new(8));
@@ -102,7 +102,7 @@ mod tests {
 
     #[test]
     fn a_store_busy_until_released_then_switches_to_wal() {
-        let dir = crate::testing::TempDir::new("store-wal", "released");
+        let dir = crate::store::testing::TempDir::new("store-wal", "released");
         let path = dir.join("released.db");
         let holder = Connection::open(&path).unwrap();
         holder
@@ -129,7 +129,7 @@ mod tests {
 
     #[test]
     fn a_store_held_past_the_wait_is_still_refused() {
-        let dir = crate::testing::TempDir::new("store-wal", "held");
+        let dir = crate::store::testing::TempDir::new("store-wal", "held");
         let path = dir.join("held.db");
         let holder = Connection::open(&path).unwrap();
         holder

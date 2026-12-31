@@ -39,6 +39,8 @@
   "posts": [
     {
       "id": 60,
+      "for": ["owner"],
+      "fyi": [],
       "at": 1796216280000,
       "revision": 1,
       "edited": false,
@@ -70,6 +72,8 @@
     },
     {
       "id": 61,
+      "for": [],
+      "fyi": [],
       "at": 1796216340000,
       "revision": 1,
       "edited": false,
@@ -101,6 +105,8 @@
     },
     {
       "id": 62,
+      "for": [],
+      "fyi": [],
       "at": 1796216400000,
       "revision": 1,
       "edited": false,
@@ -136,6 +142,12 @@
   "park_offer": null,
   "continued_in": [],
   "shelf": [],
+  "reply_goes_to": {
+    "lead": [
+      "flywheel"
+    ],
+    "waiting": []
+  },
   "refs": [],
   "reading": [
     {
@@ -159,5 +171,31 @@
   "standup": null,
   "model_pick": null,
   "effort_pick": null,
-  "model_now": null
+  "model_now": null,
+  "role_machines": [
+    {
+      "default_host": "lane-host",
+      "generation": null,
+      "role": "surveyor",
+      "saved_override": null,
+      "selected_host": "lane-host",
+      "sessions": []
+    },
+    {
+      "default_host": "lane-host",
+      "generation": null,
+      "role": "switchyard",
+      "saved_override": null,
+      "selected_host": "lane-host",
+      "sessions": []
+    },
+    {
+      "default_host": "lane-host",
+      "generation": null,
+      "role": "flywheel",
+      "saved_override": null,
+      "selected_host": "lane-host",
+      "sessions": []
+    }
+  ]
 }

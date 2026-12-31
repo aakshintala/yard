@@ -76,15 +76,18 @@ pub(crate) fn home_owing(n: usize, size: (f32, f32)) -> Runtime<State> {
     rt
 }
 
-/// Opens Needs you over a settled Home: the Mac's Inbox row, or straight in under 900 points,
-/// where Home draws no Needs you; then waits for its list.
+/// Opens Recent on Needs you over a settled Home, and waits for its list.
 pub(crate) fn inbox(rt: &mut Runtime<State>) {
-    if has(rt, "needs-you") {
-        tap(rt, "needs-you");
-    } else {
-        rt.update(|st, _| ui::home::open_needs(st));
-    }
-    until(rt, |st| matches!(st.top(), ui::Screen::Needs(_)));
+    rt.update(|st, _| ui::recent::open_needs(st));
+    until(rt, |st| matches!(st.top(), ui::Screen::Recent(_)));
+    rt.frame(1.0 / 60.0);
+}
+
+/// Opens Recent on Unread over a settled Home.
+pub(crate) fn unread_filter(rt: &mut Runtime<State>) {
+    rt.update(|st, _| ui::recent::open(st));
+    rt.frame(1.0 / 60.0);
+    crate::ui_tests::click(rt, "recent-filter-unread");
     rt.frame(1.0 / 60.0);
 }
 

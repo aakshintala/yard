@@ -10,11 +10,14 @@
 //! "No ticket t-<n>" page. The Unpark and Move to a role sheets are in `ticket_sheet.rs`; the
 //! Tickets list is `tickets.rs`.
 
-pub(super) mod comments;
+pub(super) mod actions;
 mod activity;
+pub(super) mod comments;
 mod decisions;
+pub(super) mod edit;
 mod head;
 mod overview;
+pub(super) mod picks;
 mod runs;
 mod tabs;
 
@@ -45,6 +48,9 @@ pub(crate) struct Ticket {
     taker: String,
     /// ⋯ is open, showing Move to a role.
     more: bool,
+    edit: Option<edit::Editor>,
+    picks: Option<picks::Picker>,
+    actions: Option<actions::Form>,
     /// What the last write from the page's sheets said.
     pub(crate) line: Option<String>,
     /// A Stop was accepted and the read still shows the ticket running: "Stopping…" until a read
@@ -64,7 +70,7 @@ pub(crate) struct Ticket {
     /// into the content, in a short window, scrolls to it again.
     sought: Option<String>,
     /// The open tab, kept per ticket in `State::ticket_tabs`.
-    tab: Tab,
+    pub(in crate::ui) tab: Tab,
     /// How wide Activity was last laid out, to fit its times; 0 before.
     activity_width: f32,
     /// "For the builder" is unfolded.
@@ -74,7 +80,7 @@ pub(crate) struct Ticket {
     room: super::tabbed::Room,
     /// Opened from the Tickets list as the second card beside it, not as a page.
     card: bool,
-    comments: comments::Comments,
+    pub(in crate::ui) comments: comments::Comments,
 }
 
 pub(crate) enum Read {
@@ -149,6 +155,9 @@ fn open_as(st: &mut State, id: String, card: bool, decision: Option<String>) {
         open: Vec::new(),
         taker: String::new(),
         more: false,
+        edit: None,
+        picks: None,
+        actions: None,
         line: None,
         stopping: false,
         warning: None,

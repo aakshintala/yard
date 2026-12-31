@@ -112,10 +112,16 @@ impl Fixture {
                 .append_event(live, "ticket.edited", &json!({"revision":n}))
                 .unwrap();
         }
+        // A role's closes: Activity returns a row for each of the owner's, so
+        // those would grow the answer and not only the history.
         for n in 0..history.closed {
             let id = ticket(store, &format!("quiet closed {n}"), &[]).id;
             store
-                .append_event(id, "close.requested", &json!({"reason":"done"}))
+                .append_event(
+                    id,
+                    "close.requested",
+                    &json!({"reason":"done", "by":"flywheel"}),
+                )
                 .unwrap();
             store.close_ticket(id).unwrap();
         }
@@ -131,7 +137,11 @@ impl Fixture {
         }
         store.end_run(ended, "merged").unwrap();
         store
-            .append_event(old, "close.requested", &json!({"reason":"done"}))
+            .append_event(
+                old,
+                "close.requested",
+                &json!({"reason":"done", "by":"flywheel"}),
+            )
             .unwrap();
         store.close_ticket(old).unwrap();
         store
@@ -394,6 +404,42 @@ fn reports_cost_grows_by_a_few_steps_for_each_ticket_it_counts_as_filed() {
         big.steps <= base.steps + 8 * added as usize,
         "1x: {base:?}\n10x: {big:?}"
     );
+}
+
+#[test]
+fn ticket_2616_reads_ignore_unrelated_history() {
+    let mut small = Fixture::new("t2616-small", SMALL);
+    let mut closed = Fixture::new(
+        "t2616-closed",
+        History {
+            closed: SMALL.closed * 10,
+            ..SMALL
+        },
+    );
+    let mut jobs = Fixture::new(
+        "t2616-jobs",
+        History {
+            jobs: SMALL.jobs * 10,
+            ..SMALL
+        },
+    );
+    let mut failures = Vec::new();
+    for (route, axis) in [
+        (Route::System, Axis::ClosedTickets),
+        (Route::Topic, Axis::ClosedTickets),
+        (Route::Status, Axis::EndedJobs),
+    ] {
+        let a = small.measure(route, None);
+        let b = if route == Route::Status {
+            jobs.measure(route, None)
+        } else {
+            closed.measure(route, None)
+        };
+        if let Err(why) = compare(&[], route.name(), axis, &a, &b) {
+            failures.push(format!("{why}\n1x: {a:?}\n10x: {b:?}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
 }
 
 #[test]

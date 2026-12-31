@@ -30,10 +30,12 @@ use crate::types::TicketId;
 mod brief;
 pub(crate) mod edit;
 mod helpers;
+mod moves;
 mod start;
 #[cfg(test)]
 pub(crate) use helpers::slot_checkout;
 mod start_failure;
+mod tool_check;
 mod wake_model;
 mod warm;
 pub(crate) use wake_model::next_thread_model;
@@ -87,6 +89,7 @@ pub(crate) fn tick(
         }
         if let Err(error) = end_if_over(store, config, jobs, &row) {
             eprintln!("yardd: ending activation A-{}: {error}", row.id);
+            moves::unconfirmed(store, &row, &error)?;
         }
     }
     // The chief's and the owner token's helpers, and kept helpers whose
@@ -95,6 +98,11 @@ pub(crate) fn tick(
     if let Err(error) = poll_caller_helpers(store, jobs) {
         eprintln!("yardd: helper jobs with no running activation: {error}");
     }
+    // Before any start and before a kept helper's end wakes its role: a
+    // thread's machine changes only once its old jobs are confirmed ended.
+    if let Err(error) = moves::drive(store, jobs) {
+        eprintln!("yardd: role moves: {error}");
+    }
     // A kept helper that ended while its role was reading it, when the
     // reader is gone and its hold has run out.
     if let Err(error) = store.wake_ended_kept() {
@@ -102,15 +110,21 @@ pub(crate) fn tick(
     }
     // Ended batches release unanswered members before this boundary's sweep.
     store.sweep_roles()?;
+    tool_check::collect(store, config)?;
+    let mut versions = tool_check::Versions::new();
     let mut started = Vec::new();
     for row in store.startable_activations_on(Some(&config.service.host))? {
         // A previous launch in this same batch may have tripped the hold.
         if store.activations_held()? {
             break;
         }
-        match start(store, config, jobs, &row) {
+        match start(store, config, jobs, &row, &mut versions) {
             Ok(true) => started.push(row.id),
             Ok(false) => {}
+            // A move asked for during this start holds it, unlaunched.
+            Err(_)
+                if store.activation(row.id)?.state == ActivationState::Queued
+                    && store.held_by_move(&row)? => {}
             Err(error) => {
                 eprintln!("yardd: starting activation A-{}: {error}", row.id);
                 if let Err(error) = start_failure::record(config, row.id, &error) {
@@ -153,8 +167,8 @@ fn end_if_over(
     let stop = row.stop_requested_at.is_some();
     let handle = handle(jobs, row)?;
     let state = match (&handle, stop) {
-        (Some(handle), false) => jobs
-            .wait_for(handle, Duration::ZERO)
+        (Some(handle), false) => store
+            .heed_remover(jobs.wait_for(handle, Duration::ZERO))
             .map_err(|error| error.to_string())?,
         _ => None,
     };
@@ -167,7 +181,7 @@ fn end_if_over(
         // before this run of yardd: the restart ended it, not the role
         // (D-1114-1, 2). One cut while yardd stays up is a real failure.
         (false, Some(JobState::Failed), Some(handle)) => {
-            let (read, cut) = read_cut(jobs, handle)?;
+            let (read, cut) = read_cut(store, jobs, handle)?;
             let timed_out = read.0.log.as_deref().is_some_and(log_timed_out);
             ended = Some(read);
             match timed_out {
@@ -212,9 +226,24 @@ fn end_if_over(
     if matches!(exit, Exit::Stopped | Exit::Timeout | Exit::Compacted) || handle.is_none() {
         jobs.stop(&key).map_err(|error| error.to_string())?;
     }
+    // A move waits for a confirmed end: an accepted stop is not one.
+    if let Some(handle) = &handle
+        && store
+            .stopped_by_move(row.id)
+            .map_err(|error| error.to_string())?
+        && store
+            .heed_remover(jobs.wait_for(handle, Duration::ZERO))
+            .map_err(|error| error.to_string())?
+            .is_none()
+    {
+        return Err(format!(
+            "session job of A-{} is not confirmed ended",
+            row.id
+        ));
+    }
     let (ended, seen) = match (ended, &handle) {
         (Some(ended), _) => ended,
-        (None, Some(handle)) => read(jobs, handle)?,
+        (None, Some(handle)) => read(store, jobs, handle)?,
         (None, None) => (start_failure::ended(config, row.id), None),
     };
     // A compaction that `restore` did not record, whatever else ended the
@@ -267,8 +296,12 @@ fn handle(jobs: &dyn JobRunner, row: &Activation) -> Result<Option<JobHandle>, S
 /// What the job reported: its log, its total and its usage; and the
 /// compactions its session showed, from the harness's own transcript or
 /// stream, else from the count in its record.
-fn read(jobs: &dyn JobRunner, handle: &JobHandle) -> Result<(Ended, Option<u32>), String> {
-    read_cut(jobs, handle).map(|(read, _)| read)
+fn read(
+    store: &Store,
+    jobs: &dyn JobRunner,
+    handle: &JobHandle,
+) -> Result<(Ended, Option<u32>), String> {
+    read_cut(store, jobs, handle).map(|(read, _)| read)
 }
 
 /// Whether `row` started before the newest run of `yardd` did and this run
@@ -287,10 +320,13 @@ fn found_at_start(store: &Store, row: &Activation) -> Result<bool, String> {
 
 /// [`read`], and whether the job was cut short with no end recorded.
 fn read_cut(
+    store: &Store,
     jobs: &dyn JobRunner,
     handle: &JobHandle,
 ) -> Result<((Ended, Option<u32>), bool), String> {
-    let result = jobs.result(handle).map_err(|error| error.to_string())?;
+    let result = store
+        .heed_remover(jobs.result(handle))
+        .map_err(|error| error.to_string())?;
     let seen = match jobs.compactions_confirmed(handle, true) {
         Ok(Some(seen)) => Some(seen),
         Ok(None) => result.usage.compactions,

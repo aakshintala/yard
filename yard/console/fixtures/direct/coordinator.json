@@ -11,6 +11,8 @@
       "from": "owner",
       "place": "Direct",
       "to": "coordinator",
+      "for": ["coordinator"],
+      "fyi": [],
       "ticket": null,
       "ticket_title": null,
       "label": "note",
@@ -79,7 +81,17 @@
       "standup": null,
       "model_pick": null,
       "effort_pick": null,
-      "model_now": null
+      "model_now": null,
+      "role_machines": [
+        {
+          "default_host": "box",
+          "generation": null,
+          "role": "coordinator",
+          "saved_override": null,
+          "selected_host": "box",
+          "sessions": []
+        }
+      ]
     }
   ],
   "next_before": null,

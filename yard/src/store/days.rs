@@ -13,8 +13,8 @@ use rusqlite::Connection;
 use rusqlite::functions::FunctionFlags;
 
 use super::{Store, format_at, parse_day};
-use crate::ports::clock::Clock;
-use crate::types::Timestamp;
+use crate::values::clock::Clock;
+use crate::values::ids::Timestamp;
 
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 

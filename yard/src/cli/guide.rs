@@ -81,7 +81,7 @@ pub(super) fn show(topic: Option<&str>) -> Result<Output, CliError> {
             &[&["activation", "end"], &["activation", "hand-up"], &["job", "run"]],
         ),
         "lesson" => (format!("## Lessons\n{}\nA lesson is a fact about what a role should do differently, supported by evidence. Changes are proposed and take effect through the stand-up.", section("## What is not a lesson", "## Looking things up")?), &[&["lesson", "add"], &["lesson", "list"], &["lesson", "rescope"], &["lesson", "retire"]]),
-        "channel" => (format!("## Posting\n{}\n\nA keeper maintains a channel's keyed threads. See yard/docs/design/console-api.md for the channel rules.", section("## Posting", "## Commands\n")?), &[&["work", "open"], &["work", "list"], &["work", "edit"], &["topic"]]),
+        "channel" => (format!("## Posting\n{}\n\nChannels may hold keyed threads. See yard/docs/design/console-api.md for the channel rules.", section("## Posting", "## Commands\n")?), &[&["work", "open"], &["work", "list"], &["work", "edit"], &["topic"]]),
         "merge" => ("A merge hold waits for its named event and clears itself. A second-review approval counts only while its role is the repo's current role. It carries to a new head only when every later first-parent commit is a merge of main onto the one before and the PR diff against where it left main is byte-identical to the approved head's; a commit the clone cannot read carries nothing. Any other change needs a new approval. See yard/docs/design/move.md section 10, yard/docs/design/pipeline.md and yard/docs/design/repo-policy.md.".into(), &[&["ticket", "hold"], &["approve"], &["unpark"]]),
         "flake" => ("A flake claim is not a record on its own: CI must pass on the rerun. List recorded flaky tests with `yard flake list`; investigate recurring failures rather than weakening checks. The flake rules are in yard/docs/design/ci-throughput.md, yard/docs/design/repos.md and yard/briefs/fix-ci.md.".into(), &[&["flake", "list"], &["search"]]),
         "release" => ("The release design and its gates are in yard/docs/design/release.md; it marks unbuilt work and open decisions. Yard's own install deploys passing main independently of published releases. Check deployment status before acting.".into(), &[&["deploy", "status"], &["deploy", "pick"]]),
@@ -89,7 +89,7 @@ pub(super) fn show(topic: Option<&str>) -> Result<Output, CliError> {
     };
     let examples = match topic {
         "question" => {
-            "`yard post --from <role> --to owner --kind question --text '<JSON>' [--card <file>]`\n`yard card check <file>`"
+            "`yard post --from <role> --to owner --kind question --text '<JSON>' [--card <file>]`\n`yard card check <file>`\nFor an outside GitHub issue or comment, use `yard outside ask`; yard posts the unchanged draft once on the owner's Post it approval, or supplies a manual fallback when the optional key is absent or rejected."
         }
         "decision" => {
             "`yard post --from <role> --to <role> --kind decision --ticket <id> --text <text> [--major]`\n`yard post --from <role> --to <role> --kind decision --reach repo --repo <owner/name> --doc <path> --text <text>`"
@@ -100,7 +100,7 @@ pub(super) fn show(topic: Option<&str>) -> Result<Output, CliError> {
             "`yard lesson add --role <role> --kind <command|quirk|fact> --scope <scope> --evidence <id> --text <text>`\n`yard lesson list --role <role> [--subject <subject>]`"
         }
         "channel" => {
-            "`yard work open --name <name> --slug <slug> --scope <scope> [--keeper <role>]`\n`yard topic place <post> --work <slug> [--by <role>]`"
+            "`yard work open --name <name> --slug <slug> --scope <scope>`\n`yard topic place <post> --work <slug> [--by <role>]`"
         }
         "merge" => {
             "`yard ticket hold <ticket> --merge-only --why <reason> --until <trigger> --by <role>`\n`yard approve <ticket> --head <full-sha> [--by <role>]`"
@@ -200,7 +200,7 @@ mod tests {
             ("decision", "ratifies", "yard post"),
             ("query", "tickets(id", "yard query --schema"),
             ("lesson", "supported by evidence", "yard lesson add"),
-            ("channel", "keeper", "yard work open"),
+            ("channel", "keyed threads", "yard work open"),
             ("merge", "byte-identical", "yard approve"),
             ("flake", "CI must pass", "yard flake list"),
             ("release", "unbuilt work", "yard deploy status"),

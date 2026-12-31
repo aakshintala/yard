@@ -1,7 +1,7 @@
 //! Home: Channels, Direct and the "Yard" list (Tickets, System) under "Yard" and the
 //! health dot. Under 900 points it is a screen with the bottom bar, "Yard" as its large title, the
 //! Settings gear at its top right and the floating "+" for a new thread (console-api.md, "The
-//! phone, under 900px"); from 900 the same parts, with the search capsule and Inbox, are the left
+//! phone, under 900px"); from 900 the same parts, with the search capsule and Recent, are the left
 //! column, and the Mac opens on the place last open, or General (console-api.md, "The Mac's
 //! shell, from 900px"). The "+"
 //! opens the menu of places (`new_thread.rs`); System, a channel and a thread open as themselves.
@@ -15,7 +15,7 @@ use rune_kit::{Button, ButtonVariant, Kit, Spinner};
 
 use super::channel::{self, Place};
 use super::stub::Stub;
-use super::{Device, Screen, State, field, image, mark, needs, open_about, system_panel};
+use super::{Device, Screen, State, field, image, mark, open_about, system_panel};
 use crate::client::inbox::Unread;
 use crate::client::nav::{self, Nav};
 use crate::client::needs_you::NeedsYou;
@@ -23,10 +23,27 @@ use crate::client::topics::Channel;
 use crate::client::works::Change;
 use crate::profile;
 
+mod capsule;
+mod health;
+mod lists;
+mod names;
+mod open;
+
+use capsule::{TITLE_GONE, search_capsule, yard_pill};
+pub(crate) use health::Health;
+pub(super) use health::health;
+use health::{health_of, yard};
+pub(super) use lists::{channel_sign, sign_column};
+use lists::{channels, direct, list, not_ready};
+pub(crate) use names::{id_name, name};
+#[cfg(test)]
+use open::PLACE;
+pub(super) use open::{keep_place, open_direct, open_kept, open_stub};
+
 pub(super) mod reads;
 pub(crate) use reads::{EVERY, refresh};
 pub(super) use reads::{
-    foreground, inbox_pulled, pull_inbox_read, pull_read, pulled, tick, tick_nav, title_moved,
+    foreground, pull_inbox_read, pull_read, pulled, tick, tick_nav, title_moved,
 };
 mod rows;
 #[cfg(test)]
@@ -54,14 +71,10 @@ pub(crate) struct Home {
     misses: u32,
     /// The list's scroll offset, set as it scrolls: below zero is a pull past the top.
     pub(super) pull: Rc<Cell<f32>>,
-    /// The Mac Home Inbox pane's independent scroll offset.
-    pub(super) inbox_pull: Rc<Cell<f32>>,
     /// The large "Yard" is under the top, so the pill shows; set from `pull` each frame.
     pill: bool,
     /// A pull reads once, and again only after the list is back at the top.
     armed: bool,
-    /// Inbox's pull gesture is independently armed from Home's left-column list.
-    inbox_armed: bool,
     /// A read requested by a pull is still out.
     pub(super) busy: bool,
     /// A read requested from Inbox is still out; only Inbox draws its spinner.
@@ -70,19 +83,17 @@ pub(crate) struct Home {
     /// in a row, at launch or after one that landed; cleared by one that lands. It outlives a
     /// read that kept the last lists, and the Loading of a retry.
     down: bool,
-    /// Inbox was asked for before Needs you was read: it opens when that read lands.
-    want_inbox: bool,
     /// The Mac has opened the kept place, or General, beside the left column (once per launch).
     opened: bool,
     /// A frame has passed with the lists landed: the place opens on the frame after the one
     /// they land on, so Home is drawn with its own reads first.
     waited: bool,
-    /// Needs you's Dismiss, while the Mac's main column draws it from this read.
-    pub(super) dismiss: needs::Dismissing,
     /// The phone's Channels shows all, not six: "More channels" was pressed.
     more: bool,
     /// What Needs you's and Inbox's reads of this pass answered before the nav did.
     early: Early,
+    /// Whether Home's own nav read has succeeded, rather than only the address check.
+    nav_landed: bool,
     pub(crate) needs_pending: bool,
     pub(crate) unread_pending: bool,
 }
@@ -127,19 +138,16 @@ impl Home {
             fails: 0,
             misses: 0,
             pull: Rc::default(),
-            inbox_pull: Rc::default(),
             pill: false,
             armed: true,
-            inbox_armed: true,
             busy: false,
             inbox_busy: false,
             down: false,
-            want_inbox: false,
             opened: false,
             waited: false,
-            dismiss: Default::default(),
             more: false,
             early: Early::default(),
+            nav_landed: false,
             needs_pending: false,
             unread_pending: false,
         }
@@ -182,17 +190,23 @@ pub(crate) fn reading(st: &State) -> bool {
         .any(|(_, s)| matches!(s, Screen::Home(h) if h.reading.is_some()))
 }
 
+/// Whether Home has drawn its first nav and the other first reads have finished.
+pub(super) fn first_lists_landed(st: &State) -> bool {
+    if st.signin.restoring() || st.signin.ended() {
+        return false;
+    }
+    let origin = st.kept();
+    st.screens.iter().any(|(_, s)| {
+        matches!(s, Screen::Home(h)
+        if origin.as_deref() == Some(&h.origin) && h.nav_landed && !h.needs_pending && !h.unread_pending
+            && matches!(&h.read, Read::Ready(lists) if lists.needs.is_some() && lists.unread.is_some()))
+    })
+}
+
 /// Whether every Home read in this pass has landed.
 #[cfg(any(test, target_arch = "wasm32"))]
 pub(crate) fn settled(st: &State) -> bool {
     st.screens.iter().all(|(_, s)| !matches!(s, Screen::Home(h) if matches!(h.read, Read::Loading) || h.reading.is_some() || h.needs_pending || h.unread_pending))
-}
-
-/// Whether a pull read is still running.
-pub(super) fn pull_busy(st: &State) -> bool {
-    st.screens
-        .iter()
-        .any(|(_, s)| matches!(s, Screen::Home(h) if h.busy || h.inbox_busy))
 }
 
 /// The nav Home last read, when it has one.
@@ -294,25 +308,6 @@ pub(super) fn set_owner_picture(st: &mut State, hash: Option<String>) {
     }) = find(st)
     {
         lists.nav.owner.picture = hash;
-    }
-}
-
-/// A role's name as the page writes it: its display name, else its id capitalised.
-pub(crate) fn name(role: &str) -> String {
-    super::display_names::shown(role).unwrap_or_else(|| id_name(role))
-}
-
-/// [`name`] with no display name: for text that is stored, which a later name must not be left in.
-pub(crate) fn id_name(role: &str) -> String {
-    match role {
-        "owner" => "You".into(),
-        "yardd" => "Yard".into(),
-        _ => {
-            let mut c = role.chars();
-            c.next()
-                .map(|f| f.to_uppercase().chain(c).collect())
-                .unwrap_or_default()
-        }
     }
 }
 
@@ -463,150 +458,6 @@ fn header(home: &Home, narrow: Option<&Device>, k: &Kit) -> El {
     col().w_full().px(16.0).pt(pt).pb(8.0).child(top)
 }
 
-/// What a press on a row of a role's Direct conversation opens: the thread inside it that holds
-/// the post, else the conversation, scrolled to the post `last` when it is a top-level message
-/// (app.md, Inbox rows; t-1169).
-pub(super) fn open_direct(
-    role: String,
-    thread: Option<crate::client::inbox::DirectThread>,
-    last: Option<u64>,
-) -> Box<dyn Fn(&mut State)> {
-    match thread {
-        Some(t) => Box::new(move |st: &mut State| {
-            let Some(origin) = origin(st) else {
-                return;
-            };
-            super::thread::open(st, origin, t.id, t.title.clone())
-        }),
-        None => Box::new(move |st: &mut State| {
-            let place = super::channel::Place::Role(role.clone());
-            if matches!(st.top(), Screen::Recent(_)) && st.width.get() < super::WIDE {
-                return super::channel::open_over_at(st, place, last);
-            }
-            match last {
-                Some(post) => super::channel::open_at(st, place, post),
-                None => super::channel::open(st, place),
-            }
-        }),
-    }
-}
-
-/// Drops an Inbox tap still waiting on Home's read: the owner chose another tab, and the read
-/// landing must not move them off it.
-pub(super) fn cancel_inbox(st: &mut State) {
-    if let Some(home) = find(st) {
-        home.want_inbox = false;
-    }
-}
-
-/// Whether Inbox was asked for and opens once Home's read lands.
-pub(super) fn inbox_wanted(st: &mut State) -> bool {
-    find(st).is_some_and(|home| home.want_inbox)
-}
-
-/// Opens Inbox from Home's read. While Home is still reading, or has no read of Needs you, it
-/// reads again and opens Inbox when the read lands; a read that fails opens nothing.
-pub(crate) fn open_needs(st: &mut State) {
-    let Some(home) = find(st) else {
-        return;
-    };
-    let Read::Ready(lists) = &home.read else {
-        home.want_inbox = true;
-        return refresh(st);
-    };
-    let Some(n) = &lists.needs else {
-        home.want_inbox = true;
-        return refresh(st);
-    };
-    let (owed, nav) = (n.topics.clone(), lists.nav.clone());
-    let mut screen = needs::Needs::new(owed, nav);
-    screen.recorded = n.recorded_answers.clone();
-    screen.unread = lists.unread.clone();
-    screen.unread_pending = home.unread_pending;
-    super::open_place(st, Screen::Needs(screen));
-}
-
-/// Where the place last opened is kept between launches.
-const PLACE: &str = "place";
-
-/// Keeps `screen` as the place the Mac opens on next launch, if it is one of the left column's
-/// places that names a read: a channel, a role, System or Inbox. Stubs are not kept.
-pub(super) fn keep_place(st: &mut State, screen: &Screen) {
-    let kept = match screen {
-        Screen::Channel(c) => match &c.place {
-            Place::Channel(Channel::General, _) => "general".to_owned(),
-            Place::Channel(Channel::Work(slug), _) => format!("work:{slug}"),
-            Place::Role(role) => format!("role:{role}"),
-        },
-        Screen::System(_) => "system".to_owned(),
-        Screen::Needs(_) => "inbox".to_owned(),
-        Screen::Recent(_) => "recent".to_owned(),
-        Screen::Tickets(_) => "tickets".to_owned(),
-        _ => return,
-    };
-    let _ = crate::prefs::set(&mut st.prefs, PLACE, &kept);
-    // A place the owner opened before the launch open fired is the place: it is not replaced.
-    if let Some(home) = find(st) {
-        home.opened = true;
-    }
-}
-
-/// From 900 points, with nothing open beside the left column: opens the place the owner last had
-/// open, or General on first run or when that place is gone (console-api.md, "The Mac's shell,
-/// from 900px"). Once per launch, at the first frame after the lists land while the window is
-/// wide; while a screen is open over Home, such as Settings, it waits for Back. Returns whether it opened one.
-pub(super) fn open_kept(st: &mut State) -> bool {
-    if st.width.get() < super::WIDE {
-        return false;
-    }
-    if st.depth() != 1 {
-        return false;
-    }
-    let kept = crate::prefs::get::<String>(&st.prefs, PLACE).unwrap_or_default();
-    let Some(home) = find(st) else { return false };
-    let Read::Ready(lists) = &home.read else {
-        return false;
-    };
-    if home.opened || home.reading.is_some() || (kept == "inbox" && home.needs_pending) {
-        return false;
-    }
-    if !home.waited {
-        home.waited = true;
-        return true;
-    }
-    home.opened = true;
-    let nav = &lists.nav;
-    let general = Place::Channel(Channel::General, "General".into());
-    let place = match kept.split_once(':') {
-        Some(("work", slug)) => nav
-            .works
-            .iter()
-            .find(|w| w.slug == slug)
-            .map(|w| Place::Channel(Channel::Work(w.slug.clone()), w.name.clone())),
-        Some(("role", role)) => nav
-            .direct
-            .iter()
-            .any(|d| d.role == role)
-            .then(|| Place::Role(role.to_owned())),
-        _ => None,
-    };
-    match kept.as_str() {
-        "system" => super::system::open(st),
-        "recent" => super::recent::open(st),
-        "inbox" if lists.needs.is_some() => open_needs(st),
-        // Its read failed: show General for now, and keep Inbox as the place to open next time.
-        "inbox" => {
-            channel::open(st, general);
-            let _ = crate::prefs::set(&mut st.prefs, PLACE, &kept);
-        }
-        "tickets" => super::tickets::open(st),
-        // Reports was a place of its own; it is System's tab now.
-        "reports" => super::reports::open(st),
-        _ => channel::open(st, place.unwrap_or(general)),
-    }
-    true
-}
-
 /// Needs you when its read has failed and none has landed: not an empty inbox.
 pub(super) fn needs_failed(k: &Kit) -> El {
     col()
@@ -628,362 +479,6 @@ pub(super) fn needs_failed(k: &Kit) -> El {
                     .key("needs-try-again"),
             ),
         )
-}
-
-pub(super) fn open_stub(name: String) -> impl Fn(&mut State) + 'static {
-    move |st: &mut State| super::open_place(st, Screen::Stub(Stub::new(name.clone())))
-}
-
-/// "Direct" and a row per role: its mark or picture with the dot of its state, its name, bold
-/// while a Direct thread with it holds an unread post, and its count of unread threads
-/// (console-api.md, "A role's row under Direct"). Roles with a Direct thread come first, in the
-/// nav's order; those with none come last.
-fn direct(nav: &Nav, k: &Kit) -> El {
-    let mut out = col().w_full().child(heading("Direct", k));
-    let (with, without): (Vec<_>, Vec<_>) = nav.direct.iter().partition(|d| d.last_at.is_some());
-    for d in with.into_iter().chain(without) {
-        let shown = name(&d.role);
-        let state = d.state;
-        let label = match state {
-            Some(state) => format!("{shown}, {}", state.word()),
-            None => shown.clone(),
-        };
-        let label = with_unread(label, d.unread);
-        let picture = nav.drawn(&d.role);
-        let mut face = mark::view(d.mark.as_ref(), picture, &d.role, 22.0, false, k);
-        // A state's dot has the corner the session's dot would.
-        let dot = match state {
-            Some(state) => Some(mark::state_dot(&d.role, state, k)),
-            None => d.reading.then(|| mark::running_dot(&d.role, 22.0, k)),
-        };
-        let role = d.role.clone();
-        let open = move |st: &mut State| channel::open(st, Place::Role(role.clone()));
-        // The dot stands beside the picture's control, not in it, and takes its own press: the
-        // control under it would else have it. A press on the dot is the row's.
-        if image::face::opens(&d.role, picture).is_some() {
-            let dot = dot.map(|dot| dot.a11y_hidden().on_press(open.clone()));
-            face = el()
-                .w(22.0)
-                .h(22.0)
-                .child(image::face::in_row(face, &d.role, picture, 22.0))
-                .children(dot);
-        } else {
-            face = face.children(dot);
-        }
-        let row = press_row(format!("role-{}", d.role), label, open);
-        let mut line = image::face::action(row, &d.role, picture)
-            .child(face)
-            .child(
-                text(shown)
-                    .font(if d.unread > 0 {
-                        k.ty.ui_medium
-                    } else {
-                        k.ty.ui
-                    })
-                    .color(k.c.text_base)
-                    .grow(1.0)
-                    .fit(k),
-            );
-        if d.unread > 0 {
-            line = line.child(count(d.unread, k));
-        }
-        out = out.child(line);
-    }
-    out
-}
-
-/// A row's accessible name with its unread count after it ("Ada, idle, 2 unread"); the name
-/// alone when nothing is unread.
-fn with_unread(label: String, unread: u32) -> String {
-    if unread > 0 {
-        format!("{label}, {unread} unread")
-    } else {
-        label
-    }
-}
-
-/// What stands before a channel's name: one mark for every channel, since the app reads no `kind`
-/// to tell a piece of work from a stream.
-pub(super) fn channel_sign() -> &'static rune::Icon {
-    &super::icons::DIAMOND
-}
-
-/// A channel's mark in its column, `width` points wide, before the name.
-pub(super) fn sign_column(sign: &'static rune::Icon, width: f32, k: &Kit) -> El {
-    row()
-        .w(width)
-        .shrink_by(0.0)
-        .center_y()
-        .child(super::icons::mark(sign, k.ty.ui.size, k.c.text_faint))
-}
-
-/// General, then every channel in the order the nav gives them; hidden ones are left out. On the
-/// phone (`more` is `Some`) six are shown before "More channels" (console-api.md, The phone).
-fn channels(nav: &Nav, more: Option<bool>, k: &Kit, hover: bool) -> El {
-    let g = &nav.general;
-    let sign = channel_sign();
-    let mut rows = vec![(
-        "general",
-        Channel::General,
-        &super::icons::HASH,
-        "General".to_string(),
-        g.unread,
-        g.needs_you,
-    )];
-    rows.extend(nav.works.iter().filter(|w| !w.hidden).map(|w| {
-        let channel = Channel::Work(w.slug.clone());
-        (
-            w.slug.as_str(),
-            channel,
-            sign,
-            w.name.clone(),
-            w.unread,
-            w.needs_you,
-        )
-    }));
-    let (long, n) = (
-        rows.len() > 6,
-        if more == Some(false) { 6 } else { usize::MAX },
-    );
-    let rows = rows.into_iter().take(n);
-    // The heading, with "+" for a new channel beside it (app.md, "New channel").
-    let add = super::icons::glyph(&super::icons::PLUS, "New channel")
-        .on_press(super::new_channel::open)
-        .build(k)
-        .key("channels-new");
-    // On the Mac the "+" shows while the heading or a row is hovered or it has focus; a touch
-    // screen has no hover, so the phone always draws it.
-    let add = if hover {
-        add.group_opacity(0.0, 1.0)
-    } else {
-        add
-    };
-    // Pinned over the heading's right end, so the rows under it keep their places.
-    let head = el()
-        .w_full()
-        .child(heading("Channels", k).w_full())
-        .child(add.pin(None, Some(2.0), Some(4.0), None));
-    let mut out = col().w_full().child(head);
-    if hover {
-        out = out.hover_group();
-    }
-    for (slug, channel, sign, shown, unread, _) in rows {
-        let place = Place::Channel(channel, shown.clone());
-        let open = move |st: &mut State| channel::open(st, place.clone());
-        let label = with_unread(shown.clone(), unread);
-        let mut line = press_row(format!("channel-{slug}"), label, open)
-            .child(sign_column(sign, k.text_size(22.0), k))
-            .child(
-                text(shown)
-                    .font(if unread > 0 { k.ty.ui_medium } else { k.ty.ui })
-                    .color(k.c.text_base)
-                    .grow(1.0)
-                    .fit(k),
-            );
-        if unread > 0 {
-            line = line.child(count(unread, k));
-        }
-        out = out.child(line);
-    }
-    if let Some(more) = more.filter(|_| long) {
-        let label = if more {
-            "Fewer channels"
-        } else {
-            "More channels"
-        };
-        let flip = |st: &mut State| find(st).into_iter().for_each(|h| h.more = !h.more);
-        out = out.child(
-            press_row("channels-more".into(), label.into(), flip).child(
-                text(label)
-                    .font(k.ty.ui)
-                    .color(k.c.text_muted)
-                    .grow(1.0)
-                    .fit(k),
-            ),
-        );
-    }
-    if nav.works.iter().any(|w| w.hidden) {
-        out = out.child(
-            press_row(
-                "channels-hidden".into(),
-                "Hidden channels".into(),
-                super::hidden::open,
-            )
-            .child(
-                text("Hidden channels")
-                    .font(k.ty.ui)
-                    .color(k.c.text_muted)
-                    .grow(1.0)
-                    .truncate(),
-            ),
-        );
-    }
-    out
-}
-
-/// Loading, or the failed read with its two ways on; `None` when the lists are read.
-fn not_ready(home: &Home, k: &Kit) -> Option<El> {
-    match &home.read {
-        Read::Ready(_) => None,
-        Read::Loading => Some(
-            col().w_full().px(16.0).pt(8.0).child(
-                text("Loading")
-                    .font(k.ty.ui)
-                    .color(k.c.text_muted)
-                    .key("home-loading"),
-            ),
-        ),
-        Read::Failed => Some(
-            col()
-                .w_full()
-                .px(16.0)
-                .pt(8.0)
-                .gap(12.0)
-                .child(
-                    text(format!("Could not reach Yard at {}", home.origin))
-                        .font(k.ty.ui)
-                        .color(k.c.text_base)
-                        .wrap()
-                        .key("home-error"),
-                )
-                .child(
-                    row()
-                        .w_full()
-                        .flex_wrap()
-                        .gap(8.0)
-                        .child(
-                            Button::new("Try again")
-                                .on_press(refresh)
-                                .build(k)
-                                .key("try-again"),
-                        )
-                        .child(
-                            Button::new("Change address")
-                                .variant(ButtonVariant::Ghost)
-                                .on_press(field::change_address)
-                                .build(k)
-                                .key("change-address"),
-                        ),
-                ),
-        ),
-    }
-}
-
-/// The list under the header, which scrolls; a pull past its top reads again.
-fn list(home: &Home, body: El, least: f32, k: &Kit) -> El {
-    let pull = Rc::clone(&home.pull);
-    let body = col()
-        .w_full()
-        .children(home.busy.then(|| {
-            row().w_full().justify_center().py(8.0).child(
-                Spinner::new()
-                    .size(18.0)
-                    .color(k.c.text_muted)
-                    .build(k)
-                    .key("pull-spinner"),
-            )
-        }))
-        .child(body);
-    col()
-        .key("home-list")
-        .w_full()
-        .grow(1.0)
-        .min_h(least)
-        .scroll(ScrollSpec::default())
-        // A list whose rows fit still pans on a pull, so a short list can be pulled.
-        .always_bounce_y(true)
-        .on_scroll_offset(move |at: ScrollPos| pull.set(at.offset[1]))
-        .child(body)
-}
-
-/// Yard paused or not answering: what the health dot shows beside Home's tab and the System row
-/// (console-api.md, "The health dot"). Nothing is shown while yard runs.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum Health {
-    Paused,
-    Stalled,
-    Down,
-}
-
-impl Health {
-    /// The colour of the dot and the word, wherever they are drawn.
-    pub(crate) fn colour(self, k: &Kit) -> rune::Color {
-        match self {
-            Health::Paused => k.c.warning.fg,
-            Health::Stalled | Health::Down => k.c.danger.fg,
-        }
-    }
-
-    /// The status mark beside Yard and on the System row (console-api.md, "One set of status marks").
-    pub(super) fn mark(self) -> super::system_page::Mark {
-        match self {
-            Health::Paused => super::system_page::Mark::Paused,
-            Health::Stalled | Health::Down => super::system_page::Mark::Bad,
-        }
-    }
-
-    pub(crate) fn word(self) -> &'static str {
-        match self {
-            Health::Paused => "paused",
-            Health::Stalled => "stalled",
-            Health::Down => "down",
-        }
-    }
-}
-
-/// Down while Home has no answer from `yardd`, paused or stalled while the nav says so, else
-/// `None`, for
-/// Home wherever it is in the stack.
-pub(super) fn health(st: &State) -> Option<Health> {
-    st.screens.iter().find_map(|(_, s)| match s {
-        Screen::Home(home) => health_of(home),
-        _ => None,
-    })
-}
-
-/// [`health`] for one Home.
-fn health_of(home: &Home) -> Option<Health> {
-    match &home.read {
-        _ if home.down => Some(Health::Down),
-        Read::Ready(lists) => match lists.nav.system.state.as_str() {
-            "paused" => Some(Health::Paused),
-            "stalled" => Some(Health::Stalled),
-            _ => None,
-        },
-        _ => None,
-    }
-}
-
-/// "Yard" and yard's own places (console-api.md, "The left column" and Home): Tickets with the
-/// open count in plain quiet figures, System with the health dot and its word while yard is
-/// paused, stalled or down.
-fn yard(lists: Option<&Lists>, health: Option<Health>, k: &Kit) -> El {
-    let mut tickets = press_row(
-        "home-tickets".into(),
-        "Tickets".into(),
-        super::tickets::open,
-    )
-    .child(text("Tickets").font(k.ty.ui).color(k.c.text_base).grow(1.0));
-    if let Some(n) = lists.and_then(|l| l.tickets) {
-        tickets = tickets.child(text(n.to_string()).font(k.ty.small).color(k.c.text_muted));
-    }
-    let label = match health {
-        Some(h) => format!("System, {}", h.word()),
-        None => "System".to_owned(),
-    };
-    let mut system = press_row("home-system".into(), label, super::system::open)
-        .child(text("System").font(k.ty.ui).color(k.c.text_base).grow(1.0));
-    if let Some(h) = health {
-        let colour = h.colour(k);
-        system = system
-            .child(super::system_page::mark(h.mark(), k).a11y_hidden())
-            .child(text(h.word()).font(k.ty.small).color(colour).a11y_hidden());
-    }
-    col()
-        .w_full()
-        .child(heading("Yard", k))
-        .child(tickets)
-        .child(system)
 }
 
 /// The side of the "+": 52 points, or its line when the text is larger than that.
@@ -1054,73 +549,44 @@ pub(crate) fn view(home: &Home, k: &Kit, _back: bool, device: &Device) -> El {
         .child(new_thread(device.new_thread, k))
 }
 
-/// How far the list scrolls before the large "Yard" is under the top, in points.
-const TITLE_GONE: f32 = 46.0;
-
-/// The pill on the left once "Yard" has scrolled under the top: Yard's mark and "Yard". It does
-/// nothing when tapped (console-api.md, "The phone, under 900px", Home).
-fn yard_pill(k: &Kit) -> El {
-    let pill = row()
-        .key("home-pill")
-        .gap(6.0)
-        .px(10.0)
-        .py(6.0)
-        .center_y()
-        .radius(18.0)
-        .child(mark::view(None, None, "yardd", 20.0, false, k).a11y_hidden())
-        .child(text("Yard").font(k.ty.ui).color(k.c.text_base));
-    super::bar::panel(pill, k).pin(Some(16.0), Some(8.0), None, None)
-}
-
-/// The search capsule under "Yard" and its health line in the left column (console-api.md,
-/// Amendment 2026-12-09 (23)): "Search" and the shortcut, in the shape of the other floating
-/// controls.
-fn search_capsule(k: &Kit) -> El {
-    row().w_full().px(16.0).pb(8.0).child(
-        row()
-            .key("side-search")
-            .w_full()
-            .h(32.0)
-            .px(12.0)
-            .gap(10.0)
-            .radius(16.0)
-            .fill(k.c.bg_deep)
-            .center_y()
-            .role("button")
-            .label("Search")
-            .on_press(super::search::open)
-            .child(text("Search").font(k.ty.ui).color(k.c.text_muted).grow(1.0))
-            .child(
-                text("⌘K")
-                    .font(k.ty.small)
-                    .color(k.c.text_faint)
-                    .a11y_hidden(),
-            ),
-    )
+/// The main column on the Mac before a place is picked: an empty card, saying while the lists
+/// are not in that they load or could not be read.
+pub(crate) fn view_main(home: &Home, k: &Kit, device: &Device) -> El {
+    let quiet = match home.read {
+        Read::Ready(_) => None,
+        Read::Loading => super::card::waiting(false, device, k),
+        Read::Failed => super::card::waiting(true, device, k),
+    };
+    let title = super::card::title("Yard", device, k).fit(k);
+    col()
+        .key("main-empty")
+        .w_full()
+        .h_full()
+        .child(super::card::bar(device).child(super::card::words(title, quiet)))
 }
 
 /// Home from 900 points: the left column (console-api.md, "The left column"). "Yard" and the
-/// health dot, the search capsule, Inbox with its count, Channels, Direct, the "Yard" rows, and
-/// the Settings gear and the "System at a glance" glyph at the foot. Inbox opens Needs you until Inbox is built.
+/// health dot, the search capsule, Recent with its count, Channels, Direct, the "Yard" rows, and
+/// the Settings gear and the "System at a glance" glyph at the foot.
 pub(crate) fn column(home: &Home, k: &Kit, device: &Device) -> El {
     let health = health_of(home);
     let body = match (not_ready(home, k), &home.read) {
         (None, Read::Ready(lists)) => {
             // The count is `nav.needs_you`: every Needs-you entry and the answers on their way
-            // (console-api.md, "Inbox"), not the topic rows alone.
+            // (console-api.md, "Needs you"), not the topic rows alone.
             let owed = lists.nav.needs_you as usize;
             let label = match owed {
-                0 => "Inbox".to_owned(),
-                n => format!("Inbox, {n}"),
+                0 => "Recent".to_owned(),
+                n => format!("Recent, {n}"),
             };
-            let mut inbox = press_row("needs-you".into(), label, open_needs).child(
-                text("Inbox")
+            let mut recent = press_row("recent".into(), label, super::recent::open).child(
+                text("Recent")
                     .font(k.ty.ui_medium)
                     .color(k.c.text_base)
                     .grow(1.0),
             );
             if owed > 0 {
-                inbox = inbox.child(
+                recent = recent.child(
                     text(owed.to_string())
                         .font(k.ty.small_medium)
                         .color(k.c.warning.fg),
@@ -1129,11 +595,7 @@ pub(crate) fn column(home: &Home, k: &Kit, device: &Device) -> El {
             col()
                 .w_full()
                 .pb(16.0)
-                .child(inbox)
-                .child(
-                    press_row("recent".into(), "Recent".into(), super::recent::open)
-                        .child(text("Recent").font(k.ty.ui).color(k.c.text_base)),
-                )
+                .child(recent)
                 .child(channels(&lists.nav, None, k, !device.phone))
                 .child(direct(&lists.nav, k))
                 .child(yard(Some(lists), health, k))

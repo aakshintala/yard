@@ -11,6 +11,67 @@ use crate::types::CommitSha;
 const EDIT_FINISH_MARGIN_MS: i64 = 10 * 60_000;
 
 impl Dispatcher {
+    /// Forget current automation state, retaining tickets and their work.
+    pub(super) fn clear_access_only(&mut self) -> Result<(), StoreError> {
+        let repos: BTreeSet<_> = self
+            .config
+            .repos
+            .iter()
+            .filter(|(_, settings)| settings.access_only)
+            .map(|(repo, _)| repo.clone())
+            .collect();
+        let tickets: BTreeSet<_> = self
+            .store
+            .open_tickets()?
+            .into_iter()
+            .filter(|ticket| repos.contains(&ticket.repo))
+            .map(|ticket| ticket.id)
+            .collect();
+        for open in self.store.open_conditions()? {
+            let names_repo = repos.iter().any(|repo| {
+                open.name.split_once(':').is_some_and(|(_, tail)| {
+                    tail == repo
+                        || tail
+                            .strip_prefix(repo.as_str())
+                            .is_some_and(|rest| rest.starts_with(':'))
+                })
+            });
+            let names_ticket = tickets.iter().any(|ticket| {
+                open.name
+                    .split_once(':')
+                    .is_some_and(|(_, tail)| tail == ticket.to_string())
+            });
+            if names_repo || names_ticket {
+                self.store.condition_close(&open.name)?;
+            } else {
+                for ticket in open
+                    .tickets
+                    .iter()
+                    .filter(|ticket| tickets.contains(ticket))
+                {
+                    self.store.condition_release(&open.name, *ticket)?;
+                }
+            }
+        }
+        for repo in &repos {
+            self.store.end_repo_alerts(repo, "repo is access_only")?;
+            self.store.set_main_failed(repo, None)?;
+            self.store.close_red_main(repo, 0)?;
+            self.last_poll.remove(repo);
+            self.hand_reads.remove(repo);
+            self.quarantine_reads.remove(repo);
+        }
+        self.releases.last.retain(|repo, _| !repos.contains(repo));
+        self.releases
+            .jobs
+            .retain(|(repo, _, _), _| !repos.contains(repo));
+        let mut state = self.shared.lock();
+        state.red.retain(|repo| !repos.contains(repo));
+        state.held.retain(|repo, _| !repos.contains(repo));
+        state.release.retain(|repo, _| !repos.contains(repo));
+        Ok(())
+    }
+
     /// Ask each bug's repo triage role (`Config::repo_triage`, D-741-1,
     /// D-1064-1)
     /// about the bugs the conductor filed that have no milestone after a day
@@ -26,6 +87,9 @@ impl Dispatcher {
     /// many tickets").
     pub(super) fn group_failures(&self) {
         for (name, repo) in &self.config.repos {
+            if repo.access_only {
+                continue;
+            }
             let window = i64::try_from(repo.failure_group_hours)
                 .unwrap_or(i64::MAX / 3_600_000)
                 .saturating_mul(3_600_000);
@@ -168,6 +232,10 @@ impl Dispatcher {
         if let Ok(dirs) = std::fs::read_dir(state) {
             for dir in dirs.flatten() {
                 let key = dir.file_name().to_string_lossy().into_owned();
+                if dir.path().join("runner").is_file() {
+                    // The role's home is accessible only through its runner.
+                    continue;
+                }
                 let whole = match self.read_local_log(&key, &dir.path()) {
                     Ok(whole) => whole,
                     Err(error) => {
@@ -175,6 +243,10 @@ impl Dispatcher {
                         continue;
                     }
                 };
+                if whole && let Err(error) = self.store.complete_session_log(&key) {
+                    eprintln!("yardd: recording the whole session log of {key}: {error}");
+                    continue;
+                }
                 if whole
                     && self.ticket_closed(&key)
                     && !dir.path().join("outputs").exists()
@@ -187,6 +259,8 @@ impl Dispatcher {
                 }
             }
         }
+        // Evaluate missing logs only after local jobs have their completion receipts.
+        self.keep_role_logs();
         if let Err(error) = self
             .store
             .prune_session_log(self.config.session_log.keep_days)
@@ -376,6 +450,16 @@ impl Dispatcher {
         self.saves_before = Some(before);
         self.saves_failed.clear();
         for ticket in tickets {
+            if self
+                .store
+                .ticket(ticket)
+                .ok()
+                .and_then(|ticket| self.config.repos.get(&ticket.repo))
+                .is_some_and(|repo| repo.access_only)
+            {
+                self.saves_failed.insert(ticket);
+                continue;
+            }
             let deleted = self
                 .lanes
                 .delete_closed(ticket)
@@ -418,7 +502,10 @@ impl Dispatcher {
         let now = self.clock.monotonic();
         // A repo paused on its own is not polled either; others are
         // (settings.md, "A pause for one repo").
-        for repo in self.config.repos.keys() {
+        for (repo, settings) in &self.config.repos {
+            if settings.access_only {
+                continue;
+            }
             if self.syncs.contains_key(repo) {
                 continue;
             }

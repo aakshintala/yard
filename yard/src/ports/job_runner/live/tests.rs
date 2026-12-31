@@ -37,6 +37,7 @@ mod fiber_tmp;
 mod fix_again;
 mod format;
 mod jobs;
+mod machine_reruns;
 mod measure;
 mod merge_generated;
 mod models;

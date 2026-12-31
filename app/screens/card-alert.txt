@@ -10,6 +10,7 @@ thread-top "" 16 867 358 16 bg=#e0e0e0 ink=#e0e0e0
 - "Y" 26 931 8 12 bg=#e0e0e0 ink=#202020
 - "Yard" 54 923 28 20 bg=#e0e0e0 ink=#202020
 - "12:58" 88 927 28 12 bg=#e0e0e0 ink=#808080
+- "to you" 122 927 32 12 bg=#e0e0e0 ink=#606060
 dismiss-60 "Dismiss" 333 927 41 12 bg=#e0e0e0 ink=#2080e0 label="Dismiss"
 - "The failing check is the socket test on Linux. It started with the merge at 15:37." 54 945 320 45 bg=#e0e0e0 ink=#202020
 - "Show the detail" 66 996 96 20 bg=#e0e0e0 ink=#202020
@@ -21,14 +22,14 @@ dismiss-60 "Dismiss" 333 927 41 12 bg=#e0e0e0 ink=#2080e0 label="Dismiss"
 reply "" 18 1217 354 51 bg=#e0e0e0 ink=#808080
 send "" 316 1268 44 44 bg=#a0a0a0 ink=#e0e0e0 label="Send"
 home-bar "" 0 1334 390 66 bg=#e0e0e0 ink=#806000
-bar-home "" 16 1342 72 44 bg=#e0e0e0 ink=#2080e0 label="Home"
-- "Home" 36 1369 31 12 bg=#e0e0e0 ink=#2080e0
-bar-inbox "" 88 1342 72 44 bg=#e0e0e0 ink=#806000 label="Inbox, 4 need you"
-- "4" 139 1343 7 12 bg=#e0e0e0 ink=#806000
-- "Inbox" 109 1369 29 12 bg=#e0e0e0 ink=#606060
-bar-recent "" 159 1342 72 44 bg=#e0e0e0 ink=#606060 label="Recent"
-- "Recent" 177 1369 36 12 bg=#e0e0e0 ink=#606060
-bar-tickets "" 231 1342 72 44 bg=#e0e0e0 ink=#606060 label="Tickets"
-- "Tickets" 248 1369 38 12 bg=#e0e0e0 ink=#606060
-bar-search "" 302 1342 72 44 bg=#e0e0e0 ink=#606060 label="Search"
-- "Search" 320 1369 37 12 bg=#e0e0e0 ink=#606060
+bar-home "" 16 1342 90 44 bg=#e0e0e0 ink=#2080e0 label="Home"
+- "Home" 45 1369 31 12 bg=#e0e0e0 ink=#2080e0
+bar-recent "" 106 1342 90 44 bg=#e0e0e0 ink=#806000 label="Recent, 4 need you"
+bar-recent-icon "" 139 1347 22 22 bg=#e0e0e0 ink=#606060
+bar-recent-count "" 161 1341 16 16 bg=#e0e0e0 ink=#806000
+- "4" 166 1343 7 12 bg=#e0e0e0 ink=#806000
+- "Recent" 132 1369 36 12 bg=#e0e0e0 ink=#606060
+bar-tickets "" 195 1342 90 44 bg=#e0e0e0 ink=#606060 label="Tickets"
+- "Tickets" 221 1369 38 12 bg=#e0e0e0 ink=#606060
+bar-search "" 285 1342 90 44 bg=#e0e0e0 ink=#606060 label="Search"
+- "Search" 311 1369 37 12 bg=#e0e0e0 ink=#606060

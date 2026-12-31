@@ -9,6 +9,8 @@
 //! Edit it for: Command dispatch or global options. Declarations are in
 //! `command.rs`, store execution in `execute.rs`, and service communication in `send.rs`.
 
+use crate::conductor::pipeline_load::LoadedConfig;
+
 use crate::ports::github::reader::reading;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::Read;
@@ -63,6 +65,7 @@ pub(crate) mod job_log;
 mod journal;
 mod ledger;
 mod lessons;
+mod repo;
 mod search;
 mod send;
 mod shelf;
@@ -78,6 +81,7 @@ pub(crate) use execute::{
 pub(crate) use journal::JournalCommand;
 pub(crate) use ledger::LedgerCommand;
 pub(crate) use lessons::{LessonCommand, SessionCommand};
+pub use repo::{RepoCommand, RepoLookArgs};
 pub(crate) use report::ReportCommand;
 #[cfg(test)]
 use send::api_url;
@@ -88,6 +92,8 @@ mod activation;
 mod args;
 mod board;
 pub(crate) mod command_forms;
+mod outside;
+pub use outside::OutsideCommand;
 mod post_edits;
 mod post_refs;
 mod report;
@@ -97,6 +103,7 @@ mod finding;
 mod live;
 mod park;
 mod roles;
+pub(crate) mod skill;
 mod stats;
 mod stop;
 mod thread_costs;
@@ -490,6 +497,9 @@ pub(crate) fn reads_only(command: &Command) -> bool {
         | Command::Pipeline { .. }
         | Command::Stats { .. }
         | Command::Flake { .. }
+        | Command::Repo {
+            command: RepoCommand::Look(_),
+        }
         | Command::Card(CardArgs {
             command: CardCommand::Check { .. },
         }) => true,
@@ -513,13 +523,15 @@ pub(crate) fn reads_only(command: &Command) -> bool {
                 | ActivationCommand::Show { .. }
                 | ActivationCommand::Cost { .. }
         ),
+        Command::Skill { .. } => true,
         Command::File { command } => {
             matches!(command, FileCommand::Get { .. } | FileCommand::Read { .. })
         }
         Command::Job { command } => {
             matches!(
                 command,
-                JobCommand::Show { .. }
+                JobCommand::List { .. }
+                    | JobCommand::Show { .. }
                     | JobCommand::Log { .. }
                     | JobCommand::Wait { .. }
                     | JobCommand::Output { .. }
@@ -527,6 +539,9 @@ pub(crate) fn reads_only(command: &Command) -> bool {
         }
         Command::Milestone { command } => matches!(command, MilestoneCommand::List { .. }),
         Command::Lesson { command } => matches!(command, LessonCommand::List { .. }),
+        Command::Role {
+            command: RoleCommand::List | RoleCommand::Show { .. },
+        } => true,
         Command::Role {
             command: RoleCommand::Mark { glyph, colour, .. },
         } => glyph.is_none() && colour.is_none(),
@@ -750,6 +765,14 @@ fn run_remote(cli: &Cli, env: &dyn Fn(&str) -> Option<String>) -> Result<Output,
         Command::File {
             command: FileCommand::Get { id, out, by },
         } => return file::get(*id, out, by.clone(), &mut ask),
+        Command::Skill {
+            command:
+                SkillCommand::Show {
+                    name,
+                    out: Some(out),
+                    ..
+                },
+        } => return skill::save(name, out, &mut ask),
         Command::Job {
             command:
                 JobCommand::Log {
@@ -1178,6 +1201,9 @@ fn request_with_input(command: &Command, input: &mut dyn Read) -> Result<Request
         );
     }
     let file = match &mut command {
+        Command::Outside {
+            command: OutsideCommand::Ask { text_file, .. },
+        } => Some(text_file),
         Command::Ticket {
             command: TicketCommand::New(new),
         } => Some(&mut new.body_file),

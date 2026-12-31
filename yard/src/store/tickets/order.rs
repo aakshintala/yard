@@ -8,7 +8,7 @@
 //! Edit it for: the order tickets start in, which tickets are ready, and
 //! adding, removing or reading dependency edges.
 
-use crate::ports::job_runner::JobKind;
+use crate::values::runner::JobKind;
 use std::collections::{BTreeMap, BTreeSet};
 
 use rusqlite::params;
@@ -16,7 +16,7 @@ use serde::Serialize;
 
 use super::super::{parsed, text};
 use super::{COLUMNS, HELD, Store, StoreError, Ticket, TicketState, ticket_from};
-use crate::types::{Priority, TicketId, Timestamp};
+use crate::values::ids::{Priority, TicketId, Timestamp};
 
 #[cfg(test)]
 thread_local! {
@@ -575,13 +575,13 @@ impl Store {
 #[cfg(test)]
 mod snapshot_tests {
     use super::*;
-    use crate::ports::clock::SystemClock;
     use crate::store::testing::{new_ticket, ticket};
+    use crate::values::clock::SystemClock;
     use std::sync::Arc;
 
     #[test]
     fn filing_a_dependent_during_priority_read_does_not_panic() {
-        let dir = crate::testing::TempDir::new("order", "snapshot");
+        let dir = crate::store::testing::TempDir::new("order", "snapshot");
         let path = dir.path().join("yard.db");
         let reader = Store::open(&path, Arc::new(SystemClock)).unwrap();
         let blocker = ticket(&reader, "blocker", &[]).id;

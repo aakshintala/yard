@@ -1,11 +1,10 @@
 //! A press on the notification of a record that waits, with a thread open or kept in Needs you.
 
 use super::*;
-use crate::ui_tests::tap;
 
 /// Too short for both cards, so D-132-1 is in view only once it is scrolled to: beside a thread,
 /// under a thread that covers the main column, and on the phone.
-const SHORT: [(f32, f32); 3] = [(1200.0, 480.0), (1000.0, 480.0), (PHONE.0, 480.0)];
+const SHORT: [(f32, f32); 3] = [(1200.0, 420.0), (1000.0, 420.0), (PHONE.0, 420.0)];
 
 const THREAD: u64 = 4120;
 
@@ -38,7 +37,7 @@ fn lands_on_card(rt: &mut Runtime<State>, size: (f32, f32)) {
     until(rt, |st| needs_settled(st) && st.confirms.reveal.is_none());
     rt.frame(1.0 / 60.0);
     assert!(
-        read(rt, |st| matches!(st.top(), Screen::Needs(_))),
+        read(rt, |st| matches!(st.top(), Screen::Recent(_))),
         "{size:?}: Needs you is not on top"
     );
     assert!(!thread_open(rt), "{size:?}: a thread is over the card");
@@ -64,7 +63,7 @@ fn a_press_with_a_thread_open_over_needs_you_lands_on_the_card() {
         lands_on_card(rt, size);
         // From 900 points the thread was kept, and choosing Needs you again opens it.
         if size.0 >= 900.0 {
-            tap(rt, "needs-you");
+            rt.update(|st, _| super::super::super::recent::open_needs(st));
             rt.frame(1.0 / 60.0);
             assert!(thread_open(rt), "{size:?}: the thread was lost");
         }
@@ -74,15 +73,21 @@ fn a_press_with_a_thread_open_over_needs_you_lands_on_the_card() {
 #[test]
 fn a_press_from_another_place_does_not_reopen_the_thread_needs_you_kept() {
     for size in SHORT {
-        let fake = Arc::new(Fake::console());
-        serve_waiting(&fake, &BOTH);
-        let rt = &mut needs_with_two(&fake, size);
-        open_thread(rt);
-        rt.update(|st, _| super::super::super::system::open(st));
-        rt.frame(1.0 / 60.0);
-        assert!(!thread_open(rt));
-        press_card(rt);
-        lands_on_card(rt, size);
+        // System, and Recent itself on another filter.
+        let elsewhere: [fn(&mut State); 2] = [
+            super::super::super::system::open,
+            super::super::super::recent::open,
+        ];
+        for open in elsewhere {
+            let fake = Arc::new(Fake::console());
+            serve_waiting(&fake, &BOTH);
+            let rt = &mut needs_with_two(&fake, size);
+            open_thread(rt);
+            rt.update(move |st, _| open(st));
+            rt.frame(1.0 / 60.0);
+            press_card(rt);
+            lands_on_card(rt, size);
+        }
     }
 }
 

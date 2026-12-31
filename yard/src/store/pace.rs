@@ -4,7 +4,7 @@
 //! Edit it for: how a reading gives a pace, and how long a limit's period is.
 
 use super::QuotaReading;
-use crate::types::Timestamp;
+use crate::values::ids::Timestamp;
 
 const MINUTE_MS: i64 = 60_000;
 const DAY_MINUTES: i64 = 24 * 60;

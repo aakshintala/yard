@@ -234,8 +234,7 @@ pub struct PostArgs {
     /// release with a line on stderr saying so.
     #[arg(long = "tag", hide = true)]
     pub(crate) tags: Vec<String>,
-    /// On a topic root: the channel, by slug, the topic opens in, current
-    /// or finished.
+    /// On a topic root: the channel, by slug, the topic opens in.
     #[arg(long)]
     pub(crate) work: Option<String>,
     /// With `--work`: what the thread is about, such as a test id or a PR
@@ -563,7 +562,7 @@ pub struct SearchArgs {
 }
 
 #[derive(Debug, Clone, Args, Serialize, Deserialize)]
-#[command(group(clap::ArgGroup::new("text").required(true).multiple(true).args(["title", "body_file", "work", "labels", "summary", "visible"])))]
+#[command(group(clap::ArgGroup::new("text").required(true).multiple(true).args(["title", "body_file", "labels", "summary", "visible"])))]
 pub struct EditArgs {
     #[arg(value_parser = parse_ticket)]
     pub(crate) ticket: TicketId,
@@ -593,11 +592,6 @@ pub struct EditArgs {
     /// started with; the next job reads the new text.
     #[arg(long)]
     pub(crate) running: bool,
-    /// Put the ticket in this piece of work, by slug (console-api.md,
-    /// Amendment 13). Alone, it changes no text and needs no --at.
-    #[arg(long)]
-    #[serde(default)]
-    pub(crate) work: Option<String>,
     /// A label to add, free text such as `area:console`. Repeat for
     /// each. Alone, it changes no text and needs no --at.
     #[arg(long = "label")]
@@ -745,11 +739,11 @@ pub struct NewArgs {
     #[arg(long)]
     #[serde(default)]
     pub(crate) fixes_main: bool,
-    /// Mark the ticket for the one host it runs on, `host:<name>`, as it is
-    /// filed (a role or admin; it needs yardd). Refused, filing nothing, as
-    /// `yard ticket mark` refuses the mark: a host not in [hosts], one that
-    /// does not list the repo, and an `outside` ticket for an
-    /// `only_marked` host.
+    /// Mark the ticket for the one host it runs on, `host:<name>` or the
+    /// bare `<name>`, as it is filed (a role or admin; it needs yardd).
+    /// Refused, filing nothing, as `yard ticket mark` refuses the mark: a
+    /// host not in [hosts], one that does not list the repo, and an
+    /// `outside` ticket for an `only_marked` host.
     #[arg(long)]
     #[serde(default)]
     pub(crate) host: Option<String>,
@@ -766,11 +760,6 @@ pub struct NewArgs {
     #[arg(long)]
     #[serde(default)]
     pub(crate) diagnose_first: bool,
-    /// The piece of work the ticket belongs to, by slug (console-api.md,
-    /// Amendment 13). An unknown slug is refused and nothing is filed.
-    #[arg(long)]
-    #[serde(default)]
-    pub(crate) work: Option<String>,
     /// A label to give it, free text such as `area:console`. Repeat for
     /// each.
     #[arg(long = "label")]

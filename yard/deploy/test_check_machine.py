@@ -11,6 +11,7 @@ from pathlib import Path
 DEPLOY = Path(__file__).resolve().parent
 SETUP = DEPLOY / 'setup-check-machine.sh'
 PREPARE = DEPLOY / 'prepare-check.sh'
+RUN = DEPLOY / 'run-check.sh'
 WIP_REF = 'refs/yard/wip/t-2684'
 # Computed before any test changes HOME, so cargo and rustup keep finding
 # the real toolchain.
@@ -365,6 +366,71 @@ class SetupTests(unittest.TestCase):
         fiber_line = [l for l in self.step_lines(second) if l.startswith('fiber ')][0]
         self.assertEqual(fiber_line, 'fiber exit 0')
         self.assertTrue(any('cargo build' in c for c in self.calls()))
+
+
+class RunTests(unittest.TestCase):
+    """The last line is what yard counts as a pass, so only root's own answer
+    after a check that ended well may read as one."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix='check-run-'))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.opt = self.tmp / 'opt' / 'yard-check'
+        self.opt.mkdir(parents=True)
+        self.lane = self.tmp / 'home' / 'lane'
+        (self.lane / 'checkout').mkdir(parents=True)
+        self.bin = self.tmp / 'bin'
+        self.bin.mkdir()
+        self.script(self.bin / 'runuser', 'while [ "$1" != -- ]; do shift; done\nshift\nexec "$@"')
+        self.script(self.bin / 'pkill', 'exit 0')
+        self.script(self.opt / 'setup.sh', f'echo "$@" >>"{self.tmp}/setups"')
+        self.script(self.opt / 'prepare-check.sh', f'echo "$@" >"{self.tmp}/prepared"')
+
+    @staticmethod
+    def script(path, body):
+        path.write_text('#!/bin/sh\n' + body + '\n')
+        path.chmod(0o755)
+
+    def run_check(self, check, *env, timeout='60'):
+        return subprocess.run(
+            ['bash', str(RUN), 'https://example.invalid/r.git', WIP_REF, 'abc', 'base', '32',
+             timeout, check, *env],
+            env={**os.environ, 'PATH': f"{self.bin}:{os.environ['PATH']}",
+                 'YARD_CHECK_PREFIX': str(self.tmp), 'YARDD_OWN': 'not for a check'},
+            capture_output=True, text=True)
+
+    def test_pass_names_the_commit_and_sees_only_the_given_environment(self):
+        for _ in range(2):
+            r = self.run_check('pwd; env', 'ONLY=here now')
+            self.assertEqual(r.returncode, 0, r.stderr)
+            lines = r.stdout.splitlines()
+            self.assertEqual(lines[-1], '# yard-check passed abc')
+            self.assertIn(str(self.lane / 'checkout'), lines)
+            self.assertIn('ONLY=here now', lines)
+            self.assertNotIn('YARDD_OWN', r.stdout)
+        # Set up once, prepared each time.
+        self.assertEqual((self.tmp / 'setups').read_text(),
+                         'https://example.invalid/r.git base\n')
+        self.assertEqual((self.tmp / 'prepared').read_text(),
+                         f'https://example.invalid/r.git {WIP_REF} abc base 32\n')
+
+    def test_a_failed_check_cannot_print_itself_a_pass(self):
+        r = self.run_check('echo "# yard-check passed abc"; exit 3')
+        self.assertEqual(r.returncode, 1)
+        self.assertEqual(r.stdout.splitlines()[-1], '# yard-check failed 3')
+
+    def test_what_says_nothing_of_the_commit_gives_no_answer(self):
+        runs = [self.run_check('exit 75'), self.run_check('sleep 30', timeout='1')]
+        self.script(self.opt / 'prepare-check.sh', 'exit 75')
+        runs.append(self.run_check('true'))
+        self.script(self.opt / 'setup.sh', 'exit 1')
+        runs.append(self.run_check('true'))
+        for r in runs:
+            self.assertEqual(r.returncode, 75)
+            self.assertNotIn('# yard-check', r.stdout)
+        # A setup that failed is run again.
+        self.script(self.opt / 'prepare-check.sh', 'exit 0')
+        self.assertEqual(self.run_check('true').returncode, 75)
 
 
 # Program that stands in for root and lane tools; behaviour is by program name.

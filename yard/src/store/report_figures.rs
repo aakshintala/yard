@@ -15,8 +15,8 @@ use serde_json::Value;
 use super::cards::local_date;
 use super::rounds::nearest_rank;
 use super::{NOT_STARTED, Store, StoreError, text};
-use crate::ports::job_runner::JobKind;
-use crate::types::Timestamp;
+use crate::values::ids::Timestamp;
+use crate::values::runner::JobKind;
 
 const DAY_MS: i64 = 86_400_000;
 const HOUR_MS: f64 = 3_600_000.0;

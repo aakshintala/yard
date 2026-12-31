@@ -308,6 +308,7 @@ fn a_merge_check_waiting_for_a_build_slot_yields_to_another_host() {
             spend_factor: yard::config::Limits::DEFAULT.spend_factor,
             host_check: host_check.then_some(("platform", "check-host")),
             paused: &|| None,
+            remote: None,
         };
         checkout(&world, first);
         let host_git = FakeGit::new();

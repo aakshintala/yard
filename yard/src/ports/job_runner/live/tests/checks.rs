@@ -579,6 +579,7 @@ fn a_check_env_path_assignment_does_not_override_the_jobs_path() {
 #[test]
 fn a_check_gets_its_share_of_the_cores_unless_check_env_names_it() {
     let order = |builds: Option<u32>, check_env: &[&str]| CheckOrder {
+        first: None,
         builds,
         check: "true".to_string(),
         check_tests: None,

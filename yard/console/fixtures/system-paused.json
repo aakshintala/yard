@@ -29,7 +29,11 @@
         "max_mem_pressure": null
       },
       "past": [],
-      "cpu_pressure": { "median": 12, "p90": 31, "samples": 4120 },
+      "cpu_pressure": {
+        "median": 12,
+        "p90": 31,
+        "samples": 4120
+      },
       "connected": true,
       "since": 1796190000000,
       "jobs": 4,
@@ -46,7 +50,18 @@
         "threads": 4
       },
       "serves_none": null,
-      "worker_token": null
+      "worker_token": null,
+      "last_seen": null,
+      "role_hold": {
+        "failures": 0,
+        "held": false,
+        "remedy": null
+      },
+      "role_members": {
+        "helpers": [],
+        "roles": []
+      },
+      "role_readiness": "remote role placement disabled"
     },
     {
       "name": "mac",
@@ -79,7 +94,18 @@
       "serves_none": null,
       "worker_token": {
         "state": "not_issued"
-      }
+      },
+      "last_seen": null,
+      "role_hold": {
+        "failures": 0,
+        "held": false,
+        "remedy": null
+      },
+      "role_members": {
+        "helpers": [],
+        "roles": []
+      },
+      "role_readiness": "remote role placement disabled"
     }
   ],
   "repo_hosts": [],
@@ -91,19 +117,60 @@
   },
   "stalled": null,
   "paused_repos": [
-    {"repo": "example/other", "by": "owner", "since": 1796218800000, "reason": "backing out"}
+    {
+      "repo": "example/other",
+      "by": "owner",
+      "since": 1796218800000,
+      "reason": "backing out"
+    }
   ],
   "merging": {
     "now": 0,
     "waiting": 0
   },
   "phases": [
-    { "phase": "lane", "tickets": 3, "waiting": 3, "median_ms": 600000, "longest_ms": 1800000 },
-    { "phase": "writing", "tickets": 0, "waiting": 0, "median_ms": null, "longest_ms": null },
-    { "phase": "review", "tickets": 0, "waiting": 0, "median_ms": null, "longest_ms": null },
-    { "phase": "checks", "tickets": 0, "waiting": 0, "median_ms": null, "longest_ms": null },
-    { "phase": "github", "tickets": 1, "waiting": 1, "median_ms": 480000, "longest_ms": 480000 },
-    { "phase": "merge", "tickets": 0, "waiting": 0, "median_ms": null, "longest_ms": null }
+    {
+      "phase": "lane",
+      "tickets": 3,
+      "waiting": 3,
+      "median_ms": 600000,
+      "longest_ms": 1800000
+    },
+    {
+      "phase": "writing",
+      "tickets": 0,
+      "waiting": 0,
+      "median_ms": null,
+      "longest_ms": null
+    },
+    {
+      "phase": "review",
+      "tickets": 0,
+      "waiting": 0,
+      "median_ms": null,
+      "longest_ms": null
+    },
+    {
+      "phase": "checks",
+      "tickets": 0,
+      "waiting": 0,
+      "median_ms": null,
+      "longest_ms": null
+    },
+    {
+      "phase": "github",
+      "tickets": 1,
+      "waiting": 1,
+      "median_ms": 480000,
+      "longest_ms": 480000
+    },
+    {
+      "phase": "merge",
+      "tickets": 0,
+      "waiting": 0,
+      "median_ms": null,
+      "longest_ms": null
+    }
   ],
   "stopped": 1,
   "stuck": 0,

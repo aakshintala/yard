@@ -36,6 +36,8 @@
   "posts": [
     {
       "id": 80,
+      "for": ["surveyor"],
+      "fyi": [],
       "at": 1795976400000,
       "revision": 1,
       "edited": false,
@@ -67,6 +69,8 @@
     },
     {
       "id": 81,
+      "for": [],
+      "fyi": [],
       "at": 1795977000000,
       "revision": 1,
       "edited": false,
@@ -98,6 +102,8 @@
     },
     {
       "id": 82,
+      "for": [],
+      "fyi": [],
       "at": 1795977600000,
       "revision": 1,
       "edited": false,
@@ -138,6 +144,12 @@
     }
   ],
   "shelf": [],
+  "reply_goes_to": {
+    "lead": [
+      "design"
+    ],
+    "waiting": []
+  },
   "refs": [],
   "reading": [],
   "root_text": "The sign-in page reads like a legal notice.",
@@ -156,5 +168,31 @@
   "standup": null,
   "model_pick": null,
   "effort_pick": null,
-  "model_now": null
+  "model_now": null,
+  "role_machines": [
+    {
+      "default_host": "lane-host",
+      "generation": null,
+      "role": "surveyor",
+      "saved_override": null,
+      "selected_host": "lane-host",
+      "sessions": []
+    },
+    {
+      "default_host": "lane-host",
+      "generation": null,
+      "role": "switchyard",
+      "saved_override": null,
+      "selected_host": "lane-host",
+      "sessions": []
+    },
+    {
+      "default_host": "lane-host",
+      "generation": null,
+      "role": "flywheel",
+      "saved_override": null,
+      "selected_host": "lane-host",
+      "sessions": []
+    }
+  ]
 }

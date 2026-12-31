@@ -5,7 +5,11 @@ use crate::ui_tests::header_space;
 
 #[test]
 fn thread_10_draws_markdown_day_lines_and_ticks_at_390_1200_and_1000() {
-    for (size, name) in [(PHONE, "thread-390"), (WIDE, "thread-1200"), ((1000.0, 800.0), "thread-1000")] {
+    for (size, name) in [
+        (PHONE, "thread-390"),
+        (WIDE, "thread-1200"),
+        ((1000.0, 800.0), "thread-1000"),
+    ] {
         let fake = Arc::new(Fake::console());
         let mut rt = opened(&fake, size, 10);
         let words = texts(&rt);
@@ -47,7 +51,8 @@ fn two_posts_by_one_role_a_minute_apart_each_show_their_name_and_time() {
             let shade = if dark { "dark" } else { "light" };
             let fake = Arc::new(Fake::console());
             let mut thread: serde_json::Value =
-                serde_json::from_str(crate::fixtures::thread::serve("/api/topics/10").unwrap()).unwrap();
+                serde_json::from_str(crate::fixtures::thread::serve("/api/topics/10").unwrap())
+                    .unwrap();
             let first = thread["posts"][0].clone();
             let posts: Vec<_> = [(1_u64, at), (2, at + 60_000)]
                 .into_iter()
@@ -57,7 +62,8 @@ fn two_posts_by_one_role_a_minute_apart_each_show_their_name_and_time() {
                     post["sender"] = "surveyor".into();
                     post["kind"] = "reply".into();
                     post["at"] = at.into();
-                    post["text"] = format!("Post {id}, the first paragraph.\n\nA second paragraph.").into();
+                    post["text"] =
+                        format!("Post {id}, the first paragraph.\n\nA second paragraph.").into();
                     post
                 })
                 .collect();
@@ -73,9 +79,18 @@ fn two_posts_by_one_role_a_minute_apart_each_show_their_name_and_time() {
                 .filter(|e| !e.exiting && e.text.as_deref() == Some(name.as_str()))
                 .filter(|e| e.rect[0] >= column[0] && e.rect[0] < column[0] + column[2])
                 .count();
-            assert_eq!(names, 2, "{on} {shade}: each post shows its writer's name: {:?}", texts(&rt));
+            assert_eq!(
+                names,
+                2,
+                "{on} {shade}: each post shows its writer's name: {:?}",
+                texts(&rt)
+            );
             for post in [at, at + 60_000] {
-                assert!(texts(&rt).contains(&hm(post)), "{on} {shade}: each post shows its time: {:?}", texts(&rt));
+                assert!(
+                    texts(&rt).contains(&hm(post)),
+                    "{on} {shade}: each post shows its time: {:?}",
+                    texts(&rt)
+                );
             }
             compare(&mut rt, &format!("thread-two-posts-{on}-{shade}"));
         }
@@ -108,12 +123,28 @@ fn thread_with(posts: &[(u64, &str, &str, &str, i64)]) -> Arc<Fake> {
 #[test]
 fn two_posts_by_the_owner_a_minute_apart_each_show_their_name_and_time() {
     let at = 1_796_209_800_000_i64;
-    let fake = thread_with(&[(1, "owner", "reply", "Owner one.", at), (2, "owner", "reply", "Owner two.", at + 60_000)]);
+    let fake = thread_with(&[
+        (1, "owner", "reply", "Owner one.", at),
+        (2, "owner", "reply", "Owner two.", at + 60_000),
+    ]);
     let rt = opened(&fake, PHONE, 10);
     let name = crate::ui::home::name("owner");
-    assert_eq!(texts(&rt).iter().filter(|t| **t == name).count(), 2, "{:?}", texts(&rt));
-    assert!(texts(&rt).contains(&hm(at)), "the first post's time: {:?}", texts(&rt));
-    assert!(texts(&rt).contains(&hm(at + 60_000)), "the second post's time: {:?}", texts(&rt));
+    assert_eq!(
+        texts(&rt).iter().filter(|t| **t == name).count(),
+        2,
+        "{:?}",
+        texts(&rt)
+    );
+    assert!(
+        texts(&rt).contains(&hm(at)),
+        "the first post's time: {:?}",
+        texts(&rt)
+    );
+    assert!(
+        texts(&rt).contains(&hm(at + 60_000)),
+        "the second post's time: {:?}",
+        texts(&rt)
+    );
 }
 
 #[test]
@@ -126,9 +157,22 @@ fn an_event_between_two_posts_by_one_writer_has_no_header_and_each_post_keeps_it
     ]);
     let rt = opened(&fake, PHONE, 10);
     let name = crate::ui::home::name("surveyor");
-    assert_eq!(texts(&rt).iter().filter(|t| **t == name).count(), 2, "{:?}", texts(&rt));
-    assert!(texts(&rt).contains(&"Something happened.".to_owned()), "{:?}", texts(&rt));
-    assert!(!texts(&rt).contains(&hm(at + 60_000)), "an event shows no time: {:?}", texts(&rt));
+    assert_eq!(
+        texts(&rt).iter().filter(|t| **t == name).count(),
+        2,
+        "{:?}",
+        texts(&rt)
+    );
+    assert!(
+        texts(&rt).contains(&"Something happened.".to_owned()),
+        "{:?}",
+        texts(&rt)
+    );
+    assert!(
+        !texts(&rt).contains(&hm(at + 60_000)),
+        "an event shows no time: {:?}",
+        texts(&rt)
+    );
 }
 
 #[test]
@@ -138,7 +182,13 @@ fn a_post_after_an_event_at_the_start_of_a_day_keeps_the_first_post_space_and_la
     // The event opens the day; the first ordinary post under the day line keeps 10 points.
     let fake = thread_with(&[
         (1, "yardd", "event", "Something happened.", at),
-        (2, "surveyor", "reply", "The first post after it.", at + 60_000),
+        (
+            2,
+            "surveyor",
+            "reply",
+            "The first post after it.",
+            at + 60_000,
+        ),
         (3, "surveyor", "reply", "A later post.", at + 120_000),
     ]);
     let rt = opened(&fake, PHONE, 10);

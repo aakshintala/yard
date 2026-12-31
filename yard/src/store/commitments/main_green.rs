@@ -10,7 +10,7 @@ use rusqlite::params;
 
 use super::{CommitmentState, Trigger, text_of};
 use crate::store::{Store, StoreError};
-use crate::types::CommitSha;
+use crate::values::ids::CommitSha;
 
 impl Store {
     /// The open commitments that wait for a main, as (id, repo, sha).

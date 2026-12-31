@@ -198,8 +198,10 @@ pub(super) fn run_picks(
 /// The root of the owner's thread `row` runs in, when it is in one.
 fn thread_of(store: &Store, row: &Activation, subject: Subject) -> Result<Option<i64>, String> {
     let in_thread = matches!(subject.kind, SubjectKind::Post | SubjectKind::Topic);
+    // Comment wakes carry the ticket too. The store admits only its recorded comment
+    // thread, not other ticket-linked roots.
     match subject.id {
-        Some(id) if in_thread && row.ticket.is_none() && row.standup.is_none() => store
+        Some(id) if in_thread && row.standup.is_none() => store
             .owner_thread_root(id)
             .map_err(|error| error.to_string()),
         _ => Ok(None),

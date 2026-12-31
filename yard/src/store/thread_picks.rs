@@ -13,7 +13,7 @@ use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 use super::{Post, Store, StoreError};
-use crate::ports::job_runner::live::model_id;
+use crate::values::model_name::model_id;
 
 /// What a run of a covered owner thread was started with: the recorded model
 /// each pick named then.

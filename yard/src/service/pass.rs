@@ -1,5 +1,7 @@
 //! One conductor pass, and the jobs yardd reserves or stops around it.
 
+use crate::ports::github::redact::RedactorConfig;
+
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -92,6 +94,7 @@ pub fn run_pass_reaching(
     let redacted = Redacting {
         code_host: ports.code_host,
         redactor: &redactor,
+        failed: &|| store.remover_failed(),
     };
     // Read at the merge from the config in force then, so a reload of
     // `red_main_holds_merges` is seen by a pass already running.
@@ -111,6 +114,8 @@ pub fn run_pass_reaching(
         red_main_holds: &red_main_holds,
     };
     let row = ports.store.ticket(ticket)?;
+    // A direct command of another build may have marked it since the tick.
+    ports.store.fill_states()?;
     let repo = row.repo.clone();
     let need = |id: TicketId| {
         let now = live.map(crate::config::Live::get);
@@ -133,12 +138,27 @@ pub fn run_pass_reaching(
         .low_disk(host);
     };
     let paused = || {
-        shared
-            .lock()
-            .paused_repos
-            .contains_key(&repo)
-            .then(|| repo.clone())
+        let now = live.map(crate::config::Live::get);
+        let access_only = now
+            .as_deref()
+            .unwrap_or(config)
+            .repos
+            .get(&repo)
+            .is_some_and(|settings| settings.access_only);
+        if access_only {
+            Some(format!("{repo}: access_only"))
+        } else {
+            shared
+                .lock()
+                .paused_repos
+                .contains_key(&repo)
+                .then(|| repo.clone())
+        }
     };
+    let rental = check_machines::rental_of(config);
+    let remote = rental
+        .as_ref()
+        .and_then(|rental| check_machines::Remote::of(config, &repo, rental, ports.git));
     let jobs = Gated {
         jobs: ports.jobs,
         slots: &slots,
@@ -155,6 +175,7 @@ pub fn run_pass_reaching(
         spend_factor: config.limits.spend_factor,
         paused: &paused,
         host_check: None,
+        remote: remote.as_ref(),
     };
     let others = hosts.map(|ports_of| Others {
         store: ports.store,
@@ -279,6 +300,7 @@ impl crate::conductor::OtherHosts for Others<'_> {
             spend_factor: self.config.limits.spend_factor,
             paused: self.paused,
             host_check: Some((check, host)),
+            remote: None,
         };
         run(&*git, &gated);
         Ok(())
@@ -443,6 +465,19 @@ pub fn reserve_unfinished(
         if job.to_review_worker {
             continue;
         }
+        // One on a check machine holds no slot here, and the ticket's pass
+        // goes on with it. A stopped ticket has no pass: the sweep of failed
+        // stops ends its run.
+        if store.check_machine_run(&job.key)?.is_some() {
+            if dispatcher::stopped(&store.events(job.ticket)?).is_some() {
+                let error = PortError::Failed {
+                    port: "check machine",
+                    message: "its ticket stopped while its check ran on a machine".into(),
+                };
+                shared.stop_failed(job.key, job.ticket, host, &error, store.now());
+            }
+            continue;
+        }
         let ended = if dispatcher::stopped(&store.events(job.ticket)?).is_some() {
             STOPPED
         } else if lost(&job.key)
@@ -498,7 +533,7 @@ pub fn reserve_unfinished(
             if ended == crate::store::LOST_UNREAD {
                 Ok((None, Usage::default()))
             } else {
-                spent_by(jobs, &job)
+                store.heed_remover(spent_by(jobs, &job))
             }
         }) {
             Ok(spent) => {
@@ -568,6 +603,9 @@ fn end_lost_jobs(
             continue;
         }
         if job.handle.is_none() && store.is_claimed(job.ticket)? {
+            continue;
+        }
+        if store.check_machine_run(&job.key)?.is_some() {
             continue;
         }
         shared.slots(host).free_key(&job.key);
@@ -912,9 +950,13 @@ pub(super) fn stop_listed(
             continue;
         }
         seen.push(job.key.clone());
+        // `Lanes::stop_jobs` ends these with the rental.
+        if store.check_machine_run(&job.key)?.is_some() {
+            continue;
+        }
         match slots
             .stop(jobs, &job.key)
-            .and_then(|()| spent_by(jobs, &job))
+            .and_then(|()| store.heed_remover(spent_by(jobs, &job)))
         {
             Ok(spent) => {
                 store.end_job_unfenced(&job.key, STOPPED, spent)?;
@@ -1052,6 +1094,14 @@ impl JobRunner for FreshJobs<'_> {
     fn start(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError> {
         self.fresh()?.start(key, spec)
     }
+    fn rerun_check(
+        &self,
+        key: &str,
+        spec: &JobSpec,
+        first: &crate::ports::job_runner::CheckRerun,
+    ) -> Result<JobHandle, PortError> {
+        self.fresh()?.rerun_check(key, spec, first)
+    }
     fn start_routed(
         &self,
         key: &str,
@@ -1095,6 +1145,14 @@ impl JobRunner for FreshJobs<'_> {
         within: Duration,
     ) -> Result<SessionStop, PortError> {
         self.held().stop_session(job, session, within)
+    }
+    fn send_durable(
+        &self,
+        job: &JobHandle,
+        delivery: i64,
+        text: &str,
+    ) -> Result<harness::Sent, PortError> {
+        self.held().send_durable(job, delivery, text)
     }
     fn send(&self, job: &JobHandle, text: &str) -> Result<harness::Sent, PortError> {
         self.held().send(job, text)
@@ -1166,5 +1224,7 @@ impl JobRunner for FreshJobs<'_> {
     }
 }
 
+#[cfg(test)]
+mod access_only_tests;
 #[cfg(test)]
 mod tests;

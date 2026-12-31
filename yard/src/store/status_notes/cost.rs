@@ -12,7 +12,7 @@ use rusqlite::params;
 
 use super::{DAY_MS, WEEK_MS};
 use crate::store::{Store, StoreError};
-use crate::types::Timestamp;
+use crate::values::ids::Timestamp;
 
 /// Cost is news when the last 24 hours' spend, and its spend per merged
 /// ticket, are each at least this many times those of the 7 days before.

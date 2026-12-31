@@ -1,7 +1,7 @@
 //! Home's polling: the reads of its lists on the page's schedule, the retries and the give-up of
 //! one that never lands, the pulls to refresh, and what each answer does as it lands.
 
-use super::{Early, Home, Lists, Read, TITLE_GONE, find, open_needs};
+use super::{Early, Home, Lists, Read, TITLE_GONE, find};
 use crate::client::ReadError;
 use crate::client::inbox;
 use crate::client::nav;
@@ -42,7 +42,7 @@ pub(in crate::ui) fn pull_read(st: &mut State) -> bool {
     begin_pull(st, false)
 }
 
-/// Start a pull read from Inbox, independently marking its spinner from Home's left list.
+/// Start a pull read from Recent, marking its spinner apart from Home's left list.
 pub(in crate::ui) fn pull_inbox_read(st: &mut State) -> bool {
     begin_pull(st, true)
 }
@@ -232,6 +232,7 @@ fn reread(st: &mut State) {
         };
         match answer {
             Ok(mut lists) => {
+                home.nav_landed = true;
                 let origin = home.origin.clone();
                 channel::direct::hold(st, &mut lists.nav);
                 mark::want(st, &origin, &lists.nav);
@@ -241,7 +242,6 @@ fn reread(st: &mut State) {
                 // What the other two reads answered before the nav lands now; else the last
                 // list stays until they do.
                 let early = std::mem::take(&mut home.early);
-                let needs_answered = early.needs.is_some();
                 lists.needs = early.needs.flatten();
                 if let Some(inbox) = early.unread.flatten() {
                     lists.unread = Some(inbox.unread);
@@ -259,8 +259,6 @@ fn reread(st: &mut State) {
                 home.read = Read::Ready(lists);
                 if has_needs {
                     land_needs(st);
-                } else if needs_answered {
-                    home.want_inbox = false;
                 }
                 super::super::recent::sync_inbox(st);
                 channel::nav_landed(st);
@@ -275,12 +273,8 @@ fn reread(st: &mut State) {
                 if home.down && !matches!(home.read, Read::Ready(_)) {
                     home.read = Read::Failed;
                 }
+                super::super::recent::sync_inbox(st);
             }
-        }
-        if let Some(home) = find(st)
-            && home.down
-        {
-            home.want_inbox = false;
         }
     });
     let origin = find(st).map(|h| h.origin.clone()).unwrap_or_default();
@@ -312,13 +306,13 @@ fn needs_landed(st: &mut State, got: Option<NeedsYou>) {
     finish_pull(home);
     let Read::Ready(lists) = &mut home.read else {
         home.early.needs = Some(got);
+        super::super::recent::sync_inbox(st);
         return;
     };
-    match got {
-        Some(n) => lists.needs = Some(n),
-        None if lists.needs.is_none() => home.want_inbox = false,
-        None => {}
+    if let Some(n) = got {
+        lists.needs = Some(n);
     }
+    super::super::recent::sync_inbox(st);
     land_needs(st);
 }
 
@@ -332,6 +326,7 @@ fn unread_landed(st: &mut State, got: Option<inbox::Inbox>) {
     finish_pull(home);
     let Read::Ready(lists) = &mut home.read else {
         home.early.unread = Some(got);
+        super::super::recent::sync_inbox(st);
         return;
     };
     if let Some(inbox) = got {
@@ -342,25 +337,15 @@ fn unread_landed(st: &mut State, got: Option<inbox::Inbox>) {
     land_needs(st);
 }
 
-/// Hands Needs you's rows, with the unread threads, to the screens that draw them, and opens
-/// Inbox when it was asked for before they were read.
+/// Forgets the dismissed rows the read no longer holds.
 fn land_needs(st: &mut State) {
     let Some(home) = find(st) else { return };
     let Read::Ready(lists) = &home.read else {
         return;
     };
     let Some(n) = &lists.needs else { return };
-    let (owed, recorded, nav, unread, pending) = (
-        n.topics.clone(),
-        n.recorded_answers.clone(),
-        lists.nav.clone(),
-        lists.unread.clone(),
-        home.unread_pending,
-    );
-    needs::land(st, &owed, &recorded, unread.as_deref(), &nav, pending);
-    if find(st).is_some_and(|h| std::mem::take(&mut h.want_inbox)) {
-        open_needs(st);
-    }
+    let owed = n.topics.clone();
+    needs::land(st, &owed);
 }
 
 /// Whether the large "Yard" has gone under the top, or come back, since the last frame: the pill
@@ -379,12 +364,4 @@ pub(in crate::ui) fn pulled(st: &mut State) -> bool {
         return false;
     };
     crate::ui::pull::pulled(home.pull.get(), &mut home.armed)
-}
-
-/// Whether the Mac Home Inbox pane's list was pulled past its top since the last frame.
-pub(in crate::ui) fn inbox_pulled(st: &mut State) -> bool {
-    let Some(home) = find(st) else {
-        return false;
-    };
-    crate::ui::pull::pulled(home.inbox_pull.get(), &mut home.inbox_armed)
 }

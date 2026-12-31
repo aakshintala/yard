@@ -83,7 +83,7 @@ fn reopened_ticket_needs_a_new_push_to_pass_its_blocker() {
 
 #[test]
 fn a_blocker_added_after_the_pass_began_refuses_the_next_job() {
-    use crate::ports::job_runner::JobKind;
+    use crate::values::runner::JobKind;
     let (store, _) = store();
     let id = ticket(&store, "work", &[]).id;
     let on = ticket(&store, "first", &[]).id;
@@ -557,7 +557,7 @@ fn an_edit_from_an_older_revision_is_refused_and_names_the_current_one() {
 
 #[test]
 fn an_edit_while_a_job_runs_needs_running_and_one_with_none_in_flight_does_not() {
-    use crate::ports::job_runner::{JobKind, JobState};
+    use crate::values::runner::{JobKind, JobState};
     let (store, _) = store();
     let id = ticket(&store, "base", &[]).id;
     let lease = Duration::from_secs(60);
@@ -1163,7 +1163,7 @@ fn a_held_ticket_cannot_be_claimed_except_to_close_it_and_a_claimed_one_cannot_b
 
 #[test]
 fn a_parked_claimed_ticket_can_be_held_only_after_its_job_ends() {
-    use crate::ports::job_runner::{JobKind, JobState};
+    use crate::values::runner::{JobKind, JobState};
     let (store, _) = store();
     let id = ticket(&store, "flake", &[]).id;
     store.claim(id, "lane", Duration::from_secs(60)).unwrap();
@@ -1187,7 +1187,7 @@ fn a_parked_claimed_ticket_can_be_held_only_after_its_job_ends() {
         repo: "example/other".into(),
         number: IssueNumber(1),
         url: "https://github.com/example/other/issues/1".into(),
-        state: crate::ports::github::ExternalState::Open,
+        state: crate::values::github::ExternalState::Open,
         checked_at: store.now(),
         comment: None,
     };

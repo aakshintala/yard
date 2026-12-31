@@ -9,14 +9,15 @@ publish = false
 autotests = false
 
 [workspace]
-members = [".", "harness"]
-default-members = [".", "harness"]
+members = [".", "harness", "values"]
+default-members = [".", "harness", "values"]
 
 [features]
 # Only the app's real-daemon journeys enable this push-service stand-in.
 app-live-tests = []
 
 [dependencies]
+yard-values = { path = "values" }
 base64 = "0.22"
 clap = { version = "4.6", features = ["derive", "env"] }
 libc = "0.2"

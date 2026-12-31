@@ -1,13 +1,13 @@
 use serde_json::{Value, json};
 
 use super::*;
-use crate::ports::job_runner::JobKind;
 use crate::store::cards::tests::assert_budget;
 use crate::store::cards::{park_card, park_controls, stop_headline};
 use crate::store::handoffs::validate;
 use crate::store::testing::{store, ticket};
 use crate::store::{OWNER, Post, TEMPLATE_HEADLINE_CHARS, fit_template};
-use crate::types::Timestamp;
+use crate::values::ids::Timestamp;
+use crate::values::runner::JobKind;
 
 const BRANCH: &str = r#""changed": "x", "check": "x", "left_out": "", "weakened": "none""#;
 

@@ -6,7 +6,7 @@ use rusqlite::params;
 use serde::Serialize;
 
 use super::{Store, StoreError};
-use crate::types::IssueNumber;
+use crate::values::ids::IssueNumber;
 
 /// One archived text: an issue's body, or one of its comments.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

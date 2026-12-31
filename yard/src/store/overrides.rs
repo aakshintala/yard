@@ -7,7 +7,7 @@
 use serde_json::{Value, json};
 
 use super::{EventRow, Store, StoreError};
-use crate::types::TicketId;
+use crate::values::ids::TicketId;
 
 /// The remote every worktree pushes to.
 const REMOTE: &str = "origin";
@@ -34,7 +34,7 @@ pub(crate) fn denied_command(seen: &str) -> Option<&str> {
 fn open_park(rows: &[EventRow]) -> Option<&EventRow> {
     let open = rows
         .iter()
-        .rposition(|row| crate::dispatcher::RELEASES.contains(&row.name.as_str()))
+        .rposition(|row| crate::values::constants::RELEASES.contains(&row.name.as_str()))
         .map_or(rows, |at| &rows[at + 1..]);
     open.iter().rev().find(|row| row.name == "parked")
 }
@@ -58,7 +58,7 @@ pub(crate) fn refused_twice(rows: &[EventRow], seen: &str) -> bool {
     };
     let Some(at) = rows
         .iter()
-        .rposition(|row| crate::dispatcher::RELEASES.contains(&row.name.as_str()))
+        .rposition(|row| crate::values::constants::RELEASES.contains(&row.name.as_str()))
     else {
         return false;
     };
@@ -73,7 +73,7 @@ pub(crate) fn refused_twice(rows: &[EventRow], seen: &str) -> bool {
 
 /// The events that start a job: `job.started` for a job that picks no
 /// model, `job.model_picked` for one that does.
-const JOB_STARTS: [&str; 2] = ["job.started", "job.model_picked"];
+pub(super) const JOB_STARTS: [&str; 2] = ["job.started", "job.model_picked"];
 
 /// How many distinct jobs `rows` start.
 fn started_jobs(rows: &[EventRow]) -> usize {
@@ -98,7 +98,7 @@ fn started_jobs(rows: &[EventRow]) -> usize {
 pub(crate) fn pending_override<'a>(rows: &'a [EventRow], handed: &[i64]) -> Option<&'a Value> {
     let at = rows
         .iter()
-        .rposition(|row| crate::dispatcher::RELEASES.contains(&row.name.as_str()))?;
+        .rposition(|row| crate::values::constants::RELEASES.contains(&row.name.as_str()))?;
     let release = &rows[at];
     let started = rows[at + 1..].iter().any(|row| {
         JOB_STARTS.contains(&row.name.as_str())
@@ -236,7 +236,7 @@ impl Store {
                 "ran_by": request.ran.then_some(request.by),
                 "ran_as": request.ran_as.filter(|_| request.ran),
             });
-            self.append_event(ticket, crate::dispatcher::UNPARKED, &payload)
+            self.append_event(ticket, crate::values::constants::UNPARKED, &payload)
         })
     }
 
@@ -441,7 +441,7 @@ fn push_allowed(args: &[&str], scope: &RanScope<'_>) -> Result<(), String> {
     let allowed = scope
         .branches
         .iter()
-        .any(|branch| target == branch || target == crate::ports::git::wip_ref(branch));
+        .any(|branch| target == branch || target == crate::values::git::wip_ref(branch));
     if !allowed {
         return Err(format!(
             "the push is to `{target}`, not the ticket's branch ({}) or its wip ref",

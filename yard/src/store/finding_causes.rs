@@ -10,8 +10,10 @@ use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
 
 use super::{Cause, DecisionKind, Store, StoreError, text};
-use crate::conductor::{Event, Facts, ParkReason};
-use crate::types::{FindingId, TicketId};
+use crate::values::event::Event;
+use crate::values::ids::{FindingId, TicketId};
+use crate::values::position::Facts;
+use crate::values::step::ParkReason;
 
 /// Where the reason for a correction is: a decision already recorded on the
 /// ticket, or the words of a new `role` decision.
@@ -186,11 +188,11 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::*;
-    use crate::conductor::{ParkReport, Step};
-    use crate::ports::job_runner::JobKind;
     use crate::store::testing::{store, ticket};
     use crate::store::{Causes, Held, ReviewKind, Verdict};
-    use crate::types::{CommitSha, ReviewId};
+    use crate::values::ids::{CommitSha, ReviewId};
+    use crate::values::runner::JobKind;
+    use crate::values::step::{ParkReport, Step};
 
     const LEASE: Duration = Duration::from_secs(60);
 
@@ -216,7 +218,7 @@ mod tests {
         unsent: &[FindingId],
     ) -> serde_json::Result<(String, Value)> {
         Event::Verified {
-            job: crate::types::JobId(1),
+            job: crate::values::ids::JobId(1),
             commit: CommitSha("c2".to_string()),
             open: open.to_vec(),
             surveyor: surveyor.to_vec(),

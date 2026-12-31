@@ -99,13 +99,51 @@ pub fn expire_on_worker(
         .ok()
 }
 
+/// The keys of the running guards that could be `hold`'s: its worker's, or,
+/// for a role session's hold (no repo), its account runner's, asked over the
+/// job's saved route. An error when that runner cannot say.
+pub(crate) fn guards_of(
+    config: &Config,
+    shared: &Shared,
+    hold: &crate::store::SlotHold,
+) -> Result<Vec<String>, String> {
+    if !hold.repo.is_empty() {
+        return guards_on_worker(shared, &hold.host);
+    }
+    let dir = config.jobs.state.join(hold.job());
+    let route = crate::ports::job_runner::role::marked_route(&dir)
+        .map_err(|error| error.to_string())?
+        .filter(|route| route.host == hold.host)
+        .ok_or_else(|| format!("{} has no saved route", hold.job()))?;
+    let worker = shared
+        .workers
+        .get(&route.host)
+        .ok_or_else(|| "the role's host is not connected".to_string())?;
+    let reply = worker.call_for("cache", |id| Message::RoleCall {
+        id,
+        route: Box::new(route),
+        call: Box::new(Message::Cache {
+            id,
+            call: CacheCall::Guards,
+        }),
+    });
+    match reply {
+        Ok(Message::Reply { ok, .. }) => listed(ok, &hold.host),
+        Ok(other) => Err(format!("unexpected reply: {other:?}")),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+fn listed(reply: serde_json::Value, host: &str) -> Result<Vec<String>, String> {
+    serde_json::from_value::<Option<Vec<String>>>(reply)
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| format!("{host}'s runner cannot list its guards"))
+}
+
 /// The keys of the guards `host`'s worker finds running now; an error when it
 /// is not connected or cannot say.
-pub fn guards_on_worker(shared: &Shared, host: &str) -> Result<Vec<String>, String> {
-    let listed = on_worker(shared, host, CacheCall::Guards)?;
-    serde_json::from_value::<Option<Vec<String>>>(listed)
-        .map_err(|error| error.to_string())?
-        .ok_or_else(|| format!("{host}'s worker cannot list its guards"))
+fn guards_on_worker(shared: &Shared, host: &str) -> Result<Vec<String>, String> {
+    listed(on_worker(shared, host, CacheCall::Guards)?, host)
 }
 
 /// Whether `hold`'s recorded guard pid runs here, as a process or a group.

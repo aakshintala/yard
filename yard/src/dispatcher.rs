@@ -96,6 +96,7 @@ mod moves;
 mod own_samples;
 mod own_work;
 mod passes;
+mod placement_pressure;
 mod progress;
 #[cfg(test)]
 pub(crate) use progress::LONG_TICK_MINUTES;
@@ -108,6 +109,7 @@ mod serving;
 mod share;
 mod wip;
 pub(crate) use share::{Queue, Share, Shares};
+mod role_logs;
 mod upkeep;
 mod urgent;
 mod watch;
@@ -207,6 +209,8 @@ pub struct Dispatcher {
     /// For each job log stored from this host, the next line to store and the
     /// byte it starts at.
     log_read: std::cell::RefCell<HashMap<String, (u64, u64)>>,
+    /// Runner I/O never occupies the dispatcher's tick.
+    role_logs: std::cell::RefCell<Option<JoinHandle<()>>>,
     /// Last periodic refresh of externally closed and reopened PRs.
     last_pr_refresh: Option<Duration>,
     main_reads: std::cell::RefCell<HashMap<String, main_read::ReadState>>,
@@ -304,6 +308,7 @@ impl Dispatcher {
             saves_failed: BTreeSet::new(),
             last_watch: None,
             log_read: Default::default(),
+            role_logs: Default::default(),
             last_pr_refresh: None,
             main_reads: std::cell::RefCell::new(HashMap::new()),
             lanes_free_since: HashMap::new(),
@@ -413,6 +418,14 @@ impl Dispatcher {
                     .ticket(ticket)
                     .map_err(|error| error.to_string())
                     .and_then(|row| {
+                        if self
+                            .config
+                            .repos
+                            .get(&row.repo)
+                            .is_some_and(|repo| repo.access_only)
+                        {
+                            return Ok(());
+                        }
                         let scratch_only =
                             crate::service::hosts::keeps_worktree_on(&self.store, ticket, host)
                                 .map_err(|error| error.to_string())?;
@@ -519,6 +532,7 @@ impl Dispatcher {
                     eprintln!("yardd: taking the set alert routing: {error}");
                 }
                 self.config = config;
+                self.start_releases();
                 self.forget_removed_hosts();
             }
             Err(error) => {
@@ -529,7 +543,7 @@ impl Dispatcher {
     }
 
     /// Wait for every pass this dispatcher launched, the issue syncs, the
-    /// hourly backup and the backup push, to end; a backup that ends here starts its push.
+    /// hourly backup, backup push and session-log reader, to end; a backup that ends here starts its push.
     pub fn settle(&mut self) {
         for pass in self.passes.drain(..) {
             let _ = pass.join();
@@ -540,6 +554,9 @@ impl Dispatcher {
         let _ = self.finish_backup();
         if let Some(push) = self.push.take() {
             let _ = push.join();
+        }
+        if let Some(reader) = self.role_logs.get_mut().take() {
+            let _ = reader.join();
         }
     }
 
@@ -572,6 +589,7 @@ impl Dispatcher {
         self.passes.retain(|pass| !pass.is_finished());
         progress.step("taking the config in force");
         self.take_config()?;
+        self.clear_access_only()?;
         progress.step("checking on a deploy of yard");
         // Until a deploy's build is kept, yardd only answers: work done now
         // would be forgotten by a store restored from before it.
@@ -586,6 +604,12 @@ impl Dispatcher {
                 eprintln!("yardd: recording the tick: {error}");
             }
             return Ok(Vec::new());
+        }
+        // What a direct command appended in another build's state, or marked,
+        // is folded again before this tick reads any ticket's state.
+        progress.step("rebuilding ticket state");
+        if let Err(error) = self.store.fill_states() {
+            eprintln!("yardd: rebuilding ticket state: {error}");
         }
         progress.step("checking GitHub allowance");
         if let Err(error) = github_usage::alert(&self.store, &self.config.alerts.github) {
@@ -620,6 +644,9 @@ impl Dispatcher {
                 dir.display()
             );
         }
+        // A directory over its repo's cap goes though no build takes its
+        // slot again (t-3246).
+        crate::service::slot::sweep_caches(&self.config, &self.shared);
         progress.step("sampling yardd's own memory and CPU");
         self.sample_own();
         progress.step("starting the hourly backup");
@@ -678,6 +705,7 @@ impl Dispatcher {
         self.group_failures();
         progress.step("reading the hosts");
         self.read_hosts();
+        placement_pressure::fault_holds(&self.store, &self.config)?;
         progress.step("reading which repos each host serves");
         self.read_serving();
         progress.step("reading the tickets' pull requests");

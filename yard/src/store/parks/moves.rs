@@ -106,7 +106,7 @@ impl Store {
         if let Some(reason) = self.removed_role(to)? {
             return Err(StoreError::Refused { ticket, reason });
         }
-        let events = self.events(ticket)?;
+        let events = self.events_named(ticket, &super::STOP_RECORDS)?;
         let parked = open_stop(&events);
         let (Some(stop), Some(root)) = (parked, self.open_park(ticket)?) else {
             return Err(StoreError::Refused {
@@ -261,7 +261,9 @@ impl Store {
         // The caller read `from` before this transaction began: a move that
         // committed since has changed it, and this one is decided on stale
         // state (and would delete the claim the new host took).
-        if let Some(now) = crate::dispatcher::placed(&events).filter(|now| *now != from) {
+        if let Some(now) =
+            crate::values::admission_history::placed(&events).filter(|now| *now != from)
+        {
             return Err(refuse(format!(
                 "it is placed on {now} now, not {from}; read it again and mark it once more"
             )));
@@ -275,7 +277,7 @@ impl Store {
                 Some("it is not open")
             } else if now.host_mark.is_some() {
                 Some("a role marked it for a host")
-            } else if crate::dispatcher::stopped(&events).is_some() {
+            } else if crate::values::admission_history::stopped(&events).is_some() {
                 Some("it is parked")
             } else if self.is_held(ticket)? {
                 Some("it is held")
@@ -396,7 +398,7 @@ impl Store {
             // a save after a job that ends after it, or `--from-branch`.
             payload["after_job"] = serde_json::json!(last_job);
         }
-        let row = self.append_event(ticket, crate::dispatcher::PLACEMENT_MOVED, &payload)?;
+        let row = self.append_event(ticket, crate::values::constants::PLACEMENT_MOVED, &payload)?;
         // The `placement.moved` event, on the ticket's Activity, is the
         // record of the move: `yardd` posts no note of it (console-api.md,
         // "What `yardd` posts").

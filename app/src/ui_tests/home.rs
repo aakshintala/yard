@@ -67,7 +67,7 @@ fn home_draws_channels_direct_and_the_yard_list_at_390_and_1200() {
     }
     assert!(has(&rt, "home-bar") && !has(&rt, "main"));
     // No Needs you card and no trouble sentence: Inbox is the bar's.
-    assert!(!has(&rt, "needs-you") && !has(&rt, "owed-2"));
+    assert!(!has(&rt, "needs-you") && !has(&rt, "unread-2"));
     assert!(
         !texts(&rt).iter().any(|t| t.contains("daily budget")),
         "{:?}",
@@ -78,7 +78,7 @@ fn home_draws_channels_direct_and_the_yard_list_at_390_and_1200() {
     let mut rt = home_ready(WIDE);
     assert!(has(&rt, "main") && !has(&rt, "home-bar") && !has(&rt, "rail"));
     for key in [
-        "needs-you",
+        "recent",
         "side-search",
         "home-tickets",
         "home-system",
@@ -192,7 +192,7 @@ fn a_row_opens_its_channel_role_page_or_thread() {
     }
     // An owed row, in Needs you.
     inbox(&mut rt);
-    tap(&mut rt, "owed-2");
+    tap(&mut rt, "unread-2");
     rt.frame(1.0 / 60.0);
     let thread = read(&mut rt, |st| match st.top() {
         Screen::Thread(t) => Some(t.id),
@@ -206,11 +206,11 @@ fn needs_you_lists_every_owed_thread_and_a_row_opens_it() {
     // Home draws no Needs you card (console-api.md, The phone, under 900px): the list is the
     // Needs you screen's, with every owed thread.
     let mut rt = home_owing(7, PHONE);
-    assert!(!has(&rt, "owed-1"));
+    assert!(!has(&rt, "unread-1"));
     inbox(&mut rt);
-    assert!(has(&rt, "needs") && !has(&rt, "home"));
-    assert!(has(&rt, "owed-1") && has(&rt, "owed-7"));
-    tap(&mut rt, "owed-7");
+    assert!(has(&rt, "recent-page") && !has(&rt, "home"));
+    assert!(has(&rt, "unread-1") && has(&rt, "unread-7"));
+    tap(&mut rt, "unread-7");
     rt.frame(1.0 / 60.0);
     let opened = read(&mut rt, |st| match st.top() {
         Screen::Thread(t) => Some(t.id),
@@ -219,14 +219,14 @@ fn needs_you_lists_every_owed_thread_and_a_row_opens_it() {
     assert_eq!(opened, Some(7), "owed-7 opens thread 7");
     assert_eq!(read(&mut rt, State::depth), 3);
 
-    // On the Mac the Inbox row opens the same list in the main column, over General.
+    // On the Mac Recent opens the same list in the main column, over General.
     let mut rt = home_owing(7, WIDE);
     until(&mut rt, |st| st.depth() > 1);
     rt.frame(1.0 / 60.0);
-    assert!(!has(&rt, "needs"));
-    tap(&mut rt, "needs-you");
+    assert!(!has(&rt, "recent-page"));
+    crate::ui_tests::inbox(&mut rt);
     rt.frame(1.0 / 60.0);
-    assert!(has(&rt, "needs") && has(&rt, "owed-7"));
+    assert!(has(&rt, "recent-page") && has(&rt, "unread-7"));
 }
 
 #[test]
@@ -245,31 +245,29 @@ pub(crate) fn rect(rt: &Runtime<State>, key: &str) -> [f32; 4] {
 fn the_mac_keeps_the_list_beside_the_thread() {
     let mut rt = home_ready(WIDE);
     inbox(&mut rt);
-    tap(&mut rt, "owed-1");
+    tap(&mut rt, "unread-1");
     until(
         &mut rt,
         |st| matches!(st.top(), Screen::Thread(t) if matches!(t.read, ThreadRead::Ready(_))),
     );
-    // An owed thread goes to its home, the channel, with the thread beside it (D-1004-1).
-    for _ in 0..600 {
-        if !has(&rt, "needs") {
-            break;
-        }
-        rt.frame(1.0 / 60.0);
-    }
-    assert!(has(&rt, "rail") && has(&rt, "home") && !has(&rt, "needs"));
+    // Needs you's thread row opens as Recent's rows do: the thread beside the list.
+    assert!(has(&rt, "rail") && has(&rt, "home") && has(&rt, "recent-needs-list"));
     assert_eq!(rect(&rt, "side-card")[2], 560.0);
     compare(&mut rt, "home-1200-rail");
 
     // Another place picked on the left closes the thread (app.md, On the Mac).
     tap(&mut rt, "channel-general");
     rt.frame(1.0 / 60.0);
-    assert!(!has(&rt, "rail") && has(&rt, "home") && !has(&rt, "needs"));
+    assert!(!has(&rt, "rail") && has(&rt, "home") && !has(&rt, "recent-needs-list"));
     assert!(texts(&rt).contains(&"General".to_owned()));
-    // Needs you kept no thread: the owed one went to its channel.
-    tap(&mut rt, "needs-you");
+    // Recent comes back with the thread it had beside it.
+    rt.update(|st, _| crate::ui::recent::open_needs(st));
     rt.frame(1.0 / 60.0);
-    assert!(!has(&rt, "rail") && has(&rt, "needs"));
+    assert!(
+        has(&rt, "rail") && has(&rt, "recent-needs-list"),
+        "{:?}",
+        texts(&rt)
+    );
 }
 
 /// The colours rendered at each text drawn inside its span of points across, one text each, as
@@ -325,7 +323,7 @@ fn under_1100_the_rail_covers_the_main_column() {
     // The tell's answer is held, to show the wait does not end before it.
     fake.hold_writes();
     inbox(&mut rt);
-    tap(&mut rt, "owed-1");
+    tap(&mut rt, "unread-1");
     let told = |fake: &Fake| {
         fake.written()
             .iter()
@@ -470,7 +468,9 @@ fn roles_with_no_direct_thread_come_last() {
 fn placed_and_hidden(path: &str, body: &mut serde_json::Value) {
     if path.ends_with("/api/needs-you") {
         body["topics"][0]["work"] = "eval".into();
+        body["topics"][0]["place"] = "#eval".into();
         body["topics"][1]["work"] = "flaky-tests".into();
+        body["topics"][1]["place"] = "#flaky-tests".into();
         body["topics"][2]["work"] = serde_json::Value::Null;
         body["topics"][2]["place"] = "General".into();
     }
@@ -506,7 +506,7 @@ fn a_park_the_owner_takes_is_a_row_and_does_not_hide_the_other_owed_threads() {
         "{shown:?}"
     );
     // The threads read beside it still list.
-    assert!(has(&rt, "owed-2"), "{shown:?}");
+    assert!(has(&rt, "unread-2"), "{shown:?}");
 }
 
 #[test]
@@ -519,11 +519,7 @@ fn an_owed_row_names_its_channel_and_a_hidden_one_is_not_listed() {
     );
     inbox(&mut rt);
     let shown = texts(&rt);
-    for row in [
-        "Switchyard in Eval",
-        "Surveyor in Flaky tests",
-        "Flywheel in General",
-    ] {
+    for row in ["in #eval", "in #flaky-tests", "in General"] {
         assert!(shown.contains(&row.to_owned()), "{row}: {shown:?}");
     }
     assert!(!shown.contains(&"Secret".to_owned()));
@@ -541,14 +537,23 @@ fn an_owed_direct_thread_with_no_channel_reads_direct() {
             body["topics"][2]["direct_role"] = serde_json::Value::Null;
             body["topics"][2]["place"] = "flywheel".into();
         }
+        // The Inbox's read holds the thread, and names who wrote its newest post.
+        if path.ends_with("/api/inbox") {
+            body["needs"] = serde_json::json!([{
+                "id": 215,
+                "title": "t-38 parked twice",
+                "place": "flywheel",
+                "last": "t-38 parked twice",
+                "last_from": "flywheel",
+            }]);
+        }
     }
     let mut rt = home_over(&Console::new(direct), PHONE);
     inbox(&mut rt);
     let shown = texts(&rt);
-    assert!(
-        shown.contains(&"Flywheel in Direct".to_owned()),
-        "{shown:?}"
-    );
+    for part in ["Flywheel", "Direct"] {
+        assert!(shown.contains(&part.to_owned()), "{part}: {shown:?}");
+    }
 }
 
 #[test]
@@ -605,17 +610,6 @@ fn a_sliver_of_a_text_under_the_header_is_told_from_one_mostly_showing() {
     assert!(sliver_below(text, 192.0));
     assert!(!sliver_below(text, 186.0));
     assert!(!sliver_below(text, 194.0));
-}
-
-#[test]
-fn t788_inbox_tab_is_not_the_stub() {
-    let mut rt = home_ready(PHONE);
-    tap(&mut rt, "bar-inbox");
-    rt.frame(1.0 / 60.0);
-    assert!(
-        shown_stub(&mut rt).is_none(),
-        "the Inbox tab opens the 'Not built yet' stub"
-    );
 }
 
 /// A drawing's colours count runs of one colour (t-949); they name the same two colours a count

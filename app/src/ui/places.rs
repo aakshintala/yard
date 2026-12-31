@@ -23,7 +23,6 @@ use crate::client::topics;
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Spot {
     Channel(Place),
-    Needs,
     Recent,
     System,
     Tickets,
@@ -35,7 +34,6 @@ impl Spot {
     pub(super) fn of(screen: &Screen) -> Option<Spot> {
         Some(match screen {
             Screen::Channel(c) => Spot::Channel(c.place.clone()),
-            Screen::Needs(_) => Spot::Needs,
             Screen::Recent(_) => Spot::Recent,
             Screen::System(_) => Spot::System,
             Screen::Tickets(_) => Spot::Tickets,
@@ -50,7 +48,6 @@ impl Spot {
             Spot::Channel(Place::Channel(topics::Channel::General, _)) => "general".into(),
             Spot::Channel(Place::Channel(topics::Channel::Work(slug), _)) => format!("work:{slug}"),
             Spot::Channel(Place::Role(role)) => format!("role:{role}"),
-            Spot::Needs => "needs".into(),
             Spot::Recent => "recent".into(),
             Spot::System => "system".into(),
             Spot::Tickets => "tickets".into(),
@@ -61,7 +58,6 @@ impl Spot {
     fn open(self, st: &mut State) {
         match self {
             Spot::Channel(place) => channel::open(st, place),
-            Spot::Needs => home::open_needs(st),
             Spot::Recent => super::recent::open(st),
             Spot::System => super::system::open(st),
             Spot::Tickets => super::tickets::open(st),
@@ -300,7 +296,7 @@ pub(super) fn leave(st: &mut State, screen: &Screen) -> bool {
     keep_sheet(st);
     if here.as_ref().is_some_and(|h| h.key() == to.key()) {
         // A notification's card is shown with no thread over it: the thread is kept.
-        if to == Spot::Needs && answers::wanted(st) {
+        if to == Spot::Recent && answers::wanted(st) {
             stash(st);
         }
         return false;
@@ -357,7 +353,7 @@ pub(super) fn arrive(st: &mut State, to: Option<Spot>) {
         return;
     }
     // A notification asked for a card here: the thread stays kept until the place is next chosen.
-    if !wide(st) || (key == Spot::Needs.key() && answers::wanted(st)) {
+    if !wide(st) || (key == Spot::Recent.key() && answers::wanted(st)) {
         return;
     }
     let Some(mut screen) = st.places.kept.remove(&key) else {

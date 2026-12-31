@@ -69,18 +69,25 @@ fn only_an_explicit_reply_from_the_role_counts_and_registration_is_idempotent() 
 
 #[test]
 fn migration_and_reopen_preserve_membership_and_delivery() {
-    let path = crate::testing::temp_path("alert-batches.db");
+    let path = crate::store::testing::temp_path("alert-batches.db");
     let _ = std::fs::remove_file(&path);
     let (a, batch) = {
-        let store =
-            Store::open(&path, std::sync::Arc::new(crate::ports::clock::SystemClock)).unwrap();
+        let store = Store::open(
+            &path,
+            std::sync::Arc::new(crate::values::clock::SystemClock),
+        )
+        .unwrap();
         let a = post(&store, "yardd", PostKind::Alert, None);
         store.track_alert_delivery(a, "surveyor").unwrap();
         let batch = store.create_alert_batch("surveyor", 600_000, &[a]).unwrap();
         post(&store, "surveyor", PostKind::Post, Some(a));
         (a, batch)
     };
-    let store = Store::open(&path, std::sync::Arc::new(crate::ports::clock::SystemClock)).unwrap();
+    let store = Store::open(
+        &path,
+        std::sync::Arc::new(crate::values::clock::SystemClock),
+    )
+    .unwrap();
     assert_eq!(store.alert_batch_members(batch).unwrap(), vec![a]);
     assert!(store.alert_delivery_answered(a).unwrap());
     assert!(store.create_alert_batch("surveyor", 600_001, &[a]).is_err());
@@ -94,7 +101,7 @@ fn migration_and_reopen_preserve_membership_and_delivery() {
 /// A failed-twice alert held by switchyard with a routing copy for
 /// flywheel, raised on the first of `tickets` and counting them all.
 /// Gives its post and the copy.
-fn copied_alert(store: &Store, tickets: &[crate::types::TicketId]) -> (i64, i64) {
+fn copied_alert(store: &Store, tickets: &[crate::values::ids::TicketId]) -> (i64, i64) {
     let key = "activation-failed surveyor topic:900";
     let taker = store
         .raise_alert(crate::store::alerts::Raise {
@@ -128,7 +135,8 @@ fn copied_alert(store: &Store, tickets: &[crate::types::TicketId]) -> (i64, i64)
 fn store_with_copies() -> Store {
     let (store, _) = store();
     let mut routing = store.routing.clone();
-    routing.alerts.activation_failed = crate::config::RoleList::of(&["switchyard", "flywheel"]);
+    routing.alerts.activation_failed =
+        crate::values::authority::RoleList::of(&["switchyard", "flywheel"]);
     let store = store.with_routing(routing);
     store.waiter_opened("switchyard", None).unwrap();
     store.waiter_opened("flywheel", None).unwrap();

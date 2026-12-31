@@ -1,7 +1,28 @@
 //! Executes commands against the store and their execution-only helpers.
 //! Edit it for store command execution and direct execution dispatch.
 
+use crate::ports::github::redact::RedactorConfig;
+
 use super::*;
+
+fn job_list(store: &Store, limit: u32) -> Result<Output, CliError> {
+    let rows = store.machine_jobs(limit)?;
+    let text = rows
+        .iter()
+        .map(|row| {
+            format!(
+                "job {} ({}): selected {}; actual {}; {}",
+                row["job"],
+                row["kind"].as_str().unwrap_or("unknown"),
+                row["selected_host"].as_str().unwrap_or("unknown"),
+                row["actual_host"].as_str().unwrap_or("unknown"),
+                row["status"].as_str().unwrap_or("unknown")
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    Output::new(rows, text)
+}
 
 /// Run a command and return what it prints. `stdin` is read only for a body
 /// given as `-`.
@@ -126,6 +147,7 @@ fn file_issues(env: &Env<'_>, repo: &str) -> Result<(), String> {
     let github = Redacting {
         code_host: env.code_host,
         redactor: &redactor,
+        failed: &|| store.remover_failed(),
     };
     let clean = |text: &str| github.clean(text);
     crate::sync::publish(store, env.config, &github, repo, &clean)
@@ -209,6 +231,13 @@ pub(crate) fn import_command(
         dry_run,
         by,
     } = command;
+    if config
+        .repos
+        .get(repo)
+        .is_some_and(|settings| settings.access_only)
+    {
+        return Err(CliError::Usage(format!("{repo} is access_only")));
+    }
     let files: Vec<(String, String)> = match parks {
         None => Vec::new(),
         Some(path) if path.as_os_str() == "-" => {
@@ -283,6 +312,16 @@ fn page_check(stdin: &mut dyn Read, store: &Store, fill: bool) -> Result<Output,
     Output::new(json!({"text": text}), text)
 }
 
+/// The name of a command about GitHub that only yardd answers.
+fn github_command(command: &Command) -> &'static str {
+    match command {
+        Command::Push { .. } => "push",
+        Command::GhToken(_) => "gh-token",
+        Command::Gh(_) => "gh",
+        _ => "repo look",
+    }
+}
+
 /// [`execute_store_guarded`] with `on_base`, the git read `yard unpark
 /// --not-a-gap` needs.
 pub(crate) fn execute_store_on(
@@ -295,6 +334,9 @@ pub(crate) fn execute_store_on(
 ) -> Result<Output, CliError> {
     match command {
         Command::Guide { topic } => guide::show(topic.as_deref()),
+        Command::Job {
+            command: JobCommand::List { limit },
+        } => job_list(store, *limit),
         Command::Page { command } => {
             page_check(stdin, store, matches!(command, PageCommand::Fill { .. }))
         }
@@ -338,6 +380,9 @@ pub(crate) fn execute_store_on(
             full,
         }) => search::query(store, select.as_deref(), *schema, *full),
         Command::Find(args) => find::stored(store, &find::known(config), args),
+        Command::Skill { command } => {
+            super::skill::skill_command(command, config, store.now(), None)
+        }
         Command::Activation {
             command: ActivationCommand::Restore,
         } => restore_command(store, config, stdin),
@@ -358,6 +403,12 @@ pub(crate) fn execute_store_on(
         Command::Build(BuildCommand::Slot { .. }) => Err(CliError::NeedsService("slot")),
         Command::Build(BuildCommand::Cache { .. }) => Err(CliError::NeedsService("cache clear")),
         Command::Backup { .. } => Err(CliError::NeedsService("backup now")),
+        Command::State {
+            command: StateCommand::Check,
+        } => state_check(store),
+        Command::State {
+            command: StateCommand::Rebuild { .. },
+        } => Err(CliError::NeedsService("state rebuild")),
         Command::Tools { .. } => Err(CliError::NeedsService("tools deploy")),
         Command::Deploy { .. } => Err(CliError::NeedsService("deploy")),
         Command::Host {
@@ -435,9 +486,9 @@ pub(crate) fn execute_store_on(
         Command::Status(_) => Err(CliError::NeedsService("status")),
         Command::Token { .. } => Err(CliError::NeedsService("token")),
         Command::Owner { .. } => Err(CliError::NeedsService("owner")),
-        Command::Push { .. } => Err(CliError::NeedsService("push")),
-        Command::GhToken(_) => Err(CliError::NeedsService("gh-token")),
-        Command::Gh(_) => Err(CliError::NeedsService("gh")),
+        Command::Push { .. } | Command::GhToken(_) | Command::Gh(_) | Command::Repo { .. } => {
+            Err(CliError::NeedsService(github_command(command)))
+        }
         Command::Credential(_) => Err(CliError::Usage(
             "credential is git's helper and runs in the client".to_string(),
         )),
@@ -466,6 +517,7 @@ pub(crate) fn execute_store_on(
             )
         }
         Command::Edit(args) => post_edits::edit(store, config, args, stdin),
+        Command::Outside { command } => outside::execute(command, store, config, stdin),
         Command::Post(PostArgs { kind, .. }) => {
             let result = post_command(command, store, config, stdin);
             guide::post_result_store(*kind, result)
@@ -515,7 +567,6 @@ pub(crate) fn execute_store_on(
                     name,
                     slug,
                     scope,
-                    keeper,
                     by,
                 },
         } => {
@@ -523,7 +574,7 @@ pub(crate) fn execute_store_on(
                 slug: slug.clone(),
                 name: name.clone(),
                 scope: scope.clone(),
-                keeper: keeper.clone(),
+                keeper: None,
                 by: named(by)?.to_string(),
             })?;
             let text = work.slug.clone();
@@ -590,11 +641,9 @@ pub(crate) fn execute_store_on(
                 .iter()
                 .map(|work| {
                     format!(
-                        "{}\t{}\t{}\t{}\t{}",
+                        "{}\tcurrent\t{}\t{}",
                         work.slug,
-                        if work.current { "current" } else { "finished" },
                         work.open,
-                        work.keeper.as_deref().unwrap_or("-"),
                         escape(&work.name)
                     )
                 })
@@ -943,4 +992,29 @@ fn approve(
     store.resolve_second_review_of(ticket, &head.0, &format!("{by} approved {head}"))?;
     let text = rows.iter().map(event_line).collect::<Vec<_>>().join("\n");
     Output::new(rows, text)
+}
+
+/// `yard state check`: exit 1 when a ticket differs.
+fn state_check(store: &Store) -> Result<Output, CliError> {
+    let check = store.check_states(None, &|| false)?;
+    let differs: Vec<_> = check
+        .differs
+        .iter()
+        .map(|differs| json!({ "ticket": differs.ticket, "why": differs.why }))
+        .collect();
+    let mut text = format!(
+        "{} open tickets checked, {} differ",
+        check.checked,
+        differs.len()
+    );
+    for differs in &check.differs {
+        text.push_str(&format!("\n{}: {}", differs.ticket, differs.why));
+    }
+    let code = u8::from(!differs.is_empty());
+    let mut output = Output::new(
+        json!({ "checked": check.checked, "differs": differs }),
+        text,
+    )?;
+    output.code = code;
+    Ok(output)
 }

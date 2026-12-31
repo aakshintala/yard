@@ -10,7 +10,11 @@
   "direct_role": "flywheel",
   "direct_split": true,
   "effort_pick": null,
+  "for": [
+    "flywheel"
+  ],
   "from": "owner",
+  "fyi": [],
   "headline": "Why is t-58 behind t-56? It is fiber and touches nothing in the dispatcher.",
   "id": 102,
   "keep_list": false,
@@ -39,6 +43,10 @@
       "edited": false,
       "files": [],
       "folded": false,
+      "for": [
+        "flywheel"
+      ],
+      "fyi": [],
       "headline": "Why is t-58 behind t-56? It is fiber and touches nothing in the dispatcher.",
       "id": 102,
       "kind": "post",
@@ -83,7 +91,39 @@
   ],
   "repliers": [],
   "replies": 0,
+  "reply_goes_to": {
+    "lead": [
+      "flywheel"
+    ],
+    "waiting": []
+  },
   "resolution": null,
+  "role_machines": [
+    {
+      "default_host": "lane-host",
+      "generation": null,
+      "role": "surveyor",
+      "saved_override": null,
+      "selected_host": "lane-host",
+      "sessions": []
+    },
+    {
+      "default_host": "lane-host",
+      "generation": null,
+      "role": "flywheel",
+      "saved_override": null,
+      "selected_host": "lane-host",
+      "sessions": []
+    },
+    {
+      "default_host": "lane-host",
+      "generation": null,
+      "role": "switchyard",
+      "saved_override": null,
+      "selected_host": "lane-host",
+      "sessions": []
+    }
+  ],
   "root_edited": false,
   "root_files": [],
   "root_more": false,

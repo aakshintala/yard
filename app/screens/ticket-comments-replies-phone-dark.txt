@@ -18,28 +18,29 @@ ticket-main "" 0 181 390 597 bg=#000000 ink=#e0e0e0
 ticket-facts "" 16 232 358 40 bg=#000000 ink=#e0e0e0
 - "State" 16 241 112 22 bg=#000000 ink=#e0e0e0
 - "Done" 159 241 37 22 bg=#000000 ink=#e0e0e0
-ticket-comments "" 16 300 358 230 bg=#000000 ink=#e0e0e0
+ticket-comments "" 16 300 358 254 bg=#000000 ink=#e0e0e0
 ticket-comments-heading "Comments" 16 300 358 23 bg=#000000 ink=#e0e0e0 label="Comments"
-mark-owner "" 16 351 28 28 bg=#404040 ink=#e0e0e0
-- "Y" 26 359 8 12 bg=#404040 ink=#e0e0e0
-- "You" 54 351 24 20 bg=#000000 ink=#e0e0e0
-- "08:26" 84 355 30 12 bg=#000000 ink=#c0c0c0
-- "First comment" 54 373 320 22 bg=#000000 ink=#e0e0e0
-- "Design" 54 423 43 20 bg=#000000 ink=#e0e0e0
-- "08:27" 103 427 30 12 bg=#000000 ink=#c0c0c0
-- "Reply 1" 54 445 320 22 bg=#000000 ink=#e0e0e0
-phone-shell "" 16 479 358 51 bg=#000000 ink=#c0c0c0
-ticket-comment "" 20 488 302 34 bg=#000000 ink=#c0c0c0
-ticket-comment-send "" 326 482 44 44 bg=#000000 ink=#606060 label="Send"
+- "Mon 17 Mar 2025" 150 347 91 12 bg=#000000 ink=#e0e0e0
+mark-owner "" 16 375 28 28 bg=#404040 ink=#e0e0e0
+- "Y" 26 383 8 12 bg=#404040 ink=#e0e0e0
+- "You" 54 375 24 20 bg=#000000 ink=#e0e0e0
+- "08:26" 84 379 30 12 bg=#000000 ink=#c0c0c0
+- "First comment\u{a0}\u{e000}" 54 397 320 22 bg=#000000 ink=#e0e0e0
+- "Design" 54 437 43 20 bg=#000000 ink=#e0e0e0
+- "08:27" 103 441 30 12 bg=#000000 ink=#c0c0c0
+- "Reply 1" 54 459 320 22 bg=#000000 ink=#e0e0e0
+phone-shell "" 32 495 326 51 bg=#000000 ink=#e0e0e0
+attach-plus "" 36 498 44 44 bg=#202020 ink=#e0e0e0 label="Attach"
+reply "" 84 503 270 34 bg=#000000 ink=#c0c0c0
 home-bar "" 0 778 390 66 bg=#000000 ink=#e0e0e0
-bar-home "" 16 786 72 44 bg=#002020 ink=#80c0e0 label="Home"
-- "Home" 36 813 31 12 bg=#002020 ink=#80c0e0
-bar-inbox "" 88 786 72 44 bg=#000000 ink=#e0e0e0 label="Inbox, 4 need you"
-- "4" 139 787 7 12 bg=#202020 ink=#e0a060
-- "Inbox" 109 813 29 12 bg=#000000 ink=#e0e0e0
-bar-recent "" 159 786 72 44 bg=#000000 ink=#e0e0e0 label="Recent"
-- "Recent" 177 813 36 12 bg=#000000 ink=#e0e0e0
-bar-tickets "" 231 786 72 44 bg=#000000 ink=#e0e0e0 label="Tickets"
-- "Tickets" 248 813 38 12 bg=#000000 ink=#e0e0e0
-bar-search "" 302 786 72 44 bg=#000000 ink=#e0e0e0 label="Search"
-- "Search" 320 813 37 12 bg=#000000 ink=#e0e0e0
+bar-home "" 16 786 90 44 bg=#002020 ink=#80c0e0 label="Home"
+- "Home" 45 813 31 12 bg=#002020 ink=#80c0e0
+bar-recent "" 106 786 90 44 bg=#000000 ink=#e0e0e0 label="Recent, 4 need you"
+bar-recent-icon "" 139 791 22 22 bg=#000000 ink=#e0e0e0
+bar-recent-count "" 161 785 16 16 bg=#202020 ink=#e0a060
+- "4" 166 787 7 12 bg=#202020 ink=#e0a060
+- "Recent" 132 813 36 12 bg=#000000 ink=#e0e0e0
+bar-tickets "" 195 786 90 44 bg=#000000 ink=#e0e0e0 label="Tickets"
+- "Tickets" 221 813 38 12 bg=#000000 ink=#e0e0e0
+bar-search "" 285 786 90 44 bg=#000000 ink=#e0e0e0 label="Search"
+- "Search" 311 813 37 12 bg=#000000 ink=#e0e0e0

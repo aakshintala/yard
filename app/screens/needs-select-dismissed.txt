@@ -1,63 +1,55 @@
-needs "" 0 0 390 778 bg=#e0e0e0 ink=#202020
+recent-page "" 0 0 390 778 bg=#e0e0e0 ink=#202020
 back "" 16 2 44 44 bg=#e0e0e0 ink=#202020 label="Back"
-inbox-title "Inbox" 68 8 241 21 bg=#e0e0e0 ink=#202020
-inbox-counts "4 need you, 4 unread" 68 29 241 12 bg=#e0e0e0 ink=#606060
+recent-title "Recent" 68 14 47 21 bg=#e0e0e0 ink=#202020
 needs-done "" 317 12 57 24 bg=#e0e0e0 ink=#202020 label="Done"
 - "Done" 329 14 33 20 bg=#e0e0e0 ink=#202020
-- "Needs you" 0 48 390 28 bg=#e0e0e0 ink=#808080
-confirm-D-131-1 "" 16 84 358 210 bg=#e0e0e0 ink=#202020
-- "May I rotate the deploy key for the docs repo?" 28 96 334 20 bg=#e0e0e0 ink=#202020
-- "Yes, rotate the deploy key." 28 124 334 22 bg=#e0e0e0 ink=#202020
-- "Covers" 28 154 96 40 bg=#e0e0e0 ink=#606060
-- "rotating the docs repo's deploy key, once. Keep list: credentials." 136 154 226 40 bg=#e0e0e0 ink=#202020
-- "Lasts" 28 202 96 20 bg=#e0e0e0 ink=#606060
-- "Once" 136 202 226 20 bg=#e0e0e0 ink=#202020
-- "Recorded by" 28 230 96 20 bg=#e0e0e0 ink=#606060
-- "Coordinator, said 2 Dec 11:30" 136 230 226 20 bg=#e0e0e0 ink=#202020
-confirm-D-131-1-yes "" 28 258 74 24 bg=#e0e0e0 ink=#808080 label="Confirm: Yes, rotate the deploy key."
-- "Confirm" 40 260 50 20 bg=#e0e0e0 ink=#808080
-confirm-D-131-1-no "" 110 258 116 24 bg=#e0e0e0 ink=#808080 label="Not what I said: Yes, rotate the deploy key."
-- "Not what I said" 122 260 92 20 bg=#e0e0e0 ink=#808080
-- "May I install yardd as a systemd service on the box, so it starts at boot with no login?" 82 310 218 60 bg=#e0e0e0 ink=#202020
-- "Switchyard in Direct" 82 372 218 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 05:40" 310 341 64 12 bg=#e0e0e0 ink=#808080
-- "When a pane is renamed, should its tab show the new name only, or the name plus the running command?" 82 400 221 60 bg=#e0e0e0 ink=#202020
-- "Surveyor in Direct" 82 462 221 12 bg=#e0e0e0 ink=#606060
-owed-about-1 "About t-49: Renamed panes" 82 476 221 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 13:35" 313 438 61 12 bg=#e0e0e0 ink=#808080
-dismissed-215 "" 0 496 390 52 bg=#e0e0e0 ink=#606060
-- "Dismissed" 16 512 63 20 bg=#e0e0e0 ink=#606060
-- "t-61 has waited 3 hours for a lane" 82 556 221 20 bg=#e0e0e0 ink=#202020
-- "Flywheel in Direct" 82 578 221 12 bg=#e0e0e0 ink=#606060
-- "About t-38: Split the panes" 82 592 221 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 13:55" 313 574 61 12 bg=#e0e0e0 ink=#808080
-dismissed-217 "" 0 612 390 52 bg=#e0e0e0 ink=#606060
-- "Dismissed" 16 628 63 20 bg=#e0e0e0 ink=#606060
-inbox-unread "Unread" 0 680 70 12 bg=#e0e0e0 ink=#808080
-inbox-mark-all-read "" 277 664 105 44 bg=#e0e0e0 ink=#202020 label="Mark all read"
-- "Mark all read" 289 676 81 20 bg=#e0e0e0 ink=#202020
-unread-50 "" 0 708 390 80 bg=#e0e0e0 ink=#202020 label="Socket test fails on the box only"
-- "Surveyor" 62 720 56 20 bg=#e0e0e0 ink=#202020
-- "in #console" 122 725 186 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 13:43" 312 725 62 12 bg=#e0e0e0 ink=#808080
-- "Found it: the runner keeps /run between jobs." 62 742 312 20 bg=#e0e0e0 ink=#202020
-- "Replying to: Socket test fails on the box only" 62 764 312 12 bg=#e0e0e0 ink=#606060
-- "Switchyard" 62 801 69 20 bg=#e0e0e0 ink=#202020
-- "in General" 135 806 173 12 bg=#e0e0e0 ink=#a0a0a0
-- "2 Dec 13:26" 313 806 62 12 bg=#e0e0e0 ink=#a0a0a0
-- "The queue runs on the box from tonight." 62 823 312 20 bg=#e0e0e0 ink=#a0a0a0
-- "Replying to: Moving the merge queue to the box" 62 845 312 12 empty
-mark-owner "" 16 882 36 36 empty
-- "Y" 30 894 8 12 empty
-- "You" 62 882 24 20 empty
-- "Direct" 90 887 221 12 empty
-- "2 Dec 13:10" 315 887 59 12 empty
-- "Only for the signed writes." 62 904 312 20 empty
-- "Replying to: Touch ID on every answer" 62 926 312 12 empty
-- "Design" 62 963 43 20 empty
-- "Direct" 109 968 200 12 empty
-- "2 Dec 12:53" 313 968 61 12 empty
-- "Filed t-1166: the Inbox row." 62 985 312 20 empty
+recent-filters "" 16 48 222 44 bg=#e0e0e0 ink=#202020
+recent-filter-all "" 16 48 37 44 bg=#e0e0e0 ink=#202020 label="All"
+- "All" 28 64 13 12 bg=#e0e0e0 ink=#202020
+recent-filter-unread "" 61 48 75 44 bg=#e0e0e0 ink=#202020 label="Unread 9"
+- "Unread" 73 64 38 12 bg=#e0e0e0 ink=#202020
+- "9" 118 64 7 12 bg=#e0e0e0 ink=#202020
+recent-filter-needs "" 145 48 94 44 bg=#202020 ink=#e0e0e0 label="Needs you 4"
+- "Needs you" 157 64 56 12 bg=#202020 ink=#e0e0e0
+- "4" 219 64 7 12 bg=#202020 ink=#e0e0e0
+recent-needs-list "" 0 96 390 682 bg=#e0e0e0 ink=#202020
+confirm-D-131-1 "" 16 104 358 210 bg=#e0e0e0 ink=#202020
+- "May I rotate the deploy key for the docs repo?" 28 116 334 20 bg=#e0e0e0 ink=#202020
+- "Yes, rotate the deploy key." 28 144 334 22 bg=#e0e0e0 ink=#202020
+- "Covers" 28 174 96 40 bg=#e0e0e0 ink=#606060
+- "rotating the docs repo's deploy key, once. Keep list: credentials." 136 174 226 40 bg=#e0e0e0 ink=#202020
+- "Lasts" 28 222 96 20 bg=#e0e0e0 ink=#606060
+- "Once" 136 222 226 20 bg=#e0e0e0 ink=#202020
+- "Recorded by" 28 250 96 20 bg=#e0e0e0 ink=#606060
+- "Coordinator, said 2 Dec 11:30" 136 250 226 20 bg=#e0e0e0 ink=#202020
+confirm-D-131-1-yes "" 28 278 74 24 bg=#e0e0e0 ink=#808080 label="Confirm: Yes, rotate the deploy key."
+- "Confirm" 40 280 50 20 bg=#e0e0e0 ink=#808080
+confirm-D-131-1-no "" 110 278 116 24 bg=#e0e0e0 ink=#808080 label="Not what I said: Yes, rotate the deploy key."
+- "Not what I said" 122 280 92 20 bg=#e0e0e0 ink=#808080
+- "Switchyard" 94 330 69 20 bg=#e0e0e0 ink=#202020
+- "Direct" 167 335 68 12 bg=#e0e0e0 ink=#606060
+- "needs you" 245 335 55 12 bg=#e0e0e0 ink=#806000
+- "2 Dec 05:40" 310 335 64 12 bg=#e0e0e0 ink=#808080
+- "May I install yardd as a systemd service on the box, so it starts at boot with no login?" 94 352 280 40 bg=#e0e0e0 ink=#202020
+- "Replying to: May I install yardd as a systemd service on the box, so it starts at boot with no login?" 94 394 280 12 bg=#e0e0e0 ink=#606060
+- "Surveyor" 94 423 56 20 bg=#e0e0e0 ink=#202020
+- "Direct" 154 428 84 12 bg=#e0e0e0 ink=#606060
+- "needs you" 248 428 55 12 bg=#e0e0e0 ink=#806000
+- "2 Dec 13:35" 313 428 61 12 bg=#e0e0e0 ink=#808080
+- "While it runs: t-49 keeps the tooltip as it is today, the command and its start time. Once it exits the tooltip shows the exit code." 94 445 280 40 bg=#e0e0e0 ink=#202020
+- "Replying to: When a pane is renamed, should its tab show the new name only, or the name plus the running command?" 94 487 280 12 bg=#e0e0e0 ink=#606060
+- "About t-49: Renamed panes" 94 501 280 12 bg=#e0e0e0 ink=#606060
+dismissed-215 "" 0 522 390 52 bg=#e0e0e0 ink=#606060
+- "Dismissed" 16 538 63 20 bg=#e0e0e0 ink=#606060
+- "Flywheel" 94 583 56 20 bg=#e0e0e0 ink=#202020
+- "Direct" 154 588 85 12 bg=#e0e0e0 ink=#606060
+- "needs you" 248 588 55 12 bg=#e0e0e0 ink=#806000
+- "2 Dec 13:55" 313 588 61 12 bg=#e0e0e0 ink=#808080
+- "t-38 parked twice on the same step: merge conflict after updating from main." 94 605 280 40 bg=#e0e0e0 ink=#202020
+- "Replying to: t-61 has waited 3 hours for a lane" 94 647 280 12 bg=#e0e0e0 ink=#606060
+- "About t-38: Split the panes" 94 661 280 12 bg=#e0e0e0 ink=#606060
+dismissed-217 "" 0 682 390 52 bg=#e0e0e0 ink=#606060
+- "Dismissed" 16 698 63 20 bg=#e0e0e0 ink=#606060
 select-bar "" 0 794 390 50 bg=#e0e0e0 ink=#202020
 - "Select all" 36 806 56 20 bg=#e0e0e0 ink=#202020
 dismiss-chosen "" 294 804 72 24 bg=#e0e0e0 ink=#a0a0a0 label="Dismiss"

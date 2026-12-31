@@ -17,7 +17,8 @@ type RecentWrite = (u64, Option<(u64, bool)>);
 #[derive(Default)]
 pub(super) struct Last {
     /// System's page by origin, with when its read was asked for.
-    system: HashMap<String, (i64, Box<System>)>,
+    system: HashMap<String, (i64, u64, Box<System>)>,
+    system_started: u64,
     /// System's rounds report by origin, with when its read was asked for and whether a newer
     /// read of it failed.
     rounds: HashMap<String, (i64, bool, Box<Rounds>)>,
@@ -38,12 +39,39 @@ pub(super) struct Last {
 impl Last {
     /// System's last page read from `origin`, and when it was asked for.
     pub(super) fn system(&self, origin: &str) -> Option<(i64, Box<System>)> {
-        self.system.get(origin).map(|(at, sys)| (*at, sys.clone()))
+        self.system
+            .get(origin)
+            .map(|(at, _, sys)| (*at, sys.clone()))
     }
 
-    pub(super) fn keep_system(&mut self, origin: &str, at: i64, sys: &System) {
+    /// Borrow the shared read without copying its figures during panel frames.
+    pub(super) fn system_view(&self, origin: &str) -> Option<(i64, &System)> {
         self.system
-            .insert(origin.to_owned(), (at, Box::new(sys.clone())));
+            .get(origin)
+            .map(|(at, _, sys)| (*at, sys.as_ref()))
+    }
+
+    /// The order of the successful read kept for this origin.
+    pub(super) fn system_serial(&self, origin: &str) -> Option<u64> {
+        self.system.get(origin).map(|(_, serial, _)| *serial)
+    }
+
+    /// Order reads even when two requests start in the same clock millisecond.
+    pub(super) fn start_system(&mut self) -> u64 {
+        self.system_started += 1;
+        self.system_started
+    }
+
+    pub(super) fn keep_system(&mut self, origin: &str, at: i64, serial: u64, sys: &System) {
+        if self
+            .system
+            .get(origin)
+            .is_some_and(|(_, newer, _)| *newer > serial)
+        {
+            return;
+        }
+        self.system
+            .insert(origin.to_owned(), (at, serial, Box::new(sys.clone())));
     }
 
     /// System's last rounds report read from `origin`, when it was asked for, and whether a
@@ -169,6 +197,19 @@ impl Last {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn older_system_answer_cannot_replace_a_newer_request_at_the_same_time() {
+        let mut last = Last::default();
+        let old: System = serde_json::from_str(crate::fixtures::system::SYSTEM).unwrap();
+        let new: System = serde_json::from_str(crate::fixtures::system::PAUSED).unwrap();
+        let first = last.start_system();
+        let second = last.start_system();
+        last.keep_system("a", 100, second, &new);
+        last.keep_system("a", 100, first, &old);
+        assert_eq!(*last.system("a").unwrap().1, new);
+        assert!(last.system("b").is_none());
+    }
 
     #[test]
     fn older_seen_answer_does_not_lower_the_known_post_or_cross_an_unread_mark() {

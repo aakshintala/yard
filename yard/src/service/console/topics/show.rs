@@ -12,7 +12,6 @@ use super::{
     REPLIERS_MAX, ROOT_TEXT_MAX, SIGHTINGS_MS, Thread, closing, cut, question_of, replies_shown,
     resolution, standup, summary_with,
 };
-use crate::conductor::{Event, Facts};
 use crate::store::{OWNER, Pickup, Post, PostKind, QuestionBody, Store, StoreError, Topic};
 
 pub(super) fn question_json(question: &QuestionBody) -> Value {
@@ -84,7 +83,8 @@ pub(super) fn topic_rows(
         .iter()
         .map(|thread| {
             let mut row = thread_summary_with(store, roles, thread, jobs)?;
-            let (picked, by_all) = picked_up(thread.topic.shown_root(), &thread.topic, &pickups);
+            let (picked, by_all) =
+                picked_up(store, thread.topic.shown_root(), &thread.topic, &pickups)?;
             row["root_picked_up"] = picked;
             row["root_picked_up_by_all"] = json!(by_all);
             Ok(row)
@@ -170,6 +170,8 @@ pub(super) fn thread_summary_with(
         "direct_role": thread.split_role.clone(),
         "subscribers": topic.subscribers,
         "root_tags": first.tags,
+        "for": for_names(first, first.id == topic.root.id),
+        "fyi": first.fyi,
         "triage_note": thread.triage_note,
         "sightings_7d": sightings,
         "last_id": last.id,
@@ -191,13 +193,20 @@ pub(super) fn thread_summary_with(
 
 /// On the owner's post, who picked it up and whether every role whose
 /// pick-up counts has: each role subscribed when it was written
-/// (`Topic::subscribed_at_post`). `[]` and `false` on every other post.
-fn picked_up(post: &Post, topic: &Topic, pickups: &HashMap<i64, Vec<Pickup>>) -> (Value, bool) {
+/// (`Topic::subscribed_at_post`) that the post went to. `[]` and `false` on
+/// every other post.
+fn picked_up(
+    store: &Store,
+    post: &Post,
+    topic: &Topic,
+    pickups: &HashMap<i64, Vec<Pickup>>,
+) -> Result<(Value, bool), StoreError> {
     if post.sender != OWNER {
-        return (json!([]), false);
+        return Ok((json!([]), false));
     }
     let picked = pickups.get(&post.id).map_or(&[][..], Vec::as_slice);
-    let counted = topic.subscribed_at_post(post.id);
+    let mut counted = topic.subscribed_at_post(post.id);
+    store.keep_gone_to(post, &mut counted)?;
     let all = !counted.is_empty()
         && counted
             .iter()
@@ -206,7 +215,7 @@ fn picked_up(post: &Post, topic: &Topic, pickups: &HashMap<i64, Vec<Pickup>>) ->
         .iter()
         .map(|pickup| json!({ "role": pickup.role, "at": pickup.at.0 }))
         .collect();
-    (json!(list), all)
+    Ok((json!(list), all))
 }
 
 /// The most a quote line holds of the quoted post's headline or first line.
@@ -230,18 +239,35 @@ fn quote_json(post: &Post, topic: &Topic, quotes: &HashMap<i64, i64>) -> Value {
     })
 }
 
+/// Names a post is for, with a root's or special post's addressee first.
+fn for_names(post: &Post, root: bool) -> Vec<String> {
+    let mut names = Vec::new();
+    if (root || matches!(post.kind, PostKind::Question | PostKind::Decision))
+        && !post.addressee.is_empty()
+    {
+        names.push(post.addressee.clone());
+    }
+    for name in &post.tags {
+        if !names.contains(name) {
+            names.push(name.clone());
+        }
+    }
+    names
+}
+
 /// A post as a thread shows it. `answers` are the topic's answers, each
 /// with the question it answers; `pickups` the topic's pick-ups by post;
 /// `quotes` what each of its posts that quotes one quotes.
 pub(super) fn post_json(
+    store: &Store,
     post: &Post,
     answers: &[(i64, i64)],
     topic: &Topic,
     pickups: &HashMap<i64, Vec<Pickup>>,
     files: &[crate::store::FileRow],
     quotes: &HashMap<i64, i64>,
-) -> Value {
-    let (picked, by_all) = picked_up(post, topic, pickups);
+) -> Result<Value, StoreError> {
+    let (picked, by_all) = picked_up(store, post, topic, pickups)?;
     let question = question_of(post);
     let answered = question.as_ref().and_then(|_| {
         answers
@@ -249,7 +275,7 @@ pub(super) fn post_json(
             .find(|(question, _)| *question == post.id)
             .map(|(_, answer)| *answer)
     });
-    json!({
+    Ok(json!({
         "id": post.id,
         "at": post.at.0,
         "sender": post.sender,
@@ -260,6 +286,8 @@ pub(super) fn post_json(
         "repo": post.decision.as_ref().and_then(|reach| reach.repo.clone()),
         "headline": post.headline(),
         "tags": post.tags,
+        "for": for_names(post, post.id == topic.root.id),
+        "fyi": post.fyi,
         "reply_to": post.reply_to,
         "quote": quote_json(post, topic, quotes),
         "question": question.as_ref().map(question_json),
@@ -268,7 +296,7 @@ pub(super) fn post_json(
         "picked_up": picked,
         "picked_up_by_all": by_all,
         "files": files,
-    })
+    }))
 }
 
 /// Each answer in `topic` with the question it answers: the question inside
@@ -305,22 +333,16 @@ pub(super) fn ci_failed(store: &Store, topic: &Topic) -> Result<Value, StoreErro
     let Some(id) = topic.root.ticket else {
         return Ok(Value::Null);
     };
-    let rows = store.events(id)?;
-    let parked = crate::store::last_record(&rows)
+    // A row that does not parse is left out.
+    let kept = store.lenient(id)?;
+    let parked = kept
+        .record
+        .as_ref()
         .is_some_and(|row| row.name == "parked" && row.payload["reason"] == "ci_failed");
     if !parked {
         return Ok(Value::Null);
     }
-    let events: Vec<Event> = rows
-        .iter()
-        .map(|row| {
-            Event::from_row(row).unwrap_or_else(|_| Event::Other {
-                name: row.name.clone(),
-                payload: row.payload.clone(),
-            })
-        })
-        .collect();
-    let pr = Facts::fold(&events).pr.map(|pr| pr.0);
+    let pr = kept.facts.pr.map(|pr| pr.0);
     let repo = store.ticket(id)?.repo;
     Ok(json!({
         "pr": pr,

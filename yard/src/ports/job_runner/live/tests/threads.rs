@@ -5,6 +5,7 @@ use super::*;
 
 fn order(builds: Option<u32>, build_threads: Option<u32>, check_env: &[&str]) -> CheckOrder {
     CheckOrder {
+        first: None,
         builds,
         build_threads,
         split: None,
@@ -77,6 +78,7 @@ fn a_hosts_build_threads_reach_the_check_it_orders() {
 fn an_order_carries_its_repos_timeouts_to_the_runner() {
     let setup = Setup::new("order-timeouts");
     let order = CheckOrder {
+        first: None,
         builds: Some(5),
         build_threads: None,
         split: None,

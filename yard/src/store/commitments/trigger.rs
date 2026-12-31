@@ -1,8 +1,8 @@
 //! Commitment trigger types and parsing. Edit for trigger forms and matching.
 
 use super::*;
-use crate::conductor::ParkReason;
 use crate::store::activations::WakeOn;
+use crate::values::step::ParkReason;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

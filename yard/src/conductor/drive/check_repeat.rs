@@ -40,34 +40,10 @@ pub(super) fn check_failures(output: &JobOutput, log: &str) -> Vec<String> {
 }
 
 /// What a check's log alone names as failed, as [`check_failures`] names it.
-pub fn log_failures(log: &str) -> Vec<String> {
-    named_in(log, Vec::new())
-}
+pub use crate::values::check_report::log_failures;
 
 /// `failures` and what `log` names besides.
-fn named_in(log: &str, mut failures: Vec<String>) -> Vec<String> {
-    for scan in failed_scans(log) {
-        if !failures.contains(&scan) {
-            failures.push(scan);
-        }
-    }
-    for line in log.lines() {
-        for failure in format_failure(line).into_iter().chain(lint_failure(line)) {
-            if !failures.contains(&failure) {
-                failures.push(failure);
-            }
-        }
-    }
-    // Compiler errors name a failure only when nothing else does.
-    if failures.is_empty() {
-        for failure in log.lines().filter_map(error_failure) {
-            if !failures.contains(&failure) {
-                failures.push(failure);
-            }
-        }
-    }
-    failures
-}
+use crate::values::check_report::named_in;
 
 /// Whether every failed test has its own matching output, without a compiler
 /// error or an unfinished test. Output not attributed to a test proves nothing.
@@ -181,44 +157,12 @@ pub(super) fn main_fails_the_scan(output: &JobOutput) -> bool {
 /// `format:<file>` for rustfmt's `Diff in <file>:<line>:` (or, from an
 /// older rustfmt, `Diff in <file> at line <line>:`). The line is left out:
 /// a merge of main moves it.
-fn format_failure(line: &str) -> Option<String> {
-    let rest = line.trim().strip_prefix("Diff in ")?;
-    let rest = rest.strip_suffix(':').unwrap_or(rest);
-    let file = match rest.find(" at line ") {
-        Some(at) => &rest[..at],
-        None => match rest.rsplit_once(':') {
-            Some((file, line)) if !line.is_empty() && line.bytes().all(|b| b.is_ascii_digit()) => {
-                file
-            }
-            _ => rest,
-        },
-    };
-    (!file.is_empty()).then(|| format!("format:{file}"))
-}
+use crate::values::check_report::format_failure;
 
 /// `error:<message>` for a compiler error line (`error[E0425]: cannot find
 /// ...`), so a different compile error after a merge is a different failure.
 /// The summary lines cargo adds to every failure name nothing.
-fn error_failure(line: &str) -> Option<String> {
-    let rest = line.strip_prefix("error")?;
-    let rest = match rest.strip_prefix('[') {
-        Some(code) => code.split_once("]: ")?.1,
-        None => rest.strip_prefix(": ")?,
-    };
-    let summary = [
-        "could not compile",
-        "aborting due to",
-        "test failed",
-        "process didn't exit",
-    ];
-    let cargo_targets_summary = rest.split_once(' ').is_some_and(|(count, suffix)| {
-        !count.is_empty()
-            && count.bytes().all(|b| b.is_ascii_digit())
-            && matches!(suffix, "target failed:" | "targets failed:")
-    });
-    (!rest.is_empty() && !cargo_targets_summary && !summary.iter().any(|s| rest.starts_with(s)))
-        .then(|| format!("error:{}", rest.trim()))
-}
+use crate::values::check_report::error_failure;
 
 /// `lint:<lint>` for a lint denied as an error: clippy's link to its lint
 /// (`.../rust-clippy/<version>/index.html#<lint>`, `<version>` being
@@ -226,32 +170,7 @@ fn error_failure(line: &str) -> Option<String> {
 /// default, or `-D <lint>` implied by `-D warnings`. A lint's name is
 /// written with underscores and clippy's with its `clippy::` path, so one
 /// lint read from two lines is one failure.
-fn lint_failure(line: &str) -> Option<String> {
-    let name = |text: &str| {
-        text.chars()
-            .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | ':'))
-            .collect::<String>()
-            .replace('-', "_")
-    };
-    let clippy_link = line
-        .split_once("rust-clippy/")
-        .and_then(|(_, after)| after.split_once("/index.html#"))
-        .map(|(_, lint)| lint);
-    let lint = if let Some(after) = clippy_link {
-        format!("clippy::{}", name(after))
-    } else if let Some((_, after)) = line.split_once("`#[deny(")
-        && line.contains(")]` on by default")
-    {
-        name(after)
-    } else if let Some((_, after)) = line.split_once("`-D ")
-        && line.contains("` implied by `-D warnings`")
-    {
-        name(after)
-    } else {
-        return None;
-    };
-    (!lint.is_empty() && lint != "clippy::").then(|| format!("lint:{lint}"))
-}
+use crate::values::check_report::lint_failure;
 
 #[cfg(test)]
 mod tests {

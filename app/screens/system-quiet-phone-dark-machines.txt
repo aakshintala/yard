@@ -24,7 +24,7 @@ system-tab-fuel "" 241 137 54 32 bg=#000000 ink=#e0e0e0 label="Fuel 2"
 system-tab-reports "" 299 137 60 32 bg=#000000 ink=#e0e0e0 label="Reports"
 - "Reports" 309 147 40 12 bg=#000000 ink=#e0e0e0
 system-list "" 0 177 390 601 bg=#000000 ink=#e0e0e0
-system-panel "" 0 177 390 401 bg=#000000 ink=#e0e0e0 label="Machines"
+system-panel "" 0 177 390 437 bg=#000000 ink=#e0e0e0 label="Machines"
 - "Machines" 16 197 65 21 bg=#000000 ink=#e0e0e0
 - "2 connected" 89 202 285 12 bg=#000000 ink=#e0e0e0
 - "box" 28 238 23 20 bg=#000000 ink=#e0e0e0
@@ -36,28 +36,32 @@ system-panel "" 0 177 390 401 bg=#000000 ink=#e0e0e0 label="Machines"
 - "180 GB free" 119 319 61 12 bg=#000000 ink=#e0e0e0
 - "Memory" 28 338 64 14 bg=#000000 ink=#c0c0c0
 - "39 GB free" 119 339 56 12 bg=#000000 ink=#e0e0e0
-- "mac" 28 388 26 20 bg=#000000 ink=#e0e0e0
-- "connected" 62 392 55 12 bg=#000000 ink=#e0e0e0
-- "Lanes" 28 414 64 12 bg=#000000 ink=#c0c0c0
-- "Off" 100 414 16 12 bg=#000000 ink=#c0c0c0
-- "Builds" 28 432 64 12 bg=#000000 ink=#c0c0c0
+- "Roles" 28 358 64 12 bg=#000000 ink=#c0c0c0
+- "remote role placement disabled" 100 358 174 12 bg=#000000 ink=#e0e0e0
+- "mac" 28 406 26 20 bg=#000000 ink=#e0e0e0
+- "connected" 62 410 55 12 bg=#000000 ink=#e0e0e0
+- "Lanes" 28 432 64 12 bg=#000000 ink=#c0c0c0
 - "Off" 100 432 16 12 bg=#000000 ink=#c0c0c0
-- "Jobs" 28 450 64 12 bg=#000000 ink=#c0c0c0
+- "Builds" 28 450 64 12 bg=#000000 ink=#c0c0c0
 - "Off" 100 450 16 12 bg=#000000 ink=#c0c0c0
-- "Disk" 28 468 64 12 bg=#000000 ink=#c0c0c0
-- "not known" 100 468 174 12 bg=#000000 ink=#c0c0c0
-- "Memory" 28 486 64 12 bg=#000000 ink=#c0c0c0
+- "Jobs" 28 468 64 12 bg=#000000 ink=#c0c0c0
+- "Off" 100 468 16 12 bg=#000000 ink=#c0c0c0
+- "Disk" 28 486 64 12 bg=#000000 ink=#c0c0c0
 - "not known" 100 486 174 12 bg=#000000 ink=#c0c0c0
-- "Check times by repo" 16 528 137 21 bg=#000000 ink=#e0e0e0
+- "Memory" 28 504 64 12 bg=#000000 ink=#c0c0c0
+- "not known" 100 504 174 12 bg=#000000 ink=#c0c0c0
+- "Roles" 28 522 64 12 bg=#000000 ink=#c0c0c0
+- "remote role placement disabled" 100 522 174 12 bg=#000000 ink=#e0e0e0
+- "Check times by repo" 16 564 137 21 bg=#000000 ink=#e0e0e0
 home-bar "" 0 778 390 66 bg=#000000 ink=#e0e0e0
-bar-home "" 16 786 72 44 bg=#002020 ink=#80c0e0 label="Home"
-- "Home" 36 813 31 12 bg=#002020 ink=#80c0e0
-bar-inbox "" 88 786 72 44 bg=#000000 ink=#e0e0e0 label="Inbox, 4 need you"
-- "4" 139 787 7 12 bg=#202020 ink=#e0a060
-- "Inbox" 109 813 29 12 bg=#000000 ink=#e0e0e0
-bar-recent "" 159 786 72 44 bg=#000000 ink=#e0e0e0 label="Recent"
-- "Recent" 177 813 36 12 bg=#000000 ink=#e0e0e0
-bar-tickets "" 231 786 72 44 bg=#000000 ink=#e0e0e0 label="Tickets"
-- "Tickets" 248 813 38 12 bg=#000000 ink=#e0e0e0
-bar-search "" 302 786 72 44 bg=#000000 ink=#e0e0e0 label="Search"
-- "Search" 320 813 37 12 bg=#000000 ink=#e0e0e0
+bar-home "" 16 786 90 44 bg=#002020 ink=#80c0e0 label="Home"
+- "Home" 45 813 31 12 bg=#002020 ink=#80c0e0
+bar-recent "" 106 786 90 44 bg=#000000 ink=#e0e0e0 label="Recent, 4 need you"
+bar-recent-icon "" 139 791 22 22 bg=#000000 ink=#e0e0e0
+bar-recent-count "" 161 785 16 16 bg=#202020 ink=#e0a060
+- "4" 166 787 7 12 bg=#202020 ink=#e0a060
+- "Recent" 132 813 36 12 bg=#000000 ink=#e0e0e0
+bar-tickets "" 195 786 90 44 bg=#000000 ink=#e0e0e0 label="Tickets"
+- "Tickets" 221 813 38 12 bg=#000000 ink=#e0e0e0
+bar-search "" 285 786 90 44 bg=#000000 ink=#e0e0e0 label="Search"
+- "Search" 311 813 37 12 bg=#000000 ink=#e0e0e0

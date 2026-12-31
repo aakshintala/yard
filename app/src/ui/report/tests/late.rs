@@ -26,13 +26,18 @@ fn a_reopened_report_ignores_an_older_refresh() {
     let mut rt = list(&fake, PHONE);
     open(&mut rt, "reports-example-yard");
     let path = "/api/reports/standing?repo=example%2Fyard";
-    let mut stale: serde_json::Value = serde_json::from_str(crate::fixtures::reports::YARD).unwrap();
+    let mut stale: serde_json::Value =
+        serde_json::from_str(crate::fixtures::reports::YARD).unwrap();
     stale["title"] = "Stale report".into();
     let before = fake.asked().iter().filter(|u| u.ends_with(path)).count();
     fake.hold_next_read(path, stale.to_string());
-    rt.update(|st, _| { super::super::super::report::tick(st); });
+    rt.update(|st, _| {
+        super::super::super::report::tick(st);
+    });
     let watch = fake.clone();
-    until(&mut rt, move |_| watch.asked().iter().filter(|u| u.ends_with(path)).count() > before);
+    until(&mut rt, move |_| {
+        watch.asked().iter().filter(|u| u.ends_with(path)).count() > before
+    });
     rt.update(|st, _| crate::ui::back(st));
     rt.frame(1.0 / 60.0);
     open(&mut rt, "reports-example-yard");
@@ -47,10 +52,20 @@ fn covered_reports_do_not_poll() {
     open(&mut rt, "reports-example-yard");
     assert!(read(&mut rt, crate::ui::rail_covers));
     let before = fake.asked().len();
-    rt.update(|st, _| { super::super::super::reports::tick(st); });
-    for _ in 0..30 { rt.frame(1.0 / 60.0); }
+    rt.update(|st, _| {
+        super::super::super::reports::tick(st);
+    });
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
     let asked = fake.asked();
-    assert!(!asked[before..].iter().any(|u| u.ends_with(LIST) || u.contains("/api/reports?range=")), "covered list and week polled: {:?}", &asked[before..]);
+    assert!(
+        !asked[before..]
+            .iter()
+            .any(|u| u.ends_with(LIST) || u.contains("/api/reports?range=")),
+        "covered list and week polled: {:?}",
+        &asked[before..]
+    );
 }
 
 #[test]

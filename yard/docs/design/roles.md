@@ -604,7 +604,7 @@ runs on depends on what woke it, when the role sets `wake_models` (section 10,
 
 | Subject kind | Starts when | Subject id | Ticket |
 |---|---|---|---|
-| `topic` | Another name posts in a thread the role is subscribed to (a thread opened to the role, a post in one it is in, or a tag: console-api.md, Who gets a post), unless the post's `--fyi` names the role. A post by a configured role starts the role only when it concerns it: it names it (the root's addressee, an `--ask` or `--to`, or a root to `all`), it is a `--reply-to` of the role's question or decision, or of a post of the role's that names the writer, or the role's newest ended run that had the thread as its subject or posted in it ended with a declared wait on the writer (console-api.md, Who gets a post; t-1465) | Root post id | The topic's ticket |
+| `topic` | Another name posts in a thread the role is subscribed to (a thread opened to the role, a post in one it is in, or a tag: console-api.md, Who gets a post), unless the post's `--fyi` names the role. A post by a configured role starts the role only when it concerns it: it names it (the root's addressee, an `--ask` or `--to`, or a root to `all`), it is a `--reply-to` of the role's question or decision, or of a post of the role's that names the writer, or the role's newest ended run that had the thread as its subject or posted in it ended with a declared wait on the writer (console-api.md, Who gets a post; t-1465). The owner's reply starts only the roles it is for (console-api.md, Who gets a post; t-3019) | Root post id | The topic's ticket |
 | `post` | A `post` from `owner`, or an `alert` (except batched yardd alerts, below) or `decision` post (a decision to ratify), is addressed to the role outside a thread (`yardd`'s alerts include a merge waiting on the role's second review of a head, move.md, "A second review for named paths"; t-1158); or an `answer` or `decision` from `owner` is addressed to the role, in a thread or not | Post id | The post's ticket |
 | `park` | A ticket parks with a reason in the role's `parks`, and the stop does not wait for the shared sweep (below), whose run is a `due` one; a role's own stop starts no run of it (parks.md section 2, A role's own stop). A stop's `--until` trigger unparks with no run, and one that can no longer fire starts the taker (parks.md section 2, A stop can say when to unpark) | The `parked` event's seq | The ticket |
 | `due` | A commitment fires, or a `wake_on` trigger matches | Commitment id (an event reminder, or `--on-time`), a reminder batch written `due:R-<batch id>` (the other timed ones), a part of the shared sweep written `due:S-<part id>` (The shared sweep, below), or the matched record; for a match of a repeating commitment's trigger, its `due` post, written `due:F-<post id>`, so two matches before the role starts are two activations, each with its own ticket (an `every:` fire has no match and goes to a sweep) | The trigger's ticket; none for a batch |
@@ -723,12 +723,13 @@ Commitments open before this followed the new rules without being added again.
 ### The shared sweep (t-2202, t-2203 and t-2204; t-2194; P-14338)
 
 One session handles the stopped tickets, role asks, reminders and alerts that wait for a
-role, so ten small matters do not cost ten starts. Two keys of `[roles]` set it:
+role, so ten small matters do not cost ten starts. Three keys of `[roles]` set it:
 
 | Key | Default | Meaning |
 |---|---|---|
 | `sweep_minutes` | `0`; the shipped config sets `15` | Minutes between boundaries, on the clock (:00, :15, :30, :45). `0` turns the shared sweep off: alerts and timed reminders keep their own 10-minute sweeps (above), an event reminder starts when it fires, and a stopped ticket when it stops |
 | `sweep_max_members` | `10` | Members of one session at most |
+| `sweep_patient_minutes` | `60` | Minutes patient members wait before they start a session by themselves (What waits, below). `0` makes no member patient; a value below `sweep_minutes` acts at the next boundary. No effect with `sweep_minutes = 0` |
 
 The app's ticket page and `yard status` show an eligible stop as waiting for the
 sweep, when it began waiting, and the boundary due. A frozen member waiting to
@@ -746,6 +747,18 @@ asks another role for an answer waits too: the existing concern, subscription,
 Each recipient has its own membership. A matching `wake_on` does not bypass the
 sweep for that recipient's ask; unrelated matches keep their own starts.
 
+Members are prompt or patient (t-3016). A **prompt** one makes the next boundary
+start a session. A **patient** one does not by itself; it is one of:
+
+- a timed reminder (`at:`, `in:`, `every:`) whose ticket, if it has one, is
+  neither parked nor urgent;
+- the alert `yardd:cpu` or `yardd:memory`. The list is in the code, so an alert
+  with any other key, a new one too, is prompt.
+
+Every other member is prompt, as is one that an earlier session left or handed
+up. A repeating reminder delivered by a clean run is not left by its next fire.
+A patient member whose ticket becomes parked or urgent is prompt from then on.
+
 **What starts at once.** The owner's posts, answers and decisions, and a reminder
 one of them fires; a decision to ratify; a reminder added with `--on-time`; the
 alert of a red main (`main:`), of a red release run (`release:<repo>`) and of a
@@ -762,6 +775,12 @@ waiting first, in parts of at most `sweep_max_members`, and queues one `due`
 activation, `due:S-<part id>`, for each. A role's boundary is swept once: what
 comes later, or while a part is queued or running, waits for the next.
 
+With a prompt member, the patient members waiting join it under the same order
+and limits. With only patient ones, the boundary queues nothing until the oldest
+has waited `sweep_patient_minutes`; then all of them go. The wait counts from
+when the member first began waiting: a restart of `yardd` does not reset it, nor
+does a repeating reminder firing again.
+
 **Just before a part starts:**
 
 1. Members closed, answered or cleared since leave it: for a stop, one whose
@@ -771,7 +790,10 @@ comes later, or while a part is queued or running, waits for the next.
    the same boundary, queued at once. At least one member always stays.
 3. The model is chosen from the members that stay (section 10, "The model of a
    session"). When the part runs on a cheaper one, members marked
-   `--normal-model` leave together for a further part on `model`.
+   `--normal-model` leave together for a further part on `model`. When all of
+   those are patient reminders that have not waited `sweep_patient_minutes`,
+   they go on waiting instead, as they do when a part holds nothing else: they
+   join only a part that runs on `model` anyway, or share one at their time.
 
 Reminder sweeps leaves what does not fit to the next boundary; here that would
 be 15 minutes more for each full brief.
@@ -834,7 +856,7 @@ Each kind the owner's app or console writes to a role wakes it or is skipped on 
 | What the owner does | What is written | Wakes the role |
 |---|---|---|
 | Writes to the role in a new thread | `post` from `owner`, no thread | Yes: a `post` subject |
-| Replies in a thread | `post` from `owner` in the thread | Yes: a `topic` subject for each subscriber, while the thread is open (a stand-up's topic starts fewer, open or closed: section 4, The stand-up). A typed yes or no recorded as an answer (identities.md section 4) is still sent to each session running on the thread, but starts nothing itself: the answer does, as the next row says |
+| Replies in a thread | `post` from `owner` in the thread | Yes: a `topic` subject for each role the reply is for, while the thread is open: those it tags, else the writer of the post it quotes, else the thread's lead, plus any role waiting on the owner (console-api.md, Who gets a post; a stand-up's topic, open or closed: section 4, The stand-up). A typed yes or no recorded as an answer (identities.md section 4) is still sent to each session running on the thread, but starts nothing itself: the answer does, as the next row says |
 | Answers a question, by a card's choice or in words | `answer` from `owner` to the asker, in the question's thread | Yes: a `post` subject. The answer settles the question's thread, so the `topic` trigger would start nothing for it; the asker is started on the answer instead, and the thread starts nothing more for it |
 | Closes a question with a note (console-api.md, Kinds, `question`) | `yardd`'s card-resolved `event`, then `post` from `owner` to the asker in the question's thread | Yes, the asker alone, once: a `topic` subject, by the rule below that a settled thread still starts a role for a later post. No other subscriber starts. An open `post:post` commitment of the asker that the note matches fires, with its `due` post, but starts no second activation: the one on the thread lists it. For a question `yardd` asked, the role "A reply to `yardd`" names. The note is no answer and no approval, and the brief says so on the line before it |
 | Records a decision for the role | `decision` from `owner` | Yes: a `post` subject |
@@ -868,7 +890,7 @@ An `alert` from `yardd` to a role is both a post and a topic root, with `yardd` 
 
 **What a brief is focused on** (t-2199). A `park`, `post` or `topic` subject is focused: it gets the commitments of part 4 and the journal lines (section 10) that touch it, and a count of the rest with the command that lists them. A journal line touches the subject when it was written on its ticket, thread or session, or names its ticket. A triage note, and a post or thread that is an `alert`, keeps every commitment, journal line and factory line, within the budgets. Other subjects are as before. Help-page use before and after is measured with `eval/help_use.py` (eval/README.md).
 
-**For your information** (t-1464, D-1464-1) comes just before part 7a, when there is something to list. It holds reaction inbox items (console-api.md, Reactions), as well as the posts in threads that reached the role without starting it, because the post's `--fyi` names it (console-api.md, Informing a role) or another role wrote it and it does not concern this one (the `topic` row above), and that no run of the role has been shown; section 10 says when one has been. The status note's brief and the self-improvement run's have no such list and mark nothing in it shown, so the posts wait for the role's next other run. In a park's thread, which starts its taker only and nobody once settled, another role's post is listed for every other subscriber too, named or not. Another role's post that does not concern this one is listed even when the role has no daily budget or a live session is attached to the thread. A post that does concern it, and that only one of those two kept from starting it, is not listed, nor is any post in a stand-up's topic, `--fyi` or not.
+**For your information** (t-1464, D-1464-1) comes just before part 7a, when there is something to list. It holds reaction inbox items (console-api.md, Reactions), as well as the posts in threads that reached the role without starting it, because the post's `--fyi` names it (console-api.md, Informing a role) or another role wrote it and it does not concern this one (the `topic` row above), and the owner's replies that were for other roles (t-3019), shown as the owner's posts; and that no run of the role has been shown; section 10 says when one has been. The status note's brief and the self-improvement run's have no such list and mark nothing in it shown, so the posts wait for the role's next other run. In a park's thread, which starts its taker only and nobody once settled, another role's post is listed for every other subscriber too, named or not. Another role's post that does not concern this one is listed even when the role has no daily budget or a live session is attached to the thread. A post that does concern it, and that only one of those two kept from starting it, is not listed, nor is any post in a stand-up's topic, `--fyi` or not.
 
 ### A returning subject
 
@@ -1084,6 +1106,8 @@ Commands:
 | `yard activation brief --role <r> --subject <kind>:<id>` | Prints the brief it would send, starting nothing and recording nothing |
 | `yard activation start --role <r> --subject <kind>:<id>` | Starts one by hand (the owner, admin or any role) |
 | `yard activation stop <id>` | Cancels its job and its helpers, kept ones too; end reason `stopped`, which starts no restart and no alert (section 3) |
+| `yard activation resume [--host <host>]` | Clears the startup-failure hold of every machine, or of one (section 7; the owner or admin) |
+| `yard role host <role> <host> [--subject <kind>:<id>]`, `yard role move <role> --subject <kind>:<id> --host <host>` | Choose or change where a role runs (the owner or admin; [role machines](role-machines.md)) |
 | `yard activation end --waiting-on <ticket> --why <line>` | From a park activation: the park stays parked until that ticket merges or closes; a clean exit ends `waiting`, and the merge or close wakes the role on the park (section 3) |
 | `yard activation cost [--role <r>] [--days <n>]` | The per-day table of section 6 |
 | `yard activation cost --role <r> --threads [--days <n>] [--day <d>]` | Section 6's view by owner thread |
@@ -1166,7 +1190,7 @@ The root also lists sessions that added nothing in the last 24 hours, their coun
 - A `lesson_changes` row is always a change to the proposer's own lessons, since only a role changes its lessons. It needs no ratifying, only to pass without objection. A proposal for another role's area is a decision post under section 2b, not a row: the stand-up is where it is read, `RATIFIED <id>` from its ratifier there is the ratification, and the close applies nothing for it.
 - An action may be a ticket in the repo whose text lanes read, such as a tool's own documents, where a lesson would not reach them. Any role files it from the stand-up, and it is in the ledger.
 - The summary is a reply in the stand-up's topic, so there is one thread and the owner's replies go there (D-1503-1). It is the chair's first reply there that names `owner` (`--to owner`) or replies to one of the owner's posts, from its `standup` activation or its session, at most 1,500 bytes; a longer one is refused, naming the limit. Later replies of the chair to `owner` are ordinary replies with no such limit. It says what changed and why it matters to the owner, what was dropped and why, what each problem cost and who is on it, and what to expect by the next stand-up; it uses no ids and explains any term the owner hasn't used. It asks nothing; a keep-list matter is a question of its own. Summaries posted before this in a thread of their own stay there. What the owner is shown of the thread, and told of, is console-api.md (Stand-ups).
-- The owner's post in the topic starts a role, before and after the close, by the rules any thread has (D-1511-1): each role it tags and the role whose post it replies to, and where those name no role, the chair; the post's `--fyi` keeps a role it names from starting, and no brief lists the post (section 3, For your information). That run is an ordinary reply, not a stand-up turn: it gets no stand-up brief, does not count as the role's turn or delay the chair's turn or the close, and records no summary, `OBJECTION` or `WITHDRAWN`. It has a session of its own on the topic (section 10), so a stand-up turn starts beside one already going, past `max_parallel` for it; of a turn and an ordinary run both queued, the turn starts first. Its token permits what a reply to the owner in any thread permits. A role's post there starts only the stand-up's own turns. A session chair sees the owner's post in its inbox.
+- The owner's post in the topic starts a role, before and after the close, by the rules any thread has (D-1511-1): each role it tags, else the role whose post the owner chose with Reply, else the chair (t-3019, changing D-1511-1: a tag no longer also starts the role replied to); the post's `--fyi` keeps a role it names from starting, and no brief lists the post (section 3, For your information). That run is an ordinary reply, not a stand-up turn: it gets no stand-up brief, does not count as the role's turn or delay the chair's turn or the close, and records no summary, `OBJECTION` or `WITHDRAWN`. It has a session of its own on the topic (section 10), so a stand-up turn starts beside one already going, past `max_parallel` for it; of a turn and an ordinary run both queued, the turn starts first. Its token permits what a reply to the owner in any thread permits. A role's post there starts only the stand-up's own turns. A session chair sees the owner's post in its inbox.
 - A `standup` activation's token, once identities enforcement is on, permits a reply in the stand-up's topic and nothing else; the chair's also permits `yard ledger` and `yard resolve`. The summary is one of those replies.
 - With fewer than two moved roles there is no stand-up, and a run's lesson changes apply when it ends. With two or more, the chair is one of them or a role with a table and `activations = false`: config load fails when `standup_chair` is neither.
 - A chair with `activations = false` chairs from its session (t-1201), as the chief does, whose charter has it lead the stand-up. It is subscribed to the topic when it opens, and no role skips its turn for it: each moved role gets its step 3 activation. At step 5 no activation starts; `yardd` posts to the chair in the topic, which reaches its session through the role inbox like any post. The session does step 5 with its own token through the CLI it already has: `yard ledger measure` and `outcome`, the summary as a reply in the topic, and `yard resolve` as chair. A stand-up the chair has not resolved `standup_wait_minutes` after that post raises one alert to the chair, not the owner, and the stand-up's close closes it. A chair that is no moved role and has no table still never runs: `yardd` closes the stand-up where its turn would start.
@@ -1234,7 +1258,7 @@ The cached block, without a group. On Claude Code the fixed part (parts 1 to 3 a
 
 The store tables. Part 1 lists the tables and columns roles query most, and that a topic is its first post's id, so an activation writes its `yard query` without first reading the schema: in one measured coordinator activation, 4 of 11 calls went to learning it (t-1164). The list is in the cached block, so it costs a cache read, not a write. A column it names that a migration renames or drops is changed there in the same PR.
 
-Methods. Three short files say how a role does work it does often: `grilling.md` (questioning a plan with the owner), `codebase-design.md` (deciding the shape of code) and `splitting-work.md` (turning a plan into tickets). Part 1 names them and when each applies, and a role reads one by path only when it starts that work, so every other session pays for those lines alone. The path, filled at `{{methods}}`, is the briefs directory, and like the path in `{{cards}}` it is not counted in part 1's budget. Their sources are in `briefs/methods/`, each linked into `briefs/`: an install and its update helper take `briefs/*.md` only. Where a method disagrees with the authority file or part 1, those win.
+Methods. Four short files say how a role does work it does often: `brainstorming.md` (exploring ideas with the owner), `grilling.md` (questioning a plan with the owner), `codebase-design.md` (deciding the shape of code) and `splitting-work.md` (turning a plan into tickets). Brainstorming widens options and sharpens questions without producing work items; the owner decides when it ends. Part 1 names them and when each applies, and a role reads one by path only when it starts that work, so every other session pays for those lines alone. The path, filled at `{{methods}}`, is the briefs directory, and like the path in `{{cards}}` it is not counted in part 1's budget. Their sources are in `briefs/methods/`, each linked into `briefs/`: an install and its update helper take `briefs/*.md` only. With `[skills]` set, part 1 has one more line, `briefs/skills.md`: when to search the owner's skills pack and how to load a skill (skills.md). A pack that has a skill named `grilling` or `codebase-design` replaces that built-in file: its line then names `yard skill show <name>`. `splitting-work.md` is always the built-in one. The skills are never listed in the brief. The pack is looked at when the brief is built, and every role gets the same bytes. Where a method disagrees with the authority file or part 1, those win.
 
 Brief layout and budgets. Each part is cut to its budget when rendered, whatever the store holds. Config load fails when the budgets sum to more than `brief_max_bytes` (section 1).
 
@@ -1322,8 +1346,10 @@ Built by t-2000 (D-1729-1). `account` on `[roles.<name>]` names the account; its
 |---|---|
 | What goes through the runner | Start, stop, wait, result and re-find of the role's sessions and of its plain helpers (`yard job run`, with or without `--keep`). A message is written straight to the session's socket in the runner's send directory (worker.md section 7). A `--slot` helper goes to its lane host as before. A helper of the chief or the owner runs as before while that role has no account. A `--edit` job runs as before, account or none (harness.md, Edit mode) |
 | Which runner has a job | Before it asks for the start, `yardd` writes the runner's account and socket to the file `runner` in the job's folder of its own state. Every later call about the job goes where that file says, so a job is found after a restart of either side whatever the config says by then. A job with an order and no such file ran in `yardd`'s own runner and stays there |
+| A runner's reply | A reply already sent is read even if the runner closes its connection before the read timeout is set. A connected runner that does not answer remains time-bounded; a connection closed without an answer is still an error (t-3051) |
 | A runner that cannot be reached | The start fails, naming the account and the socket. `yardd` never runs the job itself. For a session it asks before it records the start, so no token is issued and nothing is marked as running. The connection is refused, too, when the process behind the socket is not the account's. A stop, result or re-find that cannot reach the runner is an error and is tried again: the job is never taken as ended |
 | What the role may read and not change | The charter, the authority file, and the session's settings and system prompt. `yardd` writes those two for each session as `policy/<job key>/settings.json` and `system.md` in the role's folder beside its charter (`.activations/<role>/`), directory 0755 and files 0644, and removes them when the session has ended |
+| Session log | Yardd reads the marked runner's events over its socket, while running and after ending, off the dispatcher's tick; it never opens the role's home. The same path recovers old missed runs from existing marks. A durable whole-log receipt stops later reads, even without an `end` event. An unreachable runner is retried without loss or duplication. `session-log:<role>` alerts once for sessions ended over 15 minutes ago within 24 hours whose logs are incomplete (harness.md section 3; parks.md section 1) |
 | What is in the role's home | Job folders, temp, saved conversations and clones. Its sessions start in `session`, beside the runner's `state` folder; a plain helper that names no folder starts there too |
 | How its `yard` reaches `yardd` | `YARD_URL=socket`, which is the config's socket even where `[client] url` is set, because a bound token is refused over the network. The runner's unit names the config in `YARD_CONFIG`, and `yardd` names its own config in each job it sends there, so that a command built from the job's environment finds the socket |
 | Changing `account` or `runner` | A reload that changes either is refused while a session or a plain helper of the role runs, naming each. A kept helper outlives its activation and counts until `yardd` has recorded its end. A `--slot` helper does not count, and neither does a `--edit` job. A start and a reload wait for each other, and a start read before an account change is not made |
@@ -1370,7 +1396,7 @@ The long session also watched, every 30 minutes, for what no event reports. With
 | Duty | The alert | What the role that takes it does |
 |---|---|---|
 | A dead job | `stall:<ticket>`: a running job with no activity of its own for 45 minutes, or an open PR with no running job, no event for 45 minutes and no head check seen running in them; an open overlap is quiet whatever the stored wait, as are a merge hold or open blocker with the merge next (pipeline.md section 8) | Finds where the job died: the host, the worker, the pass. Restarts or unparks the ticket, or files the yard bug |
-| Churn | `churn:<ticket>`: the same park reason twice in a row, or 3 main merges or repairs with no green head | Reads why the loop repeats and breaks it: a ruling, a split, a blocker, or a yard bug filed |
+| Churn | `churn:<ticket>`: the same park reason twice in a row, except `workflow_edit` or a park held by the alert's sole role (whose park notice names the repeat); a route with two or more roles alerts all of them even if one holds the park; or 3 main merges or repairs with no green head, or the same test failing on three successive heads | Reads why the loop repeats and breaks it: a ruling, a split, a blocker, or a yard bug filed |
 | Idle capacity | `idle:<host>`: a host with free lanes while tickets it may take have waited on a lane 10 minutes | Finds why placement passes the host over: its caps, its marks, a lane count gone wrong |
 
 With no chief configured, an unset `idle` goes to the role `[tickets] unknown_filer` names. A key that is set may name only configured roles. Quota pacing is not a watch duty: the spend brake already holds a ticket at a cap.
@@ -1481,7 +1507,7 @@ A run already going keeps its model. A cheaper one hands its subject to `model`,
 
 #### Owner threads
 
-With `owner_threads` set, a role starts the owner's new threads on a cheaper model (t-1897). An owner thread is a topic whose root the owner posted, in a channel, General or Direct, with its replies. A ticket's and a stand-up's threads are not covered, and neither is a thread a role started that the owner replies in. Since each Direct message is its own thread, Direct needs no rule of its own.
+With `owner_threads` set, a role starts the owner's new threads on a cheaper model (t-1897). An owner thread is a topic whose root the owner posted, in a channel, General or Direct, with its replies. A ticket's recorded comment thread is covered too (t-2995); other ticket-linked threads and stand-up threads are not covered, and neither is a thread a role started that the owner replies in. Since each Direct message is its own thread, Direct needs no rule of its own.
 
 The owner can give an owner thread a model pick and an effort pick through the console (console-api.md, "Model picks"). The rules below are those of a thread on `auto`; "The owner's pick", after them, says what a pick changes.
 

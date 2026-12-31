@@ -20,6 +20,40 @@ impl Dispatcher {
         self.move_slot_waited()?;
         self.move_waited()?;
         self.shared.wake.retry_slots(&mut self.shared.lock());
+        // Observation of an already-started job must survive a reload or a
+        // daemon restart. These passes may finish and save, but the conductor
+        // boundary and start gate forbid new work and PR reads.
+        let closing_access = self.store.close_requested()?;
+        for ticket in self.store.open_tickets()? {
+            if !self
+                .config
+                .repos
+                .get(&ticket.repo)
+                .is_some_and(|repo| repo.access_only)
+                || closing_access.contains(&ticket.id)
+                || self.shared.lock().running.contains(&ticket.id)
+            {
+                continue;
+            }
+            let jobs = self.store.unfinished_jobs(ticket.id)?;
+            if jobs.is_empty() {
+                continue;
+            }
+            let Some(on) = self.store.job_host(&jobs[0].key)? else {
+                continue;
+            };
+            if !self.config.hosts.contains_key(&on) || !connected(&self.config, &self.shared, &on) {
+                continue;
+            }
+            {
+                let mut state = self.shared.lock();
+                if !state.running.insert(ticket.id) {
+                    continue;
+                }
+                state.on_host.insert(ticket.id, on);
+            }
+            self.start(ticket.id);
+        }
         let state = self.shared.lock().clone();
         // Held tickets run on the host that holds them; ready ones are
         // placed below; a requested close drops the claim and may have open
@@ -117,7 +151,7 @@ impl Dispatcher {
                 unplaced.insert(ticket.id, (ticket.repo.clone(), why));
                 continue;
             }
-            if let Some(on) = placed(&self.store.history(ticket.id)?)
+            if let Some(on) = placed(&self.store.lane_records(ticket.id)?)
                 .filter(|on| !self.config.hosts.contains_key(*on))
             {
                 unplaced.insert(
@@ -208,6 +242,27 @@ impl Dispatcher {
                 {
                     continue;
                 }
+                if state.access_only_repos.contains(&ticket.repo) && !closing.contains(&id) {
+                    if !busy.contains(&id) {
+                        for on in self.config.hosts.keys() {
+                            shared.slots(on).forget_job_waiter(id);
+                            if self.store.unfinished_jobs(id)?.is_empty() {
+                                self.store.release_claim(id, &holder(on))?;
+                            }
+                        }
+                        shared
+                            .slots(crate::store::REVIEW_WORKER)
+                            .forget_job_waiter(id);
+                        rows.push((
+                            id,
+                            Some(
+                                Waiting::new(Reason::Paused)
+                                    .detail(format!("{}: access_only", ticket.repo)),
+                            ),
+                        ));
+                    }
+                    continue;
+                }
                 let is_ready = ready.iter().any(|(ready, _)| ready.id == id);
                 // A pass that ended in a wait keeps the row it opened until
                 // the time set for its retry, whatever is refused meanwhile
@@ -215,7 +270,7 @@ impl Dispatcher {
                 let backing_off = state.not_before.get(&id).is_some_and(|at| *at > now);
                 let pinned = match host {
                     Some(_) => None,
-                    None => pinned(&self.store.history(id)?, &self.config),
+                    None => pinned(&self.store.lane_records(id)?, &self.config),
                 };
                 // The repo's `host_for_label` now keeps it off the host it is
                 // placed on or holds a claim on (set, or changed, since): it
@@ -394,11 +449,10 @@ impl Dispatcher {
                 // section 4).
                 if is_ready && !closing.contains(&id) {
                     progress.step(progress::QUOTA);
-                    let events = self.store.history(id)?;
                     let on = host.as_deref().unwrap_or(&self.config.service.host);
                     let started = self.store.jobs(id)?.iter().any(crate::store::Job::started);
                     let view = if started { &in_flight_quota } else { &quota };
-                    let out_of_quota = match self.out_of_quota(view, &ticket, &events, on) {
+                    let out_of_quota = match self.out_of_quota(view, &ticket, on) {
                         Err(error @ StoreError::BadEvent { .. }) => {
                             super::passes::unread_failed(
                                 &*self.lanes,
@@ -596,7 +650,7 @@ impl Dispatcher {
                 }
                 // The review worker has no lanes: the ticket takes one where
                 // it is placed.
-                let on = placed(&self.store.history(id)?).map(str::to_string);
+                let on = placed(&self.store.lane_records(id)?).map(str::to_string);
                 let on = on.unwrap_or_else(|| self.config.service.host.clone());
                 let lanes = caps(&self.store, &self.config, &self.shared, &on)?.lanes;
                 // An urgent ticket that may go over the cap for its slot
@@ -780,7 +834,7 @@ pub(super) fn lane_keys(
     let started = store.started()?;
     let mut keyed = Vec::new();
     for (at, (id, host)) in waiting.into_iter().enumerate() {
-        let events = store.events(id)?;
+        let events = store.lane_records(id)?;
         let placed = pinned(&events, config);
         let resumed = match placed.as_ref() {
             Some(_) if stopped(&events).is_none() => Some(waited_since(&events)),

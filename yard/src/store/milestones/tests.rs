@@ -1,7 +1,7 @@
 use super::*;
 use crate::store::testing::{store, ticket};
 use crate::store::{NewTicket, TicketKind};
-use crate::types::{TicketId, Tier};
+use crate::values::ids::{TicketId, Tier};
 
 fn ranks(store: &Store) -> Vec<(String, String, i64)> {
     store
@@ -58,9 +58,9 @@ fn the_config_list_seeds_the_order_once_then_first_use_follows() {
 /// before the second takes the lock. The second must not seed again.
 #[test]
 fn an_open_that_waited_for_the_lock_does_not_seed_again() {
-    use crate::ports::clock::SystemClock;
+    use crate::values::clock::SystemClock;
     use std::sync::Arc;
-    let dir = crate::testing::TempDir::new("milestones", "seed");
+    let dir = crate::store::testing::TempDir::new("milestones", "seed");
     let path = dir.path().join("yard.db");
     let first = Store::open(&path, Arc::new(SystemClock)).unwrap();
     in_repo(&first, W, "a", "v1");

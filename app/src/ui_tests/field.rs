@@ -36,7 +36,7 @@ fn a_good_origin_is_kept_and_home_shows() {
         assert!(has(&rt, "home"), "{:?}", texts(&rt));
         // Home reads Needs you and the inbox after the field's check; the tickets count is nav's.
         until(&mut rt, |st| st.landed == 2);
-        assert!(has(&rt, "home-tickets") && !has(&rt, "owed-2"));
+        assert!(has(&rt, "home-tickets") && !has(&rt, "unread-2"));
         // The tap on Connect left the mouse over General's first post, whose hover bar would
         // cover the day line above it, a text only its edges show and rasterisers draw alike by
         // no rule.
@@ -199,7 +199,9 @@ impl GatedFirst {
 
 impl Fetch for GatedFirst {
     fn get(&self, url: &str) -> Result<Answer, NoAnswer> {
-        self.reads.fetch_add(1, Ordering::SeqCst);
+        if !url.ends_with("/api/system") {
+            self.reads.fetch_add(1, Ordering::SeqCst);
+        }
         if !url.ends_with("/api/nav") || self.nav_reads.fetch_add(1, Ordering::SeqCst) > 0 {
             return Fake::console().get(url);
         }

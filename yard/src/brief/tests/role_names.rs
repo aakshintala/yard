@@ -35,7 +35,7 @@ fn preamble_of(names: &[(String, String)]) -> String {
         .iter()
         .map(|(id, name)| (id.as_str(), name.as_str()))
         .collect();
-    crate::briefs::activation_preamble(&shipped(), &pairs).unwrap()
+    crate::briefs::activation_preamble(&shipped(), &pairs, None).unwrap()
 }
 
 /// A brief for a note to `ROLE`, built with `preamble`.
@@ -73,7 +73,7 @@ fn two_named_roles_and_one_unnamed_give_a_list_of_the_two_in_config_order() {
 
 #[test]
 fn no_names_give_no_list_and_no_sentence() {
-    let preamble = crate::briefs::activation_preamble(&shipped(), &[]).unwrap();
+    let preamble = crate::briefs::activation_preamble(&shipped(), &[], None).unwrap();
     assert!(!preamble.contains("## Role names"), "{preamble}");
     assert!(
         !preamble.contains("may write a role by its id"),

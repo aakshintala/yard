@@ -108,7 +108,10 @@ pub(crate) fn drop_dead_holds(
     let stored_now = store.now().0;
     let mut freed = 0;
     for hold in store.slot_holds(host)? {
-        if !hold.key.contains(slot::MARK) || hold.claim_by_ms.is_some() {
+        // A role session's hold (no repo) has its guard in its account
+        // runner's state folder, which this listing does not cover: the
+        // gate asks that runner (`slot::guards_of`).
+        if !hold.key.contains(slot::MARK) || hold.claim_by_ms.is_some() || hold.repo.is_empty() {
             continue;
         }
         let named = guards.contains(&hold.key);

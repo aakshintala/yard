@@ -5,7 +5,6 @@ use super::*;
 /// Opens `screen` over the one drawn; [`back`] returns to it.
 pub(crate) fn push(st: &mut State, screen: Screen) {
     // Any screen pushed from Home drops an Inbox tap still waiting on Home's read.
-    home::cancel_inbox(st);
     // A ticket page another page is opened over is left; a sheet or a form over it is not.
     if !matches!(screen, Screen::Act(_) | Screen::TicketSheet(_)) {
         super::ticket::covered(st);
@@ -125,7 +124,6 @@ pub(super) fn rail(screen: &Screen) -> bool {
 /// the rail, and a place gone back to opens its kept thread again (`places`, app.md On the Mac).
 pub(crate) fn open_place(st: &mut State, screen: Screen) {
     // Any place opened from Home drops an Inbox tap still waiting on Home's read.
-    home::cancel_inbox(st);
     home::keep_place(st, &screen);
     let view = channel::view_of(st);
     let to = places::Spot::of(&screen);
@@ -161,7 +159,6 @@ pub(crate) fn open_place(st: &mut State, screen: Screen) {
 /// brings the shelf or sheet back. On a wide window a sheet opened from a thread closes first, so
 /// what opens takes that thread's place.
 pub(crate) fn open_thread(st: &mut State, screen: Screen) {
-    home::cancel_inbox(st);
     places::drop_sheet(st);
     let over = match st.top() {
         Screen::Shelf(_) => !matches!(screen, Screen::Shelf(_)),

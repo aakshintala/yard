@@ -11,7 +11,7 @@ use serde::Serialize;
 
 use super::merge_holds::{MERGE_HOLD_CLEARED, MERGE_HOLD_SET, TICKET_MERGE_HOLD};
 use super::{Store, StoreError};
-use crate::types::{TicketId, Timestamp};
+use crate::values::ids::{TicketId, Timestamp};
 
 /// What kind of write a headline reports (section 10, Headlines).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]

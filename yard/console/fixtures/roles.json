@@ -9,16 +9,81 @@
   "roles": [
     {
       "doing": "triaging 4 new fiber issues",
+      "machines": {
+        "active": [],
+        "default_host": "lane-host",
+        "placements": []
+      },
       "name": "surveyor",
       "since": 1796221080000
     },
     {
       "doing": "holding t-56 until t-38 lands",
+      "machines": {
+        "active": [
+          {
+            "activation": 2,
+            "machines": {
+              "account_label": null,
+              "actual_generation": null,
+              "actual_host": null,
+              "blocking_reason": null,
+              "deliveries": [],
+              "delivery_state": null,
+              "generation": null,
+              "last_seen": null,
+              "selected_host": null,
+              "state": "running"
+            },
+            "subject": "improve"
+          },
+          {
+            "activation": 3,
+            "machines": {
+              "account_label": null,
+              "actual_generation": null,
+              "actual_host": null,
+              "blocking_reason": null,
+              "deliveries": [],
+              "delivery_state": "pending",
+              "generation": null,
+              "last_seen": null,
+              "selected_host": null,
+              "state": "queued"
+            },
+            "subject": "improve"
+          }
+        ],
+        "default_host": "lane-host",
+        "placements": []
+      },
       "name": "flywheel",
       "since": 1796219760000
     },
     {
       "doing": "waiting on your answer to Q-2 before installing the boot service",
+      "machines": {
+        "active": [
+          {
+            "activation": 4,
+            "machines": {
+              "account_label": null,
+              "actual_generation": null,
+              "actual_host": null,
+              "blocking_reason": null,
+              "deliveries": [],
+              "delivery_state": "pending",
+              "generation": null,
+              "last_seen": null,
+              "selected_host": null,
+              "state": "queued"
+            },
+            "subject": "improve"
+          }
+        ],
+        "default_host": "lane-host",
+        "placements": []
+      },
       "name": "switchyard",
       "since": 1796215800000
     }

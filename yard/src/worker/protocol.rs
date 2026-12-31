@@ -15,6 +15,7 @@ fn is_zero(value: &u64) -> bool {
 }
 
 mod calls;
+pub(crate) mod lifecycle;
 mod relay;
 pub use calls::{CacheCall, CallError, GitCall, JobGitCall, TestCall};
 pub use relay::{RelayCommand, RelayRoute};
@@ -128,6 +129,13 @@ pub(crate) struct CargoReport {
 pub struct ToolReport {
     pub found: bool,
     pub signed_in: Option<bool>,
+    /// The tool has a way to ask, and the asking did not finish: unlike a
+    /// tool with none, nothing says it is signed in.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub login_unread: bool,
+    /// The first line `--version` prints; `None` when it could not be read.
+    #[serde(default)]
+    pub version: Option<String>,
 }
 
 /// `cargo --version` in one repo's clone: its exit status (`None` when it
@@ -229,6 +237,9 @@ pub enum Message {
     OpenRoleRelay { id: u64, route: Box<RelayRoute> },
     /// Runner/worker: an existing CLI frame, attested by the account runner.
     RoleCommand { id: u64, command: Box<RelayCommand> },
+    /// Route-scoped reconnect inventory of one role job. Never mixed with
+    /// the lane runner's unscoped `jobs` inventory.
+    RoleInventory { id: u64, key: String },
     /// Service/worker: the existing CLI response frame.
     RoleCommandReply { id: u64, response: String },
     /// Worker: the first line on every connection.
@@ -338,6 +349,12 @@ pub enum Message {
         /// tokens (identities.md, ticket 3).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         token: Option<String>,
+    },
+    /// Trusted worker relay to one saved role route, never the lane runner.
+    RoleCall {
+        id: u64,
+        route: Box<RelayRoute>,
+        call: Box<Message>,
     },
     /// Trusted service: start on a provisioned target role runner, using an
     /// administrator-installed policy identified by its SHA-256 digest.
@@ -563,6 +580,19 @@ pub enum Message {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         github_token: Option<crate::ports::job_runner::LaneToken>,
     },
+    /// Clone `repo` under the runner's `clones` root; a clone already there
+    /// with that origin is done. `yardd` sends it with no token. The worker
+    /// gets a read-only one for `repo` and adds it for its runner, as for
+    /// `tools_tree`. The reply's value is null.
+    CloneRepo {
+        id: u64,
+        repo: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        github_token: Option<crate::ports::job_runner::LaneToken>,
+    },
+    /// Remove the runner's clone of `repo`, refused while the repo has a
+    /// worktree there. None there is done. The reply's value is null.
+    RemoveClone { id: u64, repo: String },
     /// Worker to its runner: end the job under `key` as failed, with `note`
     /// in its log. The worker sends it for a job whose tools version is gone
     /// and cannot be installed again, so the ticket parks `job_failed` with
@@ -647,7 +677,9 @@ impl Message {
     /// The id of a call or of the reply to one; `None` for any other line.
     pub fn id(&self) -> Option<u64> {
         match self {
-            Message::OpenRoleRelay { id, .. }
+            Message::RoleInventory { id, .. }
+            | Message::RoleCall { id, .. }
+            | Message::OpenRoleRelay { id, .. }
             | Message::RoleCommand { id, .. }
             | Message::RoleCommandReply { id, .. }
             | Message::RoleLaunch { id, .. }
@@ -674,6 +706,8 @@ impl Message {
             | Message::Tool { id, .. }
             | Message::Build { id }
             | Message::ToolsTree { id, .. }
+            | Message::CloneRepo { id, .. }
+            | Message::RemoveClone { id, .. }
             | Message::Fail { id, .. }
             | Message::Retool { id, .. }
             | Message::Events { id, .. }
@@ -688,7 +722,9 @@ impl Message {
     /// The same call or reply under the id `to`; any other line unchanged.
     pub(crate) fn with_id(mut self, to: u64) -> Message {
         match &mut self {
-            Message::OpenRoleRelay { id, .. }
+            Message::RoleInventory { id, .. }
+            | Message::RoleCall { id, .. }
+            | Message::OpenRoleRelay { id, .. }
             | Message::RoleCommand { id, .. }
             | Message::RoleCommandReply { id, .. }
             | Message::RoleLaunch { id, .. }
@@ -715,6 +751,8 @@ impl Message {
             | Message::Tool { id, .. }
             | Message::Build { id }
             | Message::ToolsTree { id, .. }
+            | Message::CloneRepo { id, .. }
+            | Message::RemoveClone { id, .. }
             | Message::Fail { id, .. }
             | Message::Retool { id, .. }
             | Message::Events { id, .. }

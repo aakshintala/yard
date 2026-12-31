@@ -17,7 +17,7 @@ use rusqlite::{OptionalExtension, Row, params};
 use serde::Serialize;
 
 use super::{Store, StoreError, SubjectKind};
-use crate::types::{TicketId, Timestamp};
+use crate::values::ids::{TicketId, Timestamp};
 
 /// The most bytes a line may hold.
 pub(crate) const JOURNAL_TEXT_MAX: usize = 400;
@@ -163,7 +163,7 @@ impl Store {
                 text.len()
             )));
         }
-        let text = self.redacted(text);
+        let text = self.redacted(text)?;
         let tx = self.transaction()?;
         let (session, ticket, topic) = match activation {
             Some(activation) => {
@@ -336,7 +336,7 @@ pub(crate) mod tests {
             Some((kind, id)) => (kind, Some(id)),
             None => (subject, None),
         };
-        store
+        let activation = store
             .conn
             .query_row(
                 "INSERT INTO activations (role, subject_kind, subject_id, ticket, state, queued_at)
@@ -344,7 +344,19 @@ pub(crate) mod tests {
                 params![role, kind, id, ticket],
                 |row| row.get(0),
             )
-            .unwrap()
+            .unwrap();
+        store
+            .place_activation(
+                activation,
+                role,
+                if subject == "alerts" {
+                    crate::store::Subject::of(crate::store::SubjectKind::Alerts, None)
+                } else {
+                    crate::store::Subject::parse(subject).unwrap()
+                },
+            )
+            .unwrap();
+        activation
     }
 
     /// A note with no ticket: the root of a topic.

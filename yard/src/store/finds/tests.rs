@@ -3,9 +3,9 @@ use std::sync::Arc;
 use serde_json::json;
 
 use super::{FindSource, NewFind};
-use crate::ports::clock::fake::FakeClock;
 use crate::store::Store;
-use crate::types::Timestamp;
+use crate::values::clock::fake::FakeClock;
+use crate::values::ids::Timestamp;
 
 /// Each call is the one tool call of its own activation's session log, after
 /// a find by that activation, which has no harness session id.

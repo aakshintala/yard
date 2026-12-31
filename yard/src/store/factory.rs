@@ -8,7 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{OpenCondition, Store, StoreError};
-use crate::types::TicketId;
+use crate::values::ids::TicketId;
 
 /// Everything the factory lines are picked from, each line written.
 struct Factory {
@@ -79,7 +79,7 @@ impl Store {
         // so only a claim that takes one is running or in use.
         let mut taking = Vec::new();
         for (id, holder) in &claims {
-            if crate::dispatcher::takes_lane(self, TicketId(*id))? {
+            if crate::store::admission::takes_lane(self, TicketId(*id))? {
                 taking.push((*id, holder.clone()));
             }
         }
@@ -102,22 +102,14 @@ impl Store {
             .collect();
         let mut parked = Vec::new();
         for id in open {
-            let events = self.events(TicketId(id))?;
-            if crate::dispatcher::stopped(&events).is_none() {
-                continue;
-            }
-            let Some(stop) = events
-                .iter()
-                .rev()
-                .find(|event| crate::dispatcher::STOPS.contains(&event.name.as_str()))
-            else {
+            let Some(kept) = self.kept_stop(TicketId(id))? else {
                 continue;
             };
-            let reason = stop
-                .payload
-                .get("reason")
-                .and_then(|reason| reason.as_str())
-                .unwrap_or(&stop.name);
+            let stop = kept.row;
+            let reason = match stop.payload["reason"].is_string() {
+                true => kept.reason.as_str(),
+                false => stop.name.as_str(),
+            };
             let minutes = (now - stop.at.0).max(0) / 60_000;
             let taker = match takers.get(&id) {
                 Some(taker) => format!(" for {taker}"),
@@ -148,6 +140,9 @@ impl Store {
             Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
         })? {
             let (repo, state) = row?;
+            if self.repo_access_only(&repo) {
+                continue;
+            }
             // A red main names its failed checks as its condition's alert
             // does, and so when no ticket waits on it and no condition is open.
             let red = state == "red";
@@ -176,7 +171,7 @@ impl Store {
             let building = self
                 .unfinished_jobs_on(&host)?
                 .iter()
-                .filter(|job| crate::service::gate::takes_a_slot(job.kind))
+                .filter(|job| crate::values::runner::takes_a_slot(job.kind))
                 .count();
             let line =
                 format!("host {host}: lanes {used} of {lanes}, builds {building} of {builds}");
@@ -341,8 +336,8 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
-    use crate::ports::clock::SystemClock;
     use crate::store::testing::ticket;
+    use crate::values::clock::SystemClock;
 
     /// A copy of the database at `template`, opened, with another connection
     /// that parks t-1 (its stop event, then its park topic) at the
@@ -384,7 +379,7 @@ mod tests {
 
     #[test]
     fn a_parked_line_always_names_its_taker_while_another_connection_parks() {
-        let dir = crate::testing::temp_path("factory-snapshot");
+        let dir = crate::store::testing::temp_path("factory-snapshot");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let template = dir.join("template.db");

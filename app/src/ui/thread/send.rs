@@ -133,6 +133,8 @@ fn send_as(st: &mut State, id: u64, send: Sending, again: bool) {
     }
     let Some(t) = find(st, id) else { return };
     let (uid, origin) = (t.uid, t.origin.clone());
+    let comment = t.comment.clone();
+    let picks = t.pending.clone();
     let files = t.files.clone();
     let quoting = t.quoting;
     // Inside a Direct conversation a reply is to its role (t-1147).
@@ -150,6 +152,11 @@ fn send_as(st: &mut State, id: u64, send: Sending, again: bool) {
         let unsure = Unsure {
             draft: draft.clone(),
             words: words.clone(),
+            picks: if comment.is_some() {
+                picks.clone()
+            } else {
+                Default::default()
+            },
             files: Vec::new(),
             attached: files.len(),
             at: now,
@@ -177,6 +184,7 @@ fn send_as(st: &mut State, id: u64, send: Sending, again: bool) {
     let cleanup_key = card_key.clone();
     let passkey = std::sync::Arc::clone(&st.passkey);
     let (going, mine) = (thread.clone(), thread);
+    let submitted_picks = picks.clone();
     let work = move |fetch: &dyn crate::client::Fetch| {
         let up = attach::upload(fetch, &origin, dir.as_deref(), &files, now, &wake);
         let wrote = match (&up.failed, &card) {
@@ -193,6 +201,19 @@ fn send_as(st: &mut State, id: u64, send: Sending, again: bool) {
                 &sent,
                 &up.all(),
             )),
+            (None, None) if comment.is_some() => {
+                let c = comment.as_ref().unwrap();
+                Some(crate::client::ticket::comment_body(
+                    fetch,
+                    &origin,
+                    &c.ticket,
+                    &sent,
+                    picks.model.as_deref(),
+                    picks.effort.as_deref(),
+                    &up.all(),
+                    &tags,
+                ))
+            }
             (None, None) => Some(client::reply(
                 fetch,
                 &origin,
@@ -248,6 +269,7 @@ fn send_as(st: &mut State, id: u64, send: Sending, again: bool) {
             None => settle(st),
             Some(Ok(())) => {
                 settle(st);
+                settle_picks(st, id, &submitted_picks);
                 if let Some((post, option)) = &carded {
                     let sent = sent_note.as_deref().unwrap_or_default();
                     if find(st, id).is_some() {
@@ -352,6 +374,18 @@ fn send_as(st: &mut State, id: u64, send: Sending, again: bool) {
     }
 }
 
+/// Forget only the comment picks this successful send submitted; later edits stay queued.
+pub(super) fn settle_picks(st: &mut State, id: u64, sent: &model_pick::Picked) {
+    if let Some(t) = find(st, id).filter(|t| t.comment.is_some()) {
+        if t.pending.model == sent.model {
+            t.pending.model = None;
+        }
+        if t.pending.effort == sent.effort {
+            t.pending.effort = None;
+        }
+    }
+}
+
 /// The console has the reply that `sent` was the draft of: that draft is done with, unless the
 /// owner has written on since, whether or not the thread is still open.
 pub(in crate::ui) fn taken(st: &mut State, id: u64, sent: &str, files: &[u64], tx: &mut Tx) {
@@ -395,5 +429,6 @@ fn forget(st: &mut State, origin: &str, id: u64, sent: &str) {
     if crate::prefs::get::<String>(&st.prefs, &key).as_deref() == Some(sent) {
         st.unset(&key);
         st.unset(&mention::picked_key(&key));
+        st.unset(&mention::unfinished_key(&key));
     }
 }

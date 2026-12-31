@@ -1,7 +1,8 @@
 //! `yard slot take`, `yard slot free` and `yard cache clear` in yardd: a
 //! lane's `yard slot run` takes one of its host's build slots and frees it,
 //! as does a reviewer job's and a `--slot` helper job's on the host it was
-//! placed on (harness.md section 1), and a role removes a repo's build cache
+//! placed on (harness.md section 1) and a placed role session's on its route's
+//! host (role-machines.md section 8), and a role removes a repo's build cache
 //! on a host (repos.md section 3). Edit for slot operations and worker calls;
 //! expiry, size measurement and subject-specific tests live in slot/.
 
@@ -19,7 +20,7 @@ use crate::ports::job_runner::JobKind;
 use crate::ports::job_runner::slots;
 use crate::store::Store;
 use crate::types::TicketId;
-use crate::worker::protocol::{CacheCall, Message};
+use crate::worker::protocol::{CacheCall, Message, RelayRoute};
 
 /// How long one `slot take` waits for a slot before it answers that it is
 /// still held; `yard slot run` asks again.
@@ -43,6 +44,9 @@ pub(crate) enum Holder {
     /// A helper job started with `yard job run --slot`, by its key: it
     /// builds on the host and repo it was placed on (harness.md section 1).
     Helper(String),
+    /// A placed role's own session, by its job key and the host its relay
+    /// route is bound to: it builds there (role-machines.md section 8).
+    Role { key: String, host: String },
 }
 
 impl From<TicketId> for Holder {
@@ -148,6 +152,15 @@ pub(crate) fn take_run(
             };
             (helper.repo, helper.host, true, need)
         }
+        Holder::Role { key: own, host } => {
+            own_role_job(&own, job)?;
+            // For no repo or ticket, on its own host only.
+            let need = Need {
+                ticket: None,
+                ..Need::of(config, "", TicketId(1))
+            };
+            (String::new(), host, false, need)
+        }
     };
     // Unique across restarts: a hold kept from before one keeps its key. A
     // run's name is digits and dashes, or it is named here.
@@ -207,12 +220,19 @@ pub(crate) fn take_run(
             ))
         }
         Ok(slot) => {
+            // A role session has no repo, so no slot directory: its command
+            // runs where it is called.
+            let build_dir = match settings {
+                Some(settings) => json!(settings.job_build_dir),
+                None if repo.is_empty() => json!("worktree"),
+                None => json!(null),
+            };
             let value = json!({
                 "key": key,
                 "slot": slot,
                 "repo": repo,
                 "check_env": settings.map(|settings| config.repo_check_env(settings)),
-                "job_build_dir": settings.map(|settings| settings.job_build_dir),
+                "job_build_dir": build_dir,
                 "cache_max_gb": settings.and_then(|settings| settings.cache_max_gb),
                 "copy_back": copy_back,
                 "timeout_secs": timeout.as_secs(),
@@ -239,6 +259,7 @@ pub(crate) fn waited(
             running_job_repo(store, lane, job)?;
             store.record_slot_wait(lane, job, cause)?;
         }
+        Holder::Role { key: own, .. } => own_role_job(&own, job)?,
         Holder::Helper(own) => {
             if own != job || store.running_slot_helper(job)?.is_none() {
                 return Err(CliError::Service(format!(
@@ -248,6 +269,17 @@ pub(crate) fn waited(
         }
     }
     Ok(output(json!({ "recorded": true }), String::new()))
+}
+
+/// A role session takes a slot for itself only. That it is still running is
+/// the relay token's check, made on each request.
+fn own_role_job(own: &str, job: &str) -> Result<(), CliError> {
+    match own == job {
+        true => Ok(()),
+        false => Err(CliError::Service(format!(
+            "{job} is not {own}: a role session takes a slot for itself only"
+        ))),
+    }
 }
 
 /// How often a take on a host whose holds are not yet restored looks again.
@@ -284,8 +316,9 @@ fn restored_within(
 
 /// Whose job `command` is for, sent under the token of `name` whose scope is
 /// `scope`: a lane's; a reviewer job's or a `--slot` helper job's for the
-/// one job its token was minted for ([`own_job`]). Refused for any other
-/// caller. A helper's take is refused too once its job is not running
+/// one job its token was minted for ([`own_job`]); a placed role session's,
+/// on its relay route's host, for itself. Refused for any other caller, a
+/// local role's among them. A helper's take is refused too once its job is not running
 /// ([`take`]).
 pub(crate) fn caller(
     name: &str,
@@ -300,6 +333,16 @@ pub(crate) fn caller(
     if let Some(key) = name.strip_prefix("helper:") {
         own_job(name, token_job.filter(|job| *job == key), command)?;
         return Ok(Holder::Helper(key.to_string()));
+    }
+    let route = scope
+        .and_then(|scope| scope.get("relay"))
+        .and_then(|route| serde_json::from_value::<RelayRoute>(route.clone()).ok());
+    if let Some(route) = route.filter(|route| name.strip_prefix("role:") == Some(&route.role)) {
+        own_job(name, token_job.filter(|job| *job == route.key), command)?;
+        return Ok(Holder::Role {
+            key: route.key,
+            host: route.host,
+        });
     }
     let Some(reviewer) = ticket("reviewer:") else {
         return Err(CliError::Service(format!(
@@ -342,7 +385,12 @@ fn owned<'a>(store: &Store, holder: &Holder, key: &'a str) -> Result<&'a str, Cl
     };
     let lane = match holder {
         Holder::Lane(lane) => *lane,
-        Holder::Helper(own) if own == job => return Ok(job),
+        Holder::Helper(own) | Holder::Role { key: own, .. } if own == job => return Ok(job),
+        Holder::Role { key: own, .. } => {
+            return Err(CliError::Service(format!(
+                "{key} is not {own}'s: a role session frees only its own slot"
+            )));
+        }
         Holder::Helper(own) => {
             return Err(CliError::Service(format!(
                 "{key} is not {own}'s: a helper job frees only its own slot"
@@ -373,6 +421,15 @@ fn hosts<'a>(config: &'a Config, recorded: &'a Option<String>) -> impl Iterator<
         }))
 }
 
+/// The host `job`'s slot is recorded on: a role session's is its route's, as
+/// it has no job row.
+fn recorded_host(store: &Store, holder: &Holder, job: &str) -> Result<Option<String>, CliError> {
+    Ok(match holder {
+        Holder::Role { host, .. } => Some(host.clone()),
+        _ => store.job_host(job)?,
+    })
+}
+
 /// `yard slot claim`: the guard of the slot `key`, running as `pid`, holds
 /// it, for one of `holder`'s jobs; refused when the slot was given back, so the
 /// guard runs nothing, or when the claim cannot be kept.
@@ -384,8 +441,9 @@ pub(crate) fn claim(
     key: &str,
     pid: Option<u32>,
 ) -> Result<Output, CliError> {
-    let job = owned(store, &holder.into(), key)?;
-    let recorded = store.job_host(job)?;
+    let holder = holder.into();
+    let job = owned(store, &holder, key)?;
+    let recorded = recorded_host(store, &holder, job)?;
     let mut claimed = false;
     for host in hosts(config, &recorded) {
         claimed |= shared
@@ -412,8 +470,9 @@ pub(crate) fn free(
     key: &str,
     peak_mem_mb: Option<u32>,
 ) -> Result<Output, CliError> {
-    let job = owned(store, &holder.into(), key)?;
-    let recorded = store.job_host(job)?;
+    let holder = holder.into();
+    let job = owned(store, &holder, key)?;
+    let recorded = recorded_host(store, &holder, job)?;
     for host in hosts(config, &recorded) {
         shared.slots(host).free_key_reason(key, "guard asked");
     }
@@ -516,13 +575,15 @@ fn call_worker(
 }
 
 mod expire;
+pub(crate) use expire::guards_of;
 pub use expire::{
-    build_runs, deadline_passed, expire_here, expire_on_worker, guard_alive, guard_runs,
-    guards_on_worker, runs_here,
+    build_runs, deadline_passed, expire_here, expire_on_worker, guard_alive, guard_runs, runs_here,
 };
 
 mod sizes;
+mod sweep;
 pub(crate) use sizes::{SlotSizes, slot_dirs};
+pub(crate) use sweep::{CacheSweeps, sweep_caches};
 
 #[cfg(test)]
 mod tests;

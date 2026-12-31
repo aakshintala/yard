@@ -124,14 +124,20 @@ fn a_one_message_harness_gets_yards_text_then_the_owners_words_last() {
     let setup = Setup::new("owner-messages-grok");
     let program = setup.bin("grok");
     let stdin = setup.bin("grok.stdin");
+    let argv = setup.bin("grok.argv");
+    let env = setup.bin("grok.env");
     fs::write(
         &program,
         format!(
             "#!/bin/sh\n\
              if [ \"$2\" = \"--version\" ]; then echo grok-stub; exit 0; fi\n\
+             printf '%s\\n' \"$@\" > '{}'\n\
+             env > '{}'\n\
              cat > '{}'\n\
              echo '{{\"type\":\"text\",\"data\":\"ok\\n\\nSTATUS: DONE\"}}'\n\
              echo '{{\"type\":\"end\",\"stopReason\":\"end_turn\",\"sessionId\":\"c-1\"}}'\n",
+            argv.display(),
+            env.display(),
             stdin.display()
         ),
     )
@@ -145,11 +151,30 @@ fn a_one_message_harness_gets_yards_text_then_the_owners_words_last() {
     let runner = LiveJobRunner::new(config);
     let spec = activation(&setup, &[ONE, TWO]);
     let job = runner.start("t-0-activation-1-9", &spec).unwrap();
-    assert_eq!(runner.wait(&job).unwrap(), JobState::Failed);
-    let error = fs::read_to_string(setup.job_dir("t-0-activation-1-9").join("stderr")).unwrap();
+    runner.wait_for(&job, wait::bound()).unwrap();
+
+    let sent = fs::read_to_string(&stdin).unwrap();
+    assert!(sent.contains("Yard's text."), "{sent}");
+    assert!(sent.ends_with(&format!("{ONE}\n\n{TWO}")), "{sent}");
+
+    // A role's launch, as the started process got it.
+    let argv = fs::read_to_string(&argv).unwrap();
     assert!(
-        error.contains("grok") && error.contains("environment"),
-        "{error}"
+        argv.contains("--permission-mode\nauto\n--no-memory\n"),
+        "{argv}"
     );
-    assert!(!stdin.exists(), "the refused driver must not start");
+    assert!(!argv.contains("--always-approve"), "{argv}");
+    let env = fs::read_to_string(&env).unwrap();
+    let var = |name: &str| {
+        (env.lines())
+            .find_map(|line| line.strip_prefix(&format!("{name}=")))
+            .unwrap_or_else(|| panic!("no {name}: {env}"))
+    };
+    assert!(var("HOME").ends_with(".grok-home"), "{env}");
+    assert_eq!(var("GROK_HOME"), format!("{}/.grok", var("HOME")));
+    assert!(var("GROK_AUTH_PATH").ends_with("/.grok/auth.json"));
+    assert!(!var("GROK_AUTH_PATH").starts_with(var("HOME")));
+    assert_eq!(var("GROK_MANAGED_MCPS_ENABLED"), "false");
+    assert_eq!(var("GROK_CLAUDE_MCPS_ENABLED"), "false");
+    assert!(!env.contains("XAI_API_KEY="), "{env}");
 }

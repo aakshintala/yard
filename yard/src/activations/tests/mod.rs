@@ -23,9 +23,11 @@ mod helpers;
 mod kept;
 mod limits;
 mod met;
+mod moves;
 mod owner_messages;
 mod owner_threads;
 mod pass;
+mod patient_sweeps;
 mod post_edits;
 mod prompt_cache;
 mod reminders;
@@ -44,6 +46,7 @@ mod status;
 mod stop_sweeps;
 mod sweeps;
 mod ticket_wait;
+mod tool_check;
 mod triggers;
 mod unstarted;
 mod wake_models;
@@ -109,8 +112,12 @@ impl Harness {
             body: "hello".to_string(),
         };
         // A role's reply starts the role only when it concerns it (t-1465):
-        // another role's names it here.
+        // another role's names it here. The owner's reply tags who it is to
+        // (t-3019).
         let tags: Vec<String> = match reply_to {
+            Some(_) if sender == "owner" && !["", "owner", "yardd", "all"].contains(&to) => {
+                vec![to.to_string()]
+            }
             Some(_) if ![ROLE, "owner", "yardd"].contains(&sender) => vec![ROLE.to_string()],
             _ => Vec::new(),
         };

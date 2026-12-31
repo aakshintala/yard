@@ -312,7 +312,7 @@ fn a_harness_yard_has_no_driver_for_fails_to_load() {
         "{error}"
     );
     assert!(
-        error.contains("claude, fiber, grok, antigravity"),
+        error.contains("claude, fiber, grok, antigravity, pi"),
         "{error}"
     );
     let via = testing::full("yard.db").replacen(
@@ -335,6 +335,10 @@ fn antigravity_harness_loads() {
     let config = testing::full("yard.db")
         + "\n[harness.antigravity]\nprogram = \"agy\"\nmodels = [\"gemini-\"]\n";
     Config::parse(&config, Path::new("")).unwrap();
+    let pi =
+        testing::full("yard.db") + "\n[harness.pi]\nprogram = \"pi\"\nmodels = [\"openai/\"]\n";
+    Config::parse(&pi, Path::new("")).unwrap();
+    assert_eq!(harness::Driver::named("pi"), Some(harness::Driver::Pi));
     assert_eq!(
         harness::Driver::named("antigravity"),
         Some(harness::Driver::Antigravity)
@@ -918,5 +922,37 @@ fn keep_cache_warm_minutes_is_off_unless_set_and_refuses_zero() {
     assert!(
         error.to_string().contains("keep_cache_warm_minutes is 0"),
         "{error}"
+    );
+}
+
+#[test]
+fn config_accepts_local_defaults_and_refuses_unknown_or_remote_hosts() {
+    let base = crate::config::testing::only("yard.db", "flywheel");
+    for host in [None, Some("lane-host")] {
+        let key = host
+            .map(|host| format!("host = {host:?}\n"))
+            .unwrap_or_default();
+        Config::parse(&format!("{base}\n[roles.flywheel]\n{key}"), Path::new("")).unwrap();
+    }
+    let unknown = Config::parse(
+        &format!("{base}\n[roles.flywheel]\nhost = \"unknown\"\n"),
+        Path::new(""),
+    )
+    .unwrap_err();
+    assert!(unknown.to_string().contains("names no configured host"));
+    let remote = base.replace(
+        "[hosts.lane-host]",
+        "[hosts.remote]\nlanes = 0\nbuilds = 0\n\n[hosts.lane-host]",
+    );
+    let refused = Config::parse(
+        &format!("{remote}\n[roles.flywheel]\nhost = \"remote\"\n"),
+        Path::new(""),
+    )
+    .unwrap_err();
+    assert!(
+        refused
+            .to_string()
+            .contains("remote placement is not enabled"),
+        "{refused}"
     );
 }

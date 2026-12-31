@@ -18,7 +18,7 @@ use std::process::Command;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use crate::types::Timestamp;
+use crate::values::ids::Timestamp;
 
 use super::StoreError;
 
@@ -47,16 +47,20 @@ static COMPRESSOR: OnceLock<PathBuf> = OnceLock::new();
 /// Have every later [`compress_copy`] of this process compress in a child
 /// running this same binary, whose `main` answers [`COMPRESS_ARG`] with
 /// [`compress_main`]. zstd holds about 200 MB while it compresses, more than
-/// `yardd`'s own peak limit leaves room for (`crate::memory`).
+/// `yardd`'s own peak limit leaves room for ([`crate::values::constants::PEAK_LIMIT_MB`]).
 pub fn compress_in_a_child() -> std::io::Result<()> {
+    let _ = COMPRESSOR.set(own_binary()?);
+    Ok(())
+}
+
+/// The path this process starts its own binary again by.
+pub(crate) fn own_binary() -> std::io::Result<PathBuf> {
     // On Linux this link is the running binary even once a deploy has
     // replaced the file it was started from.
-    let exe = match cfg!(target_os = "linux") {
-        true => PathBuf::from("/proc/self/exe"),
-        false => std::env::current_exe()?,
-    };
-    let _ = COMPRESSOR.set(exe);
-    Ok(())
+    match cfg!(target_os = "linux") {
+        true => Ok(PathBuf::from("/proc/self/exe")),
+        false => std::env::current_exe(),
+    }
 }
 
 /// The child [`compress_copy`] starts: `args` are the uncompressed copy and
@@ -257,7 +261,7 @@ pub(crate) fn copy_schema(path: &Path) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::TempDir;
+    use crate::store::testing::TempDir;
 
     fn names(dir: &Path) -> Vec<String> {
         let mut names: Vec<String> = std::fs::read_dir(dir)

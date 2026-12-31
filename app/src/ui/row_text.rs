@@ -1,4 +1,4 @@
-//! A post's Markdown as the one run of text an Inbox or Recent row shows (app.md, Inbox rows).
+//! A post's Markdown as the one run of text a Recent row shows (app.md, Recent rows).
 //! Headings, paragraphs, list items, quotes, table cells and code blocks are joined with one
 //! space, and so are line breaks and runs of whitespace: no bullets, bars or blank lines. Bold,
 //! italic, strikethrough and inline code are kept as spans, a heading is bold, and a link is its

@@ -15,8 +15,8 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 
 use super::{Store, StoreError, TicketState};
-use crate::ports::job_runner::JobKind;
-use crate::types::{CommitSha, LockWatch, TicketId, Timestamp};
+use crate::values::ids::{CommitSha, LockWatch, TicketId, Timestamp};
+use crate::values::runner::JobKind;
 
 /// Process-local turn order, shared by every connection to the same store.
 #[derive(Default)]
@@ -325,7 +325,12 @@ impl Store {
 
     /// A recorded pushed head lets passes continue past an open blocker.
     pub(crate) fn blocker_allows_pass(&self, ticket: TicketId) -> Result<bool, StoreError> {
-        Ok(blocker_allows_pass(&self.events(ticket)?))
+        let pushes = ["ticket.reopened", "push.done", "head.adopted"];
+        Ok(blocker_allows_pass(&self.newest_named(
+            ticket,
+            &pushes,
+            i64::MAX,
+        )?))
     }
 
     /// Whether a job of the ticket, of `kind` or of any, was started and its
@@ -373,13 +378,13 @@ impl Store {
     pub(crate) fn claimed_at(
         &self,
         ticket: TicketId,
-    ) -> Result<Option<crate::types::Timestamp>, StoreError> {
+    ) -> Result<Option<crate::values::ids::Timestamp>, StoreError> {
         Ok(self
             .conn
             .query_row(
                 "SELECT claimed_at FROM claims WHERE ticket_id = ?1",
                 [ticket.0],
-                |row| row.get(0).map(crate::types::Timestamp),
+                |row| row.get(0).map(crate::values::ids::Timestamp),
             )
             .optional()?)
     }
@@ -389,22 +394,9 @@ impl Store {
     /// the same transaction as the write it fences, so a write either lands
     /// before the stop commits or sees it.
     pub(crate) fn stopped_by_owner(&self, ticket: TicketId) -> Result<bool, StoreError> {
-        let last: Option<(String, String)> = self
-            .conn
-            .query_row(
-                "SELECT name, payload FROM events
-                 WHERE ticket_id = ?1
-                   AND name IN ('parked', 'spend.stopped', 'unparked', 'close.requested')
-                 ORDER BY seq DESC LIMIT 1",
-                [ticket.0],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .optional()?;
-        Ok(last.is_some_and(|(name, payload)| {
-            name == "parked"
-                && serde_json::from_str::<serde_json::Value>(&payload)
-                    .is_ok_and(|payload| payload["reason"] == "stopped")
-        }))
+        Ok(self
+            .kept_stop(ticket)?
+            .is_some_and(|stop| stop.reason == "stopped"))
     }
 
     /// Whether anyone holds a live claim on the ticket.
@@ -1232,9 +1224,9 @@ mod tests {
 
     #[test]
     fn merge_waiters_are_shared_between_store_connections() {
-        let dir = crate::testing::temp_path("yard-merge-waiters");
+        let dir = crate::store::testing::temp_path("yard-merge-waiters");
         std::fs::create_dir_all(&dir).unwrap();
-        let clock = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+        let clock = Arc::new(crate::values::clock::fake::FakeClock::new(Timestamp(1_000)));
         let first = Store::open(&dir.join("yard.db"), clock.clone()).unwrap();
         let second = Store::open(&dir.join("yard.db"), clock).unwrap();
         let holder = ticket(&first, "holder", &[]).id;
@@ -1272,11 +1264,11 @@ mod tests {
     /// the lock as before.
     #[test]
     fn a_merge_lock_keeper_renews_the_lease_while_the_holder_is_busy() {
-        let dir = crate::testing::temp_path("yard-keeper");
+        let dir = crate::store::testing::temp_path("yard-keeper");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let clock =
-            std::sync::Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+            std::sync::Arc::new(crate::values::clock::fake::FakeClock::new(Timestamp(1_000)));
         let store = Store::open(&dir.join("yard.db"), clock.clone()).unwrap();
         let first = ticket(&store, "first", &[]).id;
         let second = ticket(&store, "second", &[]).id;
@@ -1331,11 +1323,11 @@ mod tests {
     /// is told to stop before the lock can run out.
     #[test]
     fn a_merge_lock_keeper_that_cannot_renew_reports_the_lock_lost_at_once() {
-        let dir = crate::testing::temp_path("yard-keeper-lost");
+        let dir = crate::store::testing::temp_path("yard-keeper-lost");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let clock =
-            std::sync::Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+            std::sync::Arc::new(crate::values::clock::fake::FakeClock::new(Timestamp(1_000)));
         let store = Store::open(&dir.join("yard.db"), clock.clone()).unwrap();
         let first = ticket(&store, "first", &[]).id;
         let repo = "example/widgets";

@@ -5,11 +5,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use super::*;
-use crate::ports::clock::fake::FakeClock;
 use crate::store::alerts::{AlertKind, Raise};
 use crate::store::cards::Card;
 use crate::store::testing::new_ticket;
 use crate::store::{Activating, Ended, Exit, NewPost, PostKind, Started};
+use crate::values::clock::fake::FakeClock;
 
 const ROLE: &str = "flywheel";
 
@@ -42,7 +42,7 @@ fn store() -> (Store, Arc<FakeClock>) {
     let (store, clock) = crate::store::testing::store();
     let mut routing = crate::store::testing::routing();
     // All reachable, so an alert goes to its role and not to the owner.
-    for role in crate::config::testing::ROLES {
+    for role in ["surveyor", "flywheel", "switchyard"] {
         let activating = Activating {
             wake_on: Vec::new(),
             max_parallel: 30,

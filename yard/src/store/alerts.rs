@@ -23,7 +23,7 @@ use super::cards::{Card, POST_MAX_BYTES, cap, duration_words};
 use super::commitments::YARDD;
 use super::posts::{OWNER, Post, PostKind};
 use super::{Labels, Store, StoreError};
-use crate::types::TicketId;
+use crate::values::ids::TicketId;
 
 /// How long after a `yard wait` returns its name still counts as connected
 /// (parks.md section 4).
@@ -65,7 +65,10 @@ impl AlertKind {
 
     /// The roles `[alerts]` sends it to: the first takes it, the rest get
     /// a copy.
-    pub(crate) fn roles(self, alerts: &crate::config::Alerts) -> &crate::config::RoleList {
+    pub(crate) fn roles(
+        self,
+        alerts: &crate::values::routing::Alerts,
+    ) -> &crate::values::authority::RoleList {
         match self {
             AlertKind::Host => &alerts.host,
             AlertKind::GithubRepo => &alerts.github_repo,
@@ -161,8 +164,25 @@ impl Store {
     /// what the card is about or cannot be reached. Nothing when an alert
     /// for the same cause is open. Returns the post written.
     pub(crate) fn raise_alert(&self, raise: Raise) -> Result<Option<Post>, StoreError> {
+        let host = self.role_default_host(raise.subject.as_deref().unwrap_or(""))?;
+        self.raise_alert_on(raise, &host)
+    }
+
+    /// An activation failure uses its immutable execution host, not a role's
+    /// default which may have changed since it was queued.
+    pub(crate) fn raise_alert_on(
+        &self,
+        raise: Raise,
+        host: &str,
+    ) -> Result<Option<Post>, StoreError> {
+        if let Some(ticket) = raise.ticket {
+            let repo = self.ticket(ticket)?.repo;
+            if self.repo_access_only(&repo) {
+                return Ok(None);
+            }
+        }
         self.joined(|| {
-            if raise.kind == AlertKind::ActivationFailed && self.activations_held()? {
+            if raise.kind == AlertKind::ActivationFailed && self.activations_held_on(host)? {
                 return Ok(None);
             }
             if self.open_alert(&raise.key)?.is_some() {
@@ -234,7 +254,11 @@ impl Store {
     /// role gets no copy. A stale park goes to its taker's backup, with no
     /// copy. With no backup the taker stays the role itself, so the owner
     /// has it at once.
-    fn alert_taker(&self, raise: &Raise, roles: &crate::config::RoleList) -> (String, Vec<String>) {
+    fn alert_taker(
+        &self,
+        raise: &Raise,
+        roles: &crate::values::authority::RoleList,
+    ) -> (String, Vec<String>) {
         let first = roles.first();
         if let (AlertKind::StalePark, Some(taker)) = (raise.kind, raise.subject.as_deref()) {
             let backup = self.backup_of(taker).unwrap_or_else(|| taker.to_string());
@@ -269,6 +293,9 @@ impl Store {
     /// `role` is not set up, the line that says so instead.
     pub(in crate::store) fn opening_about(&self, role: &str, opening: String) -> String {
         match self.routing.set_up.iter().any(|name| name == role) {
+            true if role == "chief" && self.chief.as_deref() == Some(role) => {
+                format!("{opening} Run yard-chief on the home for help.")
+            }
             true => opening,
             false => NO_ROLE.to_string(),
         }
@@ -314,6 +341,50 @@ impl Store {
         }
         self.conn
             .execute("DELETE FROM alert_copies WHERE key = ?1", [key])?;
+        Ok(())
+    }
+
+    /// End repo automation alerts, including cards retained on closed tickets.
+    pub(crate) fn end_repo_alerts(&self, repo: &str, text: &str) -> Result<(), StoreError> {
+        let tickets = self
+            .conn
+            .prepare(
+                "SELECT DISTINCT t.id FROM tickets t
+                 WHERE t.repo = ?1 AND (
+                   EXISTS (SELECT 1 FROM role_alerts a WHERE a.ticket = t.id AND a.ended_at IS NULL)
+                   OR EXISTS (SELECT 1 FROM posts p WHERE p.ticket = t.id AND p.sender = 'yardd'
+                              AND p.kind = 'alert' AND (p.topic IS NULL OR p.topic = p.id)))",
+            )?
+            .query_map([repo], |row| row.get::<_, i64>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        for ticket in tickets {
+            self.end_ticket_alerts(TicketId(ticket), text)?;
+        }
+        Ok(())
+    }
+
+    /// End ticket-bound automation alerts without changing the retained ticket.
+    pub(crate) fn end_ticket_alerts(&self, ticket: TicketId, text: &str) -> Result<(), StoreError> {
+        let keys = self
+            .conn
+            .prepare("SELECT DISTINCT key FROM role_alerts WHERE ticket = ?1 AND ended_at IS NULL")?
+            .query_map([ticket.0], |row| row.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        for key in keys {
+            self.end_alerts(&key, text)?;
+        }
+        self.resolve_second_reviews(ticket, None, text)?;
+        let roots = self
+            .conn
+            .prepare(
+                "SELECT id FROM posts WHERE ticket = ?1 AND sender = 'yardd' AND kind = 'alert'
+             AND (topic IS NULL OR topic = id)",
+            )?
+            .query_map([ticket.0], |row| row.get::<_, i64>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        for root in roots {
+            self.close_if_open(root, text)?;
+        }
         Ok(())
     }
 
@@ -370,7 +441,7 @@ impl Store {
     /// closing the failed alert is not a restart). A role
     /// with no cap may not be started by `yardd`.
     pub(crate) fn can_start(&self, role: &str) -> Result<bool, StoreError> {
-        if !self.runner_up.get() || self.activations_held()? {
+        if !self.runner_up.get() || self.activations_held_on(&self.role_default_host(role)?)? {
             return Ok(false);
         }
         let prefix = super::activations::failed_prefix(role);

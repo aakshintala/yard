@@ -13,10 +13,10 @@ use rusqlite::{OptionalExtension, params};
 use super::{OwnerWait, STALE_PARK_PREFIX};
 use crate::store::alerts::{AlertKind, Raise, RoleAlert};
 use crate::store::cards::{Card, duration_words};
-use crate::store::parks::{PARK_MOVED, stop_reason};
+use crate::store::parks::PARK_MOVED;
 use crate::store::posts::{OWNER, PostKind};
 use crate::store::{EventRow, Labels, Park, Post, Store, StoreError, TicketState};
-use crate::types::TicketId;
+use crate::values::ids::TicketId;
 
 /// How long the backup has before the owner gets the card.
 const BACKUP_MINUTES: i64 = 60;
@@ -35,7 +35,7 @@ const BATCH_PREFIX: &str = "owner alerts ";
 /// answer, a move, and a ruling that settles findings. A ruling recorded as a
 /// decision is read from `decisions`.
 const ACTIONS: &[&str] = &[
-    crate::dispatcher::UNPARKED,
+    crate::values::constants::UNPARKED,
     "question.answered",
     "questions.answered",
     "findings.settled",
@@ -346,15 +346,15 @@ impl Store {
     /// The stop that began this stretch of `ticket` standing parked, as its
     /// sequence and time: the first since its last release, across moves and
     /// changes of reason.
-    fn parked_from(&self, ticket: TicketId) -> Result<Option<(i64, i64)>, StoreError> {
-        let events = self.events(ticket)?;
-        let released = events
-            .iter()
-            .rposition(|event| crate::dispatcher::RELEASES.contains(&event.name.as_str()));
-        Ok(events[released.map_or(0, |at| at + 1)..]
-            .iter()
-            .find(|event| stop_reason(&event.name, &event.payload).is_some())
-            .map(|event| (event.seq, event.at.0)))
+    pub(in crate::store) fn parked_from(
+        &self,
+        ticket: TicketId,
+    ) -> Result<Option<(i64, i64)>, StoreError> {
+        let released = self
+            .newest_named(ticket, &crate::values::constants::RELEASES, i64::MAX)?
+            .last()
+            .map_or(i64::MIN, |event| event.seq);
+        self.first_named(ticket, &crate::values::constants::STOPS, released)
     }
 
     /// Why the open 24-hour card for `ticket`, sent at `sent` for the stretch
@@ -366,6 +366,10 @@ impl Store {
         key: &str,
         sent: i64,
     ) -> Result<Option<&'static str>, StoreError> {
+        let repo = self.ticket(ticket)?.repo;
+        if self.repo_access_only(&repo) {
+            return Ok(Some("The repo is access_only."));
+        }
         if self.ticket(ticket)?.state == TicketState::Closed {
             return Ok(Some("The ticket closed."));
         }
@@ -383,9 +387,9 @@ impl Store {
             return Ok(Some("The park ended."));
         }
         let moved = self
-            .events(ticket)?
+            .events_named(ticket, &[PARK_MOVED])?
             .iter()
-            .any(|event| event.name == PARK_MOVED && event.at.0 >= sent);
+            .any(|event| event.at.0 >= sent);
         Ok(if moved {
             Some("The park moved.")
         } else if self.is_held(ticket)? {
@@ -470,6 +474,10 @@ impl Store {
 
     /// The key and start of `park`'s stretch, when its 24-hour alert is due.
     fn day_due(&self, park: &Park) -> Result<Option<(String, i64)>, StoreError> {
+        let repo = self.ticket(park.ticket)?.repo;
+        if self.repo_access_only(&repo) {
+            return Ok(None);
+        }
         if park.taker == OWNER {
             return Ok(None);
         }

@@ -141,7 +141,7 @@ fn a_charter_diff_is_major_without_the_flag() {
 /// A decision stored major before the change keeps it: nothing migrates.
 #[test]
 fn a_stored_unratified_major_repo_decision_still_waits_when_reopened() {
-    let path = crate::testing::temp_path("repo-rule.db");
+    let path = crate::store::testing::temp_path("repo-rule.db");
     let _ = std::fs::remove_file(&path);
     let (_, clock) = store();
     let first = routed(Store::open(&path, clock.clone()).unwrap());

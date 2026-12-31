@@ -96,6 +96,46 @@ pub(in crate::ui::channel) fn opened(fake: &Arc<Fake>, size: (f32, f32)) -> Runt
     rt
 }
 
+/// Direct entries hide the two participants, but retain every name when a third role is involved.
+#[test]
+fn direct_entries_show_recipients_only_when_they_add_information() {
+    use crate::client::Fetch as _;
+
+    for size in [PHONE, MAC] {
+        for (for_names, fyi, expected) in [
+            (json!(["coordinator"]), json!([]), None),
+            (json!(["owner"]), json!(["coordinator"]), None),
+            (
+                json!(["owner", "visitor"]),
+                json!(["coordinator"]),
+                Some("to you, visitor · fyi coordinator"),
+            ),
+            (
+                json!(["owner"]),
+                json!(["visitor"]),
+                Some("to you · fyi visitor"),
+            ),
+        ] {
+            let fake = Arc::new(Fake::console());
+            serve(&fake, THREE);
+            let body = fake
+                .get(&format!("{KEPT}/api/direct/coordinator"))
+                .unwrap()
+                .body;
+            let mut page: Value = serde_json::from_str(&body).unwrap();
+            page["topics"][1]["for"] = for_names;
+            page["topics"][1]["fyi"] = fyi;
+            fake.serve("/api/direct/coordinator", page.to_string());
+            let rt = opened(&fake, size);
+            let words = texts(&rt);
+            let actual = words
+                .iter()
+                .find(|s| s.starts_with("to ") || s.starts_with("fyi "));
+            assert_eq!(actual.map(String::as_str), expected, "{words:?}");
+        }
+    }
+}
+
 /// Sends the reply box's draft: Send on iPhone, where Return makes a new line (t-1141), and
 /// Return on the Mac.
 fn send_reply(rt: &mut Runtime<State>, phone: bool) {
@@ -1359,7 +1399,11 @@ fn on_the_iphone_a_short_quick_flick_replies() {
         let mut rt = opened(&fake, PHONE);
         assert_eq!(swipe(&mut rt, 4, (10.0, 30.0), 0.01), (0, 0, false));
         let result = swipe(&mut rt, moves, step, dt);
-        assert_eq!(result, (0, 0, false), "coasting gesture: {moves} steps of {step:?}");
+        assert_eq!(
+            result,
+            (0, 0, false),
+            "coasting gesture: {moves} steps of {step:?}"
+        );
     }
 }
 

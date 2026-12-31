@@ -377,7 +377,7 @@ impl Store {
     pub(crate) fn decision_in_force_at(
         &self,
         post: &Post,
-    ) -> Result<crate::types::Timestamp, StoreError> {
+    ) -> Result<crate::values::ids::Timestamp, StoreError> {
         if !post.decision.as_ref().is_some_and(|reach| reach.major) {
             return Ok(post.at);
         }
@@ -395,7 +395,7 @@ impl Store {
             [post.id],
             |row| row.get(0),
         )?;
-        Ok(at.map_or(post.at, crate::types::Timestamp))
+        Ok(at.map_or(post.at, crate::values::ids::Timestamp))
     }
 
     /// The addressee of a reply whose first line is a verdict on decision
@@ -574,14 +574,14 @@ mod tests {
     use crate::store::reach::tests::repo_reach;
     use crate::store::testing::{store, ticket};
     use crate::store::{ParkRouting, PostActivation, RepoDecisionState};
-    use crate::types::TicketId;
+    use crate::values::ids::TicketId;
 
     /// A store whose roles have charters and start activations.
     pub(super) fn roles_store() -> Store {
         roles_store_with_clock().0
     }
 
-    fn roles_store_with_clock() -> (Store, std::sync::Arc<crate::ports::clock::fake::FakeClock>) {
+    fn roles_store_with_clock() -> (Store, std::sync::Arc<crate::values::clock::fake::FakeClock>) {
         let (store, clock) = store();
         (routed(store), clock)
     }
@@ -1140,7 +1140,7 @@ mod tests {
         let id = ticket(&store, "subject", &[]).id;
         let run = store.start_run(id, "test-host").unwrap();
         let job = store
-            .new_job(run, id, crate::ports::job_runner::JobKind::Build)
+            .new_job(run, id, crate::values::runner::JobKind::Build)
             .unwrap();
         store.set_job_handle(job.id, "job-1").unwrap();
         let root = headed(

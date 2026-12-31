@@ -5,11 +5,12 @@ mod aggregate;
 mod failed_tests;
 pub mod fake;
 mod for_ticket;
+pub(crate) mod inspect;
 pub mod live;
 pub mod main_run_cache;
 pub mod main_state_cache;
 pub mod reader;
-pub mod redact;
+pub use crate::ports::redact;
 mod types;
 
 pub use failed_tests::TestPatterns;

@@ -42,6 +42,8 @@
   "posts": [
     {
       "id": 10,
+      "for": ["surveyor"],
+      "fyi": [],
       "at": 1796209800000,
       "revision": 1,
       "edited": false,
@@ -78,6 +80,8 @@
     },
     {
       "id": 11,
+      "for": [],
+      "fyi": [],
       "at": 1796209920000,
       "revision": 1,
       "edited": false,
@@ -109,6 +113,8 @@
     },
     {
       "id": 12,
+      "for": [],
+      "fyi": [],
       "at": 1796210040000,
       "revision": 1,
       "edited": false,
@@ -171,6 +177,8 @@
     },
     {
       "id": 13,
+      "for": ["design","switchyard"],
+      "fyi": [],
       "at": 1796210460000,
       "revision": 1,
       "edited": false,
@@ -229,6 +237,8 @@
     },
     {
       "id": 14,
+      "for": ["switchyard","flywheel","coordinator"],
+      "fyi": [],
       "at": 1796211600000,
       "revision": 1,
       "edited": false,
@@ -264,6 +274,8 @@
     },
     {
       "id": 15,
+      "for": [],
+      "fyi": [],
       "at": 1796212320000,
       "revision": 1,
       "edited": false,
@@ -295,6 +307,8 @@
     },
     {
       "id": 16,
+      "for": [],
+      "fyi": [],
       "at": 1796212680000,
       "revision": 1,
       "edited": false,
@@ -326,6 +340,8 @@
     },
     {
       "id": 17,
+      "for": [],
+      "fyi": [],
       "at": 1796212920000,
       "revision": 1,
       "edited": false,
@@ -357,6 +373,8 @@
     },
     {
       "id": 18,
+      "for": ["owner"],
+      "fyi": [],
       "at": 1796213160000,
       "revision": 1,
       "edited": false,
@@ -502,6 +520,12 @@
       }
     }
   ],
+  "reply_goes_to": {
+    "lead": [
+      "design"
+    ],
+    "waiting": []
+  },
   "refs": [],
   "reading": [],
   "root_text": "Touch ID needed for every decision I send is ridiculous. What's the threat model?",
@@ -522,5 +546,31 @@
   "standup": null,
   "model_pick": null,
   "effort_pick": null,
-  "model_now": null
+  "model_now": null,
+  "role_machines": [
+    {
+      "default_host": "lane-host",
+      "generation": null,
+      "role": "surveyor",
+      "saved_override": null,
+      "selected_host": "lane-host",
+      "sessions": []
+    },
+    {
+      "default_host": "lane-host",
+      "generation": null,
+      "role": "switchyard",
+      "saved_override": null,
+      "selected_host": "lane-host",
+      "sessions": []
+    },
+    {
+      "default_host": "lane-host",
+      "generation": null,
+      "role": "flywheel",
+      "saved_override": null,
+      "selected_host": "lane-host",
+      "sessions": []
+    }
+  ]
 }

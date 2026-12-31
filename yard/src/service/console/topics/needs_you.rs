@@ -24,7 +24,7 @@ pub(crate) fn needs_you(store: &Store) -> Result<Value, StoreError> {
         .into_iter()
         .map(|root| Thread::read(store, store.topic(root)?))
         .collect::<Result<Vec<_>, StoreError>>()?;
-    let jobs = store.running_activations()?;
+    let jobs = store.active_activations()?;
     needs_you_with(store, &live, &jobs)
 }
 
@@ -62,6 +62,8 @@ pub(super) fn needs_you_with(
             value["asked_by"] = json!(asked_by.get(&topic.root.id));
             value["work"] = json!(store.work_of(topic.root.id)?.map(|work| work.slug));
             if let Some(thread) = thread_of(topic.root.id) {
+                value["unread"] = json!(thread.unread());
+                value["last_from"] = json!(thread.last().sender);
                 value["place"] = json!(thread.place());
                 inbox::direct(&mut value);
             }
@@ -176,4 +178,37 @@ fn round_alerts(store: &Store) -> Result<Vec<Value>, StoreError> {
 pub(crate) fn needs_you_count(store: &Store) -> Result<usize, StoreError> {
     let owed = store.owner_needs_roots(false)?.len();
     Ok(owed + owner_parks(store)?.len() + store.pending_answers()?.len())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::NewPost;
+
+    #[test]
+    fn needs_you_reports_unread_and_the_latest_sender() {
+        let (store, _) = crate::store::testing::store();
+        let post = |sender: &str, kind, reply_to: Option<i64>| {
+            store
+                .new_post(&NewPost {
+                    sender: sender.to_string(),
+                    addressee: reply_to.is_none().then(|| OWNER.to_string()),
+                    kind,
+                    ticket: None,
+                    reply_to,
+                    body: "A message".to_string(),
+                })
+                .unwrap()
+                .id
+        };
+        let root = post("flywheel", PostKind::Question, None);
+        let reply = post("switchyard", PostKind::Post, Some(root));
+        let read = needs_you(&store).unwrap();
+        assert_eq!(read["topics"][0]["unread"], true);
+        assert_eq!(read["topics"][0]["last_from"], "switchyard");
+        store.mark_read(root, reply).unwrap();
+        let read = needs_you(&store).unwrap();
+        assert_eq!(read["topics"][0]["unread"], false);
+        assert_eq!(read["topics"][0]["last_from"], "switchyard");
+    }
 }

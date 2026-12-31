@@ -8,7 +8,7 @@ use serde_json::Value;
 
 use super::commitments::YARDD;
 use super::{Held, NewPost, ParkRouting, Post, PostKind, Store, StoreError};
-use crate::types::Timestamp;
+use crate::values::ids::Timestamp;
 
 impl ParkRouting {
     /// Who the missing-part note of a ticket `filed_by` filed goes to: the

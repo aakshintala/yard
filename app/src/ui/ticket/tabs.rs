@@ -64,9 +64,11 @@ impl Tab {
 fn measured(st: &mut State, at: u64, m: Measure, tx: &mut Tx) {
     // A keyboard resize changes the viewport, not the box's own layout. Reveal the whole
     // focused composer, including Send, rather than only Rune's focused caret.
-    if st.boxed == Some(crate::ui::attach::Target::Ticket(at)) && matches!(m, Measure::Area { .. })
-    {
-        tx.scroll_into_view("ticket-comment-send");
+    let focused = find(st, at)
+        .and_then(|t| t.comments.thread())
+        .map(|c| crate::ui::attach::Target::Reply(c.id));
+    if st.boxed.is_some() && st.boxed == focused && matches!(m, Measure::Area { .. }) {
+        tx.scroll_into_view("send");
     }
     let Some(t) = find(st, at) else {
         return tx.live_only();

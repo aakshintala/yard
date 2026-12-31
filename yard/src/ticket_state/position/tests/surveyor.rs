@@ -426,6 +426,7 @@ fn bookkeeping_between_equal_events_does_not_break_the_run() {
         pushed(),
         saved(),
         other("check_machine.reserved"),
+        other("check_machine.started"),
         pushed(),
         saved(),
         other("check_machine.usage"),
@@ -514,6 +515,7 @@ fn checks_of_one_head_with_only_bookkeeping_between_park_no_progress() {
     events.extend([
         saved(),
         other("check_machine.reserved"),
+        other("check_machine.started"),
         checked(3),
         Event::Other {
             name: "lane.over_cap".to_string(),

@@ -11,7 +11,7 @@
 use std::collections::BTreeMap;
 
 use super::{Store, StoreError};
-use crate::types::{TicketId, Timestamp};
+use crate::values::ids::{TicketId, Timestamp};
 
 /// An ended activation on the same subject or ticket.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -159,12 +159,16 @@ impl Store {
     /// The step the position fold places `ticket` at, with the kind of its
     /// unfinished job if it has one.
     pub(crate) fn step_words(&self, ticket: TicketId) -> Result<String, StoreError> {
-        use crate::conductor::{Facts, Position, Shape, Step, place};
+        use crate::values::position::Facts;
+        use crate::values::position::Position;
+        use crate::values::position::Shape;
+        use crate::values::position::place;
+        use crate::values::step::Step;
         use rusqlite::OptionalExtension;
         // An unreadable event is logged, counted and skipped, as a park
         // after failed passes does: the line is a summary, not the
         // conductor's decision.
-        let events = crate::conductor::event_read::lenient(&self.events(ticket)?);
+        let events = crate::store::event_read::lenient(&self.events(ticket)?);
         let shape = Shape::from(&self.ticket(ticket)?);
         let step = match place(shape, &Facts::fold(&events), None).position {
             Position::Run(step) | Position::Wait { step, .. } => step,

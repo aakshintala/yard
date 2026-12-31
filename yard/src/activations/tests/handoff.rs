@@ -199,7 +199,20 @@ fn a_failed_parks_restart_shows_an_unblock_from_another_session() {
         .script(JobKind::Activation, JobState::Failed, JobOutput::None);
     h.park(t1);
     let [first] = h.tick().try_into().unwrap();
-    let other = crate::store::journal_tests::running(&h.store, ROLE, "improve", None);
+    let other = h
+        .store
+        .start_activation(ROLE, Subject::parse("improve").unwrap(), "yardd")
+        .unwrap();
+    h.store
+        .mark_running(
+            other.id,
+            &crate::store::Started {
+                key: other.job_key(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let other = other.id;
     h.writing(Some(other));
     h.store.unblock(t1, blocker).unwrap();
     h.writing(None);

@@ -22,6 +22,14 @@ impl Dispatcher {
         let config = Arc::new(self.config.clone());
         for ticket in waits {
             let read = |repo: &str, pr| {
+                if self
+                    .config
+                    .repos
+                    .get(repo)
+                    .is_some_and(|settings| settings.access_only)
+                {
+                    return None;
+                }
                 let _reading = reading("dispatcher::end_unwaited_ci");
                 self.lanes
                     .ticket_pr_snapshot(repo, pr)

@@ -8,8 +8,8 @@ use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
 
 use super::{Held, Store, StoreError};
-use crate::ports::job_runner::{JobKind, JobState, Usage};
-use crate::types::{JobId, TicketId, Tier, Timestamp};
+use crate::values::ids::{JobId, TicketId, Tier, Timestamp};
+use crate::values::runner::{JobKind, JobState, Usage};
 
 /// What a ticket has spent so far: tokens (input plus output) over all its
 /// jobs, wall clock over all its finished conductor passes, in milliseconds,
@@ -121,7 +121,7 @@ const TIER_COLUMNS: &str = "tickets.tier, (SELECT json_extract(events.payload, '
      ORDER BY events.seq DESC LIMIT 1)";
 
 /// The effective tier from [`TIER_COLUMNS`] at `index`: the set tier, or the
-/// raise when that is higher, as [`crate::conductor::Facts::tier`] reads it.
+/// raise when that is higher, as [`crate::values::position::Facts::tier`] reads it.
 fn effective_tier(row: &rusqlite::Row<'_>, index: usize) -> rusqlite::Result<Tier> {
     let set: Tier = super::parsed(row, index)?;
     let raised: Option<String> = row.get(index + 1)?;
@@ -387,19 +387,19 @@ impl Store {
     /// apart in `before_source`. Checks and jobs whose reason or log explicitly
     /// says they never started are excluded. An unknown start is still counted.
     pub(crate) fn jobs_without_cost(&self) -> Result<CostlessJobs, StoreError> {
+        // The literal matches the partial index; checks never incur model costs.
         let mut statement = self.conn.prepare(
             "SELECT jobs.kind, COALESCE(jobs.harness, 'unknown'), COUNT(*),
                     SUM(jobs.cost_source IS NULL)
              FROM jobs
-             WHERE jobs.kind != ?1 AND jobs.state IS NOT NULL
+             WHERE jobs.kind != 'check' AND jobs.state IS NOT NULL
                AND jobs.cost_usd IS NULL
                AND jobs.reason IS NOT 'not started'
-               AND (jobs.log IS NULL OR substr(jobs.log, 1, length(?2)) != ?2)
+               AND (jobs.log IS NULL OR substr(jobs.log, 1, length(?1)) != ?1)
              GROUP BY 1, 2",
         )?;
-        let check = super::text(&JobKind::Check)?;
         let mut counts = CostlessJobs::new();
-        let rows = statement.query_map(rusqlite::params![check, super::NOT_STARTED], |row| {
+        let rows = statement.query_map([super::NOT_STARTED], |row| {
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, String>(1)?,
@@ -423,15 +423,15 @@ impl Store {
     pub(crate) fn jobs_at_zero(
         &self,
     ) -> Result<std::collections::BTreeMap<String, i64>, StoreError> {
-        let check = super::text(&JobKind::Check)?;
+        // Match the same partial index as jobs_without_cost.
         let mut statement = self.conn.prepare(
             "SELECT DISTINCT tickets.repo FROM jobs
              JOIN runs ON runs.id = jobs.run_id
              JOIN tickets ON tickets.id = runs.ticket_id
-             WHERE jobs.kind != ?1 AND jobs.handle IS NOT NULL AND jobs.cost_usd IS NULL",
+             WHERE jobs.kind != 'check' AND jobs.handle IS NOT NULL AND jobs.cost_usd IS NULL",
         )?;
         let repos: Vec<String> = statement
-            .query_map([check], |row| row.get(0))?
+            .query_map([], |row| row.get(0))?
             .collect::<Result<_, _>>()?;
         let mut counts = std::collections::BTreeMap::new();
         for repo in repos {
@@ -670,10 +670,10 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::ports::clock::fake::FakeClock;
-    use crate::ports::job_runner::Usage;
     use crate::store::testing::{store, ticket};
-    use crate::types::Timestamp;
+    use crate::values::clock::fake::FakeClock;
+    use crate::values::ids::Timestamp;
+    use crate::values::runner::Usage;
 
     const LEASE: Duration = Duration::from_secs(60);
 
@@ -692,7 +692,7 @@ mod tests {
 
     #[test]
     fn main_changes_are_recorded_once_each_and_survive_a_reopen() {
-        let dir = crate::testing::temp_path("mains");
+        let dir = crate::store::testing::temp_path("mains");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("yard.db");
@@ -859,7 +859,7 @@ mod tests {
             .unwrap();
         clock.advance(std::time::Duration::from_secs(60));
         let usage = Usage {
-            build: crate::ports::job_runner::BuildMeasure {
+            build: crate::values::runner::BuildMeasure {
                 peak_mem_mb: Some(1024),
                 rerun_peak_mem_mb: Some(2048),
                 base_peak_mem_mb: Some(3072),
@@ -977,7 +977,7 @@ mod tests {
 
     #[test]
     fn a_backup_that_does_not_read_whole_fails_its_check() {
-        let dir = crate::testing::TempDir::new("backup", "check");
+        let dir = crate::store::testing::TempDir::new("backup", "check");
         let (store, _) = store();
         let copy = dir.join("copy.db");
         store.backup_into(&copy).unwrap();
@@ -993,7 +993,7 @@ mod tests {
 
     #[test]
     fn backup_into_writes_a_database_that_opens() {
-        let dir = crate::testing::temp_path("backup");
+        let dir = crate::store::testing::temp_path("backup");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let (store, _) = store();

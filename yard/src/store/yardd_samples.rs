@@ -12,9 +12,9 @@
 use rusqlite::{OptionalExtension, params};
 
 use super::{Store, StoreError};
-use crate::cpu_time::CPU_LIMIT_PERCENT;
-use crate::memory::NOW_LIMIT_MB;
-use crate::types::Timestamp;
+use crate::values::constants::CPU_LIMIT_PERCENT;
+use crate::values::constants::NOW_LIMIT_MB;
+use crate::values::ids::Timestamp;
 
 /// How long a sample is kept.
 pub(crate) const YARDD_SAMPLE_DAYS: i64 = 28;
@@ -38,7 +38,7 @@ pub(crate) struct YarddSample {
     pub(crate) peak_bytes: Option<u64>,
     /// Percent of one core since the run's sample before; may pass 100.
     pub(crate) cpu_percent: Option<f64>,
-    pub(crate) allocator: Option<crate::memory::Allocator>,
+    pub(crate) allocator: Option<crate::values::allocator::Allocator>,
 }
 
 /// One of the two limits and the column it reads.

@@ -10,7 +10,9 @@
 
 use std::time::Duration;
 
-use super::{JobHandle, JobKind, JobResult, JobRunner, JobSpec, JobState, Pick, SessionStop};
+use super::{
+    JobHandle, JobKind, JobResult, JobRunner, JobSpec, JobState, Pick, SessionStop, TargetTool,
+};
 use crate::ports::PortError;
 
 /// The activations' runner, `home`, with the runners of the hosts helper
@@ -60,8 +62,26 @@ impl JobRunner for PlacedRouter {
         self.by_key(key)?.ready(key)
     }
 
+    fn target_tool(
+        &self,
+        key: &str,
+        harness: &str,
+        program: &str,
+    ) -> Result<Option<TargetTool>, PortError> {
+        self.by_key(key)?.target_tool(key, harness, program)
+    }
+
     fn start(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError> {
         self.by_key(key)?.start(key, spec)
+    }
+
+    fn rerun_check(
+        &self,
+        key: &str,
+        spec: &JobSpec,
+        first: &super::CheckRerun,
+    ) -> Result<JobHandle, PortError> {
+        self.by_key(key)?.rerun_check(key, spec, first)
     }
 
     fn find(&self, key: &str) -> Result<Option<JobHandle>, PortError> {
@@ -107,6 +127,15 @@ impl JobRunner for PlacedRouter {
         ended: bool,
     ) -> Result<Option<u32>, PortError> {
         self.by_key(&job.0)?.compactions_confirmed(job, ended)
+    }
+
+    fn send_durable(
+        &self,
+        job: &JobHandle,
+        delivery: i64,
+        text: &str,
+    ) -> Result<harness::Sent, PortError> {
+        self.by_key(&job.0)?.send_durable(job, delivery, text)
     }
 
     fn send(&self, job: &JobHandle, text: &str) -> Result<harness::Sent, PortError> {

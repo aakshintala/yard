@@ -104,7 +104,7 @@ impl Conductor<'_> {
             if ticket.id == fix.id || ticket.repo != fix.repo || ticket.state != TicketState::Open {
                 continue;
             }
-            if let Some(worktree) = Facts::fold(&self.events(ticket.id)?).worktree {
+            if let Some(worktree) = self.recorded_facts(ticket.id)?.worktree {
                 owners.insert(
                     worktree.branch,
                     (ticket.id, ticket.fixes_main || is_fix(ticket.id)),
@@ -174,7 +174,9 @@ impl Conductor<'_> {
     /// closed, or it no longer fixes a red main. Each is asked once, recorded
     /// as `ci.requeued`.
     pub(super) fn requeue_for_fix(&self, ticket: &Ticket) -> Result<(), ConductorError> {
-        let rows = self.store.events(ticket.id)?;
+        let rows = self
+            .store
+            .events_named(ticket.id, &[CI_REQUEUED, CI_CANCELLED_FOR_FIX])?;
         let requeued = |run: &Value| {
             rows.iter().any(|row| {
                 row.name == CI_REQUEUED
@@ -193,7 +195,7 @@ impl Conductor<'_> {
         }
         let effective = self.store.effective_priorities()?;
         let github = self.code_host.for_ticket(ticket.id);
-        let facts = Facts::fold(&self.events(ticket.id)?);
+        let facts = self.recorded_facts(ticket.id)?;
         for payload in owed {
             // The rerun endpoint takes the run alone; an event written before
             // it recorded `attempt` is requeued all the same (t-913).

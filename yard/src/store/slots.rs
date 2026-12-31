@@ -8,7 +8,7 @@ use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
 
 use super::{Store, StoreError};
-use crate::types::TicketId;
+use crate::values::ids::TicketId;
 
 /// A host's caps. Builds and checks have their own cap, apart from lanes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -77,7 +77,7 @@ impl Store {
     /// The last timeout, including history retained until a slot is claimed.
     pub fn slot_wait(
         &self,
-        ticket: crate::types::TicketId,
+        ticket: crate::values::ids::TicketId,
     ) -> Result<Option<SlotWait>, StoreError> {
         Ok(self
             .conn
@@ -133,7 +133,7 @@ impl Store {
     /// consecutive wait count, which spans jobs and heads.
     pub fn record_slot_wait(
         &self,
-        ticket: crate::types::TicketId,
+        ticket: crate::values::ids::TicketId,
         job: &str,
         cause: &str,
     ) -> Result<(), StoreError> {
@@ -301,7 +301,7 @@ impl Store {
         self.drop_slot_hold(&hold.key)?;
         if let Some(ticket) = hold.ticket {
             self.append_event(
-                crate::types::TicketId(ticket),
+                crate::values::ids::TicketId(ticket),
                 "slot.expired",
                 &serde_json::json!({
                     "host": hold.host, "repo": hold.repo, "slot": hold.slot, "job": job,
@@ -332,7 +332,7 @@ impl Store {
             sender: super::YARDD.to_string(),
             addressee: Some(self.routing.alerts.host.first().to_string()),
             kind: super::PostKind::Alert,
-            ticket: hold.ticket.map(crate::types::TicketId),
+            ticket: hold.ticket.map(crate::values::ids::TicketId),
             reply_to: None,
             body,
         })?;
@@ -675,11 +675,17 @@ mod tests {
         let (quiet, stuck) = (hold("quiet"), hold("stuck"));
         store.keep_slot_hold(&quiet).unwrap();
         store.keep_slot_hold(&stuck).unwrap();
-        let before = store.posts_since(crate::types::Timestamp(0)).unwrap().len();
+        let before = store
+            .posts_since(crate::values::ids::Timestamp(0))
+            .unwrap()
+            .len();
 
         store.slot_expired(&quiet, Some(&[]), None).unwrap();
         assert_eq!(
-            store.posts_since(crate::types::Timestamp(0)).unwrap().len(),
+            store
+                .posts_since(crate::values::ids::Timestamp(0))
+                .unwrap()
+                .len(),
             before
         );
         store
@@ -699,7 +705,7 @@ mod tests {
         assert_eq!(last["host"], "test-host");
         assert_eq!(last["survivors"], serde_json::json!([77, 78]));
         assert_eq!(last["set_aside"], "/c/slot-1.expired-x-77");
-        let posts = store.posts_since(crate::types::Timestamp(0)).unwrap();
+        let posts = store.posts_since(crate::values::ids::Timestamp(0)).unwrap();
         let alert = posts.last().unwrap();
         assert_eq!(alert.kind, crate::store::PostKind::Alert);
         // What passes the template's three lines is in the detail.
@@ -737,7 +743,7 @@ mod tests {
         assert_eq!(store.slot_holds("test-host").unwrap().len(), 1);
         assert!(
             store
-                .posts_since(crate::types::Timestamp(0))
+                .posts_since(crate::values::ids::Timestamp(0))
                 .unwrap()
                 .is_empty()
         );

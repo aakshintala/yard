@@ -1,8 +1,46 @@
 use std::sync::Arc;
 
 use super::*;
-use crate::ports::clock::SystemClock;
-use crate::testing::TempDir;
+use crate::store::testing::TempDir;
+use crate::values::clock::SystemClock;
+
+#[test]
+fn retired_role_read_ignores_historical_lane_senders() {
+    let measure = |count: i64| {
+        let (mut store, _) = crate::store::testing::store();
+        store
+            .conn
+            .execute(
+                "WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x < ?1)
+             INSERT INTO posts (at, sender, addressee, kind, body)
+             SELECT 1, 'lane-t-' || x, 'owner', 'post', 'old' FROM n",
+                [count],
+            )
+            .unwrap();
+        store
+            .conn
+            .execute(
+                "INSERT INTO posts (at, sender, addressee, kind, body) VALUES
+             (1, 'lane-t-0001', 'owner', 'post', 'old'),
+             (1, 'lane-t-0', 'owner', 'post', 'old'),
+             (1, 'lane-t-9223372036854775808', 'owner', 'post', 'old'),
+             (1, 'lane-t-2x', 'owner', 'post', 'old')",
+                [],
+            )
+            .unwrap();
+        let work = crate::store::testing::count_work(&mut store);
+        assert_eq!(
+            store.retired_roles(&[]).unwrap(),
+            ["lane-t-0", "lane-t-2x", "lane-t-9223372036854775808"]
+                .into_iter()
+                .map(str::to_owned)
+                .collect()
+        );
+        work.taken()
+    };
+    let (small, big) = (measure(1000), measure(10000));
+    assert!(big.1 * 5 <= small.1.max(1) * 6, "{small:?} vs {big:?}");
+}
 
 const ROLES: [&str; 3] = ["flywheel", "surveyor", "switchyard"];
 

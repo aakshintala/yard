@@ -5,7 +5,8 @@ use super::*;
 use std::collections::LinkedList;
 
 // Small against yardd's memory budget; includes keys and per-entry overhead.
-pub(super) const LIMIT: usize = 2 * 1024 * 1024;
+// One repo's page of 100 runs is about 1.3 MB, so the limit must hold several.
+pub(super) const LIMIT: usize = 16 * 1024 * 1024;
 
 struct Entry {
     token: String,

@@ -76,6 +76,9 @@ pub(crate) struct Role {
     pub(crate) commitments: Vec<Commitment>,
     #[serde(default)]
     pub(crate) repo_decisions: Vec<RepoDecision>,
+    /// Where it is to run and runs; none with an older server.
+    #[serde(default)]
+    pub(crate) machines: Option<super::machines::OfRole>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]

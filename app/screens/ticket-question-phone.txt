@@ -21,22 +21,31 @@ ticket-tab-runs "" 240 243 59 32 bg=#e0e0e0 ink=#202020 label="Runs 2"
 - "2" 282 253 7 12 bg=#e0e0e0 ink=#606060
 ticket-main "" 0 283 390 495 bg=#e0e0e0 ink=#202020
 - "Details" 16 303 56 23 bg=#e0e0e0 ink=#202020
-ticket-facts "" 16 334 358 122 bg=#e0e0e0 ink=#202020
+ticket-facts "" 16 334 358 245 bg=#e0e0e0 ink=#202020
 - "State" 16 343 112 22 bg=#e0e0e0 ink=#606060
 - "Parked" 159 343 50 22 bg=#e0e0e0 ink=#202020
 - "Issue" 16 384 112 22 bg=#e0e0e0 ink=#606060
 - "#5290" 140 384 234 22 bg=#e0e0e0 ink=#202020 label="#5290"
-- "Filed" 16 425 112 22 bg=#e0e0e0 ink=#606060
-- "2 Dec 05:40" 140 425 234 22 bg=#e0e0e0 ink=#202020
+- "Milestone" 16 425 112 22 bg=#e0e0e0 ink=#606060
+- "None" 140 425 167 22 bg=#e0e0e0 ink=#202020
+ticket-change-milestone "Change" 319 425 55 22 bg=#e0e0e0 ink=#2080e0 label="Change Milestone"
+- "Priority" 16 466 112 22 bg=#e0e0e0 ink=#606060
+- "Normal" 140 466 167 22 bg=#e0e0e0 ink=#202020
+ticket-change-priority "Change" 319 466 55 22 bg=#e0e0e0 ink=#2080e0 label="Change Priority"
+- "Labels" 16 507 112 22 bg=#e0e0e0 ink=#606060
+- "None" 140 507 167 22 bg=#e0e0e0 ink=#202020
+ticket-change-labels "Change" 319 507 55 22 bg=#e0e0e0 ink=#2080e0 label="Change Labels"
+- "Filed" 16 548 112 22 bg=#e0e0e0 ink=#606060
+- "2 Dec 05:40" 140 548 234 22 bg=#e0e0e0 ink=#202020
 home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#806000
-bar-home "" 16 786 72 44 bg=#e0e0e0 ink=#2080e0 label="Home"
-- "Home" 36 813 31 12 bg=#e0e0e0 ink=#2080e0
-bar-inbox "" 88 786 72 44 bg=#e0e0e0 ink=#806000 label="Inbox, 4 need you"
-- "4" 139 787 7 12 bg=#e0e0e0 ink=#806000
-- "Inbox" 109 813 29 12 bg=#e0e0e0 ink=#606060
-bar-recent "" 159 786 72 44 bg=#e0e0e0 ink=#606060 label="Recent"
-- "Recent" 177 813 36 12 bg=#e0e0e0 ink=#606060
-bar-tickets "" 231 786 72 44 bg=#e0e0e0 ink=#606060 label="Tickets"
-- "Tickets" 248 813 38 12 bg=#e0e0e0 ink=#606060
-bar-search "" 302 786 72 44 bg=#e0e0e0 ink=#606060 label="Search"
-- "Search" 320 813 37 12 bg=#e0e0e0 ink=#606060
+bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#2080e0 label="Home"
+- "Home" 45 813 31 12 bg=#e0e0e0 ink=#2080e0
+bar-recent "" 106 786 90 44 bg=#e0e0e0 ink=#806000 label="Recent, 4 need you"
+bar-recent-icon "" 139 791 22 22 bg=#e0e0e0 ink=#606060
+bar-recent-count "" 161 785 16 16 bg=#e0e0e0 ink=#806000
+- "4" 166 787 7 12 bg=#e0e0e0 ink=#806000
+- "Recent" 132 813 36 12 bg=#e0e0e0 ink=#606060
+bar-tickets "" 195 786 90 44 bg=#e0e0e0 ink=#606060 label="Tickets"
+- "Tickets" 221 813 38 12 bg=#e0e0e0 ink=#606060
+bar-search "" 285 786 90 44 bg=#e0e0e0 ink=#606060 label="Search"
+- "Search" 311 813 37 12 bg=#e0e0e0 ink=#606060

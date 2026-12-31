@@ -1,27 +1,47 @@
 //! `yard topic pass` (roles.md section 3, "How an activation ends";
-//! D-1142-1), through the engine: `flywheel` is subscribed to
-//! `surveyor`'s Direct thread, and the owner's note there is surveyor's
+//! D-1142-1), through the engine: `flywheel` follows `surveyor`'s Direct
+//! thread, and the owner's note there quotes `flywheel` but is surveyor's
 //! to answer.
 
 use super::*;
+use crate::store::Declare;
 
 const OTHER: &str = "surveyor";
 
 /// A harness where `flywheel` and `surveyor` both activate, with
-/// `flywheel` subscribed to a Direct thread of surveyor's, whose root is
-/// returned.
+/// `flywheel` subscribed to a Direct thread of surveyor's that it posted
+/// in, whose root is returned.
 fn subscribed() -> (Harness, i64) {
     let h = harness(&format!(
-        "\n[roles.{OTHER}]\ncharter = {{CHARTER}}\n\
+        "max_tokens_per_day = 100000000\n\
+         \n[roles.{OTHER}]\ncharter = {{CHARTER}}\n\
          model = {{ model = \"model-a\", effort = \"medium\", family = \"family-a\" }}\n\
          max_tokens_per_day = 100000000\n"
     ));
     let root = note_to(&h, OTHER, None, None).id;
     h.store.subscribe_topic(root, ROLE).unwrap();
+    h.post(ROLE, "owner", PostKind::Post, Some(root));
+    // Surveyor asks the role again (the helper tags it), so a quiet end on
+    // the thread does not read as waiting on others.
+    h.post(OTHER, "owner", PostKind::Post, Some(root));
+    // The run that starts is over, settled, before the owner writes again.
+    h.jobs.hold(true);
+    h.tick();
+    for row in h.rows() {
+        if row.state == ActivationState::Running {
+            let declare = Declare::Settled;
+            h.store
+                .declare_activation_end(row.id, &declare, "done")
+                .unwrap();
+        }
+    }
+    h.jobs.hold(false);
+    h.tick();
     (h, root)
 }
 
 /// The owner's note to `to`, in the thread of root `thread` when given.
+/// There it quotes the role's last post, which starts the role (t-3019).
 fn note_to(
     h: &Harness,
     to: &str,
@@ -36,7 +56,14 @@ fn note_to(
         reply_to: thread,
         body: "A couple of pieces of feedback from the mobile app:".to_string(),
     };
-    h.store.new_post_placed(&new, &[], None, None).unwrap()
+    let quoted = thread.and_then(|root| {
+        let replies = h.store.topic(root).unwrap().replies;
+        let own = replies.iter().rfind(|reply| reply.sender == ROLE);
+        own.map(|post| post.id)
+    });
+    h.store
+        .with_quote(quoted, || h.store.new_post_placed(&new, &[], None, None))
+        .unwrap()
 }
 
 /// The running activation of `ROLE`.
@@ -120,7 +147,8 @@ fn two_passes_in_a_row_on_an_owner_note_settle_and_alert_nothing() {
     assert_eq!(retries, 0);
     // The pass draws no row on the topic.
     let topic = h.store.topic(root).unwrap();
-    assert!(topic.replies.iter().all(|reply| reply.sender != ROLE));
+    let own = topic.replies.iter().filter(|reply| reply.sender == ROLE);
+    assert_eq!(own.count(), 1, "only the post the notes quote");
 }
 
 /// Without the pass, the same quiet end is `unsettled`, restarted, and the
@@ -176,7 +204,7 @@ fn a_pass_on_the_owners_note_to_the_role_is_refused() {
 fn a_pass_is_refused_off_its_subject_without_a_token_or_without_a_reason() {
     let (mut h, root) = subscribed();
     let post = note_to(&h, OTHER, Some(root), None);
-    let elsewhere = h.post(OTHER, "all", PostKind::Post, None);
+    let elsewhere = h.post(OTHER, "owner", PostKind::Post, None);
     h.jobs.hold(true);
     h.tick();
     let id = running(&h);
@@ -192,12 +220,18 @@ fn a_pass_is_refused_off_its_subject_without_a_token_or_without_a_reason() {
         let refused = h.store.pass_post(post.id, why).unwrap_err().to_string();
         assert!(refused.contains("--why is one line"), "{refused}");
     }
-    // The topic's root is in the window while the role has not posted.
-    h.store.pass_post(root, "surveyor's to answer").unwrap();
+    // Surveyor's post after the role's own is in the window too.
+    let asked = h.store.topic(root).unwrap().replies;
+    let asked = asked
+        .iter()
+        .rfind(|reply| reply.sender == OTHER)
+        .unwrap()
+        .id;
+    h.store.pass_post(asked, "surveyor's to answer").unwrap();
     h.writing(None);
     assert_eq!(
         h.row(id).declared.and_then(|declared| declared.post),
-        Some(root)
+        Some(asked)
     );
 }
 

@@ -25,17 +25,17 @@ phone-shell "" 16 719 358 51 bg=#c0c0c0 ink=#202020
 attach-plus "" 20 723 44 44 bg=#c0c0c0 ink=#202020 label="Attach"
 reply "" 68 728 302 34 bg=#c0c0c0 ink=#606060
 home-bar "" 0 778 390 66 bg=#c0c0c0 ink=#604000
-bar-home "" 16 786 72 44 bg=#a0a0a0 ink=#2060a0 label="Home"
-- "Home" 36 813 31 12 bg=#a0a0a0 ink=#2060a0
-bar-inbox "" 88 786 72 44 bg=#c0c0c0 ink=#604000 label="Inbox, 4 need you"
-- "4" 139 787 7 12 bg=#c0a0a0 ink=#604000
-- "Inbox" 109 813 29 12 bg=#c0c0c0 ink=#404040
-bar-recent "" 159 786 72 44 bg=#c0c0c0 ink=#404040 label="Recent"
-- "Recent" 177 813 36 12 bg=#c0c0c0 ink=#404040
-bar-tickets "" 231 786 72 44 bg=#c0c0c0 ink=#404040 label="Tickets"
-- "Tickets" 248 813 38 12 bg=#c0c0c0 ink=#404040
-bar-search "" 302 786 72 44 bg=#c0c0c0 ink=#404040 label="Search"
-- "Search" 320 813 37 12 bg=#c0c0c0 ink=#404040
+bar-home "" 16 786 90 44 bg=#a0a0a0 ink=#2060a0 label="Home"
+- "Home" 45 813 31 12 bg=#a0a0a0 ink=#2060a0
+bar-recent "" 106 786 90 44 bg=#c0c0c0 ink=#604000 label="Recent, 4 need you"
+bar-recent-icon "" 139 791 22 22 bg=#c0c0c0 ink=#404040
+bar-recent-count "" 161 785 16 16 bg=#c0a0a0 ink=#604000
+- "4" 166 787 7 12 bg=#c0a0a0 ink=#604000
+- "Recent" 132 813 36 12 bg=#c0c0c0 ink=#404040
+bar-tickets "" 195 786 90 44 bg=#c0c0c0 ink=#404040 label="Tickets"
+- "Tickets" 221 813 38 12 bg=#c0c0c0 ink=#404040
+bar-search "" 285 786 90 44 bg=#c0c0c0 ink=#404040 label="Search"
+- "Search" 311 813 37 12 bg=#c0c0c0 ink=#404040
 - "History" 32 348 308 16 bg=#e0e0e0 ink=#202020
 history-list "" 16 382 358 131 bg=#e0e0e0 ink=#202020
 version-0 "" 32 382 326 30 bg=#e0e0e0 ink=#202020

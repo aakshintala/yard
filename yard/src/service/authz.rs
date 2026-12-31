@@ -8,8 +8,9 @@
 use super::actor::{Actor, OWNER_IDENTITY, role_of};
 use crate::cli::{
     ActivationCommand, BuildCommand, Command, CommitmentCommand, DeployCommand, FileCommand,
-    JobCommand, JournalCommand, LessonCommand, MilestoneCommand, PostArgs, RoleCommand,
-    ShelfCommand, TicketCommand, TokenCommand, UnparkArgs, WorkCommand, variant_args::*,
+    JobCommand, JournalCommand, LessonCommand, MilestoneCommand, PostArgs, RepoCommand,
+    RepoLookArgs, RoleCommand, ShelfCommand, StateCommand, TicketCommand, TokenCommand, UnparkArgs,
+    WorkCommand, variant_args::*,
 };
 use crate::conductor::{Event, ParkReason};
 use crate::config::Config;
@@ -200,6 +201,10 @@ pub(crate) fn authorize(
     };
     let role = matches!(who, Who::Role(_));
     match command {
+        Command::Outside { .. } => match who {
+            Who::Role(_) => Ok(()),
+            _ => refuse("ask for an outside GitHub post: only a role may"),
+        },
         Command::Guide { .. } => Ok(()),
         Command::Ticket { command } => match command {
             TicketCommand::Show(_)
@@ -228,7 +233,7 @@ pub(crate) fn authorize(
                 _ => refuse("return a ticket: only a role or admin may"),
             },
             TicketCommand::Close(TicketCloseArgs { ticket, .. }) => match who {
-                Admin => Ok(()),
+                Owner | Admin => Ok(()),
                 _ if role => Ok(()),
                 Worker(host) => {
                     let after_merge =
@@ -287,7 +292,7 @@ pub(crate) fn authorize(
             },
             // Labels and milestone are ticket attributes, set as a tier is.
             TicketCommand::Label(_) | TicketCommand::Milestone(_) => match who {
-                Admin => Ok(()),
+                Owner | Admin => Ok(()),
                 _ if role => Ok(()),
                 _ => refuse("set a ticket's labels or milestone"),
             },
@@ -308,7 +313,7 @@ pub(crate) fn authorize(
             // move.md section 3: a role can set a hold on any ticket that is
             // not running; switchyard is a role.
             TicketCommand::Hold(crate::cli::HoldArgs { .. }) => match who {
-                Admin => Ok(()),
+                Owner | Admin => Ok(()),
                 _ if role => Ok(()),
                 _ => refuse("set a ticket's holds"),
             },
@@ -553,6 +558,13 @@ pub(crate) fn authorize(
             _ if role => Ok(()),
             _ => refuse("read a job's log: only the repo's role, the chief and the owner do"),
         },
+        Command::Job {
+            command: JobCommand::List { .. },
+        } => match who {
+            Owner | Admin => Ok(()),
+            _ if role => Ok(()),
+            _ => refuse("read job machines: only a role, the owner or admin may"),
+        },
         Command::Job { .. } => match who {
             Admin => Ok(()),
             _ if role => Ok(()),
@@ -562,6 +574,8 @@ pub(crate) fn authorize(
         // a reviewer job for itself; yardd checks the job is the caller's.
         Command::Build(BuildCommand::Slot { .. }) => match who {
             Lane(_) | Who::Reviewer | Who::Helper => Ok(()),
+            // `slot::caller` takes a placed role session's only.
+            _ if role => Ok(()),
             _ => refuse("take a build slot: only a lane or a reviewer job does, for its own job"),
         },
         Command::Build(BuildCommand::Cache { .. }) => match who {
@@ -574,6 +588,19 @@ pub(crate) fn authorize(
             Admin => Ok(()),
             Who::Role(role) if config.role(role).chief => Ok(()),
             _ => refuse("back the store up: only admin and the chief's role do"),
+        },
+        // Read-only.
+        Command::State {
+            command: StateCommand::Check,
+        } => match who {
+            Admin => Ok(()),
+            _ if role => Ok(()),
+            _ => refuse("check the kept ticket state"),
+        },
+        Command::State { .. } => match who {
+            Admin => Ok(()),
+            Who::Role(role) if config.role(role).chief => Ok(()),
+            _ => refuse("rebuild ticket state: only admin and the chief's role do"),
         },
         // Any role may deploy the tools it uses; no grant.
         Command::Tools { .. } => match who {
@@ -701,10 +728,24 @@ pub(crate) fn authorize(
         // A role's rights are kept settings: no role adds or removes one
         // (roles.md, Amendment 2026-12-09).
         Command::Role {
+            command: RoleCommand::List | RoleCommand::Show { .. },
+        } => match who {
+            Owner | Admin => Ok(()),
+            _ if role => Ok(()),
+            _ => refuse("read role machines: only a role, the owner or admin may"),
+        },
+        Command::Role {
             command: RoleCommand::Add { .. } | RoleCommand::Remove { .. },
         } => match who {
             Admin => Ok(()),
             _ => refuse("add or remove a role: only admin does"),
+        },
+        // Where a role runs is the owner's choice (role-machines.md, section 1).
+        Command::Role {
+            command: RoleCommand::Host { .. } | RoleCommand::Move { .. },
+        } => match who {
+            Owner | Admin => Ok(()),
+            _ => refuse("place or move a role: only the owner or admin does"),
         },
         // A role's mark (console-api.md, Role marks): anyone reads one or
         // the set; a role sets its own, admin any role's.
@@ -864,7 +905,7 @@ pub(crate) fn authorize(
         },
         // A read of what a role's activation would be told.
         Command::Activation {
-            command: ActivationCommand::Resume,
+            command: ActivationCommand::Resume { .. },
         } => match who {
             Owner | Admin => Ok(()),
             _ => refuse("resume activations: only the owner or admin does"),
@@ -898,6 +939,13 @@ pub(crate) fn authorize(
             _ if role => Ok(()),
             _ => refuse("search or query the store: only a role, the owner or admin may"),
         },
+        // The skills pack (skills.md): a lane gets its skills with its job,
+        // in a later slice.
+        Command::Skill { .. } => match who {
+            Owner | Admin => Ok(()),
+            _ if role => Ok(()),
+            _ => refuse("read the skills pack: only a role, the owner or admin may"),
+        },
         // The session log (harness.md section 3): the owner, admin and the
         // roles, and a lane, whose reads the store holds to the job its
         // token names: an author-side job its own ticket's runs, any other
@@ -928,6 +976,23 @@ pub(crate) fn authorize(
             Admin => Ok(()),
             _ if role => Ok(()),
             _ => refuse("record a session's usage: only a role or admin does"),
+        },
+        // Any repo for admin and the chief; a role for the repo it is the
+        // role of (repo-add.md section 4).
+        Command::Repo {
+            command: RepoCommand::Look(RepoLookArgs { repo, .. }),
+        } => match who {
+            Admin => Ok(()),
+            Who::Role(role)
+                if config.role(role).chief
+                    || (config.repos.get(repo))
+                        .is_some_and(|settings| settings.role.as_deref() == Some(role)) =>
+            {
+                Ok(())
+            }
+            _ => refuse(&format!(
+                "look at {repo}: only admin, the chief and the repo's role do"
+            )),
         },
         Command::Token { command } => match (command, who) {
             // Rotate acts on the token the request carries, whoever holds it.
@@ -1011,7 +1076,8 @@ pub(crate) fn authorize(
 /// (section 5): a lane's reads its repo's contents; admin and a lane-host
 /// worker get the conductor's set. Asked for `workflows`, a role holding the
 /// grant gets the conductor's set plus `workflows` write, and anyone else
-/// none. Never `administration` or `statuses` write. `None` for an actor that
+/// none. Never `administration`, `checks` or `statuses` write, which the
+/// adapter's `scoped_token` refuses too. `None` for an actor that
 /// gets none. Asked `read_only`, any actor that gets a token gets a lane's
 /// set, `contents` read, and `workflows` is refused.
 pub(crate) fn gh_token_permissions(
@@ -1024,14 +1090,7 @@ pub(crate) fn gh_token_permissions(
         let set = gh_token_permissions(actor, workflows, false, config)?;
         return (set.get("workflows").is_none()).then(|| serde_json::json!({ "contents": "read" }));
     }
-    let conductor = serde_json::json!({
-        "contents": "write",
-        "pull_requests": "write",
-        "issues": "write",
-        "actions": "write",
-        "checks": "read",
-        "statuses": "read",
-    });
+    let conductor = crate::ports::github::live::conductor_permissions();
     match (who(actor)?, workflows) {
         (Who::Role(role), true) if holds_workflows(config, role) => {
             let mut set = conductor;
@@ -1139,6 +1198,7 @@ pub(crate) fn owner_token_may(command: &Command) -> bool {
         | Command::Query(_)
         | Command::Page { .. }
         | Command::Find(_)
+        | Command::Skill { .. }
         | Command::Settings
         | Command::Export(ExportArgs {
             topic: Some(_),
@@ -1178,7 +1238,7 @@ pub(crate) fn owner_token_may(command: &Command) -> bool {
 /// What a job's or a worker's token is refused `yard work edit` with, after
 /// its name and "may not" (console-api.md, Channels).
 pub(crate) const CHANNEL_EDITORS: &str =
-    "edit a channel: only the owner, or a role that opened or keeps it, may";
+    "edit a channel: only the owner, or a role that opened it, may";
 
 /// Whether `command` is `yard work edit`.
 pub(crate) fn edits_a_channel(command: &Command) -> bool {
@@ -1257,11 +1317,14 @@ pub(crate) fn always_applied(command: &Command) -> bool {
     }
     matches!(
         command,
-        Command::Token { .. }
+        Command::Outside { .. }
+            | Command::Token { .. }
             | Command::Owner { .. }
+            | Command::Repo { .. }
             | Command::Edit(_)
             | Command::Push { .. }
             | Command::Backup { .. }
+            | Command::State { .. }
             | Command::Job { .. }
             | Command::Tools { .. }
             | Command::Deploy { .. }
@@ -1335,6 +1398,8 @@ pub(crate) fn always_applied(command: &Command) -> bool {
             | Command::Query(_)
             | Command::Page { .. }
             | Command::Find(_)
+            // New with the skills pack (skills.md): the same.
+            | Command::Skill { .. }
             // New with sessions (roles.md, section 10, R15) and the session
             // log (harness.md section 3).
             | Command::Session {
@@ -1345,7 +1410,7 @@ pub(crate) fn always_applied(command: &Command) -> bool {
             }
             | Command::Activation {
                 command: ActivationCommand::Start { .. }
-                    | ActivationCommand::Resume
+                    | ActivationCommand::Resume { .. }
                     | ActivationCommand::Stop { .. }
                     | ActivationCommand::CompactNote
                     | ActivationCommand::Restore

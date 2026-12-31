@@ -1,11 +1,11 @@
 use std::sync::Arc;
 
 use super::*;
-use crate::ports::clock::SystemClock;
+use crate::values::clock::SystemClock;
 
 #[test]
 fn open_uses_wal_and_reopening_keeps_the_data() {
-    let path = crate::testing::temp_path("store-test.db");
+    let path = crate::store::testing::temp_path("store-test.db");
     let _ = std::fs::remove_file(&path);
     {
         let store = Store::open(&path, Arc::new(SystemClock)).unwrap();
@@ -26,7 +26,7 @@ fn open_uses_wal_and_reopening_keeps_the_data() {
 
 #[test]
 fn opening_a_migrated_store_takes_no_write_lock() {
-    let path = crate::testing::temp_path("store-busy.db");
+    let path = crate::store::testing::temp_path("store-busy.db");
     let _ = std::fs::remove_file(&path);
     drop(Store::open(&path, Arc::new(SystemClock)).unwrap());
     // Another connection holds the write lock for the whole open.
@@ -66,21 +66,6 @@ pub(super) fn known() -> Vec<String> {
         .iter()
         .map(|(name, _)| name.to_string())
         .collect()
-}
-
-/// A copy of `testdata/pre_squash.db`, which the build before the newest
-/// squash wrote: its baseline and every migration that squash replaced
-/// recorded, and one ticket.
-pub(super) fn store_from_before(dir: &Path) -> std::path::PathBuf {
-    let _ = std::fs::remove_dir_all(dir);
-    std::fs::create_dir_all(dir).unwrap();
-    let path = dir.join("yard.db");
-    std::fs::copy(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("src/store/testdata/pre_squash.db"),
-        &path,
-    )
-    .unwrap();
-    path
 }
 
 #[test]
@@ -157,6 +142,104 @@ fn a_fresh_store_records_every_migration_once() {
 }
 
 #[test]
+fn removing_channel_fields_preserves_channels_threads_shelves_tickets_and_events() {
+    let (store, _) = testing::store();
+    let work = store
+        .open_work(&NewWork {
+            slug: "kiln".into(),
+            name: "Kiln".into(),
+            scope: "Firing".into(),
+            keeper: None,
+            by: "owner".into(),
+        })
+        .unwrap();
+    let ticket = testing::ticket(&store, "Keep this ticket", &[]).id;
+    let post = store
+        .new_post_placed(
+            &NewPost {
+                sender: "owner".into(),
+                addressee: Some("all".into()),
+                kind: PostKind::Post,
+                ticket: Some(ticket),
+                reply_to: None,
+                body: "Keep this thread".into(),
+            },
+            &[],
+            Some("kiln"),
+            Some("key"),
+        )
+        .unwrap();
+    store.conn.execute_batch(
+        "ALTER TABLE works ADD COLUMN keeper TEXT;
+         ALTER TABLE tickets ADD COLUMN work INTEGER REFERENCES works(id);
+         UPDATE tickets SET work = (SELECT id FROM works WHERE slug = 'kiln');
+         UPDATE works SET keeper = 'flywheel' WHERE slug = 'kiln';
+         INSERT INTO shelf_items(work, kind, ref, title, by, at) VALUES ('kiln', 'link', 'https://example.com', 'Reference', 'owner', 1);
+         INSERT INTO work_events(work, name, payload, at) SELECT id, 'work.edited', '{\"keeper\":{\"old\":null,\"new\":\"flywheel\"}}', 1 FROM works WHERE slug = 'kiln';
+         DELETE FROM migrations WHERE name IN ('202612301001_remove_channel_keeper', '202612301102_remove_ticket_work');"
+    ).unwrap();
+    store.migrate().unwrap();
+    assert_eq!(store.work("kiln").unwrap().id, work.id);
+    assert_eq!(store.ticket(ticket).unwrap().title, "Keep this ticket");
+    assert_eq!(
+        store
+            .conn
+            .query_row(
+                "SELECT count(*) FROM pragma_table_info('tickets') WHERE name = 'work'",
+                [],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        store
+            .conn
+            .query_row("SELECT work FROM posts WHERE id = ?1", [post.id], |r| r
+                .get::<_, i64>(0))
+            .unwrap(),
+        work.id
+    );
+    assert_eq!(store.key_of(post.id).unwrap().as_deref(), Some("key"));
+    assert_eq!(
+        store
+            .conn
+            .query_row(
+                "SELECT count(*) FROM shelf_items WHERE work = 'kiln' AND title = 'Reference'",
+                [],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        store.work_events().unwrap()[0].payload["keeper"]["new"],
+        "flywheel"
+    );
+    assert_eq!(
+        store
+            .conn
+            .query_row(
+                "SELECT count(*) FROM pragma_table_info('works') WHERE name = 'keeper'",
+                [],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        store
+            .conn
+            .query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |r| r
+                .get::<_, i64>(
+                0
+            ))
+            .unwrap(),
+        0
+    );
+}
+
+#[test]
 fn the_list_is_every_file_in_the_directory_in_name_order() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/store/migrations");
     let mut files: Vec<String> = std::fs::read_dir(dir)
@@ -194,7 +277,7 @@ const NOON: Timestamp = Timestamp(1_796_299_200_000);
 
 #[test]
 fn a_pending_migration_is_preceded_by_a_copy_that_the_old_list_opens() {
-    let dir = crate::testing::temp_path("pre-migration");
+    let dir = crate::store::testing::temp_path("pre-migration");
     let _ = std::fs::remove_dir_all(&dir);
     let path = dir.join("yard.db");
     let backup_dir = dir.join("backups");
@@ -226,7 +309,7 @@ fn a_pending_migration_is_preceded_by_a_copy_that_the_old_list_opens() {
 
 #[test]
 fn a_crash_between_two_pending_migrations_keeps_the_copy_from_before_both() {
-    let dir = crate::testing::temp_path("crash-between");
+    let dir = crate::store::testing::temp_path("crash-between");
     let _ = std::fs::remove_dir_all(&dir);
     let path = dir.join("yard.db");
     let backup_dir = dir.join("backups");
@@ -277,7 +360,7 @@ fn a_crash_between_two_pending_migrations_keeps_the_copy_from_before_both() {
 
 #[test]
 fn a_wall_clock_stepped_back_still_sorts_the_later_copy_last() {
-    let dir = crate::testing::temp_path("step-back");
+    let dir = crate::store::testing::temp_path("step-back");
     let _ = std::fs::remove_dir_all(&dir);
     let path = dir.join("yard.db");
     let backup_dir = dir.join("backups");
@@ -302,7 +385,7 @@ fn a_wall_clock_stepped_back_still_sorts_the_later_copy_last() {
 
 #[test]
 fn a_copy_cut_short_is_removed_and_never_counted_as_a_backup() {
-    let dir = crate::testing::temp_path("cut-short");
+    let dir = crate::store::testing::temp_path("cut-short");
     let _ = std::fs::remove_dir_all(&dir);
     let path = dir.join("yard.db");
     let backup_dir = dir.join("backups");
@@ -343,7 +426,7 @@ fn a_copy_cut_short_is_removed_and_never_counted_as_a_backup() {
 
 #[test]
 fn an_up_to_date_or_fresh_store_makes_no_copy() {
-    let dir = crate::testing::temp_path("no-copy");
+    let dir = crate::store::testing::temp_path("no-copy");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("yard.db");
@@ -356,8 +439,8 @@ fn an_up_to_date_or_fresh_store_makes_no_copy() {
 
 fn upgrade_race_rounds(part: usize) {
     for round in (part..20).step_by(4) {
-        let dir = crate::testing::temp_path(&format!("race-{round}"));
-        let path = store_from_before(&dir);
+        let dir = crate::store::testing::temp_path(&format!("race-{round}"));
+        let path = testing::store_from_before(&dir);
         // A real store is in WAL mode already; switching modes is a
         // separate race that the fixture would otherwise hit.
         drop(Store::connect(&path).unwrap());
@@ -412,8 +495,8 @@ upgrade_race_parts!(
 
 #[test]
 fn a_copy_that_cannot_be_written_leaves_the_store_unmigrated() {
-    let dir = crate::testing::temp_path("copy-fails");
-    let path = store_from_before(&dir);
+    let dir = crate::store::testing::temp_path("copy-fails");
+    let path = testing::store_from_before(&dir);
     // A file where the backup directory should be.
     let backup_dir = dir.join("backups");
     std::fs::write(&backup_dir, "").unwrap();
@@ -485,35 +568,4 @@ fn a_name_recorded_between_two_migrations_stops_the_rest() {
     let error = store.migrate_with(&all).unwrap_err();
     assert!(matches!(&error, StoreError::UnknownMigration(name) if name == "209901010000_future"));
     assert!(!names(&store).contains(&"202612021300_second".to_string()));
-}
-
-/// t-1357: while `yardd`'s start runs a pending migration, `migrating` stands
-/// beside the store, and it is gone when the open returns, failed or not. With
-/// nothing pending none is written.
-#[test]
-fn the_migration_marker_stands_only_while_a_migration_runs() {
-    let dir = crate::testing::TempDir::new("store", "migration-marker");
-    let path = store_from_before(&dir);
-    let marker = dir.join("migrating");
-
-    let failed: Result<(), _> = migrate::marking(&path, || {
-        assert!(marker.exists());
-        Err(StoreError::NotWal("test".to_string()))
-    });
-    assert!(matches!(failed, Err(StoreError::NotWal(_))), "{failed:?}");
-    assert!(!marker.exists());
-
-    let text = crate::config::testing::full(&path.display().to_string());
-    let config = crate::config::Config::parse(&text, &dir).unwrap();
-    drop(Store::open_marking_migration(&config, Arc::new(SystemClock)).unwrap());
-    assert!(!marker.exists());
-
-    // Migrated: nothing is pending, and an earlier start's leftover goes.
-    migrate::marking(&path, || {
-        assert!(!marker.exists());
-        std::fs::write(&marker, "").unwrap();
-        Ok(())
-    })
-    .unwrap();
-    assert!(!marker.exists());
 }

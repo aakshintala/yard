@@ -38,10 +38,10 @@ fn a_park_kept_parked_behind_a_ticket_ends_waiting_and_wakes_on_its_merge() {
     assert_eq!(row.end_reason, Some(EndReason::Waiting));
     assert_eq!(
         row.wait,
-        Some(crate::store::TicketWait {
+        Some(Box::new(crate::store::TicketWait {
             ticket: fix,
             why: "kept parked until t-1171 is live".to_string()
-        })
+        }))
     );
     let line = crate::cli::activation_line(&row);
     assert!(

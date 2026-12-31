@@ -1,7 +1,7 @@
-# Limit tests using the live server to one process while the first Cargo build
-# runs under the existing lock. Other tests can run at the same time instead of
-# waiting for suite-wide setup; each live server still checks freshness. The Mac's
-# real icon compiler tests share this group to avoid contention with that build.
+# CI builds the live-test programs before nextest, outside the per-test timeout.
+# Local tests build them under the existing lock when needed. Limit live tests
+# to one process so lock waiters do not occupy all test slots; the Mac's real
+# icon compiler tests share the group to avoid contention with a local build.
 [test-groups]
 live-build = { max-threads = 1 }
 
@@ -11,6 +11,7 @@ live-build = { max-threads = 1 }
 # CI uploads as an artifact.
 [profile.ci]
 fail-fast = false
+slow-timeout = { period = "60s", terminate-after = 5 }
 
 [profile.ci.junit]
 path = "junit.xml"

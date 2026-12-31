@@ -21,8 +21,8 @@ use super::parks::{Park, park_headline};
 use super::posts::{OWNER, Post, PostKind, QuestionBody};
 use super::works::NewWork;
 use super::{Store, StoreError, Subject, SubjectKind};
-use crate::brief::{cut, when};
-use crate::types::{TicketId, Timestamp};
+use crate::values::ids::{TicketId, Timestamp};
+use crate::values::text::{cut, when};
 
 mod cost;
 mod done;
@@ -368,7 +368,7 @@ impl Store {
 
     /// The facts pack of `note`: everything its role needs to write the
     /// note, so the activation reads nothing else (D-1181-1). An empty list
-    /// says "None."; a pack past [`crate::status_note::PACK_MAX_BYTES`]
+    /// says "None."; a pack past [`crate::values::constants::PACK_MAX_BYTES`]
     /// leaves lines out and counts them.
     pub(crate) fn status_facts(&self, note: &StatusNote) -> Result<String, StoreError> {
         let repo = note.repo.as_str();
@@ -474,11 +474,11 @@ impl Store {
         sections.push(self.role_section(repo, &note.role, counted)?);
         sections.push(Section::plain("Milestones", self.milestone_counts(repo)?));
         // The part the pack is held in adds a heading and a blank line.
-        let around = crate::brief::heading("The facts pack").len() + 2;
+        let around = crate::values::text::heading("The facts pack").len() + 2;
         Ok(fit(
             &head,
             sections,
-            crate::status_note::PACK_MAX_BYTES - around,
+            crate::values::constants::PACK_MAX_BYTES - around,
         ))
     }
 

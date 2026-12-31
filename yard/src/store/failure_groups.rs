@@ -15,7 +15,7 @@ use serde_json::json;
 
 use super::posts::{NewPost, Post, PostKind};
 use super::{Store, StoreError, TicketState};
-use crate::types::{CommitSha, TicketId, Timestamp};
+use crate::values::ids::{CommitSha, TicketId, Timestamp};
 
 /// One failure of a test: its ticket, when it was recorded and the head it
 /// failed on, when the event names one.
@@ -79,7 +79,7 @@ impl Store {
     /// a test of a `wait_ci.failed`'s `new` or `tests` (a `ci.tests_failed`'s
     /// `tests`, on a pipeline with no `fix_ci` job), so one main's own red
     /// forgave does not count. A failure that names only its job or check (a
-    /// name [`crate::conductor::names_no_test`] tells, or an entry its event
+    /// name [`crate::values::failure_identity::names_no_test`] tells, or an entry its event
     /// lists in `jobs`) and a stale quarantine entry are none. A repo's `failed_test_pattern` can name the cause a job with no
     /// tests prints, which then groups as a test does.
     /// Returns the posts written. No head is known to hold a flake fix:
@@ -182,7 +182,7 @@ impl Store {
     }
 
     /// Each test that failed on a ticket of `repo` since `since`, with its
-    /// failures, by [`crate::conductor::test_identity`].
+    /// failures, by [`crate::values::failure_identity::identity`].
     fn failed_tests(
         &self,
         repo: &str,
@@ -225,13 +225,16 @@ impl Store {
         for (test, sighting) in rows {
             // A job's name alone shows no shared cause: a job that checks each
             // branch's own diff fails for each branch's own reason (t-1720).
-            let test = test.filter(|test| !crate::conductor::names_no_test(test));
+            let test = test.filter(|test| !crate::values::failure_identity::names_no_test(test));
             // The verdict spells a test in full and marks a `fixes_main`
             // target; both are the one test a sighting names.
             // A stale quarantine entry is the branch's own file, never a test
             // failing on two tickets (t-1252).
-            let test = test.as_deref().map(crate::conductor::test_identity);
-            let test = test.filter(|test| !crate::conductor::is_stale_quarantine(test));
+            let test = test
+                .as_deref()
+                .map(crate::values::failure_identity::identity);
+            let test =
+                test.filter(|test| !crate::values::failure_identity::is_stale_quarantine(test));
             if let Some(test) = test.filter(|test| !test.is_empty()) {
                 tests.entry(test.to_string()).or_default().push(sighting);
             }
@@ -333,7 +336,7 @@ impl Store {
     }
 
     /// The roles told of a failed check outside `repo`'s `main_checks`.
-    pub(crate) fn outside_main_roles(&self, repo: &str) -> crate::config::RoleList {
+    pub(crate) fn outside_main_roles(&self, repo: &str) -> crate::values::authority::RoleList {
         self.routing.alerts.outside_main(|| self.repo_role(repo))
     }
 
@@ -407,7 +410,7 @@ impl Store {
         Ok(self
             .main_fixes(repo)?
             .into_iter()
-            .find(|fix| fix.open && crate::conductor::is_main_fix_target(&fix.tests, test))
+            .find(|fix| fix.open && crate::values::failure_identity::is_target(&fix.tests, test))
             .map(|fix| (fix.ticket, "it is an open fix for red main")))
     }
 }
@@ -797,43 +800,6 @@ mod tests {
             let posts = store.group_failures(REPO, 24 * HOUR_MS).unwrap();
             assert_eq!(posts.len(), 1, "{test}: {posts:?}");
         }
-    }
-
-    /// A cause the repo's `failed_test_pattern` reads from a job's log
-    /// groups when two tickets share it, and not when each has its own
-    /// (t-1720).
-    #[test]
-    fn a_cause_the_repos_pattern_names_groups_only_when_it_is_the_same() {
-        use crate::ports::github::{FailedTestPattern, log_failed_tests};
-        let pattern = FailedTestPattern::new(r"^MISSED (\S+): ").unwrap();
-        let cause = |at: &str| {
-            let log = format!("2026-12-24T10:00:00.0000000Z MISSED {at}: replace f with ()");
-            log_failed_tests(Some(&pattern), &log)
-        };
-        let (store, _clock) = store();
-        let a = ticket(&store, "a", &[]).id;
-        let b = ticket(&store, "b", &[]).id;
-        let c = ticket(&store, "c", &[]).id;
-        store
-            .note_failed_tests(a, "c1", &cause("src/lua.rs:1112:9"), &[])
-            .unwrap();
-        store
-            .note_failed_tests(b, "c2", &cause("src/delete.rs:325:47"), &[])
-            .unwrap();
-        assert!(store.group_failures(REPO, 24 * HOUR_MS).unwrap().is_empty());
-
-        store
-            .note_failed_tests(c, "c3", &cause("src/lua.rs:1112:9"), &[])
-            .unwrap();
-        let posts = store.group_failures(REPO, 24 * HOUR_MS).unwrap();
-        assert_eq!(posts.len(), 1, "{posts:?}");
-        assert!(
-            posts[0].body.contains(&format!(
-                "\nTest: src/lua.rs:1112:9\nTickets of {REPO}: {a}, {c}\n"
-            )),
-            "{}",
-            posts[0].body
-        );
     }
 
     /// An open fix for red main covers only the tests its filing names, and

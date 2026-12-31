@@ -6,7 +6,7 @@ use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
 
 use super::{Store, StoreError};
-use crate::types::Timestamp;
+use crate::values::ids::Timestamp;
 
 /// Challenges that may wait for their assertion at once.
 pub(crate) const MAX_CHALLENGES: i64 = 64;

@@ -65,6 +65,43 @@ fn a_draft_is_kept_across_a_relaunch() {
 }
 
 #[test]
+fn unfinished_reply_name_is_tagged_after_leaving_and_returning() {
+    for size in [PHONE, MAC] {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, size, 10);
+        type_reply(&mut rt, "Hello @flywheel");
+        rt.update(|st, _| crate::ui::back(st));
+        rt.update(|st, _| open(st, KEPT.into(), 10, "Again".into()));
+        until(&mut rt, |st| {
+            shown(st).is_some_and(|t| !matches!(t.read, Read::Loading) && t.idle())
+        });
+        rt.update(|st, _| {
+            let t = find(st, 10).unwrap();
+            mention::finish(t);
+            assert_eq!(mention::tags(t), ["flywheel"]);
+        });
+
+        if size != MAC {
+            continue;
+        }
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, size, 10);
+        type_reply(&mut rt, "Hello @flywheel");
+        press(&mut rt, Key::Escape);
+        rt.update(|st, _| crate::ui::back(st));
+        rt.update(|st, _| open(st, KEPT.into(), 10, "Again".into()));
+        until(&mut rt, |st| {
+            shown(st).is_some_and(|t| !matches!(t.read, Read::Loading) && t.idle())
+        });
+        rt.update(|st, _| {
+            let t = find(st, 10).unwrap();
+            mention::finish(t);
+            assert!(mention::tags(t).is_empty());
+        });
+    }
+}
+
+#[test]
 fn a_refused_reply_says_why_and_keeps_the_draft() {
     let fake = Arc::new(Fake::console());
     fake.answer_writes(409, r#"{"ok":false,"error":"closed"}"#);
@@ -151,8 +188,76 @@ fn a_long_post_shows_its_first_part_and_show_more() {
 }
 
 #[test]
+fn a_long_post_keeps_a_link_across_the_cut() {
+    let fake = Arc::new(Fake::console());
+    let target = format!("https://example.com/{}", "a".repeat(2700));
+    let text = format!("Read this: [Open report]({target}) and more.");
+    let body = serde_json::json!({"id": 500, "title": "Long", "state": "open",
+        "posts": [{"id": 1, "at": 1_796_209_800_000_i64, "sender": "design",
+            "kind": "reply", "text": text}]});
+    fake.serve("/api/topics/500", body.to_string());
+    let mut rt = opened(&fake, PHONE, 500);
+    crate::ui_tests::tap(&mut rt, "more-1");
+    rt.frame(1.0 / 60.0);
+    let expanded = texts(&rt);
+    assert!(
+        expanded.iter().any(|w| w.contains("Open report")),
+        "{expanded:?}"
+    );
+    assert!(
+        !expanded.iter().any(|w| w.contains("](")),
+        "expanded: {expanded:?}"
+    );
+    crate::ui_tests::tap(&mut rt, "more-1");
+    rt.frame(1.0 / 60.0);
+    let words = texts(&rt);
+    assert!(words.iter().any(|w| w.contains("Open report")), "{words:?}");
+    assert!(
+        !words.iter().any(|w| w.contains("](")),
+        "raw link drawn: {words:?}"
+    );
+    assert_eq!(
+        rt.accessibility_action_by_role(
+            "link",
+            "Open report",
+            rune::rune_a11y::Action::Click,
+            None
+        ),
+        Ok(true)
+    );
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        rt.take_url_requests().as_slice(),
+        std::slice::from_ref(&target)
+    );
+    let body = serde_json::json!({"id": 500, "title": "Long", "state": "open",
+        "posts": [{"id": 1, "at": 1_796_209_800_000_i64, "sender": "design",
+            "kind": "reply", "text": format!("Read [Open report]({target})")}]});
+    fake.serve("/api/topics/500", body.to_string());
+    let rt = opened(&fake, PHONE, 500);
+    assert!(!texts(&rt).iter().any(|w| w == "Show more"));
+}
+
+#[test]
 fn a_long_body_is_cut_at_a_line_end() {
     assert_eq!(cut("short"), None);
     let body = format!("{}\n{}", "a".repeat(1990), "b".repeat(100));
     assert_eq!(cut(&body), Some("a".repeat(1990).as_str()));
+    let url = format!("https://example.com/{}", "x".repeat(2100));
+    for link in [url.clone(), format!("<{url}>")] {
+        let body = format!("See {link} after");
+        assert_eq!(cut(&body), Some(format!("See {link}").as_str()));
+    }
+    let body = format!("See [report]({url})");
+    assert_eq!(cut(&body), None, "a link ending the post needs no fold");
+    for body in [
+        format!("See `[{url}]` after"),
+        format!("```\n{url}\n``` after"),
+        format!("See [report]({url} after"),
+        format!("See [{} not a link", "x".repeat(2100)),
+    ] {
+        assert!(cut(&body).is_some_and(|head| head.len() <= 2000), "{body}");
+    }
+    let body = format!("First line\nSee [report]({url}) after");
+    assert_eq!(cut(&body), Some("First line"));
 }

@@ -1,5 +1,5 @@
-//! `GET /api/inbox`: Inbox's two sections, Needs you and Unread (console-api.md, Read endpoints,
-//! Inbox). The app reads its `unread` list; Needs you still comes from `GET /api/needs-you`.
+//! `GET /api/inbox`: the unread and Needs you lists (console-api.md, Read endpoints,
+//! `GET /api/inbox`). The app reads its `unread` list; Needs you still comes from `GET /api/needs-you`.
 //! The server read is t-485's; until it lands a console answers 404 and Unread reads as unknown.
 
 use serde::Deserialize;
@@ -20,7 +20,8 @@ pub(crate) struct Inbox {
     /// Every other thread the owner is subscribed to that holds an unread post, the latest post
     /// first.
     pub(crate) unread: Vec<Unread>,
-    /// Unread threads that also need the owner. Parks do not appear here.
+    /// Every thread that needs the owner, read or not ([`Unread::read`]), in needs-you order.
+    /// Parks do not appear here.
     #[serde(default, deserialize_with = "needs_threads")]
     pub(crate) needs: Vec<Unread>,
     /// The number of the newest unread mark this read saw, which Mark all read sends.
@@ -34,18 +35,11 @@ fn needs_threads<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Unread>, 
     Ok(entries
         .into_iter()
         .filter_map(|mut entry| {
-            if entry.get("kind").and_then(|v| v.as_str()) == Some("park")
-                || !(entry
-                    .get("unread")
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(false)
-                    || entry
-                        .get("marked")
-                        .and_then(|v| v.as_bool())
-                        .unwrap_or(false))
-            {
+            if entry.get("kind").and_then(|v| v.as_str()) == Some("park") {
                 return None;
             }
+            let flag = |name: &str| entry.get(name).and_then(|v| v.as_bool()) == Some(true);
+            let read = !(flag("unread") || flag("marked"));
             let last = entry.get("last")?.as_str()?.to_owned();
             let by = entry
                 .get("last_from")
@@ -53,7 +47,9 @@ fn needs_threads<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Unread>, 
                 .unwrap_or("")
                 .to_owned();
             entry["last"] = serde_json::json!({"by": by, "line": last});
-            serde_json::from_value(entry).ok()
+            let mut thread: Unread = serde_json::from_value(entry).ok()?;
+            thread.read = read;
+            Some(thread)
         })
         .collect())
 }
@@ -66,6 +62,9 @@ pub(crate) struct Unread {
     /// [`Inbox::mark`] of the read that held this row ([`get`]).
     #[serde(skip)]
     pub(crate) mark: u64,
+    /// A Needs-you entry with no unread post and no unread mark ([`Inbox::needs`]).
+    #[serde(skip)]
+    pub(crate) read: bool,
     /// Where the thread is: "#<slug>", "Direct" for a standing topic, "Direct · <role>" for a
     /// thread inside one, a role's name for another Direct thread, or "General".
     #[serde(default)]
@@ -76,11 +75,17 @@ pub(crate) struct Unread {
     #[serde(default)]
     pub(crate) last_at: i64,
     pub(crate) last: Last,
+    /// Jobs started by this thread, and pick-ups (not drawn as activity).
+    #[serde(default)]
+    pub(crate) activity: Vec<super::thread::Activity>,
+    /// Where each role taking part is to run and runs, for this thread.
+    #[serde(default)]
+    pub(crate) role_machines: Vec<super::machines::InThread>,
     /// The newest post's id.
     #[serde(default)]
     pub(crate) last_id: Option<u64>,
     /// The role, when the thread is that role's standing topic with the owner: its Direct
-    /// conversation (app.md, Inbox rows; t-1169).
+    /// conversation (app.md, Recent rows; t-1169).
     #[serde(default)]
     pub(crate) direct_role: Option<String>,
     /// In a standing topic, the thread inside the conversation its newest post is in.

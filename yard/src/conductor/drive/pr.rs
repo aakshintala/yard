@@ -392,7 +392,7 @@ impl Conductor<'_> {
     /// Reads the record and the set tier afresh on every call, so a raise or a
     /// role's change made during this pass is seen by the next job.
     pub(super) fn tier(&self, ticket: TicketId, step: Step, kind: JobKind) -> Result<Tier, Halt> {
-        let mut facts = Facts::fold(&self.events(ticket)?);
+        let mut facts = self.recorded_facts(ticket)?;
         let set = self.store.ticket(ticket)?.tier;
         let launches = matches!(
             step,
@@ -425,10 +425,10 @@ impl Conductor<'_> {
         existing: Option<&str>,
     ) -> Result<String, StoreError> {
         let mut brief = ticket_text(&ticket.title, &ticket.body);
-        for row in self.store.events(ticket.id)? {
-            if row.name != crate::store::TICKET_SPLIT {
-                continue;
-            }
+        for row in self
+            .store
+            .events_named(ticket.id, &[crate::store::TICKET_SPLIT])?
+        {
             let Some(parent) = row.payload["parent"]
                 .as_str()
                 .and_then(|id| id.parse::<TicketId>().ok())
@@ -794,7 +794,7 @@ impl Conductor<'_> {
             evidence,
             free_evidence,
             ..
-        } = Facts::fold(&self.events(ticket.id)?);
+        } = self.recorded_facts(ticket.id)?;
         let forgiven = self.forgiven_note(ticket.id)?;
         let written = PrWritten {
             changed: describe::block(&changed),
@@ -1116,7 +1116,7 @@ impl Conductor<'_> {
             return Ok(false);
         };
         // A ticket just moved here has its worktree made by the step.
-        if crate::dispatcher::unrooted_move(&self.store.events(ticket.id)?).is_some() {
+        if crate::dispatcher::unrooted_move(&self.store.placement_moves(ticket.id)?).is_some() {
             return Ok(false);
         }
         // A worktree not where the record has it is re-rooted by the step.

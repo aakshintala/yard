@@ -1,8 +1,8 @@
 use std::time::Duration;
 
 use super::*;
-use crate::ports::clock::fake::FakeClock;
 use crate::store::testing::store;
+use crate::values::clock::fake::FakeClock;
 
 fn note(sender: &str, to: &str) -> NewPost {
     NewPost {

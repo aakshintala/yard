@@ -2,61 +2,66 @@ back "" 16 2 44 44 bg=#e0e0e0 ink=#202020 label="Back"
 - "t-44" 68 18 254 12 bg=#e0e0e0 ink=#606060
 ticket-put-shelf "" 330 2 44 44 bg=#e0e0e0 ink=#202020 label="Put on shelf"
 - "Replay a Mac lane's events after a network break" 16 48 358 58 bg=#e0e0e0 ink=#202020
-ticket-block "" 16 118 358 58 bg=#e0e0e0 ink=#202020
-- "Review round 2 on mac" 51 130 248 20 bg=#e0e0e0 ink=#202020
-- "Started 2 Dec 13:30" 51 152 248 12 bg=#e0e0e0 ink=#606060
-- "Stop" 321 132 29 20 bg=#e0e0e0 ink=#202020
-ticket-tabs "" 16 176 358 48 bg=#e0e0e0 ink=#202020 label="Ticket"
-ticket-tab-overview "" 16 184 70 32 bg=#e0e0e0 ink=#202020 label="Overview"
-- "Overview" 26 194 50 12 bg=#e0e0e0 ink=#202020
-ticket-tab-activity "" 90 184 72 32 bg=#e0e0e0 ink=#202020 label="Activity 5"
-- "Activity" 100 194 39 12 bg=#e0e0e0 ink=#202020
-- "5" 145 194 7 12 bg=#e0e0e0 ink=#606060
-ticket-tab-decisions "" 165 184 83 32 bg=#e0e0e0 ink=#202020 label="Decisions 2"
-- "Decisions" 175 194 51 12 bg=#e0e0e0 ink=#202020
-- "2" 232 194 7 12 bg=#e0e0e0 ink=#606060
-ticket-tab-runs "" 253 184 46 32 bg=#e0e0e0 ink=#202020 label="Runs"
-- "Runs" 263 194 26 12 bg=#e0e0e0 ink=#202020
-ticket-main "" 0 224 390 554 bg=#e0e0e0 ink=#202020
-- "What changes" 16 -83 118 23 empty
-- "Every event reaches the store once, oldest first, after an outage." 16 -52 358 44 empty
-- "Problem" 16 20 68 23 bg=#e0e0e0 ink=#202020
-- "A Mac conductor loses its events while yardd is unreachable." 16 51 358 44 bg=#e0e0e0 ink=#202020
-- "Done when" 16 123 93 23 bg=#e0e0e0 ink=#202020
-- "0 of 3" 117 124 258 22 bg=#e0e0e0 ink=#202020
-- "A Mac conductor buffers events while yardd is unreachable" 39 154 335 44 bg=#e0e0e0 ink=#202020
-- "Buffered events replay oldest first when it returns" 39 206 335 44 bg=#e0e0e0 ink=#202020
-- "No event is written twice" 39 258 335 22 bg=#e0e0e0 ink=#202020
-ticket-builder "" 16 308 358 32 bg=#e0e0e0 ink=#202020 label="For the builder"
-- "For the builder" 16 313 335 23 bg=#e0e0e0 ink=#202020
-- "Details" 16 368 56 23 bg=#e0e0e0 ink=#202020
-ticket-facts "" 16 399 358 355 bg=#e0e0e0 ink=#202020
-- "State" 16 408 112 22 bg=#e0e0e0 ink=#606060
-- "Running" 159 408 58 22 bg=#e0e0e0 ink=#202020
-- "Pull request" 16 449 112 22 bg=#e0e0e0 ink=#606060
-- "#49" 140 449 234 22 bg=#e0e0e0 ink=#202020 label="#49"
-- "Changes" 16 490 112 22 bg=#e0e0e0 ink=#606060
-- "Files changed" 140 490 234 22 bg=#e0e0e0 ink=#202020 label="Files changed"
-- "Milestone" 16 531 112 22 bg=#e0e0e0 ink=#606060
-- "Lanes" 140 531 234 22 bg=#e0e0e0 ink=#202020 label="Lanes"
-- "Review" 16 572 112 22 bg=#e0e0e0 ink=#606060
-- "Standard, round 2, 1 open" 140 572 234 22 bg=#e0e0e0 ink=#202020
+ticket-block "" 16 118 358 68 bg=#e0e0e0 ink=#202020
+- "Review round 2 on mac" 51 130 194 20 bg=#e0e0e0 ink=#202020
+- "Started 2 Dec 13:30" 51 152 194 12 bg=#e0e0e0 ink=#606060
+- "Stop" 267 132 29 20 bg=#e0e0e0 ink=#202020
+ticket-tabs "" 16 186 358 48 bg=#e0e0e0 ink=#202020 label="Ticket"
+ticket-tab-overview "" 16 194 70 32 bg=#e0e0e0 ink=#202020 label="Overview"
+- "Overview" 26 204 50 12 bg=#e0e0e0 ink=#202020
+ticket-tab-activity "" 90 194 72 32 bg=#e0e0e0 ink=#202020 label="Activity 5"
+- "Activity" 100 204 39 12 bg=#e0e0e0 ink=#202020
+- "5" 145 204 7 12 bg=#e0e0e0 ink=#606060
+ticket-tab-decisions "" 165 194 83 32 bg=#e0e0e0 ink=#202020 label="Decisions 2"
+- "Decisions" 175 204 51 12 bg=#e0e0e0 ink=#202020
+- "2" 232 204 7 12 bg=#e0e0e0 ink=#606060
+ticket-tab-runs "" 253 194 46 32 bg=#e0e0e0 ink=#202020 label="Runs"
+- "Runs" 263 204 26 12 bg=#e0e0e0 ink=#202020
+ticket-main "" 0 234 390 544 bg=#e0e0e0 ink=#202020
+- "What changes" 16 -124 118 23 empty
+- "Every event reaches the store once, oldest first, after an outage." 16 -93 358 44 empty
+- "Problem" 16 -21 68 23 cut by the top
+- "A Mac conductor loses its events while yardd is unreachable." 16 10 358 44 bg=#e0e0e0 ink=#202020
+- "Done when" 16 82 93 23 bg=#e0e0e0 ink=#202020
+- "0 of 3" 117 83 258 22 bg=#e0e0e0 ink=#202020
+- "A Mac conductor buffers events while yardd is unreachable" 39 113 335 44 bg=#e0e0e0 ink=#202020
+- "Buffered events replay oldest first when it returns" 39 165 335 44 bg=#e0e0e0 ink=#202020
+- "No event is written twice" 39 217 335 22 bg=#e0e0e0 ink=#a0c0c0
+ticket-builder "" 16 267 358 32 bg=#e0e0e0 ink=#202020 label="For the builder"
+- "For the builder" 16 272 335 23 bg=#e0e0e0 ink=#202020
+- "Details" 16 327 56 23 bg=#e0e0e0 ink=#202020
+ticket-facts "" 16 358 358 396 bg=#e0e0e0 ink=#202020
+- "State" 16 367 112 22 bg=#e0e0e0 ink=#606060
+- "Running" 159 367 58 22 bg=#e0e0e0 ink=#202020
+- "Pull request" 16 408 112 22 bg=#e0e0e0 ink=#606060
+- "#49" 140 408 234 22 bg=#e0e0e0 ink=#202020 label="#49"
+- "Changes" 16 449 112 22 bg=#e0e0e0 ink=#606060
+- "Files changed" 140 449 234 22 bg=#e0e0e0 ink=#202020 label="Files changed"
+- "Milestone" 16 490 112 22 bg=#e0e0e0 ink=#606060
+- "Lanes" 140 490 167 22 bg=#e0e0e0 ink=#202020 label="Lanes"
+ticket-change-milestone "Change" 319 490 55 22 bg=#e0e0e0 ink=#2080e0 label="Change Milestone"
+- "Review" 16 531 112 22 bg=#e0e0e0 ink=#606060
+- "Standard, round 2, 1 open" 140 531 234 22 bg=#e0e0e0 ink=#202020
+- "Priority" 16 572 112 22 bg=#e0e0e0 ink=#606060
+- "Normal" 140 572 167 22 bg=#e0e0e0 ink=#202020
+ticket-change-priority "Change" 319 572 55 22 bg=#e0e0e0 ink=#2080e0 label="Change Priority"
 - "Labels" 16 613 112 22 bg=#e0e0e0 ink=#606060
-- "improve" 140 613 234 22 bg=#e0e0e0 ink=#202020 label="improve"
+- "improve" 140 613 167 22 bg=#e0e0e0 ink=#202020 label="improve"
+ticket-change-labels "Change" 319 613 55 22 bg=#e0e0e0 ink=#2080e0 label="Change Labels"
 - "Filed" 16 654 112 22 bg=#e0e0e0 ink=#606060
 - "2 Dec 05:40, by Flywheel" 140 654 234 22 bg=#e0e0e0 ink=#202020
 - "On the shelf" 16 695 112 50 bg=#e0e0e0 ink=#606060
 - "Direct · design" 140 695 234 22 bg=#e0e0e0 ink=#202020 label="Direct · design"
 - "Direct · archivist" 140 723 234 22 bg=#e0e0e0 ink=#202020
 home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#806000
-bar-home "" 16 786 72 44 bg=#e0e0e0 ink=#2080e0 label="Home"
-- "Home" 36 813 31 12 bg=#e0e0e0 ink=#2080e0
-bar-inbox "" 88 786 72 44 bg=#e0e0e0 ink=#806000 label="Inbox, 4 need you"
-- "4" 139 787 7 12 bg=#e0e0e0 ink=#806000
-- "Inbox" 109 813 29 12 bg=#e0e0e0 ink=#606060
-bar-recent "" 159 786 72 44 bg=#e0e0e0 ink=#606060 label="Recent"
-- "Recent" 177 813 36 12 bg=#e0e0e0 ink=#606060
-bar-tickets "" 231 786 72 44 bg=#e0e0e0 ink=#606060 label="Tickets"
-- "Tickets" 248 813 38 12 bg=#e0e0e0 ink=#606060
-bar-search "" 302 786 72 44 bg=#e0e0e0 ink=#606060 label="Search"
-- "Search" 320 813 37 12 bg=#e0e0e0 ink=#606060
+bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#2080e0 label="Home"
+- "Home" 45 813 31 12 bg=#e0e0e0 ink=#2080e0
+bar-recent "" 106 786 90 44 bg=#e0e0e0 ink=#806000 label="Recent, 4 need you"
+bar-recent-icon "" 139 791 22 22 bg=#e0e0e0 ink=#606060
+bar-recent-count "" 161 785 16 16 bg=#e0e0e0 ink=#806000
+- "4" 166 787 7 12 bg=#e0e0e0 ink=#806000
+- "Recent" 132 813 36 12 bg=#e0e0e0 ink=#606060
+bar-tickets "" 195 786 90 44 bg=#e0e0e0 ink=#606060 label="Tickets"
+- "Tickets" 221 813 38 12 bg=#e0e0e0 ink=#606060
+bar-search "" 285 786 90 44 bg=#e0e0e0 ink=#606060 label="Search"
+- "Search" 311 813 37 12 bg=#e0e0e0 ink=#606060

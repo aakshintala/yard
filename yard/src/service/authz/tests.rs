@@ -68,6 +68,28 @@ fn config() -> &'static Config {
 }
 
 #[test]
+fn outside_ask_is_role_only_even_before_identity_enforcement() {
+    let args = [
+        "outside",
+        "ask",
+        "--from",
+        "surveyor",
+        "--repo",
+        "other/project",
+        "--login",
+        "posting-owner",
+        "--issue",
+        "1",
+        "--text-file",
+        "-",
+    ];
+    row(&args, &Fixed::default(), "--yyy----");
+    let cmd = command(&args);
+    assert!(always_applied(&cmd));
+    assert!(!owner_token_may(&cmd));
+}
+
+#[test]
 fn page_check_is_for_roles_owner_and_admin_only() {
     for args in [
         ["page", "check", "page.json"],
@@ -115,6 +137,30 @@ fn row(args: &[&str], facts: &Fixed, allowed: &str) {
         seen, allowed,
         "{args:?}: owner admin surveyor flywheel switchyard lane worker review uid"
     );
+}
+
+#[test]
+fn only_owner_and_admin_place_and_move_roles() {
+    let none = Fixed::default();
+    row(&["role", "host", "flywheel", "box"], &none, "yy-------");
+    let start = ["role", "host", "flywheel", "box", "--subject", "topic:1"];
+    row(&start, &none, "yy-------");
+    let moved = [
+        "role",
+        "move",
+        "flywheel",
+        "--subject",
+        "topic:1",
+        "--host",
+        "box",
+    ];
+    row(&moved, &none, "yy-------");
+    let lost = [&moved[..], &["--abandon-lost", "--confirm"]].concat();
+    row(&lost, &none, "yy-------");
+    assert!(always_applied(&command(&start)));
+    assert!(always_applied(&command(&moved)));
+    let held = ["activation", "resume", "--host", "box"];
+    row(&held, &none, "yy-------");
 }
 
 #[test]
@@ -488,9 +534,10 @@ fn every_row_of_the_table_for_every_column() {
     row(
         &["ticket", "close", "t-1", "--note", "split"],
         &facts,
-        "-yyyy-y--",
+        "yyyyy-y--",
     );
     row(&["ticket", "tier", "t-1", "deep"], &facts, "-yyyy----");
+    row(&["ticket", "mark", "t-1", "run"], &facts, "-yyyy----");
     row(&["ticket", "reopen", "t-1"], &facts, "-yyyy----");
     // Order O1: any role sets any level; a lane sets none, at creation
     // or after.
@@ -552,13 +599,14 @@ fn every_row_of_the_table_for_every_column() {
         &facts,
         "-yyyy----",
     );
-    // A role may set a hold, labels and a milestone, switchyard included.
+    // A role or the console owner may set holds, labels and a milestone.
     row(
         &["ticket", "hold", "t-1", "--until", "2026-12-25"],
         &facts,
-        "-yyyy----",
+        "yyyyy----",
     );
-    row(&["ticket", "hold", "t-1", "--clear"], &facts, "-yyyy----");
+    row(&["ticket", "hold", "t-1", "--clear"], &facts, "yyyyy----");
+    row(&["ticket", "label", "t-1", "bug"], &facts, "yyyyy----");
     // move.md section 4a: every role files a capture; no lane or worker.
     row(
         &[
@@ -578,7 +626,7 @@ fn every_row_of_the_table_for_every_column() {
     row(
         &["ticket", "milestone", "t-1", "--clear"],
         &facts,
-        "-yyyy----",
+        "yyyyy----",
     );
     row(&["claim", "t-1", "--lease-secs", "60"], &facts, "-y----y--");
     row(&["run", "t-1"], &facts, "-yyyyyy--");
@@ -651,6 +699,9 @@ fn every_row_of_the_table_for_every_column() {
     // A lane may not move its own job to other tools.
     row(&["job", "retool", "4", "--why", "W"], &facts, "-yyyy----");
     row(&["job", "show", "4"], &facts, "-yyyy----");
+    row(&["job", "list"], &facts, "yyyyy----");
+    row(&["role", "list"], &facts, "yyyyy----");
+    row(&["role", "show", "flywheel"], &facts, "yyyyy----");
     row(&["tools", "deploy", "abc123"], &facts, "-yyyy----");
     assert!(always_applied(&command(&["tools", "deploy", "abc123"])));
     row(&["deploy", "pick"], &facts, "-yyyy----");
@@ -694,8 +745,6 @@ fn every_row_of_the_table_for_every_column() {
     row(&["work", "list"], &facts, "yyyyyyyy-");
     let open = ["work", "open", "--name", "N", "--slug", "n", "--scope", "S"];
     row(&open, &facts, "yyyyy----");
-    let kept = [&open[..], &["--keeper", "flywheel"]].concat();
-    row(&kept, &facts, "yyyyy----");
     let edit = ["work", "edit", "n", "--name", "M"];
     row(&edit, &facts, "yyyyy----");
     assert!(always_applied(&command(&edit)));
@@ -704,7 +753,7 @@ fn every_row_of_the_table_for_every_column() {
         let actor = Actor::Identity(name.to_string());
         let refusal = authorize(&actor, &command(&edit), &facts, config()).unwrap_err();
         assert!(
-            refusal.0.contains("a role that opened or keeps it"),
+            refusal.0.contains("a role that opened it"),
             "{name}: {}",
             refusal.0
         );
@@ -1838,10 +1887,10 @@ fn post_edits_are_author_writes_under_every_enforcement_mode() {
     assert!(always_applied(&command(&args)));
 }
 
-/// identities.md, `backup now`: admin and the chief's role, under every
-/// `enforce` value.
+/// identities.md, `backup now` and `state rebuild`: admin and the chief's
+/// role, under every `enforce` value.
 #[test]
-fn only_admin_and_the_chiefs_role_back_the_store_up() {
+fn only_admin_and_the_chiefs_role_back_the_store_up_or_rebuild_its_state() {
     let mut config = config().clone();
     let mut chief = config.role("chief");
     chief.chief = true;
@@ -1849,16 +1898,52 @@ fn only_admin_and_the_chiefs_role_back_the_store_up() {
         .roles
         .get_or_insert_default()
         .insert("chief".into(), chief);
-    let backup = command(&["backup", "now"]);
-    assert!(always_applied(&backup));
-    for actor in [Actor::Admin, Actor::Identity("role:chief".into())] {
-        assert_eq!(authorize(&actor, &backup, &holding(), &config), Ok(()));
+    for args in [&["backup", "now"][..], &["state", "rebuild", "--all"]] {
+        let command = command(args);
+        assert!(always_applied(&command));
+        for actor in [Actor::Admin, Actor::Identity("role:chief".into())] {
+            assert_eq!(authorize(&actor, &command, &holding(), &config), Ok(()));
+        }
+        for identity in ["role:surveyor", "lane:t-1", "worker:mac"] {
+            let actor = Actor::Identity(identity.into());
+            assert!(
+                authorize(&actor, &command, &holding(), &config).is_err(),
+                "{identity}"
+            );
+        }
     }
-    for identity in ["role:surveyor", "lane:t-1", "worker:mac"] {
-        let actor = Actor::Identity(identity.into());
-        assert!(
-            authorize(&actor, &backup, &holding(), &config).is_err(),
-            "{identity}"
-        );
-    }
+    // The check only reads: any role, and no job.
+    let check = command(&["state", "check"]);
+    let surveyor = Actor::Identity("role:surveyor".into());
+    assert_eq!(authorize(&surveyor, &check, &holding(), &config), Ok(()));
+    let lane = Actor::Identity("lane:t-1".into());
+    assert!(authorize(&lane, &check, &holding(), &config).is_err());
+}
+
+#[test]
+fn a_repo_is_looked_at_by_admin_the_chief_and_its_own_role() {
+    // The refusals below hold under every `enforce` value.
+    assert!(always_applied(&command(&[
+        "repo",
+        "look",
+        "example/widgets"
+    ])));
+    // Columns: owner admin surveyor flywheel switchyard lane worker review uid.
+    row(
+        &["repo", "look", "example/widgets"],
+        &Fixed::default(),
+        "-y-y-----",
+    );
+    // A repo yard does not serve has no role of its own.
+    row(
+        &["repo", "look", "example/other"],
+        &Fixed::default(),
+        "-y-------",
+    );
+    let text = crate::config::testing::full("yard.db")
+        .replace("[roles.surveyor]", "[roles.surveyor]\nchief = true");
+    let config = Config::parse(&text, std::path::Path::new("")).unwrap();
+    let chief = Actor::Identity("role:surveyor".to_string());
+    let look = command(&["repo", "look", "example/other"]);
+    assert!(authorize(&chief, &look, &Fixed::default(), &config).is_ok());
 }

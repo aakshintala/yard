@@ -66,6 +66,8 @@ pub(crate) struct Report {
     pub(crate) suites: BTreeSet<String>,
     /// Failed cases whose captured output reports a failed build.
     pub(crate) build_failed: BTreeSet<(String, String)>,
+    /// Failure message and captured output, by binary and test.
+    pub(crate) output: BTreeMap<(String, String), String>,
 }
 
 /// One Actions run on a head, with its jobs and what each test job's
@@ -293,9 +295,9 @@ pub(crate) fn read_failures(runs: &[RunRead], test_jobs: &[TestJob]) -> Result<F
     Ok(failures)
 }
 
-/// How a failure that is a stale quarantine entry starts: the entry follows,
-/// as `quarantine-skips.sh` names it (`scripts/quarantine/<ws>/<test>`).
-pub(crate) const STALE_QUARANTINE: &str = "stale quarantine entry ";
+pub(crate) use crate::values::failure_identity::{
+    FIXES_MAIN_TARGET, STALE_QUARANTINE, identity, is_stale_quarantine, is_target, names_no_test,
+};
 
 /// The line `quarantine-skips.sh --check-listed` prints for an entry that
 /// names no compiled test, up to the entry.
@@ -328,27 +330,6 @@ pub(crate) fn stale_quarantine_entries(log: &str) -> Vec<String> {
     entries
 }
 
-/// Whether a failure, as a verdict's `new` or wait_ci's failures name it, is
-/// a stale quarantine entry: the branch's own to rename or delete, never a
-/// test failing, so it groups with no other ticket's failure.
-pub(crate) fn is_stale_quarantine(failure: &str) -> bool {
-    failure.starts_with(STALE_QUARANTINE)
-}
-
-/// Whether a failure's name, as an event or a sighting spells it, is
-/// `job:<workflow>/<job>` or `check:<owner>/<repo>`: a job or a whole check
-/// and no test. It says where something failed, not what, so two tickets with
-/// it share no known cause (t-1720). A test in a module `job` or `check`
-/// (`job::t`) is a test. A verdict's own entries for a job are not told by
-/// their text, which a test's name can match: they are [`Failures::other`].
-pub(crate) fn names_no_test(failure: &str) -> bool {
-    ["job:", "check:"].iter().any(|prefix| {
-        failure
-            .strip_prefix(prefix)
-            .is_some_and(|rest| !rest.starts_with(':'))
-    })
-}
-
 /// Conditions 4 and 5: lay main's failing tests over a head's failures.
 /// `targets` are the test names a `fixes_main` ticket was filed for.
 pub(crate) fn judge(
@@ -378,33 +359,6 @@ pub(crate) fn judge(
     } else {
         Verdict::Failure { new, forgiven }
     }
-}
-
-/// What [`judge`] adds after a test that is one of a `fixes_main` ticket's
-/// targets.
-pub(crate) const FIXES_MAIN_TARGET: &str = " (fixes_main target)";
-
-/// The test a `new` entry of a verdict names, as `flake.seen` and a flake
-/// ticket name it: the entry without [`FIXES_MAIN_TARGET`], and of a full
-/// identity (`<workflow>/<job>: <binary> <test>`, [`TestId`]'s display) its
-/// test. Any other entry (a `job:` name, a failed check with no test) is its
-/// own identity.
-pub(crate) fn identity(entry: &str) -> &str {
-    let entry = entry.strip_suffix(FIXES_MAIN_TARGET).unwrap_or(entry);
-    match entry.split_once(": ") {
-        Some((head, rest)) if head.contains('/') => {
-            rest.split_once(' ').map_or(entry, |(_, test)| test)
-        }
-        _ => entry,
-    }
-}
-
-/// Whether `test` is one of a `fixes_main` ticket's `targets`: the name
-/// itself, or its last path parts after `::`.
-pub(crate) fn is_target(targets: &[String], test: &str) -> bool {
-    targets
-        .iter()
-        .any(|t| t == test || test.ends_with(&format!("::{t}")))
 }
 
 /// Main's failing tests from its decided head's runs: every failed test of
@@ -531,9 +485,14 @@ pub(crate) fn parse_junit(text: &str) -> Result<Report, String> {
                         .ok_or("junit.xml: testcase outside testsuite")?;
                     if matches!(outcome, Outcome::Failed | Outcome::Flaky)
                         && let Some(start) = case_start.take()
-                        && build_failed_output(&text[start..text.len() - rest.len()])
                     {
-                        report.build_failed.insert((binary.clone(), test.clone()));
+                        let xml = &text[start..text.len() - rest.len()];
+                        if build_failed_output(xml) {
+                            report.build_failed.insert((binary.clone(), test.clone()));
+                        }
+                        report
+                            .output
+                            .insert((binary.clone(), test.clone()), case_output(xml));
                     }
                     report.cases.push((binary, test, outcome));
                 }
@@ -598,6 +557,59 @@ pub(crate) fn parse_junit(text: &str) -> Result<Report, String> {
         return Err("junit.xml ends inside an open element".to_string());
     }
     Ok(report)
+}
+
+/// Extract the failure's message and the case's captured streams. The caller
+/// has already validated the XML, including nesting and CDATA delimiters.
+fn case_output(mut rest: &str) -> String {
+    let mut output = String::new();
+    let mut capture_depth = 0usize;
+    while let Some(open) = rest.find('<') {
+        if capture_depth > 0 {
+            output.push_str(&decode(&rest[..open]));
+        }
+        rest = &rest[open..];
+        if let Some(after) = rest.strip_prefix("<![CDATA[") {
+            let Some(end) = after.find("]]>") else { break };
+            if capture_depth > 0 {
+                output.push_str(&after[..end]);
+            }
+            rest = &after[end + 3..];
+            continue;
+        }
+        if let Some(after) = rest.strip_prefix("<!--") {
+            let Some(end) = after.find("-->") else { break };
+            rest = &after[end + 3..];
+            continue;
+        }
+        let Some(end) = tag_end(rest) else { break };
+        let tag = &rest[1..end];
+        rest = &rest[end + 1..];
+        let name = tag
+            .trim_start_matches('/')
+            .split_whitespace()
+            .next()
+            .unwrap_or("")
+            .trim_end_matches('/');
+        if matches!(
+            name,
+            "failure" | "error" | "flakyFailure" | "flakyError" | "system-out" | "system-err"
+        ) {
+            if tag.starts_with('/') {
+                capture_depth = capture_depth.saturating_sub(1);
+                output.push('\n');
+            } else {
+                if let Some(message) = attribute(tag, "message") {
+                    output.push_str(&message);
+                    output.push('\n');
+                }
+                if !tag.ends_with('/') {
+                    capture_depth += 1;
+                }
+            }
+        }
+    }
+    output.trim().to_string()
 }
 
 /// The index of the `>` that closes the tag `text` starts with, quotes

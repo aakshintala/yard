@@ -6,29 +6,105 @@
 
 use std::collections::BTreeMap;
 
+use super::watch::{CHURN_FAILURES, HEAD_EVENTS, MERGES};
 use super::*;
-use crate::conductor::{Facts, Step, overlap_open};
+use crate::conductor::{Step, overlap_open};
 use crate::store::{EventRow, OpenWait, Ticket};
 
 /// How long a repo with a ready ticket merges nothing before its role is told.
 const STALL_MINUTES: i64 = 30;
 
+/// The events the watch's rules look at: stops, the pull request, the merges
+/// of main, an overlap wait, and what begins a wait on checks.
+const WATCH_RECORDS: [&str; 35] = [
+    "parked",
+    "spend.stopped",
+    "unparked",
+    "close.requested",
+    "open_pr.done",
+    "merge.done",
+    "after_merge.pr_closed",
+    "pr.observed_closed",
+    "pr.observed_open",
+    "wait_ci.done",
+    "wait_ci.rerun",
+    "wait_ci.merged_main",
+    "wait_ci.merged_main_before_rerun",
+    "merge.repair_started",
+    "merge.overlap_wait",
+    "merge.overlap_done",
+    "push.done",
+    "head.adopted",
+    "merge.head_moved",
+    "pr.ready",
+    "merge.repaired",
+    "merge.resolved",
+    "check.repaired",
+    "check.fixed",
+    "review.done",
+    "fix.done",
+    "verify.done",
+    "findings.settled",
+    "ci.queued_seen",
+    "ci.queued_gone",
+    "build.main_refreshed",
+    "build.done",
+    "check.ceilings_raised",
+    "worktree.moved",
+    "push.rebuilt",
+];
+
 /// Each repo's ready tickets, with their open waits.
 type Ready = BTreeMap<String, Vec<(TicketId, Option<OpenWait>)>>;
 
-/// The open tickets with their histories: one reading for a whole watch pass.
-pub(super) type Histories = Vec<(Ticket, Arc<Vec<EventRow>>)>;
+/// The open tickets with the events the watch judges them by
+/// ([`Dispatcher::watch_records`]): one reading for a whole watch pass.
+pub(super) type Histories = Vec<(Ticket, Vec<EventRow>)>;
 
 impl Dispatcher {
     pub(super) fn open_histories(&self) -> Result<Histories, StoreError> {
         self.store
             .open_tickets()?
             .into_iter()
+            .filter(|ticket| {
+                !self
+                    .config
+                    .repos
+                    .get(&ticket.repo)
+                    .is_some_and(|repo| repo.access_only)
+            })
             .map(|ticket| {
-                let events = self.store.history(ticket.id)?;
+                let events = self.watch_records(ticket.id)?;
                 Ok((ticket, events))
             })
             .collect()
+    }
+
+    /// The events of `id` the watch's rules read: the newest of each name,
+    /// its last event but a PR observation, which a stall is timed from, and
+    /// what churn counts: the park before a standing one, the merges and
+    /// failures since the last green head and, with failures enough for a test
+    /// to have failed on three heads, the heads between them. What older pushes
+    /// and PR observations left is not read (ticket-state.md section 1).
+    fn watch_records(&self, id: TicketId) -> Result<Vec<EventRow>, StoreError> {
+        let store = &self.store;
+        let mut events = store.newest_named(id, &WATCH_RECORDS, i64::MAX)?;
+        let newest = |name: &str| events.iter().find(|e| e.name == name).map(|e| e.seq);
+        let green = newest("wait_ci.done").unwrap_or(i64::MIN);
+        let park = newest("parked").filter(|park| Some(*park) > newest("unparked"));
+        if let Some(park) = park {
+            events.extend(store.newest_named(id, &["parked"], park)?);
+        }
+        events.extend(store.events_named_between(id, &MERGES, green, i64::MAX)?);
+        let failures = store.events_named_between(id, &CHURN_FAILURES, green, i64::MAX)?;
+        if let [first, _, .., last] = failures.as_slice() {
+            events.extend(store.events_named_between(id, &HEAD_EVENTS, first.seq, last.seq)?);
+        }
+        events.extend(failures);
+        events.extend(store.last_event_but(id, &["pr.observed_closed", "pr.observed_open"])?);
+        events.sort_by_key(|event| event.seq);
+        events.dedup_by_key(|event| event.seq);
+        Ok(events)
     }
 
     pub(super) fn watch_merge_stall(
@@ -99,7 +175,7 @@ impl Dispatcher {
                 continue;
             }
             if stopped(events).is_some()
-                || self.next_step(ticket, events) != Some(Step::Merge)
+                || self.next_step(ticket)? != Some(Step::Merge)
                 || self.store.is_held(ticket.id)?
                 || self.store.merge_hold(ticket.id)?.is_some()
             {
@@ -163,7 +239,7 @@ impl Dispatcher {
         }
         // An approval can land with no pass to see it, so the record's
         // approvals decide the second review, not the wait alone.
-        let facts = Facts::fold(&crate::conductor::event_read::lenient(events));
+        let facts = crate::conductor::event_read::lenient_facts(&self.store, ticket.id)?;
         Ok(facts.second_review.as_ref().is_some_and(|due| {
             Some(&due.head) == facts.pushed.as_ref()
                 && !facts.approvals.iter().any(|(role, head)| {

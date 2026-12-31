@@ -12,7 +12,7 @@ use rusqlite::{OptionalExtension, params};
 use serde_json::Value;
 
 use super::{Store, StoreError};
-use crate::types::PrNumber;
+use crate::values::ids::PrNumber;
 
 impl Store {
     /// The last verdict posted on `pr` of `repo`, with the head it was on.

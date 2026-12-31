@@ -3,7 +3,7 @@
 use super::tests::has;
 use super::*;
 use crate::config::Models;
-pub(crate) use crate::values::pipeline_load::plan::PLANNED;
+pub(crate) use crate::values::pipeline_load::fixtures::PLANNED;
 
 /// `[models]` with the build list on family `a` and the verify list `verify`.
 fn models(verify: &str) -> Models {

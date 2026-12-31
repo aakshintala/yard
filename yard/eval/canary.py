@@ -4,11 +4,11 @@
   canary.py run [--driver NAME ...] [--task NAME | --full] [--date YYYY-MM-DD]
                 [--turns N] [--max-tokens N] [--deadline-secs N]
                 [--series FILE] [--config FILE] [--runner PROGRAM] [--keep]
-  canary.py role DRIVER [--deadline-secs N] [--config FILE] [--runner PROGRAM]
+  canary.py role DRIVER [--program FILE] [--deadline-secs N] [--config FILE]\n                        [--runner PROGRAM]
   canary.py report [--days N] [--series FILE] [--config FILE] [--baseline NAME]
 
 `run` gives one small coding task to each driver of yard's harness crate
-(claude, fiber, grok, antigravity), one real session per driver, grades the file the
+(claude, fiber, grok, antigravity, pi), one real session per driver, grades the file the
 session wrote against the task's hidden cases, and appends one row per
 driver to the series file (JSON lines). The day's task rotates by date;
 `--full` runs all three. Without `--runner` it builds the harness crate's
@@ -357,6 +357,7 @@ def main(argv=None):
     a.add_argument("driver")
     a.add_argument("--deadline-secs", type=int)
     a.add_argument("--runner")
+    a.add_argument("--program", help="the tool's program, over the config's")
     a.add_argument("--config", default=CONFIG)
     q = sub.add_parser("report")
     q.add_argument("--days", type=int, default=14)

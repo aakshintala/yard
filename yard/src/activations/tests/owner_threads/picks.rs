@@ -10,6 +10,33 @@ fn pick(h: &Harness, root: i64, model: &str, effort: &str) {
 }
 
 #[test]
+fn ticket_comment_runs_take_the_recorded_threads_model_and_effort() {
+    for recorded in [false, true] {
+        let mut h = threads();
+        role(&mut h).owner_threads = Some(toml::from_str(&format!(
+            "start = \"sonnet\"\nsonnet = {{ model = \"{SONNET}\", family = \"anthropic\" }}\nhaiku = {{ model = \"{HAIKU}\", effort = \"low\", family = \"anthropic\" }}\n"
+        )).unwrap());
+        let ticket = ticket(&h.store, "one", &[]).id;
+        let root = h.post_on(OWNER, ROLE, ticket);
+        if recorded {
+            h.store.open_comment_thread(ticket, root, ROLE).unwrap();
+        }
+        pick(&h, root, "haiku", "high");
+        let first = started(&h, if recorded { HAIKU } else { NORMAL });
+        assert_eq!(h.row(first).ticket, Some(ticket));
+        if recorded {
+            assert_eq!(h.row(first).model.as_deref(), Some("claude-haiku-t:high"));
+            settle(&h, first);
+            pick(&h, root, "haiku", "medium");
+            h.post(OWNER, ROLE, PostKind::Post, Some(root));
+            let later = started(&h, HAIKU);
+            assert_eq!(h.row(later).ticket, Some(ticket));
+            assert_eq!(h.row(later).model.as_deref(), Some("claude-haiku-t:medium"));
+        }
+    }
+}
+
+#[test]
 fn a_picked_model_holds_through_every_sign_and_refuses_a_hand_up() {
     let clean = Exit::Job { succeeded: true };
     for (exit, ended) in [

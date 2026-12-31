@@ -5,67 +5,73 @@ side-search "" 16 69 268 32 bg=#404040 ink=#e0e0e0 label="Search"
 - "Search" 28 75 216 20 bg=#404040 ink=#e0e0e0
 - "⌘K" 254 79 18 12 bg=#404040 ink=#c0c0c0
 home-list "" 0 109 300 567 bg=#000000 ink=#e0e0e0
-needs-you "" 0 109 300 36 bg=#000000 ink=#e0e0e0 label="Inbox, 4"
-- "Inbox" 16 117 251 20 bg=#000000 ink=#e0e0e0
+recent "" 0 109 300 36 bg=#000000 ink=#e0e0e0 label="Recent, 4"
+- "Recent" 16 117 251 20 bg=#000000 ink=#e0e0e0
 - "4" 277 121 7 12 bg=#000000 ink=#e0a060
-recent "" 0 145 300 36 bg=#000000 ink=#e0e0e0 label="Recent"
-- "Recent" 16 153 43 20 bg=#000000 ink=#e0e0e0
-- "Channels" 0 181 300 32 bg=#000000 ink=#c0c0c0
-- "General" 48 221 221 20 bg=#000000 ink=#e0e0e0
+- "Channels" 0 145 300 32 bg=#000000 ink=#c0c0c0
+- "General" 48 185 221 20 bg=#000000 ink=#e0e0e0
+- "1" 279 189 5 12 bg=#000000 ink=#e0e0e0
+- "Eval" 48 221 221 20 bg=#000000 ink=#e0e0e0
 - "1" 279 225 5 12 bg=#000000 ink=#e0e0e0
-- "Eval" 48 257 221 20 bg=#000000 ink=#e0e0e0
+- "Identities" 48 257 221 20 bg=#000000 ink=#e0e0e0
 - "1" 279 261 5 12 bg=#000000 ink=#e0e0e0
-- "Identities" 48 293 221 20 bg=#000000 ink=#e0e0e0
-- "1" 279 297 5 12 bg=#000000 ink=#e0e0e0
-- "Fiber cutover" 48 329 236 20 bg=#000000 ink=#e0e0e0
-- "Release notes" 48 365 236 20 bg=#000000 ink=#e0e0e0
-- "Flaky tests" 48 401 236 20 bg=#000000 ink=#e0e0e0
-- "Direct" 0 429 300 32 bg=#000000 ink=#c0c0c0
-working-coordinator "" 30 483 11 11 bg=#000000 ink=#40e080
-- "Coordinator" 48 470 221 20 bg=#000000 ink=#e0e0e0
-- "1" 279 474 5 12 bg=#000000 ink=#e0e0e0
-idle-surveyor "" 30 521 11 11 bg=#000000 ink=#e0e0e0
-- "Surveyor" 48 508 236 20 bg=#000000 ink=#e0e0e0
-working-flywheel "" 30 559 11 11 bg=#000000 ink=#e060a0
-- "Flywheel" 48 546 236 20 bg=#000000 ink=#e0e0e0
-stuck-switchyard "" 30 597 11 11 bg=#000000 ink=#e0a0a0
-- "Switchyard" 48 584 236 20 bg=#000000 ink=#e0e0e0
-- "Design" 48 622 236 20 bg=#000000 ink=#e0e0e0
-- "Yard" 0 651 300 32 bg=#000000 ink=#c0c0c0
-home-tickets "" 0 683 300 36 bg=#000000 ink=#e0e0e0 label="Tickets"
-- "Tickets" 16 691 249 20 bg=#000000 ink=#e0e0e0
-- "11" 275 695 9 12 bg=#000000 ink=#000000
-home-system "" 0 719 300 36 bg=#000000 ink=#000000 label="System"
-- "System" 16 727 268 20 empty
+- "Fiber cutover" 48 293 236 20 bg=#000000 ink=#e0e0e0
+- "Release notes" 48 329 236 20 bg=#000000 ink=#e0e0e0
+- "Flaky tests" 48 365 236 20 bg=#000000 ink=#e0e0e0
+- "Direct" 0 393 300 32 bg=#000000 ink=#c0c0c0
+working-coordinator "" 30 447 11 11 bg=#000000 ink=#40e080
+- "Coordinator" 48 434 221 20 bg=#000000 ink=#e0e0e0
+- "1" 279 438 5 12 bg=#000000 ink=#e0e0e0
+idle-surveyor "" 30 485 11 11 bg=#000000 ink=#e0e0e0
+- "Surveyor" 48 472 236 20 bg=#000000 ink=#e0e0e0
+working-flywheel "" 30 523 11 11 bg=#000000 ink=#e060a0
+- "Flywheel" 48 510 236 20 bg=#000000 ink=#e0e0e0
+stuck-switchyard "" 30 561 11 11 bg=#000000 ink=#e0a0a0
+- "Switchyard" 48 548 236 20 bg=#000000 ink=#e0e0e0
+- "Design" 48 586 236 20 bg=#000000 ink=#e0e0e0
+- "Yard" 0 615 300 32 bg=#000000 ink=#c0c0c0
+home-tickets "" 0 647 300 36 bg=#000000 ink=#e0e0e0 label="Tickets"
+- "Tickets" 16 655 249 20 bg=#000000 ink=#e0e0e0
+- "11" 275 659 9 12 bg=#000000 ink=#e0e0e0
+home-system "" 0 683 300 36 bg=#000000 ink=#e0e0e0 label="System"
+- "System" 16 691 268 20 bg=#000000 ink=#e0e0e0
 side-settings "" 5 676 44 44 bg=#000000 ink=#e0e0e0 label="Settings"
 side-glance "" 49 676 44 44 bg=#000000 ink=#e0e0e0 label="System at a glance"
 main "" 300 28 800 692 bg=#000000 ink=#e0e0e0
 recent-page "" 300 36 792 676 bg=#000000 ink=#e0e0e0
 recent-title "Recent" 316 52 57 21 bg=#000000 ink=#e0e0e0
-- "All" 328 104 13 12 bg=#404040 ink=#e0e0e0
-- "Unread 4" 373 104 48 12 bg=#000000 ink=#e0e0e0
-- "Mark all read" 983 100 81 20 bg=#000000 ink=#e0e0e0
-recent-list "" 300 133 792 579 bg=#000000 ink=#e0e0e0
-mark-owner "" 316 151 36 36 bg=#404040 ink=#e0e0e0
-- "Y" 330 163 8 12 bg=#404040 ink=#e0e0e0
-- "You" 362 151 23 20 bg=#000000 ink=#e0e0e0
-- "in #design" 389 156 621 12 bg=#000000 ink=#e0e0e0
-- "2 Dec 12:48" 1014 156 62 12 bg=#000000 ink=#c0c0c0
-unread-latest-14 "Channel reply" 362 177 714 20 bg=#000000 ink=#e0e0e0
-- "Replying to: Channel reply" 362 203 714 12 bg=#000000 ink=#e0e0e0
-- "Flywheel" 378 252 56 20 bg=#000000 ink=#e0e0e0
-- "in General" 438 257 573 12 bg=#000000 ink=#e0e0e0
-- "2 Dec 12:48" 1014 257 62 12 bg=#000000 ink=#c0c0c0
-unread-latest-13 "General message" 378 278 698 20 bg=#000000 ink=#e0e0e0
-- "Replying to: General message" 378 304 698 12 bg=#000000 ink=#e0e0e0
-- "Flywheel" 362 353 55 20 bg=#000000 ink=#e0e0e0
-- "Direct" 421 358 589 12 bg=#000000 ink=#e0e0e0
-- "2 Dec 12:48" 1014 358 62 12 bg=#000000 ink=#c0c0c0
-- "Direct reply" 362 379 714 20 bg=#000000 ink=#e0e0e0
-- "Replying to: Direct reply" 362 405 714 12 bg=#000000 ink=#e0e0e0
-mark-owner "" 316 454 36 36 bg=#404040 ink=#e0e0e0
-- "Y" 330 466 8 12 bg=#404040 ink=#e0e0e0
-- "You" 362 454 23 20 bg=#000000 ink=#e0e0e0
-- "Direct" 389 459 621 12 bg=#000000 ink=#e0e0e0
-- "2 Dec 12:48" 1014 459 62 12 bg=#000000 ink=#c0c0c0
-- "Direct message" 362 480 714 20 bg=#000000 ink=#e0e0e0
+recent-filters "" 381 40 222 44 bg=#404040 ink=#e0e0e0
+recent-filter-all "" 381 40 37 44 bg=#e0e0e0 ink=#000000 label="All"
+- "All" 393 56 13 12 bg=#e0e0e0 ink=#000000
+recent-filter-unread "" 426 40 75 44 bg=#404040 ink=#e0e0e0 label="Unread 7"
+- "Unread" 438 56 38 12 bg=#404040 ink=#e0e0e0
+- "7" 482 56 6 12 bg=#404040 ink=#e0e0e0
+recent-filter-needs "" 509 40 94 44 bg=#404040 ink=#e0e0e0 label="Needs you 4"
+- "Needs you" 521 56 56 12 bg=#404040 ink=#e0e0e0
+- "4" 583 56 7 12 bg=#404040 ink=#e0a060
+recent-mark-all-read "" 971 40 105 44 bg=#000000 ink=#e0e0e0 label="Mark all read"
+- "Mark all read" 983 52 81 20 bg=#000000 ink=#e0e0e0
+recent-list "" 300 89 792 623 bg=#000000 ink=#e0e0e0
+mark-owner "" 316 107 36 36 bg=#404040 ink=#e0e0e0
+- "Y" 330 119 8 12 bg=#404040 ink=#e0e0e0
+- "You" 362 107 23 20 bg=#000000 ink=#e0e0e0
+- "in #design" 389 112 620 12 bg=#000000 ink=#e0e0e0
+- "2 Dec 12:48" 1013 112 62 12 bg=#000000 ink=#c0c0c0
+unread-latest-14 "Channel reply" 362 133 713 20 bg=#000000 ink=#e0e0e0
+- "Replying to: Channel reply" 362 159 713 12 bg=#000000 ink=#e0e0e0
+- "Flywheel" 362 208 56 20 bg=#000000 ink=#e0e0e0
+- "in General" 422 213 588 12 bg=#000000 ink=#e0e0e0
+- "2 Dec 12:48" 1013 213 62 12 bg=#000000 ink=#c0c0c0
+unread-latest-13 "General message" 362 234 713 20 bg=#000000 ink=#e0e0e0
+- "Replying to: General message" 362 260 713 12 bg=#000000 ink=#e0e0e0
+- "Flywheel" 362 309 55 20 bg=#000000 ink=#e0e0e0
+- "Direct" 421 314 588 12 bg=#000000 ink=#e0e0e0
+- "2 Dec 12:48" 1013 314 62 12 bg=#000000 ink=#c0c0c0
+- "Direct reply" 362 335 713 20 bg=#000000 ink=#e0e0e0
+- "Replying to: Direct reply" 362 361 713 12 bg=#000000 ink=#e0e0e0
+mark-owner "" 316 410 36 36 bg=#404040 ink=#e0e0e0
+- "Y" 330 422 8 12 bg=#404040 ink=#e0e0e0
+- "You" 362 410 23 20 bg=#000000 ink=#e0e0e0
+- "Direct" 389 415 620 12 bg=#000000 ink=#e0e0e0
+- "2 Dec 12:48" 1013 415 62 12 bg=#000000 ink=#c0c0c0
+- "Direct message" 362 436 713 20 bg=#000000 ink=#e0e0e0

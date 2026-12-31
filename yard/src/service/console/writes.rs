@@ -26,12 +26,11 @@ pub(crate) enum Target {
     AppReport,
     /// `POST /api/topics`: start a thread.
     Open,
-    /// `POST /api/works`: open a channel, with or without a keeper.
+    /// `POST /api/works`: open a channel.
     Works,
     /// `POST /api/works/{slug}/hidden`: hide or show a channel.
     Hidden(String),
-    /// `POST /api/works/{slug}`: edit a channel. A session write, and an
-    /// action one when the body names `keeper`.
+    /// `POST /api/works/{slug}`: edit a channel, a session write.
     Work(String),
     /// `POST /api/topics/{id}/place`.
     Place(String),
@@ -60,10 +59,21 @@ pub(crate) enum Target {
     Note(String),
     Unpark(String),
     ParkMove(String),
+    /// `POST /api/roles/{id}/host`: the machine a role, or one of its
+    /// threads not yet started, runs on ([`super::role_hosts`]). Signed.
+    RoleHost(String),
+    /// `POST /api/roles/{id}/move`: a thread's move to another machine
+    /// ([`super::role_hosts`]). Signed.
+    RoleMove(String),
     /// `POST /api/tickets/{id}/comments` ([`super::comments`]).
     Comment(String),
     /// Owner's revision-checked ticket text edit.
     TicketEdit(String),
+    TicketPriority(String),
+    TicketMilestone(String),
+    TicketLabels(String),
+    TicketHold(String),
+    TicketClose(String),
     /// `POST /api/decisions/{id}/retract`: `id` is the decision's name.
     Retract(String),
     /// `POST /api/decisions/{id}/confirm`: the owner confirms a pending
@@ -156,10 +166,17 @@ impl Target {
             ("questions", "answer") => Some(Target::Answer(id)),
             ("questions", "close") => Some(Target::Close(id)),
             ("roles", "notes") => Some(Target::Note(id)),
+            ("roles", "host") => Some(Target::RoleHost(id)),
+            ("roles", "move") => Some(Target::RoleMove(id)),
             ("tickets", "unpark") => Some(Target::Unpark(id)),
             ("tickets", "park-move") => Some(Target::ParkMove(id)),
             ("tickets", "comments") => Some(Target::Comment(id)),
             ("tickets", "edit") => Some(Target::TicketEdit(id)),
+            ("tickets", "priority") => Some(Target::TicketPriority(id)),
+            ("tickets", "milestone") => Some(Target::TicketMilestone(id)),
+            ("tickets", "labels") => Some(Target::TicketLabels(id)),
+            ("tickets", "hold") => Some(Target::TicketHold(id)),
+            ("tickets", "close") => Some(Target::TicketClose(id)),
             ("decisions", "retract") => Some(Target::Retract(id)),
             ("decisions", "confirm") => Some(Target::Confirm(id)),
             ("decisions", "end") => Some(Target::End(id)),
@@ -292,6 +309,9 @@ impl From<StoreError> for Refusal {
             // A board rule refused it: a tag of a name that is no role, say.
             StoreError::Board(_) | StoreError::BadName(_) => 400,
             StoreError::NoTicket(_) => 404,
+            StoreError::Closed(_) => return Refusal::coded(409, "closed", "The ticket is closed"),
+            StoreError::Refused { reason, .. } => return Refusal::new(400, reason),
+            StoreError::AlreadyClaimed { .. } => 409,
             // A picture refused: `type`, `size` or `dimensions`.
             StoreError::Picture { code, reason } => return Refusal::coded(400, code, reason),
             // The session log's readers refused it (harness.md section 3).
@@ -438,16 +458,15 @@ struct Place {
 pub(super) struct Works {
     name: String,
     scope: String,
-    /// An older console's switch for a channel with a keeper; the keeper
-    /// alone decides now, so it is read and ignored.
+    /// An older console's channel switch, read and ignored.
     #[serde(default, rename = "stream")]
     _stream: Option<bool>,
-    #[serde(default)]
-    keeper: Option<String>,
+    #[serde(default, rename = "keeper")]
+    _keeper: Option<Value>,
 }
 
-/// `POST /api/works/{slug}`: what to change. An absent field stays as it
-/// is; `keeper: null` removes the keeper.
+/// `POST /api/works/{slug}`: an absent field stays as it is; legacy keeper
+/// values are ignored.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Edit {
@@ -455,37 +474,22 @@ struct Edit {
     name: Option<String>,
     #[serde(default)]
     scope: Option<String>,
-    #[serde(default, deserialize_with = "present")]
-    keeper: Option<Option<String>>,
-}
-
-/// A field that is there, `null` or not.
-fn present<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> Result<Option<Option<String>>, D::Error> {
-    Option::deserialize(deserializer).map(Some)
+    #[serde(default, rename = "keeper")]
+    _keeper: Option<Value>,
 }
 
 /// `POST /api/works/{slug}`, by `owner` (console-api.md, "Channels"). 404 for
 /// a slug no channel has, 400 `general` for General, 409 for a name another
 /// place shows.
 fn edit_write(store: &Store, slug: &str, body: &[u8]) -> Result<(Value, Option<i64>), Refusal> {
-    let Edit {
-        name,
-        scope,
-        keeper,
-    } = parse(body)?;
+    let Edit { name, scope, .. } = parse(body)?;
     if slug == "general" {
         return Err(Refusal::coded(400, "general", "General cannot be edited"));
     }
     if store.find_work(slug)?.is_none() {
         return Err(Refusal::new(404, format!("no channel has slug {slug}")));
     }
-    let edit = WorkEdit {
-        name,
-        scope,
-        keeper,
-    };
+    let edit = WorkEdit { name, scope };
     let edited = store.edit_work(slug, &edit, OWNER)?;
     let (text, staying, slug) = (edited.text(), edited.staying, edited.work.slug);
     let value = json!({ "ok": true, "text": text, "slug": slug, "staying": staying });
@@ -911,6 +915,8 @@ pub(crate) fn run(
         Target::Reply(id) => reply_write(store, roles, id, body, by),
         Target::Answer(id) => answer_write(store, id, body, by.signed),
         Target::Close(id) => close_write(store, id, body),
+        Target::RoleHost(role) => super::role_hosts::choose(store, role, body),
+        Target::RoleMove(role) => super::role_hosts::move_thread(store, role, body),
         Target::Note(name) => {
             let Text { text } = parse(body)?;
             if !roles.contains(&name.as_str()) {
@@ -934,6 +940,13 @@ pub(crate) fn run(
         Target::Unpark(id) => unpark_write(store, id, body),
         Target::Comment(id) => super::comments::write(store, id, body, by),
         Target::TicketEdit(id) => super::tickets::edit(store, id, body),
+        Target::TicketPriority(id) => super::tickets::changes::priority(store, id, body),
+        Target::TicketMilestone(id) => super::tickets::changes::milestone(store, id, body),
+        Target::TicketLabels(id) => super::tickets::changes::labels(store, id, body),
+        Target::TicketHold(id) => super::tickets::changes::hold(store, id, body),
+        Target::TicketClose(id) => store.with_write_history(ticket_id(id)?, || {
+            super::tickets::changes::close(store, id, body)
+        }),
         Target::ParkMove(id) => {
             let ParkMove { to, why, topic } = parse(body)?;
             let ticket = ticket_id(id)?;
@@ -1216,27 +1229,16 @@ fn every_role(names: Vec<String>, roles: &[&str]) -> Vec<String> {
 /// [`run`]'s `Works` write, in its own frame (t-470).
 fn works_write(
     store: &Store,
-    roles: &[&str],
+    _roles: &[&str],
     body: &[u8],
 ) -> Result<(Value, Option<i64>), Refusal> {
-    let Works {
-        name,
-        scope,
-        keeper,
-        ..
-    } = parse(body)?;
-    if let Some(keeper) = keeper.as_ref().filter(|k| !roles.contains(&k.as_str())) {
-        return Err(Refusal::new(
-            400,
-            format!("keeper {keeper} is not a configured role"),
-        ));
-    }
+    let Works { name, scope, .. } = parse(body)?;
     let slug = slug_of(&name);
     let work = store.open_work(&NewWork {
         slug,
         name,
         scope,
-        keeper,
+        keeper: None,
         by: OWNER.to_string(),
     })?;
     let reply = json!({
@@ -1387,7 +1389,9 @@ pub(super) fn send_reply(
         };
         let write = || {
             store.with_pick(pick.model.clone(), pick.effort.clone(), || {
-                store.new_post_files(&new, tags, files, OWNER, seen)
+                store.with_quote(quote, || {
+                    store.new_post_files(&new, tags, files, OWNER, seen)
+                })
             })
         };
         let post = match &typed {
@@ -1409,9 +1413,6 @@ pub(super) fn send_reply(
             }
             error => error.into(),
         })?;
-        if let Some(quoted) = quote {
-            store.quote_post(&post, quoted)?;
-        }
         pick.set(store, post.id)?;
         let Some(typed) = typed else {
             return Ok((post, None));

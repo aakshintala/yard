@@ -386,39 +386,9 @@ pub(crate) fn new_repo_decision_lines(decisions: &[RepoDecision]) -> Vec<String>
 
 /// A decision line marked as awaiting `role`'s ratification: `- awaiting
 /// <role>: ` in place of `- `.
-fn awaiting(text: &str, role: &str) -> String {
-    format!(
-        "- awaiting {role}: {}",
-        text.strip_prefix("- ").unwrap_or(text)
-    )
-}
+use crate::store::render::awaiting;
 
-pub(crate) fn repo_entry(decision: &RepoDecision) -> String {
-    let post = &decision.post;
-    let reach = post.decision.as_ref();
-    let doc = reach.and_then(|reach| reach.doc.as_deref()).unwrap_or("-");
-    let doc_ticket = reach
-        .and_then(|reach| reach.doc_ticket)
-        .map_or("-".to_string(), |ticket| ticket.to_string());
-    let state = crate::cli::word(&decision.state).unwrap_or_default();
-    if decision.state == crate::store::RepoDecisionState::Awaiting {
-        let line = format!(
-            "- P-{} by {}, {} ({doc}, {doc_ticket}): {}",
-            post.id,
-            post.sender,
-            when(post.at),
-            post.body.trim()
-        );
-        return awaiting(&line, &post.addressee);
-    }
-    format!(
-        "- P-{} by {}, {} ({state}; {doc}, {doc_ticket}): {}",
-        post.id,
-        post.sender,
-        when(post.at),
-        post.body.trim()
-    )
-}
+pub(crate) use crate::store::render::repo_entry;
 
 /// Part 7. With `new`, the boundary prompt's form: only the decisions
 /// recorded since the session's cursor, named in `new` by (0, post) or

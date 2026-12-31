@@ -8,6 +8,20 @@ use crate::worker::protocol::RelayCommand;
 #[cfg(test)]
 mod tests;
 
+type Resolve = fn(
+    &Store,
+    &crate::config::Config,
+    &str,
+    &str,
+    &crate::worker::protocol::RelayRoute,
+    u32,
+) -> Result<Option<Caller>, crate::store::StoreError>;
+
+fn role_session(caller: &Caller) -> bool {
+    matches!(&caller.actor, crate::values::authority::Actor::Identity(identity)
+        if identity.starts_with("role:"))
+}
+
 impl Server {
     pub(crate) fn answer_relay(
         &self,
@@ -48,25 +62,31 @@ impl Server {
                 }
                 let config = self.config.get();
                 Store::open_configured(&config, self.clock.clone()).and_then(|store| {
-                    let resolve = if cleanup {
-                        actor::resolve_relay_cleanup
-                    } else {
-                        actor::resolve_relay
+                    let resolve = |with: Resolve| {
+                        with(
+                            &store,
+                            &config,
+                            token,
+                            host,
+                            &command.route,
+                            command.peer_uid,
+                        )
                     };
-                    resolve(
-                        &store,
-                        &config,
-                        token,
-                        host,
-                        &command.route,
-                        command.peer_uid,
-                    )
+                    if !cleanup {
+                        return resolve(actor::resolve_relay);
+                    }
+                    // A live role session frees its slot as any command of
+                    // its own; only a helper has a cleanup grant.
+                    Ok(match resolve(actor::resolve_relay_cleanup)? {
+                        Some(helper) => Some(helper),
+                        None => resolve(actor::resolve_relay)?.filter(role_session),
+                    })
                 })
             });
             let Some(Ok(Some(caller))) = caller else {
                 return unauthorized();
             };
-            if cleanup {
+            if cleanup && !role_session(&caller) {
                 return match &caller.token {
                     Presented::Valid(row) => self
                         .release_token(&request, row)

@@ -29,6 +29,9 @@ pub(crate) struct Host {
     /// with. Set, the host's jobs run through its worker; absent, in `yardd`.
     #[serde(default)]
     pub(crate) worker_token: Option<PathBuf>,
+    /// A rented host has no worker until renting is implemented.
+    #[serde(default)]
+    pub(crate) rented: Option<super::rentals::RentedHost>,
     /// For a host that runs in `yardd`, the guards `worker.toml` sets for a
     /// worker's host (repos.md section 5): the disks a build writes to,
     /// besides the lanes disk (`worktrees`, 20 GB unless an entry names it).
@@ -162,10 +165,19 @@ pub(crate) struct GitHub {
     pub(crate) api: String,
     pub(crate) agents: App,
     pub(crate) reviewer: App,
+    /// Optional personal credential, read only by yardd.
+    #[serde(default)]
+    pub(crate) outside: Option<Outside>,
     /// Seconds between two reads of each configured repo's issues (move.md
     /// section 5); 0 reads them on every tick.
     #[serde(default = "default_issue_poll_secs")]
     pub(crate) issue_poll_secs: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Outside {
+    pub(crate) key_credential: String,
 }
 
 fn default_issue_poll_secs() -> u64 {
@@ -296,6 +308,12 @@ pub struct Jobs {
     /// The same while a tool the model called runs. At least 1.
     #[serde(default = "default_tool_idle_secs")]
     pub(crate) tool_idle_secs: u64,
+    /// The activation check's command; `yardd` adds the tool's name and
+    /// `--program`. No role starts on a version of its tool that has not
+    /// passed it (harness.md, "When a tool updates"). Unset, the version
+    /// first seen goes on and later ones are held. `[]` turns the hold off.
+    #[serde(default)]
+    pub(crate) activation_check: Option<Vec<String>>,
 }
 
 fn default_output_max_files() -> u64 {

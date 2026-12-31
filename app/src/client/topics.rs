@@ -124,11 +124,22 @@ pub(crate) struct Row {
     #[serde(default)]
     pub(crate) reactions: Vec<super::reactions::Reaction>,
     pub(crate) title: String,
+    #[serde(default)]
+    pub(crate) kind: String,
+    #[serde(default, rename = "for")]
+    pub(crate) for_names: Vec<String>,
+    #[serde(default)]
+    pub(crate) fyi: Vec<String>,
     /// `open` or `closed`. The app draws both alike: threads never close in it (app.md).
     pub(crate) state: String,
     /// When it started, in milliseconds since 1970 UTC.
     pub(crate) at: i64,
     pub(crate) last_at: i64,
+    #[serde(default)]
+    pub(crate) activity: Vec<super::thread::Activity>,
+    /// Where each role taking part is to run and runs, for this thread.
+    #[serde(default)]
+    pub(crate) role_machines: Vec<super::machines::InThread>,
     /// Who started it.
     #[serde(default)]
     pub(crate) from: Option<String>,

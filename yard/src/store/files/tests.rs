@@ -3,10 +3,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use super::*;
-use crate::ports::clock::fake::FakeClock;
 use crate::store::picture_samples;
 use crate::store::{NewPost, PostKind};
-use crate::types::Timestamp;
+use crate::values::clock::fake::FakeClock;
+use crate::values::ids::Timestamp;
 
 thread_local! {
     /// Run by the purge on this thread between its scan and its deletes.
@@ -22,7 +22,7 @@ thread_local! {
 /// test of the floor does not race other writers to the same disk.
 pub(super) fn free_bytes(dir: &Path) -> Option<u64> {
     FREE.with(|free| free.get())
-        .or_else(|| crate::gauges::free_bytes(dir))
+        .or_else(|| crate::local_effects::free_bytes(dir))
 }
 
 thread_local! {
@@ -59,7 +59,7 @@ impl Drop for World {
 }
 
 fn world(name: &str) -> World {
-    let dir = crate::testing::temp_path(&format!("files-{name}"));
+    let dir = crate::store::testing::temp_path(&format!("files-{name}"));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let clock = Arc::new(FakeClock::new(Timestamp(1_000_000)));

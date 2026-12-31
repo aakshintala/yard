@@ -4,7 +4,7 @@
 
 use std::collections::BTreeSet;
 
-use rusqlite::{Connection, OptionalExtension, Transaction};
+use rusqlite::{Connection, OptionalExtension};
 
 use super::StoreError;
 
@@ -46,7 +46,7 @@ const SPANS_ADDED: &str = "202612071200_condition_spans";
 /// name the newest squash replaced, and, unless it records the baseline
 /// already, every name an earlier one replaced: else it is older than the
 /// baseline and is refused, unchanged.
-pub(super) fn fold(tx: &Transaction<'_>, squashes: &[Vec<&str>]) -> Result<(), StoreError> {
+pub(super) fn fold(tx: &Connection, squashes: &[Vec<&str>]) -> Result<(), StoreError> {
     let recorded: BTreeSet<String> = {
         let mut statement = tx.prepare("SELECT name FROM migrations")?;
         statement

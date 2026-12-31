@@ -17,6 +17,9 @@ pub(super) struct Unsure {
     /// The draft as it stood, and what was sent of it.
     pub(super) draft: String,
     pub(super) words: String,
+    /// Ticket comment picks submitted with this send, settled only when it arrives.
+    #[serde(default)]
+    pub(super) picks: crate::ui::model_pick::Picked,
     /// The ids of the files it carried (D-319-1).
     #[serde(default)]
     pub(super) files: Vec<u64>,
@@ -49,7 +52,11 @@ pub(super) enum Check {
 
 /// Where the draft of thread `id` of the console at `origin` is kept between visits and launches.
 pub(super) fn draft_key(origin: &str, id: u64) -> String {
-    format!("draft:thread:{origin}:{id}")
+    if id > i64::MAX as u64 {
+        format!("draft:ticket:{origin}:t-{}", u64::MAX - id)
+    } else {
+        format!("draft:thread:{origin}:{id}")
+    }
 }
 
 /// Where the reply of thread `id` that got no answer is kept until a read says whether it went

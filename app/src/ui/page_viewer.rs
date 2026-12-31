@@ -59,10 +59,7 @@ impl Viewer {
             },
             PageSource::Samples => {
                 let samples = [
-                    (
-                        "written.json",
-                        include_str!("../../../yard/tests/pages/good/written.json"),
-                    ),
+                    ("report.json", include_str!("../fixtures/pages/report.json")),
                     (
                         "spending.json",
                         include_str!("../fixtures/pages/spending.json"),
@@ -189,7 +186,7 @@ fn poll(s: &mut Viewer, now: f64, tx: &mut Tx) -> bool {
     if !m.active() {
         return false;
     }
-    if let Some(y) = m.target.take() {
+    if let Some(y) = m.take_target() {
         tx.scroll_to_instant("page-viewer.scroll", 0.0, y);
     }
     // A paced request, not a busy loop. Includes timer/vsync scheduling in the intervals.
@@ -323,7 +320,7 @@ mod tests {
             .filter_map(|e| e.text)
             .collect::<Vec<_>>()
             .join("\n");
-        assert!(shown.contains("Example"), "{shown}");
+        assert!(shown.contains("Weekly delivery report"), "{shown}");
         assert!(shown.contains("bad.json"), "{shown}");
     }
 }

@@ -258,6 +258,7 @@ fn history_events(store: &Store, id: TicketId, count: usize) {
              INSERT INTO events (ticket_id, name, payload, at)
              SELECT ?2, 'history.noted', json_object('n', i), ?3 FROM n",
             rusqlite::params![count as i64, id.0, store.now().0]);
+        store.rebuild_states(Some(id))?;
         Ok::<_, crate::store::StoreError>(())
     }).unwrap();
 }

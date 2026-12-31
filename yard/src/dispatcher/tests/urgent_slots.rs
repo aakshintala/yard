@@ -327,6 +327,7 @@ fn the_resumed_job_starts_over_the_cap_and_claims_the_kept_slot() {
             retry: Duration::from_secs(60),
             spend_factor: crate::config::Limits::DEFAULT.spend_factor,
             host_check: None,
+            remote: None,
             paused: &|| None,
         };
         let spec = job_spec(id);

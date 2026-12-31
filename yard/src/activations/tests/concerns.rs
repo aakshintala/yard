@@ -294,7 +294,7 @@ fn a_queued_or_running_run_goes_again_only_for_a_post_that_would_start_it() {
 fn owner_and_yardd_posts_and_a_root_to_all_still_start_a_subscriber() {
     let h = three("");
     let root = followed(&h);
-    assert!(starts(&h, || reply(&h, "owner", root, &[])));
+    assert!(starts(&h, || reply(&h, "owner", root, &[ROLE])));
     assert!(starts(&h, || write(
         &h,
         "owner",

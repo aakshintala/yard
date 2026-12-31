@@ -28,24 +28,26 @@ system-panel "" 0 219 390 229 bg=#e0e0e0 ink=#202020 label="Fuel"
 - "Fuel" 16 239 28 21 bg=#e0e0e0 ink=#202020
 - "0 of 2 run out before their reset" 52 244 322 12 bg=#e0e0e0 ink=#606060
 - "Claude" 16 268 358 12 bg=#e0e0e0 ink=#606060
-- "Weekly" 16 292 46 20 bg=#e0e0e0 ink=#202020
-- "resets Mon 09:00" 72 296 92 12 bg=#e0e0e0 ink=#606060
-- "58% left" 16 328 44 12 bg=#e0e0e0 ink=#202020
-- "lasts, 18% to spare" 70 328 98 12 bg=#e0e0e0 ink=#606060
+- "Weekly" 28 292 46 20 bg=#e0e0e0 ink=#202020
+- "resets Mon 09:00" 84 296 92 12 bg=#e0e0e0 ink=#606060
+- "58% left" 28 328 44 12 bg=#e0e0e0 ink=#008020
+- "9% a day" 82 328 49 12 bg=#e0e0e0 ink=#606060
+- "lasts, 18% to spare" 141 328 98 12 bg=#e0e0e0 ink=#606060
 - "Codex" 16 352 358 12 bg=#e0e0e0 ink=#606060
-- "Weekly" 16 376 46 20 bg=#e0e0e0 ink=#202020
-- "resets Fri 00:00" 72 380 82 12 bg=#e0e0e0 ink=#606060
-- "44% left" 16 412 44 12 bg=#e0e0e0 ink=#202020
-- "lasts, 32% to spare" 70 412 100 12 bg=#e0e0e0 ink=#606060
+- "Weekly" 28 376 46 20 bg=#e0e0e0 ink=#202020
+- "resets Fri 00:00" 84 380 82 12 bg=#e0e0e0 ink=#606060
+- "44% left" 28 412 44 12 bg=#e0e0e0 ink=#008020
+- "6% a day" 82 412 49 12 bg=#e0e0e0 ink=#606060
+- "lasts, 32% to spare" 141 412 100 12 bg=#e0e0e0 ink=#606060
 home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#806000
-bar-home "" 16 786 72 44 bg=#e0e0e0 ink=#2080e0 label="Home"
-- "Home" 36 813 31 12 bg=#e0e0e0 ink=#2080e0
-bar-inbox "" 88 786 72 44 bg=#e0e0e0 ink=#806000 label="Inbox, 4 need you"
-- "4" 139 787 7 12 bg=#e0e0e0 ink=#806000
-- "Inbox" 109 813 29 12 bg=#e0e0e0 ink=#606060
-bar-recent "" 159 786 72 44 bg=#e0e0e0 ink=#606060 label="Recent"
-- "Recent" 177 813 36 12 bg=#e0e0e0 ink=#606060
-bar-tickets "" 231 786 72 44 bg=#e0e0e0 ink=#606060 label="Tickets"
-- "Tickets" 248 813 38 12 bg=#e0e0e0 ink=#606060
-bar-search "" 302 786 72 44 bg=#e0e0e0 ink=#606060 label="Search"
-- "Search" 320 813 37 12 bg=#e0e0e0 ink=#606060
+bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#2080e0 label="Home"
+- "Home" 45 813 31 12 bg=#e0e0e0 ink=#2080e0
+bar-recent "" 106 786 90 44 bg=#e0e0e0 ink=#806000 label="Recent, 4 need you"
+bar-recent-icon "" 139 791 22 22 bg=#e0e0e0 ink=#606060
+bar-recent-count "" 161 785 16 16 bg=#e0e0e0 ink=#806000
+- "4" 166 787 7 12 bg=#e0e0e0 ink=#806000
+- "Recent" 132 813 36 12 bg=#e0e0e0 ink=#606060
+bar-tickets "" 195 786 90 44 bg=#e0e0e0 ink=#606060 label="Tickets"
+- "Tickets" 221 813 38 12 bg=#e0e0e0 ink=#606060
+bar-search "" 285 786 90 44 bg=#e0e0e0 ink=#606060 label="Search"
+- "Search" 311 813 37 12 bg=#e0e0e0 ink=#606060

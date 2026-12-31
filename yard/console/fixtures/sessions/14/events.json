@@ -18,7 +18,19 @@
     "host": "box",
     "cost_usd": null,
     "outcome": null,
-    "repo": "example/fiber"
+    "repo": "example/fiber",
+    "machines": {
+      "account_label": null,
+      "actual_generation": null,
+      "actual_host": null,
+      "blocking_reason": null,
+      "deliveries": [],
+      "delivery_state": null,
+      "generation": null,
+      "last_seen": null,
+      "selected_host": "box",
+      "state": null
+    }
   },
   "events": [
     {

@@ -11,7 +11,7 @@ use crate::store::activations::failed_prefix;
 use crate::store::cards::{BODY_MAX_BYTES, Card};
 use crate::store::posts::Post;
 use crate::store::{Labels, Store, StoreError, Subject, SubjectKind};
-use crate::types::TicketId;
+use crate::values::ids::TicketId;
 
 /// What the reminder on the owner's card starts with: `yardd`'s one `event`
 /// that sends a push (`push::notice_for`).
@@ -120,7 +120,7 @@ impl Store {
     ) -> Result<(), StoreError> {
         self.joined(|| {
             let line =
-                self.keeping_hosts_of(crate::store::commitments::YARDD, || self.redacted(line));
+                self.keeping_hosts_of(crate::store::commitments::YARDD, || self.redacted(line))?;
             self.conn.execute(
                 "INSERT INTO alert_work (alert, work, line, at) VALUES (?1, ?2, ?3, ?4)",
                 params![alert.id, work, line, self.now().0],

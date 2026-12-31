@@ -179,5 +179,10 @@ fn a_split_checks_whole_rerun_builds_again_and_can_pass() {
     };
     assert_eq!(exit, "exit 101");
     let log = rerun_log(&setup, KEY);
-    assert!(log.contains("building\nbuilt\n"), "{log}");
+    // Yard may log a line of its own between the two steps.
+    let said = |text: &str| log.lines().position(|line| line == text);
+    assert!(
+        said("building").is_some() && said("building") < said("built"),
+        "{log}"
+    );
 }

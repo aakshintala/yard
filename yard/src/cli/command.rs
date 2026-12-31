@@ -7,6 +7,11 @@ use super::*;
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Command {
+    /// Ask the owner about an outside GitHub draft; never posts automatically.
+    Outside {
+        #[command(subcommand)]
+        command: OutsideCommand,
+    },
     /// Check a page without running its queries.
     Page {
         #[command(subcommand)]
@@ -140,6 +145,11 @@ pub enum Command {
     File {
         #[command(subcommand)]
         command: FileCommand,
+    },
+    /// Search the owner's skills and load one.
+    Skill {
+        #[command(subcommand)]
+        command: SkillCommand,
     },
     /// Block until a post for a name, or for `all`, has an id above `--after`,
     /// then print every such post in the `read` format, and a line `seen:
@@ -281,6 +291,11 @@ pub enum Command {
         #[command(subcommand)]
         command: BackupCommand,
     },
+    /// Check the kept ticket state against the events, or rebuild it.
+    State {
+        #[command(subcommand)]
+        command: StateCommand,
+    },
     /// Deploy the tools repo to every worker. yardd only.
     Tools {
         #[command(subcommand)]
@@ -351,6 +366,12 @@ pub enum Command {
     /// Run `gh` with a token as `gh-token` makes, and record each request
     /// it sends in the call log: `yard gh --repo <owner/name> -- pr list`.
     Gh(GhArgs),
+
+    /// Look at a repo on GitHub. yardd only.
+    Repo {
+        #[command(subcommand)]
+        command: RepoCommand,
+    },
 
     /// git's credential helper: answers `get` for a GitHub repo the config
     /// names with a token from `gh-token`, and nothing else. `store` and

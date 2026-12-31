@@ -579,41 +579,47 @@ pub(crate) fn queue_sighting<'a>(rows: &'a [EventRow], head: &str) -> Option<&'a
 /// Whether the wait on the checks of the ticket's pushed head is a check
 /// queued, by the sighting [`queue_sighting`] gives: `ci_queued`, not `ci`
 /// (`docs/design/worker.md`, section 6b).
-pub fn checks_queued(rows: &[EventRow]) -> bool {
+pub fn checks_queued(store: &Store, ticket: TicketId) -> Result<bool, StoreError> {
     // A row that does not parse is logged and counted, and left out.
-    let events = crate::conductor::event_read::lenient(rows);
-    Facts::fold(&events)
-        .pushed
-        .is_some_and(|head| queue_sighting(rows, &head.0).is_some())
+    let Some(head) = crate::conductor::event_read::lenient_facts(store, ticket)?.pushed else {
+        return Ok(false);
+    };
+    let rows = store.events_named(ticket, &QUEUE_CLOCK)?;
+    Ok(queue_sighting(&rows, &head.0).is_some())
 }
 
 /// The records that begin a wait on a head's checks: a push, an adopted
 /// head, a head moved past an unanswered merge, the PR opening or being
-/// marked ready, a rerun, a merge of main, a finished review, fix or verify, a settle, a repaired check or an unpark. The checks of the
-/// head start or start again at each; a note, a tier, a mark, a queue
-/// sighting or a spend stop starts nothing.
+/// marked ready, a rerun, a merge of main, a finished review, fix or verify,
+/// a settle, a repaired check or an unpark. The checks of the head start or
+/// start again at each; a note, a tier, a mark, a queue sighting or a spend
+/// stop starts nothing.
 fn begins_checks_wait(name: &str) -> bool {
-    matches!(
-        name,
-        "push.done"
-            | "head.adopted"
-            | "merge.head_moved"
-            | "open_pr.done"
-            | "pr.ready"
-            | "wait_ci.rerun"
-            | "wait_ci.merged_main"
-            | "wait_ci.merged_main_before_rerun"
-            | "merge.repaired"
-            | "merge.resolved"
-            | "check.repaired"
-            | "check.fixed"
-            | "review.done"
-            | "fix.done"
-            | "verify.done"
-            | "findings.settled"
-            | "unparked"
-    )
+    name != QUEUED_SEEN && name != QUEUED_GONE && QUEUE_CLOCK.contains(&name)
 }
+
+/// The queue sightings, and the records [`begins_checks_wait`] names.
+const QUEUE_CLOCK: [&str; 19] = [
+    QUEUED_SEEN,
+    QUEUED_GONE,
+    "push.done",
+    "head.adopted",
+    "merge.head_moved",
+    "open_pr.done",
+    "pr.ready",
+    "wait_ci.rerun",
+    "wait_ci.merged_main",
+    "wait_ci.merged_main_before_rerun",
+    "merge.repaired",
+    "merge.resolved",
+    "check.repaired",
+    "check.fixed",
+    "review.done",
+    "fix.done",
+    "verify.done",
+    "findings.settled",
+    "unparked",
+];
 
 /// Since when a ticket has waited on its head's checks: the time of its last
 /// record that [`begins_checks_wait`]. A pass that waits writes nothing, so
@@ -706,7 +712,7 @@ impl Conductor<'_> {
         crate::conductor::settings::testing::saw(&self.config);
         let ticket = self.store.ticket(id)?;
         let Some(_pass) = lock_pass(&self.passes, id)? else {
-            let facts = Facts::fold(&self.events(id)?);
+            let facts = self.recorded_facts(id)?;
             if facts.close_reason.is_none() {
                 return Err(ConductorError::PassRunning(id));
             }
@@ -722,6 +728,9 @@ impl Conductor<'_> {
         // The last read of the PR, so keeping the conditions reads it no more.
         let mut read = None;
         let result = self.drive(&ticket, run, &mut read);
+        if self.settings().access_only() && self.store.unfinished_jobs(id)?.is_empty() {
+            self.store.release_claim(id, &self.holder)?;
+        }
         // A failure to keep the conditions is not the pass failing: the next
         // pass keeps them again.
         if let Ok(report) = &result
@@ -749,8 +758,29 @@ impl Conductor<'_> {
             // The counter is read before the events, so a `trust-on` between
             // the two leaves this pass with the older value, and fenced.
             let epoch = self.store.review_epoch()?;
-            let mut facts = Facts::fold(&self.events(ticket.id)?);
+            let mut facts = self.recorded_facts(ticket.id)?;
             facts.review_epoch = epoch;
+            // A job already inside a step is allowed to save its result. At
+            // the next boundary, give the lane back before any PR read.
+            if self.settings().access_only() && self.store.unfinished_jobs(ticket.id)?.is_empty() {
+                self.store.release_claim(ticket.id, &self.holder)?;
+                let step = next_step(self.shape(ticket), &facts);
+                return Ok(Report {
+                    outcome: Outcome::Wait {
+                        step,
+                        on: Wait::Held(
+                            std::time::Duration::from_secs(
+                                self.settings().config().service.wait_secs,
+                            ),
+                            crate::ports::HeldBy::RepoPaused(format!(
+                                "{}: access_only",
+                                ticket.repo
+                            )),
+                        ),
+                    },
+                    alerts,
+                });
+            }
             // The worktree is read before the PR: a failed or limited read
             // of the old head must not hold back the new one. A requested
             // close reads no PR and holds its own claim below.
@@ -760,7 +790,11 @@ impl Conductor<'_> {
                     continue;
                 }
             }
-            let pr = match self.read_pr(ticket, &facts) {
+            let pr = match if self.settings().access_only() {
+                Ok(None)
+            } else {
+                self.read_pr(ticket, &facts)
+            } {
                 Ok(pr) => pr,
                 Err(PortError::RateLimited {
                     port,
@@ -843,15 +877,15 @@ impl Conductor<'_> {
             // record the park is written to: a PR with no check is a wait until
             // the window since the push has run out. A ticket in an overlap
             // wait shows that wait and runs no window, and merges main when
-            // the wait ends (t-991). At the merge step there is no window.
+            // the wait ends (t-991).
             let position = match derived.position {
                 Position::Wait {
                     step: step @ (Step::WaitCi | Step::Merge),
                     on: Wait::Pr(PrWait::NoChecks { mergeable }),
                 } => match self.overlap_holds(ticket.id, step)? {
                     Some(position) => position,
-                    None if step == Step::WaitCi => {
-                        match self.park_ci_missing(ticket, &facts, mergeable, &mut located) {
+                    None => {
+                        match self.park_ci_missing(ticket, &facts, step, mergeable, &mut located) {
                             Ok((Some(report), _)) => {
                                 return Ok(Report {
                                     outcome: Outcome::Park(report),
@@ -912,7 +946,6 @@ impl Conductor<'_> {
                             Err(Halt::Running) => return Err(NO_MEMBER),
                         }
                     }
-                    None => derived.position,
                 },
                 position => position,
             };
@@ -998,7 +1031,11 @@ impl Conductor<'_> {
                             // A host check can take minutes. Queue tracking
                             // must not act on the snapshot from before it.
                             // A failed refresh says nothing about the checks.
-                            *last_read = self.read_pr(ticket, &facts).ok().flatten();
+                            *last_read = if self.settings().access_only() {
+                                None
+                            } else {
+                                self.read_pr(ticket, &facts).ok().flatten()
+                            };
                             Outcome::Wait {
                                 step: Step::WaitCi,
                                 on: Wait::ChecksPending,
@@ -1121,6 +1158,34 @@ impl Conductor<'_> {
                 },
             };
             let mut outcome = outcome;
+            if self.settings().access_only()
+                && let Outcome::Park(report) = &outcome
+            {
+                // `access_only.saved` keeps a completed job's deferred end
+                // and its park report without opening a park or sending an
+                // alert. Payload: the unmodified ParkReport. The step stays
+                // where it was so disabling access_only can retry it.
+                self.store.append_held(
+                    self.held(ticket.id),
+                    "access_only.saved",
+                    &serde_json::to_value(report).map_err(StoreError::Json)?,
+                )?;
+                return Ok(Report {
+                    outcome: Outcome::Wait {
+                        step: report.step,
+                        on: Wait::Held(
+                            std::time::Duration::from_secs(
+                                self.settings().config().service.wait_secs,
+                            ),
+                            crate::ports::HeldBy::RepoPaused(format!(
+                                "{}: access_only",
+                                ticket.repo
+                            )),
+                        ),
+                    },
+                    alerts,
+                });
+            }
             // When a settle landed since the record was read, place again.
             // The owner's alert goes in with the park, in one transaction.
             if let Outcome::Park(report) = &mut outcome
@@ -1152,6 +1217,9 @@ fn retry_chain_of(
     while let Some(job) = chain.next_if(|job| retried.contains_key(&job.id)) {
         match retried[&job.id].as_str() {
             QUOTA => tried.extend(job.model),
+            // A continuation is a new job: quota is read afresh rather
+            // than bypassed as for a job that never reached its model.
+            "unfinished" => break,
             // The move off a model: the next job does not stay on it.
             GAVE_UP => {}
             _ if last => same = job.model,
@@ -1521,6 +1589,7 @@ fn why_said(why: &str) -> &'static str {
         "cut" => "its last job was cut short",
         "context" => "its last job filled its context",
         "gave_up" => "its last job gave up with nothing changed",
+        "unfinished" => "its last job saved work with more left to do",
         "size" => {
             "it went past its harness's cache TTL with a transcript over `[jobs] \
              resume_max_tokens`"

@@ -3,6 +3,7 @@
 //! Edit this module when a role run is started or its session is selected.
 
 use super::brief::{run_before, session_age, start_brief, start_text};
+use super::tool_check;
 use super::*;
 use crate::brief::Owners;
 use crate::config::{Model, Role};
@@ -12,7 +13,7 @@ use crate::service::actor::Kind;
 use crate::session_age::Verdict;
 use crate::store::{EndReason, Started, Subject, SubjectKind, TicketKind, Wake};
 use crate::types::{TicketId, Tier};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// Record whether run `id` is on a cheaper model, as it starts, and take
 /// the brief's note of one out when it moved to the normal model.
@@ -257,7 +258,8 @@ fn leave_over_reminders(store: &Store, role: &Role, subject: Subject) -> Result<
 
 /// Settle what a part of the shared sweep runs with, just before it starts:
 /// those its brief has no room for go to a further part of the same boundary,
-/// and the members that need the role's own model leave a cheaper run. Room
+/// and the members that need the role's own model leave a cheaper run, or go
+/// on waiting while they are patient. Room
 /// comes first: what leaves for it can be all that kept the models apart.
 fn split_part(
     store: &Store,
@@ -272,8 +274,17 @@ fn split_part(
     let failed = |error: crate::store::StoreError| error.to_string();
     let over = crate::brief::sweep_over(store, role, batch).map_err(|error| error.to_string())?;
     store.split_part(batch, &over, false).map_err(failed)?;
-    if let Some((_, marked)) = wake_model::part_choice(store, role, role_name, batch, normal)? {
-        store.split_part(batch, &marked, true).map_err(failed)?;
+    match wake_model::part_choice(store, role, role_name, batch, normal)? {
+        Some((_, marked)) => {
+            if !store.hold_marked(batch, &marked).map_err(failed)? {
+                store.split_part(batch, &marked, true).map_err(failed)?;
+            }
+        }
+        None if !store.part_is_normal(batch).map_err(failed)? => {
+            let items = store.current_sweep_items(batch).map_err(failed)?;
+            store.hold_marked(batch, &items).map_err(failed)?;
+        }
+        None => {}
     }
     store.record_part_members(batch).map_err(failed)
 }
@@ -386,25 +397,32 @@ fn record_decision_revisions(
     Ok(())
 }
 
+/// Writes the hooks a tool takes into `worktree` and returns the reviewer's
+/// settings, `None` for a tool that takes no rules.
+fn tool_settings(
+    config: &Config,
+    worktree: &Path,
+    compaction_hooks: bool,
+    tool: Option<harness::RoleCapabilities>,
+) -> Result<Option<String>, String> {
+    let hooks = compaction_hooks && tool.is_none_or(|tool| tool.hooks);
+    hook_settings(worktree, hooks)?;
+    // Every reviewer that takes rules is given the owner's auto-mode rules
+    // and the authority file, read now, so an owner's edit is in the next
+    // launch (roles.md section 1). Such an activation never starts without
+    // them.
+    tool.is_none_or(|tool| tool.rules)
+        .then(|| crate::config::auto_mode::settings(&config.authority))
+        .transpose()
+}
+
 /// Build `row`'s brief, record it with the row running, and start its job.
 pub(super) fn start(
     store: &Store,
     config: &Config,
     jobs: &dyn JobRunner,
     row: &Activation,
-) -> Result<bool, String> {
-    store
-        .bind_role_route(row, config)
-        .map_err(|error| error.to_string())?;
-    start_bound(store, config, jobs, row)
-}
-
-/// Start an activation after its immutable route has been checked and recorded.
-fn start_bound(
-    store: &Store,
-    config: &Config,
-    jobs: &dyn JobRunner,
-    row: &Activation,
+    versions: &mut tool_check::Versions,
 ) -> Result<bool, String> {
     let role = config.role(&row.role);
     let charter_path = role
@@ -423,9 +441,6 @@ fn start_bound(
     // and none is skipped (section 10, `shown_seq`).
     let shown_seq = store.write_seq().map_err(|error| error.to_string())?;
     let shown_action = store.action_seq().map_err(|error| error.to_string())?;
-    // Before the brief reads the decisions: one recorded while it is built is
-    // stamped after `seen_at`, so the activation is refused until it reads it.
-    store.mark_seen(row.id).map_err(|error| error.to_string())?;
     let key = row.job_key();
     // A Claude Code activation records its role's prompt cache lifetime, `1h`
     // when the role sets none; another harness records none (roles.md section 1).
@@ -459,6 +474,23 @@ fn start_bound(
     let choice = wake_model::choose(store, &role, row, subject, sessions, normal)?;
     let (model, mut wake_key) = (choice.model, choice.key);
     let name = model.recorded();
+    // The tool of the model this run takes must have passed its check.
+    let held = tool_check::holds(store, config, jobs, &key, &name, versions)
+        .and_then(|held| {
+            store.hold_activation(row.id, held.as_deref())?;
+            Ok(held)
+        })
+        .map_err(|error| error.to_string())?;
+    if held.is_some() {
+        return Ok(false);
+    }
+    // Its route is bound only now, so a held run binds none.
+    store
+        .bind_role_route(row, &config.role_mapping(&row.role), &config.service.host)
+        .map_err(|error| error.to_string())?;
+    // Before the brief reads the decisions: one recorded while it is built is
+    // stamped after `seen_at`, so the activation is refused until it reads it.
+    store.mark_seen(row.id).map_err(|error| error.to_string())?;
     let reason = wake_model::run_reason(store, row, subject)?;
     let owner_cache = choice.thread.and_then(|_| {
         role.owner_threads
@@ -587,10 +619,11 @@ fn start_bound(
         }
         _ => false,
     };
-    let unseen = config
+    let tool = config
         .harness_for(&name)
         .and_then(|(name, _)| harness::Driver::named(name))
-        .is_some_and(|driver| driver.role_capabilities().compaction == harness::Compaction::Unseen);
+        .map(harness::Driver::role_capabilities);
+    let unseen = tool.is_some_and(|tool| tool.compaction == harness::Compaction::Unseen);
     // Held messages are resumed within the same job by the supervisor.
     let resume = before
         .as_ref()
@@ -724,11 +757,7 @@ fn start_bound(
     let worktree = activation_dir(charter_path, &row.role, &config.jobs.state);
     std::fs::create_dir_all(&worktree)
         .map_err(|error| format!("{}: {error}", worktree.display()))?;
-    hook_settings(&worktree, role.compaction_hooks)?;
-    // Every activation's reviewer is given the owner's auto-mode rules and
-    // the authority file, read now, so an owner's edit is in the next
-    // launch (roles.md section 1). An activation never starts without them.
-    let auto_mode_settings = crate::config::auto_mode::settings(&config.authority)?;
+    let auto_mode_settings = tool_settings(config, &worktree, role.compaction_hooks, tool)?;
     let mut spec = activation_spec(
         worktree,
         text,
@@ -745,7 +774,7 @@ fn start_bound(
             command_output_max_chars: role.command_output_max_chars,
             prompt_cache: prompt_cache.clone(),
             role_tools: role.tools.clone(),
-            auto_mode_settings: Some(auto_mode_settings),
+            auto_mode_settings,
             owner_messages,
         },
     );
@@ -1003,7 +1032,7 @@ fn start_bound(
         if let Some(activation) = &mut resumed.activation {
             activation.owner_messages = owners.texts();
         }
-        match jobs.resume(&key, &from, &resumed, &prompt) {
+        match store.heed_remover(jobs.resume(&key, &from, &resumed, &prompt)) {
             Ok(handle) => Some((handle, prompt, event, one_line, owners)),
             Err(error) => {
                 eprintln!(
@@ -1046,7 +1075,9 @@ fn start_bound(
             )
         }
         None => (
-            jobs.start(&key, &spec).map_err(|error| error.to_string())?,
+            store
+                .heed_remover(jobs.start(&key, &spec))
+                .map_err(|error| error.to_string())?,
             brief.posts.clone(),
             crate::brief::delivered_post_revisions(store, &spec.brief)
                 .map_err(|error| error.to_string())?,

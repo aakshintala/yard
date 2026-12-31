@@ -61,6 +61,8 @@ impl fmt::Display for Exception {
     }
 }
 
+// An entry is written with this; none is listed now.
+#[allow(unused_macros)]
 macro_rules! exception {
     ($operation:expr, $axis:ident, $measure:ident, $ticket:literal, $reads:literal $(, $table:literal)?) => {
         Exception {
@@ -77,106 +79,7 @@ macro_rules! exception {
 }
 
 /// Every known failure, for the dispatcher and the console alike.
-pub(crate) const EXCEPTIONS: &[Exception] = &[
-    exception!(
-        TICK,
-        TicketEvents,
-        Steps,
-        "t-2435",
-        "`Store::events` loads one ticket's whole history each tick"
-    ),
-    exception!(
-        TICK,
-        TicketEvents,
-        EventRows,
-        "t-2435",
-        "`Store::events` loads one ticket's whole history each tick"
-    ),
-    exception!(
-        "/api/system",
-        TicketEvents,
-        Steps,
-        "t-2613",
-        "lane/running/merging reads load full ticket events through standing and tickets::read"
-    ),
-    exception!(
-        "/api/system",
-        TicketEvents,
-        EventRows,
-        "t-2613",
-        "lane/running/merging reads load full ticket events through standing and tickets::read"
-    ),
-    exception!(
-        "/api/status",
-        TicketEvents,
-        Steps,
-        "t-2613",
-        "host_lanes calls standing twice, loading full ticket events"
-    ),
-    exception!(
-        "/api/status",
-        TicketEvents,
-        EventRows,
-        "t-2613",
-        "host_lanes calls standing twice, loading full ticket events"
-    ),
-    exception!(
-        "/api/tickets",
-        TicketEvents,
-        Steps,
-        "t-2613",
-        "tickets::read_open calls read, loading full ticket events"
-    ),
-    exception!(
-        "/api/tickets",
-        TicketEvents,
-        EventRows,
-        "t-2613",
-        "tickets::read_open calls read, loading full ticket events"
-    ),
-    exception!(
-        "/api/tickets/{id}",
-        TicketEvents,
-        Steps,
-        "t-2613",
-        "tickets::read and detail history rendering each load full ticket events"
-    ),
-    exception!(
-        "/api/tickets/{id}",
-        TicketEvents,
-        EventRows,
-        "t-2613",
-        "tickets::read and detail history rendering each load full ticket events"
-    ),
-    exception!(
-        "/api/topics/{id}",
-        TicketEvents,
-        Steps,
-        "t-2613",
-        "refs ticket state calls tickets::read, loading full ticket events"
-    ),
-    exception!(
-        "/api/topics/{id}",
-        TicketEvents,
-        EventRows,
-        "t-2613",
-        "refs ticket state calls tickets::read, loading full ticket events"
-    ),
-    exception!(
-        "/api/system",
-        ClosedTickets,
-        Steps,
-        "t-2616",
-        "models queries in store/quota.rs scan events by name"
-    ),
-    exception!(
-        "/api/topics/{id}",
-        ClosedTickets,
-        Steps,
-        "t-2616",
-        "refs::of calls tickets_filed_from, joining tickets to activations"
-    ),
-];
+pub(crate) const EXCEPTIONS: &[Exception] = &[];
 
 /// Hold `operation` to the bound on `axis`: `small` is its work at 1x that
 /// history and `large` at 10x. A failure must be listed, and a listed one

@@ -10,8 +10,8 @@ use serde_json::Value;
 
 use super::rounds::nearest_rank;
 use super::{Store, StoreError};
-use crate::ports::job_runner::JobKind;
-use crate::types::{TicketId, Timestamp};
+use crate::values::ids::{TicketId, Timestamp};
+use crate::values::runner::JobKind;
 
 /// The fewest tickets each side of the rule needs before it is judged.
 pub(crate) const FEWEST_TO_JUDGE: u32 = 5;

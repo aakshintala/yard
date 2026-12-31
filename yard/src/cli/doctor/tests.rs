@@ -3,6 +3,29 @@ use std::os::unix::fs::PermissionsExt;
 use super::*;
 use crate::config::testing;
 
+#[test]
+fn rented_host_and_key_faults_are_reported_without_key_contents() {
+    let dir = temp_dir("rental-keys");
+    let text = testing::full("yard.db").replace(
+        "[service]\n",
+        "[service]\nworker_listen = \"127.0.0.1:7879\"\n",
+    ) + "\n[rentals.boat]\nkind = \"boat\"\nkey_path = \"boat.key\"\n[network]\nkind = \"tailscale\"\ntag = \"tag:yard-rented\"\nkey_path = \"network.key\"\n[hosts.rented-1]\nlanes = 1\nbuilds = 1\n[hosts.rented-1.rented]\nrental = \"boat\"\nsize = \"default\"\nmonthly_limit_usd = 40\n";
+    let config = Config::parse(&text, &dir).unwrap();
+    fs::write(dir.join("network.key"), "secret-content").unwrap();
+    fs::set_permissions(dir.join("network.key"), fs::Permissions::from_mode(0o644)).unwrap();
+    let checks = rental_checks(&config);
+    let problems = checks
+        .iter()
+        .filter_map(|c| c.problem.as_deref())
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(problems.contains("boat.key"));
+    assert!(problems.contains("network.key"));
+    assert!(problems.contains("mode 644"));
+    assert!(problems.contains("renting is not ready"));
+    assert!(!problems.contains("secret-content"));
+}
+
 pub(super) fn temp_dir(name: &str) -> PathBuf {
     let dir = crate::testing::temp_path(&format!("doctor-{name}"));
     let _ = fs::remove_dir_all(&dir);
@@ -713,6 +736,19 @@ fn a_key_credential_is_checked_by_asking_yardd() {
     let note = down.note.unwrap();
     assert!(note.contains("cannot check"), "{note}");
     assert!(note.contains("systemd loads the key"), "{note}");
+
+    for (result, expected) in [
+        (Ok(vec!["outside".to_string()]), "loaded"),
+        (Ok(vec![]), "not loaded; manual fallback available"),
+        (
+            Err("unavailable".to_string()),
+            "cannot check: yardd is not answering; manual fallback available",
+        ),
+    ] {
+        let check = outside_key_check(&|| result.clone());
+        assert_eq!(check.problem, None);
+        assert_eq!(check.note.as_deref(), Some(expected));
+    }
 }
 
 /// Each harness is listed with its program and the version it reports, and

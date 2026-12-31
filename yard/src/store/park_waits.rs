@@ -16,7 +16,7 @@ use serde::Serialize;
 
 use super::lessons::SubjectKind;
 use super::{ActivationState, Store, StoreError, Subject, TicketState};
-use crate::types::TicketId;
+use crate::values::ids::TicketId;
 
 /// The longest `--why` taken, in bytes after trimming.
 pub(crate) const WAIT_WHY_MAX_BYTES: usize = 200;

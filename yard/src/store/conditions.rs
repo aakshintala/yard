@@ -2,7 +2,7 @@
 //! that clears by itself and holds tickets while it lasts. One record per
 //! condition, not per ticket; each ticket that waits on it is a holder. Its
 //! alert and the note that clears it are `yardd`'s posts to the role that
-//! can act, named by `[alerts]` (`config::Alerts::condition`).
+//! can act, named by `[alerts]` (`values::routing::Alerts::condition`).
 //!
 //! | Name | Waits on | Reaches |
 //! |---|---|---|
@@ -12,6 +12,7 @@
 //! | `host:<name>:disk` | the host's disk under its floor, with work waiting | `[alerts] host` |
 //! | `host:<name>:memory` | the host's memory under its floor, with work waiting | `[alerts] host` |
 //! | `host:<name>:harness` | a ticket marked for the host whose step has no harness entry the host can run (D-164-1) | `[alerts] host` |
+//! | `host:<name>:placement` | recurring machine-fault parks hold new placement; worker.md section 6 | `[alerts] host` |
 //! | `main:<repo>` | the repo's main red | `[alerts] main` |
 //! | `release:<repo>` | the repo's newest counting release run red (order.md, Amendment 2026-12-09) | `[alerts] release` |
 //! | `workflow:<repo>:<workflow>:<run>.<attempt>` | that red run of a listed workflow (order.md, "A failed listed workflow starts the repo's role") | `[alerts] workflow_failed` |
@@ -19,9 +20,10 @@
 //! | `ci-queued:<repo>` | a required check queued past `ci_minutes` | `[alerts] ci_queued` |
 //! | `quota:<step>` | no entry of the step's model list may run on quota | `[alerts] quota` |
 //! | `stall:<ticket>` | the claimed ticket, or its open PR, with no event for 45 minutes (nor a head check seen running in them): the watch (pipeline.md, "The watch"; D-1148-1) | `[alerts] stall`, unset: the role of the ticket's repo |
-//! | `churn:<ticket>` | the ticket parked twice in a row for the same reason, or 3 main merges or repairs since its last green head | `[alerts] churn`, unset: the same |
+//! | `churn:<ticket>` | repeated parks other than workflow edits or a park held by the alert's sole role, 3 main merges or repairs since its last green head, or a test failing on three successive heads | `[alerts] churn`, unset: the same |
 //! | `build-blockage:<host>` | the same commands fill the host's build slots for two hours | the chief, or `[alerts] idle` when no chief is configured |
 //! | `idle:<host>` | the host with free lanes while placeable tickets have waited 10 minutes | `[alerts] idle` |
+//! | `session-log:<role>` | ended sessions missing a whole log after 15 minutes, within 24 hours | `[alerts] yardd`, else `[alerts] host` |
 //! | `yardd:memory`, `yardd:cpu` | `yardd`'s own process over its limit for 6 samples in a row; no ticket (`store::yardd_samples`) | `[alerts] yardd`, else `[alerts] host` |
 //! | `fit:<step>` | a ready ticket no host can run every step of: `<step>` is the earliest step any host cannot run, and each host is named with its own first such step (models.md M6) | `[alerts] fit`, else `[alerts] host` |
 //!
@@ -46,9 +48,9 @@ use super::alerts::{AlertKind, Raise};
 use super::cards::{Card, github_card, queued_card, wait_cleared};
 use super::posts::{NewPost, OWNER, PostKind};
 use super::{Store, StoreError};
-use crate::config::RepoOf;
-use crate::ports::job_runner::JobKind;
-use crate::types::{TicketId, Tier, Timestamp};
+use crate::values::authority::RepoOf;
+use crate::values::ids::{TicketId, Tier, Timestamp};
+use crate::values::runner::JobKind;
 
 /// An open wait condition, as `yard status` and a brief show it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -149,6 +151,7 @@ fn alert_body(name: &str, minutes: i64, tickets: usize, detail: Option<&str>) ->
     let short = match kind {
         "github" => "GitHub does not answer".to_string(),
         "host" => match what.rsplit_once(':') {
+            Some((_, "placement")) => "recurring machine faults hold new tickets".to_string(),
             Some((_, "harness")) => "no harness entry for the step".to_string(),
             Some((_, limit)) => format!("past its {limit} floor"),
             None => "its worker is not connected".to_string(),
@@ -163,6 +166,7 @@ fn alert_body(name: &str, minutes: i64, tickets: usize, detail: Option<&str>) ->
         "build-blockage" => "build slots held for two hours".to_string(),
         "idle" => "lanes free while tickets wait".to_string(),
         "merge-stall" => "no merge for 30 minutes".to_string(),
+        "session-log" => format!("{what} has missing session logs"),
         "yardd" => format!("yardd is over its {} limit", yardd_figure(what)),
         _ => format!("open {minutes} minutes"),
     };
@@ -175,20 +179,26 @@ fn alert_body(name: &str, minutes: i64, tickets: usize, detail: Option<&str>) ->
              {tickets} tickets wait."
         ),
         "host" => match what.rsplit_once(':') {
+            Some((host, "placement")) => format!(
+                "Recurring machine faults on {host} hold new unmarked placement for {minutes} minutes; \
+                 marked and already-placed tickets can still run, and placement falls back to held hosts \
+                 when every eligible host with a free lane is held.",
+                host = crate::values::host_names::shown_host(host)
+            ),
             Some((host, "harness")) => format!(
                 "{host} can run no harness entry of the step a ticket marked for it is at, \
                  for {minutes} minutes; {tickets} tickets wait on it. Steps with no entry:",
-                host = crate::config::shown_host(host)
+                host = crate::values::host_names::shown_host(host)
             ),
             Some((host, limit)) => format!(
                 "{host} has been past its {limit} floor for {minutes} minutes, \
                  taking no ticket and starting no build; {tickets} tickets wait on it.",
-                host = crate::config::shown_host(host)
+                host = crate::values::host_names::shown_host(host)
             ),
             None => format!(
                 "The worker for {what} has not been connected for {minutes} minutes; \
                  {tickets} tickets wait on it.",
-                what = crate::config::shown_host(what)
+                what = crate::values::host_names::shown_host(what)
             ),
         },
         "merge-stall" => {
@@ -214,6 +224,7 @@ fn alert_body(name: &str, minutes: i64, tickets: usize, detail: Option<&str>) ->
             "{what} has had no event for 45 minutes or more while claimed or with a PR open: \
              its job may have died on a host."
         ),
+        "session-log" => format!("Ended sessions of {what} have not reached the session log:"),
         "churn" => format!("{what} goes round without moving on:"),
         "yardd" => format!(
             "yardd's own {} use has been over its limit for 6 samples in a row, 5 minutes \
@@ -270,19 +281,25 @@ fn clearing_note(name: &str, minutes: i64) -> String {
         "github" if what.is_empty() => "The GitHub outage".to_string(),
         "github" => format!("The GitHub outage on {what}"),
         "host" => match what.rsplit_once(':') {
+            Some((host, "placement")) => {
+                format!(
+                    "The machine-fault hold on new unmarked placement on {}",
+                    crate::values::host_names::shown_host(host)
+                )
+            }
             Some((host, "harness")) => {
                 format!(
                     "Every ticket marked for {host} has a harness entry it can run: the wait",
-                    host = crate::config::shown_host(host)
+                    host = crate::values::host_names::shown_host(host)
                 )
             }
             Some((host, limit)) => format!(
                 "{host} is back within its {limit} floor: the wait",
-                host = crate::config::shown_host(host)
+                host = crate::values::host_names::shown_host(host)
             ),
             None => format!(
                 "The worker for {what} is connected again: its absence",
-                what = crate::config::shown_host(what)
+                what = crate::values::host_names::shown_host(what)
             ),
         },
         "main" => format!("Main of {what} is green again: the red main"),
@@ -291,6 +308,7 @@ fn clearing_note(name: &str, minutes: i64) -> String {
         "quota" => format!("The quota wait on the {what} list"),
         "fit" => format!("A host fits the {what} step again: the wait"),
         "stall" => format!("{what} has an event again, or is stopped or closed: the stall"),
+        "session-log" => format!("{what} has no overdue missing session logs: the gap"),
         "churn" => format!("{what} moved on: the churn"),
         "merge-stall" => format!("{what} merged, or has nothing ready to merge: the merge stall"),
         "yardd" => format!(
@@ -1015,6 +1033,12 @@ impl Store {
         self.condition_roles_now(name).0
     }
 
+    /// Whether a condition routes only to this role, without additional copies.
+    pub(crate) fn condition_only_role(&self, name: &str, role: &str) -> bool {
+        let (first, rest) = self.condition_roles_now(name);
+        first == role && rest.is_empty()
+    }
+
     /// [`Self::condition_role`] and the other roles sent the same.
     fn condition_roles_now(&self, name: &str) -> (String, Vec<String>) {
         if name.starts_with("build-blockage:") {
@@ -1355,7 +1379,7 @@ mod tests {
     }
 
     fn posts_to(store: &Store, addressee: &str) -> Vec<Post> {
-        let posts = store.posts_since(crate::types::Timestamp(0)).unwrap();
+        let posts = store.posts_since(crate::values::ids::Timestamp(0)).unwrap();
         let roots: Vec<i64> = posts
             .iter()
             .filter(|post| post.addressee == addressee)
@@ -1370,16 +1394,17 @@ mod tests {
             .collect()
     }
 
-    /// The routing of a config with roles `ops`, `pace` and `design` added,
-    /// and `[alerts]` set by `alerts`.
+    /// The routing of a team of `ops`, `pace` and `design`, with `alerts` as
+    /// its `[alerts]`, and `surveyor` taking what that leaves out.
     fn routed(alerts: &str) -> crate::store::ParkRouting {
-        let text = format!(
-            "{}\n[roles]\nstandup_chair = \"ops\"\n\n[roles.ops]\n\n[roles.pace]\n\n[roles.design]\n\n[alerts]\n{alerts}\n",
-            crate::config::testing::full("yard.db")
-        );
-        crate::config::testing::parse(&text, std::path::Path::new(""))
-            .unwrap()
-            .park_routing()
+        let mut alerts: crate::values::routing::Alerts = toml::from_str(alerts).unwrap();
+        alerts.fill("surveyor");
+        let mut routing = crate::store::testing::routing();
+        for role in ["ops", "pace", "design"] {
+            routing.roles.push(role.to_string());
+            routing.set_up.push(role.to_string());
+        }
+        crate::store::ParkRouting { alerts, ..routing }
     }
 
     fn open_alerts(store: &Store, roles: &[&str]) -> Vec<bool> {
@@ -1395,6 +1420,46 @@ mod tests {
                 store.topic(alert.id).unwrap().open
             })
             .collect()
+    }
+
+    #[test]
+    fn placement_hold_alert_and_clear_describe_the_actual_hold() {
+        let (mut store, _) = store();
+        store.set_routing(routed("host = \"ops\"")).unwrap();
+        let t = ticket(&store, "a", &[]).id;
+        let name = "host:host-a:placement";
+        store.condition_hold(name, t).unwrap();
+        assert!(store.condition_alert(name, 0, Some("disk fault")).unwrap());
+        let posts = posts_to(&store, "ops");
+        assert_eq!(posts.len(), 1);
+        let alert = whole(&posts[0]);
+        assert!(
+            alert.contains("Recurring machine faults on host-a hold new unmarked placement"),
+            "{alert}"
+        );
+        assert!(
+            alert.contains("marked and already-placed tickets can still run"),
+            "{alert}"
+        );
+        assert!(
+            alert.contains("when every eligible host with a free lane is held"),
+            "{alert}"
+        );
+        assert!(alert.contains("disk fault"), "{alert}");
+        assert!(!alert.contains("floor"), "{alert}");
+        assert!(!alert.contains("taking no ticket"), "{alert}");
+        assert!(!alert.contains("starting no build"), "{alert}");
+        assert!(store.condition_release(name, t).unwrap());
+        let posts = posts_to(&store, "ops");
+        assert_eq!(posts.len(), 2);
+        assert_eq!(posts[1].reply_to, Some(posts[0].id));
+        assert!(
+            whole(&posts[1]).contains(
+                "The machine-fault hold on new unmarked placement on host-a cleared after"
+            ),
+            "{}",
+            whole(&posts[1])
+        );
     }
 
     /// console-api.md (Alerts a role acts on): each role a key lists after
@@ -1617,7 +1682,7 @@ mod tests {
     #[test]
     fn the_fit_alert_names_the_hosts_the_post_redactor_would_mask() {
         let (store, _) = store();
-        let store = store.with_redactor(crate::ports::github::redact::Known::new(
+        let store = store.with_redactor(crate::values::redact::Known::new(
             vec![],
             None,
             vec!["lane-host".to_string()],
@@ -1653,8 +1718,12 @@ mod tests {
 
     #[test]
     fn host_alerts_and_their_clearing_name_the_host_as_people_see_it() {
-        crate::config::name_for_test("alert-host", "roundhouse-8");
-        for name in ["host:alert-host", "host:alert-host:harness"] {
+        crate::store::testing::name_host("alert-host", "roundhouse-8");
+        for name in [
+            "host:alert-host",
+            "host:alert-host:harness",
+            "host:alert-host:placement",
+        ] {
             let alert = alert_body(name, 5, 1, None);
             let cleared = clearing_note(name, 5);
             // The `Wait <name>:` line keeps the condition's own name.

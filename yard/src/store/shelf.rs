@@ -16,12 +16,12 @@
 //! ticket or a link on a shelf, pin or unpin an item, remove one.
 //!
 //! Edit it for: what the shelf holds, how it is read and written. The
-//! console's shape of the reads is `crate::service::console::shelf`.
+//! console read shapes are defined in docs/design/console-api.md.
 
 use rusqlite::{OptionalExtension, Row, params};
 
 use super::{Store, StoreError, Ticket};
-use crate::types::{TicketId, Timestamp};
+use crate::values::ids::{TicketId, Timestamp};
 
 mod place;
 

@@ -482,7 +482,7 @@ fn launch_with_token(
         failed_first: Vec::new(),
         compare_base: false,
     };
-    let handle = match jobs.start(&helper.key, &spec) {
+    let handle = match store.heed_remover(jobs.start(&helper.key, &spec)) {
         Ok(handle) => handle,
         Err(error) => {
             let reason = format!("failed: it could not start: {error}");
@@ -628,8 +628,8 @@ fn poll_helper(
             }
         },
     };
-    match jobs
-        .wait_for(&handle, wait)
+    match store
+        .heed_remover(jobs.wait_for(&handle, wait))
         .map_err(|error| error.to_string())?
     {
         Some(state) => record_helper(store, jobs, helper, &handle, state, None),
@@ -647,7 +647,9 @@ fn record_helper(
     state: JobState,
     cancelled: Option<&str>,
 ) -> Result<Helper, String> {
-    let result = jobs.result(handle).map_err(|error| error.to_string())?;
+    let result = store
+        .heed_remover(jobs.result(handle))
+        .map_err(|error| error.to_string())?;
     let reason = match (state, cancelled) {
         (_, Some(why)) => Some(format!("{CANCELLED}{why}")),
         (JobState::Succeeded, None) => None,
@@ -689,7 +691,9 @@ fn failure(log: &str, errors: Option<&str>) -> String {
 /// Stop each helper job of `activation` that is still running, as its
 /// activation ends (`why`): one that ended first is recorded as it ended.
 /// A helper whose usage cannot be read after the stop keeps none. A kept
-/// helper is stopped only when the activation was `stopped`.
+/// helper is stopped only when the activation was `stopped`. A stop a move
+/// asked for leaves slot and edit helpers, and fails until each other one is
+/// confirmed ended.
 pub(super) fn cancel_helpers(
     store: &Store,
     jobs: &dyn JobRunner,
@@ -698,13 +702,19 @@ pub(super) fn cancel_helpers(
     stopped: bool,
 ) -> Result<(), String> {
     let why = format!("activation A-{activation} ended ({why})");
+    let words = |error: crate::store::StoreError| error.to_string();
+    let moved = store.stopped_by_move(activation).map_err(words)?;
     for helper in store
         .helpers(activation, true)
-        .map_err(|error| error.to_string())?
+        .map_err(words)?
         .iter()
         .filter(|helper| stopped || !helper.keep)
     {
-        stop_helper(store, jobs, helper, &why)?;
+        if !moved {
+            stop_helper(store, jobs, helper, &why)?;
+        } else if !store.helper_placed(helper.id).map_err(words)? {
+            stop_helper_confirmed(store, jobs, helper, &why)?;
+        }
     }
     Ok(())
 }
@@ -747,7 +757,7 @@ pub(crate) fn cancel_helper(
 /// Stop `helper` if it still runs and record it cancelled (`why`); one that
 /// ended first is recorded as it ended. A helper whose usage cannot be read
 /// after the stop keeps none.
-fn stop_helper(
+pub(super) fn stop_helper(
     store: &Store,
     jobs: &dyn JobRunner,
     helper: &Helper,
@@ -764,7 +774,8 @@ fn stop_helper(
         .map(JobHandle)
         .or_else(|| jobs.find(&helper.key).ok().flatten());
     let read = handle.as_ref().and_then(|handle| {
-        jobs.wait_for(handle, Duration::ZERO)
+        store
+            .heed_remover(jobs.wait_for(handle, Duration::ZERO))
             .ok()
             .flatten()
             .map(|_| handle)
@@ -784,6 +795,47 @@ fn stop_helper(
             )
             .map_err(|error| error.to_string())?;
     }
+    Ok(())
+}
+
+/// [`stop_helper`] for a move: an error, with the helper still running, until
+/// the runner confirms that its job ended.
+pub(super) fn stop_helper_confirmed(
+    store: &Store,
+    jobs: &dyn JobRunner,
+    helper: &Helper,
+    why: &str,
+) -> Result<(), String> {
+    let helper = poll_helper(store, jobs, helper, Duration::ZERO)?;
+    if helper.state.is_some() {
+        return Ok(());
+    }
+    jobs.stop(&helper.key).map_err(|error| error.to_string())?;
+    let handle = match &helper.handle {
+        Some(handle) => Some(JobHandle(handle.clone())),
+        None => jobs.find(&helper.key).map_err(|error| error.to_string())?,
+    };
+    if let Some(handle) = handle {
+        let ended = store
+            .heed_remover(jobs.wait_for(&handle, Duration::ZERO))
+            .map_err(|error| error.to_string())?;
+        if ended.is_none() {
+            return Err(format!("helper job {} is not confirmed ended", helper.id.0));
+        }
+        let recorded = record_helper(store, jobs, &helper, &handle, JobState::Failed, Some(why));
+        if recorded.is_ok() {
+            return Ok(());
+        }
+    }
+    store
+        .finish_helper(
+            helper.id,
+            JobState::Failed,
+            "",
+            (None, &Default::default()),
+            Some(&format!("{CANCELLED}{why}")),
+        )
+        .map_err(|error| error.to_string())?;
     Ok(())
 }
 

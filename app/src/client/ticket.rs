@@ -20,20 +20,50 @@ pub(crate) fn is_id(id: &str) -> bool {
 }
 
 /// Sends an owner's comment to the ticket's repository role; the server creates its thread.
+#[cfg(test)]
 pub(crate) fn comment(
     fetch: &dyn Fetch,
     origin: &str,
     id: &str,
     text: &str,
+    model: Option<&str>,
+    effort: Option<&str>,
+) -> Result<(), WriteError> {
+    comment_body(fetch, origin, id, text, model, effort, &[], &[])
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn comment_body(
+    fetch: &dyn Fetch,
+    origin: &str,
+    id: &str,
+    text: &str,
+    model: Option<&str>,
+    effort: Option<&str>,
+    files: &[u64],
+    tags: &[String],
 ) -> Result<(), WriteError> {
     if !is_id(id) {
         return Err(WriteError::Refused("Not a ticket id".into()));
+    }
+    let mut body = serde_json::json!({"text": text});
+    if !files.is_empty() {
+        body["files"] = serde_json::json!(files);
+    }
+    if !tags.is_empty() {
+        body["tags"] = serde_json::json!(tags);
+    }
+    if let Some(model) = model {
+        body["model"] = model.into();
+    }
+    if let Some(effort) = effort {
+        body["effort"] = effort.into();
     }
     super::picture::write(
         fetch,
         Method::Json,
         &format!("{origin}/api/tickets/{id}/comments"),
-        serde_json::json!({"text": text}).to_string().as_bytes(),
+        body.to_string().as_bytes(),
     )
     .map(|_| ())
 }
@@ -102,6 +132,9 @@ pub(crate) struct Run {
     /// How its job ended: `done`, `failed` or `stopped`; none while it runs.
     #[serde(default)]
     pub(crate) outcome: Option<String>,
+    /// Its selected and actual machines, account and state; nothing recorded for a job reader.
+    #[serde(default)]
+    pub(crate) machines: super::machines::Machines,
 }
 
 /// The ticket's one comment thread, absent on older servers.
@@ -119,6 +152,11 @@ pub(crate) struct Comments {
 pub(crate) struct Detail {
     pub(crate) id: String,
     pub(crate) title: String,
+    /// Whole Markdown source; absent on servers without ticket editing.
+    #[serde(default)]
+    pub(crate) body: Option<String>,
+    #[serde(default)]
+    pub(crate) revision: Option<i64>,
     /// The comment thread, absent when the server predates ticket comments.
     #[serde(default)]
     pub(crate) comments: Option<Comments>,
@@ -136,6 +174,10 @@ pub(crate) struct Detail {
     pub(crate) position: Option<String>,
     #[serde(default)]
     pub(crate) labels: Vec<String>,
+    #[serde(default)]
+    pub(crate) repo_labels: Vec<String>,
+    #[serde(default)]
+    pub(crate) repo_milestones: Vec<String>,
     #[serde(default)]
     pub(crate) milestone: Option<Value>,
     #[serde(default)]
@@ -217,6 +259,15 @@ pub(crate) struct Detail {
     pub(crate) blocks: Vec<Edge>,
     #[serde(default)]
     pub(crate) closed_at: Option<i64>,
+    /// Holds are kept separately: clearing one must not remove the other.
+    #[serde(default)]
+    pub(crate) merge_hold: Option<Value>,
+    #[serde(default)]
+    pub(crate) hold: Option<Value>,
+    #[serde(default)]
+    pub(crate) holds: Vec<Value>,
+    #[serde(default)]
+    pub(crate) external: Vec<Value>,
     #[serde(default)]
     pub(crate) filed: Option<i64>,
     /// The shelves it is on (console-api.md, `shelves[]`).
@@ -558,6 +609,38 @@ pub(crate) enum Unparked {
     Confirm(Vec<String>),
 }
 
+/// A signed hold or close, preserving the server's confirmation reasons.
+pub(crate) fn owner_action(
+    fetch: &dyn Fetch,
+    passkey: &dyn Signer,
+    origin: &str,
+    id: &str,
+    action: &str,
+    body: &Value,
+) -> Result<Unparked, WriteError> {
+    if !is_id(id) || !matches!(action, "hold" | "close") {
+        return Err(WriteError::Refused("no such ticket".into()));
+    }
+    let path = format!("/api/tickets/{id}/{action}");
+    let answer = signed::write_answer(fetch, passkey, origin, &path, body.to_string().as_bytes())?;
+    if answer.status == 409
+        && let Ok(v) = serde_json::from_str::<Value>(&answer.body)
+        && v["error"] == "confirm"
+    {
+        let reasons = match &v["detail"] {
+            Value::Array(a) => a
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect(),
+            Value::String(s) => vec![s.clone()],
+            _ => Vec::new(),
+        };
+        return Ok(Unparked::Confirm(reasons));
+    }
+    read_reply(answer).map(|w| Unparked::Done(w.text))
+}
+
 /// `POST <origin>/api/tickets/<id>/unpark`, signed: `{}` or `{"note"}`, with `"confirm": true`
 /// once the owner has confirmed past the open blockers. The 409 `confirm` answer consumes the
 /// challenge, so the confirmed write asks for a new one.
@@ -660,19 +743,34 @@ mod tests {
     #[test]
     fn comments_write_the_ticket_endpoint_and_return_the_consoles_refusal() {
         let fake = Fake::console();
-        comment(&fake, ORIGIN, "t-1", "Hello").unwrap();
+        comment(&fake, ORIGIN, "t-1", "Hello", None, None).unwrap();
         assert_eq!(fake.written()[0].1, "https://y/api/tickets/t-1/comments");
         assert_eq!(fake.written()[0].2, br#"{"text":"Hello"}"#);
+        comment_body(
+            &fake,
+            ORIGIN,
+            "t-1",
+            "Picked",
+            Some("sonnet"),
+            Some("high"),
+            &[17],
+            &["chief".into()],
+        )
+        .unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&fake.written()[1].2).unwrap(),
+            serde_json::json!({"text": "Picked", "model": "sonnet", "effort": "high", "files":[17], "tags":["chief"]})
+        );
         fake.answer_each(
             "/api/tickets/t-1/comments",
             &[(409, r#"{"ok":false,"error":"No role"}"#)],
         );
         assert_eq!(
-            comment(&fake, ORIGIN, "t-1", "Keep me"),
+            comment(&fake, ORIGIN, "t-1", "Keep me", None, None),
             Err(WriteError::Refused("No role".into()))
         );
-        assert!(comment(&fake, ORIGIN, "../x", "Hello").is_err());
-        assert_eq!(fake.written().len(), 2);
+        assert!(comment(&fake, ORIGIN, "../x", "Hello", None, None).is_err());
+        assert_eq!(fake.written().len(), 3);
     }
 
     #[test]

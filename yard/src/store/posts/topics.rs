@@ -411,7 +411,7 @@ impl Store {
             (false, Some(text)) => format!("{} resolved this: {text}", role_name(by)),
             (false, None) => format!("{} resolved this", role_name(by)),
         };
-        let body = self.keeping_hosts_of(YARDD, || self.redacted(&body));
+        let body = self.keeping_hosts_of(YARDD, || self.redacted(&body))?;
         let event = self.insert_post(Post {
             id: 0,
             at: self.now(),
@@ -472,7 +472,7 @@ impl Store {
     /// as written. Fails, writing nothing, on a title [`check_title`]
     /// refuses.
     pub(crate) fn rename_topic(&self, id: i64, by: &str, title: &str) -> Result<Post, StoreError> {
-        let title = self.redacted(&check_title(title).map_err(StoreError::Board)?);
+        let title = self.redacted(&check_title(title).map_err(StoreError::Board)?)?;
         if by != OWNER && !self.routing.roles.iter().any(|role| role == by) {
             return Err(StoreError::Board(format!(
                 "{by} may not rename a thread: only a configured role or the owner may"
@@ -512,11 +512,12 @@ impl Store {
         // `subject_id` is text: `4`, or `E-9` for a `due` subject.
         let posts: Vec<String> = posts.iter().map(ToString::to_string).collect();
         let posts = serde_json::to_string(&posts)?;
+        // Search subjects first, then their tickets, rather than scanning tickets.
         let rows = self
             .conn
             .prepare(
                 "SELECT t.id, CASE a.subject_kind WHEN 'park' THEN CAST(a.subject_id AS INTEGER) END
-                 FROM tickets t JOIN activations a ON a.id = t.activation
+                 FROM activations a CROSS JOIN tickets t ON a.id = t.activation
                  WHERE (a.subject_kind IN ('post', 'topic')
                         AND a.subject_id IN (SELECT value FROM json_each(?1)))
                     OR (a.subject_kind = 'park' AND ?2 IS NOT NULL
@@ -668,6 +669,15 @@ impl Store {
     /// by what they show, not by how many topics have closed (t-1189).
     /// Oldest first.
     pub(crate) fn live_topics(&self) -> Result<Vec<Topic>, StoreError> {
+        self.live_topics_for(None)
+    }
+
+    /// Direct only needs live topics recorded for that role.
+    pub(crate) fn live_direct_topics(&self, role: &str) -> Result<Vec<Topic>, StoreError> {
+        self.live_topics_for(Some(role))
+    }
+
+    fn live_topics_for(&self, role: Option<&str>) -> Result<Vec<Topic>, StoreError> {
         let snapshot = match self.conn.is_autocommit() {
             true => Some(rusqlite::Transaction::new_unchecked(
                 &self.conn,
@@ -682,9 +692,10 @@ impl Store {
             .prepare(&format!(
                 "SELECT {COLUMNS} FROM live_roots l CROSS JOIN posts r ON r.id = l.root
                  WHERE r.topic IS NULL AND {listable}
+                   AND (?2 IS NULL OR EXISTS (SELECT 1 FROM topic_last t WHERE t.root = r.id AND t.direct_role = ?2))
                  ORDER BY r.id"
             ))?
-            .query_map([OWNER], row_post)?
+            .query_map(params![OWNER, role], row_post)?
             .collect::<Result<_, _>>()?;
         let topics = roots
             .into_iter()
@@ -916,6 +927,15 @@ impl Store {
         ))
     }
 
+    /// Run `write` with the post it writes quoting `quoted`, saved before
+    /// anything reads whom the post goes to.
+    pub(crate) fn with_quote<T>(&self, quoted: Option<i64>, write: impl FnOnce() -> T) -> T {
+        let was = self.quoting.replace(quoted);
+        let out = write();
+        self.quoting.set(was);
+        out
+    }
+
     /// Record that `post` quotes `quoted` (console-cards.md, A quoted post):
     /// the writer chose it, with `yard post --quote` or the owner's Reply
     /// control. Refused, writing nothing, when `post` is in no thread, or
@@ -1083,7 +1103,7 @@ fn question_waiting(topic: &Topic) -> bool {
 
 /// `by` as a thread's event names it: "The owner", or the role's name
 /// with its first letter upper case.
-pub(super) fn role_name(by: &str) -> String {
+pub(in crate::store) fn role_name(by: &str) -> String {
     match by {
         OWNER => "The owner".to_string(),
         role => {

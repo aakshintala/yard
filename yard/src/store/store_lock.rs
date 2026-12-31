@@ -1,6 +1,6 @@
 //! The store's one writer, enforced (t-745). `yardd` takes an exclusive
 //! advisory lock on a file beside the database for its lifetime. Any other
-//! process that opens the store through [`Store::open_configured`] (the
+//! process that opens the store through `Store::open_configured` (the
 //! `--direct` path, for one) tries that lock without blocking and refuses
 //! while `yardd` holds it, and holds a shared lock of its own for as long as
 //! its store is open, so `yardd` cannot start beside it. The lock is a `flock` on `<store>.lock`, a file of

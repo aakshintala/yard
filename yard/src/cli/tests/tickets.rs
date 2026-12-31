@@ -811,6 +811,34 @@ fn show_prints_a_build_that_quit_and_where_it_moved() {
         shown.value["gave_up"],
         json!([{"job": job.key, "model": "a-1", "text": "not in this run", "next": "b-1"}])
     );
+    let event = Event::JobRetried {
+        job: job.id,
+        kind: JobKind::Fix,
+        rule: "unfinished".to_string(),
+        commit: None,
+        may_still_run: None,
+        model: Some("a-1".to_string()),
+        text: Some("done with code; tests remain".to_string()),
+        next: None,
+    };
+    let (name, payload) = event.to_row().unwrap();
+    world
+        .store
+        .append_event(TicketId(1), &name, &payload)
+        .unwrap();
+    let shown = world.yard(&["ticket", "show", "t-1"]).unwrap();
+    assert!(
+        shown.text.contains(&format!(
+            "job.retried unfinished: fix job {} on a-1 continued: done with code; tests remain",
+            job.key
+        )),
+        "{}",
+        shown.text
+    );
+    assert_eq!(
+        shown.value["unfinished"],
+        json!([{"job": job.key, "kind": "fix", "model": "a-1", "text": "done with code; tests remain"}])
+    );
 }
 
 #[test]
@@ -3803,4 +3831,40 @@ fn start_hold_until_a_ticket_closes_names_the_block_command() {
     assert!(matches!(error, CliError::Usage(_)), "{error:?}");
     let text = error.to_string();
     assert!(text.contains("yard ticket block t-1 --by t-2"), "{text}");
+}
+
+/// A check run on a rented machine must say so and what it cost, or the owner
+/// cannot tell what the machines are worth.
+#[test]
+fn ticket_show_says_which_machine_ran_a_check_and_its_cost() {
+    let world = World::new("show-check-machine");
+    world.new_ticket("Typo", &["--by", "surveyor"]);
+    let head = "0123456789abcdef";
+    let reserved = |key: &str| {
+        let payload = serde_json::json!({
+            "key": key, "machine": "yard-check-1", "head": head, "base": "b",
+            "max_seconds": 5400, "hourly_dollars": 0.036, "dollars": 0.054,
+        });
+        let name = "check_machine.reserved";
+        world
+            .store
+            .append_event(TicketId(1), name, &payload)
+            .unwrap();
+    };
+    reserved("t-1-check-1");
+    let usage = serde_json::json!({
+        "key": "t-1-check-1", "machine": "yard-check-1",
+        "seconds": 900, "dollars": 0.12, "result": "pass",
+    });
+    let name = "check_machine.usage";
+    world.store.append_event(TicketId(1), name, &usage).unwrap();
+    reserved("t-1-check-2");
+    let shown = world.yard(&["ticket", "show", "t-1"]).unwrap().text;
+    assert!(
+        shown.contains(
+            "\ncheck of 012345678 on yard-check-1: pass, 900 s, $0.12\
+             \ncheck of 012345678 on yard-check-1: running"
+        ),
+        "{shown}"
+    );
 }

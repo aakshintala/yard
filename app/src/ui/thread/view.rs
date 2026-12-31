@@ -7,6 +7,70 @@ use rune_kit::markdown::{Case, Dialect, Highlight};
 use rune_kit::search::Fold;
 use rune_kit::{Button, ButtonVariant, Kit};
 
+/// The current recipients of a draft, in the server's precedence order.
+fn goes_to(t: &Thread) -> Option<String> {
+    let Read::Ready(thread) = &t.read else {
+        return None;
+    };
+    if t.editing.is_some()
+        || thread.standup.is_some()
+        || (t.draft.text.trim().is_empty() && t.files.is_empty() && t.quoting.is_none())
+    {
+        return None;
+    }
+    let tags = mention::visible_tags(t);
+    if tags.iter().any(|tag| tag == "all") {
+        return Some("Goes to everyone".into());
+    }
+    let quote = thread
+        .posts
+        .iter()
+        .find(|p| Some(p.id) == t.quoting)
+        .map(|p| p.sender.as_str())
+        .filter(|sender| *sender != "owner" && *sender != "yardd")
+        .filter(|sender| {
+            t.nav.as_ref().map_or_else(
+                || t.roster.iter().any(|r| r == sender),
+                |nav| nav.role_ids().contains(sender),
+            )
+        });
+    let lead = if !tags.is_empty() {
+        tags
+    } else if let Some(role) = quote {
+        vec![role.to_owned()]
+    } else {
+        thread
+            .reply_goes_to
+            .as_ref()
+            .map(|r| r.lead.clone())
+            .unwrap_or_default()
+    };
+    let waiting: Vec<_> = thread
+        .reply_goes_to
+        .as_ref()
+        .into_iter()
+        .flat_map(|r| r.waiting.iter())
+        .filter(|role| !lead.contains(role))
+        .cloned()
+        .collect();
+    let names = t
+        .nav
+        .as_ref()
+        .map(|nav| nav.display_names())
+        .unwrap_or_default();
+    let label = |id: &String| names.get(id).cloned().unwrap_or_else(|| id.clone());
+    let first = lead.iter().map(label).collect::<Vec<_>>().join(", ");
+    let later = waiting.iter().map(label).collect::<Vec<_>>().join(", ");
+    match (first.is_empty(), later.is_empty()) {
+        (true, true) => None,
+        (false, true) => Some(format!("Goes to {first}")),
+        (true, false) => Some(format!("Goes to {later}, who is waiting on you")),
+        (false, false) => Some(format!(
+            "Goes to {first}, and {later}, who is waiting on you"
+        )),
+    }
+}
+
 /// The line above the reply box that says whom the reply answers, with Clear.
 fn quoted(t: &Thread, k: &Kit) -> Option<El> {
     let Read::Ready(thread) = &t.read else {
@@ -70,7 +134,7 @@ fn day_line(at: i64) -> String {
     format!("{} {date} {}", DAYS[day(at).rem_euclid(7) as usize], t.year)
 }
 
-/// The first part of a long body: up to [`LONG`] bytes, cut at a line end.
+/// The first part of a long body: up to [`LONG`] bytes, cut at a line end or a link's end.
 pub(super) fn cut(body: &str) -> Option<&str> {
     cut_at(body, LONG)
 }
@@ -265,9 +329,32 @@ fn post(t: &Thread, p: &Post, first: bool, k: &Kit, phone: bool) -> El {
         home::name(&p.sender),
         p.text.lines().next().unwrap_or_default()
     );
-    let row = conversation::post(p, t.nav.as_ref(), first, extra, said, k);
+    let recipients = match &t.read {
+        Read::Ready(thread) => conversation::recipients(
+            &p.for_names,
+            &p.fyi,
+            thread.direct_role(),
+            p.question.is_some() && p.to.as_deref() == Some("owner"),
+        ),
+        _ => None,
+    };
+    let label = match &recipients {
+        Some(words) => format!("{label}, {words}"),
+        None => label,
+    };
+    let row = conversation::post(p, t.nav.as_ref(), first, extra, recipients, said, k);
     let row = post_link::dress(t, p.id, row, k);
-    post_actions::wrap(at, label, row, k)
+    let row = post_actions::wrap(at, label, row, k);
+    if t.comment.is_some() {
+        let (id, post) = (t.id, p.id);
+        row.on_visible(move |st: &mut State, shown: bool, _: &mut Tx| {
+            if shown {
+                comments::visible(st, id, post);
+            }
+        })
+    } else {
+        row
+    }
 }
 
 /// Post `p` of thread `t`, for its actions.
@@ -276,7 +363,7 @@ pub(in crate::ui) fn at(t: &Thread, p: &Post) -> post_actions::At {
         thread: t.id,
         post: p.id,
         entry: false,
-        root: matches!(&t.read, Read::Ready(th) if th.is_root(p.id)),
+        root: t.comment.is_some() || matches!(&t.read, Read::Ready(th) if th.is_root(p.id)),
         direct: false,
     }
 }
@@ -427,9 +514,19 @@ fn picker(t: &Thread, device: &Device, k: &Kit) -> Option<El> {
     let picked = |pending: &Option<String>, kept: &Option<String>| {
         pending.clone().or(kept.clone()).filter(|v| v != "auto")
     };
+    let offer = match &t.comment {
+        Some(c) if thread.id == t.id => model_pick::offer_new(
+            &crate::client::topics::NewThread {
+                to: Some(crate::client::topics::To::One(c.role.clone())),
+                ..Default::default()
+            },
+            t.nav.as_ref(),
+        ),
+        _ => model_pick::offer_thread(thread, t.nav.as_ref()),
+    };
     model_pick::control(
         to,
-        model_pick::offer_thread(thread, t.nav.as_ref()),
+        offer,
         &Picked {
             model: picked(&t.pending.model, &thread.model_pick),
             effort: picked(&t.pending.effort, &thread.effort_pick),
@@ -443,13 +540,16 @@ fn picker(t: &Thread, device: &Device, k: &Kit) -> Option<El> {
 
 /// The reply box: two lines growing with its text, and Send. Return sends on a hardware keyboard and
 /// makes a new line on a touch one, where Send sends.
-fn reply(t: &Thread, k: &Kit, device: &Device) -> El {
+pub(super) fn reply(t: &Thread, k: &Kit, device: &Device) -> El {
     let id = t.id;
     let to = Target::Reply(id);
     let editing = t.editing.is_some();
     let (placeholder, label) = match editing {
         true => ("Edit your post".to_owned(), "Edit your post"),
-        false => (bar::placeholder(t, device.phone), "Reply"),
+        false => match &t.comment {
+            Some(c) => (format!("Comment to {}", home::name(&c.role)), "Comment"),
+            None => (bar::placeholder(t, device.phone), "Reply"),
+        },
     };
     let field = conversation::field(&t.draft, placeholder, label, k)
         .on_edit(edits(id))
@@ -483,6 +583,15 @@ fn reply(t: &Thread, k: &Kit, device: &Device) -> El {
         );
     }
     out = out.children(edit::head(t, k));
+    if let Some(line) = goes_to(t) {
+        out = out.child(
+            text(line)
+                .font(k.ty.small)
+                .color(k.c.text_muted)
+                .wrap()
+                .key("reply-goes-to"),
+        );
+    }
     if !editing && let Some(line) = t.said() {
         out = out.child(
             text(line)
@@ -665,19 +774,21 @@ pub(crate) fn view(t: &Thread, k: &Kit, back: bool, device: &Device) -> El {
         Read::Ready(thread) => Some(&**thread),
         _ => None,
     };
-    conversation::Conversation::thread(t, k, device).mount(col()
-        .key("thread")
-        .w_full()
-        .h_full()
-        // Escape closes the thread as its bar's Close does. A menu, a list or an edit that is
-        // open takes Escape first (console-api.md, The thread beside its channel, Closing).
-        .on_escape(|st: &mut State, _: &mut Tx| crate::ui::places::close_thread(st))
-        .child(bar::bar(
-            t,
-            ready,
-            back,
-            device.pane[0] >= crate::ui::WIDE,
-            k,
-            device,
-        )))
+    conversation::Conversation::thread(t, k, device).mount(
+        col()
+            .key("thread")
+            .w_full()
+            .h_full()
+            // Escape closes the thread as its bar's Close does. A menu, a list or an edit that is
+            // open takes Escape first (console-api.md, The thread beside its channel, Closing).
+            .on_escape(|st: &mut State, _: &mut Tx| crate::ui::places::close_thread(st))
+            .child(bar::bar(
+                t,
+                ready,
+                back,
+                device.pane[0] >= crate::ui::WIDE,
+                k,
+                device,
+            )),
+    )
 }

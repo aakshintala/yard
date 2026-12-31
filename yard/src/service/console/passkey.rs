@@ -152,11 +152,11 @@ const UNVERIFIED: &str = "the passkey assertion did not verify";
 
 /// A verified assertion whose challenge is not yet consumed: what
 /// [`Store::consume_challenge`] needs.
-struct Signature {
+pub(super) struct Signature {
     challenge: String,
     action_hash: String,
     session_hash: Option<String>,
-    credential: OwnerCredential,
+    pub(super) credential: OwnerCredential,
     /// What the assertion changes in the stored passkey.
     result: AuthenticationResult,
 }
@@ -166,7 +166,11 @@ impl Signature {
     /// assertion to the passkey as it is stored in that transaction, not
     /// as it was when the assertion was checked: two assertions checked
     /// against one stored passkey each update the one the other left.
-    fn consume(&self, store: &Store, refuse: fn(&str) -> Refusal) -> Result<(), Refusal> {
+    pub(super) fn consume(
+        &self,
+        store: &Store,
+        refuse: fn(&str) -> Refusal,
+    ) -> Result<(), Refusal> {
         let consumed = store.joined(|| {
             let stored = store
                 .owner_credentials()?
@@ -283,7 +287,7 @@ impl Admitted {
 
 /// A session cookie's value or a bare challenge's id: 32 random bytes in
 /// base64url.
-fn new_session_value() -> Result<String, Refusal> {
+pub(super) fn new_session_value() -> Result<String, Refusal> {
     let mut bytes = [0u8; 32];
     SystemRandom::new().fill(&mut bytes).map_err(|_| {
         eprintln!("yardd: console passkey: the system gave no random bytes");
@@ -293,13 +297,17 @@ fn new_session_value() -> Result<String, Refusal> {
 }
 
 /// Fixed passkey write routes, without their `/auth/` prefix.
-pub(super) const AUTH_ROUTES: [&str; 6] = [
+pub(super) const AUTH_ROUTES: [&str; 10] = [
     "enrol/options",
     "enrol",
     "login/options",
     "login",
     "logout",
     "challenge",
+    "approve/start",
+    "approve/options",
+    "approve",
+    "collect",
 ];
 
 impl Console {
@@ -320,11 +328,11 @@ impl Console {
             .and_then(app_relying_party)
     }
 
-    fn store(&self) -> Result<Store, StoreError> {
+    pub(super) fn store(&self) -> Result<Store, StoreError> {
         Store::open_configured(&self.config.get(), self.clock.clone())
     }
 
-    fn session_days(&self) -> u32 {
+    pub(super) fn session_days(&self) -> u32 {
         self.config
             .get()
             .console
@@ -343,11 +351,9 @@ impl Console {
     /// Whether a write to `path` is one-use: an answer to a question whose
     /// `keep_list` is set, and every write that is not a reply, a close, a
     /// note or an answer (the buttons, pause and resume). An answer that
-    /// names no question is left to the write to refuse. Opening a channel
-    /// with a keeper, and an edit of one that names `keeper`, are one-use;
-    /// opening one without, editing its name or scope, a thread, placing,
-    /// muting and renaming are not.
-    fn signed_tier(store: &Store, path: &str, body: &[u8]) -> Result<bool, StoreError> {
+    /// channel opens and edits, a thread, placing, muting and renaming are
+    /// session writes.
+    fn signed_tier(store: &Store, path: &str, _body: &[u8]) -> Result<bool, StoreError> {
         // Notifications (Amendment (9)) change what reaches the owner's
         // devices, like a mute: a session's write.
         if super::push::routed(path) {
@@ -364,9 +370,14 @@ impl Console {
                 // A comment is talk on a ticket and approves nothing.
                 | Target::Comment(_)
                 | Target::TicketEdit(_)
+                | Target::TicketPriority(_)
+                | Target::TicketMilestone(_)
+                | Target::TicketLabels(_)
                 | Target::Retract(_)
                 | Target::End(_)
                 | Target::Open
+                | Target::Work(_)
+                | Target::Works
                 | Target::AppReport
                 | Target::Place(_)
                 | Target::Subscribe(_)
@@ -399,19 +410,18 @@ impl Console {
                 | Target::Settings
                 | Target::Passkey(_),
             ) => return Ok(false),
-            // A body that does not parse is left to the write to refuse.
-            // An edit that names `keeper`, to whatever, is one-use.
-            Some(Target::Work(_)) => {
-                return Ok(serde_json::from_slice::<serde_json::Value>(body)
-                    .is_ok_and(|edit| edit.get("keeper").is_some()));
-            }
-            Some(Target::Works) => {
-                return Ok(serde_json::from_slice::<serde_json::Value>(body)
-                    .is_ok_and(|works| works["keeper"].is_string()));
-            }
             // Confirming a pending record approves a keep-list item: the
             // tier of an answer to a keep-list question.
-            Some(Target::Unpark(_) | Target::ParkMove(_) | Target::Confirm(_)) => return Ok(true),
+            // Where a role runs is the owner's choice, and a move stops work.
+            Some(
+                Target::Unpark(_)
+                | Target::ParkMove(_)
+                | Target::Confirm(_)
+                | Target::RoleHost(_)
+                | Target::RoleMove(_)
+                | Target::TicketHold(_)
+                | Target::TicketClose(_),
+            ) => return Ok(true),
             Some(Target::Answer(id)) => id,
             None => return Ok(true),
         };
@@ -564,7 +574,7 @@ impl Console {
     /// Check `assertion` against its waiting challenge, which must be for
     /// `action` and issued to `session_hash`'s session, and against the
     /// stored passkey. Consumes nothing.
-    fn verify(
+    pub(super) fn verify(
         &self,
         store: &Store,
         webauthn: &Webauthn,
@@ -626,7 +636,8 @@ impl Console {
     }
 
     /// The `/auth/` routes: `origin`, read by `GET`; and `enrol/options`,
-    /// `enrol`, `login/options`, `login`, `logout` and `challenge`.
+    /// `enrol`, `login/options`, `login`, `logout`, `challenge`, and an app's
+    /// approval ([`super::approve`]).
     pub(super) fn auth(&self, route: &str, request: &super::Request<'_>) -> Answer {
         if route == "origin" {
             return self.origin(request.method);
@@ -664,6 +675,10 @@ impl Console {
             "login/options" => self.login_options(&webauthn),
             "login" => return self.login(&webauthn, &body),
             "logout" => return self.logout(session.as_deref(), request.bearer),
+            "approve/start" => self.approve_start(&body),
+            "approve/options" => self.approve_options(&webauthn, &body),
+            "approve" => self.approve(&webauthn, &body),
+            "collect" => self.collect(&body),
             _ => self.challenge(&webauthn, &body, session.as_deref()),
         };
         match done {
@@ -757,7 +772,7 @@ impl Console {
 
     /// Request options over a fresh challenge for `action`, issued to
     /// `session` (`None` for a sign-in).
-    fn issue(
+    pub(super) fn issue(
         &self,
         webauthn: &Webauthn,
         action: &str,
@@ -911,7 +926,7 @@ impl Console {
     }
 }
 
-fn bad(field: &str) -> Refusal {
+pub(super) fn bad(field: &str) -> Refusal {
     Refusal::new(400, format!("the body needs {field}"))
 }
 

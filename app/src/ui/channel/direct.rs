@@ -228,8 +228,13 @@ pub(in crate::ui) fn title(p: &Post) -> String {
 fn as_row(p: &Post, t: &DmThread) -> Row {
     Row {
         id: p.id,
+        activity: Vec::new(),
+        role_machines: Vec::new(),
         reactions: p.reactions.clone(),
         title: title(p),
+        kind: p.kind.clone(),
+        for_names: Vec::new(),
+        fyi: Vec::new(),
         state: "open".to_owned(),
         at: p.at,
         last_at: t.last_at,
@@ -265,6 +270,7 @@ fn as_row(p: &Post, t: &DmThread) -> Row {
 /// the thread rooted at it, whose box replies there (D-998-1), and a long press or a right click
 /// opens its menu. A message whose thread has a post (`fold`) is drawn as its thread's entry,
 /// with the fold, and a press opens the thread.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn message(
     p: &Post,
     fold: Option<&DmThread>,
@@ -273,6 +279,7 @@ pub(super) fn message(
     c: &Channel,
     k: &Kit,
     phone: bool,
+    now: i64,
 ) -> El {
     let (origin, nav) = (c.origin.as_str(), c.nav.as_ref());
     let out = match fold {
@@ -291,7 +298,12 @@ pub(super) fn message(
                 phone,
                 false,
                 &c.ticks,
+                match &c.place {
+                    super::Place::Role(role) => Some(role.as_str()),
+                    _ => None,
+                },
                 Some(root),
+                now,
             ))
         }
         None => {
@@ -418,7 +430,12 @@ pub(super) fn markdown_text(
     nav: Option<&Nav>,
     k: &Kit,
 ) -> (El, bool) {
-    let shown = links::link(body, &links::Known::of(nav, None, repo));
+    let (body, unfinished) = if cut {
+        crate::ui::link_cut::protect_unfinished_url(body)
+    } else {
+        (body.to_owned(), None)
+    };
+    let shown = links::link(&body, &links::Known::of(nav, None, repo));
     let doc = crate::ui::code::Doc::new(format!(
         "at-{}-{}-{}-{}",
         at.thread, at.post, at.entry, at.direct
@@ -431,6 +448,7 @@ pub(super) fn markdown_text(
             .wrap_anywhere(true)
             .missing_image(MissingImage::AltText)
             .selectable(!post_actions::phone() || at.entry)
+            .link_targets(move |url| unfinished.as_deref() != Some(url))
             .on_link_tx(links::press)
     });
     let drawn = crate::ui::theme::select_tree(drawn, k);

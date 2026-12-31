@@ -8,8 +8,8 @@
 use rusqlite::{OptionalExtension, params};
 
 use super::{QuotaReading, Store, StoreError};
-use crate::ports::job_runner::QuotaView;
-use crate::types::Timestamp;
+use crate::values::ids::Timestamp;
+use crate::values::runner::QuotaView;
 
 const MINUTE_MS: i64 = 60_000;
 const HOUR_MS: i64 = 60 * MINUTE_MS;
@@ -123,6 +123,11 @@ fn length_rank(quota_key: &str) -> usize {
 }
 
 impl Fuel {
+    /// Session limits above the warning threshold are omitted only from the system read.
+    pub(crate) fn visible_in_system(&self) -> bool {
+        length_rank(&self.quota_key) != 0 || self.left <= 10
+    }
+
     /// The subscription's name on the page: its provider and its quota.
     pub(crate) fn name(&self) -> String {
         format!("{} {}", self.provider, self.quota_key)

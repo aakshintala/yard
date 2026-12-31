@@ -1,11 +1,11 @@
 use serde_json::json;
 
 use super::*;
-use crate::ports::clock::fake::FakeClock;
-use crate::ports::job_runner::{JobKind, JobState, Usage};
 use crate::store::Activating;
 use crate::store::testing::{execute, store, ticket};
-use crate::types::JobId;
+use crate::values::clock::fake::FakeClock;
+use crate::values::ids::JobId;
+use crate::values::runner::{JobKind, JobState, Usage};
 use std::sync::Arc;
 
 const REPO: &str = "example/widgets";
@@ -485,8 +485,8 @@ fn cost_of(store: &Store, activation: i64) -> String {
 
 #[test]
 fn running_ticket_uses_its_configured_pipeline() {
-    use crate::conductor::pipeline::{Command, NodeType, Pipeline};
-    use crate::conductor::pipeline_load::{Loaded, PipelineSetting};
+    use crate::values::pipeline::{Command, NodeType, Pipeline};
+    use crate::values::pipeline_load::{Loaded, PipelineSetting};
     use std::collections::BTreeMap;
     use std::time::Duration;
 

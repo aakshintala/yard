@@ -3,19 +3,24 @@
 //! doctor runs it itself for a role with no runner. Edited for what that
 //! probe looks at.
 
+use std::fs::File;
+use std::io::{Read, Seek};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::worker::protocol::ToolReport;
 
+/// How long `--version` may take.
+const VERSION_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long a login status command may take.
 const LOGIN_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Whether `program` is found on `path` (itself when it has a `/`), and
-/// whether `harness`'s own status command says it is signed in. It starts no
+/// Whether `program` is found on `path` (itself when it has a `/`), its
+/// version, and whether `harness`'s own status command says it is signed in. It starts no
 /// model, and nothing the command prints is read. `signed_in` is `None` when
 /// the tool has no way to ask, or the command did not finish.
 pub(crate) fn probe(harness: &str, program: &str, path: &str) -> ToolReport {
@@ -23,14 +28,17 @@ pub(crate) fn probe(harness: &str, program: &str, path: &str) -> ToolReport {
         return ToolReport {
             found: false,
             signed_in: None,
+            login_unread: false,
+            version: None,
         };
     };
-    let signed_in = harness::Driver::named(harness)
-        .and_then(harness::Driver::login_status_args)
-        .and_then(|args| succeeds(&file, args, path));
+    let asks = harness::Driver::named(harness).and_then(harness::Driver::login_status_args);
+    let signed_in = asks.and_then(|args| succeeds(&file, args, path));
     ToolReport {
         found: true,
         signed_in,
+        login_unread: asks.is_some() && signed_in.is_none(),
+        version: version(harness, &file, path),
     }
 }
 
@@ -52,22 +60,63 @@ fn find(program: &str, path: &str) -> Option<PathBuf> {
 }
 
 fn succeeds(program: &Path, args: &[&str], path: &str) -> Option<bool> {
-    let mut child = Command::new(program)
-        .args(args)
+    let mut command = Command::new(program);
+    command.args(args).env("PATH", path).stdout(Stdio::null());
+    run(command, LOGIN_TIMEOUT).map(|status| status.success())
+}
+
+/// The first line `program --version` prints, as the activation check reads
+/// it. It writes to a file with no name, so what it starts cannot keep a
+/// pipe open.
+fn version(harness: &str, program: &Path, path: &str) -> Option<String> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let next = NEXT.fetch_add(1, Ordering::Relaxed);
+    let name = format!("yard-version-{}-{next}", std::process::id());
+    let file = std::env::temp_dir().join(name);
+    let mut out = File::options()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .open(&file)
+        .ok()?;
+    std::fs::remove_file(&file).ok()?;
+    let mut command = Command::new(program);
+    if let Some(driver) = harness::Driver::named(harness) {
+        harness::env::clean(driver, &mut command);
+        if driver == harness::Driver::Grok {
+            command.arg("--no-auto-update");
+        }
+    }
+    command
+        .arg("--version")
         .env("PATH", path)
+        .stdout(out.try_clone().ok()?);
+    if !run(command, VERSION_TIMEOUT)?.success() {
+        return None;
+    }
+    let mut said = String::new();
+    out.rewind().ok()?;
+    out.read_to_string(&mut said).ok()?;
+    let line = said.lines().next()?.trim();
+    (!line.is_empty()).then(|| line.to_string())
+}
+
+/// The status `command` ends with, or `None` when it did not start or had to
+/// be killed.
+fn run(mut command: Command, limit: Duration) -> Option<ExitStatus> {
+    let mut child = command
         .env("AGY_CLI_DISABLE_AUTO_UPDATE", "true")
         // Its own process group, so a timeout reaches what it started.
         .process_group(0)
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
         .ok()?;
     let started = Instant::now();
     loop {
         match child.try_wait() {
-            Ok(Some(status)) => return Some(status.success()),
-            Ok(None) if started.elapsed() < LOGIN_TIMEOUT => {
+            Ok(Some(status)) => return Some(status),
+            Ok(None) if started.elapsed() < limit => {
                 std::thread::sleep(Duration::from_millis(50));
             }
             _ => {

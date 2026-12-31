@@ -17,7 +17,7 @@ use super::posts::{
 };
 use super::role_names::is_marked;
 use super::{Labels, Store, StoreError};
-use crate::types::{TicketId, Timestamp};
+use crate::values::ids::{TicketId, Timestamp};
 
 /// The most bytes a post's text and detail hold together: what a post sent
 /// through the console may hold.
@@ -504,7 +504,7 @@ impl Store {
             }
             _ => detail,
         };
-        let detail = self.keeping_hosts_of(&post.sender, || self.redacted(&detail));
+        let detail = self.keeping_hosts_of(&post.sender, || self.redacted(&detail))?;
         self.conn.execute(
             "UPDATE posts SET detail = ?2 WHERE id = ?1",
             params![post.id, detail],
@@ -526,15 +526,28 @@ impl Store {
         key: &str,
         card: Card,
     ) -> Result<Option<Post>, StoreError> {
+        self.card_once_for(kind, to, ticket, key, card, false)
+    }
+
+    /// Write a card once per key, including cards sent to an earlier recipient.
+    pub(crate) fn card_once_for(
+        &self,
+        kind: PostKind,
+        to: &str,
+        ticket: Option<TicketId>,
+        key: &str,
+        card: Card,
+        any_recipient: bool,
+    ) -> Result<Option<Post>, StoreError> {
         // The check and the write are one transaction: two passes at the
         // same key cannot both see no card.
         let tx = self.join()?;
         let sent: bool = self.conn.query_row(
             &format!(
                 "SELECT EXISTS (SELECT 1 FROM posts r WHERE r.sender = 'yardd'
-                 AND r.addressee = ?2 AND r.kind = ?3 AND ({KEYED} OR instr(r.body, ?4) > 0))"
+                 AND (?5 OR r.addressee = ?2) AND r.kind = ?3 AND ({KEYED} OR instr(r.body, ?4) > 0))"
             ),
-            params![key_line(key), to, kind.word(), key],
+            params![key_line(key), to, kind.word(), key, any_recipient],
             |row| row.get(0),
         )?;
         if sent {
@@ -560,12 +573,21 @@ impl Store {
         key: &str,
         legacy: Option<&str>,
     ) -> Result<Option<i64>, StoreError> {
+        self.open_card_for(key, legacy, false)
+    }
+
+    pub(crate) fn open_card_for(
+        &self,
+        key: &str,
+        legacy: Option<&str>,
+        any_recipient: bool,
+    ) -> Result<Option<i64>, StoreError> {
         Ok(self
             .conn
             .query_row(
                 &format!(
                     "SELECT r.id FROM posts r
-                     WHERE r.topic IS NULL AND r.sender = 'yardd' AND r.addressee = ?3
+                     WHERE r.topic IS NULL AND r.sender = 'yardd' AND (?4 OR r.addressee = ?3)
                        AND ({KEYED} OR (?2 <> '' AND r.detail IS NULL
                                         AND substr(r.body, 1, length(?2)) = ?2))
                        AND NOT EXISTS (SELECT 1 FROM posts c
@@ -573,7 +595,7 @@ impl Store {
                        AND NOT EXISTS (SELECT 1 FROM posts e WHERE {RESOLVES})
                      ORDER BY r.id DESC LIMIT 1"
                 ),
-                params![key_line(key), legacy.unwrap_or(""), OWNER],
+                params![key_line(key), legacy.unwrap_or(""), OWNER, any_recipient],
                 |row| row.get(0),
             )
             .optional()?)
@@ -607,8 +629,22 @@ impl Store {
     /// when none is open. The line is worded for who reads the thread
     /// ([`Store::worded_for`]). Returns the event.
     pub(crate) fn resolve_card(&self, key: &str, text: &str) -> Result<Option<Post>, StoreError> {
+        self.resolve_card_for(key, text, false)
+    }
+
+    pub(crate) fn resolve_card_for(
+        &self,
+        key: &str,
+        text: &str,
+        any_recipient: bool,
+    ) -> Result<Option<Post>, StoreError> {
         let tx = self.join()?;
-        let Some(root) = self.open_card(key)? else {
+        let root = if any_recipient {
+            self.open_card_for(key, None, true)?
+        } else {
+            self.open_card(key)?
+        };
+        let Some(root) = root else {
             return Ok(None);
         };
         let root = self.post(root)?;
@@ -880,7 +916,7 @@ pub fn host_card(
     }
     Card {
         first: first_line(&[
-            fill(cap(&crate::config::shown_host(host))),
+            fill(cap(&crate::values::host_names::shown_host(host))),
             words(" has been unreachable since "),
             words(when),
         ]),
@@ -928,7 +964,7 @@ pub(crate) fn host_back(host: &str, review: bool) -> String {
         true => "The review worker is connected again".to_string(),
         false => format!(
             "{} is reachable again",
-            cap(&crate::config::shown_host(host))
+            cap(&crate::values::host_names::shown_host(host))
         ),
     }
 }
@@ -1066,6 +1102,7 @@ pub(crate) fn ended_words(reason: &str) -> &'static str {
 /// it was doing in words; `looker` the role that looks at why.
 pub(crate) fn failed_twice_card(
     role: &str,
+    host: &str,
     doing: Vec<Part>,
     reason: &str,
     looker: Option<&str>,
@@ -1073,6 +1110,8 @@ pub(crate) fn failed_twice_card(
 ) -> Card {
     let mut parts = vec![fill(labels.start(role)), words(" failed twice on ")];
     parts.extend(doing);
+    parts.push(words(" on "));
+    parts.push(fill(crate::values::host_names::shown_host(host)));
     parts.push(words(", not restarted"));
     Card {
         first: first_line(&parts),
@@ -1357,6 +1396,7 @@ pub(crate) mod tests {
                 "failed twice",
                 failed_twice_card(
                     "builder",
+                    "execution-host",
                     failed,
                     "unsettled",
                     Some("flywheel"),
@@ -1367,6 +1407,7 @@ pub(crate) mod tests {
                 "failed twice on a ticket",
                 failed_twice_card(
                     "builder",
+                    "execution-host",
                     vec![words("t-5")],
                     "timeout",
                     Some("flywheel"),
@@ -1573,6 +1614,7 @@ pub(crate) mod tests {
     fn the_failed_twice_card_names_the_role_and_carries_ask() {
         let card = failed_twice_card(
             "coordinator",
+            "execution-host",
             vec![words("t-924")],
             "unsettled",
             Some("flywheel"),
@@ -1580,7 +1622,7 @@ pub(crate) mod tests {
         );
         assert_eq!(
             card.first,
-            "Coordinator failed twice on t-924, not restarted"
+            "Coordinator failed twice on t-924 on execution-host, not restarted"
         );
         assert_eq!(
             card.means,
@@ -1662,6 +1704,7 @@ pub(crate) mod tests {
     fn the_failed_twice_card_with_its_opening_keeps_the_template() {
         let mut card = failed_twice_card(
             "coordinator",
+            "execution-host",
             vec![words("t-924")],
             "unsettled",
             Some("coordinator"),
@@ -1675,7 +1718,7 @@ pub(crate) mod tests {
         assert_budget("failed twice", &body);
         assert_eq!(
             body,
-            "Coordinator failed twice on t-924, not restarted\n\n\
+            "Coordinator failed twice on t-924 on execution-host, not restarted\n\n\
              This is about coordinator, which would have had it.\n\n\
              It ended without settling what it was started for both times.\n\n\
              Coordinator looks at why."
@@ -1736,6 +1779,7 @@ pub(crate) mod tests {
             token_cap_card(&long, u64::MAX, u64::MAX, at, NOW, &Default::default()),
             failed_twice_card(
                 &long,
+                "execution-host",
                 vec![words("t-123456")],
                 "compacted",
                 Some(&long),
@@ -1743,6 +1787,7 @@ pub(crate) mod tests {
             ),
             failed_twice_card(
                 "builder",
+                "execution-host",
                 vec![words("the thread "), fill(&long)],
                 "x",
                 Some("flywheel"),

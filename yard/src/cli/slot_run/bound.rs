@@ -32,8 +32,9 @@ pub(in crate::cli) fn run(
         };
         send_within(config, &request, within)
     };
+    let placed = std::env::var("YARD_SLOT_JOB").ok();
     let job = resolve_job(
-        job.as_deref(),
+        job.as_deref().or(placed.as_deref()),
         std::env::var_os("YARD_SLOT_JOB_FILE")
             .as_deref()
             .map(std::path::Path::new),

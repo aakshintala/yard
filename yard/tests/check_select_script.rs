@@ -133,14 +133,22 @@ fn gated_parts_follow_their_paths() {
     );
     assert!(chosen(&["yard/src/types.rs"]).contains(&"app-live".to_string()));
     assert_eq!(
-        chosen(&["yard/src/values/ids.rs"]),
-        ["app-live", "lib base_branch::", "lib values::"]
+        chosen(&["yard/values/src/values/ids.rs"]),
+        // The workspace-wide fallback includes the moved yard-values tests.
+        ["all", "app-live"]
     );
     assert_eq!(
         chosen(&["yard/console/enrol.js"]),
         ["console", "lib service::", "test console_contract"]
     );
-    assert_eq!(chosen(&["yard/docs/design/console-api.md"]), ["console"]);
+    for path in [
+        "yard/docs/design/console-api.md",
+        "yard/docs/design/app.md",
+        "yard/docs/design/console-api/read-board.md",
+        "yard/docs/design/app/toolkit.md",
+    ] {
+        assert_eq!(chosen(&[path]), ["console"], "{path}");
+    }
     assert_eq!(chosen(&["yard/eval/measure.py"]), ["eval"]);
     for path in [
         "yard/deploy/yard-update.py",
@@ -300,7 +308,7 @@ fn the_check_runs_the_gated_parts_their_paths_choose() {
         "{text}"
     );
     assert!(
-        text.contains("would run eval: (cd yard && python3 -m unittest discover -s eval)"),
+        text.contains("would run eval: (cd yard && python3 eval/run_tests.py)"),
         "{text}"
     );
     let text = would_run(&["yard/deploy/setup/yard-setup"]);

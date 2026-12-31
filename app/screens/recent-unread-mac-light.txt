@@ -5,65 +5,94 @@ side-search "" 16 69 268 32 bg=#e0e0e0 ink=#606060 label="Search"
 - "Search" 28 75 216 20 bg=#e0e0e0 ink=#606060
 - "⌘K" 254 79 18 12 bg=#e0e0e0 ink=#808080
 home-list "" 0 109 300 567 bg=#e0e0e0 ink=#202020
-needs-you "" 0 109 300 36 bg=#e0e0e0 ink=#202020 label="Inbox, 4"
-- "Inbox" 16 117 251 20 bg=#e0e0e0 ink=#202020
+recent "" 0 109 300 36 bg=#e0e0e0 ink=#202020 label="Recent, 4"
+- "Recent" 16 117 251 20 bg=#e0e0e0 ink=#202020
 - "4" 277 121 7 12 bg=#e0e0e0 ink=#806000
-recent "" 0 145 300 36 bg=#e0e0e0 ink=#202020 label="Recent"
-- "Recent" 16 153 43 20 bg=#e0e0e0 ink=#202020
-- "Channels" 0 181 300 32 bg=#e0e0e0 ink=#808080
-- "General" 48 221 221 20 bg=#e0e0e0 ink=#202020
+- "Channels" 0 145 300 32 bg=#e0e0e0 ink=#808080
+- "General" 48 185 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 189 5 12 bg=#e0e0e0 ink=#202020
+- "Eval" 48 221 221 20 bg=#e0e0e0 ink=#202020
 - "1" 279 225 5 12 bg=#e0e0e0 ink=#202020
-- "Eval" 48 257 221 20 bg=#e0e0e0 ink=#202020
+- "Identities" 48 257 221 20 bg=#e0e0e0 ink=#202020
 - "1" 279 261 5 12 bg=#e0e0e0 ink=#202020
-- "Identities" 48 293 221 20 bg=#e0e0e0 ink=#202020
-- "1" 279 297 5 12 bg=#e0e0e0 ink=#202020
-- "Fiber cutover" 48 329 236 20 bg=#e0e0e0 ink=#202020
-- "Release notes" 48 365 236 20 bg=#e0e0e0 ink=#202020
-- "Flaky tests" 48 401 236 20 bg=#e0e0e0 ink=#202020
-- "Direct" 0 429 300 32 bg=#e0e0e0 ink=#808080
-working-coordinator "" 30 483 11 11 bg=#e0e0e0 ink=#008020
-- "Coordinator" 48 470 221 20 bg=#e0e0e0 ink=#202020
-- "1" 279 474 5 12 bg=#e0e0e0 ink=#202020
-idle-surveyor "" 30 521 11 11 bg=#e0e0e0 ink=#208040
-- "Surveyor" 48 508 236 20 bg=#e0e0e0 ink=#202020
-working-flywheel "" 30 559 11 11 bg=#e0e0e0 ink=#008020
-- "Flywheel" 48 546 236 20 bg=#e0e0e0 ink=#202020
-stuck-switchyard "" 30 597 11 11 bg=#e0e0e0 ink=#008060
-- "Switchyard" 48 584 236 20 bg=#e0e0e0 ink=#202020
-- "Design" 48 622 236 20 bg=#e0e0e0 ink=#202020
-- "Yard" 0 651 300 32 bg=#e0e0e0 ink=#808080
-home-tickets "" 0 683 300 36 bg=#e0e0e0 ink=#202020 label="Tickets"
-- "Tickets" 16 691 249 20 bg=#e0e0e0 ink=#202020
-- "11" 275 695 9 12 bg=#e0e0e0 ink=#e0e0e0
-home-system "" 0 719 300 36 bg=#e0e0e0 ink=#e0e0e0 label="System"
-- "System" 16 727 268 20 empty
+- "Fiber cutover" 48 293 236 20 bg=#e0e0e0 ink=#202020
+- "Release notes" 48 329 236 20 bg=#e0e0e0 ink=#202020
+- "Flaky tests" 48 365 236 20 bg=#e0e0e0 ink=#202020
+- "Direct" 0 393 300 32 bg=#e0e0e0 ink=#808080
+working-coordinator "" 30 447 11 11 bg=#e0e0e0 ink=#008020
+- "Coordinator" 48 434 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 438 5 12 bg=#e0e0e0 ink=#202020
+idle-surveyor "" 30 485 11 11 bg=#e0e0e0 ink=#208040
+- "Surveyor" 48 472 236 20 bg=#e0e0e0 ink=#202020
+working-flywheel "" 30 523 11 11 bg=#e0e0e0 ink=#008020
+- "Flywheel" 48 510 236 20 bg=#e0e0e0 ink=#202020
+stuck-switchyard "" 30 561 11 11 bg=#e0e0e0 ink=#008060
+- "Switchyard" 48 548 236 20 bg=#e0e0e0 ink=#202020
+- "Design" 48 586 236 20 bg=#e0e0e0 ink=#202020
+- "Yard" 0 615 300 32 bg=#e0e0e0 ink=#808080
+home-tickets "" 0 647 300 36 bg=#e0e0e0 ink=#202020 label="Tickets"
+- "Tickets" 16 655 249 20 bg=#e0e0e0 ink=#202020
+- "11" 275 659 9 12 bg=#e0e0e0 ink=#606060
+home-system "" 0 683 300 36 bg=#e0e0e0 ink=#202020 label="System"
+- "System" 16 691 268 20 bg=#e0e0e0 ink=#202020
 side-settings "" 5 676 44 44 bg=#e0e0e0 ink=#202020 label="Settings"
 side-glance "" 49 676 44 44 bg=#e0e0e0 ink=#202020 label="System at a glance"
 main "" 300 28 800 692 bg=#e0e0e0 ink=#202020
 recent-page "" 300 36 792 676 bg=#e0e0e0 ink=#202020
 recent-title "Recent" 316 52 57 21 bg=#e0e0e0 ink=#202020
-- "All" 328 104 13 12 bg=#e0e0e0 ink=#202020
-- "Unread 4" 373 104 49 12 bg=#e0e0e0 ink=#202020
-- "Mark all read" 983 100 81 20 bg=#e0e0e0 ink=#202020
-unread-50 "" 300 133 792 100 bg=#e0e0e0 ink=#202020 label="Socket test fails on the box only"
-- "Surveyor" 378 151 56 20 bg=#e0e0e0 ink=#202020
-- "in #console" 438 156 572 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 13:43" 1014 156 62 12 bg=#e0e0e0 ink=#808080
-- "Found it: the runner keeps /run between jobs." 378 177 698 20 bg=#e0e0e0 ink=#202020
-- "Replying to: Socket test fails on the box only" 378 203 698 12 bg=#e0e0e0 ink=#606060
-- "Switchyard" 378 252 69 20 bg=#e0e0e0 ink=#202020
-- "in General" 451 257 559 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 13:26" 1015 257 62 12 bg=#e0e0e0 ink=#808080
-- "The queue runs on the box from tonight." 378 278 698 20 bg=#e0e0e0 ink=#202020
-- "Replying to: Moving the merge queue to the box" 378 304 698 12 bg=#e0e0e0 ink=#606060
-mark-owner "" 332 353 36 36 bg=#e0e0e0 ink=#202020
-- "Y" 346 365 8 12 bg=#e0e0e0 ink=#202020
-- "You" 378 353 24 20 bg=#e0e0e0 ink=#202020
-- "Direct" 406 358 607 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 13:10" 1017 358 59 12 bg=#e0e0e0 ink=#808080
-- "Only for the signed writes." 378 379 698 20 bg=#e0e0e0 ink=#202020
-- "Replying to: Touch ID on every answer" 378 405 698 12 bg=#e0e0e0 ink=#606060
-- "Design" 378 454 43 20 bg=#e0e0e0 ink=#202020
-- "Direct" 425 459 586 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 12:53" 1015 459 61 12 bg=#e0e0e0 ink=#808080
-- "Filed t-1166: the Inbox row." 378 480 698 20 bg=#e0e0e0 ink=#202020
+recent-filters "" 381 40 222 44 bg=#e0e0e0 ink=#202020
+recent-filter-all "" 381 40 37 44 bg=#e0e0e0 ink=#202020 label="All"
+- "All" 393 56 13 12 bg=#e0e0e0 ink=#202020
+recent-filter-unread "" 426 40 75 44 bg=#202020 ink=#e0e0e0 label="Unread 7"
+- "Unread" 438 56 38 12 bg=#202020 ink=#e0e0e0
+- "7" 482 56 6 12 bg=#202020 ink=#e0e0e0
+recent-filter-needs "" 509 40 94 44 bg=#e0e0e0 ink=#202020 label="Needs you 4"
+- "Needs you" 521 56 56 12 bg=#e0e0e0 ink=#202020
+- "4" 583 56 7 12 bg=#e0e0e0 ink=#806000
+recent-mark-all-read "" 971 40 105 44 bg=#e0e0e0 ink=#202020 label="Mark all read"
+- "Mark all read" 983 52 81 20 bg=#e0e0e0 ink=#202020
+recent-unread-list "" 300 89 792 623 bg=#e0e0e0 ink=#202020
+- "Flywheel" 362 107 56 20 bg=#e0e0e0 ink=#202020
+- "Direct" 422 112 518 12 bg=#e0e0e0 ink=#606060
+recent-needs-you-215 "" 943 111 67 14 bg=#e0e0e0 ink=#806000
+- "needs you" 949 112 55 12 bg=#e0e0e0 ink=#806000
+- "2 Dec 13:55" 1014 112 61 12 bg=#e0e0e0 ink=#808080
+- "t-38 parked twice on the same step: merge conflict after updating from main." 362 133 713 20 bg=#e0e0e0 ink=#202020
+- "Replying to: t-38 parked twice on the same step: merge conflict after updating from main." 362 159 713 12 bg=#e0e0e0 ink=#606060
+- "About t-38: Split the panes" 362 177 713 12 bg=#e0e0e0 ink=#606060
+unread-50 "" 300 208 791 100 bg=#e0e0e0 ink=#202020 label="Socket test fails on the box only"
+recent-unread-50 "" 304 240 8 8 bg=#2080e0 ink=#e0e0e0 label="Unread"
+- "Surveyor" 362 226 56 20 bg=#e0e0e0 ink=#202020
+- "in #console" 422 231 587 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 13:43" 1013 231 62 12 bg=#e0e0e0 ink=#808080
+- "Found it: the runner keeps /run between jobs." 362 252 713 20 bg=#e0e0e0 ink=#202020
+- "Replying to: Socket test fails on the box only" 362 278 713 12 bg=#e0e0e0 ink=#606060
+- "Surveyor" 362 327 56 20 bg=#e0e0e0 ink=#202020
+- "Direct" 422 332 517 12 bg=#e0e0e0 ink=#606060
+- "needs you" 949 332 55 12 bg=#e0e0e0 ink=#806000
+- "2 Dec 13:35" 1014 332 61 12 bg=#e0e0e0 ink=#808080
+- "While it runs: t-49 keeps the tooltip as it is today, the command and its start time. Once it exits the tooltip shows the exit code." 362 353 713 40 bg=#e0e0e0 ink=#202020
+- "Replying to: When a pane is renamed, should its tab show the new name only, or the name plus the running command?" 362 399 713 12 bg=#e0e0e0 ink=#606060
+- "About t-49: Renamed panes" 362 417 713 12 bg=#e0e0e0 ink=#606060
+- "Switchyard" 362 466 69 20 bg=#e0e0e0 ink=#202020
+- "in General" 435 471 574 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 13:26" 1014 471 62 12 bg=#e0e0e0 ink=#808080
+- "The queue runs on the box from tonight." 362 492 713 20 bg=#e0e0e0 ink=#202020
+- "Replying to: Moving the merge queue to the box" 362 518 713 12 bg=#e0e0e0 ink=#606060
+mark-owner "" 316 567 36 36 bg=#e0e0e0 ink=#202020
+- "Y" 330 579 8 12 bg=#e0e0e0 ink=#202020
+- "You" 362 567 24 20 bg=#e0e0e0 ink=#202020
+- "Direct" 390 572 622 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 13:10" 1016 572 59 12 bg=#e0e0e0 ink=#808080
+- "Only for the signed writes." 362 593 713 20 bg=#e0e0e0 ink=#202020
+- "Replying to: Touch ID on every answer" 362 619 713 12 bg=#e0e0e0 ink=#606060
+- "Design" 362 668 43 20 bg=#e0e0e0 ink=#202020
+- "Direct" 409 673 601 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 12:53" 1014 673 61 12 bg=#e0e0e0 ink=#808080
+- "Filed t-1166: the Inbox row." 362 694 713 20 bg=#e0e0e0 ink=#202020
+- "Switchyard" 362 751 69 20 empty
+- "Direct" 435 756 501 12 empty
+- "needs you" 946 756 55 12 empty
+- "2 Dec 05:40" 1011 756 64 12 empty
+- "May I install yardd as a systemd service on the box, so it starts at boot with no login?" 362 777 713 20 empty
+- "Replying to: May I install yardd as a systemd service on the box, so it starts at boot with no login?" 362 803 713 12 empty

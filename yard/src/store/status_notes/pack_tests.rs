@@ -7,11 +7,10 @@ use std::time::Duration;
 use serde_json::json;
 
 use super::*;
-use crate::conductor::refused_for_workflows;
-use crate::ports::clock::fake::FakeClock;
-use crate::ports::job_runner::JobKind;
 use crate::store::testing::{execute, store, ticket};
 use crate::store::{Activating, DecisionKind};
+use crate::values::clock::fake::FakeClock;
+use crate::values::runner::JobKind;
 
 const REPO: &str = "example/widgets";
 const ROLE: &str = "flywheel";
@@ -196,7 +195,7 @@ fn a_failed_check_with_no_test_gives_what_its_log_names() {
     store
         .claim(id, "run@test", Duration::from_secs(3600))
         .unwrap();
-    let log = crate::testing::temp_path("pack-check.log");
+    let log = crate::store::testing::temp_path("pack-check.log");
     std::fs::write(
         &log,
         "error[E0425]: cannot find value `x` in this scope\nerror: could not compile `yard`\n",
@@ -242,63 +241,6 @@ fn a_save_refused_for_the_workflows_permission_is_not_a_repeat() {
         !part(&text, "Stopped or failed").contains("Edits the workflow"),
         "{text}"
     );
-}
-
-#[test]
-fn the_count_leaves_out_exactly_the_saves_refused_for_workflows_names() {
-    let refusal = "refusing to allow a GitHub App to create or update workflow";
-    // (title, error, left out of the count)
-    let cases = [
-        (
-            "Full refusal",
-            format!(
-                "git push failed: remote: {refusal} `.github/workflows/ci.yml` without `workflows` permission"
-            ),
-            true,
-        ),
-        (
-            "Open path",
-            format!("git push failed: remote: {refusal} `.github/workflows/ci.yml"),
-            true,
-        ),
-        (
-            "No path named",
-            format!("git push failed: remote: {refusal} without `workflows` permission"),
-            true,
-        ),
-        (
-            "Only the refusal",
-            "git push failed: remote: refusing to allow a GitHub App to push".to_string(),
-            false,
-        ),
-        (
-            "Only the workflow",
-            "git push failed: create or update workflow for a GitHub App".to_string(),
-            false,
-        ),
-    ];
-    let (store, _) = activating();
-    for (title, error, _) in &cases {
-        let id = ticket(&store, title, &[]).id;
-        for _ in 0..2 {
-            event(
-                &store,
-                id,
-                "wip.failed",
-                json!({"error": error, "after_job": 1}),
-            );
-        }
-    }
-    let (text, _) = pack(&store);
-    let section = part(&text, "Stopped or failed");
-    for (title, error, left_out) in &cases {
-        assert_eq!(
-            refused_for_workflows(error).is_some(),
-            *left_out,
-            "{title}: {error}"
-        );
-        assert_eq!(section.contains(title), !left_out, "{title}: {section}");
-    }
 }
 
 #[test]
@@ -730,7 +672,7 @@ fn a_long_pack_stays_in_its_limit_and_keeps_what_the_owner_is_owed() {
     let (text, activation) = pack(&store);
     settle(&store, activation);
     assert!(
-        text.len() <= crate::status_note::PACK_MAX_BYTES,
+        text.len() <= crate::values::constants::PACK_MAX_BYTES,
         "{}",
         text.len()
     );
@@ -741,7 +683,7 @@ fn a_long_pack_stays_in_its_limit_and_keeps_what_the_owner_is_owed() {
     );
     owed(120);
     let (text, _) = pack(&store);
-    assert!(text.len() > crate::status_note::PACK_MAX_BYTES);
+    assert!(text.len() > crate::values::constants::PACK_MAX_BYTES);
     for n in 0..120 {
         assert!(text.contains(&format!("Owed {n}. ")), "{n}");
     }

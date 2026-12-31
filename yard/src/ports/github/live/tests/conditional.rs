@@ -146,10 +146,40 @@ fn paged_304_keeps_last_page_and_unknown_304_is_an_error() {
 }
 
 #[test]
+fn run_pages_remain_available_for_the_next_round() {
+    let cache = TokenCache::default();
+    let mut caches = cache.state.caches.lock().unwrap();
+    let large = Answer {
+        status: 200,
+        body: "x".repeat(1_400_000),
+        last_page: None,
+    };
+    let small = Answer {
+        status: 200,
+        body: "small".into(),
+        last_page: None,
+    };
+    for (url, answer) in [("runs-a", &large), ("runs-b", &large), ("pr", &small)] {
+        caches.responses.put("one", url, Some(url.into()), answer);
+        assert!(caches.responses.get("one", url).is_some());
+    }
+    for url in ["runs-a", "runs-b", "pr"] {
+        assert!(caches.responses.get("one", url).is_some(), "missing {url}");
+    }
+    for (url, answer) in [("runs-a", &large), ("runs-b", &large), ("pr", &small)] {
+        caches.responses.put("one", url, Some(url.into()), answer);
+    }
+    for url in ["runs-a", "runs-b", "pr"] {
+        assert!(caches.responses.get("one", url).is_some(), "missing {url}");
+    }
+}
+
+#[test]
 fn lru_is_bounded_and_retiring_a_token_drops_its_answers() {
     let cache = TokenCache::default();
     let mut caches = cache.state.caches.lock().unwrap();
-    let body = "x".repeat(700_000);
+    // Two bodies fit the limit and three do not, whatever the limit is.
+    let body = "x".repeat(super::super::conditional::LIMIT * 2 / 5);
     let answer = Answer {
         status: 200,
         body,

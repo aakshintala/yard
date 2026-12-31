@@ -25,7 +25,7 @@ use serde_json::Value;
 use super::search::fts_query;
 use super::session_log::side;
 use super::{SessionEvent, SessionRun, Store, StoreError};
-use crate::types::{TicketId, Timestamp};
+use crate::values::ids::{TicketId, Timestamp};
 
 /// The rows a session search returns unless told otherwise.
 pub(crate) const SESSION_SEARCH_LIMIT: usize = 50;
@@ -174,8 +174,9 @@ impl Store {
                 "{name} may not read the session log: its token names no job"
             )));
         };
-        let kind = crate::worker::key_kind(job);
-        let ticket = crate::worker::key_ticket(job).and_then(|t| t.parse::<TicketId>().ok());
+        let kind = crate::values::job_key::key_kind(job);
+        let ticket =
+            crate::values::job_key::key_ticket(job).and_then(|t| t.parse::<TicketId>().ok());
         match (side(kind), ticket) {
             (Some("author"), Some(ticket)) if lane.parse::<TicketId>().ok() == Some(ticket) => {
                 Ok(SessionReader::Job { ticket })

@@ -12,8 +12,9 @@ use rusqlite::{OptionalExtension, params};
 
 use crate::store::{Activation, Commitment, CommitmentState, EventRow, Store, StoreError, Subject};
 use crate::store::{SubjectKind, Wake};
-use crate::types::{Priority, TicketId, Timestamp};
+use crate::values::ids::{Priority, TicketId, Timestamp};
 
+mod patient;
 mod posts;
 mod timing;
 
@@ -134,7 +135,8 @@ impl Store {
 
     /// Freeze what waits since `boundary` or before, the longest waiting
     /// first, in parts of `sweep_max_members`, each with its run. A role's
-    /// boundary that has a part takes no more members.
+    /// boundary that has a part takes no more members. Patient members alone
+    /// make none until one has waited its time.
     fn sweep_shared(&self, boundary: i64) -> Result<(), StoreError> {
         self.clear_closed_alerts()?;
         let mut roles = BTreeMap::<String, Vec<(String, i64, i64)>>::new();
@@ -167,7 +169,7 @@ impl Store {
                 params![role, boundary],
                 |row| row.get(0),
             )?;
-            if taken {
+            if taken || !self.boundary_launches(&items, boundary)? {
                 continue;
             }
             for part in items.chunks(self.routing.sweep.max_members.max(1)) {

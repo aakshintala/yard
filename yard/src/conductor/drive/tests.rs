@@ -1,4 +1,6 @@
 use super::*;
+use crate::ticket_state::step::ParkReportHints;
+
 use crate::config::EnvironmentHint;
 use crate::store::Handoff;
 
@@ -342,9 +344,9 @@ fn the_ci_missing_window_runs_from_the_pr_opening_not_the_push() {
         row(2, UNPARKED, 0),
         row(3, "open_pr.done", 70),
     ];
-    assert!(ci_missing_report(&rows, at(70), &commit, window).is_none());
-    assert!(ci_missing_report(&rows, at(100), &commit, window).is_none());
-    let report = ci_missing_report(&rows, at(101), &commit, window).expect("parks");
+    assert!(ci_missing_report(&rows, at(70), &commit, window, Step::WaitCi).is_none());
+    assert!(ci_missing_report(&rows, at(100), &commit, window, Step::WaitCi).is_none());
+    let report = ci_missing_report(&rows, at(101), &commit, window, Step::WaitCi).expect("parks");
     assert_eq!(report.reason, ParkReason::CiMissing);
     assert!(report.seen.contains("in 31 minutes"), "{}", report.seen);
 }
@@ -370,8 +372,8 @@ fn the_ci_missing_window_runs_from_the_end_of_an_overlap_wait() {
         row(3, "merge.overlap_wait", 5),
         row(4, "merge.overlap_done", 120),
     ];
-    assert!(ci_missing_report(&rows, at(150), &commit, window).is_none());
-    assert!(ci_missing_report(&rows, at(151), &commit, window).is_some());
+    assert!(ci_missing_report(&rows, at(150), &commit, window, Step::WaitCi).is_none());
+    assert!(ci_missing_report(&rows, at(151), &commit, window, Step::WaitCi).is_some());
 }
 
 /// worker.md 6b: a hold of `yardd`'s names its limit in the wait, a
@@ -414,26 +416,27 @@ fn a_checks_wait_is_queued_only_by_a_sighting_on_this_head_and_visit() {
     };
     let pushed = |commit: &str| serde_json::json!({ "commit": commit });
     let head = |commit: &str| serde_json::json!({ "head": commit });
+    let queued = |rows: &[crate::store::EventRow], head: &str| queue_sighting(rows, head).is_some();
     let mut rows = vec![row(1, "push.done", pushed("c1"))];
-    assert!(!checks_queued(&rows), "before the sighting it is ci");
+    assert!(!queued(&rows, "c1"), "before the sighting it is ci");
     rows.push(row(2, "ci.queued_seen", head("c1")));
-    assert!(checks_queued(&rows));
+    assert!(queued(&rows, "c1"));
     rows.push(row(3, "ci.queued_gone", head("c1")));
-    assert!(!checks_queued(&rows), "after the check left the queue");
+    assert!(!queued(&rows, "c1"), "after the check left the queue");
 
     let earlier_visit = [
         row(1, "push.done", pushed("c1")),
         row(2, "ci.queued_seen", head("c1")),
         row(3, "wait_ci.rerun", serde_json::json!({})),
     ];
-    assert!(!checks_queued(&earlier_visit));
+    assert!(!queued(&earlier_visit, "c1"));
 
     let earlier_head = [
         row(1, "push.done", pushed("c1")),
         row(2, "ci.queued_seen", head("c1")),
         row(3, "push.done", pushed("c2")),
     ];
-    assert!(!checks_queued(&earlier_head));
+    assert!(!queued(&earlier_head, "c2"));
 }
 
 /// An event that is no step of the ticket's own work starts no wait: a

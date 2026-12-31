@@ -13,10 +13,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::{EventRow, OWNER, Store, StoreError, parsed, text};
-use crate::config::Limits;
-use crate::ticket_state::pipeline::Pipeline;
-use crate::ticket_state::position::Shape;
-use crate::types::{IssueNumber, Priority, TicketId, Tier, Timestamp};
+use crate::values::ids::{IssueNumber, Priority, TicketId, Tier, Timestamp};
+use crate::values::limits::Limits;
+use crate::values::pipeline::Pipeline;
+use crate::values::position::Shape;
 
 mod close;
 mod external;
@@ -33,7 +33,7 @@ pub enum TicketState {
     Closed,
 }
 
-pub use crate::ticket_state::values::TicketKind;
+pub use crate::values::ticket::TicketKind;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Ticket {
@@ -47,7 +47,7 @@ pub struct Ticket {
     /// An internal ticket is never published to GitHub.
     pub(crate) internal: bool,
     /// The tier a role set. The effective tier also takes any raise the
-    /// conductor recorded; see [`crate::conductor::Facts`].
+    /// conductor recorded; see [`crate::values::position::Facts`].
     pub tier: Tier,
     pub(crate) created_at: Timestamp,
     /// Labels carried for the repo (move.md section 2), sorted. Yard gives
@@ -220,7 +220,7 @@ pub const TICKET_BODY_CHANGED: &str = "ticket.body_changed";
 /// another is dated one later. The import sets it from a `fixes_main_labels`
 /// label with `by` `import` and `why` `label <name>`.
 pub const TICKET_FIXES_MAIN: &str = "ticket.fixes_main";
-pub use crate::ticket_state::values::TICKET_MARKED;
+pub use crate::values::ticket::TICKET_MARKED;
 
 /// Appended by `yard ticket mark` for a `not-harness:` mark: `{by, not_harness,
 /// cleared}`, `not_harness` the harness name. It added or removed one of the
@@ -261,19 +261,19 @@ pub fn mark_bar(ticket: &Ticket, host: &str, only_marked: bool, draining: bool) 
     match ticket.host_mark.as_deref() {
         Some(marked) if marked != host => Some(format!(
             "{id} is marked for host {marked}, not {host}",
-            marked = crate::config::shown_host(marked),
-            host = crate::config::shown_host(host)
+            marked = crate::values::host_names::shown_host(marked),
+            host = crate::values::host_names::shown_host(host)
         )),
         _ if !only_marked => None,
         None if draining => None,
         None => Some(format!(
             "{} takes only tickets marked host:{host}",
-            crate::config::shown_host(host)
+            crate::values::host_names::shown_host(host)
         )),
         Some(_) => ticket.outside.then(|| {
             format!(
                 "{host} takes only marked tickets, and {id}'s text came from outside the team",
-                host = crate::config::shown_host(host)
+                host = crate::values::host_names::shown_host(host)
             )
         }),
     }
@@ -454,6 +454,42 @@ impl Store {
     /// Add `label` to an open ticket, or take it off with `remove`. Adding a
     /// label it has, or removing one it lacks, changes nothing.
     pub fn label(&self, id: TicketId, label: &str, remove: bool) -> Result<Ticket, StoreError> {
+        self.label_inner(id, label, remove, true)
+    }
+
+    /// Apply a console owner's complete label change, recording one event and
+    /// recomputing the round alert after all label changes have landed.
+    pub(crate) fn owner_labels(
+        &self,
+        id: TicketId,
+        old: &[String],
+        labels: &[String],
+    ) -> Result<(), StoreError> {
+        let tx = self.join()?;
+        for label in old.iter().filter(|label| !labels.contains(label)) {
+            self.label_inner(id, label, true, false)?;
+        }
+        for label in labels.iter().filter(|label| !old.contains(label)) {
+            self.label_inner(id, label, false, false)?;
+        }
+        self.append_event(
+            id,
+            "ticket.owner_change",
+            &serde_json::json!({"by": OWNER, "action": "labels changed"}),
+        )?;
+        if let Some(tx) = tx {
+            tx.commit()?;
+        }
+        Ok(())
+    }
+
+    fn label_inner(
+        &self,
+        id: TicketId,
+        label: &str,
+        remove: bool,
+        alert: bool,
+    ) -> Result<Ticket, StoreError> {
         // Joins the caller's transaction: `yard ticket new --label` files
         // the ticket and its labels as one write.
         let tx = self.join()?;
@@ -473,7 +509,9 @@ impl Store {
             false => format!("label {label} added"),
         };
         self.note_ticket_action(id, &action)?;
-        self.note_round_alert(id)?;
+        if alert {
+            self.note_round_alert(id)?;
+        }
         let ticket = self.ticket(id)?;
         if let Some(tx) = tx {
             tx.commit()?;
@@ -487,7 +525,7 @@ impl Store {
         id: TicketId,
         milestone: Option<&str>,
     ) -> Result<Ticket, StoreError> {
-        let tx = self.transaction()?;
+        let tx = self.join()?;
         self.open_ticket(id)?;
         self.conn.execute(
             "UPDATE tickets SET milestone = ?2 WHERE id = ?1",
@@ -495,7 +533,9 @@ impl Store {
         )?;
         self.note_ticket_action(id, "milestone set")?;
         let ticket = self.ticket(id)?;
-        tx.commit()?;
+        if let Some(tx) = tx {
+            tx.commit()?;
+        }
         Ok(ticket)
     }
 
@@ -1057,6 +1097,9 @@ impl Store {
 
     /// Whether this repo's latest recorded main is red, without scanning other repos.
     pub(crate) fn red_main(&self, repo: &str) -> Result<bool, StoreError> {
+        if self.repo_access_only(repo) {
+            return Ok(false);
+        }
         Ok(self
             .conn
             .query_row(
@@ -1074,9 +1117,10 @@ impl Store {
             "SELECT repo FROM main_states m
              WHERE state = 'red' AND seq = (SELECT max(seq) FROM main_states WHERE repo = m.repo)",
         )?;
-        let repos = statement
+        let mut repos: BTreeSet<String> = statement
             .query_map([], |row| row.get(0))?
             .collect::<Result<_, _>>()?;
+        repos.retain(|repo| !self.repo_access_only(repo));
         Ok(repos)
     }
 
@@ -1164,66 +1208,39 @@ impl Store {
         repo: Option<&str>,
         count: usize,
     ) -> Result<Option<Vec<Ticket>>, StoreError> {
-        if let Some(before) = before {
-            match self.ticket(before) {
-                Ok(ticket) if ticket.state == TicketState::Closed => {}
-                Ok(_) | Err(StoreError::NoTicket(_)) => return Ok(None),
-                Err(error) => return Err(error),
-            }
-        }
-        // The close time of a ticket is that of its last closing event. The page walks
-        // the closing events newest first on `events_close` and stops at `count`
-        // tickets, so its work follows the page, not the closed tickets there are.
-        const CLOSING: &str = "e.name IN ('after_merge.done', 'close.requested')";
         let (cursor_at, cursor_id) = match before {
             Some(id) => {
-                let at: i64 = self.conn.query_row(
-                    &format!(
-                        "SELECT COALESCE((SELECT e.at FROM events e
-                           WHERE e.ticket_id = ?1 AND {CLOSING} ORDER BY e.seq DESC LIMIT 1), 0)"
-                    ),
-                    [id.0],
-                    |row| row.get(0),
-                )?;
+                let at = self
+                    .conn
+                    .query_row(
+                        "SELECT at FROM closed_order WHERE ticket = ?1",
+                        [id.0],
+                        |row| row.get::<_, i64>(0),
+                    )
+                    .optional()?;
+                let Some(at) = at else {
+                    return Ok(None);
+                };
                 (at, id.0)
             }
             None => (i64::MAX, i64::MAX),
         };
-        let mut ids = self
+        // Separate statements let SQLite seek the repository index when a
+        // filter is present, rather than scan the global order and filter it.
+        let sql = if repo.is_some() {
+            "SELECT ticket FROM closed_order WHERE repo = ?4
+             AND (at, ticket) < (?1, ?2) ORDER BY at DESC, ticket DESC LIMIT ?3"
+        } else {
+            "SELECT ticket FROM closed_order WHERE (at, ticket) < (?1, ?2)
+             AND ?4 IS NULL ORDER BY at DESC, ticket DESC LIMIT ?3"
+        };
+        let ids = self
             .conn
-            .prepare(&format!(
-                "SELECT e.ticket_id FROM events e INDEXED BY events_close
-                 CROSS JOIN tickets t ON t.id = e.ticket_id
-                 WHERE {CLOSING} AND t.state = 'closed'
-                   AND (?4 IS NULL OR t.repo = ?4)
-                   AND (e.at, e.ticket_id) < (?1, ?2)
-                   AND e.seq = (SELECT MAX(e2.seq) FROM events e2
-                                WHERE e2.ticket_id = e.ticket_id
-                                  AND e2.name IN ('after_merge.done', 'close.requested'))
-                 ORDER BY e.at DESC, e.ticket_id DESC LIMIT ?3"
-            ))?
+            .prepare(sql)?
             .query_map(params![cursor_at, cursor_id, count as i64, repo], |row| {
                 row.get::<_, i64>(0)
             })?
             .collect::<Result<Vec<_>, _>>()?;
-        // Closed tickets with neither event come last, by id downward.
-        if ids.len() < count {
-            let tail = self
-                .conn
-                .prepare(
-                    "SELECT u.ticket_id FROM closed_unstamped u
-                     WHERE (?1 > 0 OR (?1 = 0 AND u.ticket_id < ?2))
-                       AND (?4 IS NULL OR EXISTS (SELECT 1 FROM tickets t
-                            WHERE t.id = u.ticket_id AND t.repo = ?4))
-                     ORDER BY u.ticket_id DESC LIMIT ?3",
-                )?
-                .query_map(
-                    params![cursor_at, cursor_id, (count - ids.len()) as i64, repo],
-                    |row| row.get::<_, i64>(0),
-                )?
-                .collect::<Result<Vec<_>, _>>()?;
-            ids.extend(tail);
-        }
         let tickets = ids
             .into_iter()
             .map(|id| self.ticket(TicketId(id)))
@@ -1337,6 +1354,8 @@ impl Store {
 }
 
 #[cfg(test)]
+mod closed_order_tests;
+#[cfg(test)]
 mod tests;
 
 impl From<&Ticket> for Shape {
@@ -1345,7 +1364,7 @@ impl From<&Ticket> for Shape {
             kind: ticket.kind,
             diagnose_first: ticket.diagnose_first,
             rounds_before: ticket.rounds_before,
-            labels: crate::ticket_state::pipeline::Labels::of(&ticket.labels),
+            labels: crate::values::pipeline::Labels::of(&ticket.labels),
             pipeline: Pipeline::default_pipeline(),
             limits: Limits::DEFAULT,
         }

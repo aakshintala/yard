@@ -1703,6 +1703,18 @@ fn an_unsaved_slot_wait_stays_and_says_so() {
 fn first_placement_prefers_the_shorter_build_queue() {
     let mut rig = rig("place-queue", |_| {});
     queue_a_build(&rig, &rig.from.clone());
+    // A shorter queue wins even when its host has returning parked work.
+    let parked = ticket(&rig.store, "parked", &[]).id;
+    rig.store
+        .append_event(parked, "placed", &json!({"host": rig.to}))
+        .unwrap();
+    rig.store
+        .append_event(
+            parked,
+            "parked",
+            &json!({"step": "build", "reason": "environment"}),
+        )
+        .unwrap();
     let id = ticket(&rig.store, "new", &[]).id;
     rig.tick();
     assert_eq!(rig.ran_on(id), [rig.to.clone()]);

@@ -2,6 +2,49 @@
 
 use super::*;
 
+/// A named remote failure arriving through a worker order must return a
+/// passing local verdict and expose both logs through its normal file API.
+#[test]
+fn a_worker_reruns_a_remote_failure_and_returns_both_logs() {
+    let dir = temp_dir("machine-rerun");
+    let worker = Worker::new(worker_config(&dir, "127.0.0.1:1", RIGHT)).unwrap();
+    let worktree = dir.join("checkout");
+    fs::create_dir_all(&worktree).unwrap();
+    let script = dir.join("rerun.sh");
+    fs::write(&script, "test \"$1\" = widgets::a || exit 98\nmkdir -p target\necho '<testsuite><testcase name=\"widgets::a\"/></testsuite>' > target/junit.xml\necho local-rerun\n").unwrap();
+    let mut order = check_order(&worktree);
+    let check = order.check.as_mut().unwrap();
+    check.check = "exit 99".into();
+    check.check_tests = Some(format!("sh {script:?}"));
+    check.test_report = Some("target/junit.xml".into());
+    check.first = Some(crate::ports::job_runner::CheckRerun {
+        log: "remote failure log".into(),
+        report: "<testsuite><testcase name=\"widgets::a\"><failure/></testcase></testsuite>".into(),
+    });
+    let key = "t-1-check-1000-1";
+    grant_lease(&worker.config, 3_600);
+    let runner = runner_for(&worker.config);
+    runner
+        .launch_if(key, &order, None, Instant::now(), || true)
+        .unwrap();
+    let mut ended = None;
+    wait_until("local rerun to pass", || {
+        ended = runner.ended(key).unwrap();
+        ended.is_some()
+    });
+    let ended = ended.unwrap();
+    assert_eq!(ended.state, JobState::Succeeded);
+    let log = job_file(&worker.config.state, key, &ended.log).unwrap();
+    let text = fs::read_to_string(log).unwrap();
+    assert!(text.contains("remote failure log"), "{text}");
+    assert!(text.contains("local-rerun"), "{text}");
+    assert_eq!(
+        fs::read_to_string(worker.config.state.join(key).join("stdout")).unwrap(),
+        "remote failure log"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// Two `ended` calls, each with a runner of its own, find a failed check and
 /// both start its base run. A `post-checkout` hook makes `git worktree add`
 /// slow and logs where it starts and ends. One add runs, and the base run
@@ -42,6 +85,7 @@ fn concurrent_ended_calls_on_a_failed_check_add_the_base_checkout_once_and_run_a
     let command = format!("sh {script:?}");
     let mut order = check_order(&worktree);
     order.check = Some(CheckOrder {
+        first: None,
         builds: None,
         build_threads: None,
         split: None,
@@ -128,6 +172,7 @@ fn a_base_run_started_by_a_waiting_runner_gets_the_token_its_check_was_launched_
     let command = format!("sh {script:?}");
     let mut order = check_order(&worktree);
     order.check = Some(CheckOrder {
+        first: None,
         builds: None,
         build_threads: None,
         split: None,
@@ -212,6 +257,7 @@ fn a_ticket_runs_from_claim_to_push_with_its_jobs_and_git_in_the_worker() {
         "job.model_picked",
         "job.ended",
         "review.done",
+        "build.start_state",
         "job.model_picked",
         "wip.saved",
         "fix.done",

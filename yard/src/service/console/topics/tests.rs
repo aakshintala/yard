@@ -15,6 +15,7 @@ const ROLES: [&str; 2] = ["flywheel", "switchyard"];
 fn store() -> (Store, Arc<FakeClock>) {
     let (store, clock) = crate::store::testing::store();
     let mut routing = crate::store::testing::routing();
+    routing.role_host = "execution-host".into();
     for role in ROLES {
         routing.activating.insert(
             role.to_string(),
@@ -89,8 +90,235 @@ fn entry(role: &str, state: &str, since: i64) -> Value {
 }
 
 #[test]
+fn queued_and_running_jobs_keep_their_activity_through_a_reply() {
+    let (store, clock) = store();
+    let root = post(&store, OWNER, "all", None, &["flywheel", "switchyard"]).id;
+    let queued_at = 1_000;
+    let queued = store
+        .activations(Some("flywheel"), None)
+        .unwrap()
+        .into_iter()
+        .find(|a| a.subject.ends_with(&format!(":{root}")))
+        .unwrap()
+        .id;
+    store.pick_up("flywheel", &[root]).unwrap();
+    assert_eq!(
+        activity_of(&store, root),
+        json!([
+            entry("flywheel", "queued", queued_at),
+            entry("switchyard", "queued", queued_at)
+        ])
+    );
+    let started_at = later(&clock);
+    let other = run(&store, "switchyard", root);
+    assert_eq!(
+        activity_of(&store, root),
+        json!([
+            entry("switchyard", "working", started_at),
+            entry("flywheel", "queued", queued_at)
+        ])
+    );
+    store
+        .mark_running(
+            queued,
+            &Started {
+                key: "A-queued".into(),
+                ..Started::default()
+            },
+        )
+        .unwrap();
+    post(&store, "flywheel", "all", Some(root), &[]);
+    assert_eq!(
+        activity_of(&store, root),
+        json!([
+            entry("flywheel", "working", started_at),
+            entry("switchyard", "working", started_at)
+        ])
+    );
+    stop(&store, queued);
+    stop(&store, other);
+    assert_eq!(activity_of(&store, root), json!([]));
+}
+
+#[test]
+fn working_for_a_role_wins_over_its_queued_job() {
+    let (store, clock) = store();
+    let root = post(&store, OWNER, "flywheel", None, &[]).id;
+    let reply = post(&store, "flywheel", "all", Some(root), &[]).id;
+    store
+        .start_activation(
+            "flywheel",
+            Subject::parse(&format!("post:{reply}")).unwrap(),
+            "owner",
+        )
+        .unwrap();
+    let started = later(&clock);
+    let running = run(&store, "flywheel", root);
+    assert_eq!(
+        activity_of(&store, root),
+        json!([entry("flywheel", "working", started)])
+    );
+    stop(&store, running);
+    assert_eq!(
+        activity_of(&store, root),
+        json!([entry("flywheel", "queued", 1_000)])
+    );
+    let remaining = run(&store, "flywheel", reply);
+    stop(&store, remaining);
+    assert_eq!(activity_of(&store, root), json!([]));
+}
+
+#[test]
+fn needs_you_and_activity_report_machine_delivery_and_stop_state() {
+    let (store, _) = store();
+    store.set_activation_host("execution-host").unwrap();
+    let root = store
+        .new_post(&NewPost {
+            sender: "flywheel".into(),
+            addressee: Some(OWNER.into()),
+            kind: PostKind::Alert,
+            ticket: None,
+            reply_to: None,
+            body: "Please check the waiting work".into(),
+        })
+        .unwrap();
+    let row = store
+        .start_activation(
+            "flywheel",
+            Subject::parse(&format!("topic:{}", root.id)).unwrap(),
+            OWNER,
+        )
+        .unwrap();
+    store
+        .hold_activation(row.id, Some("target login unavailable"))
+        .unwrap();
+    let needs = needs_you(&store).unwrap();
+    let machine = &needs["topics"][0]["role_machines"][0];
+    assert_eq!(machine["role"], "flywheel");
+    assert_eq!(machine["selected_host"], "execution-host");
+    assert_eq!(machine["sessions"][0]["machines"]["state"], "blocked");
+    assert_eq!(
+        machine["sessions"][0]["machines"]["blocking_reason"],
+        "target login unavailable"
+    );
+    assert_eq!(
+        machine["sessions"][0]["machines"]["delivery_state"],
+        "pending"
+    );
+    assert!(machine["sessions"][0]["machines"]["actual_host"].is_null());
+    store.hold_activation(row.id, None).unwrap();
+    store
+        .bind_role_route(
+            &row,
+            &crate::store::RoleMapping {
+                account: None,
+                runner: None,
+                granted: true,
+            },
+            "execution-host",
+        )
+        .unwrap();
+    store
+        .mark_running(
+            row.id,
+            &Started {
+                key: row.job_key(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    store.stop_activation(row.id).unwrap();
+    let activity = super::super::activity::list(&store, false).unwrap();
+    let item = activity["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["post"]["id"] == root.id)
+        .unwrap();
+    let machine = &item["role_machines"][0]["sessions"][0]["machines"];
+    assert_eq!(machine["actual_host"], "execution-host");
+    assert_eq!(machine["state"], "stop pending");
+}
+
+#[test]
+fn queued_activity_is_carried_by_thread_list_rows() {
+    let (store, _) = store();
+    let root = post(&store, OWNER, "flywheel", None, &[]).id;
+    let recent = recent::recent(&store, &ROLES, None).unwrap();
+    let row = recent["topics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == root)
+        .unwrap();
+    assert_eq!(row["activity"], json!([entry("flywheel", "queued", 1_000)]));
+    let search = search::answer(&store, &ROLES, "q=Text").unwrap().unwrap();
+    let row = search["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == root)
+        .unwrap();
+    assert_eq!(row["activity"], json!([entry("flywheel", "queued", 1_000)]));
+
+    let find = |page: &Value, field: &str, id: i64| {
+        page[field]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == id)
+            .unwrap_or_else(|| panic!("missing thread {id} in {field}: {page}"))["activity"]
+            .clone()
+    };
+    let expected = json!([entry("flywheel", "queued", 1_000)]);
+    let page = list(&store, &ROLES, &Query::parse("").unwrap()).unwrap();
+    assert_eq!(find(&page, "topics", root), expected, "topics");
+    let page = direct(&store, &ROLES, "flywheel", None).unwrap().unwrap();
+    assert_eq!(find(&page, "topics", root), expected, "Direct topic");
+    assert_eq!(page["activity"], expected, "Direct activity");
+
+    // A question to the owner is still unanswered while a thread-started job is queued.
+    let question = store
+        .new_post(&NewPost {
+            sender: "flywheel".into(),
+            addressee: Some(OWNER.into()),
+            kind: PostKind::Question,
+            ticket: None,
+            reply_to: None,
+            body: "Please answer.".into(),
+        })
+        .unwrap()
+        .id;
+    store
+        .start_activation(
+            "flywheel",
+            Subject::parse(&format!("post:{question}")).unwrap(),
+            "owner",
+        )
+        .unwrap();
+    let needs = needs_you(&store).unwrap();
+    assert_eq!(find(&needs, "topics", question), expected, "Needs you");
+    let inbox = inbox::inbox(&store, &ROLES).unwrap();
+    assert_eq!(find(&inbox, "needs", question), expected, "Inbox needs");
+
+    // A reply makes the owner's other thread unread without ending its queued job.
+    post(&store, "flywheel", "all", Some(root), &[]);
+    let inbox = inbox::inbox(&store, &ROLES).unwrap();
+    assert_eq!(find(&inbox, "unread", root), expected, "Inbox unread");
+
+    let between = post(&store, "flywheel", "switchyard", None, &[]).id;
+    let page = list(&store, &ROLES, &Query::parse("between=roles").unwrap()).unwrap();
+    assert_eq!(
+        find(&page, "topics", between),
+        json!([entry("switchyard", "queued", 1_000)]),
+        "between roles"
+    );
+}
+
+#[test]
 fn roles_running_names_each_running_activation_and_the_thread_it_works_in() {
     let (store, clock) = store();
+    store.set_activation_host("execution-host").unwrap();
     assert_eq!(roles_running(&store).unwrap(), Vec::<Value>::new());
     let root = post(&store, OWNER, "flywheel", None, &[]).id;
     let reply = post(&store, "flywheel", "all", Some(root), &[]).id;
@@ -109,11 +337,15 @@ fn roles_running_names_each_running_activation_and_the_thread_it_works_in() {
         ..Started::default()
     };
     store.mark_running(improve, &started).unwrap();
+    let machines = json!({"selected_host":"execution-host", "generation":1,
+        "actual_host":null, "actual_generation":null, "account_label":null,
+        "state":"running", "blocking_reason":null, "delivery_state":null,
+        "deliveries":[], "last_seen":null});
     assert_eq!(
         roles_running(&store).unwrap(),
         vec![
-            json!({"role": "flywheel", "topic": root, "title": title, "since": first}),
-            json!({"role": "switchyard", "topic": null, "title": null, "since": second}),
+            json!({"role": "flywheel", "topic": root, "title": title, "since": first, "machines": machines}),
+            json!({"role": "switchyard", "topic": null, "title": null, "since": second, "machines": machines}),
         ]
     );
     stop(&store, improve);
@@ -128,12 +360,15 @@ fn roles_running_names_each_running_activation_and_the_thread_it_works_in() {
 fn a_role_has_it_once_it_picks_up_and_works_while_its_job_runs_and_its_post_clears_it() {
     let (store, clock) = store();
     let root = post(&store, OWNER, "flywheel", None, &[]).id;
-    assert_eq!(activity_of(&store, root), json!([]));
-    let picked = later(&clock);
+    assert_eq!(
+        activity_of(&store, root),
+        json!([entry("flywheel", "queued", 1_000)])
+    );
+    later(&clock);
     store.pick_up("flywheel", &[root]).unwrap();
     assert_eq!(
         activity_of(&store, root),
-        json!([entry("flywheel", "has_it", picked)])
+        json!([entry("flywheel", "queued", 1_000)])
     );
     let started = later(&clock);
     let job = run(&store, "flywheel", root);
@@ -148,9 +383,9 @@ fn a_role_has_it_once_it_picks_up_and_works_while_its_job_runs_and_its_post_clea
     assert_eq!(activity_of(&store, root), json!([]), "its post clears it");
     // The owner's next post, picked up again, is held again.
     let next = post(&store, OWNER, "all", Some(root), &[]).id;
-    assert_eq!(activity_of(&store, root), json!([]));
+    assert_eq!(activity_of(&store, root)[0]["state"], "queued");
     store.pick_up("flywheel", &[next]).unwrap();
-    assert_eq!(activity_of(&store, root)[0]["state"], "has_it");
+    assert_eq!(activity_of(&store, root)[0]["state"], "queued");
 }
 
 #[test]
@@ -195,6 +430,8 @@ fn a_tie_on_time_goes_to_the_role_the_owners_post_names_first() {
 fn a_role_working_is_listed_before_one_that_has_held_it_longer() {
     let (store, clock) = store();
     let root = post(&store, OWNER, "all", None, &["flywheel", "switchyard"]).id;
+    let finished = run(&store, "flywheel", root);
+    stop(&store, finished);
     store.pick_up("flywheel", &[root]).unwrap();
     let started = later(&clock);
     let job = run(&store, "switchyard", root);
@@ -238,7 +475,10 @@ fn a_job_a_post_in_a_park_thread_started_shows_its_role_working_there() {
         body: "Go on.".to_string(),
     };
     store.new_post(&reply).unwrap();
-    assert_eq!(activity_of(&store, root), json!([]));
+    assert_eq!(
+        activity_of(&store, root),
+        json!([entry(&taker, "queued", 1_000)])
+    );
     let started = later(&clock);
     let queued = store
         .activations(Some(&taker), None)
@@ -281,6 +521,7 @@ fn a_repo_decision_with_no_ticket_carries_its_repo_for_the_apps_pr_links() {
     let thread = one(&store, &ROLES, root.id).unwrap().unwrap();
     assert_eq!(thread["ticket_repo"], json!(null));
     assert_eq!(thread["posts"][0]["repo"], json!("example/yard"));
+    assert_eq!(thread["posts"][0]["for"], json!(["surveyor"]));
     // A post with no reach has none.
     let plain = store.new_post(&NewPost {
         kind: PostKind::Post,
@@ -318,6 +559,10 @@ fn a_thread_names_the_pull_request_while_its_ticket_is_parked_on_a_failing_check
     };
     // Before the park: nothing to add.
     let before = store.new_post(&ask("Merge past it?")).unwrap().id;
+    assert_eq!(
+        one(&store, &ROLES, before).unwrap().unwrap()["posts"][0]["for"],
+        json!(["owner"])
+    );
     assert_eq!(
         one(&store, &ROLES, before).unwrap().unwrap()["ci_failed"],
         Value::Null
@@ -363,6 +608,158 @@ fn a_thread_names_the_pull_request_while_its_ticket_is_parked_on_a_failing_check
     assert_eq!(
         one(&store, &ROLES, root).unwrap().unwrap()["ci_failed"],
         Value::Null
+    );
+}
+
+#[test]
+fn thread_and_channel_reads_name_recipients_without_the_reply_default() {
+    let (store, _) = store();
+    let root = post(&store, OWNER, "all", None, &[]);
+    let new = NewPost {
+        sender: OWNER.into(),
+        addressee: None,
+        kind: PostKind::Post,
+        ticket: None,
+        reply_to: Some(root.id),
+        body: "Reply".into(),
+    };
+    let asked = store
+        .write_post_fyi(
+            &new,
+            &["flywheel".into()],
+            &["switchyard".into()],
+            (None, None),
+            None,
+            None,
+            &[],
+        )
+        .unwrap();
+    let plain = store.new_post(&new).unwrap();
+    // Older board rows can contain questions inside a thread, even though new questions are
+    // roots. Their addressees still belong in the thread read.
+    let legacy = |kind, to: &str| {
+        store
+            .insert_old_post(&NewPost {
+                sender: "flywheel".into(),
+                addressee: Some(to.into()),
+                kind,
+                ..new.clone()
+            })
+            .unwrap()
+    };
+    let question = legacy(PostKind::Question, "owner");
+    // The current store forbids decision replies. Exercise the serializer's decision branch
+    // with an in-memory reply so it does not silently lose an addressee if it is ever given one.
+    let mut decision = question.clone();
+    decision.kind = PostKind::Decision;
+    decision.addressee = "switchyard".into();
+    let topic = store.topic(root.id).unwrap();
+    let decision_json = show::post_json(
+        &store,
+        &decision,
+        &[],
+        &topic,
+        &Default::default(),
+        &[],
+        &Default::default(),
+    )
+    .unwrap();
+    let thread = one(&store, &ROLES, root.id).unwrap().unwrap();
+    let posts = thread["posts"].as_array().unwrap();
+    let read = |id| posts.iter().find(|p| p["id"] == id).unwrap();
+    assert_eq!(read(root.id)["for"], json!(["all"]));
+    assert_eq!(read(asked.id)["for"], json!(["flywheel"]));
+    assert_eq!(read(asked.id)["fyi"], json!(["switchyard"]));
+    assert_eq!(read(plain.id)["for"], json!([]));
+    assert_eq!(read(plain.id)["fyi"], json!([]));
+    assert_eq!(read(question.id)["for"], json!(["owner"]));
+    assert_eq!(decision_json["for"], json!(["switchyard"]));
+    let page = list(&store, &ROLES, &Query::parse("").unwrap()).unwrap();
+    let row = page["topics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == root.id)
+        .unwrap();
+    assert_eq!(row["for"], json!(["all"]));
+    assert_eq!(row["fyi"], json!([]));
+
+    let multi = post(&store, OWNER, "flywheel", None, &["flywheel", "switchyard"]);
+    let read = one(&store, &ROLES, multi.id).unwrap().unwrap();
+    assert_eq!(read["posts"][0]["for"], json!(["flywheel", "switchyard"]));
+    let root_fyi = store
+        .write_post_fyi(
+            &NewPost {
+                reply_to: None,
+                addressee: Some("all".into()),
+                ..new.clone()
+            },
+            &[],
+            &["switchyard".into()],
+            (None, None),
+            None,
+            None,
+            &[],
+        )
+        .unwrap();
+    store
+        .open_work(&crate::store::NewWork {
+            slug: "release".into(),
+            name: "Release".into(),
+            scope: "Ship".into(),
+            keeper: None,
+            by: OWNER.into(),
+        })
+        .unwrap();
+    store
+        .place_topic(root_fyi.id, Some("release"), OWNER)
+        .unwrap();
+    let page = list(&store, &ROLES, &Query::parse("work=release").unwrap()).unwrap();
+    let row = page["topics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == root_fyi.id)
+        .unwrap();
+    assert_eq!(row["fyi"], json!(["switchyard"]));
+    let only_fyi = store
+        .write_post_fyi(
+            &new,
+            &[],
+            &["switchyard".into()],
+            (None, None),
+            None,
+            None,
+            &[],
+        )
+        .unwrap();
+    let only_asked = store
+        .write_post_fyi(
+            &new,
+            &["flywheel".into()],
+            &[],
+            (None, None),
+            None,
+            None,
+            &[],
+        )
+        .unwrap();
+    let read = one(&store, &ROLES, root.id).unwrap().unwrap();
+    let posts = read["posts"].as_array().unwrap();
+    let find = |id| posts.iter().find(|p| p["id"] == id).unwrap();
+    assert_eq!(
+        (
+            find(only_fyi.id)["for"].clone(),
+            find(only_fyi.id)["fyi"].clone()
+        ),
+        (json!([]), json!(["switchyard"]))
+    );
+    assert_eq!(
+        (
+            find(only_asked.id)["for"].clone(),
+            find(only_asked.id)["fyi"].clone()
+        ),
+        (json!(["flywheel"]), json!([]))
     );
 }
 
@@ -456,6 +853,10 @@ fn direct_shows_the_roles_working_thread_and_among_equals_the_newest() {
     let (store, clock) = store();
     let one = post(&store, OWNER, "flywheel", None, &[]).id;
     let two = post(&store, OWNER, "flywheel", None, &[]).id;
+    let first = run(&store, "flywheel", one);
+    stop(&store, first);
+    let second = run(&store, "flywheel", two);
+    stop(&store, second);
     store.pick_up("flywheel", &[one]).unwrap();
     let newer = later(&clock);
     store.pick_up("flywheel", &[two]).unwrap();
@@ -490,10 +891,11 @@ fn by_all(store: &Store, root: i64) -> Vec<(i64, bool)> {
 }
 
 #[test]
-fn a_reply_counts_the_roles_still_owing_from_an_earlier_post() {
+fn a_tagged_reply_waits_only_for_the_role_it_tags() {
     let (store, _clock) = store();
-    // A thread to flywheel, then the owner's reply to all that tags
-    // switchyard: both owe, so both must pick it up.
+    // A thread to flywheel, then the owner's reply that tags switchyard:
+    // it does not go to flywheel, though flywheel still owes the root
+    // (t-3019).
     let root = store
         .new_post(&NewPost {
             sender: "switchyard".to_string(),
@@ -506,9 +908,8 @@ fn a_reply_counts_the_roles_still_owing_from_an_earlier_post() {
         .unwrap()
         .id;
     let reply = post(&store, OWNER, "all", Some(root), &["switchyard"]).id;
-    store.pick_up("switchyard", &[reply]).unwrap();
     assert_eq!(by_all(&store, root), [(reply, false)]);
-    store.pick_up("flywheel", &[reply]).unwrap();
+    store.pick_up("switchyard", &[reply]).unwrap();
     assert_eq!(by_all(&store, root), [(reply, true)]);
 }
 
@@ -569,4 +970,30 @@ fn nav_general_last_excludes_resolved_yardd_notice() {
     clock.advance(Duration::from_secs(1));
     store.resolve_topic(alert.id, "yardd", None).unwrap();
     assert!(nav(&store, &ROLES, &ROLES, false).unwrap()["general"]["last_at"].is_null());
+}
+
+#[test]
+fn a_thread_says_who_a_reply_goes_to() {
+    let (store, _clock) = store();
+    let root = post(&store, OWNER, "flywheel", None, &[]).id;
+    let goes_to =
+        |store: &Store| one(store, &ROLES, root).unwrap().unwrap()["reply_goes_to"].clone();
+    assert_eq!(
+        goes_to(&store),
+        json!({"lead": ["flywheel"], "waiting": []})
+    );
+    // A Direct thread stays with its role, whoever posted last.
+    post(&store, "switchyard", OWNER, Some(root), &[]);
+    assert_eq!(
+        goes_to(&store),
+        json!({"lead": ["flywheel"], "waiting": []})
+    );
+    // In a thread that is not Direct, the role the owner tagged last.
+    let root = post(&store, OWNER, "all", None, &["flywheel"]).id;
+    post(&store, OWNER, "all", Some(root), &["switchyard"]);
+    let thread = one(&store, &ROLES, root).unwrap().unwrap();
+    assert_eq!(
+        thread["reply_goes_to"],
+        json!({"lead": ["switchyard"], "waiting": []})
+    );
 }

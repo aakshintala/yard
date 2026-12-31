@@ -91,15 +91,30 @@ pub(crate) fn queue_ticket_sends(store: &Store) -> Result<(), StoreError> {
 }
 
 /// How a message reaches a running job: its ticket (none for an
-/// activation), its handle and the text; the supervisor's answer.
+/// activation), its handle, durable send ID and text; the supervisor's answer.
 pub(crate) type SendFn<'a> =
+    dyn Fn(Option<TicketId>, &JobHandle, i64, &str) -> Result<harness::Sent, PortError> + 'a;
+
+#[cfg(test)]
+type TestSendFn<'a> =
     dyn Fn(Option<TicketId>, &JobHandle, &str) -> Result<harness::Sent, PortError> + 'a;
 
-/// Give the job keyed `job` its pending messages, oldest first, each once
-/// the one before it is answered. Stops at an error from a host that is not
-/// connected, leaving the rest pending for the next try; any other error is
-/// logged and the message answered `ended`, so it reaches the next brief.
-pub(crate) fn deliver_job(store: &Store, job: &str, send: &SendFn<'_>) -> Result<(), StoreError> {
+/// Test convenience for assertions that do not inspect the durable ID.
+#[cfg(test)]
+pub(crate) fn deliver_job(
+    store: &Store,
+    job: &str,
+    send: &TestSendFn<'_>,
+) -> Result<(), StoreError> {
+    deliver_durable_job(store, job, &|ticket, handle, _, text| {
+        send(ticket, handle, text)
+    })
+}
+
+/// Give the job its pending messages in order. A missing remote reply leaves
+/// its durable in-flight marker intact until acknowledgement reconciliation;
+/// it must not be treated as undelivered when completion arrives first.
+fn deliver_durable_job(store: &Store, job: &str, send: &SendFn<'_>) -> Result<(), StoreError> {
     let mut done = BTreeSet::new();
     loop {
         let Some(next) = store
@@ -110,16 +125,21 @@ pub(crate) fn deliver_job(store: &Store, job: &str, send: &SendFn<'_>) -> Result
             return Ok(());
         };
         done.insert(next.id);
-        if !store.send_target_runs(&next)? {
+        let reconciles = store.remote_role_send(&next)?;
+        if !(reconciles && store.send_uncertain(next.id)?) && !store.send_target_runs(&next)? {
             store.answer_send(next.id, harness::Sent::Ended)?;
             continue;
         }
         let handle = JobHandle(store.send_handle(&next)?);
         store.mark_sending(next.id, true)?;
-        match send(next.ticket, &handle, &next.text) {
+        match send(next.ticket, &handle, next.id, &next.text) {
             Ok(answer) => store.answer_send(next.id, answer)?,
             Err(PortError::HostDown { .. }) => {
-                store.mark_sending(next.id, false)?;
+                // Only remote role sends have receipts to reconcile. Lane
+                // and local sends must remain available to the next brief.
+                if !reconciles {
+                    store.mark_sending(next.id, false)?;
+                }
                 return Ok(());
             }
             Err(error) => {
@@ -152,9 +172,7 @@ pub(crate) fn as_sent(briefs: &std::path::Path, text: &str) -> String {
     }
 }
 
-/// Follows `harness::NO_MORE_TURN` on a message a changed pick holds for the
-/// following run; [`as_sent`] takes it out.
-pub(crate) const REPICKED: char = '\u{1f}';
+pub(crate) use crate::values::constants::REPICKED;
 
 /// The thread that queues and delivers messages to running jobs.
 pub(crate) struct Deliverer {
@@ -226,8 +244,13 @@ impl Deliverer {
             );
             crate::service::named_thread("deliver-job", move || {
                 let sent = Self::store(&config, &clock).and_then(|store| {
-                    deliver_job(&store, &job, &|ticket, handle, text| {
-                        lanes.send(ticket, handle, &as_sent(&config.jobs.briefs, text))
+                    deliver_durable_job(&store, &job, &|ticket, handle, delivery, text| {
+                        lanes.send_durable(
+                            ticket,
+                            handle,
+                            delivery,
+                            &as_sent(&config.jobs.briefs, text),
+                        )
                     })
                 });
                 if let Err(error) = sent {
@@ -811,25 +834,35 @@ mod tests {
         assert_eq!(store.lane_notes_waiting(t).unwrap().len(), 1);
     }
 
-    /// The pass to a job stops at a host that is not connected and sends
-    /// the rest when it is again; a job that ended is answered `ended`.
+    /// A lane send has no durable receipt. Link loss must leave its note for
+    /// the next author-side brief if the job ends before another send pass.
     #[test]
-    fn a_host_that_is_down_keeps_the_message_for_when_it_is_back() {
+    fn a_lane_disconnect_keeps_the_note_for_the_next_brief() {
         let (store, clock) = store();
         let t = ticket(&store, "one", &[]).id;
         let build = running(&store, t, JobKind::Build);
         clock.advance(Duration::from_secs(1));
-        store.new_post(&decision(t, "Keep the old crate.")).unwrap();
+        store.new_post(&note(t, "Keep the old crate.")).unwrap();
         queue_ticket_sends(&store).unwrap();
-        deliver_job(&store, &build.key, &|_, _, _| {
+        let id = store.sends_for(&build.key).unwrap()[0].id;
+        deliver_durable_job(&store, &build.key, &|_, _, delivery, _| {
+            assert_eq!(delivery, id);
             Err(PortError::HostDown {
                 host: "lane-host".to_string(),
             })
         })
         .unwrap();
         assert_eq!(store.sends_for(&build.key).unwrap()[0].state, "pending");
-        assert_eq!(deliver(&store, &build, harness::Sent::Sent).len(), 1);
-        assert_eq!(store.sends_for(&build.key).unwrap()[0].state, "sent");
+        assert!(!store.send_uncertain(id).unwrap());
+        assert_eq!(store.lane_notes_waiting(t).unwrap().len(), 1);
+        execute(
+            &store,
+            "UPDATE jobs SET state = 'done' WHERE key = ?1",
+            [&build.key],
+        );
+        store.end_stale_sends(&|_| false).unwrap();
+        assert_eq!(store.sends_for(&build.key).unwrap()[0].state, "ended");
+        assert_eq!(store.lane_notes_waiting(t).unwrap().len(), 1);
     }
 
     /// A major ticket decision posted while a job runs is not sent as

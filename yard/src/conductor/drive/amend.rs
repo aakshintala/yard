@@ -40,6 +40,7 @@ pub(super) fn ci_missing_report(
     now: Timestamp,
     commit: &CommitSha,
     window: Duration,
+    step: Step,
 ) -> Option<ParkReport> {
     let pushed_at = rows
         .iter()
@@ -75,7 +76,7 @@ pub(super) fn ci_missing_report(
     let short: String = commit.0.chars().take(7).collect();
     let minutes = waited.as_secs() / 60;
     Some(ParkReport {
-        step: Step::WaitCi,
+        step,
         reason: ParkReason::CiMissing,
         seen: format!("no check started on {short} in {minutes} minutes"),
         logs: Vec::new(),
@@ -156,54 +157,7 @@ pub(super) fn notes_section(notes: &[crate::store::Post]) -> String {
     text
 }
 
-/// One line of a ticket's Amendments, with what a running job is sent of
-/// it (`docs/design/harness.md` section 2): its id, who made it, and when it
-/// came into force.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Amendment {
-    /// `D-<ticket>-<n>` or `P-<post>`.
-    pub(crate) item: String,
-    pub(crate) by: String,
-    /// When it came into force: when recorded, or a team decision when
-    /// ratified.
-    pub(crate) in_force_at: crate::types::Timestamp,
-    /// The line, as the brief's Amendments carry it.
-    pub(crate) line: String,
-}
-
-/// The Amendments line of a settled decision, and what a running job is sent
-/// of it.
-pub(crate) fn decision_amendment(decision: &crate::store::Decision) -> Amendment {
-    let doc = decision.doc.as_deref().map(|doc| format!(" ({doc})"));
-    // An owner decision says so: a role must not read it as its own.
-    let who = if decision.kind == DecisionKind::Owner {
-        " (owner)"
-    } else {
-        ""
-    };
-    let by = match decision.kind {
-        DecisionKind::Owner | DecisionKind::OwnerSession => OWNER.to_string(),
-        _ => decision
-            .decided_by
-            .clone()
-            .unwrap_or_else(|| "a role".to_string()),
-    };
-    let in_force_at = match decision.kind {
-        DecisionKind::Team => decision.ratified_at.unwrap_or(decision.at),
-        _ => decision.at,
-    };
-    Amendment {
-        item: decision.name(),
-        by,
-        in_force_at,
-        line: format!(
-            "- {}{who}: {}{}",
-            decision.name(),
-            decision.text,
-            doc.unwrap_or_default()
-        ),
-    }
-}
+pub(crate) use crate::values::decision::{Amendment, decision_amendment};
 
 /// The lines of [`amendments`], in its order.
 pub(crate) fn amendment_items(

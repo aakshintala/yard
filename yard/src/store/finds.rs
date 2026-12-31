@@ -14,7 +14,7 @@ use serde_json::Value;
 mod reads;
 
 use super::{Store, StoreError};
-use crate::types::{TicketId, Timestamp};
+use crate::values::ids::{TicketId, Timestamp};
 
 /// One line a find's answer rests on: `ref` is `<path>:<line>`, `t-<n>`,
 /// `post:<id>` or `decision:<id>`.

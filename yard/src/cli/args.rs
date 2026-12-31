@@ -428,6 +428,11 @@ pub enum DecisionCommand {
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum JobCommand {
+    /// List recent jobs, including helpers on their own execution machines.
+    List {
+        #[arg(long, default_value_t = 50)]
+        limit: u32,
+    },
     /// Stop every job of the ticket that has not ended. Its pass then parks
     /// the ticket `stopped` for flywheel, or the role whose `parks` list
     /// holds `stopped`, who gets a `report` with the reason; `yard unpark`
@@ -715,6 +720,25 @@ pub enum ToolsCommand {
 
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+pub enum StateCommand {
+    /// Compare the kept state of every open ticket with what its events fold
+    /// to. Writes nothing. Names each ticket that differs, and exits 1 when
+    /// one does.
+    Check,
+    /// Fold one ticket's kept state from its events again, or every
+    /// ticket's. Also clears an unreadable mark once the events read. yardd
+    /// only.
+    Rebuild {
+        #[arg(required_unless_present = "all", conflicts_with = "all")]
+        ticket: Option<TicketId>,
+        /// Every ticket, closed ones too.
+        #[arg(long)]
+        all: bool,
+    },
+}
+
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum BackupCommand {
     /// Make a backup at once and push it to every `[service] backup_push`
     /// destination, due or not; wait, and print each push's result. Exit 1
@@ -726,9 +750,10 @@ pub enum BackupCommand {
 #[serde(rename_all = "snake_case")]
 pub enum DeployCommand {
     /// Deploy yardd and every worker from the commit `pick` prints: fetch on
-    /// every host, drain, yardd, workers, caps restored. yardd runs it and
-    /// posts the result to the chief; this returns at once. The new build is
-    /// kept on every host or undone on every host.
+    /// every host, which ends with a rehearsal of the new build on a copy of
+    /// the newest backup, then drain, yardd, workers, caps restored. yardd
+    /// runs it and posts the result to the chief; this returns at once. The
+    /// new build is kept on every host or undone on every host.
     Start {
         /// A full commit hash to deploy. Default: the newest green commit.
         sha: Option<String>,
@@ -743,7 +768,8 @@ pub enum DeployCommand {
         #[arg(long)]
         units_by_hand: bool,
     },
-    /// The deploy's step, each host's build, and what it waits on.
+    /// The deploy's step, its rehearsal's result, each host's build, and what
+    /// it waits on.
     Status,
     /// End the deploy before any host has changed, and restore the caps.
     Stop,
@@ -1076,8 +1102,7 @@ pub enum TokenCommand {
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WorkCommand {
-    /// Open a channel, with or without a keeper. Any role or the owner
-    /// opens one.
+    /// Open a channel. Any role or the owner opens one.
     Open {
         /// Its name, in one line of at most 140 bytes.
         #[arg(long)]
@@ -1088,19 +1113,13 @@ pub enum WorkCommand {
         /// What belongs in it, in one line of at most 140 bytes.
         #[arg(long)]
         scope: String,
-        /// The channel's keeper: the role that looks after its keyed
-        /// threads and moves one out when it stops being routine. A channel
-        /// with a keeper stays current when quiet.
-        #[arg(long)]
-        keeper: Option<String>,
         /// The role opening it. Checked against the caller's token: it must be the caller's own name.
         /// Default: the caller.
         #[arg(long)]
         by: Option<String>,
     },
-    /// Change a channel's name, purpose or keeper; its slug never changes.
-    /// The owner changes any channel. A role changes the name and purpose
-    /// of one it opened or keeps (console-api.md, Channels).
+    /// Change a channel's name or purpose; its slug never changes.
+    /// The owner changes any channel. A role changes one it opened.
     Edit {
         /// The channel's slug.
         slug: String,
@@ -1110,19 +1129,12 @@ pub enum WorkCommand {
         /// What belongs in it, in one line of at most 140 bytes.
         #[arg(long)]
         scope: Option<String>,
-        /// Its new keeper, a configured role. By the owner.
-        #[arg(long, conflicts_with = "no_keeper")]
-        keeper: Option<String>,
-        /// Remove its keeper. By the owner.
-        #[arg(long)]
-        no_keeper: bool,
         /// The caller, which yardd reads from its token: no option.
         #[arg(skip)]
         #[serde(default)]
         by: Option<String>,
     },
-    /// List every channel without a keeper, then every one with: slug,
-    /// `current` or `finished`, open threads, keeper or `-`, and name.
+    /// List every channel: slug, current, open threads and name.
     List,
     /// Hide a channel: it leaves the console's Channels list and every
     /// count, and stays readable. By the owner (console-api.md, Amendment
@@ -1221,9 +1233,40 @@ pub enum FileCommand {
     },
 }
 
+/// `yard skill` (`docs/design/skills.md`).
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SkillCommand {
+    /// List the skills whose name or description holds every word, or all
+    /// of them.
+    List { words: Vec<String> },
+    /// Print a skill's `SKILL.md` and the names of its other files.
+    Show {
+        name: String,
+        /// Print this one of its files instead.
+        #[arg(long, conflicts_with = "out")]
+        file: Option<String>,
+        /// Write the whole folder to this new directory instead.
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+    /// Read one file of version `--at`, as base64: `show --out` sends it.
+    #[command(hide = true)]
+    Read {
+        name: String,
+        path: String,
+        #[arg(long)]
+        at: String,
+    },
+}
+
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RoleCommand {
+    /// List roles with selected placements and actual session machines.
+    List,
+    /// Show one role's placements, actual routes and pending deliveries.
+    Show { role: String },
     /// Print a role's mark, or set it with `--glyph`, `--colour` or both:
     /// the part not given stays as the mark has it now, and the whole pair
     /// is stored as picked. A pair another role holds is refused with its
@@ -1314,6 +1357,42 @@ pub enum RoleCommand {
         /// The role.
         name: String,
     },
+    /// Choose the machine a role's new threads run on, or one thread's with
+    /// `--subject` before its first session (docs/design/role-machines.md).
+    /// A thread that has a machine moves with `yard role move`. Only this
+    /// service's machine is taken: remote placement is not enabled. Owner or
+    /// admin only.
+    Host {
+        /// The role.
+        role: String,
+        /// The machine's key in the config.
+        host: String,
+        /// topic:<root>: only this thread.
+        #[arg(long)]
+        subject: Option<String>,
+    },
+    /// Move a thread's role session to another machine: its old session and
+    /// plain helpers stop, and once every stop is confirmed it goes on in a
+    /// fresh conversation there. Until then it is `stop pending`; run it
+    /// again to see where it is. Prints what it does and changes nothing
+    /// without `--confirm`. Owner or admin only.
+    Move {
+        /// The role.
+        role: String,
+        /// topic:<root>: the thread.
+        #[arg(long)]
+        subject: String,
+        /// The machine to move it to.
+        #[arg(long)]
+        host: String,
+        /// The old machine is lost: do not wait for its confirmed stop. Its
+        /// old code might still run there.
+        #[arg(long)]
+        abandon_lost: bool,
+        /// Make the move.
+        #[arg(long)]
+        confirm: bool,
+    },
     /// A role's charter (docs/design/roles.md, section 1).
     Charter {
         #[command(subcommand)]
@@ -1362,8 +1441,7 @@ pub enum TopicCommand {
         before: Option<i64>,
     },
     /// Set the channel of the topic a post is in, and write an event in it
-    /// naming who placed it. The triage role places any thread; any role
-    /// places one out of a channel with a keeper.
+    /// naming who placed it. The triage role and the owner place threads.
     Place {
         /// The topic's root, or any post in it.
         #[arg(value_parser = super::lessons::parse_post)]
@@ -1594,8 +1672,13 @@ pub enum ImproveCommand {
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ActivationCommand {
-    /// Clear the activation host's startup-failure hold and streak.
-    Resume,
+    /// Clear the startup-failure hold and streak of every machine, or of
+    /// `--host` alone. Nothing moves.
+    Resume {
+        /// Only this machine.
+        #[arg(long)]
+        host: Option<String>,
+    },
     /// Print the brief an activation of the role would get for the subject,
     /// starting nothing and recording nothing.
     Brief {

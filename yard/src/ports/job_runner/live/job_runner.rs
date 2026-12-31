@@ -27,6 +27,24 @@ impl JobRunner for LiveJobRunner {
         self.launch(key, &order)
     }
 
+    fn rerun_check(
+        &self,
+        key: &str,
+        spec: &JobSpec,
+        first: &super::super::CheckRerun,
+    ) -> Result<JobHandle, PortError> {
+        check_key(key)?;
+        if let Some(started) = self.find(key)? {
+            return Ok(started);
+        }
+        let mut order = self.prepare(spec)?;
+        if let Some(check) = &mut order.check {
+            check.first = Some(first.clone());
+            check.phase = None;
+        }
+        self.launch(key, &order)
+    }
+
     /// A job exists once its supervisor, or a stop, has taken the job dir's
     /// lock.
     fn ends_through_tool(&self, _kind: JobKind) -> bool {
@@ -334,6 +352,18 @@ impl JobRunner for LiveJobRunner {
             errors: None,
             cut: false,
         };
+        // A run whose supervisor could not build the secret remover saved
+        // no output: the result is that error, so yardd alerts the chief.
+        let mut runs = vec![key.to_string()];
+        if kind == JobKind::Check {
+            runs.extend([rerun_key(key), base_key(key)]);
+        }
+        if runs
+            .iter()
+            .any(|run| self.dir(run).join(supervise::REMOVER_FAILED).exists())
+        {
+            return Err(failed(crate::values::redact::RemoverFailed.to_string()));
+        }
         // A split check's result is its test job's, with its build's
         // measure.
         if kind == JobKind::Check
@@ -353,9 +383,33 @@ impl JobRunner for LiveJobRunner {
         if kind == JobKind::Check {
             let AfterRerun {
                 mut failed,
-                flaky,
+                mut flaky,
                 log,
             } = self.after_rerun(key)?;
+            let remote_first = self
+                .recorded_order(key)?
+                .and_then(|order| order.check)
+                .and_then(|check| check.first);
+            // A machine failure is not a local flake. Only the local attempt's
+            // exit may drive flake policy or a local FlakeSeen sighting.
+            if remote_first.is_some() {
+                flaky.clear();
+            }
+            let remote = remote_first.is_some();
+            let log = match remote_first {
+                Some(first) => {
+                    let local =
+                        read(&self.dir(&rerun_key(key)).join("stdout"))?.unwrap_or_default();
+                    let combined = format!(
+                        "=== Check machine ===\n{}\n\n=== Local rerun ===\n{local}",
+                        first.log
+                    );
+                    let path = log.with_file_name(MACHINE_LOG);
+                    supervise::write_atomic(&path, &combined).map_err(io_failed(&path))?;
+                    path
+                }
+                None => log,
+            };
             failed.extend(self.check_scans(key)?);
             let running = self.check_named(key)?.1;
             // With no `check_tests` there is no base run, so none fails there.
@@ -383,7 +437,12 @@ impl JobRunner for LiveJobRunner {
                     .cloned()
                     .collect(),
             };
-            let exit = read(&dir.join("exit"))?
+            let exit_dir = if remote {
+                self.dir(&rerun_key(key))
+            } else {
+                dir.clone()
+            };
+            let exit = read(&exit_dir.join("exit"))?
                 .unwrap_or_default()
                 .trim()
                 .to_string();

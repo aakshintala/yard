@@ -158,6 +158,10 @@ impl Console {
                     ticket: Some(*ticket),
                     ..RunFilter::default()
                 })?;
+                let runs = runs
+                    .iter()
+                    .map(|run| store.session_read(run))
+                    .collect::<Result<Vec<_>, _>>()?;
                 Ok(json!({ "ticket": ticket.to_string(), "runs": runs }))
             }
             Route::Events(run) => {
@@ -168,7 +172,8 @@ impl Console {
                             .ticket
                             .and_then(|t| store.ticket(t).ok())
                             .map(|t| t.repo);
-                        let mut value = json!({ "run": run, "events": events });
+                        let mut value =
+                            json!({ "run": store.session_read(&run)?, "events": events });
                         value["run"]["repo"] = json!(repo);
                         Ok(value)
                     }

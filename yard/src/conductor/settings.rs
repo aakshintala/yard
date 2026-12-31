@@ -60,6 +60,11 @@ impl<'a> Settings<'a> {
         self.config.repos.get(self.repo)
     }
 
+    /// Whether this repo grants access without factory automation.
+    pub(crate) fn access_only(&self) -> bool {
+        self.repo().is_some_and(|repo| repo.access_only)
+    }
+
     /// How long a claim lasts without renewal. Renewed at every step.
     pub(crate) fn lease(&self) -> Duration {
         self.config.lease()
@@ -86,11 +91,16 @@ impl<'a> Settings<'a> {
             .map_or_else(Repo::default_ci_start, Repo::ci_start)
     }
 
+    /// Whether an empty list of checks on the pushed head is sufficient.
+    pub(crate) fn no_ci(&self) -> bool {
+        self.repo().is_some_and(|repo| repo.no_ci)
+    }
+
     /// The checks every head gets: one GitHub lists no check for is
     /// pending. None: no check is required.
     pub(crate) fn required_checks(&self) -> Vec<String> {
         self.repo()
-            .map(|repo| repo.required_checks.clone())
+            .map(|repo| repo.all_required_checks())
             .unwrap_or_default()
     }
 

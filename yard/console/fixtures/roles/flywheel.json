@@ -74,6 +74,44 @@
     }
   ],
   "lessons_changed_7d": 4,
+  "machines": {
+    "active": [
+      {
+        "activation": 2,
+        "machines": {
+          "account_label": null,
+          "actual_generation": null,
+          "actual_host": null,
+          "blocking_reason": null,
+          "deliveries": [],
+          "delivery_state": null,
+          "generation": null,
+          "last_seen": null,
+          "selected_host": null,
+          "state": "running"
+        },
+        "subject": "improve"
+      },
+      {
+        "activation": 3,
+        "machines": {
+          "account_label": null,
+          "actual_generation": null,
+          "actual_host": null,
+          "blocking_reason": null,
+          "deliveries": [],
+          "delivery_state": "pending",
+          "generation": null,
+          "last_seen": null,
+          "selected_host": null,
+          "state": "queued"
+        },
+        "subject": "improve"
+      }
+    ],
+    "default_host": "lane-host",
+    "placements": []
+  },
   "name": "flywheel",
   "posts": [
     {

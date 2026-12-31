@@ -12,6 +12,7 @@ use rune::{Align, El, TextEdit, col, el, row, text};
 use rune_kit::{Kit, TextArea};
 
 use super::{Device, home, image, mac_box, mark, phone_box};
+use crate::client::machines::InThread;
 use crate::client::nav::Nav;
 use crate::client::thread::Post;
 
@@ -81,6 +82,7 @@ pub(crate) fn post(
     nav: Option<&Nav>,
     first: bool,
     extra: Option<El>,
+    recipients: Option<String>,
     said: El,
     k: &Kit,
 ) -> El {
@@ -111,11 +113,9 @@ pub(crate) fn post(
                 .color(k.c.text_base),
         )
         .child(text(hm(p.at)).font(k.ty.small).color(k.c.text_faint))
-        .children(model_name(p, nav, k));
-    // At a large text size the model's name goes to a line of its own.
-    if p.model.is_some() {
-        head = head.flex_wrap();
-    }
+        .children(model_name(p, nav, k))
+        .children(recipients.map(|words| recipient_text(words, k)))
+        .flex_wrap();
     if let Some(extra) = extra {
         head = head.w_full().child(el().grow(1.0)).child(extra);
     }
@@ -123,28 +123,147 @@ pub(crate) fn post(
     out.child(main.child(said))
 }
 
-/// Quiet live work at the foot of either view of a thread.
+/// Recipient words shared by thread posts and channel entries.
+pub(crate) fn recipients(
+    for_names: &[String],
+    fyi: &[String],
+    direct: Option<&str>,
+    owner_card: bool,
+) -> Option<String> {
+    if direct.is_some_and(|role| {
+        for_names
+            .iter()
+            .chain(fyi)
+            .all(|n| n == "owner" || n == role)
+    }) {
+        return None;
+    }
+    let label = |name: &str| match name {
+        "owner" => "you".to_owned(),
+        "all" => "everyone".to_owned(),
+        _ => super::display_names::shown(name).unwrap_or_else(|| name.to_owned()),
+    };
+    let names: Vec<_> = for_names
+        .iter()
+        .filter(|n| !(owner_card && *n == "owner"))
+        .map(|n| label(n))
+        .collect();
+    let informed: Vec<_> = fyi.iter().map(|n| label(n)).collect();
+    let mut words = Vec::new();
+    if !names.is_empty() {
+        words.push(format!("to {}", names.join(", ")));
+    }
+    if !informed.is_empty() {
+        words.push(format!("fyi {}", informed.join(", ")));
+    }
+    (!words.is_empty()).then(|| words.join(" · "))
+}
+
+pub(crate) fn recipient_text(words: String, k: &Kit) -> El {
+    text(words)
+        .font(k.ty.small)
+        .color(k.c.text_muted)
+        .wrap_anywhere()
+        .min_w(0.0)
+        .shrink()
+}
+
+/// Words for one active job; pick-ups alone are already shown by the tick.
+pub(crate) fn activity_line(a: &crate::client::thread::Activity, now: i64) -> Option<String> {
+    let state = match a.state.as_str() {
+        "working" => "is working",
+        "queued" => "is waiting to start",
+        _ => return None,
+    };
+    let minutes = now.saturating_sub(a.since).max(0) / 60_000;
+    Some(format!("{} {state}, {minutes} min", home::name(&a.role)))
+}
+
+/// What a list row says is being done in its thread: the first role held up on its machine, else
+/// the first active job.
+pub(crate) fn row_activity(
+    activity: &[crate::client::thread::Activity],
+    machines: &[InThread],
+    now: i64,
+) -> Option<String> {
+    machines
+        .iter()
+        .find_map(|m| Some(format!("{}: {}", home::name(&m.role), m.wait()?)))
+        .or_else(|| activity.first().and_then(|a| activity_line(a, now)))
+}
+
+/// Quiet live work at the foot of either view of a thread, then each session's machines and the
+/// machine now selected for each role.
 pub(crate) fn activity(thread: &crate::client::thread::Thread, now: i64, k: &Kit) -> Option<El> {
-    let lines: Vec<_> = thread
+    // A session held up on its machine is not "working": its own line below says what it is.
+    let held = |role: &str| {
+        thread
+            .role_machines
+            .iter()
+            .any(|m| m.role == role && m.wait().is_some())
+    };
+    let working: Vec<_> = thread
         .activity
         .iter()
-        .filter_map(|a| {
-            let state = match a.state.as_str() {
-                "working" => "is working",
-                "has_it" => "has it",
-                _ => return None,
-            };
-            let minutes = (now.saturating_sub(a.since).max(0) / 60_000) as u64;
-            Some(format!("{} {state}, {minutes} min", home::name(&a.role)))
-        })
+        .filter(|a| !held(&a.role))
+        .filter_map(|a| activity_line(a, now))
         .collect();
-    (!lines.is_empty()).then(|| {
-        text(lines.join(" · "))
+    let machines = machine_lines(&thread.role_machines);
+    let line = |words: String, key: &str| {
+        text(words)
             .font(k.ty.small)
             .color(k.c.text_muted)
             .wrap()
-            .key("thread-working")
+            .key(key.to_owned())
+    };
+    (!working.is_empty() || !machines.is_empty()).then(|| {
+        let mut out = col()
+            .key("thread-activity-foot")
+            .w_full()
+            .pt(12.0)
+            .gap(8.0)
+            .child(el().w_full().h(1.0).fill(k.c.border_muted));
+        if !working.is_empty() {
+            out = out.child(line(working.join("\n"), "thread-working"));
+        }
+        if !machines.is_empty() {
+            out = out.child(line(machines.join("\n"), "thread-machines"));
+        }
+        out
     })
+}
+
+/// Exceptional session routes, then saved selections that differ from the role default.
+fn machine_lines(machines: &[InThread]) -> Vec<String> {
+    let mut out: Vec<String> = machines
+        .iter()
+        .flat_map(|m| m.sessions.iter().map(|s| (&m.role, s)))
+        .filter(|(_, s)| s.machines.needs_words())
+        .map(|(role, s)| {
+            format!(
+                "{} A-{} · {}",
+                home::name(role),
+                s.activation,
+                s.machines.status()
+            )
+        })
+        .collect();
+    let mut now: Vec<(String, Vec<String>)> = Vec::new();
+    for m in machines {
+        if m.saved_override.is_none() || m.saved_override == m.default_host {
+            continue;
+        }
+        let (host, name) = (m.selected(), home::name(&m.role));
+        match now.iter_mut().find(|(h, _)| *h == host) {
+            Some((_, names)) => names.push(name),
+            None => now.push((host, vec![name])),
+        }
+    }
+    out.extend(
+        now.into_iter()
+            .map(|(host, names)| format!("Selected machine for {}: {host}", names.join(", "))),
+    );
+    out
 }
 
 /// The model that wrote a role's post, after its time.

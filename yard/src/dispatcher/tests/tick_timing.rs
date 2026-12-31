@@ -186,15 +186,17 @@ fn a_tick_logs_one_line_only_when_a_history_does_not_fit() {
     dispatcher.tick().unwrap();
     assert_eq!(*lines.lock().unwrap(), Vec::<String>::new());
 
+    // Only a ticket whose record does not parse has its history read whole.
     let text = "x".repeat(crate::memory::PASS_HISTORY_LIMIT_BYTES);
-    dispatcher
-        .store
-        .append_event(
-            ticket.id,
-            "diagnostic_padding",
-            &serde_json::json!({ "text": text }),
-        )
-        .unwrap();
+    for (name, payload) in [
+        ("diagnostic_padding", serde_json::json!({ "text": text })),
+        ("claim.done", serde_json::json!({ "bogus": 1 })),
+    ] {
+        dispatcher
+            .store
+            .append_event(ticket.id, name, &payload)
+            .unwrap();
+    }
     dispatcher.tick().unwrap();
     assert_eq!(
         *lines.lock().unwrap(),

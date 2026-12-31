@@ -3,10 +3,14 @@
 //! to. Read from grok 2.0.25 (`docs/design/harness.md`; the recorded streams
 //! are in `tests/streams/grok-*`).
 //!
-//! The prompt goes in on standard input. Every run passes
+//! The prompt goes in on standard input. A lane run passes
 //! `--always-approve` (the worktree is the containment, as for a Claude Code
-//! job) and `--no-auto-update`, and gets no `XAI_API_KEY`, which would bill
-//! the API instead of the plan. A fresh run is given its session id with
+//! job). Every run passes `--no-auto-update` and gets no `XAI_API_KEY`, which
+//! would bill the API instead of the plan. A role's activation
+//! ([`Spec::startup`]) instead asks grok's own reviewer (`--permission-mode
+//! auto`), keeps no memory across sessions, and runs in a home of its own
+//! beside its worktree, signed in with the host's login file in place
+//! (`docs/design/harness.md`, "What a role needs from its tool"). A fresh run is given its session id with
 //! `--session-id`, so a run stopped before its `end` record still has one to
 //! resume. A run stopped in its first seconds reports the id too, though
 //! grok may not have saved the session yet: resuming it then fails with
@@ -34,11 +38,59 @@ use crate::{Clock, Driver, Ended, Event, Handle, Outcome, Spec, Usage};
 use serde_json::Value;
 use std::io::Write;
 use std::os::unix::process::CommandExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 /// The variable that makes `grok` bill the API instead of its sign-in.
 const API_KEY: &str = "XAI_API_KEY";
+
+/// What a role launch turns off: the person's connectors, and what grok reads
+/// of other tools' settings and instruction files.
+fn role_env(home: &Path, login: &Path) -> Vec<(String, String)> {
+    let mut env = vec![
+        ("HOME".into(), home.to_string_lossy().into_owned()),
+        (
+            "GROK_HOME".into(),
+            home.join(".grok").to_string_lossy().into_owned(),
+        ),
+        (
+            "GROK_AUTH_PATH".into(),
+            login.to_string_lossy().into_owned(),
+        ),
+        ("GROK_MANAGED_MCPS_ENABLED".into(), "false".into()),
+    ];
+    for tool in ["CLAUDE", "CURSOR", "CODEX"] {
+        for kind in ["SKILLS", "RULES", "AGENTS", "MCPS", "HOOKS", "SESSIONS"] {
+            env.push((format!("GROK_{tool}_{kind}_ENABLED"), "false".into()));
+        }
+    }
+    env
+}
+
+/// The home of the role whose activations run in `worktree`. It stays from
+/// one activation to the next, since a session resumes from it, and it is
+/// outside the worktree, so grok reads none of it as project files.
+fn role_home(worktree: &Path) -> PathBuf {
+    let mut name = worktree.file_name().unwrap_or_default().to_os_string();
+    name.push(".grok-home");
+    worktree.with_file_name(name)
+}
+
+/// What `spec`'s job would have had for `name`.
+fn inherited(spec: &Spec, name: &str) -> Option<String> {
+    (spec.env.iter().rev())
+        .find(|(k, _)| k == name)
+        .map(|(_, v)| v.clone())
+        .or_else(|| std::env::var(name).ok())
+}
+
+/// The environment a role launch adds, with its home made.
+fn role_launch(spec: &Spec) -> std::io::Result<Vec<(String, String)>> {
+    let home = role_home(&spec.cwd);
+    std::fs::create_dir_all(home.join(".grok"))?;
+    let login = PathBuf::from(inherited(spec, "HOME").unwrap_or_default()).join(".grok/auth.json");
+    Ok(role_env(&home, &login))
+}
 
 /// The session a run is started with.
 #[derive(Debug, Clone, Copy)]
@@ -56,19 +108,23 @@ pub(crate) fn argv(
     effort: Option<&str>,
     session: Session,
     workspace: &Path,
+    role: bool,
 ) -> Vec<String> {
+    let permissions: &[&str] = match role {
+        true => &["--permission-mode", "auto", "--no-memory"],
+        false => &["--always-approve"],
+    };
     let mut args: Vec<String> = [
         "--no-auto-update",
         "-p",
         "--output-format",
         "streaming-json",
-        "--always-approve",
-        "--model",
-        model,
-        "--cwd",
     ]
-    .map(String::from)
-    .to_vec();
+    .iter()
+    .chain(permissions)
+    .chain(&["--model", model, "--cwd"])
+    .map(|arg| arg.to_string())
+    .collect();
     args.push(workspace.to_string_lossy().into_owned());
     if let Some(effort) = effort {
         args.extend(["--reasoning-effort".into(), effort.into()]);
@@ -335,6 +391,11 @@ pub(crate) fn attempt(
     let (Session::Fresh(id) | Session::Resume(id)) = session;
     let mut parser = Parser::new(Some(id));
     let launched = spec.resume.as_deref();
+    let role = spec.startup.is_some();
+    let added = match role.then(|| role_launch(spec)).transpose() {
+        Ok(added) => added.unwrap_or_default(),
+        Err(e) => return parser.finish(false, process::spawn_failure(spec, &e), launched),
+    };
     let mut command = Command::new(&spec.program);
     crate::env::clean_for_job(Driver::Grok, &mut command);
     let spawned = handle.spawn(
@@ -344,9 +405,11 @@ pub(crate) fn attempt(
                 spec.effort.as_deref(),
                 session,
                 &spec.cwd,
+                role,
             ))
             .current_dir(&spec.cwd)
             .envs(spec.env.iter().map(|(k, v)| (k, v)))
+            .envs(added)
             .env_remove(API_KEY)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -391,7 +454,13 @@ mod tests {
 
     #[test]
     fn a_fresh_run_names_its_session_and_a_resume_continues_one() {
-        let args = argv("grok-4.7", None, Session::Fresh("sid"), Path::new("/w"));
+        let args = argv(
+            "grok-4.7",
+            None,
+            Session::Fresh("sid"),
+            Path::new("/w"),
+            false,
+        );
         assert_eq!(
             args,
             [
@@ -408,11 +477,17 @@ mod tests {
                 "sid",
             ]
         );
-        let args = argv("grok-4.7", None, Session::Resume("sid"), Path::new("/w"));
+        let args = argv(
+            "grok-4.7",
+            None,
+            Session::Resume("sid"),
+            Path::new("/w"),
+            false,
+        );
         assert_eq!(args[args.len() - 2..], ["--resume", "sid"]);
         assert!(!args.iter().any(|arg| arg == "--reasoning-effort"));
         for session in [Session::Fresh("sid"), Session::Resume("sid")] {
-            let args = argv("grok-4.7", Some("high"), session, Path::new("/w"));
+            let args = argv("grok-4.7", Some("high"), session, Path::new("/w"), false);
             assert_eq!(
                 args[args.len() - 4..args.len() - 2],
                 ["--reasoning-effort", "high"]
@@ -423,6 +498,52 @@ mod tests {
             };
             assert_eq!(args[args.len() - 2..], [flag, "sid"]);
         }
+    }
+
+    #[test]
+    fn a_role_launch_asks_the_reviewer_and_takes_nothing_of_the_persons() {
+        assert_eq!(
+            argv(
+                "grok-4.7",
+                None,
+                Session::Fresh("sid"),
+                Path::new("/w"),
+                true
+            ),
+            [
+                "--no-auto-update",
+                "-p",
+                "--output-format",
+                "streaming-json",
+                "--permission-mode",
+                "auto",
+                "--no-memory",
+                "--model",
+                "grok-4.7",
+                "--cwd",
+                "/w",
+                "--session-id",
+                "sid",
+            ]
+        );
+        let home = role_home(Path::new("/a/.activations/chief"));
+        assert_eq!(home, Path::new("/a/.activations/chief.grok-home"));
+        let env: Vec<String> = role_env(&home, Path::new("/u/.grok/auth.json"))
+            .into_iter()
+            .map(|(k, v)| format!("{k}={v}"))
+            .collect();
+        let mut expected = vec![
+            "HOME=/a/.activations/chief.grok-home".to_string(),
+            "GROK_HOME=/a/.activations/chief.grok-home/.grok".into(),
+            "GROK_AUTH_PATH=/u/.grok/auth.json".into(),
+            "GROK_MANAGED_MCPS_ENABLED=false".into(),
+        ];
+        for tool in ["CLAUDE", "CURSOR", "CODEX"] {
+            for kind in ["SKILLS", "RULES", "AGENTS", "MCPS", "HOOKS", "SESSIONS"] {
+                expected.push(format!("GROK_{tool}_{kind}_ENABLED=false"));
+            }
+        }
+        assert_eq!(env, expected);
     }
 
     #[test]

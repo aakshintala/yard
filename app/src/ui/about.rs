@@ -1,5 +1,5 @@
 //! The line naming the ticket a thread is about, as an open thread, a channel's entry and an
-//! Inbox row draw it (app.md, "The ticket a thread is about").
+//! Recent row draw it (app.md, "The ticket a thread is about").
 
 use rune::{El, row, text};
 use rune_kit::Kit;

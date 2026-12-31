@@ -11,6 +11,7 @@ mark-owner "" 16 -943 28 28 empty
 - "Y" 26 -935 8 12 empty
 - "You" 54 -943 24 20 empty
 - "11:10" 84 -939 24 12 empty
+- "to surveyor" 113 -939 59 12 empty
 - "Touch ID needed for every decision I send is ridiculous. What's the threat model?\u{a0}\u{e000}" 54 -921 320 45 empty
 tick-10 "" 296 -890 8 8 empty label="Picked up by Surveyor, 11:10"
 - "Surveyor put this in Identities and added design." 16 -870 358 12 empty
@@ -29,6 +30,7 @@ mark-owner "" 16 95 28 28 bg=#e0e0e0 ink=#202020
 - "Y" 26 103 8 12 bg=#e0e0e0 ink=#202020
 - "You" 54 95 24 20 bg=#e0e0e0 ink=#202020
 - "11:21" 84 99 23 12 bg=#e0e0e0 ink=#808080
+- "to design, switchyard" 113 99 111 12 bg=#e0e0e0 ink=#606060
 - "Yes, drop the per-answer touch.\u{a0}\u{e000}" 54 117 320 22 bg=#e0e0e0 ink=#202020
 tick-13 "" 271 125 8 8 bg=#e0e0e0 ink=#2080e0 label="Picked up by Design, 11:21\nPicked up by Switchyard, 11:21"
 - "HTML" 64 151 46 22 bg=#e0e0e0 ink=#606060
@@ -37,6 +39,7 @@ tick-13 "" 271 125 8 8 bg=#e0e0e0 ink=#2080e0 label="Picked up by Design, 11:21\
 - "Reply" 39 606 29 12 bg=#e0e0e0 ink=#e0e0e0
 - "Design" 54 199 43 20 bg=#e0e0e0 ink=#202020
 - "11:40" 103 203 26 12 bg=#e0e0e0 ink=#808080
+- "to switchyard, flywheel, coordinator" 135 203 186 12 bg=#e0e0e0 ink=#606060
 - "Written up as a design change. I've asked switchyard, flywheel and coordinator one question each." 54 221 320 67 bg=#e0e0e0 ink=#202020
 - "Role" 65 307 76 22 bg=#e0e0e0 ink=#202020
 - "Asked" 161 307 79 22 bg=#e0e0e0 ink=#202020
@@ -107,17 +110,17 @@ note-18 "" 70 2025 288 34 bg=#e0e0e0 ink=#202020
 reply "" 18 2217 354 51 bg=#e0e0e0 ink=#808080
 send "" 316 2268 44 44 bg=#a0a0a0 ink=#e0e0e0 label="Send"
 home-bar "" 0 2334 390 66 bg=#e0e0e0 ink=#806000
-bar-home "" 16 2342 72 44 bg=#e0e0e0 ink=#2080e0 label="Home"
-- "Home" 36 2369 31 12 bg=#e0e0e0 ink=#2080e0
-bar-inbox "" 88 2342 72 44 bg=#e0e0e0 ink=#806000 label="Inbox, 4 need you"
-- "4" 139 2343 7 12 bg=#e0e0e0 ink=#806000
-- "Inbox" 109 2369 29 12 bg=#e0e0e0 ink=#606060
-bar-recent "" 159 2342 72 44 bg=#e0e0e0 ink=#606060 label="Recent"
-- "Recent" 177 2369 36 12 bg=#e0e0e0 ink=#606060
-bar-tickets "" 231 2342 72 44 bg=#e0e0e0 ink=#606060 label="Tickets"
-- "Tickets" 248 2369 38 12 bg=#e0e0e0 ink=#606060
-bar-search "" 302 2342 72 44 bg=#e0e0e0 ink=#606060 label="Search"
-- "Search" 320 2369 37 12 bg=#e0e0e0 ink=#606060
+bar-home "" 16 2342 90 44 bg=#e0e0e0 ink=#2080e0 label="Home"
+- "Home" 45 2369 31 12 bg=#e0e0e0 ink=#2080e0
+bar-recent "" 106 2342 90 44 bg=#e0e0e0 ink=#806000 label="Recent, 4 need you"
+bar-recent-icon "" 139 2347 22 22 bg=#e0e0e0 ink=#606060
+bar-recent-count "" 161 2341 16 16 bg=#e0e0e0 ink=#806000
+- "4" 166 2343 7 12 bg=#e0e0e0 ink=#806000
+- "Recent" 132 2369 36 12 bg=#e0e0e0 ink=#606060
+bar-tickets "" 195 2342 90 44 bg=#e0e0e0 ink=#606060 label="Tickets"
+- "Tickets" 221 2369 38 12 bg=#e0e0e0 ink=#606060
+bar-search "" 285 2342 90 44 bg=#e0e0e0 ink=#606060 label="Search"
+- "Search" 311 2369 37 12 bg=#e0e0e0 ink=#606060
 - "https://example.invalid/x.png" 90 -668 192 23 empty label="https://example.invalid/x.png"
 - "run it" 62 -530 34 23 empty label="run it"
 - "open it" 117 -530 45 23 empty label="open it"

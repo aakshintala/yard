@@ -16,7 +16,9 @@ use tools::Tools;
 
 use super::*;
 
+mod clones;
 mod edit;
+mod lifecycle;
 pub(super) mod relay;
 
 /// The ticket's Git request context, retained if a write is retried.
@@ -33,6 +35,10 @@ impl Worker {
     /// runs past the one yardd's order set.
     pub(super) fn call(&self, number: u64, link: &Link, message: Message, arrived: Instant) {
         let message = match message {
+            Message::RoleCall { id, route, call } => {
+                self.role_call(number, id, *route, *call);
+                return;
+            }
             Message::OpenRoleRelay { id, route } => {
                 self.open_role_relay(number, id, *route);
                 return;
@@ -92,6 +98,8 @@ impl Worker {
                 }
             }
             Message::Update { id, order } => self.update_call(id, &order),
+            Message::CloneRepo { id, repo, .. } => self.clone_order(link, id, repo),
+            call @ Message::RemoveClone { .. } => self.clones_changed(link, call),
             Message::JobGit {
                 id,
                 job,

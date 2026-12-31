@@ -458,26 +458,55 @@ fn refresh_removes_gone_threads_and_obsolete_cursor_after_show_older() {
     press(&mut rt, "sheet-tab-threads");
     scroll_to(&mut rt, "sheet-older");
     press(&mut rt, "sheet-older");
-    until(&mut rt, |st| matches!(st.top(), Screen::Sheet(s) if s.older_loaded > 0));
-    rt.update(|st, _| { tick(st); });
-    until(&mut rt, |st| matches!(st.top(), Screen::Sheet(s) if s.reading.is_none()));
+    until(
+        &mut rt,
+        |st| matches!(st.top(), Screen::Sheet(s) if s.older_loaded > 0),
+    );
+    rt.update(|st, _| {
+        tick(st);
+    });
+    until(
+        &mut rt,
+        |st| matches!(st.top(), Screen::Sheet(s) if s.reading.is_none()),
+    );
     rt.frame(1.0 / 60.0);
     in_order(&rt, &["thread 25", "thread 6", "thread 5", "thread 1"]);
     assert!(has(&rt, "sheet-older"), "the next page remains available");
     scroll_to(&mut rt, "sheet-older");
     press(&mut rt, "sheet-older");
-    until(&mut rt, |st| matches!(st.top(), Screen::Sheet(s) if matches!(&s.read, Read::Ready(_, Some(page)) if page.topics.iter().any(|row| row.id == 0))));
+    until(
+        &mut rt,
+        |st| matches!(st.top(), Screen::Sheet(s) if matches!(&s.read, Read::Ready(_, Some(page)) if page.topics.iter().any(|row| row.id == 0))),
+    );
     rt.frame(1.0 / 60.0);
-    assert!(texts(&rt).contains(&"thread 0".to_owned()), "Show older follows the refreshed cursor");
+    assert!(
+        texts(&rt).contains(&"thread 0".to_owned()),
+        "Show older follows the refreshed cursor"
+    );
     fake.serve(path, page(20..26, None));
-    rt.update(|st, _| { tick(st); });
-    until(&mut rt, |st| matches!(st.top(), Screen::Sheet(s) if s.reading.is_none()));
+    rt.update(|st, _| {
+        tick(st);
+    });
+    until(
+        &mut rt,
+        |st| matches!(st.top(), Screen::Sheet(s) if s.reading.is_none()),
+    );
     rt.frame(1.0 / 60.0);
-    assert!(!has(&rt, "sheet-older"), "the list no longer has another page");
-    assert_eq!(read(&mut rt, |st| match st.top() {
-        Screen::Sheet(Sheet { read: Read::Ready(_, Some(page)), .. }) => page.topics.iter().map(|row| row.id).collect::<Vec<_>>(),
-        _ => Vec::new(),
-    }), vec![25, 24, 23, 22, 21, 20], "only current threads remain");
+    assert!(
+        !has(&rt, "sheet-older"),
+        "the list no longer has another page"
+    );
+    assert_eq!(
+        read(&mut rt, |st| match st.top() {
+            Screen::Sheet(Sheet {
+                read: Read::Ready(_, Some(page)),
+                ..
+            }) => page.topics.iter().map(|row| row.id).collect::<Vec<_>>(),
+            _ => Vec::new(),
+        }),
+        vec![25, 24, 23, 22, 21, 20],
+        "only current threads remain"
+    );
 }
 
 #[test]
@@ -1053,5 +1082,43 @@ fn the_sheet_is_drawn_on_the_phone_and_the_mac() {
         compare(&mut rt, &format!("{name}-todo"));
         press(&mut rt, "sheet-tab-lessons");
         compare(&mut rt, &format!("{name}-lessons"));
+    }
+}
+
+#[test]
+fn the_sheet_shows_the_default_the_placements_and_where_each_activation_runs() {
+    let fake = Arc::new(Fake::console());
+    let source = crate::fixtures::roles::ROLES
+        .iter()
+        .find(|(name, _)| *name == "flywheel")
+        .unwrap()
+        .1;
+    let mut role: serde_json::Value = serde_json::from_str(source).unwrap();
+    role["machines"] = serde_json::json!({
+        "default_host": "box",
+        "placements": [{"subject": "topic:10", "host": "mac", "generation": 2}],
+        "active": [
+            {"activation": 7, "subject": "improve", "machines": {
+                "selected_host": "box", "actual_host": "box", "generation": 1,
+                "account_label": "role account", "state": "running",
+                "blocking_reason": null, "delivery_state": null}},
+            {"activation": 8, "subject": "topic:10", "machines": {
+                "selected_host": "mac", "actual_host": null, "generation": 2,
+                "account_label": null, "state": "waiting for machine",
+                "blocking_reason": null, "delivery_state": "waiting for machine"}},
+        ],
+    });
+    fake.serve("/api/roles/flywheel", role.to_string());
+    let words = texts(&sheet(&fake, "flywheel"));
+    for line in [
+        "Default machine box",
+        "Thread 10",
+        "selected machine mac · generation 2",
+        "A-7 · improve",
+        "selected machine box · actual machine box · running · no pending delivery · generation 1 · role account",
+        "A-8 · Thread 10",
+        "selected machine mac · actual machine unknown · waiting for machine · delivery waiting for machine · generation 2 · account unknown",
+    ] {
+        assert!(words.iter().any(|w| w == line), "{line}: {words:?}");
     }
 }

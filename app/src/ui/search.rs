@@ -748,7 +748,7 @@ fn small(words: String, k: &Kit) -> El {
 
 /// One result: a thread's title, place, count and best line, or a ticket's id, title, state
 /// and body line. A press opens it.
-fn result(f: &Found, words: &[&str], typed: &str, selected: bool, k: &Kit) -> El {
+fn result(f: &Found, words: &[&str], typed: &str, selected: bool, k: &Kit, now: i64) -> El {
     let (key, label, top, under, line): (String, String, El, String, Option<String>) = match f {
         Found::Topic(t) => {
             // A role's Direct conversation is titled with its id (console-api.md, Search).
@@ -766,8 +766,11 @@ fn result(f: &Found, words: &[&str], typed: &str, selected: bool, k: &Kit) -> El
             if t.matches > 1 {
                 place += &format!(" · {} matches", t.matches);
             }
-            let said = links::mentions_to_names(&t.line.text, &display_names::all());
-            let line = format!("{}: {said}", home::name(&t.line.sender));
+            let line = super::conversation::row_activity(&t.activity, &t.role_machines, now)
+                .unwrap_or_else(|| {
+                    let said = links::mentions_to_names(&t.line.text, &display_names::all());
+                    format!("{}: {said}", home::name(&t.line.sender))
+                });
             (
                 row_key(f),
                 title.clone(),
@@ -954,7 +957,7 @@ fn note(words: &str, key: &str, k: &Kit) -> El {
 
 /// The console's results, which read the next page on reaching their end. `grouped` says that
 /// channels or roles stand above them.
-fn found(s: &Search, k: &Kit, grouped: bool) -> Vec<El> {
+fn found(s: &Search, k: &Kit, grouped: bool, now: i64) -> Vec<El> {
     let typed = s.asked.words.clone();
     let words = thread::words(&typed);
     let mut rows = Vec::new();
@@ -992,7 +995,7 @@ fn found(s: &Search, k: &Kit, grouped: bool) -> Vec<El> {
             // The group's rows stand before these in what Up and Down walk.
             let before = s.group_keys().len();
             for (i, f) in s.results.iter().enumerate() {
-                let mut r = result(f, &words, &typed, s.sel == Some(before + i), k);
+                let mut r = result(f, &words, &typed, s.sel == Some(before + i), k, now);
                 if i == last {
                     // The last row reached by VoiceOver or the keyboard reads the next page.
                     r = r.on_focus_change(|st: &mut State, focused, _| {
@@ -1060,7 +1063,7 @@ fn nothing(s: &Search, k: &Kit) -> Vec<El> {
 }
 
 /// The channels and roles, then what the console found.
-fn list(s: &Search, k: &Kit) -> El {
+fn list(s: &Search, k: &Kit, now: i64) -> El {
     let mut rows = col().w_full().pb(16.0);
     let group = named::view(s, k);
     let grouped = group.is_some();
@@ -1071,7 +1074,7 @@ fn list(s: &Search, k: &Kit) -> El {
         // The console is not searched.
         true if s.named().is_some_and(<[_]>::is_empty) => nothing(s, k),
         true => Vec::new(),
-        false => found(s, k, grouped),
+        false => found(s, k, grouped, now),
     };
     if grouped && !below.is_empty() {
         rows = rows.child(
@@ -1107,7 +1110,7 @@ pub(crate) fn view(s: &Search, k: &Kit, back: bool, device: &Device) -> El {
         .child(field(s, k))
         .child(chips(s, k))
         .child(el().w_full().h(1.0).fill(k.c.border_muted).a11y_hidden())
-        .child(list(s, k));
+        .child(list(s, k, (device.now)()));
     row()
         .key("search")
         .w_full()
@@ -1258,6 +1261,34 @@ mod tests {
             .into_iter()
             .filter_map(|u| u.split_once("/api/search?").map(|(_, q)| q.to_owned()))
             .collect()
+    }
+
+    #[test]
+    fn thread_search_row_shows_queued_work_instead_of_the_matching_preview() {
+        let fake = Arc::new(Fake::console());
+        let mut page: Value = serde_json::from_str(crate::fixtures::search::SEARCH).unwrap();
+        page["results"][0]["activity"] = json!([{"role":"flywheel", "state":"queued", "since":0}]);
+        page["results"][1]["activity"] =
+            json!([{"role":"switchyard", "state":"working", "since":0}]);
+        // Held up on its machine: the reason, never "is working".
+        page["results"][1]["role_machines"] = json!([{"role": "switchyard",
+            "default_host": "box", "saved_override": null, "selected_host": "box",
+            "generation": null, "sessions": [{"activation": 8, "machines": {
+                "selected_host": "box", "actual_host": "box", "state": "stop pending",
+                "blocking_reason": "waiting for confirmed termination",
+                "delivery_state": null}}]}]);
+        fake.serve("/api/search?q=box", page.to_string());
+        let mut rt = home(&fake, PHONE);
+        open(&mut rt, "bar-search");
+        search(&mut rt, "box");
+        let words = texts(&rt).join("\n");
+        for line in [
+            "Flywheel is waiting to start",
+            "Switchyard: stop pending: waiting",
+        ] {
+            assert!(words.contains(line), "{line}: {words}");
+        }
+        assert!(!words.contains("is working"), "{words}");
     }
 
     #[test]
@@ -2202,7 +2233,7 @@ mod tests {
         assert!(foot <= capsule_y);
         assert!(capsule_y - foot < 16.0, "right under them");
         assert!(capsule_h <= 36.0, "a capsule, not a row");
-        let [_, needs_y, _, _] = crate::ui_tests::rect(&rt, "needs-you");
+        let [_, needs_y, _, _] = crate::ui_tests::rect(&rt, "recent");
         assert!(capsule_y < needs_y);
     }
 

@@ -7,8 +7,8 @@ use serde::Serialize;
 use serde_json::Value;
 
 use super::{Held, Store, StoreError, parsed, text};
-use crate::ports::job_runner::{JobKind, JobModel, JobState, Usage};
-use crate::types::{CommitSha, FindingId, JobId, RunId, TicketId, Tier, Timestamp};
+use crate::values::ids::{CommitSha, FindingId, JobId, RunId, TicketId, Tier, Timestamp};
+use crate::values::runner::{JobKind, JobModel, JobState, Usage};
 
 /// The log of a job ended because its host registered again without it.
 pub const LOST_ON_REGISTER: &str = "lost: the host lost the job: it restarted";
@@ -367,6 +367,30 @@ impl Store {
         })
     }
 
+    /// Reserve only if no placement has arrived since the position was read.
+    /// An existing job was recorded before the placement and can be recovered.
+    pub(crate) fn reserve_job_at(
+        &self,
+        held: Held<'_>,
+        run: RunId,
+        kind: JobKind,
+        blockable: bool,
+        placements: Option<u32>,
+    ) -> Result<Option<(Job, bool)>, StoreError> {
+        let Some(read) = placements else {
+            return self.reserve_job(held, run, kind, blockable).map(Some);
+        };
+        self.while_held(held, || {
+            if self.placed_since(held.ticket, read)?
+                && self.unfinished_job_of(held.ticket, kind, None)?.is_none()
+            {
+                return Ok(None);
+            }
+            self.unfinished_or_new(held.ticket, run, kind, None, blockable)
+                .map(Some)
+        })
+    }
+
     fn unfinished_or_new(
         &self,
         ticket: TicketId,
@@ -575,7 +599,7 @@ impl Store {
         Ok(sent.map(|ids| serde_json::from_str(&ids)).transpose()?)
     }
 
-    /// Take no verdict from `job` from now on: [`Store::end_job_with_form`]
+    /// Take no verdict from `job` from now on: `Store::end_job_with_form`
     /// refuses one, across a restart too. One it already recorded stands
     /// (t-1537).
     pub(crate) fn close_verdict(&self, job: JobId) -> Result<(), StoreError> {
@@ -1026,9 +1050,8 @@ impl Store {
     /// or a close stopped each, whether or not it has ended since.
     pub(crate) fn stopped_job_ids(&self, ticket: TicketId) -> Result<Vec<JobId>, StoreError> {
         Ok(self
-            .events(ticket)?
+            .events_named(ticket, &["job.stopped"])?
             .iter()
-            .filter(|row| row.name == "job.stopped")
             .filter_map(|row| row.payload["job"].as_i64().map(JobId))
             .collect())
     }
@@ -1036,9 +1059,8 @@ impl Store {
     /// The checks a placement ended (`check.superseded`).
     pub fn superseded_checks(&self, ticket: TicketId) -> Result<Vec<JobId>, StoreError> {
         Ok(self
-            .events(ticket)?
+            .events_named(ticket, &["check.superseded"])?
             .iter()
-            .filter(|row| row.name == "check.superseded")
             .filter_map(|row| row.payload["job"].as_i64().map(JobId))
             .collect())
     }
@@ -1086,9 +1108,9 @@ mod tests {
     fn a_jobs_lookup_and_its_event_are_one_transaction() {
         use std::sync::Arc;
 
-        use crate::ports::clock::SystemClock;
+        use crate::values::clock::SystemClock;
 
-        let path = crate::testing::temp_path("runs-stop.db");
+        let path = crate::store::testing::temp_path("runs-stop.db");
         let _ = std::fs::remove_file(&path);
         let store = Store::open(&path, Arc::new(SystemClock)).unwrap();
         let id = ticket(&store, "work", &[]).id;
@@ -1191,6 +1213,39 @@ mod tests {
             .reserve_job(held("lane-b"), run, JobKind::Build, true)
             .unwrap();
         assert_eq!(taken, (first, true));
+        assert_eq!(store.jobs(id).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn placement_and_job_reservation_are_ordered() {
+        let (store, _) = store();
+        let id = ticket(&store, "work", &[]).id;
+        let run = store.start_run(id, "test-host").unwrap();
+        let lease = Duration::from_secs(60);
+        store.claim(id, "lane-a", lease).unwrap();
+        let held = Held {
+            ticket: id,
+            holder: "lane-a",
+            lease,
+        };
+        let (job, _) = store
+            .reserve_job_at(held, run, JobKind::Build, true, Some(0))
+            .unwrap()
+            .unwrap();
+        store
+            .append_event(id, "ticket.placed", &serde_json::json!({"node":"build"}))
+            .unwrap();
+        let recovered = store
+            .reserve_job_at(held, run, JobKind::Build, true, Some(0))
+            .unwrap()
+            .unwrap();
+        assert_eq!(recovered, (job, true));
+        assert!(
+            store
+                .reserve_job_at(held, run, JobKind::Check, true, Some(0))
+                .unwrap()
+                .is_none()
+        );
         assert_eq!(store.jobs(id).unwrap().len(), 1);
     }
 

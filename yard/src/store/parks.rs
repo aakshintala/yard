@@ -8,6 +8,17 @@ mod routing;
 pub use moves::{LaneMove, MoveWhy, PARK_MOVED, ParkMoves};
 pub use routing::ParkRouting;
 
+use crate::values::step::ParkReportHints;
+
+/// Validated form and pipeline inputs, assembled without configuration parsing in storage.
+#[derive(Debug, Clone)]
+pub struct FormInputs {
+    pub loaded: crate::values::pipeline_load::Loaded,
+    pub pipelines:
+        std::collections::BTreeMap<String, Option<crate::values::pipeline_load::PipelineSetting>>,
+    pub split_lines: std::collections::BTreeMap<String, u32>,
+}
+
 use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
 use serde_json::Value;
@@ -15,8 +26,8 @@ use serde_json::Value;
 use super::commitments::YARDD;
 use super::posts::{CLOSES, COLUMNS, row_post};
 use super::{EventRow, Job, Post, PostKind, Store, StoreError};
-use crate::ports::job_runner::JobKind;
-use crate::types::{TicketId, Timestamp};
+use crate::values::ids::{TicketId, Timestamp};
+use crate::values::runner::JobKind;
 
 /// The event `yard park bundle <ticket> --out <file>` appends
 /// (`docs/design/parks.md`, section 3b): `commit` (the commit the bundle
@@ -35,7 +46,7 @@ use crate::types::{TicketId, Timestamp};
 /// `park.moved`, an annotation.
 pub const PARK_BUNDLED: &str = "park.bundled";
 
-pub use crate::ticket_state::values::{WIP_FAILED, WIP_SAVED};
+pub use crate::values::ticket::{WIP_FAILED, WIP_SAVED};
 
 /// Appended by the conductor when a `workflow_edit` park's head did not reach
 /// yardd's clone (parks.md section 3b, D-816-1): `{commit, branch, error}`. At
@@ -46,13 +57,13 @@ pub use crate::ticket_state::values::{WIP_FAILED, WIP_SAVED};
 /// an annotation.
 pub const PARKED_SAVE_FAILED: &str = "parked_save.failed";
 
-pub use crate::ticket_state::values::BUILD_CLEARED;
+pub use crate::values::ticket::BUILD_CLEARED;
 
 /// A role's approval of a head for merge (`yard approve`): it is no act of
 /// the ticket, so it leaves a park the last record.
 pub(crate) const SECOND_REVIEW_APPROVED: &str = "second_review.approved";
 
-pub use crate::ticket_state::values::is_wip;
+pub use crate::values::ticket::is_wip;
 
 /// What a record says of where a ticket's work was last saved.
 struct SaveRecord<'a> {
@@ -79,7 +90,7 @@ fn after_one_of(event: &EventRow, reviewers: &[i64]) -> bool {
 fn save_record<'a>(jobs: &[Job], events: &'a [EventRow]) -> SaveRecord<'a> {
     let reviewers: Vec<i64> = jobs
         .iter()
-        .filter(|job| crate::conductor::is_reviewer(job.kind))
+        .filter(|job| crate::values::runner::is_reviewer(job.kind))
         .map(|job| job.id.0)
         .collect();
     let last_job = jobs
@@ -91,16 +102,16 @@ fn save_record<'a>(jobs: &[Job], events: &'a [EventRow]) -> SaveRecord<'a> {
     // The old `wip.saved` stays void only for the jobs that had ended by the
     // move: a job that ended since was never given up, so it needs its own
     // save.
-    let given_up = crate::dispatcher::saved_given_up(events)
+    let given_up = crate::values::admission_history::saved_given_up(events)
         && events
             .iter()
             .rev()
-            .find(|event| event.name == crate::dispatcher::PLACEMENT_MOVED)
+            .find(|event| event.name == crate::values::constants::PLACEMENT_MOVED)
             .and_then(|event| event.payload["after_job"].as_i64())
             .is_none_or(|after| last_job.is_some_and(|job| job <= after));
     let last_wip = events.iter().rev().find(|event| {
         (is_wip(&event.name) && !after_one_of(event, &reviewers))
-            || (event.name == crate::dispatcher::PLACEMENT_MOVED
+            || (event.name == crate::values::constants::PLACEMENT_MOVED
                 && event.payload["after_job"].is_i64()
                 && event.payload["saved"] != "branch")
     });
@@ -129,6 +140,15 @@ const BACKFILLED: &str = "parked before parks had takers";
 /// The same line once the taker has been set from the config.
 const ROUTED: &str = "parked before parks had takers; taker set from the config";
 
+/// The events that stop a ticket and those that release it: all that
+/// [`open_stop`], [`run_start`] and a park's count look at.
+pub(super) const STOP_RECORDS: [&str; 4] = [
+    "parked",
+    crate::dispatcher::SPEND_STOPPED,
+    crate::dispatcher::UNPARKED,
+    "close.requested",
+];
+
 /// The index of `events`' last stop when nothing released it since. Any
 /// other record after it (a tier change, an ack) leaves it open.
 pub fn open_stop(events: &[EventRow]) -> Option<usize> {
@@ -137,7 +157,7 @@ pub fn open_stop(events: &[EventRow]) -> Option<usize> {
         .rposition(|event| stop_reason(&event.name, &event.payload).is_some())?;
     let released = events[stop + 1..]
         .iter()
-        .any(|event| crate::dispatcher::RELEASES.contains(&event.name.as_str()));
+        .any(|event| crate::values::constants::RELEASES.contains(&event.name.as_str()));
     (!released).then_some(stop)
 }
 
@@ -157,7 +177,9 @@ pub fn open_stop(events: &[EventRow]) -> Option<usize> {
 /// the ticket, and a block (`ticket.blocked`), unblock
 /// (`ticket.unblocked`), notes change (`ticket.notes`) or priority change
 /// (`ticket.priority`) is a role's triage; none is the ticket doing
-/// anything, so a park before one stays answerable (t-989). Unblock and
+/// anything, so a park before one stays answerable (t-989). A `notice.sent`
+/// records delivery on Activity, not a change in the ticket's work, so it is
+/// an annotation too. Unblock and
 /// notes write no record today; their names are here so one that does is
 /// still looked past.
 pub fn is_annotation(name: &str) -> bool {
@@ -180,7 +202,7 @@ pub fn is_annotation(name: &str) -> bool {
         "ticket.notes",
         "ticket.priority",
         SECOND_REVIEW_APPROVED,
-        crate::dispatcher::PLACEMENT_MOVED,
+        crate::values::constants::PLACEMENT_MOVED,
         super::TICKET_NOT_HARNESS,
         super::TICKET_RUN_MARKED,
         super::TICKET_SUMMARY,
@@ -188,6 +210,7 @@ pub fn is_annotation(name: &str) -> bool {
         WIP_FAILED,
         PARKED_SAVE_FAILED,
         super::CHECK_MACHINE_RESERVED,
+        super::CHECK_MACHINE_STARTED,
         super::CHECK_MACHINE_USAGE,
         BUILD_CLEARED,
         super::REVIEW_RECEIPT,
@@ -195,6 +218,7 @@ pub fn is_annotation(name: &str) -> bool {
         super::REVIEW_PASS_FENCED,
         super::REVIEW_ASKED_AGAIN,
         "findings.cause_set",
+        "notice.sent",
         "pr.observed_closed",
         "pr.observed_open",
     ]
@@ -208,6 +232,17 @@ pub fn is_annotation(name: &str) -> bool {
 /// looks past them.
 pub fn last_record(rows: &[EventRow]) -> Option<&EventRow> {
     rows.iter().rev().find(|row| !is_annotation(&row.name))
+}
+
+/// A ticket's open stop, from [`Store::kept_stop`].
+pub(crate) struct KeptStop {
+    /// The stop event.
+    pub row: EventRow,
+    /// Its `parked` reason, or `spend.stopped`.
+    pub reason: String,
+    /// The stop that began the run of stops with that reason, and its time.
+    pub since_seq: i64,
+    pub since: Timestamp,
 }
 
 /// A parked ticket as `yard status` lists it.
@@ -229,7 +264,7 @@ pub struct Park {
 /// Whether `name` is an event that parks a ticket: `parked`, or
 /// `spend.stopped` (parks.md section 2). A park subject's `seq` is one.
 pub fn is_stop_event(name: &str) -> bool {
-    name == "parked" || name == crate::dispatcher::SPEND_STOPPED
+    name == "parked" || name == crate::values::constants::SPEND_STOPPED
 }
 
 /// The role whose own stop the newest stop in `events` is: its `stopped_by`.
@@ -251,7 +286,9 @@ fn last_job_stopper(events: &[EventRow]) -> Option<String> {
     events
         .iter()
         .rev()
-        .take_while(|event| event.name != crate::dispatcher::UNPARKED && event.name != PARK_MOVED)
+        .take_while(|event| {
+            event.name != crate::values::constants::UNPARKED && event.name != PARK_MOVED
+        })
         .find(|event| event.name == "job.stopped")?
         .payload["by"]
         .as_str()
@@ -263,7 +300,7 @@ fn last_job_stopper(events: &[EventRow]) -> Option<String> {
 pub(crate) fn stop_reason(name: &str, payload: &Value) -> Option<String> {
     match name {
         "parked" => Some(payload["reason"].as_str().unwrap_or_default().to_string()),
-        crate::dispatcher::SPEND_STOPPED => Some(name.to_string()),
+        crate::values::constants::SPEND_STOPPED => Some(name.to_string()),
         _ => None,
     }
 }
@@ -286,7 +323,7 @@ pub(super) fn run_start<'a>(
             Some(earlier) if earlier == reason => since = event,
             None if matches!(
                 event.name.as_str(),
-                crate::dispatcher::UNPARKED | "close.requested"
+                crate::values::constants::UNPARKED | "close.requested"
             ) =>
             {
                 break;
@@ -375,20 +412,22 @@ impl Store {
         Ok(())
     }
 
-    /// The store with each repo's `environment_hints` from `config`.
-    pub(crate) fn with_environment_hints(mut self, config: &crate::config::Config) -> Store {
-        self.hints = config
-            .repos
-            .iter()
-            .map(|(name, repo)| (name.clone(), repo.environment_hints.clone()))
-            .collect();
+    /// Install already converted per-repo environment hints.
+    pub fn with_hint_inputs(
+        mut self,
+        hints: std::collections::BTreeMap<
+            String,
+            Vec<crate::values::environment_hint::EnvironmentHint>,
+        >,
+    ) -> Store {
+        self.hints = hints;
         self
     }
 
     /// The shape of `ticket` on its repo's pipeline for its kind; on the
     /// built-in one in a store opened with no config.
-    pub fn shape(&self, ticket: &super::Ticket) -> crate::conductor::Shape {
-        let shape = crate::conductor::Shape::from(ticket);
+    pub fn shape(&self, ticket: &super::Ticket) -> crate::values::position::Shape {
+        let shape = crate::values::position::Shape::from(ticket);
         let Some((loaded, settings)) = &self.pipelines else {
             return shape;
         };
@@ -410,42 +449,30 @@ impl Store {
     }
 
     /// The running members of the `group` node `ticket` is at, as
-    /// [`crate::conductor::members_at`] words them; `None` when it is at no
+    /// [`crate::values::position::members_at`] words them; `None` when it is at no
     /// group.
     pub fn members_at(&self, ticket: &super::Ticket) -> Result<Option<String>, StoreError> {
         let shape = self.shape(ticket);
         if !shape.pipeline.has_group() || !self.is_claimed(ticket.id)? {
             return Ok(None);
         }
-        let events = crate::conductor::event_read::lenient(&self.events(ticket.id)?);
-        let facts = crate::conductor::Facts::fold(&events);
+        let facts = self.lenient(ticket.id)?.facts;
         Ok(
-            match crate::conductor::place(shape, &facts, None).position {
-                crate::conductor::Position::Run(step) => {
+            match crate::values::position::place(shape, &facts, None).position {
+                crate::values::position::Position::Run(step) => {
                     let running = self.started_jobs(ticket.id)?;
-                    crate::conductor::members_at(shape, &facts, step, &running)
+                    crate::values::position::members_at(shape, &facts, step, &running)
                 }
                 _ => None,
             },
         )
     }
 
-    /// The store with the `[forms.<name>]` and each repo's `split_lines` of `config`.
-    pub fn with_forms(mut self, config: &crate::config::Config) -> Store {
-        self.forms = config.pipelines.forms.clone();
-        self.pipelines = Some((
-            config.pipelines.clone(),
-            config
-                .repos
-                .iter()
-                .map(|(name, repo)| (name.clone(), repo.pipeline.clone()))
-                .collect(),
-        ));
-        self.split_lines = config
-            .repos
-            .iter()
-            .map(|(name, repo)| (name.clone(), repo.split_lines))
-            .collect();
+    /// Install validated forms, pipeline choices and per-repo split limits.
+    pub fn with_form_inputs(mut self, inputs: FormInputs) -> Store {
+        self.forms = inputs.loaded.forms.clone();
+        self.pipelines = Some((inputs.loaded, inputs.pipelines));
+        self.split_lines = inputs.split_lines;
         self
     }
 
@@ -464,8 +491,8 @@ impl Store {
     pub(crate) fn hinted(
         &self,
         repo: &str,
-        report: crate::conductor::ParkReport,
-    ) -> crate::conductor::ParkReport {
+        report: crate::values::step::ParkReport,
+    ) -> crate::values::step::ParkReport {
         report.with_hints(self.hints.get(repo).map_or(&[], Vec::as_slice))
     }
 
@@ -504,11 +531,7 @@ impl Store {
     /// `before_append`), else the routed taker.
     pub(crate) fn stopped_taker(&self, ticket: TicketId) -> Result<String, StoreError> {
         if let Some(root) = self.open_park(ticket)? {
-            let last = self
-                .events(ticket)?
-                .iter()
-                .rev()
-                .find_map(|event| stop_reason(&event.name, &event.payload));
+            let last = self.last_stop_reason(ticket)?;
             if last.as_deref() == Some("stopped") {
                 return Ok(root.addressee.clone());
             }
@@ -518,7 +541,71 @@ impl Store {
 
     /// The role whose own stop `ticket` is stopped by ([`standing_stopper`]).
     pub(super) fn own_stopper(&self, ticket: TicketId) -> Result<Option<String>, StoreError> {
-        Ok(standing_stopper(&self.events(ticket)?).map(str::to_string))
+        let names = [PARK_MOVED, "parked", crate::dispatcher::SPEND_STOPPED];
+        let events = self.newest_named(ticket, &names, i64::MAX)?;
+        Ok(standing_stopper(&events).map(str::to_string))
+    }
+
+    /// The reason of the ticket's newest stop.
+    fn last_stop_reason(&self, ticket: TicketId) -> Result<Option<String>, StoreError> {
+        let names = ["parked", crate::dispatcher::SPEND_STOPPED];
+        let last = self.newest_named(ticket, &names, i64::MAX)?.pop();
+        Ok(last.and_then(|stop| stop_reason(&stop.name, &stop.payload)))
+    }
+
+    /// The ticket's open stop, as kept beside its events: what
+    /// [`open_stop`] and [`run_start`] give over its whole history, in one
+    /// keyed read.
+    pub(crate) fn kept_stop(&self, ticket: TicketId) -> Result<Option<KeptStop>, StoreError> {
+        if self.stops_unkept {
+            return self.stop_from_history(ticket);
+        }
+        let mut statement = self.conn.prepare_cached(
+            "SELECT e.seq, e.name, e.payload, e.at, s.reason, s.since_seq, s.since_at
+             FROM ticket_stops s JOIN events e ON e.seq = s.seq WHERE s.ticket = ?1",
+        )?;
+        let mut rows = statement.query([ticket.0])?;
+        let Some(row) = rows.next()? else {
+            return Ok(None);
+        };
+        Ok(Some(KeptStop {
+            row: EventRow {
+                seq: row.get(0)?,
+                ticket,
+                name: row.get(1)?,
+                payload: serde_json::from_str(
+                    row.get_ref(2)?.as_str().map_err(rusqlite::Error::from)?,
+                )?,
+                at: Timestamp(row.get(3)?),
+            },
+            reason: row.get(4)?,
+            since_seq: row.get(5)?,
+            since: Timestamp(row.get(6)?),
+        }))
+    }
+
+    /// [`Store::kept_stop`] of a store without `ticket_stops`: a copy made
+    /// before the migration that added it, which is read as it stands.
+    fn stop_from_history(&self, ticket: TicketId) -> Result<Option<KeptStop>, StoreError> {
+        let mut events = self.events_named(ticket, &STOP_RECORDS)?;
+        let Some(at) = open_stop(&events) else {
+            return Ok(None);
+        };
+        let stop = &events[at];
+        let reason = stop_reason(&stop.name, &stop.payload).unwrap_or_default();
+        let start = run_start(&events, stop, &reason);
+        let (since_seq, since) = (start.seq, start.at);
+        Ok(Some(KeptStop {
+            row: events.swap_remove(at),
+            reason,
+            since_seq,
+            since,
+        }))
+    }
+
+    /// Whether the ticket's last stop has no release after it.
+    fn stop_open(&self, ticket: TicketId) -> Result<bool, StoreError> {
+        Ok(self.kept_stop(ticket)?.is_some())
     }
 
     /// The ticket's filer, when one was recorded.
@@ -536,10 +623,11 @@ impl Store {
     /// topics no ticket is parked in ([`Store::resolve_stale_parks`]).
     pub(super) fn route_backfilled(&self) -> Result<(), StoreError> {
         self.resolve_stale_parks()?;
-        // The pattern is in the text, not bound, so that the index of the
-        // same condition serves it: it holds only the parks to route.
+        // The maintained open-root list excludes settled backfills, including
+        // ones resolved by the stale-park pass just above.
         let marked = format!(
-            "SELECT {COLUMNS} FROM posts r INDEXED BY posts_backfilled
+            "SELECT {COLUMNS} FROM open_park_roots o
+             CROSS JOIN posts r ON r.id = o.root
              WHERE r.kind = 'park' AND r.body LIKE '%{BACKFILLED}'
                AND NOT EXISTS (SELECT 1 FROM posts c
                                WHERE c.topic = r.id AND {CLOSES})"
@@ -557,11 +645,7 @@ impl Store {
         let roots = find(&self.conn)?;
         for root in roots {
             let Some(ticket) = root.ticket else { continue };
-            let reason = self
-                .events(ticket)?
-                .iter()
-                .rev()
-                .find_map(|event| stop_reason(&event.name, &event.payload));
+            let reason = self.last_stop_reason(ticket)?;
             let taker = match reason {
                 Some(reason) => self.park_taker(&reason, ticket)?,
                 None => root.addressee.clone(),
@@ -604,7 +688,7 @@ impl Store {
             true => self.topic(park.id)?.open,
             false => {
                 self.ticket(ticket)?.state == super::tickets::TicketState::Open
-                    && open_stop(&self.events(ticket)?).is_some()
+                    && self.stop_open(ticket)?
             }
         };
         Ok(open.then_some(park))
@@ -778,11 +862,8 @@ impl Store {
                     let gone = match released.get(&ticket) {
                         Some(gone) => *gone,
                         None => {
-                            let events = self.events(TicketId(ticket))?;
-                            let gone = open_stop(&events).is_none()
-                                && events
-                                    .iter()
-                                    .any(|e| stop_reason(&e.name, &e.payload).is_some());
+                            let id = TicketId(ticket);
+                            let gone = !self.stop_open(id)? && self.last_stop_reason(id)?.is_some();
                             released.insert(ticket, gone);
                             gone
                         }
@@ -814,7 +895,7 @@ impl Store {
         name: &str,
         payload: &mut Value,
     ) -> Result<AfterAppend, StoreError> {
-        if matches!(name, crate::dispatcher::UNPARKED | "close.requested") {
+        if matches!(name, crate::values::constants::UNPARKED | "close.requested") {
             let by = payload["by"].as_str().unwrap_or_default();
             let text = match (name, by) {
                 ("close.requested", "") => "closed: close requested".to_string(),
@@ -828,7 +909,13 @@ impl Store {
             return Ok(AfterAppend::Nothing);
         };
         let open = self.open_park(ticket)?;
-        let events = self.events(ticket)?;
+        let mut names = STOP_RECORDS.to_vec();
+        match reason.as_str() {
+            "denied" => names.extend(super::overrides::JOB_STARTS),
+            "stopped" => names.extend(["job.stopped", PARK_MOVED]),
+            _ => {}
+        }
+        let events = self.events_named(ticket, &names)?;
         // The same command refused again right after an override's retry
         // (identities.md ticket 18): the one retry is spent.
         if name == "parked" && reason == "denied" {
@@ -916,10 +1003,27 @@ impl Store {
                 self.close_park(row.ticket, &text)?;
                 self.close_red_checks(row.ticket, None, "The stop on the failing check ended")?;
             }
-            // The same stop again keeps its park and taker: the event, on
-            // the ticket's Activity, is the record of what was seen, and it
-            // wakes the taker as the first did. No post is written.
-            AfterAppend::Keep => {}
+            // Keep the original notice and its taker, but make a repeated
+            // reason visible there as well as on the ticket's Activity.
+            AfterAppend::Keep => {
+                if row.name == "parked"
+                    && let Some(reason) = row.payload["reason"].as_str()
+                    && self.previous_park_matches(row, reason)?
+                    && let Some(post) = self.open_park(row.ticket)?
+                {
+                    let line = format!("The previous park had the same reason: {reason}.");
+                    let old = post.detail.as_deref().unwrap_or_default();
+                    if !old.contains(&line) {
+                        let detail = format!("{line}\n\n{old}");
+                        let detail = super::cards::fit_detail(&post.body, &detail, None);
+                        let detail = self.keeping_hosts_of(YARDD, || self.redacted(&detail))?;
+                        self.conn.execute(
+                            "UPDATE posts SET detail = ?2 WHERE id = ?1",
+                            params![post.id, detail],
+                        )?;
+                    }
+                }
+            }
             AfterAppend::Open {
                 close,
                 reason,
@@ -974,7 +1078,7 @@ impl Store {
             ticket,
             reply_to: topic,
             body: super::headed(
-                &self.keeping_hosts_of(YARDD, || self.redacted(headline)),
+                &self.keeping_hosts_of(YARDD, || self.redacted(headline))?,
                 body,
             ),
             topic,
@@ -1020,6 +1124,16 @@ impl Store {
         ))
     }
 
+    /// Whether the immediately preceding parked event had this reason, even
+    /// if the ticket was released between the two parks.
+    fn previous_park_matches(&self, row: &EventRow, reason: &str) -> Result<bool, StoreError> {
+        Ok(row.name == "parked"
+            && self
+                .newest_named(row.ticket, &["parked"], row.seq)?
+                .last()
+                .is_some_and(|previous| previous.payload["reason"].as_str() == Some(reason)))
+    }
+
     /// The detail of a park topic: the ticket and its title, the reason, the
     /// step, `seen`, the logs, how often it parked with this reason, and
     /// the commands that end it.
@@ -1027,6 +1141,9 @@ impl Store {
         let ticket = self.ticket(row.ticket)?;
         let id = row.ticket;
         let mut body = format!("{id} {}\nreason: {reason}", ticket.title);
+        if self.previous_park_matches(row, reason)? {
+            body = format!("The previous park had the same reason: {reason}.\n\n{body}");
+        }
         if let Some(step) = row.payload["step"].as_str() {
             body += &format!("\nstep: {step}");
         }
@@ -1055,7 +1172,8 @@ impl Store {
     /// save of it on record: its save failed or never ran. A ticket with no
     /// such job, or whose move gave the work up, has none unsaved.
     pub(crate) fn unsaved_work(&self, ticket: TicketId) -> Result<bool, StoreError> {
-        let events = self.events(ticket)?;
+        let names = [crate::dispatcher::PLACEMENT_MOVED, WIP_SAVED, WIP_FAILED];
+        let events = self.events_named(ticket, &names)?;
         let record = save_record(&self.jobs(ticket)?, &events);
         Ok(match record.last_job {
             Some(job) if !record.given_up => saved_after(record.last_wip, job).is_none(),
@@ -1067,8 +1185,8 @@ impl Store {
     /// its park topic is open. A `tier.set` or `park.moved` after the park
     /// leaves it parked. The check `yard park move` makes.
     pub fn parked(&self, ticket: TicketId) -> Result<bool, StoreError> {
-        let events = self.events(ticket)?;
-        Ok(open_stop(&events).is_some() && self.open_park(ticket)?.is_some())
+        self.ticket(ticket)?;
+        Ok(self.stop_open(ticket)? && self.open_park(ticket)?.is_some())
     }
 
     /// Every parked ticket: one per open ticket whose newest `park` post
@@ -1080,7 +1198,7 @@ impl Store {
         let tickets: Vec<i64> = self
             .conn
             .prepare(
-                "SELECT t.id FROM tickets t
+                "SELECT t.id FROM ticket_stops s JOIN tickets t ON t.id = s.ticket
                  WHERE t.state <> 'closed' AND EXISTS
                    (SELECT 1 FROM posts p WHERE p.kind = 'park' AND p.ticket = t.id)
                  ORDER BY t.id",
@@ -1117,21 +1235,15 @@ impl Store {
         let mut parks = Vec::new();
         for root in roots {
             let Some(ticket) = root.ticket else { continue };
-            let events = self.events(ticket)?;
-            let Some(stop) = open_stop(&events) else {
+            let Some(stop) = self.kept_stop(ticket)? else {
                 continue;
             };
-            let last = &events[stop];
-            let Some(reason) = stop_reason(&last.name, &last.payload) else {
-                continue;
-            };
-            let since = run_since(&events, last, &reason);
-            let cause = self.stop_cause(last, &reason)?;
+            let cause = self.stop_cause(&stop.row, &stop.reason)?;
             parks.push(Park {
                 ticket,
-                reason,
+                reason: stop.reason,
                 taker: root.addressee,
-                since,
+                since: stop.since,
                 topic: root.id,
                 cause,
             });

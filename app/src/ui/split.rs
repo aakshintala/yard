@@ -334,7 +334,7 @@ mod tests {
 
     fn open_thread(rt: &mut rune::Runtime<State>) {
         crate::ui_tests::inbox(rt);
-        crate::ui_tests::tap(rt, "owed-1");
+        crate::ui_tests::tap(rt, "unread-1");
         until(
             rt,
             |st| matches!(st.top(), Screen::Thread(t) if matches!(t.read, ThreadRead::Ready(_))),

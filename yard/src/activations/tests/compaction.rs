@@ -175,6 +175,19 @@ fn roles_sharing_a_charter_directory_never_share_hook_settings() {
 }
 
 #[test]
+fn a_tool_that_takes_no_rules_or_hooks_is_started_without_them() {
+    let mut h = harness("");
+    let serving = h.config.harness.remove("claude").unwrap();
+    h.config.harness.insert("grok".into(), serving);
+    h.post("surveyor", ROLE, PostKind::Post, None);
+    h.jobs.hold(true);
+    h.tick();
+    let spec = h.jobs.started().last().unwrap().clone();
+    assert_eq!(spec.activation.unwrap().auto_mode_settings, None);
+    assert!(!spec.worktree.join(HOOK_SETTINGS).exists());
+}
+
+#[test]
 fn taking_the_hooks_out_keeps_another_command_in_the_same_entry() {
     let dir = crate::testing::TempDir::new("activation-hooks", "shared-entry");
     let path = dir.join(HOOK_SETTINGS);

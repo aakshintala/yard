@@ -36,7 +36,12 @@ impl Dispatcher {
                     continue;
                 }
             };
-            if self.config.repos.contains_key(&ticket.repo) {
+            if self
+                .config
+                .repos
+                .get(&ticket.repo)
+                .is_some_and(|repo| !repo.access_only)
+            {
                 continue;
             }
             let running = self.shared.lock().running.contains(&id);
@@ -57,11 +62,8 @@ impl Dispatcher {
     fn close_unconfigured(&self, id: TicketId) -> Result<(), StoreError> {
         let closer = self
             .store
-            .events(id)?
-            .iter()
-            .rev()
-            .find(|row| row.name == "close.requested")
-            .and_then(|row| row.payload["by"].as_str().map(str::to_string))
+            .last_event_named(id, "close.requested")?
+            .and_then(|payload| payload["by"].as_str().map(str::to_string))
             .unwrap_or_else(|| "yardd".to_string());
         let recorded = self.store.stopped_job_ids(id)?;
         let mut stopping = Vec::new();

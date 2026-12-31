@@ -1,6 +1,16 @@
 # Installing yardd
 
+## Opening the chief
+
+After `yard-setup base` has installed the chief, run `yard-chief` from the
+person's account. It resumes the previous chat; `yard-chief --new` starts a new
+one and `yard-chief --login` repeats Claude Code's login. The chat remains
+available when `yardd` or `yard` is broken. To replace the chief's role token,
+run `sudo yard-setup token chief` in a separate terminal.
+
 yardd runs as a systemd system unit, so it starts at boot with nobody logged in. These steps are for yardd's host (Linux). Run them from the `yard/` directory of a checkout. `owner/name` stands for each repo yard serves; repeat its steps per repo.
+
+On Ubuntu 24.04, the release's `deploy/setup/yard-setup` can set up the base from an unpacked release with `sudo sh deploy/setup/yard-setup base <release-folder>`. `base` needs Python 3.10 or newer available as `python3` before it starts. It is not yet a complete installer: this manual guide remains available for the other steps. After the base, `sudo sh deploy/setup/yard-setup status` checks progress (`--json` gives the same list); without sudo it reports checks it cannot access. In a separate terminal, `sudo sh deploy/setup/yard-setup login yard-lane claude` starts Claude Code's own interactive lane login, and `login yard-review-run claude` the one for reviews; both are needed. `base` also turns review trust on (section 12), and `status` shows it. Never put credentials in a chat. See [setup design](../docs/design/setup.md) for scope and prerequisites.
 
 The optional helper `yard-update` ([UPDATE.md](UPDATE.md)) fetches a verified CI
 build and installs, confirms or undoes it when a request file asks. The manual
@@ -15,7 +25,7 @@ Run `check-role-accounts.py` on the empty test machine, as root, after two roles
 sudo python3 deploy/check-role-accounts.py [flags] <role> <other role>
 ```
 
-It prints one `ok` or `FAIL` line per check and exits 1 on any `FAIL`. A forbidden action that succeeds is a `FAIL`, and so is a probe that could not run. It creates no account, login or long-lived token: it says what is missing and stops. Without flags it starts throwaway role sessions, posts throwaway messages to the board, restarts `yardd`, and stops the sessions it started. It refuses a store that holds any ticket. It posts as the first configured role in name order with `activations = false` that is not one of the two roles under test (`caretaker` in the config `yard-setup` writes). If there is none, it posts nothing and exits 1; `--read-only` does not need one.
+It prints one `ok` or `FAIL` line per check and exits 1 on any `FAIL`. A forbidden action that succeeds is a `FAIL`, and so is a probe that could not run. It creates no account, login or long-lived token: it says what is missing and stops. Without flags it starts throwaway role sessions, posts throwaway messages to the board, restarts `yardd`, and stops the sessions it started. It refuses a store that holds any ticket. It posts as the first configured role in name order with `activations = false` that is not one of the two roles under test (`chief` in the config `yard-setup` writes). If there is none, it posts nothing and exits 1; `--read-only` does not need one.
 
 | Flag | What it does |
 | --- | --- |
@@ -172,7 +182,7 @@ Two Apps (spec 4.6): one the agents act through, and the reviewer, which only po
 | Workflows | Read and write, only if a role holds the `workflows` grant (the example config grants it to `switchyard`; `docs/design/identities.md`, section 5) | No access |
 | Metadata | Read-only (GitHub adds it) | Read-only (GitHub adds it) |
 
-On each App's page, note its App ID and generate a private key, which downloads a `.pem` file. Under "Install App", install both Apps on every repo yard serves.
+On each App's page, note its App ID and generate a private key, which downloads a `.pem` file. Under "Install App", install both Apps on every repo yard serves. When `yard.toml` has a `[skills]` table (`docs/design/skills.md`), also install the agents App on that repo, so `yardd` can read it: `yardd` asks for a token with Contents read-only on it, and the reviewer App is not needed there.
 
 Then, on each repo, under Settings, Rules, Rulesets, add a branch ruleset (the owner's step of spec 4.6): enforcement Active, target the default branch, and "Require status checks to pass" with each of the repo's CI checks and `yard/review`. Set the source of `yard/review` to the reviewer App, so nothing else can satisfy it. If GitHub does not offer that source before the App has posted its first status, add the check now and set its source after the first review. Keep the agents App out of the bypass list. Require no approving review: yard's review is the status. Leave the repo's "Allow auto-merge" off.
 
@@ -189,6 +199,27 @@ sudo install -o root -g root -m 0400 <reviewer-key> /etc/yard/credentials/review
 yardd will not start when a key a `key_credential` names is missing, unreadable or malformed. The unit itself starts with the folder empty or a key missing: its `SetCredential=` lines put `not-connected` in that file's place, and yardd exits saying the key file is missing. `yard doctor` asks the running `yardd` which keys it loaded.
 
 yardd can also run before the Apps exist. With no repo, leave the `[github]` tables out of `yard.toml` and the folder empty: yardd starts, calls nothing on GitHub, and `yard doctor` and `yard check-perms` say `GitHub: not connected yet`. When the Apps are made, store both keys, add `[github]` and the repos, and restart yardd; `yard config reload` refuses a file that adds or removes the `[github]` table.
+
+### Optional outside GitHub posting key
+
+To allow yard to publish an outside issue or comment after the owner's explicit **Post it** approval, make a personal access token under the intended posting account's GitHub Settings, Developer settings, Personal access tokens. Give it permission to create issues and issue comments on the intended outside repositories (a classic token's `public_repo` scope works for public repositories). Prefer a short expiry and the smallest repository selection GitHub permits; GitHub's organization policy may still refuse the token. This is not either App's private key. Only the owner makes and installs it.
+
+Store it without putting its value in a shell command or shell history: save it in a private file, then install that file:
+
+```sh
+sudo install -o root -g root -m 0400 <private-token-file> /etc/yard/credentials/outside.token
+```
+
+Add to `yard.toml`:
+
+```toml
+[github.outside]
+key_credential = "outside.token"
+```
+
+Install the updated `yardd.service` (it has `LoadCredential=outside.token:...` and the `not-connected` default), run `sudo systemctl daemon-reload`, and restart `yardd`. `yard doctor` reports whether yardd loaded this optional key, never its value. Missing, unreadable or rejected keys leave manual posting available and do not stop yardd. `--login` on the ask must match the token's account. The only writes yard makes with it are create issue and create issue comment; uncertain outcomes are not retried. Neither `gh-token` nor a worker receives this token.
+
+To disconnect, remove `/etc/yard/credentials/outside.token`, restart yardd, and revoke the token on GitHub; remove `[github.outside]` if no longer wanted. A sent or uncertain draft is never retried when a key is installed or replaced: ask again only after checking GitHub. Delete the original private token file once installed.
 
 ## 6. Clone, push credential and git identity
 
@@ -290,6 +321,8 @@ auto_mode_rules = "auto-mode.json"
 ```
 
 A repo's `role` can name only a role that exists, so add your role first (section 8, after `yardd` is up) and then change `role`. Before adding a second role of your own, set `[roles] standup_chair` to the one that chairs the stand-up.
+
+Set `[jobs] activation_check = ["python3", "-I", "<checkout>/yard/eval/canary.py", "role"]` in `yard.toml` so that a role starts only on a version of its tool that has passed the activation check (`docs/design/harness.md`, "When a tool updates"). `yardd` runs it as its own user, so that user needs the checkout, `cargo` on `yardd`'s `PATH` and a sign-in to the tool. Unset, the version first seen goes on unchecked, the chief is alerted with the roles affected, and a role is held once its tool updates until a check passes. Failed checks alert the chief, except an explicit owner sign-in failure alerts the owner. Set, the version in use is checked first and roles wait for it; `yard activation list` says why. `[]` turns the hold off.
 
 Each role's table is a file of its own in `/etc/yard/roles.d`, beside `yard.toml`: `roles.d/<name>.toml` holds the keys of the role's `[roles.<name>]` table with no table header, and `roles.d/<name>.md` is its charter. The file's name is the role's name. `[roles]` itself, with `standup_chair` and `standup_wait_minutes`, stays in `yard.toml`. Paths in a role's file, `charter` among them, are read against `yard.toml`'s directory, as every path of the config is.
 
@@ -818,6 +851,8 @@ The lease binds on the Mac as on a box: it is in `/var/lib/yard-worker`, which `
 
 ## 12. The review worker and its runner
 
+`yard-setup base` does all of this section but the login: it makes the users, turns review trust on, issues the token (to `/var/lib/yard-review/review.token`, which the worker can rotate itself), writes `/etc/yard/review-worker.toml` and starts both units. `sudo sh deploy/setup/yard-setup login yard-review-run claude` is the login. The steps below are for an install made by hand.
+
 Reviews run out of lanes' reach (`docs/design/identities.md`, section 3, ticket 6): a review worker holds `worker:review`'s token, and its runner fetches the pushed head into a checkout of its own. Until `yard review trust-on`, nothing here is needed: reviews run and post as before. After it, `yardd` posts `yard/review` only from `worker:review`'s records, so start the review worker before a ticket reaches review, or the conductor waits on it as on a down host.
 
 Users. Neither is in `yard-worker` or `yard-lane`, and `yard-lane` is in neither of theirs. Only `yard-review` joins `yard-clients`; the runner and its jobs hold no yard token and do not reach the socket:
@@ -1287,7 +1322,7 @@ cd ~/checkout
 PATH="$HOME/.cargo/bin:$PATH" CARGO_TARGET_DIR="$HOME/build" FIBER_CHECK_DISK_FLOORS=ci sh -c '<repo-check-command>'
 ```
 
-Use the repo's configured `check` and `check_env` when different from this example. `FIBER_CHECK_DISK_FLOORS=ci` is machine-only; never add it to local checks. The check-machine settings `env` and `need_free_gb` describe this environment and the 32 decimal GB floor. Dispatch remains off.
+Use the repo's configured `check` and `check_env` when different from this example. `FIBER_CHECK_DISK_FLOORS=ci` is machine-only; never add it to local checks. The check-machine settings `env` and `need_free_gb` describe this environment and the 32 decimal GB floor. Yard does all of this itself, through `run-check.sh`, for each check it sends; run it by hand only to try a machine.
 
 The script does these things, in this order:
 
@@ -1302,7 +1337,7 @@ Fiber's check needs about 31.4 GB free at its start. The empty machine has about
 
 The kept trees are writable by `lane`: rustup's toolchains, cargo's `bin` and downloads, and the build directory. Code from an earlier ticket can change them, and a later check trusts them. Only the older Fiber binary is root-owned.
 
-The check-machine table's `setup_script` setting names a copy of `setup-check-machine.sh` beside `yard.toml`. No setting names `prepare-check.sh`: dispatch and sending the scripts are later slices of t-2685. Both scripts are run by hand until then.
+The check-machine table's `setup_script` setting names a copy of `setup-check-machine.sh` beside `yard.toml`. No setting names `prepare-check.sh`: yard carries it and `run-check.sh`, and writes all three to the machine before each check. With `[check_machines] enabled = true` (default false), a listed repo's check goes to a machine when it would wait for a build slot (`yard/docs/design/machines.md`, "Sending a check").
 
 ## Logs
 
@@ -1316,11 +1351,11 @@ As the chief or admin, on yardd's host:
 
 ```sh
 yard deploy start     # the newest green commit; or name one by its full hash
-yard deploy status    # the step, what it waits on, each host's build
+yard deploy status    # the step, the rehearsal's result, what it waits on, each host's build
 yard deploy rollback  # back to the build before, on every host or none
 ```
 
-yardd then upgrades every host, or puts every host back, and posts the result to the chief. `yard deploy stop` ends it before any host has changed. `docs/design/worker.md`, section 9a, has the steps. Install the update helper on every host before the deploy starts ("The update helper", below). When `start` refuses because a unit, a plist, the helper or its installer changed, install the new ones on each host first: the units as below or in section 11, the helper by running its script again from the new commit. On the Mac, the chief can install a newer helper with `sudo -n /usr/local/sbin/yard-admin helper <full commit>`; without `yard-admin`, run the script by hand with the admin's password. A changed plist or any other admin step on the Mac is still the owner's. A helper from before `yard deploy start` needs that script run again on yardd's host too: it makes the fetched builds readable for `yardd`, which checks `yard.toml` with the new build. Then add `--units-by-hand`. `rollback` refuses in the same way when the older build's differ: install that build's first. `--without <host>`, for both, leaves out a lane host that is off: it takes no jobs until it connects and gets the build. A review worker (section 12) is one of the deploy's hosts while it has a live token and review trust is on; `--without worker:review` leaves it out. Where it runs on a lane host left out, name both.
+yardd then upgrades every host, or puts every host back, and posts the result to the chief. `yard deploy stop` ends it before any host has changed. `docs/design/worker.md`, section 9a, has the steps. Before anything stops, the new build is started on a private copy of the newest hourly backup; when that rehearsal fails, nothing is changed and `yard deploy status` gives the reason. It needs an hourly backup in `backup_dir` (`yard backup now` makes one) and free space beside the store of three times its size. The hand steps below do not rehearse. Install the update helper on every host before the deploy starts ("The update helper", below). When `start` refuses because a unit, a plist, the helper or its installer changed, install the new ones on each host first: the units as below or in section 11, the helper by running its script again from the new commit. On the Mac, the chief can install a newer helper with `sudo -n /usr/local/sbin/yard-admin helper <full commit>`; without `yard-admin`, run the script by hand with the admin's password. A changed plist or any other admin step on the Mac is still the owner's. A helper from before `yard deploy start` needs that script run again on yardd's host too: it makes the fetched builds readable for `yardd`, which checks `yard.toml` with the new build. Then add `--units-by-hand`. `rollback` refuses in the same way when the older build's differ: install that build's first. `--without <host>`, for both, leaves out a lane host that is off: it takes no jobs until it connects and gets the build. A review worker (section 12) is one of the deploy's hosts while it has a live token and review trust is on; `--without worker:review` leaves it out. Where it runs on a lane host left out, name both.
 
 `rollback` also refuses when a migration ran since the last deploy, and names the store's copy from before it. Going back then takes the hand steps below with the older commit and that copy, and loses every record made since the copy.
 

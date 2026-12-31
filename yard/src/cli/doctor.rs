@@ -87,6 +87,7 @@ pub(crate) fn brief_files() -> Vec<String> {
     ];
     let mut files: Vec<String> = kinds.iter().map(|kind| format!("{kind}.md")).collect();
     files.extend(crate::briefs::METHOD_FILES.map(String::from));
+    files.push(crate::briefs::SKILLS_FILE.to_string());
     files.extend(
         [
             MERGE_BRIEF,
@@ -345,12 +346,16 @@ pub(crate) fn worker_checks(worker: &crate::worker::WorkerConfig) -> Vec<Check> 
 /// `PATH`.
 pub(crate) fn all_checks(config: &Config) -> Vec<Check> {
     let mut checks = start_checks(config);
+    checks.extend(rental_checks(config));
     let status = yardd_status(config);
     let loaded = || yardd_keys(&status);
     match &config.github {
         Some(github) => {
             for (name, app) in [("agents", &github.agents), ("reviewer", &github.reviewer)] {
                 checks.push(key_check(name, app, &loaded));
+            }
+            if github.outside.is_some() {
+                checks.push(outside_key_check(&loaded));
             }
         }
         None => checks.push(Check {
@@ -1268,6 +1273,19 @@ fn key_check(
     }
 }
 
+/// Unlike an App key, the outside key never fails doctor.
+fn outside_key_check(loaded: &dyn Fn() -> Result<Vec<String>, String>) -> Check {
+    let note = match loaded() {
+        Ok(keys) if keys.iter().any(|k| k == "outside") => "loaded",
+        Ok(_) => "not loaded; manual fallback available",
+        Err(_) => "cannot check: yardd is not answering; manual fallback available",
+    };
+    Check {
+        note: Some(note.into()),
+        ..Check::new("[github.outside] key_credential (optional)", Ok(()))
+    }
+}
+
 /// The status the running `yardd` answers, or why there is none.
 fn yardd_status(config: &Config) -> Result<serde_json::Value, String> {
     let request = crate::service::server::Request {
@@ -1342,6 +1360,50 @@ fn push_check(key_set: bool, status: &Result<serde_json::Value, String>) -> Chec
         Err(why) => Check {
             note: Some(format!("cannot check: {why}")),
             ..Check::new(name, Ok(()))
+        },
+    }
+}
+
+fn rental_checks(config: &Config) -> Vec<Check> {
+    let mut checks = Vec::new();
+    for (name, rental) in &config.rentals {
+        checks.push(rental_key_check(
+            &format!("[rentals.{name}]"),
+            rental.key_path.as_deref(),
+            rental.key_credential.as_deref(),
+        ));
+    }
+    if let Some(network) = &config.network {
+        checks.push(rental_key_check(
+            "[network]",
+            network.key_path.as_deref(),
+            network.key_credential.as_deref(),
+        ));
+    }
+    for (name, host) in &config.hosts {
+        if host.rented.is_some() {
+            checks.push(Check::new(
+                format!("[hosts.{name}.rented]"),
+                Err("renting is not ready".into()),
+            ));
+        }
+    }
+    checks
+}
+
+fn rental_key_check(table: &str, path: Option<&Path>, credential: Option<&str>) -> Check {
+    let path = path.map(Path::to_path_buf).or_else(|| {
+        credential.and_then(|name| {
+            std::env::var_os("CREDENTIALS_DIRECTORY")
+                .filter(|dir| !dir.is_empty())
+                .map(|dir| PathBuf::from(dir).join(name))
+        })
+    });
+    match path {
+        Some(path) => Check::new(format!("{table} key"), key_file(&path)),
+        None => Check {
+            note: Some("cannot check: credential directory is not available to doctor".into()),
+            ..Check::new(format!("{table} key"), Ok(()))
         },
     }
 }
@@ -1446,6 +1508,12 @@ struct Args {
     /// `YARD_WORKER_CONFIG` when the flag is absent.
     #[arg(long)]
     worker_config: Option<PathBuf>,
+    /// Inspect one role's machine mapping and runtime holds.
+    #[arg(long)]
+    role: Option<String>,
+    /// Inspect one machine without substituting a local tool probe.
+    #[arg(long)]
+    host: Option<String>,
 }
 
 /// `yard doctor`: print every check, `ok` or `FAIL` with its reason, then
@@ -1491,6 +1559,25 @@ fn report(
             return 1;
         }
     };
+    if args.role.is_some() || args.host.is_some() {
+        return match role_machines::lines(
+            &config,
+            &yardd_status(&config),
+            args.role.as_deref(),
+            args.host.as_deref(),
+        ) {
+            Ok(lines) => {
+                for line in lines {
+                    let _ = writeln!(out, "{line}");
+                }
+                0
+            }
+            Err(why) => {
+                let _ = writeln!(out, "FAIL role machines: {why}");
+                1
+            }
+        };
+    }
     // A lane host's unit sets `YARD_WORKER_CONFIG`; a plain `yard doctor`
     // there reads the config the install puts at the same place.
     let (from_env, installed) = host_worker_config();
@@ -1552,12 +1639,18 @@ fn report(
     for line in memory::lines(&yardd_status(&config)) {
         let _ = writeln!(out, "{line}");
     }
+    for line in
+        role_machines::lines(&config, &yardd_status(&config), None, None).unwrap_or_default()
+    {
+        let _ = writeln!(out, "{line}");
+    }
     u8::from(checks.iter().any(|check| check.problem.is_some()))
 }
 
 #[cfg(test)]
 mod cargo_tests;
 mod memory;
+mod role_machines;
 mod role_tools;
 mod roles;
 mod sleep;

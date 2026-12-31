@@ -5,6 +5,26 @@ use super::pr::BriefTexts;
 use super::*;
 use crate::ports::job_runner::Fill;
 
+// A step may start jobs through several layers of helpers. Keep the position
+// it was dispatched from scoped to this thread, including nested host checks.
+thread_local! {
+    static POSITION_PLACEMENTS: std::cell::Cell<Option<(TicketId, u32)>> = const { std::cell::Cell::new(None) };
+}
+
+pub(super) struct PositionGuard(Option<(TicketId, u32)>);
+
+impl PositionGuard {
+    pub(super) fn new(ticket: TicketId, placements: u32) -> Self {
+        Self(POSITION_PLACEMENTS.with(|current| current.replace(Some((ticket, placements)))))
+    }
+}
+
+impl Drop for PositionGuard {
+    fn drop(&mut self) {
+        POSITION_PLACEMENTS.with(|current| current.set(self.0));
+    }
+}
+
 impl Conductor<'_> {
     /// Lays a save a reroot kept aside over the worktree of an author job.
     /// Apart from `run_job`, whose frame it would grow past the stack limit.
@@ -22,7 +42,7 @@ impl Conductor<'_> {
     /// frame they would grow past the stack limit.
     #[inline(never)]
     pub(super) fn folded(&self, ticket: TicketId) -> Result<Box<Facts>, ConductorError> {
-        Ok(Box::new(Facts::fold(&self.events(ticket)?)))
+        Ok(Box::new(self.recorded_facts(ticket)?))
     }
 
     /// Which source a review may use for its ordered head, read from one history.
@@ -174,7 +194,7 @@ impl Conductor<'_> {
     ) -> Result<(JobId, JobState, JobResult, bool), Halt> {
         match self.run_job_read(step, run, spec, on, retry, None, None)? {
             Some(ran) => Ok(ran),
-            None => Err(Halt::Error(ConductorError::Missing("a job to run"))),
+            None => Err(Halt::Superseded),
         }
     }
 
@@ -228,7 +248,7 @@ impl Conductor<'_> {
     ) -> Result<(JobId, JobState, JobResult, bool), Halt> {
         let running = self
             .start_job(step, run, spec, Some(on), None, None, Some(identity))?
-            .ok_or(Halt::Error(ConductorError::Missing("a job to run")))?;
+            .ok_or(Halt::Superseded)?;
         let state = self.wait_for_job(step, &running, Some(on))?;
         self.ended_job(step, &running, Some(on), false, state)
     }
@@ -346,7 +366,16 @@ impl Conductor<'_> {
                         Some(read) => self
                             .store
                             .reserve_review_job(held, run, kind, node, read, blockable),
-                        None => self.store.reserve_job(held, run, kind, blockable).map(Some),
+                        None => {
+                            let placements = POSITION_PLACEMENTS.with(|current| {
+                                current
+                                    .get()
+                                    .filter(|(ticket, _)| *ticket == spec.ticket)
+                                    .map(|(_, count)| count)
+                            });
+                            self.store
+                                .reserve_job_at(held, run, kind, blockable, placements)
+                        }
                     }
                 };
                 let reserved = match reserved {
@@ -1224,7 +1253,7 @@ impl Conductor<'_> {
         if state != JobState::Failed {
             return Ok(None);
         }
-        let facts = Facts::fold(&self.events(spec.ticket)?);
+        let facts = self.recorded_facts(spec.ticket)?;
         // The limit is marked whether or not the job is retried.
         let limited = self.hit_limit(spec, job, result)?;
         let limits_retry = self.context_retry(spec.ticket, spec.kind)?.is_some();
@@ -1422,12 +1451,24 @@ impl Conductor<'_> {
         {
             return ended.into();
         }
-        eprintln!("yardd: {key}: {log}");
+        let on_machine = crate::service::check_machines::key_of(key).is_some();
+        match on_machine {
+            true => eprintln!("yardd: {key}: no pass; its check runs again on this host"),
+            false => eprintln!("yardd: {key}: {log}"),
+        }
         // Stopping it frees the job slot it held and what is left of its
         // checkout; a stop that fails leaves the slot to the host's next
         // registration.
         if let Err(stop) = self.jobs.stop(key) {
             eprintln!("yardd: stopping lost job {key}: {stop}");
+        }
+        if on_machine {
+            // The host is up: the check goes back to its queue at once.
+            let held = crate::values::port::HeldBy::BuildSlot {
+                cause: "full",
+                detail: "a check machine gave no pass, so the check runs on its host".into(),
+            };
+            return Halt::Wait(step, Wait::Held(Duration::from_secs(1), held));
         }
         Halt::Wait(step, Wait::HostDown(self.host.clone()))
     }

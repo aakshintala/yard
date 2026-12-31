@@ -231,3 +231,19 @@ fn a_failed_request_is_dropped() {
     assert_eq!((day.sent, day.failed), (2, 2));
     assert!(h.alerts().is_empty());
 }
+
+/// A remote worker's runner answers the wait itself with the failure.
+#[test]
+fn a_wait_that_could_not_build_the_remover_alerts_the_chief() {
+    let h = harness(WARM);
+    session(&h);
+    assert_eq!(after(&h, 5), 1);
+    let failed = crate::values::redact::RemoverFailed.to_string();
+    h.jobs.lose_next_wait(&failed);
+    h.tick();
+    let posts = h.store.posts_since(crate::types::Timestamp(0)).unwrap();
+    let alerts = posts
+        .iter()
+        .filter(|post| post.body.starts_with("Yard cannot remove secrets"));
+    assert_eq!(alerts.count(), 1);
+}

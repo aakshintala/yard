@@ -831,7 +831,7 @@ mod tests {
             .unwrap();
         let channel = format!("channel-{slug}");
         wait(&mut d, "the channel on Home", |r| keyed(r, &channel));
-        let none = d.line("type bar-inbox lost");
+        let none = d.line("type bar-recent lost");
         assert_eq!(none["ok"], false);
         assert!(
             none["error"].as_str().unwrap().contains("no text field"),

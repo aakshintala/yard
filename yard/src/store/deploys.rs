@@ -14,7 +14,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 use super::{Caps, NewPost, PostKind, Store, StoreError, YARDD};
-use crate::types::Timestamp;
+use crate::values::ids::Timestamp;
 
 mod run;
 

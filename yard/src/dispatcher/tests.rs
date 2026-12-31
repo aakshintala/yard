@@ -1,5 +1,6 @@
 use std::sync::Mutex;
 
+mod access_only;
 mod activations;
 mod backup_files;
 mod backup_runs;
@@ -22,6 +23,7 @@ mod host_label;
 mod kinds;
 mod lane_wait_moves;
 mod limits;
+mod live_size;
 mod long_tick;
 mod main_fix;
 mod main_read;
@@ -39,6 +41,7 @@ mod quota;
 mod quota_feed;
 mod release_waits;
 mod reserve;
+mod role_logs;
 mod saved_cleanup;
 mod share;
 mod slot_wakes;
@@ -299,6 +302,96 @@ fn a_slow_failed_backup_waits_the_retry_delay_after_it_ends() {
         alerts[0].detail.clone().unwrap_or_default()
     );
     assert!(whole.contains("no space left"), "{}", whole);
+}
+
+/// A role runner's events remain visible even though its job directory is not
+/// in yardd's state directory.
+#[test]
+fn the_tick_stores_a_role_runners_session_log() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::net::UnixListener;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::time::Instant;
+
+    let (config, _dir) = config("role-log");
+    let clock: Arc<dyn Clock> =
+        Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+    let store = Store::open(&config.database, clock.clone()).unwrap();
+    let key = "t-0-activation-1000-1";
+    let dir = config.jobs.state.join(key);
+    std::fs::create_dir_all(&dir).unwrap();
+    let socket = config.jobs.state.join("role.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    // SAFETY: geteuid has no preconditions.
+    let user = crate::accounts::user_name(unsafe { libc::geteuid() }).unwrap();
+    std::fs::write(
+        dir.join("runner"),
+        serde_json::json!({"account":user,"socket":socket}).to_string(),
+    )
+    .unwrap();
+    std::fs::write(dir.join("exit"), "ended").unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let stopping = stop.clone();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let called = calls.clone();
+    let server = std::thread::spawn(move || {
+        while !stopping.load(Ordering::Relaxed) {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    called.fetch_add(1, Ordering::SeqCst);
+                    let mut line = String::new();
+                    BufReader::new(stream.try_clone().unwrap())
+                        .read_line(&mut line)
+                        .unwrap();
+                    let request: serde_json::Value = serde_json::from_str(&line).unwrap();
+                    let from = request["from"].as_u64().unwrap();
+                    let lines = if from == 0 {
+                        vec![serde_json::json!({"kind":"said","at":1000,"text":"role work"})]
+                    } else {
+                        Vec::new()
+                    };
+                    writeln!(stream, "{}", serde_json::json!({"type":"reply","id":request["id"],"ok":{"lines":lines,"eof":true,"partial":false}})).unwrap();
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(10))
+                }
+                Err(error) => panic!("{error}"),
+            }
+        }
+    });
+    let mut dispatcher = Dispatcher::new(
+        config.clone(),
+        clock.clone(),
+        Arc::new(Failing),
+        Arc::new(Shared::new(1)),
+    )
+    .unwrap();
+    let until = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < until && !store.session_log_whole(key).unwrap() {
+        dispatcher.keep_session_log();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    dispatcher.settle();
+    dispatcher.keep_session_log();
+    dispatcher.settle();
+    drop(dispatcher);
+    let mut dispatcher =
+        Dispatcher::new(config, clock, Arc::new(Failing), Arc::new(Shared::new(1))).unwrap();
+    dispatcher.keep_session_log();
+    dispatcher.settle();
+    stop.store(true, Ordering::Relaxed);
+    server.join().unwrap();
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        1,
+        "an ended log without an end event is requested only once, even after restart"
+    );
+    let run = store
+        .session_run(key)
+        .unwrap()
+        .expect("role session must be stored");
+    assert_eq!(store.session_events(run.id).unwrap()[0].text, "role work");
 }
 
 /// The tick stores the session log of a job this host ran itself, and
@@ -1122,4 +1215,53 @@ fn a_requested_close_of_a_placed_ticket_whose_repo_left_the_config_closes_it() {
         store.ticket(id).unwrap().state,
         crate::store::TicketState::Closed
     );
+}
+
+/// A tick starts the sweep of slot directories over their cap (t-3246): of
+/// yardd's own, and by a `sweep` call to each connected worker host.
+#[test]
+fn a_tick_sweeps_over_cap_build_directories_here_and_on_workers() {
+    use std::io::BufRead;
+    let (mut config, _dir, host) = host_fit::two_hosts("sweep-tick");
+    config.hosts.get_mut("fit-host").unwrap().worker_token = Some("token".into());
+    config.hosts.get_mut(&host).unwrap().worker_token = None;
+    config
+        .repos
+        .get_mut("example/widgets")
+        .unwrap()
+        .cache_max_gb = Some(0);
+    let slot = config.worktrees.join(".cache/example/widgets/slot-1");
+    std::fs::create_dir_all(&slot).unwrap();
+    std::fs::write(slot.join("artifact"), "built").unwrap();
+    let shared = Arc::new(Shared::new(1));
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let stream = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let peer = listener.accept().unwrap().0;
+    let connection = Arc::new(crate::ports::job_runner::remote::Connection::new(
+        "fit-host", stream,
+    ));
+    assert!(shared.workers.insert(connection));
+    let clock: Arc<dyn Clock> =
+        Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+    let mut dispatcher = Dispatcher::new(config, clock, Arc::new(Failing), shared).unwrap();
+    dispatcher.tick().unwrap();
+
+    peer.set_read_timeout(Some(Duration::from_secs(60)))
+        .unwrap();
+    let caps = std::io::BufReader::new(peer)
+        .lines()
+        .map(|line| line.expect("no sweep call reached the worker"))
+        .find_map(|line| match serde_json::from_str(&line) {
+            Ok(crate::worker::protocol::Message::Cache {
+                call: crate::worker::protocol::CacheCall::Sweep { caps, .. },
+                ..
+            }) => Some(caps),
+            _ => None,
+        });
+    assert_eq!(caps, Some([("example/widgets".to_string(), 0)].into()));
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    while slot.exists() {
+        assert!(std::time::Instant::now() < deadline, "{slot:?} is kept");
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }

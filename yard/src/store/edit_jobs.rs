@@ -10,7 +10,7 @@ use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 use super::{Store, StoreError};
-use crate::types::JobId;
+use crate::values::ids::JobId;
 
 /// What an edit job was asked: the repo and base its worktree was made
 /// from, the gate run after it, and where the worktree is.

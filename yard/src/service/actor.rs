@@ -8,7 +8,6 @@
 use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
 
-use ring::digest::{SHA256, digest};
 use ring::rand::{SecureRandom, SystemRandom};
 
 use crate::config::{BARE_TOKEN_ROLES, Config};
@@ -210,14 +209,7 @@ pub(crate) fn resolve_without_token(peer: u32, own: u32) -> Caller {
     }
 }
 
-/// SHA-256 of a token, as lowercase hex: what the store keeps.
-pub fn hash(token: &str) -> String {
-    digest(&SHA256, token.as_bytes())
-        .as_ref()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
-}
+pub use crate::local_effects::hash;
 
 /// A new token of `kind`: `yard_<kind>_` and 32 random bytes in base32.
 pub fn generate(kind: Kind) -> Result<String, ring::error::Unspecified> {
@@ -309,11 +301,7 @@ fn host_name(host: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
 }
 
-/// yardd's own effective uid.
-pub fn own_uid() -> u32 {
-    // SAFETY: geteuid takes nothing and cannot fail.
-    unsafe { libc::geteuid() }
-}
+pub use crate::local_effects::own_uid;
 
 /// The effective uid of the process at the other end of `stream`.
 #[cfg(target_os = "linux")]
@@ -662,6 +650,41 @@ mod tests {
         assert_eq!(caller.actor, Actor::Identity("worker:review".to_string()));
         let caller = resolve(&store, &config, Some(&mac), peer, own).unwrap();
         assert_eq!(caller.actor, Actor::Identity("worker:mac".to_string()));
+    }
+
+    /// The chief's long-lived role token is usable only on its account's socket.
+    #[test]
+    fn the_chiefs_role_token_is_bound_to_its_account() {
+        let (store, _) = crate::store::testing::store();
+        let text = crate::config::testing::only("yard.db", "chief")
+            + "\n[roles.chief]\nchief = true\nactivations = false\n";
+        let config = Config::parse(&text, std::path::Path::new("")).unwrap();
+        let own = own_uid();
+        let (account, other) = (own + 1, own + 2);
+        store
+            .issue_token(
+                &crate::store::NewToken {
+                    identity: "role:chief".to_string(),
+                    hash: hash("chief-token"),
+                    scope: serde_json::json!({}),
+                    bind_uid: Some(account),
+                    ticket: None,
+                    claim_gen: None,
+                    expires_at: None,
+                },
+                "admin",
+            )
+            .unwrap();
+        let accepted = resolve(&store, &config, Some("chief-token"), account, own).unwrap();
+        assert_eq!(accepted.actor, Actor::Identity("role:chief".to_string()));
+        let refused = resolve(&store, &config, Some("chief-token"), other, own).unwrap();
+        assert_eq!(refused.actor, Actor::Uid(other));
+        assert!(refused.token.is_rejected());
+        assert!(
+            resolve_bearer(&store, "chief-token", "10.0.0.2:1")
+                .unwrap()
+                .is_none()
+        );
     }
 
     /// A session token bound to its role's account is accepted from that uid

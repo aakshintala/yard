@@ -24,6 +24,7 @@ impl Conductor<'_> {
         pr: Option<&PrRead>,
         member: Option<&Member>,
     ) -> Result<(), Halt> {
+        let _position = run_job::PositionGuard::new(ticket.id, facts.placements);
         // An approved unpark records `push.done` itself, so the push step
         // that drops the kept head never runs: the next step drops it.
         if step != Step::Push
@@ -86,7 +87,7 @@ impl Conductor<'_> {
                 // disk, so a pass that dies here runs again on this host
                 // and finds the worktree it made.
                 let host = &self.host;
-                let events = self.store.events(ticket.id)?;
+                let events = self.store.lane_records(ticket.id)?;
                 match placed(&events) {
                     Some(placed) if placed != host => {
                         return Err(Halt::Error(ConductorError::PlacedElsewhere {
@@ -346,6 +347,8 @@ impl Conductor<'_> {
                 // A host check the head's diff calls for has passed on its
                 // host before the merge (repos.md section 2, t-917).
                 self.host_checks(ticket, run, facts, Step::Merge, None)?;
+                let empty_checks =
+                    matches!(pr, Some(PrRead::Ready(snapshot)) if snapshot.checks.is_empty());
                 let pr = *need(&facts.pr, "a pull request")?;
                 let head = need(&facts.pushed, "a pushed commit")?;
                 let github = self.code_host.for_ticket(ticket.id);
@@ -461,7 +464,7 @@ impl Conductor<'_> {
                 // no hold that was set is passed by the merge. A placement
                 // is ordered the same way: one made since `facts` was read
                 // stops the call, and the next step reads it.
-                if !self.begin_merge(ticket, facts)? {
+                if !self.begin_merge(ticket, facts, empty_checks)? {
                     return Ok(());
                 }
                 // Stopping a host check may take time; a blocker added while
@@ -511,7 +514,7 @@ impl Conductor<'_> {
         };
         // A ticket just moved here has its worktree made by the step first:
         // the recorded path is the old host's, and git refuses it (t-1192).
-        if crate::dispatcher::unrooted_move(&self.store.events(ticket)?).is_some() {
+        if crate::dispatcher::unrooted_move(&self.store.placement_moves(ticket)?).is_some() {
             return Ok(false);
         }
         match self.close_if_on_main(ticket, worktree) {
@@ -590,7 +593,7 @@ impl Conductor<'_> {
         let spec = self.step_spec(at, kind, worktree, brief, findings)?;
         match self.job_read(at.step, at.run, &spec, on, None, at.member)? {
             Some(done) => Ok(done),
-            None => Err(Halt::Error(ConductorError::Missing("a job to run"))),
+            None => Err(Halt::Superseded),
         }
     }
 

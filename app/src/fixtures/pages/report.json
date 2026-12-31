@@ -1,0 +1,16 @@
+{
+  "v": 1,
+  "title": "Weekly delivery report",
+  "note": "A written update for the owner",
+  "parts": [
+    {"type":"heading","text":"Summary"},
+    {"type":"text","text":"The team made the page viewer easier to inspect and continued the work on reliable job retries. The remaining review is about the handoff, not a change in scope."},
+    {"type":"note","text":"This report is a snapshot, not a live dashboard."},
+    {"type":"heading","text":"What changed"},
+    {"type":"markdown","text":"- The viewer now shows pages at phone and Mac widths.\n- Retry handling records the reason before another attempt.\n- Review found one unclear handoff, now described in the ticket."},
+    {"type":"heading","text":"Next"},
+    {"type":"text","text":"Finish the review, check the screenshots and merge once the normal checks pass. No owner decision is needed for this work."},
+    {"type":"fold","id":"details","title":"Details and follow-up","parts":[{"type":"heading","text":"What to watch"},{"type":"text","text":"The first real page should be checked for readability at larger text sizes as well as the default."}]},
+    {"type":"timeline","items":[{"when":"Monday","title":"Work started","parts":[{"type":"text","text":"The role collected examples and narrowed the scope."}]},{"when":"Thursday","title":"Review began","parts":[{"type":"text","text":"The change and its tests were ready for a second reader."}]}]}
+  ]
+}

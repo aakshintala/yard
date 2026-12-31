@@ -202,6 +202,12 @@ impl Conductor<'_> {
         // A job that an earlier pass started on an entry in `barred`, and
         // left with its inputs written, is discarded as it is for another
         // revision, since the supervisor would take those inputs as they are.
+        let unfinished_brief = self.unfinished_brief(step, spec, job.id)?;
+        let plan = match (&unfinished_brief, plan) {
+            (Some(_), LanePlan::Fresh(_)) => LanePlan::Fresh(Some("unfinished")),
+            (Some(_), _) => LanePlan::New(Some("unfinished")),
+            (None, plan) => plan,
+        };
         let started = self
             .store
             .append_held_at_start(self.held(spec.ticket), |ticket, rows| {
@@ -227,6 +233,12 @@ impl Conductor<'_> {
                 self.mark_briefed(job, &mut started)?;
                 if let Some(node) = node {
                     self.lane_brief(&plan, node, session.as_ref(), ticket, &mut started)?;
+                }
+                if let Some(section) = &unfinished_brief {
+                    started.brief.push_str(section);
+                    if let Some(news) = &mut started.lane.news {
+                        news.push_str(section);
+                    }
                 }
                 // A verify that resumes its reviewer is sent the fix in place
                 // of the ticket; it holds no lane session.
@@ -647,7 +659,7 @@ impl Conductor<'_> {
             }
             false => String::new(),
         };
-        let Some(worktree) = Facts::fold(&self.events(ticket)?).worktree else {
+        let Some(worktree) = self.recorded_facts(ticket)?.worktree else {
             return Ok(limit.trim_start().to_string());
         };
         let changed = match Docs::reads_diff(kind) && !docs.by_path.is_empty() {
@@ -767,7 +779,7 @@ impl Conductor<'_> {
             return Ok(None);
         };
         let ticket = self.store.ticket(spec.ticket)?;
-        let facts = Facts::fold(&self.events(spec.ticket)?);
+        let facts = self.recorded_facts(spec.ticket)?;
         Ok(model_pin::node_list(
             self.shape(&ticket),
             &facts,
@@ -780,6 +792,6 @@ impl Conductor<'_> {
     /// fold's frame would otherwise swell `run_job`'s.
     #[inline(never)]
     pub(super) fn worktree_of(&self, ticket: TicketId) -> Result<Option<Worktree>, ConductorError> {
-        Ok(Facts::fold(&self.events(ticket)?).worktree)
+        Ok(self.recorded_facts(ticket)?.worktree)
     }
 }

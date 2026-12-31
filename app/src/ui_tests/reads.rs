@@ -19,13 +19,19 @@ fn the_lists_are_read_again_every_ten_seconds() {
     let mut rt = runtime(&fake, kept(KEPT), PHONE);
     rt.update(|st, _| ui::home::refresh(st));
     until(&mut rt, home_settled);
-    let before = fake.asked().len();
+    let home_reads = || {
+        fake.asked()
+            .iter()
+            .filter(|url| !url.ends_with("/api/system"))
+            .count()
+    };
+    let before = home_reads();
     assert_eq!(before, 3);
     rt.frame(5.0);
-    assert_eq!(fake.asked().len(), before, "not before ten seconds");
+    assert_eq!(home_reads(), before, "not before ten seconds");
     rt.frame(5.5);
     until(&mut rt, |st| st.landed == 2);
-    assert_eq!(fake.asked().len(), before + 3);
+    assert_eq!(home_reads(), before + 3);
 }
 
 #[test]
@@ -99,27 +105,25 @@ fn a_list_shorter_than_its_view_can_be_pulled_to_read_again() {
 /// Reads Home again and waits for its answer to land.
 fn reread(rt: &mut Runtime<State>) {
     rt.update(|st, _| ui::home::refresh(st));
-    until(rt, |st| !ui::home::reading(st));
+    until(rt, home_settled);
 }
 
 #[test]
 fn a_failed_needs_you_read_is_not_an_empty_inbox() {
-    // Home under 900 points draws no Needs you; the Mac's Inbox row reads again instead of
-    // opening an empty list.
+    // Needs you shows the failure, not an empty list, and Try again reads it.
     let console = Console::new(unedited);
     console.fail(&["/api/needs-you"]);
     let mut rt = home_over(&console, WIDE);
-    tap(&mut rt, "needs-you");
+    crate::ui_tests::inbox(&mut rt);
     rt.frame(1.0 / 60.0);
-    assert!(!has(&rt, "needs-list"), "no list was read to open");
+    assert!(has(&rt, "needs-error"), "{:?}", texts(&rt));
     assert!(!texts(&rt).contains(&"Nothing needs you".to_owned()));
     // Trying again, with the console back, reads it.
     console.fail(&[]);
-    tap(&mut rt, "needs-you");
+    crate::ui_tests::click(&mut rt, "needs-try-again");
     until(&mut rt, |st| !ui::home::reading(st));
-    tap(&mut rt, "needs-you");
     rt.frame(1.0 / 60.0);
-    assert!(has(&rt, "owed-2"), "{:?}", texts(&rt));
+    assert!(has(&rt, "unread-2"), "{:?}", texts(&rt));
 }
 
 #[test]
@@ -128,23 +132,23 @@ fn a_needs_you_read_that_fails_later_keeps_the_last_list() {
     let mut rt = home_over(&console, WIDE);
     console.fail(&["/api/needs-you"]);
     reread(&mut rt);
-    tap(&mut rt, "needs-you");
+    crate::ui_tests::inbox(&mut rt);
     rt.frame(1.0 / 60.0);
-    assert!(has(&rt, "owed-2") && !has(&rt, "needs-error"));
+    assert!(has(&rt, "unread-2") && !has(&rt, "needs-error"));
     assert!(!texts(&rt).contains(&"Nothing needs you".to_owned()));
     // The nav is read all the same: it is the read that must answer.
     let mut rt = home_over(&console, WIDE);
-    tap(&mut rt, "needs-you");
+    crate::ui_tests::inbox(&mut rt);
     rt.frame(1.0 / 60.0);
-    assert!(!has(&rt, "needs-list"), "never read, so nothing opens");
+    assert!(has(&rt, "needs-error"), "never read: {:?}", texts(&rt));
     console.fail(&[]);
     reread(&mut rt);
     console.fail(&["/api/needs-you"]);
     reread(&mut rt);
-    tap(&mut rt, "needs-you");
+    crate::ui_tests::inbox(&mut rt);
     rt.frame(1.0 / 60.0);
     assert!(
-        has(&rt, "owed-2"),
+        has(&rt, "unread-2"),
         "the Needs you list is the last one read"
     );
 }
@@ -269,7 +273,9 @@ impl SlowFirst {
 
 impl Fetch for SlowFirst {
     fn get(&self, url: &str) -> Result<Answer, NoAnswer> {
-        self.reads.fetch_add(1, Ordering::SeqCst);
+        if !url.ends_with("/api/system") {
+            self.reads.fetch_add(1, Ordering::SeqCst);
+        }
         if url.ends_with("/api/nav") && self.nav_reads.fetch_add(1, Ordering::SeqCst) == 0 {
             let open = self.open.lock().unwrap();
             let (_open, timeout) = self

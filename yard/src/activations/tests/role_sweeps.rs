@@ -21,6 +21,8 @@ pub(super) fn shared(role: &str, members: usize) -> Harness {
 pub(super) fn sweep(h: &mut Harness, minutes: u32, members: usize) {
     h.config.sweep.minutes = minutes.into();
     h.config.sweep.max_members = members;
+    // Patient members have their own tests, in `patient_sweeps.rs`.
+    h.config.sweep.patient_minutes = 0;
     let (spare, _) = crate::store::testing::store();
     let store = std::mem::replace(&mut h.store, spare);
     h.store = store.with_routing(h.config.park_routing());

@@ -1,0 +1,87 @@
+home "" 0 28 300 692 bg=#000000 ink=#e0e0e0
+home-title "Yard" 16 40 30 21 bg=#000000 ink=#c0c0c0
+home-health "" 54 44 14 14 bg=#20a060 ink=#000000 label="Yard running"
+side-search "" 16 69 268 32 bg=#202020 ink=#a0a0a0 label="Search"
+- "Search" 28 75 216 20 bg=#202020 ink=#a0a0a0
+- "⌘K" 254 79 18 12 bg=#202020 ink=#808080
+home-list "" 0 109 300 567 bg=#000000 ink=#e0e0e0
+recent "" 0 109 300 36 bg=#000000 ink=#c0c0c0 label="Recent, 4"
+- "Recent" 16 117 251 20 bg=#000000 ink=#c0c0c0
+- "4" 277 121 7 12 bg=#000000 ink=#a06040
+- "Channels" 0 145 300 32 bg=#000000 ink=#808080
+- "General" 48 185 221 20 bg=#000000 ink=#c0c0c0
+- "1" 279 189 5 12 bg=#000000 ink=#c0c0c0
+- "Eval" 48 221 221 20 bg=#000000 ink=#c0c0c0
+- "1" 279 225 5 12 bg=#000000 ink=#c0c0c0
+- "Identities" 48 257 221 20 bg=#000000 ink=#c0c0c0
+- "Fiber cutover" 48 293 236 20 bg=#000000 ink=#c0c0c0
+- "Release notes" 48 329 236 20 bg=#000000 ink=#c0c0c0
+- "Flaky tests" 48 365 236 20 bg=#000000 ink=#c0c0c0
+- "Direct" 0 393 300 32 bg=#000000 ink=#808080
+working-coordinator "" 30 447 11 11 bg=#000000 ink=#20a060
+- "Coordinator" 48 434 221 20 bg=#000000 ink=#c0c0c0
+idle-surveyor "" 30 485 11 11 bg=#000000 ink=#a0a0a0
+- "Surveyor" 48 472 236 20 bg=#000000 ink=#c0c0c0
+working-flywheel "" 30 523 11 11 bg=#000000 ink=#a04060
+- "Flywheel" 48 510 236 20 bg=#000000 ink=#c0c0c0
+stuck-switchyard "" 30 561 11 11 bg=#000000 ink=#a06060
+- "Switchyard" 48 548 236 20 bg=#000000 ink=#c0c0c0
+- "Design" 48 586 236 20 bg=#000000 ink=#c0c0c0
+- "Yard" 0 615 300 32 bg=#000000 ink=#808080
+home-tickets "" 0 647 300 36 bg=#000000 ink=#c0c0c0 label="Tickets"
+- "Tickets" 16 655 249 20 bg=#000000 ink=#c0c0c0
+- "11" 275 659 9 12 bg=#000000 ink=#a0a0a0
+home-system "" 0 683 300 36 bg=#000000 ink=#c0c0c0 label="System"
+- "System" 16 691 268 20 bg=#000000 ink=#c0c0c0
+side-settings "" 5 676 44 44 bg=#000000 ink=#c0c0c0 label="Settings"
+side-glance "" 49 676 44 44 bg=#000000 ink=#c0c0c0 label="System at a glance"
+main "" 300 28 800 692 bg=#000000 ink=#e0e0e0
+back "" 316 40 44 44 bg=#000000 ink=#c0c0c0 label="Back"
+- "t-38" 368 52 35 21 bg=#000000 ink=#c0c0c0
+- "Ready list skips tickets whose claim lease expired" 411 56 258 12 bg=#000000 ink=#808080
+ticket-put-shelf "" 1032 40 44 44 bg=#000000 ink=#c0c0c0 label="Put on shelf"
+- "Ready list skips tickets whose claim lease expired" 340 89 712 29 bg=#000000 ink=#c0c0c0
+ticket-block "" 340 130 712 126 bg=#202000 ink=#c0c0c0
+- "Parked for Flywheel: merge conflict in 2 files." 375 142 665 20 bg=#202000 ink=#c0c0c0
+- "Merge conflict in 2 files, second time on the same step." 375 164 665 12 bg=#202000 ink=#a0a0a0
+- "Since 2 Dec 13:55." 375 178 665 12 bg=#202000 ink=#a0a0a0
+- "Unpark" 364 202 45 20 bg=#c0c0c0 ink=#000000
+- "Answer" 439 202 47 20 bg=#000000 ink=#c0c0c0
+ticket-tabs "" 340 256 712 48 bg=#202020 ink=#202020 label="Ticket"
+ticket-tab-overview "" 340 264 70 32 bg=#202020 ink=#202020 label="Overview"
+ticket-tab-activity "" 414 264 72 32 bg=#202020 ink=#202020 label="Activity 3"
+ticket-tab-decisions "" 490 264 81 32 bg=#202020 ink=#202020 label="Decisions 1"
+ticket-tab-runs "" 575 264 46 32 bg=#202020 ink=#202020 label="Runs"
+ticket-main "" 300 304 792 408 bg=#000000 ink=#e0e0e0
+- "Done when" 340 200 93 23 bg=#c0c0c0 ink=#000000
+- "0 of 2" 441 201 612 22 bg=#202000 ink=#c0c0c0
+- "A ticket with an expired lease is back on the ready list within one minute" 363 231 689 22 bg=#202000 ink=#202020
+- "The old lane's events stay in the log" 363 261 689 22 bg=#202020 ink=#000000
+ticket-builder "" 340 311 712 32 bg=#202020 ink=#e0e0e0 label="For the builder"
+- "For the builder" 340 316 689 23 bg=#202020 ink=#e0e0e0
+ticket-facts "" 340 402 712 286 bg=#000000 ink=#e0e0e0
+- "#45" 464 452 588 22 bg=#202020 ink=#e0e0e0 label="#45"
+- "Changes" 340 493 112 22 bg=#000000 ink=#a0a0a0
+- "Files changed" 464 493 588 22 bg=#000000 ink=#c0c0c0 label="Files changed"
+- "Milestone" 340 534 112 22 bg=#000000 ink=#a0a0a0
+- "None" 464 534 521 22 bg=#000000 ink=#c0c0c0
+ticket-change-milestone "Change" 997 534 55 22 bg=#000000 ink=#6080a0 label="Change Milestone"
+- "Priority" 340 575 112 22 bg=#000000 ink=#a0a0a0
+- "Normal" 464 575 521 22 bg=#000000 ink=#c0c0c0
+ticket-change-priority "Change" 997 575 55 22 bg=#000000 ink=#6080a0 label="Change Priority"
+- "Labels" 340 616 112 22 bg=#000000 ink=#a0a0a0
+- "old" 464 616 521 22 bg=#000000 ink=#c0c0c0 label="old"
+ticket-change-labels "Change" 997 616 55 22 bg=#000000 ink=#6080a0 label="Change Labels"
+- "Filed" 340 657 112 22 bg=#000000 ink=#a0a0a0
+- "2 Dec 05:40, by Flywheel" 464 657 588 22 bg=#000000 ink=#c0c0c0
+- "Labels" 286 260 528 16 bg=#202020 ink=#e0e0e0
+ticket-pick-label-old "" 286 292 528 24 bg=#202020 ink=#e0e0e0 label="old"
+- "old" 314 292 19 24 bg=#202020 ink=#e0e0e0
+ticket-pick-label-other "" 286 324 528 24 bg=#202020 ink=#e0e0e0 label="other"
+- "other" 314 324 32 24 bg=#202020 ink=#e0e0e0
+- "New label" 286 356 528 12 bg=#202020 ink=#e0e0e0
+ticket-pick-input "" 286 376 528 28 bg=#000000 ink=#202020
+ticket-pick-cancel "" 684 436 67 24 bg=#202020 ink=#e0e0e0 label="Cancel"
+- "Cancel" 696 438 43 20 bg=#202020 ink=#e0e0e0
+ticket-pick-save "" 760 436 54 24 bg=#e0e0e0 ink=#000000 label="Save"
+- "Save" 772 438 30 20 bg=#e0e0e0 ink=#000000

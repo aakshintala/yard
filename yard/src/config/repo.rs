@@ -2,6 +2,65 @@
 
 use super::*;
 
+fn default_policy_on() -> bool {
+    true
+}
+
+impl Repo {
+    pub(crate) fn all_required_checks(&self) -> Vec<String> {
+        self.required_checks
+            .iter()
+            .cloned()
+            .chain(self.added_checks.iter().map(|check| check.name.clone()))
+            .collect()
+    }
+
+    pub(crate) fn check_policy(&self) -> Result<(), String> {
+        if let Some(review) = &self.review {
+            if !["different", "prefer_different", "off"].contains(&review.as_str()) {
+                return Err("review must be different, prefer_different or off".into());
+            }
+            return Err("review: this version of yard cannot carry it out yet".into());
+        }
+        if let Some(approval) = &self.merge_approval {
+            if !["none", "owner"].contains(&approval.as_str()) {
+                return Err("merge_approval must be none or owner".into());
+            }
+            if approval == "owner" {
+                return Err("merge_approval: this version of yard cannot carry it out yet".into());
+            }
+        }
+        if !self.on {
+            return Err("on: this version of yard cannot carry it out yet".into());
+        }
+        if self.no_ci
+            && (!self.required_checks.is_empty()
+                || !self.added_checks.is_empty()
+                || self.ci_verdict.is_some())
+        {
+            return Err(
+                "no_ci cannot be used with required_checks, added_checks or ci_verdict".into(),
+            );
+        }
+        if !self.added_checks.is_empty() && self.ci_verdict.is_some() {
+            return Err("added_checks cannot be used with ci_verdict".into());
+        }
+        let mut names = std::collections::HashSet::new();
+        for check in &self.added_checks {
+            if check.name.trim().is_empty()
+                || !names.insert(&check.name)
+                || self.required_checks.contains(&check.name)
+            {
+                return Err(format!(
+                    "added_checks has a blank or duplicate name {:?}",
+                    check.name
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
 /// One `[repos.<name>] generated` entry: the files `paths` matches are
 /// written by `regenerate`, a shell command run in the worktree, and never
 /// merged as text.
@@ -19,11 +78,22 @@ impl Generated {
     }
 }
 
+/// A role-added CI check and the decision that authorized it.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AddedCheck {
+    pub name: String,
+    pub decision: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Repo {
     /// The branch lanes merge in and PRs are opened against.
     pub base_branch: String,
+    /// Grant the repo's role access without running factory automation.
+    #[serde(default)]
+    pub(crate) access_only: bool,
     /// The role that owns the repo: it takes every park of a ticket of the
     /// repo that no fixed route or role's `parks` list takes
     /// (`docs/design/parks.md`, section 2), and triages its imported issues
@@ -171,6 +241,18 @@ pub struct Repo {
     /// pending.
     #[serde(default)]
     pub required_checks: Vec<String>,
+    /// Explicitly allow an empty list of checks on a pushed head.
+    #[serde(default)]
+    pub no_ci: bool,
+    /// Additional required checks and their decisions.
+    #[serde(default)]
+    pub added_checks: Vec<AddedCheck>,
+    #[serde(default)]
+    pub review: Option<String>,
+    #[serde(default)]
+    pub merge_approval: Option<String>,
+    #[serde(default = "default_policy_on")]
+    pub on: bool,
     /// The checks that decide whether main is red (repos.md section 4). While
     /// main is red, a pushed head whose failed checks all fail on main among
     /// these waits for main to be green instead of going to a fix round
@@ -747,7 +829,7 @@ fn default_release_events() -> Vec<String> {
 impl Repo {
     /// Whether the dispatcher reads any workflow's runs for this repo.
     pub(crate) fn reads_runs(&self) -> bool {
-        self.release_hold.is_some() || !self.alert_workflows.is_empty()
+        !self.access_only && (self.release_hold.is_some() || !self.alert_workflows.is_empty())
     }
 
     /// Why `alert_workflows` cannot be used: an entry
@@ -1246,26 +1328,7 @@ pub(super) fn under(prefix: &str, path: &str) -> bool {
     true
 }
 
-/// One `[[repos."<owner>/<name>".environment_hints]]` entry: `hint` is added
-/// to the `seen` of a park whose text holds `pattern`.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct EnvironmentHint {
-    #[serde(deserialize_with = "not_empty")]
-    pub pattern: String,
-    #[serde(deserialize_with = "not_empty")]
-    pub hint: String,
-}
-
-fn not_empty<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
-    use serde::de::Error;
-    match String::deserialize(deserializer)? {
-        text if text.is_empty() => Err(D::Error::custom(
-            "an environment hint's pattern and hint may not be empty",
-        )),
-        text => Ok(text),
-    }
-}
+pub use crate::values::environment_hint::EnvironmentHint;
 
 /// The default `ci_start_minutes`, and the window for a repo not in the config.
 pub(crate) const DEFAULT_CI_START_MINUTES: u32 = 15;
@@ -1483,15 +1546,8 @@ impl Repo {
     }
 }
 
-/// The hints whose `pattern` is a case-sensitive substring of a park's text,
-/// in config order.
-pub(crate) fn environment_hints<'a>(hints: &'a [EnvironmentHint], text: &str) -> Vec<&'a str> {
-    hints
-        .iter()
-        .filter(|hint| text.contains(&hint.pattern))
-        .map(|hint| hint.hint.as_str())
-        .collect()
-}
+#[allow(unused_imports)] // Keep the former pure hint-selection path.
+pub(crate) use crate::values::environment_hint::environment_hints;
 
 /// Whether any of `paths` is under one of `deep_paths`. A prefix matches
 /// whole path components: `yard/src/store` covers `yard/src/store/mod.rs`,

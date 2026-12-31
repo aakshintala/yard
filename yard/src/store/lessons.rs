@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 
 use super::posts::check_sender;
 use super::{Store, StoreError, SweepItem, TEXT_MAX_BYTES, parsed, text};
-use crate::types::{TicketId, Timestamp};
+use crate::values::ids::{TicketId, Timestamp};
 
 /// The scope forms a lesson may name, as the refusal of any other lists
 /// them.
@@ -25,10 +25,10 @@ pub const SCOPE_FORMS: &str = "always, repo:<owner/name>, tool:<name>, \
 /// The reasons a `park:<reason>` scope takes: every reason a `parked` event
 /// can carry, and `spend.stopped` (parks.md, section 2).
 pub fn park_reasons() -> Vec<String> {
-    crate::conductor::ParkReason::ALL
+    crate::values::step::ParkReason::ALL
         .iter()
         .filter_map(|reason| text(reason).ok())
-        .chain([crate::dispatcher::SPEND_STOPPED.to_string()])
+        .chain([crate::values::constants::SPEND_STOPPED.to_string()])
         .collect()
 }
 
@@ -943,9 +943,9 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
-    use crate::ports::clock::fake::FakeClock;
     use crate::store::testing::{store, ticket};
     use crate::store::{NewPost, PostKind};
+    use crate::values::clock::fake::FakeClock;
     use serde_json::json;
 
     const BUDGET: usize = 8000;
@@ -1282,7 +1282,7 @@ mod tests {
 
     #[test]
     fn two_concurrent_replaces_of_one_lesson_cannot_both_succeed() {
-        let dir = crate::testing::temp_path("lessons");
+        let dir = crate::store::testing::temp_path("lessons");
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("yard.db");
         let _ = std::fs::remove_file(&path);
@@ -1382,7 +1382,7 @@ mod tests {
 
     #[test]
     fn every_park_reason_is_listed() {
-        use crate::conductor::ParkReason;
+        use crate::values::step::ParkReason;
         // A new reason fails this match until it is added here and to
         // `ParkReason::ALL`.
         let listed = |reason: ParkReason| match reason {

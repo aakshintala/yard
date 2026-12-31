@@ -3,7 +3,7 @@
 //! places show the same name.
 
 use super::passkey::{Authenticator, enrolled_with, request};
-use super::threads::{ok, pressed, refused, write};
+use super::threads::{ok, refused, write};
 use super::tickets::json_of;
 use super::*;
 use crate::store::{NewPost, NewWork, PostKind, WORK_EDITED};
@@ -27,10 +27,10 @@ fn shown(world: &World, slug: &str) -> (String, String, Option<String>) {
     (work.name, work.scope, work.keeper)
 }
 
-/// An edit that names `keeper`, with its one-use challenge.
+/// An older client's edit containing `keeper`.
 fn keeper_edit(world: &World, phone: &Authenticator, slug: &str, body: Value) -> (String, Value) {
     let path = format!("/api/works/{slug}");
-    pressed(world, phone, &path, &body.to_string())
+    write(world, phone, &path, &body)
 }
 
 fn payloads(world: &World) -> Vec<Value> {
@@ -47,7 +47,7 @@ fn thread_count(world: &World) -> usize {
 }
 
 #[test]
-fn each_field_and_all_three_are_edited_with_one_event_each() {
+fn name_and_scope_edits_write_events_but_legacy_keeper_does_not() {
     let (world, phone) = enrolled_with("works-edit", false);
     open_work(&world, "kiln", "Kiln");
     let path = "/api/works/kiln";
@@ -59,6 +59,8 @@ fn each_field_and_all_three_are_edited_with_one_event_each() {
     ok(&world, &phone, path, json!({"scope": "Firing."}));
     let (code, value) = keeper_edit(&world, &phone, "kiln", json!({"keeper": "switchyard"}));
     assert_eq!(code, "200", "{value}");
+    assert_eq!(value["staying"], 0);
+    assert!(payloads(&world).len() == 2);
     let (code, value) = keeper_edit(
         &world,
         &phone,
@@ -75,19 +77,17 @@ fn each_field_and_all_three_are_edited_with_one_event_each() {
         [
             json!({"by": "owner", "name": {"old": "Kiln", "new": "The kiln"}}),
             json!({"by": "owner", "scope": {"old": "All of kiln.", "new": "Firing."}}),
-            json!({"by": "owner", "keeper": {"old": null, "new": "switchyard"}}),
             json!({
                 "by": "owner",
                 "name": {"old": "The kiln", "new": "Ovens"},
                 "scope": {"old": "Firing.", "new": "All ovens."},
-                "keeper": {"old": "switchyard", "new": null},
             }),
         ]
     );
     // What changes nothing writes no event, and no edit posts anything.
     ok(&world, &phone, path, json!({"name": "Ovens"}));
     ok(&world, &phone, path, json!({}));
-    assert_eq!(payloads(&world).len(), 4);
+    assert_eq!(payloads(&world).len(), 3);
     assert_eq!(thread_count(&world), 0);
 }
 
@@ -109,8 +109,6 @@ fn a_bad_edit_is_refused_and_writes_nothing() {
     ] {
         refused(&world, &phone, path, bad, "400");
     }
-    let (code, value) = keeper_edit(&world, &phone, "kiln", json!({"keeper": "nobody"}));
-    assert_eq!(code, "400", "{value}");
     let (code, value) = write(
         &world,
         &phone,
@@ -129,14 +127,11 @@ fn a_bad_edit_is_refused_and_writes_nothing() {
         json!({"scope": "No."}),
         "404",
     );
-    // A body that names `keeper` is one-use, whatever it names.
-    for bad in [json!({"keeper": "switchyard"}), json!({"keeper": null})] {
-        let (code, value) = write(&world, &phone, path, &bad);
-        assert_eq!(
-            (code.as_str(), &value["error"]),
-            ("401", &json!("challenge_required")),
-            "{bad}: {value}"
-        );
+    // Older clients may send any keeper value without changing the channel.
+    for body in [json!({"keeper": "switchyard"}), json!({"keeper": null})] {
+        let (code, value) = write(&world, &phone, path, &body);
+        assert_eq!(code, "200", "{body}: {value}");
+        assert_eq!(value["staying"], 0);
     }
     let answer = request(world.addr, None, "POST", path, r#"{"scope": "No."}"#, None);
     assert_eq!(status(&answer), "401", "{answer}");
@@ -145,16 +140,13 @@ fn a_bad_edit_is_refused_and_writes_nothing() {
 }
 
 #[test]
-fn with_signed_writes_a_keeper_change_needs_an_assertion_and_a_name_does_not() {
+fn signed_writes_accept_legacy_keeper_and_name_in_a_session() {
     let (world, phone) = enrolled_with("works-edit-signed", true);
     open_work(&world, "kiln", "Kiln");
     let path = "/api/works/kiln";
     let (code, value) = write(&world, &phone, path, &json!({"keeper": "switchyard"}));
-    assert_eq!(
-        (code.as_str(), &value["error"]),
-        ("401", &json!("assertion_required")),
-        "{value}"
-    );
+    assert_eq!(code, "200", "{value}");
+    assert_eq!(value["staying"], 0);
     ok(
         &world,
         &phone,
@@ -165,40 +157,18 @@ fn with_signed_writes_a_keeper_change_needs_an_assertion_and_a_name_does_not() {
 }
 
 #[test]
-fn a_keeper_leaves_a_channels_tickets_in_it_and_refuses_new_ones() {
+fn legacy_keeper_edits_preserve_tickets_and_allow_new_ones() {
     let (world, phone) = enrolled_with("works-edit-tickets", false);
     open_work(&world, "kiln", "Kiln");
     open_work(&world, "eval", "Eval");
     let file = |title: &str| crate::store::testing::ticket(&world.store, title, &[]).id;
     let (first, second, third) = (file("One"), file("Two"), file("Three"));
-    world.store.set_ticket_work(first, "kiln").unwrap();
-    world.store.set_ticket_work(second, "kiln").unwrap();
     let (code, value) = keeper_edit(&world, &phone, "kiln", json!({"keeper": "switchyard"}));
     assert_eq!(code, "200", "{value}");
-    assert_eq!(
-        value["text"],
-        "2 tickets stay in this channel; new ones can't be added"
-    );
-    assert_eq!(value["staying"], 2);
-    for ticket in [first, second] {
-        assert_eq!(
-            world.store.ticket_work(ticket).unwrap().unwrap().slug,
-            "kiln"
-        );
-    }
-    let error = world.store.set_ticket_work(third, "kiln").unwrap_err();
-    assert!(error.to_string().contains("has a keeper"), "{error}");
-    // Another keeper adds none, so it counts nothing.
-    let (_, value) = keeper_edit(&world, &phone, "kiln", json!({"keeper": "surveyor"}));
-    assert_eq!(value["text"], "Channel Kiln saved", "{value}");
     assert_eq!(value["staying"], 0);
-    world.store.set_ticket_work(third, "eval").unwrap();
-    let (_, value) = keeper_edit(&world, &phone, "eval", json!({"keeper": "surveyor"}));
-    assert_eq!(
-        value["text"],
-        "1 ticket stays in this channel; new ones can't be added"
-    );
-    assert_eq!(value["staying"], 1);
+    for ticket in [first, second, third] {
+        assert!(world.store.ticket(ticket).is_ok());
+    }
 }
 
 #[test]

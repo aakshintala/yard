@@ -259,7 +259,8 @@ fn the_credential_helper_answers_with_a_github_token_it_is_given() {
         1,
     );
     let config = Config::parse(&text, Path::new("etc")).unwrap();
-    let request = "protocol=https\nhost=github.com\npath=example/widgets.git\n\n";
+    // The skills pack's repo, which `[repos]` need not hold.
+    let request = "protocol=https\nhost=github.com\npath=example/skills.git\n\n";
     let output = credential_helper(
         "get",
         false,
@@ -760,8 +761,7 @@ fn works_open_place_and_list_their_open_topics_through_the_cli() {
         yard(&[&open[..], &["--by", "flywheel"]].concat()).unwrap(),
         "console"
     );
-    // Any role opens a channel with a keeper; the keeper must be a role.
-    let kept = [
+    yard(&[
         "work",
         "open",
         "--name",
@@ -770,17 +770,10 @@ fn works_open_place_and_list_their_open_topics_through_the_cli() {
         "flakes",
         "--scope",
         "S",
-        "--keeper",
-    ];
-    let error = yard(&[&kept[..], &["nobody", "--by", "switchyard"]].concat()).unwrap_err();
-    assert!(
-        error
-            .to_string()
-            .contains("--keeper nobody is not a configured role"),
-        "{error}"
-    );
-    yard(&[&kept[..], &["flywheel", "--by", "switchyard"]].concat()).unwrap();
-    // `--stream` is gone: a keeper alone makes the channel kept.
+        "--by",
+        "switchyard",
+    ])
+    .unwrap();
     let args = [
         "yard", "--config", "c", "work", "open", "--name", "N", "--slug", "n",
     ];
@@ -815,9 +808,8 @@ fn works_open_place_and_list_their_open_topics_through_the_cli() {
         .unwrap(),
         "Placed in Console by surveyor"
     );
-    // Switchyard is not the keeper, and may move a thread out of a kept
-    // channel.
-    assert_eq!(
+    // Only triage or the owner moves a thread.
+    assert!(
         yard(&[
             "topic",
             "place",
@@ -827,8 +819,14 @@ fn works_open_place_and_list_their_open_topics_through_the_cli() {
             "--by",
             "switchyard"
         ])
+        .is_err()
+    );
+    assert_eq!(
+        yard(&[
+            "topic", "place", &keyed, "--work", "console", "--by", "surveyor"
+        ])
         .unwrap(),
-        "Moved from Flaky tests to Console by switchyard"
+        "Moved from Flaky tests to Console by surveyor"
     );
     // Every open topic in it, whoever its members: the reader names
     // nobody.
@@ -845,7 +843,7 @@ fn works_open_place_and_list_their_open_topics_through_the_cli() {
     assert!(Cli::try_parse_from(read).is_err());
     assert_eq!(
         yard(&["work", "list"]).unwrap(),
-        "console\tcurrent\t2\t-\tConsole\nflakes\tcurrent\t0\tflywheel\tFlaky tests"
+        "console\tcurrent\t2\tConsole\nflakes\tcurrent\t0\tFlaky tests"
     );
 }
 
@@ -1276,8 +1274,8 @@ fn activation_show_prints_a_sweep_batchs_member_count_and_cost() {
     }
     world.clock.advance(std::time::Duration::from_secs(20 * 60));
     world.store.fire_due().unwrap();
-    // The boundary after the one they began waiting in.
-    world.clock.advance(std::time::Duration::from_secs(15 * 60));
+    // Past the hour plain reminders wait by themselves.
+    world.clock.advance(std::time::Duration::from_secs(75 * 60));
     world.store.sweep_roles().unwrap();
     let row = world.store.activation(1).unwrap();
     let batch = row.subject().unwrap().id.unwrap();
@@ -1300,4 +1298,29 @@ fn activation_show_prints_a_sweep_batchs_member_count_and_cost() {
         "{}",
         shown.text
     );
+}
+
+#[test]
+fn activation_resume_command_clears_the_streak_and_hold() {
+    let (store, _) = crate::store::testing::store();
+    let config = crate::config::Config::parse(
+        &crate::config::testing::full("yard.db"),
+        std::path::Path::new(""),
+    )
+    .unwrap();
+    let command = crate::cli::Command::Activation {
+        command: crate::cli::ActivationCommand::Resume { host: None },
+    };
+    crate::store::testing::activation_failed_to_start(&store);
+    crate::store::testing::activation_failed_to_start(&store);
+    let output = crate::cli::execute_store(&command, &store, &config, &mut "".as_bytes()).unwrap();
+    assert_eq!(output.value, serde_json::json!({"resumed": true}));
+    assert_eq!(output.text, "Activations resumed");
+    crate::store::testing::activation_failed_to_start(&store);
+    assert!(!store.activations_held().unwrap());
+    crate::store::testing::activation_failed_to_start(&store);
+    crate::store::testing::activation_failed_to_start(&store);
+    assert!(store.activations_held().unwrap());
+    crate::cli::execute_store(&command, &store, &config, &mut "".as_bytes()).unwrap();
+    assert!(!store.activations_held().unwrap());
 }

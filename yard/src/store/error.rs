@@ -4,7 +4,7 @@
 //! with. Re-exported from `store/mod.rs` as `crate::store::StoreError`.
 
 use super::{Post, commitments, lessons};
-use crate::types::{TicketId, Timestamp};
+use crate::values::ids::{TicketId, Timestamp};
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
@@ -65,6 +65,16 @@ pub enum StoreError {
         name: String,
         source: serde_json::Error,
     },
+    /// A ticket's kept state is another version's, or behind its events.
+    #[error(
+        "{}the kept ticket state is not ready for this build: start yardd, which rebuilds it, \
+         or with yardd running use `yard state rebuild {}`",
+        .ticket.map(|ticket| format!("ticket {ticket}: ")).unwrap_or_default(),
+        .ticket.map(|ticket| ticket.to_string()).unwrap_or("--all".to_string())
+    )]
+    StateNotReady { ticket: Option<TicketId> },
+    #[error("the check of the kept ticket state was stopped before it ended")]
+    StateCheckStopped,
     #[error("ticket {0} does not exist")]
     NoTicket(TicketId),
     #[error("ticket {0} is closed")]
@@ -86,7 +96,7 @@ pub enum StoreError {
     #[error("finding {finding} is not an open finding of ticket {ticket}")]
     NotOpen {
         ticket: TicketId,
-        finding: crate::types::FindingId,
+        finding: crate::values::ids::FindingId,
     },
     #[error("{reason}")]
     Refused { ticket: TicketId, reason: String },
@@ -314,6 +324,10 @@ pub enum StoreError {
     UnknownRole(String),
     #[error("say what the role is doing: --doing is blank")]
     BlankDoing,
+    /// The text could not be cleaned of secrets, so nothing was written; the
+    /// chief is alerted ([`crate::store::Store::remover_failed`]).
+    #[error(transparent)]
+    RemoverFailed(#[from] crate::values::redact::RemoverFailed),
 }
 
 fn list(tickets: &[TicketId]) -> String {

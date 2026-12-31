@@ -686,8 +686,18 @@ fn an_owner_post_in_an_open_standup_starts_an_ordinary_run_that_counts_for_nothi
     assert!(owner_runs(&h, root.id).is_empty());
     say(&h, "owner", &[], root.id, "What does this mean?").unwrap();
     assert_eq!(owner_runs(&h, root.id), [ROLE]);
-    // A reply to a role's post starts that role, not the chair again.
-    say(&h, "owner", &[], note, "Why nothing?").unwrap();
+    // A reply that quotes a role's post starts that role, not the chair.
+    let quoting = NewPost {
+        sender: "owner".to_string(),
+        addressee: None,
+        kind: PostKind::Post,
+        ticket: None,
+        reply_to: Some(note),
+        body: "Why nothing?".to_string(),
+    };
+    h.store
+        .with_quote(Some(note), || h.store.new_post(&quoting))
+        .unwrap();
     assert_eq!(owner_runs(&h, root.id), [ROLE, OTHER]);
     // The chair's ordinary run starts, and writes what would count from
     // its stand-up turn.

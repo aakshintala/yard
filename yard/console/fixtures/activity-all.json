@@ -6,7 +6,8 @@
       "post": null,
       "source": "yardd",
       "text": "t-38 parked: merge conflict with main (yard)",
-      "ticket": "t-38"
+      "ticket": "t-38",
+      "role_machines": []
     },
     {
       "at": 1796219760000,
@@ -14,7 +15,8 @@
       "post": null,
       "source": "yardd",
       "text": "t-38 unparked by flywheel",
-      "ticket": "t-38"
+      "ticket": "t-38",
+      "role_machines": []
     },
     {
       "at": 1796219760000,
@@ -32,7 +34,17 @@
       },
       "source": "flywheel",
       "text": null,
-      "ticket": "t-38"
+      "ticket": "t-38",
+      "role_machines": [
+        {
+          "default_host": "lane-host",
+          "generation": null,
+          "role": "flywheel",
+          "saved_override": null,
+          "selected_host": "lane-host",
+          "sessions": []
+        }
+      ]
     },
     {
       "at": 1796219340000,
@@ -40,7 +52,8 @@
       "post": null,
       "source": "yardd",
       "text": "t-41 pushed; CI starts (fiber)",
-      "ticket": "t-41"
+      "ticket": "t-41",
+      "role_machines": []
     },
     {
       "at": 1796216700000,
@@ -48,7 +61,8 @@
       "post": null,
       "source": "yardd",
       "text": "You replied in a thread",
-      "ticket": "t-49"
+      "ticket": "t-49",
+      "role_machines": []
     },
     {
       "at": 1796211600000,
@@ -56,7 +70,8 @@
       "post": null,
       "source": "yardd",
       "text": "You left a note for surveyor",
-      "ticket": null
+      "ticket": null,
+      "role_machines": []
     },
     {
       "at": 1796209320000,
@@ -64,7 +79,8 @@
       "post": null,
       "source": "yardd",
       "text": "t-49 parked: waiting on answers to its questions (fiber)",
-      "ticket": "t-49"
+      "ticket": "t-49",
+      "role_machines": []
     },
     {
       "at": 1796208180000,
@@ -72,7 +88,8 @@
       "post": null,
       "source": "yardd",
       "text": "Main on yard green again",
-      "ticket": null
+      "ticket": null,
+      "role_machines": []
     },
     {
       "at": 1796207460000,
@@ -80,7 +97,8 @@
       "post": null,
       "source": "yardd",
       "text": "Main on yard red; merges held",
-      "ticket": null
+      "ticket": null,
+      "role_machines": []
     },
     {
       "at": 1796207460000,
@@ -98,7 +116,17 @@
       },
       "source": "flywheel",
       "text": null,
-      "ticket": null
+      "ticket": null,
+      "role_machines": [
+        {
+          "default_host": "lane-host",
+          "generation": null,
+          "role": "flywheel",
+          "saved_override": null,
+          "selected_host": "lane-host",
+          "sessions": []
+        }
+      ]
     },
     {
       "at": 1796203200000,
@@ -106,7 +134,8 @@
       "post": null,
       "source": "yardd",
       "text": "t-35 merged, PR #46 (yard)",
-      "ticket": "t-35"
+      "ticket": "t-35",
+      "role_machines": []
     },
     {
       "at": 1796200260000,
@@ -128,7 +157,17 @@
       },
       "source": "surveyor",
       "text": null,
-      "ticket": "t-39"
+      "ticket": "t-39",
+      "role_machines": [
+        {
+          "default_host": "lane-host",
+          "generation": null,
+          "role": "surveyor",
+          "saved_override": null,
+          "selected_host": "lane-host",
+          "sessions": []
+        }
+      ]
     },
     {
       "at": 1796197200000,
@@ -147,7 +186,8 @@
       },
       "source": "switchyard",
       "text": null,
-      "ticket": null
+      "ticket": null,
+      "role_machines": []
     }
   ]
 }

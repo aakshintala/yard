@@ -132,6 +132,15 @@ pub(super) fn names_a_path(command: &Command) -> Option<&'static str> {
             command: crate::cli::FileCommand::Get { .. },
         } => Some("out"),
         Command::File { .. } => None,
+        Command::Skill {
+            command: crate::cli::SkillCommand::Show { out: Some(_), .. },
+        } => Some("out"),
+        Command::Outside {
+            command: crate::cli::OutsideCommand::Ask { text_file, .. },
+        } => text_file
+            .as_ref()
+            .filter(|path| path.as_os_str() != "-")
+            .map(|_| "text_file"),
         Command::Answer(crate::cli::AnswerArgs { text_file, .. })
         | Command::Edit(crate::cli::PostEditArgs { text_file, .. })
         | Command::Post(crate::cli::PostArgs { text_file, .. }) => text_file
@@ -201,9 +210,13 @@ pub(super) fn names_a_path(command: &Command) -> Option<&'static str> {
         | Command::Topic { .. }
         | Command::Role {
             command:
-                crate::cli::RoleCommand::Mark { .. }
+                crate::cli::RoleCommand::List
+                | crate::cli::RoleCommand::Show { .. }
+                | crate::cli::RoleCommand::Mark { .. }
                 | crate::cli::RoleCommand::Name { .. }
                 | crate::cli::RoleCommand::Remove { .. }
+                | crate::cli::RoleCommand::Host { .. }
+                | crate::cli::RoleCommand::Move { .. }
                 | crate::cli::RoleCommand::Charter { .. },
         }
         | Command::Token { .. }
@@ -216,6 +229,7 @@ pub(super) fn names_a_path(command: &Command) -> Option<&'static str> {
         | Command::Session { .. }
         | Command::Journal { .. }
         | Command::Shelf { .. }
+        | Command::Skill { .. }
         | Command::Search(crate::cli::SearchArgs { .. })
         | Command::Query(_)
         | Command::Find(_)
@@ -225,6 +239,7 @@ pub(super) fn names_a_path(command: &Command) -> Option<&'static str> {
         | Command::Job { .. }
         | Command::Build(_)
         | Command::Backup { .. }
+        | Command::State { .. }
         | Command::Tools { .. }
         | Command::Deploy { .. }
         | Command::Host { .. }
@@ -240,6 +255,7 @@ pub(super) fn names_a_path(command: &Command) -> Option<&'static str> {
         | Command::Stats { .. }
         | Command::Flake { .. }
         | Command::Guide { .. }
+        | Command::Repo { .. }
         | Command::Check { .. } => None,
     }
 }
@@ -442,6 +458,9 @@ pub(super) fn claimed_name(command: &Command) -> Option<&str> {
             command: crate::cli::CardCommand::Withdraw { by, .. },
         }) => by.as_deref(),
         Command::Entry { command } => command.claimed(),
+        Command::Outside {
+            command: crate::cli::OutsideCommand::Ask { from, .. },
+        } => Some(from),
         Command::Resolve(ResolveArgs { by: name, .. })
         | Command::Post(crate::cli::PostArgs { from: name, .. })
         | Command::React(crate::cli::ReactArgs { from: name, .. }) => Some(name),

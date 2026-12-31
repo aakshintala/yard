@@ -1,0 +1,38 @@
+back "" 16 2 44 44 bg=#c0c0c0 ink=#202020 label="Back"
+- "t-38" 68 18 254 12 bg=#c0c0c0 ink=#404040
+ticket-put-shelf "" 330 2 44 44 bg=#c0c0c0 ink=#202020 label="Put on shelf"
+- "Ready list skips tickets whose claim lease expired" 16 48 358 58 bg=#e0e0e0 ink=#202020
+ticket-block "" 16 118 358 126 bg=#e0e0e0 ink=#202020
+ticket-tabs "" 16 244 358 48 bg=#e0e0e0 ink=#606060 label="Ticket"
+ticket-tab-overview "" 16 252 70 32 bg=#e0e0e0 ink=#80a0a0 label="Overview"
+ticket-tab-activity "" 90 252 72 32 bg=#e0e0e0 ink=#e0e0e0 label="Activity 3"
+ticket-tab-decisions "" 166 252 81 32 bg=#e0e0e0 ink=#e0e0e0 label="Decisions 1"
+ticket-tab-runs "" 251 252 46 32 bg=#e0e0e0 ink=#e0e0e0 label="Runs"
+ticket-main "" 0 292 390 486 bg=#e0e0e0 ink=#e0e0e0
+ticket-builder "" 16 445 358 32 bg=#e0e0e0 ink=#e0e0e0 label="For the builder"
+ticket-facts "" 16 536 358 286 under the bar
+ticket-change-milestone "Change" 319 668 55 22 bg=#e0e0e0 ink=#e0e0e0 label="Change Milestone"
+ticket-change-priority "Change" 319 709 55 22 bg=#e0e0e0 ink=#e0e0e0 label="Change Priority"
+ticket-change-labels "Change" 319 750 55 22 bg=#e0e0e0 ink=#e0e0e0 label="Change Labels"
+home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#202020
+bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#e0e0e0 label="Home"
+bar-recent "" 106 786 90 44 bg=#e0e0e0 ink=#e0e0e0 label="Recent, 4 need you"
+bar-recent-icon "" 139 791 22 22 bg=#e0e0e0 ink=#e0e0e0
+bar-recent-count "" 161 785 16 16 bg=#e0e0e0 ink=#e0e0e0
+bar-tickets "" 195 786 90 44 bg=#e0e0e0 ink=#202020 label="Tickets"
+bar-search "" 285 786 90 44 bg=#e0e0e0 ink=#202020 label="Search"
+- "Priority" 16 84 358 18 bg=#e0e0e0 ink=#202020
+ticket-pick-option-urgent "" 16 114 358 37 bg=#e0e0e0 ink=#202020 label="Urgent"
+- "Urgent" 40 114 157 20 bg=#e0e0e0 ink=#202020
+- "Goes to the front of the queue" 40 140 157 11 bg=#e0e0e0 ink=#606060
+ticket-pick-option-normal "" 16 163 358 20 bg=#e0e0e0 ink=#202020 label="Normal"
+- "Normal" 40 163 45 20 bg=#e0e0e0 ink=#202020
+ticket-pick-option-low "" 16 195 358 37 bg=#e0e0e0 ink=#202020 label="Low"
+- "Low" 40 195 108 20 bg=#e0e0e0 ink=#202020
+- "Goes behind the rest" 40 221 108 11 bg=#e0e0e0 ink=#606060
+- "Why is it urgent?" 16 240 358 12 bg=#e0e0e0 ink=#606060
+ticket-pick-input "" 16 260 358 28 bg=#e0e0e0 ink=#c0c0c0
+ticket-pick-cancel "" 244 808 67 24 bg=#e0e0e0 ink=#202020 label="Cancel"
+- "Cancel" 256 810 43 20 bg=#e0e0e0 ink=#202020
+ticket-pick-save "" 320 808 54 24 bg=#e0e0e0 ink=#a0a0a0 label="Save"
+- "Save" 332 810 30 20 bg=#e0e0e0 ink=#a0a0a0

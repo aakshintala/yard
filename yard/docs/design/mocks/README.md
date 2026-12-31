@@ -32,7 +32,8 @@ The mocks predate the board's rules (console-api.md, The board). Build these fro
 
 - Threads never close. The mocks' "Mark done", "Mute", "Mute channel", the done line ("Yard marked this thread done… A reply reopens it.") and "Reply (reopens the thread)" are gone. A thread's ⋯ holds Rename, Move, Summarise and Unsubscribe (The thread's bar).
 - A thread has subscribers, not members. Where the mocks draw member faces, the doc draws the subscribers (The thread's bar; Subscriptions).
-- Inbox's first section is what waits on the owner (Needs you), not what the owner "owes". A stop the owner holds is an entry that opens the ticket's page, not a thread.
+- The mocks still draw Inbox as a page; the app has none, and Needs you is a filter of Recent (console-api.md, Recent).
+- Needs you is what waits on the owner (Needs you), not what the owner "owes". A stop the owner holds is an entry that opens the ticket's page, not a thread.
 - The rail's control sits after the subscribers and before ⋯ in the thread's bar (The thread's rail).
 - The phone mock still shows titles in some places. Titles appear only in search results and notifications.
 - "Done" on tickets (the Done tab, "N of M done") is a ticket's state and still holds; only threads lost done.

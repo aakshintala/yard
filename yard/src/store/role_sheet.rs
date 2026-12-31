@@ -11,7 +11,7 @@ use serde::Serialize;
 
 use super::posts::{first_line, fit_headline};
 use super::{Activation, RoleState, Store, StoreError, Subject, SubjectKind, Wake};
-use crate::types::{TicketId, Timestamp};
+use crate::values::ids::{TicketId, Timestamp};
 
 /// How long a job may stay queued, with none of its role's running, before
 /// the role is stuck.

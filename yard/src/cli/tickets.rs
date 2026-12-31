@@ -4,6 +4,8 @@
 //!
 //! Edit it for: A change to what a ticket command does or prints.
 
+use crate::ports::github::redact::RedactorConfig;
+
 use super::*;
 
 mod external;
@@ -211,6 +213,13 @@ pub(super) fn ticket_command(
                 let names: Vec<&str> = config.repos.keys().map(String::as_str).collect();
                 return Err(CliError::NewTicketRepo(new.repo.clone(), names.join(", ")));
             }
+            if config
+                .repos
+                .get(&new.repo)
+                .is_some_and(|repo| repo.access_only)
+            {
+                return Err(CliError::Usage(format!("{} is access_only", new.repo)));
+            }
             // The host mark's refusals read the workers yardd hears
             // (identities.md section 3): yardd files it and sets the mark.
             if new.host.is_some() {
@@ -245,9 +254,6 @@ pub(super) fn ticket_command(
                 }
                 if new.fixes_main {
                     store.set_fixes_main(ticket.id, true, by, new.why.as_deref())?;
-                }
-                if let Some(slug) = &new.work {
-                    store.set_ticket_work(ticket.id, slug)?;
                 }
                 for label in &new.labels {
                     store.label(ticket.id, label, false)?;
@@ -552,7 +558,6 @@ pub(super) fn ticket_command(
             summary,
             visible,
             running,
-            work,
             labels,
             by,
         }) => {
@@ -573,31 +578,14 @@ pub(super) fn ticket_command(
             };
             let body = read_body(body_file.as_deref(), stdin)?;
             if title.is_none() && body.is_none() {
-                // Only the piece of work, labels or the summary: no text
-                // changes, so no revision.
-                return store
-                    .atomically(|| {
-                        let placed = work
-                            .as_deref()
-                            .map(|slug| store.set_ticket_work(*ticket, slug))
-                            .transpose()?;
-                        for label in labels {
-                            store.label(*ticket, label, false)?;
-                        }
-                        mark()?;
-                        Ok::<_, CliError>(placed)
-                    })
-                    .and_then(|placed| match placed {
-                        Some(placed) if labels.is_empty() && !marked => {
-                            let text = format!("{ticket} is in {} now", placed.slug);
-                            Output::new(placed, text)
-                        }
-                        _ => show(store, *ticket),
-                    });
-            }
-            // An unknown slug is refused before the text is changed.
-            if let Some(slug) = work {
-                store.work_for_ticket(slug)?;
+                // Labels or summary alone do not change the revision.
+                return store.atomically(|| {
+                    for label in labels {
+                        store.label(*ticket, label, false)?;
+                    }
+                    mark()?;
+                    show(store, *ticket)
+                });
             }
             let (edited, row) = store.edit_ticket(
                 *ticket,
@@ -609,9 +597,6 @@ pub(super) fn ticket_command(
                     running: *running,
                 },
             )?;
-            if let Some(slug) = work {
-                store.set_ticket_work(*ticket, slug)?;
-            }
             for label in labels {
                 store.label(*ticket, label, false)?;
             }
@@ -742,6 +727,7 @@ pub(super) fn run_pass(
     let github = Redacting {
         code_host: env.code_host,
         redactor: &redactor,
+        failed: &|| store.remover_failed(),
     };
     // This path hears no worker: the hosts a diagnosis may name are read
     // from the config alone.
@@ -1172,6 +1158,11 @@ pub(super) fn show(store: &Store, id: TicketId) -> Result<Output, CliError> {
     }
     text += &format!("\nvisible: {}", if ticket.visible { "yes" } else { "no" });
     let events = store.events(id)?;
+    let remote_checks = crate::service::check_machines::lines(
+        events
+            .iter()
+            .map(|event| (event.name.as_str(), &event.payload)),
+    );
     let events = events
         .iter()
         .map(Event::from_row)
@@ -1183,6 +1174,7 @@ pub(super) fn show(store: &Store, id: TicketId) -> Result<Output, CliError> {
     // The builds that quit with no edit, and where each moved (models.md
     // section 3).
     let mut gave_up = Vec::new();
+    let mut unfinished = Vec::new();
     for event in &events {
         match event {
             Event::JobRetried {
@@ -1193,6 +1185,14 @@ pub(super) fn show(store: &Store, id: TicketId) -> Result<Output, CliError> {
                 next,
                 ..
             } if rule == "gave_up" => gave_up.push((*job, model, text, next)),
+            Event::JobRetried {
+                job,
+                kind,
+                rule,
+                model,
+                text,
+                ..
+            } if rule == "unfinished" => unfinished.push((*job, *kind, model, text)),
             Event::CloseSaved { reference, commit } => saved = Some((reference, commit)),
             Event::CloseSavedDeleted { .. } => saved = None,
             _ => {}
@@ -1325,6 +1325,9 @@ pub(super) fn show(store: &Store, id: TicketId) -> Result<Output, CliError> {
     if spent.jobs > 0 {
         text += &format!("\nspent: {}", spent.line());
     }
+    for line in remote_checks {
+        text += &format!("\n{line}");
+    }
     let on_author = on_author_family(&jobs, &events);
     for (job, model, wrote) in &on_author {
         text += &format!(
@@ -1347,6 +1350,23 @@ pub(super) fn show(store: &Store, id: TicketId) -> Result<Output, CliError> {
             field("model").unwrap_or("unknown"),
             field("next").unwrap_or("not chosen, waiting for quota"),
             field("text").unwrap_or_default(),
+        );
+    }
+    let unfinished = unfinished
+        .into_iter()
+        .map(|(id, kind, model, said)| {
+            let key = jobs.iter().find(|job| job.id == id).map(|job| &job.key);
+            json!({"job": key, "kind": kind.to_string(), "model": model, "text": said})
+        })
+        .collect::<Vec<_>>();
+    for retry in &unfinished {
+        let field = |name: &str| retry[name].as_str().unwrap_or("unknown");
+        text += &format!(
+            "\njob.retried unfinished: {} job {} on {} continued: {}",
+            field("kind"),
+            field("job"),
+            field("model"),
+            field("text")
         );
     }
     if let Some((reference, commit)) = saved {
@@ -1395,6 +1415,9 @@ pub(super) fn show(store: &Store, id: TicketId) -> Result<Output, CliError> {
                         "wrote": wrote })
             })
             .collect();
+    }
+    if !unfinished.is_empty() {
+        value["unfinished"] = unfinished.into();
     }
     if !gave_up.is_empty() {
         value["gave_up"] = gave_up.into();
@@ -1679,9 +1702,4 @@ pub(super) fn ids(tickets: &[TicketId]) -> String {
 }
 
 /// The word a snake_case enum serializes to.
-pub(crate) fn word<T: Serialize>(value: &T) -> Result<String, serde_json::Error> {
-    match serde_json::to_value(value)? {
-        Value::String(word) => Ok(word),
-        other => Ok(other.to_string()),
-    }
-}
+pub(crate) use crate::values::text::word;

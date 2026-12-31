@@ -95,15 +95,18 @@ fn a_two_post_thread_and_direct_thread_draw_against_the_box() {
     for size in [PHONE, MAC] {
         for (id, what) in [(70, "a thread"), (90, "a Direct thread")] {
             let fake = Arc::new(Fake::console());
+            let path = format!("/api/topics/{id}");
+            let mut t: Value =
+                serde_json::from_str(crate::fixtures::thread::serve(&path).unwrap()).unwrap();
+            // This test checks the posts' foot alignment without an activity footer.
+            t["activity"] = serde_json::json!([]);
+            t["role_machines"] = serde_json::json!([]);
             if id == 90 {
                 // Without its root's image: two short posts.
-                let mut t: Value =
-                    serde_json::from_str(crate::fixtures::thread::serve("/api/topics/90").unwrap())
-                        .unwrap();
                 t["posts"][0]["files"] = serde_json::json!([]);
                 t["root_files"] = serde_json::json!([]);
-                fake.serve("/api/topics/90", t.to_string());
             }
+            fake.serve(&path, t.to_string());
             let rt = opened(&fake, size, id);
             let (first, newest) = (format!("post-{id}"), format!("post-{}", id + 1));
             assert!(has(&rt, &first) && has(&rt, &newest), "{what}: both posts");

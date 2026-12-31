@@ -127,8 +127,8 @@ pub(super) fn triage_note(
 /// cannot be tagged or copied in right without its charter and budget, so
 /// the roles' charters shrink to fit their share, and a budget that cannot
 /// hold the instructions or the bare lines is an error. The other lists
-/// name every entry when it fits; omit quiet threads and then old finished
-/// channels when their one-line forms exceed the budget.
+/// name every entry when it fits; omit quiet threads if their one-line forms
+/// exceed the budget. Channels are always listed.
 #[allow(clippy::too_many_arguments)] // each is one input of the subject, read by the caller
 pub(super) fn triage_subject(
     store: &Store,
@@ -169,25 +169,16 @@ pub(super) fn triage_subject(
     let total: usize = groups.iter().map(|group| group.entries.len()).sum();
     let headings: usize = groups.iter().map(|group| group.heading.len()).sum();
     let roles_len: usize = roles.iter().map(String::len).sum();
-    let omitted_notice = |threads: usize, finished: usize| {
-        let mut notice = String::new();
+    let omitted_notice = |threads: usize| {
         if threads > 0 {
-            notice += &format!(
+            format!(
                 "{threads} open threads left out; search with `yard search --kind post <words>`\n"
-            );
+            )
+        } else {
+            String::new()
         }
-        if finished > 0 {
-            notice += &format!("{finished} finished channels left out\n");
-        }
-        notice
     };
     let thread_group = groups.len() - 1;
-    let finished_group = groups.iter().position(|group| {
-        group
-            .heading
-            .starts_with("\n### Finished in the last 30 days")
-    });
-    let mut omitted_finished = 0;
     let (room, lines) = loop {
         let room = budget.saturating_sub(
             text.len()
@@ -195,7 +186,7 @@ pub(super) fn triage_subject(
                 + roles_len
                 + headings
                 + shortened_notice(total).len()
-                + omitted_notice(omitted_threads, omitted_finished).len(),
+                + omitted_notice(omitted_threads).len(),
         );
         let lines: usize = groups
             .iter()
@@ -208,11 +199,6 @@ pub(super) fn triage_subject(
         if !groups[thread_group].entries.is_empty() {
             groups[thread_group].entries.remove(0);
             omitted_threads += 1;
-        } else if let Some(index) =
-            finished_group.filter(|&index| !groups[index].entries.is_empty())
-        {
-            groups[index].entries.pop();
-            omitted_finished += 1;
         } else {
             return Err(BriefError::TriageLists {
                 size: lines,
@@ -247,7 +233,7 @@ pub(super) fn triage_subject(
             };
         }
     }
-    text += &omitted_notice(omitted_threads, omitted_finished);
+    text += &omitted_notice(omitted_threads);
     text += &shortened_notice(shortened);
     roles.iter().for_each(|line| text.push_str(line));
     text.push('\n');
@@ -263,15 +249,6 @@ pub(super) fn triage_subject(
 struct TriageEntry {
     full: String,
     short: String,
-}
-
-impl TriageEntry {
-    fn same(line: String) -> Self {
-        Self {
-            short: line.clone(),
-            full: line,
-        }
-    }
 }
 
 /// A triage list: its heading, then its entries. With no entries the
@@ -317,17 +294,15 @@ pub(super) fn role_entries(roles: &[RoleLine], room: usize) -> Result<Vec<String
     Ok(lines)
 }
 
-/// The lists a triage brief places the note against: current pieces of
-/// work in full, streams with keeper and key rule, pieces finished in the
-/// last 30 days by name and scope, and the owner's other open threads
-/// (D-125-1).
+/// The unhidden channels and the owner's other recent open threads, for a triage
+/// brief.
 fn triage_lines(store: &Store, note: &Post) -> Result<(Vec<TriageGroup>, usize), BriefError> {
     let facts = store.triage_facts(note.id)?;
     let mut groups = Vec::new();
     let mut works = TriageGroup {
         heading: match facts.works.is_empty() {
-            true => "### Pieces of work\n\nNone open.\n".to_string(),
-            false => "### Pieces of work\n".to_string(),
+            true => "### Channels\n\nNone.\n".to_string(),
+            false => "### Channels\n".to_string(),
         },
         entries: Vec::new(),
     };
@@ -342,7 +317,7 @@ fn triage_lines(store: &Store, note: &Post) -> Result<(Vec<TriageGroup>, usize),
                 .collect::<Vec<_>>()
                 .join(", "),
         };
-        let short = format!("- `{}`: {}. Scope: {}.\n", work.slug, work.name, work.scope);
+        let short = format!("- `{}`: {}.\n", work.slug, cut(&work.name, 20));
         let mut full = format!(
             "- `{}`: {}. Scope: {}. Tickets: {tickets}.\n",
             work.slug, work.name, work.scope
@@ -353,42 +328,6 @@ fn triage_lines(store: &Store, note: &Post) -> Result<(Vec<TriageGroup>, usize),
         works.entries.push(TriageEntry { full, short });
     }
     groups.push(works);
-    if !facts.streams.is_empty() {
-        groups.push(TriageGroup {
-            heading: "\n### Streams\n\nOne open thread per key: a root posted with \
-                      `--work <slug> --key <text>` is refused while the stream holds one with \
-                      that key.\n"
-                .to_string(),
-            entries: facts
-                .streams
-                .iter()
-                .map(|stream| {
-                    TriageEntry::same(format!(
-                        "- `{}`: {}. Scope: {}. Keeper: {}.\n",
-                        stream.slug,
-                        stream.name,
-                        stream.scope,
-                        stream.keeper.as_deref().unwrap_or("-")
-                    ))
-                })
-                .collect(),
-        });
-    }
-    if !facts.finished.is_empty() {
-        groups.push(TriageGroup {
-            heading: "\n### Finished in the last 30 days\n".to_string(),
-            entries: facts
-                .finished
-                .iter()
-                .map(|work| {
-                    TriageEntry::same(format!(
-                        "- `{}`: {}. Scope: {}.\n",
-                        work.slug, work.name, work.scope
-                    ))
-                })
-                .collect(),
-        });
-    }
     let mut threads = TriageGroup {
         heading: match facts.threads.is_empty() {
             true => "\n### The owner's other open threads\n\nNone.\n".to_string(),

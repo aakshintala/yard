@@ -5,8 +5,8 @@
 use rusqlite::{OptionalExtension, params};
 
 use super::{Store, StoreError};
-use crate::ports::job_runner::QuotaView;
-use crate::types::Timestamp;
+use crate::values::ids::Timestamp;
+use crate::values::runner::QuotaView;
 
 /// One provider's reading.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -117,7 +117,7 @@ impl Store {
     }
 
     /// Set the `[quota]` keys a condition's detail reads readings with.
-    pub(crate) fn with_quota(mut self, quota: crate::config::Quota) -> Store {
+    pub(crate) fn with_quota(mut self, quota: crate::values::quota::Quota) -> Store {
         self.quota = quota;
         self
     }
@@ -192,7 +192,7 @@ impl Store {
         &self,
         provider: &str,
         quota_key: Option<&str>,
-        quota: &crate::config::Quota,
+        quota: &crate::values::quota::Quota,
     ) -> Result<Option<Timestamp>, StoreError> {
         let now = self.now();
         let readings = self.quota_readings()?;
@@ -224,7 +224,10 @@ impl Store {
     /// the provider's `min_left`), those `critical`, and those known to
     /// have room, with the paces of their limits. A feed reading older than
     /// `max_age_minutes` is `unknown`, as is any status but the four.
-    pub(crate) fn quota_view(&self, quota: &crate::config::Quota) -> Result<QuotaView, StoreError> {
+    pub(crate) fn quota_view(
+        &self,
+        quota: &crate::values::quota::Quota,
+    ) -> Result<QuotaView, StoreError> {
         let now = self.now();
         let mut view = QuotaView::default();
         for reading in self.quota_readings()? {
@@ -277,7 +280,7 @@ impl Store {
 }
 
 /// Whether a feed reading is older than `[quota] max_age_minutes`.
-fn stale(reading: &QuotaReading, now: Timestamp, quota: &crate::config::Quota) -> bool {
+fn stale(reading: &QuotaReading, now: Timestamp, quota: &crate::values::quota::Quota) -> bool {
     let max_age = i64::from(quota.max_age_minutes) * 60_000;
     now.0.saturating_sub(reading.at.0) > max_age
 }
@@ -441,9 +444,10 @@ impl Store {
              ORDER BY seq",
         )?;
         let rows: Vec<(i64, i64)> = statement
-            .query_map(params![crate::dispatcher::UNPARKED, since.0], |row| {
-                Ok((row.get(0)?, row.get(1)?))
-            })?
+            .query_map(
+                params![crate::values::constants::UNPARKED, since.0],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?
             .collect::<Result<_, _>>()?;
         let mut last: std::collections::BTreeMap<i64, i64> = std::collections::BTreeMap::new();
         for (ticket, seq) in &rows {
@@ -452,7 +456,7 @@ impl Store {
         let mut merged_clean = 0;
         for (ticket, seq) in &last {
             let mut clean = false;
-            for event in self.events(crate::types::TicketId(*ticket))? {
+            for event in self.events(crate::values::ids::TicketId(*ticket))? {
                 if event.seq <= *seq {
                     continue;
                 }
@@ -480,13 +484,13 @@ mod tests {
     use std::sync::Arc;
 
     use super::*;
-    use crate::ports::clock::fake::FakeClock;
+    use crate::values::clock::fake::FakeClock;
 
     /// A provider marked out by a job is out until its reset, then back,
     /// and the reading outlives the connection that wrote it.
     #[test]
     fn a_depleted_reading_holds_until_its_reset_and_survives_a_restart() {
-        let dir = crate::testing::temp_path("quota");
+        let dir = crate::store::testing::temp_path("quota");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("yard.db");
@@ -520,8 +524,8 @@ mod tests {
 
     #[test]
     fn provider_measures_use_a_fixed_number_of_statements() {
-        use crate::ports::job_runner::JobKind;
         use crate::store::testing::{store, ticket};
+        use crate::values::runner::JobKind;
         use serde_json::json;
         use std::ffi::{c_int, c_uint, c_void};
         use std::sync::atomic::{AtomicUsize, Ordering};
@@ -587,9 +591,9 @@ mod tests {
     /// window left out, and a job picked twice counted once, on its latest.
     #[test]
     fn known_picks_fallbacks_and_limit_failures_give_the_expected_figures() {
-        use crate::ports::job_runner::{JobKind, JobModel, JobState};
         use crate::store::testing::{store, ticket};
-        use crate::types::Tier;
+        use crate::values::ids::Tier;
+        use crate::values::runner::{JobKind, JobModel, JobState};
         use serde_json::json;
 
         let (store, clock) = store();
@@ -689,7 +693,11 @@ mod tests {
         );
         // No unpark carries a model before M5: no move (D-184-1).
         store
-            .append_event(id, crate::dispatcher::UNPARKED, &json!({"by": "flywheel"}))
+            .append_event(
+                id,
+                crate::values::constants::UNPARKED,
+                &json!({"by": "flywheel"}),
+            )
             .unwrap();
         assert_eq!(store.model_moves(since).unwrap(), ModelMoves::default());
     }
@@ -762,8 +770,8 @@ mod tests {
     /// prepares; the row read fails) is the store's error, not zero.
     #[test]
     fn an_unreadable_tokens_column_is_an_error_not_zero_tokens() {
-        use crate::ports::job_runner::JobKind;
         use crate::store::testing::{store, ticket};
+        use crate::values::runner::JobKind;
         use serde_json::json;
 
         let (store, _) = store();

@@ -68,11 +68,12 @@ fn read_standing(st: &mut State, origin: &str, repo: &str) {
 /// Reads again what an open report shows, on the lists' schedule: the standing list is read by
 /// [`super::reports::tick`], and here The week and each open standing report.
 pub(super) fn tick(st: &mut State) -> bool {
-    let mut started = if !super::rail_covers(st) && matches!(super::layout::main_screen(st), Screen::System(_)) {
-        week::again(st)
-    } else {
-        false
-    };
+    let mut started =
+        if !super::rail_covers(st) && matches!(super::layout::main_screen(st), Screen::System(_)) {
+            week::again(st)
+        } else {
+            false
+        };
     let open = match st.top() {
         Screen::Report(r) if !r.standing.reading => Some(r.standing.repo.clone()),
         _ => None,

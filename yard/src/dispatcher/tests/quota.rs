@@ -104,7 +104,7 @@ fn raised_build_uses_normal_quota_and_host_fit() {
     );
     let view = store.quota_view(&config.quota).unwrap();
     let wait = dispatcher
-        .out_of_quota(&view, &ticket, &store.events(id).unwrap(), &host)
+        .out_of_quota(&view, &ticket, &host)
         .unwrap()
         .unwrap();
     assert_eq!(wait.0, JobKind::Build);

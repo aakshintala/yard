@@ -262,6 +262,23 @@ mod tests {
     }
 
     #[test]
+    fn absent_chief_alert_reaches_owner_with_opening_command() {
+        let (store, _) = store();
+        let mut routing = crate::store::testing::routing();
+        routing.roles.push("chief".to_string());
+        routing.set_up.push("chief".to_string());
+        routing.alerts.github_repo = crate::values::authority::RoleList::of(&["chief"]);
+        let store = store.with_routing(routing).with_chief(Some("chief"));
+        let post = raise(&store, "github:chief-test").unwrap().unwrap();
+        assert_eq!(post.addressee, "owner");
+        assert!(
+            whole(&post).contains("Run yard-chief on the home for help."),
+            "{}",
+            whole(&post)
+        );
+    }
+
+    #[test]
     fn no_not_there_card_inside_the_start_window_and_one_still_due_is_judged_after() {
         let (store, clock) = store();
         store.service_started().unwrap();
@@ -394,7 +411,8 @@ mod tests {
     fn an_alert_straight_to_the_owner_still_copies_to_the_roles_after_the_first() {
         let (store, _clock) = store();
         let mut routing = store.routing.clone();
-        routing.alerts.github_repo = crate::config::RoleList::of(&["switchyard", "flywheel"]);
+        routing.alerts.github_repo =
+            crate::values::authority::RoleList::of(&["switchyard", "flywheel"]);
         let store = store.with_routing(routing);
         raise(&store, "github:a").unwrap();
         assert_eq!(store.alert_copies("github:a").unwrap().len(), 1);

@@ -15,6 +15,7 @@ use yard::store::{LanePlace, Store};
 use yard::types::TicketId;
 
 use super::world::*;
+use crate::hermetic;
 
 /// pipeline.md section 4: the runner starts a resume and the harness then
 /// refuses it, its session deleted or expired. The job is retried once as a
@@ -442,4 +443,137 @@ fn a_verify_whose_resumed_model_switch_is_refused_is_retried_fresh_in_the_same_r
     assert!(verify.lane.resume.is_none());
     assert_eq!(round(&world), 1);
     assert_eq!(world.started(JobKind::Fix), 1);
+}
+
+/// A runner of jobs whose dirs are under `root/state`, for what it reads of
+/// one that ended.
+fn live_runner(root: &std::path::Path) -> yard::ports::job_runner::live::LiveJobRunner {
+    use std::time::Duration;
+    use yard::ports::job_runner::live::{Harnesses, LiveConfig, LiveJobRunner};
+
+    hermetic::no_rustc_wrapper(root);
+    LiveJobRunner::new(LiveConfig {
+        builds: None,
+        lease: None,
+        credential_config: None,
+        url: None,
+        token: None,
+        api_url: None,
+        own_uid_sends: false,
+        send_dir: None,
+        sender_uid: None,
+        test_threads: 1,
+        yard: env!("CARGO_BIN_EXE_yard").into(),
+        path: hermetic::path_with(&["git", "sh"]),
+        state: root.join("state"),
+        briefs: std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("briefs")
+            .into(),
+        models: Default::default(),
+        check: "true".to_string(),
+        check_split: None,
+        check_tests: None,
+        format: None,
+        base_branch: "main".to_string(),
+        clones: root.join("clones"),
+        worktrees: root.join("worktrees"),
+        check_tmp: root.join("tmp"),
+        check_env: Vec::new(),
+        check_timeout: Duration::from_secs(60),
+        base_timeout: Duration::from_secs(60),
+        failed_test_pattern: None,
+        passed_test_pattern: None,
+        running_test_pattern: None,
+        test_report: None,
+        job_timeout: None,
+        session_keep_days: 60,
+        harness: Harnesses {
+            table: Default::default(),
+            idle_secs: 3600,
+            tool_idle_secs: 3600,
+            refuse: Vec::new(),
+            session_log: Default::default(),
+        },
+        cache_max_gb: None,
+        measure_build: false,
+    })
+}
+
+/// How the next author job's session is picked after an ended job ran one
+/// real `yard` command on each of `relays` in turn, the runner's reading of
+/// that job given to the conductor.
+fn picked_after_yard_commands(name: &str, relays: &[&str]) -> Vec<(String, Option<String>)> {
+    use std::io::{BufRead, BufReader, Write};
+    use yard::ports::job_runner::{JobHandle, JobRunner};
+
+    let world = World::new(name);
+    let ticket = world.ticket();
+    world.jobs.use_model(JobKind::Build, "example/a-1", "a");
+    world.jobs.use_model(JobKind::Fix, "example/a-1", "a");
+    let root = world.dir.join("live");
+    let key = "t-1-build-1-1";
+    let job = root.join("state").join(key);
+    std::fs::create_dir_all(&job).unwrap();
+    std::fs::write(job.join("kind"), "build").unwrap();
+    std::fs::write(job.join("session"), "s-1\n").unwrap();
+    let live = live_runner(&root);
+    let handle = JobHandle(key.to_string());
+    assert!(live.can_resume(&handle));
+
+    // A short dir: a socket path has a 103-byte limit.
+    let sockets = hermetic::temp_path(name);
+    std::fs::create_dir_all(&sockets).unwrap();
+    for (index, relay) in relays.iter().enumerate() {
+        let socket = sockets.join(index.to_string());
+        // "refuses" answers with a refusal; "gone" has no socket at all.
+        let serving = (*relay == "refuses").then(|| {
+            let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+            std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut line = String::new();
+                BufReader::new(stream.try_clone().unwrap())
+                    .read_line(&mut line)
+                    .unwrap();
+                stream.write_all(b"{\"error\":\"no\"}\n").unwrap();
+            })
+        });
+        let status = hermetic::command(env!("CARGO_BIN_EXE_yard"))
+            .args(["ticket", "ready"])
+            .env("YARD_URL", format!("unix://{}", socket.display()))
+            .env("YARD_SLOT_WAITS", job.join("slot-waits"))
+            .output()
+            .unwrap()
+            .status;
+        assert!(!status.success());
+        if let Some(serving) = serving {
+            serving.join().unwrap();
+        }
+    }
+    let _ = std::fs::remove_dir_all(&sockets);
+
+    build_then_fix_after(&world, ticket, || {
+        if live.can_resume(&handle) {
+            world.jobs.resumable();
+        }
+    });
+    sessions_picked(&world, ticket, JobKind::Fix)
+}
+
+/// t-3084: a job whose last `yard` command got no answer leaves a session the
+/// next job does not resume.
+#[test]
+fn a_job_that_could_not_reach_yardd_is_followed_by_a_new_session() {
+    assert_eq!(
+        picked_after_yard_commands("unreached", &["gone"]),
+        [("new".to_string(), Some("refused".to_string()))]
+    );
+}
+
+/// t-3084: an outage the job's commands came through keeps its session.
+#[test]
+fn a_job_that_reached_yardd_again_has_its_session_resumed() {
+    assert_eq!(
+        picked_after_yard_commands("reached", &["gone", "refuses"]),
+        [("resumed".to_string(), None)]
+    );
 }

@@ -1,11 +1,11 @@
 use std::sync::Arc;
 
 use super::*;
-use crate::ports::clock::SystemClock;
 use crate::store::{NewPost, OWNER, PostKind};
+use crate::values::clock::SystemClock;
 
 fn dir(name: &str) -> std::path::PathBuf {
-    let dir = crate::testing::temp_path(&format!("read-only-{name}"));
+    let dir = crate::store::testing::temp_path(&format!("read-only-{name}"));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     dir

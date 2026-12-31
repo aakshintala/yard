@@ -29,8 +29,8 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::{Cause, Severity};
-use crate::ports::job_runner::{JobOutput, Quote};
-use crate::types::FindingId;
+use crate::values::ids::FindingId;
+use crate::values::runner::{JobOutput, Quote};
 
 /// One finding of a review.
 #[derive(Deserialize)]

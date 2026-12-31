@@ -666,11 +666,7 @@ pub fn ends_only_through_tool(kind: JobKind) -> bool {
         )
 }
 
-/// Whether a `kind` job is a reviewer's: a review, a behaviour review or a
-/// verify, which ends with its findings in its form.
-pub fn is_reviewer(kind: JobKind) -> bool {
-    matches!(kind, JobKind::Review | JobKind::Behaviour | JobKind::Verify)
-}
+pub use crate::values::runner::is_reviewer;
 
 /// Whether a `kind` job's dirty worktree is discarded, not saved as WIP: a
 /// reviewer's, and a plan verify's, which leaves findings and no work for the

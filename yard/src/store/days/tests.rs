@@ -1,9 +1,9 @@
 use std::sync::Arc;
 
 use super::*;
-use crate::ports::clock::SystemClock;
-use crate::ports::clock::fake::FakeClock;
 use crate::store::commitments::parse_at;
+use crate::values::clock::SystemClock;
+use crate::values::clock::fake::FakeClock;
 
 /// Set in the child process that
 /// [`the_system_clock_gives_the_same_days_in_los_angeles`] starts.
@@ -80,7 +80,7 @@ fn child_with_the_system_clock() {
 
 #[test]
 fn the_system_clock_gives_the_same_days_in_los_angeles() {
-    let out = crate::testing::command(std::env::current_exe().unwrap())
+    let out = crate::store::testing::command(std::env::current_exe().unwrap())
         .args(["--exact", "store::days::tests::child_with_the_system_clock"])
         .env("TZ", "America/Los_Angeles")
         .env(CHILD, "1")

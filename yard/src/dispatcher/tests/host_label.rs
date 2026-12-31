@@ -79,13 +79,29 @@ fn import(store: &Store, config: &Config, author: &str) -> TicketId {
         milestone: None,
         author: author.to_string(),
     });
-    let keep = |text: &str| text.to_string();
+    let keep = |text: &str| Ok(text.to_string());
     let polled = crate::sync::poll(store, config, &github, REPO, &keep, &|| true).unwrap();
     let id = polled.made[0];
     store
         .append_event(id, crate::dispatcher::UNPARKED, &json!({}))
         .unwrap();
     id
+}
+
+#[test]
+fn access_only_host_label_leaves_ticket_unmarked() {
+    let (mut config, _dir) = far_config("label-access-only");
+    let clock = fake_clock();
+    let store = Store::open(&config.database, clock.clone()).unwrap();
+    let id = import(&store, &config, "member");
+    config.repos.get_mut(REPO).unwrap().access_only = true;
+    let lanes = Arc::new(RefusesSteps {
+        refusing: Vec::new(),
+        ran_on: Mutex::new(Vec::new()),
+    });
+    let mut dispatcher = Dispatcher::new(config, clock, lanes, Arc::new(Shared::new(4))).unwrap();
+    dispatcher.tick().unwrap();
+    assert_eq!(store.ticket(id).unwrap().host_mark, None);
 }
 
 #[test]

@@ -5,41 +5,43 @@ thread-heading "Thread" 68 14 48 21 bg=#e0e0e0 ink=#202020
 thread-place "General" 124 14 48 20 bg=#e0e0e0 ink=#606060 label="General"
 thread-more "" 330 2 44 44 bg=#e0e0e0 ink=#202020 label="Thread actions"
 thread-posts "" 0 48 390 658 bg=#e0e0e0 ink=#202020
-thread-top "" 16 335 358 16 bg=#e0e0e0 ink=#e0e0e0
-- "Fri 2 Jan 1970" 159 366 73 12 bg=#e0e0e0 ink=#606060
-- "Reply" 39 406 29 12 bg=#e0e0e0 ink=#202020
-- "Flywheel" 54 394 56 20 bg=#e0e0e0 ink=#202020
-- "00:00" 116 398 31 12 bg=#e0e0e0 ink=#808080
-- "All is well." 54 416 320 22 bg=#e0e0e0 ink=#202020
-- "What the roles wrote · 2 posts" 28 451 185 20 bg=#e0e0e0 ink=#202020
-- "Reply" 39 499 29 12 bg=#e0e0e0 ink=#202020
-- "Surveyor" 54 491 56 20 bg=#e0e0e0 ink=#202020
-- "00:00" 116 495 31 12 bg=#e0e0e0 ink=#808080
-- "The disk is full." 54 513 320 22 bg=#e0e0e0 ink=#202020
-- "Reply" 39 561 29 12 bg=#e0e0e0 ink=#202020
-mark-owner "" 16 553 28 28 bg=#e0e0e0 ink=#202020
-- "Y" 26 561 8 12 bg=#e0e0e0 ink=#202020
-- "You" 54 553 24 20 bg=#e0e0e0 ink=#202020
-- "00:00" 84 557 31 12 bg=#e0e0e0 ink=#808080
-- "Which disk?\u{a0}\u{e000}" 54 575 320 22 bg=#e0e0e0 ink=#202020
-- "Reply" 39 624 29 12 bg=#e0e0e0 ink=#202020
-- "Surveyor" 54 616 56 20 bg=#e0e0e0 ink=#202020
-- "00:00" 116 620 31 12 bg=#e0e0e0 ink=#808080
-- "The box's." 54 638 320 22 bg=#e0e0e0 ink=#202020
-- "Flywheel resolved this" 16 666 358 12 bg=#e0e0e0 ink=#808080
+thread-top "" 16 314 358 16 bg=#e0e0e0 ink=#e0e0e0
+- "Fri 2 Jan 1970" 159 345 73 12 bg=#e0e0e0 ink=#606060
+- "Reply" 39 385 29 12 bg=#e0e0e0 ink=#202020
+- "Flywheel" 54 373 56 20 bg=#e0e0e0 ink=#202020
+- "00:00" 116 377 31 12 bg=#e0e0e0 ink=#808080
+- "to you" 153 377 32 12 bg=#e0e0e0 ink=#606060
+- "All is well." 54 395 320 22 bg=#e0e0e0 ink=#202020
+- "What the roles wrote · 2 posts" 28 430 185 20 bg=#e0e0e0 ink=#202020
+- "Reply" 39 478 29 12 bg=#e0e0e0 ink=#202020
+- "Surveyor" 54 470 56 20 bg=#e0e0e0 ink=#202020
+- "00:00" 116 474 31 12 bg=#e0e0e0 ink=#808080
+- "to you" 153 474 32 12 bg=#e0e0e0 ink=#606060
+- "The disk is full." 54 492 320 22 bg=#e0e0e0 ink=#202020
+- "Reply" 39 540 29 12 bg=#e0e0e0 ink=#202020
+mark-owner "" 16 532 28 28 bg=#e0e0e0 ink=#202020
+- "Y" 26 540 8 12 bg=#e0e0e0 ink=#202020
+- "You" 54 532 24 20 bg=#e0e0e0 ink=#202020
+- "00:00" 84 536 31 12 bg=#e0e0e0 ink=#808080
+- "Which disk?\u{a0}\u{e000}" 54 554 320 22 bg=#e0e0e0 ink=#202020
+- "Reply" 39 603 29 12 bg=#e0e0e0 ink=#202020
+- "Surveyor" 54 595 56 20 bg=#e0e0e0 ink=#202020
+- "00:00" 116 599 31 12 bg=#e0e0e0 ink=#808080
+- "The box's." 54 617 320 22 bg=#e0e0e0 ink=#202020
+- "Flywheel resolved this" 16 645 358 12 bg=#e0e0e0 ink=#808080
 thread-working "Flywheel is working, 29935439 min" 16 682 358 12 bg=#e0e0e0 ink=#606060
 phone-shell "" 16 719 358 51 bg=#e0e0e0 ink=#202020
 attach-plus "" 20 723 44 44 bg=#e0e0e0 ink=#202020 label="Attach"
 reply "" 68 728 302 34 bg=#e0e0e0 ink=#808080
 home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#806000
-bar-home "" 16 786 72 44 bg=#e0e0e0 ink=#2080e0 label="Home"
-- "Home" 36 813 31 12 bg=#e0e0e0 ink=#2080e0
-bar-inbox "" 88 786 72 44 bg=#e0e0e0 ink=#806000 label="Inbox, 4 need you"
-- "4" 139 787 7 12 bg=#e0e0e0 ink=#806000
-- "Inbox" 109 813 29 12 bg=#e0e0e0 ink=#606060
-bar-recent "" 159 786 72 44 bg=#e0e0e0 ink=#606060 label="Recent"
-- "Recent" 177 813 36 12 bg=#e0e0e0 ink=#606060
-bar-tickets "" 231 786 72 44 bg=#e0e0e0 ink=#606060 label="Tickets"
-- "Tickets" 248 813 38 12 bg=#e0e0e0 ink=#606060
-bar-search "" 302 786 72 44 bg=#e0e0e0 ink=#606060 label="Search"
-- "Search" 320 813 37 12 bg=#e0e0e0 ink=#606060
+bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#2080e0 label="Home"
+- "Home" 45 813 31 12 bg=#e0e0e0 ink=#2080e0
+bar-recent "" 106 786 90 44 bg=#e0e0e0 ink=#806000 label="Recent, 4 need you"
+bar-recent-icon "" 139 791 22 22 bg=#e0e0e0 ink=#606060
+bar-recent-count "" 161 785 16 16 bg=#e0e0e0 ink=#806000
+- "4" 166 787 7 12 bg=#e0e0e0 ink=#806000
+- "Recent" 132 813 36 12 bg=#e0e0e0 ink=#606060
+bar-tickets "" 195 786 90 44 bg=#e0e0e0 ink=#606060 label="Tickets"
+- "Tickets" 221 813 38 12 bg=#e0e0e0 ink=#606060
+bar-search "" 285 786 90 44 bg=#e0e0e0 ink=#606060 label="Search"
+- "Search" 311 813 37 12 bg=#e0e0e0 ink=#606060

@@ -15,7 +15,7 @@ pub(crate) fn recent(
 ) -> Result<Value, StoreError> {
     store.reading(|| {
         let keys = store.recent_threads(before, PAGE + 1)?;
-        let jobs = store.running_activations()?;
+        let jobs = store.active_activations()?;
         let next_before = (keys.len() > PAGE).then(|| keys[PAGE - 1].1);
         let mut topics = Vec::new();
         for (root, _) in keys.into_iter().take(PAGE) {

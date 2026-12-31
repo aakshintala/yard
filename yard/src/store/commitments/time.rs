@@ -1,7 +1,7 @@
 //! Commitment and store date and time utilities. Edit for parsing and formatting times.
 
 use super::{DAY_MS, MINUTE_MS};
-use crate::types::Timestamp;
+use crate::values::ids::Timestamp;
 
 /// `YYYY-MM-DDTHH:MMZ`, UTC, to ms. None when malformed or not a real date.
 pub fn parse_at(text: &str) -> Option<Timestamp> {

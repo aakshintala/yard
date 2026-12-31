@@ -1,40 +1,71 @@
 recent-page "" 0 0 390 778 bg=#000000 ink=#e0e0e0
 back "" 16 2 44 44 bg=#000000 ink=#e0e0e0 label="Back"
 recent-title "Recent" 68 14 47 21 bg=#000000 ink=#e0e0e0
-- "All" 28 64 13 12 bg=#000000 ink=#e0e0e0
-- "Unread 4" 73 64 49 12 bg=#404040 ink=#e0e0e0
-- "Mark all read" 281 60 81 20 bg=#000000 ink=#e0e0e0
-unread-50 "" 0 92 390 80 bg=#000000 ink=#e0e0e0 label="Socket test fails on the box only"
-- "Surveyor" 78 104 56 20 bg=#000000 ink=#e0e0e0
-- "in #console" 138 109 170 12 bg=#000000 ink=#e0e0e0
-- "2 Dec 13:43" 312 109 62 12 bg=#000000 ink=#c0c0c0
-- "Found it: the runner keeps /run between jobs." 78 126 296 20 bg=#000000 ink=#e0e0e0
-- "Replying to: Socket test fails on the box only" 78 148 296 12 bg=#000000 ink=#e0e0e0
-- "Switchyard" 78 185 69 20 bg=#000000 ink=#e0e0e0
-- "in General" 151 190 157 12 bg=#000000 ink=#e0e0e0
-- "2 Dec 13:26" 313 190 62 12 bg=#000000 ink=#c0c0c0
-- "The queue runs on the box from tonight." 78 207 296 20 bg=#000000 ink=#e0e0e0
-- "Replying to: Moving the merge queue to the box" 78 229 296 12 bg=#000000 ink=#e0e0e0
-mark-owner "" 32 266 36 36 bg=#404040 ink=#e0e0e0
-- "Y" 46 278 8 12 bg=#404040 ink=#e0e0e0
-- "You" 78 266 24 20 bg=#000000 ink=#e0e0e0
-- "Direct" 106 271 205 12 bg=#000000 ink=#e0e0e0
-- "2 Dec 13:10" 315 271 59 12 bg=#000000 ink=#c0c0c0
-- "Only for the signed writes." 78 288 296 20 bg=#000000 ink=#e0e0e0
-- "Replying to: Touch ID on every answer" 78 310 296 12 bg=#000000 ink=#e0e0e0
-- "Design" 78 347 43 20 bg=#000000 ink=#e0e0e0
-- "Direct" 125 352 184 12 bg=#000000 ink=#e0e0e0
-- "2 Dec 12:53" 313 352 61 12 bg=#000000 ink=#c0c0c0
-- "Filed t-1166: the Inbox row." 78 369 296 20 bg=#000000 ink=#e0e0e0
+recent-mark-all-read "" 269 2 105 44 bg=#000000 ink=#e0e0e0 label="Mark all read"
+- "Mark all read" 281 14 81 20 bg=#000000 ink=#e0e0e0
+recent-filters "" 16 48 222 44 bg=#404040 ink=#e0e0e0
+recent-filter-all "" 16 48 37 44 bg=#404040 ink=#e0e0e0 label="All"
+- "All" 28 64 13 12 bg=#404040 ink=#e0e0e0
+recent-filter-unread "" 61 48 75 44 bg=#e0e0e0 ink=#000000 label="Unread 7"
+- "Unread" 73 64 38 12 bg=#e0e0e0 ink=#000000
+- "7" 118 64 6 12 bg=#e0e0e0 ink=#000000
+recent-filter-needs "" 144 48 94 44 bg=#404040 ink=#e0e0e0 label="Needs you 4"
+- "Needs you" 156 64 56 12 bg=#404040 ink=#e0e0e0
+- "4" 218 64 7 12 bg=#404040 ink=#e0a060
+recent-unread-list "" 0 96 390 682 bg=#000000 ink=#e0e0e0
+- "Flywheel" 62 108 56 20 bg=#000000 ink=#e0e0e0
+- "Direct" 122 113 117 12 bg=#000000 ink=#e0e0e0
+recent-needs-you-215 "" 242 112 67 14 bg=#202020 ink=#e0a060
+- "needs you" 248 113 55 12 bg=#202020 ink=#e0a060
+- "2 Dec 13:55" 313 113 61 12 bg=#000000 ink=#c0c0c0
+- "t-38 parked twice on the same step: merge conflict after updating from main." 62 130 312 40 bg=#000000 ink=#e0e0e0
+- "Replying to: t-38 parked twice on the same step: merge conflict after updating from main." 62 172 312 12 bg=#000000 ink=#e0e0e0
+- "About t-38: Split the panes" 62 186 312 12 bg=#000000 ink=#e0e0e0
+unread-50 "" 0 211 390 80 bg=#000000 ink=#e0e0e0 label="Socket test fails on the box only"
+recent-unread-50 "" 4 237 8 8 bg=#80c0e0 ink=#000000 label="Unread"
+- "Surveyor" 62 223 56 20 bg=#000000 ink=#e0e0e0
+- "in #console" 122 228 186 12 bg=#000000 ink=#e0e0e0
+- "2 Dec 13:43" 312 228 62 12 bg=#000000 ink=#c0c0c0
+- "Found it: the runner keeps /run between jobs." 62 245 312 20 bg=#000000 ink=#e0e0e0
+- "Replying to: Socket test fails on the box only" 62 267 312 12 bg=#000000 ink=#e0e0e0
+- "Surveyor" 62 304 56 20 bg=#000000 ink=#e0e0e0
+- "Direct" 122 309 116 12 bg=#000000 ink=#e0e0e0
+- "needs you" 248 309 55 12 bg=#202020 ink=#e0a060
+- "2 Dec 13:35" 313 309 61 12 bg=#000000 ink=#c0c0c0
+- "While it runs: t-49 keeps the tooltip as it is today, the command and its start time. Once it exits the tooltip shows the exit code." 62 326 312 40 bg=#000000 ink=#e0e0e0
+- "Replying to: When a pane is renamed, should its tab show the new name only, or the name plus the running command?" 62 368 312 12 bg=#000000 ink=#e0e0e0
+- "About t-49: Renamed panes" 62 382 312 12 bg=#000000 ink=#e0e0e0
+- "Switchyard" 62 419 69 20 bg=#000000 ink=#e0e0e0
+- "in General" 135 424 173 12 bg=#000000 ink=#e0e0e0
+- "2 Dec 13:26" 313 424 62 12 bg=#000000 ink=#c0c0c0
+- "The queue runs on the box from tonight." 62 441 312 20 bg=#000000 ink=#e0e0e0
+- "Replying to: Moving the merge queue to the box" 62 463 312 12 bg=#000000 ink=#e0e0e0
+mark-owner "" 16 500 36 36 bg=#404040 ink=#e0e0e0
+- "Y" 30 512 8 12 bg=#404040 ink=#e0e0e0
+- "You" 62 500 24 20 bg=#000000 ink=#e0e0e0
+- "Direct" 90 505 221 12 bg=#000000 ink=#e0e0e0
+- "2 Dec 13:10" 315 505 59 12 bg=#000000 ink=#c0c0c0
+- "Only for the signed writes." 62 522 312 20 bg=#000000 ink=#e0e0e0
+- "Replying to: Touch ID on every answer" 62 544 312 12 bg=#000000 ink=#e0e0e0
+- "Design" 62 581 43 20 bg=#000000 ink=#e0e0e0
+- "Direct" 109 586 200 12 bg=#000000 ink=#e0e0e0
+- "2 Dec 12:53" 313 586 61 12 bg=#000000 ink=#c0c0c0
+- "Filed t-1166: the Inbox row." 62 603 312 20 bg=#000000 ink=#e0e0e0
+- "Switchyard" 62 648 69 20 bg=#000000 ink=#e0e0e0
+- "Direct" 135 653 100 12 bg=#000000 ink=#e0e0e0
+- "needs you" 245 653 55 12 bg=#202020 ink=#e0a060
+- "2 Dec 05:40" 310 653 64 12 bg=#000000 ink=#c0c0c0
+- "May I install yardd as a systemd service on the box, so it starts at boot with no login?" 62 670 312 40 bg=#000000 ink=#e0e0e0
+- "Replying to: May I install yardd as a systemd service on the box, so it starts at boot with no login?" 62 712 312 12 bg=#000000 ink=#e0e0e0
 home-bar "" 0 778 390 66 bg=#000000 ink=#e0e0e0
-bar-home "" 16 786 72 44 bg=#000000 ink=#e0e0e0 label="Home"
-- "Home" 36 813 31 12 bg=#000000 ink=#e0e0e0
-bar-inbox "" 88 786 72 44 bg=#000000 ink=#e0e0e0 label="Inbox, 4 need you"
-- "4" 139 787 7 12 bg=#202020 ink=#e0a060
-- "Inbox" 109 813 29 12 bg=#000000 ink=#e0e0e0
-bar-recent "" 159 786 72 44 bg=#002020 ink=#80c0e0 label="Recent"
-- "Recent" 177 813 36 12 bg=#002020 ink=#80c0e0
-bar-tickets "" 231 786 72 44 bg=#000000 ink=#e0e0e0 label="Tickets"
-- "Tickets" 248 813 38 12 bg=#000000 ink=#e0e0e0
-bar-search "" 302 786 72 44 bg=#000000 ink=#e0e0e0 label="Search"
-- "Search" 320 813 37 12 bg=#000000 ink=#e0e0e0
+bar-home "" 16 786 90 44 bg=#000000 ink=#e0e0e0 label="Home"
+- "Home" 45 813 31 12 bg=#000000 ink=#e0e0e0
+bar-recent "" 106 786 90 44 bg=#002020 ink=#80c0e0 label="Recent, 4 need you"
+bar-recent-icon "" 139 791 22 22 bg=#002020 ink=#80c0e0
+bar-recent-count "" 161 785 16 16 bg=#202020 ink=#e0a060
+- "4" 166 787 7 12 bg=#202020 ink=#e0a060
+- "Recent" 132 813 36 12 bg=#002020 ink=#80c0e0
+bar-tickets "" 195 786 90 44 bg=#000000 ink=#e0e0e0 label="Tickets"
+- "Tickets" 221 813 38 12 bg=#000000 ink=#e0e0e0
+bar-search "" 285 786 90 44 bg=#000000 ink=#e0e0e0 label="Search"
+- "Search" 311 813 37 12 bg=#000000 ink=#e0e0e0

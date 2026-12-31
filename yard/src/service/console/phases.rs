@@ -12,7 +12,7 @@ use super::tickets::step_text;
 use crate::conductor::{Event, Step};
 use crate::dispatcher::SPEND_STOPPED;
 use crate::ports::job_runner::JobKind;
-use crate::store::{EventRow, Finding, FindingState, ReviewKind, Store, StoreError};
+use crate::store::{EventRow, Finding, FindingState, PARK_MOVED, ReviewKind, Store, StoreError};
 use crate::types::{FindingId, JobId, TicketId, Timestamp};
 
 /// Where the ticket is now, which its events alone do not say.
@@ -45,11 +45,56 @@ impl Phase {
     }
 }
 
-/// The ticket's phases, oldest first.
+/// The events a phase never shows, though this build knows them.
+const SILENT: [&str; 20] = [
+    "after_merge.branch_deleted",
+    "after_merge.check_worktree_removed",
+    "after_merge.issue_closed",
+    "after_merge.noted",
+    "after_merge.pr_closed",
+    "after_merge.worktree_removed",
+    "check.compared",
+    "check.direct",
+    "check.merge_repair_granted",
+    "check.started",
+    "check.superseded",
+    "check.to_fix",
+    "ci.history_read",
+    "ci_failed.seen",
+    "host_check.completed",
+    "host_check.failed",
+    "host_check.lost",
+    "host_check.worktree_made",
+    "member.parked",
+    "workflow_merge.check_carried",
+];
+
+/// The events of `ticket` that [`phases`] can show, oldest first: its others
+/// are not read, however many it has.
+pub(super) fn shown(store: &Store, ticket: TicketId) -> Result<Vec<EventRow>, StoreError> {
+    let names = store.event_names(ticket)?;
+    let names: Vec<&str> = names
+        .iter()
+        .map(String::as_str)
+        .filter(|name| shows(name))
+        .collect();
+    store.events_named(ticket, &names)
+}
+
+fn shows(name: &str) -> bool {
+    match name {
+        SPEND_STOPPED | PARK_MOVED | "notice.sent" | "tier.set" | "placement.moved" => true,
+        _ => Event::known(name) && !SILENT.contains(&name),
+    }
+}
+
+/// The ticket's phases, oldest first, from the events [`shown`] gives.
+/// `last_at` is when its last event of any kind was written.
 pub(super) fn phases(
     store: &Store,
     ticket: TicketId,
     filed: Timestamp,
+    last_at: Option<Timestamp>,
     rows: &[EventRow],
     events: &[Event],
     tail: Tail,
@@ -124,7 +169,7 @@ pub(super) fn phases(
         }
     }
     if let Some((step, text)) = tail.running {
-        let at = rows.last().map_or(filed, |row| row.at);
+        let at = last_at.unwrap_or(filed);
         let last = &phases[phases.len() - 1].name;
         if let Some(name) = running_phase(step, last, fixes) {
             phases.push(Phase::new(&name, at));
@@ -405,10 +450,23 @@ fn file(line: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{entry, file, stands_out};
+    use super::{entry, file, shows, stands_out, start_text, step_text};
     use crate::conductor::Event;
     use crate::types::Timestamp;
     use serde_json::json;
+
+    #[test]
+    fn every_event_a_phase_has_words_for_is_read() {
+        for event in crate::ticket_state::position::corpus() {
+            let known = !matches!(event, Event::Unknown | Event::Other { .. });
+            let words = start_text(&Default::default(), &event).or_else(|| step_text(&event));
+            if known {
+                let (name, _) = event.to_row().unwrap();
+                assert_eq!(shows(&name), words.is_some(), "{name}");
+            }
+        }
+        assert!(!shows("ticket.edited"));
+    }
 
     #[test]
     fn a_notice_step_links_its_post() {

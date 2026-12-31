@@ -28,8 +28,9 @@ use super::tokens::token_command;
 use super::{Lanes, Shared};
 use crate::cli::{
     BackupCommand, BuildCommand, CacheCommand, CliError, Command, ConfigCommand, HostCommand,
-    JobCommand, LaneCommand, Output, ParkCommand, RestartCommand, ReviewCommand, SlotCommand,
-    TicketCommand, ToolsCommand, UntilArg, adopted, named, set_by, stop_jobs, variant_args::*,
+    JobCommand, LaneCommand, Output, ParkCommand, RepoCommand, RepoLookArgs, RestartCommand,
+    ReviewCommand, SlotCommand, StateCommand, TicketCommand, ToolsCommand, UntilArg, adopted,
+    named, set_by, stop_jobs, variant_args::*,
 };
 use crate::conductor::ParkReason;
 use crate::config::Enforce;
@@ -47,6 +48,7 @@ mod status;
 mod status_history;
 
 pub use client::{ask, ask_url, ask_url_within, ask_within, park_bundle};
+pub(crate) use client::{reply_url_within, reply_within};
 pub use failure::{Failure, FailureCode};
 pub(crate) use status::{gh_token, settings, status};
 
@@ -186,6 +188,8 @@ impl Server {
             self.shared.drops.note(UNIX, &reason);
             Response::Error(reason.into())
         };
+        // Dropped once the answer is written.
+        let mut measured = None;
         let response = match read {
             Ok(line) if line.trim_end() == BUILD_QUERY => {
                 let build = super::deploy_pick::running_build();
@@ -194,6 +198,11 @@ impl Server {
             }
             Ok(line) => match (serde_json::from_str::<Request>(&line), uid) {
                 (Ok(request), Ok(uid)) => {
+                    let guard = measured.insert(self.shared.requests.socket_guard(&*self.clock));
+                    guard.kind(format!(
+                        "command {}",
+                        command_words_for_metrics(&request.command)
+                    ));
                     let gone = &mut || peer_closed(&stream);
                     let (response, name, job) = self.respond_named(&request, uid, gone);
                     read_job = job;
@@ -755,6 +764,22 @@ impl Server {
         Ok(())
     }
 
+    /// `yard skill`, with a role held to its own output cap.
+    #[inline(never)]
+    fn skill(
+        &self,
+        command: &crate::cli::SkillCommand,
+        caller: &Caller,
+    ) -> Result<Output, CliError> {
+        let config = self.config.get();
+        let role = match &caller.actor {
+            actor::Actor::Identity(identity) => crate::values::authority::role_of(identity),
+            _ => None,
+        };
+        let cap = role.map(|role| crate::cli::skill::output_cap(&config, role));
+        crate::cli::skill::skill_command(command, &config, self.clock.now(), cap)
+    }
+
     #[allow(clippy::large_stack_frames)] // the stored-settings read grew the frame past the lint; it runs once on a big thread stack
     fn execute(
         &self,
@@ -815,6 +840,7 @@ impl Server {
                 }
                 Ok(out)
             }
+            Command::Skill { command } => self.skill(command, caller),
             Command::Owner { command } => {
                 let store = Store::open_configured(&self.config.get(), self.clock.clone())?;
                 owner_command(command, caller, &store)
@@ -834,6 +860,15 @@ impl Server {
                 repo,
                 *workflows,
                 *read_only,
+                &self.shared.tokens,
+            ),
+            Command::Repo {
+                command: RepoCommand::Look(RepoLookArgs { repo, file }),
+            } => super::repo_look::repo_look(
+                &self.config.get(),
+                &caller.actor.name(),
+                repo,
+                file.as_deref(),
                 &self.shared.tokens,
             ),
             Command::Gh(_) => {
@@ -1073,6 +1108,22 @@ impl Server {
             Command::Backup {
                 command: BackupCommand::Now,
             } => backup::now(&self.config.get(), self.clock.clone(), &self.shared),
+            Command::State {
+                command: StateCommand::Rebuild { ticket, .. },
+            } => {
+                let store = Store::open_configured(&self.config.get(), self.clock.clone())?;
+                let rebuilt = store.rebuild_states(*ticket)?;
+                Ok(Output {
+                    value: json!({ "rebuilt": rebuilt }),
+                    text: match ticket {
+                        Some(ticket) => format!("{ticket}: state rebuilt"),
+                        None => format!("{rebuilt} tickets: state rebuilt"),
+                    },
+                    code: 0,
+                    raw: false,
+                    notes: Vec::new(),
+                })
+            }
             Command::Tools {
                 command: ToolsCommand::Deploy { sha, by },
             } => {
@@ -1165,6 +1216,59 @@ impl Server {
                     &added,
                 )
                 .map_err(|why| CliError::Service(format!("role add {name}: {why}")))
+            }
+            Command::Role {
+                command:
+                    crate::cli::RoleCommand::Host {
+                        role,
+                        host,
+                        subject,
+                    },
+            } => {
+                let store = Store::open_configured(&self.config.get(), self.clock.clone())?;
+                let (value, text) = super::role_hosts::choose(
+                    &store,
+                    &caller.actor,
+                    role,
+                    subject.as_deref(),
+                    host,
+                )
+                .map_err(|why| CliError::Service(format!("role host {role}: {why}")))?;
+                Ok(Output {
+                    value,
+                    text,
+                    code: 0,
+                    raw: false,
+                    notes: Vec::new(),
+                })
+            }
+            Command::Role {
+                command:
+                    crate::cli::RoleCommand::Move {
+                        role,
+                        subject,
+                        host,
+                        abandon_lost,
+                        confirm,
+                    },
+            } => {
+                let store = Store::open_configured(&self.config.get(), self.clock.clone())?;
+                let ask = super::role_hosts::Ask {
+                    subject,
+                    host,
+                    abandon_lost: *abandon_lost,
+                    confirm: *confirm,
+                };
+                let (value, text) =
+                    super::role_hosts::move_thread(&store, &caller.actor, role, &ask)
+                        .map_err(|why| CliError::Service(format!("role move {role}: {why}")))?;
+                Ok(Output {
+                    value,
+                    text,
+                    code: 0,
+                    raw: false,
+                    notes: Vec::new(),
+                })
             }
             Command::Role {
                 command: crate::cli::RoleCommand::Remove { name },
@@ -1360,6 +1464,8 @@ fn peer_closed(stream: &UnixStream) -> bool {
 }
 
 #[cfg(test)]
+mod access_only_tests;
+#[cfg(test)]
 mod bound_token_tests;
 #[cfg(test)]
 mod deploy_gate_tests;
@@ -1387,6 +1493,8 @@ mod reserve_tests;
 mod share_tests;
 #[cfg(test)]
 mod slot_host_tests;
+#[cfg(test)]
+mod state_tests;
 #[cfg(test)]
 mod stop_slot_tests;
 #[cfg(test)]

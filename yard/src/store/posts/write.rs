@@ -6,6 +6,20 @@ use super::*;
 const NOTICE_SENT: &str = "notice.sent";
 
 impl Store {
+    /// A hold clear must not be undone by a refused notice. Keep a failed
+    /// notice's partial writes out of the caller's transaction.
+    pub(crate) fn hold_clear_notice(&self, new: &NewPost) -> Result<(), StoreError> {
+        self.conn.execute_batch("SAVEPOINT hold_clear_notice")?;
+        if let Err(error) = self.new_post(new) {
+            self.conn
+                .execute_batch("ROLLBACK TO hold_clear_notice; RELEASE hold_clear_notice")?;
+            eprintln!("yardd: hold clear notice was not sent: {error}");
+        } else {
+            self.conn.execute_batch("RELEASE hold_clear_notice")?;
+        }
+        Ok(())
+    }
+
     /// Write `body` as an alert from `yardd` to `owner` unless an earlier
     /// one's body holds `key`, so a condition alerts once across restarts.
     /// Returns whether it wrote.
@@ -167,7 +181,7 @@ impl Store {
         let new = NewPost {
             body: headed_by(
                 &new.sender,
-                &self.keeping_hosts_of(&new.sender, || self.redacted(headline)),
+                &self.keeping_hosts_of(&new.sender, || self.redacted(headline))?,
                 &new.body,
             ),
             ..new.clone()
@@ -265,6 +279,9 @@ impl Store {
         seen: Option<i64>,
         files: &[i64],
     ) -> Result<Post, StoreError> {
+        // Taken before any write this one makes of its own.
+        let quoted = self.quoting.take();
+        self.check_outside(new)?;
         let fyi = self.check_fyi(new, tags, fyi)?;
         check_sender(&new.sender)?;
         // Leading blank lines carry nothing: dropped, so the first
@@ -331,9 +348,6 @@ impl Store {
         }
         let mut verdict = None;
         let mut tagged = tags.to_vec();
-        // The owner's line in a Direct thread tags its role: it is sent the
-        // post, not only subscribed to it.
-        tagged.extend(direct_role);
         if !in_direct
             && let Some(addressee) = &new.addressee
             && addressee != "all"
@@ -391,6 +405,26 @@ impl Store {
             Some(root) => self.standup_of_topic(root.id)?,
             None => None,
         };
+        // The owner's reply whose roles [`Store::owner_reply_goes_to`]
+        // decides, a stand-up's aside, is tagged only where the tags and the
+        // quote name no role.
+        let routed = new.sender == OWNER
+            && standup.is_none()
+            && self.answer_follows.borrow().is_none()
+            && self.closing_note.borrow().is_none()
+            && thread
+                .as_ref()
+                .is_some_and(|root| root.kind != PostKind::Park);
+        let named = match quoted {
+            _ if tags.iter().any(|name| name == "all" || self.is_role(name)) => true,
+            Some(id) => self.role_who_wrote(id)?.is_some(),
+            None => false,
+        };
+        // The owner's line in a Direct thread tags its role: it is sent the
+        // post, not only subscribed to it.
+        if !(routed && named) {
+            tagged.extend(direct_role);
+        }
         // The chair's reply to the owner there: one that tags `owner` (a
         // reply's `--to` is a tag) or replies to a post of the owner's.
         let chair_to_owner = standup.is_some()
@@ -506,7 +540,11 @@ impl Store {
                 // `yardd` reads nothing: the owner's post in its thread is
                 // sent to a role as a tag (console-api.md Amendment 14, "A
                 // reply to yardd").
-                if root.sender == super::super::commitments::YARDD && new.sender == OWNER {
+                let to_reader = match routed {
+                    true => !named && self.reply_pointed(root, i64::MAX)?.is_none(),
+                    false => root.sender == super::super::commitments::YARDD && new.sender == OWNER,
+                };
+                if to_reader {
                     let reader = self.yardd_reader(root)?;
                     if !tagged.contains(&reader) {
                         tagged.push(reader);
@@ -595,6 +633,10 @@ impl Store {
             revision: 1,
             edited: false,
         })?;
+        // Before anything below reads whom the post goes to.
+        if let Some(quoted) = quoted {
+            self.quote_post(&post, quoted)?;
+        }
         let post = self.file_doc_ticket(post)?;
         if let Some(verdict) = verdict {
             self.record_verdict(&post, verdict)?;
@@ -649,6 +691,7 @@ impl Store {
         // (D-891-1, 2).
         self.record_recipients(&post)?;
         self.fire_on_post(&post)?;
+        self.outside_handoff(&post)?;
         if let Some(tx) = tx {
             tx.commit()?;
         }
@@ -706,6 +749,9 @@ impl Store {
             (false, PostKind::Question) => root.clone(),
             (false, _) => return Err(StoreError::NotAQuestion(id)),
         };
+        if super::super::outside::outside_question(&question.body) && !self.topic(root.id)?.open {
+            return Err(StoreError::Settled(root.id));
+        }
         if inner {
             let answered: bool = self.conn.query_row(
                 "SELECT EXISTS (SELECT 1 FROM posts WHERE kind = 'answer' AND reply_to = ?1)",

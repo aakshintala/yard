@@ -43,7 +43,7 @@ fn closing_an_unmerged_ticket_fires_closed_merged_and_live_and_meets_the_rest() 
     let listed = store.unlisted_met("surveyor").unwrap();
     assert_eq!(listed.iter().map(|c| c.id).collect::<Vec<_>>(), met);
     assert_eq!(
-        crate::brief::met_line(&listed[0]),
+        crate::store::render::met_line(&listed[0]),
         format!(
             "- {} (met, closed by yardd) ticket closed before ticket:{id}:parked: x\n",
             listed[0].name()

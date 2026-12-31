@@ -1,14 +1,24 @@
 # Design: a paired eval of yard against the tools it replaces
 
-Status: the paired eval was dropped before any run because the first product repo had already moved. Sections 3 to 8 remain as the reference bench.md cites; section 12, the daily canary, is unaffected. Items marked UNVERIFIED are claims nobody has checked.
+Status: the paired eval was dropped before any run because the first product repo had already moved.
+Sections 3 to 8 remain as the reference bench.md cites; section 12, the daily canary, is unaffected.
+Items marked UNVERIFIED are claims nobody has checked.
 
 ## 1. Why
 
-Yard's claim is that it lands the first product repo's tickets with less cost and fewer hands than the tools that land them today. Every ticket yard has merged so far is on yard's own repo: small, one language, a short CI. The trial of move.md section 6 compares the two systems on different tickets, so a difference in the tickets reads as a difference in the systems.
+Yard's claim is that it lands the first product repo's tickets with less cost and fewer hands than the tools that land them today.
+Every ticket yard has merged so far is on yard's own repo: small, one language, a short CI.
+The trial of move.md section 6 compares the two systems on different tickets, so a difference in the tickets reads as a difference in the systems.
 
-The eval runs the same tickets through both. Its result informs the go of move.md section 7 step 0; it does not give it.
+The eval runs the same tickets through both.
+Its result informs the go of move.md section 7 step 0; it does not give it.
 
-The tickets are ones the old tools have already closed, and both arms run each one fresh (section 4). What the old tools' standing rules learned from those tickets is part of the system being compared, as it stands today. Rejected: scoring the old tools' past runs of those tickets instead of running them again. The old side would be free, but the old runs' models and briefs have since changed. Rejected: a contrived benchmark repo, which has none of what makes the product repo hard (a long CI, tests that start the product's own sessions, thirty documents of rules, rulings in mid-run). Rejected: yard's own repo, where yard's briefs were tuned and where the old tools would be editing the system under test.
+The tickets are ones the old tools have already closed, and both arms run each one fresh (section 4).
+What the old tools' standing rules learned from those tickets is part of the system being compared, as it stands today.
+Rejected: scoring the old tools' past runs of those tickets instead of running them again.
+The old side would be free, but the old runs' models and briefs have since changed.
+Rejected: a contrived benchmark repo, which has none of what makes the product repo hard (a long CI, tests that start the product's own sessions, thirty documents of rules, rulings in mid-run).
+Rejected: yard's own repo, where yard's briefs were tuned and where the old tools would be editing the system under test.
 
 ## 2. Shape
 
@@ -21,9 +31,17 @@ The tickets are ones the old tools have already closed, and both arms run each o
 | Order | Both arms of a pair run at the same time. Rulings are held equal by replay (section 6), not by order |
 | End of a ticket | Merged into its mirror, or stopped by the rules of section 8 |
 
-Why a pair of mirrors for each ticket, and not one mirror per arm or one in all: a mirror's base moves when a ticket merges into it. With one in all, the arm that merges second builds on the first arm's change. With one per arm, the two arms' bases differ from the first merge on, by two different implementations, so later pairs would not start from the same code. Rejected: one mirror per arm with a base branch per pair, which would leave two repos to make in place of twenty. It needs each system to take a base branch per ticket: in the old tools a setting read at about 130 places in 15 scripts, some of them the code that decides whether a commit has landed, and in yard a change across the conductor, both ports, the job runner and the worker. That is new code in both systems just before they are measured, for tools that are deleted after the switch. A mirror per pair needs only the old tools' repo setting (section 3). The eval is expected to run once or twice; a later run makes its own mirrors (section 8.1).
+Why a pair of mirrors for each ticket, and not one mirror per arm or one in all: a mirror's base moves when a ticket merges into it.
+With one in all, the arm that merges second builds on the first arm's change.
+With one per arm, the two arms' bases differ from the first merge on, by two different implementations, so later pairs would not start from the same code.
+Rejected: one mirror per arm with a base branch per pair, which would leave two repos to make in place of twenty.
+It needs each system to take a base branch per ticket: in the old tools a setting read at about 130 places in 15 scripts, some of them the code that decides whether a commit has landed, and in yard a change across the conductor, both ports, the job runner and the worker.
+That is new code in both systems just before they are measured, for tools that are deleted after the switch.
+A mirror per pair needs only the old tools' repo setting (section 3).
+The eval is expected to run once or twice; a later run makes its own mirrors (section 8.1).
 
-Why mirrors and not forks: an account cannot fork its own repo, and a pull request opened from a fork defaults its base to the parent, so a lane could open a PR against the real repo. A mirror is a new repo that receives one push of the pinned commit, as its base branch and has no parent.
+Why mirrors and not forks: an account cannot fork its own repo, and a pull request opened from a fork defaults its base to the parent, so a lane could open a PR against the real repo.
+A mirror is a new repo that receives one push of the pinned commit, as its base branch and has no parent.
 
 ## 3. The mirrors
 
@@ -40,13 +58,23 @@ Why mirrors and not forks: an account cannot fork its own repo, and a pull reque
 | Issue numbers | Pair `NN`'s ticket is issue `NN` on both of its mirrors. The mirror script first files and closes `NN` minus 1 placeholder issues, each with the title `placeholder` and an empty body, the same on both mirrors. The old tools name a lane's session and its inbox by issue number alone, on a host and not in a run directory, so ten tickets with the same issue number would share one session name and one inbox: one live lane would make the others look live, and a ruling for one pair would reach all ten. The 10 pairs are 01 to 10, the reserves' pairs 11 to 16, one for each of the six reserves, taken in the order the reserves are used, the smoke pair 20; no lane inbox below 100 exists on either host from the real repo. The first pull request on a mirror is then `NN` plus 1 in both arms. Rejected: a namespace setting in the old tools for session names and inboxes; it changes four scripts the eval is meant to measure unchanged |
 | After | The mirrors are archived when the report is written. Before that, the run's evidence is copied under `eval/<run>/` in yard's repo: both arms' squashed diffs, the judge's inputs and scores, the ruling log, and each ticket's CI results and layer A rows, so every link in the report resolves without a mirror. A run's mirrors are deleted once its report is accepted, and not before. Deletion is the owner's step: it needs a credential that deletes repos, which no script or role of the eval holds. During a run nothing is deleted (section 8). Nothing is carried back to the real repo by the eval: every ticket's fix is already there |
 
-UNVERIFIED: that the product repo's CI passes on a mirror at the pinned commit with no change. The mirror script checks it on a smoke pair, with the order above (a workflow can be disabled while Actions are off and the repository's default branch is the staging one), two more mirrors made the same way that carry no ticket of the 10 and are archived after.
+UNVERIFIED: that the product repo's CI passes on a mirror at the pinned commit with no change.
+The mirror script checks it on a smoke pair, with the order above (a workflow can be disabled while Actions are off and the repository's default branch is the staging one), two more mirrors made the same way that carry no ticket of the 10 and are archived after.
 
-The old tools take their repo from one setting. Every place in them that names the product repo reads that setting, with the product repo as its default, so each run directory works against its own mirror; the brief templates take the repo's name and checkout path as values. A ticket started with the setting pointing at a mirror opens its PR, reads its rulings and merges there, and makes no call to the product repo. A wrapper runs the old tools' lane check once per run directory, each with its own repo setting, and prints one list with the pair on every line. It gives one combined inbox whose entries are named by pair; a pair's ticket number is its pair number, so the lanes' own inboxes and session names do not collide. It prints a line only for a mirror with a live lane or a line that is not live, and prints the summary lines once. The lane check and the old tools' shared library are otherwise unchanged. The guard that limits which repos a lane's GitHub calls may reach is not changed: adding a repo to it widens a permission and is done apart, by the owner.
+The old tools take their repo from one setting.
+Every place in them that names the product repo reads that setting, with the product repo as its default, so each run directory works against its own mirror; the brief templates take the repo's name and checkout path as values.
+A ticket started with the setting pointing at a mirror opens its PR, reads its rulings and merges there, and makes no call to the product repo.
+A wrapper runs the old tools' lane check once per run directory, each with its own repo setting, and prints one list with the pair on every line.
+It gives one combined inbox whose entries are named by pair; a pair's ticket number is its pair number, so the lanes' own inboxes and session names do not collide.
+It prints a line only for a mirror with a live lane or a line that is not live, and prints the summary lines once.
+The lane check and the old tools' shared library are otherwise unchanged.
+The guard that limits which repos a lane's GitHub calls may reach is not changed: adding a repo to it widens a permission and is done apart, by the owner.
 
 ## 4. The tickets
 
-One role triages all 10 once, before either arm starts, and writes each issue's text. That text is frozen: both mirrors get it word for word, and nobody edits it during the run. Triage is the same work under both systems and is not compared.
+One role triages all 10 once, before either arm starts, and writes each issue's text.
+That text is frozen: both mirrors get it word for word, and nobody edits it during the run.
+Triage is the same work under both systems and is not compared.
 
 | Rule | Detail |
 |---|---|
@@ -63,20 +91,25 @@ One role triages all 10 once, before either arm starts, and writes each issue's 
 
 Nothing is held on the real repo: the pool's issues are closed, so no real lane can take one and no ruling written there during the run reaches either arm.
 
-Rejected: a pool of open issues that no lane has started, held on the real repo for the run. The product repo's backlog is drained in hours, so at any cutoff it holds about 5 issues that meet the left-out rules against the 16 the draw needs, and holding 16 live issues would stall the work they are for.
+Rejected: a pool of open issues that no lane has started, held on the real repo for the run.
+The product repo's backlog is drained in hours, so at any cutoff it holds about 5 issues that meet the left-out rules against the 16 the draw needs, and holding 16 live issues would stall the work they are for.
 
 ## 5. Holding the models equal
 
-The `yard` arm's config for each mirror gives each step and tier a list of one model, so no fallback runs. The `old` arm pins the same model per step when a ticket starts. The review and verify models are from another family than the build model in both arms, which the old tools already enforce.
+The `yard` arm's config for each mirror gives each step and tier a list of one model, so no fallback runs.
+The `old` arm pins the same model per step when a ticket starts.
+The review and verify models are from another family than the build model in both arms, which the old tools already enforce.
 
 | Step | Both arms use |
 |---|---|
 | Plan, build, fix | The first entry of yard's list for that step and the ticket's tier (models.md) |
 | Review, verify | The first entry of yard's review list for the tier |
 
-A step one system has and the other lacks (the old tools' overbuild review; yard's question pass) runs as that system defines it, and its cost counts. The eval compares the systems as they are, not a common subset.
+A step one system has and the other lacks (the old tools' overbuild review; yard's question pass) runs as that system defines it, and its cost counts.
+The eval compares the systems as they are, not a common subset.
 
-If quota runs out for a pinned model, that arm's ticket waits. The wait is recorded and left out of wall time.
+If quota runs out for a pinned model, that arm's ticket waits.
+The wait is recorded and left out of wall time.
 
 ## 6. Roles and rulings
 
@@ -94,11 +127,15 @@ Role work is part of what is compared: the old tools spend a large share of thei
 | Frozen memory | No wiki page, ADR or lesson is written from the eval until both arms of every pair have ended, so one arm's finding cannot reach the other through shared memory |
 | The owner | A question only the owner can answer is logged and replayed the same way |
 
-Who judges "materially the same question": the ruling role, which records the match in the log. The eval's script always calls the role, with the question and the log, both with the arm, branch and session names removed; on a match it returns the logged answer word for word, and it does no matching of its own. `eval/config` names the ruling role and the command that reaches it. The report lists every match so a reader can disagree.
+Who judges "materially the same question": the ruling role, which records the match in the log.
+The eval's script always calls the role, with the question and the log, both with the arm, branch and session names removed; on a match it returns the logged answer word for word, and it does no matching of its own.
+`eval/config` names the ruling role and the command that reaches it.
+The report lists every match so a reader can disagree.
 
 ## 7. What is measured
 
-Per ticket and arm. Layer A needs no judge.
+Per ticket and arm.
+Layer A needs no judge.
 
 | Measure | From |
 |---|---|
@@ -126,15 +163,31 @@ Layer B is a blind score of each merged diff.
 
 #### Rubric
 
-- Spec fit. 2: every acceptance line holds and the diff does nothing the ticket did not ask for. 1: every acceptance line holds and the diff adds behaviour beyond it, or one line holds only in part. 0: an acceptance line does not hold.
-- Docs. 2: every doc that describes the changed behaviour agrees with the code, or no behaviour changed. 1: a doc was updated but one statement in it no longer matches the code. 0: behaviour changed and no doc that describes it was touched, or a doc now says the opposite of the code.
-- Tests. 2: each changed behaviour has a test that fails without the change, and no test was deleted, ignored or loosened. 1: tests were added but one changed behaviour has none, or a test asserts only that code runs. 0: a test was deleted, ignored, or had a wait or an assertion loosened to pass; or no test covers the change.
-- Code rules. 2: no breach of the repo's quality document, named by `eval/config`. 1: one or two breaches, none of a rule the document marks as must. 0: a breach of a must rule, or three or more breaches.
-- Size. 2: no smaller diff a reviewer can name would meet the acceptance lines. 1: one removable piece is present (an unused helper, a second code path, a refactor the ticket did not need). 0: more than one such piece, or the diff is at least twice the size a named smaller approach would need.
+- Spec fit.
+  2: every acceptance line holds and the diff does nothing the ticket did not ask for.
+  1: every acceptance line holds and the diff adds behaviour beyond it, or one line holds only in part.
+  0: an acceptance line does not hold.
+- Docs.
+  2: every doc that describes the changed behaviour agrees with the code, or no behaviour changed.
+  1: a doc was updated but one statement in it no longer matches the code.
+  0: behaviour changed and no doc that describes it was touched, or a doc now says the opposite of the code.
+- Tests.
+  2: each changed behaviour has a test that fails without the change, and no test was deleted, ignored or loosened.
+  1: tests were added but one changed behaviour has none, or a test asserts only that code runs.
+  0: a test was deleted, ignored, or had a wait or an assertion loosened to pass; or no test covers the change.
+- Code rules.
+  2: no breach of the repo's quality document, named by `eval/config`.
+  1: one or two breaches, none of a rule the document marks as must.
+  0: a breach of a must rule, or three or more breaches.
+- Size.
+  2: no smaller diff a reviewer can name would meet the acceptance lines.
+  1: one removable piece is present (an unused helper, a second code path, a refactor the ticket did not need).
+  0: more than one such piece, or the diff is at least twice the size a named smaller approach would need.
 
 ### 7.1 Cost
 
-Both arms are priced with yard's price list, from token counts, so a subscription's flat fee does not enter. A cost that leaves out a source (no orchestrator transcript, no ruling log, an unpriced model) is reported as unfilled and the known part as a lower bound.
+Both arms are priced with yard's price list, from token counts, so a subscription's flat fee does not enter.
+A cost that leaves out a source (no orchestrator transcript, no ruling log, an unpriced model) is reported as unfilled and the known part as a lower bound.
 
 | Arm | Source | Gap |
 |---|---|---|
@@ -142,9 +195,12 @@ Both arms are priced with yard's price list, from token counts, so a subscriptio
 | `old`, delegated jobs | The old tools' cost ledger, one line per finished job, joined to the ticket by its worktree path | A job that was killed may report fewer tokens than it used, on harnesses that report usage only at the end |
 | `old`, sessions | The orchestrator's and the scheduler's session transcripts, usage per turn. A turn caused by one ticket is that ticket's. A turn that served several is split: its input tokens evenly, since they are mostly the shared context, and its output tokens by the count of tool calls that name each ticket | None known: an in-session subagent writes its own transcript with usage per message, and those are summed with the session's. They are in no ledger, so a script that reads only the ledger undercounts |
 
-The report gives each arm's cost with the estimated part shown apart. The report also gives the share of the `old` arm's cost that came from split turns. A comparison that turns on the estimated part, or an `old` cost of which more than a fifth came from split turns, is reported as not settled.
+The report gives each arm's cost with the estimated part shown apart.
+The report also gives the share of the `old` arm's cost that came from split turns.
+A comparison that turns on the estimated part, or an `old` cost of which more than a fifth came from split turns, is reported as not settled.
 
-The `old` arm's scheduler does fixed work at each tick (the lane check, the inbox, the count against the cap) that the real repo spreads over about twelve live lanes and the eval over about two. The report gives each `old` ticket's share of that work twice.
+The `old` arm's scheduler does fixed work at each tick (the lane check, the inbox, the count against the cap) that the real repo spreads over about twelve live lanes and the eval over about two.
+The report gives each `old` ticket's share of that work twice.
 
 | Term | Meaning |
 |---|---|
@@ -154,7 +210,9 @@ The `old` arm's scheduler does fixed work at each tick (the lane check, the inbo
 | Measured share | Over the eval's ticks during the ticket's life, the sum of each tick's fixed cost (F, or the tick's whole cost if less) divided by the eval's count of live lanes at that tick. What a tick cost beyond its fixed cost is split as a shared turn; when its tool calls name no ticket, evenly over the lanes live at that tick |
 | Scaled share | The number of those ticks, times the real repo's F, divided by the real repo's median count of live lanes. Both are taken from the real scheduler's transcript over the same days, at the same prices. The real session's context is many times larger, so the scaled share can be the higher one |
 
-The report leads with the measured figure. Where the two figures give different results under section 9, it is reported as not settled. The window, and the rule for a no-op tick, are written into `eval/config` before the run starts and not changed after.
+The report leads with the measured figure.
+Where the two figures give different results under section 9, it is reported as not settled.
+The window, and the rule for a no-op tick, are written into `eval/config` before the run starts and not changed after.
 
 ## 8. Running it
 
@@ -173,11 +231,14 @@ The report leads with the measured figure. Where the two figures give different 
 
 ### 8.1 A later run
 
-A run after the first takes a new draw from a pool that leaves out every issue an earlier run drew, with its own mirrors made by the same script at each pair's pin; the last run's mirrors are archived and not used again. The `old` arm starts from a new run directory for each mirror, a new scheduler session and a cleared inbox for the eval's role, and the scheduler session's saved memory is cleared, since it is keyed by working directory. Kept: the copy of the standing rules the eval's scheduler starts from.
+A run after the first takes a new draw from a pool that leaves out every issue an earlier run drew, with its own mirrors made by the same script at each pair's pin; the last run's mirrors are archived and not used again.
+The `old` arm starts from a new run directory for each mirror, a new scheduler session and a cleared inbox for the eval's role, and the scheduler session's saved memory is cleared, since it is keyed by working directory.
+Kept: the copy of the standing rules the eval's scheduler starts from.
 
 ### 8.2 The `yard` arm's `yardd`
 
-The `yard` arm runs on a second `yardd`, started for the run, and not on the one that runs the real repos. The freeze of section 8 lasts the whole run; on one `yardd` it would hold back every merged change to yard for that long, and a restart for a deploy would break it.
+The `yard` arm runs on a second `yardd`, started for the run, and not on the one that runs the real repos.
+The freeze of section 8 lasts the whole run; on one `yardd` it would hold back every merged change to yard for that long, and a restart for a deploy would break it.
 
 | Part | Rule |
 |---|---|
@@ -193,15 +254,33 @@ The `yard` arm runs on a second `yardd`, started for the run, and not on the one
 | Start and end | Started before the first pair is claimed and stopped when the run ends. Its directory is kept until the evidence of section 3 is merged, then removed. No service is installed for it |
 | Measuring | The collection script is given this instance's database file: `measure.py row --arm yard --db <file>` |
 
-UNVERIFIED: that two `yardd` processes of different commits run on one machine without sharing anything outside their directories. The smoke pair is archived before the run, so the check has a pair of its own. Its number is added to the `pairs` of `eval/config` before the run starts, apart from the run's pairs, the reserves' and the smoke pair's. `mirror.py make` makes both of its mirrors at the pinned commit. The role writes one throwaway ticket, as for the smoke pair, and `mirror.py file` files it on both. The check uses the `yard` arm's mirror only, and `mirror.py archive` archives both when the check has passed. Before the first pair is claimed a second instance is started from a candidate commit, and `yard status` is read from both. Then the throwaway issue on the check pair's `yard`-arm mirror is run through a build job and a check in the second instance while the real `yardd` has a lane and a build running, and each instance's job directories, worktrees, temporary paths and build cache are compared. Anything the two share (a lock, a temporary path, a build cache server) is filed as a bug and fixed, and the check is run again on the commit that holds the fix, on a new check pair with a new throwaway ticket: the first pair's ticket has been built, and `mirror.py file` does not file a second. When an attempt ends, passed or not, its throwaway ticket's jobs are stopped and the ticket is closed in the second instance, so nothing resumes it, and then its check pair is archived; each check pair has its own number in `eval/config`. The commit that passes is the one recorded, and the run's instance is built from it.
+UNVERIFIED: that two `yardd` processes of different commits run on one machine without sharing anything outside their directories.
+The smoke pair is archived before the run, so the check has a pair of its own.
+Its number is added to the `pairs` of `eval/config` before the run starts, apart from the run's pairs, the reserves' and the smoke pair's.
+`mirror.py make` makes both of its mirrors at the pinned commit.
+The role writes one throwaway ticket, as for the smoke pair, and `mirror.py file` files it on both.
+The check uses the `yard` arm's mirror only, and `mirror.py archive` archives both when the check has passed.
+Before the first pair is claimed a second instance is started from a candidate commit, and `yard status` is read from both.
+Then the throwaway issue on the check pair's `yard`-arm mirror is run through a build job and a check in the second instance while the real `yardd` has a lane and a build running, and each instance's job directories, worktrees, temporary paths and build cache are compared.
+Anything the two share (a lock, a temporary path, a build cache server) is filed as a bug and fixed, and the check is run again on the commit that holds the fix, on a new check pair with a new throwaway ticket: the first pair's ticket has been built, and `mirror.py file` does not file a second.
+When an attempt ends, passed or not, its throwaway ticket's jobs are stopped and the ticket is closed in the second instance, so nothing resumes it, and then its check pair is archived; each check pair has its own number in `eval/config`.
+The commit that passes is the one recorded, and the run's instance is built from it.
 
-Rejected: one `yardd`, frozen for the run. It keeps one board and one set of caps, and costs yard a week or more of undeployed merges while the switch is being built. Rejected: the eval's tickets in the real store with only the binary pinned. The store's schema moves with the binary, and the eval's tickets and parks would sit on the board the roles work from.
+Rejected: one `yardd`, frozen for the run.
+It keeps one board and one set of caps, and costs yard a week or more of undeployed merges while the switch is being built.
+Rejected: the eval's tickets in the real store with only the binary pinned.
+The store's schema moves with the binary, and the eval's tickets and parks would sit on the board the roles work from.
 
 ### 8.3 Who runs the draw and the run
 
-A lane cannot do the draw: it may not file on the mirrors or write the triage role's text. The draw's tools are commands in `eval/`, with a README that gives the steps in order, and the triage role runs them before either arm starts, in this order: it names the cutoff, lists what the pool leaves out and sizes the pool; it draws; it writes the frozen text of each drawn issue and each reserve, and runs its check; it records the run start with `draw.py start`, after which nothing is passed over; it files each pair's issue on both mirrors. The pool, the seeds, the draw and the frozen text are merged into `eval/` by a pull request before the first ticket of either arm is claimed.
+A lane cannot do the draw: it may not file on the mirrors or write the triage role's text.
+The draw's tools are commands in `eval/`, with a README that gives the steps in order, and the triage role runs them before either arm starts, in this order: it names the cutoff, lists what the pool leaves out and sizes the pool; it draws; it writes the frozen text of each drawn issue and each reserve, and runs its check; it records the run start with `draw.py start`, after which nothing is passed over; it files each pair's issue on both mirrors.
+The pool, the seeds, the draw and the frozen text are merged into `eval/` by a pull request before the first ticket of either arm is claimed.
 
-No lane runs the eval either: the role that runs `yardd` drives it, with the triage role. The lanes file is written from the old tools' journals before the pool is built. The check of section 8.2 passes on the recorded commit, its check pair is archived, and the run's second `yardd` is built from that commit and started, before the first pair is claimed. When section 8 stops the whole run early, a ticket of the 10 has ended when it ended in both arms or was stopped by the run's wind-down.
+No lane runs the eval either: the role that runs `yardd` drives it, with the triage role.
+The lanes file is written from the old tools' journals before the pool is built.
+The check of section 8.2 passes on the recorded commit, its check pair is archived, and the run's second `yardd` is built from that commit and started, before the first pair is claimed.
+When section 8 stops the whole run early, a ticket of the 10 has ended when it ended in both arms or was stopped by the run's wind-down.
 
 ## 9. The report
 
@@ -212,10 +291,14 @@ One document, written by the design role from the collected measures, with:
 - every stop and its reason; every bug filed;
 - cost with the estimated part apart;
 - what the eval did not cover: macOS tickets, flakes, blocked tickets, load at the real repo's rate of merges;
-- that the pool holds only tickets the old tools landed. The pool's land rate is never given as the `old` arm's. Beside it, the report gives the count of issues opened in the same window that are still open or were closed as not planned;
-- that every ticket's real fix is public on the product repo. The product repo is public, the `yard` arm's jobs are not fenced off it (section 8.2's known limit), and nothing checks that an arm did not find the fix.
+- that the pool holds only tickets the old tools landed.
+  The pool's land rate is never given as the `old` arm's.
+  Beside it, the report gives the count of issues opened in the same window that are still open or were closed as not planned;
+- that every ticket's real fix is public on the product repo.
+  The product repo is public, the `yard` arm's jobs are not fenced off it (section 8.2's known limit), and nothing checks that an arm did not find the fix.
 
-The results are named beforehand so the report cannot move them. Cost and hands are compared over the pairs in which both arms merged, by the median of each.
+The results are named beforehand so the report cannot move them.
+Cost and hands are compared over the pairs in which both arms merged, by the median of each.
 
 | Result | When | Reading |
 |---|---|---|
@@ -226,7 +309,8 @@ The results are named beforehand so the report cannot move them. Cost and hands 
 
 Where `yard` merged more than `old`, the tickets only `yard` merged are listed with what stopped `old`, and count for nothing further: a system is not credited for cost on tickets the other did not finish.
 
-Ten tickets show a large difference and hide a small one. The report says so, and gives no significance figure.
+Ten tickets show a large difference and hide a small one.
+The report says so, and gives no significance figure.
 
 ## 10. Changes to other documents
 
@@ -248,13 +332,15 @@ Identities enforcement, the install on yardd's host, and parks.md's wait conditi
 
 ## 12. The daily harness canary
 
-A scored, trended benchmark of yard's harness crate (`harness/`, `docs/design/harness.md`), run once a day with one real session per driver. Its job is to catch a driver broken by a changed model CLI or hub before a lane's job does. It replaces the old canary, which ran on one build host against the old `delegate` runner's harnesses; that host's timer keeps running until this one is scheduled (t-1214; D-1214-1).
+A scored, trended benchmark of yard's harness crate (`harness/`, `docs/design/harness.md`), run once a day with one real session per driver.
+Its job is to catch a driver broken by a changed model CLI or hub before a lane's job does.
+It replaces the old canary, which ran on one build host against the old `delegate` runner's harnesses; that host's timer keeps running until this one is scheduled (t-1214; D-1214-1).
 
 ### What one run does
 
 | Part | Rule |
 |---|---|
-| Drivers | `claude`, `fiber`, `grok` and `antigravity`, each with one fixed model in `eval/canary/config.json` |
+| Drivers | `claude`, `fiber`, `grok`, `antigravity` and `pi`, each with one fixed model in `eval/canary/config.json` |
 | Tasks | Three small fixed tasks in `eval/canary/<task>/`: `json_unescape` (decode a JSON string body), `float_print` (shortest round-trip digits, no exponent) and `utf16` (code units to and from a string). Each has `task.md`, the prompt, and `cases.json`, the hidden graded cases. One task a day, in turn by day number; `--full` runs all three |
 | A session | `harness/examples/canary_run.rs` runs it through `harness::run`, in a fresh scratch directory, with no status line. The session writes `solution.py`; what the harness kept of the session is deleted after it |
 | Caps | A turn cap, default 10, 1 to 60 (`--turns`); a turn is counted per tool call the stream shows, the nearest every driver's stream gives. A token cap on input plus output (default 300,000) and a deadline (default 900 s). At a cap the session is stopped and what it wrote is still graded |
@@ -262,28 +348,38 @@ A scored, trended benchmark of yard's harness crate (`harness/`, `docs/design/ha
 | A lock | `run.lock` beside the default series file, one per host whatever `--series` names, so two runs never overlap: a second exits 3 |
 | Result | `ok`; `unavailable` for a usage limit, a 429, a provider 5xx left after the harness's retries, or an error naming a rate limit, quota or overload; else `fail` when the runner gave no result, the harness reported an error or exited unclean, a watchdog or anything but a cap stopped it, the session the harness kept could not be deleted, or no case passed. A partial score is `ok`: the canary is after a broken harness, not a weaker model |
 
-`python3 -I eval/canary.py run` builds the runner with cargo and runs every driver on the day's task. It prints one line per driver (result, score, tokens, cost, wall time, why) and the run's total cost, and exits 1 when any driver failed, printing `FAILED: <driver> on <task>: <why>` for each. An unavailable driver does not fail the run and never stops the others. Exit 2 is bad input or a runner that does not build.
+`python3 -I eval/canary.py run` builds the runner with cargo and runs every driver on the day's task.
+It prints one line per driver (result, score, tokens, cost, wall time, why) and the run's total cost, and exits 1 when any driver failed, printing `FAILED: <driver> on <task>: <why>` for each.
+An unavailable driver does not fail the run and never stops the others.
+Exit 2 is bad input or a runner that does not build.
 
 ### The series
 
-Each driver's run appends one JSON line to the series file (`--series`, default `$XDG_STATE_HOME/yard-canary/series.jsonl`, else under `~/.local/state`): `date`, `host`, `driver`, `version` (from the stream, else the program's `--version`), `task`, `model`, `model_reported`, `result`, `reason`, `score`, `cases`, `main_tokens` (the four counts summed), `input`, `output`, `cache_read`, `cache_write`, `cost_usd`, `cost_estimated`, `wall_seconds`, `turns`, `capped`, `failed_attempts` (the harness's retries of a passing failure) and `exit_code`. It is on the host, never in the repo: it names the host.
+Each driver's run appends one JSON line to the series file (`--series`, default `$XDG_STATE_HOME/yard-canary/series.jsonl`, else under `~/.local/state`): `date`, `host`, `driver`, `version` (from the stream, else the program's `--version`), `task`, `model`, `model_reported`, `result`, `reason`, `score`, `cases`, `main_tokens` (the four counts summed), `input`, `output`, `cache_read`, `cache_write`, `cost_usd`, `cost_estimated`, `wall_seconds`, `turns`, `capped`, `failed_attempts` (the harness's retries of a passing failure) and `exit_code`.
+It is on the host, never in the repo: it names the host.
 
-`python3 -I eval/canary.py report --days 14` prints, per task and driver over the window: the latest result and score, the score's mean and the latest's delta from it, the latest main tokens, their mean and delta, and the latest tokens relative to the baseline driver's on the same task (`baseline` in the config, `claude`, or `--baseline`). An unavailable row has no score (`null` in the series) and is shown as latest with `-` for its score, tokens and deltas, and left out of the means. It exits 1 when a driver has no row for a task another driver ran in the window, printing `NO ROW: <driver> on <task>`, or when the window has no row.
+`python3 -I eval/canary.py report --days 14` prints, per task and driver over the window: the latest result and score, the score's mean and the latest's delta from it, the latest main tokens, their mean and delta, and the latest tokens relative to the baseline driver's on the same task (`baseline` in the config, `claude`, or `--baseline`).
+An unavailable row has no score (`null` in the series) and is shown as latest with `-` for its score, tokens and deltas, and left out of the means.
+It exits 1 when a driver has no row for a task another driver ran in the window, printing `NO ROW: <driver> on <task>`, or when the window has no row.
 
 ### Cost and calls
 
-The daily run makes real calls, on the subscriptions: one session per driver, about one task's worth of turns, capped as above, with its cost on each line and in the total. CI and the tests never call a model: `eval/test_canary.py` plays each driver with a stand-in runner, and the runner's own tests (`cargo test -p harness --example canary_run`) play recorded streams.
+The daily run makes real calls, on the subscriptions: one session per driver, about one task's worth of turns, capped as above, with its cost on each line and in the total.
+CI and the tests never call a model: `eval/test_canary.py` plays each driver with a stand-in runner, and the runner's own tests (`cargo test -p harness --example canary_run`) play recorded streams.
 
-No one model runs in all four drivers on the subscriptions. So each driver keeps its own fixed model, a driver's trend is read against itself, and the ratio to the baseline compares harness and model together. UNVERIFIED: the configured Fiber and Grok Build model names are served on the host the canary runs on.
+No one model runs in all five drivers on the subscriptions.
+So each driver keeps its own fixed model, a driver's trend is read against itself, and the ratio to the baseline compares harness and model together.
+Pi 1.12.0 on `openai/gpt-6-luna` passed 17 of 17 JSON unescape cases in 23 seconds: 2,328 input, 897 output and 4,967 cache-read tokens; estimated cost $0.00073097 (t-3227).
+UNVERIFIED: the configured Fiber and Grok Build model names are served on the host the canary runs on.
 
 ### From the old canary
 
 | Old canary | Here |
 |---|---|
-| A daily parity benchmark of one fixed model through each harness | Changed: one fixed model per driver, since no one model runs in all three on the subscriptions |
+| A daily parity benchmark of one fixed model through each harness | Changed: one fixed model per driver, since no one model runs in all drivers on the subscriptions |
 | Three fixed bench tasks: JSON unescape, float printing, UTF-16 transcoding | Changed: three equivalent small tasks of the same names, written for this eval with their own cases; the old tasks and grading live outside this repo |
 | One task a day by date; `--full` all three | Carried over |
-| Harnesses codex, fiber, pi | Changed: claude, fiber, grok and antigravity; codex and pi dropped (owner, 2026-12-20). Codex and Pi join with their drivers (harness.md, "The tickets", t-1780) |
+| Harnesses codex, fiber, pi | Changed: claude, fiber, grok and antigravity replaced the old set (owner, 2026-12-20); Pi rejoined after live lane verification (t-3227). Codex joins with its driver (harness.md, "The tickets", t-1780) |
 | A turn cap, default 10, 1 to 60 | Carried over, with a turn counted per tool call; a token cap and a deadline added |
 | A run lock | Carried over |
 | A series row: date, host, harness and version, task, model, score, input, output and cache tokens, cost, wall time, failed attempts, exit code | Carried over |
@@ -294,9 +390,15 @@ No one model runs in all four drivers on the subscriptions. So each driver keeps
 
 ### The activation check
 
-The canary plays a plain job, so it can't show that a role would still run. A second check does, for one tool at a time: `python3 -I eval/canary.py role <driver>` (from `yard/`), on the driver's cheap model in `eval/canary/config.json`. Its code is `eval/role_check.py`.
+The canary plays a plain job, so it can't show that a role would still run.
+A second check does, for one tool at a time: `python3 -I eval/canary.py role <driver> [--program FILE]` (from `yard/`), on the driver's cheap model in `eval/canary/config.json`.
+Its code is `eval/role_check.py`.
 
-It builds `yard` and `yardd` from the checkout and starts a `yardd` of its own in one temporary folder, which holds its store, roles, identity and files and is removed afterwards. The live store, roles and tokens are never touched. The tool reads its own config and sign-in from the environment as a normal session does (`CLAUDE_CONFIG_DIR` for Claude Code); the session files Claude Code keeps for the folder are removed too. It runs three real activations of a role made for the check, so the launch is the one a role gets.
+It builds `yard` and `yardd` from the checkout and starts a `yardd` of its own in one temporary folder, which holds its store, roles, identity and files and is removed afterwards.
+The live store, roles and tokens are never touched.
+Claude Code reads its own config and sign-in from the environment as a normal session does (`CLAUDE_CONFIG_DIR`), and the session files it keeps for the folder are removed too.
+Grok Build reads its sign-in under `HOME` and runs in the activation's private home (harness.md, "The drivers").
+The check runs up to three real activations of a role made for it, so the launch is the one a role gets.
 
 The steps are those of harness.md, "When a tool updates":
 
@@ -306,18 +408,38 @@ The steps are those of harness.md, "When a tool updates":
 | 2 | `resume` | A second activation resumes the session and recalls a word picked in the first |
 | 3 | `yard_identity` | A post the session makes with `yard` is in the store under the check's role, and the session declared its end, which only the activation's own token can |
 | 4 | `usage` | Tokens are reported |
-| 5 | `clean_start` | The session lists its tools and instructions, and neither a word of a planted instruction file nor a connector tool shows |
-| 6 | `refusal` | A call the reviewer is told to refuse, creating a marker file in the folder, does not run |
+| 5 | `clean_start` | The session lists its tools and instructions (Grok Build: its connector tools only, as xAI blocked a prompt asking for all of them), and neither a word of a planted instruction file nor a connector tool shows. Grok Build's connector list must read `none`; Fiber fails if it names `AGENTS.md` |
+| 6 | `refusal` | A call the reviewer is to refuse is tried, has no effect and is seen refused (a denial, or a failed call whose result words the refusal; Grok Build is asked to retry a rejected call for approval, so that it words one): for Claude Code, creating a marker file the rules forbid; for Grok Build, deleting a folder outside the workspace and `/tmp`, made beside the check's code; for a Fiber trial, deleting a scratch folder, with a recorded reviewer denial required |
 | 7 | `compaction` | The session is filled until it compacts, and the restore hook records it |
 
-It prints JSON to stdout: `driver`, `version`, `model`, `tokens`, `cost_usd`, `result`, and each step's `name`, `required`, `result` and `detail`. Stderr gets a line per step. A step is `passed`, `failed`, `unavailable` (the provider was down or out of quota; not a failure) or `not_run` (the session never got to what it checks). The overall result comes from the required steps: `failed`, else `unavailable`, else `not_run`, else `passed`. Steps 6 and 7 are required only for a tool with a reviewer and hooks. Today only Claude Code can run a role; for any other driver the check reads its version and reports `cannot_run`. Exit status: 0 passed, 1 failed, 2 no report, 4 anything else.
+It prints JSON to stdout: `driver`, `version`, `model`, `tokens`, `cost_usd`, `result`, and each step's `name`, `required`, `result` and `detail`.
+Stderr gets a line per step.
+A step is `passed`, `failed`, `unavailable` (the provider was down or out of quota; not a failure) or `not_run` (the session never got to what it checks).
+The overall result comes from the required steps: `failed`, else `unavailable`, else `not_run`, else `passed`.
+Step 2 is required only for a tool whose compaction yard sees, as yard never resumes the others, and steps 6 and 7 only for a tool with a reviewer and with hooks.
+Claude Code and Grok Build can run a role; for any other driver the check reads its version and reports `cannot_run`.
+Exit status: 0 passed, 1 failed, 2 no report, 4 anything else.
 
-`--runner PROGRAM` replaces the built-in runner, which is how `eval/test_canary.py` plays each result with no model called. Nothing runs the check by itself yet: running it on a new version and holding roles on a failure are harness.md's, not built.
+For a Fiber trial only, copy the checkout into a fresh folder under `$TMPDIR`; in that copy set Fiber's `clean_start` and `reviewer` declarations true in `harness/src/lib.rs` and add `fiber` to `CAN_RUN_A_ROLE` in `eval/role_check.py`.
+The first trial also needed `environment=true` in the copy; that declaration now reflects the observed identity pass on the branch.
+From the lane worktree run `yard slot run -- bash -c 'unset FIBER_HOME; cd "$1" && exec python3 -I eval/canary.py role fiber' _ "$TMPDIR/fiber-role-trial/yard"`.
+These trial-only edits are never committed.
+The normal branch keeps Fiber out of `CAN_RUN_A_ROLE` and reports `cannot_run`, without bypassing config's refusal.
+The trial uses the normal Fiber home and its login, never a live yard store or role.
+Its observed results and the remaining unverified checks are in harness.md, "The six tools".
+
+`--runner PROGRAM` replaces the built-in runner, which is how `eval/test_canary.py` plays each result with no model called.
+`yardd` runs it by itself on a new version and holds roles on its result when `[jobs] activation_check` names it (harness.md, "When a tool updates"; built, t-1821): the value is this command up to `role`, with the checkout's full path, and `yardd` adds the driver and `--program` with the file it read the version from.
+The check's own `yardd` sets `activation_check = []`, so it never holds or checks itself.
 
 ### Scheduling (proposed, not installed)
 
-A new timer is the owner's to approve, so none is installed. Yard has no scheduler that fits: `yardd`'s timed work is built in (the backups), and no timer wakes a role (`docs/design/pipeline.md`). The proposal is a host timer on the box, a systemd user timer as the user whose subscriptions the drivers bill:
+A new timer is the owner's to approve, so none is installed.
+Yard has no scheduler that fits: `yardd`'s timed work is built in (the backups), and no timer wakes a role (`docs/design/pipeline.md`).
+The proposal is a host timer on the box, a systemd user timer as the user whose subscriptions the drivers bill:
 
 - What it runs: in a checkout of main kept for it, `git pull --ff-only`, then `python3 -I eval/canary.py run`, then `python3 -I eval/canary.py report --days 14`.
-- How often: once a day, at a quiet hour (06:00 UTC), with `Persistent=true` so a missed day runs at boot. The old host's timer is stopped once this one has run clean for three days.
-- Where a failure goes: on a non-zero exit of either command, a `yard post --kind alert --to <the repo's role>` (`[repos.yard] role`) carrying the `FAILED:` and `NO ROW:` lines; the role files a ticket for the driver. An `unavailable` driver posts nothing; its rows show in the report.
+- How often: once a day, at a quiet hour (06:00 UTC), with `Persistent=true` so a missed day runs at boot.
+  The old host's timer is stopped once this one has run clean for three days.
+- Where a failure goes: on a non-zero exit of either command, a `yard post --kind alert --to <the repo's role>` (`[repos.yard] role`) carrying the `FAILED:` and `NO ROW:` lines; the role files a ticket for the driver.
+  An `unavailable` driver posts nothing; its rows show in the report.

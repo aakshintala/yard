@@ -197,6 +197,17 @@ fn tools_messages_round_trip() {
     assert!(!format!("{tree:?}").contains("worker-secret"));
     assert_eq!(tree.id(), Some(4));
     round_trip(tree, "tools_tree");
+    let clone = Message::CloneRepo {
+        id: 4,
+        repo: "example/widgets".to_string(),
+        github_token: Some(crate::ports::job_runner::LaneToken(
+            "worker-secret".to_string(),
+        )),
+    };
+    assert!(!format!("{clone:?}").contains("worker-secret"));
+    round_trip(clone, "clone_repo");
+    let repo = "example/widgets".to_string();
+    round_trip(Message::RemoveClone { id: 4, repo }, "remove_clone");
     let key = "t-1-build-1-1".to_string();
     let fail = Message::Fail {
         id: 7,
@@ -282,6 +293,7 @@ fn launch_round_trips() {
         prompt: None,
         model: None,
         check: Some(CheckOrder {
+            first: None,
             builds: None,
             build_threads: None,
             split: None,
@@ -584,6 +596,16 @@ fn jobs_and_ended_round_trip_and_a_reply_takes_a_new_id() {
         Message::Cache {
             id: 7,
             call: CacheCall::Guards,
+        },
+        "cache",
+    );
+    round_trip(
+        Message::Cache {
+            id: 8,
+            call: CacheCall::Sweep {
+                caps: std::collections::BTreeMap::from([("o/r".to_string(), 20)]),
+                held: vec![("o/r".to_string(), 1)],
+            },
         },
         "cache",
     );

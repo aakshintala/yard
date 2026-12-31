@@ -1,1 +1,21 @@
-{"v":1,"title":"Spending","filled_at":1796212800000,"parts":[{"type":"heading","text":"This week"},{"type":"text","text":"Figures for the last seven days."},{"type":"stats","items":[{"label":"Spent","value":12.5,"format":"money"},{"label":"Runs","value":3}]},{"type":"bar_chart","id":"models","label":"By model","bars":[{"name":"opus","value":8},{"name":"grok","value":4.5}],"format":"money"},{"type":"line_chart","id":"days","label":"By day","labels":["Mon","Tue"],"series":[{"name":"runs","values":[1,2]}]},{"type":"table","id":"runs","columns":[{"id":"model","title":"Model"},{"id":"n","title":"Runs","kind":"number"}],"rows":[["opus",2],["grok",1]],"search":true,"sort":true},{"type":"graph","id":"flow","nodes":[{"id":"a","title":"Build"},{"id":"b","title":"Merge"}],"edges":[{"from":"a","to":"b","label":"then"}]}]}
+{
+  "v": 1,
+  "title": "Model spending: a week in review",
+  "note": "List prices, Monday through Sunday; amounts are illustrative.",
+  "filled_at": 1796601600000,
+  "parts": [
+    {"type":"heading","text":"At a glance"},
+    {"type":"text","text":"A busy week of builds and reviews. Most spending went to implementation, with a smaller share on review and diagnosis."},
+    {"type":"stats","items":[{"label":"Total spent","value":184.62,"format":"money","trend":[18,24,31,22,35,29,25]},{"label":"Jobs finished","value":86},{"label":"Average per job","value":2.15,"format":"money"},{"label":"Successful jobs","value":92,"format":"percent"}]},
+    {"type":"heading","text":"Where it went"},
+    {"type":"bar_chart","id":"models","label":"Spend by model","bars":[{"name":"Opus","value":65.2},{"name":"Sonnet","value":49.1},{"name":"Grok","value":31.42},{"name":"Codex","value":24.5},{"name":"Gemini","value":14.4}],"format":"money"},
+    {"type":"line_chart","id":"days","label":"Jobs by day","labels":["Mon","Tue","Wed","Thu","Fri","Sat","Sun"],"series":[{"name":"Jobs","values":[9,12,15,11,16,13,10]}]},
+    {"type":"note","text":"A retry is counted as a separate job; prices exclude subscription costs."},
+    {"type":"heading","text":"Recent work"},
+    {"type":"table","id":"jobs","columns":[{"id":"task","title":"Work"},{"id":"model","title":"Model"},{"id":"cost","title":"Cost","kind":"number"}],"rows":[["App layout","Opus",8.4],["Review layout","Sonnet",2.1],["Fix charts","Codex",4.2],["Review charts","Grok",1.8],["Store migration","Opus",7.6],["Review migration","Sonnet",2.4],["Worker retry","Gemini",1.9],["Review retry","Grok",1.4],["Page fixture","Codex",3.2],["Review fixture","Sonnet",1.7],["Docs update","Gemini",0.8],["Release check","Opus",5.6]],"search":true,"sort":true},
+    {"type":"fold","id":"notes","title":"How to read this","parts":[{"type":"text","text":"Figures are estimates from recorded token usage. The table is a selection of work, not a complete ledger."}]},
+    {"type":"heading","text":"The path from idea to merge"},
+    {"type":"graph","id":"flow","nodes":[{"id":"ticket","title":"Ticket"},{"id":"build","title":"Build"},{"id":"check","title":"Checks"},{"id":"review","title":"Review"},{"id":"merge","title":"Merge"}],"edges":[{"from":"ticket","to":"build"},{"from":"build","to":"check"},{"from":"check","to":"review"},{"from":"review","to":"merge"}]},
+    {"type":"timeline","items":[{"when":"Monday","title":"The week began","parts":[{"type":"text","text":"The team picked up the page and worker changes."}]},{"when":"Friday","title":"Review caught up","parts":[{"type":"text","text":"Most changes were ready for merge before the weekend."}]}]}
+  ]
+}

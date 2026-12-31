@@ -43,6 +43,8 @@
   "posts": [
     {
       "id": 30,
+      "for": ["surveyor"],
+      "fyi": [],
       "at": 1796205600000,
       "revision": 1,
       "edited": false,
@@ -79,6 +81,8 @@
     },
     {
       "id": 31,
+      "for": [],
+      "fyi": [],
       "at": 1796205720000,
       "revision": 1,
       "edited": false,
@@ -110,6 +114,8 @@
     },
     {
       "id": 32,
+      "for": [],
+      "fyi": [],
       "at": 1796206140000,
       "revision": 1,
       "edited": false,
@@ -141,6 +147,8 @@
     },
     {
       "id": 33,
+      "for": [],
+      "fyi": [],
       "at": 1796206320000,
       "revision": 1,
       "edited": false,
@@ -172,6 +180,8 @@
     },
     {
       "id": 34,
+      "for": ["switchyard"],
+      "fyi": [],
       "at": 1796206500000,
       "revision": 1,
       "edited": false,
@@ -232,6 +242,8 @@
     },
     {
       "id": 35,
+      "for": [],
+      "fyi": [],
       "at": 1796207460000,
       "revision": 1,
       "edited": false,
@@ -263,6 +275,8 @@
     },
     {
       "id": 36,
+      "for": [],
+      "fyi": [],
       "at": 1796207640000,
       "revision": 1,
       "edited": false,
@@ -294,6 +308,8 @@
     },
     {
       "id": 37,
+      "for": [],
+      "fyi": [],
       "at": 1796208000000,
       "revision": 1,
       "edited": false,
@@ -329,6 +345,8 @@
     },
     {
       "id": 38,
+      "for": ["flywheel","coordinator"],
+      "fyi": [],
       "at": 1796208720000,
       "revision": 1,
       "edited": false,
@@ -376,6 +394,12 @@
   "park_offer": null,
   "continued_in": [],
   "shelf": [],
+  "reply_goes_to": {
+    "lead": [
+      "coordinator"
+    ],
+    "waiting": []
+  },
   "refs": [],
   "reading": [
     {
@@ -412,5 +436,31 @@
   "standup": null,
   "model_pick": null,
   "effort_pick": null,
-  "model_now": null
+  "model_now": null,
+  "role_machines": [
+    {
+      "default_host": "lane-host",
+      "generation": null,
+      "role": "surveyor",
+      "saved_override": null,
+      "selected_host": "lane-host",
+      "sessions": []
+    },
+    {
+      "default_host": "lane-host",
+      "generation": null,
+      "role": "switchyard",
+      "saved_override": null,
+      "selected_host": "lane-host",
+      "sessions": []
+    },
+    {
+      "default_host": "lane-host",
+      "generation": null,
+      "role": "flywheel",
+      "saved_override": null,
+      "selected_host": "lane-host",
+      "sessions": []
+    }
+  ]
 }

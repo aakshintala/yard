@@ -16,6 +16,11 @@
   "idle_since": 1796220900000,
   "lessons": [],
   "lessons_changed_7d": 0,
+  "machines": {
+    "active": [],
+    "default_host": "lane-host",
+    "placements": []
+  },
   "name": "surveyor",
   "posts": [
     {

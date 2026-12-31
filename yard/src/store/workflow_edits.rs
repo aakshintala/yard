@@ -13,11 +13,10 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 
-use super::parks::stop_reason;
-use super::{EventRow, Held, NewPost, PARK_BUNDLED, PostKind, Store, StoreError, YARDD, open_stop};
-use crate::conductor::WorkflowEdits;
-use crate::ports::git::live::bundle::Outgoing;
-use crate::types::{CommitSha, TicketId};
+use super::{EventRow, Held, NewPost, PARK_BUNDLED, PostKind, Store, StoreError, YARDD};
+use crate::values::git::Outgoing;
+use crate::values::ids::{CommitSha, TicketId};
+use crate::values::workflow_edit::WorkflowEdits;
 
 /// The event the conductor appends at `push` before a `workflow_edit` park,
 /// with the question in the same transaction: `commit` (the head it did not
@@ -147,25 +146,32 @@ impl Store {
         Ok(())
     }
 
+    /// The newest commit held for a park, and the newest release, before
+    /// `before`: what says which commit a park holds.
+    fn held_records(&self, ticket: TicketId, before: i64) -> Result<Vec<EventRow>, StoreError> {
+        let [unparked, closing] = crate::values::constants::RELEASES;
+        self.newest_named(ticket, &[unparked, closing, PUSH_HELD, CLOSE_HELD], before)
+    }
+
     /// The commit a `workflow_edit` park holds, for its taker to push: the
     /// held head, or the commit a close's save would have pushed, with the
     /// ref it goes to. Refused when the ticket's open park is not
     /// `workflow_edit`.
     pub(crate) fn held_commit(&self, ticket: TicketId) -> Result<(CommitSha, String), StoreError> {
-        let rows = self.events(ticket)?;
+        let rows = self.newest_named(ticket, &super::parks::STOP_RECORDS, i64::MAX)?;
         let refused = |reason: String| StoreError::Refused { ticket, reason };
-        let open = since_release(&rows);
-        let park = open
+        let park = since_release(&rows)
             .iter()
-            .rposition(|row| row.name == "parked")
-            .filter(|&at| open[at].payload["reason"] == "workflow_edit")
+            .rfind(|row| row.name == "parked")
+            .filter(|row| row.payload["reason"] == "workflow_edit")
             .filter(|_| super::parks::open_stop(&rows).is_some());
         let Some(park) = park else {
             return Err(refused(format!(
                 "{ticket} is not parked workflow_edit: only that park holds a commit to bundle"
             )));
         };
-        let held = open[..park]
+        let before = self.held_records(ticket, park.seq)?;
+        let held = since_release(&before)
             .iter()
             .rev()
             .find(|row| row.name == PUSH_HELD || row.name == CLOSE_HELD)
@@ -274,7 +280,7 @@ impl Store {
             return None;
         }
         let branch = if open[park].payload["step"] == "after_merge" {
-            crate::ports::git::closed_ref(ticket)
+            crate::values::git::closed_ref(ticket)
         } else {
             open[..park]
                 .iter()
@@ -321,7 +327,7 @@ impl Store {
                      `workflows` token (`yard park bundle {ticket} --out <file>` gives the \
                      commit) and run `yard unpark {ticket}`, so the save can go through; or \
                      `yard park move {ticket} --to <role> --why <text>` to a role that can",
-                    crate::ports::git::closed_ref(ticket)
+                    crate::values::git::closed_ref(ticket)
                 ));
             }
             return Ok(Vec::new());
@@ -405,7 +411,7 @@ impl Store {
     /// readable, or the ref is anywhere else; the unpark goes on as before,
     /// since the close saves again once unparked.
     ///
-    /// [`closed_ref`]: crate::ports::git::closed_ref
+    /// [`closed_ref`]: crate::values::git::closed_ref
     pub(super) fn closed_push_at(
         &self,
         rows: &[EventRow],
@@ -441,7 +447,7 @@ impl Store {
         let commit = held.payload["commit"].as_str()?;
         let heads = self.branch_heads.as_ref()?;
         let repo = self.ticket(ticket).ok()?.repo;
-        let head = heads(&repo, &crate::ports::git::closed_ref(ticket)).ok()??;
+        let head = heads(&repo, &crate::values::git::closed_ref(ticket)).ok()??;
         (head.0 == commit).then_some(commit.to_string())
     }
 
@@ -507,12 +513,11 @@ impl Store {
             ticket,
             reason: format!("{ticket}'s commit not bundled: {why}"),
         };
-        let events = self.events(ticket)?;
-        let (Some(stop), Some(root)) = (open_stop(&events), self.open_park(ticket)?) else {
+        let (Some(stop), Some(root)) = (self.kept_stop(ticket)?, self.open_park(ticket)?) else {
             return Err(refuse("it is not parked".to_string()));
         };
-        let park = &events[stop];
-        let reason = stop_reason(&park.name, &park.payload).unwrap_or_default();
+        let park = &stop.row;
+        let reason = &stop.reason;
         if reason != "workflow_edit" {
             return Err(refuse(format!(
                 "it is parked {reason}; only a workflow_edit park holds a commit for its taker \
@@ -524,17 +529,18 @@ impl Store {
         // a live token of the role bound to another uid ends it (D-419-1).
         let admin_stands_in = admin
             && (taker == super::OWNER
-                || !self.role_has_own_uid(&taker, crate::service::actor::own_uid())?);
+                || !self.role_has_own_uid(&taker, crate::local_effects::own_uid())?);
         if caller != taker && !admin_stands_in {
             return Err(refuse(format!(
                 "the park's taker is {taker}, not {caller}; only the taker gets its commit"
             )));
         }
+        let before = self.held_records(ticket, park.seq)?;
         // A close's park: the commit is what the close saves.
         if park.payload["step"] == "after_merge" {
             // The commit `close.held` recorded, not a new snapshot: the
             // worktree may have changed since the park.
-            let commit = since_release(&events[..stop])
+            let commit = since_release(&before)
                 .iter()
                 .rev()
                 .find(|row| row.name == CLOSE_HELD)
@@ -546,10 +552,10 @@ impl Store {
                 park_seq: park.seq,
                 outgoing: Outgoing::Commit(commit.clone()),
                 held: Some(commit),
-                reference: crate::ports::git::closed_ref(ticket),
+                reference: crate::values::git::closed_ref(ticket),
             });
         }
-        let Some(held) = since_release(&events[..stop])
+        let Some(held) = since_release(&before)
             .iter()
             .rev()
             .find(|row| row.name == PUSH_HELD)
@@ -635,7 +641,7 @@ pub(super) fn pushed_commit(events: &[(String, Value)]) -> Option<String> {
 /// The rows after the last release of the ticket.
 pub(super) fn since_release(rows: &[EventRow]) -> &[EventRow] {
     rows.iter()
-        .rposition(|row| crate::dispatcher::RELEASES.contains(&row.name.as_str()))
+        .rposition(|row| crate::values::constants::RELEASES.contains(&row.name.as_str()))
         .map_or(rows, |at| &rows[at + 1..])
 }
 

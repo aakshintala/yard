@@ -92,7 +92,7 @@ impl Conductor<'_> {
                 }),
             ) => {
                 self.append(ticket.id, &Event::Merged { pr, commit })?;
-                refolded = Facts::fold(&self.events(ticket.id)?);
+                refolded = self.recorded_facts(ticket.id)?;
                 &refolded
             }
             _ => facts,
@@ -307,14 +307,22 @@ impl Conductor<'_> {
     /// last act, so no check starts after this. The record's write also
     /// writes any job end the pass held, so a job left open here is one no
     /// pass is waiting on (t-1221). `false`, with nothing begun, when a role
-    /// placed the ticket since `facts` was read (t-1773).
+    /// placed the ticket since `facts` was read (t-1773), or the policy no
+    /// longer permits the empty checks read by this pass.
     #[inline(never)]
-    pub(super) fn begin_merge(&self, ticket: &Ticket, facts: &Facts) -> Result<bool, Halt> {
+    pub(super) fn begin_merge(
+        &self,
+        ticket: &Ticket,
+        facts: &Facts,
+        empty_checks: bool,
+    ) -> Result<bool, Halt> {
         self.check_merge_hold(ticket.id)?;
         match self
             .store
-            .begin_merge(self.held(ticket.id), facts.placements)
-        {
+            .begin_merge_if(self.held(ticket.id), facts.placements, || {
+                !empty_checks || self.settings().no_ci()
+            }) {
+            Ok(Some(MergeStop::PolicyChanged)) => return Ok(false),
             Ok(Some(MergeStop::Placed)) => return Ok(false),
             Ok(Some(MergeStop::Held(hold))) => {
                 return Err(Halt::Wait(Step::Merge, merge_held(&hold)));
@@ -462,7 +470,7 @@ impl Conductor<'_> {
     ) -> Result<(JobId, JobResult), Halt> {
         match self.job_read(step, run, spec, on, None, None)? {
             Some(done) => Ok(done),
-            None => Err(Halt::Error(ConductorError::Missing("a job to run"))),
+            None => Err(Halt::Superseded),
         }
     }
 
@@ -528,7 +536,7 @@ impl Conductor<'_> {
             .filter(|(k, c, rule)| {
                 *k == kind
                     && *c == facts.head
-                    && ![QUOTA, CONTEXT_FULL, GAVE_UP].contains(&rule.as_str())
+                    && ![QUOTA, CONTEXT_FULL, GAVE_UP, "unfinished"].contains(&rule.as_str())
             })
             .map(|(_, _, rule)| rule)
             .collect::<Vec<_>>();

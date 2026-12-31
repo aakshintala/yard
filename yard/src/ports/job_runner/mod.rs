@@ -13,6 +13,7 @@ pub(crate) mod output;
 pub(crate) mod peak_mem;
 pub(crate) mod pin;
 pub(crate) mod placed;
+pub(crate) mod reach;
 pub(crate) mod reading;
 pub mod remote;
 pub(crate) mod role;
@@ -23,6 +24,7 @@ pub(crate) mod split;
 pub mod supervise;
 pub(crate) mod test_report;
 
+use crate::worker::protocol::ToolReport;
 use std::fmt;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -136,6 +138,13 @@ pub const UNSENT_CHECK_LOG: &str =
 /// The sentence of a brief that names the failed check's full log.
 pub fn check_log_line(path: &str) -> String {
     format!("The full log is at `{path}`.")
+}
+
+/// A failed check-machine run used as the first run of a local check.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CheckRerun {
+    pub log: String,
+    pub report: String,
 }
 
 /// What a job is started with. A job gets this and nothing else: never an
@@ -289,6 +298,17 @@ pub struct LaneJob {
 /// ([`JobRunner::start_filled`]).
 pub type Fill<'a> = dyn Fn(&mut JobSpec) -> Result<(), PortError> + 'a;
 
+/// What the runner of a role placed on another machine says of a tool there,
+/// in the role's own account.
+#[derive(Debug, Clone)]
+pub struct TargetTool {
+    pub host: String,
+    pub account: String,
+    /// The digest of the policy installed for the role there.
+    pub policy_digest: String,
+    pub report: ToolReport,
+}
+
 pub trait JobRunner {
     /// The entry a job for `spec` starts on, picked from its step's list at
     /// the ticket's tier by the family rules, recorded on the job's row
@@ -307,10 +327,35 @@ pub trait JobRunner {
         Ok(())
     }
 
+    /// `harness`'s `program` as found where the job keyed `key` would run,
+    /// when that is another machine; `None` when it runs on this one, which
+    /// is the default.
+    fn target_tool(
+        &self,
+        key: &str,
+        harness: &str,
+        program: &str,
+    ) -> Result<Option<TargetTool>, PortError> {
+        let _ = (key, harness, program);
+        Ok(None)
+    }
+
     /// Start a job under `key`, the caller's own name for this attempt. The
     /// caller records the key before it calls, so a handle lost in a crash
     /// can be had again from [`JobRunner::find`].
     fn start(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError>;
+
+    /// Start at the existing local rerun of a named remote failure. Runners
+    /// without this support safely fall back to the ordinary whole check.
+    fn rerun_check(
+        &self,
+        key: &str,
+        spec: &JobSpec,
+        first: &CheckRerun,
+    ) -> Result<JobHandle, PortError> {
+        let _ = first;
+        self.start(key, spec)
+    }
 
     /// [`JobRunner::start`], waiting at most `bound` in the caller's thread
     /// for a build slot: one thread runs every member of a group, so a check
@@ -448,6 +493,19 @@ pub trait JobRunner {
     fn send(&self, job: &JobHandle, text: &str) -> Result<harness::Sent, PortError> {
         let _ = (job, text);
         Ok(harness::Sent::Ended)
+    }
+
+    /// Retry one durable delivery without posting it twice on a remote route.
+    /// The positive store send ID is scoped to the immutable job key and must
+    /// always name the same text. Local adapters retain ordinary send semantics.
+    fn send_durable(
+        &self,
+        job: &JobHandle,
+        delivery: i64,
+        text: &str,
+    ) -> Result<harness::Sent, PortError> {
+        let _ = delivery;
+        self.send(job, text)
     }
 
     /// The tools version the started job `job` runs with, and the harnesses

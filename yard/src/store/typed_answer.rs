@@ -148,7 +148,7 @@ impl Store {
         let [(question, asked)] = open.as_slice() else {
             return Ok(None);
         };
-        if question.card.is_some() {
+        if question.card.is_some() || super::outside::outside_question(&question.body) {
             return Ok(None);
         }
         // A role that has posted since the question makes the owner's yes a plain reply.

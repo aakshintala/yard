@@ -13,7 +13,11 @@
       "builds_busy": 1,
       "gauges": null,
       "past": [],
-      "cpu_pressure": { "median": 12, "p90": 31, "samples": 4120 },
+      "cpu_pressure": {
+        "median": 12,
+        "p90": 31,
+        "samples": 4120
+      },
       "connected": true,
       "since": 1796190000000,
       "jobs": 4,
@@ -30,7 +34,18 @@
         "threads": 4
       },
       "serves_none": null,
-      "worker_token": null
+      "worker_token": null,
+      "last_seen": null,
+      "role_hold": {
+        "failures": 0,
+        "held": false,
+        "remedy": null
+      },
+      "role_members": {
+        "helpers": [],
+        "roles": []
+      },
+      "role_readiness": "remote role placement disabled"
     },
     {
       "name": "mac",
@@ -82,35 +97,92 @@
       "worker_token": {
         "state": "expires_soon",
         "days": 3
-      }
+      },
+      "last_seen": null,
+      "role_hold": {
+        "failures": 0,
+        "held": false,
+        "remedy": null
+      },
+      "role_members": {
+        "helpers": [],
+        "roles": []
+      },
+      "role_readiness": "remote role placement disabled"
     }
   ],
   "repo_hosts": [
     {
       "repo": "example/fiber",
       "host": "box",
-      "checks_per_ticket": { "mean": 2.4, "p90": 4.0 },
-      "check_minutes": { "median": 11.5, "p90": 19.0, "base_median": 3.0, "base_p90": 6.5 },
+      "checks_per_ticket": {
+        "mean": 2.4,
+        "p90": 4.0
+      },
+      "check_minutes": {
+        "median": 11.5,
+        "p90": 19.0,
+        "base_median": 3.0,
+        "base_p90": 6.5
+      },
       "slot_busy_pct": 62.3,
-      "slot_wait_minutes": { "median": 1.5, "p90": 8.0 },
-      "build_peak_mem_gb": { "median": 6.2, "max": 9.8 },
-      "slot_dir_gb": [{ "dir": "slot-0", "gb": 14.2 }, { "dir": "slot-1", "gb": 12.9 }],
-      "job_builds": { "count": 17, "slot_minutes": 140.5 },
+      "slot_wait_minutes": {
+        "median": 1.5,
+        "p90": 8.0
+      },
+      "build_peak_mem_gb": {
+        "median": 6.2,
+        "max": 9.8
+      },
+      "slot_dir_gb": [
+        {
+          "dir": "slot-0",
+          "gb": 14.2
+        },
+        {
+          "dir": "slot-1",
+          "gb": 12.9
+        }
+      ],
+      "job_builds": {
+        "count": 17,
+        "slot_minutes": 140.5
+      },
       "cache_suspect": 2,
-      "worktree_build_gb": { "median": 1.4, "max": 3.1 },
-      "test_peak_mem_gb": { "median": 4.1, "max": 6.0 },
-      "test_disk_gb": { "median": 1.2, "max": 1.9 }
+      "worktree_build_gb": {
+        "median": 1.4,
+        "max": 3.1
+      },
+      "test_peak_mem_gb": {
+        "median": 4.1,
+        "max": 6.0
+      },
+      "test_disk_gb": {
+        "median": 1.2,
+        "max": 1.9
+      }
     },
     {
       "repo": "example/yard",
       "host": "mac",
       "checks_per_ticket": null,
-      "check_minutes": { "median": 4.0, "p90": 7.5, "base_median": null, "base_p90": null },
+      "check_minutes": {
+        "median": 4.0,
+        "p90": 7.5,
+        "base_median": null,
+        "base_p90": null
+      },
       "slot_busy_pct": 8.1,
-      "slot_wait_minutes": { "median": 0.0, "p90": 0.5 },
+      "slot_wait_minutes": {
+        "median": 0.0,
+        "p90": 0.5
+      },
       "build_peak_mem_gb": null,
       "slot_dir_gb": [],
-      "job_builds": { "count": 0, "slot_minutes": 0.0 },
+      "job_builds": {
+        "count": 0,
+        "slot_minutes": 0.0
+      },
       "cache_suspect": 0,
       "worktree_build_gb": null,
       "test_peak_mem_gb": null,
@@ -130,12 +202,48 @@
     "waiting": 2
   },
   "phases": [
-    { "phase": "lane", "tickets": 2, "waiting": 2, "median_ms": 240000, "longest_ms": 720000 },
-    { "phase": "writing", "tickets": 3, "waiting": 0, "median_ms": null, "longest_ms": null },
-    { "phase": "review", "tickets": 1, "waiting": 0, "median_ms": null, "longest_ms": null },
-    { "phase": "checks", "tickets": 2, "waiting": 1, "median_ms": 90000, "longest_ms": 90000 },
-    { "phase": "github", "tickets": 1, "waiting": 1, "median_ms": 480000, "longest_ms": 480000 },
-    { "phase": "merge", "tickets": 1, "waiting": 1, "median_ms": 60000, "longest_ms": 60000 }
+    {
+      "phase": "lane",
+      "tickets": 2,
+      "waiting": 2,
+      "median_ms": 240000,
+      "longest_ms": 720000
+    },
+    {
+      "phase": "writing",
+      "tickets": 3,
+      "waiting": 0,
+      "median_ms": null,
+      "longest_ms": null
+    },
+    {
+      "phase": "review",
+      "tickets": 1,
+      "waiting": 0,
+      "median_ms": null,
+      "longest_ms": null
+    },
+    {
+      "phase": "checks",
+      "tickets": 2,
+      "waiting": 1,
+      "median_ms": 90000,
+      "longest_ms": 90000
+    },
+    {
+      "phase": "github",
+      "tickets": 1,
+      "waiting": 1,
+      "median_ms": 480000,
+      "longest_ms": 480000
+    },
+    {
+      "phase": "merge",
+      "tickets": 1,
+      "waiting": 1,
+      "median_ms": 60000,
+      "longest_ms": 60000
+    }
   ],
   "stopped": 2,
   "stuck": 1,
@@ -513,13 +621,37 @@
       "role": "design",
       "topic": 430,
       "title": "Where the pause button goes",
-      "since": 1796219640000
+      "since": 1796219640000,
+      "machines": {
+        "account_label": null,
+        "actual_generation": null,
+        "actual_host": null,
+        "blocking_reason": null,
+        "deliveries": [],
+        "delivery_state": null,
+        "generation": null,
+        "last_seen": null,
+        "selected_host": null,
+        "state": "running"
+      }
     },
     {
       "role": "flywheel",
       "topic": null,
       "title": null,
-      "since": 1796219820000
+      "since": 1796219820000,
+      "machines": {
+        "account_label": null,
+        "actual_generation": null,
+        "actual_host": null,
+        "blocking_reason": null,
+        "deliveries": [],
+        "delivery_state": null,
+        "generation": null,
+        "last_seen": null,
+        "selected_host": null,
+        "state": "running"
+      }
     }
   ],
   "version": "0.1.0",

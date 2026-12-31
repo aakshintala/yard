@@ -8,7 +8,7 @@ use rusqlite::params;
 
 use super::posts::{NewPost, PostKind};
 use super::{Store, StoreError};
-use crate::types::Timestamp;
+use crate::values::ids::Timestamp;
 
 /// How long a host serves none of the ready repos before the condition
 /// opens: longer than a worker's first heartbeat and repo scan. A constant,
@@ -100,52 +100,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn opening_alert_follows_configured_and_unset_host_routes() {
-        for (roles, alerts, expected) in [
-            (
-                "[roles]\nstandup_chair = \"ops\"\n\n[roles.ops]\n\n[roles.pace]\n",
-                "[alerts]\nhost = [\"ops\", \"pace\"]\n",
-                vec!["ops", "pace"],
-            ),
-            (
-                "[roles.ops]\nchief = true\nactivations = false\n",
-                "",
-                vec!["ops"],
-            ),
-            ("[roles.ops]\n", "", vec!["ops"]),
-        ] {
-            let text =
-                crate::config::testing::only("yard.db", "ops") + "\n" + roles + "\n" + alerts;
-            let config = crate::config::testing::parse(&text, std::path::Path::new("")).unwrap();
-            let store = Store::in_memory(std::sync::Arc::new(
-                crate::ports::clock::fake::FakeClock::new(Timestamp(1)),
-            ))
-            .unwrap()
-            .with_routing(config.park_routing());
-            assert!(
-                store
-                    .serves_none_open("box", "Serves none of repo (no clone)")
-                    .unwrap()
-            );
-            assert!(
-                !store
-                    .serves_none_open("box", "Serves none of repo (no clone)")
-                    .unwrap()
-            );
-            let posts = store.posts_since(Timestamp(0)).unwrap();
-            let recipients: Vec<&str> = posts
-                .iter()
-                .filter(|p| p.kind == PostKind::Alert)
-                .map(|p| p.addressee.as_str())
-                .collect();
-            assert_eq!(recipients, expected);
-        }
-    }
-
-    #[test]
     fn the_since_time_is_kept_until_cleared() {
         let store = Store::in_memory(std::sync::Arc::new(
-            crate::ports::clock::fake::FakeClock::new(Timestamp(1)),
+            crate::values::clock::fake::FakeClock::new(Timestamp(1)),
         ))
         .unwrap();
         assert_eq!(

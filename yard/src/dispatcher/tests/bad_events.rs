@@ -69,16 +69,14 @@ fn a_bad_row_makes_out_of_quota_an_error() {
     let dispatcher = Dispatcher::new(config, clock, Arc::new(Failing), shared).unwrap();
     let ticket = store.ticket(id).unwrap();
 
-    let good = store.events(id).unwrap();
     assert!(
         dispatcher
-            .out_of_quota(&view, &ticket, &good, &host)
+            .out_of_quota(&view, &ticket, &host)
             .unwrap()
             .is_some()
     );
     bad_row(&store, id);
-    let events = store.events(id).unwrap();
-    let out = dispatcher.out_of_quota(&view, &ticket, &events, &host);
+    let out = dispatcher.out_of_quota(&view, &ticket, &host);
     assert!(
         matches!(&out, Err(StoreError::BadEvent { ticket, .. }) if *ticket == id),
         "{out:?}"

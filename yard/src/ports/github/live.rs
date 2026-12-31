@@ -1,7 +1,10 @@
 //! The GitHub adapter: the REST API, authenticated as a GitHub App.
 //!
 //! Two Apps act. The agents App opens and merges PRs and reads them; the
-//! reviewer App only posts the review status, so a lane cannot approve itself.
+//! reviewer App only posts the review and CI statuses, so a lane cannot
+//! approve itself. Every token is asked for with its permissions written out,
+//! and `yardd` keeps one of each App: a working token, and a posting token
+//! that alone can write a status. That holds when both are the same App.
 //! Each request is passed to a logging hook, and an answer that says "rate
 //! limited" is retried after the wait it gives, a bounded number of times.
 
@@ -10,10 +13,12 @@ mod auth;
 mod conditional;
 pub(crate) use auth::check_key;
 mod fix_runs;
+mod inspect;
 mod main_read;
 mod port;
 mod reads;
 mod request;
+pub(crate) use request::conductor_permissions;
 use request::*;
 mod wire;
 use wire::*;
@@ -143,15 +148,6 @@ pub use crate::values::tokens::TokenCache as SharedTokenCache;
 /// token holdings and the shared cache primitive are defined below storage.
 pub type TokenCache = SharedTokenCache<Shared>;
 
-impl App {
-    fn name(self) -> &'static str {
-        match self {
-            App::Agents => "agents",
-            App::Reviewer => "reviewer",
-        }
-    }
-}
-
 /// An App's installation on a repo: its id, and the login the App's own
 /// comments carry (`<slug>[bot]`).
 #[derive(Clone)]
@@ -185,6 +181,22 @@ impl Caches {
     }
 }
 
+/// What a scoped token was made for. One is reused only for the same actor,
+/// since its issuing calls are logged under that name, on the same repo with
+/// the same permissions.
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct ScopedKey {
+    actor: Option<String>,
+    repo: String,
+    /// The permissions as JSON, whose keys are in order.
+    permissions: String,
+}
+
+struct ScopedToken {
+    token: GhToken,
+    renew_at: Timestamp,
+}
+
 /// Adapter-only state shared alongside the lower live token holdings.
 #[derive(Default)]
 pub struct Shared {
@@ -193,6 +205,11 @@ pub struct Shared {
     caches: Mutex<Caches>,
     /// Serializes minting across passes sharing this cache.
     minting: Mutex<()>,
+    /// The scoped tokens handed out, each reused until it is near its hour.
+    scoped: Mutex<HashMap<ScopedKey, ScopedToken>>,
+    /// Serializes the minting of scoped tokens, so that two calls at once
+    /// make one.
+    scoped_minting: Mutex<()>,
 }
 
 pub(crate) struct LiveGitHub {

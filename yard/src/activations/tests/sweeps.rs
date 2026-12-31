@@ -266,7 +266,8 @@ fn alert_batch_answered_after_startable_read_does_not_launch() {
     h.store.sweep_alerts().unwrap();
     let [row] = h.store.startable_activations().unwrap().try_into().unwrap();
     h.post(ROLE, "", PostKind::Post, Some(post));
-    assert!(!start(&h.store, &h.config, &h.jobs, &row).unwrap());
+    let versions = &mut Default::default();
+    assert!(!start(&h.store, &h.config, &h.jobs, &row, versions).unwrap());
     assert!(h.jobs.started().is_empty());
     assert_eq!(h.row(row.id).end_reason, Some(EndReason::Settled));
 }

@@ -1,6 +1,7 @@
 //! The runner's job watching and results: the thread that waits on a job
 //! and sends `ended`, and what `result`, `events` and `tokens` read back.
 
+use crate::values::redact::RemoverFailed;
 use std::fs;
 use std::io::Write;
 use std::path::Path;
@@ -140,8 +141,15 @@ impl Runner {
         // exception: its wait fails only after that, starting its rerun or
         // base run, and a failure there would leave it running in yardd for
         // good (t-1032). It ends failed, its log saying why.
+        // Nor is a remover that could not be built a check's own failure:
+        // yardd is to hear the error, and alert the chief.
         let ended = match ended {
-            Err(error) if self.check_exited(key) => Ok(self.failed_after_exit(key, &error)),
+            Err(error)
+                if self.check_exited(key)
+                    && !error.to_string().contains(&RemoverFailed.to_string()) =>
+            {
+                Ok(self.failed_after_exit(key, &error))
+            }
             ended => ended,
         };
         match ended {
@@ -178,6 +186,9 @@ impl Runner {
         let path = Path::new(path);
         if job_file(&self.config.state, key, RERUN_LOG).as_deref() == Some(path) {
             return Some(RERUN_LOG);
+        }
+        if job_file(&self.config.state, key, "stdout").as_deref() == Some(path) {
+            return Some("stdout");
         }
         let name = path.file_name()?.to_str()?;
         FILES.into_iter().find(|file| *file == name)
@@ -387,7 +398,14 @@ impl Runner {
         // too, as `watch` sends it: yardd that missed the `ended` (down, or
         // the worker restarted) still gets the outcome (t-1032).
         let ended = match self.ended(key) {
-            Err(error) if self.check_exited(key) => Some(self.failed_after_exit(key, &error)),
+            // As in `watch`, a remover that could not be built stays an
+            // error.
+            Err(error)
+                if self.check_exited(key)
+                    && !error.to_string().contains(&RemoverFailed.to_string()) =>
+            {
+                Some(self.failed_after_exit(key, &error))
+            }
             other => other?,
         };
         let Some(ended) = ended else {
