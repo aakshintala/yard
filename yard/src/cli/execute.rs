@@ -326,15 +326,7 @@ fn page_command(
     }
     let mut text = String::new();
     stdin.read_to_string(&mut text).map_err(CliError::Body)?;
-    let page = crate::pages::parse(text.as_bytes()).map_err(|errors| {
-        CliError::Usage(
-            errors
-                .iter()
-                .map(|e| format!("{}: {}", e.path, e.reason))
-                .collect::<Vec<_>>()
-                .join("\n"),
-        )
-    })?;
+    let page = post_page::parse(text.as_bytes())?;
     if let PageCommand::Put { name, by, .. } = command {
         let page = store.put_live_page(name, &text, named(by)?)?;
         let text = format!("page {} kept, revision {}", page.name, page.revision);

@@ -491,6 +491,10 @@ pub struct Service {
         deserialize_with = "off_or_lane_wait"
     )]
     pub(crate) lane_wait_move_secs: u64,
+    /// Whether the app is offered the pages on posts. Off, every reader gets
+    /// a page's plain form alone (pages.md, "A page on a post").
+    #[serde(default = "yes")]
+    pub(crate) pages: bool,
     /// The longest a `yard deploy start` waits for the running jobs to end,
     /// in minutes; the jobs still running then are stopped by the install
     /// (worker.md section 9a).
@@ -501,6 +505,10 @@ pub struct Service {
     /// `yardd`'s own group.
     #[serde(default)]
     pub(crate) socket_group: Option<String>,
+}
+
+fn yes() -> bool {
+    true
 }
 
 fn default_worker_lease_secs() -> u64 {

@@ -242,7 +242,9 @@ fn file_line(row: &FileRow) -> String {
 /// `output` of a read of `posts`, with each post's files, removed ones
 /// included and marked, as the console's reads give them (`[]` for a post
 /// with none): `files` on the post in JSON, and a line each after the
-/// post's line, or for a body printed as it is, in the notes.
+/// post's line, or for a body printed as it is, in the notes. A post's page
+/// is given as its plain form: `page_text` in JSON, and after the body in
+/// text.
 pub(super) fn with_files(
     store: &Store,
     mut output: Output,
@@ -252,12 +254,13 @@ pub(super) fn with_files(
     for post in posts {
         files.entry(*post).or_default();
     }
-    let mut skills = BTreeMap::new();
-    for post in posts {
-        skills.insert(*post, store.post_skills(*post)?);
-    }
+    let skills = store.post_skills(posts)?;
     add_files(&mut output.value, &files);
     add_skills(&mut output.value, &skills);
+    let pages = store.page_texts(posts)?;
+    if !pages.is_empty() {
+        add_pages(&mut output, &pages);
+    }
     if files.values().all(Vec::is_empty) && skills.values().all(Vec::is_empty) {
         return Ok(output);
     }
@@ -287,15 +290,57 @@ pub(super) fn with_files(
     Ok(output)
 }
 
+/// Put each page's plain form in `output`, whose post lines hold their
+/// bodies escaped.
+fn add_pages(output: &mut Output, pages: &BTreeMap<i64, String>) {
+    page_fields(&mut output.value, pages);
+    let shown = |text: &str| format!("\n\nPage:\n{text}");
+    if output.raw {
+        output.text.extend(pages.values().map(|text| shown(text)));
+        return;
+    }
+    let lines: Vec<String> = output
+        .text
+        .lines()
+        .map(|line| {
+            let id = line.split('\t').next().and_then(|id| id.parse().ok());
+            match id.and_then(|id: i64| pages.get(&id)) {
+                Some(text) => format!("{line}{}", escape(&shown(text))),
+                None => line.to_string(),
+            }
+        })
+        .collect();
+    output.text = lines.join("\n");
+}
+
+/// Put `page_text` on each post object in `value` that has a page.
+fn page_fields(value: &mut Value, pages: &BTreeMap<i64, String>) {
+    match value {
+        Value::Array(items) => items.iter_mut().for_each(|item| page_fields(item, pages)),
+        Value::Object(map) => {
+            let id = map.get("id").and_then(Value::as_i64);
+            if map.contains_key("sender")
+                && let Some(text) = id.and_then(|id| pages.get(&id))
+            {
+                map.insert("page_text".into(), json!(text));
+            }
+            map.values_mut().for_each(|item| page_fields(item, pages));
+        }
+        _ => {}
+    }
+}
+
 /// `posts` as JSON the way `yard read` gives them, each with its `files`.
 pub(crate) fn posts_json(store: &Store, posts: &[Post]) -> Result<Value, StoreError> {
     let ids: Vec<i64> = posts.iter().map(|post| post.id).collect();
     let mut files = store.post_files(&ids)?;
-    for id in ids {
-        files.entry(id).or_default();
+    for id in &ids {
+        files.entry(*id).or_default();
     }
+    let skills = store.post_skills(&ids)?;
     let mut value = serde_json::to_value(posts)?;
     add_files(&mut value, &files);
+    add_skills(&mut value, &skills);
     Ok(value)
 }
 

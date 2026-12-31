@@ -94,7 +94,8 @@ fn model() -> Option<String> {
     }
 }
 
-fn os() -> Option<String> {
+/// The system version, or the kernel release on Linux.
+pub(crate) fn os() -> Option<String> {
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     {
         crate::platform::device::sysctl("kern.osproductversion")

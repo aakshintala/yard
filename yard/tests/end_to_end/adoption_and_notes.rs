@@ -584,6 +584,34 @@ fn an_adoption_is_refused_when_the_worktree_changes_while_it_is_checked() {
     adoption_refused(&world, ticket, "uncommitted changes");
 }
 
+/// Another role releases the park while GitHub is read: adopting then would
+/// write over the lane's own work.
+#[test]
+fn an_adoption_is_refused_when_the_record_changes_while_it_is_checked() {
+    let (world, path) = super::red_main::world_on_file();
+    let (ticket, _) = hand_pushed(&world, CheckState::Pending);
+    world.git.leave_unchanged();
+    let released = std::sync::atomic::AtomicBool::new(false);
+    world.code_host.on_read(move || {
+        if !released.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            let clock = Arc::new(FakeClock::new(Timestamp(1_000)));
+            let other = Store::open(&path, clock).unwrap();
+            other
+                .append_event(ticket, "unparked", &serde_json::json!({"by": "yard"}))
+                .unwrap();
+        }
+    });
+    match adopt(&world, ticket) {
+        Err(ConductorError::Store(StoreError::Refused { reason, .. })) => {
+            assert!(reason.contains("record changed"), "{reason}");
+        }
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+    let record = world.record(ticket);
+    assert_eq!(record.last().unwrap(), "unparked");
+    assert!(!record.contains(&"head.adopted".to_string()));
+}
+
 #[test]
 fn an_adoption_is_refused_when_the_head_moves_while_the_ancestry_is_fetched() {
     let world = World::new();

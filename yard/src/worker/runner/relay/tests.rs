@@ -19,6 +19,7 @@ fn runner_and_route(dir: &Path, key: &str) -> (Arc<Runner>, RelayRoute) {
             home: dir.to_path_buf(),
             policy: dir.join("policy"),
             protected: vec![],
+            activation_check: Vec::new(),
             policy_owner: None,
         }),
     });

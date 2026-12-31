@@ -180,21 +180,7 @@ fn start(args: &Args) -> Result<(), Failure> {
     let refused = |error: &dyn std::fmt::Display| Failure::new(Reason::Start, error);
     let dir = std::env::current_dir()
         .map_err(|error| Failure::io(Reason::Setup, "the rehearsal's directory", &error))?;
-    let (live, file) =
-        Config::load_with_file(&args.config).map_err(|e| Failure::new(Reason::Config, e))?;
-    // Before any thread starts, as `yardd` does both.
-    crate::store::cards::set_process_zone(
-        live.console
-            .as_ref()
-            .and_then(|console| console.time_zone.as_deref()),
-    )
-    .map_err(|e| refused(&e))?;
-    // SAFETY: no other thread runs yet, so nothing else reads or writes the
-    // environment while it changes.
-    unsafe { std::env::set_var("PATH", &live.jobs.path) };
-    named_thread("rehearsal", super::die_with_the_rehearsal);
-    let config = cut_off(&live, &dir);
-    drop(live);
+    let (config, file) = loaded(args, &dir)?;
 
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
     let store = open_copy(args, &config, clock.clone())?;
@@ -225,7 +211,7 @@ fn start(args: &Args) -> Result<(), Failure> {
     let chief = config.chief().unwrap_or("owner").to_string();
     let listener = bind(&config.service.socket, None).map_err(|e| refused(&e))?;
     let server = server::Server {
-        config: crate::config::Live::loaded(config, file),
+        config: crate::config::Live::loaded(*config, file),
         clock,
         lanes: Arc::new(NoLanes),
         shared,
@@ -234,6 +220,26 @@ fn start(args: &Args) -> Result<(), Failure> {
     };
     named_thread("server", move || server.serve(listener));
     answers(newest, &chief)
+}
+
+/// The config cut off from everything outside `dir`, with its file's keys,
+/// and the process set up as it says. Apart from [`start`], whose stack frame
+/// is near clippy's limit.
+fn loaded(args: &Args, dir: &Path) -> Result<(Box<Config>, toml::Table), Failure> {
+    let (live, file) =
+        Config::load_with_file(&args.config).map_err(|e| Failure::new(Reason::Config, e))?;
+    // Before any thread starts, as `yardd` does both.
+    crate::store::cards::set_process_zone(
+        live.console
+            .as_ref()
+            .and_then(|console| console.time_zone.as_deref()),
+    )
+    .map_err(|e| Failure::new(Reason::Start, e))?;
+    // SAFETY: no other thread runs yet, so nothing else reads or writes the
+    // environment while it changes.
+    unsafe { std::env::set_var("PATH", &live.jobs.path) };
+    named_thread("rehearsal", super::die_with_the_rehearsal);
+    Ok((Box::new(cut_off(&live, dir)), file))
 }
 
 /// Unpack the copy and open it as a real start opens the live store.

@@ -15,6 +15,7 @@ use super::{
 };
 use crate::ports::PortError;
 use crate::types::Tier;
+use crate::worker::protocol::TargetCheck;
 
 /// How a job ends, and its final text (or, once started, where it is) when
 /// the test gave one.
@@ -76,6 +77,10 @@ pub struct FakeJobRunner {
     target: RefCell<Option<TargetTool>>,
     /// Why that runner cannot be asked, when it cannot.
     unaskable: RefCell<Option<String>>,
+    /// What that runner says of a tool's check, and each attempt asked for:
+    /// the tool, the version and the attempt's name.
+    target_check: RefCell<Option<Result<TargetCheck, String>>>,
+    target_checks: RefCell<Vec<(String, String, String)>>,
     /// How many more waits answer before one finds the host gone.
     host_drop: std::cell::Cell<Option<u32>>,
     models: RefCell<HashMap<JobKind, JobModel>>,
@@ -205,6 +210,8 @@ impl FakeJobRunner {
             unreachable: std::cell::Cell::new(false),
             target: RefCell::default(),
             unaskable: RefCell::default(),
+            target_check: RefCell::default(),
+            target_checks: RefCell::default(),
             host_drop: std::cell::Cell::new(None),
             models: RefCell::new(HashMap::new()),
             lists: RefCell::new(HashMap::new()),
@@ -502,6 +509,19 @@ impl FakeJobRunner {
     #[cfg(test)]
     pub(crate) fn unaskable(&self, why: &str) {
         *self.unaskable.borrow_mut() = Some(why.to_string());
+    }
+
+    /// Make another machine's runner answer every ask about a check with
+    /// `state`, or fail with its error.
+    #[cfg(test)]
+    pub(crate) fn target_checks_say(&self, state: Result<TargetCheck, &str>) {
+        *self.target_check.borrow_mut() = Some(state.map_err(str::to_string));
+    }
+
+    /// The attempts at a check asked of another machine's runner, in order.
+    #[cfg(test)]
+    pub(crate) fn target_checks(&self) -> Vec<(String, String, String)> {
+        self.target_checks.borrow().clone()
     }
 
     /// Say whether the host of a new job cannot be reached.
@@ -850,6 +870,27 @@ impl JobRunner for FakeJobRunner {
             }),
             None => Ok(self.target.borrow().clone()),
         }
+    }
+
+    fn target_check(
+        &self,
+        _: &str,
+        harness: &str,
+        _: &str,
+        version: &str,
+        run: &str,
+    ) -> Result<TargetCheck, PortError> {
+        self.target_checks.borrow_mut().push((
+            harness.to_string(),
+            version.to_string(),
+            run.to_string(),
+        ));
+        let said = self.target_check.borrow().clone();
+        said.unwrap_or(Ok(TargetCheck::Running))
+            .map_err(|message| PortError::Failed {
+                port: "job runner",
+                message,
+            })
     }
 
     fn awaits_test(&self, job: &JobHandle) -> bool {

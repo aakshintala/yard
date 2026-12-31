@@ -423,7 +423,8 @@ pub(crate) fn notice_for(store: &Store, post: &Post) -> Result<Option<Notice>, S
     };
     let files = store.post_files(&[post.id])?;
     let files = files.get(&post.id).map_or(&[][..], Vec::as_slice);
-    notice.text = Some(text::of(post, files));
+    let page = store.page_texts(&[post.id])?.remove(&post.id);
+    notice.text = Some(text::of(post, files, page.as_deref()));
     Ok(Some(notice))
 }
 

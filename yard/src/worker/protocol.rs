@@ -138,6 +138,24 @@ pub struct ToolReport {
     pub version: Option<String>,
 }
 
+/// The reply to `tool_check`: how an attempt at a tool's activation check
+/// stands in the account the runner serves.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum TargetCheck {
+    /// The runner's config names no check.
+    Unset,
+    /// A check of the tool runs: this attempt, or an earlier one.
+    Running,
+    /// The attempt is over. `failure` says why its report does not count;
+    /// `report` is what the check printed, `None` when it left nothing
+    /// readable.
+    Ended {
+        failure: Option<String>,
+        report: Option<String>,
+    },
+}
+
 /// `cargo --version` in one repo's clone: its exit status (`None` when it
 /// did not start or did not finish, with `output` saying why) and its
 /// output, stdout then stderr, trimmed.
@@ -542,6 +560,17 @@ pub enum Message {
         harness: String,
         program: String,
     },
+    /// yardd to a placed role's account runner: what became of the attempt
+    /// `run` to check `version` of `harness`'s `program`, started now when it
+    /// never was and no other check of the tool runs. The command is the
+    /// runner's own config's. The reply carries a [`TargetCheck`].
+    ToolCheck {
+        id: u64,
+        harness: String,
+        program: String,
+        version: String,
+        run: String,
+    },
     /// Doctor asks the runner which build is running, not which is on disk.
     Build { id: u64 },
     /// Runner to the worker: a job ended. The worker sends yardd a
@@ -704,6 +733,7 @@ impl Message {
             | Message::Repos { id }
             | Message::Cargo { id, .. }
             | Message::Tool { id, .. }
+            | Message::ToolCheck { id, .. }
             | Message::Build { id }
             | Message::ToolsTree { id, .. }
             | Message::CloneRepo { id, .. }
@@ -749,6 +779,7 @@ impl Message {
             | Message::Repos { id }
             | Message::Cargo { id, .. }
             | Message::Tool { id, .. }
+            | Message::ToolCheck { id, .. }
             | Message::Build { id }
             | Message::ToolsTree { id, .. }
             | Message::CloneRepo { id, .. }

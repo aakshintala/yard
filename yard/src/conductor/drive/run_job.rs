@@ -45,26 +45,24 @@ impl Conductor<'_> {
         Ok(Box::new(self.recorded_facts(ticket)?))
     }
 
-    /// Which source a review may use for its ordered head, read from one history.
+    /// Which source a review may use for its ordered head: whether it was ever
+    /// pushed, else whether the newest save is of it and kept on this host.
     #[inline(never)]
     fn review_head_sources(
         &self,
         ticket: TicketId,
         head: &CommitSha,
     ) -> Result<(bool, bool, Box<Facts>), ConductorError> {
-        let events = self.events(ticket)?;
-        let facts = Box::new(Facts::fold(&events));
+        let facts = self.folded(ticket)?;
         let published = facts.pushed_all.contains(head);
         let kept = !published
-            && events
-                .iter()
-                .rev()
-                .find_map(|event| match event {
-                    Event::Other { name, payload } if name == WIP_SAVED => Some(payload),
-                    _ => None,
-                })
+            && self
+                .store
+                .newest_named(ticket, &[WIP_SAVED], i64::MAX)?
+                .last()
                 .is_some_and(|saved| {
-                    saved["kept"] == true && saved["commit"].as_str() == Some(head.0.as_str())
+                    saved.payload["kept"] == true
+                        && saved.payload["commit"].as_str() == Some(head.0.as_str())
                 });
         Ok((published, kept, facts))
     }
@@ -74,22 +72,21 @@ impl Conductor<'_> {
     fn ensure_build_baseline(&self, step: Step, spec: &JobSpec) -> Result<(), Halt> {
         if step == Step::Build
             && spec.kind == JobKind::Build
-            && build_baseline(&self.store.events(spec.ticket)?).is_none()
+            && build_baseline(self.store, spec.ticket)?.is_none()
             && self.store.unfinished_job(spec.ticket, spec.kind)?.is_none()
         {
             let worktree = self.worktree_of(spec.ticket)?;
-            let events = self.store.events(spec.ticket)?;
-            let question_start = build_start_head(&events, "questions.start_head");
-            let question_job = events
-                .iter()
-                .rev()
-                .find(|row| row.name == "questions.done")
+            let question_start = build_start_head(self.store, spec.ticket, "questions.start_head")?;
+            let saves = self.store.events_named(spec.ticket, &[WIP_SAVED])?;
+            let question_job = self
+                .store
+                .newest_named(spec.ticket, &["questions.done"], i64::MAX)?
+                .last()
                 .and_then(|row| row.payload["job"].as_i64());
             let saved_work = question_start.as_ref().is_some_and(|head| {
                 question_job.is_some()
-                    && events.iter().any(|row| {
-                        row.name == WIP_SAVED
-                            && row.payload["after_job"].as_i64() == question_job
+                    && saves.iter().any(|row| {
+                        row.payload["after_job"].as_i64() == question_job
                             && row.payload["commit"]
                                 .as_str()
                                 .is_some_and(|saved| saved != head.0)
@@ -920,7 +917,7 @@ impl Conductor<'_> {
         node: Option<&str>,
     ) -> Result<(std::collections::BTreeSet<String>, Option<String>), Halt> {
         let retried: std::collections::BTreeMap<JobId, String> = self
-            .events(ticket)?
+            .events_named(ticket, &["job.retried"])?
             .into_iter()
             .filter_map(|event| match event {
                 Event::JobRetried { job, rule, .. } => Some((job, rule)),
@@ -1356,7 +1353,7 @@ impl Conductor<'_> {
     /// `session` `resumed`.
     pub(super) fn resumed_lane_job(&self, ticket: TicketId, job: JobId) -> Result<bool, Halt> {
         Ok(self
-            .events(ticket)?
+            .events_named(ticket, &["job.model_picked"])?
             .iter()
             .rev()
             .find_map(|event| match event {
@@ -1825,7 +1822,8 @@ impl Conductor<'_> {
         let Some(last) = last else {
             return Ok(false);
         };
-        Ok(self.events(spec.ticket)?.iter().any(|event| {
+        let retried = self.events_named(spec.ticket, &["job.retried"])?;
+        Ok(retried.iter().any(|event| {
             matches!(event, Event::JobRetried { job, rule: r, .. } if *job == last.id && r == rule)
         }))
     }
