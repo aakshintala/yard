@@ -44,10 +44,6 @@ fn dir() -> PathBuf {
 /// Deletes the shared folders that are more than a day old, as the app starts. A folder that
 /// cannot be deleted is skipped and tried at the next start; nothing here fails the start.
 pub(crate) fn sweep_at_start() {
-    // A browser has no temporary directory, and asking for one panics.
-    if cfg!(target_arch = "wasm32") {
-        return;
-    }
     sweep(&dir(), SystemTime::now());
 }
 
@@ -110,7 +106,6 @@ pub(super) fn press_face(
 }
 
 /// Saves the original bytes at the desktop user's chosen path, without writing on cancel.
-#[cfg(any(test, not(target_arch = "wasm32")))]
 fn save_as(name: &str, bytes: &[u8], verb: &str, tx: &mut Tx) {
     let options = rune::FileDialogOptions {
         file_name: Some(cleaned(name)),
@@ -136,7 +131,6 @@ fn save(name: &str, bytes: &[u8], tx: &mut Tx) {
 }
 
 /// Save text on desktop, or share it on the phone, using the picture's temporary-file rules.
-#[cfg(any(test, not(target_arch = "wasm32")))]
 pub(crate) fn text(st: &mut State, phone: bool, name: &str, bytes: &[u8], tx: &mut Tx) {
     if phone {
         #[cfg(any(test, target_os = "ios"))]
