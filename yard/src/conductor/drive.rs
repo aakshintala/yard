@@ -73,12 +73,24 @@ fn build_start_head(
     ticket: TicketId,
     name: &str,
 ) -> Result<Option<CommitSha>, StoreError> {
+    build_start_head_before(store, ticket, name, i64::MAX, true)
+}
+
+/// A job's starting baseline is read at its start, before later edits can
+/// end the scope for a subsequent build.
+fn build_start_head_before(
+    store: &Store,
+    ticket: TicketId,
+    name: &str,
+    before: i64,
+    edits_end_scope: bool,
+) -> Result<Option<CommitSha>, StoreError> {
     let mut names = vec![name, "build.done", "ticket.placed", "ticket.reopened"];
     let baseline = name == "build.baseline";
-    if baseline {
+    if baseline && edits_end_scope {
         names.extend(["ticket.edited", "ticket.body_changed"]);
     }
-    let rows = store.newest_named(ticket, &names, i64::MAX)?;
+    let rows = store.newest_named(ticket, &names, before)?;
     let Some(row) = rows.last().filter(|row| row.name == name) else {
         return Ok(None);
     };

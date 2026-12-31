@@ -78,7 +78,10 @@ When a build ends done, yard commits any files it left changed; if it left none,
 Otherwise it parks `nothing_built` immediately rather than running a check or review on old work.
 A commit an earlier attempt or the conductor made counts.
 An older job with no baseline event keeps the former recovery rule: a clean branch ahead of main is taken as its work.
-A completed build, placement, ticket edit or reopening, or a `nothing_built` park ends the baseline's scope (D-1302-1).
+A completed build, placement, ticket edit or reopening, or a `nothing_built` park ends the baseline's scope for a subsequent build (D-1302-1).
+An edit while a build job is running does not change that job's baseline, even if yard restarts and reattaches before the job finishes.
+Yard reads the baseline in scope at the job's starting state; a reattached older job without a starting-state record retains the last baseline not ended by a completed build, placement, reopening or `nothing_built` park.
+A later build on the edited ticket takes a fresh baseline.
 
 A branch whose diff against main is empty has nothing to merge: main already carries its change, landed by another PR.
 CI on it can only fail, since a job that scopes itself by changed paths skips, and every rerun fails the same way (t-1125).
