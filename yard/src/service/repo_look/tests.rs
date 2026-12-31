@@ -1,5 +1,7 @@
 //! `yard repo look` against recorded GitHub answers.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use super::*;
 use crate::ports::github::live::stub::{Reply, Stub, reply};
 use crate::ports::github::live::tests::key_file;
@@ -33,14 +35,14 @@ fn public(line: &str) -> (u16, String) {
                 {"path":"README.md","type":"blob"}]}"#
         }
         "/repos/example/widgets/pulls?state=all&per_page=20" => r#"[{"head":{"sha":"p1"}}]"#,
-        "/repos/example/widgets/commits/c1/check-runs?per_page=100" => {
+        "/repos/example/widgets/commits/c1/check-runs?per_page=100&page=1" => {
             r#"{"check_runs":[{"name":"test"},{"name":"lint"}]}"#
         }
-        "/repos/example/widgets/commits/p1/check-runs?per_page=100" => {
+        "/repos/example/widgets/commits/p1/check-runs?per_page=100&page=1" => {
             r#"{"check_runs":[{"name":"test"}]}"#
         }
-        "/repos/example/widgets/commits/c1/status?per_page=100" => r#"{"statuses":[]}"#,
-        "/repos/example/widgets/commits/p1/status?per_page=100" => {
+        "/repos/example/widgets/commits/c1/status?per_page=100&page=1" => r#"{"statuses":[]}"#,
+        "/repos/example/widgets/commits/p1/status?per_page=100&page=1" => {
             r#"{"statuses":[{"context":"deploy"}]}"#
         }
         _ => return (599, format!("no answer for {line}")),
@@ -111,23 +113,84 @@ fn a_public_repo_is_described() {
 
 #[test]
 fn an_app_not_installed_is_an_answer_with_its_link() {
-    let out = looked("uninstalled", None, |line| match line {
-        "GET /repos/example/widgets/installation" => (404, r#"{"message":"Not Found"}"#.into()),
+    // The agents App is asked about first and is installed; the reviewer
+    // App is not.
+    let asked = AtomicUsize::new(0);
+    let out = looked("uninstalled", None, move |line| match line {
+        "GET /repos/example/widgets/installation" if asked.fetch_add(1, Ordering::SeqCst) > 0 => {
+            (404, r#"{"message":"Not Found"}"#.into())
+        }
         "GET /app" => (200, r#"{"html_url":"https://github.com/apps/yard"}"#.into()),
-        _ => (599, format!("no answer for {line}")),
+        _ => public(line),
     })
     .unwrap();
     assert_eq!(
-        out.value["apps"][0],
-        json!({
-            "app": "agents",
-            "installed": false,
-            "install_url": "https://github.com/apps/yard/installations/new",
-        })
+        out.value["apps"],
+        json!([
+            {"app": "agents", "installed": true, "install_url": null},
+            {
+                "app": "reviewer",
+                "installed": false,
+                "install_url": "https://github.com/apps/yard/installations/new",
+            },
+        ])
     );
     for key in ["default_branch", "workflows", "checks", "files"] {
         assert!(out.value[key].is_null(), "{key}");
     }
+}
+
+#[test]
+fn checks_past_the_first_page_are_counted() {
+    let out = looked("paged", None, |line| {
+        let runs: Vec<String> = (0..100)
+            .map(|n| format!(r#"{{"name":"run{n:03}"}}"#))
+            .collect();
+        let statuses: Vec<String> = (0..100)
+            .map(|n| format!(r#"{{"context":"status{n:03}"}}"#))
+            .collect();
+        let (runs, statuses) = (runs.join(","), statuses.join(","));
+        let at = "GET /repos/example/widgets/commits/c1";
+        match line.strip_prefix(at) {
+            Some("/check-runs?per_page=100&page=1") => {
+                (200, format!(r#"{{"check_runs":[{runs}]}}"#))
+            }
+            Some("/check-runs?per_page=100&page=2") => {
+                (200, r#"{"check_runs":[{"name":"last-run"}]}"#.into())
+            }
+            Some("/status?per_page=100&page=1") => (200, format!(r#"{{"statuses":[{statuses}]}}"#)),
+            Some("/status?per_page=100&page=2") => {
+                (200, r#"{"statuses":[{"context":"last-status"}]}"#.into())
+            }
+            _ => public(line),
+        }
+    })
+    .unwrap();
+    let checks = out.value["checks"].as_array().unwrap();
+    for name in ["last-run", "last-status"] {
+        assert!(checks.contains(&json!({"name": name, "seen": 1})), "{name}");
+    }
+}
+
+#[test]
+fn a_cut_tree_still_names_every_workflow() {
+    let out = looked("cut", None, |line| match line {
+        "GET /repos/example/widgets/git/trees/tree1?recursive=1" => (
+            200,
+            r#"{"truncated":true,"tree":[{"path":"README.md","type":"blob"}]}"#.into(),
+        ),
+        "GET /repos/example/widgets/contents/.github/workflows?ref=c1" => (
+            200,
+            r#"[{"path":".github/workflows/ci.yml","type":"file"},
+                {"path":".github/workflows/notes.md","type":"file"},
+                {"path":".github/workflows/old.yml","type":"dir"}]"#
+                .into(),
+        ),
+        _ => public(line),
+    })
+    .unwrap();
+    assert_eq!(out.value["workflows"], json!([".github/workflows/ci.yml"]));
+    assert_eq!(out.value["more_files"], true);
 }
 
 #[test]

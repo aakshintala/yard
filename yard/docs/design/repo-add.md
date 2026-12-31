@@ -93,8 +93,8 @@ How the built `look` answers, beyond the table:
 
 - It takes any `owner/name`, served or not, and only reads. A role has a repo of its own only when the config names the repo.
 - `apps` lists `agents` and `reviewer`, each with `installed` and `install_url`. When either is missing, every field after `apps` is `null`, with `--file` too. GitHub answers the same for a repo that does not exist.
-- `workflows` are the `.yml` and `.yaml` files directly in `.github/workflows/`, listed even when they fall past the 2,000 paths. `files` is the list of paths and `more_files` says whether there are more, also when GitHub cut its own listing short.
-- `checks` counts, by name, the check runs and commit statuses on the last 20 commits of the default branch and on the heads of the last 20 pull requests. Each commit counts once. Only the first 100 of each on a commit are read.
+- `workflows` are the `.yml` and `.yaml` files directly in `.github/workflows/`, listed even when they fall past the 2,000 paths; when GitHub cuts its own listing short, they are read from that directory. `files` is the list of paths and `more_files` says whether there are more, also when GitHub cut its own listing short.
+- `checks` counts, by name, the check runs and commit statuses on the last 20 commits of the default branch and on the heads of the last 20 pull requests. Each commit counts once. Every page of each is read.
 - An empty repo has empty `workflows`, `checks` and `files`. Any other refusal by GitHub, a 403 or 404 on the repo included, fails the command.
 - `--file` answers `repo`, `branch`, `path`, `text` and `note`, the line saying these are the repo's words; the text output starts with that line. A directory, a link to one and a submodule are refused as not files.
 

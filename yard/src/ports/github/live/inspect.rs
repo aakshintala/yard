@@ -51,6 +51,30 @@ impl LiveGitHub {
         answer.expect_ok(&what)?.json(&what)
     }
 
+    /// What `.github/workflows` holds at `sha`, directories left out.
+    fn workflow_dir(&self, repo: &str, sha: &str) -> Result<Vec<String>, PortError> {
+        #[derive(Deserialize)]
+        struct Entry {
+            path: String,
+            #[serde(rename = "type")]
+            kind: String,
+        }
+        let what = format!("list the workflows of {repo}");
+        let answer = self.look(
+            repo,
+            "/repos/{owner}/{repo}/contents/{path}",
+            &format!("/repos/{repo}/contents/.github/workflows?ref={sha}"),
+        )?;
+        if answer.status == 404 {
+            return Ok(Vec::new());
+        }
+        let entries: Vec<Entry> = answer.expect_ok(&what)?.json(&what)?;
+        Ok((entries.into_iter())
+            .filter(|entry| entry.kind != "dir")
+            .map(|entry| entry.path)
+            .collect())
+    }
+
     /// The names of the check runs and statuses on `sha`.
     fn checks_on(&self, repo: &str, sha: &str) -> Result<BTreeSet<String>, PortError> {
         #[derive(Deserialize)]
@@ -69,28 +93,31 @@ impl LiveGitHub {
         struct Status {
             context: String,
         }
-        let what = format!("read the check runs of {repo} at {sha}");
-        let runs: Runs = self
-            .look(
-                repo,
-                "/repos/{owner}/{repo}/commits/{ref}/check-runs",
-                &format!("/repos/{repo}/commits/{sha}/check-runs?per_page=100"),
-            )?
-            .expect_ok(&what)?
-            .json(&what)?;
-        let what = format!("read the statuses of {repo} at {sha}");
-        let combined: Combined = self
-            .look(
-                repo,
-                "/repos/{owner}/{repo}/commits/{ref}/status",
-                &format!("/repos/{repo}/commits/{sha}/status?per_page=100"),
-            )?
-            .expect_ok(&what)?
-            .json(&what)?;
-        Ok((runs.check_runs.into_iter().map(|run| run.name))
-            .chain(combined.statuses.into_iter().map(|status| status.context))
+        let runs = self.every_page(
+            repo,
+            "/repos/{owner}/{repo}/commits/{ref}/check-runs",
+            &format!("/repos/{repo}/commits/{sha}/check-runs"),
+            &format!("read the check runs of {repo} at {sha}"),
+            |page: Runs| page.check_runs,
+        )?;
+        let statuses = self.every_page(
+            repo,
+            "/repos/{owner}/{repo}/commits/{ref}/status",
+            &format!("/repos/{repo}/commits/{sha}/status"),
+            &format!("read the statuses of {repo} at {sha}"),
+            |page: Combined| page.statuses,
+        )?;
+        Ok((runs.into_iter().map(|run| run.name))
+            .chain(statuses.into_iter().map(|status| status.context))
             .collect())
     }
+}
+
+/// Whether GitHub reads the file at `path` as a workflow.
+fn is_workflow(path: &str) -> bool {
+    path.strip_prefix(".github/workflows/").is_some_and(|name| {
+        !name.contains('/') && (name.ends_with(".yml") || name.ends_with(".yaml"))
+    })
 }
 
 impl RepoInspect for LiveGitHub {
@@ -178,13 +205,14 @@ impl RepoInspect for LiveGitHub {
             .filter(|entry| entry.kind == "blob")
             .map(|entry| entry.path)
             .collect();
-        let workflows = (paths.iter())
-            .filter(|path| {
-                path.strip_prefix(".github/workflows/").is_some_and(|name| {
-                    !name.contains('/') && (name.ends_with(".yml") || name.ends_with(".yaml"))
-                })
-            })
-            .cloned()
+        // A cut tree may have lost workflows: ask for their directory.
+        let workflows = if tree.truncated {
+            self.workflow_dir(repo, &head.sha)?
+        } else {
+            paths.clone()
+        };
+        let workflows = (workflows.into_iter())
+            .filter(|path| is_workflow(path))
             .collect();
         Ok(RepoFiles {
             paths,
