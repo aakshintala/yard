@@ -310,10 +310,19 @@ fn nothing_is_rented_past_the_limit_or_without_known_hours() {
         Ok(Limits {
             hours_remaining,
             period_end: None,
-            hourly_dollars: None,
+            hourly_dollars: Some(0.036),
         })
     };
-    for limits in [hours(Some(1.9)), hours(None), Err(Failure::NoAnswer)] {
+    for limits in [
+        hours(Some(1.9)),
+        hours(None),
+        Ok(Limits {
+            hours_remaining: Some(100.0),
+            period_end: None,
+            hourly_dollars: None,
+        }),
+        Err(Failure::NoAnswer),
+    ] {
         let rig = Rig::new(1);
         rig.rental.set_limits(limits.clone());
         let (key, spec) = rig.check("abc");

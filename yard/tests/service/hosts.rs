@@ -730,8 +730,13 @@ fn ticket_new_with_a_host_files_it_marked_or_files_nothing() {
     }
     let filed = || world.store.list_tickets().unwrap().len();
 
-    // A host not in [hosts].
+    // A host not in [hosts], by its bare name in either form.
     let error = refused(&world, &new("no-such-host"));
+    assert!(
+        error.contains("host no-such-host is not in yardd's [hosts]"),
+        "{error}"
+    );
+    let error = refused(&world, &new("host:no-such-host"));
     assert!(
         error.contains("host no-such-host is not in yardd's [hosts]"),
         "{error}"
@@ -753,6 +758,14 @@ fn ticket_new_with_a_host_files_it_marked_or_files_nothing() {
     // A host that takes only marked tickets is marked for an inside ticket.
     let _far = fake_worker_with(&world.shared, "far-host", &["example/widgets"], None, true);
     let made = world.ask(&new("far-host"));
+    assert_eq!(made.value["host_mark"], "far-host", "{}", made.value);
+    let id: TicketId = serde_json::from_value(made.value["id"].clone()).unwrap();
+    assert_eq!(
+        world.store.ticket(id).unwrap().host_mark.as_deref(),
+        Some("far-host")
+    );
+    // The `host:<name>` form files the same mark.
+    let made = world.ask(&new("host:far-host"));
     assert_eq!(made.value["host_mark"], "far-host", "{}", made.value);
     let id: TicketId = serde_json::from_value(made.value["id"].clone()).unwrap();
     assert_eq!(
@@ -782,12 +795,13 @@ fn ticket_new_with_a_host_files_it_marked_or_files_nothing() {
             && error.contains("text came from outside the team"),
         "{error}"
     );
-    assert_eq!(filed(), 1);
+    // The two filed so far: the `host:far-host` one and the one before it.
+    assert_eq!(filed(), 2);
     // In-process hosts never take only marked tickets: the outside ticket is
     // filed and marked for lane-host.
     let made = world.ask(&new("lane-host"));
     assert_eq!(made.value["host_mark"], "lane-host", "{}", made.value);
-    assert_eq!(filed(), 2);
+    assert_eq!(filed(), 3);
 }
 
 /// The mark is committed with the filing, not after it: when setting the

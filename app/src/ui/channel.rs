@@ -1075,8 +1075,9 @@ fn key(st: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
 }
 
 fn pick(st: &mut State, named: Named) {
+    rename(st);
     if let Some(c) = find(st) {
-        c.draft.pick(named);
+        c.draft.pick_with_names(named, &c.names);
     }
     keep(st);
 }

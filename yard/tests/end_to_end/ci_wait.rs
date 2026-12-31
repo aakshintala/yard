@@ -375,6 +375,119 @@ fn no_checks_wait() -> Outcome {
 }
 
 #[test]
+fn no_ci_allows_an_empty_head_and_rechecks_the_policy_on_later_passes() {
+    let world = World::new();
+    let ticket = no_checks_at_the_pushed_head(&world);
+    assert_eq!(world.run(ticket).outcome, no_checks_wait());
+    assert_eq!(world.run_with(ticket, |repo| repo.no_ci = true), done());
+    assert!(world.record(ticket).iter().any(|name| name == "merge.done"));
+
+    let world = World::new();
+    let ticket = no_checks_at_the_pushed_head(&world);
+    // The flag can be turned back off while the head is still waiting.
+    let mut pending = FakeCodeHost::snapshot(&sha("c1"), CheckState::Pending);
+    world
+        .code_host
+        .set_pr(PrNumber(1), pending.clone())
+        .unwrap();
+    assert!(matches!(
+        world.run_with(ticket, |repo| repo.no_ci = true).outcome,
+        Outcome::Wait {
+            step: Step::WaitCi,
+            on: Wait::ChecksPending
+        }
+    ));
+    pending.checks.clear();
+    pending.mergeable = Mergeable::Unknown;
+    world.code_host.set_pr(PrNumber(1), pending).unwrap();
+    assert_eq!(world.run(ticket).outcome, no_checks_wait());
+    world.clock.advance(CI_START + Duration::from_secs(90));
+    assert!(
+        matches!(world.run(ticket).outcome, Outcome::Park(report) if report.reason == ParkReason::CiMissing)
+    );
+}
+
+#[test]
+fn turning_no_ci_off_during_the_merge_check_prevents_the_merge() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let world = World::new();
+    let ticket = no_checks_at_the_pushed_head(&world);
+    let flag = Arc::new(AtomicBool::new(true));
+    let changed = flag.clone();
+    world.jobs.on_start(JobKind::Check, move |_| {
+        changed.store(false, Ordering::SeqCst)
+    });
+    let mut conductor = world.conductor("lane-a");
+    conductor.repo_mut().no_ci = true;
+    conductor.repo_mut().merge_check = Some("merge-check".into());
+    let base = conductor.config.clone();
+    let fresh = || {
+        let mut config = (*base).clone();
+        config.repos.get_mut(REPO).unwrap().no_ci = flag.load(Ordering::SeqCst);
+        Arc::new(config)
+    };
+    conductor.fresh = Some(&fresh);
+    let result = conductor.run(ticket).unwrap();
+    assert!(!flag.load(Ordering::SeqCst));
+    assert!(
+        matches!(
+            result.outcome,
+            Outcome::Wait {
+                step: Step::Merge,
+                on: Wait::Pr(PrWait::NoChecks { .. })
+            }
+        ),
+        "{result:?}"
+    );
+    assert!(!world.record(ticket).iter().any(|name| name == "merge.done"));
+    world.clock.advance(CI_START + Duration::from_secs(90));
+    let result = conductor.run(ticket).unwrap();
+    assert!(
+        matches!(result.outcome, Outcome::Park(ref report)
+            if report.step == Step::Merge && report.reason == ParkReason::CiMissing),
+        "{result:?}"
+    );
+}
+
+#[test]
+fn no_ci_does_not_ignore_pending_failed_or_conflicting_heads() {
+    let world = World::new();
+    let ticket = no_checks_at_the_pushed_head(&world);
+    world
+        .code_host
+        .set_pr(
+            PrNumber(1),
+            FakeCodeHost::snapshot(&sha("c1"), CheckState::Pending),
+        )
+        .unwrap();
+    assert!(matches!(
+        world.run_with(ticket, |repo| repo.no_ci = true).outcome,
+        Outcome::Wait {
+            step: Step::WaitCi,
+            on: Wait::ChecksPending
+        }
+    ));
+    let failed = FakeCodeHost::snapshot(&sha("c1"), CheckState::Failed);
+    world.code_host.set_pr(PrNumber(1), failed).unwrap();
+    let report = world.run_with(ticket, |repo| repo.no_ci = true);
+    assert_ne!(report.outcome, Outcome::Done);
+    assert!(!world.record(ticket).iter().any(|name| name == "merge.done"));
+
+    let world = World::new();
+    let ticket = no_checks_at_the_pushed_head(&world);
+    conflict_on(&world, "c1");
+    world.git.set_merge_main(MergeMain::Merged(sha("m1")));
+    world.run_with(ticket, |repo| repo.no_ci = true);
+    assert!(
+        world
+            .record(ticket)
+            .iter()
+            .any(|name| name == "wait_ci.merged_main")
+    );
+}
+
+#[test]
 fn a_pr_with_no_check_parks_as_ci_missing_once_the_window_has_run_out() {
     let world = World::new();
     let ticket = no_checks_at_the_pushed_head(&world);

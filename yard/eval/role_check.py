@@ -36,6 +36,7 @@ TOOLS = {
     "fiber": {"reviewer": False, "hooks": False, "seen": True},
     "grok": {"reviewer": True, "hooks": False, "seen": False},
     "antigravity": {"reviewer": False, "hooks": False, "seen": False},
+    "pi": {"reviewer": False, "hooks": False, "seen": False},
 }
 # `yardd` starts an activation on these drivers alone (builtin.rs).
 CAN_RUN_A_ROLE = ("claude", "grok")
