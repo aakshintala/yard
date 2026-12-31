@@ -373,6 +373,7 @@ The helper, `yard-update`:
 - It is a program of root's, with its own small config, also root's, that names the one repo it installs from.
   It is installed once per host, by the script below, and never replaces itself.
 - `deploy/install-update-helper.sh` installs it, on both platforms, as one command run with sudo that takes the kind of host (yardd's or a lane host) and the repo (D-1358-1).
+  A third kind, `rented`, is for a new rented lane host that has no services yet ([machines.md](../machines.md), "First-time setup").
   It installs only the helper: the program, its folders with owner and mode, its config, and its units or plist.
   The host's users stay with `install-users.sh` and INSTALL.md.
   It can be run again: it never replaces an existing config.
