@@ -38,6 +38,7 @@ mod requests;
 mod role_hosts;
 pub(crate) mod roles_d;
 pub mod server;
+mod skills;
 pub(crate) mod slot;
 pub(crate) mod tokens;
 pub(crate) mod tools;
@@ -161,6 +162,8 @@ pub struct Shared {
     /// on, so the next tick need not wait out `tick_secs` (pipeline.md,
     /// "Tick cadence").
     pub(crate) wake: Arc<dispatcher::Wake>,
+    /// Raised by a config reload, so the skills pack is read at once.
+    pub(crate) skills_wake: Arc<dispatcher::Wake>,
     /// How long the dispatcher's tick has run and its step, for
     /// `yard status` to say when it is stuck.
     pub(crate) tick: dispatcher::TickProgress,
@@ -568,6 +571,7 @@ impl Shared {
             push: Arc::default(),
             drops: drops::Drops::default(),
             wake: Arc::new(dispatcher::Wake::default()),
+            skills_wake: Arc::default(),
             tick: dispatcher::TickProgress::default(),
             backups: dispatcher::BackupRuns::default(),
             issue_turns: Mutex::new(HashMap::new()),

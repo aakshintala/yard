@@ -654,6 +654,7 @@ pub fn main() -> Result<(), ServiceError> {
     named_thread("deliverer", move || deliverer.run());
     start_pusher(&current, &clock, &shared)?;
     start_deploys(&current, &args.config, &clock, &shared);
+    super::skills::start(&current, &yard, &clock, &shared);
     let dispatcher = Dispatcher::new(&current, clock.clone(), lanes.clone(), shared.clone())?;
     named_thread("dispatcher", move || dispatcher.run());
     let server = server::Server {

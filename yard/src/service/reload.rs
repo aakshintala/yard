@@ -125,6 +125,7 @@ fn reload_held_with_ignored(
     // The next tick takes the new config at once (pipeline.md, "Tick
     // cadence").
     shared.wake.raise();
+    shared.skills_wake.raise();
     Ok((changed, ignored))
 }
 
