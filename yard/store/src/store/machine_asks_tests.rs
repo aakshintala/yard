@@ -127,7 +127,39 @@ fn only_the_owners_yes_to_that_question_records_the_terms() {
     };
     let q = QuestionBody::parse(&delete.question()).unwrap();
     assert_eq!(q.title, "Delete the rented machine rented-1 and its disk?");
-    assert_eq!(q.context[0], "t-7: commit abc is not pushed.");
+    assert!(q.keep_list);
+    assert_eq!(
+        q.context,
+        [
+            "t-7: commit abc is not pushed.",
+            "boat deletes the machine and its disk, and neither can be recovered. \
+             Tickets placed there park as `host_lost`. Renting it again needs a new yes.",
+            "Host: rented-1",
+            &format!("Machine: {}", made.id),
+            "Service: boat",
+            "Size: default",
+        ]
+    );
+    let options: Vec<_> = q
+        .options
+        .iter()
+        .map(|o| (o.key.as_str(), o.label.as_str(), o.body.join(" ")))
+        .collect();
+    assert_eq!(
+        options,
+        [
+            (
+                "A",
+                "Yes, delete it",
+                "The disk is lost, with any work on it that is not pushed.".to_string()
+            ),
+            (
+                "B",
+                "No",
+                "The machine and its disk stay as they are.".to_string()
+            ),
+        ]
+    );
     let gone = ask(&store, delete.question()).unwrap();
     assert_eq!(
         store.live_rented_machine("rented-1").unwrap().unwrap(),
