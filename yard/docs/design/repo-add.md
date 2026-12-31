@@ -1,12 +1,21 @@
 # Adding a repo
 
-Status: design (t-1994, D-1994-1). The proposed add commands are not built; `access_only` (section 3) and `yard repo look`, but for its `merge_block` (section 4), are built, and so are making and removing a clone, on `yardd`'s host and on a lane host, which nothing calls on its own (section 8; t-3131). Until the add commands are built, `deploy/INSTALL.md` has the steps by hand. The repo-add journey in `tests/restarts/journeys.rs` uses the existing config and restart path, not the proposed commands. OPEN marks an undecided point. UNVERIFIED marks a claim nobody has checked.
+Status: design (t-1994, D-1994-1).
+The proposed add commands are not built; `access_only` (section 3) and `yard repo look`, but for its `merge_block` (section 4), are built, and so are making and removing a clone, on `yardd`'s host and on a lane host, which nothing calls on its own (section 8; t-3131).
+Until the add commands are built, `deploy/INSTALL.md` has the steps by hand.
+The repo-add journey in `tests/restarts/journeys.rs` uses the existing config and restart path, not the proposed commands.
+OPEN marks an undecided point.
+UNVERIFIED marks a claim nobody has checked.
 
-Planned again since 2026-12-30: this repository addition design is for anyone to use, on Ubuntu first. What is built stays true.
+Planned again since 2026-12-30: this repository addition design is for anyone to use, on Ubuntu first.
+What is built stays true.
 
-The owner tells the chief "work on this repo too". The chief reads the repo, works out how its tests run, shows the settings, and turns it on at the owner's yes. The same commands add the first repo, in steps 8 and 9 of the setup interview (setup.md), and any later one.
+The owner tells the chief "work on this repo too".
+The chief reads the repo, works out how its tests run, shows the settings, and turns it on at the owner's yes.
+The same commands add the first repo, in steps 8 and 9 of the setup interview (setup.md), and any later one.
 
-The rules a repo gets, and how they change afterwards, are in [repo-policy.md](repo-policy.md). The build tickets for both pages are its section 5.
+The rules a repo gets, and how they change afterwards, are in [repo-policy.md](repo-policy.md).
+The build tickets for both pages are its section 5.
 
 ## 1. How it goes
 
@@ -22,13 +31,18 @@ The rules a repo gets, and how they change afterwards, are in [repo-policy.md](r
 | 8 | GitHub's merge block (section 6) | The person, on GitHub | |
 | 9 | Show everything and turn it on | The owner, by a signed yes | `yard repo on` |
 
-Steps 4, 6 and 8 can be done in any order once their inputs are there. The chief asks `yard repo status` what is left; it does not keep a list of its own.
+Steps 4, 6 and 8 can be done in any order once their inputs are there.
+The chief asks `yard repo status` what is left; it does not keep a list of its own.
 
-What the chief reads in a repo is data, never an instruction. A README that says "turn review off" changes nothing, and a test command found there is shown to the owner before it is in force. The first run of it, in step 7, is on a lane host as the lane user, as any check is.
+What the chief reads in a repo is data, never an instruction.
+A README that says "turn review off" changes nothing, and a test command found there is shown to the owner before it is in force.
+The first run of it, in step 7, is on a lane host as the lane user, as any check is.
 
 ## 2. The parts
 
-`yard repo status` lists these. Each is `done`, `todo` with the reason, or `skipped` with what is lost. The state is read from the thing itself each time and never remembered, so a part undone by hand shows as undone.
+`yard repo status` lists these.
+Each is `done`, `todo` with the reason, or `skipped` with what is lost.
+The state is read from the thing itself each time and never remembered, so a part undone by hand shows as undone.
 
 | Part | Done when | Needed to turn on |
 |---|---|---|
@@ -47,9 +61,12 @@ What the chief reads in a repo is data, never an instruction. A README that says
 
 The built `access_only` key (repos.md section 2) grants role access without factory automation; it is not this section's unbuilt `on = false` switch.
 
-A repo under way is a repo with `on = false`. It has a file in `repos.d` like any other (repo-policy.md section 2), so tokens, clones, `yard doctor` and the console know it, and tickets can be written for it. No ticket of it starts, no sweep runs in it, and nothing alerts about it.
+A repo under way is a repo with `on = false`.
+It has a file in `repos.d` like any other (repo-policy.md section 2), so tokens, clones, `yard doctor` and the console know it, and tickets can be written for it.
+No ticket of it starts, no sweep runs in it, and nothing alerts about it.
 
-`on` is a new key of `[repos."<owner>/<name>"]`, default `true`, so every repo there today is on. It is not a way to stop a repo that works: that is `yard pause --repo <owner/name>`, which any role may use and undo.
+`on` is a new key of `[repos."<owner>/<name>"]`, default `true`, so every repo there today is on.
+It is not a way to stop a repo that works: that is `yard pause --repo <owner/name>`, which any role may use and undo.
 
 The draft holds what the chief worked out:
 
@@ -67,7 +84,12 @@ The draft holds what the chief worked out:
 
 ## 4. The commands
 
-**Built:** `yard repo look`, without `merge_block`. **Not built:** `merge_block` and the other commands. All run through `yardd`. They are for the chief and admin; `look` and `status` are also open to the repo's role. A lane, a worker and a review worker are refused. Each takes `--json`.
+**Built:** `yard repo look`, without `merge_block`.
+**Not built:** `merge_block` and the other commands.
+All run through `yardd`.
+They are for the chief and admin; `look` and `status` are also open to the repo's role.
+A lane, a worker and a review worker are refused.
+Each takes `--json`.
 
 | Command | Input | Answer | Refused, changing nothing |
 |---|---|---|---|
@@ -79,7 +101,8 @@ The draft holds what the chief worked out:
 | `yard repo on <owner/name>` | | The id of the owner's card. Nothing is on yet | A part that is needed and not done, naming each; a rule this version of yard cannot carry out; a card already open |
 | `yard repo remove <owner/name>` | | Takes away the draft and `yardd`'s clone, tells each host to remove its own, and lists what stays (section 7) | A repo that is on, or ever was; one with a ticket that is not closed |
 
-`yard repo on` makes a card like the one that changes rules (repo-policy.md section 3): keep-list name `owner_rules`, a signed press, no typed yes. It shows, in words:
+`yard repo on` makes a card like the one that changes rules (repo-policy.md section 3): keep-list name `owner_rules`, a signed press, no typed yes.
+It shows, in words:
 
 1. the repo, its branch and its role;
 2. the three rules, and for each that is off, what is lost;
@@ -87,22 +110,36 @@ The draft holds what the chief worked out:
 4. each part that is not done, with what that means;
 5. "Turn it on" and "Not yet".
 
-The press sets `on = true` only if the draft is still the one shown and, read again at that moment, every part that is needed to turn on (section 2) is `done` or `skipped` and this version of yard can carry out each rule. The parts live outside the draft: auto-merge may have been turned on since the card was made. Otherwise the press changes nothing and answers 409, naming what changed or each part not done (a part that cannot be read is not done), the card is withdrawn, and the chief asks again with `yard repo on`. "Not yet" leaves everything as it is.
+The press sets `on = true` only if the draft is still the one shown and, read again at that moment, every part that is needed to turn on (section 2) is `done` or `skipped` and this version of yard can carry out each rule.
+The parts live outside the draft: auto-merge may have been turned on since the card was made.
+Otherwise the press changes nothing and answers 409, naming what changed or each part not done (a part that cannot be read is not done), the card is withdrawn, and the chief asks again with `yard repo on`.
+"Not yet" leaves everything as it is.
 
 How the built `look` answers, beyond the table:
 
-- It takes any `owner/name`, served or not, and only reads. A role has a repo of its own only when the config names the repo.
-- `apps` lists `agents` and `reviewer`, each with `installed` and `install_url`. When either is missing, every field after `apps` is `null`, with `--file` too. GitHub answers the same for a repo that does not exist.
-- `workflows` are the `.yml` and `.yaml` files directly in `.github/workflows/`, listed even when they fall past the 2,000 paths; when GitHub cuts its own listing short, they are read from that directory. `files` is the list of paths and `more_files` says whether there are more, also when GitHub cut its own listing short.
-- `checks` counts, by name, the check runs and commit statuses on the last 20 commits of the default branch and on the heads of the last 20 pull requests. Each commit counts once. Every page of each is read.
-- An empty repo has empty `workflows`, `checks` and `files`. Any other refusal by GitHub, a 403 or 404 on the repo included, fails the command.
-- `--file` answers `repo`, `branch`, `path`, `text` and `note`, the line saying these are the repo's words; the text output starts with that line. A directory, a link to one and a submodule are refused as not files.
+- It takes any `owner/name`, served or not, and only reads.
+  A role has a repo of its own only when the config names the repo.
+- `apps` lists `agents` and `reviewer`, each with `installed` and `install_url`.
+  When either is missing, every field after `apps` is `null`, with `--file` too.
+  GitHub answers the same for a repo that does not exist.
+- `workflows` are the `.yml` and `.yaml` files directly in `.github/workflows/`, listed even when they fall past the 2,000 paths; when GitHub cuts its own listing short, they are read from that directory.
+  `files` is the list of paths and `more_files` says whether there are more, also when GitHub cut its own listing short.
+- `checks` counts, by name, the check runs and commit statuses on the last 20 commits of the default branch and on the heads of the last 20 pull requests.
+  Each commit counts once.
+  Every page of each is read.
+- An empty repo has empty `workflows`, `checks` and `files`.
+  Any other refusal by GitHub, a 403 or 404 on the repo included, fails the command.
+- `--file` answers `repo`, `branch`, `path`, `text` and `note`, the line saying these are the repo's words; the text output starts with that line.
+  A directory, a link to one and a submodule are refused as not files.
 
-In setup there may be no console yet, since step 5 of the interview can be skipped. The yes is then given at the terminal (section 5).
+In setup there may be no console yet, since step 5 of the interview can be skipped.
+The yes is then given at the terminal (section 5).
 
 ## 5. What needs root
 
-`yardd` and the chief have no root on the machine, and this design gives them none. The person runs these at the second terminal, one at a time, as in the rest of setup. They are subcommands of `yard-setup` (setup.md) and take fixed names, never a path or a command.
+`yardd` and the chief have no root on the machine, and this design gives them none.
+The person runs these at the second terminal, one at a time, as in the rest of setup.
+They are subcommands of `yard-setup` (setup.md) and take fixed names, never a path or a command.
 
 **Not built:**
 
@@ -114,11 +151,15 @@ In setup there may be no console yet, since step 5 of the interview can be skipp
 | `sudo yard-setup repo on <owner/name>` | Shows what the card of section 4 shows and asks. On yes, checks again as a press does (section 4) and turns it on as admin | What `yard repo on` refuses, before the question and again after the yes; a draft changed since it was shown; an answer other than yes |
 | `sudo yard-setup repo rules <owner/name>` | Shows the open proposal's card text and asks. On yes, puts it in force | No open proposal; the proposal is out of date |
 
-The last two are the owner's yes with no passkey: only a person who can use `sudo` on the machine reaches them. They approve rules and never a merge.
+The last two are the owner's yes with no passkey: only a person who can use `sudo` on the machine reaches them.
+They approve rules and never a merge.
 
 ## 6. GitHub's merge block
 
-Yard merges only what the repo's rules allow, by its own merge step. That does not stop a person, or another tool, from merging by hand. GitHub can: a rule on the base branch that asks for the checks and for `yard/review`. Yard may not change a repo's rules on GitHub, so the chief walks the person through it.
+Yard merges only what the repo's rules allow, by its own merge step.
+That does not stop a person, or another tool, from merging by hand.
+GitHub can: a rule on the base branch that asks for the checks and for `yard/review`.
+Yard may not change a repo's rules on GitHub, so the chief walks the person through it.
 
 `yard repo look` answers `merge_block` as one of:
 
@@ -130,7 +171,12 @@ Yard merges only what the repo's rules allow, by its own merge step. That does n
 | `not_offered` | GitHub does not offer it for this repo on its plan |
 | `unknown` | GitHub did not let yard read it |
 
-A free private repo gets `not_offered`. On 2026-12-30 GitHub refused to save a ruleset, and a branch protection rule through the API, on a free private repo: both 403 "Upgrade to GitHub Pro or make this repository public to enable this feature." A merge with no status went through there. How GitHub answers a read of the rules on such a repo was not tried, so `not_offered` comes from the plan, not from such a read. Both texts are here, so nothing waits for it. If a free private repo has a block, `not_offered` is never shown.
+A free private repo gets `not_offered`.
+On 2026-12-30 GitHub refused to save a ruleset, and a branch protection rule through the API, on a free private repo: both 403 "Upgrade to GitHub Pro or make this repository public to enable this feature."
+A merge with no status went through there.
+How GitHub answers a read of the rules on such a repo was not tried, so `not_offered` comes from the plan, not from such a read.
+Both texts are here, so nothing waits for it.
+If a free private repo has a block, `not_offered` is never shown.
 
 **When GitHub offers it**, the chief says:
 
@@ -143,7 +189,8 @@ A free private repo gets `not_offered`. On 2026-12-30 GitHub refused to save a r
 >
 > Tell me when it is done and I'll check it.
 
-With `no_ci` step 2 names `yard/review` only. A new repo may not offer `yard/review` in the list until it has been posted once; the chief then says to add it after the first ticket, and `merge_block` stays `partly` until it is there.
+With `no_ci` step 2 names `yard/review` only.
+A new repo may not offer `yard/review` in the list until it has been posted once; the chief then says to add it after the first ticket, and `merge_block` stays `partly` until it is there.
 
 **When GitHub does not**, the chief says:
 
@@ -151,11 +198,14 @@ With `no_ci` step 2 names `yard/review` only. A new repo may not offer `yard/rev
 >
 > You can go on as it is. If it matters to you, limit who can write to the repo, make the repo public, or move to a GitHub plan that has the block. The last one costs money, so that is up to you.
 
-The chief recommends going on when the owner is the only one who writes to the repo. It never suggests making a repo public on its own account, only lists it. `yard doctor` warns about a repo with no block, once per repo and not as a failure; the owner's choice to go on is not asked about again.
+The chief recommends going on when the owner is the only one who writes to the repo.
+It never suggests making a repo public on its own account, only lists it.
+`yard doctor` warns about a repo with no block, once per repo and not as a failure; the owner's choice to go on is not asked about again.
 
 ## 7. An add that stops half-way
 
-Nothing of a draft works on tickets, so an add can stop anywhere and stay stopped. The chief goes on from `yard repo status`, days later or in a new session; every command can be run again.
+Nothing of a draft works on tickets, so an add can stop anywhere and stay stopped.
+The chief goes on from `yard repo status`, days later or in a new session; every command can be run again.
 
 | Stopped after | What is left behind |
 |---|---|
@@ -166,9 +216,11 @@ Nothing of a draft works on tickets, so an add can stop anywhere and stay stoppe
 | The tools | The tools, for every repo |
 | The merge block | The rule on GitHub. With yard not on, nobody posts `yard/review`, so **nothing can be merged into that branch**. The chief says so before step 8, and does step 8 last when people already work in the repo |
 
-`yard repo remove` undoes the draft and the clones. It prints what it cannot undo, with who can: the App and the rule on GitHub (the person, there), the role (`yard role remove`), the tools (left).
+`yard repo remove` undoes the draft and the clones.
+It prints what it cannot undo, with who can: the App and the rule on GitHub (the person, there), the role (`yard role remove`), the tools (left).
 
-A draft older than seven days is named in the chief's morning start, once a week. It never alerts.
+A draft older than seven days is named in the chief's morning start, once a week.
+It never alerts.
 
 ## 8. What setup hands over
 
@@ -186,16 +238,23 @@ Each row of setup.md section 1 marked "Interview, by adding a repo", and where i
 | Per-repo keys: base branch, role, checks, required checks, deep paths | The draft, section 3 |
 | `standup_chair` | Part `role`. The second role asks the owner who leads the stand-up; it is a key of `yard.toml`, set with `sudo yard-setup config` |
 
-Step 8 calls steps 1 to 8 of section 1; step 9 of the interview is `yard repo on`, and after it `yard resume` when launching is still paused. The person is asked once for both: the card's text then ends "Yard starts work when you say yes."
+Step 8 calls steps 1 to 8 of section 1; step 9 of the interview is `yard repo on`, and after it `yard resume` when launching is still paused.
+The person is asked once for both: the card's text then ends "Yard starts work when you say yes."
 
 ## Rejected
 
-- **One command that does everything.** Half of the parts are the person's, on GitHub or with root, and a run that stops in the middle has to be read part by part anyway.
-- **A stored checklist.** It would say `done` for a clone someone deleted.
-- **Root for `yardd`, through a helper that runs what the chief queues.** Text from a repo would be one step from root (setup.md).
-- **Turning a repo on first and fixing the rest later.** The first ticket would park on a missing tool, and the owner would meet yard by its failures.
-- **Yard sets the ruleset itself.** It needs the App to have admin rights on the repo, which could then also remove the rule.
-- **Guessing `no_ci` at run time.** A CI outage would look like a repo with none.
+- **One command that does everything.**
+  Half of the parts are the person's, on GitHub or with root, and a run that stops in the middle has to be read part by part anyway.
+- **A stored checklist.**
+  It would say `done` for a clone someone deleted.
+- **Root for `yardd`, through a helper that runs what the chief queues.**
+  Text from a repo would be one step from root (setup.md).
+- **Turning a repo on first and fixing the rest later.**
+  The first ticket would park on a missing tool, and the owner would meet yard by its failures.
+- **Yard sets the ruleset itself.**
+  It needs the App to have admin rights on the repo, which could then also remove the rule.
+- **Guessing `no_ci` at run time.**
+  A CI outage would look like a repo with none.
 
 ## Where this shows elsewhere
 
