@@ -989,6 +989,7 @@ fn one_segment(name: &str) -> bool {
 
 mod actions;
 mod activity;
+mod approve;
 mod builds;
 mod comments;
 mod files;

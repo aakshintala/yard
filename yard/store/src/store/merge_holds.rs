@@ -51,6 +51,8 @@ pub struct MergeHold {
 pub enum MergeStop {
     /// The ticket has a merge hold.
     Held(MergeHold),
+    /// Repo policy no longer permits the empty check list read by the pass.
+    PolicyChanged,
     /// A role placed the ticket since the pass read its record: the pass
     /// reads it again.
     Placed,
@@ -188,10 +190,21 @@ impl Store {
     /// [`Store::end_merge`] (the call's end, or the pass's end, which covers
     /// a panic), the ticket's close, or a new run of yardd, which has no
     /// pass left running.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn begin_merge(
         &self,
         held: Held<'_>,
         placements: u32,
+    ) -> Result<Option<MergeStop>, StoreError> {
+        self.begin_merge_if(held, placements, || true)
+    }
+
+    /// Record a merge only if the current policy still permits its CI read.
+    pub fn begin_merge_if(
+        &self,
+        held: Held<'_>,
+        placements: u32,
+        policy: impl FnOnce() -> bool,
     ) -> Result<Option<MergeStop>, StoreError> {
         self.while_held(held, || {
             let by = self.open_blockers(held.ticket)?;
@@ -206,6 +219,9 @@ impl Store {
             }
             if self.placed_since(held.ticket, placements)? {
                 return Ok(Some(MergeStop::Placed));
+            }
+            if !policy() {
+                return Ok(Some(MergeStop::PolicyChanged));
             }
             self.conn.execute(
                 "INSERT OR IGNORE INTO merge_attempts (ticket_id) VALUES (?1)",

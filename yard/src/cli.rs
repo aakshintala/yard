@@ -66,6 +66,7 @@ pub(crate) mod job_log;
 mod journal;
 mod ledger;
 mod lessons;
+mod repo;
 mod search;
 mod send;
 mod shelf;
@@ -81,6 +82,7 @@ pub(crate) use execute::{
 pub(crate) use journal::JournalCommand;
 pub(crate) use ledger::LedgerCommand;
 pub(crate) use lessons::{LessonCommand, SessionCommand};
+pub use repo::{RepoCommand, RepoLookArgs};
 pub(crate) use report::ReportCommand;
 #[cfg(test)]
 use send::api_url;
@@ -495,6 +497,9 @@ pub(crate) fn reads_only(command: &Command) -> bool {
         | Command::Pipeline { .. }
         | Command::Stats { .. }
         | Command::Flake { .. }
+        | Command::Repo {
+            command: RepoCommand::Look(_),
+        }
         | Command::Card(CardArgs {
             command: CardCommand::Check { .. },
         }) => true,

@@ -106,6 +106,37 @@ fn policy_settings_load_only_when_they_can_be_enforced() {
 }
 
 #[test]
+fn no_ci_refuses_incompatible_settings_and_yards_own_repo() {
+    let dir = crate::testing::TempDir::new("repos-d", "no-ci");
+    let base = (testing::full("yard.db") + super::PIPELINE_LINT)
+        .replace("required_checks = [\"ci\"]\n", "")
+        .replace("added_checks = []\n", "");
+    let config = |policy: &str| {
+        base.replace(
+            "[repos.\"example/widgets\"]\n",
+            &format!("[repos.\"example/widgets\"]\nno_ci = true\n{policy}\n"),
+        )
+    };
+    let good = config("");
+    assert!(Config::parse(&good, dir.path()).unwrap().repos["example/widgets"].no_ci);
+    for policy in [
+        "required_checks = [\"ci\"]",
+        "added_checks = [{ name = \"ci\", decision = \"D-1-1\" }]",
+        "ci_verdict = \"strict\"",
+    ] {
+        let error = Config::parse(&config(policy), dir.path())
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("no_ci"), "{policy}: {error}");
+    }
+    let tools = format!("{good}\n[tools]\nrepo = \"example/widgets\"\n");
+    assert!(Config::parse(&tools, dir.path()).unwrap().repos["example/widgets"].no_ci);
+    let own = good.replace("[service]\n", "[service]\nown_repo = \"example/widgets\"\n");
+    let error = Config::parse(&own, dir.path()).unwrap_err().to_string();
+    assert!(error.contains("`no_ci` on example/widgets: yard deploys itself from it, and picks a commit by its finished CI run"), "{error}");
+}
+
+#[test]
 fn conflicts_bad_names_and_file_order_are_reported() {
     let dir = crate::testing::TempDir::new("repos-d", "errors");
     let path = dir.path().join("yard.toml");

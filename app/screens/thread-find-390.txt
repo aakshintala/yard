@@ -42,7 +42,6 @@ mark-owner "" 16 731 28 28 bg=#e0e0e0 ink=#202020
 - "to flywheel, coordinator" 117 735 123 12 bg=#e0e0e0 ink=#808080
 - "A third slower is fine for a week. Go ahead, \u{2068}@flywheel\u{2069}.\u{a0}\u{e000}" 54 753 320 45 under the bar
 thread-working "Flywheel is working, 66 min" 16 819 358 12 under the bar
-- "Selected machine for Surveyor, Switchyard, Flywheel: lane-host" 16 839 358 12 under the bar
 find-bar "" 0 621 390 85 bg=#e0e0e0 ink=#202020
 - "the box" 24 632 342 16 bg=#e0e0e0 ink=#202020 label="Find in thread"
 find-count "1 of 4" 16 674 214 12 bg=#e0e0e0 ink=#202020

@@ -9,6 +9,7 @@ const ACCEPTED: &[&str] = &[
     "page check",
     "page fill",
     "guide",
+    "repo look",
     "ticket show",
     "ticket template",
     "ticket list",

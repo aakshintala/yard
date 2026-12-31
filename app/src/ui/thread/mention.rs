@@ -205,6 +205,29 @@ fn settle(t: &mut Thread, at: usize) {
     }
 }
 
+/// The unfinished typed name kept beside a reply draft.
+pub(super) fn unfinished_key(draft: &str) -> String {
+    format!("{draft}:unfinished")
+}
+
+pub(super) fn unfinished(t: &Thread) -> Option<(usize, String)> {
+    let m = t.mention?;
+    (t.draft.focus == t.draft.text.len() && t.draft.text.get(m.at..)?.starts_with('@'))
+        .then(|| (m.at, t.draft.text.clone()))
+}
+
+pub(super) fn restored(st: &State, key: &str, draft: &TextEdit) -> Option<Mention> {
+    let (at, text): (usize, String) = crate::prefs::get(&st.prefs, &unfinished_key(key))?;
+    (text == draft.text
+        && text
+            .get(at..)
+            .is_some_and(|s| s.starts_with('@') && !s.contains('\n')))
+    .then_some(Mention {
+        at,
+        marked: Mark::default(),
+    })
+}
+
 /// Where the names picked in the plain box of the draft kept at `draft` are kept.
 pub(super) fn picked_key(draft: &str) -> String {
     format!("{draft}:picked")
@@ -397,7 +420,18 @@ pub(in crate::ui) fn key(st: &mut State, id: u64, ev: &KeyEvent) -> bool {
         },
         _ => return false,
     }
+    if matches!(ev.key, Key::Escape) || (matches!(ev.key, Key::Enter | Key::Tab) && rows.is_empty())
+    {
+        let key = draft_key_for_mention(st, id);
+        if let Some(key) = key {
+            st.unset(&key);
+        }
+    }
     true
+}
+
+fn draft_key_for_mention(st: &mut State, id: u64) -> Option<String> {
+    find(st, id).map(|t| unfinished_key(&super::draft_key(&t.origin, id)))
 }
 
 /// The list above the box: one row per role, the marked one shaded.

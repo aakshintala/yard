@@ -345,9 +345,9 @@ fn the_ci_missing_window_runs_from_the_pr_opening_not_the_push() {
         row(2, UNPARKED, 0),
         row(3, "open_pr.done", 70),
     ];
-    assert!(ci_missing_report(&rows, at(70), &commit, window).is_none());
-    assert!(ci_missing_report(&rows, at(100), &commit, window).is_none());
-    let report = ci_missing_report(&rows, at(101), &commit, window).expect("parks");
+    assert!(ci_missing_report(&rows, at(70), &commit, window, Step::WaitCi).is_none());
+    assert!(ci_missing_report(&rows, at(100), &commit, window, Step::WaitCi).is_none());
+    let report = ci_missing_report(&rows, at(101), &commit, window, Step::WaitCi).expect("parks");
     assert_eq!(report.reason, ParkReason::CiMissing);
     assert!(report.seen.contains("in 31 minutes"), "{}", report.seen);
 }
@@ -373,8 +373,8 @@ fn the_ci_missing_window_runs_from_the_end_of_an_overlap_wait() {
         row(3, "merge.overlap_wait", 5),
         row(4, "merge.overlap_done", 120),
     ];
-    assert!(ci_missing_report(&rows, at(150), &commit, window).is_none());
-    assert!(ci_missing_report(&rows, at(151), &commit, window).is_some());
+    assert!(ci_missing_report(&rows, at(150), &commit, window, Step::WaitCi).is_none());
+    assert!(ci_missing_report(&rows, at(151), &commit, window, Step::WaitCi).is_some());
 }
 
 /// worker.md 6b: a hold of `yardd`'s names its limit in the wait, a

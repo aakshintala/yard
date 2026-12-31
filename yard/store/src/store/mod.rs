@@ -12,6 +12,7 @@ mod activation_host;
 mod activations;
 pub mod admission;
 pub mod alerts;
+mod app_approvals;
 mod app_notifications;
 pub use app_notifications::{
     AppNotificationDevice, AppNotificationPage, NewAppNotification, WaitingAppNotification,
@@ -274,6 +275,7 @@ pub use activations::{
     ATTACH_STALE_SECS, Activating, Activation, ActivationState, DECLARED_WHY_MAX, Declare,
     Declared, EndReason, Ended, Exit, PostReach, Started, WAKE_ON_FORMS, WakeOn,
 };
+pub use app_approvals::{AppApproval, AppStarted};
 pub use archive::ArchiveRow;
 #[cfg(any(test, feature = "test-support"))]
 pub use backup_copy::gzip_copy;
