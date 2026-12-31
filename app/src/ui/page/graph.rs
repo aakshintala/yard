@@ -1,19 +1,14 @@
 //! A page's diagram: Mermaid flowchart text built here, drawn with `rune-mermaid` and shrunk
-//! to the width it has. A press opens it full screen, where it zooms. The web build does not
-//! carry the renderer and shows the boxes and links as text.
+//! to the width it has. A press opens it full screen, where it zooms.
 
 use rune::{El, col};
-#[cfg(not(target_arch = "wasm32"))]
 use rune_kit::{Button, ButtonVariant};
 use rune_kit::{Kit, ZoomPan};
 
-#[cfg(target_arch = "wasm32")]
-use super::wrapped;
 use super::{Draw, PageView, failed, walk};
 use crate::client::page::{Edge, Node, Part};
 
 /// Under this width, in points, a diagram runs top to bottom.
-#[cfg(not(target_arch = "wasm32"))]
 const WIDE: f32 = 700.0;
 
 /// The diagram at place `at`.
@@ -33,14 +28,14 @@ pub(super) fn find<'a>(
     found
 }
 
-#[cfg(any(test, target_arch = "wasm32"))]
+#[cfg(test)]
 fn title<'a>(nodes: &'a [Node], id: &'a str) -> &'a str {
     let node = nodes.iter().find(|n| n.id == id);
     node.map_or(id, |n| n.title.as_str())
 }
 
 /// The boxes and links as lines of text.
-#[cfg(any(test, target_arch = "wasm32"))]
+#[cfg(test)]
 pub(super) fn as_text(nodes: &[Node], edges: &[Edge]) -> String {
     let boxes = nodes.iter().map(|n| match &n.subtitle {
         Some(sub) => format!("{} ({sub})", n.title),
@@ -56,44 +51,10 @@ pub(super) fn as_text(nodes: &[Node], edges: &[Edge]) -> String {
     boxes.chain(links).collect::<Vec<_>>().join("\n")
 }
 
-#[cfg(target_arch = "wasm32")]
-impl<S: 'static, F, G> Draw<'_, S, F, G>
-where
-    F: for<'a> Fn(&'a S) -> &'a PageView + Copy + 'static,
-    G: for<'a> Fn(&'a mut S) -> &'a mut PageView + Copy + 'static,
-{
-    pub(super) fn graph(&self, nodes: &[Node], edges: &[Edge], _at: &str) -> El {
-        wrapped(as_text(nodes, edges))
-            .font(self.k.ty.body)
-            .color(self.k.c.text_base)
-    }
-}
-
-#[cfg(target_arch = "wasm32")]
-pub(super) fn full_screen<S: 'static, G>(
-    nodes: &[Node],
-    edges: &[Edge],
-    _zoom: &ZoomPan,
-    _get_mut: G,
-    k: &Kit,
-    _size: (f32, f32),
-) -> El
-where
-    G: for<'a> Fn(&'a mut S) -> &'a mut PageView + Copy + 'static,
-{
-    col().child(
-        wrapped(as_text(nodes, edges))
-            .font(k.ty.body)
-            .color(k.c.text_base),
-    )
-}
-
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(test)]
 pub(super) use drawn::LOSE_LAST_LINE;
-#[cfg(not(target_arch = "wasm32"))]
 pub(super) use drawn::full_screen;
 
-#[cfg(not(target_arch = "wasm32"))]
 mod drawn {
     use rune::Color;
     use rune_mermaid::{DiagramStyle, Hover, render_drawing};

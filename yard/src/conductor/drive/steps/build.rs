@@ -104,7 +104,9 @@ impl Conductor<'_> {
             brief,
             facts,
             self.diagnosis_report(ticket.id)?,
-            bug_ticket(ticket),
+            // A bug never reproduced needs its failing test whatever the
+            // ticket's kind.
+            bug_ticket(ticket) || matches!(facts.verdict, Some(Diagnosis::Unreproduced { .. })),
         );
         let brief = with_plan(brief, facts);
         // A build job that succeeded after every job the record names

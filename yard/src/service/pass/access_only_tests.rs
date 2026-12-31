@@ -1,6 +1,7 @@
 //! A reload must stop at a saved job boundary, not strand a claimed lane.
 
 use super::*;
+use crate::StoreConfig;
 use crate::ports::{
     clock::SystemClock, git::fake::FakeGit, github::fake::FakeCodeHost,
     job_runner::fake::FakeJobRunner,

@@ -108,6 +108,7 @@ pub(crate) use ci_verdict::{Decider, Posted};
 pub use main_green::{MainSince, check_main_green_add, main_since};
 pub use released::{PortReleases, Releases, check_release_add, first_containing};
 pub use run_ended::{check_run_ended_add, run_end_line, run_unreadable_line};
+mod ci_excerpt;
 mod close;
 mod conditions;
 mod context_full;
@@ -168,6 +169,8 @@ pub struct HostFacts {
     /// host not heard from yet or too old to say: the diagnose brief's
     /// Hosts section names it.
     pub kinds: std::collections::BTreeMap<String, Option<crate::config::HostKind>>,
+    /// Hosts that do not take unmarked work.
+    pub only_marked: std::collections::BTreeSet<String>,
 }
 
 pub struct Conductor<'a> {
@@ -1018,24 +1021,28 @@ impl Conductor<'_> {
                 } if self.others.is_some() => {
                     // The check runs git on the worktree: a ticket just moved
                     // here has it made first, not the old host's path (t-1039).
+                    let mut host_checks_started = self.store.monotonic();
                     match self
                         .relocate(&mut located, Step::WaitCi, ticket, &facts)
                         .and_then(|moved| match moved {
                             true => Ok(true),
-                            false => self
-                                .host_checks(ticket, run, &facts, Step::WaitCi, pr.as_ref())
-                                .map(|()| false),
+                            false => {
+                                host_checks_started = self.store.monotonic();
+                                self.host_checks(ticket, run, &facts, Step::WaitCi, pr.as_ref())
+                                    .map(|()| false)
+                            }
                         }) {
                         Ok(true) => continue,
                         Ok(false) => {
-                            // A host check can take minutes. Queue tracking
-                            // must not act on the snapshot from before it.
-                            // A failed refresh says nothing about the checks.
-                            *last_read = if self.settings().access_only() {
-                                None
-                            } else {
-                                self.read_pr(ticket, &facts).ok().flatten()
-                            };
+                            // A long host check makes the snapshot too stale for
+                            // queue tracking; a failed refresh says nothing.
+                            if self.settings().access_only() {
+                                *last_read = None;
+                            } else if self.store.monotonic().saturating_sub(host_checks_started)
+                                >= Duration::from_secs(10)
+                            {
+                                *last_read = self.read_pr(ticket, &facts).ok().flatten();
+                            }
                             Outcome::Wait {
                                 step: Step::WaitCi,
                                 on: Wait::ChecksPending,

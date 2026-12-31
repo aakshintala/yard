@@ -3,6 +3,7 @@
 
 use super::super::get::Route;
 use super::*;
+use crate::StoreConfig;
 use crate::ports::job_runner::{JobKind, JobState};
 use crate::store::testing::{Taken, count_operation, execute, ticket};
 use crate::store::{NewPost, NewWork, PostKind};

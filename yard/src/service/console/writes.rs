@@ -8,6 +8,7 @@
 //! is `yardd`'s.
 
 use super::picks::Pick;
+use crate::StoreConfig;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};

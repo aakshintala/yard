@@ -5,6 +5,7 @@
 //! from the command line, or how a post prints.
 
 use super::*;
+use crate::StoreConfig;
 
 pub(super) fn post_command(
     command: &Command,
@@ -42,6 +43,14 @@ pub(super) fn post_command(
         card_body,
         quote,
     } = &**post;
+    // An answer to a post that answers no question is stored as a plain reply
+    // to it, which the output says (t-3268). Every other answer is unchanged.
+    let plain_reply = *kind == PostKind::Answer
+        && match reply_to {
+            Some(id) => !store.answers_question(*id)?,
+            None => false,
+        };
+    let kind = &if plain_reply { PostKind::Post } else { *kind };
     // `--direct` reads the card file here; through yardd the client
     // read it and sends its text.
     let card = match (card_body, card) {
@@ -95,7 +104,9 @@ pub(super) fn post_command(
     };
     // A role says whether a role it names must act or only know (t-1466).
     let roles = config.park_routing().roles;
+    // A converted answer names its recipient as an answer does (t-3268).
     if *kind == PostKind::Post
+        && !plain_reply
         && roles.contains(from)
         && let Some(name) = to.iter().chain(tags).find(|name| roles.contains(name))
     {
@@ -138,7 +149,16 @@ pub(super) fn post_command(
         major: *major,
         repos: config.repos.keys().cloned().collect(),
     });
-    let (addressee, tags, deprecated) = recipients(*kind, *reply_to, &named, tags, &roles, from)?;
+    // A converted answer to a post in a thread names its recipients as a
+    // plain thread post does: they are tags (P-22946). One to a post in no
+    // topic keeps the answer's syntax: one name or none.
+    let recipient_kind = match (plain_reply, reply_to) {
+        (true, Some(id)) if store.in_a_topic(*id)? => PostKind::Post,
+        (true, _) => PostKind::Answer,
+        (false, _) => *kind,
+    };
+    let (addressee, tags, deprecated) =
+        recipients(recipient_kind, *reply_to, &named, tags, &roles, from)?;
     let tags = &tags;
     let new = NewPost {
         sender: from.clone(),
@@ -174,15 +194,27 @@ pub(super) fn post_command(
     let write = || {
         store.joined(|| {
             let post = store.with_quote(*quote, || {
-                store.write_post_fyi(
-                    &new,
-                    tags,
-                    &fyi_roles,
-                    (work.as_deref(), key.as_deref()),
-                    asked.as_ref(),
-                    *seen,
-                    &[],
-                )
+                if plain_reply {
+                    store.write_converted_answer(
+                        &new,
+                        tags,
+                        &fyi_roles,
+                        (work.as_deref(), key.as_deref()),
+                        asked.as_ref(),
+                        *seen,
+                        &[],
+                    )
+                } else {
+                    store.write_post_fyi(
+                        &new,
+                        tags,
+                        &fyi_roles,
+                        (work.as_deref(), key.as_deref()),
+                        asked.as_ref(),
+                        *seen,
+                        &[],
+                    )
+                }
             })?;
             let post = match &card {
                 Some(card) => store.put_card(post, card)?,
@@ -226,6 +258,12 @@ pub(super) fn post_command(
             crate::store::PostActivation::Starts(_) => None,
         })
         .collect();
+    if plain_reply && let Some(id) = reply_to {
+        notes.insert(
+            0,
+            format!("post {id} is not a question, so this answer is stored as a plain reply to it"),
+        );
+    }
     if let Some(reach) = &reach {
         let list = |names: &[String]| match names.is_empty() {
             true => "none".to_string(),
@@ -678,7 +716,10 @@ pub(super) fn answer_command(
             )),
         }
     };
-    let (park, reason) = last_park(&store.events(*ticket)?).map_err(CliError::Service)?;
+    store.ticket(*ticket)?;
+    let open = store.kept_stop(*ticket)?;
+    let rows: Vec<_> = open.into_iter().map(|stop| stop.row).collect();
+    let (park, reason) = last_park(&rows).map_err(CliError::Service)?;
     // A default answer runs the node that asked again: it is
     // recorded as that node, so a head an earlier send-back left
     // standing cannot read the node as done.
@@ -724,12 +765,20 @@ pub(super) fn answer_command(
     let unparked = (crate::dispatcher::UNPARKED.to_string(), json!({ "by": by }));
     // Checked again in the write's transaction: the park read above
     // may have been released since.
-    let before = |rows: &[EventRow]| match last_park(rows) {
-        Ok(now) if now == (park, reason) => Ok(Vec::new()),
-        Ok(_) => Err(format!(
-            "{ticket}'s park changed while the answer was written"
-        )),
-        Err(error) => Err(error),
+    let before = |_: &[EventRow]| {
+        let rows: Vec<_> = store
+            .kept_stop(*ticket)
+            .map_err(|error| error.to_string())?
+            .into_iter()
+            .map(|stop| stop.row)
+            .collect();
+        match last_park(&rows) {
+            Ok(now) if now == (park, reason) => Ok(Vec::new()),
+            Ok(_) => Err(format!(
+                "{ticket}'s park changed while the answer was written"
+            )),
+            Err(error) => Err(error),
+        }
     };
     let events = |_: &crate::store::Decision| vec![answered, unparked];
     let decision = match said {

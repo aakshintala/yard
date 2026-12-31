@@ -22,6 +22,7 @@
 //!
 //! Edit it for: What reaches a running session, and how.
 
+use crate::StoreConfig;
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;

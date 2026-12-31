@@ -1,3 +1,4 @@
+use crate::StoreConfig;
 use std::collections::BTreeSet;
 
 mod approval;
@@ -65,7 +66,7 @@ const REFUSED: &str = "
     second_review second_review.check_paths second_review.paths
     second_review.role
     ci_covers_check_on skip_check_after_ci_failed fix_before_full_check
-    lanes host_for_label mac_checks builds build_mem_gb build_free_gb
+    lanes host_for_label mac_checks linux_checks builds build_mem_gb build_free_gb
     test_mem_gb test_free_gb receipt_days pipeline ticket_template pr_template
     briefs job_build_dir cache_max_gb park_clean park_clean_after
     fix_cancel_max_fraction alert_workflows.workflow alert_workflows.events

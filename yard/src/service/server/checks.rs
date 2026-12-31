@@ -71,8 +71,11 @@ pub(super) fn names_a_path(command: &Command) -> Option<&'static str> {
         Command::Pipeline { .. } => None,
         Command::Page {
             command:
-                crate::cli::PageCommand::Check { file } | crate::cli::PageCommand::Fill { file, .. },
+                crate::cli::PageCommand::Check { file }
+                | crate::cli::PageCommand::Fill { file, .. }
+                | crate::cli::PageCommand::Put { file, .. },
         } => (file.as_os_str() != "-").then_some("file"),
+        Command::Page { .. } => None,
         Command::Report {
             command: crate::cli::ReportCommand::Write { file, .. },
         } => file
@@ -420,6 +423,10 @@ pub(super) fn claimed_name(command: &Command) -> Option<&str> {
             command: DiagnoseCommand::Again { by, .. },
         }
         | Command::Note(NoteArgs { by, .. })
+        | Command::Page {
+            command:
+                crate::cli::PageCommand::Put { by, .. } | crate::cli::PageCommand::Remove { by, .. },
+        }
         | Command::Work {
             command:
                 WorkCommand::Open { by, .. }

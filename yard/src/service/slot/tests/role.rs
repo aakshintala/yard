@@ -2,6 +2,7 @@
 //! Edit when how that hold is kept or freed changes.
 
 use super::*;
+use crate::StoreConfig;
 use crate::worker::protocol::{CacheCall, Message};
 use std::io::BufRead;
 

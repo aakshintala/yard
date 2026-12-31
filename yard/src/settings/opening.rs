@@ -8,9 +8,10 @@
 
 use super::force::{Kept, in_force_of};
 use super::*;
+use crate::config::store_inputs::{StoreForms, StoreHints};
 use crate::ports::clock::Clock;
 use crate::ports::github::redact::KnownConfig;
-use crate::store::{Handoff, JobEnd, ParkRouting, SplitLimit};
+use crate::store::{Handoff, JobEnd, ParkRouting, PostSkill, SplitLimit};
 use crate::types::TicketId;
 
 /// The park routing of the config in force. Apart, so the config it
@@ -30,11 +31,52 @@ fn split_lines_of(config: &Config, repo: &str) -> u32 {
         })
 }
 
-impl Store {
+/// Application-owned configured opening and settings-dependent Store operations.
+/// Import this trait alongside Store when using these methods.
+pub trait StoreConfig {
+    fn open_configured(config: &Config, clock: Arc<dyn Clock>) -> Result<Store, StoreError>;
+    fn open_marking_migration(config: &Config, clock: Arc<dyn Clock>) -> Result<Store, StoreError>;
+    #[doc(hidden)]
+    fn open_configured_then(
+        config: &Config,
+        clock: Arc<dyn Clock>,
+        migrated: impl FnOnce(&Store) -> Result<(), StoreError>,
+    ) -> Result<Store, StoreError>;
+    fn start_yardd_run(&self) -> Result<(), StoreError>;
+    fn opened_with(&self) -> Option<Arc<Config>>;
+    /// What a post asking for the skills `names` stores of each, by the
+    /// config this store was opened with; why it is refused otherwise.
+    fn skills_for_post(&self, names: &[String]) -> Result<Vec<PostSkill>, String>;
+    fn split_lines(&self, repo: &str) -> Result<u32, StoreError>;
+    fn split_pending(&self, ticket: TicketId) -> Result<bool, StoreError>;
+    fn end_job_with_form(
+        &self,
+        lane: TicketId,
+        token_job: Option<&str>,
+        key: &str,
+        outcome: &str,
+        form_text: &str,
+    ) -> Result<Handoff, StoreError>;
+}
+
+impl StoreConfig for Store {
+    fn skills_for_post(&self, names: &[String]) -> Result<Vec<PostSkill>, String> {
+        if names.is_empty() {
+            return Ok(Vec::new());
+        }
+        match self.opened_with() {
+            Some(config) => crate::skills::attach(&config, names),
+            None => Err("no [skills] is set up, so a post takes no skill".to_string()),
+        }
+    }
+
+    fn start_yardd_run(&self) -> Result<(), StoreError> {
+        self.start_yardd_run_of(crate::values::constants::VERSION)
+    }
     /// The store at the database the config names, backed up to the directory
     /// it names before a migration: how `yardd` and the CLI open the live
     /// store.
-    pub fn open_configured(config: &Config, clock: Arc<dyn Clock>) -> Result<Store, StoreError> {
+    fn open_configured(config: &Config, clock: Arc<dyn Clock>) -> Result<Store, StoreError> {
         Store::open_configured_then(config, clock, |_| Ok(()))
     }
 
@@ -52,7 +94,15 @@ impl Store {
             clock,
             &config.service.backup_dir,
             config.role_names().into_iter().map(String::from).collect(),
-        )?;
+        )?
+        .with_access_only(
+            config
+                .repos
+                .iter()
+                .filter(|(_, repo)| repo.access_only)
+                .map(|(name, _)| name.clone())
+                .collect(),
+        );
         migrated(&store)?;
         store.kept_by_opener(|kept: &mut Kept| kept.file = Some(Arc::new(config.clone())));
         // Who gets each alert, as `yard set` left it
@@ -99,10 +149,7 @@ impl Store {
     /// that the deploy helper waits for it and not for a `yardd` that hangs
     /// (`docs/design/worker.md`, section 9a). Called before the socket opens.
     /// Only this open fills the state: a command's leaves it as it is.
-    pub(crate) fn open_marking_migration(
-        config: &Config,
-        clock: Arc<dyn Clock>,
-    ) -> Result<Store, StoreError> {
+    fn open_marking_migration(config: &Config, clock: Arc<dyn Clock>) -> Result<Store, StoreError> {
         crate::store::marking(&config.database, || {
             Store::open_configured_then(config, clock, |store| {
                 let started = std::time::Instant::now();
@@ -123,31 +170,8 @@ impl Store {
         self.kept_by_opener(|kept: &mut Kept| kept.file.clone())
     }
 
-    /// What a post asking for the skills `names` stores of each, by the
-    /// config this store was opened with; why it is refused otherwise.
-    pub(crate) fn skills_for_post(
-        &self,
-        names: &[String],
-    ) -> Result<Vec<crate::store::PostSkill>, String> {
-        if names.is_empty() {
-            return Ok(Vec::new());
-        }
-        match self.opened_with() {
-            Some(config) => crate::skills::attach(&config, names),
-            None => Err("no [skills] is set up, so a post takes no skill".to_string()),
-        }
-    }
-
-    /// Whether the configured repo grants access without factory work.
-    pub(crate) fn repo_access_only(&self, repo: &str) -> bool {
-        self.opened_with()
-            .as_ref()
-            .and_then(|config| config.repos.get(repo))
-            .is_some_and(|repo| repo.access_only)
-    }
-
     /// The `split_lines` in force for `repo`, or the default.
-    pub(crate) fn split_lines(&self, repo: &str) -> Result<u32, StoreError> {
+    fn split_lines(&self, repo: &str) -> Result<u32, StoreError> {
         match self.opened_with() {
             Some(file) => Ok(split_lines_of(&*in_force_shared(&file, self)?, repo)),
             None => Ok(self.held_split_lines(repo)),
@@ -157,7 +181,7 @@ impl Store {
     /// Whether the ticket's newest questions pass asked questions with no
     /// estimate, or one over `split_lines`, and no split: once they are answered the
     /// pass runs again, and the size check with it.
-    pub(crate) fn split_pending(&self, ticket: TicketId) -> Result<bool, StoreError> {
+    fn split_pending(&self, ticket: TicketId) -> Result<bool, StoreError> {
         let Some(handoff) = self.newest_handoff_of(ticket, "questions")? else {
             return Ok(false);
         };
@@ -169,7 +193,7 @@ impl Store {
     /// questions form held to the `split_lines` in force. The store says
     /// which settings its transaction read, and takes a limit only for those,
     /// so one set meanwhile is never missed.
-    pub fn end_job_with_form(
+    fn end_job_with_form(
         &self,
         lane: TicketId,
         token_job: Option<&str>,

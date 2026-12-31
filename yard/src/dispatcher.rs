@@ -34,6 +34,7 @@
 //!
 //! Edit it for: Scheduling, caps, brakes.
 
+use crate::StoreConfig;
 use std::any::Any;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::panic::AssertUnwindSafe;

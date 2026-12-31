@@ -91,6 +91,13 @@ impl<'a> Settings<'a> {
             .map_or_else(Repo::default_ci_start, Repo::ci_start)
     }
 
+    /// The repo's Linux CI checks, empty when routing is disabled.
+    pub(crate) fn linux_checks(&self) -> Vec<String> {
+        self.repo()
+            .map(|repo| repo.linux_checks.clone())
+            .unwrap_or_default()
+    }
+
     /// Whether an empty list of checks on the pushed head is sufficient.
     pub(crate) fn no_ci(&self) -> bool {
         self.repo().is_some_and(|repo| repo.no_ci)

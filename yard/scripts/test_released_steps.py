@@ -18,7 +18,7 @@ class ReleasedStepsTest(unittest.TestCase):
         script.parent.mkdir(parents=True)
         shutil.copy(SCRIPT, script)
         self.script = script
-        self.dir = self.root / 'yard/src/store/migrations'
+        self.dir = self.root / 'yard/store/src/store/migrations'
         self.dir.mkdir(parents=True)
         self.manifest = self.dir / 'released.txt'
         self.manifest.write_text('# released\n')

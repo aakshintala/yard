@@ -1,6 +1,7 @@
 # Pages: charts, tables and screens a role describes
 
-Status: step 1 in build.
+Status: steps 1 and 3 in build.
+Of step 3, roles can keep named pages; nothing opens or fills one yet.
 Nothing here can be reached in the app.
 
 A **page** is one JSON file of parts and figures.
@@ -86,7 +87,10 @@ A query is one read-only `yard query`, so a role can add a chart with no change 
 | New figures while reading | Search, filters and scroll position stay as they are |
 | Money | Labelled as list price, with the number of runs that recorded no cost |
 
-Query filling has not been tried yet, so step 1 tries it first.
+In a blind trial on 2026-12-30, Opus 5.6 low, Sonnet 5.6 low and Haiku 5.5 each wrote one page with written figures and one with queries, six pages in all.
+All three written pages passed first try; one of three query pages did, and the other two failed only on `WITH`.
+Every figure compared matched a separate `yard query`.
+The pages were not drawn.
 
 ## Filling a checked page
 
@@ -98,6 +102,23 @@ The command succeeds even when individual parts fail.
 A query has one second and 500 rows; exceeding 500 rows fails it.
 All results together are limited to 512 KiB.
 The short `briefs/pages.md` guide ships with yard but is not added to role briefs.
+
+## Named pages
+
+Built (t-3345): a role keeps the definition of a live page under a name.
+
+| Command | What it does | Who may |
+|---|---|---|
+| `yard page put <name> <file>` | Checks the page, then adds it, or replaces the role's own page of that name | A configured role |
+| `yard page remove <name>` | Removes the page | The role that owns it, or admin for any page |
+| `yard page list` | Lists each page's name, role, revision and times | Whoever may run `yard page check` |
+
+A name belongs to one role in the whole store, so two roles cannot keep pages with the same name.
+It is lowercase letters, digits and `-`, starts with a letter, and has at most 64 characters.
+Another role's name, a lane and an invalid page are refused, and the page kept before stays as it was.
+Keeping a page runs none of its queries and stores no figures.
+Replacing a page keeps the time it was added and adds one to its revision.
+A page whose role is no longer configured stays until admin removes it.
 
 ## HTML with live figures
 
@@ -169,7 +190,6 @@ Groups come in the order of their first row, and totals sum the rows that pass t
 A diagram is Mermaid text the app builds, drawn with `rune-mermaid`.
 An error takes its place if the boxes or links drawn differ in number from the page's.
 A press opens it over the whole window, in a layer the screen showing the page adds, where it zooms.
-The web build leaves the renderer out and shows the boxes and links as lines of text.
 
 New figures for an open page keep search text, filters, sort, open folds and scroll position.
 
@@ -215,7 +235,7 @@ The test viewer's miss blocks nothing; the release targets are measured again on
 3. Live pages, starting with spend: today against the last 7 days, cost per merged pull request, spend by model and by kind of work, and what is left of each subscription.
 4. HTML with live figures.
 
-Storing pages changes the store, so a second role agrees to that step before it is built.
+Storing pages changes the store, so a second role agrees to that step before it is built; for named pages the chief agreed.
 
 ## Rejected
 
@@ -233,7 +253,7 @@ An `empty` part has a required `title` and optional `text`, takes no query, and 
 Charts, tables and timelines keep their own empty text.
 The title and text each share the 16 KiB string limit, and the part counts toward the page's part and nesting limits.
 A page has version `v: 1`, a title, an optional note, optional named queries, and parts.
-Each query is one SELECT.
+Each query is one statement beginning with SELECT or WITH after any leading SQL comments; filling still runs it through the read-only query path.
 SQL line and block comments do not introduce quotes or statement separators; a trailing comment after the SELECT's semicolon is allowed.
 Stats values may be strings, numbers or query-and-column references.
 Each stat may also have `trend`, either an array of finite numbers oldest first or a query-and-column reference taking all rows in order.

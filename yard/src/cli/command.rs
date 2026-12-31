@@ -12,7 +12,7 @@ pub enum Command {
         #[command(subcommand)]
         command: OutsideCommand,
     },
-    /// Check a page without running its queries.
+    /// Check or fill a page, or keep it under a name.
     Page {
         #[command(subcommand)]
         command: PageCommand,

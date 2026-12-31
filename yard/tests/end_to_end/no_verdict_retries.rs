@@ -1,5 +1,6 @@
 use super::job_retries::{count, refused, retries, unpark};
 use super::*;
+use yard::StoreConfig;
 use yard::ports::job_runner::SessionStop;
 
 #[test]

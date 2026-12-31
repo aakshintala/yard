@@ -9,7 +9,7 @@
 
 use std::collections::BTreeMap;
 use std::os::unix::fs::DirBuilderExt as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use yaml_rust2::YamlLoader;
@@ -332,6 +332,16 @@ pub(crate) fn attach(config: &Config, names: &[String]) -> Result<Vec<PostSkill>
             })
         })
         .collect()
+}
+
+/// The `SKILL.md` of `skill` from the pack kept under `packs`; `None` when
+/// that version cannot be read.
+pub(crate) fn read_post_skill(packs: &Path, skill: &PostSkill) -> Option<String> {
+    let reader = packs.join(".read");
+    let bytes = LiveGit::new(&reader, &reader)
+        .pack_blob(&packs.join(&skill.repo).join("pack.git"), &skill.blob)
+        .ok()?;
+    String::from_utf8(bytes).ok()
 }
 
 /// The names in the pack as last read, for a brief; `None` with no

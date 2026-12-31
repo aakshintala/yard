@@ -53,6 +53,7 @@ mod unstarted;
 mod wake_models;
 mod warm;
 
+use crate::StoreConfig;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;

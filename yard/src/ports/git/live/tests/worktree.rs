@@ -782,6 +782,111 @@ fn the_state_is_the_head_and_the_uncommitted_paths_and_none_without_a_worktree()
 }
 
 #[test]
+fn close_skips_empty_work_and_saves_work_behind_main_workflows() {
+    let sandbox = Sandbox::new();
+    let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+    let remote = sandbox.root.join("remote.git");
+    assert!(
+        sandbox
+            .git
+            .closed_workflows(REPO, TICKET)
+            .unwrap()
+            .is_none()
+    );
+    assert!(sandbox.git.save_closed(REPO, TICKET).unwrap().is_none());
+    sandbox.push_to_main("other", ".github/workflows/ci.yml", "main workflow\n");
+    assert!(
+        sandbox
+            .git
+            .closed_workflows(REPO, TICKET)
+            .unwrap()
+            .is_none()
+    );
+    assert!(sandbox.git.save_closed(REPO, TICKET).unwrap().is_none());
+    assert!(
+        sandbox
+            .git
+            .bundle_with(
+                REPO,
+                TICKET,
+                crate::ports::git::live::bundle::Outgoing::Closed,
+                false,
+                false
+            )
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        !sandbox
+            .git
+            .run(&remote, &["rev-parse", "--verify", "refs/yard/closed/t-7"])
+            .unwrap()
+            .success
+    );
+
+    let head = sandbox.git.current_head(&worktree).unwrap();
+    sandbox.write(&worktree.path, "untracked", "own work\n");
+    let compared = sandbox.git.closed_workflows(REPO, TICKET).unwrap().unwrap();
+    assert!(compared.files.iter().all(|file| file.head == file.base));
+    let bundled = sandbox
+        .git
+        .bundle_with(
+            REPO,
+            TICKET,
+            crate::ports::git::live::bundle::Outgoing::Closed,
+            false,
+            false,
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        sandbox.run(
+            &worktree.path,
+            &[
+                "show",
+                &format!("{}:.github/workflows/ci.yml", bundled.commit.0)
+            ]
+        ),
+        "main workflow"
+    );
+    assert_eq!(
+        sandbox.run(
+            &worktree.path,
+            &["show", &format!("{}:untracked", bundled.commit.0)]
+        ),
+        "own work"
+    );
+    let saved = sandbox.git.save_closed(REPO, TICKET).unwrap().unwrap();
+    assert_eq!(
+        sandbox.run(&remote, &["show", &format!("{}:untracked", saved.0)]),
+        "own work"
+    );
+    assert_eq!(
+        sandbox.run(
+            &remote,
+            &["show", &format!("{}:.github/workflows/ci.yml", saved.0)]
+        ),
+        "main workflow"
+    );
+    assert_eq!(sandbox.git.current_head(&worktree).unwrap(), head);
+    assert!(!worktree.path.join(".github/workflows/ci.yml").exists());
+
+    sandbox.write(
+        &worktree.path,
+        ".github/workflows/ci.yml",
+        "ticket workflow\n",
+    );
+    let compared = sandbox.git.closed_workflows(REPO, TICKET).unwrap().unwrap();
+    let workflow = compared
+        .files
+        .iter()
+        .find(|file| file.path == ".github/workflows/ci.yml")
+        .unwrap();
+    assert_eq!(workflow.head.as_deref(), Some("ticket workflow\n"));
+    assert_eq!(workflow.base, None);
+}
+
+#[test]
 fn a_closed_tickets_work_is_saved_to_its_ref_without_moving_anything() {
     let sandbox = Sandbox::new();
     assert_eq!(sandbox.git.save_closed(REPO, TICKET).unwrap(), None);

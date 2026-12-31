@@ -3,6 +3,7 @@
 mod backup;
 mod gh_record;
 mod github;
+use crate::StoreConfig;
 #[cfg(test)]
 mod machine_tests;
 pub(super) use gh_record::gh_record;
