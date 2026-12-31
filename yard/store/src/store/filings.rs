@@ -492,19 +492,31 @@ impl Store {
         if row.state != TicketState::Closed || self.closed_quiet(ticket)? {
             return Ok(None);
         }
-        let events = self.events(ticket)?;
+        let events = self.newest_named(
+            ticket,
+            &[
+                super::tickets::TICKET_CLOSED,
+                "after_merge.done",
+                "close.requested",
+            ],
+            i64::MAX,
+        )?;
         let reason = events
             .iter()
-            .rev()
             .find(|event| event.name == "close.requested")
             .and_then(|event| event.payload.get("reason").and_then(Value::as_str))
             .unwrap_or("fixed")
             .to_string();
-        let ended = |name: &str| events.iter().rev().find(|event| event.name == name);
+        let ended = |name: &str| events.iter().find(|event| event.name == name);
+        let fallback = if events.is_empty() {
+            self.last_event_but(ticket, &[])?
+        } else {
+            None
+        };
         let (seq, at) = ended(super::tickets::TICKET_CLOSED)
             .or_else(|| ended("after_merge.done"))
             .or_else(|| ended("close.requested"))
-            .or(events.last())
+            .or(fallback.as_ref())
             .map_or((0, row.created_at), |event| (event.seq, event.at));
         let cause = self.newest_done(ticket, "diagnose")?.and_then(|handoff| {
             handoff
@@ -690,6 +702,40 @@ mod tests {
 
     use super::*;
     use crate::store::testing::{new_ticket, store, ticket};
+
+    #[test]
+    fn closed_filing_evidence_ignores_unrelated_history() {
+        let (mut store, _) = store();
+        let id = ticket(&store, "closed", &[]).id;
+        store.close_ticket(id).unwrap();
+        let close = store
+            .append_event(id, super::super::tickets::TICKET_CLOSED, &json!({}))
+            .unwrap();
+        for _ in 0..100 {
+            store.append_event(id, "padding", &json!({})).unwrap();
+        }
+        let operation = crate::store::testing::count_operation(&mut store);
+        let found = store.closed_not_quiet(id).unwrap().unwrap();
+        assert_eq!(found.seq, close.seq);
+        assert_eq!(found.reason, "fixed");
+        assert!(operation.taken().event_rows < 10);
+    }
+
+    #[test]
+    fn a_repeated_pre_fix_sighting_ignores_unrelated_history() {
+        let (mut store, _) = store();
+        let id = ticket(&store, "flake", &[]).id;
+        let on = ticket(&store, "other", &[]).id;
+        let commit = CommitSha("old".into());
+        store.note_lacks_fix(id, "test", on, &commit).unwrap();
+        for _ in 0..100 {
+            store.append_event(id, "padding", &json!({})).unwrap();
+        }
+        let operation = crate::store::testing::count_operation(&mut store);
+        store.note_lacks_fix(id, "test", on, &commit).unwrap();
+        assert!(operation.taken().event_rows < 10);
+        assert_eq!(store.events_named(id, &["flake.sighted"]).unwrap().len(), 1);
+    }
 
     /// A bug filed from `filing` on another ticket's record, and a task in
     /// milestone `v1` so its repo has a milestone. Returns the bug.

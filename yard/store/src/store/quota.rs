@@ -446,20 +446,15 @@ impl Store {
         }
         let mut merged_clean = 0;
         for (ticket, seq) in &last {
-            let mut clean = false;
-            for event in self.events(crate::values::ids::TicketId(*ticket))? {
-                if event.seq <= *seq {
-                    continue;
-                }
-                match event.name.as_str() {
-                    "parked" => break,
-                    "merge.done" => {
-                        clean = true;
-                        break;
-                    }
-                    _ => {}
-                }
-            }
+            let first = self.named_page(
+                crate::values::ids::TicketId(*ticket),
+                &["parked", "merge.done"],
+                *seq,
+                1,
+            )?;
+            let clean = first
+                .first()
+                .is_some_and(|event| event.name == "merge.done");
             merged_clean += u32::from(clean);
         }
         Ok(ModelMoves {
@@ -701,7 +696,7 @@ mod tests {
         use crate::store::testing::{store, ticket};
         use serde_json::json;
 
-        let (store, _) = store();
+        let (mut store, _) = store();
         let unpark = json!({"by": "flywheel", "model": "big"});
         let clean = ticket(&store, "clean", &[]).id;
         let reparked = ticket(&store, "reparked", &[]).id;
@@ -722,6 +717,10 @@ mod tests {
                 store.append_event(id, name, &payload).unwrap();
             }
         }
+        for _ in 0..100 {
+            store.append_event(clean, "padding", &json!({})).unwrap();
+        }
+        let operation = crate::store::testing::count_operation(&mut store);
         assert_eq!(
             store.model_moves(Timestamp(0)).unwrap(),
             ModelMoves {
@@ -730,6 +729,7 @@ mod tests {
                 merged_clean: 1,
             }
         );
+        assert!(operation.taken().event_rows < 10);
     }
 
     /// A quota wait open before the window counts from its start, a span

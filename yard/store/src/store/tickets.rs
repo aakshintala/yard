@@ -811,10 +811,11 @@ impl Store {
             return Ok(Some((ticket.title, ticket.body)));
         }
         let text = |value: &Value| value.as_str().unwrap_or_default().to_string();
-        let Some(row) = self.events(id)?.into_iter().find(|row| {
-            [TICKET_EDITED, TICKET_BODY_CHANGED].contains(&row.name.as_str())
-                && row.payload["revision"] == revision + 1
-        }) else {
+        let Some(row) = self
+            .events_named(id, &[TICKET_EDITED, TICKET_BODY_CHANGED])?
+            .into_iter()
+            .find(|row| row.payload["revision"] == revision + 1)
+        else {
             return Ok(None);
         };
         if row.name == TICKET_EDITED {
