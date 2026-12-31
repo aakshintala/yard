@@ -453,11 +453,17 @@ impl LiveJobRunner {
                 .unwrap_or(super::SOCKET_URL);
             command.env("YARD_URL", url);
         }
-        // Activations all run as one user, so each gets a temp dir of its
-        // own, which the supervisor makes and removes (t-1691).
-        if kind == JobKind::Activation {
+        // Fiber lane sessions need their own path even when the host has no
+        // TMPDIR. Their namespace is separate from activations' IDs.
+        let fiber =
+            harness::Driver::named(&harness_of(order)?.name) == Some(harness::Driver::Fiber);
+        if kind == JobKind::Activation || fiber {
             let key = dir.file_name().unwrap_or_default().to_string_lossy();
-            let tmp = activation_temp_dir(&self.config.check_tmp, &key);
+            let tmp = if kind == JobKind::Activation {
+                activation_temp_dir(&self.config.check_tmp, &key)
+            } else {
+                fiber_temp_dir(&self.config.check_tmp, &key)
+            };
             command.arg("--tmp").arg(&tmp).env("TMPDIR", &tmp);
         }
         // The host's limit on one `cargo test`, not a default: it is set
@@ -827,6 +833,10 @@ impl LiveJobRunner {
             }
             JobKind::Activation => {
                 let tmp = activation_temp_dir(check_tmp, key);
+                activation_tmp::remove(&dir, &tmp).map_err(io_failed(&tmp))
+            }
+            _ if ordered_harness(&dir).is_some_and(|picked| picked.name == "fiber") => {
+                let tmp = fiber_temp_dir(check_tmp, key);
                 activation_tmp::remove(&dir, &tmp).map_err(io_failed(&tmp))
             }
             _ => Ok(()),
