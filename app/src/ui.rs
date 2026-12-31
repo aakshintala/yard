@@ -120,6 +120,10 @@ mod about;
 #[cfg(test)]
 mod about_tests;
 pub(crate) mod answers;
+#[cfg(target_os = "macos")]
+mod app_measure;
+#[cfg(target_os = "macos")]
+mod app_scroll_measure;
 pub(crate) mod attach;
 pub(crate) mod bar;
 pub(crate) mod card;
@@ -474,6 +478,9 @@ pub struct State {
     pub(crate) keep_session: bool,
     /// The state `--measure-state` puts the window in (`measure.rs`).
     measure: Option<measure::Run>,
+    /// Shared with the submission callback only during an opt-in measurement.
+    #[cfg(target_os = "macos")]
+    app_measure: Option<std::rc::Rc<std::cell::RefCell<app_measure::Timing>>>,
     /// The last System and Tickets reads that landed, drawn when either opens again (`last`).
     last: last::Last,
 }
@@ -543,6 +550,8 @@ impl State {
             unsaved: false,
             keep_session: true,
             measure: None,
+            #[cfg(target_os = "macos")]
+            app_measure: None,
             last: last::Last::default(),
             spare_zoom: StageZoom::default(),
             spare_swipe: Default::default(),
@@ -756,6 +765,16 @@ fn poll(st: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= channel::seek(st, tx);
     changed |= needs::tick(st, now, tx);
     changed |= measure::step(st, now, tx);
+    #[cfg(target_os = "macos")]
+    if home::nav_now(st).is_some()
+        && let Some(timing) = &st.app_measure
+    {
+        timing.borrow_mut().home_ready();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        changed |= app_measure::step(st, now, tx);
+    }
     crate::ended::tick(name(st.top()));
     mac::sync(st);
     changed |= shelf::sync(st);
@@ -1137,6 +1156,17 @@ pub(crate) fn app_with(
     if cfg!(target_os = "macos") {
         app = app.color_scheme(chosen);
     }
+    #[cfg(target_os = "macos")]
+    let timing = flags.measure_app.then(|| {
+        std::rc::Rc::new(std::cell::RefCell::new(app_measure::Timing::new(
+            crate::platform::process_start::process_start(),
+            flags.measure.is_none(),
+        )))
+    });
+    #[cfg(target_os = "macos")]
+    if let Some(timing) = timing.clone() {
+        app = app.on_frame_drawn(move |_| timing.borrow_mut().drawn());
+    }
     let handle = app.handle();
     let ready = handle.clone();
     let clock = handle.clone();
@@ -1150,6 +1180,10 @@ pub(crate) fn app_with(
         let mut st = State::new(fetch, prefs, device, Some(handle.clone()));
         st.keep_session = flags.data_dir.is_none();
         st.measure = flags.measure.map(|m| measure::Run::new(m, Some(handle)));
+        #[cfg(target_os = "macos")]
+        {
+            st.app_measure = timing;
+        }
         st
     })
     // A kept origin goes straight to Home, which reads once the first frame is up.

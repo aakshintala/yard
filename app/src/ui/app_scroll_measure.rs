@@ -1,0 +1,383 @@
+//! Automated scroll measurement: count complete channel lists before choosing the longest.
+//! Durations are between Rune submission callbacks, not display scanout.
+
+use std::time::{Duration, Instant};
+
+use rune::{ScrollGlide, Spring, Tx};
+
+use super::{Screen, State, channel, home, measure, thread};
+
+#[derive(Clone, Copy, PartialEq)]
+enum Stage {
+    Start,
+    Scan,
+    OpenChannel,
+    LoadChannel,
+    PositionChannel,
+    CaptureChannel,
+    OpenThreadPlace,
+    OpenThread,
+    LoadThread,
+    PositionThread,
+    CaptureThread,
+    Done,
+}
+
+struct Capture {
+    label: &'static str,
+    pos: f32,
+    previous_pos: f32,
+    previous: Option<Instant>,
+    intervals: Vec<f64>,
+    moved: bool,
+    done: bool,
+}
+
+impl Capture {
+    fn new(label: &'static str, pos: f32) -> Self {
+        Self {
+            label,
+            pos,
+            previous_pos: pos,
+            previous: None,
+            intervals: Vec::new(),
+            moved: false,
+            done: false,
+        }
+    }
+
+    fn drawn(&mut self, at: Instant) -> Vec<(String, f64)> {
+        if self.done {
+            return Vec::new();
+        }
+        if (self.pos - self.previous_pos).abs() > 0.5 {
+            self.moved = true;
+        }
+        if let Some(prev) = self.previous {
+            self.intervals
+                .push(at.saturating_duration_since(prev).as_secs_f64() * 1000.0);
+        }
+        self.previous = Some(at);
+        self.previous_pos = self.pos;
+        if !self.moved || self.pos > 1.0 || self.intervals.len() < 2 {
+            return Vec::new();
+        }
+        self.done = true;
+        let mut sorted = self.intervals.clone();
+        sorted.sort_by(f64::total_cmp);
+        let n = sorted.len();
+        let median = if n.is_multiple_of(2) {
+            (sorted[n / 2 - 1] + sorted[n / 2]) / 2.0
+        } else {
+            sorted[n / 2]
+        };
+        let p95 = sorted[(n * 95).div_ceil(100) - 1];
+        let over = sorted.iter().filter(|v| **v > 16.7).count() as f64;
+        [
+            ("median_ms", median),
+            ("p95_ms", p95),
+            ("slowest_ms", sorted[n - 1]),
+            ("over_16_7", over),
+        ]
+        .into_iter()
+        .map(|(name, value)| (format!("{}.scroll.{name}", self.label), value))
+        .collect()
+    }
+}
+
+pub(super) struct Run {
+    stage: Stage,
+    since: Instant,
+    places: Vec<channel::Place>,
+    index: usize,
+    best: Option<(usize, channel::Place)>,
+    long_thread: Option<(u32, u64, String, channel::Place)>,
+    incomplete: bool,
+    capture: Option<Capture>,
+}
+
+impl Run {
+    pub(super) fn new() -> Self {
+        Self {
+            stage: Stage::Start,
+            since: Instant::now(),
+            places: Vec::new(),
+            index: 0,
+            best: None,
+            long_thread: None,
+            incomplete: false,
+            capture: None,
+        }
+    }
+
+    fn set(&mut self, stage: Stage) {
+        self.stage = stage;
+        self.since = Instant::now();
+    }
+    fn timed_out(&self) -> bool {
+        self.since.elapsed() > Duration::from_secs(20)
+    }
+
+    pub(super) fn drawn(&mut self, now: Instant) -> Vec<(String, f64)> {
+        self.capture
+            .as_mut()
+            .map_or_else(Vec::new, |c| c.drawn(now))
+    }
+
+    pub(super) fn step(&mut self, st: &mut State, now: f64, tx: &mut Tx) -> bool {
+        if self.stage == Stage::Done {
+            return false;
+        }
+        tx.wake_at(
+            now + if self.capture.is_some() {
+                1.0 / 60.0
+            } else {
+                0.1
+            },
+        );
+        match self.stage {
+            Stage::Start => {
+                let Some(nav) = home::nav_now(st) else {
+                    return false;
+                };
+                self.places = measure::by_length(nav);
+                self.index = 0;
+                self.start_scan(st)
+            }
+            Stage::Scan => {
+                if self.timed_out() {
+                    self.incomplete = true;
+                    return self.next_scan(st);
+                }
+                let Some((_, more)) = channel::list_reach(st) else {
+                    return false;
+                };
+                if more {
+                    channel::top_shown(st);
+                    return false;
+                }
+                let place = &self.places[self.index];
+                let current = st.open_conversations().find_map(|screen| match screen {
+                    Screen::Channel(c)
+                        if c.place == *place && matches!(c.read, channel::Read::Ready) =>
+                    {
+                        Some(c)
+                    }
+                    _ => None,
+                });
+                let Some(c) = current else { return false };
+                if self.best.as_ref().is_none_or(|(n, _)| c.rows.len() > *n) {
+                    self.best = Some((c.rows.len(), place.clone()));
+                }
+                if let Some(row) = c
+                    .rows
+                    .iter()
+                    .max_by_key(|r| r.replies)
+                    .filter(|r| r.replies >= 10)
+                    && self
+                        .long_thread
+                        .as_ref()
+                        .is_none_or(|(n, ..)| row.replies > *n)
+                {
+                    self.long_thread =
+                        Some((row.replies, row.id, row.title.clone(), place.clone()));
+                }
+                self.next_scan(st)
+            }
+            Stage::OpenChannel => {
+                if self.incomplete || self.best.as_ref().is_none_or(|(n, _)| *n == 0) {
+                    self.set(Stage::OpenThreadPlace);
+                    return false;
+                }
+                home::go_home(st);
+                channel::open(st, self.best.as_ref().unwrap().1.clone());
+                self.set(Stage::LoadChannel);
+                true
+            }
+            Stage::LoadChannel => {
+                if self.timed_out() {
+                    self.set(Stage::OpenThreadPlace);
+                    return false;
+                }
+                let Some(([_, max], more)) = channel::list_reach(st) else {
+                    return false;
+                };
+                if more {
+                    channel::top_shown(st);
+                    return false;
+                }
+                if max <= 1.0 {
+                    self.set(Stage::OpenThreadPlace);
+                    return false;
+                }
+                tx.scroll_to_instant("channel-list", 0.0, 1.0e9);
+                self.set(Stage::PositionChannel);
+                true
+            }
+            Stage::PositionChannel => {
+                if self.timed_out() {
+                    self.set(Stage::OpenThreadPlace);
+                    return false;
+                }
+                let Some(([pos, max], _)) = channel::list_reach(st) else {
+                    return false;
+                };
+                if pos < max - 1.0 {
+                    return false;
+                }
+                self.capture = Some(Capture::new("channel", pos));
+                glide(tx, "channel-list");
+                self.set(Stage::CaptureChannel);
+                true
+            }
+            Stage::CaptureChannel => {
+                let pos = channel::list_reach(st).map(|(p, _)| p[0]);
+                if let (Some(c), Some(pos)) = (&mut self.capture, pos) {
+                    c.pos = pos;
+                }
+                if self.capture.as_ref().is_some_and(|c| c.done) || self.timed_out() {
+                    self.capture = None;
+                    self.set(Stage::OpenThreadPlace);
+                }
+                false
+            }
+            Stage::OpenThreadPlace => {
+                let Some((_, _, _, place)) = self.long_thread.clone().filter(|_| !self.incomplete)
+                else {
+                    self.finish(st);
+                    return false;
+                };
+                home::go_home(st);
+                channel::open(st, place);
+                self.set(Stage::OpenThread);
+                true
+            }
+            Stage::OpenThread => {
+                if self.timed_out() {
+                    self.finish(st);
+                    return false;
+                }
+                if channel::list_reach(st).is_none() {
+                    return false;
+                }
+                let Some((_, id, title, _)) = self.long_thread.clone() else {
+                    self.finish(st);
+                    return false;
+                };
+                let Some(origin) = home::origin(st) else {
+                    self.finish(st);
+                    return false;
+                };
+                if matches!(st.conversation_top(), Screen::Thread(_)) {
+                    super::places::close_thread(st);
+                }
+                thread::open(st, origin, id, title);
+                self.set(Stage::LoadThread);
+                true
+            }
+            Stage::LoadThread => {
+                if self.timed_out() {
+                    self.finish(st);
+                    return false;
+                }
+                let Some(pos) = thread::measure_position(st) else {
+                    return false;
+                };
+                if pos.max[1] <= 1.0 {
+                    self.finish(st);
+                    return false;
+                }
+                tx.scroll_to_instant("thread-posts", 0.0, 1.0e9);
+                self.set(Stage::PositionThread);
+                true
+            }
+            Stage::PositionThread => {
+                if self.timed_out() {
+                    self.finish(st);
+                    return false;
+                }
+                let Some(pos) = thread::measure_position(st) else {
+                    return false;
+                };
+                if pos.offset[1] < pos.max[1] - 1.0 {
+                    return false;
+                }
+                self.capture = Some(Capture::new("thread", pos.offset[1]));
+                glide(tx, "thread-posts");
+                self.set(Stage::CaptureThread);
+                true
+            }
+            Stage::CaptureThread => {
+                let pos = thread::measure_position(st).map(|p| p.offset[1]);
+                if let (Some(c), Some(pos)) = (&mut self.capture, pos) {
+                    c.pos = pos;
+                }
+                if self.capture.as_ref().is_some_and(|c| c.done) || self.timed_out() {
+                    self.capture = None;
+                    self.finish(st);
+                }
+                false
+            }
+            Stage::Done => false,
+        }
+    }
+
+    fn start_scan(&mut self, st: &mut State) -> bool {
+        if self.index >= self.places.len() {
+            self.set(Stage::OpenChannel);
+            return false;
+        }
+        home::go_home(st);
+        channel::open(st, self.places[self.index].clone());
+        self.set(Stage::Scan);
+        true
+    }
+    fn next_scan(&mut self, st: &mut State) -> bool {
+        self.index += 1;
+        self.start_scan(st)
+    }
+    fn finish(&mut self, st: &mut State) {
+        home::go_home(st);
+        self.set(Stage::Done);
+        eprintln!("yard-app-measure-finished");
+    }
+}
+
+fn glide(tx: &mut Tx, key: &'static str) {
+    tx.scroll_to_glide(
+        key,
+        0.0,
+        0.0,
+        ScrollGlide::new()
+            .spring(Spring::new(4.0, 0.0))
+            .pre_jump(false),
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn reports_only_a_completed_moving_scroll() {
+        let now = Instant::now();
+        let mut c = Capture::new("channel", 100.0);
+        assert!(c.drawn(now).is_empty());
+        c.pos = 50.0;
+        assert!(c.drawn(now + Duration::from_millis(10)).is_empty());
+        c.pos = 0.0;
+        let got = c.drawn(now + Duration::from_millis(30));
+        assert_eq!(
+            got,
+            [
+                ("channel.scroll.median_ms".into(), 15.0),
+                ("channel.scroll.p95_ms".into(), 20.0),
+                ("channel.scroll.slowest_ms".into(), 20.0),
+                ("channel.scroll.over_16_7".into(), 1.0)
+            ]
+        );
+        assert!(c.drawn(now + Duration::from_millis(40)).is_empty());
+        let mut still = Capture::new("thread", 100.0);
+        assert!(still.drawn(now).is_empty());
+        assert!(still.drawn(now + Duration::from_millis(20)).is_empty());
+    }
+}
