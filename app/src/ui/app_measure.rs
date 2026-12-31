@@ -104,12 +104,16 @@ impl Timing {
     }
 
     pub(super) fn drawn(&mut self) {
-        for (figure, value) in self.drawn_at(SystemTime::now(), Instant::now()) {
-            eprintln!(
-                "yard-app-measure {}",
-                serde_json::json!({"figure": figure, "value": value, "signal": "frame_drawn"})
-            );
-        }
+        emit(self.drawn_at(SystemTime::now(), Instant::now()));
+    }
+}
+
+pub(super) fn emit(figures: Vec<(String, f64)>) {
+    for (figure, value) in figures {
+        eprintln!(
+            "yard-app-measure {}",
+            serde_json::json!({"figure": figure, "value": value, "signal": "frame_drawn"})
+        );
     }
 }
 
@@ -139,25 +143,7 @@ pub(super) fn step(st: &mut State, now: f64, tx: &mut Tx) -> bool {
     }
     let (screen, visit) = OPENINGS[m.stage];
     if m.active.is_some() {
-        let ready = match screen {
-            "home" => matches!(st.top(), Screen::Home(_)) && home::nav_now(st).is_some(),
-            "channel" | "direct" => {
-                let expected = if screen == "channel" { m.channel.clone() }
-                    else { m.role.clone().map(channel::Place::Role) };
-                st.open_conversations().find_map(|s| match s {
-                Screen::Channel(c) if Some(&c.place) == expected.as_ref() && matches!(c.read, channel::Read::Ready) => {
-                    if screen == "channel" && let Some(row) = c.rows.iter().max_by_key(|r| r.replies).filter(|r| r.replies >= 10) {
-                        m.selected_thread = Some((row.id, row.title.clone()));
-                    }
-                    Some(if screen == "direct" { !c.messages.is_empty() } else { !c.rows.is_empty() })
-                }
-                _ => None,
-            }).unwrap_or(false)
-            },
-            "thread" => st.open_conversations().any(|s| matches!(s, Screen::Thread(t) if Some(t.id) == m.selected_thread.as_ref().map(|t| t.0) && matches!(t.read, thread::Read::Ready(_)))),
-            "system" => st.open().any(|s| matches!(s, Screen::System(s) if matches!(s.read, system::Read::Ready(_)))),
-            _ => false,
-        };
+        let ready = screen_ready(st, &mut m, screen);
         let opening = m.active.as_mut().unwrap();
         let newly_ready = ready && !opening.ready;
         opening.ready |= ready;
@@ -222,17 +208,40 @@ pub(super) fn step(st: &mut State, now: f64, tx: &mut Tx) -> bool {
     };
     m.prepared = None;
     if possible {
+        let ready = screen_ready(st, &mut m, screen);
         m.active = Some(Opening {
             label: format!("{screen}.{visit}"),
             started,
             first: None,
-            ready: false,
+            ready,
             done: false,
         });
     } else {
         m.stage += 1;
     }
     true
+}
+
+fn screen_ready(st: &State, m: &mut Timing, screen: &str) -> bool {
+    match screen {
+        "home" => matches!(st.top(), Screen::Home(_)) && home::nav_now(st).is_some(),
+        "channel" | "direct" => {
+            let expected = if screen == "channel" { m.channel.clone() }
+                else { m.role.clone().map(channel::Place::Role) };
+            st.open_conversations().find_map(|s| match s {
+                Screen::Channel(c) if Some(&c.place) == expected.as_ref() && matches!(c.read, channel::Read::Ready) => {
+                    if screen == "channel" && let Some(row) = c.rows.iter().max_by_key(|r| r.replies).filter(|r| r.replies >= 10) {
+                        m.selected_thread = Some((row.id, row.title.clone()));
+                    }
+                    Some(if screen == "direct" { !c.messages.is_empty() } else { !c.rows.is_empty() })
+                }
+                _ => None,
+            }).unwrap_or(false)
+        },
+        "thread" => st.open_conversations().any(|s| matches!(s, Screen::Thread(t) if Some(t.id) == m.selected_thread.as_ref().map(|t| t.0) && matches!(t.read, thread::Read::Ready(_)))),
+        "system" => st.open().any(|s| matches!(s, Screen::System(s) if matches!(s.read, system::Read::Ready(_)))),
+        _ => false,
+    }
 }
 
 #[cfg(test)]
@@ -260,13 +269,20 @@ mod tests {
                 "navigation never completed: {figures:?}"
             );
             rt.frame(1.0 / 60.0);
-            figures.extend(
-                timing
-                    .borrow_mut()
-                    .drawn_at(SystemTime::now(), Instant::now())
-                    .into_iter()
-                    .map(|(name, _)| name),
-            );
+            let first_home_frame =
+                timing.borrow().active.as_ref().is_some_and(|opening| {
+                    opening.label == "home.first" && opening.first.is_none()
+                });
+            let drawn = timing
+                .borrow_mut()
+                .drawn_at(SystemTime::now(), Instant::now());
+            if first_home_frame {
+                assert!(
+                    drawn.iter().any(|(name, _)| name == "home.first.content"),
+                    "already-loaded Home must report content on its first frame"
+                );
+            }
+            figures.extend(drawn.into_iter().map(|(name, _)| name));
             std::thread::sleep(Duration::from_millis(5));
         }
         assert!(

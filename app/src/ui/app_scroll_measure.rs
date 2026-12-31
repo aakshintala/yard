@@ -46,9 +46,9 @@ impl Capture {
         }
     }
 
-    fn drawn(&mut self, at: Instant) -> Vec<(String, f64)> {
+    fn drawn(&mut self, at: Instant) {
         if self.done {
-            return Vec::new();
+            return;
         }
         if (self.pos - self.previous_pos).abs() > 0.5 {
             self.moved = true;
@@ -59,10 +59,19 @@ impl Capture {
         }
         self.previous = Some(at);
         self.previous_pos = self.pos;
-        if !self.moved || self.pos > 1.0 || self.intervals.len() < 2 {
+    }
+
+    // The position read on the next poll belongs to the last submitted frame.
+    fn position(&mut self, pos: f32) -> Vec<(String, f64)> {
+        self.pos = pos;
+        if self.done || pos > 1.0 {
             return Vec::new();
         }
+        self.moved |= (pos - self.previous_pos).abs() > 0.5;
         self.done = true;
+        if !self.moved || self.intervals.len() < 2 {
+            return Vec::new();
+        }
         let mut sorted = self.intervals.clone();
         sorted.sort_by(f64::total_cmp);
         let n = sorted.len();
@@ -119,9 +128,10 @@ impl Run {
     }
 
     pub(super) fn drawn(&mut self, now: Instant) -> Vec<(String, f64)> {
-        self.capture
-            .as_mut()
-            .map_or_else(Vec::new, |c| c.drawn(now))
+        if let Some(capture) = &mut self.capture {
+            capture.drawn(now);
+        }
+        Vec::new()
     }
 
     pub(super) fn step(&mut self, st: &mut State, now: f64, tx: &mut Tx) -> bool {
@@ -233,7 +243,7 @@ impl Run {
             Stage::CaptureChannel => {
                 let pos = channel::list_reach(st).map(|(p, _)| p[0]);
                 if let (Some(c), Some(pos)) = (&mut self.capture, pos) {
-                    c.pos = pos;
+                    super::app_measure::emit(c.position(pos));
                 }
                 if self.capture.as_ref().is_some_and(|c| c.done) || self.timed_out() {
                     self.capture = None;
@@ -310,7 +320,7 @@ impl Run {
             Stage::CaptureThread => {
                 let pos = thread::measure_position(st).map(|p| p.offset[1]);
                 if let (Some(c), Some(pos)) = (&mut self.capture, pos) {
-                    c.pos = pos;
+                    super::app_measure::emit(c.position(pos));
                 }
                 if self.capture.as_ref().is_some_and(|c| c.done) || self.timed_out() {
                     self.capture = None;
@@ -360,24 +370,30 @@ mod tests {
     #[test]
     fn reports_only_a_completed_moving_scroll() {
         let now = Instant::now();
-        let mut c = Capture::new("channel", 100.0);
-        assert!(c.drawn(now).is_empty());
-        c.pos = 50.0;
-        assert!(c.drawn(now + Duration::from_millis(10)).is_empty());
-        c.pos = 0.0;
-        let got = c.drawn(now + Duration::from_millis(30));
-        assert_eq!(
-            got,
-            [
-                ("channel.scroll.median_ms".into(), 15.0),
-                ("channel.scroll.p95_ms".into(), 20.0),
-                ("channel.scroll.slowest_ms".into(), 20.0),
-                ("channel.scroll.over_16_7".into(), 1.0)
-            ]
-        );
-        assert!(c.drawn(now + Duration::from_millis(40)).is_empty());
+        for label in ["channel", "thread"] {
+            let mut c = Capture::new(label, 100.0);
+            c.drawn(now);
+            assert!(c.position(50.0).is_empty());
+            c.drawn(now + Duration::from_millis(10));
+            assert!(c.position(10.0).is_empty());
+            c.drawn(now + Duration::from_millis(30));
+            // Poll observes the last frame reached the top; no later callback is needed.
+            let got = c.position(0.0);
+            assert_eq!(
+                got,
+                [
+                    (format!("{label}.scroll.median_ms"), 15.0),
+                    (format!("{label}.scroll.p95_ms"), 20.0),
+                    (format!("{label}.scroll.slowest_ms"), 20.0),
+                    (format!("{label}.scroll.over_16_7"), 1.0)
+                ]
+            );
+            c.drawn(now + Duration::from_secs(10));
+            assert!(c.position(0.0).is_empty());
+        }
         let mut still = Capture::new("thread", 100.0);
-        assert!(still.drawn(now).is_empty());
-        assert!(still.drawn(now + Duration::from_millis(20)).is_empty());
+        still.drawn(now);
+        still.drawn(now + Duration::from_millis(20));
+        assert!(still.position(100.0).is_empty());
     }
 }
