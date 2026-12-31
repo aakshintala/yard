@@ -441,6 +441,13 @@ fn turning_no_ci_off_during_the_merge_check_prevents_the_merge() {
         "{result:?}"
     );
     assert!(!world.record(ticket).iter().any(|name| name == "merge.done"));
+    world.clock.advance(CI_START + Duration::from_secs(90));
+    let result = conductor.run(ticket).unwrap();
+    assert!(
+        matches!(result.outcome, Outcome::Park(ref report)
+            if report.step == Step::Merge && report.reason == ParkReason::CiMissing),
+        "{result:?}"
+    );
 }
 
 #[test]

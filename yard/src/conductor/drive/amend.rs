@@ -40,6 +40,7 @@ pub(super) fn ci_missing_report(
     now: Timestamp,
     commit: &CommitSha,
     window: Duration,
+    step: Step,
 ) -> Option<ParkReport> {
     let pushed_at = rows
         .iter()
@@ -75,7 +76,7 @@ pub(super) fn ci_missing_report(
     let short: String = commit.0.chars().take(7).collect();
     let minutes = waited.as_secs() / 60;
     Some(ParkReport {
-        step: Step::WaitCi,
+        step,
         reason: ParkReason::CiMissing,
         seen: format!("no check started on {short} in {minutes} minutes"),
         logs: Vec::new(),
