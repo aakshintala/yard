@@ -255,6 +255,29 @@ fn the_person_is_told_what_to_delete_when_the_service_does_not() {
     assert_eq!(world.alerts(), told);
 }
 
+/// A machine that stays on the private network is not deleted, so it goes on
+/// costing money: the person hears of it, until it is off.
+#[test]
+fn the_person_is_told_while_the_machine_cannot_leave_the_network() {
+    let (world, ..) = World::joined();
+    world.fake.slow_deletes();
+    world.delete_yes();
+    world.look_offline();
+    world.wait(9 * MINUTE);
+    world.look_offline();
+    assert_eq!(world.alerts(), Vec::<String>::new());
+    world.wait(MINUTE);
+    world.look_offline();
+    assert_eq!(world.alerts(), ["machine rented-1 network"]);
+    assert_eq!((world.on_network(), world.sent("delete")), (1, 0));
+
+    // The network answers again; the service is still deleting.
+    world.after(MINUTE);
+    assert_eq!((world.on_network(), world.sent("delete")), (0, 1));
+    assert!(!world.row().gone);
+    assert_eq!(world.alerts(), Vec::<String>::new());
+}
+
 /// A `make` whose answer was lost may have left a machine that costs money.
 #[test]
 fn a_machine_whose_id_was_never_recorded_is_found_by_its_label_and_deleted() {
