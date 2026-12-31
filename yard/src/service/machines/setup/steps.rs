@@ -2,14 +2,16 @@
 //! setup"): each step is a check and an action, recorded when it passes.
 //!
 //! Edit it for: the steps, what each sends to the machine, how a failure is
-//! counted and when it stops the machine. The scripts are in `deploy/rented/`
-//! and hold no secret. The caller serializes operations per machine, as in
+//! counted and when it stops the machine. What steps 3 to 9 send is in
+//! `join.rs`. The scripts are in `deploy/rented/` and hold no secret. The caller serializes operations per machine, as in
 //! `create`. Nothing calls this yet: renting remains switched off.
 //!
 //! Every attempt at an action is a `machine_ops` row, `setup:<step>`, so its
 //! failures are counted across a restart. The count starts again after a stop.
 
+use super::join::{Reach, Tool};
 use super::{SetupError, millis, random_key, stop};
+use crate::ports::network::PrivateNetwork;
 use crate::ports::redact::Redactor;
 use crate::ports::rental::{CommandState, Failure, Input, Rental, State};
 use crate::store::machine_asks::{ASLEEP, UP};
@@ -18,8 +20,8 @@ use crate::store::{Store, StoreError};
 
 const USERS: &str = include_str!("../../../../deploy/rented/users.sh");
 const BINARY: &str = include_str!("../../../../deploy/rented/binary.sh");
-const UNPACK: &str = include_str!("../../../../deploy/rented/unpack.py");
-const PUT_SECRET: &str = include_str!("../../../../deploy/rented/put-secret.sh");
+pub(super) const UNPACK: &str = include_str!("../../../../deploy/rented/unpack.py");
+pub(super) const PUT_SECRET: &str = include_str!("../../../../deploy/rented/put-secret.sh");
 /// The update helper and its installer, built into `yardd`, so they are always
 /// the ones of its own commit.
 const HELPER: [(&str, &str); 6] = [
@@ -49,37 +51,68 @@ const HELPER: [(&str, &str); 6] = [
     ),
 ];
 /// On the machine, in memory, so never in the service's copy of the disk.
-const FOLDER: &str = "/run/yard-setup";
+pub(super) const FOLDER: &str = "/run/yard-setup";
 const TOKEN_FILE: &str = "/run/yard-setup/github-token";
 
 /// An action's exit code for "its unit is still running": run it again later.
-const STILL_RUNNING: i64 = 75;
+pub(super) const STILL_RUNNING: i64 = 75;
 /// A step that fails this often stops the machine.
 const TRIES: usize = 3;
-const CHECK_SECS: u64 = 60;
-const ACTION_SECS: u64 = 600;
+pub(super) const CHECK_SECS: u64 = 60;
+pub(super) const ACTION_SECS: u64 = 600;
 /// The most of an error line that is kept.
 const LINE_CHARS: usize = 300;
+/// How long the machine waits, up and paid for, for the person to sign in.
+const SIGN_IN_MILLIS: i64 = 60 * 60 * 1000;
+/// The file in `yard-lane`'s home by which the person says they have signed in
+/// to the tools yard cannot check. `logins.sh` names it too.
+const SIGNED_IN: &str = ".yard-signed-in";
+/// A token with less left than this is replaced at a start.
+const TOKEN_LEFT_SECS: u32 = 24 * 60 * 60;
 
-/// The steps built so far, in order.
+/// The steps, in order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Step {
     Users,
     Binary,
+    Network,
+    Token,
+    Services,
+    Clones,
+    Toolchain,
+    Logins,
+    Check,
 }
 
-const STEPS: [Step; 2] = [Step::Users, Step::Binary];
+const STEPS: [Step; 9] = [
+    Step::Users,
+    Step::Binary,
+    Step::Network,
+    Step::Token,
+    Step::Services,
+    Step::Clones,
+    Step::Toolchain,
+    Step::Logins,
+    Step::Check,
+];
 
 impl Step {
     pub fn name(self) -> &'static str {
         match self {
             Step::Users => "users",
             Step::Binary => "binary",
+            Step::Network => "network",
+            Step::Token => "token",
+            Step::Services => "services",
+            Step::Clones => "clones",
+            Step::Toolchain => "toolchain",
+            Step::Logins => "logins",
+            Step::Check => "check",
         }
     }
 }
 
-/// What the steps put on the machine.
+/// What the steps put on the machine, and what they ask `yardd` for.
 pub struct Inputs<'a> {
     /// The address the host's commits carry.
     pub email: &'a str,
@@ -89,17 +122,36 @@ pub struct Inputs<'a> {
     pub commit: &'a str,
     /// Mints a short-lived read-only GitHub token. Asked only when it is needed.
     pub token: &'a dyn Fn() -> Result<String, Failure>,
+    pub network: &'a dyn PrivateNetwork,
+    pub reach: Reach,
+    /// `[client] url`, which the host's jobs reach `yardd` with.
+    pub url: &'a str,
+    /// `[identity] worker_token_days`.
+    pub worker_token_days: u32,
+    /// The `owner/name` of each repo the host serves.
+    pub repos: &'a [String],
+    /// The text of the person's own script, when the config names one.
+    pub toolchain: Option<&'a str>,
+    pub tools: &'a [Tool],
+    /// The command that opens a terminal on the machine through the service.
+    pub terminal: &'a str,
+    /// Whether the host's worker is connected to `yardd` now.
+    pub connected: &'a dyn Fn() -> bool,
+    /// Runs a build slot on the host, or says why it could not.
+    pub slot: &'a dyn Fn() -> Result<(), String>,
 }
 
 /// Where preparation stands. Nothing here holds a secret.
 #[derive(Debug, PartialEq)]
 pub enum Outcome {
-    /// Every step built so far has passed.
+    /// Every step has passed.
     Prepared,
     /// The machine is not up, so no step ran.
     NotUp(State),
     /// A step's action still runs on the machine: call again later.
     Running(Step),
+    /// The person must sign in as `words` say: call again later.
+    SignIn { words: String },
     /// A step failed, and may be tried again.
     Failed { step: Step, line: String },
     /// Yard wants the machine asleep. `why` is what the person is told: the
@@ -108,14 +160,61 @@ pub enum Outcome {
 }
 
 /// One command's end: its exit code and last line, with secrets removed.
-struct Ended {
-    code: i64,
-    line: String,
+pub(super) struct Ended {
+    pub(super) code: i64,
+    pub(super) line: String,
+    /// All it printed, for a program of yard's own to be read. Never shown.
+    pub(super) stdout: String,
+    /// More for the person when the machine stops over this.
+    pub(super) advice: Option<String>,
+    /// Trying again cannot help: the machine stops at once.
+    pub(super) stop: bool,
 }
 
-struct Host<'a> {
+impl Ended {
+    pub(super) fn passed() -> Ended {
+        Ended {
+            code: 0,
+            line: String::new(),
+            stdout: String::new(),
+            advice: None,
+            stop: false,
+        }
+    }
+
+    pub(super) fn failed(line: &str) -> Ended {
+        Ended {
+            code: 1,
+            line: line.into(),
+            ..Ended::passed()
+        }
+    }
+
+    pub(super) fn stop(line: &str, advice: Option<String>) -> Ended {
+        Ended {
+            advice,
+            stop: true,
+            ..Ended::failed(line)
+        }
+    }
+
+    /// What the person is told when the machine stops over it.
+    fn words(&self) -> String {
+        match &self.advice {
+            Some(advice) => format!("{}\n{advice}", self.line),
+            None => self.line.clone(),
+        }
+    }
+}
+
+pub(super) struct Host<'a> {
+    pub(super) store: &'a Store,
     rental: &'a dyn Rental,
     id: &'a str,
+    /// The machine's row as it was when this pass began.
+    pub(super) row: RentedMachine,
+    /// Yard has sent this machine a join key before.
+    pub(super) joined_before: bool,
     redactor: &'a Redactor<'a>,
 }
 
@@ -123,19 +222,19 @@ fn quoted(text: &str) -> String {
     format!("'{}'", text.replace('\'', r"'\''"))
 }
 
-fn command(program: &str, script: &str, arguments: &[&str]) -> String {
+pub(super) fn command(program: &str, script: &str, arguments: &[&str]) -> String {
     let mut words = vec![program.to_string(), quoted(script)];
     words.extend(arguments.iter().map(|word| quoted(word)));
     words.join(" ")
 }
 
-fn shell(script: &str, arguments: &[&str]) -> String {
+pub(super) fn shell(script: &str, arguments: &[&str]) -> String {
     command("/bin/sh -c", script, &[&["yard-setup"], arguments].concat())
 }
 
 impl Host<'_> {
     /// Run one command as root. `secret` is what its output must not show.
-    fn run(
+    pub(super) fn run(
         &self,
         command: &str,
         input: Input<'_>,
@@ -151,10 +250,12 @@ impl Host<'_> {
         Ok(Ended {
             code,
             line: self.last_line(&output, secret),
+            stdout: status.stdout,
+            ..Ended::passed()
         })
     }
 
-    fn last_line(&self, output: &str, secret: Option<&str>) -> String {
+    pub(super) fn last_line(&self, output: &str, secret: Option<&str>) -> String {
         let held: Vec<String> = secret.into_iter().map(String::from).collect();
         match self.redactor.redact_with(output, &held) {
             Ok(clean) => {
@@ -169,19 +270,42 @@ impl Host<'_> {
         }
     }
 
-    fn check(&self, step: Step, inputs: &Inputs<'_>) -> Result<Ended, Failure> {
+    /// `acted` is whether the step's action has just run.
+    fn check(&self, step: Step, inputs: &Inputs<'_>, acted: bool) -> Result<Ended, SetupError> {
         let command = match step {
             Step::Users => shell(USERS, &["check", inputs.email]),
             Step::Binary => shell(BINARY, &["check", inputs.commit]),
+            Step::Network => return Ok(self.check_network(&inputs.reach)?),
+            // A new token passes however short its whole life is set.
+            Step::Token => return self.check_token(if acted { 0 } else { TOKEN_LEFT_SECS }),
+            Step::Services => return Ok(self.services("check", inputs)?),
+            Step::Clones => return Ok(self.check_clones(inputs.repos)?),
+            Step::Toolchain => return Ok(self.check_toolchain(inputs.toolchain)?),
+            Step::Logins => return Ok(self.check_logins(inputs.tools)?),
+            Step::Check => return Ok(self.check_all(inputs)?),
         };
-        self.run(&command, Input::new(""), CHECK_SECS, None)
+        Ok(self.run(&command, Input::new(""), CHECK_SECS, None)?)
     }
 
-    fn act(&self, step: Step, inputs: &Inputs<'_>) -> Result<Ended, Failure> {
-        if step == Step::Users {
-            let command = shell(USERS, &["act", inputs.email]);
-            return self.run(&command, Input::new(""), ACTION_SECS, None);
-        }
+    fn act(&self, step: Step, inputs: &Inputs<'_>) -> Result<Ended, SetupError> {
+        Ok(match step {
+            Step::Users => {
+                let command = shell(USERS, &["act", inputs.email]);
+                self.run(&command, Input::new(""), ACTION_SECS, None)?
+            }
+            Step::Binary => self.install(inputs)?,
+            Step::Network => self.join(inputs)?,
+            Step::Token => self.give_token(inputs.worker_token_days)?,
+            Step::Services => self.services("act", inputs)?,
+            Step::Clones => self.clone(inputs)?,
+            Step::Toolchain => self.toolchain(inputs.toolchain.unwrap_or_default())?,
+            // Signing in is the person's, and `through` waits for it.
+            Step::Logins => Ended::passed(),
+            Step::Check => self.wait()?,
+        })
+    }
+
+    fn install(&self, inputs: &Inputs<'_>) -> Result<Ended, Failure> {
         let texts = serde_json::json!(HELPER.map(|(_, text)| text)).to_string();
         let names = HELPER.map(|(name, _)| name);
         let unpack = command(
@@ -215,6 +339,32 @@ pub fn prepare(
     inputs: &Inputs<'_>,
     redactor: &Redactor<'_>,
 ) -> Result<Outcome, SetupError> {
+    through(store, rental, id, now, inputs, redactor, false)
+}
+
+/// `prepare` just after a start, before the worker is waited for: a machine
+/// that lost its network identity joins again, and one whose token has under a
+/// day left gets a new one. Call it until it no longer fails, then `prepare`.
+pub fn wake(
+    store: &Store,
+    rental: &dyn Rental,
+    id: i64,
+    now: u64,
+    inputs: &Inputs<'_>,
+    redactor: &Redactor<'_>,
+) -> Result<Outcome, SetupError> {
+    through(store, rental, id, now, inputs, redactor, true)
+}
+
+fn through(
+    store: &Store,
+    rental: &dyn Rental,
+    id: i64,
+    now: u64,
+    inputs: &Inputs<'_>,
+    redactor: &Redactor<'_>,
+    woken: bool,
+) -> Result<Outcome, SetupError> {
     let mut row = store
         .rented_machine(id)?
         .ok_or(SetupError::MissingMachine)?;
@@ -225,88 +375,157 @@ pub fn prepare(
     let mut open = ops
         .iter()
         .find(|op| op.answer.is_none())
-        .map(|op| (op.id, op.operation.clone()));
+        .map(|op| (op.id, op.operation.clone(), op.sent_at));
     if row.wanted != UP {
         // Including after a restart between the third failure and its stop.
-        if let Some((op, _)) = open.filter(|(_, name)| name.starts_with("setup:")) {
+        if let Some((op, ..)) = open.filter(|(_, name, _)| name.starts_with("setup:")) {
             store.answer_machine_op(op, "dropped", millis(now))?;
         }
         return stopped(store, rental, &row, now);
     }
     if open
         .as_ref()
-        .is_some_and(|(_, name)| !name.starts_with("setup:"))
+        .is_some_and(|(_, name, _)| !name.starts_with("setup:"))
     {
         return Err(SetupError::InvalidIntent);
     }
     let state = rental.read(&machine)?.state;
     if state != State::Up {
+        // A stop cuts the hour to sign in short: the next start gets a new one.
+        // A polled wake of a machine that stayed up does not.
+        let logins = open.filter(|(_, name, _)| *name == op_of(Step::Logins));
+        if let Some((op, ..)) = logins.filter(|_| state == State::Stopped) {
+            store.answer_machine_op(op, "dropped", millis(now))?;
+        }
         return Ok(Outcome::NotUp(state));
     }
-    let host = Host {
-        rental,
-        id: &machine,
-        redactor,
-    };
     let first = match row.setup_step.as_deref() {
         None => 0,
-        // A step after the ones here has passed, so these have too.
+        // A saved step from a newer version or damaged record is not proof
+        // that the steps this version knows have passed.
         Some(passed) => STEPS
             .iter()
             .position(|step| step.name() == passed)
-            .map_or(STEPS.len(), |at| at + 1),
+            .map(|at| at + 1)
+            .ok_or(SetupError::InvalidIntent)?,
     };
-    for &step in &STEPS[first..] {
-        let name = format!("setup:{}", step.name());
-        let before = match host.check(step, inputs) {
-            Err(Failure::Refused(words)) => {
+    // The passed steps to look at again: the two a sleep can undo, or the one
+    // whose repeat was cut short.
+    let mut todo: Vec<Step> = STEPS[..first]
+        .iter()
+        .copied()
+        .filter(|step| matches!(step, Step::Network | Step::Token))
+        .filter(|step| {
+            woken
+                || open
+                    .as_ref()
+                    .is_some_and(|(_, name, _)| *name == op_of(*step))
+        })
+        .collect();
+    let again = todo.len();
+    todo.extend(&STEPS[first..]);
+    if let Some((_, name, _)) = &open {
+        let known = todo.iter().take(again + 1);
+        if !known.into_iter().any(|step| op_of(*step) == *name) {
+            return Err(SetupError::InvalidIntent);
+        }
+    }
+    let host = Host {
+        store,
+        rental,
+        id: &machine,
+        joined_before: STEPS[..first].contains(&Step::Network)
+            || ops.iter().any(|op| op.operation == op_of(Step::Network)),
+        row: row.clone(),
+        redactor,
+    };
+    for (at, step) in todo.into_iter().enumerate() {
+        let name = op_of(step);
+        // An open row is its own step's: a wake may look at another first.
+        let mut mine = open.take_if(|(_, open, _)| *open == name);
+        let before = match host.check(step, inputs, false) {
+            Err(SetupError::Rental(Failure::Refused(words))) => {
                 let line = host.last_line(&words, None);
-                let op = open.take().map(|(op, _)| (op, "refused".into()));
+                let op = mine.or(open).map(|(op, ..)| (op, "refused".into()));
                 return halt(store, rental, row, now, step, &line, op);
             }
             before => before?,
         };
+        if before.stop {
+            let op = mine.or(open).map(|(op, ..)| (op, "stopped".into()));
+            return halt(store, rental, row, now, step, &before.words(), op);
+        }
         if before.code != 0 {
-            let op = match open.take().filter(|(_, open)| *open == name) {
-                Some((op, _)) => op,
-                None => store.begin_machine_op(id, &name, &random_key()?, millis(now))?,
+            // One row may be open for a machine, so another step's gives way.
+            if let Some((op, ..)) = open.take() {
+                store.answer_machine_op(op, "dropped", millis(now))?;
+            }
+            let (op, since) = match mine {
+                Some((op, _, since)) => (op, since),
+                None => {
+                    let since = millis(now);
+                    let op = store.begin_machine_op(id, &name, &random_key()?, since)?;
+                    (op, since)
+                }
             };
-            open = Some((op, name.clone()));
+            mine = Some((op, name.clone(), since));
+            if step == Step::Logins {
+                let words = format!(
+                    "{}. Open a terminal with `{}`, become yard-lane with `sudo -iu yard-lane`, \
+                     and sign in to: {}.",
+                    before.line,
+                    inputs.terminal,
+                    listed(inputs.tools),
+                );
+                let words = match inputs.tools.iter().any(|tool| tool.status.is_none()) {
+                    true => format!(
+                        "{words} When you have signed in to those yard cannot check, \
+                         run `touch ~/{SIGNED_IN}` there."
+                    ),
+                    false => words,
+                };
+                if millis(now).saturating_sub(since) < SIGN_IN_MILLIS {
+                    return Ok(Outcome::SignIn { words });
+                }
+                let line = format!("nobody signed in within an hour. {words}");
+                let op = Some((op, "nobody signed in".into()));
+                return halt(store, rental, row, now, step, &line, op);
+            }
             // An open row stays open on a lost answer or `Busy`: the next call
             // checks before it does anything again.
             let (acted, refused) = match host.act(step, inputs) {
                 Ok(acted) => (acted, false),
-                Err(Failure::Refused(words)) => (
-                    Ended {
-                        code: 1,
-                        line: host.last_line(&words, None),
-                    },
-                    true,
-                ),
-                Err(failure) => return Err(failure.into()),
+                Err(SetupError::Rental(Failure::Refused(words))) => {
+                    (Ended::failed(&host.last_line(&words, None)), true)
+                }
+                Err(failure) => return Err(failure),
             };
             if acted.code == STILL_RUNNING {
                 return Ok(Outcome::Running(step));
             }
             let failed = match refused {
                 true => Some(acted),
-                false => match host.check(step, inputs) {
+                false => match host.check(step, inputs, true) {
                     Ok(again) if again.code == 0 => None,
+                    Ok(again) if again.stop => Some(again),
                     Ok(again) if acted.code == 0 => Some(again),
                     Ok(_) => Some(acted),
-                    Err(Failure::Refused(words)) => {
+                    Err(SetupError::Rental(Failure::Refused(words))) => {
                         let line = host.last_line(&words, None);
                         let op = Some((op, "refused".into()));
                         return halt(store, rental, row, now, step, &line, op);
                     }
-                    Err(failure) => return Err(failure.into()),
+                    Err(failure) => return Err(failure),
                 },
             };
-            if let Some(Ended { code, line }) = failed {
+            if let Some(ended) = failed {
                 let failures = ops
                     .iter()
                     .rev()
-                    .take_while(|op| op.operation != "stop")
+                    .take_while(|op| {
+                        op.operation != "stop"
+                            && !(op.operation == name && op.answer.as_deref() == Some("passed"))
+                    })
                     .filter(|op| {
                         op.operation == name
                             && op
@@ -317,18 +536,21 @@ pub fn prepare(
                     .count()
                     + 1;
                 // The service's own no is not repeated.
-                let answer = format!("failed, exit {code}");
-                if refused || failures >= TRIES {
+                let answer = format!("failed, exit {}", ended.code);
+                if refused || ended.stop || failures >= TRIES {
                     let op = Some((op, answer));
-                    return halt(store, rental, row, now, step, &line, op);
+                    return halt(store, rental, row, now, step, &ended.words(), op);
                 }
                 store.answer_machine_op(op, &answer, millis(now))?;
+                let line = ended.line;
                 return Ok(Outcome::Failed { step, line });
             }
         }
-        row.setup_step = Some(step.name().into());
+        if at >= again {
+            row.setup_step = Some(step.name().into());
+        }
         store.atomically(|| {
-            if let Some((op, _)) = open.take() {
+            if let Some((op, ..)) = mine {
                 store.answer_machine_op(op, "passed", millis(now))?;
             }
             store.update_rented_machine(&row)?;
@@ -336,6 +558,21 @@ pub fn prepare(
         })?;
     }
     Ok(Outcome::Prepared)
+}
+
+fn op_of(step: Step) -> String {
+    format!("setup:{}", step.name())
+}
+
+fn listed(tools: &[Tool]) -> String {
+    let names: Vec<_> = tools
+        .iter()
+        .map(|tool| match tool.status {
+            Some(_) => tool.name.clone(),
+            None => format!("{} (yard cannot check this one)", tool.name),
+        })
+        .collect();
+    names.join(", ")
 }
 
 /// Give up on `step`: record that the machine is wanted asleep and why, close

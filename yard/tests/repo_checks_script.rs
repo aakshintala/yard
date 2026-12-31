@@ -92,6 +92,33 @@ fn released_step_guard_tests_pass() {
     );
 }
 
+/// The scripts that prepare a rented lane host, which is always Linux, with
+/// fake system commands and a temporary folder for `/` (t-3409).
+#[cfg(target_os = "linux")]
+#[test]
+fn rented_setup_script_tests_pass() {
+    let output = hermetic::command("python3")
+        .args([
+            "-B",
+            "-m",
+            "unittest",
+            "discover",
+            "-s",
+            "deploy",
+            "-p",
+            "test_rented_setup.py",
+        ])
+        .current_dir(CRATE)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
 /// The update helper's installer, units and plists, on both platforms, with
 /// fake system commands and a temporary folder for `/` (t-1358). The Python
 /// discovery guard checks that these parts cover every discovered case.
