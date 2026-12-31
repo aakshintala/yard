@@ -5,7 +5,8 @@
   "fiber": {"program": "fiber", "model": "fiber/codex/gpt-6-luna"},
   "codex": {"program": "codex", "model": "gpt-6-luna"},
   "grok": {"program": "grok", "model": "grok-4.7"},
-  "antigravity": {"program": "agy", "model": "gemini-4-neon-medium"}
+  "antigravity": {"program": "agy", "model": "gemini-4-neon-medium"},
+  "pi": {"program": "pi", "model": "openai/gpt-6-luna"}
  },
  "baseline": "claude",
  "tasks": ["json_unescape", "float_print", "utf16"],

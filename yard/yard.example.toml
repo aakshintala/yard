@@ -139,6 +139,10 @@ ci_start_minutes = 15
 # such as those the base branch's ruleset requires. CI is green only once
 # each has passed: one GitHub has not created yet is pending. Default none.
 required_checks = ["ci"]
+# A role may add checks with a decision; an empty list changes nothing.
+added_checks = []
+# merge_approval = "none" and on = true are the defaults. Review settings,
+# owner approval and on = false are refused until yard can enforce them.
 # Optional: the checks that decide whether main is red. While main is red, a
 # pushed head whose failed checks all fail on main among these waits for main
 # to be green, with no fix round. Default none: every failed check on main
@@ -898,3 +902,23 @@ every_hours = 4
 # no_progress = 3      # 2 to 20
 # merge_refusals = 5   # 1 to 50
 # spend_factor = 8     # 1 to 20
+
+# Rented lane-host settings are accepted but renting is not ready yet.
+# [rentals.boat]
+# kind = "boat"
+# key_credential = "boat-key" # or key_path
+#
+# [network]
+# kind = "tailscale"
+# tag = "tag:yard-rented"
+# key_credential = "tailnet-client" # or key_path
+#
+# [hosts.rented-1]
+# lanes = 2
+# builds = 2
+# [hosts.rented-1.rented]
+# rental = "boat"
+# size = "default"
+# monthly_limit_usd = 40
+# idle_minutes = 20
+# toolchain = "rented-toolchain.sh" # optional

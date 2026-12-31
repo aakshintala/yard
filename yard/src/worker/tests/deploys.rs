@@ -9,7 +9,7 @@ use super::update_helper::{HOSTS, Lane, NEW, OLD, OWN_HOST, Yardd, request, yard
 use super::*;
 use crate::config::Live;
 use crate::ports::clock::{Clock, fake::FakeClock};
-use crate::service::deploy::{Engine, Watch, apply_all};
+use crate::service::deploy::{Engine, RehearsalState, Watch, apply_all};
 use crate::store::{Caps, Deploy, DeployEnding, DeployStep, REVIEW_WORKER};
 use crate::update_helper::testing::{Host, RUNNER_FAILED, Services};
 
@@ -169,7 +169,8 @@ fn started(yardd: &Yardd, config: &Config, clock: &Arc<FakeClock>, build: &str) 
         clock.clone(),
         yardd.shared.clone(),
     )
-    .checking(|_| Ok(()));
+    .checking(|_| Ok(()))
+    .rehearsing(|_, _| RehearsalState::Cannot);
     let watch = Watch::new(yardd.own.helper.result_file()).of_build(&build[..12]);
     (engine, watch)
 }
@@ -419,6 +420,75 @@ fn a_deploy_changes_every_host_with_a_yardd_restart_in_each_step() {
     assert_eq!(told.len(), 1, "{told:?}");
     assert!(told[0].contains("is done"), "{}", told[0]);
     assert!(told[0].contains("paused for 2 minutes"), "{}", told[0]);
+    // The fakes' build is an older one, without the command.
+    let line = "\nnot rehearsed: this build cannot\n";
+    assert!(told[0].contains(line), "{}", told[0]);
+}
+
+/// Until the rehearsal has passed nothing drains: a stop ends it, a restarted
+/// yardd runs it again from the start, and a failure ends the deploy.
+#[test]
+fn a_rehearsal_that_is_stopped_restarted_or_fails_changes_nothing() {
+    let mut world = world("deploy-rehearsal", None);
+    let _lanes = world.lanes();
+    world.restarted.push(DeployStep::Fetch);
+    let job = world.job_on(OWN_HOST);
+    let (began, begun) = std::sync::mpsc::channel();
+    let (over, ended) = std::sync::mpsc::channel();
+    let staged = world.yardd.own.helper.dir.join("builds").join(NEW);
+    // It runs until it is told to end.
+    let waiting = |world: &World| {
+        let (engine, _) = started(&world.yardd, &world.config, &world.clock, OLD);
+        let (began, over, staged) = (began.clone(), over.clone(), staged.clone());
+        engine.rehearsing(move |yardd, cancelled| {
+            assert_eq!(yardd, staged.join("yardd"));
+            began.send(()).unwrap();
+            while !cancelled.load(std::sync::atomic::Ordering::Acquire) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            over.send(()).unwrap();
+            RehearsalState::Stopped
+        })
+    };
+
+    world.engine = waiting(&world);
+    world.begin(&[]);
+    world.drive("the rehearsal", |_| begun.try_recv().is_ok());
+    world.turn();
+    assert_eq!(world.step(), Some(DeployStep::Fetch));
+    world.store.stop_deploy().unwrap();
+    world.turn();
+    ended.recv_timeout(wait::bound()).unwrap();
+
+    world.begin(&[]);
+    world.drive("the next rehearsal", |_| begun.try_recv().is_ok());
+    world.engine = waiting(&world);
+    ended.recv_timeout(wait::bound()).unwrap();
+    world.drive("the rehearsal again", |_| begun.try_recv().is_ok());
+    assert_eq!(world.step(), Some(DeployStep::Fetch));
+
+    let (engine, _) = started(&world.yardd, &world.config, &world.clock, OLD);
+    world.engine = engine.rehearsing(|_, _| RehearsalState::Failed {
+        reason: "migration".to_string(),
+        detail: "a row it cannot move".to_string(),
+        measured: None,
+    });
+    world.drive_to_end();
+    assert_eq!(world.outcome().as_deref(), Some("failed"));
+    assert_eq!(world.yardd.own.host.lock().unwrap().installed, OLD);
+    let taken = world.yardd.own.taken();
+    assert!(!taken.iter().any(|it| it.0 == "install"), "{taken:?}");
+    world.assert_caps_are_back();
+    let running = world.store.unfinished_jobs_on(OWN_HOST).unwrap();
+    assert_eq!(running.len(), 1, "job {job:?} goes on");
+    let told = world.yardd.told();
+    assert_eq!(told.len(), 1, "{told:?}");
+    for said in [
+        "nothing was changed",
+        "Rehearsal failed: migration: a row it cannot move",
+    ] {
+        assert!(told[0].contains(said), "{said}: {}", told[0]);
+    }
 }
 
 #[test]
@@ -709,6 +779,7 @@ fn a_rollback_puts_the_build_before_back_on_every_host_and_fetches_nothing() {
     for said in ["runs the older build", &format!("a rollback to {OLD}")] {
         assert!(told[0].contains(said), "{said}: {}", told[0]);
     }
+    assert!(!told[0].contains("ehears"), "{}", told[0]);
 }
 
 #[test]
