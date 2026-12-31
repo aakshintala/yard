@@ -14,7 +14,7 @@ use serde_json::Value;
 
 use super::{Held, NewPost, Store, StoreError};
 use crate::values::constants::PASS_HISTORY_LIMIT_BYTES;
-use crate::values::ids::{JobId, RunId, TicketId, Timestamp};
+use crate::values::ids::{FindingId, JobId, RunId, TicketId, Timestamp};
 
 pub use crate::values::ticket::EventRow;
 
@@ -602,6 +602,120 @@ impl Store {
         Ok(events)
     }
 
+    /// `ticket`'s events called one of `names` whose payload has `value` at
+    /// `key`, oldest first. It returns those rows and none of the ticket's
+    /// others.
+    pub fn events_keyed(
+        &self,
+        ticket: TicketId,
+        names: &[&str],
+        key: &str,
+        value: impl rusqlite::ToSql,
+    ) -> Result<Vec<EventRow>, StoreError> {
+        self.keyed_rows(ticket, names, key, value, i64::MAX, false)
+    }
+
+    /// The newest of [`Store::events_keyed`] before `before`.
+    pub fn newest_keyed(
+        &self,
+        ticket: TicketId,
+        names: &[&str],
+        key: &str,
+        value: impl rusqlite::ToSql,
+        before: i64,
+    ) -> Result<Option<EventRow>, StoreError> {
+        Ok(self
+            .keyed_rows(ticket, names, key, value, before, true)?
+            .pop())
+    }
+
+    fn keyed_rows(
+        &self,
+        ticket: TicketId,
+        names: &[&str],
+        key: &str,
+        value: impl rusqlite::ToSql,
+        before: i64,
+        newest: bool,
+    ) -> Result<Vec<EventRow>, StoreError> {
+        let order = if newest { "DESC LIMIT 1" } else { "ASC" };
+        let mut statement = self.conn.prepare_cached(&format!(
+            "SELECT seq, name, payload, at FROM events INDEXED BY events_ticket_name
+             WHERE ticket_id = ?1 AND name IN (SELECT value FROM json_each(?2))
+             AND json_extract(payload, '$.' || ?3) = ?4 AND seq < ?5
+             ORDER BY seq {order}"
+        ))?;
+        let names = serde_json::to_string(names)?;
+        let mut rows = statement.query(params![ticket.0, names, key, value, before])?;
+        let mut events = Vec::new();
+        while let Some(row) = rows.next()? {
+            events.push(EventRow {
+                seq: row.get(0)?,
+                ticket,
+                name: row.get(1)?,
+                payload: serde_json::from_str(
+                    row.get_ref(2)?.as_str().map_err(rusqlite::Error::from)?,
+                )?,
+                at: Timestamp(row.get(3)?),
+            });
+        }
+        Ok(events)
+    }
+
+    /// Whether an event of `ticket` not called `but` names `job` or a later
+    /// one as its job. No event is loaded.
+    pub fn job_named_since(
+        &self,
+        ticket: TicketId,
+        job: JobId,
+        but: &str,
+    ) -> Result<bool, StoreError> {
+        Ok(self
+            .conn
+            .prepare_cached(
+                "SELECT EXISTS (SELECT 1 FROM events WHERE ticket_id = ?1 AND name <> ?2
+                 AND json_type(payload, '$.job') = 'integer'
+                 AND json_extract(payload, '$.job') >= ?3)",
+            )?
+            .query_row(params![ticket.0, but, job.0], |row| row.get(0))?)
+    }
+
+    /// Whether `ticket` has an event not called `but` after `after` and
+    /// before `before`. No event is loaded.
+    pub fn event_between_but(
+        &self,
+        ticket: TicketId,
+        after: i64,
+        before: i64,
+        but: &str,
+    ) -> Result<bool, StoreError> {
+        Ok(self
+            .conn
+            .prepare_cached(
+                "SELECT EXISTS (SELECT 1 FROM events
+                 WHERE ticket_id = ?1 AND seq > ?2 AND seq < ?3 AND name <> ?4)",
+            )?
+            .query_row(params![ticket.0, after, before, but], |row| row.get(0))?)
+    }
+
+    /// Whether a fix before event `before` was sent `finding`. No event is
+    /// loaded.
+    pub fn fix_sent_before(
+        &self,
+        ticket: TicketId,
+        finding: FindingId,
+        before: i64,
+    ) -> Result<bool, StoreError> {
+        Ok(self
+            .conn
+            .prepare_cached(
+                "SELECT EXISTS (SELECT 1 FROM events INDEXED BY events_ticket_name
+                 WHERE ticket_id = ?1 AND name = 'fix.done' AND seq < ?2
+                 AND EXISTS (SELECT 1 FROM json_each(payload, '$.findings') WHERE value = ?3))",
+            )?
+            .query_row(params![ticket.0, before, finding.0], |row| row.get(0))?)
+    }
+
     /// The sequence and time of `ticket`'s first event after `after` called
     /// one of `names`: one index seek a name, whatever follows it.
     pub(crate) fn first_named(
@@ -747,6 +861,25 @@ impl Store {
                  AND json_extract(payload, '$.reason') = ?3)",
             )?
             .query_row(params![ticket.0, after, reason], |row| row.get(0))?)
+    }
+
+    /// Whether a park of the ticket for `reason` names `log` among its logs.
+    /// No park is loaded.
+    pub fn parked_naming(
+        &self,
+        ticket: TicketId,
+        reason: &str,
+        log: &str,
+    ) -> Result<bool, StoreError> {
+        Ok(self
+            .conn
+            .prepare_cached(
+                "SELECT EXISTS (SELECT 1 FROM events INDEXED BY events_ticket_name
+                 WHERE ticket_id = ?1 AND name = 'parked'
+                 AND json_extract(payload, '$.reason') = ?2
+                 AND EXISTS (SELECT 1 FROM json_each(payload, '$.logs') WHERE value = ?3))",
+            )?
+            .query_row(params![ticket.0, reason, log], |row| row.get(0))?)
     }
 
     /// The last `most` of a ticket's events, oldest first.

@@ -563,15 +563,20 @@ impl Conductor<'_> {
     /// each `fix.done` its node names `fix_ci`, each suspected flake and
     /// each blocked job.
     fn fix_ci_handoffs(&self, ticket: TicketId) -> Result<Vec<crate::store::Handoff>, Halt> {
+        let mut rows = self
+            .store
+            .events_keyed(ticket, &["fix.done"], "node", FIX_CI_NODE)?;
+        rows.extend(
+            self.store
+                .events_named(ticket, &["fix_ci.flake", "fix_ci.blocked"])?,
+        );
+        rows.sort_by_key(|row| row.seq);
         let mut handoffs = Vec::new();
-        for event in self.events(ticket)? {
+        for event in self.counted(rows)? {
             let job = match event {
-                Event::Fixed {
-                    job,
-                    node: Some(node),
-                    ..
-                } if node == FIX_CI_NODE => job,
-                Event::FlakeSuspected { job, .. } | Event::FixCiBlocked { job, .. } => job,
+                Event::Fixed { job, .. }
+                | Event::FlakeSuspected { job, .. }
+                | Event::FixCiBlocked { job, .. } => job,
                 _ => continue,
             };
             if let Some(handoff) = self.store.handoff(job)? {

@@ -11,7 +11,6 @@
 use super::*;
 use crate::conductor::verdict::{self as ci, TestId};
 use crate::ports::github::CommitRun;
-use crate::store::VERDICT_POSTED;
 
 impl Conductor<'_> {
     /// The tests of `commit`'s verdict whose failure reopens no closed flake
@@ -46,6 +45,11 @@ impl Conductor<'_> {
                 None => tests.push((name, vec![id])),
             }
         }
+        let merged_onto = facts.ci_merged_failure.as_ref().map(|(head, _)| head);
+        let mut earlier = self.verdicts_on(ticket.id, commit)?;
+        if let Some(onto) = merged_onto.filter(|onto| *onto != commit) {
+            earlier.extend(self.verdicts_on(ticket.id, onto)?);
+        }
         let mut excepted = Vec::new();
         for (name, ids) in tests {
             let Some(ids) = ids.into_iter().collect::<Option<Vec<_>>>() else {
@@ -56,46 +60,12 @@ impl Conductor<'_> {
             {
                 continue;
             }
-            let mut twice = true;
-            for id in &ids {
-                twice &= self.failed_before(ticket.id, facts, &posted, id)?;
-            }
+            let twice = ids.iter().all(|id| failed_before(&earlier, &posted, id));
             if twice && ids.iter().all(|id| self.main_passes(ticket, &posted, id)) {
                 excepted.push(name.to_string());
             }
         }
         Ok(excepted)
-    }
-
-    /// Whether `test` failed before `posted` too: on the same head, in an
-    /// earlier attempt of a run that fails it in `posted` (a new attempt of
-    /// another run is no rerun of the test), or on the head that main was
-    /// merged into to make this one. The failed tests of that head are read
-    /// from its verdict, not from `facts.ci_merged_failure`, which names a
-    /// job where no log names a test.
-    fn failed_before(
-        &self,
-        ticket: TicketId,
-        facts: &Facts,
-        posted: &Posted,
-        test: &TestId,
-    ) -> Result<bool, ConductorError> {
-        let merged_onto = facts.ci_merged_failure.as_ref().map(|(head, _)| &head.0);
-        Ok(self
-            .store
-            .events(ticket)?
-            .iter()
-            .filter(|event| event.name == VERDICT_POSTED)
-            .filter_map(|event| serde_json::from_value::<Posted>(event.payload.clone()).ok())
-            .any(|earlier| {
-                if earlier.head == posted.head {
-                    return failing_runs(posted, test).any(|(run, attempt)| {
-                        failing_runs(&earlier, test)
-                            .any(|(before, first)| before == run && first < attempt)
-                    });
-                }
-                merged_onto == Some(&earlier.head) && real_failure(&earlier, test)
-            }))
     }
 
     /// Whether main's decided head, the one `posted` was judged against, ran
@@ -150,6 +120,23 @@ impl Conductor<'_> {
         }
         passed
     }
+}
+
+/// Whether `test` failed before `posted` too, by the `earlier` verdicts on its
+/// head and on the head main was merged into to make it: on the same head, in
+/// an earlier attempt of a run that fails it in `posted` (a new attempt of
+/// another run is no rerun of the test), or on the other one. The failed tests
+/// of that head are read from its verdict, not from
+/// `facts.ci_merged_failure`, which names a job where no log names a test.
+fn failed_before(earlier: &[Posted], posted: &Posted, test: &TestId) -> bool {
+    earlier.iter().any(|earlier| {
+        if earlier.head == posted.head {
+            return failing_runs(posted, test).any(|(run, attempt)| {
+                failing_runs(earlier, test).any(|(before, first)| before == run && first < attempt)
+            });
+        }
+        real_failure(earlier, test)
+    })
 }
 
 /// A test failure attributable to the test rather than its build.

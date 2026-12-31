@@ -25,17 +25,16 @@ impl Conductor<'_> {
         {
             return Ok(false);
         }
-        let events = self.store.events(ticket)?;
-        let Some(placement) = events
-            .iter()
-            .rposition(|event| event.name == "ticket.placed")
-        else {
+        let newest = |name: &str, before: i64| -> Result<Option<EventRow>, StoreError> {
+            Ok(self.store.newest_named(ticket, &[name], before)?.pop())
+        };
+        let Some(placement) = newest("ticket.placed", i64::MAX)? else {
             return Ok(false);
         };
         let jobs = self.store.jobs(ticket)?;
         let after = facts.placed_after.unwrap_or_else(|| {
             jobs.iter()
-                .filter(|job| job.started_at <= events[placement].at)
+                .filter(|job| job.started_at <= placement.at)
                 .map(|job| job.id)
                 .max()
                 .unwrap_or(JobId(0))
@@ -49,37 +48,31 @@ impl Conductor<'_> {
         if job.kind != JobKind::Fix || job.state != Some(JobState::Succeeded) {
             return Ok(false);
         }
-        let Some(park) = events[..placement]
-            .iter()
-            .rposition(|event| event.name == "parked")
-        else {
+        let Some(park) = newest("parked", placement.seq)? else {
             return Ok(false);
         };
-        let report = &events[park].payload;
+        let report = &park.payload;
         if report["reason"] != "merge_conflict"
             || !report["seen"]
                 .as_str()
                 .is_some_and(|seen| seen.contains("the repair made no merge commit"))
-            || events[park + 1..placement]
-                .iter()
-                .any(|event| event.name != "unparked")
+            || self
+                .store
+                .event_between_but(ticket, park.seq, placement.seq, "unparked")?
         {
             return Ok(false);
         }
-        let Some(start) = events[..park]
-            .iter()
-            .rev()
-            .find(|event| event.name == "merge.repair_started")
-        else {
+        let Some(start) = newest("merge.repair_started", park.seq)? else {
             return Ok(false);
         };
         let Some(main) = start.payload["main"].as_str() else {
             return Ok(false);
         };
-        let Some(saved) = events[..park]
-            .iter()
-            .rev()
-            .find(|event| event.name == WIP_SAVED && event.payload["after_job"] == job.id.0)
+        let saved =
+            self.store
+                .newest_keyed(ticket, &[WIP_SAVED], "after_job", job.id.0, park.seq)?;
+        let Some(saved) = saved
+            .as_ref()
             .and_then(|event| event.payload["commit"].as_str())
         else {
             return Ok(false);

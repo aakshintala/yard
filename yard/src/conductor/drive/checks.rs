@@ -377,14 +377,8 @@ impl Conductor<'_> {
             None
         };
         let build_failed: Vec<String> = if verdict.is_some() {
-            self.store
-                .events(ticket.id)?
-                .iter()
-                .filter(|event| event.name == crate::store::VERDICT_POSTED)
-                .filter_map(|event| {
-                    serde_json::from_value::<super::ci_verdict::Posted>(event.payload.clone()).ok()
-                })
-                .filter(|posted| posted.head == commit.0)
+            self.verdicts_on(ticket.id, commit)?
+                .into_iter()
                 .flat_map(|posted| {
                     posted
                         .failures
@@ -428,7 +422,12 @@ impl Conductor<'_> {
         commit: CommitSha,
         passed_tests: &[String],
     ) -> Result<(), Halt> {
-        let recorded = self.events(ticket.id)?;
+        let recorded = self.counted(self.store.events_keyed(
+            ticket.id,
+            &["flake.seen"],
+            "commit",
+            &commit.0,
+        )?)?;
         let tests: Vec<String> = passed_tests
             .iter()
             .filter(|test| {
@@ -866,7 +865,11 @@ impl Conductor<'_> {
         // the same head seen by another check job's rerun is a sighting of
         // its own.
         let flakes = Self::local_flakes(ticket, JobState::Failed, &result);
-        let recorded = self.events(ticket.id)?;
+        let recorded =
+            self.counted(
+                self.store
+                    .events_keyed(ticket.id, &["flake.seen"], "job", job.0)?,
+            )?;
         let flakes: Vec<String> = flakes
             .into_iter()
             .filter(|test| {

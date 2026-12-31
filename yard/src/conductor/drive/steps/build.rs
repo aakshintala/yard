@@ -113,23 +113,6 @@ impl Conductor<'_> {
         // is this build's job, its `build.done` lost: a record from
         // before a job ended with its event. Its work is taken, not
         // done again.
-        let events = self.store.events(ticket.id)?;
-        // A job's start state is written before it runs, so it says nothing
-        // about whether the job's end was recorded.
-        let last = events
-            .iter()
-            .filter(|row| row.name != gave_up::START_STATE)
-            .filter_map(|row| row.payload["job"].as_i64())
-            .max();
-        // A job a `nothing_built` park named built nothing, and
-        // unparking asks for a build that can act on the guidance:
-        // that job is not taken again.
-        let spent: Vec<&str> = events
-            .iter()
-            .filter(|row| row.name == "parked" && row.payload["reason"] == "nothing_built")
-            .flat_map(|row| row.payload["logs"].as_array().into_iter().flatten())
-            .filter_map(|log| log.as_str())
-            .collect();
         let done = self
             .store
             .jobs(ticket.id)?
@@ -138,8 +121,21 @@ impl Conductor<'_> {
             .find(|job| job.kind == JobKind::Build)
             .filter(|job| job.state == Some(JobState::Succeeded))
             .filter(|job| !self.asked_question(job.id))
-            .filter(|job| Some(job.id.0) > last)
-            .filter(|job| !spent.contains(&job.log.as_deref().unwrap_or_default()));
+            .map(|job| -> Result<_, StoreError> {
+                // A job's start state is written before it runs, so it says
+                // nothing about whether the job's end was recorded.
+                let named = self
+                    .store
+                    .job_named_since(ticket.id, job.id, gave_up::START_STATE)?;
+                // A job a `nothing_built` park named built nothing, and
+                // unparking asks for a build that can act on the guidance:
+                // that job is not taken again.
+                let log = job.log.as_deref().unwrap_or_default();
+                let spent = self.store.parked_naming(ticket.id, "nothing_built", log)?;
+                Ok((!named && !spent).then_some(job))
+            })
+            .transpose()?
+            .flatten();
         let (job, log) = match done {
             Some(done) => (done.id, done.log.unwrap_or_default()),
             None => {
@@ -264,12 +260,11 @@ impl Conductor<'_> {
         }
         let after = self.placed_after(ticket, facts)?;
         let jobs = self.store.jobs(ticket)?;
-        let events = self.store.events(ticket)?;
-        if events
-            .iter()
-            .rev()
-            .take_while(|e| e.name != "ticket.placed")
-            .any(|e| e.name == "worktree.moved")
+        // The newer of the two last.
+        let moved =
+            self.store
+                .newest_named(ticket, &["ticket.placed", "worktree.moved"], i64::MAX)?;
+        if moved.last().is_some_and(|row| row.name == "worktree.moved")
             || jobs.iter().any(|job| job.id > after)
         {
             return Ok(false);
@@ -280,15 +275,20 @@ impl Conductor<'_> {
         if !matches!(job.kind, JobKind::Build | JobKind::Fix) || job.state.is_none() {
             return Ok(false);
         }
-        let stopped = events
-            .iter()
-            .any(|e| e.name == "job.stopped" && e.payload["job"] == job.id.0);
-        let completed = events.iter().any(|e| {
-            matches!(
-                e.name.as_str(),
-                "build.done" | "fix.done" | "check.fixed" | "check.repaired" | "check.unchanged"
-            ) && e.payload["job"] == job.id.0
-        });
+        let named = |names: &[&str]| -> Result<bool, StoreError> {
+            let row = self
+                .store
+                .newest_keyed(ticket, names, "job", job.id.0, i64::MAX)?;
+            Ok(row.is_some())
+        };
+        let stopped = named(&["job.stopped"])?;
+        let completed = named(&[
+            "build.done",
+            "fix.done",
+            "check.fixed",
+            "check.repaired",
+            "check.unchanged",
+        ])?;
         let handoff_failed = self
             .store
             .handoff(job.id)?

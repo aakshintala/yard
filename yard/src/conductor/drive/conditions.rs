@@ -894,23 +894,38 @@ impl Conductor<'_> {
         ticket: TicketId,
         open: &[FindingId],
     ) -> Result<Vec<(FindingId, JobId, crate::ports::job_runner::Quote)>, ConductorError> {
-        let mut verifies = Vec::new();
-        for event in self.events(ticket)? {
-            if let Event::Verified { job, open, .. } = event {
+        let mut quotes = Vec::new();
+        for id in open {
+            for (_, job) in self.store.verifies_keeping(ticket, *id)? {
                 let form = self.store.handoff(job)?.map(|handoff| handoff.form);
-                verifies.push((job, open, form));
+                let quote = fix_quotes::latest_quotes(&[(job, vec![*id], form)], &[*id]);
+                if !quote.is_empty() {
+                    quotes.extend(quote);
+                    break;
+                }
             }
         }
-        Ok(fix_quotes::latest_quotes(&verifies, open))
+        Ok(quotes)
     }
 
-    /// Of `sent`, the findings that survived an earlier fix (t-1816).
+    /// Of `sent`, the findings an earlier fix was sent and a verify that ran
+    /// after that fix left open, with or without a quote (t-1816). A finding a
+    /// verify added is not one until a fix has been sent it.
     pub(super) fn survived_fix(
         &self,
         ticket: TicketId,
         sent: &[FindingId],
     ) -> Result<Vec<FindingId>, ConductorError> {
-        Ok(fix_quotes::survived_fix(&self.events(ticket)?, sent))
+        let mut survived = Vec::new();
+        for id in sent {
+            // A fix before any verify that kept it is before the newest.
+            if let Some((verify, _)) = self.store.verifies_keeping(ticket, *id)?.first()
+                && self.store.fix_sent_before(ticket, *id, *verify)?
+            {
+                survived.push(*id);
+            }
+        }
+        Ok(survived)
     }
 
     /// The jobs `yard job stop` stopped, with the stopper and reason for
@@ -983,7 +998,7 @@ impl Conductor<'_> {
     }
 
     /// The `rows` that count, each read strictly.
-    fn counted(&self, rows: Vec<EventRow>) -> Result<Vec<Event>, ConductorError> {
+    pub(super) fn counted(&self, rows: Vec<EventRow>) -> Result<Vec<Event>, ConductorError> {
         let rows = self.store.counting(rows)?;
         let read = |row| {
             Event::from_row(&row).map_err(|source| ConductorError::BadEvent {

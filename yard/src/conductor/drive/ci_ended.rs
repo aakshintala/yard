@@ -174,9 +174,10 @@ pub fn end_unwaited_ci(
     let last_event = || -> Result<i64, StoreError> {
         match store.kept(ticket) {
             Ok(kept) => Ok(kept.seq),
-            Err(StoreError::StateNotReady { .. }) => {
-                Ok(store.history(ticket)?.last().map_or(0, |row| row.seq))
-            }
+            Err(StoreError::StateNotReady { .. }) => Ok(store
+                .last_events(ticket, 1)?
+                .last()
+                .map_or(0, |row| row.seq)),
             Err(error) => Err(error),
         }
     };
