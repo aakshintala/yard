@@ -327,11 +327,14 @@ class ReleaseTools(unittest.TestCase):
         self.refused("each an absolute folder", grok={})
 
     def test_another_canary_run_is_an_error_and_never_a_tools_failure(self):
-        lock = Path(test_canary.canary.lock_path())
+        # The usual case: the state folder follows HOME, and the tool has its own.
+        del os.environ["XDG_STATE_HOME"]
+        lock = self.dir / ".local/state/yard-canary/run.lock"
         lock.parent.mkdir(parents=True)
         with open(lock, "w") as held:
             fcntl.flock(held, fcntl.LOCK_EX)
             self.refused("could not be started (exit 3)")
+        self.assertFalse((self.home / ".local").exists())
 
 
 if __name__ == "__main__":

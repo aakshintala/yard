@@ -4,7 +4,7 @@
   canary.py run [--driver NAME ...] [--task NAME | --full] [--date YYYY-MM-DD]
                 [--turns N] [--max-tokens N] [--deadline-secs N]
                 [--series FILE] [--config FILE] [--runner PROGRAM] [--keep]
-                [--program-dir DIR]
+                [--program-dir DIR] [--lock FILE]
   canary.py role DRIVER [--program FILE] [--deadline-secs N] [--config FILE]
                 [--runner PROGRAM] [--program-dir DIR] [--total-secs N]
                 [--max-tokens N]
@@ -246,7 +246,7 @@ def cmd_run(args):
     date = datetime.date.fromisoformat(args.date) if args.date else datetime.datetime.now(datetime.timezone.utc).date()
     run_tasks = tasks if args.full else [args.task or day_task(tasks, date)]
     os.makedirs(os.path.dirname(os.path.abspath(args.series)), exist_ok=True)
-    lock_file = lock_path()
+    lock_file = os.path.abspath(args.lock)
     os.makedirs(os.path.dirname(lock_file), exist_ok=True)
     lock = open(lock_file, "w")
     try:
@@ -363,6 +363,8 @@ def main(argv=None):
     w = r.add_mutually_exclusive_group()
     w.add_argument("--runner")
     w.add_argument("--program-dir", help="a folder whose `yard` runs the session")
+    r.add_argument("--lock", default=lock_path(),
+                   help="the host's one lock file, for a caller that gives this run another HOME")
     r.add_argument("--keep", action="store_true")
     a = sub.add_parser("role")
     a.add_argument("driver")

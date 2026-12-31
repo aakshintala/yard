@@ -452,7 +452,7 @@ No timer or merge starts it.
 It makes real calls: up to two role sessions and two jobs a tool.
 
 It gives the activation check 600 seconds and 100,000 tokens, and the job a series file in its own log folder, never the daily one.
-The job shares the daily run's lock, so the two are not run at once.
+The job shares the daily run's lock (`--lock` names it, as a tool may run with another `HOME`), so the two are not run at once.
 Rules, settings, logs and exit status: `release.md`, section 3.
 `eval/test_release_tools.py` plays every tool with a stand-in.
 

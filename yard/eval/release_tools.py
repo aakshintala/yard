@@ -43,7 +43,8 @@ import tempfile
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.join(os.path.dirname(HERE), "deploy"))
+sys.path[:0] = [HERE, os.path.join(os.path.dirname(HERE), "deploy")]
+import canary  # noqa: E402
 import checks_record  # noqa: E402
 import release  # noqa: E402  (its gh calls and its check of a release's sums)
 
@@ -168,7 +169,9 @@ def role_command(driver, program, folder, config):
 
 def lane_command(driver, folder, config, series):
     return [sys.executable, "-I", CANARY, "run", "--driver", driver, "--config", config,
-            "--program-dir", folder, "--series", series]
+            "--program-dir", folder, "--series", series,
+            # The daily run's lock: under the tool's HOME it would be another.
+            "--lock", os.path.abspath(canary.lock_path())]
 
 
 class Tool:
