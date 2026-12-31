@@ -171,6 +171,8 @@ elif name == "fallocate":
 elif name == "sleep":
     pass
 elif name == "yard-cli":
+    if os.environ.get("FAKE_EXPECT_ROOT_CWD"):
+        assert os.getcwd() == "/", "yard invoked from the caller's directory"
     assert os.environ.get("YARD_CONFIG") == root + "/etc/yard/yard.toml" or args[0] == "check-perms"
     user = os.environ.get("FAKE_USER", "root")
     assert user == ("root" if args[0] == "check-perms" or os.environ.get("FAKE_UID") == "1000" else "yard"), (user, args)
@@ -493,7 +495,7 @@ class SetupTests(unittest.TestCase):
         first = self.base()
         target = self.path('/var/lib/yard-chief/.config/yard/token')
         old = target.read_text().strip()
-        result = self.run_setup('token', 'chief')
+        result = self.run_setup('token', 'chief', FAKE_EXPECT_ROOT_CWD='1')
         self.assertEqual(result.returncode, 0, result.stderr)
         new = target.read_text().strip()
         self.assertNotEqual(old, new)
@@ -507,6 +509,18 @@ class SetupTests(unittest.TestCase):
         data['users']['yard-chief']['password'] = 'hash'
         self.store.write_text(json.dumps(data))
         self.refused('yard-chief must have a locked password')
+
+    def test_chief_with_unexpected_groups_is_refused(self):
+        self.base()
+        for group in ('yard-review', 'adm', 'root', 'sudo', 'unrelated'):
+            with self.subTest(group=group):
+                data = self.data()
+                data['users']['yard-chief']['groups'].append(group)
+                self.store.write_text(json.dumps(data))
+                self.refused('yard-chief belongs to an unexpected group', group)
+                data['users']['yard-chief']['groups'].remove(group)
+                self.store.write_text(json.dumps(data))
+        self.base()
 
     def test_an_existing_other_chief_is_refused_before_changes(self):
         self.base()
@@ -748,23 +762,24 @@ class SetupTests(unittest.TestCase):
 
     def test_setup_login_runs_as_chief_and_checks_status(self):
         self.set_data(users={'yard-chief': {'group': 'yard-chief'}})
-        tool = self.fakes / 'claude'
+        tool = self.path('/usr/local/bin/claude')
         calls = self.temp / 'claude-calls'
-        tool.write_text(f'#!/bin/sh\necho "$*:$HOME" >> "{calls}"\n'
-                        f'[ "$*" != "auth status" ] || [ ! -f "{self.temp}/fail" ]\n')
+        tool.write_text(f'#!/bin/sh\necho "$*:$HOME:$FAKE_USER:$PWD" >> "{calls}"\n'
+                        f'if [ "$*" = "auth status" ]; then echo secret-status >&2; '
+                        f'[ ! -f "{self.temp}/fail" ]; fi\n')
         tool.chmod(0o755)
         result = self.login_with_terminal()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('Logged in.', result.stdout)
-        self.assertEqual(sum('runuser -u yard-chief -- env -i ' in line
-                             for line in self.log.read_text().splitlines()), 2)
+        self.assertNotIn('secret-status', result.stdout + result.stderr)
         self.assertEqual(calls.read_text().splitlines(),
-                         [f'auth login:{self.root}/var/lib/yard-chief',
-                          f'auth status:{self.root}/var/lib/yard-chief'])
+                         [f'auth login:{self.root}/var/lib/yard-chief:yard-chief:/',
+                          f'auth status:{self.root}/var/lib/yard-chief:yard-chief:/'])
         (self.temp / 'fail').touch()
         result = self.login_with_terminal()
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn('not logged in', result.stderr)
+        self.assertIn('did not confirm login', result.stderr)
+        self.assertNotIn('secret-status', result.stdout + result.stderr)
         self.assertNotIn('Logged in.', result.stdout)
 
     def test_a_release_without_a_deploy_file_is_refused(self):
