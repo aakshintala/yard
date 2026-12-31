@@ -252,10 +252,7 @@ pub(super) fn with_files(
     for post in posts {
         files.entry(*post).or_default();
     }
-    let mut skills = BTreeMap::new();
-    for post in posts {
-        skills.insert(*post, store.post_skills(*post)?);
-    }
+    let skills = store.post_skills(posts)?;
     add_files(&mut output.value, &files);
     add_skills(&mut output.value, &skills);
     if files.values().all(Vec::is_empty) && skills.values().all(Vec::is_empty) {
@@ -291,11 +288,13 @@ pub(super) fn with_files(
 pub(crate) fn posts_json(store: &Store, posts: &[Post]) -> Result<Value, StoreError> {
     let ids: Vec<i64> = posts.iter().map(|post| post.id).collect();
     let mut files = store.post_files(&ids)?;
-    for id in ids {
-        files.entry(id).or_default();
+    for id in &ids {
+        files.entry(*id).or_default();
     }
+    let skills = store.post_skills(&ids)?;
     let mut value = serde_json::to_value(posts)?;
     add_files(&mut value, &files);
+    add_skills(&mut value, &skills);
     Ok(value)
 }
 

@@ -261,7 +261,7 @@ pub struct PostArgs {
     #[serde(default)]
     pub(crate) file_ids: Vec<i64>,
     /// A skill of the pack that whoever this post reaches follows for the
-    /// rest of its thread (`yard skill search`). Repeat for each, at most 5.
+    /// rest of its thread (`yard skill list <words>`). Repeat for each, at most 5.
     #[arg(long = "skill")]
     #[serde(default)]
     pub(crate) skills: Vec<String>,
