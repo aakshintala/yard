@@ -211,7 +211,7 @@ impl Conductor<'_> {
         let recorded = self.counted(self.store.events_keyed(
             ticket.id,
             &["flake.seen"],
-            "commit",
+            EventKey::Commit,
             &posted.head,
         )?)?;
         let flaky: Vec<String> = posted
@@ -277,23 +277,8 @@ impl Conductor<'_> {
     ) -> Result<Option<Posted>, ConductorError> {
         Ok(newest_posted(|before| {
             self.store
-                .newest_keyed(ticket, &[VERDICT_POSTED], "head", &head.0, before)
+                .newest_keyed(ticket, &[VERDICT_POSTED], EventKey::Head, &head.0, before)
         })?)
-    }
-
-    /// Every verdict recorded on `head`, oldest first.
-    pub(super) fn verdicts_on(
-        &self,
-        ticket: TicketId,
-        head: &CommitSha,
-    ) -> Result<Vec<Posted>, ConductorError> {
-        let rows = self
-            .store
-            .events_keyed(ticket, &[VERDICT_POSTED], "head", &head.0)?;
-        Ok(rows
-            .into_iter()
-            .filter_map(|row| serde_json::from_value(row.payload).ok())
-            .collect())
     }
 }
 

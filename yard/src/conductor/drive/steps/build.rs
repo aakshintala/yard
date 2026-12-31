@@ -278,7 +278,7 @@ impl Conductor<'_> {
         let named = |names: &[&str]| -> Result<bool, StoreError> {
             let row = self
                 .store
-                .newest_keyed(ticket, names, "job", job.id.0, i64::MAX)?;
+                .newest_keyed(ticket, names, EventKey::Job, job.id.0, i64::MAX)?;
             Ok(row.is_some())
         };
         let stopped = named(&["job.stopped"])?;

@@ -11,6 +11,7 @@
 use super::*;
 use crate::conductor::verdict::{self as ci, TestId};
 use crate::ports::github::CommitRun;
+use crate::store::TestKey;
 
 impl Conductor<'_> {
     /// The tests of `commit`'s verdict whose failure reopens no closed flake
@@ -46,10 +47,7 @@ impl Conductor<'_> {
             }
         }
         let merged_onto = facts.ci_merged_failure.as_ref().map(|(head, _)| head);
-        let mut earlier = self.verdicts_on(ticket.id, commit)?;
-        if let Some(onto) = merged_onto.filter(|onto| *onto != commit) {
-            earlier.extend(self.verdicts_on(ticket.id, onto)?);
-        }
+        let merged_onto = merged_onto.filter(|onto| *onto != commit);
         let mut excepted = Vec::new();
         for (name, ids) in tests {
             let Some(ids) = ids.into_iter().collect::<Option<Vec<_>>>() else {
@@ -60,7 +58,10 @@ impl Conductor<'_> {
             {
                 continue;
             }
-            let twice = ids.iter().all(|id| failed_before(&earlier, &posted, id));
+            let mut twice = true;
+            for id in &ids {
+                twice = twice && self.failed_before(ticket.id, &posted, merged_onto, id)?;
+            }
             if twice && ids.iter().all(|id| self.main_passes(ticket, &posted, id)) {
                 excepted.push(name.to_string());
             }
@@ -120,34 +121,40 @@ impl Conductor<'_> {
         }
         passed
     }
-}
 
-/// Whether `test` failed before `posted` too, by the `earlier` verdicts on its
-/// head and on the head main was merged into to make it: on the same head, in
-/// an earlier attempt of a run that fails it in `posted` (a new attempt of
-/// another run is no rerun of the test), or on the other one. The failed tests
-/// of that head are read from its verdict, not from
-/// `facts.ci_merged_failure`, which names a job where no log names a test.
-fn failed_before(earlier: &[Posted], posted: &Posted, test: &TestId) -> bool {
-    earlier.iter().any(|earlier| {
-        if earlier.head == posted.head {
-            return failing_runs(posted, test).any(|(run, attempt)| {
-                failing_runs(earlier, test).any(|(before, first)| before == run && first < attempt)
-            });
+    /// Whether `test` failed before `posted` too, by the verdicts on its head
+    /// and on the head main was merged into to make it (`merged_onto`): on the
+    /// same head, in an earlier attempt of a run that fails it in `posted` (a
+    /// new attempt of another run is no rerun of the test), or on the other
+    /// one, by the test itself and not its build. The failed tests of that
+    /// head are read from its verdict, not from `facts.ci_merged_failure`,
+    /// which names a job where no log names a test.
+    pub(super) fn failed_before(
+        &self,
+        ticket: TicketId,
+        posted: &Posted,
+        merged_onto: Option<&CommitSha>,
+        test: &TestId,
+    ) -> Result<bool, StoreError> {
+        let key = TestKey {
+            workflow: &test.workflow,
+            job: &test.job,
+            binary: &test.binary,
+            test: &test.test,
+        };
+        for run in failing_runs(posted, test) {
+            if self
+                .store
+                .failed_in_earlier_attempt(ticket, &posted.head, key, run)?
+            {
+                return Ok(true);
+            }
         }
-        real_failure(earlier, test)
-    })
-}
-
-/// A test failure attributable to the test rather than its build.
-fn real_failure(posted: &Posted, test: &TestId) -> bool {
-    !posted.failures.build_failed.contains(test)
-        && posted
-            .failures
-            .tests
-            .iter()
-            .chain(&posted.failures.flaky)
-            .any(|failed| failed == test)
+        match merged_onto {
+            Some(onto) => self.store.test_failed_on(ticket, &onto.0, key),
+            None => Ok(false),
+        }
+    }
 }
 
 /// The runs, each `(run, attempt)`, that failed `test` in `posted`.
@@ -157,24 +164,4 @@ fn failing_runs<'a>(posted: &'a Posted, test: &'a TestId) -> impl Iterator<Item 
         .iter()
         .filter(move |(_, _, tests)| tests.contains(test))
         .map(|(run, attempt, _)| (*run, *attempt))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn build_failure_is_not_an_earlier_test_failure() {
-        let test = TestId {
-            workflow: "ci".into(),
-            job: "test".into(),
-            binary: "bin".into(),
-            test: "widget".into(),
-        };
-        let mut posted = Posted::default();
-        posted.failures.tests.push(test.clone());
-        assert!(real_failure(&posted, &test));
-        posted.failures.build_failed.push(test.clone());
-        assert!(!real_failure(&posted, &test));
-    }
 }

@@ -247,7 +247,10 @@ Document and test restore/downgrade before shipping the migration.
   Only a ticket whose state awaits a rebuild or holds an event that does not parse still folds its counted history.
 - The conductor finds past evidence by its key (t-3392): a verdict or flake by its head, a fix, stop or saved copy by its job, a review by its id, a verify by a finding it kept open.
   `Store::events_keyed` and `Store::newest_keyed` return the rows of one key; where only "is there one" matters, the store answers it and returns no row.
-  SQLite still steps over the ticket's rows of that event name; the rows given to the conductor do not grow with the history.
+  Each key (`EventKey`: job, after-job, head, commit, review) has its own index on that field of the payload, so a lookup is one seek for each event name and steps over none of the ticket's other events; a new key needs its own index, in a migration.
+  Whether a test failed before on a head, or its build did, is asked over that head's verdicts inside the store, so repeated CI attempts on one head add no row to a pass; SQLite steps over that head's attempts only.
+  The earlier CI fix rounds are read as their handoffs (`Store::fix_ci_handoffs`), not as the events that ended them.
+  What turns on the order or the whole set of one kind of event is still read by its name, and those rows grow with that kind: the retries since an unpark, the review sessions a verify resumes, the second review's job before a merge, the host checks lost or failed, the overlap and queue clocks, and the CI runs cancelled for a fix.
   Which verifies kept a finding open is asked with the review trust rule inside the query (`Store::verifies_keeping`).
   The whole record is still read only where a state cannot be: the fallbacks in `Conductor::recorded_state` and `drive/ci_ended.rs`, and the parked-ticket reader in `conductor/adopt.rs`.
 - The open stop is kept apart (t-3081), in `ticket_stops`: its event, reason, and the stop that began its run of that reason.

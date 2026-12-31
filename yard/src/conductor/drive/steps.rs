@@ -68,9 +68,13 @@ impl Conductor<'_> {
         let Some(main) = start.payload["main"].as_str() else {
             return Ok(false);
         };
-        let saved =
-            self.store
-                .newest_keyed(ticket, &[WIP_SAVED], "after_job", job.id.0, park.seq)?;
+        let saved = self.store.newest_keyed(
+            ticket,
+            &[WIP_SAVED],
+            EventKey::AfterJob,
+            job.id.0,
+            park.seq,
+        )?;
         let Some(saved) = saved
             .as_ref()
             .and_then(|event| event.payload["commit"].as_str())

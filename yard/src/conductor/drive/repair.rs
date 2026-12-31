@@ -356,7 +356,6 @@ impl Conductor<'_> {
         // for a slot) ran nothing: a new job runs in its place. A job someone
         // stopped judged nothing either: a new one carries on with the merge
         // (parks.md section 2).
-        let stopped = self.stopped_jobs(ticket.id)?;
         let repair_jobs: Vec<_> = self
             .store
             .jobs(ticket.id)?
@@ -377,7 +376,7 @@ impl Conductor<'_> {
             if index == 0 {
                 newest_blocked = blocked;
             }
-            if blocked || stopped.iter().any(|(id, _)| *id == job.id) {
+            if blocked || self.stopped_job(ticket.id, job.id)?.is_some() {
                 interrupted = true;
                 break;
             }
@@ -402,7 +401,7 @@ impl Conductor<'_> {
                     let adopted = self.store.newest_keyed(
                         ticket.id,
                         &["worktree.moved", "wait_ci.merged_main"],
-                        "commit",
+                        EventKey::Commit,
                         &at.0,
                         i64::MAX,
                     )?;
@@ -426,15 +425,18 @@ impl Conductor<'_> {
             Some(job)
                 if job.state.is_some()
                     && !job.never_started()
-                    && !stopped.iter().any(|(id, _)| *id == job.id)
+                    && self.stopped_job(ticket.id, job.id)?.is_none()
                     && !(newest_blocked && original_head.is_some())
                     && !self.asked_question(job.id) =>
             {
-                let events = self.events_named(ticket.id, &["job.retried"])?;
-                let retry_pending = events.iter().any(
-                    |event| matches!(event, Event::JobRetried { job: id, .. } if *id == job.id),
-                );
-                (!retry_pending).then_some(job)
+                let retried = self.store.newest_keyed(
+                    ticket.id,
+                    &["job.retried"],
+                    EventKey::Job,
+                    job.id.0,
+                    i64::MAX,
+                )?;
+                retried.is_none().then_some(job)
             }
             _ => None,
         };

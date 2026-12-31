@@ -1919,7 +1919,8 @@ enum Longer {
     ReviewsAskedAgain,
     /// Parks since the build's baseline, each released.
     Parks,
-    /// Verdicts on other heads, and fixes and verifies of other findings.
+    /// Verdicts on other heads and earlier attempts on this one, fixes and
+    /// verifies of other findings, CI fix rounds and stopped jobs.
     Evidence,
 }
 
@@ -1976,6 +1977,7 @@ fn choosing_work_reads_no_more_of_a_longer_history() {
             );
             job
         };
+        let holds = json!({"workflow": "ci", "job": "test", "binary": "bin", "test": "holds"});
         for n in 0..size {
             match longer {
                 Longer::Edits => {
@@ -1998,6 +2000,21 @@ fn choosing_work_reads_no_more_of_a_longer_history() {
                         json!({"job": 1, "commit": head, "round": 1, "findings": [finding]}),
                     );
                     verified(&head, finding);
+                    add(
+                        "verdict.posted",
+                        json!({"head": "c1", "state": "failure", "failed_in": [[5, n + 1, [holds]]]}),
+                    );
+                    let fixed = store.new_job(run, ticket.id, JobKind::Fix).unwrap().id;
+                    add(
+                        "fix.done",
+                        json!({"job": fixed.0, "commit": head, "round": 1, "node": "fix_ci"}),
+                    );
+                    add(
+                        "fix_ci.flake",
+                        json!({"job": fixed.0, "commit": head, "what": "slow"}),
+                    );
+                    add("fix_ci.blocked", json!({"job": fixed.0, "kind": "other"}));
+                    add("job.stopped", json!({"job": fixed.0, "by": "chief"}));
                 }
             }
         }
@@ -2020,6 +2037,28 @@ fn choosing_work_reads_no_more_of_a_longer_history() {
                 json!({"job": 1, "commit": "f1", "open": [9], "by": "admin"}),
             );
         }
+        let ci_fix = store.new_job(run, ticket.id, JobKind::Fix).unwrap().id;
+        store
+            .insert_handoff(
+                ci_fix,
+                ticket.id,
+                "fix_ci",
+                "done",
+                &json!({"traps": "a slow disk"}),
+            )
+            .unwrap();
+        add(
+            "fix.done",
+            json!({"job": ci_fix.0, "commit": "f2", "round": 1, "node": "fix_ci"}),
+        );
+        add(
+            "job.stopped",
+            json!({"job": ci_fix.0, "by": "chief", "why": "wrong ticket"}),
+        );
+        add(
+            "verdict.posted",
+            json!({"head": "c1", "state": "failure", "failed_in": [[5, 1, [holds]]]}),
+        );
         add("verdict.posted", json!({"head": "c1", "state": "success"}));
         add("build.baseline", json!({"head": "b1"}));
         if longer == Longer::Parks {
@@ -2054,7 +2093,24 @@ fn choosing_work_reads_no_more_of_a_longer_history() {
                     .retry_chain(ticket.id, run, JobKind::Review, None)
                     .is_ok()
             );
-            assert!(conductor.stopped_jobs(ticket.id).unwrap().is_empty());
+            assert_eq!(conductor.stopped_job(ticket.id, job).unwrap(), None);
+            let stopped = conductor.stopped_job(ticket.id, ci_fix).unwrap();
+            assert_eq!(stopped.as_deref(), Some("chief: wrong ticket"), "{case}");
+            let rounds = conductor.earlier_fix_ci_rounds(ticket.id).unwrap();
+            assert!(rounds.contains("a slow disk"), "{case}: {rounds}");
+            // The test failed on `c1` in attempt 1 of run 5, not of run 6.
+            let failed_before = |run: i64| {
+                let posted: super::ci_verdict::Posted = serde_json::from_value(
+                    json!({"head": "c1", "failed_in": [[run, 50, [holds]]]}),
+                )
+                .unwrap();
+                let test = &posted.failed_in[0].2[0];
+                conductor
+                    .failed_before(ticket.id, &posted, None, test)
+                    .unwrap()
+            };
+            assert!(failed_before(5), "{case}");
+            assert!(!failed_before(6), "{case}");
             let findings = [FindingId(7), FindingId(8), FindingId(9)];
             let survived = conductor.survived_fix(ticket.id, &findings).unwrap();
             assert_eq!(survived, [FindingId(7)], "{case}");

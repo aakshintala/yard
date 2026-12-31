@@ -29,6 +29,49 @@ pub(super) struct Histories {
     write_ticket: Option<TicketId>,
 }
 
+/// What a ticket's past evidence is found by: a field of an event's payload
+/// that has its own index, `events_key_<name>`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EventKey {
+    Job,
+    AfterJob,
+    Head,
+    Commit,
+    Review,
+}
+
+impl EventKey {
+    fn name(self) -> &'static str {
+        match self {
+            EventKey::Job => "job",
+            EventKey::AfterJob => "after_job",
+            EventKey::Head => "head",
+            EventKey::Commit => "commit",
+            EventKey::Review => "review",
+        }
+    }
+}
+
+/// A test as a verdict names it.
+#[derive(Debug, Clone, Copy)]
+pub struct TestKey<'a> {
+    pub workflow: &'a str,
+    pub job: &'a str,
+    pub binary: &'a str,
+    pub test: &'a str,
+}
+
+/// The verdicts of ticket `?1` on head `?2`.
+const VERDICTS_ON_HEAD: &str = "events INDEXED BY events_key_head
+     WHERE events.ticket_id = ?1 AND json_extract(events.payload, '$.head') = ?2
+     AND events.name = 'verdict.posted'";
+
+/// Whether the listed `test` is the [`TestKey`] in `?3` to `?6`.
+const THE_TEST: &str = "json_extract(test.value, '$.workflow') = ?3
+     AND json_extract(test.value, '$.job') = ?4
+     AND json_extract(test.value, '$.binary') = ?5
+     AND json_extract(test.value, '$.test') = ?6";
+
 /// The events [`Store::lane_records`] reads.
 const LANE_RECORDS: [&str; 11] = [
     "placed",
@@ -603,16 +646,16 @@ impl Store {
     }
 
     /// `ticket`'s events called one of `names` whose payload has `value` at
-    /// `key`, oldest first. It returns those rows and none of the ticket's
-    /// others.
+    /// `key`, oldest first: one index seek a name. SQLite steps over none of
+    /// the ticket's other events.
     pub fn events_keyed(
         &self,
         ticket: TicketId,
         names: &[&str],
-        key: &str,
+        key: EventKey,
         value: impl rusqlite::ToSql,
     ) -> Result<Vec<EventRow>, StoreError> {
-        self.keyed_rows(ticket, names, key, value, i64::MAX, false)
+        self.keyed_rows(ticket, names, key, value, i64::MAX, "ASC")
     }
 
     /// The newest of [`Store::events_keyed`] before `before`.
@@ -620,46 +663,139 @@ impl Store {
         &self,
         ticket: TicketId,
         names: &[&str],
-        key: &str,
+        key: EventKey,
         value: impl rusqlite::ToSql,
         before: i64,
     ) -> Result<Option<EventRow>, StoreError> {
         Ok(self
-            .keyed_rows(ticket, names, key, value, before, true)?
+            .keyed_rows(ticket, names, key, value, before, "DESC LIMIT 1")?
             .pop())
     }
 
+    /// The keyed rows of each name in `order`, all oldest first.
     fn keyed_rows(
         &self,
         ticket: TicketId,
         names: &[&str],
-        key: &str,
+        key: EventKey,
         value: impl rusqlite::ToSql,
         before: i64,
-        newest: bool,
+        order: &str,
     ) -> Result<Vec<EventRow>, StoreError> {
-        let order = if newest { "DESC LIMIT 1" } else { "ASC" };
+        // The key is written into the SQL: SQLite uses an index on an
+        // expression only for that same expression, never for a bound path.
+        let key = key.name();
         let mut statement = self.conn.prepare_cached(&format!(
-            "SELECT seq, name, payload, at FROM events INDEXED BY events_ticket_name
-             WHERE ticket_id = ?1 AND name IN (SELECT value FROM json_each(?2))
-             AND json_extract(payload, '$.' || ?3) = ?4 AND seq < ?5
-             ORDER BY seq {order}"
+            "SELECT seq, payload, at FROM events INDEXED BY events_key_{key}
+             WHERE ticket_id = ?1 AND json_extract(payload, '$.{key}') = ?2
+             AND name = ?3 AND seq < ?4 ORDER BY seq {order}"
         ))?;
-        let names = serde_json::to_string(names)?;
-        let mut rows = statement.query(params![ticket.0, names, key, value, before])?;
         let mut events = Vec::new();
-        while let Some(row) = rows.next()? {
-            events.push(EventRow {
-                seq: row.get(0)?,
-                ticket,
-                name: row.get(1)?,
-                payload: serde_json::from_str(
-                    row.get_ref(2)?.as_str().map_err(rusqlite::Error::from)?,
-                )?,
-                at: Timestamp(row.get(3)?),
-            });
+        for name in names {
+            let mut rows = statement.query(params![ticket.0, value, name, before])?;
+            while let Some(row) = rows.next()? {
+                events.push(EventRow {
+                    seq: row.get(0)?,
+                    ticket,
+                    name: (*name).to_string(),
+                    payload: serde_json::from_str(
+                        row.get_ref(1)?.as_str().map_err(rusqlite::Error::from)?,
+                    )?,
+                    at: Timestamp(row.get(2)?),
+                });
+            }
         }
+        events.sort_by_key(|event| event.seq);
         Ok(events)
+    }
+
+    /// Whether a verdict on `head` has `test` failing in an attempt of `run`
+    /// before `attempt`. No verdict is loaded, however many the head has.
+    pub fn failed_in_earlier_attempt(
+        &self,
+        ticket: TicketId,
+        head: &str,
+        test: TestKey<'_>,
+        (run, attempt): (i64, u32),
+    ) -> Result<bool, StoreError> {
+        Ok(self
+            .conn
+            .prepare_cached(&format!(
+                "SELECT EXISTS (SELECT 1 FROM {VERDICTS_ON_HEAD}
+                 AND EXISTS (SELECT 1 FROM json_each(events.payload, '$.failed_in') AS run
+                     WHERE json_extract(run.value, '$[0]') = ?7
+                     AND json_extract(run.value, '$[1]') < ?8
+                     AND EXISTS (SELECT 1 FROM json_each(run.value, '$[2]') AS test
+                         WHERE {THE_TEST})))"
+            ))?
+            .query_row(
+                params![
+                    ticket.0,
+                    head,
+                    test.workflow,
+                    test.job,
+                    test.binary,
+                    test.test,
+                    run,
+                    attempt
+                ],
+                |row| row.get(0),
+            )?)
+    }
+
+    /// Whether a verdict on `head` has `test` failing, or passing only on a
+    /// retry, and not because its build failed. No verdict is loaded.
+    pub fn test_failed_on(
+        &self,
+        ticket: TicketId,
+        head: &str,
+        test: TestKey<'_>,
+    ) -> Result<bool, StoreError> {
+        let listed = |list: &str| {
+            format!(
+                "EXISTS (SELECT 1 FROM json_each(events.payload, '$.failures.{list}') AS test
+                 WHERE {THE_TEST})"
+            )
+        };
+        Ok(self
+            .conn
+            .prepare_cached(&format!(
+                "SELECT EXISTS (SELECT 1 FROM {VERDICTS_ON_HEAD}
+                 AND ({} OR {}) AND NOT {})",
+                listed("tests"),
+                listed("flaky"),
+                listed("build_failed")
+            ))?
+            .query_row(
+                params![
+                    ticket.0,
+                    head,
+                    test.workflow,
+                    test.job,
+                    test.binary,
+                    test.test
+                ],
+                |row| row.get(0),
+            )?)
+    }
+
+    /// Whether a verdict on `head` says the build of a test called `name`
+    /// failed. No verdict is loaded.
+    pub fn test_build_failed_on(
+        &self,
+        ticket: TicketId,
+        head: &str,
+        name: &str,
+    ) -> Result<bool, StoreError> {
+        Ok(self
+            .conn
+            .prepare_cached(&format!(
+                "SELECT EXISTS (SELECT 1 FROM {VERDICTS_ON_HEAD}
+                 AND EXISTS (SELECT 1
+                     FROM json_each(events.payload, '$.failures.build_failed') AS test
+                     WHERE json_extract(test.value, '$.test') = ?3))"
+            ))?
+            .query_row(params![ticket.0, head, name], |row| row.get(0))?)
     }
 
     /// Whether an event of `ticket` not called `but` names `job` or a later
@@ -673,7 +809,8 @@ impl Store {
         Ok(self
             .conn
             .prepare_cached(
-                "SELECT EXISTS (SELECT 1 FROM events WHERE ticket_id = ?1 AND name <> ?2
+                "SELECT EXISTS (SELECT 1 FROM events INDEXED BY events_key_job
+                 WHERE ticket_id = ?1 AND name <> ?2
                  AND json_type(payload, '$.job') = 'integer'
                  AND json_extract(payload, '$.job') >= ?3)",
             )?
@@ -1191,6 +1328,104 @@ mod tests {
             store.owner_ticket_changes_since(Timestamp(1_001)).unwrap(),
             expected
         );
+    }
+
+    /// A lookup that steps over a ticket's other evidence slows every pass of
+    /// a busy ticket, though it returns no more rows.
+    #[test]
+    fn a_keyed_lookup_does_no_more_work_with_a_longer_history() {
+        use crate::store::testing::count_work;
+
+        let steps = |others: i64| {
+            let (mut store, _) = store();
+            let id = ticket(&store, "one", &[]).id;
+            let add = |name: &str, payload| store.append_event(id, name, &payload).unwrap();
+            let keyed = |value: i64| {
+                json!({"job": value, "after_job": value, "head": format!("c{value}"),
+                       "commit": format!("c{value}"), "review": value})
+            };
+            let evidence = add("verdict.posted", keyed(0)).seq;
+            for other in 1..=others {
+                add("verdict.posted", keyed(other));
+            }
+            let work = count_work(&mut store);
+            let names = ["verdict.posted"];
+            for key in [EventKey::Job, EventKey::AfterJob, EventKey::Review] {
+                let found = store.events_keyed(id, &names, key, 0).unwrap();
+                assert_eq!(found.len(), 1, "{key:?}");
+                assert_eq!(found[0].seq, evidence, "{key:?}");
+            }
+            for key in [EventKey::Head, EventKey::Commit] {
+                let found = store.newest_keyed(id, &names, key, "c0", i64::MAX).unwrap();
+                assert_eq!(found.unwrap().seq, evidence, "{key:?}");
+            }
+            let test = TestKey {
+                workflow: "ci",
+                job: "test",
+                binary: "bin",
+                test: "holds",
+            };
+            assert!(!store.test_failed_on(id, "c0", test).unwrap());
+            assert!(!store.test_build_failed_on(id, "c0", "holds").unwrap());
+            assert!(
+                !store
+                    .failed_in_earlier_attempt(id, "c0", test, (5, 2))
+                    .unwrap()
+            );
+            assert!(store.fix_ci_handoffs(id, "fix_ci").unwrap().is_empty());
+            work.taken().1
+        };
+        assert_eq!(steps(1000), steps(10));
+    }
+
+    /// A test wrongly said to have failed before keeps its flake ticket
+    /// closed; however often CI ran on the head, no verdict is loaded.
+    #[test]
+    fn a_heads_verdicts_say_which_test_failed_without_loading_one() {
+        use crate::store::testing::count_operation;
+
+        let (mut store, _) = store();
+        let id = ticket(&store, "one", &[]).id;
+        let test = |name: &'static str| TestKey {
+            workflow: "ci",
+            job: "test",
+            binary: "bin",
+            test: name,
+        };
+        let listed =
+            |name: &str| json!({"workflow": "ci", "job": "test", "binary": "bin", "test": name});
+        for attempt in 2..=30 {
+            store
+                .append_event(
+                    id,
+                    "verdict.posted",
+                    &json!({"head": "c1", "failed_in": [[5, attempt, [listed("fails")]]],
+                            "failures": {"tests": [listed("fails"), listed("unbuilt")],
+                                         "flaky": [listed("flaky")],
+                                         "build_failed": [listed("unbuilt")]}}),
+                )
+                .unwrap();
+        }
+        let operation = count_operation(&mut store);
+        let failed_on = |head: &str, name| store.test_failed_on(id, head, test(name)).unwrap();
+        assert!(failed_on("c1", "fails"));
+        assert!(failed_on("c1", "flaky"));
+        // Its build failed, not the test.
+        assert!(!failed_on("c1", "unbuilt"));
+        assert!(!failed_on("c1", "passes"));
+        assert!(!failed_on("c2", "fails"));
+        assert!(store.test_build_failed_on(id, "c1", "unbuilt").unwrap());
+        assert!(!store.test_build_failed_on(id, "c1", "fails").unwrap());
+        let earlier = |run, attempt| {
+            store
+                .failed_in_earlier_attempt(id, "c1", test("fails"), (run, attempt))
+                .unwrap()
+        };
+        assert!(earlier(5, 3));
+        // The first attempt it failed in, and another run.
+        assert!(!earlier(5, 2));
+        assert!(!earlier(6, 3));
+        assert_eq!(operation.taken().event_rows, 0);
     }
 
     #[test]

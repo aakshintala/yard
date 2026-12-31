@@ -14,7 +14,7 @@
 use super::{Conductor, ConductorError};
 use crate::conductor::event::Event;
 use crate::ports::github::GitHub;
-use crate::store::{Cause, FindingState, Ticket};
+use crate::store::{Cause, EventKey, FindingState, Ticket};
 use crate::types::{IssueNumber, JobId, PrNumber};
 
 /// What every notes comment's marker starts with.
@@ -122,7 +122,7 @@ impl Conductor<'_> {
             rows.extend(self.store.events_keyed(
                 ticket.id,
                 &["review.done"],
-                "review",
+                EventKey::Review,
                 review.0,
             )?);
         }

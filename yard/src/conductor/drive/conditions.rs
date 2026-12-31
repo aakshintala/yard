@@ -928,27 +928,29 @@ impl Conductor<'_> {
         Ok(survived)
     }
 
-    /// The jobs `yard job stop` stopped, with the stopper and reason for
-    /// the park's explanation. Read the stop records once.
+    /// Who stopped `job` with `yard job stop`, and why, for the park's
+    /// explanation. `None`: nobody did.
     #[inline(never)]
-    pub(super) fn stopped_jobs(
+    pub(super) fn stopped_job(
         &self,
         ticket: TicketId,
-    ) -> Result<Vec<(JobId, String)>, ConductorError> {
+        job: JobId,
+    ) -> Result<Option<String>, ConductorError> {
+        let stops = self
+            .store
+            .events_keyed(ticket, &["job.stopped"], EventKey::Job, job.0)?;
         Ok(self
-            .events_named(ticket, &["job.stopped"])?
+            .counted(stops)?
             .into_iter()
-            .filter_map(|event| match event {
-                Event::JobStopped { job, by, why, .. } => {
-                    let explanation = match why.filter(|why| !why.is_empty()) {
+            .find_map(|event| match event {
+                Event::JobStopped { by, why, .. } => {
+                    Some(match why.filter(|why| !why.is_empty()) {
                         Some(why) => format!("{by}: {why}"),
                         None => by,
-                    };
-                    Some((job, explanation))
+                    })
                 }
                 _ => None,
-            })
-            .collect())
+            }))
     }
 
     /// The facts [`Conductor::events`] fold to, from the ticket's kept state
