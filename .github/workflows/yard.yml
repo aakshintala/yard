@@ -200,8 +200,8 @@ jobs:
         timeout-minutes: 5
         with:
           persist-credentials: false
-          # The PR's merge commit and its first parent, the base it merges into.
-          fetch-depth: 2
+          # The released-step check needs every final tag and its manifest.
+          fetch-depth: 0
       # A PR whose every changed file is documentation skips the Rust steps: the
       # job still runs and reports, so the required check is never missing.
       # Documentation: Markdown at the repo root, docs/ (its images), LICENSE, any
