@@ -586,3 +586,39 @@ fn a_check_whose_slot_checkout_cannot_be_readied_runs_no_check() {
     assert!(runner.start("t-3-check-1-1", &spec).is_err());
     assert!(!ran.exists());
 }
+
+/// The conductor's check names no command group: its supervisor is what
+/// keeps the slot's directory while it runs, past the runner's own use.
+#[test]
+fn a_running_checks_supervisor_keeps_its_slot_directory_from_the_sweep() {
+    let setup = Setup::new("check-slot-kept");
+    let lane = setup.repo();
+    let head = setup::run_git(&lane, &["rev-parse", "HEAD"]);
+    let mut config = setup.config();
+    config.check = "sleep 30 & wait".to_string();
+    let runner = LiveJobRunner::new(config);
+    let spec = JobSpec {
+        models: None,
+        head: Some(CommitSha(head)),
+        token: None,
+        worktree: lane,
+        slot: Some(2),
+        ..setup.spec(JobKind::Check)
+    };
+    let key = "t-3-check-1-1";
+    runner.start(key, &spec).unwrap();
+    let cache = setup.root.join("worktrees/.cache/example/widgets");
+    let dir = cache.join("slot-2");
+    let old = std::time::SystemTime::now() - Duration::from_secs(4 * 24 * 60 * 60);
+    for name in ["slot-2", "slot-2.used", "slot-2.group"] {
+        fs::File::open(cache.join(name))
+            .unwrap()
+            .set_times(fs::FileTimes::new().set_modified(old))
+            .unwrap();
+    }
+    let worktrees = setup.root.join("worktrees");
+    let removed = crate::ports::job_runner::slots::sweep_set_aside(&worktrees);
+    runner.stop(key).unwrap();
+    assert!(removed.is_empty(), "{removed:?}");
+    assert!(dir.exists());
+}

@@ -5,7 +5,7 @@
 //! Holds: the engine, its limits, and the posts on a deploy that failed
 //! before anything changed and on one that is done. What the updater's
 //! result means is [`super::Watch`]'s; the order that brings a lane host to
-//! yardd's build is `helpers`'.
+//! yardd's build is `helpers`'; the rehearsal's process is `rehearsal`'s.
 //!
 //! Edit it for: What a step of a deploy does or waits for.
 
@@ -15,6 +15,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use super::config_check::config_check;
+use super::rehearsal;
 use crate::config::{Config, Live};
 use crate::dispatcher::apply_caps;
 use crate::ports::PortError;
@@ -54,6 +55,9 @@ pub(crate) struct Engine {
     /// Checks the kept ticket state, when this start filled or rebuilt it.
     verify: super::verification::Verify,
     verification: Option<super::verification::Task>,
+    /// Rehearses the new build's start, at the end of the fetch.
+    rehearse: rehearsal::Rehearse,
+    rehearsal: Option<rehearsal::Task>,
     seen: Option<Seen>,
 }
 
@@ -83,6 +87,7 @@ impl Engine {
         clock: Arc<dyn Clock>,
         shared: Arc<Shared>,
     ) -> Engine {
+        let rehearse = rehearsal::command(config.clone(), path.clone());
         let check = move |yard: &Path| config_check(yard, &path, CHECK_LIMIT);
         let verify = super::verification::kept_states(config.clone(), clock.clone());
         Engine {
@@ -92,6 +97,8 @@ impl Engine {
             check: Box::new(check),
             verify,
             verification: None,
+            rehearse,
+            rehearsal: None,
             seen: None,
         }
     }
@@ -103,6 +110,19 @@ impl Engine {
         check: impl Fn(&Path) -> Result<(), String> + Send + 'static,
     ) -> Engine {
         self.check = Box::new(check);
+        self
+    }
+
+    /// The same engine with `rehearse` for the new build's rehearsal.
+    #[cfg(test)]
+    pub(crate) fn rehearsing(
+        mut self,
+        rehearse: impl Fn(&Path, &std::sync::atomic::AtomicBool) -> rehearsal::State
+        + Send
+        + Sync
+        + 'static,
+    ) -> Engine {
+        self.rehearse = Arc::new(rehearse);
         self
     }
 
@@ -137,6 +157,7 @@ impl Engine {
                 self.shared.wake.raise();
                 self.seen = None;
                 self.verification = None;
+                self.rehearsal = None;
             }
             return Ok(());
         };
@@ -146,6 +167,7 @@ impl Engine {
             .is_none_or(|seen| seen.deploy != deploy.id)
         {
             self.verification = None;
+            self.rehearsal = None;
             self.seen = Some(Seen {
                 deploy: deploy.id,
                 since: self.clock.monotonic(),
@@ -174,14 +196,20 @@ impl Engine {
     }
 
     /// Have every host fetch the build, and the new build read this host's
-    /// config; then begin the drain. Anything refused ends the deploy with
-    /// nothing changed.
+    /// config and rehearse its start; then begin the drain. Anything refused
+    /// ends the deploy with nothing changed.
     fn fetch(
         &mut self,
         store: &Store,
         config: &Config,
         mut deploy: Deploy,
     ) -> Result<(), StoreError> {
+        if let Some(task) = &self.rehearsal {
+            return match task.poll() {
+                Some(state) => self.rehearsed(store, config, &deploy, &state),
+                None => Ok(()),
+            };
+        }
         // One id for every host, and the same after a restart.
         if deploy.request == 0 {
             store.deploy_request(deploy.id)?;
@@ -242,11 +270,42 @@ impl Engine {
             let why = format!("The new build's `config check` refuses the config: {reason}");
             return self.fail(store, config, &deploy, &why);
         }
-        self.begin_drain(store, config, &deploy)
+        let yardd = yard.with_file_name("yardd");
+        match rehearsal::Task::start(&config.database, deploy.id, yardd, self.rehearse.clone()) {
+            Ok(task) => self.rehearsal = Some(task),
+            Err(error) => {
+                let why = format!("The new build's rehearsal could not begin: {error}");
+                return self.fail(store, config, &deploy, &why);
+            }
+        }
+        Ok(())
+    }
+
+    /// Keep the rehearsal's result, and begin the drain or end the deploy.
+    fn rehearsed(
+        &mut self,
+        store: &Store,
+        config: &Config,
+        deploy: &Deploy,
+        state: &rehearsal::State,
+    ) -> Result<(), StoreError> {
+        self.rehearsal = None;
+        let line = rehearsal::describe(state);
+        eprintln!("yardd: {}: {line}", deploy.name());
+        if let Err(error) = rehearsal::write(&config.database, deploy.id, state) {
+            let why = format!("The rehearsal's result could not be saved: {error}\n\n{line}");
+            return self.fail(store, config, deploy, &why);
+        }
+        match state {
+            rehearsal::State::Passed(_) | rehearsal::State::Cannot => {
+                self.begin_drain(store, config, deploy)
+            }
+            _ => self.fail(store, config, deploy, &line),
+        }
     }
 
     /// A rollback's first step: have the older build read this host's config,
-    /// then begin the drain. Nothing is fetched: each host's helper keeps the
+    /// then begin the drain. Nothing is rehearsed or fetched: each host's helper keeps the
     /// build before, and refuses to fetch one that main has long left behind.
     fn look_back(&self, store: &Store, config: &Config, deploy: &Deploy) -> Result<(), StoreError> {
         let why = match self.shared.helpers.build_before() {
@@ -538,8 +597,11 @@ impl Engine {
             Ok(None) => String::new(),
             Err(error) => format!("\n\nState verification report unavailable: {error}"),
         };
+        let rehearsal = rehearsal::shown(&config.database, deploy.id, false)
+            .map(|state| format!("\n\n{}", rehearsal::describe(&state)))
+            .unwrap_or_default();
         let body = format!(
-            "{} is done: every host in it runs the {} build\n\n{left_out}{warnings}{verification}\n\n\
+            "{} is done: every host in it runs the {} build\n\n{left_out}{warnings}{rehearsal}{verification}\n\n\
              The factory was paused for {paused} minutes; the caps are back.\n\n\
              It was {}.",
             deploy.name(),
