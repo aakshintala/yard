@@ -31,6 +31,8 @@ use super::*;
 
 mod pick_policy;
 
+pub(super) mod sync_idle;
+
 /// The real adapters, built per pass for the ticket's repo.
 pub(crate) struct LiveLanes {
     pub(crate) config: crate::config::Live,
@@ -346,6 +348,11 @@ impl Lanes for LiveLanes {
     }
 
     fn sync_issues(&self, repo: &str, poll: bool, shared: &Shared) -> Result<(), ConductorError> {
+        let idle = {
+            let mut all = shared.issue_sync_idle.lock().unwrap();
+            all.entry(repo.to_string()).or_default().clone()
+        };
+        let result = idle.lock().unwrap().run(poll, || Ok(0), || {
         let access_only = || {
             self.config
                 .get()
@@ -389,6 +396,8 @@ impl Lanes for LiveLanes {
             crate::sync::retire_milestones(store, &github, repo, told, poll)
         })?;
         Ok(())
+        });
+        result
     }
 
     fn adopt(
