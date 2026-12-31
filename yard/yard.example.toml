@@ -892,3 +892,23 @@ every_hours = 4
 # no_progress = 3      # 2 to 20
 # merge_refusals = 5   # 1 to 50
 # spend_factor = 8     # 1 to 20
+
+# Rented lane-host settings are accepted but renting is not ready yet.
+# [rentals.boat]
+# kind = "boat"
+# key_credential = "boat-key" # or key_path
+#
+# [network]
+# kind = "tailscale"
+# tag = "tag:yard-rented"
+# key_credential = "tailnet-client" # or key_path
+#
+# [hosts.rented-1]
+# lanes = 2
+# builds = 2
+# [hosts.rented-1.rented]
+# rental = "boat"
+# size = "default"
+# monthly_limit_usd = 40
+# idle_minutes = 20
+# toolchain = "rented-toolchain.sh" # optional
