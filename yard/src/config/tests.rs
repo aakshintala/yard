@@ -10,6 +10,7 @@ mod rentals;
 mod repos_d;
 mod sections;
 mod shared_charter;
+mod skills;
 mod split_check;
 mod subjects;
 mod unnamed;
