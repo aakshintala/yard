@@ -182,8 +182,8 @@ printf '%s\n' "$@" > "$d/argv"
 printf '%s' "$AGY_CLI_DISABLE_AUTO_UPDATE" > "$d/update"
 cat > "$d/input"
 if [ -f "$d/corrupt" ]; then cat "$d/start"; printf '\377\n'; exit; fi
-if [ -f "$d/stubborn-stop" ]; then cat "$d/cut"; trap 'cat "$d/stop-result"; exit 1' TERM; sh -c 'trap "" TERM; : > "$1/ready"; exec sleep 600' sh "$d"; exit; fi
-if [ -f "$d/stop" ]; then cat "$d/cut"; trap 'cat "$d/stop-result"; exit 1' TERM; : > "$d/ready"; sleep 600; exit; fi
+if [ -f "$d/stubborn-stop" ]; then cat "$d/cut"; [ ! -f "$d/stubborn-unreadable" ] || printf '\377\n'; [ ! -f "$d/stubborn-result" ] || printf '%s\n' '{"event":"result","result":{"status":"ERROR","error":"provider unavailable"}}'; trap 'cat "$d/stop-result"; exit 1' TERM; sh -c 'trap "" TERM; : > "$1/ready"; exec sleep 600' sh "$d"; exit; fi
+if [ -f "$d/stop" ]; then cat "$d/cut"; trap 'cat "$d/stop-result"; exit 1' TERM; sleep 600 & : > "$d/ready"; wait; exit; fi
 if [ -f "$d/first" ]; then cp "$d/input" "$d/resume-input"; cat "$d/resume"; exit; fi
 : > "$d/first"
 : > "$d/ready"
@@ -365,19 +365,28 @@ fn missing_program_reports_the_host_and_what_is_missing() {
 #[test]
 fn stopped_run_without_a_result_is_interrupted() {
     let _serial = serial();
-    let dir = stand_in();
-    std::fs::write(dir.join("stubborn-stop"), "").unwrap();
-    let handle = Handle::default();
-    let (s, h) = (spec(&dir), handle.clone());
-    let run = std::thread::spawn(move || harness::run(&s, &h, &mut |_| {}));
-    wait_for(&dir.join("ready"));
-    handle.stop();
-    let done = run.join().unwrap();
-    std::fs::remove_dir_all(dir).unwrap();
-    assert_eq!(done.last.ended, harness::Ended::Stopped);
-    assert_eq!(done.last.session_id.as_deref(), Some("redacted-stop"));
-    assert_eq!(done.last.error.as_deref(), Some("interrupted"));
-    assert_eq!(done.status, "ERROR");
+    for (marker, expected) in [
+        (None, "interrupted"),
+        (Some("stubborn-unreadable"), "unreadable Antigravity stream"),
+        (Some("stubborn-result"), "provider unavailable"),
+    ] {
+        let dir = stand_in();
+        std::fs::write(dir.join("stubborn-stop"), "").unwrap();
+        if let Some(marker) = marker {
+            std::fs::write(dir.join(marker), "").unwrap();
+        }
+        let handle = Handle::default();
+        let (s, h) = (spec(&dir), handle.clone());
+        let run = std::thread::spawn(move || harness::run(&s, &h, &mut |_| {}));
+        wait_for(&dir.join("ready"));
+        handle.stop();
+        let done = run.join().unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+        assert_eq!(done.last.ended, harness::Ended::Stopped);
+        assert_eq!(done.last.session_id.as_deref(), Some("redacted-stop"));
+        assert_eq!(done.last.error.as_deref(), Some(expected));
+        assert_eq!(done.status, "ERROR");
+    }
 }
 
 #[test]
