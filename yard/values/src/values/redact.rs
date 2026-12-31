@@ -4,6 +4,13 @@
 use super::secret_removal::{LogRules, Redactor as SecretRemover};
 use std::path::Path;
 
+/// The secret remover could not be built, so the text was not cleaned: its
+/// caller refuses the write or the send. It says nothing of the text or the
+/// values, so it can be shown and logged as it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("the secret remover could not be built, so nothing was saved or sent")]
+pub struct RemoverFailed;
+
 /// What [`Redactor::redact`] removes.
 pub struct Redactor<'a> {
     pub known: Known,
@@ -58,6 +65,8 @@ pub struct Known {
     worktrees: Option<String>,
     /// Configured host names and addresses, lowercase, of 4 or more characters.
     hosts: Vec<String>,
+    /// The patterns removed beside the built-in shapes: none outside tests.
+    rules: LogRules,
 }
 
 impl<'a> Redactor<'a> {
@@ -75,13 +84,13 @@ impl<'a> Redactor<'a> {
 
     /// `text` with every secret, GitHub token, worktree root, home path and
     /// host name replaced.
-    pub fn redact(&self, text: &str) -> String {
+    pub fn redact(&self, text: &str) -> Result<String, RemoverFailed> {
         self.redact_with(text, &[])
     }
 
     /// [`Redactor::redact`], and also every value in `held`: secrets that
     /// exist only while yardd runs, such as GitHub installation tokens.
-    pub fn redact_with(&self, text: &str, held: &[String]) -> String {
+    pub fn redact_with(&self, text: &str, held: &[String]) -> Result<String, RemoverFailed> {
         self.known.redact(text, held, &*self.issued)
     }
 }
@@ -102,7 +111,16 @@ impl Known {
             secrets,
             worktrees: worktrees.map(|root| root.display().to_string()),
             hosts,
+            rules: LogRules::default(),
         }
+    }
+
+    /// These values with a remover that can never be built, for the tests
+    /// of what a caller does then.
+    #[doc(hidden)]
+    pub fn unbuildable(mut self) -> Known {
+        self.rules.remove = vec!["(".to_string()];
+        self
     }
 
     /// Exact values for the job-output boundary; no host or path masks.
@@ -113,7 +131,12 @@ impl Known {
     /// `text` with every secret, every value in `held`, every GitHub token
     /// by its shape, each yard token `issued` accepts, worktree root, home
     /// path and host name replaced.
-    pub fn redact(&self, text: &str, held: &[String], issued: &dyn Fn(&str) -> bool) -> String {
+    pub fn redact(
+        &self,
+        text: &str,
+        held: &[String],
+        issued: &dyn Fn(&str) -> bool,
+    ) -> Result<String, RemoverFailed> {
         self.redact_hosts(text, held, issued, true)
     }
 
@@ -126,8 +149,8 @@ impl Known {
         held: &[String],
         issued: &dyn Fn(&str) -> bool,
         mask: bool,
-    ) -> String {
-        self.redact_hosts_counted(text, held, issued, mask).0
+    ) -> Result<String, RemoverFailed> {
+        Ok(self.redact_hosts_counted(text, held, issued, mask)?.0)
     }
 
     /// [`Known::redact_hosts`], and what each kind of mask replaced.
@@ -137,10 +160,10 @@ impl Known {
         held: &[String],
         issued: &dyn Fn(&str) -> bool,
         mask: bool,
-    ) -> (String, Masks) {
+    ) -> Result<(String, Masks), RemoverFailed> {
         let mut masks = Masks::default();
         let held = held.iter().filter(|secret| secret.len() >= 8);
-        let text = secrets_removed(text, held.chain(&self.secrets), &mut masks);
+        let text = secrets_removed(text, &self.rules, held.chain(&self.secrets), &mut masks)?;
         let text = self.words(
             &text,
             |c| c.is_ascii_alphanumeric() || c == '_',
@@ -166,22 +189,22 @@ impl Known {
                 format!("[host]{}", &word[name.len()..])
             })
         });
-        (text, masks)
+        Ok((text, masks))
     }
 }
 
 /// Shared job-output secret removal, retaining counts for the sender's notice.
 fn secrets_removed<'v>(
     text: &str,
+    rules: &LogRules,
     values: impl Iterator<Item = &'v String>,
     masks: &mut Masks,
-) -> String {
-    #[allow(clippy::expect_used)] // fixed patterns and regex-escaped exact values
-    let remover = SecretRemover::new(&LogRules::default(), values.cloned().collect(), None)
-        .expect("built-in secret patterns and escaped values are valid");
+) -> Result<String, RemoverFailed> {
+    let remover =
+        SecretRemover::new(rules, values.cloned().collect(), None).map_err(|_| RemoverFailed)?;
     let (text, removed) = remover.remove_output_counted(text);
     masks.redacted += removed as usize;
-    text
+    Ok(text)
 }
 
 /// `word` with each yard token `issued` accepts replaced: a token may sit
@@ -418,6 +441,30 @@ mod tests {
     }
 
     #[test]
+    fn many_held_tokens_are_removed() {
+        let mut state = 1u64;
+        let tokens: Vec<String> = (0..2000)
+            .map(|_| {
+                let mut token = String::from("ghs_");
+                for _ in 0..2000 {
+                    state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+                    token.push(
+                        b"abcdefghijklmnopqrstuvwxyz0123456789"[(state >> 32) as usize % 36]
+                            as char,
+                    );
+                }
+                token
+            })
+            .collect();
+        let input = tokens.join(" ");
+        let redactor = Redactor::new(Vec::new(), Box::new(|_| false), None, Vec::new());
+        assert_eq!(
+            redactor.redact_with(&input, &tokens).unwrap(),
+            vec!["[secret removed]"; 2000].join(" ")
+        );
+    }
+
+    #[test]
     fn known_values_and_home_paths_are_replaced() {
         let text = format!(
             "Token {TOKEN} and ghs_loadedsecretvalue. Edited \
@@ -425,7 +472,7 @@ mod tests {
              /home/stranger/notes.txt; ran on LANE-HOST. and node.tail1234.ts.net."
         );
         assert_eq!(
-            redactor().redact(&text),
+            redactor().redact(&text).unwrap(),
             "Token [secret removed] and [secret removed]. Edited src/a.rs and ~/notes.txt; ran on \
              [host]. and [host]."
         );
@@ -448,12 +495,12 @@ mod tests {
                 ("The job saw ", "."),
             ] {
                 assert_eq!(
-                    redactor.redact(&format!("{before}{token}{after}")),
+                    redactor.redact(&format!("{before}{token}{after}")).unwrap(),
                     format!("{before}[secret removed]{after}")
                 );
             }
         }
-        assert_eq!(redactor.redact("ghs_x stays"), "ghs_x stays");
+        assert_eq!(redactor.redact("ghs_x stays").unwrap(), "ghs_x stays");
     }
 
     #[test]
@@ -462,9 +509,12 @@ mod tests {
         let loaded = token[12..24].to_string();
         let redactor = Redactor::new(vec![loaded], Box::new(|_| false), None, Vec::new());
         let text = format!("saw {token}.");
-        assert_eq!(redactor.redact(&text), "saw [secret removed].");
+        assert_eq!(redactor.redact(&text).unwrap(), "saw [secret removed].");
         let held = [token[..12].to_string(), token[8..20].to_string()];
-        assert_eq!(redactor.redact_with(&text, &held), "saw [secret removed].");
+        assert_eq!(
+            redactor.redact_with(&text, &held).unwrap(),
+            "saw [secret removed]."
+        );
     }
 
     #[test]
@@ -481,11 +531,11 @@ mod tests {
             Vec::new(),
         );
         assert_eq!(
-            redactor.redact(&text),
+            redactor.redact(&text).unwrap(),
             "prefix[secret removed]x and [secret removed]."
         );
         assert_eq!(
-            redactor.redact(&format!("a_{issued}")),
+            redactor.redact(&format!("a_{issued}")).unwrap(),
             "a_[secret removed]"
         );
     }
@@ -503,15 +553,17 @@ mod tests {
             ],
         );
         assert_eq!(origin_host("http://[::1]:8080"), "::1");
-        assert_eq!(redactor.redact("at fd00::ABCD ok"), "at [host] ok");
+        assert_eq!(redactor.redact("at fd00::ABCD ok").unwrap(), "at [host] ok");
         assert_eq!(
-            redactor.redact(
-                "bound [fd7a:115c:a1e0::1]:9000, FD7A:115C:A1E0::1. and http://box.example:8443"
-            ),
+            redactor
+                .redact(
+                    "bound [fd7a:115c:a1e0::1]:9000, FD7A:115C:A1E0::1. and http://box.example:8443"
+                )
+                .unwrap(),
             "bound [[host]]:9000, [host]. and http://[host]:8443"
         );
         assert_eq!(
-            redactor.redact("a fd7a:115c:a1e0::10 b"),
+            redactor.redact("a fd7a:115c:a1e0::10 b").unwrap(),
             "a fd7a:115c:a1e0::10 b"
         );
     }
@@ -523,7 +575,7 @@ mod tests {
             redactor.redact(
                 "Edited /opt/worker/worktrees/acme/app/t-3/src/a.rs:4:2, (/srv/w/o/r/t-12/x/y.rs) \
                  and /srv/w/o/r/t-9 ok. Not /acme/app/t-3/src or https://h.example/o/r/t-3/x."
-            ),
+            ).unwrap(),
             "Edited src/a.rs:4:2, (x/y.rs) and . ok. Not /acme/app/t-3/src or https://h.example/o/r/t-3/x."
         );
     }
@@ -541,7 +593,8 @@ mod tests {
         let issued = |word: &str| word == TOKEN;
         let (out, masks) = redactor
             .known
-            .redact_hosts_counted(&text, &[], &issued, true);
+            .redact_hosts_counted(&text, &[], &issued, true)
+            .unwrap();
         assert_eq!(
             out,
             "[secret removed] [secret removed] [secret removed]. src/a.rs, x/y.rs, ~/notes.txt, [host] and [host]. [host] ~ [secret removed]"
@@ -561,6 +614,6 @@ mod tests {
     fn ordinary_words_and_short_or_partial_names_pass() {
         let text = "yard merged acme/yard on the box; lane-hosting, /root/x, \
                     yard_role_unknown and /srv/home/x stay.";
-        assert_eq!(redactor().redact(text), text);
+        assert_eq!(redactor().redact(text).unwrap(), text);
     }
 }

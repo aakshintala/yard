@@ -3,7 +3,7 @@
 //!
 //! Edit it for: a new file under `tests/`, or what more than one file uses.
 
-#[path = "../../src/testing/hermetic.rs"]
+#[path = "../../store/src/testing/hermetic.rs"]
 mod hermetic;
 
 mod antigravity;
@@ -12,6 +12,7 @@ mod codex;
 mod contract;
 mod fiber;
 mod grok;
+mod pi;
 mod run;
 mod send;
 

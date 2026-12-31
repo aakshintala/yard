@@ -214,12 +214,15 @@ fn read_system(st: &mut State, with_rounds: bool) {
     s.reading = true;
     s.retry_due = None;
     let (origin, seq) = (s.origin.clone(), s.seq);
-    let work = move |fetch: &dyn crate::client::Fetch| client::get(fetch, &origin).ok();
+    let serial = st.last.start_system();
+    let requested = origin.clone();
+    let work = move |fetch: &dyn crate::client::Fetch| client::get(fetch, &requested).ok();
+    let done_origin = origin.clone();
     let started = super::run(st, work, move |st, answer, _| {
-        landed(st, id, seq, now, answer)
+        landed(st, id, seq, now, serial, &done_origin, answer)
     });
     if !started {
-        landed(st, id, seq, now, None);
+        landed(st, id, seq, now, serial, &origin, None);
         return;
     }
     if with_rounds {
@@ -326,11 +329,25 @@ pub(super) fn retry(st: &mut State, now: f64, tx: &mut Tx) -> bool {
     }
 }
 
-/// Read `seq` of the screen `id`, asked for at `at`, came back, or `None` for none. A read of an
-/// earlier screen of System is not this screen's and changes nothing, nor does the cache keep it.
+/// Read `seq` of the screen `id`, asked for at `at`, came back, or `None` for none. A successful
+/// read is shared even if the page closed, unless its origin has changed or a newer read landed.
 /// A read that fails after one that landed keeps what is drawn, as of when it was read, and marks
 /// `yardd` not answering since the first read that failed.
-fn landed(st: &mut State, id: u64, seq: u64, at: i64, answer: Option<client::System>) {
+fn landed(
+    st: &mut State,
+    id: u64,
+    seq: u64,
+    at: i64,
+    serial: u64,
+    origin: &str,
+    answer: Option<client::System>,
+) {
+    if st.kept().as_deref() != Some(origin) {
+        return;
+    }
+    if let Some(sys) = &answer {
+        st.last.keep_system(origin, at, serial, sys);
+    }
     let clock = st.clock;
     let Some((now, s)) = find_with_id(st) else {
         return;
@@ -359,9 +376,12 @@ fn landed(st: &mut State, id: u64, seq: u64, at: i64, answer: Option<client::Sys
             s.first_failure = None;
             s.retry_due = None;
             let origin = s.origin.clone();
-            st.last.keep_system(&origin, at, &sys);
+            let Some((kept_at, kept)) = st.last.system(&origin) else {
+                return;
+            };
             let Some(s) = find(st) else { return };
-            s.read = Read::Ready(Box::new(sys));
+            s.at = kept_at;
+            s.read = Read::Ready(kept);
         }
         None => {
             // The read that was to say whether a pause or resume was taken failed: it is still

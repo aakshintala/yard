@@ -9,7 +9,7 @@ Screens are built at once, each against fixtures (`yard/docs/design/app.md`, Tic
 - A screen: `src/ui/<screen>.rs` holds `pub struct <Screen>` and `pub fn view(&<Screen>, &Kit, back: bool, &Device) -> El`, where `back` is true when a screen is under it. Add `<Screen>: <screen>,` to `screens!` in `src/ui.rs`. Open it with `ui::push`; its Back button calls `ui::back`. Its kept drawings go in `screens/`, and its tests in a `#[cfg(test)] mod tests` in its own file, using the helpers `src/ui_tests.rs` shares (`runtime`, `until`, `compare` and the rest). The keys its drawing shows join `KEYS` in `drawing`, one line each.
 - A screen that is not built yet: open `Screen::Stub(Stub::new("<its name>"))` in its place. It draws the name, "Not built yet" and Back, and no Back with nothing under it. Test the route, not the other screen; whichever of the two tickets merges second replaces the stub with the real screen.
 - A read: `src/client/<read>.rs` holds `pub fn get(fetch, origin, …)` and its types; add `pub mod <read>;` to `src/client.rs`.
-- Its fixture: `src/fixtures/<read>.rs` holds the fixtures from `yard/console/fixtures/` and `pub fn serve(path) -> Option<&str>`; add `<read>,` to `reads!` in `src/fixtures.rs`. These fixtures are test-only; the web build uses `app/showcase/` instead.
+- Its fixture: `src/fixtures/<read>.rs` holds the fixtures from `yard/console/fixtures/` and `pub fn serve(path) -> Option<&str>`; add `<read>,` to `reads!` in `src/fixtures.rs`. These fixtures are test-only.
 
 ## Check
 
@@ -24,13 +24,11 @@ cargo test
 
 The tests open no window, so they run on any lane host and in CI.
 
-The app also builds for the web (`README.md`, Web), where `SystemTime::now`, `std::thread::spawn` and the temporary directory panic: read the clock with `profile::now_ms`, and keep the others off the web build.
-
 ## Check a screen
 
 Each screen has a test in `src/ui_tests.rs` that renders it with no window, from the console's fixtures, and compares its drawing with the one kept in `screens/<name>.txt`. A drawing lists each of the app's keyed elements and each text, with its place and size in points and the colours rendered there: the one most common (the background) and the one furthest from it (the ink), so text drawn in its background's colour shows as a diff.
 
-A drawing is normally the same file on the Mac and on Linux: the tests load no font from the machine. The failed System panel at Mac size has a `-linux` reference as well: Rune bundles unhinted Inter off macOS, and the dimmed Surveyor text samples a different ink shade. Both references compare every line and colour exactly. Sans text is Rune's bundled Inter, code is IBM Plex Mono from `tests/fonts/` (the app itself draws code in the system's monospace), and the scale and languages are fixed (`headless` in `src/ui_tests/support.rs`). A test that fails prints the first line that differs.
+A drawing is normally the same file on the Mac and on Linux: the tests load no font from the machine. The failed System panel at Mac size has a `-linux` reference as well: Rune bundles unhinted Inter off macOS, and the dimmed Surveyor text samples a different ink shade. So has `thread-activity-phone`, where a line scrolled up behind the header samples the foot of the header's glyphs. Both references of each compare every line and colour exactly. Sans text is Rune's bundled Inter, code is IBM Plex Mono from `tests/fonts/` (the app itself draws code in the system's monospace), and the scale and languages are fixed (`headless` in `src/ui_tests/support.rs`). A test that fails prints the first line that differs.
 
 The same comparison walks the screen's accessibility tree and fails on a control with no name or no role (Rune writes roles in kebab-case, `text-input` and `check-box`; a control counts by its role or by a click action). It then draws the screen at three of the device's text sizes (the default, iPhone's largest before the accessibility sizes, and the largest the kit draws), and a Mac screen at those three again at the app's own 115%, its first step on the Mac; it scrolls each view that scrolls from its top to its foot in steps of most of its height, and at each step fails on:
 

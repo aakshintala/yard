@@ -49,6 +49,12 @@ impl Stopping {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Line {
+    PickFirst,
+    Other(String),
+}
+
 pub(crate) struct Act {
     pub(crate) which: Stopping,
     /// What it can act on, as `(id, label)`: the roles, or the tickets in flight.
@@ -58,7 +64,7 @@ pub(crate) struct Act {
     /// The tickets are being read.
     pub(crate) reading: bool,
     pub(crate) busy: bool,
-    pub(crate) line: Option<String>,
+    pub(crate) line: Option<Line>,
     /// The ticket page this form opened from, at its stack id (D-1518-1): an accepted Stop closes
     /// the form and reads that page again, with the console's warning on it.
     pub(crate) page: Option<u64>,
@@ -142,7 +148,7 @@ fn listed(st: &mut State, id: u64, found: Option<Vec<Ticket>>) {
                 .map(|t| (t.id.clone(), format!("{} {}", t.id, t.title)))
                 .collect();
         }
-        None => a.line = Some("Could not read the tickets".into()),
+        None => a.line = Some(Line::Other("Could not read the tickets".into())),
     }
 }
 
@@ -175,14 +181,14 @@ fn confirm(st: &mut State) {
     };
     let Some(stop) = ready(a) else {
         a.line = Some(match a.which {
-            Stopping::Lane if a.pick.is_some() => "Say why you are stopping it".into(),
-            _ => "Pick one first".into(),
+            Stopping::Lane if a.pick.is_some() => Line::Other("Say why you are stopping it".into()),
+            _ => Line::PickFirst,
         });
         return;
     };
     let page = a.page;
     a.busy = true;
-    a.line = Some("Sending".into());
+    a.line = Some(Line::Other("Sending".into()));
     let passkey = st.passkey.clone();
     let job = move |f: &dyn Fetch, o: &str| client::stop(f, &*passkey, o, &stop);
     match page {
@@ -250,7 +256,7 @@ fn landed_from_page(st: &mut State, form: u64, page: u64, answer: Result<String,
                 Some(a) => {
                     a.busy = false;
                     a.reread = refused;
-                    a.line = Some(e.line());
+                    a.line = Some(Line::Other(e.line()));
                 }
                 None if refused => super::ticket::refresh(st, page),
                 None => {}
@@ -271,7 +277,7 @@ fn landed_from_page(st: &mut State, form: u64, page: u64, answer: Result<String,
 fn landed(screen: &mut Screen, answer: Result<String, WriteError>) {
     if let Screen::Act(a) = screen {
         a.busy = false;
-        a.line = Some(settings::said(answer, "Done"));
+        a.line = Some(Line::Other(settings::said(answer, "Done")));
     }
 }
 
@@ -294,6 +300,9 @@ pub(crate) fn view(a: &Act, k: &Kit, back: bool, device: &Device) -> El {
                 move |st: &mut State| {
                     if let Some(a) = find(st) {
                         a.pick = Some(held.clone());
+                        if matches!(a.line, Some(Line::PickFirst)) {
+                            a.line = None;
+                        }
                     }
                 },
             ));
@@ -348,7 +357,11 @@ pub(crate) fn view(a: &Act, k: &Kit, back: bool, device: &Device) -> El {
         ),
     );
     if let Some(l) = &a.line {
-        body = body.child(note(l.clone(), k).key("act-line"));
+        let message = match l {
+            Line::PickFirst => "Pick one first",
+            Line::Other(message) => message,
+        };
+        body = body.child(note(message.to_owned(), k).key("act-line"));
     }
     col()
         .key("act")

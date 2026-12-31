@@ -4,6 +4,7 @@
 //! GitHub port.
 
 use crate::hermetic;
+use yard::StoreConfig;
 
 use std::path::Path;
 use std::sync::Arc;
@@ -261,6 +262,7 @@ fn headless_handoff_survives_redaction_line_endings_and_ticket_edits() {
         let github = Redacting {
             code_host: &world.code_host,
             redactor: &redactor,
+            failed: &|| {},
         };
         world.build_says(ticket, CHANGED, CHECK);
         world.code_host.open_with(CheckState::Pending);
@@ -646,6 +648,7 @@ fn job_written_text_reaches_github_with_no_secret_path_or_host() {
     let github = Redacting {
         code_host: &world.code_host,
         redactor: &redactor,
+        failed: &|| {},
     };
     let ticket = world.ticket(TICKET, None);
     world

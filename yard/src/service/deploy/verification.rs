@@ -13,6 +13,7 @@ use std::sync::{
 
 use serde::{Deserialize, Serialize};
 
+use crate::StoreConfig;
 use crate::config::Live;
 use crate::ports::clock::Clock;
 use crate::store::{Store, StoreError};
@@ -43,7 +44,7 @@ pub(super) fn kept_states(config: Live, clock: Arc<dyn Clock>) -> Verify {
 
 /// Check, rebuild once the tickets that differ, and check again: an error
 /// that names those that still differ.
-fn check_states(store: &Store, stop: &dyn Fn() -> bool) -> Result<Report, String> {
+pub(crate) fn check_states(store: &Store, stop: &dyn Fn() -> bool) -> Result<Report, String> {
     let first = store.check_states(None, stop).map_err(|e| e.to_string())?;
     let mut rebuilt = Vec::new();
     for found in &first.differs {
@@ -80,7 +81,7 @@ fn check_states(store: &Store, stop: &dyn Fn() -> bool) -> Result<Report, String
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(super) struct Report {
+pub(crate) struct Report {
     pub checked: usize,
     pub rebuilt: Vec<String>,
 }

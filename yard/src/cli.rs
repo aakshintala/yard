@@ -9,6 +9,7 @@
 //! Edit it for: Command dispatch or global options. Declarations are in
 //! `command.rs`, store execution in `execute.rs`, and service communication in `send.rs`.
 
+use crate::StoreConfig;
 use crate::conductor::pipeline_load::LoadedConfig;
 
 use crate::ports::github::reader::reading;
@@ -65,6 +66,7 @@ pub(crate) mod job_log;
 mod journal;
 mod ledger;
 mod lessons;
+mod repo;
 mod search;
 mod send;
 mod shelf;
@@ -80,6 +82,7 @@ pub(crate) use execute::{
 pub(crate) use journal::JournalCommand;
 pub(crate) use ledger::LedgerCommand;
 pub(crate) use lessons::{LessonCommand, SessionCommand};
+pub use repo::{RepoCommand, RepoLookArgs};
 pub(crate) use report::ReportCommand;
 #[cfg(test)]
 use send::api_url;
@@ -101,6 +104,7 @@ mod finding;
 mod live;
 mod park;
 mod roles;
+pub(crate) mod skill;
 mod stats;
 mod stop;
 mod thread_costs;
@@ -482,6 +486,7 @@ fn delegated_refuses_writes(
 pub(crate) fn reads_only(command: &Command) -> bool {
     match command {
         Command::Find(args) => args.only_reads(),
+        Command::Page { command } => command.only_reads(),
         Command::Guide { .. }
         | Command::Read { .. }
         | Command::Export(ExportArgs { topic: Some(_), .. })
@@ -489,11 +494,13 @@ pub(crate) fn reads_only(command: &Command) -> bool {
         | Command::Wait(_)
         | Command::Waits(_)
         | Command::Query(_)
-        | Command::Page { .. }
         | Command::Search { .. }
         | Command::Pipeline { .. }
         | Command::Stats { .. }
         | Command::Flake { .. }
+        | Command::Repo {
+            command: RepoCommand::Look(_),
+        }
         | Command::Card(CardArgs {
             command: CardCommand::Check { .. },
         }) => true,
@@ -517,6 +524,7 @@ pub(crate) fn reads_only(command: &Command) -> bool {
                 | ActivationCommand::Show { .. }
                 | ActivationCommand::Cost { .. }
         ),
+        Command::Skill { .. } => true,
         Command::File { command } => {
             matches!(command, FileCommand::Get { .. } | FileCommand::Read { .. })
         }
@@ -723,7 +731,7 @@ fn run_in_inner(cli: &Cli, env: &dyn Fn(&str) -> Option<String>) -> Result<Outpu
     }
     if cli.direct && matches!(cli.command, Command::Page { .. }) {
         return Err(CliError::Usage(
-            "page check requires yardd authorization".into(),
+            "page commands require yardd authorization".into(),
         ));
     }
     if cli.direct {
@@ -758,6 +766,14 @@ fn run_remote(cli: &Cli, env: &dyn Fn(&str) -> Option<String>) -> Result<Output,
         Command::File {
             command: FileCommand::Get { id, out, by },
         } => return file::get(*id, out, by.clone(), &mut ask),
+        Command::Skill {
+            command:
+                SkillCommand::Show {
+                    name,
+                    out: Some(out),
+                    ..
+                },
+        } => return skill::save(name, out, &mut ask),
         Command::Job {
             command:
                 JobCommand::Log {
@@ -1079,7 +1095,8 @@ fn request_with_input(command: &Command, input: &mut dyn Read) -> Result<Request
     let mut command = command.clone();
     let mut stdin = String::new();
     if let Command::Page {
-        command: PageCommand::Check { file } | PageCommand::Fill { file, .. },
+        command:
+            PageCommand::Check { file } | PageCommand::Fill { file, .. } | PageCommand::Put { file, .. },
     } = &mut command
     {
         let mut bytes = Vec::new();

@@ -7,12 +7,40 @@ mod generated;
 mod models_and_roles;
 mod owner_threads;
 mod rentals;
+mod repos_d;
 mod sections;
 mod shared_charter;
+mod skills;
 mod split_check;
 mod subjects;
 mod unnamed;
 mod unset_routes;
+
+#[test]
+fn linux_and_mac_check_names_must_not_overlap() {
+    let scratch = crate::testing::TempDir::new("config", "linux-checks");
+    let base = testing::full("yard.db");
+    for name in ["same", "tests (*)"] {
+        let entry = format!(
+            "[repos.\"example/widgets\"]\nmac_checks = [{name:?}]\nlinux_checks = [{name:?}]"
+        );
+        let text = base.replacen("[repos.\"example/widgets\"]", &entry, 1);
+        let error = Config::parse(&text, scratch.path())
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("both linux_checks and mac_checks"),
+            "{error}"
+        );
+    }
+    // Distinct patterns may overlap at runtime; matching both disables routing.
+    let text = base.replacen(
+        "[repos.\"example/widgets\"]",
+        "[repos.\"example/widgets\"]\nmac_checks = [\"tests (*)\"]\nlinux_checks = [\"tests (4)*\"]",
+        1,
+    );
+    Config::parse(&text, scratch.path()).unwrap();
+}
 
 /// `[roles] standup_chair` and `standup_wait_minutes` sit beside the
 /// roles' tables; a chair that is not a configured role fails the load
@@ -454,6 +482,7 @@ fn a_full_config_parses_and_relative_paths_follow_the_file() {
             jobs: None,
             reserve: BTreeMap::new(),
             worker_token: None,
+            rented: None,
             disks: Vec::new(),
             min_avail_mem_pct: 10,
             max_mem_pressure: None,
@@ -1394,6 +1423,11 @@ fn a_deep_path_prefix_matches_whole_components_only() {
         deep_paths: vec!["yard/src/store/".to_string(), "yard/src/ports".to_string()],
         ci_start_minutes: 15,
         required_checks: Vec::new(),
+        no_ci: false,
+        added_checks: Vec::new(),
+        review: None,
+        merge_approval: None,
+        on: true,
         main_checks: Vec::new(),
         environment_hints: Vec::new(),
         docs: Default::default(),
@@ -1450,6 +1484,7 @@ fn a_deep_path_prefix_matches_whole_components_only() {
         share_percent: 0,
         host_for_label: Default::default(),
         mac_checks: Vec::new(),
+        linux_checks: Vec::new(),
     };
     let touches = |paths: &[&str]| {
         let paths: Vec<String> = paths.iter().map(|path| path.to_string()).collect();

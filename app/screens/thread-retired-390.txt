@@ -11,6 +11,7 @@ mark-owner "" 16 440 28 28 bg=#e0e0e0 ink=#202020
 - "Y" 26 448 8 12 bg=#e0e0e0 ink=#202020
 - "You" 54 440 24 20 bg=#e0e0e0 ink=#202020
 - "11:10" 84 444 24 12 bg=#e0e0e0 ink=#808080
+- "to surveyor" 113 444 59 12 bg=#e0e0e0 ink=#606060
 - "Touch ID needed for every decision I send is ridiculous. What's the threat model?\u{a0}\u{e000}" 54 462 320 45 bg=#e0e0e0 ink=#202020
 tick-10 "" 296 493 8 8 bg=#e0e0e0 ink=#2080e0 label="Picked up by Surveyor, 11:10"
 - "Reply" 39 533 29 12 bg=#e0e0e0 ink=#202020

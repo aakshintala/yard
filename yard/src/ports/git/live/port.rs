@@ -134,6 +134,39 @@ impl LiveGit {
 }
 
 impl Git for LiveGit {
+    fn fetch_named_saved(&self, worktree: &Worktree, body: &str) -> Result<Vec<String>, PortError> {
+        let refs = super::super::named_saved_refs(body);
+        if refs.is_empty() {
+            return Ok(Vec::new());
+        }
+        let _clone = self.lock_clone_of(worktree)?;
+        let path = &worktree.path;
+        let mut missing = Vec::new();
+        for reference in refs {
+            let listed = self.git(path, &["ls-remote", REMOTE, &reference])?;
+            if !listed.lines().any(|line| {
+                line.split_once('\t')
+                    .is_some_and(|(_, name)| name == reference)
+            }) {
+                missing.push(reference);
+                continue;
+            }
+            let refspec = format!("+{reference}:{reference}");
+            if let Err(error) = self.git(path, &["fetch", "--quiet", "--no-tags", REMOTE, &refspec])
+            {
+                // A close's expiry can delete the ref between listing and fetch.
+                let listed = self.git(path, &["ls-remote", REMOTE, &reference])?;
+                if listed.lines().any(|line| {
+                    line.split_once('\t')
+                        .is_some_and(|(_, name)| name == reference)
+                }) {
+                    return Err(error);
+                }
+                missing.push(reference);
+            }
+        }
+        Ok(missing)
+    }
     fn park_bundle(
         &self,
         repo: &str,
@@ -281,7 +314,17 @@ impl Git for LiveGit {
         if !self.run(&clone, &["cat-file", "-e", &spec])?.success {
             return Ok(None);
         }
-        if path.exists() && self.registered(&clone, path)? {
+        let metadata = match fs::symlink_metadata(path) {
+            Ok(metadata) => Some(metadata),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => {
+                return Err(failed(format!(
+                    "cannot inspect {}: {error}",
+                    path.display()
+                )));
+            }
+        };
+        if metadata.as_ref().is_some_and(|m| m.is_dir()) && self.registered(&clone, path)? {
             // Ours alone: put at the commit, whatever an earlier check left.
             self.git(
                 path,
@@ -289,6 +332,16 @@ impl Git for LiveGit {
             )?;
             self.git(path, &["clean", "--quiet", "-f", "-f", "-d"])?;
         } else {
+            if let Some(metadata) = metadata {
+                let removed = if metadata.is_dir() {
+                    fs::remove_dir_all(path)
+                } else {
+                    fs::remove_file(path)
+                };
+                removed.map_err(|error| {
+                    failed(format!("cannot remove {}: {error}", path.display()))
+                })?;
+            }
             let add: [&OsStr; 6] = [
                 "worktree".as_ref(),
                 "add".as_ref(),
@@ -597,6 +650,11 @@ impl Git for LiveGit {
 
     fn current_head(&self, worktree: &Worktree) -> Result<CommitSha, PortError> {
         self.head(&worktree.path)
+    }
+
+    fn wip_tree(&self, worktree: &Worktree) -> Result<String, PortError> {
+        let commit = self.wip_commit(worktree)?;
+        self.tree(worktree, &commit)
     }
 
     fn save_wip(&self, worktree: &Worktree) -> Result<CommitSha, PortError> {
@@ -1041,6 +1099,34 @@ impl Git for LiveGit {
         let output = self.run(&worktree.path, &["rev-parse", "-q", "--verify", &main])?;
         let head = output.stdout.trim();
         Ok((output.success && !head.is_empty()).then(|| CommitSha(head.to_string())))
+    }
+
+    fn build_history(
+        &self,
+        worktree: &Worktree,
+        build: &CommitSha,
+    ) -> Result<Vec<CommitSha>, PortError> {
+        let path = &worktree.path;
+        if self
+            .git(path, &["rev-parse", "--is-shallow-repository"])?
+            .trim()
+            != "false"
+        {
+            return Err(failed("build history is shallow".to_string()));
+        }
+        let main = format!("refs/remotes/{REMOTE}/{}", self.main);
+        let relation = self.run(path, &["merge-base", "--is-ancestor", &build.0, &main])?;
+        if !relation.success {
+            return Err(failed(format!(
+                "build is not readable on main: {}",
+                relation.stderr.trim()
+            )));
+        }
+        let history = self.git(path, &["rev-list", &build.0])?;
+        Ok(history
+            .lines()
+            .map(|line| CommitSha(line.to_string()))
+            .collect())
     }
 
     fn merge_base(
@@ -2063,7 +2149,10 @@ impl Git for LiveGit {
         if !worktree.path.exists() {
             return Ok(None);
         }
-        let commit = self.closed_commit(&worktree, ticket)?;
+        let snapshot = self.closed_commit(&worktree, ticket)?;
+        let Some(commit) = self.prepare_closed(&worktree, ticket, &snapshot)? else {
+            return Ok(None);
+        };
         let _clone = self.lock_clone_of(&worktree)?;
         // The ref is yard's own: a second close replaces what a first one
         // that failed later left there.
@@ -2081,10 +2170,13 @@ impl Git for LiveGit {
         if !worktree.path.exists() {
             return Ok(None);
         }
-        let commit = self.closed_commit(&worktree, ticket)?;
+        let snapshot = self.closed_commit(&worktree, ticket)?;
+        let Some(commit) = self.prepare_closed(&worktree, ticket, &snapshot)? else {
+            return Ok(None);
+        };
         let reference = closed_ref(ticket);
         let files = self
-            .workflow_files_at(&worktree, &commit, Some(&reference))?
+            .workflow_files_at(&worktree, &snapshot, Some(&reference))?
             .files;
         Ok(Some(super::super::ClosedWorkflows { commit, files }))
     }

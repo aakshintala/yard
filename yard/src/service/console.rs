@@ -29,6 +29,7 @@
 //! [`Console::timeout`] to send its whole request, then as long again to
 //! read the whole answer, however it spaces its bytes.
 
+use crate::StoreConfig;
 use std::io::Read;
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::Path;
@@ -185,7 +186,7 @@ impl Console {
             let spawned = std::thread::Builder::new()
                 .name("console-request".to_string())
                 .spawn(move || {
-                    let mut measured = us.shared.requests.guard();
+                    let mut measured = us.shared.requests.guard(&*us.clock);
                     // The origin in force when the request arrives, so a reload
                     // of `console.origin` takes effect with no restart.
                     let config = us.config.get();
@@ -281,7 +282,7 @@ impl Console {
         };
         let path = target.split(['?', '#']).next().unwrap_or("");
         if path == COMMAND {
-            measured.kind("command refused".into());
+            measured.kind_for_now("command refused".into());
         }
         // Read the whole body, also when no endpoint takes it, so closing
         // does not reset the connection before the client reads the answer.
@@ -988,6 +989,7 @@ fn one_segment(name: &str) -> bool {
 
 mod actions;
 mod activity;
+mod approve;
 mod builds;
 mod comments;
 mod files;

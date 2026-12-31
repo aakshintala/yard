@@ -2,6 +2,65 @@
 
 use super::*;
 
+fn default_policy_on() -> bool {
+    true
+}
+
+impl Repo {
+    pub(crate) fn all_required_checks(&self) -> Vec<String> {
+        self.required_checks
+            .iter()
+            .cloned()
+            .chain(self.added_checks.iter().map(|check| check.name.clone()))
+            .collect()
+    }
+
+    pub(crate) fn check_policy(&self) -> Result<(), String> {
+        if let Some(review) = &self.review {
+            if !["different", "prefer_different", "off"].contains(&review.as_str()) {
+                return Err("review must be different, prefer_different or off".into());
+            }
+            return Err("review: this version of yard cannot carry it out yet".into());
+        }
+        if let Some(approval) = &self.merge_approval {
+            if !["none", "owner"].contains(&approval.as_str()) {
+                return Err("merge_approval must be none or owner".into());
+            }
+            if approval == "owner" {
+                return Err("merge_approval: this version of yard cannot carry it out yet".into());
+            }
+        }
+        if !self.on {
+            return Err("on: this version of yard cannot carry it out yet".into());
+        }
+        if self.no_ci
+            && (!self.required_checks.is_empty()
+                || !self.added_checks.is_empty()
+                || self.ci_verdict.is_some())
+        {
+            return Err(
+                "no_ci cannot be used with required_checks, added_checks or ci_verdict".into(),
+            );
+        }
+        if !self.added_checks.is_empty() && self.ci_verdict.is_some() {
+            return Err("added_checks cannot be used with ci_verdict".into());
+        }
+        let mut names = std::collections::HashSet::new();
+        for check in &self.added_checks {
+            if check.name.trim().is_empty()
+                || !names.insert(&check.name)
+                || self.required_checks.contains(&check.name)
+            {
+                return Err(format!(
+                    "added_checks has a blank or duplicate name {:?}",
+                    check.name
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
 /// One `[repos.<name>] generated` entry: the files `paths` matches are
 /// written by `regenerate`, a shell command run in the worktree, and never
 /// merged as text.
@@ -17,6 +76,14 @@ impl Generated {
     pub(crate) fn matching<'a>(generated: &'a [Generated], path: &str) -> Option<&'a Generated> {
         generated.iter().find(|entry| entry.paths.matches(path))
     }
+}
+
+/// A role-added CI check and the decision that authorized it.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AddedCheck {
+    pub name: String,
+    pub decision: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -174,6 +241,18 @@ pub struct Repo {
     /// pending.
     #[serde(default)]
     pub required_checks: Vec<String>,
+    /// Explicitly allow an empty list of checks on a pushed head.
+    #[serde(default)]
+    pub no_ci: bool,
+    /// Additional required checks and their decisions.
+    #[serde(default)]
+    pub added_checks: Vec<AddedCheck>,
+    #[serde(default)]
+    pub review: Option<String>,
+    #[serde(default)]
+    pub merge_approval: Option<String>,
+    #[serde(default = "default_policy_on")]
+    pub on: bool,
     /// The checks that decide whether main is red (repos.md section 4). While
     /// main is red, a pushed head whose failed checks all fail on main among
     /// these waits for main to be green instead of going to a fix round
@@ -353,6 +432,9 @@ pub struct Repo {
     /// next fix job to a connected Mac host. Empty: no check is.
     #[serde(default)]
     pub mac_checks: Vec<String>,
+    /// CI checks that run on Linux; empty disables Linux-only routing.
+    #[serde(default)]
+    pub linux_checks: Vec<String>,
     /// Optional: this repo's most builds at once on any one host.
     #[serde(default)]
     pub(crate) builds: Option<u32>,

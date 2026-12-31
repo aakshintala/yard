@@ -3,6 +3,7 @@
 //! Edit for: role-runner ingestion, retry and completion.
 
 use super::*;
+use crate::StoreConfig;
 use crate::ports::job_runner::role::RoleAccount;
 
 impl Dispatcher {

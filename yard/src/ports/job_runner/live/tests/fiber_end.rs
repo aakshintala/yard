@@ -114,6 +114,14 @@ fn serve(conn: UnixStream, home: &Path, turn: u32, env: &std::sync::Mutex<Vec<(S
         let Ok(line) = line else { return };
         let command: Value = serde_json::from_str(&line).unwrap();
         let args = &command["args"];
+        if command["command"] == "prompt" || command["command"] == "steer" {
+            let mut said = fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(home.join("said"))
+                .unwrap();
+            writeln!(said, "{args}").unwrap();
+        }
         if command["command"] == "close" && home.join("reject-close").exists() {
             fs::write(home.join("close-rejected"), "").unwrap();
             send(json!({"kind": "command_rejected", "payload": {
@@ -153,8 +161,10 @@ fn serve(conn: UnixStream, home: &Path, turn: u32, env: &std::sync::Mutex<Vec<(S
                     let pid = spawn_detached(&env);
                     supervise::write_atomic(&home.join(format!("child-{turn}")), &pid).unwrap();
                 }
+                let tool = fs::read_to_string(home.join("tool-command"))
+                    .unwrap_or_else(|_| TOOL.to_string());
                 let ran = crate::testing::command("sh")
-                    .args(["-c", TOOL])
+                    .args(["-c", &tool])
                     .current_dir(home)
                     .env_remove("TMPDIR")
                     .envs(env.iter().cloned())
@@ -181,6 +191,12 @@ fn serve(conn: UnixStream, home: &Path, turn: u32, env: &std::sync::Mutex<Vec<(S
                     {"command_id": command["id"], "source": "driver", "type": "message",
                      "content": [{"type": "text", "text": "go"}]}]}}),
                 );
+                if fs::remove_file(home.join("compact")).is_ok() {
+                    for _ in 0..3 {
+                        send(json!({"kind": "compaction_completed", "turn_id": "t_1",
+                            "payload": {"outcome": "completed", "tokens_before": 9}}));
+                    }
+                }
                 send(
                     json!({"kind": "text_completed", "turn_id": "t_1", "action_id": "a_1",
                     "payload": {"text": "STATUS: DONE"}}),
@@ -231,6 +247,27 @@ fn gone(path: &Path) -> bool {
     fs::symlink_metadata(path).is_err()
 }
 
+/// t-3306: Fiber keeps the person's messages through a compaction, so the
+/// ticket is not sent again.
+#[test]
+fn a_fiber_session_compacted_three_times_holds_the_ticket_once() {
+    let setup = Setup::new("fiber-compact");
+    let home = setup.root.join("f");
+    hub(&home);
+    fs::write(home.join("compact"), "").unwrap();
+    let runner = runner(&setup, &home);
+    let mut spec = setup.spec(JobKind::Build);
+    spec.brief = "TICKET-TEXT-7c1".to_string();
+    spec.lane.restore = Some(spec.brief.clone());
+    let job = runner.start(&key(9), &spec).unwrap();
+    // A message posted back at a compaction is owed to the session: the run
+    // does not end before the hub has it, as a steer or a further turn.
+    assert_eq!(runner.wait(&job).unwrap(), JobState::Succeeded);
+    assert_eq!(runner.compactions_confirmed(&job, true).unwrap(), Some(3));
+    let said = fs::read_to_string(home.join("said")).unwrap();
+    assert_eq!(said.matches("TICKET-TEXT-7c1").count(), 1, "{said}");
+}
+
 /// A held turn's detached command is gone once `end` has ended its job as
 /// failed, and another session's still runs.
 fn ends_the_detached_command(
@@ -258,6 +295,111 @@ fn ends_the_detached_command(
     assert_eq!(state, JobState::Failed);
     assert!(!tool.runs(), "a detached Fiber tool outlived its job");
     assert!(other.runs(), "another session's command was ended");
+}
+
+/// A lane session gets scratch even without a host TMPDIR and does not
+/// collide with an activation whose ID is the same.
+#[test]
+fn fiber_lane_tmpdir_follows_the_resumed_job() {
+    // hermetic: this marker is set only on the child test process.
+    if std::env::var_os("YARD_TEST_FIBER_NO_TMP").is_none() {
+        let name = format!(
+            "{}::fiber_lane_tmpdir_follows_the_resumed_job",
+            module_path!().split_once("::").unwrap().1
+        );
+        let output = crate::testing::command(std::env::current_exe().unwrap())
+            .args(["--exact", &name])
+            .env("YARD_TEST_FIBER_NO_TMP", "1")
+            // CI's archived tests have the binary, not a Cargo build cache.
+            .env(
+                crate::testing::YARD_TEST_BINARY,
+                crate::testing::handed(yard_binary()),
+            )
+            .env_remove("TMPDIR")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+    let setup = Setup::new("fiber-lane-tmp");
+    let home = setup.root.join("f");
+    hub(&home);
+    fs::write(
+        home.join("tool-command"),
+        "printf scratch > \"$TMPDIR/probe\"",
+    )
+    .unwrap();
+    let activation_runner = setup.runner();
+    setup.record("DONE", "Looked.");
+    fs::write(
+        setup.bin("claude.pre"),
+        "printf activation > \"$TMPDIR/probe\"\n",
+    )
+    .unwrap();
+    fs::write(setup.bin("claude.hold"), "").unwrap();
+    let activation = activation_runner
+        .start(
+            "t-0-activation-1000-9",
+            &super::temp_dirs::activation(&setup, 9, "role-token"),
+        )
+        .unwrap();
+    let activation_tmp = setup.root.join("tmp/a9");
+    wait_for_file(&activation_tmp.join("probe"));
+    let runner = runner(&setup, &home);
+    let first = runner.start(&key(9), &setup.spec(JobKind::Build)).unwrap();
+    assert_eq!(runner.wait(&first).unwrap(), JobState::Succeeded);
+    let env: Vec<(String, String)> =
+        serde_json::from_slice(&fs::read(home.join("start-env.json")).unwrap()).unwrap();
+    let old = PathBuf::from(&env.iter().find(|(name, _)| name == "TMPDIR").unwrap().1);
+    assert_eq!(old, setup.root.join("tmp/j9"));
+    assert_eq!(
+        fs::read_to_string(activation_tmp.join("probe")).unwrap(),
+        "activation"
+    );
+    assert!(gone(&old));
+    fs::write(home.join("hold"), "").unwrap();
+    let second = runner
+        .resume(&key(10), &first, &setup.spec(JobKind::Build), "go on")
+        .unwrap();
+    wait_for_file(&home.join("turn-2"));
+    let new = setup.root.join("tmp/j10");
+    assert_eq!(fs::read_link(&old).unwrap(), new);
+    assert_eq!(fs::read_to_string(new.join("probe")).unwrap(), "scratch");
+    fs::remove_file(home.join("hold")).unwrap();
+    assert_eq!(runner.wait(&second).unwrap(), JobState::Succeeded);
+    assert!(gone(&old));
+    assert!(gone(&new));
+    assert_eq!(
+        fs::read_to_string(activation_tmp.join("probe")).unwrap(),
+        "activation"
+    );
+    fs::remove_file(setup.bin("claude.hold")).unwrap();
+    assert_eq!(
+        activation_runner.wait(&activation).unwrap(),
+        JobState::Succeeded
+    );
+}
+
+/// Older lane sessions did not record a temp path and remain resumable.
+#[test]
+fn a_fiber_lane_session_without_a_temp_record_still_resumes() {
+    let setup = Setup::new("fiber-lane-old-tmp");
+    let home = setup.root.join("f");
+    hub(&home);
+    let runner = runner(&setup, &home);
+    let first = runner.start(&key(9), &setup.spec(JobKind::Build)).unwrap();
+    assert_eq!(runner.wait(&first).unwrap(), JobState::Succeeded);
+    fs::remove_file(setup.job_dir(&key(9)).join("session-tmpdir")).unwrap();
+    let second = runner
+        .resume(&key(10), &first, &setup.spec(JobKind::Build), "go on")
+        .unwrap();
+    assert_eq!(runner.wait(&second).unwrap(), JobState::Succeeded);
+    assert!(home.join("turn-2").is_file());
 }
 
 #[test]

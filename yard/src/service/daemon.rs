@@ -1,5 +1,6 @@
 //! Starting `yardd`: its socket, its checks, and the threads it runs.
 
+use crate::StoreConfig;
 use crate::ports::github::reader::reading;
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
@@ -566,6 +567,9 @@ fn start_reserver(config: &Config, yard: &Path, shared: &Arc<Shared>) {
 pub fn main() -> Result<(), ServiceError> {
     let args = Args::parse();
     let (config, file) = Config::load_with_file(&args.config)?;
+    config
+        .check_mac_home_here()
+        .map_err(ServiceError::RoleAccount)?;
     // SAFETY: geteuid has no preconditions.
     config
         .check_daemon_role_uid(unsafe { libc::geteuid() })
@@ -586,6 +590,8 @@ pub fn main() -> Result<(), ServiceError> {
     // reads or writes the environment while it changes.
     unsafe { std::env::set_var("PATH", &config.jobs.path) };
     Store::own(&config.database)?;
+    // Before the copy a migration makes, which may need the space.
+    rehearse::clear_left(&config.database);
     quick_check::at_start(&config.database, SystemClock.now()).map_err(ServiceError::QuickCheck)?;
     check_install(&config)?;
     let keys = load_keys(&config).map_err(ServiceError::Key)?;
@@ -652,6 +658,7 @@ pub fn main() -> Result<(), ServiceError> {
     named_thread("deliverer", move || deliverer.run());
     start_pusher(&current, &clock, &shared)?;
     start_deploys(&current, &args.config, &clock, &shared);
+    super::skills::start(&current, &yard, &clock, &shared);
     let dispatcher = Dispatcher::new(&current, clock.clone(), lanes.clone(), shared.clone())?;
     named_thread("dispatcher", move || dispatcher.run());
     let server = server::Server {

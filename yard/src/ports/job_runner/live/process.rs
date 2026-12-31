@@ -686,6 +686,40 @@ pub(in crate::ports::job_runner) fn kill_descendants(
     }
 }
 
+/// Kill the process `root`, everything below it and every group one of them
+/// leads, though they ignore signals, are stopped or left `root`'s group.
+/// Each is stopped before its children are looked for, so none can start
+/// another unseen. Returns the pids it killed; the caller waits for `root`.
+/// Without a process table to read (not Linux) only `root` and its group go.
+pub(crate) fn kill_tree(root: i32) -> Vec<i32> {
+    let mut tree = vec![root];
+    // SAFETY: kill and getpgid take plain integers and touch no memory.
+    unsafe { kill(root, libc::SIGSTOP) };
+    loop {
+        let table = process_table().unwrap_or_default();
+        let mut new = descendants(&table, root);
+        new.retain(|pid| !tree.contains(pid));
+        if new.is_empty() {
+            break;
+        }
+        for pid in &new {
+            // SAFETY: as above.
+            unsafe { kill(*pid, libc::SIGSTOP) };
+        }
+        tree.extend(new);
+    }
+    for pid in &tree {
+        // SAFETY: as above.
+        unsafe {
+            if libc::getpgid(*pid) == *pid {
+                kill(-*pid, SIGKILL);
+            }
+            kill(*pid, SIGKILL);
+        }
+    }
+    tree
+}
+
 /// One row of the process table: pid, parent pid, and whether the process
 /// has ended and only waits to be reaped.
 pub(super) type Row = (i32, i32, bool);

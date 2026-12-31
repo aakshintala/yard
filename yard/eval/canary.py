@@ -4,15 +4,19 @@
   canary.py run [--driver NAME ...] [--task NAME | --full] [--date YYYY-MM-DD]
                 [--turns N] [--max-tokens N] [--deadline-secs N]
                 [--series FILE] [--config FILE] [--runner PROGRAM] [--keep]
-  canary.py role DRIVER [--program FILE] [--deadline-secs N] [--config FILE]\n                        [--runner PROGRAM]
+                [--program-dir DIR] [--lock FILE]
+  canary.py role DRIVER [--program FILE] [--deadline-secs N] [--config FILE]
+                [--runner PROGRAM] [--program-dir DIR] [--total-secs N]
+                [--max-tokens N]
   canary.py report [--days N] [--series FILE] [--config FILE] [--baseline NAME]
 
 `run` gives one small coding task to each driver of yard's harness crate
-(claude, fiber, grok, antigravity), one real session per driver, grades the file the
+(claude, fiber, grok, antigravity, pi), one real session per driver, grades the file the
 session wrote against the task's hidden cases, and appends one row per
 driver to the series file (JSON lines). The day's task rotates by date;
 `--full` runs all three. Without `--runner` it builds the harness crate's
-`canary_run` example with cargo and runs that. A lock beside the series file
+`canary_run` example with cargo and runs that; `--program-dir` names a folder
+whose `yard` runs the session instead, with nothing built. A lock beside the series file
 keeps two runs from overlapping.
 
 Each row's `result` is `ok`, `fail` (the harness broke: no result, an error,
@@ -22,7 +26,9 @@ rate limit or a provider outage). `run` prints one line per driver and exits
 the run. Exit 2 is bad input, 3 another run holding the lock.
 
 `role` is the activation check (role_check.py): whether a role's session
-works on one tool, step by step, as JSON.
+works on one tool, step by step, as JSON. `--total-secs` and `--max-tokens`
+limit all its activations together, and `--program-dir` gives the `yard` and
+`yardd` to check in place of a build of this checkout.
 
 `report` prints, per task and driver over the last --days days: the latest
 score, the score's mean and the latest's delta from it, the latest main
@@ -163,7 +169,7 @@ def classify(out, graded):
 
 
 def run_one(runner, name, driver, task, caps, keep):
-    """One driver's session on `task`: its series row."""
+    """One driver's session on `task`, by the command `runner`: its series row."""
     with open(os.path.join(TASKS_DIR, task, "task.md")) as f:
         prompt = f.read()
     work = tempfile.mkdtemp(prefix="yard-canary-%s-" % name)
@@ -177,7 +183,7 @@ def run_one(runner, name, driver, task, caps, keep):
     out, why = None, ""
     try:
         proc = subprocess.run(
-            [runner], input=json.dumps(request), stdout=subprocess.PIPE,
+            runner, input=json.dumps(request), stdout=subprocess.PIPE,
             stderr=subprocess.PIPE, text=True, timeout=caps["deadline_secs"] + 120,
         )
         if proc.returncode == 0:
@@ -240,7 +246,7 @@ def cmd_run(args):
     date = datetime.date.fromisoformat(args.date) if args.date else datetime.datetime.now(datetime.timezone.utc).date()
     run_tasks = tasks if args.full else [args.task or day_task(tasks, date)]
     os.makedirs(os.path.dirname(os.path.abspath(args.series)), exist_ok=True)
-    lock_file = lock_path()
+    lock_file = os.path.abspath(args.lock)
     os.makedirs(os.path.dirname(lock_file), exist_ok=True)
     lock = open(lock_file, "w")
     try:
@@ -248,10 +254,13 @@ def cmd_run(args):
     except BlockingIOError:
         print("canary: another run holds %s" % lock_file, file=sys.stderr)
         return 3
-    runner = args.runner
-    if runner is None:
+    if args.program_dir:
+        runner = [os.path.join(args.program_dir, "yard"), "canary-run"]
+    elif args.runner:
+        runner = [args.runner]
+    else:
         try:
-            runner = build_runner()
+            runner = [build_runner()]
         except (OSError, RuntimeError) as e:
             print("canary: %s" % e, file=sys.stderr)
             return 2
@@ -351,11 +360,18 @@ def main(argv=None):
     r.add_argument("--turns", type=int)
     r.add_argument("--max-tokens", type=int)
     r.add_argument("--deadline-secs", type=int)
-    r.add_argument("--runner")
+    w = r.add_mutually_exclusive_group()
+    w.add_argument("--runner")
+    w.add_argument("--program-dir", help="a folder whose `yard` runs the session")
+    r.add_argument("--lock", default=lock_path(),
+                   help="the host's one lock file, for a caller that gives this run another HOME")
     r.add_argument("--keep", action="store_true")
     a = sub.add_parser("role")
     a.add_argument("driver")
     a.add_argument("--deadline-secs", type=int)
+    a.add_argument("--total-secs", type=int)
+    a.add_argument("--max-tokens", type=int)
+    a.add_argument("--program-dir")
     a.add_argument("--runner")
     a.add_argument("--program", help="the tool's program, over the config's")
     a.add_argument("--config", default=CONFIG)

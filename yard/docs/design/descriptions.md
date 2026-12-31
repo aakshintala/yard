@@ -4,19 +4,12 @@ Status: proposal, 2026-12-03.
 
 ## 1. The problem
 
-A ticket today is a title and a `## Done when` list. That is what the lane that builds it needs, and it is all the console and the PR show. A reader who did not write the ticket cannot tell what is wrong today or what will be different after it merges.
-
-| Seen in the first days | Why it fails a reader |
-|---|---|
-| A title that is a code and a noun phrase, such as "Parks P1: a park has a taker and a topic" | It names the mechanism. It does not say what goes wrong without it |
-| A body that starts at `## Done when` | The checklist assumes the reader knows the design document it came from |
-| A PR body that is the ticket's body plus a list of decisions (the conductor writes it so) | The same gap, and nothing on what the lane changed or how to see that it works |
-
-The cost is not only the reader's. A reviewer job reads the same body, and a ticket that does not state its problem leaves the review to infer the intent from the checklist.
+A ticket that does not state its problem leaves readers and reviewers to infer its intent from the checklist.
 
 ## 2. The ticket
 
-A ticket's body opens with two short parts, before `## Done when`. The parts are those of the repo's `ticket.md` (section 5); yard ships the ones below.
+A ticket's body opens with two short parts, before `## Done when`.
+The parts are those of the repo's `ticket.md` (section 5); yard ships the ones below.
 
 | Part | What it holds | Limit |
 |---|---|---|
@@ -28,19 +21,32 @@ A ticket's body opens with two short parts, before `## Done when`. The parts are
 | `## Done when` | The checklist the lane builds to | |
 | `## Not in scope` | Optional. What a reader might expect here that another ticket holds | |
 
-The summary and the visible mark are set at filing (t-1180): `yard ticket new` is refused without `--summary`, naming the flag, and with a summary that is blank, more than one line, or over 140 bytes. `--visible` alone is yes; `--visible no` and leaving it out are no. `yard ticket edit <t> --summary <line> --visible yes|no` changes either one, raises no revision (neither is brief text) and records `ticket.summary` with the values it replaced. Both are owner-facing: the summary is what the console and the app show under the title, and what a status note quotes; the mark is how such a note picks what the owner will notice. `yard ticket capture` is filed by a role and takes `--summary` (required) and `--visible` as `ticket new` does. Tickets yard files itself (the conductor's flake and finding tickets) and tickets `yard import` copies over carry no summary and the mark no (D-1180-1); so does every ticket filed before t-1180. The console and app show no summary line for them, never the title twice or a placeholder, and a status note treats them as not visible. Every role brief that files a ticket asks for `--summary`.
+The summary and the visible mark are set at filing (t-1180): `yard ticket new` is refused without `--summary`, naming the flag, and with a summary that is blank, more than one line, or over 140 bytes.
+`--visible` alone is yes; `--visible no` and leaving it out are no.
+`yard ticket edit <t> --summary <line> --visible yes|no` changes either one, raises no revision (neither is brief text) and records `ticket.summary` with the values it replaced.
+Both are owner-facing: the summary is what the console and the app show under the title, and what a status note quotes; the mark is how such a note picks what the owner will notice.
+`yard ticket capture` is filed by a role and takes `--summary` (required) and `--visible` as `ticket new` does.
+Tickets yard files itself (the conductor's flake and finding tickets) and tickets `yard import` copies over carry no summary and the mark no (D-1180-1); so does every ticket filed before t-1180.
+The console and app show no summary line for them, never the title twice or a placeholder, and a status note treats them as not visible.
+Every role brief that files a ticket asks for `--summary`.
 
 "User" is whoever uses what the ticket changes: the person the product answers to, a role, a lane, an operator.
 
 The two parts are prose, not lists, written for the owner, and name no file, function or table: those belong in Done when.
 
-A split writes them for each part (pipeline.md, "Splitting a big ticket"). Every slice's body opens with `## Problem` then `## After this`, for that slice alone, then `## Done when` and the rest. The parent's problem follows at the end under `## The problem of the ticket this was split from`, so a slice keeps its evidence and has one `## Problem`; it is left out when it is the slice's own text.
+A split writes them for each part (pipeline.md, "Splitting a big ticket").
+Every slice's body opens with `## Problem` then `## After this`, for that slice alone, then `## Done when` and the rest.
+The parent's problem follows at the end under `## The problem of the ticket this was split from`, so a slice keeps its evidence and has one `## Problem`; it is left out when it is the slice's own text.
 
-Not every ticket needs them. A ticket a tool files from a failure (a flake sighting, a review finding filed as its own ticket) opens with the failure itself: its problem is that text and its outcome is always that the failure stops. Asking for two paragraphs there gets boilerplate. The rule covers tickets a role or a person writes.
+Not every ticket needs them.
+A ticket a tool files from a failure (a flake sighting, a review finding filed as its own ticket) opens with the failure itself: its problem is that text and its outcome is always that the failure stops.
+Asking for two paragraphs there gets boilerplate.
+The rule covers tickets a role or a person writes.
 
 ## 3. Who checks it, and what a miss costs
 
-Nothing refuses, parks or holds a ticket because of what its body leaves out, with the one exception of a job's own form, below. A missing part is reported, counted and shown; it never stops a build.
+Nothing refuses, parks or holds a ticket because of what its body leaves out, with the one exception of a job's own form, below.
+A missing part is reported, counted and shown; it never stops a build.
 
 | Where | What happens |
 |---|---|
@@ -55,15 +61,21 @@ The check, word for word:
 
 > Does the ticket say, in words a reader who has not seen the code follows, what goes wrong today and what is different after? Read meaning, not headings: a problem under "What happens" or "Why" counts. If either is missing, or only restates the title or Done when, name which in your form's `description`.
 
-`description` is one of `ok`, `problem`, `after`, `problem,after`, a field of the question pass's form (pipeline.md, section 3). A missing one counts as `ok` and sends no note; `yard job end` refuses any other value, so the job corrects it.
+`description` is one of `ok`, `problem`, `after`, `problem,after`, a field of the question pass's form (pipeline.md, section 3).
+A missing one counts as `ok` and sends no note; `yard job end` refuses any other value, so the job corrects it.
 
-What counts as code is a shape, not a judgement: a backtick, a path (`src/bin`, `config/settings.ini`) or source file name, a name like `a_b`, `aB`, `a::b` or `f()`, or a `--flag`. A link is not code, nor are two plain words with a slash between them, as in and/or: one slash makes a path only beside a usual directory's name (`src`, `bin`, `docs`) or before a file name with an extension.
+What counts as code is a shape, not a judgement: a backtick, a path (`src/bin`, `config/settings.ini`) or source file name, a name like `a_b`, `aB`, `a::b` or `f()`, or a `--flag`.
+A link is not code, nor are two plain words with a slash between them, as in and/or: one slash makes a path only beside a usual directory's name (`src`, `bin`, `docs`) or before a file name with an extension.
 
-Why it does not park. A product repo that yard serves may rule that no check refuses or blocks on what a body says, and the first one does: its earlier tools once gated on body wording, and lanes spent rounds fixing prose, not code. A park here would also come at the worst moment, after a lane has a slot. The question pass still asks its questions when a ticket is too unclear to build; that is a different test, of whether a lane can do the work.
+Why it does not park.
+A product repo that yard serves may rule that no check refuses or blocks on what a body says, and the first one does: its earlier tools once gated on body wording, and lanes spent rounds fixing prose, not code.
+A park here would also come at the worst moment, after a lane has a slot.
+The question pass still asks its questions when a ticket is too unclear to build; that is a different test, of whether a lane can do the work.
 
 Nor does `yard ticket create` refuse a body without the two headings: a heading with nothing useful under it would pass such a check, an issue with the meaning under other headings would fail it, and an imported issue (move.md) cannot be refused.
 
-Who the filer is. A ticket records `filed_by`, and `yard ticket show` prints it:
+Who the filer is.
+A ticket records `filed_by`, and `yard ticket show` prints it:
 
 | How the ticket was made | `filed_by` |
 |---|---|
@@ -72,13 +84,18 @@ Who the filer is. A ticket records `filed_by`, and `yard ticket show` prints it:
 | `yard import` | The role `[import] triage` names |
 | A row from before the column | `unknown` |
 
-A filer that is not a configured role, `admin` and `owner` included, has its note sent to `[tickets] unknown_filer`. Counts are kept under the filer stored on the ticket. A ticket whose filer is `unknown` is never exempt. The key has no default, since a role's name is config, not a constant: config load fails, naming the key, when `[tickets] unknown_filer` is absent or names no configured role.
+A filer that is not a configured role, `admin` and `owner` included, has its note sent to `[tickets] unknown_filer`.
+Counts are kept under the filer stored on the ticket.
+A ticket whose filer is `unknown` is never exempt.
+The key has no default, since a role's name is config, not a constant: config load fails, naming the key, when `[tickets] unknown_filer` is absent or names no configured role.
 
-For an imported issue the filer is the triage role (`[import] triage`, move.md), which writes the two parts when it triages. In practice the problem is usually there under some heading and the outcome is the part missing.
+For an imported issue the filer is the triage role (`[import] triage`, move.md), which writes the two parts when it triages.
+In practice the problem is usually there under some heading and the outcome is the part missing.
 
 ## 4. The PR
 
-The conductor writes a PR's body from the ticket (the open-PR step and every later update), by filling the repo's `pr.md` (section 5). The parts it can fill:
+The conductor writes a PR's body from the ticket (the open-PR step and every later update), by filling the repo's `pr.md` (section 5).
+The parts it can fill:
 
 | Part | From |
 |---|---|
@@ -89,6 +106,7 @@ The conductor writes a PR's body from the ticket (the open-PR step and every lat
 | `## How to check` | The same handoff's `check`: at most 5 lines, each a command to run with the result to expect, or a thing to look at with what it should show. "Run the tests" is not one |
 | `## Left out` | The same handoff's `left_out`: what the ticket asked for that the change does not do. Absent when it is empty |
 | `## Why no test` | The first `Why no test:` line of the newest author handoff's `left_out`, or of the newest build handoff's `left_out` if the author gives none. "Left out" does not repeat it (review-rounds.md, section 2e). Absent when there is none. A `pr_template` without `{why_no_test}` keeps the reason under `## Left out` |
+| `## Never reproduced` | For a ticket whose diagnosis is `unreproduced`: that the bug was never reproduced, the `<file>:<line>` where reading found the cause, and the newest build handoff's `failing_test` and `failure_line`, the test that failed before the fix (review-rounds.md, section 2e). Absent for any other ticket. A `pr_template` without `{unreproduced}` keeps it under `## Left out` |
 | `## Weakened tests` | The same handoff's `weakened`: each test deleted, skipped or made to assert less. Absent when it is `none` |
 | `## Done when` | The ticket's |
 | `## Decisions` | The ticket's role decisions, each with its id and who made it |
@@ -97,9 +115,12 @@ The conductor writes a PR's body from the ticket (the open-PR step and every lat
 | `## Known failing on main` | For a repo that sets `ci_verdict` (ci-throughput.md, section 1): each test the newest `yard/ci` verdict forgave, by workflow, job, binary and test. Absent when the verdict forgave none |
 | A role's note | A role's note on the ticket, after a rule |
 
-The shipped `pr.md` leaves out `## Decisions` and the role's note: yard's repos are public, and a reader needs neither to judge the change. Both stay in yard's store, the console and `yard ticket show`. A repo may put them back in its own `pr_template`.
+The shipped `pr.md` leaves out `## Decisions` and the role's note: yard's repos are public, and a reader needs neither to judge the change.
+Both stay in yard's store, the console and `yard ticket show`.
+A repo may put them back in its own `pr_template`.
 
-Redaction. One pass runs at the GitHub port, over every free-text field yard sends (PR body and title, issue comments, resolution note, close reason), whoever wrote it:
+Redaction.
+One pass runs at the GitHub port, over every free-text field yard sends (PR body and title, issue comments, resolution note, close reason), whoever wrote it:
 
 | Removed | Replaced by |
 |---|---|
@@ -109,13 +130,34 @@ Redaction. One pass runs at the GitHub port, over every free-text field yard sen
 | A home path, `/Users/<x>` or `/home/<x>` from any host | `~`. A user name outside a path is not matched: it is an ordinary word, and may be the repository owner's name |
 | A configured host name or address of 4 or more characters, as a whole word, any case; and any name ending `.ts.net` | `[host]` |
 
-Posts and GitHub text use `session_log::Redactor::remove_output` (its counted variant for sender notices), the same secret removal as job output, before the separate host and path masks. It matches known values, including their JSON-escaped spelling, and built-in token shapes; runtime held tokens and issued-token checks remain covered. Unknown passwords and encoded secrets are not covered. Existing saved logs are not rewritten, and no unredacted copy is kept by this pass. A lane's brief still says to write no path or host name.
+Posts and GitHub text use `session_log::Redactor::remove_output` (its counted variant for sender notices), the same secret removal as job output, before the separate host and path masks.
+It matches known values, including their JSON-escaped spelling, and built-in token shapes; runtime held tokens and issued-token checks remain covered.
+Unknown passwords and encoded secrets are not covered.
+Existing saved logs are not rewritten, and no unredacted copy is kept by this pass.
+There is no limit on how many values yardd holds: every one is removed.
+When the secret remover cannot be built, the text is refused, never saved or sent uncleaned: the post, the GitHub write or the job's output fails with an error that says so.
+The chief then gets one alert, at most once an hour while it lasts, and the owner gets it when no chief is set.
+Its words are fixed, so it is the one post written without the remover.
+A job's supervisor cannot reach the store, so it leaves an empty mark in the job's directory, and `yardd` writes the alert when starting that job, waiting on it or reading its result fails for this reason.
+A lane's brief still says to write no path or host name.
 
-When the body is written. The conductor writes the PR's body when it opens the PR and again at every push step, whatever the ticket's decisions, so a fix's `changed` reaches it at that push.
+When the body is written.
+The conductor writes the PR's body when it opens the PR and again at every push step, whatever the ticket's decisions, so a fix's `changed` reaches it at that push.
 
-An edit on the pull request. `## What changed` and `## How to check` may be corrected on GitHub. An edited section stays, in every later body and in the squash message (section 4a), until a later `done` handoff gives different text for that section than the one yardd last wrote there from a handoff. yardd keeps that text for each ticket (`pr_written`); the other section and a section nobody edited are written from the handoff. Every other section is written over. A section emptied on the PR stays empty: its heading stays in the body, over an HTML comment that does not show, and the squash message leaves the section out. A heading inside a fenced code block is part of the section. A PR with nothing kept for it, one last written before yardd kept the text, counts a section as edited when it is not the text of any of the ticket's `done` handoffs. A section is written from the handoff when the PR cannot be read, when its heading is gone, or when the repo's `pr.md` gives it no section of its own: the placeholder alone under a heading, with the next heading or nothing after it.
+An edit on the pull request.
+`## What changed` and `## How to check` may be corrected on GitHub.
+An edited section stays, in every later body and in the squash message (section 4a), until a later `done` handoff gives different text for that section than the one yardd last wrote there from a handoff.
+yardd keeps that text for each ticket (`pr_written`); the other section and a section nobody edited are written from the handoff.
+Every other section is written over.
+A section emptied on the PR stays empty: its heading stays in the body, over an HTML comment that does not show, and the squash message leaves the section out.
+A heading inside a fenced code block is part of the section.
+A PR with nothing kept for it, one last written before yardd kept the text, counts a section as edited when it is not the text of any of the ticket's `done` handoffs.
+A section is written from the handoff when the PR cannot be read, when its heading is gone, or when the repo's `pr.md` gives it no section of its own: the placeholder alone under a heading, with the next heading or nothing after it.
 
-The build, fix and repair jobs give the fields in the form each ends with through `yard job end` (pipeline.md, section 3). A ticket whose jobs all ended before handoffs reads `CHANGED:` and `CHECK:` blocks from the jobs' text, by the cases below. The fields are information. No review reads them for findings, no gate reads them, and nothing about them holds a merge.
+The build, fix and repair jobs give the fields in the form each ends with through `yard job end` (pipeline.md, section 3).
+A ticket whose jobs all ended before handoffs reads `CHANGED:` and `CHECK:` blocks from the jobs' text, by the cases below.
+The fields are information.
+No review reads them for findings, no gate reads them, and nothing about them holds a merge.
 
 | Case | What the conductor does |
 |---|---|
@@ -124,11 +166,13 @@ The build, fix and repair jobs give the fields in the form each ends with throug
 | A path, host name or token in a block | Removed by the redaction above before the body is sent, as far as its rules reach: a home path becomes `~`, a configured host name `[host]`, a token yardd holds `[secret removed]`. A user name outside a path stays |
 | A closing keyword before an issue reference ("fixes #12") | The reference is written as plain text, not a link GitHub acts on. A lane's prose must not close an issue; only the conductor's link line does |
 
-The GitHub issue of an imported ticket is not rewritten by yard. The triage role edits it when it triages, by that repo's own workflow.
+The GitHub issue of an imported ticket is not rewritten by yard.
+The triage role edits it when it triages, by that repo's own workflow.
 
 ## 4a. The squash commit
 
-A PR merges by its repo's `merge_method` (repos.md section 2): by default as one squash commit, and yard sends that commit's title and message with the merge. GitHub's default message for a PR of several commits lists the branch's commit messages, so a lane commit saying "fixes #N" would close #N on merge.
+A PR merges by its repo's `merge_method` (repos.md section 2): by default as one squash commit, and yard sends that commit's title and message with the merge.
+GitHub's default message for a PR of several commits lists the branch's commit messages, so a lane commit saying "fixes #N" would close #N on merge.
 
 | Part | From |
 |---|---|
@@ -136,13 +180,16 @@ A PR merges by its repo's `merge_method` (repos.md section 2): by default as one
 | Message | The PR body's template filled with the link line, the `CHANGED:` block and the `CHECK:` block only, so each shows where and under what text the PR body shows it (with the shipped template: the link line, `## What changed`, `## How to check`). A template that omits a block, or puts text around it on its line, does the same in the commit; text the template holds on lines of its own, or under another part's heading, is not sent. Nothing else: no problem text, Done when, decisions, notes or evidence (section 8) |
 | Source | The parts the PR is written from at the merge: the conductor writes the PR's title and body from them just before it merges, then sends the commit from the same parts, so a ticket edit made while CI ran cannot make the commit differ from the PR. A body edited by hand on GitHub is not sent, except an edited `## What changed` or `## How to check` (section 4) |
 
-Only the link line can close an issue, in the commit as in the body: closing keywords in the blocks are made plain text the same way, and under `squash` no branch commit's message reaches main's log. Both texts go through the redaction of section 4.
+Only the link line can close an issue, in the commit as in the body: closing keywords in the blocks are made plain text the same way, and under `squash` no branch commit's message reaches main's log.
+Both texts go through the redaction of section 4.
 
-A repo whose `merge_method` is `merge` gets a merge commit with the same title and message as the table above. The branch's own commits reach main beside it, so their messages reach main's log too: a lane in such a repo keeps issue-closing keywords (`fixes`, `closes`, `resolves` before a `#N`) out of its commit messages (t-653, D-653-1), and the conductor's own commits (`<ticket id>: <ticket title>`, and its fix and repair commits) put a ticket title's closing references in a code span the same way as the PR title does.
+A repo whose `merge_method` is `merge` gets a merge commit with the same title and message as the table above.
+The branch's own commits reach main beside it, so their messages reach main's log too: a lane in such a repo keeps issue-closing keywords (`fixes`, `closes`, `resolves` before a `#N`) out of its commit messages (t-653, D-653-1), and the conductor's own commits (`<ticket id>: <ticket title>`, and its fix and repair commits) put a ticket title's closing references in a code span the same way as the PR title does.
 
 ## 4b. Screenshots of the app
 
-An app ticket that changes how a screen looks shows the reviewer and the owner pictures of it, not only the text drawings in `app/screens/*.txt` (t-911, D-911-1). A lane has no display, so "screenshots" means the PNGs the headless test runtime writes: `SCREENSHOTS=<dir>` on the app's drawing tests (`app/AGENTS.md`, Screenshots).
+An app ticket that changes how a screen looks shows the reviewer and the owner pictures of it, not only the text drawings in `app/screens/*.txt` (t-911, D-911-1).
+A lane has no display, so "screenshots" means the PNGs the headless test runtime writes: `SCREENSHOTS=<dir>` on the app's drawing tests (`app/AGENTS.md`, Screenshots).
 
 | Item | Rule |
 |---|---|
@@ -159,7 +206,7 @@ A ticket's parts and a PR body's parts are config, so a repo that wants other pa
 |---|---|
 | Where | Two Markdown files, `ticket.md` and `pr.md`, in the directory `[jobs] templates` names (default `"templates"`), resolved as `briefs` is. A repo may name its own with `[repos."<owner>/<name>"] ticket_template` and `pr_template`, each a file path resolved the same way; a repo's key wins over the directory's file, per file. Both tables refuse unknown keys, so each key is in its table. Yard ships `ticket.md` holding section 2's parts and `pr.md` holding section 4's, without `{decisions}` and `{note}` and their headings. The PR's title and the squash commit's subject are the repo's `pr_title` and `commit_message` (repos.md section 2) |
 | `ticket.md` | The parts a ticket's body opens with: each a `##` heading and, under it, a few lines saying what goes there. The shipped file says the two parts are written for the owner and shows one good example of each. The file is text for a writer, not a schema. `yard ticket template [--repo <owner>/<name>]` prints it: the repo's file with `--repo`, the directory's without it. The roles' charters point at the command instead of copying the parts |
-| `pr.md` | The PR body, with one placeholder per part of section 4: `{link}`, `{problem}`, `{after}`, `{changed}`, `{check}`, `{left_out}`, `{why_no_test}`, `{weakened}`, `{done_when}`, `{decisions}`, `{evidence}`, `{repairs}`, `{forgiven}`, `{note}`. The conductor fills it at every body write, in the file's order. A placeholder is `{name}`, `name` of letters, digits and `_`, and must be one of those above; a `{` not starting such a name, or not closed by `}` after it, is text. A directory named by default, with no `templates` directory beside the config, gives the shipped files; one that exists must hold both files. A part is empty when its text is empty or only whitespace. A line holding only one placeholder whose part is empty is removed, and so is the nearest non-blank line above it when that line is a Markdown heading (starts with `#`) and no other non-empty part sits between them; runs of blank lines left behind collapse to one. A placeholder inside other text is replaced by its text, empty or not. Closing keywords are made plain on the assembled text of each line outside `{link}`, so a keyword in the file and a reference in a part count together. Text outside placeholders is sent as written, through the redaction of section 4 |
+| `pr.md` | The PR body, with one placeholder per part of section 4: `{link}`, `{problem}`, `{after}`, `{changed}`, `{check}`, `{left_out}`, `{why_no_test}`, `{unreproduced}`, `{weakened}`, `{done_when}`, `{decisions}`, `{evidence}`, `{repairs}`, `{forgiven}`, `{note}`. The conductor fills it at every body write, in the file's order. A placeholder is `{name}`, `name` of letters, digits and `_`, and must be one of those above; a `{` not starting such a name, or not closed by `}` after it, is text. A directory named by default, with no `templates` directory beside the config, gives the shipped files; one that exists must hold both files. A part is empty when its text is empty or only whitespace. A line holding only one placeholder whose part is empty is removed, and so is the nearest non-blank line above it when that line is a Markdown heading (starts with `#`) and no other non-empty part sits between them; runs of blank lines left behind collapse to one. A placeholder inside other text is replaced by its text, empty or not. Closing keywords are made plain on the assembled text of each line outside `{link}`, so a keyword in the file and a reference in a part count together. Text outside placeholders is sent as written, through the redaction of section 4 |
 | What stays code | Where each placeholder's text comes from, the 5-line cut, the redaction and the link line's keyword handling. Those are rules about safety and truth, not shape |
 | A bad template | Config load fails, naming the file: a missing file, a `pr.md` without `{link}` (the link line is the only thing that closes an issue), or an unknown placeholder |
 
@@ -167,7 +214,8 @@ The question pass's check (section 3) reads meaning, not headings, and stays as 
 
 ## 6. A title fits a row
 
-A title must fit a row of the Tickets list (console-api.md). Without a limit, a finding yardd files takes the finding's whole first line as its title, file and line range included, and fills three lines there.
+A title must fit a row of the Tickets list (console-api.md).
+Without a limit, a finding yardd files takes the finding's whole first line as its title, file and line range included, and fills three lines there.
 
 | Item | Rule |
 |---|---|
@@ -192,7 +240,8 @@ A title must fit a row of the Tickets list (console-api.md). Without a limit, a 
 
 ## 8. The other text yard sends to GitHub
 
-Besides the PR body, yard writes to GitHub when it closes a PR without a merge and in the resolution note on the issue. Neither lists decisions, quotes the owner's console posts or gives a close reason.
+Besides the PR body, yard writes to GitHub when it closes a PR without a merge and in the resolution note on the issue.
+Neither lists decisions, quotes the owner's console posts or gives a close reason.
 
 | Item | Rule |
 |---|---|

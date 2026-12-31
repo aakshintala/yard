@@ -313,11 +313,7 @@ pub fn parse(input: &[u8]) -> Result<Page, Vec<Refusal>> {
 // Queries are still run through the normal read-only query path when filling.
 fn one_select(query: &str) -> bool {
     let q = query.trim();
-    if !q.get(..6).is_some_and(|s| s.eq_ignore_ascii_case("select"))
-        || !q
-            .get(6..7)
-            .is_some_and(|s| s.chars().all(char::is_whitespace))
-    {
+    if !yard_store::store::starts_a_select(q) {
         return false;
     }
     let bytes = q.as_bytes();
@@ -848,6 +844,29 @@ mod tests {
         );
         assert!(one_select("SELECT ';' AS value;"));
         assert!(!one_select("SELECT 1; SELECT 2"));
+    }
+    #[test]
+    fn query_prefixes_and_statement_boundaries() {
+        let check = |query: &str| {
+            let page =
+                serde_json::json!({"v": 1, "title": "query", "queries": {"q": query}, "parts": []});
+            parse(page.to_string().as_bytes()).is_ok()
+        };
+        for query in [
+            "WITH x AS (SELECT 1 AS a) SELECT a FROM x",
+            "-- leading comment\n/* another */ WITH x AS (SELECT 1 AS a) SELECT a FROM x",
+            "/* comment */ SELECT 1",
+            "WITH RECURSIVE days(d) AS (SELECT date('2026-01-01') UNION ALL SELECT date(d, '+1 day') FROM days WHERE d < '2026-01-03') SELECT d FROM days",
+        ] {
+            assert!(check(query), "{query}");
+        }
+        for query in [
+            "WITH x AS (SELECT 1) SELECT 1; SELECT 2",
+            "-- comment\nWITH x AS (SELECT 1) SELECT 1; /* comment */ SELECT 2",
+            "VALUES (1)",
+        ] {
+            assert!(!check(query), "{query}");
+        }
     }
     #[test]
     fn query_comments_do_not_change_statement_boundaries() {

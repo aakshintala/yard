@@ -133,17 +133,10 @@ fn unique() -> String {
 
 /// Now, as fine as the clock gives it: the counter starts at 0 in every process, so this alone
 /// keeps apart the names two copies of the app make.
-#[cfg(not(target_arch = "wasm32"))]
 fn stamp() -> u128 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos())
-}
-
-/// Now. `SystemTime::now` panics in a browser.
-#[cfg(target_arch = "wasm32")]
-fn stamp() -> u128 {
-    crate::profile::now_ms() as u128
 }
 
 /// Where the files of the draft kept under `draft` are kept.

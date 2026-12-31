@@ -224,6 +224,8 @@ fn a_git_call_waits_for_its_child_and_leaves_a_late_one_to_kill() {
 
 mod branch_lines;
 mod branches;
+mod build_history;
+mod clones;
 mod credentials;
 mod deploy;
 mod files;
@@ -235,6 +237,7 @@ mod merge_saves;
 mod patch;
 mod renumber;
 mod reset_keep;
+mod saved_named;
 mod saves;
 mod scratch;
 mod start;

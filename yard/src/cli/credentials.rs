@@ -46,7 +46,13 @@ pub(super) fn credential_helper(
         }
         Ok(send(config, &request)?.text)
     };
-    credential(action, &text, config.map(|config| &config.repos), &gh_token)
+    // A held token is for the one repo its process fetches, which need not be
+    // served: the skills pack (`docs/design/skills.md`).
+    let repos = match held().is_some_and(|token| !token.is_empty()) {
+        true => None,
+        false => config.map(|config| &config.repos),
+    };
+    credential(action, &text, repos, &gh_token)
 }
 
 /// `YARD_GIT_TOKEN` from the environment, if set: a GitHub token held for

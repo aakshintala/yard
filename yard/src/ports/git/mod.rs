@@ -45,7 +45,30 @@ pub(crate) fn saved_workflow_refusal(
     })
 }
 
+/// Saved-work refs use ticket ids, not arbitrary Git refspecs from a body.
+pub(crate) fn named_saved_refs(body: &str) -> Vec<String> {
+    const PREFIX: &str = "refs/yard/closed/t-";
+    let mut refs = Vec::new();
+    for tail in body.split(PREFIX).skip(1) {
+        let digits: String = tail.chars().take_while(char::is_ascii_digit).collect();
+        if digits.is_empty()
+            || tail[digits.len()..]
+                .starts_with(|c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        {
+            continue;
+        }
+        let reference = format!("{PREFIX}{digits}");
+        if !refs.contains(&reference) {
+            refs.push(reference);
+        }
+    }
+    refs
+}
+
 pub trait Git {
+    /// Fetch saved-work refs named in a build's ticket body into this host's
+    /// clone. Return refs no longer on the remote; other failures are errors.
+    fn fetch_named_saved(&self, worktree: &Worktree, body: &str) -> Result<Vec<String>, PortError>;
     /// Create the ticket's worktree and branch, or return the ones that exist.
     fn worktree(&self, repo: &str, ticket: TicketId) -> Result<Worktree, PortError>;
 
@@ -71,8 +94,10 @@ pub trait Git {
     /// worktree and branch: the commit is fetched from the remote and checked
     /// out under a path of its own, made clean when it exists. Nothing of the
     /// ticket's worktree, branch or wip ref is read or changed, so work an
-    /// earlier job left on this host stays as it was. `None` when the
-    /// remote does not hold `commit`. [`Git::remove_worktree`] removes it
+    /// earlier job left on this host stays as it was. A registered checkout is
+    /// reused; an unregistered path is replaced without following a symlink
+    /// at that path. `None` when the remote does not hold `commit`.
+    /// [`Git::remove_worktree`] removes it
     /// with the ticket's worktree.
     fn scratch_checkout(
         &self,
@@ -190,6 +215,10 @@ pub trait Git {
     /// branch is not on the remote; it is never made again.
     fn push_empty(&self, worktree: &Worktree, on: &CommitSha) -> Result<EmptyPush, PortError>;
 
+    /// Calculate the tree a WIP save would contain, including deferred work,
+    /// without pushing a ref or changing the worktree, index or branch.
+    fn wip_tree(&self, worktree: &Worktree) -> Result<String, PortError>;
+
     /// Save the worktree's work to [`wip_ref`] of its branch on the remote,
     /// and return the commit pushed: the head when nothing is uncommitted,
     /// else one commit on top of the head holding the worktree's files,
@@ -302,6 +331,19 @@ pub trait Git {
     /// cannot be asked. No fetch.
     fn main_head(&self, _worktree: &Worktree) -> Result<Option<CommitSha>, PortError> {
         Ok(None)
+    }
+
+    /// Read all ancestors of a build that is on the locally held main.
+    /// No fetch: an unavailable or shallow history is an error, not a guess.
+    fn build_history(
+        &self,
+        _worktree: &Worktree,
+        _build: &CommitSha,
+    ) -> Result<Vec<CommitSha>, PortError> {
+        Err(PortError::Failed {
+            port: "git",
+            message: "build history is unavailable".into(),
+        })
     }
 
     /// The commit the branch's wip ref holds on the remote now, asked of the
@@ -685,7 +727,9 @@ pub trait Git {
     /// files included and ignored ones left out, as one commit on top of
     /// its head made through a temporary index, and push that commit to
     /// [`closed_ref`] on the remote. The branch, the index and the files do
-    /// not move. `None` when the ticket has no worktree: nothing to save.
+    /// not move. `None` when there is no worktree or the snapshot has the
+    /// same tree as its newest main ancestor. Unchanged workflows take main's
+    /// current versions in the saved commit.
     fn save_closed(&self, repo: &str, ticket: TicketId) -> Result<Option<CommitSha>, PortError>;
 
     /// Delete [`closed_ref`] from the remote. A ref already gone is deleted
@@ -693,10 +737,11 @@ pub trait Git {
     fn delete_closed(&self, repo: &str, ticket: TicketId) -> Result<(), PortError>;
 
     /// The commit [`Git::save_closed`] would push now, made as it makes it
-    /// and pushed nowhere, with every workflow file at it, at the head of the
-    /// remote branch the worktree pushes to (fetched first) and at the newest
-    /// commit of main its head descends from: the push step's compare, for a
-    /// close (parks.md section 3b). `None` when the ticket has no worktree.
+    /// and pushed nowhere, with every workflow file at the original snapshot,
+    /// at the remote closed ref (fetched first), and at the newest commit of
+    /// main the snapshot descends from: the push step's compare, for a
+    /// close (parks.md section 3b). `None` when there is no worktree or no
+    /// work of the ticket's own.
     fn closed_workflows(
         &self,
         repo: &str,
@@ -816,7 +861,7 @@ pub trait Git {
     /// bundle holding the one ref [`live::bundle::bundle_ref`], as the
     /// worker's push step has it written (identities.md, ticket 16). Writes
     /// no other ref and pushes nothing. `None` only for
-    /// [`live::bundle::Outgoing::Closed`] with no worktree.
+    /// [`live::bundle::Outgoing::Closed`] with no worktree or no work of its own.
     fn park_bundle(
         &self,
         _repo: &str,

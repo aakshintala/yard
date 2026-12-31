@@ -71,8 +71,11 @@ pub(super) fn names_a_path(command: &Command) -> Option<&'static str> {
         Command::Pipeline { .. } => None,
         Command::Page {
             command:
-                crate::cli::PageCommand::Check { file } | crate::cli::PageCommand::Fill { file, .. },
+                crate::cli::PageCommand::Check { file }
+                | crate::cli::PageCommand::Fill { file, .. }
+                | crate::cli::PageCommand::Put { file, .. },
         } => (file.as_os_str() != "-").then_some("file"),
+        Command::Page { .. } => None,
         Command::Report {
             command: crate::cli::ReportCommand::Write { file, .. },
         } => file
@@ -132,6 +135,9 @@ pub(super) fn names_a_path(command: &Command) -> Option<&'static str> {
             command: crate::cli::FileCommand::Get { .. },
         } => Some("out"),
         Command::File { .. } => None,
+        Command::Skill {
+            command: crate::cli::SkillCommand::Show { out: Some(_), .. },
+        } => Some("out"),
         Command::Outside {
             command: crate::cli::OutsideCommand::Ask { text_file, .. },
         } => text_file
@@ -226,6 +232,7 @@ pub(super) fn names_a_path(command: &Command) -> Option<&'static str> {
         | Command::Session { .. }
         | Command::Journal { .. }
         | Command::Shelf { .. }
+        | Command::Skill { .. }
         | Command::Search(crate::cli::SearchArgs { .. })
         | Command::Query(_)
         | Command::Find(_)
@@ -251,6 +258,7 @@ pub(super) fn names_a_path(command: &Command) -> Option<&'static str> {
         | Command::Stats { .. }
         | Command::Flake { .. }
         | Command::Guide { .. }
+        | Command::Repo { .. }
         | Command::Check { .. } => None,
     }
 }
@@ -411,6 +419,10 @@ pub(super) fn claimed_name(command: &Command) -> Option<&str> {
             command: DiagnoseCommand::Again { by, .. },
         }
         | Command::Note(NoteArgs { by, .. })
+        | Command::Page {
+            command:
+                crate::cli::PageCommand::Put { by, .. } | crate::cli::PageCommand::Remove { by, .. },
+        }
         | Command::Work {
             command:
                 WorkCommand::Open { by, .. }

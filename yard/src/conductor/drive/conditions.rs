@@ -599,6 +599,7 @@ impl Conductor<'_> {
         &self,
         ticket: &Ticket,
         facts: &Facts,
+        step: Step,
         mergeable: Mergeable,
         located: &mut bool,
     ) -> Result<(Option<ParkReport>, bool), Halt> {
@@ -608,12 +609,12 @@ impl Conductor<'_> {
         };
         let now = self.store.now();
         let window = self.settings().ci_start();
-        if ci_missing_report(&self.store.events(id)?, now, commit, window).is_none() {
+        if ci_missing_report(&self.store.events(id)?, now, commit, window, step).is_none() {
             return Ok((None, false));
         }
         if mergeable == Mergeable::Unknown {
-            self.needs_yardd(Step::WaitCi, ticket)?;
-            if self.relocate(located, Step::WaitCi, ticket, facts)? {
+            self.needs_yardd(step, ticket)?;
+            if self.relocate(located, step, ticket, facts)? {
                 return Err(Halt::Superseded);
             }
             let worktree = facts
@@ -622,9 +623,14 @@ impl Conductor<'_> {
                 .ok_or(ConductorError::Missing("a worktree"))?;
             if self.git.conflicts_with_main(worktree, commit)? {
                 // An unpark while Git was reading main starts the window again.
-                let expired =
-                    ci_missing_report(&self.store.events(id)?, self.store.now(), commit, window)
-                        .is_some();
+                let expired = ci_missing_report(
+                    &self.store.events(id)?,
+                    self.store.now(),
+                    commit,
+                    window,
+                    step,
+                )
+                .is_some();
                 return Ok((None, expired));
             }
         }
@@ -652,7 +658,7 @@ impl Conductor<'_> {
         let cause = ci_missing_cause(commit, workflows, changed);
         let mut parked = None;
         self.store.append_held_if(self.held(id), |rows| {
-            let Some(mut report) = ci_missing_report(rows, now, commit, window) else {
+            let Some(mut report) = ci_missing_report(rows, now, commit, window, step) else {
                 return Ok(None);
             };
             report.seen = format!("{cause}; {}", report.seen);

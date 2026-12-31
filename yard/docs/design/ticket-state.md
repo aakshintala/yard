@@ -1,131 +1,94 @@
 # One current state per ticket
 
-Design for t-2648, answering P-17069. Steps 1 to 3 of the last section are
-built; the chief ratified their store migration (D-2657-1). The rest is a
-proposal. "As built" in section 3 says what the store keeps now.
+Design for t-2648, answering P-17069.
+Steps 1 to 3 of the last section are built; the chief ratified their store migration (D-2657-1).
+The rest is a proposal.
+"As built" in section 3 says what the store keeps now.
 
-Source read: `8555e63cb6f6b0f0725e91ee0f70f8cf89af541a`. The ticket's
-approximate call counts were measured at `d912627cfa26`; they are evidence of
-spread, not a fresh benchmark. The local cost exception ledger is
-`yard/src/testing/history_cost.rs`. No t-2607 timings or D-2435-1/D-2435-2
-records are present in this checkout; their numeric measurements remain
-UNVERIFIED here. D-2435-2's shared raw-history cache is compared below as the
-ticket describes it. Do not claim a measured speedup from this design.
+Source read: `8555e63cb6f6b0f0725e91ee0f70f8cf89af541a`.
+
+The local cost exception ledger is `yard/src/testing/history_cost.rs`.
+No t-2607 timings or D-2435-1/D-2435-2 records are present in this checkout; their numeric measurements remain UNVERIFIED here.
+D-2435-2's shared raw-history cache is compared below as the ticket describes it.
+Do not claim a measured speedup from this design.
 
 ## 1. The kept value and its reader
 
-The event log remains the durable record. One store-owned projection is the
-only implementation of its interpretation. Call it `TicketState` here (not the
-existing open/closed `TicketState` enum). Names below describe a proposed API,
-not functions already implemented.
+The event log remains the durable record.
+One store-owned projection is the only implementation of its interpretation.
+Call it `TicketState` here (not the existing open/closed `TicketState` enum).
+Names below describe a proposed API, not functions already implemented.
 
 `Store::ticket_state(id)` reads a snapshot containing:
 
-- A projection version and the last applied event sequence, including when the
-  last event occurred and the maximum event time (these differ if clocks move).
-- All event-derived `Facts`, preserving the semantics in
-  `ticket_state/position/facts.rs`, `fold.rs` and `ticket_state/supersede.rs`: graph progress,
-  heads and checks, diagnosis/proof, questions, review and verify progress,
-  findings, placements, repairs, no-progress counters, approvals and closing
-  intent. Extract the existing fold; do not write a second interpretation.
-- The last meaningful record, latest closing record, open stop and its event
-  sequence, reason, report, taker, topic, start and release condition; round,
-  acknowledged/admitted round, limits reached and round-alert inputs. This
-  replaces the event interpretation behind `parks` in t-2088, not its unrelated
-  board writes or other work.
-- Per-node run totals, completed/failed counts, active/latest run references,
-  and the latest result and phase inputs used on ticket pages. All-time counts
-  include earlier incarnations of a reopened ticket; graph-local progress
-  resets exactly where the existing fold resets it. Keep both where required.
-- Page summary inputs: latest head/PR references, effective event-derived tier,
-  review/fix counts, close time and reason, park and phase summary, and event
-  references needed to link to reports. Large reports and log text stay in
-  their existing tables/files and are fetched only when requested.
+- A projection version and the last applied event sequence, including when the last event occurred and the maximum event time (these differ if clocks move).
+- All event-derived `Facts`, preserving the semantics in `ticket_state/position/facts.rs`, `fold.rs` and `ticket_state/supersede.rs`: graph progress, heads and checks, diagnosis/proof, questions, review and verify progress, findings, placements, repairs, no-progress counters, approvals and closing intent.
+  Extract the existing fold; do not write a second interpretation.
+- The last meaningful record, latest closing record, open stop and its event sequence, reason, report, taker, topic, start and release condition; round, acknowledged/admitted round, limits reached and round-alert inputs.
+  This replaces the event interpretation behind `parks` in t-2088, not its unrelated board writes or other work.
+- Per-node run totals, completed/failed counts, active/latest run references, and the latest result and phase inputs used on ticket pages.
+  All-time counts include earlier incarnations of a reopened ticket; graph-local progress resets exactly where the existing fold resets it.
+  Keep both where required.
+- Page summary inputs: latest head/PR references, effective event-derived tier, review/fix counts, close time and reason, park and phase summary, and event references needed to link to reports.
+  Large reports and log text stay in their existing tables/files and are fetched only when requested.
 
-Do not serialize the current `Facts` struct blindly into one ever-growing
-blob. `pushed_all`, captures, findings, placements, commands and similar
-collections can grow with the record. Keep scalar continuation state in one
-row per ticket and growing keyed members in projection child tables, indexed
-by ticket and their lookup/order key. A single event changes only the affected
-members and counters. Return scalar summaries separately from explicitly
-paged collections; the reducer may query a member by key, never load every
-member to apply an unrelated event, except the short collections named below.
-Exact full `Facts` can be assembled for
-compatibility during migration, but is not the list-page API or the long-term
-fast path. Refactoring such collections into incremental continuation state
-must preserve full-fold equivalence; it is part of implementation, not an
-assumption that today's collections are already bounded. The preparatory
-transition in t-2662 provides `EventState::advance(&Event)`; `Facts::fold` applies
-it from empty and returns the contained facts, preserving their equality.
-`EventState` retains those facts plus the park continuation. The repeat
-event/count and same-head check/count are retained facts; the last park
-reason, its step and whether it was the close's own park
-are explicit continuation fields. No event history is retained to resume.
+Do not serialize the current `Facts` struct blindly into one ever-growing blob.
+`pushed_all`, captures, findings, placements, commands and similar collections can grow with the record.
+Keep scalar continuation state in one row per ticket and growing keyed members in projection child tables, indexed by ticket and their lookup/order key.
+A single event changes only the affected members and counters.
+Return scalar summaries separately from explicitly paged collections; the reducer may query a member by key, never load every member to apply an unrelated event, except the short collections named below.
+Exact full `Facts` can be assembled for compatibility during migration, but is not the list-page API or the long-term fast path.
+Refactoring such collections into incremental continuation state must preserve full-fold equivalence; it is part of implementation, not an assumption that today's collections are already bounded.
+The preparatory transition in t-2662 provides `EventState::advance(&Event)`; `Facts::fold` applies it from empty and returns the contained facts, preserving their equality.
+`EventState` retains those facts plus the park continuation.
+The repeat event/count and same-head check/count are retained facts; the last park reason, its step and whether it was the close's own park are explicit continuation fields.
+No event history is retained to resume.
 Existing review supersede, fix and verify records remain continuation too.
-The transition leaves the externally supplied review epoch unchanged, including
-on reopen. Decoding still rejects malformed known events before transition;
-unknown names and legacy optional fields keep their existing interpretation.
+The transition leaves the externally supplied review epoch unchanged, including on reopen.
+Decoding still rejects malformed known events before transition; unknown names and legacy optional fields keep their existing interpretation.
 That step stored nothing; t-2973 stores the state.
 
-The persistence preparation in t-2971 adds `ticket_state::members`: point
-insert-once, replacement, removal and counter operations, plus ordinal-keyed
-append for collections where repeated values are meaningful. Keyed members
-retain first-insertion order on replacement; removal and reinsertion append a
-new position. Ordinals are explicit continuation, survive clearing and are
-validated on restore (duplicate keys/ordinals and an ordinal at or beyond the
-next ordinal are rejected). Restoring generates no writes. The in-memory keyed
-backend emits ordered child-row edits; a replacement contains only its key and
-new value, not the collection. Materializing all members is an explicit read,
-not part of a point edit. Vector adapters use the same finding-cause,
-evidence and first-raising-node operations in the existing fold. Prefix tests
-compare growing keyed findings, duplicate pushes, captures, command passes and
-node totals with the full fold, in addition to the all-event transition corpus.
-The stored state (t-2973) keeps its child rows through
-`ticket_state::position::kept`: it loads only the members an event can touch
-into `EventState`, advances that, and writes back the rows that changed.
+The persistence preparation in t-2971 adds `ticket_state::members`: point insert-once, replacement, removal and counter operations, plus ordinal-keyed append for collections where repeated values are meaningful.
+Keyed members retain first-insertion order on replacement; removal and reinsertion append a new position.
+Ordinals are explicit continuation, survive clearing and are validated on restore (duplicate keys/ordinals and an ordinal at or beyond the next ordinal are rejected).
+Restoring generates no writes.
+The in-memory keyed backend emits ordered child-row edits; a replacement contains only its key and new value, not the collection.
+Materializing all members is an explicit read, not part of a point edit.
+Vector adapters use the same finding-cause, evidence and first-raising-node operations in the existing fold.
+Prefix tests compare growing keyed findings, duplicate pushes, captures, command passes and node totals with the full fold, in addition to the all-event transition corpus.
+The stored state (t-2973) keeps its child rows through `ticket_state::position::kept`: it loads only the members an event can touch into `EventState`, advances that, and writes back the rows that changed.
 
 Collections that would grow with every head are kept bounded or read by key.
-A commit is published, and a role approves a head, once. A command keeps one
-member a node and commit, with its count of passes. A node keeps its newest
-placement, which is owed every review an older one is. Plan verdicts are kept
-as runs of one verdict. A read of where the ticket stands (schedulers, pages,
-the round alert) takes the commands and approvals keyed by the head and the
-pushed head alone and no published commit; the conductor's steps, which ask about older heads, read
-every member. Plan verdicts, parks, retries, captures, repairs, reruns, check
-results and finding records are read whole. Each gains a member only when a job,
-check or stop ends, never per event, and the walk of the graph uses them. On the
-live store on 12-29 one ticket had at most 7 plan verifies and 22 merge repairs.
-If one grows into the hundreds on a real ticket, key it then: the rows are
-derived, so that is a version raise and a rebuild.
+A commit is published, and a role approves a head, once.
+A command keeps one member a node and commit, with its count of passes.
+A node keeps its newest placement, which is owed every review an older one is.
+Plan verdicts are kept as runs of one verdict.
+A read of where the ticket stands (schedulers, pages, the round alert) takes the commands and approvals keyed by the head and the pushed head alone and no published commit; the conductor's steps, which ask about older heads, read every member.
+Plan verdicts, parks, retries, captures, repairs, reruns, check results and finding records are read whole.
+Each gains a member only when a job, check or stop ends, never per event, and the walk of the graph uses them.
+If one grows into the hundreds on a real ticket, key it then: the rows are derived, so that is a version raise and a rebuild.
 
-The watch's rules read events, not this state: of each name they use the newest
-alone, plus what churn counts since the last green head, which is the merges of
-main, the CI and check failures and, once there are three, the heads between
-them. A push or a PR observation before that costs a pass nothing.
+The watch's rules read events, not this state: of each name they use the newest alone, plus what churn counts since the last green head, which is the merges of main, the CI and check failures and, once there are three, the heads between them.
+A push or a PR observation before that costs a pass nothing.
 
 ### Standing is not all event state
 
-A ticket's standing also depends on ticket fields, claims and their expiry,
-dependencies, holds, settings, current time and the PR observed at a boundary.
-`Facts::review_epoch` explicitly comes from outside the fold. Never persist it
-as evidence that a review gate still holds. `ticket_state` reads authoritative
-non-event inputs in the same database read snapshot and the common domain
-selector derives standing, next step and rounds from those inputs and the
-projection. Time-sensitive holds are evaluated at the supplied clock time;
-external PR state is an explicit input and is not fabricated from history.
+A ticket's standing also depends on ticket fields, claims and their expiry, dependencies, holds, settings, current time and the PR observed at a boundary.
+`Facts::review_epoch` explicitly comes from outside the fold.
+Never persist it as evidence that a review gate still holds.
+`ticket_state` reads authoritative non-event inputs in the same database read snapshot and the common domain selector derives standing, next step and rounds from those inputs and the projection.
+Time-sensitive holds are evaluated at the supplied clock time; external PR state is an explicit input and is not fabricated from history.
 Console standing remains the pre-PR-read standing it shows today.
 
-Changes to labels, pipeline, tier or other shape inputs refresh any persisted
-round-alert/index fields in the same transaction. Claims, blockers and holds
-are joined or evaluated, not copied into stale event facts. Recheck review
-trust, authority, claim and merge guards in the existing write transaction.
+Changes to labels, pipeline, tier or other shape inputs refresh any persisted round-alert/index fields in the same transaction.
+Claims, blockers and holds are joined or evaluated, not copied into stale event facts.
+Recheck review trust, authority, claim and merge guards in the existing write transaction.
 This is one interpretation of events, not permission to cache away a guard.
 
 ### Reader inventory and destination
 
-Paths in this table are under `yard/src/`. A family includes its helper files;
-this is a migration inventory by consumer, not a count of text matches (many
-`events` methods in the tree are worker streams or board records).
+Paths in this table are under `yard/src/`.
+A family includes its helper files; this is a migration inventory by consumer, not a count of text matches (many `events` methods in the tree are worker streams or board records).
 
 | Current reader / family | What it actually needs | Destination |
 |---|---|---|
@@ -149,23 +112,31 @@ this is a migration inventory by consumer, not a count of text matches (many
 | Ticket detail timeline in `service/console/tickets/detail.rs`, CLI event display, `export.rs` | History itself | Explicit sequence-cursor pages; streaming full export is allowed |
 | `import.rs`, repair/rebuild tooling and fold-equivalence tests | History itself for reconstruction | Private validated replay/stream API, never a state-reader escape hatch |
 
-During implementation, classify every remaining production call of
-`Store::events`, `Store::history`, conductor `events`, `Facts::fold`,
-`Event::from_row`, and direct SQL over ticket events against these destinations.
-A named-event lookup is not a license to replay those events into state; if its
-answer is current state, add that fact to the projection instead. Retain
-non-ticket event streams unchanged. The table sets the destination even where
-a helper mixes several categories today.
+The service lane, host, worker, pass, gate and command readers use the kept open stop and indexed placement or named-event queries; the authorization reader keeps the last meaningful record and checks named merge receipts.
+CLI ticket summaries and guards use kept facts, kept stops and indexed evidence; the guards still run inside their write transactions.
+Brief step and reminder summaries use kept facts or stops, and brief excerpts read only the requested sequence range or newest capped events.
+A malformed or not-yet-rebuilt state retains the prior lenient fallback for summaries and settling.
+`yard ticket show` falls back to its former strict history fold only when kept state is not ready, so a direct command beside another version can still show the ticket; a malformed history remains an error.
+The service's `hold.rs` and `tools.rs` history calls are test assertions, not readers.
+
+The answer command's transaction still passes history to its store-level owner-answer machinery, which has its own guards and is in the named-event store migration; the command's own recheck uses the kept stop.
+Placement's legacy public callback also remains available for other callers, while the CLI uses its transactional kept-state guard.
+The explicit `yard events` history command and brief history excerpts show history rather than interpret current state.
+Worker registration cleanup remains governed by worker.md and t-2092.
+
+During implementation, classify every remaining production call of `Store::events`, `Store::history`, conductor `events`, `Facts::fold`, `Event::from_row`, and direct SQL over ticket events against these destinations.
+A named-event lookup is not a license to replay those events into state; if its answer is current state, add that fact to the projection instead.
+Retain non-ticket event streams unchanged.
+The table sets the destination even where a helper mixes several categories today.
 
 ## 2. Storage decision
 
-Recommend a durable projection row per ticket plus keyed child rows, written
-in the **same SQLite transaction** as each event. The store owns the reducer
-invocation. Both append entry points and indirect events from commitments,
-parks, merges and imports must pass through it. Apply the inserted, normalized
-payload exactly once before after-append consumers read the state. Nested
-appends see the previous append's projected state in that transaction. A
-failure rolls back events, projection, alerts and other side effects together.
+Recommend a durable projection row per ticket plus keyed child rows, written in the **same SQLite transaction** as each event.
+The store owns the reducer invocation.
+Both append entry points and indirect events from commitments, parks, merges and imports must pass through it.
+Apply the inserted, normalized payload exactly once before after-append consumers read the state.
+Nested appends see the previous append's projected state in that transaction.
+A failure rolls back events, projection, alerts and other side effects together.
 An outer rollback or savepoint rollback cannot leave an in-memory newer state.
 
 | Choice | Restart / rebuild | Rollback | Direct-store commands and several stores | Memory and recurring cost |
@@ -174,87 +145,68 @@ An outer rollback or savepoint rollback cannot leave an in-memory newer state.
 | `yardd` memory filled at start | Must replay every ticket at every restart; startup grows with history | Must stage updates and undo/avoid publishing on every rollback | Direct-store readers need RPC or a second fold; several connections need commit notification and snapshot coordination | All loaded state remains resident or eviction causes replay; duplicates between processes |
 | D-2435-2 shared cache of raw histories | Cold start still replays; cache must fill again | Uncommitted tails must never escape; current cache already avoids retaining transaction reads | Cache needs database identity, connection snapshot and invalidation rules; CLI remains cold | Holds full payloads and still refolds them; eviction makes expensive work recur |
 
-`Store::history` already reads only tails while histories are kept, but only
-the dispatcher's store enables it and drops it each tick. Sharing that cache
-is a fallback if implementation is delayed, not completion of this design:
-it does not fix append-time round-alert folds, full-fold CPU, memory growth or
-direct-store reads. Do not build both a new global history cache and this
-projection. Keep event indexes for actual history queries.
+`Store::history` already reads only tails while histories are kept, but only the dispatcher's store enables it and drops it each tick.
+Sharing that cache is a fallback if implementation is delayed, not completion of this design: it does not fix append-time round-alert folds, full-fold CPU, memory growth or direct-store reads.
+Do not build both a new global history cache and this projection.
+Keep event indexes for actual history queries.
 
 ## 3. Correctness, malformed records and upgrades
 
 Define `P(v, prefix)` as the projected event state at reducer version `v`.
-For every event prefix, its scalar facts and keyed members must equal the
-existing full fold's event-derived facts, and stop/round/page fields must equal
-their reference readers. `review_epoch` and other live inputs are compared
-separately, never mistaken for folded state. Factor one pure transition out of
-the old fold, retaining its preparatory/finalization rules as explicit
-continuation fields. Merely calling `Facts::fold([new_event])` is incorrect.
+For every event prefix, its scalar facts and keyed members must equal the existing full fold's event-derived facts, and stop/round/page fields must equal their reference readers.
+`review_epoch` and other live inputs are compared separately, never mistaken for folded state.
+Factor one pure transition out of the old fold, retaining its preparatory/finalization rules as explicit continuation fields.
+Merely calling `Facts::fold([new_event])` is incorrect.
 
 Implementation proof, at the fastest layer:
 
-1. Extend existing fold fixtures with prefix-by-prefix projection comparisons
-   for every event variant, unknown names, old optional payloads, reopen,
-   placement, superseded review, fix/verify, stop/release, close and time moving
-   backwards. Mixed generated sequences supplement known literal cases.
-2. Public store tests compare state after each append and multi-event append;
-   test nested appends, failed guards, outer/savepoint rollback, reopen,
-   two connections and close/reopen of the database. These prevent lost state,
-   false readiness and jobs proceeding past a stop.
-3. Keep independent known-good expectations for rounds, page counts and safety
-   guards: using the same transition in replay and append alone cannot detect
-   a shared semantic error. Retain existing full-history reference readers
-   only in test/rebuild modules.
-4. Retain dispatcher and every-GET history-axis cost tests. Ten times one
-   ticket's events with the same returned state/page adds no event rows and
-   stays within their existing SQL bounds. Also measure append at both sizes
-   to catch a hidden full fold, whole-blob rewrite or collection copy. Test
-   growing node-run counts specifically: a larger index alone cannot fix a
-   count computed by loading all runs.
+1. Extend existing fold fixtures with prefix-by-prefix projection comparisons for every event variant, unknown names, old optional payloads, reopen, placement, superseded review, fix/verify, stop/release, close and time moving backwards.
+   Mixed generated sequences supplement known literal cases.
+2. Public store tests compare state after each append and multi-event append; test nested appends, failed guards, outer/savepoint rollback, reopen, two connections and close/reopen of the database.
+   These prevent lost state, false readiness and jobs proceeding past a stop.
+3. Keep independent known-good expectations for rounds, page counts and safety guards: using the same transition in replay and append alone cannot detect a shared semantic error.
+   Retain existing full-history reference readers only in test/rebuild modules.
+4. Retain dispatcher and every-GET history-axis cost tests.
+   Ten times one ticket's events with the same returned state/page adds no event rows and stays within their existing SQL bounds.
+   Also measure append at both sizes to catch a hidden full fold, whole-blob rewrite or collection copy.
+   Test growing node-run counts specifically: a larger index alone cannot fix a count computed by loading all runs.
 
-The event log is still validated strictly for state and brakes. Preserve the
-current `BadEvent` diagnostic naming ticket, sequence and event name; a
-recognized old malformed payload must not become `Other`, be skipped, or be
-hidden by a valid-looking projection. Unknown names retain the parser's
-existing forward-compatible semantics. The current round-alert and console
-readers tolerate some bad payloads; that is not permission to weaken strict
-state reads. Timeline/export can show raw records for diagnosis without
-presenting an invalid ticket as ready.
+The event log is still validated strictly for state and brakes.
+Preserve the current `BadEvent` diagnostic naming ticket, sequence and event name; a recognized old malformed payload must not become `Other`, be skipped, or be hidden by a valid-looking projection.
+Unknown names retain the parser's existing forward-compatible semantics.
+The current round-alert and console readers tolerate some bad payloads; that is not permission to weaken strict state reads.
+Timeline/export can show raw records for diagnosis without presenting an invalid ticket as ready.
 
-A rebuild records a ticket with a malformed known event as unreadable, naming
-the offending ticket, sequence and event name. Every state read of that ticket
-returns today's `BadEvent`; it must not look ready. This does not abort the
-rebuild or prevent `yardd` from starting and serving other tickets.
+A rebuild records a ticket with a malformed known event as unreadable, naming the offending ticket, sequence and event name.
+Every state read of that ticket returns today's `BadEvent`; it must not look ready.
+This does not abort the rebuild or prevent `yardd` from starting and serving other tickets.
 
-Use an explicit reducer/schema version, bumped for any semantic fold change,
-including stop and page-summary interpretation. When the kept version differs
-from the build's, newer or older, `yardd` rebuilds at start under the `migrating`
-marker (worker.md section 9a). Under an exclusive migration/rebuild write
-transaction, stream all tickets' events in sequence (including closed tickets),
-build replacement projection rows and indexes, mark unreadable tickets, then
-switch the version and commit. A direct command never rebuilds: on either
-version mismatch it refuses state access and says to start `yardd`. Normal
-reads never repair or write state. This lets an older build rebuild derived
-state when going back a build. A same-version restart does not replay histories.
+Use an explicit reducer/schema version, bumped for any semantic fold change, including stop and page-summary interpretation.
+When the kept version differs from the build's, newer or older, `yardd` rebuilds at start under the `migrating` marker (worker.md section 9a).
+Under an exclusive migration/rebuild write transaction, stream all tickets' events in sequence (including closed tickets), build replacement projection rows and indexes, mark unreadable tickets, then switch the version and commit.
+A direct command never rebuilds: on either version mismatch it refuses state access and says to start `yardd`.
+Normal reads never repair or write state.
+This lets an older build rebuild derived state when going back a build.
+A same-version restart does not replay histories.
+Version 2 rebuilds version 1's kept last records after `notice.sent` became an annotation, so a notice cannot hide an open park (t-3203).
 The migration only adds tables and indexes; the event log is never changed.
 Document and test restore/downgrade before shipping the migration.
 
 ### As built (t-2973)
 
-- Tables, the savepoint around each update, the version, direct commands and
-  the `yard state` commands: contracts.md, Migrations. The deploy's check of a
-  filled state: worker.md, section 9a.
-- `Store::kept` and `Store::facts` are the strict reads: they give `BadEvent`
-  for an unreadable ticket, and refuse a state that is of another version,
-  marked for rebuild or behind the events. `Store::lenient` never fails on a
-  ticket: it falls back to the events it can read. Claims, holds,
-  dependencies, settings and `review_epoch` are read live, never kept.
-- The dispatcher, the console's ticket, thread and phase readers, parks, round
-  alerts and the conductor's drive read it. Section 1's other readers still
-  load the history, and move in steps 4 and 5.
-- To time a fill, from `yard/`, on a copy of a store file with `yardd` not
-  using that copy. The test migrates and fills the copy, and prints the fill's
-  time, the process's peak memory and the time of a check:
+- Tables, the savepoint around each update, the version, direct commands and the `yard state` commands: contracts.md, Migrations.
+  The deploy's check of a filled state: worker.md, section 9a.
+- `Store::kept` and `Store::facts` are the strict reads: they give `BadEvent` for an unreadable ticket, and refuse a state that is of another version, marked for rebuild or behind the events.
+  `Store::lenient` never fails on a ticket: it falls back to the events it can read.
+  Claims, holds, dependencies, settings and `review_epoch` are read live, never kept.
+- The dispatcher, the console's ticket, thread and phase readers, parks, round alerts and the conductor's drive read it.
+  Section 1's other readers still load the history, and move in steps 4 and 5.
+- The open stop is kept apart (t-3081), in `ticket_stops`: its event, reason, and the stop that began its run of that reason.
+  Insert triggers on the events keep it, so every append and rollback covers it, an unreadable ticket has it too, direct commands read the same rows, and it has no version to raise.
+  `Store::kept_stop` reads it.
+  The stopped-ticket list, `yard status prep`'s waits, `--until`, park bundles, the imported and owner-stop checks and the factory's parked lines use it, or a name-filtered read where they need a record beside the stop.
+- To time a fill, from `yard/`, on a copy of a store file with `yardd` not using that copy.
+  The test migrates and fills the copy, and prints the fill's time, the process's peak memory and the time of a check:
 
   ```sh
   YARD_FILL_STORE=<copy of the store file> cargo test --release --lib -- \
@@ -262,146 +214,101 @@ Document and test restore/downgrade before shipping the migration.
   ```
 
   `seed_a_store_of_live_size`, in the same module, writes a new store to time.
-  On its 190,578 events, 2,624 tickets and 36 MB of payload, a release build
-  on the box filled in 1.3 s with a peak of 46 MB, and checked in 1.4 s.
+  On its 190,578 events, 2,624 tickets and 36 MB of payload, a release build on the box filled in 1.3 s with a peak of 46 MB, and checked in 1.4 s.
 
 ## 4. Boundary and enforcement
 
-Public store reads are `ticket_state`, small batch summaries, typed keyed
-lookups and `event_page(ticket, after/before, limit, names)`. Filters and limits
-run in SQL. History export streams cursor pages. Arbitrary `events(id)` and
-`history(id)` become private to replay/storage; delete conductor wrappers.
-`Facts::fold` becomes test/rebuild-only. Append APIs remain guarded as today;
-no public caller may write projection rows independently.
+Public store reads are `ticket_state`, small batch summaries, typed keyed lookups and `event_page(ticket, after/before, limit, names)`.
+Filters and limits run in SQL.
+History export streams cursor pages.
+Arbitrary `events(id)` and `history(id)` become private to replay/storage; delete conductor wrappers.
+`Facts::fold` becomes test/rebuild-only.
+Append APIs remain guarded as today; no public caller may write projection rows independently.
 
-Add a repo check with a closed, reviewed allowlist for event-table SQL,
-full-history access and fold/parser imports. Permit only storage append,
-validated rebuild, typed event query implementation, paged timeline/export
-and reference tests. Ban those APIs/imports and direct event SQL elsewhere;
-a new reader must use the store query surface. Test the check with forbidden
-examples (including renamed imports and direct SQL), and keep runtime
-history-cost checks to catch indirect reads the source check cannot prove.
-The allowlist gives exact files and purposes, not whole service or conductor
-directories. Narrow Rust visibility and the crate dependency graph are the
-primary boundary; a text scan alone is not an architectural proof.
+Add a repo check with a closed, reviewed allowlist for event-table SQL, full-history access and fold/parser imports.
+Permit only storage append, validated rebuild, typed event query implementation, paged timeline/export and reference tests.
+Ban those APIs/imports and direct event SQL elsewhere; a new reader must use the store query surface.
+Test the check with forbidden examples (including renamed imports and direct SQL), and keep runtime history-cost checks to catch indirect reads the source check cannot prove.
+The allowlist gives exact files and purposes, not whole service or conductor directories.
+Narrow Rust visibility and the crate dependency graph are the primary boundary; a text scan alone is not an architectural proof.
 
 ## 5. The split and who owns interpretation
 
-The ticket names `crates.md` and t-2632, but
-`yard/docs/design/crates.md` is absent at the source commit above. Thus exact
-crate names and t-2632's agreed dependency graph are OPEN; do not invent a
-claim that the split has landed. Required placement, whatever its final names:
+The ticket names `crates.md` and t-2632, but `yard/docs/design/crates.md` is absent at the source commit above.
+Thus exact crate names and t-2632's agreed dependency graph are OPEN; do not invent a claim that the split has landed.
+Required placement, whatever its final names:
 
-- A lower-level ticket-domain piece owns typed events, event-derived facts,
-  transition/replay, graph/round selection and stop interpretation. It uses
-  domain values, not `Store`, service, dispatcher or conductor job execution.
-- The persistence piece depends on that domain piece, supplies transactional
-  queries and persists the projection. Move shared enums such as review kinds
-  and causes down if needed; do not leave a reverse domain-to-store edge.
-- The conductor, dispatcher, console and CLI depend on the state query port
-  and domain selector. The conductor executes work; it no longer owns facts.
+- A lower-level ticket-domain piece owns typed events, event-derived facts, transition/replay, graph/round selection and stop interpretation.
+  It uses domain values, not `Store`, service, dispatcher or conductor job execution.
+- The persistence piece depends on that domain piece, supplies transactional queries and persists the projection.
+  Move shared enums such as review kinds and causes down if needed; do not leave a reverse domain-to-store edge.
+- The conductor, dispatcher, console and CLI depend on the state query port and domain selector.
+  The conductor executes work; it no longer owns facts.
 
-t-2661 extracts the existing full-history interpretation into the internal
-`src/ticket_state/` module, below both store and conductor. It owns typed
-events, shared values, facts, supersede rules and the pure pipeline/round
-selector. The conductor re-exports its existing interfaces; the store's
-round-alert reader imports the lower module directly. The ticket-to-shape
-adapter remains in the store. No transition, stored state or migration is
-introduced by this slice. Align names and update `crates.md` in the split PR
-once its owning design exists; do not depend on a speculative crate name.
+t-2661 extracts the existing full-history interpretation into the internal `src/ticket_state/` module, below both store and conductor.
+It owns typed events, shared values, facts, supersede rules and the pure pipeline/round selector.
+The conductor re-exports its existing interfaces; the store's round-alert reader imports the lower module directly.
+The ticket-to-shape adapter remains in the store.
+No transition, stored state or migration is introduced by this slice.
+Align names and update `crates.md` in the split PR once its owning design exists; do not depend on a speculative crate name.
 
 ## 6. Cost-first moves and gates
 
-First, land the event interpretation extraction (t-2661) in its own PR, then
-the one-event transition and prefix-equivalence proof (t-2662) in its own PR,
-also ahead of migration. t-2662 retains the prior full fold only in tests;
-unit-test folds compare every prefix of a history's first 200 events, then only
-the whole history, because the reference replays it all each time. The all-event
-corpus and the legacy rows whose clocks move backwards must stay within 200
-events, so every prefix of them is compared. Preserve independent round and guard literals,
-strict malformed-event errors and the outside `review_epoch` input. These
-preparatory changes add no tables or stored values, and callers still load
-the history.
+First, land the event interpretation extraction (t-2661) in its own PR, then the one-event transition and prefix-equivalence proof (t-2662) in its own PR, also ahead of migration.
+t-2662 retains the prior full fold only in tests; unit-test folds compare every prefix of a history's first 200 events, then only the whole history, because the reference replays it all each time.
+The all-event corpus and the legacy rows whose clocks move backwards must stay within 200 events, so every prefix of them is compared.
+Preserve independent round and guard literals, strict malformed-event errors and the outside `review_epoch` input.
+These preparatory changes add no tables or stored values, and callers still load the history.
 
-The ledger shows per-ticket event growth for dispatcher ticks and
-`/api/system`, `/api/status`, `/api/tickets`, `/api/tickets/{id}` and
-`/api/topics/{id}`. Those are the first cutover, not a CLI-only pilot. The
-first migration PR must deliver the transactionally maintained summary,
-node-run totals, round-alert update and these reader cutovers together with
-bounded detail history. It fixes the measured t-2435/t-2613 work and the
-per-pass repeated-state problem absorbed from t-2338, rather than adding an
-unused projection.
+The ledger shows per-ticket event growth for dispatcher ticks and `/api/system`, `/api/status`, `/api/tickets`, `/api/tickets/{id}` and `/api/topics/{id}`.
+Those are the first cutover, not a CLI-only pilot.
+The first migration PR must deliver the transactionally maintained summary, node-run totals, round-alert update and these reader cutovers together with bounded detail history.
+It fixes the measured t-2435/t-2613 work and the per-pass repeated-state problem absorbed from t-2338, rather than adding an unused projection.
 
-The migration must carry all four safeguards from section 3: malformed
-tickets are kept as unreadable with the offending event and every state read
-returns `BadEvent`, without aborting the rebuild or startup; either direction
-of version mismatch causes a `yardd` startup rebuild, while direct commands
-refuse and say to start `yardd`; rebuild runs under worker.md section 9a's
-`migrating` marker; and the migration adds only tables and indexes, never
-changes the event log. Move stops, commands and briefs before the remaining
-conductor passes.
+The migration must carry all four safeguards from section 3: malformed tickets are kept as unreadable with the offending event and every state read returns `BadEvent`, without aborting the rebuild or startup; either direction of version mismatch causes a `yardd` startup rebuild, while direct commands refuse and say to start `yardd`; rebuild runs under worker.md section 9a's `migrating` marker; and the migration adds only tables and indexes, never changes the event log.
+Move stops, commands and briefs before the remaining conductor passes.
 
-t-2973 removed the `t-2435` and `t-2613` entries of
-`testing/history_cost.rs`, with no threshold loosened.
-
-No local t-2607 numeric ranking was found. Before implementation, read its
-figures if available and put baseline SQL steps, loaded event rows, append
-cost and memory in the PR; use them to order the remaining readers. The known
-repeated full-history paths above take priority without waiting for missing
-figures. The chief's agreement to the migration is D-2657-1. Extraction and cutovers can all be internal modules before
-t-2632; the physical split follows its separately agreed plan.
+No local t-2607 numeric ranking was found.
+Before implementation, read its figures if available and put baseline SQL steps, loaded event rows, append cost and memory in the PR; use them to order the remaining readers.
+The known repeated full-history paths above take priority without waiting for missing figures.
+The chief's agreement to the migration is D-2657-1.
+Extraction and cutovers can all be internal modules before t-2632; the physical split follows its separately agreed plan.
 
 ## 7. Across-ticket work is separate
 
-A projection removes a refold of one ticket; it does not make a scan of all
-tickets or jobs bounded. t-2434 (closed-ticket scheduling scans), t-2436
-(ended-job scans), t-2614 (activity name filtering)
-and t-2616 (other history scans) keep their own scopes and cost exceptions.
+A projection removes a refold of one ticket; it does not make a scan of all tickets or jobs bounded.
+t-2434 (closed-ticket scheduling scans), t-2436 (ended-job scans), t-2614 (activity name filtering) and t-2616 (other history scans) keep their own scopes and cost exceptions.
 
-System lane/running/merging rows use these per-ticket summaries, but global
-System totals still need their own maintained totals or bounded SQL under
-those tickets. Reports over periods, rates, percentile park durations and
-model/cause breakdowns need historical intervals/results and time indexes;
-today's state cannot replace them. Keep their existing behaviour until their
-own fixes, using typed SQL-filtered queries instead of public full-history
-reads when the boundary closes. No global total is added here. Per-ticket
-node-run totals are explicitly included because t-2613's page returns them;
-future global totals may aggregate those only where the metric's definition
-matches, with separate equivalence and cost proof. Do not conflate making a
-scan's input smaller with eliminating that scan.
+System lane/running/merging rows use these per-ticket summaries, but global System totals still need their own maintained totals or bounded SQL under those tickets.
+Reports over periods, rates, percentile park durations and model/cause breakdowns need historical intervals/results and time indexes; today's state cannot replace them.
+Keep their existing behaviour until their own fixes, using typed SQL-filtered queries instead of public full-history reads when the boundary closes.
+No global total is added here.
+Per-ticket node-run totals are explicitly included because t-2613's page returns them; future global totals may aggregate those only where the metric's definition matches, with separate equivalence and cost proof.
+Do not conflate making a scan's input smaller with eliminating that scan.
 
 ## Tickets to file, in order
 
-Steps 1 to 3 are built. The others are proposed tickets, not filed ids.
+Steps 1 to 3 are built.
+The others are proposed tickets, not filed ids.
 
-1. **Extract existing ticket event interpretation (t-2661).** Move the full
-   fold, event-derived facts, shared values, supersede and round selection
-   below store and conductor. Keep callers and independent expectations
-   working without changing behavior or storing new state.
-2. **Fold one event at a time (t-2662).** `EventState::advance` retains explicit
-   continuation fields, with each unit-test history prefix checked against
-   the prior test-only full fold and an all-event/legacy/backwards-clock corpus.
+1. **Extract existing ticket event interpretation (t-2661).**
+   Move the full fold, event-derived facts, shared values, supersede and round selection below store and conductor.
+   Keep callers and independent expectations working without changing behavior or storing new state.
+2. **Fold one event at a time (t-2662).**
+   `EventState::advance` retains explicit continuation fields, with each unit-test history prefix checked against the prior test-only full fold and an all-event/legacy/backwards-clock corpus.
    Full-history callers remain; no migration or stored state is added.
    This is its own PR before migration.
-3. **Keep ticket state atomically; fix the measured dispatcher and console
-   event-history costs (t-2973).** Version and rebuild the projection with section 3's
-   four safeguards, maintain stop/round/page/node-run summary, migrate the
-   cost-ledger routes and dispatcher consumers above, page detail history,
-   retarget then remove the absorbed ledger exceptions, and prove rollback,
-   restart, multi-connection and history-cost behaviour. Precedes the crate
-   split.
-4. **Move stops, commands, briefs and remaining named-event readers.** Finish
-   t-2088's stop interpretation only; migrate the inventory's remaining
-   current-state and typed-evidence readers, keeping report semantics and
-   direct-store compatibility. Comes before remaining conductor passes and
-   can precede the physical split.
+3. **Keep ticket state atomically; fix the measured dispatcher and console event-history costs (t-2973).**
+   Version and rebuild the projection with section 3's four safeguards, maintain stop/round/page/node-run summary, migrate the cost-ledger routes and dispatcher consumers above, page detail history, retarget then remove the absorbed ledger exceptions, and prove rollback, restart, multi-connection and history-cost behaviour.
+   Precedes the crate split.
+4. **Move stops, commands, briefs and remaining named-event readers.**
+   Finish t-2088's stop interpretation only; migrate the inventory's remaining current-state and typed-evidence readers, keeping report semantics and direct-store compatibility.
+   Comes before remaining conductor passes and can precede the physical split.
 5. **Move remaining conductor passes and guarded writes to the state port.**
-   Include atomic job start, review/merge trust rechecks, repair/evidence and
-   graph-member lookups; preserve all safety guards. Complete the domain/store
-   dependency cut with t-2632. Can start internally before the physical split.
-6. **Close the history boundary.** Make full-history/fold APIs private,
-   introduce the closed-allowlist check, enumerate the final allowed replay,
-   timeline/export and historical query implementations, and remove pass
-   history caching when no longer used. Run scoped dependency and reader-cost
-   checks; leave across-ticket defects to their existing tickets. Physical
-   crate visibility can strengthen this step when t-2632 lands.
+   Include atomic job start, review/merge trust rechecks, repair/evidence and graph-member lookups; preserve all safety guards.
+   Complete the domain/store dependency cut with t-2632.
+   Can start internally before the physical split.
+6. **Close the history boundary.**
+   Make full-history/fold APIs private, introduce the closed-allowlist check, enumerate the final allowed replay, timeline/export and historical query implementations, and remove pass history caching when no longer used.
+   Run scoped dependency and reader-cost checks; leave across-ticket defects to their existing tickets.
+   Physical crate visibility can strengthen this step when t-2632 lands.

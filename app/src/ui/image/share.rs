@@ -44,10 +44,6 @@ fn dir() -> PathBuf {
 /// Deletes the shared folders that are more than a day old, as the app starts. A folder that
 /// cannot be deleted is skipped and tried at the next start; nothing here fails the start.
 pub(crate) fn sweep_at_start() {
-    // A browser has no temporary directory, and asking for one panics.
-    if cfg!(target_arch = "wasm32") {
-        return;
-    }
     sweep(&dir(), SystemTime::now());
 }
 
@@ -110,18 +106,18 @@ pub(super) fn press_face(
 }
 
 /// Saves the original bytes at the desktop user's chosen path, without writing on cancel.
-#[cfg(target_os = "linux")]
-fn save(name: &str, bytes: &[u8], tx: &mut Tx) {
+fn save_as(name: &str, bytes: &[u8], verb: &str, tx: &mut Tx) {
     let options = rune::FileDialogOptions {
         file_name: Some(cleaned(name)),
         ..Default::default()
     };
     let name = name.to_owned();
+    let verb = verb.to_owned();
     let bytes = bytes.to_vec();
     tx.save_file(options, move |st: &mut State, result, tx| match result {
         Ok(Some(path)) => {
             if fs::write(path, bytes).is_err() {
-                attach::notice(st, notice_line(&name), tx);
+                attach::notice(st, format!("Couldn't {verb} {name}"), tx);
             }
         }
         Ok(None) => {}
@@ -129,10 +125,32 @@ fn save(name: &str, bytes: &[u8], tx: &mut Tx) {
     });
 }
 
+#[cfg(target_os = "linux")]
+fn save(name: &str, bytes: &[u8], tx: &mut Tx) {
+    save_as(name, bytes, "share", tx);
+}
+
+/// Save text on desktop, or share it on the phone, using the picture's temporary-file rules.
+pub(crate) fn text(st: &mut State, phone: bool, name: &str, bytes: &[u8], tx: &mut Tx) {
+    if phone {
+        #[cfg(any(test, target_os = "ios"))]
+        share_at(st, &dir(), name, bytes, "file-save", tx);
+        #[cfg(not(any(test, target_os = "ios")))]
+        let _ = st;
+    } else {
+        save_as(name, bytes, "save", tx);
+    }
+}
+
 /// Writes `bytes` as `name` in a folder of its own under `dir` and opens the sheet on it. A write
 /// that fails shows the notice and opens no sheet.
 #[cfg(any(test, not(target_os = "linux")))]
 fn share(st: &mut State, dir: &Path, name: &str, bytes: &[u8], tx: &mut Tx) {
+    share_at(st, dir, name, bytes, ANCHOR, tx);
+}
+
+#[cfg(any(test, not(target_os = "linux")))]
+fn share_at(st: &mut State, dir: &Path, name: &str, bytes: &[u8], anchor: &str, tx: &mut Tx) {
     let folder = match write(dir, name, bytes) {
         Ok(folder) => folder,
         Err(_) => {
@@ -146,7 +164,7 @@ fn share(st: &mut State, dir: &Path, name: &str, bytes: &[u8], tx: &mut Tx) {
     let name = name.to_owned();
     tx.share(
         Share::new().file(file),
-        ANCHOR,
+        anchor,
         move |st: &mut State, result: ShareResult, tx: &mut Tx| {
             done(st, &folder, &name, result, tx)
         },
@@ -172,6 +190,7 @@ fn discard(folder: &Path) {
     let _ = fs::remove_dir_all(folder);
 }
 
+#[cfg(any(test, not(target_os = "linux")))]
 fn notice_line(name: &str) -> String {
     format!("Couldn't share {name}")
 }

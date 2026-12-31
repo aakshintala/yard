@@ -15,15 +15,17 @@
 //! Edit it for: A new harness driver (`docs/design/harness.md`).
 
 pub mod antigravity;
+pub mod canary;
 pub mod claude;
 pub mod codex;
 pub mod env;
 pub mod fiber;
 pub mod grok;
 #[cfg(test)]
-#[path = "../../src/testing/hermetic.rs"]
+#[path = "../../store/src/testing/hermetic.rs"]
 pub(crate) mod hermetic;
 mod inbox;
+pub mod pi;
 pub mod pricing;
 mod process;
 pub mod status;
@@ -236,8 +238,11 @@ pub enum Driver {
     /// Grok Build, `grok -p`: it bills the plan `grok` is signed in to. Its
     /// runs take no message mid-run, so a send is `held`.
     Grok,
-    /// Antigravity lane driver; role launch is not yet supported.
+    /// Antigravity, `agy`: lane runs, and a role launch that config refuses
+    /// ([`RoleCapabilities::refused`]).
     Antigravity,
+    /// Pi JSON lane sessions; role launch is not supported.
+    Pi,
 }
 
 /// How a tool reports compaction in an activation.
@@ -261,6 +266,9 @@ pub struct RoleCapabilities {
     pub system_text: bool,
     pub rules: bool,
     pub hooks: bool,
+    /// Why no role may run on the tool, whatever its account and access
+    /// rules. None refuses nothing.
+    pub refused: Option<&'static str>,
 }
 
 /// Material supplied to an activation's driver.
@@ -275,6 +283,9 @@ pub struct RoleMaterial {
 impl RoleCapabilities {
     /// Refuse to discard activation material, naming the tool and input.
     pub fn check(self, tool: &str, material: RoleMaterial) -> Result<(), String> {
+        if let Some(why) = self.refused {
+            return Err(format!("{tool} cannot run an activation: {why}"));
+        }
         for (supplied, supported, name) in [
             (material.system_text, self.system_text, "system text"),
             (material.rules, self.rules, "rules"),
@@ -290,6 +301,14 @@ impl RoleCapabilities {
 }
 
 impl Driver {
+    /// Whether a role can log in on a Mac home without a login Keychain.
+    pub fn mac_home_login_supported(self) -> bool {
+        match self {
+            Driver::Claude | Driver::Fiber | Driver::Pi => true,
+            Driver::Grok | Driver::Antigravity => false,
+        }
+    }
+
     /// Each driver must explicitly declare its tested role capabilities.
     pub fn role_capabilities(self) -> RoleCapabilities {
         match self {
@@ -299,10 +318,13 @@ impl Driver {
                 compaction: Compaction::Reported,
                 resume_by_id: true,
                 clean_start: false,
-                environment: false,
+                // The scratch activation's post and end used its own identity
+                // (Fiber 1.2.0-nightly.20261229; harness.md).
+                environment: true,
                 system_text: true,
                 rules: false,
                 hooks: false,
+                refused: None,
             },
             // Seen on 2.0.25 (`docs/design/harness.md`, "What a role needs
             // from its tool"): its reviewer refused a call unattended, and
@@ -316,16 +338,34 @@ impl Driver {
                 system_text: true,
                 rules: false,
                 hooks: false,
+                refused: None,
             },
+            Driver::Pi => RoleCapabilities {
+                reviewer: false,
+                compaction: Compaction::Unseen,
+                resume_by_id: false,
+                clean_start: false,
+                environment: false,
+                system_text: false,
+                rules: false,
+                hooks: false,
+                refused: None,
+            },
+            // Seen on 1.6.5 (the same section): its reviewer let an upload
+            // out of the sandbox that it should have refused (D-1831-1).
             Driver::Antigravity => RoleCapabilities {
                 reviewer: false,
                 compaction: Compaction::Unseen,
                 resume_by_id: true,
-                clean_start: false,
-                environment: false,
+                clean_start: true,
+                environment: true,
                 system_text: true,
                 rules: false,
                 hooks: false,
+                refused: Some(
+                    "its reviewer let through an upload it should have refused, and no other \
+                     protection has been agreed",
+                ),
             },
         }
     }
@@ -336,7 +376,7 @@ impl Driver {
         match self {
             Driver::Claude => Some(&["auth", "status"]),
             Driver::Antigravity => Some(&["login", "--status"]),
-            Driver::Fiber | Driver::Grok => None,
+            Driver::Fiber | Driver::Grok | Driver::Pi => None,
         }
     }
 
@@ -347,11 +387,18 @@ impl Driver {
             "fiber" => Some(Driver::Fiber),
             "grok" => Some(Driver::Grok),
             "antigravity" => Some(Driver::Antigravity),
+            "pi" => Some(Driver::Pi),
             _ => None,
         }
     }
 
-    pub const NAMES: [&str; 4] = ["claude", "fiber", "grok", "antigravity"];
+    pub const NAMES: [&str; 5] = ["claude", "fiber", "grok", "antigravity", "pi"];
+
+    /// Whether every message a person sent stays whole in the session's
+    /// context through a compaction. `false` also where nobody has checked.
+    pub fn keeps_person_messages(self) -> bool {
+        matches!(self, Driver::Fiber)
+    }
 
     /// The variable and value that make this harness compact a session at
     /// `tokens` of context, set in the job's environment. `None` for a
@@ -360,7 +407,7 @@ impl Driver {
     pub fn compact_window(self, tokens: u64) -> Option<(String, String)> {
         match self {
             Driver::Claude => Some((claude::COMPACT_WINDOW_VAR.to_string(), tokens.to_string())),
-            Driver::Fiber | Driver::Grok | Driver::Antigravity => None,
+            Driver::Fiber | Driver::Grok | Driver::Antigravity | Driver::Pi => None,
         }
     }
 
@@ -372,7 +419,7 @@ impl Driver {
         match Self::named(name) {
             Some(Driver::Claude) => 60 * 60,
             Some(Driver::Fiber | Driver::Grok) => 30 * 60,
-            Some(Driver::Antigravity) | None => 5 * 60,
+            Some(Driver::Antigravity | Driver::Pi) | None => 5 * 60,
         }
     }
 
@@ -387,7 +434,7 @@ impl Driver {
     ) -> Option<PathBuf> {
         match self {
             Driver::Claude => claude::sessions_dir(cwd, var),
-            Driver::Fiber | Driver::Grok | Driver::Antigravity => None,
+            Driver::Fiber | Driver::Grok | Driver::Antigravity | Driver::Pi => None,
         }
     }
 
@@ -507,11 +554,10 @@ pub struct Spec {
     /// Fiber's own. Claude Code takes its window in the environment
     /// instead ([`Driver::compact_window`]). None leaves the harness's own.
     pub compact_tokens: Option<u64>,
-    /// An activation's launch on Claude Code (`docs/design/harness.md`,
-    /// "An activation's launch"): none of the startup material a role does
-    /// not use, and the brief's fixed part in the system prompt, where it
-    /// is cached across sessions. None for every other job, and ignored by
-    /// Fiber.
+    /// An activation's launch (`docs/design/harness.md`, "An activation's
+    /// launch"): Claude Code's clean-start flags and system prompt, or a
+    /// marker for Grok Build and Fiber's role-only launch settings. None for
+    /// a lane job.
     pub startup: Option<Startup>,
     /// Whether the session `resume` names last ran at this spec's model and
     /// effort, as the job that left it was ordered. A resumed Fiber session
@@ -546,20 +592,22 @@ mod role_capability_tests {
             let _ = driver.role_capabilities();
         }
         assert!(Driver::Claude.role_capabilities().reviewer);
-        assert_eq!(
-            Driver::Fiber.role_capabilities().compaction,
-            Compaction::Reported
-        );
-        for (driver, seen) in [(Driver::Grok, true), (Driver::Antigravity, false)] {
+        let fiber = Driver::Fiber.role_capabilities();
+        assert_eq!(fiber.compaction, Compaction::Reported);
+        assert!(fiber.environment);
+        assert!(!fiber.clean_start);
+        assert!(!fiber.reviewer);
+        for (driver, reviewer) in [(Driver::Grok, true), (Driver::Antigravity, false)] {
             let capabilities = driver.role_capabilities();
             assert_eq!(capabilities.compaction, Compaction::Unseen);
             assert!(capabilities.resume_by_id);
             assert!(capabilities.system_text);
-            assert_eq!(capabilities.reviewer, seen);
-            assert_eq!(capabilities.clean_start, seen);
-            assert_eq!(capabilities.environment, seen);
+            assert_eq!(capabilities.reviewer, reviewer);
+            assert!(capabilities.clean_start);
+            assert!(capabilities.environment);
             assert!(!capabilities.rules);
             assert!(!capabilities.hooks);
+            assert_eq!(capabilities.refused.is_none(), reviewer);
         }
     }
 
@@ -601,6 +649,14 @@ mod role_capability_tests {
             environment: true,
         };
         assert!(capable.check("test-tool", all).is_ok());
+        let refused = RoleCapabilities {
+            refused: Some("why not"),
+            ..capable
+        };
+        assert_eq!(
+            refused.check("test-tool", all).unwrap_err(),
+            "test-tool cannot run an activation: why not"
+        );
         for (capabilities, thing) in [
             (
                 RoleCapabilities {
@@ -641,7 +697,7 @@ mod role_capability_tests {
 }
 
 /// How an activation is started ([`Spec::startup`]). Claude Code takes every
-/// field; Grok Build takes only the fact that it is set.
+/// field; Grok Build, Fiber and Antigravity take only the fact that it is set.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Startup {
     /// One request and no more: a single turn, and no session file kept

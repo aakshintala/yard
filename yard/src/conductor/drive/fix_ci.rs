@@ -3,8 +3,10 @@
 //! more rerun for a suspected flake (ci-throughput.md, section 3).
 
 use super::super::position::CiFailure;
+use super::ci_excerpt;
 use super::*;
 use crate::ports::github::{FailedRuns, RunAttempt};
+use crate::ports::job_runner::UNSENT_CHECK_LOG;
 use crate::store::earlier_handoffs_section;
 
 /// The brief section a `fix_ci` job is added, in the briefs dir:
@@ -42,9 +44,10 @@ impl Conductor<'_> {
             return self.request_rerun(ticket, facts, &commit, failure.checks.clone());
         }
         let round = facts.fix_ci_rounds + 1;
-        let section = self.fix_ci_brief(ticket, at.pr, failure, round)?;
+        let (section, ci_log) = self.fix_ci_brief(ticket, at.pr, failure, round)?;
         let brief = format!("{brief}\n\n{section}");
-        let spec = self.step_spec(at, JobKind::Fix, worktree, brief, Vec::new())?;
+        let mut spec = self.step_spec(at, JobKind::Fix, worktree, brief, Vec::new())?;
+        spec.lane.ci_log = ci_log;
         let (job, result) = loop {
             let ran = self.run_job(step, run, &spec, None, true);
             // A job that ended blocked parks for its taker; the round it
@@ -361,8 +364,8 @@ impl Conductor<'_> {
         }
     }
 
-    /// The `fix_ci` section of round `round`'s brief: the failed checks'
-    /// logs, whether the flake rerun failed, the earlier rounds' handoffs
+    /// The `fix_ci` section of round `round`'s brief, and the file of whole
+    /// logs it names: the failed checks' log excerpts, whether the flake rerun failed, the earlier rounds' handoffs
     /// from round 2, and from round 3 the rule to show the cause first.
     fn fix_ci_brief(
         &self,
@@ -370,7 +373,7 @@ impl Conductor<'_> {
         pr: Option<&PrRead>,
         failure: &CiFailure,
         round: u32,
-    ) -> Result<String, Halt> {
+    ) -> Result<(String, Option<String>), Halt> {
         let github = self.code_host.for_ticket(ticket.id);
         let checks: Vec<&Check> = match pr {
             Some(PrRead::Ready(snapshot)) if snapshot.head == failure.commit => snapshot
@@ -467,6 +470,29 @@ impl Conductor<'_> {
                     .join("\n")
             ));
         }
+        if !failure.new.is_empty() {
+            let mut reports = Vec::new();
+            if let Some(gate) = self.settings().ci_verdict()
+                && let Ok(runs) = github.commit_runs(&ticket.repo, &failure.commit.0)
+            {
+                for run in runs {
+                    for job in &gate.test_jobs {
+                        let prefix = format!("{}/{}: ", run.workflow, job.job);
+                        if !failure.new.iter().any(|name| name.starts_with(&prefix)) {
+                            continue;
+                        }
+                        if let Ok(Some(files)) =
+                            github.run_artifact(&ticket.repo, run.run, &job.artifact)
+                            && let Some(xml) = files.get(crate::conductor::verdict::JUNIT_FILE)
+                            && let Ok(report) = crate::conductor::verdict::parse_junit(xml)
+                        {
+                            reports.push((run.workflow.clone(), job.job.clone(), report));
+                        }
+                    }
+                }
+            }
+            log_text.push_str(&failure_messages(&failure.new, &reports));
+        }
         // Named above the logs: a line can be above the tail sent (t-1770).
         let fix_first = ci_repeat::fix_first_names(self.fix_first().as_ref(), &logs);
         if !fix_first.is_empty() {
@@ -492,13 +518,22 @@ impl Conductor<'_> {
         if logs.is_empty() {
             log_text.push_str("\nGitHub gave no log for these checks.\n");
         }
-        for FailedLog { job, log, .. } in &logs {
-            let tail = match log.trim().is_empty() {
-                true => "(GitHub no longer has this log)".to_string(),
-                false => last_lines(log, CI_LOG_LINES),
-            };
-            log_text.push_str(&format!("\n### {job}\n\n```text\n{tail}\n```\n"));
+        let (file, too_large) = ci_excerpt::file(&logs);
+        if !file.is_empty() {
+            // The runner puts the path of the file it writes in place of
+            // this sentence.
+            log_text.push_str(&format!(
+                "\nEach part below is cut from its job's log. The whole logs are in one file, \
+                 a `===== <job> =====` line before each: open it for what a part leaves out, \
+                 a range at a time. {UNSENT_CHECK_LOG}\n"
+            ));
         }
+        for job in too_large {
+            log_text.push_str(&format!(
+                "\nThe whole log of `{job}` is too large to send and is missing.\n"
+            ));
+        }
+        log_text.push_str(&ci_excerpt::sections(&logs));
         let round = round.to_string();
         let commit = failure.commit.to_string();
         let rerun = rerun.to_string();
@@ -520,7 +555,8 @@ impl Conductor<'_> {
                 port: "briefs",
                 message,
             })?;
-        Ok(text.trim_end().to_string())
+        let file = (!file.is_empty()).then_some(file);
+        Ok((text.trim_end().to_string(), file))
     }
 
     /// The handoffs of this ticket's earlier `fix_ci` rounds, oldest first:
@@ -577,6 +613,43 @@ fn fix_ci_logs(logs: Vec<FailedLog>, checks: &[String]) -> Vec<FailedLog> {
     }
 }
 
+/// The report is bounded per test, not by the job log's tail: the panic and
+/// first differing line are normally at the start of captured output.
+const CI_FAILURE_CHARS: usize = 8000;
+/// The characters all the tests' messages share, and the least of each.
+const CI_FAILURES_CHARS: usize = 40_000;
+const CI_FAILURE_LEAST: usize = 600;
+
+fn failure_messages(
+    new: &[String],
+    reports: &[(String, String, crate::conductor::verdict::Report)],
+) -> String {
+    let mut text = String::new();
+    let named = new.iter().filter(|name| name.contains(": "));
+    let share = (CI_FAILURES_CHARS / named.clone().count().max(1))
+        .clamp(CI_FAILURE_LEAST, CI_FAILURE_CHARS);
+    for name in named {
+        let identity_name = name
+            .strip_suffix(crate::conductor::verdict::FIXES_MAIN_TARGET)
+            .unwrap_or(name);
+        let output = reports.iter().find_map(|(workflow, job, report)| {
+            report.output.iter().find_map(|((binary, test), output)| {
+                let identity = format!("{workflow}/{job}: {binary} {test}");
+                (identity == identity_name && !output.is_empty()).then_some(output)
+            })
+        });
+        text.push_str(&format!("### JUnit failure: {name}\n\n"));
+        match output {
+            Some(output) => {
+                let cut: String = output.chars().take(share).collect();
+                text.push_str(&format!("First {share} characters of the failure message and captured output:\n\n```text\n{cut}\n```\n\n"));
+            }
+            None => text.push_str("The JUnit failure message is missing.\n\n"),
+        }
+    }
+    text
+}
+
 /// The jobs a synthetic verdict names as new, by full workflow/job
 /// identity. A job-name prefix or a failure forgiven on main matches none.
 fn verdict_failure_logs(logs: Vec<FailedLog>, new: &[String]) -> Vec<FailedLog> {
@@ -606,6 +679,47 @@ mod tests {
             workflow: String::new(),
             job: job.to_string(),
             log: format!("{job} failed"),
+        }
+    }
+
+    #[test]
+    fn report_handoff_includes_golden_screen_failure_or_says_it_is_missing() {
+        let xml = r#"<testsuites><testsuite name="app"><testcase name="screen::golden"><failure message="assertion failed">thread panicked &amp; failed</failure><system-err><![CDATA[first differing line: expected blue, got red]]></system-err></testcase></testsuite></testsuites>"#;
+        let report = crate::conductor::verdict::parse_junit(xml).unwrap();
+        for name in [
+            "app/test: app screen::golden",
+            "app/test: app screen::golden (fixes_main target)",
+        ] {
+            let names = vec![name.to_string()];
+            let text = failure_messages(&names, &[("app".into(), "test".into(), report.clone())]);
+            assert!(text.contains(name));
+            assert!(text.contains("assertion failed"));
+            assert!(text.contains("thread panicked & failed"));
+            assert!(text.contains("first differing line: expected blue, got red"));
+            assert!(!text.contains("message is missing"));
+            let missing = failure_messages(&names, &[]);
+            assert!(missing.contains("JUnit failure message is missing"));
+            let missing =
+                failure_messages(&names, &[("other".into(), "test".into(), report.clone())]);
+            assert!(missing.contains("JUnit failure message is missing"));
+        }
+        for tag in ["flakyFailure", "flakyError"] {
+            let xml = format!(
+                r#"<testsuites><testsuite name="app"><testcase name="screen::golden"><{tag} message="assertion failed">panic before<system-out/>still before<system-err><![CDATA[first differing drawing line]]></system-err>panic after</{tag}></testcase></testsuite></testsuites>"#
+            );
+            let report = crate::conductor::verdict::parse_junit(&xml).unwrap();
+            let names = vec!["app/test: app screen::golden".to_string()];
+            let text = failure_messages(&names, &[("app".into(), "test".into(), report)]);
+            for expected in [
+                "assertion failed",
+                "panic before",
+                "still before",
+                "first differing drawing line",
+                "panic after",
+            ] {
+                assert!(text.contains(expected), "{text}");
+            }
+            assert!(!text.contains("message is missing"), "{text}");
         }
     }
 

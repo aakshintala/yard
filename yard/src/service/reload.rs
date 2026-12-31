@@ -8,6 +8,8 @@
 //!
 //! Edit it for: What a reload checks, refuses or records.
 
+#[cfg(test)]
+use crate::StoreConfig;
 use std::sync::{Mutex, MutexGuard};
 
 use super::Shared;
@@ -82,12 +84,24 @@ fn reload_held_with_ignored(
     shared: &Shared,
     by: &str,
 ) -> Result<(Vec<String>, Vec<crate::settings::NewlyIgnored>), String> {
+    reload_held_checked(_held, live, store, shared, by, Config::check_mac_home_here)
+}
+
+fn reload_held_checked(
+    _held: &MutexGuard<'static, ()>,
+    live: &Live,
+    store: &Store,
+    shared: &Shared,
+    by: &str,
+    check_mac_home: impl FnOnce(&Config) -> Result<(), String>,
+) -> Result<(Vec<String>, Vec<crate::settings::NewlyIgnored>), String> {
     let old = live.get();
     let path = old
         .source
         .clone()
         .ok_or("yardd's config was not read from a file, so there is none to read again")?;
     let (new, file) = Config::load_with_file(&path).map_err(|error| error.to_string())?;
+    check_mac_home(&new)?;
     // SAFETY: geteuid has no preconditions.
     new.check_daemon_role_uid(unsafe { libc::geteuid() })?;
     let fixed = fixed_changed(&old, &new);
@@ -125,6 +139,7 @@ fn reload_held_with_ignored(
     // The next tick takes the new config at once (pipeline.md, "Tick
     // cadence").
     shared.wake.raise();
+    shared.skills_wake.raise();
     Ok((changed, ignored))
 }
 
@@ -336,6 +351,110 @@ pub(crate) mod tests {
             .unwrap()
             .config_reloads()
             .unwrap()
+    }
+
+    #[test]
+    fn mac_home_refusals_leave_the_running_config_untouched() {
+        let dir = TempDir::new("reload", "mac-home");
+        let base = crate::config::testing::full("yard.db")
+            .replace(
+                "key_path = \"keys/agents.pem\"",
+                "key_credential = \"agents.pem\"",
+            )
+            .replace(
+                "key_path = \"keys/reviewer.pem\"",
+                "key_credential = \"reviewer.pem\"",
+            )
+            .replacen(
+                "[hosts.lane-host]\n",
+                "[hosts.lane-host]\nworker_token = \"token\"\n",
+                1,
+            )
+            .replacen(
+                "[service]\n",
+                "[service]\nworker_listen = \"127.0.0.1:7979\"\n",
+                1,
+            )
+            + "\n[harness.grok]\nprogram = \"grok\"\nmodels = [\"grok-\"]\n";
+        let path = write_from(&dir, base.clone(), |text| {
+            crate::config::testing::own_roles(&text)
+        });
+        let live = live(&path);
+        let original = live.get();
+        original.check_mac_home("macos", true).unwrap();
+        let store =
+            Store::open_configured(&original, Arc::new(crate::ports::clock::SystemClock)).unwrap();
+        let shared = Shared::new(1);
+        let cases = [
+            (
+                "activations = false",
+                "activations = true",
+                "[roles.surveyor] account",
+            ),
+            (
+                "activations = false",
+                "activations = true\naccount = \"yard\"",
+                "[roles.surveyor] account",
+            ),
+            ("worker_token = \"token\"\n", "", "worker_token"),
+            (
+                "\nkey_credential = \"agents.pem\"",
+                "\nkey_path = \"agents.pem\"",
+                "[github.agents] key_path",
+            ),
+            (
+                "\nkey_credential = \"reviewer.pem\"",
+                "\nkey_path = \"reviewer.pem\"",
+                "[github.reviewer] key_path",
+            ),
+            (
+                "activations = false",
+                "activations = true\naccount = \"yard-role-surveyor\"\nmodel = { model = \"grok-x\", family = \"family-a\" }",
+                "grok",
+            ),
+        ];
+        for (from, to, expected) in cases {
+            write_from(&dir, base.clone(), |text| {
+                crate::config::testing::own_roles(&text.replacen(from, to, 1))
+            });
+            let (candidate, _) = Config::load_with_file(&path).unwrap();
+            assert!(
+                candidate
+                    .check_mac_home("macos", true)
+                    .unwrap_err()
+                    .contains(expected)
+            );
+            let error = super::reload_held_checked(
+                &super::hold(),
+                &live,
+                &store,
+                &shared,
+                "admin",
+                |config| config.check_mac_home("macos", true),
+            )
+            .unwrap_err();
+            assert!(error.contains(expected), "{error}");
+            assert_eq!(*live.get(), *original);
+        }
+        write_from(&dir, base.clone(), |text| {
+            crate::config::testing::own_roles(&text)
+                .replace(
+                    "[roles.surveyor]\nactivations = false",
+                    "[roles.surveyor]\nactivations = true\naccount = \"yard-role-shared\"",
+                )
+                .replace(
+                    "[roles.flywheel]\nactivations = false",
+                    "[roles.flywheel]\nactivations = true\naccount = \"yard-role-shared\"",
+                )
+        });
+        let error =
+            super::reload_held_checked(&super::hold(), &live, &store, &shared, "admin", |config| {
+                config.check_mac_home("macos", true)
+            })
+            .unwrap_err();
+        assert!(error.contains("[roles.surveyor] account"), "{error}");
+        assert!(error.contains("[roles.flywheel] account"), "{error}");
+        assert_eq!(*live.get(), *original);
     }
 
     #[test]

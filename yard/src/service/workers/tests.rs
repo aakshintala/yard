@@ -4,17 +4,34 @@
 //! own file goes in `tests/`.
 
 use super::*;
+use crate::StoreConfig;
 use crate::config::Config;
 use crate::testing::wait::{self, wait_until};
 use crate::worker::protocol::{BUILD, VERSION};
 
 mod clear_below;
+mod clones;
 mod dead_holds;
 mod drops;
 mod review_run_hold;
 use std::cell::Cell;
 use std::io::{Read, Write};
 use std::path::Path;
+
+#[test]
+fn failed_removal_log_names_the_ticket_and_both_paths() {
+    let line = removal_error(
+        TicketId(42),
+        Path::new("/worktrees/example/widgets/t-42"),
+        Path::new("/worktrees/example/widgets/t-42-check"),
+        "lane-host",
+        "Directory not empty",
+    );
+    assert_eq!(
+        line,
+        "yardd: removing t-42's worktree /worktrees/example/widgets/t-42 (scratch /worktrees/example/widgets/t-42-check) on lane-host: Directory not empty"
+    );
+}
 
 #[test]
 fn reconnect_preserves_a_running_check_on_its_execution_host() {

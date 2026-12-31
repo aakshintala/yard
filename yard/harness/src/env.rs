@@ -115,6 +115,7 @@ pub(crate) const FIBER_SESSION: &[&str] = &[
     "YARD_WORKTREE",
     "YARD_SLOT_WAITS",
     "YARD_SLOT_JOB_FILE",
+    "BASH_ENV",
 ];
 
 /// What a job's supervisor reads itself, beyond the system and yard names.
@@ -136,6 +137,7 @@ fn sign_in(driver: Driver) -> &'static [&'static str] {
         Driver::Claude => CLAUDE_SIGN_IN,
         Driver::Grok => GROK_SIGN_IN,
         Driver::Antigravity => ANTIGRAVITY_SIGN_IN,
+        Driver::Pi => &[],
         // Its sessions are signed in by the hub.
         Driver::Fiber => &[],
     }

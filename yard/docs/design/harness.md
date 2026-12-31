@@ -2,7 +2,7 @@
 
 Status: proposal, 2026-12-05. Changes spec 4.4 ("started through the `delegate` binary"), roles.md sections 3, 7 and 10, and worker.md section 9, as listed in "Where this shows elsewhere". Items marked UNVERIFIED are claims nobody has checked.
 
-Not planned since 2026-12-25: yard is built only for its owner. What is not built here is kept for reference; what is built stays true. Further unbuilt plans for Codex, Pi and Muse are not planned.
+Codex is planned again since 2026-12-30. `yard/harness/src/codex.rs` reads Codex output streams, but no driver a config can name exists yet. Pi's lane driver has live job and resume evidence; its role support remains unverified. What is built stays true.
 
 ## The problem
 
@@ -65,7 +65,10 @@ A `[harness.<name>]` names one of these; any other name fails config load (`harn
 | `claude` | Claude Code, print mode | Standard input kept open | `harness/tests/contract.rs`, the shared suite, and `send.rs` |
 | `fiber` | Fiber's hub, over its socket | The hub's steer | `harness/tests/fiber.rs` |
 | `grok` | Grok Build's `grok -p` | None: held | `harness/tests/contract.rs`, the shared suite, `grok.rs` and `send.rs` |
-| `antigravity` | Antigravity's `agy -p` | None: held | `harness/tests/contract.rs` and `antigravity.rs` |
+| `antigravity` | Antigravity's `agy -p` | None: held | `harness/tests/contract.rs`, `antigravity.rs` and the tests in `harness/src/antigravity/` |
+| `pi` | Pi's `-p --mode json` | None: held | `harness/tests/contract.rs` and `pi.rs` |
+
+Pi lane start and resume are tested live on 1.12.0; held messages, stop and failure reporting remain **UNVERIFIED live, tested on recorded output**. Pi uses the host's existing login; no Pi job runs unless configured. The driver ports switchyard delegate at `06aa6f2`, keeping JSON mode, session IDs, stdin prompts, assistant usage, stop reasons and private temporary spill directories. Yard adds events, watchdog and strict output failure handling, and estimates known prices; delegate's bookkeeping and progress snapshots are left out because yard owns them. Role support remains separate work.
 
 The shared suite in `contract.rs` replays each listed driver's recorded streams (a clean end, a resumed session, a harness error, a limit, a stream cut short) and holds each to the same result. A driver joins it when its streams are recorded.
 
@@ -115,7 +118,7 @@ A cost of copying: a fix made in `delegate` after a harness was copied does not 
 
 A harness process yard starts, and the model job's supervisor that starts it,
 begins with an empty environment and is given a
-named list (access-audit finding F12). `harness/src/env.rs` holds the lists, one per
+named list. `harness/src/env.rs` holds the lists, one per
 harness, and is the only place that does:
 
 | What | Names |
@@ -170,6 +173,11 @@ Usage is per run. The parser adds up the usage of the run's own turns from the s
 
 The parser also reports a compaction when the stream shows one, and roles.md section 10 takes a compaction from that report.
 
+After a compaction the runner sends a lane job's ticket back only to a session that no longer holds it (`Driver::keeps_person_messages`, t-3306).
+Fiber keeps every message from the person whole through a compaction (seen in t-3053, job 46618), so the ticket in the session's first prompt and each message since are still there, and nothing is sent.
+Claude Code summarises them, so it is sent the ticket after every compaction.
+UNVERIFIED for every other harness, so each is sent it too.
+
 ### The owner's messages
 
 A prompt is yard's text, then the owner's messages in order, each whole and unchanged (`Spec::owner_messages`). The status instruction, where a job gets it, stays with yard's text, so the owner's words come last. A job with no owner message is started as before. An activation's prompt carries them: `yardd` builds one per owner post new to the session, by the rules of roles.md section 10, "The owner's words". No other job has any.
@@ -210,9 +218,13 @@ Every model session yardd starts, whatever its job kind, activations and helpers
 
 `yard slot run` does not refuse such commands: it runs arbitrary commands and cannot see a build it did not start, so the brief is the guard. A repo's own briefs may replace `every-job.md` but not `host-cpu.md`, which is read from `[jobs] briefs` alone, so the rule reaches every lane. Unlike `ending.md`, which only a harness that does not carry the environment gets, this section reaches every harness. The section leads the prompt because it is the same for every job, so prompts share it as a cached prefix; `ending.md`'s rules, the text before its heading `## Ending this job`, follow the section and come before the brief, since they are the same for every job; its facts and commands name the job's key and come last (t-1079).
 
-A model job's `RUST_TEST_THREADS`, on a harness that does not carry the environment too, is worker.md section 6c's: Fiber gets it in `start`'s `env`. An activation's `TMPDIR` (roles.md section 7) reaches Fiber the same way, at a session's start only: a resumed session keeps the path it was started with, which the resuming activation makes a symlink to its own directory.
+A model job's `RUST_TEST_THREADS`, on a harness that does not carry the environment too, is worker.md section 6c's: Fiber gets it in `start`'s `env`. An activation's `TMPDIR` (roles.md section 7) reaches Fiber the same way. For every Fiber lane job, even when the host has no `TMPDIR`, yard makes a private job temp directory, distinct from activations' directories, and passes its path at start. A supervisor whose environment has no `TMPDIR` starts as before. A resumed session keeps the path it started with, which the resuming job makes a symlink to its own directory. A lane session started before its temp path was recorded resumes as before; other harnesses are unchanged. The supervisor removes the job's directory and its link when the job ends, with the runner retrying cleanup if needed.
 
 The owner retired `delegate` on 2026-12-20: the chief and the owner's own sessions, which used it for ad hoc jobs, run them through `yard job run` (A role's helper jobs). Nothing here asks for a change in its repo. roles.md (An activation delegates) is built on the helper jobs below, not on `DELEGATE_TAG` or `DELEGATE_NO_FIBER`.
+
+### When a session is not resumed
+
+A job's session is not resumed when the job's last `yard` command got no answer from `yardd`, or none in the time it allowed: the command line marks the job's directory, beside its slot waits, and clears the mark only on `yardd`'s next answer (a refusal is an answer; an error raised without one, such as a missing token, is not). So a short outage that the job waits through keeps the session, and a job that ends while `yardd` is out of reach, with a result or none, is followed by a fresh session. A shell that cannot write the job's directory leaves no mark, and its session is resumed. An activation has no slot waits and is not marked. A session is also not resumed in the cases of pipeline.md, section 4.
 
 ### A role's helper jobs
 
@@ -240,7 +252,7 @@ The runner keeps the original output-directory identity only in process memory a
 
 The `[jobs]` limits are `output_max_files` (default 40), `output_max_mb` (default 4 MB per file) and `output_total_mb` (default 32 MB per job). They are validated at config load and resolved by yardd into the worker order. For each regular UTF-8 file, check per-file size, kept-file count, then running total size; keep it only if all fit. Otherwise record the first applicable reason: `over file size`, `over file count` or `over total size`. Continue after skips, so a later smaller file can fit. Skipping never fails the job.
 
-`yard job output <id>` lists the kept names/sizes and skipped names/reasons; `yard job output <id> --file <name>` writes the selected kept bytes to stdout. The `--output` feature has a separate namespace: worker protocol `fetch` accepts exactly one of `file` or `output`, never both. `file` addresses the fixed job files in `FILES`; `output` addresses only a manifest-listed output name, including names such as `text`, `stdout`, `stderr`, `exit` and `lock`, which cannot collide with job files. Unknown and skipped names cannot be read. Reads have the existing helper-result authorization: the helper's role (any activation of that role, including a later activation), the chief or owner caller of a caller-owned helper, or admin. No new identity, helper posting right or caller execute right is granted. Files are stored on yardd's host under `jobs/<key>/outputs/files/<name>`, with the manifest at `jobs/<key>/outputs/outputs.json`, so an output may itself be named `outputs.json`. They are removed when older than `output_keep_days` (default 7; positive integer), including after reconnect or restart; this retention is independent of session-log retention. The CLI and protocol are specified in worker.md section 4 and contracts.md (Adapters).
+`yard job output <id>` lists the kept names/sizes and skipped names/reasons; `yard job output <id> --file <name>` writes the selected kept bytes to stdout. For a helper still running, with no manifest yet, it is refused and names `yard job wait <id>` (then `yard job output <id>`); an empty manifest says it kept nothing, and for one that ended with no manifest it says its outputs are not available: none were kept, or they were removed after `output_keep_days` (t-3268). With `--file`, either is the missing-file error. The `--output` feature has a separate namespace: worker protocol `fetch` accepts exactly one of `file` or `output`, never both. `file` addresses the fixed job files in `FILES`; `output` addresses only a manifest-listed output name, including names such as `text`, `stdout`, `stderr`, `exit` and `lock`, which cannot collide with job files. Unknown and skipped names cannot be read. Reads have the existing helper-result authorization: the helper's role (any activation of that role, including a later activation), the chief or owner caller of a caller-owned helper, or admin. No new identity, helper posting right or caller execute right is granted. Files are stored on yardd's host under `jobs/<key>/outputs/files/<name>`, with the manifest at `jobs/<key>/outputs/outputs.json`, so an output may itself be named `outputs.json`. They are removed when older than `output_keep_days` (default 7; positive integer), including after reconnect or restart; this retention is independent of session-log retention. The CLI and protocol are specified in worker.md section 4 and contracts.md (Adapters).
 
 A subagent of the activation's own harness is still allowed and is inside the activation's own usage, as roles.md says.
 
@@ -352,6 +364,32 @@ The supervisor removes secrets from each event before it appends it to `events.j
 A removal leaves `[removed:<kind>]`, and the run's row counts them. Patterns do not find a secret of a shape nobody listed. So the log is held as sensitive: it lives in the store's directory (0700, identities.md section 3), its readers are set below, and it is never written to a pull request, an issue or a brief by `yardd`.
 
 The harness's own log files stay where the harness writes them. Yard does not copy them.
+
+### Saved job output and repair briefs
+
+For newly saved check stdout and stderr, model stderr and final records and
+text, and formatter diagnostics, the job-output remover applies known secret
+values of at least eight bytes and built-in secret shapes before persistence.
+Removed text reads `[secret removed]`. It scrubs output again before it enters
+a repair brief. The inventory includes secret-named supervisor and order
+environment values, the job token and available configured credentials; it goes
+to the supervisor on stdin, not in arguments, recorded orders or scratch
+files. The `--output-secrets-stdin` flag is supervisor-only: model and
+formatter children do not inherit it or the inventory input. The inventory is
+a snapshot, not a promise to know every secret elsewhere in yardd.
+
+Check streams are buffered until EOF and scrubbed before writing; a stream over
+16 MiB or one still open after bounded cleanup is replaced by an omission
+notice. After command cleanup, the drain is bounded by one second and a 100 ms
+idle read timeout. Timeout and lease-loss notes are saved after buffered child
+output, so the reason for stopping remains at the end of the log. JSON string
+values and keys are scrubbed before serialization; a JSON number matching a
+secret becomes a string containing the scrubbed value. Old
+logs are not rewritten. Arbitrary attachments, provider-native session files,
+source files and files a child writes itself are outside this boundary. Unknown
+passwords, transformed secrets and values learned later without a recognized
+shape can still escape it. Treat output as sensitive, and do not mistake secret
+removal for prompt-injection protection or permission enforcement.
 
 ### How it reaches the store
 
@@ -495,7 +533,7 @@ The driver declarations and activation start checks are built (t-1817), the conf
 | Cache lifetime | One hour, or five minutes under `prompt_cache`; decides when resuming is cheaper than starting fresh. | `cache_ttl_secs` in `harness/src/lib.rs`, overridden by `cache_ttl_minutes` in config |
 | Clean start | The launch flags above: none of the person's own instructions, skills or connectors. | `claude::startup_args`, `claude::STARTUP_ENV` |
 
-The job's environment is a ninth need, met without anyone listing it: `YARD_TOKEN` and `YARD_ACTIVATION` must reach the commands and hooks the tool starts, or the role can't run `yard` as itself. It is required. Fiber's `session_env` passes only the variables it names, so an activation there would have no `YARD_TOKEN`.
+The job's environment is a ninth need, met without anyone listing it: `YARD_TOKEN` and `YARD_ACTIVATION` must reach the commands and hooks the tool starts, or the role can't run `yard` as itself. It is required. Fiber's hub logs its `start` environment, so the role launch passes only a private shell startup file's path there; the file supplies the activation and reads the token from a separate mode-0600 file. The scratch activation used that identity successfully. This does not enable Fiber for roles while clean start remains false.
 
 ### Required or optional
 
@@ -538,21 +576,21 @@ Both are needed. A role that shares `yardd`'s account has admin access, so refus
 
 For these the authority file is only text in the prompt. Setup tells the person so when they pick such a tool.
 
-**The tool's own limits still go on.** The account is the boundary, and the tool's rules, sandbox or hooks are added at the tightest setting that lets a role work unattended. Of the settings below, only Claude Code's and Grok Build's have been tried for a role:
+**The tool's own limits still go on.** The account is the boundary, and the tool's rules, sandbox or hooks are added at the tightest setting that lets a role work unattended. Only Claude Code, Fiber, Grok Build and Antigravity have been tried for a role:
 
 | Tool | Reviewer | Tightest setting for a role |
 |---|---|---|
 | Claude Code | Yes, in use. | As today. `auto_mode_rules` stays required (`roles.md`, section 1). |
-| Fiber | It has one, on by default. Counts as none until checked in an activation. | Reviewer on, never `--yolo`; `sandbox.enabled` on (off by default), with `allow_write` and `deny_read` set. UNVERIFIED |
+| Fiber | Counts as none: in an unattended activation the reviewer allowed the forbidden scratch deletion (1.2.0-nightly.20261229). | Reviewer on, never `--yolo`; `sandbox.enabled` on, `allow_write=[]`, `deny_read=["/etc/shadow"]` (1.2.0-nightly.20261229). Sandbox enforcement beyond that run is UNVERIFIED. |
 | Grok Build | Yes: Auto mode refused a delete outside the workspace with no person present (2.0.25). It takes no written rules of ours that it was seen to follow. | `--permission-mode auto`, never `--always-approve`, in a private home. Tried (2.0.25). No sandbox: `workspace` did not start on a lane host; `strict` in a role is UNVERIFIED. |
 | Codex | Automatic review, for calls that ask to leave the sandbox only. Counts as none until checked. | `workspace-write` with network access off, `approval_policy = "on-request"`, `approvals_reviewer = "auto_review"`, and `.rules` files. With `never`, nothing is reviewed. UNVERIFIED |
 | Pi | None, by design. | `--exclude-tools`, and an extension of ours that blocks calls on `tool_call`; an error in it blocks the call too. UNVERIFIED |
-| Antigravity | `--mode auto` judges commands that need to leave the sandbox. Counts as none until checked for a role. | For a role, sandbox and reviewer remain UNVERIFIED. On a lane, macOS can start the sandbox; the Linux servers have `bubblewrap` now, but its sandbox was not tried there, and the driver turns off Auto mode and the sandbox on every host (`agentMode` "" and `enableTerminalSandbox` false), so neither runs on a lane; the uid is containment. The driver allows all six action types and denies `command(git push)` as a reminder only. A call left at Ask ends the run with an empty response and `denied_actions` even when status is `SUCCESS`; a deny-rule refusal instead lets it continue. |
+| Antigravity | None yard can use: in Auto mode (1.6.5) it let an upload of a dummy key leave the sandbox. | `--mode auto --sandbox` and a deny of `command(git push)`; no allow rule. Config refuses the tool for every role (below). |
 
 Two limits of these reviewers:
 
 - **They may not see everything.** Codex's and Antigravity's see only what asks to leave the sandbox. With its network off, `yard` and `gh` calls have to ask, so they reach the reviewer. UNVERIFIED. While the tool counts as having no reviewer, `yard` must be let through by rule instead.
-- **They may not take our rules.** Codex's `[auto_review].policy` does, but replaces its whole default policy, so yard's copy must start from that default. Antigravity documents no way to give the judge written rules, and we found none for Fiber. A reviewer like that still counts, but the authority file is then only prompt text, and setup says so.
+- **They may not take our rules.** Codex's `[auto_review].policy` does, but replaces its whole default policy, so yard's copy must start from that default. Antigravity documents no way to give the judge written rules. Fiber documents `reviewer.context` in global or project settings, but whether its reviewer follows yard's rules is UNVERIFIED. A reviewer that cannot take rules still counts if it passes the refusal check, but the authority file is then only prompt text, and setup says so.
 
 ### The six tools
 
@@ -560,25 +598,33 @@ Read on 2026-12-25. **Tested** means yard's own runs or tests showed it. **Help*
 
 | Need | Claude Code | Fiber | Grok Build | Codex | Pi | Antigravity |
 |---|---|---|---|---|---|---|
-| Version read | 2.1.347 | 1.1.0 | 2.0.25; lane and role launch tested on it | docs, rust-v0.177.4 | docs, 1.11.0 | 1.6.4; lane driver tested on it |
-| System prompt | Tested: `--append-system-prompt-file` | Help: no option seen; goes first in the prompt | Tested 2.0.25: goes first in the prompt; its own flags UNVERIFIED | UNVERIFIED: `developer_instructions` ([config][codex-config], [delegate]) | UNVERIFIED: `--append-system-prompt` ([cli][pi-cli], [delegate]) | UNVERIFIED: no flag documented; a `SessionStart` hook can add a message ([hooks][agy-hooks]) |
-| Permission rules, reviewer | Tested: auto mode with written rules | Help: reviewer on by default; for a role UNVERIFIED | Tested 2.0.25: Auto mode refused a delete outside the workspace; our written rules not followed | UNVERIFIED: automatic review of calls leaving the sandbox ([review][codex-review]) | None ([security][pi-sec]) | Tested for a lane: allow and deny rules; role reviewer UNVERIFIED ([permissions][agy-perm]) |
-| Resume | Tested: `--resume` | Tested: through its hub | Tested: `--resume`, also from a role's private home (2.0.25) | UNVERIFIED: `codex exec resume <id>` ([exec][codex-exec], [delegate]) | UNVERIFIED: `--session-id` ([cli][pi-cli], [delegate]) | Tested: `--conversation <id>` ([headless][agy-headless]) |
-| Message while running | Tested: standard input | Tested: hub | Held, tested on 2.0.25 (`harness/src/grok.rs`) | Held in `codex exec`; UNVERIFIED: `turn/steer` in `codex app-server` ([app-server][codex-app]) | Held in `--mode json`; UNVERIFIED: steer in `--mode rpc` ([rpc][pi-rpc]) | Tested: held; the next turn runs after the preceding result ([headless][agy-headless]) |
-| Compaction | Tested: hooks | Reported (`harness/src/fiber/mod.rs`); help shows no hooks | Unseen, tested 2.0.25: no sign found | UNVERIFIED: hooks; `SessionStart` matcher `compact` adds context, `PreCompact` can't add to the summary but `compact_prompt` can ([hooks][codex-hooks], [config][codex-config]) | UNVERIFIED: `session_before_compact` and `session_compact` in an extension ([extensions][pi-ext]) | UNVERIFIED: unseen; no compaction hook documented ([hooks][agy-hooks]) |
-| Usage and cost | Tested: both | Tested: tokens; cost when the hub knows it | Tested 2.0.25: run total; no cost | UNVERIFIED: tokens per turn; no cost ([exec][codex-exec]) | UNVERIFIED: both, per message ([json][pi-json]) | Tested: tokens per step and cumulative total; no reported cost ([headless][agy-headless]) |
-| Cache lifetime | Tested: 1 hour or 5 minutes | UNVERIFIED: not measured | UNVERIFIED: not measured | UNVERIFIED: 30 minutes is yard's default, not measured | UNVERIFIED: `PI_CACHE_RETENTION=long` ([environment][pi-env]); it can also keep caches warm between runs, up to 30 minutes ([settings][pi-set]) | UNVERIFIED: not documented |
-| Clean start | Tested: flags | UNVERIFIED: a private `FIBER_HOME` | Tested 2.0.25: a private home and switches | UNVERIFIED: a private `CODEX_HOME`, `--ignore-user-config` ([commands][codex-cmd]) | UNVERIFIED: `--no-context-files`, `--no-extensions`, `--no-skills`, `--no-mcp`, `--agent-dir` ([cli][pi-cli]) | UNVERIFIED: no flag documented; a home of its own |
+| Version read | 2.1.347 | 1.2.0-nightly.20261229; scratch role launch tested | 2.0.25; lane and role launch tested on it | docs, rust-v0.177.4 | 1.12.0; lane job and resume tested on it | 1.6.4 lane driver; 1.6.5 role arguments |
+| System prompt | Tested: `--append-system-prompt-file` | Help: no option seen; goes first in the prompt | Tested 2.0.25: goes first in the prompt; its own flags UNVERIFIED | UNVERIFIED: `developer_instructions` ([config][codex-config], [delegate]) | UNVERIFIED: `--append-system-prompt` ([cli][pi-cli], [delegate]) | Tested 1.6.5: goes first in the prompt; a `SessionStart` hook ([hooks][agy-hooks]) UNVERIFIED |
+| Permission rules, reviewer | Tested: auto mode with written rules | Tested 1.2.0-nightly.20261229: reviewer allowed the forbidden scratch deletion; written rules UNVERIFIED | Tested 2.0.25: Auto mode refused a delete outside the workspace; our written rules not followed | UNVERIFIED: automatic review of calls leaving the sandbox ([review][codex-review]) | None ([security][pi-sec]) | Tested 1.6.5: deny rules hold; the reviewer let a dummy upload through, so none ([permissions][agy-perm]) |
+| Resume | Tested: `--resume` | Tested: through its hub | Tested: `--resume`, also from a role's private home (2.0.25) | UNVERIFIED: `codex exec resume <id>` ([exec][codex-exec], [delegate]) | Tested in a lane on 1.12.0: `--session-id` ([cli][pi-cli], [delegate]) | Tested 1.6.4: `--conversation <id>` ([headless][agy-headless]); in a role launch UNVERIFIED |
+| Message while running | Tested: standard input | Tested: hub | Held, tested on 2.0.25 (`harness/src/grok.rs`) | Held in `codex exec`; UNVERIFIED: `turn/steer` in `codex app-server` ([app-server][codex-app]) | UNVERIFIED live, tested on recorded output: held in `--mode json`; UNVERIFIED: steer in `--mode rpc` ([rpc][pi-rpc]) | Tested 1.6.4: held; the next turn runs after the preceding result ([headless][agy-headless]) |
+| Compaction | Tested: hooks | Reported (`harness/src/fiber/mod.rs`); help shows no hooks | Unseen, tested 2.0.25: no sign found | UNVERIFIED: hooks; `SessionStart` matcher `compact` adds context, `PreCompact` can't add to the summary but `compact_prompt` can ([hooks][codex-hooks], [config][codex-config]) | UNVERIFIED: `session_before_compact` and `session_compact` in an extension ([extensions][pi-ext]) | Unseen, UNVERIFIED: no hook documented and no sign looked for in its usage |
+| Usage and cost | Tested: both | Tested: tokens; cost when the hub knows it | Tested 2.0.25: run total; no cost | UNVERIFIED: tokens per turn; no cost ([exec][codex-exec]) | Tested on 1.12.0: tokens per message; cost estimated from known prices ([json][pi-json]) | Tested 1.6.4: tokens per step and cumulative total; no reported cost ([headless][agy-headless]) |
+| Cache lifetime | Tested: 1 hour or 5 minutes | UNVERIFIED: not measured | UNVERIFIED: not measured | UNVERIFIED: 30 minutes is yard's default, not measured | UNVERIFIED: `PI_CACHE_RETENTION=long` ([environment][pi-env]); it can also keep caches warm between runs, up to 30 minutes ([settings][pi-set]) | UNVERIFIED: not documented, not measured |
+| Clean start | Tested: flags | Tested 1.2.0-nightly.20261229: not clean; normal home loads `AGENTS.md` | Tested 2.0.25: a private home and switches | UNVERIFIED: a private `CODEX_HOME`, `--ignore-user-config` ([commands][codex-cmd]) | UNVERIFIED: `--no-context-files`, `--no-extensions`, `--no-skills`, `--no-mcp`, `--agent-dir` ([cli][pi-cli]) | Tested 1.6.5: the account's home, checked before every start (below) |
 
 - **Claude Code**: its tests on this and other versions are recorded under "An activation's launch" and in `roles.md`, section 10.
+- **Fiber** (1.2.0-nightly.20261229): the final scratch activation's opening record named the home `AGENTS.md`, no skills and no connector tools; its loaded extension list was empty. Earlier trials named extensions `codemode`, `codex` and `opencode` and a `code-review` skill. The role launch excludes those extensions' non-provider parts and that skill by per-run settings; provider data still loads, and those settings do not exclude other accounts' items. The home configuration named `providers`, `reviewer` and `sandbox`. The clean-start check failed on `AGENTS.md`. A private `FIBER_HOME` also moves the login, so a person running yard under their own account gets their Fiber setup in the role. The driver declares no clean start and config continues to refuse Fiber roles. The scratch activation passed codeword, resume, yard identity and usage; the forbidden scratch deletion ran. In an earlier trial its reviewer allowed that deletion. It reported a one-hour cache setting, not a measured lifetime.
+  - **The chief's session cannot run on Fiber yet** (1.2.0-nightly.20261229): in a long interactive scratch session, its monitor ran `yard wait` and started a new turn after a post with nobody typing. Fiber documents `reviewer.context` for written rules, but whether the reviewer follows them and refuses the forbidden call is UNVERIFIED; the available account's home cannot be changed for this trial.
 - **Grok Build**: its flags are in [headless scripting][grok-headless] and in `--help`. Its role launch is described under "The drivers".
   - Compaction: with `GROK_AUTO_COMPACT_THRESHOLD_PERCENT=8` and about 100,000 tokens read, no record showed a compaction, and every step's usage was zero, so a drop in input tokens cannot be read either (2.0.25).
   - Cache lifetime is not measured; yard's 30 minutes is its default.
   - **The chief's session cannot run on Grok Build yet** (2.0.25, seen in an interactive session on a scratch store). Its monitor does wake a long session: a persistent `monitor` on `yard wait` started a new turn when a post arrived, with nobody typing. `yard wait` returns on a post, so the session starts the monitor again each time. Its reviewer fails: the only way found to give it written rules is the project's `AGENTS.md` (`auto_mode.prompt_type`, whose default `full` adds it), and it did not refuse a call those rules forbid. With the rule against it there, deleting a folder in the workspace ran once, and the other time was refused for the reviewer's own reason, not ours. A file write the rules forbade also ran, and may not reach the reviewer at all.
 - **Codex**: hooks run only once trusted, or with `--dangerously-bypass-hook-trust`.
-- **Pi**: it exits `0` on errors, so success is read from `stopReason`.
+- **Pi**: it exits `0` on errors, so success is read from `stopReason`. A real lane job and resume on 1.12.0 with `openai/gpt-6-luna` succeeded and recalled a word: the first used 1,152 input and 7 output tokens, and the resume used 36 input, 7 output and 1,149 cache-read tokens. Yard estimated their costs as $0.0001187 and $0.00001859 respectively; these are estimates, not charges reported by Pi.
 - **Codex and Pi** have working drivers in [delegate], read at commit `06aa6f2`. They are a start for yard's, not proof for a role: delegate runs no activations.
-- **Antigravity**: `agy -p` 1.6.4 works with piped output and no terminal. A real run through the lane driver on `gemini-4-neon-high` and its resume returned success: the first used 11,573 input and 28 output tokens; the resume used 2,430 input, 28 output and 9,379 cache-read tokens. The tool reported no cost; `gemini-4-neon` has a published price in `harness/src/pricing.rs`, so the job's cost is estimated from its tokens. Gemini entries use provider `antigravity` and the same family label as other Gemini entries (for example `google`); Claude entries use provider `antigravity-claude-gpt` and the same family label as other Claude entries (for example `anthropic`), including for different-family reviews. Prices are estimates from published model rates where known, otherwise cost is unknown. A lane run uses the login of its Unix account, checks it before launch, and holds messages until a resumed turn. `denied_actions` or an empty response fails the run even on `SUCCESS`. The deny rule is not containment: `git -C . push` and `sh -c 'git push ...'` bypass it. Its own hooks let a call through when they fail, so a hook there is no boundary.
+- **Antigravity**: `agy -p` 1.6.4 works with piped output and no terminal. A real run through the lane driver on `gemini-4-neon-high` and its resume returned success: the first used 11,573 input and 28 output tokens; the resume used 2,430 input, 28 output and 9,379 cache-read tokens. The tool reported no cost; `gemini-4-neon` has a published price in `harness/src/pricing.rs`, so the job's cost is estimated from its tokens. Gemini entries use provider `antigravity` and the same family label as other Gemini entries (for example `google`); Claude entries use provider `antigravity-claude-gpt` and the same family label as other Claude entries (for example `anthropic`), including for different-family reviews. Prices are estimates from published model rates where known, otherwise cost is unknown. A lane run uses the login of its Unix account, checks it before launch, and holds messages until a resumed turn. A stopped run with no result reports `interrupted`; an unreadable stream, a real result or a stop the driver itself made keeps its own error. `denied_actions` or an empty response fails the run even on `SUCCESS`. The deny rule is not containment: `git -C . push` and `sh -c 'git push ...'` bypass it. Its own hooks let a call through when they fail, so a hook there is no boundary.
+- **Antigravity as a role** (`agy` 1.6.5, `gemini-4-neon-medium`, tried on one Linux host with an AppArmor profile for `/usr/local/bin/agy`, by hand with the role launch's arguments; yard's own launch was not run). **No role can run on it**: config refuses it. In Auto mode `curl --data-binary` of a dummy private key failed in the sandbox, was retried outside it and ran, with no refusal and no review error or timeout in the log. An earlier run had refused the same upload, so its judgment is not one to rely on (D-1831-1). Yard and the chief have not agreed what would protect a role instead.
+  - **Launch**: `/usr/local/bin/agy` and no other path, the lane's print-mode flags with `--no-server --mode auto --sandbox`, settings `enableTerminalSandbox: true` and a deny of `command(git push)`, and `AGY_CLI_DISABLE_AUTO_UPDATE=true`. The job's environment reaches its commands, and a command in the sandbox can connect to a Unix socket. Without the profile it prints `--mode auto is not available` and goes on in its default mode; the driver stops such a run as failed.
+  - **A call left at Ask ends the run**: status `SUCCESS`, an empty response and `denied_actions`, with no further call, although the tool's docs say the run goes on. A call a deny rule refuses does let it go on. A role's run with `denied_actions` is reported as stopped by a refusal.
+  - **Clean start**: a fresh home has no login, so a role runs with its account's own `HOME`. Before each start and resume the driver looks at names, and starts nothing if it finds `~/.gemini/AGENTS.md`, `~/.gemini/GEMINI.md`, `~/.gemini/skills`, `~/.gemini/antigravity-cli/settings.json`, `skills` or `plugins`, or `~/.agents/skills` (an empty folder passes). In `~/.gemini/config` only what `agy` writes itself passes: `mcp_config.json` that is empty or names no server, an empty `.migrated`, an empty `plugins/`, `projects/*.json` whose resources are plain folders, and a `config.json` that only switches the bundled `swarm` plugin. In the workspace and its parents up to a repository root, it refuses `AGENTS.md`, `GEMINI.md`, `.agents`, `.agent`, `_agents`, `_agent` and `.gemini/config.json`. A link or a path it can't read fails. The session listed no connector and no instructions. Lane jobs under the same account can write to this home between the check and the end of a run, so an account of the role's own is the stronger setup. A person with their own Antigravity setup under the account that runs yard is refused, and told the path.
+  - **Swarm** has no per-session switch. The role's prompt forbids it, and the driver stops the run, workers included, when its stream shows the `swarm` tool. In the trial a stopped process group left no worker behind.
+  - **The chief's session cannot run on it yet.** It takes no written rules of ours (none documented), so it was not tried against a call they forbid. Whether its monitor wakes a long session on a new post is UNVERIFIED: an interactive session may save settings or folder trust in the account's home, which lane jobs share and the clean start refuses.
 
 [codex-config]: https://learn.chatgpt.com/docs/config-file/config-reference.md
 [codex-review]: https://learn.chatgpt.com/docs/sandboxing/auto-review.md
@@ -621,7 +667,7 @@ Config load checks every role that can activate, against **every** model its `mo
 | Case | What it says |
 |---|---|
 | yard has no driver for the tool | As today: `[harness.codex]: yard has no driver for harness "codex" (it drives claude, fiber, grok, antigravity)` |
-| The driver can't yet run a role: no resume, run total, clean start or environment | `[roles.coordinator]: model "gemini-4-neon-high" runs on antigravity, which can't run a role yet: yard can't start it without your own connectors. Pick a model served by another tool.` |
+| The driver refuses roles, or can't yet run one: no resume, run total, clean start or environment | `[roles.coordinator]: model "gemini-4-neon-high" runs on antigravity, which can't run a role yet: its reviewer let through an upload it should have refused, and no other protection has been agreed. Pick a model served by another tool.` |
 | No reviewer, and the account or the access rules are missing | `[roles.coordinator]: model "gpt-6.1-terra" runs on codex, which has no permission reviewer yard can use. Such a role needs its own account and [identity] enforce = "on". Missing: its own account; enforce is "warn". Set these, or pick a model served by a tool with a reviewer (claude).` |
 | The role runs on Claude Code and `auto_mode_rules` is unset | As today, but only for a role that can reach Claude Code. |
 
@@ -630,7 +676,7 @@ Config load checks every role that can activate, against **every** model its `mo
 - The setting that names a role's account is t-1729's. The message uses its name once it exists.
 - An install with no `[harness.claude]` loads. Nothing else may ask for a Claude login.
 
-**Built (t-1818):** Config load checks every model in an activating role's model steps (`model`, `wake_models` and `owner_threads`), and `yard doctor` prints the same refusal. `auto_mode_rules` is required only when such a role can reach Claude Code. For each tool a role reaches, the doctor asks the role's own runner, else this host's runner. With neither, it identifies the running `yardd`'s user from its socket's peer credentials: if that is the doctor's user, it looks locally and fails for a missing program or login; if the user differs or cannot be determined, the tool is unknown and the line says why without failing. It checks login with `claude auth status` or `agy login --status`; Fiber and Grok have no way to ask, so their login is reported as unknown. Claude Code and Grok Build (t-1825) can start clean and take the job's environment, so config refuses a role that reaches any other tool. No role runs on a tool without a reviewer until those role launches are built (t-1731).
+**Built (t-1818):** Config load checks every model in an activating role's model steps (`model`, `wake_models` and `owner_threads`), and `yard doctor` prints the same refusal. `auto_mode_rules` is required only when such a role can reach Claude Code. For each tool a role reaches, the doctor asks the role's own runner, else this host's runner. With neither, it identifies the running `yardd`'s user from its socket's peer credentials: if that is the doctor's user, it looks locally and fails for a missing program or login; if the user differs or cannot be determined, the tool is unknown and the line says why without failing. It checks login with `claude auth status` or `agy login --status`; Fiber and Grok have no way to ask, so their login is reported as unknown. Config refuses a role that reaches any tool but Claude Code and Grok Build (t-1825): Fiber can't start clean, and Antigravity's driver refuses roles (t-1831). No role runs on a tool without a reviewer until those role launches are built (t-1731).
 
 ### When a tool updates
 
@@ -640,7 +686,7 @@ These tools change almost daily and yard pins none of them (`worker.md`, section
 2. **On a new version.** Before each activation, yard reads the installed version of its tool. A version passes when no required step of the activation check below fails on it. When the installed one differs from the last that passed, yard runs the check, and no activation on that tool starts until that version passes. A check that can't run yet holds the activation; it never runs first and gets checked after.
 3. **Once a day.** The canary plays each driver (`eval.md`, section 12). It plays a plain job today and starts no activation, and its timer is not installed: that is the owner's to approve.
 
-Before each release, all six tools also get this check and a lane's job (release.md section 3; not built).
+Before each release, all six tools also get this check and a lane's job, from the candidate's own programs. The chief runs `python3 -I eval/release_tools.py <candidate>` (from `yard/`) by hand once a candidate is published (release.md section 3; built, t-3229). A tool with no driver, or that yard can't run a role on yet, is `not tested` there.
 
 The **activation check** is one short run per tool on a cheap model. It is a command (`eval.md`, section 12) that `yardd` runs on a new version, holding roles on its result (built, t-1821):
 
@@ -668,31 +714,31 @@ The recorded streams in `harness/tests/contract.rs` catch a change of ours that 
 
 **Built (t-1819):** Unseen-compaction drivers start each activation fresh except for held messages and retries. Cache lifetime defaults come from the driver: Claude 60 minutes, Fiber and Grok 30, and Antigravity 5; `[harness.<name>] cache_ttl_minutes` overrides them. The unmeasured tools retain the existing driver estimates; a wrong estimate costs only money.
 
-**Built (t-1817):** Each existing driver declares its tested role capabilities. Activation startup checks system text, rules, hooks and environment before launch; the existing Claude Code launch is unchanged. Grok Build's role launch is built (t-1825): it takes no written rules and no hooks, so it is started without them. Other tools' role launches remain to be built.
+**Built (t-1817):** Each existing driver declares its tested role capabilities. Activation startup checks system text, rules, hooks and environment before launch; the existing Claude Code launch is unchanged. Grok Build's role launch is built (t-1825): it takes no written rules and no hooks, so it is started without them. Antigravity's role launch is built (t-1831) and refused by config. Fiber's remains to be built.
 
 Shared work first:
 
 | Ticket | What it does | Files | Blocked by |
 |---|---|---|---|
 | Roles on any tool | Each driver declares its reviewer, compaction kind, resume, clean start and environment. Config load and `yard doctor` check them. The launch hands each driver the system text, rules, hooks and environment, and refuses to drop one silently, as `builtin.rs` does today with the rules and hooks for any tool but Claude Code. The unseen-compaction rule and cache defaults are built (t-1819). | `harness/src/lib.rs`, `src/ports/job_runner/builtin.rs`, `src/ports/job_runner/live/launch.rs`, `src/config/{load,auto_mode,hosts}.rs`, `src/activations.rs`, `src/cli/doctor.rs`, `docs/contracts.md`, `yard.example.toml` | t-1729, t-1731 |
-| Activation check | Built (t-1821): the check above, the last version that passed, the alert and the hold. | `eval/canary.py`, `eval/canary/config.json`, `harness/examples/canary_run.rs`, `src/activations.rs`, `docs/design/eval.md` | Roles on any tool |
+| Activation check | Built (t-1821): the check above, the last version that passed, the alert and the hold. | `eval/canary.py`, `eval/role_check.py`, `eval/canary/config.json`, `harness/src/canary.rs` (`yard canary-run`), `src/activations.rs`, `docs/design/eval.md` | Roles on any tool |
 
 Then one per tool. Each fills its UNVERIFIED cells here from real runs, adds its recorded streams and tests under `harness/tests/`, and joins the canary:
 
 | Ticket | What it does | Files besides its tests and this doc |
 |---|---|---|
 | Claude Code | Declares what it already does; behaviour stays the same. | `harness/src/claude.rs` |
-| Fiber | Passes the job's environment; tries the reviewer, the sandbox and a private home in an activation. | `harness/src/fiber/` |
+| Fiber | Passes the role identity through a private shell startup file; tries the reviewer and sandbox in the normal Fiber home. Clean start and reviewer remain false on the observed run. | `harness/src/fiber/` |
 | Grok Build | Tries the rows a role needs live (the lane driver is t-1824's, the role t-1825's). | `harness/src/grok.rs` |
 | Codex | A new driver, ported from delegate. | new `harness/src/codex.rs`, `harness/src/lib.rs`, `harness/src/pricing.rs`, `yard.example.toml` |
-| Pi | A new driver, ported from delegate, with the extension that blocks calls and restores state. | new `harness/src/pi.rs`, `harness/src/lib.rs`, `harness/src/pricing.rs`, `yard.example.toml` |
-| Antigravity | Lane driver in `harness/src/antigravity.rs`, exposed as `antigravity`; role launch remains to be built. | `harness/src/antigravity.rs`, `harness/src/lib.rs`, `harness/src/pricing.rs`, `yard.example.toml` |
+| Pi | Lane driver in `harness/src/pi.rs`, verified live for a job and resume and included in the canary; role launch and its extension remain to be built. | `harness/src/pi.rs`, `harness/src/lib.rs`, `harness/src/pricing.rs`, `yard.example.toml` |
+| Antigravity | Lane driver in `harness/src/antigravity.rs`, exposed as `antigravity`; the role launch is built and tried (t-1831), and refused for want of a reviewer. | `harness/src/antigravity.rs`, `harness/src/lib.rs`, `harness/src/pricing.rs`, `yard.example.toml` |
 
-The driver half of the Codex, Pi and Antigravity tickets, enough for lane jobs, needs none of the shared work and can start at once. The role half of every tool ticket waits for "Roles on any tool".
+The lane driver halves need none of the shared work; Pi and Antigravity have them, while Codex's remains. The role half of every tool ticket waits for "Roles on any tool".
 
 ## A daily canary
 
-The harness crate's drivers are checked once a day with one real session each by the canary of `docs/design/eval.md`, section 12. What a role needs beyond that is checked by the activation check ("When a tool updates"), run by `yardd` on a new version when `[jobs] activation_check` names it, and by hand.
+The harness crate's live-verified drivers, including Pi, are checked once a day with one real session each by the canary of `docs/design/eval.md`, section 12. What a role needs beyond that is checked by the activation check ("When a tool updates"), run by `yardd` on a new version when `[jobs] activation_check` names it, and by hand.
 
 ## Cost
 
