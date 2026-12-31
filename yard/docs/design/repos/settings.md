@@ -16,32 +16,10 @@ Three things stand in the way:
 Build time a day is tickets × builds per ticket × minutes per build.
 One build slot gives 1,440 minutes a day.
 
-Measured on the large repo over 7 to 8 days, at about 23 merges a day, by the role that runs its lanes:
-
-| Measure | Value |
-|---|---|
-| Checks at a job's end, per ticket | Mean 2.8, median 2, 90th percentile 6, most 13 |
-| All builds, those inside a job's own session included, per merged PR | About 7 |
-| Check time | Two humps, since the repo's check picks its work by changed path: median 2 to 6 minutes, 90th percentile 18 to 35 |
-| The build host | 24 cores, 30 GB of memory, about 5 to 7 GB available with 12 lanes running, swap full |
-
-Slots needed at 30 merges a day, `30 × builds × minutes / 1440`:
-
-| Builds per ticket | Mean 5 min | Mean 10 min | Mean 20 min |
-|---|---|---|---|
-| 3 (the conductor's checks only) | 0.3 | 0.6 | 1.3 |
-| 7 (every build) | 0.7 | 1.5 | 2.9 |
-
-What follows:
-- On the average day two or three slots carry it.
-  Slot count is not the first limit.
-- The tail fills slots: a ticket at the 90th percentile of both is 6 checks of 35 minutes, three and a half hours of one slot.
-  A queue needs room for a few of those at once.
-- The host's limit is memory.
-  How many builds may run at once is the host's memory over one build's peak, and nobody has measured the peak (section 6 does).
-  Section 5 admits a build by memory, not by a fixed count alone.
-- Disk is the second limit: one build directory of this repo is about 57 GB, and a directory per lane is what holds 950 GB on the host today.
-  Section 3 makes it one per slot.
+On the average day two or three slots carry it; slot count is not the first limit.
+The tail fills slots, so a queue needs room for long checks.
+The host's limit is memory: section 5 admits a build by memory, not by a fixed count alone, and section 6 measures the peak.
+Disk is the second limit, so section 3 makes it one build directory per slot.
 
 UNVERIFIED: the mean check time; only the median and the 90th percentile were measured.
 

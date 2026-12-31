@@ -1,26 +1,6 @@
-## The problem
-
-Yard starts every model job by running another program, `delegate`, and reads back a job record.
-Three things follow from that, and each has cost work or will.
-
-| What | Today | Cost |
-|---|---|---|
-| A message to a running session | Not possible. A lane's job reads its brief once; an activation gets state "only at a boundary" (roles.md section 10) | A role posts a ruling, sees it is wrong and posts the correction. The job that is running acts on the first and never sees the second |
-| What a session did | Kept nowhere by yard. `delegate` parses the harness's stream, keeps the last tool's name, the files touched and 200 characters of each reply, and drops the rest. The harness's own log is a file on one host, in that harness's format, removed after about 30 days | A role answering a park cannot read why a builder made a choice. A fresh session that takes over a ticket starts from the diff alone |
-| Two sets of job bookkeeping | `delegate` keeps job records, a cost ledger, a gate and a model table; yard keeps jobs, usage, checks and model lists | roles.md needs two changes in `delegate`'s repo (`DELEGATE_TAG`, `DELEGATE_NO_FIBER`) before an activation can start a helper job, and worker.md pins the `delegate` program per job because its records are shared state |
-
 ## Evidence
 
-| Fact | Source |
-|---|---|
-| Yard passes `delegate` three flags (`--model`, `--cwd`, `--prompt-file`) and reads six fields of its record (status, text, four token counts, cost, whether the cost is an estimate) | `yard/src/ports/job_runner/live.rs` |
-| `delegate` writes the prompt to the harness's standard input and closes it, for four of its six harnesses. No job started with `delegate run` takes input after its start | `delegate`'s spawn code |
-| `delegate` saves no stream. Each line is parsed and dropped | `delegate`'s stream parser |
-| `delegate` is about 45,500 lines. About 36,000 face the harnesses (argv, spawn, stream parsing, watchdogs, the client of one harness's hub). About 6,500 are job records, the gate, the model table and the command line, which yard has its own of | Line counts by module |
-| One harness, started with `--input-format stream-json`, took a second user message while a tool call ran. The message was given to the model right after that tool call's result, as a user message, and the model acted on it | One run, on the smallest model, harness version 2.1.337. UNVERIFIED on any other model or version |
-| Text added to the same run by a `PostToolUse` hook reached the model, and the model treated it as untrusted and did not act on it | One run, same harness and model |
-| A session of 97,000 tokens was resumed in 4 to 9 seconds while its cache was live, and in 23 seconds after a six-minute gap | Six runs, same harness and model |
-| One role session's log was 45.8 MB. What the role was told and what it wrote were 2.7% of it; commands with the first lines of their results were 6.4%. The other 91% was repeated request copies, attachments, whole tool outputs and the model's private reasoning | One session, measured by a script |
+One harness, started with `--input-format stream-json`, took a second user message while a tool call ran in one run on the smallest model, harness version 2.1.337. UNVERIFIED on any other model or version.
 
 ## What this design sets
 
@@ -31,8 +11,6 @@ Three things follow from that, and each has cost work or will.
    What is sent is narrow: for a ticket's job, decisions on the ticket and notes a role or the owner addresses to the lane; for an activation, the posts of its subject.
 3. Yard keeps a session log: what each session was told, what it wrote, and each command with the first lines of its result, with secrets removed before it is stored.
    It is searchable, and who may read it is set by identity.
-
-What does not change: the conductor, parks, the job runner's port, the worker and runner split, briefs, and the console's shape.
 
 ## 1. The harness layer
 
@@ -280,9 +258,7 @@ A resumed session keeps the path it started with, which the resuming job makes a
 A lane session started before its temp path was recorded resumes as before; other harnesses are unchanged.
 The supervisor removes the job's directory and its link when the job ends, with the runner retrying cleanup if needed.
 
-The owner retired `delegate` on 2026-12-20: the chief and the owner's own sessions, which used it for ad hoc jobs, run them through `yard job run` (A role's helper jobs).
-Nothing here asks for a change in its repo.
-roles.md (An activation delegates) is built on the helper jobs below, not on `DELEGATE_TAG` or `DELEGATE_NO_FIBER`.
+The chief and the owner's own sessions run ad hoc jobs through `yard job run` (A role's helper jobs).
 
 ### When a session is not resumed
 
@@ -357,7 +333,7 @@ Helper jobs are in yard's sight, not private to the activation: their tokens are
 
 ### Edit mode
 
-The owner decided on 2026-12-20 that yard absorbs `delegate` whole: a caller's job may also edit code, not only read and compute, so a session never calls a harness directly (t-1211, P-9442).
+A caller's job may also edit code, not only read and compute, so a session never calls a harness directly.
 
 | Rule | Detail |
 |---|---|

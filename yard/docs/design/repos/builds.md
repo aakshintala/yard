@@ -37,7 +37,7 @@ The check therefore does not run in the lane's worktree:
 
 A Rust repo sets `check_env = ["CARGO_TARGET_DIR={slot_dir}/target", "CARGO_INCREMENTAL=1", "RUSTC_WRAPPER=", "CARGO_BUILD_RUSTC_WRAPPER="]`.
 The two empty entries turn off a host's compiler wrapper for checks: sccache refuses incremental builds outright, and the slot's directory already keeps dependencies built.
-Incremental builds pay off here because the slot's checkout never moves: measured on the Mac, a one-line change rebuilt in 32 to 53 s with incremental on, against 137 s with it off.
+Incremental builds pay off here because the slot's checkout never moves.
 Cargo ties incremental state to the source path, so a warm directory used from a new path gains nothing.
 Incremental state makes a slot's directory about half again larger (5 to 7 GB for yard after a few builds), and `cache_max_gb` must allow for it.
 Apart from the tree record below, yard knows nothing about cargo; any build tool with a cache directory uses the same placeholders.
@@ -83,7 +83,6 @@ See parks.md section 1.
 A job's build runs from the lane's worktree, a different path each ticket, so with `slot` it rebuilds the workspace's own crates every time while keeping its dependencies warm: cargo ties a crate's build and incremental state to its source path.
 With `worktree` it is warm after the first build and costs a build directory per lane.
 `slot_copy` gives a job's build what a check has, a path that never moves.
-Measured on yard: a one-line change rebuilt at the same path in 25 to 53 s with incremental on; the same warm directory used from a new path took 119 to 160 s, rebuilding the yard crate and its test targets.
 
 | Rule | Detail |
 |---|---|
@@ -117,7 +116,6 @@ Yard's own code-writing build, fix, CI fix and check repair jobs run the formatt
 A refused command or unavailable slot is named in `left_out`; the local check still runs it before push (t-2765).
 
 An edit within a ticket changes the tree too and therefore triggers this clean.
-For three example edits, measured median clean-versus-kept lint differences were 74.80–88.39 s; these are controlled observations, not a production saving guarantee (`yard/docs/research/check-slot-time.md`, t-2694).
 
 The local check puts the app's separate Cargo target under the shared target at `<target>/app`, so the same tree guard cleans it when the worktree changes; it is not a sibling outside the guard (t-2249).
 
