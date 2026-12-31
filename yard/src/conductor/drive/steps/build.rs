@@ -215,8 +215,8 @@ impl Conductor<'_> {
             }
         };
         // All attempts in this build share its recorded starting head.
-        // Older jobs have no baseline and retain the old recovery rule.
-        let baseline = build_baseline(self.store, ticket.id)?;
+        let baseline = build_baseline(self.store, ticket.id)?
+            .ok_or(Halt::Error(ConductorError::Missing("a build baseline")))?;
         let commit = match self.git.changed(worktree)? {
             true => {
                 let message = format!("{}: {}", ticket.id, ticket.title);
@@ -224,11 +224,7 @@ impl Conductor<'_> {
             }
             false => {
                 let head = self.git.current_head(worktree)?;
-                let unchanged = match baseline {
-                    Some(start) => start == head,
-                    None => !self.git.ahead_of_main(worktree)?,
-                };
-                if unchanged {
+                if baseline == head {
                     self.save_wip(ticket.id, job)?;
                     return Err(Halt::Park(ParkReport {
                         step,

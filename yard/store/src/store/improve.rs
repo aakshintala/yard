@@ -219,19 +219,11 @@ impl Store {
     }
 
     /// Whether `role` started the thread post `id` is in, or the thread was
-    /// opened to it: its root's addressee and tags. A Direct thread the
-    /// owner started is opened to the Direct's role.
+    /// opened to it: its root's addressee and tags.
     fn owner_thread_is_to(&self, id: i64, role: &str) -> Result<bool, StoreError> {
         let topic = self.post(id)?.topic.unwrap_or(id);
         let root = self.post(topic)?;
-        if root.sender == role || root.addressee == role || root.tags.iter().any(|t| t == role) {
-            return Ok(true);
-        }
-        if root.sender != super::OWNER {
-            return Ok(false);
-        }
-        let direct = self.split_direct_role(topic)?;
-        Ok(direct.as_deref() == Some(role))
+        Ok(root.sender == role || root.addressee == role || root.tags.iter().any(|t| t == role))
     }
 
     /// Misses on `role`'s posts in the period, with the post's first 300
@@ -1222,57 +1214,6 @@ mod tests {
         );
         assert_eq!(owner_bodies(&store, ROLE), ["Say why.", "Ours."]);
         assert_eq!(owner_bodies(&store, "surveyor"), [""; 0]);
-    }
-
-    /// Direct posts written before t-1147 are stored as addressed to `all`.
-    #[test]
-    fn an_old_direct_post_to_all_goes_by_its_thread_not_the_conversation() {
-        let (store, _) = store(24);
-        let at = 10 * DAY_MS - DAY_MS;
-        // The threads an old conversation became: each Direct with its role.
-        let top = |sender: &str, body: &str| {
-            let id = post(&store, (sender, "all", "post"), at, body);
-            store
-                .conn
-                .execute(
-                    "INSERT INTO direct_splits (root, role) VALUES (?1, ?2)",
-                    rusqlite::params![id, ROLE],
-                )
-                .unwrap();
-            id
-        };
-        let say = |sender: &str, thread: i64, to: i64, body: &str| {
-            let id = post(&store, (sender, "all", "post"), at, body);
-            set(&store, id, "topic", thread.into());
-            set(&store, id, "reply_to", to.into());
-            id
-        };
-        let theirs = top("surveyor", "Theirs.");
-        say("owner", theirs, theirs, "in surveyor's");
-        let tagged = top("chief", "To another.");
-        set(
-            &store,
-            tagged,
-            "tags",
-            r#"["coordinator"]"#.to_string().into(),
-        );
-        // Two steps up the `reply_to` chain to the thread's top-level message.
-        let step = say("chief", tagged, tagged, "More.");
-        say("owner", tagged, step, "in chief's, coordinator tagged");
-        let mine = top("owner", "top-level");
-        say("owner", mine, mine, "under the owner's");
-
-        assert_eq!(
-            owner_bodies(&store, ROLE),
-            ["under the owner's", "top-level"]
-        );
-        assert_eq!(owner_bodies(&store, "surveyor"), ["in surveyor's"]);
-        for role in ["chief", "coordinator"] {
-            assert_eq!(
-                owner_bodies(&store, role),
-                ["in chief's, coordinator tagged"]
-            );
-        }
     }
 
     #[test]

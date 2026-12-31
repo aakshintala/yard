@@ -116,8 +116,15 @@ fn a_build_job_that_ended_with_no_done_event_is_taken_and_not_run_again() {
     ] {
         append(&world, ticket, &event);
     }
-    // A record from before a job ended with its event: the build job ended
-    // and committed B, and the pass died before `build.done`.
+    // The build ended and committed B, and the pass died before `build.done`.
+    world
+        .store
+        .append_event(
+            ticket,
+            "build.baseline",
+            &serde_json::json!({"head": "base"}),
+        )
+        .unwrap();
     let run = world.store.start_run(ticket, "test-host").unwrap();
     let state = JobState::Succeeded;
     let asked = world
