@@ -1727,9 +1727,15 @@ impl Server {
         let (mut value, mut text) =
             super::status_history::status_history(&self.config.get(), &self.clock)?;
         let (requests, request_text) = self.shared.requests.snapshot();
+        let since = requests["since"].clone();
         value["requests"] = requests;
         text.push('\n');
         text.push_str(&request_text);
+        let (mut cpu, cpu_text) = self.shared.work.cpu_snapshot(crate::cpu_time::own);
+        cpu["since"] = since;
+        value["work_cpu"] = cpu;
+        text.push('\n');
+        text.push_str(&cpu_text);
         Ok(Output {
             value,
             text,

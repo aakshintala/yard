@@ -1000,7 +1000,26 @@ impl Store {
             .collect::<Result<_, _>>()?;
         let (mut closed, mut open) = (Vec::new(), Vec::new());
         for ticket in tickets {
-            let events = self.events(TicketId(ticket))?;
+            let id = TicketId(ticket);
+            let mut events = Vec::new();
+            let mut after = i64::MIN;
+            loop {
+                let page = self.named_page(
+                    id,
+                    &[
+                        "unparked",
+                        "fix.done",
+                        "parked",
+                        "merge.done",
+                        "after_merge.done",
+                    ],
+                    after,
+                    128,
+                )?;
+                let Some(last) = page.last() else { break };
+                after = last.seq;
+                events.extend(page);
+            }
             for (at, ruling) in events.iter().enumerate() {
                 let ours = ruling.name == crate::values::constants::UNPARKED
                     && ruling.payload["by"].as_str() == Some(role)
@@ -1008,7 +1027,15 @@ impl Store {
                 if !ours {
                     continue;
                 }
-                let before = at.checked_sub(1).map(|at| &events[at]);
+                let before_seq: Option<i64> = self.conn.query_row(
+                    "SELECT seq FROM events WHERE ticket_id = ?1 AND seq < ?2 ORDER BY seq DESC LIMIT 1",
+                    params![ticket, ruling.seq], |row| row.get(0),
+                ).optional()?;
+                let before = before_seq
+                    .map(|seq| self.event_at(seq))
+                    .transpose()?
+                    .flatten();
+                let before = before.as_ref();
                 let named = ruling.payload["ruling"]
                     .as_str()
                     .filter(|name| name.starts_with("D-"));
@@ -1288,6 +1315,39 @@ mod tests {
     }
 
     const DAY_MS: u64 = 24 * 60 * 60 * 1000;
+
+    #[test]
+    fn ruling_rounds_use_the_immediate_predecessor_without_loading_padding() {
+        let (mut store, _) = store();
+        let id = crate::store::testing::ticket(&store, "one", &[]).id;
+        store
+            .append_event(id, "findings.settled", &serde_json::json!({}))
+            .unwrap();
+        store
+            .append_event(id, "padding", &serde_json::json!({}))
+            .unwrap();
+        let unpark = store
+            .append_event(id, "unparked", &serde_json::json!({"by":"coordinator"}))
+            .unwrap();
+        for _ in 0..100 {
+            store
+                .append_event(id, "padding", &serde_json::json!({}))
+                .unwrap();
+        }
+        store
+            .append_event(id, "fix.done", &serde_json::json!({}))
+            .unwrap();
+        store
+            .append_event(id, "merge.done", &serde_json::json!({}))
+            .unwrap();
+        let operation = crate::store::testing::count_operation(&mut store);
+        let (closed, open) = store.rulings_rounds("coordinator", "1970-01-01").unwrap();
+        assert_eq!(closed.len(), 1);
+        assert_eq!(closed[0].id, format!("{id}@{}", unpark.seq));
+        assert_eq!(closed[0].rounds, 0);
+        assert!(open.is_empty());
+        assert!(operation.taken().event_rows < 10);
+    }
 
     /// The rounds figure: each answer or unpark by the role counts the fix
     /// rounds to the ticket's next park, merge or close, less the first; a

@@ -27,6 +27,8 @@ impl RemoteRoles {
 pub struct ParkRouting {
     /// Whether approved outside drafts queue a service-only posting attempt.
     pub outside_posts: bool,
+    /// Where the skill packs are kept, with `[skills]`.
+    pub skills: Option<crate::store::SkillPacks>,
     pub remote_roles: RemoteRoles,
     /// Local role runner and each role's configured default placement.
     pub role_host: String,
@@ -100,6 +102,7 @@ impl Default for ParkRouting {
     /// nothing in it is sent to one.
     fn default() -> ParkRouting {
         ParkRouting {
+            skills: None,
             outside_posts: false,
             remote_roles: RemoteRoles::default(),
             role_host: String::new(),

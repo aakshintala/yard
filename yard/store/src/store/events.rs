@@ -515,6 +515,36 @@ impl Store {
         Ok(events)
     }
 
+    /// One sequence-ordered page of the named records, strictly after `after`.
+    pub(super) fn named_page(
+        &self,
+        ticket: TicketId,
+        names: &[&str],
+        after: i64,
+        limit: i64,
+    ) -> Result<Vec<EventRow>, StoreError> {
+        let mut statement = self.conn.prepare_cached(
+            "SELECT seq, name, payload, at FROM events INDEXED BY events_ticket_name
+             WHERE ticket_id = ?1 AND name IN (SELECT value FROM json_each(?2))
+             AND seq > ?3 ORDER BY seq LIMIT ?4",
+        )?;
+        let names = serde_json::to_string(names)?;
+        let mut rows = statement.query(params![ticket.0, names, after, limit])?;
+        let mut events = Vec::new();
+        while let Some(row) = rows.next()? {
+            events.push(EventRow {
+                seq: row.get(0)?,
+                ticket,
+                name: row.get(1)?,
+                payload: serde_json::from_str(
+                    row.get_ref(2)?.as_str().map_err(rusqlite::Error::from)?,
+                )?,
+                at: Timestamp(row.get(3)?),
+            });
+        }
+        Ok(events)
+    }
+
     /// `ticket`'s events that say where it is placed, whether it is stopped
     /// and since when it waits: what admission, placement and the lane counts
     /// decide by. Their rules read these alone, so they give what they would

@@ -25,7 +25,8 @@ pub fn pass(
     id: TicketId,
 ) -> Result<Report, ConductorError> {
     let wait = Duration::from_secs(config.service.wait_secs);
-    // Declared first, so it drops last: after any lock this pass holds.
+    let _cpu = shared.work.cpu_span("dispatcher pass");
+    // Declared before any lock this pass takes, so it drops after them.
     let _unwind = Unwind {
         shared,
         clock,

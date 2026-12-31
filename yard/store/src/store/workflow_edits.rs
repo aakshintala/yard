@@ -73,7 +73,8 @@ impl Store {
         edits: &WorkflowEdits,
     ) -> Result<Option<i64>, StoreError> {
         self.while_held(held, || {
-            let rows = self.events(held.ticket)?;
+            let [unparked, closing] = crate::values::constants::RELEASES;
+            let rows = self.events_named(held.ticket, &[PUSH_HELD, unparked, closing])?;
             let asked = since_release(&rows)
                 .iter()
                 .rev()
@@ -122,7 +123,8 @@ impl Store {
     /// (parks.md section 3b). An answer the owner gave one does not carry
     /// to a later park, which asks again.
     pub fn withdraw_permissions(&self, ticket: TicketId) -> Result<(), StoreError> {
-        let rows = self.events(ticket)?;
+        self.ticket(ticket)?;
+        let rows = self.events_named(ticket, &[PUSH_HELD, "push.done"])?;
         let since = rows
             .iter()
             .rposition(|row| row.name == "push.done")
@@ -578,15 +580,19 @@ impl Store {
     /// on its ref ([`Store::closed_push`]): its unpark checks nothing, so a
     /// role that pushed nothing gives a reason as for any park.
     pub fn parked_workflow_edit(&self, ticket: TicketId) -> Result<bool, StoreError> {
-        let rows = self.events(ticket)?;
-        let park = since_release(&rows)
-            .iter()
-            .rev()
-            .find(|row| row.name == "parked");
+        let park = self.open_park_event(ticket)?;
         Ok(match park {
             Some(row) if row.payload["reason"] != "workflow_edit" => false,
             Some(row) if row.payload["step"] == "after_merge" => {
-                self.closed_push(ticket, &rows).is_some()
+                let mut names = vec![CLOSE_HELD];
+                names.extend(crate::values::constants::RELEASES);
+                let held = self.newest_named(ticket, &names, row.seq)?.pop();
+                match held {
+                    Some(held) if held.name == CLOSE_HELD => {
+                        self.closed_push(ticket, &[held, row]).is_some()
+                    }
+                    _ => false,
+                }
             }
             Some(_) => true,
             None => false,

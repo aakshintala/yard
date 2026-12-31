@@ -139,6 +139,10 @@ fn trusted_worker_send_waits_for_the_supervisor_not_the_rpc_deadline() {
         .with_extension("send")
         .join(&route.key);
     crate::testing::wait::wait_until("supervisor send socket", || socket.exists());
+    // The socket listens before the harness attaches its input channel. The
+    // session file is written from init, which is read after that attachment.
+    let session = dir.join("worker-jobs").join(&route.key).join("session");
+    crate::testing::wait::wait_until("harness input channel", || session.exists());
     let fake = std::thread::spawn(move || {
         for _ in 0..2 {
             let (mut stream, _) = runner.accept().unwrap();

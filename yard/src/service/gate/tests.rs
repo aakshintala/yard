@@ -918,98 +918,84 @@ fn a_waiting_build_is_a_fix_as_of_when_the_slot_frees() {
 #[test]
 fn a_stale_refresh_does_not_hand_the_freed_slot_to_the_wrong_waiter() {
     let slots = Arc::new(BuildSlots::new(1));
-    slots.set_refresh(Duration::from_millis(100));
+    // Equal arrival times let either stale reader take the slot if the
+    // free-time re-read is missing, regardless of which one queued first.
+    slots.set_clock(Arc::new(crate::ports::clock::fake::FakeClock::new(
+        crate::types::Timestamp(0),
+    )));
+    // Do not start a refresh until both waiters are present.
+    slots.set_refresh(FOREVER);
     assert_eq!(slots.take("b1", Duration::ZERO, &need("r", 0, 0)), Ok(1));
-    let marked = Arc::new(AtomicBool::new(false));
-    let other_in = Arc::new(AtomicBool::new(false));
-    let other_go = Arc::new(AtomicBool::new(false));
-    let other_calls = Arc::new(AtomicUsize::new(0));
-    let waiter_go = Arc::new(AtomicBool::new(false));
-    let waiter = {
-        let (slots, marked, waiter_go) = (slots.clone(), marked.clone(), waiter_go.clone());
-        std::thread::spawn(move || {
-            let first = Need {
-                ticket: Some(TicketId(1)),
+    let reader = Arc::new(AtomicUsize::new(0));
+    let marked = Arc::new(AtomicUsize::new(0));
+    let release = Arc::new(AtomicBool::new(false));
+    let release_other = Arc::new(AtomicBool::new(false));
+    let calls = Arc::new(AtomicUsize::new(0));
+    let mut threads = Vec::new();
+    for id in 1..=2 {
+        let (thread_slots, reader, marked) = (slots.clone(), reader.clone(), marked.clone());
+        let (release, release_other, calls) =
+            (release.clone(), release_other.clone(), calls.clone());
+        threads.push(std::thread::spawn(move || {
+            let key = if id == 1 { "waiter" } else { "other" };
+            let need = Need {
+                ticket: Some(TicketId(id as i64)),
                 ..need("r", 0, 0)
             };
-            slots.take_refreshing(
-                "waiter",
+            thread_slots.take_refreshing(
+                key,
                 FOREVER,
-                &first,
+                &need,
                 &|_| {},
                 &mut || false,
                 &mut |asked| {
-                    let now = asked.ticket == Some(TicketId(1)) && marked.load(Ordering::SeqCst);
-                    // Once marked, the waiter's refresh waits for the other's.
-                    while now && !waiter_go.load(Ordering::SeqCst) {
-                        std::thread::sleep(Duration::from_millis(5));
-                    }
-                    now
-                },
-            )
-        })
-    };
-    slots.until(|taken| taken.queued == 1);
-    let other = {
-        let (slots, marked) = (slots.clone(), marked.clone());
-        let (other_in, other_go) = (other_in.clone(), other_go.clone());
-        let calls = other_calls.clone();
-        std::thread::spawn(move || {
-            let second = Need {
-                ticket: Some(TicketId(2)),
-                ..need("r", 0, 0)
-            };
-            // The first refresh with the slot full (after 100 ms) reads
-            // the mark unset, then is slow to apply what it read.
-            let stale = AtomicBool::new(false);
-            slots.take_refreshing(
-                "other",
-                FOREVER,
-                &second,
-                &|_| {},
-                &mut || false,
-                &mut |asked| {
-                    let call = calls.fetch_add(1, Ordering::SeqCst);
-                    if call < 2 {
-                        if call == 0 {
-                            stale.store(marked.load(Ordering::SeqCst), Ordering::SeqCst);
+                    let chosen =
+                        match reader.compare_exchange(0, id, Ordering::SeqCst, Ordering::SeqCst) {
+                            Ok(_) => id,
+                            Err(chosen) => chosen,
+                        };
+                    if chosen == id {
+                        let call = calls.fetch_add(1, Ordering::SeqCst);
+                        if call < 2 {
+                            while !release.load(Ordering::SeqCst) {
+                                std::thread::sleep(Duration::from_millis(5));
+                            }
+                            return false;
                         }
-                        other_in.store(true, Ordering::SeqCst);
-                        while !other_go.load(Ordering::SeqCst) {
+                    } else {
+                        while !release_other.load(Ordering::SeqCst) {
                             std::thread::sleep(Duration::from_millis(5));
                         }
-                        return asked.ticket == Some(TicketId(1)) && stale.load(Ordering::SeqCst);
                     }
-                    asked.ticket == Some(TicketId(1)) && marked.load(Ordering::SeqCst)
+                    asked.ticket == Some(TicketId(marked.load(Ordering::SeqCst) as i64))
                 },
             )
-        })
-    };
-    slots.until(|taken| taken.queued == 2);
+        }));
+        slots.until(|taken| taken.queued == id);
+    }
+    slots.set_refresh(Duration::from_millis(100));
     let began = Instant::now();
-    while !other_in.load(Ordering::SeqCst) {
+    while reader.load(Ordering::SeqCst) == 0 {
         assert!(began.elapsed() < Duration::from_secs(20), "no refresh");
         std::thread::sleep(Duration::from_millis(5));
     }
-    // Now the mark is set and the slot frees, while that read is out.
-    marked.store(true, Ordering::SeqCst);
+    let winner = 3 - reader.load(Ordering::SeqCst);
+    marked.store(winner, Ordering::SeqCst);
     slots.free_key("b1");
-    other_go.store(true, Ordering::SeqCst);
-    // The marked waiter waits until the other has read again after the
-    // free (its third read); no clock decides it. Without the re-read
-    // the other claims the slot, so stop waiting once it holds one.
+    release.store(true, Ordering::SeqCst);
     let began = Instant::now();
-    while other_calls.load(Ordering::SeqCst) < 3 && slots.lock().keys.is_empty() {
+    while calls.load(Ordering::SeqCst) < 3 && slots.lock().keys.is_empty() {
         assert!(began.elapsed() < Duration::from_secs(20), "no re-read");
         std::thread::sleep(Duration::from_millis(5));
     }
-    waiter_go.store(true, Ordering::SeqCst);
+    release_other.store(true, Ordering::SeqCst);
     slots.until(|taken| taken.keys.len() == 1);
     let held = slots.lock().keys.keys().next().cloned().unwrap();
-    assert_eq!(held, "waiter", "marked false then true");
+    assert_eq!(held, if winner == 1 { "waiter" } else { "other" });
     slots.free_key(&held);
-    waiter.join().unwrap().unwrap();
-    other.join().unwrap().unwrap();
+    for thread in threads {
+        thread.join().unwrap().unwrap();
+    }
 }
 
 /// t-686: a read that began first but applies after a newer read has been
@@ -1017,94 +1003,84 @@ fn a_stale_refresh_does_not_hand_the_freed_slot_to_the_wrong_waiter() {
 #[test]
 fn an_older_read_applied_after_a_newer_one_is_dropped() {
     let slots = Arc::new(BuildSlots::new(1));
-    slots.set_refresh(Duration::from_millis(100));
+    slots.set_refresh(FOREVER);
     assert_eq!(slots.take("b1", Duration::ZERO, &need("r", 0, 0)), Ok(1));
     let in_read = Arc::new(AtomicBool::new(false));
     let go = Arc::new(AtomicBool::new(false));
     // The newest read begun by the time the older read is out: a read
     // applied after it began after the older read (t-721).
     let begun = Arc::new(AtomicU64::new(0));
-    // Set by the older waiter's next read, which starts only after its
-    // slow read has applied or been dropped; it then waits for `check`.
+    // The slow reader's next read starts only after its older read has
+    // applied or been dropped; it then waits for `check`.
     let next_read = Arc::new(AtomicBool::new(false));
     let check = Arc::new(AtomicBool::new(false));
-    // Set once a newer read has applied: from then the newer waiter's own
-    // reads wait for `check`, so only the guard can keep its mark set.
+    // Once a newer read has applied, hold the other reader until `check`,
+    // so only the stale-read guard can keep the newer mark set.
     let freeze = Arc::new(AtomicBool::new(false));
-    // Set when the newer waiter's read is held by `freeze`: every read it
-    // began earlier has then applied, so none can repair the mark later.
+    // Once the other reader is held, all of its earlier reads have applied.
     let held_back = Arc::new(AtomicBool::new(false));
-    let older = {
-        let (slots, in_read) = (slots.clone(), in_read.clone());
-        let (go, begun) = (go.clone(), begun.clone());
-        let (next_read, check) = (next_read.clone(), check.clone());
-        std::thread::spawn(move || {
-            let first = Need {
-                ticket: Some(TicketId(2)),
+    let reader = Arc::new(AtomicUsize::new(0));
+    let mut threads = Vec::new();
+    for id in 1..=2 {
+        let (thread_slots, reader, in_read) = (slots.clone(), reader.clone(), in_read.clone());
+        let (go, begun, next_read) = (go.clone(), begun.clone(), next_read.clone());
+        let (check, freeze, held_back) = (check.clone(), freeze.clone(), held_back.clone());
+        threads.push(std::thread::spawn(move || {
+            let key = if id == 1 { "newer" } else { "older" };
+            let need = Need {
+                ticket: Some(TicketId(id as i64)),
                 ..need("r", 0, 0)
             };
-            let inner = slots.clone();
-            slots.take_refreshing(
-                "older",
+            let inner = thread_slots.clone();
+            thread_slots.take_refreshing(
+                key,
                 FOREVER,
-                &first,
+                &need,
                 &|_| {},
                 &mut || false,
                 &mut |asked| {
+                    let chosen =
+                        match reader.compare_exchange(0, id, Ordering::SeqCst, Ordering::SeqCst) {
+                            Ok(_) => id,
+                            Err(chosen) => chosen,
+                        };
                     let newer = asked.ticket == Some(TicketId(1));
-                    if newer && !in_read.load(Ordering::SeqCst) {
-                        // Its first read of the newer waiter reads the
-                        // mark unset and returns it late.
-                        begun.store(inner.lock().reads_begun, Ordering::SeqCst);
-                        in_read.store(true, Ordering::SeqCst);
-                        while !go.load(Ordering::SeqCst) {
-                            std::thread::sleep(Duration::from_millis(5));
+                    if chosen == id {
+                        if newer && !in_read.load(Ordering::SeqCst) {
+                            begun.store(inner.lock().reads_begun, Ordering::SeqCst);
+                            in_read.store(true, Ordering::SeqCst);
+                            while !go.load(Ordering::SeqCst) {
+                                std::thread::sleep(Duration::from_millis(5));
+                            }
+                            return false;
                         }
-                        return false;
-                    }
-                    // Every later read sees the mark, as the newer does.
-                    if newer && go.load(Ordering::SeqCst) && !next_read.swap(true, Ordering::SeqCst)
-                    {
-                        while !check.load(Ordering::SeqCst) {
+                        if newer
+                            && go.load(Ordering::SeqCst)
+                            && !next_read.swap(true, Ordering::SeqCst)
+                        {
+                            while !check.load(Ordering::SeqCst) {
+                                std::thread::sleep(Duration::from_millis(5));
+                            }
+                        }
+                    } else {
+                        while freeze.load(Ordering::SeqCst) && !check.load(Ordering::SeqCst) {
+                            held_back.store(true, Ordering::SeqCst);
                             std::thread::sleep(Duration::from_millis(5));
                         }
                     }
                     newer
                 },
             )
-        })
-    };
-    slots.until(|taken| taken.queued == 1);
-    let newer = {
-        let (slots, freeze, check) = (slots.clone(), freeze.clone(), check.clone());
-        let held_back = held_back.clone();
-        std::thread::spawn(move || {
-            let second = Need {
-                ticket: Some(TicketId(1)),
-                ..need("r", 0, 0)
-            };
-            slots.take_refreshing(
-                "newer",
-                FOREVER,
-                &second,
-                &|_| {},
-                &mut || false,
-                &mut |asked| {
-                    while freeze.load(Ordering::SeqCst) && !check.load(Ordering::SeqCst) {
-                        held_back.store(true, Ordering::SeqCst);
-                        std::thread::sleep(Duration::from_millis(5));
-                    }
-                    asked.ticket == Some(TicketId(1))
-                },
-            )
-        })
-    };
+        }));
+        slots.until(|taken| taken.queued == id);
+    }
+    slots.set_refresh(Duration::from_millis(100));
     let began = Instant::now();
     while !in_read.load(Ordering::SeqCst) {
         assert!(began.elapsed() < Duration::from_secs(20), "no read");
         std::thread::sleep(Duration::from_millis(5));
     }
-    // The newer waiter's read that began after the older one applies.
+    // A second reader applies a read that began after the slow one.
     let after = begun.load(Ordering::SeqCst);
     let began = Instant::now();
     while slots.lock().reads_applied <= after {
@@ -1136,8 +1112,9 @@ fn an_older_read_applied_after_a_newer_one_is_dropped() {
     let held = slots.lock().keys.keys().next().cloned().unwrap();
     assert_eq!(held, "newer");
     slots.free_key(&held);
-    newer.join().unwrap().unwrap();
-    older.join().unwrap().unwrap();
+    for thread in threads {
+        thread.join().unwrap().unwrap();
+    }
 }
 
 #[test]

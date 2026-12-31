@@ -130,7 +130,9 @@ impl Engine {
     /// Look at the deploy until yardd ends.
     pub(crate) fn run(mut self) {
         let mut store = None;
+        let work = self.shared.work.clone();
         loop {
+            let cpu = work.cpu_span("deploy turn");
             if store.is_none() {
                 match Store::open_configured(&self.config.get(), self.clock.clone()) {
                     Ok(open) => store = Some(open),
@@ -142,6 +144,7 @@ impl Engine {
             {
                 eprintln!("yardd: deploy: {error}");
             }
+            drop(cpu);
             std::thread::sleep(EVERY);
         }
     }
@@ -272,7 +275,12 @@ impl Engine {
             return self.fail(store, config, &deploy, &why);
         }
         let yardd = yard.with_file_name("yardd");
-        match rehearsal::Task::start(&config.database, deploy.id, yardd, self.rehearse.clone()) {
+        let (rehearse, work) = (self.rehearse.clone(), self.shared.work.clone());
+        let counted: rehearsal::Rehearse = Arc::new(move |yardd, cancelled| {
+            let _cpu = work.cpu_span("deploy rehearsal");
+            rehearse(yardd, cancelled)
+        });
+        match rehearsal::Task::start(&config.database, deploy.id, yardd, counted) {
             Ok(task) => self.rehearsal = Some(task),
             Err(error) => {
                 let why = format!("The new build's rehearsal could not begin: {error}");
@@ -507,10 +515,15 @@ impl Engine {
             return Some(true);
         }
         if self.verification.is_none() {
+            let (verify, work) = (self.verify.clone(), self.shared.work.clone());
+            let counted: super::verification::Verify = Arc::new(move |cancelled| {
+                let _cpu = work.cpu_span("deploy verification");
+                verify(cancelled)
+            });
             match super::verification::Task::start(
                 &config.database,
                 deploy.id,
-                self.verify.clone(),
+                counted,
                 self.clock.clone(),
                 back_by(deploy),
             ) {
@@ -810,6 +823,7 @@ fn fetch_on(
     };
     let request = deploy.request_id();
     let one = |host: &String| {
+        let _cpu = shared.work.cpu_span("deploy fetch");
         let answer = if *host == config.service.host {
             let action = Action::Fetch {
                 commit: deploy.commit.clone(),

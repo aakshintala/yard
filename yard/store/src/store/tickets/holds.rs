@@ -259,22 +259,19 @@ impl Store {
         if step == "merge" && self.marked_earlier(&ticket)? {
             return Ok(None);
         }
-        let events = self.events(id)?;
-        // The records since the mark was last set.
-        let since: Vec<&EventRow> = events
-            .iter()
-            .rev()
-            .take_while(|event| event.name != TICKET_FIXES_MAIN)
-            .collect();
-        let passes = |step: &str| {
-            since
-                .iter()
-                .find(|event| event.name == "main.hold_passed" && event.payload["step"] == step)
-        };
+        // Only the pass records after the most recent mark can apply.
+        let after = self
+            .newest_named(id, &[TICKET_FIXES_MAIN], i64::MAX)?
+            .last()
+            .map_or(i64::MIN, |event| event.seq);
+        let since = self.events_named_between(id, &["main.hold_passed"], after, i64::MAX)?;
         if step == "merge"
-            && let Some(done) = passes("merge")
+            && let Some(done) = since
+                .iter()
+                .rev()
+                .find(|event| event.payload["step"] == "merge")
         {
-            return Ok(Some((*done).clone()));
+            return Ok(Some(done.clone()));
         }
         // The event `main.hold_passed` {`ticket`, `step` (`merge`; a record from before t-147
         // may say `start`), `cause` (`main` or `release`; absent on a record from before

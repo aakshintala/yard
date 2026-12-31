@@ -15,6 +15,9 @@ contracts.md, Board, holds the store's side.
 | Detail | `posts.detail` (text, null when none), written only by `yardd`: what goes under "Show the detail" on a card (What `yardd` posts), kept apart from the body. `body` and `detail` together keep the post size limit. Posts written before the column have none and are drawn as before |
 | Editing | Only the author may edit an eligible post's text, at the revision they read. Protected posts cannot be edited. No post is deleted. See Post edits below |
 
+A post may bring skills from the owner's pack, which the thread then follows (skills.md, Skills on posts).
+`yard read` prints the names after the post.
+
 ### Post edits
 
 `yard post edit <post> --at <revision> [--by <author>] --text <text>` replaces a post's text.
@@ -289,19 +292,24 @@ A root question's rules are unchanged: it reads and settles its thread, as Kinds
 
 For a question inside a thread:
 
-- Dismissing it, closing it with a note, withdrawing it or answering it settles that question alone. The thread, its root and its other questions stay as they were, and the thread's read mark does not move.
-- The first of these wins. A later answer, note or withdrawal is refused, and a later dismiss changes nothing.
+- Dismissing it, closing it with a note, withdrawing it or answering it settles that question alone.
+  The thread, its root and its other questions stay as they were, and the thread's read mark does not move.
+- The first of these wins.
+  A later answer, note or withdrawal is refused, and a later dismiss changes nothing.
 - An answer starts the asker once and no other subscriber: the others read it on a later run.
-- A note is a post in the thread that replies to the question and quotes it. It approves nothing, and starts the asker once and no other subscriber.
+- A note is a post in the thread that replies to the question and quotes it.
+  It approves nothing, and starts the asker once and no other subscriber.
 - Its thread settling does not settle it: it can still be answered by its id.
 - Dismissed, closed with a note or withdrawn, it is read as text: `posts[].question`, `card` and `card_text` are `null`, and `posts[].text` holds its title, context, options' labels, recommendation and card's text form.
   An app from before `posts[].question_state` takes any question with no answer in an open thread as waiting, and would offer an answer yard refuses.
   It is not given an `answered`, which such an app would show as "Answered".
-- Every approval names the question's id, never the thread. The rules for a typed yes or no, a form card's buttons and an outside draft are unchanged (identities.md section 4).
+- Every approval names the question's id, never the thread.
+  The rules for a typed yes or no, a form card's buttons and an outside draft are unchanged (identities.md section 4).
 
 What the second stage still has to change, since it can only be seen once such questions are asked:
 
-- Needs you lists a thread once, however many open questions it holds, and only while the thread is open. Each open question is to be its own item, count and notification.
+- Needs you lists a thread once, however many open questions it holds, and only while the thread is open.
+  Each open question is to be its own item, count and notification.
 - A ticket's close withdraws its root questions only.
 - An app from before `posts[].question_state` must be kept from answering the wrong question when a thread holds several.
 
