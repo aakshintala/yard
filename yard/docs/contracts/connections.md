@@ -1,6 +1,6 @@
 ### A check or build job's log
 
-`yard job log <job> [--out <path>]` (read-only, t-2723) prints the output of a job of kind `check` or `build`, whichever host ran it.
+`yard job log <job> [--out <path>]` (read-only) prints the output of a job of kind `check` or `build`, whichever host ran it.
 It is for the role that owns the ticket's repo, the chief, the owner (and the `owner` token) and admin; another role is refused, naming the owning role.
 
 - By default it prints the failed tests (the repo's `failed_test_pattern`, else libtest's line) and the end of the log, 4000 bytes in all.
@@ -14,7 +14,7 @@ It is for the role that owns the ticket's repo, the chief, the owner (and the `o
 
 ## Dropped connections
 
-Every connection `yardd` drops or refuses, and every request it refuses, leaves one line in `yardd`'s log naming the peer and the reason (t-825), on the worker listener, the Unix socket and the console listener.
+Every connection `yardd` drops or refuses, and every request it refuses, leaves one line in `yardd`'s log naming the peer and the reason, on the worker listener, the Unix socket and the console listener.
 `src/service/drops.rs` writes it, as `yardd: dropped <peer>: <reason>`.
 
 - The peer.

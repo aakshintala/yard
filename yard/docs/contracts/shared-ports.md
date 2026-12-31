@@ -26,7 +26,7 @@ Passive decisions and amendments and their pure conversion live in `values::deci
 SQL, transaction boundaries, refusal text, release-time checks and scheduling remain in their original layers.
 
 Runner request assembly and port traits remain upstairs.
-Pure park-hint assembly lives in `values::step`, with matching and hint inputs in `values::environment_hint`; `ticket_state::step` keeps the compatibility re-export.
+`ticket_state::step` keeps the compatibility re-export of pure park-hint assembly.
 Configured hint inputs are assembled upstairs.
 Merge measurement stays in `ticket_state::measure`; its passive records live below.
 Existing `ticket_state` and conductor paths re-export the same payload definitions; event names, defaults, serialized histories and decode errors are unchanged.
@@ -90,7 +90,7 @@ It stores no page.
 Success exits 0.
 `--json` returns the text in `text`.
 
-- The activation check (t-1821; harness.md, "When a tool updates").
+- The activation check (harness.md, "When a tool updates").
   When the dispatcher starts a queued activation, after it picks the run's model, it reads the version of the tool serving that model: `--version` of the `[harness.<name>]` program, looked up on `[jobs] path`, killed after 10 seconds and then not asked for a minute.
   A version with no pass leaves the row `queued` with the reason in `activations.held` (`held` in the JSON of `yard activation list` and `show`, and ` held: <why>` on the line).
   `yardd` runs `[jobs] activation_check` with `<tool> --program <file>` added, one at a time per tool, its stdout and stderr in `<[jobs] state>/tool-check/<tool>.json` and `.log`.
@@ -101,7 +101,7 @@ Success exits 0.
   It names the roles using the tool and whether they are held or can continue, and is resolved when a later check of the tool passes.
   With the setting unset, the first version seen is kept as `unchecked` and goes on, any other is held, and each raises an alert to the chief naming those roles and explaining the hold on a later update; `[]` turns the hold off.
   A role placed on another host uses only its target's report: a pass is read from `tool_checks` with `<host>/<account>/<policy digest>` in the host column, for the version the target reports.
-  Nothing writes such a row yet, so a placed role is held unless the setting is `[]`, which still requires the tool installed and logged in (t-2836).
+  Nothing writes such a row yet, so a placed role is held unless the setting is `[]`, which still requires the tool installed and logged in.
 
 ## Named pages
 
@@ -112,13 +112,13 @@ An invalid page is refused with locations and reasons, and the page kept before 
 `yard page remove <name>` is for the role that owns the page, and for admin on any page.
 `yard page list` gives each page's `name`, `role`, `revision`, `created_at` and `updated_at`, to whoever may check a page.
 `--by` names only the caller, and these rules hold under every authorization mode.
-The rows are in `live_pages` (t-3345, migration `202612310750_live_pages`), written only by `store/src/store/live_pages.rs`; the migration adds the table and changes no other.
+The rows are in `live_pages` (migration `202612310750_live_pages`), written only by `store/src/store/live_pages.rs`.
 `yard query` does not read that table.
 A page whose role has left the config stays until admin removes it.
 
 ## Live pages
 
-`src/service/console/pages.rs` owns the figures of the named pages, in memory; nothing writes them to the store (t-3346, `design/pages.md`, "Filling an open page").
+`src/service/console/pages.rs` owns the figures of the named pages, in memory; nothing writes them to the store (`design/pages.md`, "Filling an open page").
 
 - Only `GET /api/pages/{name}` starts a fill, and only when `[console] pages` is on, the page's role is configured, and the page's last fill started 60 seconds ago or more by the monotonic clock.
 - The read never waits for a fill.
