@@ -202,6 +202,7 @@ pub struct Shared {
     /// Per repo, held while its issues are polled or imported, so the two
     /// never run together (move.md section 5).
     issue_turns: Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    /// Per-repo observer and successful publish mark, serialized with syncs.
     issue_sync_idle: Mutex<HashMap<String, Arc<Mutex<live_lanes::sync_idle::Idle>>>>,
 }
 
