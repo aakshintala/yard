@@ -88,6 +88,7 @@ jobs:
           save-if: ${{ github.event_name == 'push' }}
       - if: steps.scope.outputs.skip != 'true'
         run: |
+          python3 tests/test_ci_safeguards.py
           python3 tests/test_web_build.py
           PYTHONDONTWRITEBYTECODE=1 python3 tests/test_measure_viewer_mac.py
       - if: steps.scope.outputs.skip != 'true'
