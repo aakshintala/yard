@@ -75,6 +75,8 @@ pub(crate) struct Home {
     more: bool,
     /// What Needs you's and Inbox's reads of this pass answered before the nav did.
     early: Early,
+    /// Whether Home's own nav read has succeeded, rather than only the address check.
+    nav_landed: bool,
     pub(crate) needs_pending: bool,
     pub(crate) unread_pending: bool,
 }
@@ -128,6 +130,7 @@ impl Home {
             waited: false,
             more: false,
             early: Early::default(),
+            nav_landed: false,
             needs_pending: false,
             unread_pending: false,
         }
@@ -168,6 +171,19 @@ pub(crate) fn reading(st: &State) -> bool {
     st.screens
         .iter()
         .any(|(_, s)| matches!(s, Screen::Home(h) if h.reading.is_some()))
+}
+
+/// Whether Home has drawn its first nav and the other first reads have finished.
+pub(super) fn first_lists_landed(st: &State) -> bool {
+    if st.signin.restoring() || st.signin.ended() {
+        return false;
+    }
+    let origin = st.kept();
+    st.screens.iter().any(|(_, s)| {
+        matches!(s, Screen::Home(h)
+        if origin.as_deref() == Some(&h.origin) && h.nav_landed && !h.needs_pending && !h.unread_pending
+            && matches!(&h.read, Read::Ready(lists) if lists.needs.is_some() && lists.unread.is_some()))
+    })
 }
 
 /// Whether every Home read in this pass has landed.
