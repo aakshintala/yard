@@ -282,6 +282,7 @@ fn legacy_nav(
                 "kind": "work",
                 "scope": work.scope,
                 "keeper": work.keeper,
+                "answers": work.answers,
                 "open": held.len(),
                 "needs_you": held.iter().filter(|thread| thread.owed()).count(),
                 "waiting": waiting,

@@ -594,15 +594,30 @@ pub(crate) fn execute_store_on(
                     name,
                     slug,
                     scope,
+                    answers,
+                    no_answers: _,
                     by,
                 },
         } => {
-            let work = store.open_work(&NewWork {
-                slug: slug.clone(),
-                name: name.clone(),
-                scope: scope.clone(),
-                keeper: None,
-                by: named(by)?.to_string(),
+            let work = store.joined(|| {
+                let work = store.open_work(&NewWork {
+                    slug: slug.clone(),
+                    name: name.clone(),
+                    scope: scope.clone(),
+                    keeper: None,
+                    by: named(by)?.to_string(),
+                })?;
+                if let Some(role) = answers {
+                    store.edit_work(
+                        &work.slug,
+                        &crate::store::WorkEdit {
+                            answers: Some(Some(role.clone())),
+                            ..Default::default()
+                        },
+                        named(by)?,
+                    )?;
+                }
+                Ok::<_, CliError>(work)
             })?;
             let text = work.slug.clone();
             Output::new(work, text)

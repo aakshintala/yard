@@ -438,9 +438,13 @@ The rest of the thread is shaped as any other; `fixtures/standup.json` is one.
 ### Channels
 
 A channel is a place to talk: something such as one design being built, or a flow of like threads that never ends.
-It is a row in `works` (`id`, `slug` (`[a-z][a-z0-9-]*`, unique), `name`, `scope`, `opened_by`, `hidden`, `at`).
+It is a row in `works` (`id`, `slug` (`[a-z][a-z0-9-]*`, unique), `name`, `scope`, `opened_by`, nullable `answers`, `hidden`, `at`).
 A channel stays current until hidden; the triage brief lists all unhidden channels together.
 Older apps continue to read `keeper: null` and `kind: "work"`.
+Nav includes `answers`, the stored role name or null, even when that role is no longer configured.
+An owner-created root in a channel, with no `to` and no tags, goes to its answering role when that role is configured and takes activations: it is subscribed and started as an ordinary addressed post, with no triage note or untriaged trouble.
+Any tag takes precedence; an unset or unavailable role, or General, uses the existing triage route.
+A move, reply, alert or role's own post does not use this setting, and the role gains no channel-management right.
 A root post carries `work` (a `works.id` or NULL).
 General is the threads with no channel that are not Direct, leaving out a `yardd` notice that needs nothing: a thread rooted by `yardd` that holds no post by the owner or a role (an `event`, such as a dismissal, does not count) and is not an open alert, an unanswered question, or anything else in Needs you (t-1194, D-1194-1).
 So a resolved or dismissed alert, and a notice to the owner such as "The queued CI job ...
@@ -471,11 +475,13 @@ It is not the chief of staff: triage is done in an activation, and the chief has
 | Alerts | An alert to the owner about a ticket goes in the channel of the newest thread on that ticket whose root is in a channel, otherwise General. An alert about no ticket goes to General. There is no alerts channel: Needs you already says what needs the owner |
 
 Editing and names (t-1507, D-1507-1).
-`POST /api/works/{slug}` and `yard work edit` change a channel's `name` and `scope` (its purpose).
+`POST /api/works/{slug}` and `yard work edit` change a channel's `name`, `scope` (its purpose) and answering role.
+Open and edit accept `--answers <role>` or `--no-answers`; the role must be configured, and an unknown name is refused.
+The API accepts `answers` as a role name or null; omission leaves it unchanged, including on older clients' edits.
 Its slug never changes, so its threads, tickets, shelf and links stay.
 Who may change what:
 
-- The owner changes any channel's name and purpose.
+- The owner changes any channel's name, purpose and answering role.
 - A configured role changes those of a channel it opened, with `yard work edit`.
 - A build or review job, or a role that did not open the channel, is refused, and the message says who may change it.
 - The role is taken from the caller's token, never from an option.

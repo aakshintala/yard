@@ -47,6 +47,154 @@ fn thread_count(world: &World) -> usize {
 }
 
 #[test]
+fn new_roots_follow_answering_role_but_tags_and_moves_do_not() {
+    let config = crate::config::testing::own_roles(&crate::config::testing::full("yard.db"))
+        .replace(
+            "[roles.flywheel]\nactivations = false",
+            "[roles.flywheel]\nactivations = true",
+        );
+    let world = world_from(
+        "works-routing",
+        Duration::from_secs(5),
+        None,
+        Some(false),
+        &config,
+    );
+    let (world, phone) = super::passkey::enrolled_in(world);
+    ok(
+        &world,
+        &phone,
+        "/api/works",
+        json!({"name": "Kiln", "scope": "Firing.", "answers": "flywheel"}),
+    );
+    let start = |body| {
+        ok(&world, &phone, "/api/topics", body)["topic"]
+            .as_i64()
+            .unwrap()
+    };
+    let root = start(json!({"text": "New", "work": "kiln"}));
+    assert_eq!(world.store.post(root).unwrap().addressee, "flywheel");
+    assert!(
+        world
+            .store
+            .post_activations(&world.store.post(root).unwrap())
+            .unwrap()
+            .contains(&crate::store::PostActivation::Starts("flywheel".into()))
+    );
+    assert!(
+        world
+            .store
+            .untriaged()
+            .unwrap()
+            .iter()
+            .all(|row| row.topic != root)
+    );
+    assert!(
+        world
+            .store
+            .subscribers(root)
+            .unwrap()
+            .contains(&"flywheel".to_string())
+    );
+    assert!(!world.store.is_triage_note(root).unwrap());
+    let tagged = start(json!({"text": "Tagged", "work": "kiln", "tags": ["switchyard"]}));
+    assert_eq!(world.store.post(tagged).unwrap().addressee, "switchyard");
+    assert!(
+        !world
+            .store
+            .subscribers(tagged)
+            .unwrap()
+            .contains(&"flywheel".to_string())
+    );
+    let general = start(json!({"text": "General"}));
+    assert!(world.store.is_triage_note(general).unwrap());
+    ok(
+        &world,
+        &phone,
+        &format!("/api/topics/{general}/place"),
+        json!({"work": "kiln"}),
+    );
+    assert_eq!(world.store.post(general).unwrap().addressee, "surveyor");
+    assert!(
+        !world
+            .store
+            .subscribers(general)
+            .unwrap()
+            .contains(&"flywheel".to_string())
+    );
+    ok(
+        &world,
+        &phone,
+        "/api/works/kiln",
+        json!({"answers": "switchyard"}),
+    );
+    let inactive = start(json!({"text": "Inactive", "work": "kiln"}));
+    assert!(world.store.is_triage_note(inactive).unwrap());
+    ok(&world, &phone, "/api/works/kiln", json!({"answers": null}));
+    let unset = start(json!({"text": "Unset", "work": "kiln"}));
+    assert!(world.store.is_triage_note(unset).unwrap());
+
+    // The database survives a configuration reload that removes the role.
+    ok(
+        &world,
+        &phone,
+        "/api/works/kiln",
+        json!({"answers": "flywheel"}),
+    );
+    let mut routing = world.config.park_routing();
+    routing.roles.retain(|role| role != "flywheel");
+    let removed = Store::open(&world.config.database, world.clock.clone())
+        .unwrap()
+        .with_routing(routing);
+    let (reply, _) = super::super::writes::run(
+        &removed,
+        &["surveyor", "switchyard"],
+        "surveyor",
+        &super::super::writes::Target::Open,
+        br#"{"text":"Removed", "work":"kiln"}"#,
+        super::super::writes::By {
+            label: "owner",
+            signed: false,
+            signed_writes: false,
+        },
+    )
+    .unwrap();
+    let removed_root = reply["topic"].as_i64().unwrap();
+    assert!(removed.is_triage_note(removed_root).unwrap());
+    assert_eq!(
+        removed.work("kiln").unwrap().answers.as_deref(),
+        Some("flywheel")
+    );
+}
+
+#[test]
+fn opening_with_an_answering_role_is_atomic_and_validated() {
+    let (world, phone) = enrolled_with("works-answers-open", false);
+    refused(
+        &world,
+        &phone,
+        "/api/works",
+        json!({"name": "Kiln", "scope": "Firing.", "answers": "unknown"}),
+        "400",
+    );
+    assert!(world.store.find_work("kiln").unwrap().is_none());
+    ok(
+        &world,
+        &phone,
+        "/api/works",
+        json!({"name": "Kiln", "scope": "Firing.", "answers": "flywheel"}),
+    );
+    assert_eq!(
+        json_of(&world, "/api/nav")["works"][0]["answers"],
+        "flywheel"
+    );
+    assert_eq!(
+        payloads(&world),
+        [json!({"by": "owner", "answers": {"old": null, "new": "flywheel"}})]
+    );
+}
+
+#[test]
 fn name_and_scope_edits_write_events_but_legacy_keeper_does_not() {
     let (world, phone) = enrolled_with("works-edit", false);
     open_work(&world, "kiln", "Kiln");
@@ -318,7 +466,13 @@ fn a_new_name_keeps_the_slug_threads_and_shelf_and_the_sidebar_gives_it() {
         &world,
         &phone,
         "/api/works/kiln",
-        json!({"name": "Ovens", "scope": "All ovens."}),
+        json!({"answers": "flywheel"}),
+    );
+    ok(
+        &world,
+        &phone,
+        "/api/works/kiln",
+        json!({"name": "Ovens", "scope": "All ovens.", "keeper": "old-client"}),
     );
     assert_eq!((json_of(&world, threads), json_of(&world, shelf)), before);
     // The sidebar and the channel's top both read `works` of the nav.
@@ -327,5 +481,12 @@ fn a_new_name_keeps_the_slug_threads_and_shelf_and_the_sidebar_gives_it() {
     assert_eq!(
         (&row["slug"], &row["name"], &row["scope"]),
         (&json!("kiln"), &json!("Ovens"), &json!("All ovens."))
+    );
+    assert_eq!(row["answers"], "flywheel");
+    assert_eq!(row["keeper"], Value::Null);
+    ok(&world, &phone, "/api/works/kiln", json!({"answers": null}));
+    assert_eq!(
+        json_of(&world, "/api/nav")["works"][0]["answers"],
+        Value::Null
     );
 }

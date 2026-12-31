@@ -1,4 +1,4 @@
-//! Editing a channel's name and scope (console-api.md, "Channels"), the
+//! Editing a channel's name, scope and answering role (console-api.md, "Channels"), the
 //! event each change writes, and the rule that no two places show the same
 //! name. A channel's slug never changes.
 
@@ -10,7 +10,7 @@ use super::works::{GENERAL, Work, check_line};
 use super::{Store, StoreError};
 
 /// The event one change of a channel writes to `work_events`. Its payload is
-/// `{by}` and, for each field the change altered, `name` or `scope`:
+/// `{by}` and, for each field the change altered, `name`, `scope` or `answers`:
 /// `{old, new}`. Historical events may also name `keeper`.
 pub const WORK_EDITED: &str = "work.edited";
 
@@ -22,6 +22,8 @@ const PLACES: [&str; 2] = ["General", "Inbox"];
 pub struct WorkEdit {
     pub name: Option<String>,
     pub scope: Option<String>,
+    /// None leaves the role unchanged; Some(None) clears it.
+    pub answers: Option<Option<String>>,
 }
 
 /// What [`Store::edit_work`] left.
@@ -78,6 +80,16 @@ impl Store {
         }
     }
 
+    /// The stored answering role, even if that role is no longer configured.
+    pub fn work_answers(&self, slug: &str) -> Result<Option<String>, StoreError> {
+        let work = self.work(slug)?;
+        Ok(self.conn.query_row(
+            "SELECT answers FROM works WHERE id = ?1",
+            [work.id],
+            |row| row.get(0),
+        )?)
+    }
+
     /// Change the channel `slug`. The owner, or admin, changes any; a
     /// configured role changes the name and scope of one it opened. Writes
     /// one [`WORK_EDITED`] event when anything changed, and posts nothing.
@@ -99,6 +111,11 @@ impl Store {
         if let Some(scope) = &edit.scope {
             check_line("scope", scope)?;
         }
+        if let Some(Some(role)) = &edit.answers
+            && !self.is_role(role)
+        {
+            return Err(StoreError::Board(format!("no role is named {role}")));
+        }
         let tx = self.join()?;
         let old = self.work(slug)?;
         if !owner && old.opened_by != by {
@@ -113,7 +130,15 @@ impl Store {
         if fold(name) != fold(&old.name) {
             self.check_shown_name(name, Some(old.id))?;
         }
+        let old_answers = self.work_answers(slug)?;
+        let answers = edit.answers.as_ref().unwrap_or(&old_answers);
         let mut changed = Map::new();
+        if answers != &old_answers {
+            changed.insert(
+                "answers".into(),
+                json!({ "old": old_answers, "new": answers }),
+            );
+        }
         if name != old.name {
             changed.insert("name".into(), json!({ "old": old.name, "new": name }));
         }
@@ -122,8 +147,8 @@ impl Store {
         }
         if !changed.is_empty() {
             self.conn.execute(
-                "UPDATE works SET name = ?2, scope = ?3 WHERE id = ?1",
-                params![old.id, name, scope],
+                "UPDATE works SET name = ?2, scope = ?3, answers = ?4 WHERE id = ?1",
+                params![old.id, name, scope, answers],
             )?;
             changed.insert("by".into(), by.into());
             self.conn.execute(
@@ -248,6 +273,58 @@ mod tests {
         let names: Vec<_> = store.works().unwrap().into_iter().map(|w| w.name).collect();
         assert_eq!(names, ["Ovens", "Attic"]);
         assert_eq!(store.work_events().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn answering_role_edits_are_authorized_recorded_and_omission_preserves_them() {
+        let (store, _) = crate::store::testing::store();
+        let mut channel = new("kiln", "Kiln");
+        channel.by = "flywheel".into();
+        store.open_work(&channel).unwrap();
+        let set = WorkEdit {
+            answers: Some(Some("surveyor".into())),
+            ..WorkEdit::default()
+        };
+        assert!(store.edit_work("kiln", &set, "switchyard").is_err());
+        assert!(store.edit_work("kiln", &set, "lane").is_err());
+        assert!(
+            store
+                .edit_work(
+                    "kiln",
+                    &WorkEdit {
+                        answers: Some(Some("unknown".into())),
+                        ..WorkEdit::default()
+                    },
+                    OWNER
+                )
+                .is_err()
+        );
+        store.edit_work("kiln", &set, "flywheel").unwrap();
+        store.edit_work("kiln", &named("Ovens"), OWNER).unwrap();
+        assert_eq!(
+            store.work_answers("kiln").unwrap().as_deref(),
+            Some("surveyor")
+        );
+        let events = store.work_events().unwrap();
+        assert_eq!(
+            events[0].payload["answers"],
+            json!({"old": null, "new": "surveyor"})
+        );
+        store
+            .edit_work(
+                "kiln",
+                &WorkEdit {
+                    answers: Some(None),
+                    ..WorkEdit::default()
+                },
+                OWNER,
+            )
+            .unwrap();
+        assert_eq!(store.work_answers("kiln").unwrap(), None);
+        assert_eq!(
+            store.work_events().unwrap()[2].payload["answers"],
+            json!({"old": "surveyor", "new": null})
+        );
     }
 
     #[test]
