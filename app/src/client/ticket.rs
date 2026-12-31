@@ -29,7 +29,7 @@ pub(crate) fn comment(
     model: Option<&str>,
     effort: Option<&str>,
 ) -> Result<(), WriteError> {
-    comment_body(fetch, origin, id, text, model, effort, &[], &[])
+    comment_body(fetch, origin, id, text, model, effort, &[], &[], &[])
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -42,6 +42,7 @@ pub(crate) fn comment_body(
     effort: Option<&str>,
     files: &[u64],
     tags: &[String],
+    skills: &[String],
 ) -> Result<(), WriteError> {
     if !is_id(id) {
         return Err(WriteError::Refused("Not a ticket id".into()));
@@ -52,6 +53,9 @@ pub(crate) fn comment_body(
     }
     if !tags.is_empty() {
         body["tags"] = serde_json::json!(tags);
+    }
+    if !skills.is_empty() {
+        body["skills"] = serde_json::json!(skills);
     }
     if let Some(model) = model {
         body["model"] = model.into();
@@ -755,11 +759,12 @@ mod tests {
             Some("high"),
             &[17],
             &["chief".into()],
+            &["diagnose".into()],
         )
         .unwrap();
         assert_eq!(
             serde_json::from_slice::<Value>(&fake.written()[1].2).unwrap(),
-            serde_json::json!({"text": "Picked", "model": "sonnet", "effort": "high", "files":[17], "tags":["chief"]})
+            serde_json::json!({"text": "Picked", "model": "sonnet", "effort": "high", "files":[17], "tags":["chief"], "skills":["diagnose"]})
         );
         fake.answer_each(
             "/api/tickets/t-1/comments",

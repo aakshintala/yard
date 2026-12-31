@@ -15,7 +15,7 @@ use rune_kit::markdown::MissingImage;
 
 use super::channel::{self, Place};
 use super::display_names::{self, Display};
-use super::{State, rich};
+use super::{State, rich, skills};
 use crate::client::nav::Nav;
 use crate::client::ticket::is_id;
 use crate::client::topics;
@@ -26,6 +26,7 @@ const POST: &str = "yard-post:";
 const DECISION: &str = "yard-decision:";
 const CHANNEL: &str = "yard-channel:";
 const ROLE: &str = "yard-role:";
+const SKILL: &str = "yard-skill:";
 
 /// What the app has loaded that a reference may name (D-810-1, point 3): the channels, hidden
 /// ones included, the roles, and the `<owner>/<name>` repo a bare `PR #<n>` goes to.
@@ -36,6 +37,8 @@ pub(crate) struct Known {
     /// The roles with a display name, which a mention is drawn with.
     names: Display,
     repo: Option<String>,
+    /// The skills the post names, each drawn as a pill.
+    skills: Vec<String>,
 }
 
 impl Known {
@@ -63,6 +66,12 @@ impl Known {
         }
         known
     }
+
+    /// These, and the skills a post carries.
+    pub(crate) fn with_skills(mut self, skills: &[String]) -> Known {
+        self.skills = skills.to_vec();
+        self
+    }
 }
 
 /// Where a link [`link`] wrote goes.
@@ -74,6 +83,8 @@ pub(crate) enum Target<'a> {
     Decision(String, &'a str),
     Channel(&'a str),
     Role(&'a str),
+    /// A skill the post names, which opens nothing.
+    Skill,
 }
 
 impl Target<'_> {
@@ -91,6 +102,9 @@ impl Target<'_> {
         }
         if let Some(slug) = url.strip_prefix(CHANNEL) {
             return Some(Target::Channel(slug));
+        }
+        if url.starts_with(SKILL) {
+            return Some(Target::Skill);
         }
         url.strip_prefix(ROLE).map(Target::Role)
     }
@@ -133,10 +147,14 @@ pub fn block_source(text: &str, diff: bool, index: usize) -> Option<String> {
 }
 
 /// A role's link in a post draws as the pill the reply box shows for it (D-938-3), and stays a
-/// link to the role.
+/// link to the role. A skill draws the same way.
 pub(crate) fn pill(url: &str) -> Option<(rune::PillStyle, Option<rune::Pixels>)> {
-    url.starts_with(ROLE)
-        .then(|| (rune::PillStyle::new(), None))
+    (url.starts_with(ROLE) || url.starts_with(SKILL)).then(|| (rune::PillStyle::new(), None))
+}
+
+/// The pill of a skill alone: a conversation's entries draw a role's name as a link.
+pub(crate) fn skill_pill(url: &str) -> Option<(rune::PillStyle, Option<rune::Pixels>)> {
+    pill(url).filter(|_| url.starts_with(SKILL))
 }
 
 /// A press on a link in a post: a reference opens its thing in the app; a web link opens in the
@@ -151,6 +169,7 @@ pub(crate) fn press(st: &mut State, url: &str, tx: &mut Tx) {
             open_place(st, place);
         }
         Some(Target::Role(role)) => open_place(st, Place::Role(role.to_owned())),
+        Some(Target::Skill) => {}
         None => crate::platform::open_url(st, tx, url),
     }
 }
@@ -236,19 +255,31 @@ pub(super) fn mentions_to_names(text: &str, names: &Display) -> String {
 /// Where each `@` of `text` that can be a mention stands: not in code or a link, and not after
 /// a letter.
 pub(super) fn mentions(text: &str) -> Vec<usize> {
+    places(text, '@', |before| {
+        !before.chars().next_back().is_some_and(rich::joins_name)
+    })
+}
+
+/// Where each `/` of `text` that can start a skill stands: not in code or a link, and first in
+/// the text or after a space or line break.
+pub(super) fn skills(text: &str) -> Vec<usize> {
+    places(text, '/', skills::starts)
+}
+
+/// Where each `sign` of `text` stands that is not in code or a link, and that `counts` takes
+/// after the prose before it.
+fn places(text: &str, sign: char, counts: fn(&str) -> bool) -> Vec<usize> {
     const AT: char = '\u{E000}';
     let refs = labels(text);
     let marked = in_prose(text, |p| {
         inline(p, &refs, |p, i| {
-            let counts = p[i..].starts_with('@')
-                && !p[..i].chars().next_back().is_some_and(rich::joins_name);
-            counts.then(|| (1, AT.to_string()))
+            (p[i..].starts_with(sign) && counts(&p[..i])).then(|| (1, AT.to_string()))
         })
     });
     let mut at = 0;
     let mut out = Vec::new();
     for c in marked.chars() {
-        if c == AT && text.as_bytes().get(at) == Some(&b'@') {
+        if c == AT && text[at..].starts_with(sign) {
             out.push(at);
             at += 1;
         } else {
@@ -615,6 +646,10 @@ fn reference(p: &str, i: usize, known: &Known) -> Option<(usize, Option<String>)
                 .contains(role)
                 .then(|| (n + 1, Some(format!("{ROLE}{role}"))))
         }
+        b'/' if skills::starts(&p[..i]) => {
+            let name = skills::longest(&p[i + 1..], &known.skills)?;
+            linked(1 + name.len(), format!("{SKILL}{name}"))
+        }
         b'P' if word_start(p, i) && !p[..i].ends_with('/') && p[i..].starts_with("P-") => {
             // `P-<n>` is the form yard's own output writes a post's number in: digits only, not
             // `P-12-3`, and a number too large for a post id stays text, as `#<n>` does.
@@ -770,6 +805,7 @@ mod tests {
             roles: ["design"].map(String::from).into(),
             names: Display::new(),
             repo: repo.map(str::to_owned),
+            skills: Vec::new(),
         }
     }
 
@@ -785,6 +821,16 @@ mod tests {
             link("ask @design, not `@design`", &k),
             "ask [@Ada Byron](yard-role:design), not `@design`"
         );
+    }
+
+    #[test]
+    fn only_a_posts_own_skills_draw_as_pills() {
+        let k = known(None).with_skills(&["diagnose".to_owned()]);
+        assert_eq!(
+            link("/diagnose, not /review, src/diagnose or `/diagnose`", &k),
+            "[/diagnose](yard-skill:diagnose), not /review, src/diagnose or `/diagnose`"
+        );
+        assert!(pill("yard-skill:diagnose").is_some());
     }
 
     #[test]

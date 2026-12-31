@@ -208,7 +208,8 @@ fn body(t: &Thread, p: &Post, k: &Kit) -> (El, bool) {
         Read::Ready(r) => r.ticket_repo.as_deref(),
         _ => None,
     };
-    let known = links::Known::of(t.nav.as_ref(), ticket_repo, p.repo.as_deref());
+    let known =
+        links::Known::of(t.nav.as_ref(), ticket_repo, p.repo.as_deref()).with_skills(&p.skills);
     let shown = links::link(shown, &known);
     let doc = super::super::code::Doc::new(format!("post-{}", p.id));
     let doc = match cut(&p.text) {

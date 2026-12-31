@@ -94,6 +94,10 @@ mod handoffs;
 mod headline_writes;
 mod helpers;
 mod host_serving;
+pub mod machine_asks;
+#[cfg(test)]
+#[path = "machine_asks_tests.rs"]
+mod machine_asks_tests;
 pub mod machines;
 #[cfg(test)]
 #[path = "machines_tests.rs"]
@@ -112,6 +116,7 @@ mod error;
 pub use error::StoreError;
 mod issue_sync;
 pub use entries::{Entry, EntryRow, EntryRowKind, EntryScope, may_write_entry};
+mod job_skills;
 mod journal;
 mod lessons;
 mod local_time;

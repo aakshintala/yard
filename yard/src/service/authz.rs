@@ -8,9 +8,9 @@
 use super::actor::{Actor, OWNER_IDENTITY, role_of};
 use crate::cli::{
     ActivationCommand, BuildCommand, Command, CommitmentCommand, DeployCommand, FileCommand,
-    JobCommand, JournalCommand, LessonCommand, MilestoneCommand, PageCommand, RepoCommand,
-    RepoLookArgs, RoleCommand, ShelfCommand, StateCommand, TicketCommand, TokenCommand, UnparkArgs,
-    WorkCommand, variant_args::*,
+    HostCommand, JobCommand, JournalCommand, LessonCommand, MilestoneCommand, PageCommand,
+    RepoCommand, RepoLookArgs, RoleCommand, ShelfCommand, StateCommand, TicketCommand,
+    TokenCommand, UnparkArgs, WorkCommand, variant_args::*,
 };
 use crate::conductor::{Event, ParkReason};
 use crate::config::Config;
@@ -629,6 +629,17 @@ pub(crate) fn authorize(
             Who::Role(name) if config.role(name).chief => Ok(()),
             _ => refuse("start, stop or roll back a deploy: only the chief's role and admin may"),
         },
+        Command::Host {
+            command:
+                HostCommand::Rent { .. }
+                | HostCommand::Sleep { .. }
+                | HostCommand::Delete { .. }
+                | HostCommand::List,
+        } => match who {
+            Admin => Ok(()),
+            Who::Role(name) if config.role(name).chief => Ok(()),
+            _ => refuse("manage rented hosts: only the chief's role and admin may"),
+        },
         // A host failed, not a change: switchyard takes the park, and any
         // role may give the host up once its lease has ended, or resume a
         // step stopped on it (models.md, amendment 2026-12-11).
@@ -960,12 +971,12 @@ pub(crate) fn authorize(
             _ if role => Ok(()),
             _ => refuse("search or query the store: only a role, the owner or admin may"),
         },
-        // The skills pack (skills.md): a lane gets its skills with its job,
-        // in a later slice.
+        // The skills pack (skills.md). A job's token reads only what its
+        // node names, which the server holds it to.
         Command::Skill { .. } => match who {
-            Owner | Admin => Ok(()),
+            Owner | Admin | Lane(_) | Who::Reviewer => Ok(()),
             _ if role => Ok(()),
-            _ => refuse("read the skills pack: only a role, the owner or admin may"),
+            _ => refuse("read the skills pack: only a role, a job, the owner or admin may"),
         },
         // The session log (harness.md section 3): the owner, admin and the
         // roles, and a lane, whose reads the store holds to the job its
@@ -1165,7 +1176,11 @@ pub(crate) const REVIEWER_ONLY: &str = "run anything but `yard job end` and `yar
 /// run` and the take, claim and free it makes, each for its own job, which
 /// yardd checks (`docs/design/pipeline.md`, section 2).
 pub(crate) fn reviewer_may(command: &Command) -> bool {
-    ends_a_job(command) || matches!(command, Command::Build(BuildCommand::Slot { .. }))
+    ends_a_job(command)
+        || matches!(
+            command,
+            Command::Build(BuildCommand::Slot { .. }) | Command::Skill { .. }
+        )
 }
 
 /// What a `--slot` helper job's token is refused everything else with,
