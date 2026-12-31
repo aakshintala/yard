@@ -820,6 +820,14 @@ fn a_post_to_all_fires_the_senders_own_post_trigger() {
 }
 
 #[test]
+fn printed_reminder_time_can_be_added() {
+    let (store, _) = store();
+    let printed = crate::store::local_time::shown_trigger("at:2099-01-06T09:00Z");
+    let added = store.add_commitment("surveyor", &printed, "remind", CAP).unwrap();
+    assert_eq!(added.trigger, "at:2099-01-06T09:00Z");
+}
+
+#[test]
 fn post_due_is_refused_and_a_due_post_fires_no_commitment() {
     let (store, _) = store();
     let id = ticket(&store, "one", &[]).id;
