@@ -169,6 +169,8 @@ pub struct Shared {
     heavy: console::heavy::Reads,
     /// What the console answers at once, counted.
     places: console::places::Places,
+    /// The figures of the live pages someone has open, in memory only.
+    pages: console::pages::Figures,
     /// The GitHub tokens, kept across passes and main reads, and the values
     /// `yard gh-token` hands out, so redaction sees them.
     pub(crate) tokens: TokenCache,
@@ -600,6 +602,7 @@ impl Shared {
             requests: requests::Requests::default(),
             heavy: console::heavy::Reads::default(),
             places: console::places::Places::default(),
+            pages: console::pages::Figures::default(),
             tokens: TokenCache::default(),
             helpers: deploy::Helpers::default(),
             read_local_gauges: std::sync::atomic::AtomicBool::new(false),

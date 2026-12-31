@@ -174,7 +174,7 @@ mod round_alerts;
 mod rounds;
 mod runs;
 mod search;
-pub use search::{count_at, starts_a_select};
+pub use search::{count_at, query_at, starts_a_select};
 pub mod second_review;
 mod sends;
 mod service;

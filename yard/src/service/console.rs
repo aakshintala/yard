@@ -79,6 +79,8 @@ const PICTURE: &str = "/api/picture";
 const PICTURE_READ_MAX: usize = 2 * crate::store::PICTURE_MAX_BYTES;
 /// A name's picture, read by a signed-in session.
 const PICTURES: &str = "/api/pictures/";
+/// `GET /api/pages/{name}`: one live page with its figures.
+const PAGES: &str = "/api/pages/";
 /// `POST /api/files`: an upload, its bytes the body, taken to
 /// `[console] file_max_bytes`.
 const FILES: &str = "/api/files";
@@ -934,7 +936,7 @@ impl Console {
 
 /// The fixed paths [`Console::route`] reads at, beside its pattern routes;
 /// every read under `/api/` wants a reader first (t-1187).
-const READS: [&str; 15] = [
+const READS: [&str; 16] = [
     "/api/system",
     "/api/settings",
     "/api/status",
@@ -950,6 +952,7 @@ const READS: [&str; 15] = [
     "/api/topics",
     "/api/nav",
     "/api/search",
+    "/api/pages",
 ];
 
 /// Whether [`Console::route`] answers anything at `/api/` path `path`, by
@@ -980,6 +983,7 @@ fn routed(path: &str) -> bool {
         })
         || path.strip_prefix("/api/direct/").is_some_and(one_segment)
         || path.strip_prefix(PICTURES).is_some_and(one_segment)
+        || path.strip_prefix(PAGES).is_some_and(one_segment)
 }
 
 /// Whether `name` is one non-empty path segment.
@@ -997,6 +1001,7 @@ mod fuel;
 mod get;
 pub(super) mod heavy;
 mod http;
+pub(super) mod pages;
 mod passkey;
 mod phases;
 mod picks;

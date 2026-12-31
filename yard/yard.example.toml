@@ -616,6 +616,9 @@ worker_token_days = 30
 # The command that starts yardd, which System shows while yardd is not
 # answering. With none, System names no command.
 # start_command = "systemctl --user start yardd"
+# Whether pages are shown. Off, no live page is listed or filled and none of
+# their queries runs. Read again on a reload.
+# pages = true
 # Files on a post: the largest file and the most files/ holds, in bytes,
 # and the kinds taken (png, jpeg, webp, gif, pdf, html, svg, markdown, csv,
 # json, text; default all).
