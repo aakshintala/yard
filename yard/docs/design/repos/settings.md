@@ -143,7 +143,9 @@ An entry main already holds, unchanged, never refuses an unrelated merge: each t
 The list is also refreshed by the dispatcher, apart from any merge: each tick reads main's quarantine in yardd's own clone for each repo that sets `merge_check`, at most once every five minutes, so an entry main repoints or deletes leaves the list without another merge.
 A failed read keeps the list as it was.
 When main cannot be read the gate fails the pass with the port error and the merge does not go on unchecked.
-CI and `quarantine-check.sh` are unchanged: yardd holds the store, and every yard merge of such a repo passes this step.
+CI is unchanged: yardd holds the store, and every yard merge of such a repo passes this step.
+`quarantine-check.sh` (t-3394) passes a file main's history deleted only when its first line is a `t-<n>` ticket that no version of the entry in main's history named, at either place or in any repointing, through every merged side; an unreadable or shallow history fails it, and on main a ticket-rule failure only warns.
+This gate does not look at that rule: it checks only that the named ticket is open, so a re-added entry under a new ticket passes both checks.
 
 ### A repo's own briefs
 
