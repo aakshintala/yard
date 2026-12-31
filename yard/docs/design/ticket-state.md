@@ -112,6 +112,18 @@ A family includes its helper files; this is a migration inventory by consumer, n
 | Ticket detail timeline in `service/console/tickets/detail.rs`, CLI event display, `export.rs` | History itself | Explicit sequence-cursor pages; streaming full export is allowed |
 | `import.rs`, repair/rebuild tooling and fold-equivalence tests | History itself for reconstruction | Private validated replay/stream API, never a state-reader escape hatch |
 
+The service lane, host, worker, pass, gate and command readers use the kept open stop and indexed placement or named-event queries; the authorization reader keeps the last meaningful record and checks named merge receipts.
+CLI ticket summaries and guards use kept facts, kept stops and indexed evidence; the guards still run inside their write transactions.
+Brief step and reminder summaries use kept facts or stops, and brief excerpts read only the requested sequence range or newest capped events.
+A malformed or not-yet-rebuilt state retains the prior lenient fallback for summaries and settling.
+`yard ticket show` falls back to its former strict history fold only when kept state is not ready, so a direct command beside another version can still show the ticket; a malformed history remains an error.
+The service's `hold.rs` and `tools.rs` history calls are test assertions, not readers.
+
+The answer command's transaction still passes history to its store-level owner-answer machinery, which has its own guards and is in the named-event store migration; the command's own recheck uses the kept stop.
+Placement's legacy public callback also remains available for other callers, while the CLI uses its transactional kept-state guard.
+The explicit `yard events` history command and brief history excerpts show history rather than interpret current state.
+Worker registration cleanup remains governed by worker.md and t-2092.
+
 During implementation, classify every remaining production call of `Store::events`, `Store::history`, conductor `events`, `Facts::fold`, `Event::from_row`, and direct SQL over ticket events against these destinations.
 A named-event lookup is not a license to replay those events into state; if its answer is current state, add that fact to the projection instead.
 Retain non-ticket event streams unchanged.

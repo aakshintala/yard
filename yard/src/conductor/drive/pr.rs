@@ -741,11 +741,7 @@ impl Conductor<'_> {
         let (changed, check) = (lines("changed"), lines("check"));
         // The newest author's reason takes precedence; a build's reason
         // otherwise stands after a fix replaces the rest of its handoff.
-        let why_of = |line: &str| {
-            let line = line.trim_start().trim_start_matches(['-', '*', ' ']);
-            line.strip_prefix(describe::WHY_NO_TEST)
-                .map(|why| why.trim().to_string())
-        };
+        let why_of = |line: &str| crate::store::why_no_test(line).map(str::to_string);
         let left_out = lines("left_out")
             .map(|lines| {
                 lines
@@ -793,8 +789,17 @@ impl Conductor<'_> {
         let Facts {
             evidence,
             free_evidence,
+            verdict,
             ..
         } = self.recorded_facts(ticket.id)?;
+        let unreproduced = match &verdict {
+            Some(Diagnosis::Unreproduced { file, line, .. }) => Some(unreproduced_claim(
+                file,
+                *line,
+                self.store.newest_build_handoff(ticket.id)?.as_ref(),
+            )),
+            _ => None,
+        };
         let forgiven = self.forgiven_note(ticket.id)?;
         let written = PrWritten {
             changed: describe::block(&changed),
@@ -846,6 +851,7 @@ impl Conductor<'_> {
                 left_out,
                 weakened,
                 why_no_test,
+                unreproduced,
                 decisions,
                 evidence,
                 free_evidence,
@@ -1184,6 +1190,26 @@ impl Conductor<'_> {
         }
         Ok(true)
     }
+}
+
+/// What the PR says of a bug whose cause was found by reading the code alone
+/// (descriptions.md, section 4): `build` is the newest build's handoff,
+/// which names the test that failed before the fix.
+fn unreproduced_claim(file: &str, line: u64, build: Option<&crate::store::Handoff>) -> String {
+    let field = |name| {
+        build
+            .map(|build| build.text(name).trim())
+            .unwrap_or_default()
+    };
+    let test = match (field("failing_test"), field("failure_line")) {
+        ("", _) | (_, "") => "No build named a test that failed before the fix.".to_string(),
+        (test, line) => {
+            format!("This test failed before the fix: {test}\n\nIt failed with: {line}")
+        }
+    };
+    format!(
+        "This bug was never reproduced. The cause was found by reading `{file}:{line}`.\n\n{test}"
+    )
 }
 
 /// The newest save, when the remote refused it and yardd's host keeps it.

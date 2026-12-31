@@ -1,4 +1,6 @@
 use super::*;
+use yard::StoreConfig;
+use yard::ports::job_runner::UNSENT_CHECK_LOG;
 
 // ci-throughput.md, section 3: a CI failure that stands after wait_ci's
 // rerun starts a fix_ci job at once, with only the new failures, a rerun for
@@ -71,6 +73,43 @@ fn reruns(world: &World, ticket: TicketId) -> Vec<String> {
 
 fn named_times(record: &[String], name: &str) -> usize {
     record.iter().filter(|seen| *seen == name).count()
+}
+
+#[test]
+fn a_fix_ci_brief_bounds_a_large_log_without_losing_its_assertion() {
+    let world = World::new();
+    let ticket = failed_after_rerun(&world);
+    let log = format!(
+        "{}\nthread 'ui_tests::drawing' panicked: golden drawing differs\n{}\ntest ui_tests::drawing ... FAILED\n",
+        "ordinary output\n".repeat(34_000),
+        "ordinary output\n".repeat(34_000),
+    );
+    world.code_host.add_failed_log(&sha("c1"), "ci", &log);
+    world.run(ticket);
+    let fixes = jobs_of(&world, JobKind::Fix);
+    assert_eq!(fixes.len(), 1);
+    let brief = &fixes[0].brief;
+    assert!(brief.contains("golden drawing differs"));
+    assert!(brief.len() < 120_000, "brief has {} bytes", brief.len());
+    assert!(brief.contains(UNSENT_CHECK_LOG), "{brief}");
+    assert!(fixes[0].lane.ci_log.as_ref().unwrap().contains(&log));
+}
+
+#[test]
+fn a_fix_ci_brief_lists_every_mutant_of_six_shards() {
+    let world = World::new();
+    let ticket = failed_after_rerun(&world);
+    let noise = "ordinary output\n".repeat(20_000);
+    for shard in 0..6 {
+        let log = format!("{noise}MISSED   src/a.rs:{shard}:1: replace f\n{noise}");
+        world.code_host.add_failed_log(&sha("c1"), "ci", &log);
+    }
+    world.run(ticket);
+    let brief = &jobs_of(&world, JobKind::Fix)[0].brief;
+    for shard in 0..6 {
+        assert!(brief.contains(&format!("src/a.rs:{shard}:1: replace f")));
+    }
+    assert!(brief.len() < 120_000, "brief has {} bytes", brief.len());
 }
 
 #[test]

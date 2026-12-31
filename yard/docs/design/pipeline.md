@@ -397,7 +397,8 @@ It has three uses, and each field is for one or more of them.
 | `check`: how to check it, each line a command with its expected result, at most 5 lines | `build`, `fix`, `repair` | The PR's description, reviewers |
 | `left_out`: what the ticket asks that the branch does not do, and why; for a refused command the job carried on without, what stays in the branch because of it | `build`, `fix`, `repair` | The PR's description, reviewers |
 | `weakened`: every test ignored, skipped or removed and every assertion loosened on the branch, with the reason, or `none` | `build`, `fix`, `repair` | The PR's description, reviewers |
-| `symptoms`, `cause`, `verdict`, `reproduce`; with them `file` and `line` for a confirmed cause and `ruled_out` for one not found, the checks of review-rounds.md section 2a | `diagnose` | The builder, reviewers, roles |
+| `symptoms`, `cause`, `verdict`, `reproduce`; with them `file` and `line` for a confirmed cause, `file`, `line`, `explains` and `tried` in place of `reproduce` for one found and not reproduced, and `ruled_out` for one not found, the checks of review-rounds.md section 2a | `diagnose` | The builder, reviewers, roles |
+| `failing_test`, `failure_line`: the test seen to fail before the fix and the line it failed with; required when the diagnosis is `unreproduced` (review-rounds.md section 2e) | `build` | The PR's description, reviewers, roles |
 | `approach`: how the change works and why this way, at most 20 lines | `build`, `fix` | A fresh author session only |
 | `rejected`: what was tried or considered and dropped, with the reason | `build`, `fix`, `diagnose` | A fresh author session only |
 | `traps`: what the next session would otherwise find out the hard way | every author form; with `state`, all the `merge` form (a merge repair) has | A fresh author session only |
@@ -409,7 +410,7 @@ It has three uses, and each field is for one or more of them.
 | `questions`, `description`; `estimate`, `split` (section 1, "Splitting a big ticket") | `questions` | As today; a split is filed as tickets |
 | `findings` | the review and verify forms | As today's blocks |
 
-A reviewer and a verifier are sent `changed`, `check`, `left_out` and `weakened`, and for a bug `symptoms`, `cause` and `verdict`, beside the ticket and every decision on it in full, as today. `changed`, `check`, `left_out` and `weakened` are required of `build`, `fix` and `repair` alike and describe the whole branch, so the newest author handoff always holds all four. The review briefs say what they are: the author's claims, to be run and checked, not facts. A `weakened` that says `none` on a diff that adds an ignore attribute is a finding. They are never sent `approach`, `rejected`, `traps` or `state`. Those are the author's account of its own reasoning, and a reviewer that reads why the author thinks the change is right reviews the argument and not the code. What a PR's description would say is what a reviewer may read.
+A reviewer and a verifier are sent `changed`, `check`, `left_out` and `weakened`, with `failing_test` and `failure_line` where the handoff gives them, and for a bug `symptoms`, `cause` and `verdict`, beside the ticket and every decision on it in full, as today. `changed`, `check`, `left_out` and `weakened` are required of `build`, `fix` and `repair` alike and describe the whole branch, so the newest author handoff always holds all four. The review briefs say what they are: the author's claims, to be run and checked, not facts. A `weakened` that says `none` on a diff that adds an ignore attribute is a finding. They are never sent `approach`, `rejected`, `traps` or `state`. Those are the author's account of its own reasoning, and a reviewer that reads why the author thinks the change is right reviews the argument and not the code. What a PR's description would say is what a reviewer may read.
 
 A fresh author session (section 4) is sent the newest handoff of each earlier author node of the ticket, whole.
 
@@ -486,7 +487,7 @@ A fix job is not sent the diff. It wrote it.
 A long ticket fills the session. roles.md section 10 settled the approach for roles, and it holds here: compaction is not the loss; losing what was compacted away without putting the fixed state back is.
 
 - `[pipeline.<name>.<node>] compact_window_tokens` on a job node sets the window the harness compacts at, as roles.md's does for a role. Default 150,000; config load refuses a value below 100,000 or a non-integer, naming the key. A resumed job receives its node's value, subject to the harness limitation below.
-- After a compaction the harness layer reports `compacted` (harness.md section 3), and yard puts the brief back into the session: the ticket's id, title, body and done-when list, every decision on the ticket, and the open findings. It does not put a handoff back. The summary the compaction wrote already covers what a handoff would say, and the brief is the part a summary may not paraphrase.
+- After a compaction the harness layer reports `compacted` (harness.md section 3), and yard puts the brief back into a session that no longer holds it (harness.md section 1): the ticket's id, title, body and done-when list, every decision on the ticket, and the open findings. It does not put a handoff back. The summary the compaction wrote already covers what a handoff would say, and the brief is the part a summary may not paraphrase.
 
 | Harness | Result |
 |---|---|

@@ -59,7 +59,8 @@ use warnings;
 my $root = shift @ARGV;
 $root =~ s{/+$}{};
 
-my @ALLOWED = ("src/testing/hermetic.rs", "src/testing/build_env_allow.rs");
+my @ALLOWED = ("src/testing/hermetic.rs", "src/testing/build_env_allow.rs",
+               "store/src/testing/hermetic.rs", "store/src/testing/build_env_allow.rs");
 my $READS = "a test reads only variables it sets";
 my @RULES = (
     [qr/\bCommand(?:\s*::\s*new\b|\s+as\s)/a,
@@ -220,7 +221,7 @@ sub starts {
 
 # Each `#[cfg(test)]` (or `#[cfg(all(test, ..))]`) attribute's start.
 sub cfg_test_attributes {
-    return starts($_[0], qr/#\s*\[\s*cfg\s*\(\s*(?:all\s*\(\s*)?test\b/a);
+    return starts($_[0], qr/#\s*\[\s*cfg\s*\(\s*(?:(?:all|any)\s*\(\s*)?test\b/a);
 }
 
 # Each `#[test]` (or `#[tokio::test]`) attribute's start.

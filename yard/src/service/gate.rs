@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use crate::dispatcher::{Medians, brake, stopped};
+use crate::dispatcher::{Medians, brake};
 use crate::gauges::{Gauges, Limit, START_SPACING};
 use crate::ports::clock::{Clock, SystemClock};
 use crate::ports::job_runner::{

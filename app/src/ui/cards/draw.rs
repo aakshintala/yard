@@ -679,6 +679,9 @@ fn form_card(
     let (id, post) = (t.id, p.id);
     let mut out = col().key(format!("form-{post}")).w_full().gap(10.0);
     for f in &card.fields {
+        if !form.visible(&card, f) {
+            continue;
+        }
         let touch_kit;
         let field_kit = if phone && matches!(f, Field::Date { .. }) {
             touch_kit = k.with_touch_controls(true);
@@ -687,6 +690,10 @@ fn form_card(
             k
         };
         out = out.child(field(f, form, on, id, post, field_kit));
+        if on && let Some(error) = form.rule_error(f) {
+            out = out
+                .child(line(error, k).key(format!("field-error-{post}-{}", f.named().unwrap().0)));
+        }
     }
     let mut buttons = row().w_full().gap(8.0).flex_wrap();
     for b in &card.buttons {

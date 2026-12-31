@@ -23,11 +23,8 @@ pub(super) fn run<T: Send + 'static>(
             if life.strong_count() == 0 {
                 return false;
             }
-            #[cfg(not(target_arch = "wasm32"))]
             std::thread::sleep(delay);
-            #[cfg(target_arch = "wasm32")]
-            let _ = delay;
-            life.strong_count() != 0 && !cfg!(target_arch = "wasm32")
+            life.strong_count() != 0
         };
         let changed = move |active| {
             waiting.update(move |st, _| {

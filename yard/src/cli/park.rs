@@ -257,17 +257,15 @@ pub(super) fn settle_command(
     // says what still holds a stop the settle does not lift.
     let mut held: Option<String> = None;
     let mut lifted = false;
-    let stop = |rows: &[EventRow], left: bool| {
-        // The latest stop with no release after it, as the dispatcher
-        // reads it: a `tier.set` or an ack after the park leaves it
-        // parked.
-        let Some(last) = crate::dispatcher::stopped(rows).and_then(|_| {
-            rows.iter()
-                .rev()
-                .find(|row| crate::dispatcher::STOPS.contains(&row.name.as_str()))
-        }) else {
+    let stop = |left: bool| {
+        // This check runs inside the settle's transaction.
+        let Some(stop) = store
+            .kept_stop(*ticket)
+            .map_err(|error| error.to_string())?
+        else {
             return Ok(None);
         };
+        let last = &stop.row;
         let event = Event::from_row(last).map_err(|error| format!("{ticket}'s record: {error}"))?;
         let kept = Some((last.name.clone(), last.payload.clone()));
         let Event::Parked(report) = event else {
@@ -280,17 +278,32 @@ pub(super) fn settle_command(
                 left.then_some("an open finding is left")
             }
             ParkReason::FindingStuck | ParkReason::SpecGap => {
-                let mut events: Vec<Event> = rows
-                    .iter()
-                    .map(|row| {
-                        Event::from_row(row).unwrap_or_else(|_| Event::Other {
-                            name: row.name.clone(),
-                            payload: row.payload.clone(),
-                        })
-                    })
-                    .collect();
-                events.push(settle.clone());
-                let facts = conductor::Facts::fold(&events);
+                let kept_state = match store.kept(*ticket) {
+                    Ok(kept) => match kept.state {
+                        Ok(state) => Some(state),
+                        Err(crate::store::StoreError::BadEvent { .. }) => None,
+                        Err(error) => return Err(error.to_string()),
+                    },
+                    Err(crate::store::StoreError::StateNotReady { .. }) => None,
+                    Err(error) => return Err(error.to_string()),
+                };
+                let mut state = match kept_state {
+                    Some(state) => state,
+                    None => {
+                        // Match the previous lenient interpretation for a ticket
+                        // whose projection cannot be read.
+                        let mut state = crate::ticket_state::position::EventState::default();
+                        for row in store.events(*ticket).map_err(|error| error.to_string())? {
+                            state.advance(&Event::from_row(&row).unwrap_or(Event::Other {
+                                name: row.name,
+                                payload: row.payload,
+                            }));
+                        }
+                        state
+                    }
+                };
+                state.advance(&settle);
+                let facts = state.facts;
                 if report.reason == ParkReason::SpecGap {
                     (!facts.spec_gaps().is_empty()).then_some("a spec gap is left")
                 } else {
@@ -368,8 +381,8 @@ pub(super) fn cause_not_found_parked(ticket: TicketId, rows: &[EventRow]) -> Res
     }
 }
 
-/// Why `yard diagnose again` may not run on `ticket`, whose record is
-/// `rows`: its last record is not a `cause_not_found` park, the record holds a
+/// Why `yard diagnose again` may not run on `ticket`: its last open stop is
+/// not a `cause_not_found` park, the record holds a
 /// `diagnose.again` already, or the `diagnose` step's `deep` list is the list
 /// the first diagnosis used, so a second run would take the same models
 /// (review-rounds.md, section 2b; D-155-1).
@@ -377,15 +390,29 @@ pub(super) fn diagnose_again_refusal(
     store: &Store,
     config: &Config,
     ticket: TicketId,
-    rows: &[EventRow],
 ) -> Result<(), String> {
+    let facts = store
+        .facts(ticket)
+        .map_err(|error| format!("{ticket}'s record: {error}"))?;
+    let rows = store
+        .events_named(
+            ticket,
+            &["diagnose.again", "diagnose.done", "job.model_picked"],
+        )
+        .map_err(|error| error.to_string())?;
     let events = rows
         .iter()
         .map(Event::from_row)
         .collect::<Result<Vec<_>, _>>()
         .map_err(|error| format!("{ticket}'s record: {error}"))?;
     // The latest stop nothing released: a tier change after it leaves it open.
-    if cause_not_found_parked(ticket, rows).is_err() {
+    let stop: Vec<_> = store
+        .kept_stop(ticket)
+        .map_err(|error| error.to_string())?
+        .into_iter()
+        .map(|stop| stop.row)
+        .collect();
+    if cause_not_found_parked(ticket, &stop).is_err() {
         return Err(format!(
             "{ticket} is not parked `cause_not_found`: only a diagnosis that found no cause runs again"
         ));
@@ -439,7 +466,7 @@ pub(super) fn diagnose_again_refusal(
                         .ticket(ticket)
                         .map_err(|error| error.to_string())?
                         .tier;
-                    conductor::Facts::fold(&events).tier(set)
+                    facts.tier(set)
                 }
             };
             models_of(diagnose.get(used))

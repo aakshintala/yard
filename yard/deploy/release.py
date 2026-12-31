@@ -119,12 +119,12 @@ def committed(commit, path):
 
 def check_data_steps(commit):
     """A release carries every step and preserves the last final list."""
-    path = 'yard/src/store/migrations/released.txt'
+    folder = 'yard/store/src/store/migrations/'
+    path = folder + 'released.txt'
     text = committed(commit, path)
     lines = text.splitlines()
     names = {parts[1] for line in lines if line and not line.startswith('#')
              and len(parts := line.split()) >= 3}
-    folder = 'yard/src/store/migrations/'
     files = run(['git', '-C', str(ROOT), 'ls-tree', '-r', '--name-only', commit, '--', folder]).decode().splitlines()
     missing = [f for f in files if f.endswith('.sql') and 'migrations/' + f[len(folder):] not in names]
     if missing:
@@ -135,7 +135,11 @@ def check_data_steps(commit):
     finals = [t for t in tags if re.fullmatch(r'v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)', t)]
     if finals:
         latest = max(finals, key=lambda t: tuple(map(int, t[1:].split('.'))))
-        old = committed(latest, path).splitlines()
+        try:
+            old = committed(latest, path).splitlines()
+        except Refusal:
+            # Only historical final tags may predate the crate move.
+            old = committed(latest, 'yard/src/store/migrations/released.txt').splitlines()
         it = iter(lines)
         if any(not any(line == previous for line in it) for previous in old):
             raise Refusal('release list lacks a line from ' + latest)

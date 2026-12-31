@@ -8,7 +8,7 @@ Get a failing signal first. Before you form a theory, find one command that fail
 
 Next, write three to five possible causes, each with what you would see if it were true. Test the likeliest first, changing one thing at a time. The cause is where the wrong value is made, not where it shows.
 
-With no failing test or command, the verdict is `not_found`: say what you tried in `ruled_out`, and do not report a theory as `confirmed`.
+With no failing test or command, the verdict is never `confirmed`. When you read the code to one cause, can tie it to one line and can say why that line gives the reported behaviour, but no attempt made it fail, the verdict is `unreproduced`: give each attempt in `tried`. The build must then write a test that fails because of that cause before it fixes anything. With several possible causes left, or a cause you cannot tie to a line, the verdict is `not_found`: say what you tried in `ruled_out`.
 
 <!-- t-507: remove this paragraph when the harness raises its own open-file limit. -->
 On macOS, raise the open-file limit in the same command: `ulimit -n 61440 && <the test command>`. A failure that says 'too many open files' is the host's limit, not the change: raise the limit and run it again before reporting it.
@@ -21,11 +21,12 @@ The entire JSON form, including field names and punctuation, must be at most 16,
 
 `done`, when you found the cause, or when you did not and can say what you ruled out:
 
-- `verdict`: `confirmed` or `not_found`.
+- `verdict`: `confirmed`, `unreproduced` (cause found, not reproduced) or `not_found`.
 - `symptoms`: what goes wrong, as a user of it sees it.
 - With `confirmed`: `cause` (what is wrong, in plain words), `file` and `line` (where), and `reproduce`, an object with `test` and `command` (a test name and a command that fail on this branch now, one of them `null`), `written` (`true` when you wrote the test; then `command` is `null`; leave it out otherwise), `local` (`true` when the failure reproduces on the host you ran on), and when `local` is `false`, where the fix can be proven: `host`, a host from the Hosts section below that runs where the bug shows, or else `ci_job`, the CI job in this repo's workflow files whose environment it fails in and that runs on pull requests, or `null` when none does. Prefer a host: the build then runs there and its local check is the proof. Name one of `host` and `ci_job`, never both.
+- With `unreproduced`: `cause`, `file` and `line` as for `confirmed`; `explains`, why that line gives the reported behaviour; and `tried`, a list: each attempt to reproduce it, and what happened. Give no `reproduce` and no `ruled_out`.
 - With `not_found`: `ruled_out`, a list: each thing you ruled out, and how.
-`symptoms`, `cause`, and `file` are strings; `symptoms` and a confirmed `cause` and `file` must be nonblank. `file` is at most one nonblank line; `line` is a whole number above zero. `ruled_out` is a nonempty list of nonblank strings when not found. In `reproduce`, test, command, host and ci_job are strings or null; local is true or false; `written` is true or absent; use only the named keys.
+`symptoms`, `cause`, and `file` are strings; `symptoms`, and `cause` and `file` where the verdict needs them, must be nonblank. `file` is at most one nonblank line; `line` is a whole number above zero. `ruled_out` is a nonempty list of nonblank strings when not found. `explains` is a nonblank string and `tried` a nonempty list of nonblank strings; both are refused with any verdict but `unreproduced`. In `reproduce`, test, command, host and ci_job are strings or null; local is true or false; `written` is true or absent; use only the named keys.
 
 - Optional, each one string, never a list: `rejected` (causes you weighed and dropped, and why), `traps` (what misled you, for the build), `state`.
 
@@ -46,6 +47,10 @@ For example:
 
 ```json
 {"verdict": "confirmed", "symptoms": "A full widget drops its fourth item.", "cause": "push ignores the capacity check's result.", "file": "src/widget.rs", "line": 42, "reproduce": {"test": "widget::drops_fourth_item", "command": null, "local": true, "ci_job": null}}
+```
+
+```json
+{"verdict": "unreproduced", "symptoms": "A full widget sometimes drops its fourth item.", "cause": "push reads the count before it takes the lock.", "file": "src/widget.rs", "line": 42, "explains": "Two pushes that read the same count write to the same slot, so one item is lost.", "tried": ["two threads pushing 10,000 times: every item kept"]}
 ```
 
 ```json

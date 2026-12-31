@@ -20,6 +20,7 @@ use std::sync::Arc;
 use clap::Parser;
 
 use super::{Failure, Line, Reason, Step};
+use crate::StoreConfig;
 use crate::cli::Cli;
 use crate::conductor::{ConductorError, Report};
 use crate::config::Config;
