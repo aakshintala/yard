@@ -272,7 +272,10 @@ pub(crate) fn run(
             .map_err(invalid)?;
         // Capability declarations do not enable a role launch: the driver
         // has to have one.
-        if !matches!(driver, harness::Driver::Claude | harness::Driver::Grok) {
+        if !matches!(
+            driver,
+            harness::Driver::Claude | harness::Driver::Grok | harness::Driver::Pi
+        ) {
             return Err(invalid(format!(
                 "{} cannot start an activation yet",
                 picked.name
@@ -299,8 +302,11 @@ pub(crate) fn run(
     // material a role does not use, and its fixed part in the system
     // prompt, which Claude Code caches across sessions; another harness
     // gets the fixed part first in its prompt (`docs/design/harness.md`,
-    // "An activation's launch").
-    if order.kind == super::JobKind::Activation && driver == harness::Driver::Claude {
+    // "An activation's launch"). Pi takes it the same way as Claude Code,
+    // with yard's extension in place of a settings file.
+    if order.kind == super::JobKind::Activation
+        && matches!(driver, harness::Driver::Claude | harness::Driver::Pi)
+    {
         let policy = order.policy.clone().unwrap_or_default();
         let system_file = match &order.system {
             _ if policy.system.is_some() => policy.system,
@@ -330,6 +336,7 @@ pub(crate) fn run(
             tools: order.role_tools.clone(),
             system_file,
             settings_file,
+            compact_window: order.compact_window_tokens,
         });
     } else {
         if let Some(text) = &order.system {

@@ -605,6 +605,7 @@ fn an_activation_starts_stripped_with_its_fixed_part_in_the_system_prompt() {
             tools: Some(vec!["Bash".into()]),
             system_file: Some(system.clone()),
             settings_file: Some(settings.clone()),
+            compact_window: None,
         }),
         keep_days: Some(60),
         ..spec(&dir)

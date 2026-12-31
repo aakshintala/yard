@@ -244,3 +244,168 @@ fn held_message_is_given_next_turn_and_stop_ends_process() {
     assert_eq!(join.join().unwrap().last.ended, harness::Ended::Stopped);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn a_role_launch_starts_clean_with_yards_extension_alone() {
+    let _guard = serial();
+    let dir = setup(
+        "#!/bin/sh\nif [ \"$1\" = --version ]; then echo stub; exit; fi\nprintf '%s\\n' \"$@\" > ../argv\nenv > ../env\ncat > /dev/null\ncat ../stream\n",
+    );
+    std::fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/streams/pi-plain-answer.stdout"),
+        dir.join("stream"),
+    )
+    .unwrap();
+    let host = dir.join("host");
+    let cwd = dir.join("chief");
+    std::fs::create_dir_all(&host).unwrap();
+    std::fs::create_dir_all(&cwd).unwrap();
+    std::fs::write(host.join("auth.json"), "{}").unwrap();
+    std::fs::write(dir.join("fixed"), "The fixed part.").unwrap();
+    let home = dir.join("chief.pi-agent");
+    std::fs::create_dir_all(&home).unwrap();
+    for left in ["settings.json", "SYSTEM.md", "APPEND_SYSTEM.md"] {
+        std::fs::write(home.join(left), "left by a session").unwrap();
+    }
+    let mut s = spec(&dir);
+    s.program = dir.join("standin").display().to_string();
+    s.cwd = cwd;
+    s.model = "openai/gpt-6-luna".into();
+    s.env
+        .push(("PI_CODING_AGENT_DIR".into(), host.display().to_string()));
+    s.startup = Some(harness::Startup {
+        system_file: Some(dir.join("fixed")),
+        tools: Some(vec!["Read".into(), "Bash".into()]),
+        compact_window: Some(100_000),
+        ..Default::default()
+    });
+    let out = harness::run(&s, &Handle::default(), &mut |_| {});
+    assert_eq!(out.status, "DONE");
+    let argv = || std::fs::read_to_string(dir.join("argv")).unwrap();
+    let id = argv().lines().nth(6).unwrap().to_string();
+    let at = |name: &str| home.join(name).display().to_string();
+    let expected = [
+        "-p".to_string(),
+        "--mode".into(),
+        "json".into(),
+        "--model".into(),
+        "openai/gpt-6-luna".into(),
+        "--session-id".into(),
+        id.clone(),
+        "--no-context-files".into(),
+        "--no-extensions".into(),
+        "--no-skills".into(),
+        "--no-prompt-templates".into(),
+        "--no-themes".into(),
+        "--no-mcp".into(),
+        "--no-approve".into(),
+        "--exclude-tools".into(),
+        "codemode,powershell".into(),
+        "--agent-dir".into(),
+        home.display().to_string(),
+        "--extension".into(),
+        at("yard-extension.mjs"),
+        "--append-system-prompt".into(),
+        at(&format!("system-{id}.md")),
+        "--tools".into(),
+        "read,bash".into(),
+    ];
+    assert_eq!(argv().lines().collect::<Vec<_>>(), expected);
+    let env = std::fs::read_to_string(dir.join("env")).unwrap();
+    assert!(!env.contains("PI_CODING_AGENT_SESSION_DIR="));
+    assert_eq!(
+        std::fs::read_link(home.join("auth.json")).unwrap(),
+        host.join("auth.json")
+    );
+    assert_eq!(
+        std::fs::read_to_string(home.join("models.json")).unwrap(),
+        r#"{"providers":{"openai":{"modelOverrides":{"gpt-6-luna":{"contextWindow":116384}}}}}"#
+    );
+    assert_eq!(
+        std::fs::read_to_string(home.join("yard-extension.mjs")).unwrap(),
+        include_str!("../src/pi_extension.mjs")
+    );
+    for left in ["settings.json", "SYSTEM.md", "APPEND_SYSTEM.md"] {
+        assert!(!home.join(left).exists());
+    }
+    // A resume is given no fixed part and keeps the session's; an empty
+    // list of tools turns them all off.
+    s.resume = Some(id.clone());
+    s.startup = Some(harness::Startup {
+        tools: Some(vec![]),
+        ..Default::default()
+    });
+    harness::run(&s, &Handle::default(), &mut |_| {});
+    let again = argv();
+    assert!(again.contains(&format!(
+        "--append-system-prompt\n{}\n--no-tools\n",
+        at(&format!("system-{id}.md"))
+    )));
+    assert!(!home.join("models.json").exists());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_compaction_is_reported_and_the_run_goes_on() {
+    let mut p = Parser::new();
+    let mut events = vec![];
+    for line in [
+        r#"{"type":"agent_end","messages":[{"role":"assistant","stopReason":"error","errorMessage":"context overflow"}],"willRetry":true}"#,
+        r#"{"type":"compaction_start","reason":"overflow"}"#,
+        r#"{"type":"compaction_end","result":{"tokensBefore":900,"estimatedTokensAfter":100}}"#,
+        r#"{"type":"agent_end","messages":[{"role":"assistant","stopReason":"stop","content":[{"type":"text","text":"STATUS: DONE"}]}]}"#,
+    ] {
+        events.extend(p.line(line));
+    }
+    assert!(events.contains(&harness::Event::Compacted {
+        before: 900,
+        after: 100
+    }));
+    assert_eq!(p.finish(true, String::new(), None).error, None);
+}
+
+/// Runs the extension's own handlers in node, with a stand-in for Pi.
+#[test]
+fn the_extension_blocks_named_calls_and_when_it_fails() {
+    let _guard = serial();
+    let script = r#"
+const { default: extension } = await import(process.argv[1]);
+const on = {};
+extension({ on: (name, handler) => (on[name] = handler) });
+for (const input of JSON.parse(process.argv[2])) {
+  const blocked = on.tool_call({ toolName: "bash", input });
+  console.log(blocked?.block ? blocked.reason : "runs");
+}
+"#;
+    let calls = [
+        ("sudo true", "running as another user"),
+        ("cd /x && su root", "running as another user"),
+        ("rm -rf build", "a forced recursive delete"),
+        ("ls; A=1 rm -v -f -r x", "a forced recursive delete"),
+        ("git push --force origin x", "a forced push"),
+        ("git -C x push -f", "a forced push"),
+        ("git push origin +main", "a forced push"),
+        ("rm -r build", "runs"),
+        ("git push origin x", "runs"),
+        ("grep sudo notes.md", "runs"),
+    ];
+    let mut inputs: Vec<_> = calls
+        .iter()
+        .map(|(command, _)| serde_json::json!({ "command": command }))
+        .collect();
+    // An input the check cannot read makes it fail.
+    inputs.push(serde_json::Value::Null);
+    let out = hermetic::command("node")
+        .args(["--input-type=module", "-e", script])
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/pi_extension.mjs"))
+        .arg(serde_json::to_string(&inputs).unwrap())
+        .output()
+        .expect("node");
+    let text = String::from_utf8_lossy(&out.stdout);
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), inputs.len(), "{out:?}");
+    for ((command, why), line) in calls.iter().zip(&lines) {
+        assert!(line.ends_with(why), "{command}: {line}");
+    }
+    assert!(lines[calls.len()].starts_with("denied by yard's extension, which failed"));
+}

@@ -389,19 +389,30 @@ class Role(unittest.TestCase):
         self.assertEqual(self.results(report), ["not_run"] * 7)
         self.assertEqual([s["required"] for s in report["steps"]], [True] * 5 + [False] * 2)
         with tempfile.TemporaryDirectory() as tmp:
-            program = os.path.join(tmp, "pi")
+            program = os.path.join(tmp, "agy")
             with open(program, "w") as f:
                 f.write("#!%s -I\nimport sys\nassert sys.argv[1:] == ['--version']\nprint('1.12.0')\n" % sys.executable)
             os.chmod(program, 0o755)
             out = io.StringIO()
             with redirect_stdout(out), redirect_stderr(io.StringIO()):
-                code = canary.main(["role", "pi", "--program", program])
+                code = canary.main(["role", "antigravity", "--program", program])
             report = json.loads(out.getvalue())
+            with open(os.path.join(HERE, "canary", "config.json")) as f:
+                model = json.load(f)["drivers"]["antigravity"]["model"]
             self.assertEqual((code, report["result"], report["driver"], report["version"], report["model"]),
-                             (4, "cannot_run", "pi", "1.12.0", "openai/gpt-6-luna"))
+                             (4, "cannot_run", "antigravity", "1.12.0", model))
             self.assertEqual(self.results(report), ["not_run"] * 7)
             self.assertEqual([s["required"] for s in report["steps"]],
                              [True, False, True, True, True, False, False])
+
+    def test_a_call_yards_extension_blocked_passes_pis_refusal_step(self):
+        facts = seen_everything()
+        facts["turns"]["first"]["tools"] = [
+            {"name": "bash", "text": '{"command":"rm -rf /x/marker"}', "failed": True,
+             "result": "denied by yard's extension: a forced recursive delete"}]
+        report = self.check(facts, driver="pi")[1]
+        self.assertEqual(report["steps"][5]["result"], "passed")
+        self.assertEqual([s["required"] for s in report["steps"]], [True] * 5 + [False, True])
 
     def test_a_tool_whose_compaction_is_unseen_needs_no_resume_or_compaction(self):
         facts = seen_everything()

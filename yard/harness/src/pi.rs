@@ -4,13 +4,15 @@
 //! and stopReason, and a private spill directory to avoid recursive output.
 //! Changed: yard events, watchdog, error and limit handling,
 //! and strict unreadable-output handling. Omitted: delegate's bookkeeping,
-//! binary lookup and progress snapshots, which yard supplies itself; RPC role
-//! sessions and their extensions belong to the later role-driver ticket.
+//! binary lookup and progress snapshots, which yard supplies itself.
+//! A role's activation ([`Spec::startup`]) starts clean, in an agent
+//! directory of its own beside its worktree, signed in with the host's login
+//! file in place, with yard's extension (`pi_extension.mjs`) as the only one.
 //! Pi uses the host's existing login and accepts no messages during a turn.
 
 use crate::claude::{NO_RESULT, is_limit};
 use crate::process;
-use crate::{Clock, Event, Handle, Outcome, Spec, Usage};
+use crate::{Clock, Event, Handle, Outcome, Spec, Startup, Usage};
 use serde_json::Value;
 use std::io::{Read, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
@@ -31,6 +33,104 @@ pub fn argv(model: &str, session: &str) -> Vec<String> {
     .into_iter()
     .map(String::from)
     .collect()
+}
+
+/// yard's extension, written into a role's agent directory at each launch.
+const EXTENSION: &str = include_str!("pi_extension.mjs");
+const EXTENSION_FILE: &str = "yard-extension.mjs";
+/// What Pi keeps free below a model's context window before it compacts.
+const RESERVE_TOKENS: u64 = 16384;
+
+/// The agent directory of the role whose activations run in `worktree`. It
+/// stays from one activation to the next, since a session resumes from it.
+fn role_home(worktree: &Path) -> PathBuf {
+    let mut name = worktree.file_name().unwrap_or_default().to_os_string();
+    name.push(".pi-agent");
+    worktree.with_file_name(name)
+}
+
+/// What a role launch adds to [`argv`].
+fn role_argv(startup: &Startup, home: &Path, system: Option<&Path>) -> Vec<String> {
+    let path = |p: &Path| p.to_string_lossy().into_owned();
+    let mut args: Vec<String> = [
+        "--no-context-files",
+        "--no-extensions",
+        "--no-skills",
+        "--no-prompt-templates",
+        "--no-themes",
+        "--no-mcp",
+        "--no-approve",
+        "--exclude-tools",
+        "codemode,powershell",
+    ]
+    .map(String::from)
+    .to_vec();
+    args.extend(["--agent-dir".into(), path(home)]);
+    args.extend(["--extension".into(), path(&home.join(EXTENSION_FILE))]);
+    if let Some(file) = system {
+        args.extend(["--append-system-prompt".into(), path(file)]);
+    }
+    match &startup.tools {
+        Some(tools) if tools.is_empty() => args.push("--no-tools".into()),
+        Some(tools) => args.extend(["--tools".into(), tools.join(",").to_lowercase()]),
+        None => {}
+    }
+    args
+}
+
+/// Make the role's agent directory as a launch needs it. What a session could
+/// have left there to steer the next one is removed. Returns the file to
+/// append to the system prompt: Pi does not keep it with the session `id`,
+/// and a resume is given none, so a copy stays here.
+fn prepare_home(
+    spec: &Spec,
+    startup: &Startup,
+    home: &Path,
+    id: &str,
+) -> std::io::Result<Option<PathBuf>> {
+    std::fs::create_dir_all(home)?;
+    for name in [
+        "settings.json",
+        "models.json",
+        "SYSTEM.md",
+        "APPEND_SYSTEM.md",
+        "auth.json",
+        EXTENSION_FILE,
+    ] {
+        match std::fs::remove_file(home.join(name)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+            _ => {}
+        }
+    }
+    std::fs::write(home.join(EXTENSION_FILE), EXTENSION)?;
+    let var = |name: &str| {
+        (spec.env.iter().rev())
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.clone())
+            .or_else(|| std::env::var(name).ok())
+    };
+    let host = var("PI_CODING_AGENT_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(var("HOME").unwrap_or_default()).join(".pi/agent"));
+    // The login is used where it is, never copied.
+    let login = host.join("auth.json");
+    if login.exists() {
+        std::os::unix::fs::symlink(login, home.join("auth.json"))?;
+    }
+    // Pi takes no compaction window: a smaller context window gives one.
+    if let Some(window) = startup.compact_window
+        && let Some((provider, model)) = spec.model.split_once('/')
+    {
+        let mut models = serde_json::json!({"providers": {}});
+        models["providers"][provider]["modelOverrides"][model]["contextWindow"] =
+            (window + RESERVE_TOKENS).into();
+        std::fs::write(home.join("models.json"), models.to_string())?;
+    }
+    let kept = home.join(format!("system-{id}.md"));
+    if let Some(file) = &startup.system_file {
+        std::fs::copy(file, &kept)?;
+    }
+    Ok(kept.exists().then_some(kept))
 }
 
 fn session_id() -> std::io::Result<String> {
@@ -88,6 +188,7 @@ pub struct Parser {
     end: Option<Value>,
     invalid: bool,
     saw: bool,
+    goes_on: bool,
     calls: Vec<(String, String, String)>,
 }
 impl Parser {
@@ -167,9 +268,19 @@ impl Parser {
                     });
                 }
             }
+            // A second end is the run going on after a retry or a compaction.
             "agent_end" => {
-                if self.end.replace(v).is_some() {
+                if self.end.replace(v).is_some() && !std::mem::take(&mut self.goes_on) {
                     self.invalid = true;
+                }
+            }
+            "compaction_start" | "auto_retry_start" => self.goes_on = true,
+            "compaction_end" => {
+                if let Some(before) = v["result"]["tokensBefore"].as_u64() {
+                    events.push(Event::Compacted {
+                        before,
+                        after: v["result"]["estimatedTokensAfter"].as_u64().unwrap_or(0),
+                    });
                 }
             }
             "agent_start"
@@ -180,7 +291,12 @@ impl Parser {
             | "message_start"
             | "message_end"
             | "message_update"
-            | "tool_execution_update" => {}
+            | "tool_execution_update"
+            | "auto_retry_end"
+            | "queue_update"
+            | "summarization_retry_scheduled"
+            | "summarization_retry_attempt_start"
+            | "summarization_retry_finished" => {}
             _ => self.invalid = true,
         }
         events
@@ -305,9 +421,18 @@ pub(crate) fn attempt(
     let mut parser = Parser::new();
     let mut command = Command::new(&spec.program);
     crate::env::clean_for_job(crate::Driver::Pi, &mut command);
+    let mut args = argv(&spec.model, &id);
+    if let Some(startup) = &spec.startup {
+        let home = role_home(&spec.cwd);
+        match prepare_home(spec, startup, &home, &id) {
+            Ok(system) => args.extend(role_argv(startup, &home, system.as_deref())),
+            Err(e) => return parser.finish(false, process::spawn_failure(spec, &e), Some(&id)),
+        }
+        command.env_remove("PI_CODING_AGENT_SESSION_DIR");
+    }
     let spawned = handle.spawn(
         command
-            .args(argv(&spec.model, &id))
+            .args(args)
             .current_dir(&spec.cwd)
             .envs(spec.env.iter().map(|(k, v)| (k, v)))
             .env("TMPDIR", tmp)

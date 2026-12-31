@@ -826,6 +826,7 @@ mod tests {
             tools: Some(vec!["Bash".into(), "WebFetch".into()]),
             system_file: Some("/jobs/A-1/system.md".into()),
             settings_file: Some("/jobs/A-1/settings.json".into()),
+            compact_window: None,
         };
         assert_eq!(
             startup_args(&fresh),
@@ -848,6 +849,7 @@ mod tests {
             tools: Some(vec!["Bash".into()]),
             system_file: None,
             settings_file: Some("/jobs/A-2/settings.json".into()),
+            compact_window: None,
         };
         assert_eq!(
             startup_args(&resumed),

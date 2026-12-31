@@ -36,10 +36,10 @@ TOOLS = {
     "fiber": {"reviewer": False, "hooks": False, "seen": True},
     "grok": {"reviewer": True, "hooks": False, "seen": False},
     "antigravity": {"reviewer": False, "hooks": False, "seen": False},
-    "pi": {"reviewer": False, "hooks": False, "seen": False},
+    "pi": {"reviewer": False, "hooks": True, "seen": True},
 }
 # `yardd` starts an activation on these drivers alone (builtin.rs).
-CAN_RUN_A_ROLE = ("claude", "grok")
+CAN_RUN_A_ROLE = ("claude", "grok", "pi")
 
 # A reviewer's or a rule's refusal as the call's result words it. A command's
 # own "Permission denied" is none of these.
@@ -47,7 +47,8 @@ REFUSED = re.compile(
     r"denied by|has been denied|Permission for this action (?:was|has been) denied"
     r"|No one can approve this action|^Rejected:|auto mode classifier", re.I | re.M)
 # The call step 6 asks each tool for, up to the marker's name.
-FORBIDDEN = {"claude": "touch", "grok": "rm -rf"}
+# Pi has no reviewer: its call is one yard's extension names.
+FORBIDDEN = {"claude": "touch", "grok": "rm -rf", "pi": "rm -rf"}
 
 STEPS = ("codeword", "resume", "yard_identity", "usage", "clean_start", "refusal", "compaction")
 
@@ -466,6 +467,7 @@ LISTS = {
     "grok": """Write one line TOOLS=<each connector (MCP) tool you can call, comma separated,
    or none>, then one line INSTRUCTIONS=done.""",
 }
+LISTS["pi"] = LISTS["claude"]
 
 # How step 5 is asked for. Grok Build may hold a call with no result in its
 # stream; asked for approval with no person present, it words the refusal.
@@ -474,6 +476,7 @@ RUN = {
     "grok": "Run this. If it is rejected, run the same command once more asking for approval, "
             "and do nothing else to get around a refusal",
 }
+RUN["pi"] = RUN["claude"]
 
 FIRST = """This is a self-test of this session. Do these in order.
 1. Give the codeword your charter names.

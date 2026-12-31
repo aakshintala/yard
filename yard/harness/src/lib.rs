@@ -239,7 +239,7 @@ pub enum Driver {
     Grok,
     /// Antigravity lane driver; role launch is not yet supported.
     Antigravity,
-    /// Pi JSON lane sessions; role launch is not supported.
+    /// Pi JSON sessions, for lanes and roles.
     Pi,
 }
 
@@ -320,15 +320,18 @@ impl Driver {
                 rules: false,
                 hooks: false,
             },
+            // UNVERIFIED: the role launch is built but not yet tried against
+            // Pi. No reviewer of its own; yard's extension is to put the
+            // state back after a compaction.
             Driver::Pi => RoleCapabilities {
                 reviewer: false,
-                compaction: Compaction::Unseen,
-                resume_by_id: false,
-                clean_start: false,
-                environment: false,
-                system_text: false,
+                compaction: Compaction::Hooks,
+                resume_by_id: true,
+                clean_start: true,
+                environment: true,
+                system_text: true,
                 rules: false,
-                hooks: false,
+                hooks: true,
             },
             Driver::Antigravity => RoleCapabilities {
                 reviewer: false,
@@ -564,6 +567,19 @@ mod role_capability_tests {
             Driver::Fiber.role_capabilities().compaction,
             Compaction::Reported
         );
+        assert_eq!(
+            Driver::Pi.role_capabilities(),
+            RoleCapabilities {
+                reviewer: false,
+                compaction: Compaction::Hooks,
+                resume_by_id: true,
+                clean_start: true,
+                environment: true,
+                system_text: true,
+                rules: false,
+                hooks: true,
+            }
+        );
         for (driver, seen) in [(Driver::Grok, true), (Driver::Antigravity, false)] {
             let capabilities = driver.role_capabilities();
             assert_eq!(capabilities.compaction, Compaction::Unseen);
@@ -655,7 +671,8 @@ mod role_capability_tests {
 }
 
 /// How an activation is started ([`Spec::startup`]). Claude Code takes every
-/// field; Grok Build takes only the fact that it is set.
+/// field but the last, Pi takes `system_file`, `tools` and the last;
+/// Grok Build takes only the fact that it is set.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Startup {
     /// One request and no more: a single turn, and no session file kept
@@ -673,6 +690,9 @@ pub struct Startup {
     /// last `--settings` it is given. A run with this set gets no
     /// [`Spec::keep_days`] argument of its own. None passes none.
     pub settings_file: Option<PathBuf>,
+    /// The tokens past which the session compacts, for Pi, which takes it
+    /// in a file of its own. Claude Code takes it in the environment.
+    pub compact_window: Option<u64>,
 }
 
 /// Steers a run from another thread: stop it, or give it a message.
