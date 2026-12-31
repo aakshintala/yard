@@ -231,30 +231,48 @@ impl Dispatcher {
     /// directories stay.
     pub(super) fn keep_session_log(&self) {
         let state = &self.config.jobs.state;
+        let mut closed = HashMap::new();
         if let Ok(dirs) = std::fs::read_dir(state) {
             for dir in dirs.flatten() {
                 let key = dir.file_name().to_string_lossy().into_owned();
-                if dir.path().join("runner").is_file() {
+                let path = dir.path();
+                if path.join("runner").is_file() {
                     // The role's home is accessible only through its runner.
                     continue;
                 }
-                let whole = match self.read_local_log(&key, &dir.path()) {
-                    Ok(whole) => whole,
-                    Err(error) => {
-                        eprintln!("yardd: storing the session log of {key}: {error}");
-                        continue;
+                let known_whole = self.whole_local_logs.borrow().contains(&path);
+                let whole = if known_whole {
+                    true
+                } else {
+                    match self.read_local_log(&key, &path) {
+                        Ok(whole) => whole,
+                        Err(error) => {
+                            eprintln!("yardd: storing the session log of {key}: {error}");
+                            continue;
+                        }
                     }
                 };
-                if whole && let Err(error) = self.store.complete_session_log(&key) {
-                    eprintln!("yardd: recording the whole session log of {key}: {error}");
-                    continue;
+                if whole && !known_whole {
+                    if let Err(error) = self.store.complete_session_log(&key) {
+                        eprintln!("yardd: recording the whole session log of {key}: {error}");
+                        continue;
+                    }
+                    self.whole_local_logs.borrow_mut().insert(path.clone());
                 }
-                if whole
-                    && self.ticket_closed(&key)
-                    && !dir.path().join("outputs").exists()
-                    && let Err(error) = std::fs::remove_dir_all(dir.path())
-                {
-                    eprintln!("yardd: removing the job directory {key}: {error}");
+                let mut ticket_closed = || {
+                    crate::worker::key_ticket(&key).is_some_and(|ticket| {
+                        *closed
+                            .entry(ticket.to_string())
+                            .or_insert_with(|| self.ticket_closed(&key))
+                    })
+                };
+                if whole && ticket_closed() && !path.join("outputs").exists() {
+                    match std::fs::remove_dir_all(&path) {
+                        Ok(()) => {
+                            self.whole_local_logs.borrow_mut().remove(&path);
+                        }
+                        Err(error) => eprintln!("yardd: removing the job directory {key}: {error}"),
+                    }
                 }
                 if whole {
                     self.log_read.borrow_mut().remove(&key);
@@ -263,11 +281,19 @@ impl Dispatcher {
         }
         // Evaluate missing logs only after local jobs have their completion receipts.
         self.keep_role_logs();
-        if let Err(error) = self
-            .store
-            .prune_session_log(self.config.session_log.keep_days)
+        let now = self.clock.monotonic();
+        if self
+            .last_session_prune
+            .get()
+            .is_none_or(|last| now >= last + Duration::from_secs(86_400))
         {
-            eprintln!("yardd: deleting old session log events: {error}");
+            match self
+                .store
+                .prune_session_log(self.config.session_log.keep_days)
+            {
+                Ok(_) => self.last_session_prune.set(Some(now)),
+                Err(error) => eprintln!("yardd: deleting old session log events: {error}"),
+            }
         }
     }
 
