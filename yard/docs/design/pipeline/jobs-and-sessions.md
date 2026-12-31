@@ -44,7 +44,7 @@ The outcomes of an author-side job:
   A `denied` also gives `command`, `cwd` and `refused`, each required, as today's `STATUS: BLOCKED denied:` line does.
   The park reasons are today's.
 - A merge repair likewise records a refused final format, lint or scan, including one refused in an earlier job of the session, in `traps`, commits the merge and ends as otherwise.
-  A refused test still ends `denied`; the local check runs lint on the merged code before push (t-2954).
+  A refused test still ends `denied`, except one whose only failure is the sandbox refusing a Unix socket when the local check's dry run lists the suite that runs it: the merge names the test and its error line in `traps` and commits, and the local check runs it on the merged head (t-3445); the local check runs lint on the merged code before push (t-2954).
 - Both `question` and `blocked` also take `summary`, required: one line of at most 80 bytes saying what stopped the job, which leads the stop's notice (console-api.md, "A stop's notice").
   A blank one, one over 80 bytes and one holding a newline are refused with the rule.
 
