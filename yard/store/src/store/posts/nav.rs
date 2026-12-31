@@ -2,6 +2,7 @@
 //! card, event payload or reply vector is decoded to calculate a badge.
 //! Edit it for: navigation counts and the candidate roots of Needs you.
 
+use super::question_state::SETTLED_ALONE;
 use super::*;
 use crate::store::standup::TELLS_OWNER;
 
@@ -35,19 +36,24 @@ fn closed() -> String {
     format!("SELECT c.id FROM posts c WHERE c.topic = r.id AND {CLOSES} ORDER BY c.id DESC LIMIT 1")
 }
 
-// A question to the owner without an answer, or the undismissed alert at
+// A question to the owner still open, or the undismissed alert at
 // the root. The enclosing query excludes settled topics.
-const OWED: &str = "EXISTS (
+fn owed() -> String {
+    format!(
+        "EXISTS (
     SELECT 1 FROM posts q WHERE (q.id = r.id OR q.topic = r.id)
     AND q.addressee = 'owner' AND (
       (q.kind = 'question' AND NOT EXISTS (
         SELECT 1 FROM posts a WHERE a.topic = r.id AND a.kind = 'answer'
         AND COALESCE((SELECT z.id FROM posts z WHERE z.id = a.reply_to
-                      AND z.topic = r.id AND z.kind = 'question'), r.id) = q.id))
+                      AND z.topic = r.id AND z.kind = 'question'), r.id) = q.id)
+        AND NOT {SETTLED_ALONE})
       OR (q.id = r.id AND q.kind = 'alert' AND NOT EXISTS (
         SELECT 1 FROM posts d WHERE d.topic = r.id AND d.kind = 'event'
         AND ((d.sender = 'yardd' AND d.detail = 'card resolved')
-          OR (d.sender = 'owner' AND d.detail = 'alert dismissed'))))))";
+          OR (d.sender = 'owner' AND d.detail = 'alert dismissed'))))))"
+    )
+}
 
 impl Store {
     /// Fold navigation facts one topic at a time. SQLite evaluates scalar
@@ -62,7 +68,7 @@ impl Store {
              EXISTS (SELECT 1 FROM json_each(r.tags) WHERE value <> 'owner'),
              EXISTS (SELECT 1 FROM triage_notes WHERE post = r.id),
              NOT EXISTS ({closed}),
-             NOT EXISTS ({closed}) AND {OWED},
+             NOT EXISTS ({closed}) AND {owed},
              (SELECT COUNT(*) FROM reads d CROSS JOIN posts p ON p.id = d.topic
                      WHERE d.marked IS NOT NULL AND COALESCE(p.topic, p.id) = r.id)
              + (EXISTS (SELECT 1 FROM subscriptions WHERE topic = r.id AND name = 'owner')
@@ -103,7 +109,7 @@ impl Store {
              WHERE r.turn = 0 OR EXISTS (SELECT 1 FROM posts p WHERE p.topic = r.id
                AND p.kind NOT IN ('event', 'closed') AND p.turn = 0)
              ORDER BY r.id",
-            closed = closed(),
+            closed = closed(), owed = owed(),
         ))?;
         let rows = statement.query_map([], |row| {
             Ok(TopicNav {
@@ -140,9 +146,9 @@ impl Store {
     pub fn owner_needs_roots(&self, subscribed_only: bool) -> Result<Vec<i64>, StoreError> {
         let mut statement = self.conn.prepare(&format!(
             "SELECT r.id FROM live_roots t CROSS JOIN posts r ON r.id = t.root
-             WHERE NOT EXISTS ({closed}) AND {OWED}
+             WHERE NOT EXISTS ({closed}) AND {owed}
                AND (NOT ?1 OR EXISTS (SELECT 1 FROM subscriptions WHERE topic = r.id AND name = 'owner'))
-             ORDER BY r.id", closed = closed(),
+             ORDER BY r.id", closed = closed(), owed = owed(),
         ))?;
         Ok(statement
             .query_map([subscribed_only], |row| row.get(0))?

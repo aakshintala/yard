@@ -94,7 +94,7 @@ fn open_keep_lists(topic: &Topic, named: Option<i64>) -> Vec<(Post, QuestionBody
         .chain(&topic.replies)
         .filter(|post| named.is_none_or(|id| id == post.id))
         .filter_map(|post| keep_list(post).map(|question| (post, question)))
-        .filter(|(post, _)| !topic.is_answered(post))
+        .filter(|(post, _)| topic.awaits_answer(post))
         .map(|(post, question)| (post.clone(), question))
         .collect()
 }
@@ -200,7 +200,7 @@ impl Store {
         let plain = yes_or_no(&reply.body).is_some();
         if carded(&to) && (plain || keep_list(&to).is_some()) {
             let topic = self.topic(id)?;
-            let open = topic.open && !topic.is_answered(&to) && !recorded(reply, &topic);
+            let open = topic.awaits_answer(&to) && !recorded(reply, &topic);
             return Ok(open.then(|| still_open(id)));
         }
         if let Some(note) = self.no_single_option(reply, &to)? {
@@ -220,7 +220,7 @@ impl Store {
                     && newest_role_post(&then) != Some(question.id)
                     && self.quote_of(reply.id)? != Some(question.id);
                 if passed_over {
-                    let still = topic.open && !topic.is_answered(question);
+                    let still = topic.awaits_answer(question);
                     return Ok(Some(waiting_for_a_quote(question.id, still)));
                 }
             }
@@ -261,7 +261,7 @@ impl Store {
         if !then.open || carded(question) || !addressed || fitting(asked, word).is_some() {
             return Ok(None);
         }
-        let state = match topic.open && !topic.is_answered(question) {
+        let state = match topic.awaits_answer(question) {
             true => "is still open",
             false => "was left open by it, and has been settled since",
         };
@@ -293,7 +293,7 @@ impl Store {
             .replies
             .iter()
             .rev()
-            .find(|post| post.id < reply.id && carded(post) && !topic.is_answered(post));
+            .find(|post| post.id < reply.id && carded(post) && topic.awaits_answer(post));
         Ok(asked.map(|post| post.id))
     }
 }

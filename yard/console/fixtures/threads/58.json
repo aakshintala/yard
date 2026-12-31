@@ -56,6 +56,7 @@
       "ticket_title": null,
       "reply_to": null,
       "repo": null,
+      "question_state": null,
       "quote": null,
       "question": null,
       "answered": null,

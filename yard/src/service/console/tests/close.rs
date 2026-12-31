@@ -11,7 +11,7 @@ use crate::store::{Activating, ActivationState, NewPost, ParkRouting, PostKind, 
 const RESOLUTION: &str = "Closed by the owner with a note";
 
 /// A question with two options, or a plain yes with none.
-fn asks(keep_list: bool, options: bool) -> String {
+pub(super) fn asks(keep_list: bool, options: bool) -> String {
     let options = match options {
         true => json!([
             {"key": "A", "label": "Delete", "recommended": true, "for": [], "against": []},
@@ -25,18 +25,28 @@ fn asks(keep_list: bool, options: bool) -> String {
     .to_string()
 }
 
-fn ask(world: &World, body: &str) -> i64 {
+pub(super) fn ask(world: &World, body: &str) -> i64 {
     root(world, "switchyard", "owner", PostKind::Question, body)
 }
 
-fn post(world: &World, phone: &Authenticator, path: &str, body: &Value) -> (String, Value) {
+pub(super) fn post(
+    world: &World,
+    phone: &Authenticator,
+    path: &str,
+    body: &Value,
+) -> (String, Value) {
     let session = Some(phone.session.as_str());
     let answer = request(world.addr, session, "POST", path, &body.to_string(), None);
     let value = serde_json::from_str(super::body(&answer)).unwrap_or(Value::Null);
     (status(&answer).to_string(), value)
 }
 
-fn close(world: &World, phone: &Authenticator, question: i64, body: &Value) -> (String, Value) {
+pub(super) fn close(
+    world: &World,
+    phone: &Authenticator,
+    question: i64,
+    body: &Value,
+) -> (String, Value) {
     post(
         world,
         phone,
@@ -46,7 +56,7 @@ fn close(world: &World, phone: &Authenticator, question: i64, body: &Value) -> (
 }
 
 /// `world`'s store with activations on for two roles.
-fn activating(world: &World) -> Store {
+pub(super) fn activating(world: &World) -> Store {
     let mut routing = ParkRouting {
         yardd_replies_to: Some("flywheel".to_string()),
         ..crate::store::testing::team()
@@ -67,7 +77,7 @@ fn activating(world: &World) -> Store {
 }
 
 /// The subjects of the activations waiting to start, as role and subject.
-fn queued(store: &Store) -> Vec<(String, String)> {
+pub(super) fn queued(store: &Store) -> Vec<(String, String)> {
     let waiting = store.startable_activations().unwrap().into_iter();
     waiting
         .filter(|activation| activation.state == ActivationState::Queued)

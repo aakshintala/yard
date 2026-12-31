@@ -84,6 +84,7 @@
         ],
         "recommendation": "A. A flat battery costs more than a wait."
       },
+      "question_state": "answered",
       "quote": null,
       "reactions": [],
       "reply_to": null,
@@ -118,6 +119,7 @@
       "picked_up": [],
       "picked_up_by_all": false,
       "question": null,
+      "question_state": null,
       "quote": null,
       "reactions": [],
       "reply_to": 95,
