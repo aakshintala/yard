@@ -1096,14 +1096,40 @@ fn make_dir(dir: &Path) -> io::Result<()> {
 /// job by its session, as for a check, and no message reaches it.
 fn bind_listener(
     path: &Path,
-    bind: impl FnOnce(&Path) -> io::Result<UnixListener>,
+    mut bind: impl FnMut(&Path) -> io::Result<UnixListener>,
 ) -> io::Result<UnixListener> {
+    use std::os::unix::fs::PermissionsExt;
+    static NEXT_SOCKET: AtomicU32 = AtomicU32::new(0);
+    let parent = path
+        .parent()
+        .ok_or_else(|| io::Error::other("socket has no parent"))?;
+    if path.file_name().is_none_or(|name| name.len() < 3) {
+        return Err(io::Error::other("socket name is too short"));
+    }
     let _ = fs::remove_file(path);
-    bind(path).and_then(|listener| {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o660))?;
-        Ok(listener)
-    })
+    // Hidden, fixed-width names cannot be mistaken for job keys and do not
+    // lengthen even the supervisor's short `ctl` socket path. Never unlink
+    // a collision: another supervisor may be publishing there.
+    let start = NEXT_SOCKET.fetch_add(1, Ordering::Relaxed) ^ std::process::id();
+    for offset in 0..256 {
+        let temporary = parent.join(format!(".{:02x}", start.wrapping_add(offset) % 256));
+        let listener = match bind(&temporary) {
+            Ok(listener) => listener,
+            Err(error) if error.kind() == io::ErrorKind::AddrInUse => continue,
+            Err(error) => return Err(error),
+        };
+        let published = fs::set_permissions(&temporary, fs::Permissions::from_mode(0o660))
+            .and_then(|()| fs::rename(&temporary, path));
+        if published.is_err() {
+            let _ = fs::remove_file(&temporary);
+        }
+        published?;
+        return Ok(listener);
+    }
+    Err(io::Error::new(
+        io::ErrorKind::AddrInUse,
+        "no temporary socket name available",
+    ))
 }
 
 fn listen(dir: &Path, path: &Path, handle: &Handle, senders: Senders, refused: &Arc<AtomicU32>) {
@@ -1504,11 +1530,24 @@ mod tests {
             for (slot, byte) in addr.sun_path.iter_mut().zip(bytes) {
                 *slot = *byte as _;
             }
-            assert_eq!(unsafe { libc::bind(fd.as_raw_fd(), &addr as *const _ as *const libc::sockaddr, std::mem::size_of_val(&addr) as _) }, 0);
-            assert!(!path.exists(), "sender can see a socket that is not listening");
+            assert_eq!(
+                unsafe {
+                    libc::bind(
+                        fd.as_raw_fd(),
+                        &addr as *const _ as *const libc::sockaddr,
+                        std::mem::size_of_val(&addr) as _,
+                    )
+                },
+                0
+            );
+            assert!(
+                !path.exists(),
+                "sender can see a socket that is not listening"
+            );
             assert_eq!(unsafe { libc::listen(fd.as_raw_fd(), 8) }, 0);
             Ok(UnixListener::from(fd))
-        }).unwrap();
+        })
+        .unwrap();
         assert!(UnixStream::connect(&path).is_ok());
         drop(listener);
     }
