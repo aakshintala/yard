@@ -136,8 +136,10 @@ fn a_needs_you_read_that_fails_later_keeps_the_last_list() {
     rt.frame(1.0 / 60.0);
     assert!(has(&rt, "needs-error"), "never read: {:?}", texts(&rt));
     console.fail(&[]);
+    console.delay_needs(true);
     reread(&mut rt);
     console.fail(&["/api/needs-you"]);
+    console.delay_needs(false);
     reread(&mut rt);
     crate::ui_tests::inbox(&mut rt);
     rt.frame(1.0 / 60.0);
