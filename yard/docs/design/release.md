@@ -105,7 +105,7 @@ If step 3 or 4 fails, it is run once more and both logs are kept. Two failures c
 | Most tokens, by the caps | 400,000: 300,000 for the lane's job (the canary's cap) and 100,000 proposed for the role's session | 2.4 million |
 
 - Both double if every step has to be run again.
-- The real figures should be far below the caps. That is UNVERIFIED: Codex, Pi, Grok Build and Antigravity have no driver yet or no measured run. The first run writes down each tool's time and tokens, and this table then gets them.
+- The real figures should be far below the caps. That is UNVERIFIED for a full round: Codex, Grok Build and Antigravity have no driver yet or no measured run, and Pi's role check remains unmeasured. Pi 1.12.0's lane canary took 23 seconds and 8,192 total tokens (eval.md section 12); the full round's first run writes its time and tokens here.
 - The runs use the logins' subscriptions, so they use up quota and, for a subscription, add no bill. What they cost in dollars is UNVERIFIED. Grok Build, Codex and Antigravity report no cost, so the line says "cost not reported" and never 0.
 - Each tool uses one cheap model, named in `eval/canary/config.json`.
 
