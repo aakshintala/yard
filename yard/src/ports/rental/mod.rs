@@ -39,6 +39,20 @@ pub struct Machine {
     pub created: Option<String>,
     pub billing_multiplier: Option<f64>,
 }
+impl Machine {
+    /// `deadline` in Unix milliseconds: stated as Unix seconds or in RFC 3339,
+    /// UTC. `None` for any other form.
+    pub fn deadline_ms(&self) -> Option<i64> {
+        let text = self.deadline.as_deref()?;
+        if let Ok(seconds) = text.parse::<i64>() {
+            return seconds.checked_mul(1000);
+        }
+        let whole = text.split(['.', 'Z']).next()?;
+        crate::store::parse_stamp(&format!("{whole}Z"))
+            .filter(|_| text.ends_with('Z'))
+            .map(|at| at.0)
+    }
+}
 #[derive(Debug, Clone)]
 pub struct Make {
     pub name: String,

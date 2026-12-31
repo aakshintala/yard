@@ -88,8 +88,6 @@ pub use pass::{
 };
 
 /// Construct the configured private network without enabling renting.
-/// The orchestration that uses it is not yet built.
-#[allow(dead_code)]
 pub(crate) fn private_network(
     config: &Config,
 ) -> Option<crate::ports::network::tailscale::Tailscale> {

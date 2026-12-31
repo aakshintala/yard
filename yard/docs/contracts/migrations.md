@@ -1,6 +1,6 @@
 ## Migrations
 
-Rented lane-host storage (machines.md sections 1 and 4) uses `rented_machines` for machine identity, operational state and the yes snapshot; `machine_ops` for durable intents and answers, with at most one open intent per machine; `machine_runs` for priced time spans; `machine_costs` for service figures and notification state by UTC month; and `machine_host_capacity` for the worker's last reported lanes, repos and system.
+Rented lane-host storage (machines.md sections 1 and 4) uses `rented_machines` for machine identity, operational state and the yes snapshot; `machine_ops` for durable intents and answers, with at most one open intent per machine; `machine_watch` for what the pass over a machine has seen and tried, one JSON row for each machine; `machine_runs` for priced time spans; `machine_costs` for service figures and notification state by UTC month; and `machine_host_capacity` for the worker's last reported lanes, repos and system.
 History remains after a machine is gone and its host name can be reused.
 These tables contain no secret columns.
 The store does not call a service or calculate costs.
@@ -20,7 +20,7 @@ The store does not call a service or calculate costs.
   Reads delete nothing.
   Expiry deletes rows older than one hour; removing a device cascades to its queue.
   Existing push delivery is unchanged; routes and sending are not built here.
-- A settled thread reopened by a question (t-3351, migration `202612312103_question_reopens`) is known by `yardd`'s event with detail `thread reopened`: a closing post counts only while no later one follows it.
+- A settled thread reopened by a question (t-3351, migration `202612312202_question_reopens`) is known by `yardd`'s event with detail `thread reopened`: a closing post counts only while no later one follows it.
   The migration changes no row: it adds the index `posts_reopened` and writes the views `topic_page_facts` and `console_live_candidates` again with that test.
 - Two-hour park reminder receipts (`park_reminders`, migration `202612301959_park_reminders`) associate each park notice and uninterrupted waiting-role interval with its sent notice, so a restart does not send it again.
   Delivery and its receipt are written in one transaction; the interval is identified by the activation that changed its waiting role, or zero for the original taker (parks.md section 4).

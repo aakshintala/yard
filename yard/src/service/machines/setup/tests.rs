@@ -74,6 +74,8 @@ fn lost_answer_recovers_same_machine_after_restart() {
     let first = fake.find(LABEL).unwrap();
     assert_eq!(first.len(), 1);
     assert_eq!(first[0].deadline.as_deref(), Some("1720"));
+    let kept = store.machine_watch(id).unwrap().deadline;
+    assert_eq!(kept, Some(1_720_000), "the pass does not know its deadline");
     let recovered = create(&store, &fake, id, 1001, 120, None).unwrap();
     assert_eq!(recovered.machine.id, first[0].id);
     assert_eq!(

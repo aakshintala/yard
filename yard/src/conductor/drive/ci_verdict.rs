@@ -208,7 +208,12 @@ impl Conductor<'_> {
             .append_held(self.held(ticket.id), VERDICT_POSTED, &payload)?;
         // A nextest retry that passed is a flake sighting, whichever the
         // policy: once per test and head.
-        let recorded = self.events(ticket.id)?;
+        let recorded = self.counted(self.store.events_keyed(
+            ticket.id,
+            &["flake.seen"],
+            EventKey::Commit,
+            &posted.head,
+        )?)?;
         let flaky: Vec<String> = posted
             .failures
             .flaky
@@ -243,12 +248,10 @@ impl Conductor<'_> {
 
     /// The PR body's list of what the newest verdict forgave, when it did.
     pub(super) fn forgiven_note(&self, ticket: TicketId) -> Result<Option<String>, StoreError> {
-        let events = self.store.events(ticket)?;
-        let newest = events
-            .iter()
-            .rev()
-            .filter(|event| event.name == VERDICT_POSTED)
-            .find_map(|event| serde_json::from_value::<Posted>(event.payload.clone()).ok());
+        let newest = newest_posted(|before| {
+            let rows = self.store.newest_named(ticket, &[VERDICT_POSTED], before)?;
+            Ok(rows.into_iter().next())
+        })?;
         Ok(newest
             .filter(|posted| posted.state == "success" && !posted.forgiven.is_empty())
             .map(|posted| {
@@ -272,14 +275,25 @@ impl Conductor<'_> {
         ticket: TicketId,
         head: &CommitSha,
     ) -> Result<Option<Posted>, ConductorError> {
-        let events = self.store.events(ticket)?;
-        Ok(events
-            .iter()
-            .rev()
-            .filter(|event| event.name == VERDICT_POSTED)
-            .filter_map(|event| serde_json::from_value::<Posted>(event.payload.clone()).ok())
-            .find(|posted| posted.head == head.0))
+        Ok(newest_posted(|before| {
+            self.store
+                .newest_keyed(ticket, &[VERDICT_POSTED], EventKey::Head, &head.0, before)
+        })?)
     }
+}
+
+/// The newest verdict that reads, of those `newest` gives before a sequence.
+fn newest_posted(
+    newest: impl Fn(i64) -> Result<Option<EventRow>, StoreError>,
+) -> Result<Option<Posted>, StoreError> {
+    let mut before = i64::MAX;
+    while let Some(row) = newest(before)? {
+        if let Ok(posted) = serde_json::from_value(row.payload) {
+            return Ok(Some(posted));
+        }
+        before = row.seq;
+    }
+    Ok(None)
 }
 
 impl Decider<'_> {
