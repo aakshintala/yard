@@ -310,6 +310,7 @@ pub(crate) fn restore(st: &mut State) {
             retry_after_restore(st);
             super::notify::start(st);
             send_ended(st);
+            super::daily_speed::send(st);
         },
     );
     if !started {
@@ -403,6 +404,7 @@ fn landed(st: &mut State, epoch: u64, answer: Result<(), Failed>, tx: &mut Tx) {
             st.signin.failed = None;
             // A launch whose session had lapsed sends how the last one ended once it is back.
             send_ended(st);
+            super::daily_speed::send(st);
             for again in std::mem::take(&mut st.signin.waiting) {
                 again(st, true);
             }

@@ -47,6 +47,7 @@ A draft with an uncertain outcome is never retried automatically.
 
 | Endpoint | Body | Effect |
 |---|---|---|
+| `POST /api/app-speed` | Daily app speed summary (above) | Session write: atomically replaces the day for the device kind. |
 | `POST /api/topics/{id}/reply` | `{"text": "..."}` | Writes a `post` from `owner` in the thread of post `{id}`. The app sends it without a confirm sheet; an answer asks first. With `signed_writes` off, a reply of only yes or no also answers the open keep-list question it replies to, in the same transaction (identities.md section 4); `text` then says so. Takes optional `model` and `effort` (Model picks). Replies `{"ok": true, "text": ..., "post": <id>}` |
 | `POST /api/tickets/{id}/edit` | `{"at": <revision>, "title"?: "...", "body"?: "...", "running"?: true}` | Session write: edit the open ticket as `owner`, with the CLI's title limit. Replies with `revision` and `text`; a no-op records nothing. A stale revision answers 409 `stale` with current `revision`, `title`, and `body`; a running job answers 409 `confirm` unless `running` is true, warning that the job keeps its old text. A closed ticket answers 409 `closed`. A change records one `ticket.edited` event shown in Activity. |
 | `POST /api/tickets/{id}/priority` | `{"level": "urgent" or "normal" or "low", "why"?: "..."}` | Session write as `owner`; urgent needs a reason, and an owner-set level is changed only by the owner. |
@@ -146,7 +147,7 @@ Tiers of the board writes (identities.md section 4):
 
 | Tier | Writes | Why |
 |---|---|---|
-| Session | `POST /api/tickets/{id}/priority`, `POST /api/tickets/{id}/milestone`, `POST /api/tickets/{id}/labels`, `POST /api/tickets/{id}/edit`, `POST /api/topics`, `POST /api/tickets/{id}/comments`, a reply with `tags`, `POST /api/works`, `POST /api/works/{slug}`, `POST /api/topics/{id}/place`, the shelf writes, `POST /api/topics/{id}/title`, `POST /api/topics/{id}/model`, `POST /api/topics/{id}/seen`, `POST /api/topics/{id}/unread`, `POST /api/seen`, `POST /api/works/{slug}/hidden`, `POST /api/needs-you/dismiss`, `POST /api/questions/{id}/close`, `POST /api/app-reports` | Words on the board and a label on a thread. What each can spend is capped (the role's daily budget), and a placement is undone by placing again |
+| Session | `POST /api/tickets/{id}/priority`, `POST /api/tickets/{id}/milestone`, `POST /api/tickets/{id}/labels`, `POST /api/tickets/{id}/edit`, `POST /api/topics`, `POST /api/tickets/{id}/comments`, a reply with `tags`, `POST /api/works`, `POST /api/works/{slug}`, `POST /api/topics/{id}/place`, the shelf writes, `POST /api/topics/{id}/title`, `POST /api/topics/{id}/model`, `POST /api/topics/{id}/seen`, `POST /api/topics/{id}/unread`, `POST /api/seen`, `POST /api/works/{slug}/hidden`, `POST /api/needs-you/dismiss`, `POST /api/questions/{id}/close`, `POST /api/app-reports`, `POST /api/app-speed` | Words on the board, a label on a thread, or app-owned speed figures. What each can spend is capped (the role's daily budget), and a placement is undone by placing again |
 | Action | `POST /api/tickets/{id}/hold`, `POST /api/tickets/{id}/close` | Each takes the one-use challenge, and with `[console] signed_writes` on a fresh assertion, as the action buttons do |
 
 The five ticket writes above reply with the current `revision` and a plain `text` line.
