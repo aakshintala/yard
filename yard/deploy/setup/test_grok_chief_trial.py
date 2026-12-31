@@ -77,15 +77,20 @@ if '--resume' in sys.argv and os.environ.get('MISSING'):
         self.assertEqual(self.run_trial().returncode, 0)
         session_id = self.session.read_text().strip()
         tmux = self.root / 'bin/tmux'
-        tmux.write_text('#!/bin/sh\nshift 4\nexec "$@"\n')
+        tmux.write_text('#!/bin/sh\nshift 6\nexec "$@"\n')
         tmux.chmod(0o755)
         unit = (HERE / 'grok-chief-trial.service').read_text().splitlines()
+        self.assertIn('Type=forking', unit)
         command = next(line.removeprefix('ExecStart=') for line in unit
                        if line.startswith('ExecStart='))
-        command = command.replace('/usr/bin/tmux', str(tmux)).replace(
-            '/absolute/path/to/yard/deploy/setup/grok-chief-trial',
-            str(HERE / 'grok-chief-trial'))
-        result = subprocess.run(shlex.split(command), env=self.env,
+        argv = shlex.split(command)
+        self.assertEqual(argv, ['/usr/bin/tmux', '-L', 'yard-grok-chief-trial',
+                                'new-session', '-d', '-s', 'yard-grok-chief-trial',
+                                '/bin/sh', '/absolute/path/to/yard/deploy/setup/grok-chief-trial',
+                                '--boot'])
+        argv[0] = str(tmux)
+        argv[-2] = str(HERE / 'grok-chief-trial')
+        result = subprocess.run(argv, env=self.env,
                                 text=True, capture_output=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         call = self.calls_made()[-1][0]
