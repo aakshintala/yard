@@ -371,10 +371,10 @@ class SetupTests(unittest.TestCase):
         (self.release / "tools").mkdir()
         (self.release / "tools/claude").write_text("tool\n")
 
-    def run_setup(self, *args, **env):
+    def run_setup(self, *args, script=SCRIPT, **env):
         args = args or ("base", str(self.release))
         return subprocess.run(
-            ["sh", str(SCRIPT), *args], stdin=subprocess.DEVNULL,
+            ["sh", str(script), *args], stdin=subprocess.DEVNULL,
             capture_output=True, text=True, cwd=self.temp,
             env={"PATH": f"{self.fakes}:/usr/bin:/bin", "YARD_SETUP_TEST_ROOT": str(self.root),
                  "FAKE_STORE": str(self.store), "FAKE_LOG": str(self.log),
@@ -891,6 +891,15 @@ sys.exit(data.get("login_fails", False))
         steps = json.loads(result.stdout)["steps"]
         self.assertEqual([step["status"] for step in steps], ["done", "done"] + ["not built"] * 7)
         self.assertNotIn("secret", result.stdout)
+        for directory in ("bin", "sbin"):
+            script = self.path(f"/usr/local/{directory}/yard-setup")
+            installed = self.run_setup("status", "--json", script=script)
+            self.assertEqual(installed.returncode, 0, installed.stderr)
+            self.assertEqual(json.loads(installed.stdout)["review_trust"], "on")
+            self.assertIn("keys", json.loads(installed.stdout))
+            refused = self.run_setup("answer", "3", "yes", script=script)
+            self.assertNotEqual(refused.returncode, 0)
+            self.assertIn("answer requires a terminal", refused.stderr)
         self.set_data(no_worker=True, logged_in=[])
         text = self.run_setup("status").stdout
         self.assertIn("[ask] 1 Yard runs", text)

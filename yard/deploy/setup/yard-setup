@@ -26,6 +26,11 @@ if [ -z "$R" ]; then
   export PATH
 fi
 
+# A release has the helper beside the script; the installed /usr/local/bin
+# entry point shares the root-owned helper installed under /usr/local/sbin.
+handover=$(dirname "$0")/setup_handover.py
+[ -f "$handover" ] || handover=$R/usr/local/sbin/setup_handover.py
+
 state=/var/lib/yard-setup
 making=$R$state/making
 briefs=/usr/local/share/yard/briefs
@@ -432,7 +437,7 @@ setup_status() {
   if [ "$format" = --json ]; then
     printf '{"steps":[{"number":1,"name":"Yard runs","status":"%s"},{"number":2,"name":"The lanes\u0027 login: Claude Code","status":"%s"}' "$yard_state" "$login_state"
     printf ',{"number":3,"name":"Models and review","status":"not built"},{"number":4,"name":"Spending","status":"not built"},{"number":5,"name":"Console and phone","status":"not built"},{"number":6,"name":"Backups","status":"not built"},{"number":7,"name":"Connect GitHub","status":"not built"},{"number":8,"name":"The first repo","status":"not built"},{"number":9,"name":"Start","status":"not built"}],"review_trust":"%s","keys":' "$trust_state"
-    python3 "$(dirname "$0")/setup_handover.py" status-keys --json
+    python3 "$handover" status-keys --json
     printf '}\n'
   else
     printf '[%s] 1 Yard runs\n[%s] 2 The lanes\047 login: Claude Code\n' "$yard_state" "$login_state"
@@ -440,7 +445,7 @@ setup_status() {
       '[not built] 5 Console and phone' '[not built] 6 Backups' \
       '[not built] 7 Connect GitHub' '[not built] 8 The first repo' '[not built] 9 Start' \
       "Review trust: $trust_state"
-    python3 "$(dirname "$0")/setup_handover.py" status-keys
+    python3 "$handover" status-keys
   fi
 }
 
@@ -460,7 +465,7 @@ case ${1:-} in
     exit 0 ;;
   config|families|answer|key|report)
     [ "$(id -u)" = 0 ] || die "run $1 as root (sudo)"
-    exec python3 "$(dirname "$0")/setup_handover.py" "$@" ;;
+    exec python3 "$handover" "$@" ;;
   login)
     [ $# = 3 ] || die 'usage: yard-setup login yard-lane|yard-review-run|yard-chief claude'
     case $2 in yard-lane|yard-review-run|yard-chief) ;; *) die "unsupported account $2" ;; esac
