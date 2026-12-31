@@ -1,8 +1,7 @@
 # Pages: charts, tables and screens a role describes
 
 Status: steps 1 and 3 in build.
-Of step 3, roles can keep named pages; nothing opens or fills one yet.
-Nothing here can be reached in the app.
+Of step 3, roles can keep named pages and `yardd` fills the ones being read; the app has no Pages screen yet, so nothing here can be reached in it.
 
 A **page** is one JSON file of parts and figures.
 It holds no code and no formulas.
@@ -120,6 +119,32 @@ Keeping a page runs none of its queries and stores no figures.
 Replacing a page keeps the time it was added and adds one to its revision.
 A page whose role is no longer configured stays until admin removes it.
 
+## Filling an open page
+
+Built (t-3346): `yardd` answers a named page with its figures at `GET /api/pages/{name}` (`console-api/read-pages.md`).
+
+A page is open while something reads it: the app reads it again while it is on a screen, and stops when it is closed.
+`yardd` keeps no list of open pages and no timer, so a page nobody reads costs nothing.
+
+- A read is answered at once with the figures held.
+  When the last fill started a minute ago or more, or there was none, the read also starts a fill behind the answer, and a later read gets the new figures.
+- Every device reads the same figures, so all of them together cause at most one fill a minute.
+- The queries run with the rights of the role that owns the page, whoever reads it.
+- Figures are kept in memory only, at most 512 KiB for a page and 8 MiB in all.
+  Over 8 MiB, the figures of the page opened longest ago are dropped.
+  A dropped page still waits out its minute, so pages that do not fit together cannot make each other fill at every read.
+  After a restart the first read fills again.
+- A part whose query fails keeps its last figures; the failure and the time of those figures are given beside the page.
+  A part that never had figures shows the failure alone.
+- A page that fills to more than 512 KiB keeps the figures it had, with the failure.
+- Replacing a page, or removing it and adding it again, drops its figures, so new parts are never shown with old ones.
+- When the page's role is no longer configured, the answer says so, holds no figures and runs nothing.
+- `[console] pages = false` turns pages off: none is listed or answered, no query runs, a fill under way stops at its next query, and all figures are dropped.
+  It is read again on a reload.
+- The reload that removes the role or turns pages off drops the figures itself, so giving either back finds none, whether or not anyone read the page in between.
+- A fill has its own thread and its own read-only connections and holds no lock over a query, so it delays no post and no job start.
+  At most two pages fill at once; another waits for a later read.
+
 ## HTML with live figures
 
 Today `yardd` shows a role's HTML in a sealed frame that can fetch nothing except code, styles and fonts from a few listed hosts.
@@ -148,7 +173,7 @@ The app checks again before it draws.
 - A web link shows its full address and asks before it opens.
 - Each page has a plain-text form, made by `yardd`, for notifications, `yard read` and older apps.
 - A part that cannot be drawn shows an error in its own place, and the rest of the page stays.
-- One setting turns all pages off and leaves the text.
+- One setting, `[console] pages`, turns all pages off and leaves the text.
 
 A role gets a short guide, `briefs/pages.md`, with worked examples.
 
