@@ -48,6 +48,8 @@ pub enum ConfigError {
     Template { path: PathBuf, message: String },
     #[error("config {path}: {message}")]
     Roles { path: PathBuf, message: String },
+    #[error("config {path}: {message}")]
+    Repos { path: PathBuf, message: String },
 }
 
 /// Names that are not roles: the owner, yardd's own uid and every
@@ -667,6 +669,7 @@ impl Config {
         })?;
         let base = absolute.parent().unwrap_or(Path::new("/"));
         let (text, role_files) = with_role_files(&text, path, &base.join(ROLES_DIR))?;
+        let text = repos_d::join(&text, path, &base.join("repos.d"))?;
         let mut config = Config::parse(&text, base).map_err(|source| ConfigError::Parse {
             path: path.to_path_buf(),
             source: Box::new(source),
@@ -1760,7 +1763,7 @@ pub(super) fn check_reserve(
 /// The keys of `[hosts]` or `[roles]`, in the order the file gives them.
 /// Read as key spans, so a comment on a header or any valid TOML spelling of
 /// the key does not change the order.
-fn table_order(text: &str, table: &str) -> Result<Vec<String>, toml::de::Error> {
+pub(super) fn table_order(text: &str, table: &str) -> Result<Vec<String>, toml::de::Error> {
     type Keys = BTreeMap<toml::Spanned<String>, serde::de::IgnoredAny>;
     #[derive(Deserialize)]
     struct Tables {

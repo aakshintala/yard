@@ -24,6 +24,7 @@ pub mod grok;
 #[path = "../../src/testing/hermetic.rs"]
 pub(crate) mod hermetic;
 mod inbox;
+pub mod pi;
 pub mod pricing;
 mod process;
 pub mod status;
@@ -238,6 +239,8 @@ pub enum Driver {
     Grok,
     /// Antigravity lane driver; role launch is not yet supported.
     Antigravity,
+    /// Pi JSON lane sessions; role launch is not supported.
+    Pi,
 }
 
 /// How a tool reports compaction in an activation.
@@ -317,6 +320,16 @@ impl Driver {
                 rules: false,
                 hooks: false,
             },
+            Driver::Pi => RoleCapabilities {
+                reviewer: false,
+                compaction: Compaction::Unseen,
+                resume_by_id: false,
+                clean_start: false,
+                environment: false,
+                system_text: false,
+                rules: false,
+                hooks: false,
+            },
             Driver::Antigravity => RoleCapabilities {
                 reviewer: false,
                 compaction: Compaction::Unseen,
@@ -336,7 +349,7 @@ impl Driver {
         match self {
             Driver::Claude => Some(&["auth", "status"]),
             Driver::Antigravity => Some(&["login", "--status"]),
-            Driver::Fiber | Driver::Grok => None,
+            Driver::Fiber | Driver::Grok | Driver::Pi => None,
         }
     }
 
@@ -347,11 +360,12 @@ impl Driver {
             "fiber" => Some(Driver::Fiber),
             "grok" => Some(Driver::Grok),
             "antigravity" => Some(Driver::Antigravity),
+            "pi" => Some(Driver::Pi),
             _ => None,
         }
     }
 
-    pub const NAMES: [&str; 4] = ["claude", "fiber", "grok", "antigravity"];
+    pub const NAMES: [&str; 5] = ["claude", "fiber", "grok", "antigravity", "pi"];
 
     /// The variable and value that make this harness compact a session at
     /// `tokens` of context, set in the job's environment. `None` for a
@@ -360,7 +374,7 @@ impl Driver {
     pub fn compact_window(self, tokens: u64) -> Option<(String, String)> {
         match self {
             Driver::Claude => Some((claude::COMPACT_WINDOW_VAR.to_string(), tokens.to_string())),
-            Driver::Fiber | Driver::Grok | Driver::Antigravity => None,
+            Driver::Fiber | Driver::Grok | Driver::Antigravity | Driver::Pi => None,
         }
     }
 
@@ -372,7 +386,7 @@ impl Driver {
         match Self::named(name) {
             Some(Driver::Claude) => 60 * 60,
             Some(Driver::Fiber | Driver::Grok) => 30 * 60,
-            Some(Driver::Antigravity) | None => 5 * 60,
+            Some(Driver::Antigravity | Driver::Pi) | None => 5 * 60,
         }
     }
 
@@ -387,7 +401,7 @@ impl Driver {
     ) -> Option<PathBuf> {
         match self {
             Driver::Claude => claude::sessions_dir(cwd, var),
-            Driver::Fiber | Driver::Grok | Driver::Antigravity => None,
+            Driver::Fiber | Driver::Grok | Driver::Antigravity | Driver::Pi => None,
         }
     }
 

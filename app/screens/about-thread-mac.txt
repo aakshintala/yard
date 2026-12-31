@@ -83,15 +83,16 @@ thread-more "" 902 40 44 44 bg=#e0e0e0 ink=#202020 label="Thread actions"
 - "Expand" 966 52 46 20 bg=#e0e0e0 ink=#202020
 thread-close "" 1032 40 44 44 bg=#e0e0e0 ink=#202020 label="Close"
 thread-posts "" 628 89 464 447 bg=#e0e0e0 ink=#202020
-thread-top "" 644 389 432 28 bg=#e0e0e0 ink=#606060
-thread-about "" 644 401 432 12 bg=#e0e0e0 ink=#606060 label="About t-844: Panes keep their names when the window is split, moved or restored"
-- "About t-844: Panes keep their names when the window is split, moved or restored" 644 401 432 12 bg=#e0e0e0 ink=#606060
-- "Wed 2 Dec 2026" 816 429 88 12 bg=#e0e0e0 ink=#606060
-mark-owner "" 644 457 28 28 bg=#e0e0e0 ink=#202020
-- "Y" 654 465 8 12 bg=#e0e0e0 ink=#202020
-- "You" 682 457 24 20 bg=#e0e0e0 ink=#202020
-- "11:10" 712 461 24 12 bg=#e0e0e0 ink=#808080
-- "Touch ID needed for every decision I send is ridiculous. What's the threat model?\u{a0}\u{e000}" 682 479 394 45 bg=#e0e0e0 ink=#202020
-tick-10 "" 851 510 8 8 bg=#e0e0e0 ink=#2080e0 label="Picked up by Surveyor, 11:10"
+thread-top "" 644 356 432 28 bg=#e0e0e0 ink=#606060
+thread-about "" 644 368 432 12 bg=#e0e0e0 ink=#606060 label="About t-844: Panes keep their names when the window is split, moved or restored"
+- "About t-844: Panes keep their names when the window is split, moved or restored" 644 368 432 12 bg=#e0e0e0 ink=#606060
+- "Wed 2 Dec 2026" 816 396 88 12 bg=#e0e0e0 ink=#606060
+mark-owner "" 644 424 28 28 bg=#e0e0e0 ink=#202020
+- "Y" 654 432 8 12 bg=#e0e0e0 ink=#202020
+- "You" 682 424 24 20 bg=#e0e0e0 ink=#202020
+- "11:10" 712 428 24 12 bg=#e0e0e0 ink=#808080
+- "Touch ID needed for every decision I send is ridiculous. What's the threat model?\u{a0}\u{e000}" 682 446 394 45 bg=#e0e0e0 ink=#202020
+tick-10 "" 851 477 8 8 bg=#e0e0e0 ink=#2080e0 label="Picked up by Surveyor, 11:10"
+- "Selected machine for Surveyor, Switchyard, Flywheel: lane-host" 644 512 432 12 bg=#e0e0e0 ink=#606060
 reply "" 646 595 428 51 bg=#e0e0e0 ink=#808080
 send "" 1018 646 44 44 bg=#a0a0a0 ink=#e0e0e0 label="Send"

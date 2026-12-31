@@ -727,6 +727,7 @@ pub(super) fn run_pass(
     let github = Redacting {
         code_host: env.code_host,
         redactor: &redactor,
+        failed: &|| store.remover_failed(),
     };
     // This path hears no worker: the hosts a diagnosis may name are read
     // from the config alone.
@@ -1173,6 +1174,7 @@ pub(super) fn show(store: &Store, id: TicketId) -> Result<Output, CliError> {
     // The builds that quit with no edit, and where each moved (models.md
     // section 3).
     let mut gave_up = Vec::new();
+    let mut unfinished = Vec::new();
     for event in &events {
         match event {
             Event::JobRetried {
@@ -1183,6 +1185,14 @@ pub(super) fn show(store: &Store, id: TicketId) -> Result<Output, CliError> {
                 next,
                 ..
             } if rule == "gave_up" => gave_up.push((*job, model, text, next)),
+            Event::JobRetried {
+                job,
+                kind,
+                rule,
+                model,
+                text,
+                ..
+            } if rule == "unfinished" => unfinished.push((*job, *kind, model, text)),
             Event::CloseSaved { reference, commit } => saved = Some((reference, commit)),
             Event::CloseSavedDeleted { .. } => saved = None,
             _ => {}
@@ -1342,6 +1352,23 @@ pub(super) fn show(store: &Store, id: TicketId) -> Result<Output, CliError> {
             field("text").unwrap_or_default(),
         );
     }
+    let unfinished = unfinished
+        .into_iter()
+        .map(|(id, kind, model, said)| {
+            let key = jobs.iter().find(|job| job.id == id).map(|job| &job.key);
+            json!({"job": key, "kind": kind.to_string(), "model": model, "text": said})
+        })
+        .collect::<Vec<_>>();
+    for retry in &unfinished {
+        let field = |name: &str| retry[name].as_str().unwrap_or("unknown");
+        text += &format!(
+            "\njob.retried unfinished: {} job {} on {} continued: {}",
+            field("kind"),
+            field("job"),
+            field("model"),
+            field("text")
+        );
+    }
     if let Some((reference, commit)) = saved {
         text += &format!("\nsaved work: {reference} at {commit}");
     }
@@ -1388,6 +1415,9 @@ pub(super) fn show(store: &Store, id: TicketId) -> Result<Output, CliError> {
                         "wrote": wrote })
             })
             .collect();
+    }
+    if !unfinished.is_empty() {
+        value["unfinished"] = unfinished.into();
     }
     if !gave_up.is_empty() {
         value["gave_up"] = gave_up.into();

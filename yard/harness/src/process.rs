@@ -88,6 +88,7 @@ pub(crate) fn attempt(
         Driver::Fiber => return crate::fiber::attempt(spec, handle, clock, on),
         Driver::Grok => return crate::grok::attempt(spec, handle, clock, on),
         Driver::Antigravity => return crate::antigravity::attempt(spec, handle, clock, on),
+        Driver::Pi => return crate::pi::attempt(spec, handle, clock, on),
         Driver::Claude => {}
     }
     let fresh;
