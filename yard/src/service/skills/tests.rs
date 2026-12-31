@@ -348,45 +348,64 @@ fn a_job_reads_only_the_skills_pinned_to_it_at_their_version() {
     let index = Pack::of(&config).unwrap().state().index;
     let (pin, _) = Pin::of("example/skills", "build", &named, index.as_ref());
     store.set_job_skills(job.id, &pin).unwrap();
-    let token = crate::store::NewToken {
-        identity: "lane:t-2".to_string(),
-        hash: actor::hash("yard_pinned"),
-        scope: json!({"job": job.key}),
-        bind_uid: None,
-        ticket: None,
-        claim_gen: None,
-        expires_at: Some(Timestamp(i64::MAX / 2)),
+    let issue = |identity: &str, text: &str, job: &str| {
+        let token = crate::store::NewToken {
+            identity: identity.to_string(),
+            hash: actor::hash(text),
+            scope: json!({"job": job}),
+            bind_uid: None,
+            ticket: None,
+            claim_gen: None,
+            expires_at: Some(Timestamp(i64::MAX / 2)),
+        };
+        store.issue_token(&token, "admin").unwrap();
     };
-    store.issue_token(&token, "admin").unwrap();
+    issue("lane:t-2", "yard_pinned", &job.key);
+    let review = |text: &str, job: &str| {
+        store
+            .issue_reviewer_token(ticket.id, "lane", &actor::hash(text), job)
+            .unwrap();
+    };
+    review("yard_reviewer", &job.key);
 
     world.file("tables/SKILL.md", &skill("tables", "Changed"));
     world.push();
     world.refresher.round();
 
-    let ask = |command| {
-        world
-            .ask("yard_pinned", Command::Skill { command })
-            .map(|output| output.text)
-    };
-    let show = |name: &str| {
-        ask(SkillCommand::Show {
-            name: name.to_string(),
-            file: None,
-            out: None,
-        })
-    };
-    let shown = show("tables").unwrap();
-    assert!(
-        shown.contains("description: Tables\n") && shown.contains(&format!("at version {first}")),
-        "{shown}"
-    );
-    let other = show("grilling").unwrap_err();
-    assert!(other.contains("no skill"), "{other}");
-    let listed = ask(SkillCommand::List { words: Vec::new() }).unwrap();
-    assert!(
-        listed.contains("tables") && !listed.contains("grilling"),
-        "{listed}"
-    );
+    for token in ["yard_pinned", "yard_reviewer"] {
+        let ask = |command| {
+            world
+                .ask(token, Command::Skill { command })
+                .map(|output| output.text)
+        };
+        let show = |name: &str| {
+            ask(SkillCommand::Show {
+                name: name.to_string(),
+                file: None,
+                out: None,
+            })
+        };
+        let shown = show("tables").unwrap();
+        assert!(
+            shown.contains("description: Tables\n")
+                && shown.contains(&format!("at version {first}")),
+            "{token}: {shown}"
+        );
+        let other = show("grilling").unwrap_err();
+        assert!(other.contains("no skill"), "{token}: {other}");
+        let listed = ask(SkillCommand::List { words: Vec::new() }).unwrap();
+        assert!(
+            listed.contains("tables") && !listed.contains("grilling"),
+            "{token}: {listed}"
+        );
+    }
+    let unpinned = store.new_job(run, ticket.id, JobKind::Review).unwrap();
+    review("yard_unpinned", &unpinned.key);
+    let command = SkillCommand::List { words: Vec::new() };
+    let none = world
+        .ask("yard_unpinned", Command::Skill { command })
+        .unwrap_err();
+    assert!(none.contains("its job's node names no skill"), "{none}");
 
     // `[skills]` gone while the job runs: its pin still names the pack.
     let mut unset = (*config).clone();
