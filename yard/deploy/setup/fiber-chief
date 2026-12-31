@@ -1,0 +1,75 @@
+#!/usr/bin/env python3
+"""Start or reopen an owner-account Fiber chief without changing yard-chief."""
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+FIRST = 'Read chief-instructions.md in this workspace and follow it.'
+BOOT = 'The host restarted. Read chief-instructions.md and continue under its rules.'
+
+
+def read_id(path):
+    ident = path.read_text().strip()
+    if not re.fullmatch(r'[A-Za-z0-9_-]+', ident):
+        sys.exit('Invalid Fiber chief session ID; preserve the file and investigate.')
+    return ident
+
+
+def main():
+    if len(sys.argv) != 2 or sys.argv[1] not in ('start', 'attach', 'boot'):
+        sys.exit('usage: fiber-chief start|attach|boot')
+    mode = sys.argv[1]
+    state = Path(os.environ.get('XDG_STATE_HOME', str(Path.home() / '.local/state'))) / 'yard-fiber-chief'
+    state.mkdir(parents=True, exist_ok=True, mode=0o700)
+    session = state / 'session'
+    if subprocess.run(['fiber', 'doctor'], stdout=subprocess.DEVNULL).returncode:
+        sys.exit('Fiber is not ready; run fiber doctor and fix its login or configuration.')
+    # An attached terminal is a client, not a second writer of the ID.
+    if mode == 'attach':
+        if not session.is_file():
+            sys.exit('No Fiber chief session; run fiber-chief start first.')
+        os.execvp('fiber', ['fiber', 'resume', read_id(session)])
+    with (state / 'lock').open('w') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if mode == 'boot' and subprocess.run(['yard', 'status'], stdout=subprocess.DEVNULL).returncode:
+            sys.exit('yardd is not ready; retry reopening the Fiber chief.')
+        if session.exists():
+            ident = read_id(session)
+            if mode == 'start':
+                os.execvp('fiber', ['fiber', 'resume', ident])
+            result = subprocess.run(['fiber', 'ask', '--resume', ident, BOOT])
+            if result.returncode:
+                sys.exit('Could not reopen the Fiber chief; its session ID was kept.')
+            return
+        if mode == 'boot':
+            sys.exit('No Fiber chief session; start it explicitly before enabling boot reopening.')
+        # Save the ID from the first event, not after the turn: a crash must not
+        # make a second chief if Fiber has already created the first one.
+        process = subprocess.Popen(['fiber', 'ask', FIRST], stdout=subprocess.PIPE, text=True)
+        saved = False
+        for line in process.stdout:
+            print(line, end='', flush=True)
+            if not saved:
+                try:
+                    ident = json.loads(line).get('session_id')
+                except (ValueError, AttributeError):
+                    continue
+                if isinstance(ident, str) and re.fullmatch(r'[A-Za-z0-9_-]+', ident):
+                    temporary = state / 'session.new'
+                    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+                    with os.fdopen(fd, 'w') as output:
+                        output.write(ident + '\n')
+                    os.replace(temporary, session)
+                    saved = True
+        code = process.wait()
+        if code or not saved:
+            sys.exit('Fiber start failed; any recorded session ID was kept.')
+        print('Attach with fiber-chief attach.', file=sys.stderr)
+
+
+if __name__ == '__main__':
+    main()

@@ -429,7 +429,7 @@ No tool has hosted a chief yet, so every row is UNVERIFIED as a whole until its 
 |---|---|---|---|---|
 | Claude Code (2.1.353) | `claude auth login`; `claude setup-token` for a token. Check: `claude auth status`. Help | `claude --session-id <uuid> "<prompt>"`. Help | `claude --resume <uuid>`. Help | Linux, Mac. First to be built |
 | Codex (0.179.0) | `codex login --device-auth`. Check: `codex login status`, exit 0. Help. In a file with `cli_auth_credentials_store = "file"`, UNVERIFIED | `codex "<prompt>"`. Help | `codex resume <id>`, or `--last`. Help | Linux, Mac. The id is read after the first start |
-| Fiber (1.0.0) | `fiber login <name> --device`. Check: `fiber doctor`. Help | None: `fiber` takes no prompt. `fiber ask "<prompt>"`, then `fiber resume <id>`. Help | `fiber resume <id>`, `fiber continue`. Help | Linux, Mac |
+| Fiber (1.1.1) | `fiber login <name> --device`. Check: `fiber doctor`, which checks local readiness, not remote credential validity. Help | `fiber ask "<prompt>"`, then `fiber resume <id>`; `fiber` takes no prompt. Help | `fiber resume <id>`; boot message with `fiber ask --resume <id> "<prompt>"`. Help | Linux owner-account launcher and boot template tested with a stand-in; the five owner trials, real login, wake-up, policy and Mac remain UNVERIFIED |
 | Pi (1.11.0) | `pi auth login <provider>`; kept in `~/.pi/agent/auth.json`. Check: none found. UNVERIFIED | `pi --session-id <id> "<prompt>"`. UNVERIFIED | The same `--session-id`. UNVERIFIED | Linux, Mac. It has no permission questions at all, so only the account limits it. The person is told before picking it |
 | Grok Build (2.0.25) | `grok login --device-auth`. Check: `grok whoami`. An `XAI_API_KEY` may bill at API prices, and yard's jobs run without it. Help; a job on a login made this way was tested | `grok "<prompt>"`. Help | `grok --resume <id>`, `--continue`. Help | Linux; Mac UNVERIFIED |
 | Antigravity | First run, or `agy login --no-browser`; kept in the system's keyring. An API key works from the environment. UNVERIFIED | `agy -i "<prompt>"`, from a third party's page. UNVERIFIED | `agy --conversation <id>`. UNVERIFIED | Linux, Mac. A service account has no keyring, so a subscription login may not hold |
@@ -440,6 +440,12 @@ Until a tool's own ticket (section 8) has tried it on that system, the script do
 So the first release offers Claude Code, and says the others are coming.
 
 The pages read are listed in harness.md section 4, "The six tools".
+
+The owner's existing chief is an exception to the account and interactive-only design above, not a change to the new-install path.
+`deploy/setup/fiber-chief` and `fiber-chief.service` provide an uninstalled owner-account trial: start records Fiber's session ID, attach opens that ID, and boot sends a message to it after yardd answers.
+A missing or failed resume keeps the ID and stops rather than silently replacing the conversation.
+The policy in `deploy/setup/fiber-chief-reviewer-draft.md` is a draft until the owner approves it; the read-only trial and its five records are in `deploy/setup/fiber-chief-trial.md`.
+Neither the real chief nor its service is changed, and no owner-account trial outcome is claimed by the stand-in test.
 
 ## 4. The interview
 

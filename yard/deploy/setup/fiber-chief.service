@@ -1,0 +1,14 @@
+[Unit]
+Description=Reopen the owner's Fiber chief after boot
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/yard-fiber-chief
+ExecStart=%h/.local/libexec/yard/fiber-chief boot
+Restart=on-failure
+RestartSec=30
+
+[Install]
+WantedBy=default.target
