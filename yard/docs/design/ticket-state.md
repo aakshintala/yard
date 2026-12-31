@@ -1,7 +1,7 @@
 # One current state per ticket
 
 Design for t-2648, answering P-17069.
-Steps 1 to 3 of the last section are built; the chief ratified their store migration (D-2657-1).
+Steps 1 to 3 of the last section are built, and step 5's readers that choose work (t-3390); the chief ratified their store migration (D-2657-1).
 The rest is a proposal.
 "As built" in section 3 says what the store keeps now.
 
@@ -228,6 +228,11 @@ Document and test restore/downgrade before shipping the migration.
   Claims, holds, dependencies, settings and `review_epoch` are read live, never kept.
 - The dispatcher, the console's ticket, thread and phase readers, parks, round alerts and the conductor's drive read it.
   Section 1's other readers still load the history, and move in steps 4 and 5.
+- The conductor chooses work from the kept state (t-3390): its position, the pipeline load check, the job picks, retry chains, build baselines, overlap waits and the checks for missing CI.
+  A fact the state does not hold is a read of the few event names it turns on, or of the newest row of each; such rows are never folded.
+  With review trust on, the kept state is used only when every `review.done` and `verify.done` of the ticket counts.
+  A ticket with one left out folds its counted history, since the kept state holds that review too.
+  So does a ticket whose state awaits a rebuild or holds an event that does not parse.
 - The open stop is kept apart (t-3081), in `ticket_stops`: its event, reason, and the stop that began its run of that reason.
   Insert triggers on the events keep it, so every append and rollback covers it, an unreadable ticket has it too, direct commands read the same rows, and it has no version to raise.
   `Store::kept_stop` reads it.
@@ -315,7 +320,7 @@ Do not conflate making a scan's input smaller with eliminating that scan.
 
 ## Tickets to file, in order
 
-Steps 1 to 3 are built.
+Steps 1 to 3 are built, and step 5 in part.
 The others are proposed tickets, not filed ids.
 
 1. **Extract existing ticket event interpretation (t-2661).**
@@ -335,6 +340,8 @@ The others are proposed tickets, not filed ids.
    Include atomic job start, review/merge trust rechecks, repair/evidence and graph-member lookups; preserve all safety guards.
    Complete the domain/store dependency cut with t-2632.
    Can start internally before the physical split.
+   Built (t-3390): the readers that choose work, as section 3 says.
+   Left: atomic job start (`append_held_at_start`), the guarded writes in `drive/{mac_only,repair,pr,amend,dispatch}.rs`, and the job recovery, check, review, CI fix, diagnosis and note readers in `drive/`, with `conductor/adopt.rs`.
 6. **Close the history boundary.**
    Make full-history/fold APIs private, introduce the closed-allowlist check, enumerate the final allowed replay, timeline/export and historical query implementations, and remove pass history caching when no longer used.
    Run scoped dependency and reader-cost checks; leave across-ticket defects to their existing tickets.

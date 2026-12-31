@@ -92,6 +92,15 @@ pub fn lenient_facts(store: &Store, ticket: TicketId) -> Result<Facts, StoreErro
     }
 }
 
+/// `ticket`'s whole facts, or the error of its first row that does not
+/// parse: what [`strict`] rows fold to.
+pub fn strict_facts(store: &Store, ticket: TicketId) -> Result<Facts, StoreError> {
+    match store.facts(ticket) {
+        Err(StoreError::StateNotReady { .. }) => Ok(Facts::fold(&strict(&store.history(ticket)?)?)),
+        facts => facts,
+    }
+}
+
 /// How many rows [`lenient`] dropped since start.
 pub fn dropped_count() -> u64 {
     with_dropped(|dropped| dropped.count)

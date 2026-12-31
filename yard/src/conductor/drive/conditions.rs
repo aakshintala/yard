@@ -609,7 +609,8 @@ impl Conductor<'_> {
         };
         let now = self.store.now();
         let window = self.settings().ci_start();
-        if ci_missing_report(&self.store.events(id)?, now, commit, window, step).is_none() {
+        let ci_rows = || self.store.events_named(id, &CI_MISSING_ROWS);
+        if ci_missing_report(&ci_rows()?, now, commit, window, step).is_none() {
             return Ok((None, false));
         }
         if mergeable == Mergeable::Unknown {
@@ -623,14 +624,9 @@ impl Conductor<'_> {
                 .ok_or(ConductorError::Missing("a worktree"))?;
             if self.git.conflicts_with_main(worktree, commit)? {
                 // An unpark while Git was reading main starts the window again.
-                let expired = ci_missing_report(
-                    &self.store.events(id)?,
-                    self.store.now(),
-                    commit,
-                    window,
-                    step,
-                )
-                .is_some();
+                let expired =
+                    ci_missing_report(&ci_rows()?, self.store.now(), commit, window, step)
+                        .is_some();
                 return Ok((None, expired));
             }
         }
@@ -757,7 +753,8 @@ impl Conductor<'_> {
         if facts.review_epoch == 0 {
             return Ok(false);
         }
-        let rows = self.store.events(ticket)?;
+        let names = [crate::store::REVIEW_ASKED_AGAIN, "merge.refused"];
+        let rows = self.store.events_named(ticket, &names)?;
         let already = rows.iter().any(|row| {
             row.name == crate::store::REVIEW_ASKED_AGAIN
                 && row.payload["commit"] == head.0
@@ -893,7 +890,7 @@ impl Conductor<'_> {
         ticket: TicketId,
     ) -> Result<Vec<(JobId, String)>, ConductorError> {
         Ok(self
-            .events(ticket)?
+            .events_named(ticket, &["job.stopped"])?
             .into_iter()
             .filter_map(|event| match event {
                 Event::JobStopped { job, by, why, .. } => {
@@ -909,22 +906,72 @@ impl Conductor<'_> {
     }
 
     /// The facts [`Conductor::events`] fold to, from the ticket's kept state.
-    /// The history is read where that state cannot answer: with review trust
-    /// on, which leaves some records out as they are read; with an event that
+    /// The history is read where that state cannot answer: when review trust
+    /// leaves one of the ticket's reviews or verifies out; with an event that
     /// does not parse, for this pass's own error; or before a rebuild.
     pub(super) fn recorded_facts(&self, ticket: TicketId) -> Result<Facts, ConductorError> {
-        if !self.store.review_trusted()? {
-            match self.store.facts(ticket) {
-                Ok(facts) => return Ok(facts),
-                Err(StoreError::BadEvent { .. } | StoreError::StateNotReady { .. }) => {}
-                Err(error) => return Err(error.into()),
-            }
+        Ok(self.recorded_state(ticket)?.facts)
+    }
+
+    /// The fold's state behind [`Conductor::recorded_facts`], for a reader
+    /// that adds an event not yet written.
+    pub(super) fn recorded_state(&self, ticket: TicketId) -> Result<EventState, ConductorError> {
+        // Before the reviews are read, so none the check misses is in it.
+        let kept = self.store.kept(ticket).and_then(|kept| kept.state);
+        match kept {
+            Ok(state) if self.all_reviews_count(ticket)? => return Ok(state),
+            Ok(_) | Err(StoreError::BadEvent { .. } | StoreError::StateNotReady { .. }) => {}
+            Err(error) => return Err(error.into()),
         }
-        Ok(Facts::fold(&self.events(ticket)?))
+        let mut state = EventState::default();
+        for event in self.events(ticket)? {
+            state.advance(&event);
+        }
+        Ok(state)
+    }
+
+    /// Whether review trust leaves none of the ticket's reviews and verifies
+    /// out: only then does its kept state, which holds each, say what counts.
+    fn all_reviews_count(&self, ticket: TicketId) -> Result<bool, ConductorError> {
+        if !self.store.review_trusted()? {
+            return Ok(true);
+        }
+        let names = [
+            "review.done",
+            "verify.done",
+            crate::store::REVIEW_ASKED_AGAIN,
+        ];
+        let rows = self.store.events_named(ticket, &names)?;
+        let recorded = rows.len();
+        Ok(self.store.counting(rows)?.len() == recorded)
     }
 
     pub(super) fn events(&self, ticket: TicketId) -> Result<Vec<Event>, ConductorError> {
-        let rows = self.store.counting(self.store.events(ticket)?)?;
+        self.counted(self.store.events(ticket)?)
+    }
+
+    /// Of [`Conductor::events`], those called one of `names`, read without the
+    /// ticket's others. For what one kind of record says, never to fold: the
+    /// ticket's progress is [`Conductor::recorded_facts`].
+    pub(super) fn events_named(
+        &self,
+        ticket: TicketId,
+        names: &[&str],
+    ) -> Result<Vec<Event>, ConductorError> {
+        // Whether a review counts also turns on a later ask for it again.
+        let mut read = names.to_vec();
+        if names
+            .iter()
+            .any(|name| crate::store::is_review_record(name))
+        {
+            read.push(crate::store::REVIEW_ASKED_AGAIN);
+        }
+        self.counted(self.store.events_named(ticket, &read)?)
+    }
+
+    /// The `rows` that count, each read strictly.
+    fn counted(&self, rows: Vec<EventRow>) -> Result<Vec<Event>, ConductorError> {
+        let rows = self.store.counting(rows)?;
         let read = |row| {
             Event::from_row(&row).map_err(|source| ConductorError::BadEvent {
                 seq: row.seq,

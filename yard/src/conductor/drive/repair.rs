@@ -1052,8 +1052,9 @@ impl Conductor<'_> {
         if let Some(job) = facts.placed_after {
             return Ok(job);
         }
-        let events = self.store.events(ticket)?;
-        let Some(placed) = events.iter().rfind(|e| e.name == "ticket.placed") else {
+        let names = ["ticket.placed"];
+        let placed = self.store.newest_named(ticket, &names, i64::MAX)?;
+        let Some(placed) = placed.last() else {
             return Ok(JobId(0));
         };
         let jobs = self.store.jobs(ticket)?;
