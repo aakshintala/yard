@@ -11,7 +11,7 @@ From a checkout of this branch as the owner, prepare a separate workspace and st
 
 ```sh
 repo=$(pwd -P)
-trial=$(mktemp -d)
+trial=$(mktemp -d "$HOME/fiber-chief-trial.XXXXXX")
 mkdir -p "$trial/work" "$trial/state"
 export XDG_STATE_HOME="$trial/state"
 cd "$trial/work"
@@ -25,6 +25,7 @@ python3 "$repo/yard/deploy/setup/fiber-chief" attach
 ```
 
 The launcher stores the ID under `$XDG_STATE_HOME/yard-fiber-chief/session`; keep the same workspace and environment for each command.
+Record the values of `repo` and `trial` somewhere that survives a restart so they can be restored in step 2.
 `start` resumes an existing ID rather than creating another; a failed resume never silently replaces it.
 Fiber uses the workspace and hub environment it recorded for the session, not necessarily the environment of a later client.
 

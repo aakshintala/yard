@@ -29,7 +29,7 @@ if sys.argv[1] == 'ask' and '--resume' not in sys.argv:
 ''')
         fiber.chmod(0o755)
         yard = self.bin / 'yard'
-        yard.write_text('#!/bin/sh\nexit 0\n')
+        yard.write_text('#!/bin/sh\n[ "$1" = status ] || exit 2\nexit "${FAIL_YARD:-0}"\n')
         yard.chmod(0o755)
         self.env = {**os.environ, 'PATH': str(self.bin) + ':/usr/bin:/bin',
                     'XDG_STATE_HOME': str(root / 'state'), 'CALLS': str(self.log)}
@@ -67,6 +67,16 @@ if sys.argv[1] == 'ask' and '--resume' not in sys.argv:
         self.assertIn('session ID was kept', result.stderr)
         self.assertEqual(self.session.read_text(), 's_test123\n')
         self.assertEqual(len([c for c in self.calls() if c[0] == 'ask']), 2)
+
+    def test_boot_waits_when_yardd_is_unavailable(self):
+        self.assertEqual(self.run_chief('start').returncode, 0)
+        before = self.calls()
+        self.env['FAIL_YARD'] = '1'
+        result = self.run_chief('boot')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('yardd is not ready', result.stderr)
+        self.assertEqual(self.calls()[len(before):], [['doctor']])
+        self.assertEqual(self.session.read_text(), 's_test123\n')
 
     def test_failed_first_turn_keeps_its_id(self):
         self.env['FAIL_ASK'] = '1'
