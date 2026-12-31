@@ -73,7 +73,7 @@ fn guide_examples_check_and_spend_fills() {
         .skip(1)
         .map(|s| s.split("\n```").next().unwrap())
         .collect();
-    assert_eq!(examples.len(), 2);
+    assert_eq!(examples.len(), 3);
     let pages: Vec<_> = examples
         .iter()
         .map(|s| parse(s.as_bytes()).unwrap())
@@ -87,6 +87,35 @@ fn guide_examples_check_and_spend_fills() {
         filled["parts"][0]["rows"],
         serde_json::json!([{"model":"A","today":2.5,"previous_seven_days":1.25,"missing_cost":1}])
     );
+    conn.execute_batch("INSERT INTO jobs(kind,key,started_at,model,cost_usd,caller) VALUES ('build','old',unixepoch('2000-01-02')*1000,'B',1,'test');").unwrap();
+    let days = fill(&pages[2], &store);
+    assert_eq!(
+        days["parts"][0]["rows"],
+        serde_json::json!([
+            {"day":"2000-01-01", "runs":0},
+            {"day":"2000-01-02", "runs":1},
+            {"day":"2000-01-03", "runs":0}
+        ])
+    );
+}
+
+#[test]
+fn with_delete_cannot_change_jobs_when_filling() {
+    let (dir, store) = disk();
+    let conn = rusqlite::Connection::open(dir.join("yard.db")).unwrap();
+    conn.execute_batch(
+        "INSERT INTO jobs(kind,key,started_at,caller) VALUES ('build','keep',1234,'test');",
+    )
+    .unwrap();
+    let page = parse(br#"{"v":1,"title":"unsafe","queries":{"q":"WITH x AS (SELECT 1) DELETE FROM jobs"},"parts":[{"type":"table","id":"jobs","columns":[{"id":"n","title":"N"}],"from":{"query":"q"}}]}"#).unwrap();
+    let filled = fill(&page, &store);
+    assert!(filled["parts"][0]["error"].is_string(), "{filled}");
+    let count: i64 = conn
+        .query_row("SELECT count(*) FROM jobs WHERE key = 'keep'", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(count, 1);
 }
 
 #[test]

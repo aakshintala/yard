@@ -152,13 +152,13 @@ impl Store {
         new: &NewTicket,
         by: &str,
         summary: (&str, bool),
-        check: impl FnOnce(&[EventRow]) -> Result<(), String>,
+        check: impl FnOnce() -> Result<(), String>,
     ) -> Result<(Ticket, Vec<EventRow>), StoreError> {
         let tx = self.transaction()?;
         if self.ticket(parent)?.state == TicketState::Closed {
             return Err(StoreError::Closed(parent));
         }
-        check(&self.events(parent)?).map_err(|reason| StoreError::Refused {
+        check().map_err(|reason| StoreError::Refused {
             ticket: parent,
             reason,
         })?;

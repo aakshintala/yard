@@ -602,6 +602,19 @@ pub fn count_at(path: &Path, role: &str, sql: &str) -> Result<i64, StoreError> {
     })
 }
 
+/// `sql` run on the store at `path` as `role`'s `yard query` would run it,
+/// whoever the caller is, for at most `time`. No lookup is recorded, and no
+/// connection of the caller's is used, so a slow statement holds nothing.
+pub fn query_at(
+    path: &Path,
+    role: &str,
+    sql: &str,
+    time: Duration,
+) -> Result<QueryRows, StoreError> {
+    let path = path.to_string_lossy().into_owned();
+    run_timed(path, Some(role.to_string()), sql, time)
+}
+
 /// [`run_query`] on a thread of its own, waited for at most `time`.
 fn run_timed(
     path: String,
@@ -624,9 +637,9 @@ fn stopped(time: Duration) -> String {
     format!("stopped: the query ran past {} seconds", time.as_secs_f64())
 }
 
-/// Whether `sql`'s first word is SELECT or WITH: `VALUES (1)` is a
-/// read-only statement the authorizer sees as a select, and is not one.
-fn starts_a_select(sql: &str) -> bool {
+/// Whether `sql` begins with SELECT or WITH after leading SQL comments.
+/// This is only a prefix check; callers must enforce read-only execution separately.
+pub fn starts_a_select(sql: &str) -> bool {
     let mut rest = sql.trim_start();
     loop {
         if let Some(after) = rest.strip_prefix("--") {

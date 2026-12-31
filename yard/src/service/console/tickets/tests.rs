@@ -32,6 +32,28 @@ fn a_verify_step_shows_what_was_not_filed_for_not_being_on_main() {
     );
 }
 
+/// t-3075: a cause no job made fail is not shown as a plain diagnosis.
+#[test]
+fn a_diagnosis_step_says_when_the_cause_was_not_reproduced() {
+    let diagnosed = Event::Diagnosed {
+        job: crate::types::JobId(5),
+        report: "d.md".to_string(),
+        verdict: Some(crate::ports::job_runner::Diagnosis::Unreproduced {
+            cause: "push ignores the check".to_string(),
+            file: "src/widget.rs".to_string(),
+            line: 42,
+            explains: "the result is dropped".to_string(),
+            tried: vec!["four pushes: all kept".to_string()],
+        }),
+        host_refused: None,
+        node: None,
+    };
+    assert_eq!(
+        step_text(&diagnosed).unwrap(),
+        "Diagnosed: cause found, not reproduced"
+    );
+}
+
 /// t-697: the ticket's Activity shows an unpark's reason and a hand
 /// push's sha, a saved commit not used, and a placement move.
 #[test]

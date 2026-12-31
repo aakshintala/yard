@@ -311,3 +311,116 @@ fn each_alert_goes_to_the_yardd_role_or_hosts() {
         }
     }
 }
+
+#[test]
+fn kept_work_has_its_figures_and_lists_no_quiet_step() {
+    let mut rig = Rig::new();
+    let memory = Arc::new(Mutex::new(40_u64));
+    let shared = rig.dispatcher.shared.clone();
+    let read = memory.clone();
+    shared.work.read_with(move || {
+        let bytes = *read.lock().unwrap() << 20;
+        Some(Own {
+            now_bytes: bytes,
+            peak_bytes: bytes,
+        })
+    });
+    let clock = rig.clock.clone();
+    // Still running at the tick that writes it, as when yardd dies with it.
+    let span = shared.work.span(&*clock, "GET /api/tickets");
+    *memory.lock().unwrap() = 240;
+    rig.dispatcher.tick().unwrap();
+    rig.restart();
+    drop(span);
+
+    let kept = rig.store.yardd_work(Timestamp(0)).unwrap();
+    let kind = &kept[0].kinds["GET /api/tickets"];
+    assert_eq!(
+        (kind.runs, kind.rise_bytes, kind.high_bytes),
+        (1, Some(200 << 20), Some(240 << 20))
+    );
+    assert!(kept[0].kinds.contains_key("dispatcher tick"));
+    assert!(
+        !kept[0].kinds.keys().any(|name| name.starts_with("tick: ")),
+        "a step that raised nothing is not listed"
+    );
+
+    // 28 days are kept.
+    rig.clock.advance(Duration::from_secs(29 * 86_400));
+    rig.dispatcher.tick().unwrap();
+    assert_eq!(rig.store.yardd_work(Timestamp(0)).unwrap().len(), 1);
+}
+
+#[test]
+fn work_under_way_when_memory_rose_is_kept_over_a_restart() {
+    let mut rig = Rig::new();
+    let shared = rig.dispatcher.shared.clone();
+    let clock = rig.clock.clone();
+    // The real reader and real memory: a large allocation, written to, so it
+    // is resident. Half of it is asked for, as other tests free memory too.
+    let span = shared.work.span(&*clock, "GET /api/tickets");
+    let held = std::hint::black_box(vec![1_u8; 256 << 20]);
+    rig.dispatcher.tick().unwrap();
+    rig.restart();
+    drop(held);
+    drop(span);
+
+    let kept = rig.store.yardd_work(Timestamp(0)).unwrap();
+    let rise = kept[0].kinds["GET /api/tickets"].rise_bytes;
+    assert!(rise >= Some(128 << 20), "{rise:?}");
+}
+
+#[test]
+fn a_dispatcher_pass_is_kept_over_a_restart() {
+    let mut rig = Rig::new();
+    let clock: Arc<dyn Clock> = rig.clock.clone();
+    let ran = crate::dispatcher::pass(
+        &super::Failing,
+        &rig.dispatcher.shared,
+        &clock,
+        &rig.dispatcher.config,
+        TicketId(1),
+    );
+    assert!(ran.is_err(), "the lanes' own error");
+    rig.dispatcher.tick().unwrap();
+    rig.restart();
+
+    let kept = rig.store.yardd_work(Timestamp(0)).unwrap();
+    assert_eq!(kept[0].kinds["dispatcher pass"].runs, 1);
+}
+
+/// Prints what noting costs, over real ticks and saves
+/// (`docs/research/yardd-work-t-3305.md`).
+#[test]
+#[ignore = "a measurement, run by hand"]
+fn measure_what_noting_costs() {
+    use std::sync::atomic::Ordering::Relaxed;
+    let mut rig = Rig::new();
+    let shared = rig.dispatcher.shared.clone();
+    let cost = &shared.work.cost;
+    for run in 1..=2 {
+        rig.dispatcher.tick().unwrap();
+        cost.nanos.store(0, Relaxed);
+        cost.spans.store(0, Relaxed);
+        let ticks = 500;
+        let mut whole = Duration::ZERO;
+        for _ in 0..ticks {
+            rig.clock.advance(Duration::from_secs(1));
+            let began = std::time::Instant::now();
+            rig.dispatcher.tick().unwrap();
+            whole += began.elapsed();
+        }
+        println!(
+            "run {run}: tick {:?}, of it noting and save {} us over {} spans",
+            whole / ticks,
+            cost.nanos.load(Relaxed) / u64::from(ticks) / 1000,
+            cost.spans.load(Relaxed) / u64::from(ticks)
+        );
+    }
+    cost.nanos.store(0, Relaxed);
+    let requests = 20_000;
+    for _ in 0..requests {
+        drop(shared.work.span(&*rig.clock, "GET /api/tickets"));
+    }
+    println!("per request: {} ns", cost.nanos.load(Relaxed) / requests);
+}

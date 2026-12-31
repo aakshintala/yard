@@ -197,6 +197,37 @@ pub enum PageCommand {
         #[arg(long)]
         out: Option<PathBuf>,
     },
+    /// Check a page and keep it under a name, running no query. A name you
+    /// already own is replaced; one another role owns is refused.
+    Put {
+        /// Lowercase letters, digits and `-`, starting with a letter.
+        name: String,
+        file: PathBuf,
+        /// The caller's own name, checked against its token. Default: the
+        /// caller.
+        #[arg(long)]
+        by: Option<String>,
+    },
+    /// Remove a named page of your own; admin may remove any.
+    Remove {
+        name: String,
+        /// The caller's own name, checked against its token. Default: the
+        /// caller.
+        #[arg(long)]
+        by: Option<String>,
+    },
+    /// List the named pages: name, role, revision and when last changed.
+    List,
+}
+
+impl PageCommand {
+    /// Whether it changes no named page.
+    pub(crate) fn only_reads(&self) -> bool {
+        match self {
+            Self::Check { .. } | Self::Fill { .. } | Self::List => true,
+            Self::Put { .. } | Self::Remove { .. } => false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
