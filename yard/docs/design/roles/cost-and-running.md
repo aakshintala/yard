@@ -49,9 +49,6 @@ A second review, improve run, stand-up or a status note's preparation run (`stat
 Restarted and resumed runs follow the same rule; the earlier run's recorded lifetime still judges whether it can resume.
 Non-Claude harnesses record NULL.
 
-Measured on 25 December UTC, with Claude Code 2.1.354, Sonnet 5.6 and subscription login, one run in each direction and a roughly 13,000-token system prompt: a 5-minute run read 13,662 tokens and wrote 585 after an hour-long run saved the prefix; an hour-long run read 658 and wrote 13,589 after only a 5-minute run saved it.
-Opus was not measured, nor whether a 5-minute read keeps the hour-long entry alive.
-
 The cache lifetime for a Claude Code activation is 1 hour by default, and a role may choose 5 minutes with `prompt_cache = "5m"` (section 1).
 Claude Code caches a prefix across separate sessions of one account only up to a cache breakpoint: the end of the system prompt or the last message (measured, t-1164).
 Other tools' lifetimes are unmeasured; the defaults and override are in harness.md, "What a role needs from its tool".
@@ -64,7 +61,6 @@ A session that moves up to the role's `model` starts fresh, so it pays one full 
 The cost of the choice.
 A 5-minute cache write costs 1.25 times the input price and a 1-hour write 2 times, so `"5m"` is cheaper for every write it covers.
 It costs more only when a session is resumed 5 to 60 minutes after it last ran, or when no run of the role has touched the fixed part for 5 minutes: then the 5-minute write is paid again where the 1-hour entry would have been read.
-Measured on the coordinator over 48 hours to 12-23: cache writes were about 60% of its cost on Opus 5.6, runs averaged 1.2 minutes, and replaying the period with those misses counted gave an estimated net saving of $7.
 Checked by hand on Claude Code 2.1.356 with a subscription login: with `FORCE_PROMPT_CACHING_5M=1` set, all cache writes are reported as `ephemeral_5m_input_tokens`, and the harness's own cost figure uses the lower rate.
 
 Keeping the fixed part cached (t-2267).
@@ -99,7 +95,6 @@ The shared charter must not name a member.
 The cached block, without a group.
 On Claude Code the fixed part (parts 1 to 3 and the authority file) is not in the first prompt: it is the session's appended system prompt, so a breakpoint falls at its end and the next activation of the role, on any subject, reads it from the cache.
 The first prompt is the rest of the brief.
-Measured on a lane: with the fixed part in the prompt, every activation wrote about 9,100 tokens of it to the cache again; in the system prompt, a second subject wrote 2,732 tokens in all.
 A resume keeps the system prompt its session started with.
 Another harness gets the fixed part first in its prompt, as before.
 The launch, the material it leaves out, and why the default cache lifetime is 1 hour are in harness.md, "An activation's launch".
@@ -302,8 +297,6 @@ The shared singleton row `activation_host` stores the host, streak and hold acro
 | The chief of staff (section 1, Areas) | By design, not because it has not moved yet: it holds the machines and the tools from outside yard, so it can repair a broken yard, with commands the person runs where admin rights are needed (setup.md section 6) |
 | Lane agents | Already started per park by the conductor; unchanged |
 | Work that needs a watcher across hours with no event to wake on | Not covered. Express it as a commitment with a trigger or a time. The run's own stalls, churn and idle lanes are the exception: `yardd`'s watch reads them and raises an alert (section 9, "The coordinator's watch duties") |
-
-Amended: owner 2026-12-19, one role per repo (the chief of staff's row).
 
 ### A live session attached to a topic
 

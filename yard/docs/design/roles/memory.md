@@ -362,10 +362,6 @@ Only the addressed role's `RATIFIED` counts on a major decision; any role may ob
 - Nothing here reaches the owner's list.
   A decision of the roles, ratified or not, is never an owner's answer and is never recorded or shown as one.
 
-Amended: owner 2026-12-19, one role per repo (the default ratifiers); owner 2026-12-20, the ratifier is the role with the most context on it, by default the chief of staff, and a second objection goes to the role that is neither the decider nor the objector.
-
-Amended: owner 2026-12-25, a role decides alone whatever is cheap to undo, a rule for its whole repo included (t-2112).
-
 ### 2c. Lessons
 
 A lesson is one short operational fact the role learned.

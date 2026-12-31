@@ -53,8 +53,6 @@ Answered alerts never enter a later sweep.
 When the batch ends for any reason, including failure, timeout, stop or yardd restart, each listed alert that has no reply and still holds returns to the next sweep.
 There is no retry inside the batch and no resume of its session.
 
-Evidence: on 12-19/20, 71 of the coordinator's 288 activations were yardd alerts, costing $26.42 of $95.39.
-Replaying fixed 10-minute windows saved an estimated $10.82; this is an estimate, not a measured post-deploy saving.
 Batching unrelated conversation subjects was rejected because a session is memory of one subject.
 
 ### Reminder sweeps (t-1476, D-1468-1)
