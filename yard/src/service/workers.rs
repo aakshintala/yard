@@ -6,6 +6,7 @@
 //! registered worker's lines are at most [`MAX_LINE`] bytes, and one silent
 //! for [`SILENCE`] is dropped.
 
+use crate::StoreConfig;
 use std::io::{BufRead, BufReader};
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;

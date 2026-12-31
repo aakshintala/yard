@@ -12,6 +12,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use yard::StoreConfig;
 use yard::config::Config;
 use yard::ports::clock::SystemClock;
 use yard::service::actor::{self, Kind};

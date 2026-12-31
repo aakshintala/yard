@@ -4,6 +4,7 @@
 //! GitHub port.
 
 use crate::hermetic;
+use yard::StoreConfig;
 
 use std::path::Path;
 use std::sync::Arc;
