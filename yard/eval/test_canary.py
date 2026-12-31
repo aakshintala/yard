@@ -388,6 +388,20 @@ class Role(unittest.TestCase):
         self.assertEqual((code, report["result"]), (4, "cannot_run"))
         self.assertEqual(self.results(report), ["not_run"] * 7)
         self.assertEqual([s["required"] for s in report["steps"]], [True] * 5 + [False] * 2)
+        with tempfile.TemporaryDirectory() as tmp:
+            program = os.path.join(tmp, "pi")
+            with open(program, "w") as f:
+                f.write("#!%s -I\nimport sys\nassert sys.argv[1:] == ['--version']\nprint('1.12.0')\n" % sys.executable)
+            os.chmod(program, 0o755)
+            out = io.StringIO()
+            with redirect_stdout(out), redirect_stderr(io.StringIO()):
+                code = canary.main(["role", "pi", "--program", program])
+            report = json.loads(out.getvalue())
+            self.assertEqual((code, report["result"], report["driver"], report["version"], report["model"]),
+                             (4, "cannot_run", "pi", "1.12.0", "openai/gpt-6-luna"))
+            self.assertEqual(self.results(report), ["not_run"] * 7)
+            self.assertEqual([s["required"] for s in report["steps"]],
+                             [True, False, True, True, True, False, False])
 
     def test_a_tool_whose_compaction_is_unseen_needs_no_resume_or_compaction(self):
         facts = seen_everything()
