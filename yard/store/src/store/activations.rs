@@ -558,6 +558,7 @@ impl Store {
             }
             if row.state == ActivationState::Queued
                 && let Some(host) = host
+                && !self.routing.remote_roles.is_on()
                 && self.activation_placement(row.id)?.host != host
             {
                 continue;

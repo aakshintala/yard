@@ -416,6 +416,33 @@ fn tool_settings(
         .transpose()
 }
 
+/// Why `row` may not start now, as `name`. On another machine, its route must
+/// be whole. The tool of the model it takes must have passed its check, and
+/// the relay its session reaches `yardd` by must be open.
+fn held(
+    store: &Store,
+    config: &Config,
+    jobs: &dyn JobRunner,
+    row: &Activation,
+    name: &str,
+    versions: &mut tool_check::Versions,
+) -> Result<Option<String>, String> {
+    let key = row.job_key();
+    let refused = remote::refused(store, config, row).map_err(|error| error.to_string())?;
+    if refused.is_some() {
+        return Ok(refused);
+    }
+    let unchecked = tool_check::holds(store, config, jobs, &key, name, versions)
+        .map_err(|error| error.to_string())?;
+    if unchecked.is_some() {
+        return Ok(unchecked);
+    }
+    Ok(jobs
+        .open_relay(&key)
+        .err()
+        .map(|error| format!("its relay cannot be opened: {error}")))
+}
+
 /// Build `row`'s brief, record it with the row running, and start its job.
 pub(super) fn start(
     store: &Store,
@@ -474,20 +501,15 @@ pub(super) fn start(
     let choice = wake_model::choose(store, &role, row, subject, sessions, normal)?;
     let (model, mut wake_key) = (choice.model, choice.key);
     let name = model.recorded();
-    // The tool of the model this run takes must have passed its check.
-    let held = tool_check::holds(store, config, jobs, &key, &name, versions)
-        .and_then(|held| {
-            store.hold_activation(row.id, held.as_deref())?;
-            Ok(held)
-        })
+    let held = held(store, config, jobs, row, &name, versions)?;
+    store
+        .hold_activation(row.id, held.as_deref())
         .map_err(|error| error.to_string())?;
     if held.is_some() {
         return Ok(false);
     }
     // Its route is bound only now, so a held run binds none.
-    store
-        .bind_role_route(row, &config.role_mapping(&row.role), &config.service.host)
-        .map_err(|error| error.to_string())?;
+    let route = remote::bind(store, config, row)?;
     // Before the brief reads the decisions: one recorded while it is built is
     // stamped after `seen_at`, so the activation is refused until it reads it.
     store.mark_seen(row.id).map_err(|error| error.to_string())?;
@@ -706,9 +728,10 @@ pub(super) fn start(
         .map_err(|_| "no random bytes for a token".to_string())?;
     // A role with an account of its own runs there: its token is good only
     // from that account, and a runner that cannot be reached fails the start
-    // before anything is recorded of it (roles.md section 7).
+    // before anything is recorded of it (roles.md section 7). One on another
+    // machine is good only through its relay (role-machines.md section 3).
     let account = match &role.account {
-        Some(account) => Some(
+        Some(account) if route.relay.is_none() => Some(
             crate::accounts::user(account)
                 .ok_or_else(|| {
                     format!(
@@ -718,7 +741,7 @@ pub(super) fn start(
                 })?
                 .0,
         ),
-        None => None,
+        _ => None,
     };
     jobs.ready(&key).map_err(|error| error.to_string())?;
     mark_started(
@@ -745,15 +768,7 @@ pub(super) fn start(
     let expires = store
         .now()
         .plus(Duration::from_secs((role.activation_max_minutes + 1) * 60));
-    store
-        .issue_activation_token_for(
-            row.id,
-            &row.role,
-            &crate::service::actor::hash(&token),
-            expires,
-            account,
-        )
-        .map_err(|error| error.to_string())?;
+    remote::issue_token(store, config, row, &route, &token, expires, account)?;
     let worktree = activation_dir(charter_path, &row.role, &config.jobs.state);
     std::fs::create_dir_all(&worktree)
         .map_err(|error| format!("{}: {error}", worktree.display()))?;

@@ -44,6 +44,7 @@ fn status_names_role_activation_and_helper_state_without_json() {
             &RoleMapping {
                 account: None,
                 runner: None,
+                remote: None,
                 granted: true,
             },
             &config.service.host,

@@ -238,7 +238,7 @@ It hands that work to jobs of its own: helper jobs, started with `yard job run` 
   How deep delegation may go is the roles' to decide as a team: it is a line of `briefs/guides.md`, changed by a pull request, and `yardd` enforces no depth.
   Whatever the depth, every job in the tree carries the activation's id, counts against the role's day and is stopped when the activation ends, unless it was started with `--keep`.
 - It reads and computes, and the activation makes every write to the store itself.
-  The job runs with the activation's `YARD_ACTIVATION` and with `YARD_DELEGATED=1`, and without `YARD_TOKEN`, except a helper started with `yard job run --slot`, whose token runs `yard slot run` for its own job and reads, and nothing more (harness.md (A role's helper jobs), With a build slot).
+  The job runs with the activation's `YARD_ACTIVATION` and with `YARD_DELEGATED=1`, and without `YARD_TOKEN`, except a helper started with `yard job run --slot`, whose token runs `yard slot run` for its own job and reads, and nothing more (harness.md (A role's helper jobs), With a build slot), and a helper of a role on another machine, whose token has the same rights over its relay (role-machines.md section 2).
   With `YARD_DELEGATED` set, the `yard` CLI refuses every write before it looks for a token, so it does not fall back to the role user's token file (identities.md section 2); reads still work.
 - This stops a mistaken write, not a hostile job.
   A delegated job runs as the role's user and could unset the variable; it is trusted as far as the activation that wrote its brief, and a write it made would be recorded under the role's name.

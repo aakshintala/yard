@@ -1,6 +1,6 @@
 //! Remote role grants: a token is useful only through its installed relay
-//! route, never as a direct socket or network credential. Lifecycle routing
-//! installs these grants; placement remains disabled until the rollout gates.
+//! route, never as a direct socket or network credential. The start of a role
+//! placed on another machine issues them.
 
 use super::*;
 use crate::store::RoleMapping;
@@ -36,7 +36,6 @@ impl Store {
     /// The caller must have already stored the immutable activation route.
     /// `enforced` is whether identities are enforced, `mapping` the route's
     /// role as configured now.
-    #[allow(dead_code)] // Installed by remote lifecycle, not by local launches.
     pub fn issue_relay_token(
         &self,
         enforced: bool,

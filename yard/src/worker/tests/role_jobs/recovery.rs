@@ -33,12 +33,12 @@ fn disconnect_after_launch_recovers_one_job_and_its_usage_and_log() {
     };
     let mut jobs = hosts.router();
     jobs.workers = Some(workers.clone());
-    jobs.remote.insert(
-        SESSION.into(),
-        RemoteRole {
+    jobs.route_to(
+        SESSION,
+        Some(RemoteRole {
             route: route.clone(),
             policy_digest: "a".repeat(64),
-        },
+        }),
     );
     let responses = connection.clone();
     let expected = route.clone();

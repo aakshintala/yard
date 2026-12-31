@@ -331,6 +331,14 @@ pub trait JobRunner {
         Ok(())
     }
 
+    /// Open the channel the job keyed `key` reaches `yardd` by, or make sure
+    /// it is open: asked before a launch and again for a running job, since a
+    /// lost link closes it. Default, for a job on this machine: it needs none.
+    fn open_relay(&self, key: &str) -> Result<(), PortError> {
+        let _ = key;
+        Ok(())
+    }
+
     /// `harness`'s `program` as found where the job keyed `key` would run,
     /// when that is another machine; `None` when it runs on this one, which
     /// is the default.
