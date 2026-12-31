@@ -120,6 +120,11 @@ pub enum CacheCall {
         caps: std::collections::BTreeMap<String, u64>,
         held: Vec<(String, u32)>,
     },
+    /// Make the host ready to be stopped (machines.md section 3): stop the
+    /// build daemons yard started, then write everything to the disk. The
+    /// reply is null, once both are done. A runner that predates it answers
+    /// with an error.
+    Settle,
     /// Expire the build of `job` that held slot `slot` of `repo` past its
     /// deadline (D-848-1): kill its command's group, `group` when the slot
     /// holds no group file, and set its directory aside when a process is

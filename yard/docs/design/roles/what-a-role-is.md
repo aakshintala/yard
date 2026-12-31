@@ -183,6 +183,7 @@ A role with no `[roles.<name>]` table, or with `activations = false`, is a long 
 | Key | Default | Meaning |
 |---|---|---|
 | `activations` | `true` | `yardd` starts activations for this role |
+| `skills` | none | A table of skill names to `"always"` or `"useful"`; the run pins the pack and gives these in its brief as described in [skills.md](../skills.md). Requires a `[skills]` repo |
 | `charter` | required | Path of the charter file, relative to `yard.toml` |
 | `charter_max_bytes` | `12000` | Config load fails when the charter, with the 14 bytes of its heading and blank lines, is larger |
 | `model` | required | A step in the `[models]` form (models.md section 1): one table, a list, or a table of tiers. The entry picked from it gives the model and its effort, which go to the harness; the model picks the harness through `[harness.<name>]`. Which harnesses can run a role: harness.md, "What a role needs from its tool" |

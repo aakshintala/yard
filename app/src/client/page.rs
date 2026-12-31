@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, HashSet};
 
 use serde::Deserialize;
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Page {
     v: u8,
@@ -327,18 +327,16 @@ fn strings(v: &serde_json::Value, path: &str) -> Result<(), String> {
     }
 }
 
-/// Whether `query` is one SELECT: a `;` inside quotes ends no statement.
+/// Whether `query` is one SELECT, as `yard page check` decides it (`yard/src/pages/mod.rs`): a
+/// `;` inside quotes or a comment ends no statement.
 fn one_select(query: &str) -> bool {
     let q = query.trim();
-    if !q.get(..6).is_some_and(|s| s.eq_ignore_ascii_case("select"))
-        || !q
-            .get(6..7)
-            .is_some_and(|s| s.chars().all(char::is_whitespace))
-    {
+    if !starts_a_select(q) {
         return false;
     }
     let bytes = q.as_bytes();
     let mut quote = None;
+    let mut ended = false;
     let mut i = 0;
     while i < bytes.len() {
         let b = bytes[i];
@@ -350,17 +348,62 @@ fn one_select(query: &str) -> bool {
                     quote = None;
                 }
             }
+        } else if bytes.get(i..i + 2) == Some(b"--") {
+            i += 2;
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        } else if bytes.get(i..i + 2) == Some(b"/*") {
+            i += 2;
+            while i + 1 < bytes.len() && &bytes[i..i + 2] != b"*/" {
+                i += 1;
+            }
+            if i + 1 >= bytes.len() {
+                return true;
+            }
+            i += 2;
+            continue;
+        } else if ended {
+            if !b.is_ascii_whitespace() {
+                return false;
+            }
         } else {
             match b {
                 b'\'' | b'"' | b'`' => quote = Some(b),
                 b'[' => quote = Some(b']'),
-                b';' => return q[i + 1..].trim().is_empty(),
+                b';' => ended = true,
                 _ => (),
             }
         }
         i += 1;
     }
     quote.is_none()
+}
+
+/// Whether `sql`, past its leading comments, starts with SELECT or WITH.
+fn starts_a_select(sql: &str) -> bool {
+    let mut rest = sql.trim_start();
+    loop {
+        if let Some(after) = rest.strip_prefix("--") {
+            rest = after
+                .split_once('\n')
+                .map_or("", |(_, tail)| tail)
+                .trim_start();
+        } else if let Some(after) = rest.strip_prefix("/*") {
+            rest = after
+                .split_once("*/")
+                .map_or("", |(_, tail)| tail)
+                .trim_start();
+        } else {
+            break;
+        }
+    }
+    let word: String = rest
+        .chars()
+        .take_while(|c| c.is_ascii_alphabetic())
+        .collect();
+    word.eq_ignore_ascii_case("select") || word.eq_ignore_ascii_case("with")
 }
 
 fn size(n: usize, min: usize, max: usize, path: &str) -> Result<(), String> {
@@ -657,5 +700,29 @@ impl Checker<'_> {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A page a role may publish must not be refused here, or its owner never sees it.
+    #[test]
+    fn a_query_yardd_accepts_is_accepted_and_a_second_statement_is_not() {
+        for query in [
+            "SELECT ';' AS a;",
+            "WITH x AS (SELECT 1 AS a) SELECT a FROM x",
+            "-- first; second\n/* a; b */ with x AS (SELECT 1 AS a) SELECT a FROM x",
+        ] {
+            assert!(one_select(query), "{query}");
+        }
+        for query in [
+            "WITH x AS (SELECT 1) SELECT 1; SELECT 2",
+            "WITHOUT x",
+            "DELETE FROM x",
+        ] {
+            assert!(!one_select(query), "{query}");
+        }
     }
 }

@@ -313,3 +313,117 @@ fn an_activation_counts_the_day_it_ended() {
     let days = store.report_figures(7, None).unwrap().days;
     assert_eq!((days[5].spend_usd, days[6].spend_usd), (1.0, 2.0));
 }
+
+/// The figures a live page reads (contracts.md, "Query views for figures")
+/// are those Reports and System show, for a role as for the owner.
+#[test]
+fn a_pages_spend_merges_and_quota_are_those_the_console_shows() {
+    let path = crate::store::testing::temp_path("page-figures.db");
+    let store = Store::open(&path, Arc::new(FakeClock::new(Timestamp(NOW)))).unwrap();
+    let id = ticket(&store, "example/widgets");
+    for kind in [
+        "build",
+        "fix",
+        "review",
+        "review-behaviour",
+        "verify",
+        "questions",
+        "diagnose",
+        "plan",
+        "plan-verify",
+        "helper",
+    ] {
+        job(&store, id, kind, Some(1.0));
+    }
+    job(&store, id, "build", None);
+    job(&store, id, "check", None);
+    let run = |resumes, started, cost| {
+        activation(
+            &store,
+            Ran {
+                resumes,
+                started,
+                cost,
+                ..Ran::default()
+            },
+        )
+    };
+    let first = run(None, Some(NOW), Some(2.0));
+    let second = run(Some(first), Some(NOW), None);
+    run(Some(second), Some(NOW), Some(9.0));
+    run(None, None, None);
+    for at in [NOW, NOW + 1] {
+        store
+            .conn
+            .execute(
+                "INSERT INTO events (ticket_id, name, payload, at)
+                 VALUES (?1, 'merge.done', '{}', ?2)",
+                params![id, at],
+            )
+            .unwrap();
+    }
+    let reading = |provider: &str, label: Option<&str>| crate::store::QuotaReading {
+        provider: provider.to_string(),
+        status: "healthy".to_string(),
+        left: Some(40),
+        resets_at: Some(Timestamp(NOW + HOUR)),
+        at: Timestamp(NOW),
+        source: "feed".to_string(),
+        service: label.map(|_| "Claude".to_string()),
+        label: label.map(str::to_string),
+        period_minutes: None,
+        left_hundredths: None,
+    };
+    store
+        .set_feed_readings(&[
+            reading("claude", None),
+            reading("claude#weekly", Some("Weekly")),
+            reading("other#daily", None),
+        ])
+        .unwrap();
+
+    let role = store.with_caller("flywheel");
+    let rows = |sql: &str| serde_json::json!(role.query(sql).unwrap().rows);
+    let today = local_date(Timestamp(NOW));
+    assert_eq!(
+        rows(
+            "SELECT day, work, sum(cost_usd), sum(no_cost) FROM spend
+             GROUP BY day, work ORDER BY work"
+        ),
+        serde_json::json!([
+            [today, "build", 1.0, 1],
+            [today, "fix", 1.0, 0],
+            [today, "prepare", 4.0, 0],
+            [today, "review", 3.0, 0],
+            // The helper's 1 and the session's total of 9.
+            [today, "roles", 10.0, 1],
+        ])
+    );
+    let (kinds, total) = by_kind(&role, None);
+    assert_eq!((kinds.prepare, kinds.roles, total), (4.0, 10.0, 19.0));
+    assert_eq!(role.report_figures(7, None).unwrap().jobs_without_cost, 2);
+    assert_eq!(
+        rows("SELECT day, ticket, repo, at FROM merges"),
+        serde_json::json!([[today, id, "example/widgets", NOW]])
+    );
+    assert_eq!(
+        rows("SELECT service, quota, percent_left, resets_at, read_at FROM quota ORDER BY service"),
+        serde_json::json!([
+            ["Claude", "Weekly", 40, NOW + HOUR, NOW],
+            ["other", "daily", 40, NOW + HOUR, NOW],
+        ])
+    );
+    for raw in [
+        "SELECT * FROM quota_readings",
+        // A subquery named like the view is not the view.
+        "WITH quota AS (SELECT * FROM main.quota_readings) SELECT * FROM quota",
+    ] {
+        let refused = role.query(raw).unwrap_err().to_string();
+        assert!(refused.contains("quota_readings"), "{raw}: {refused}");
+    }
+    // A query may still give a subquery one of these names.
+    assert_eq!(
+        rows("WITH spend AS (SELECT 7 AS n) SELECT n FROM spend"),
+        serde_json::json!([[7]])
+    );
+}

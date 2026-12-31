@@ -105,6 +105,7 @@ pub(crate) use progress::TickProgress;
 use progress::TickRunning;
 pub(crate) use progress::counts;
 mod quarantine_read;
+pub(crate) mod rented_need;
 mod reserve;
 mod serving;
 mod share;

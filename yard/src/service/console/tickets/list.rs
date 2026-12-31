@@ -224,7 +224,7 @@ impl Phase {
 
 /// The wait reasons (worker.md 6b) that keep a ticket's next job from
 /// starting. The others are waits of the step it is at.
-const NOT_ADMITTED: [&str; 16] = [
+const NOT_ADMITTED: [&str; 17] = [
     "lane_cap",
     "outranked",
     "repo_lanes",
@@ -234,6 +234,7 @@ const NOT_ADMITTED: [&str; 16] = [
     "disk",
     "cpu",
     "host",
+    "host_waking",
     "no_tools",
     "paused",
     "sweep",

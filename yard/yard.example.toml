@@ -788,6 +788,8 @@ ratifier = "flywheel"
 [roles.flywheel]
 activations = false
 ratifier = "surveyor"
+# Optional, when [skills] is configured: selected skills for each role run.
+# skills = { tdd = "always", codebase-design = "useful" }
 [roles.switchyard]
 activations = false
 ratifier = "surveyor"

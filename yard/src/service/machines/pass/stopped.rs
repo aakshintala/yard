@@ -9,7 +9,7 @@ use super::*;
 
 impl Look<'_> {
     /// Wanted asleep and not there yet: send the first stop once its jobs have
-    /// ended.
+    /// ended and its runner is ready for it.
     pub(super) fn go_to_sleep(&mut self, machine: Option<&Machine>) -> Result<(), PassError> {
         if self.watch.settled || self.watch.stop_tries > 0 {
             return Ok(());
@@ -17,16 +17,38 @@ impl Look<'_> {
         let host = &self.row.host;
         if self.row.why == SLEEP_WHEN_DONE
             && self.pass.connected(host)
-            && !self.pass.store.unfinished_jobs_on(host)?.is_empty()
+            && !hosts::jobs_there(self.pass.store, host)?.is_empty()
         {
             // Not yet: the ten minutes count from the stop.
             self.watch.up_since = None;
             return self.keep_up(machine);
         }
-        if self.jobs_stopped()? {
+        if self.jobs_stopped()? && self.prepared()? {
             self.stop()?;
         }
         Ok(())
+    }
+
+    /// Whether the machine may be stopped now its jobs have ended: its runner
+    /// has stopped the build daemons and flushed the disk, or has had its two
+    /// minutes. A runner that is away or refuses is asked again at each look
+    /// until then.
+    fn prepared(&mut self) -> Result<bool, PassError> {
+        let now = self.pass.now;
+        let since = *self.watch.preparing_since.get_or_insert(now);
+        let left = since + PREPARE_LIMIT - now;
+        if self.watch.prepared || left <= 0 {
+            return Ok(true);
+        }
+        // Kept first: a restart goes on with the same two minutes.
+        self.save()?;
+        let host = &self.row.host;
+        match (self.pass.prepare)(host, Duration::from_millis(left as u64)) {
+            Ok(()) => self.watch.prepared = true,
+            Err(error) => eprintln!("yardd: preparing {host} for its stop: {error}"),
+        }
+        self.save()?;
+        Ok(self.watch.prepared)
     }
 
     pub(super) fn stop(&mut self) -> Result<(), PassError> {
@@ -61,7 +83,7 @@ impl Look<'_> {
                 "Stop it at the service.",
             )?;
         }
-        if self.jobs_stopped()? {
+        if self.jobs_stopped()? && self.prepared()? {
             self.stop()?;
         }
         Ok(())
@@ -75,13 +97,15 @@ impl Look<'_> {
             let text = format!("{} is asleep.", shown_host(&host));
             store.end_alerts(&hosts::down_key(&host), &text)?;
             self.pass.end_told(&host, &["stop", "service"], &text)?;
-            hosts::end_lost_jobs(store, self.pass.shared, &host, "its machine is asleep")?;
+            hosts::end_jobs_there(store, self.pass.shared, &host, "its machine is asleep")?;
         }
         self.watch.settled = true;
         self.watch.stop_tries = 0;
         let sent = self.watch.stop_sent_at.take();
         let up_since = self.watch.up_since.take();
         self.watch.draining_since = None;
+        self.watch.preparing_since = None;
+        self.watch.prepared = false;
         self.watch.down_since = None;
         // Yard may see the stop days late, so its disk's days count from the
         // earliest it can have stopped: when yard sent the stop, else its
@@ -147,7 +171,7 @@ impl Look<'_> {
         let again = self.watch.unasked_at.is_some_and(|at| now - at < HOUR);
         self.want(ASLEEP, why.clone())?;
         self.watch.stopped_at = Some(passed.unwrap_or(now));
-        hosts::end_lost_jobs(store, self.pass.shared, &host, &why)?;
+        hosts::end_jobs_there(store, self.pass.shared, &host, &why)?;
         if keep_disk {
             return Ok(());
         }

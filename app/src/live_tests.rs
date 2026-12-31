@@ -38,6 +38,7 @@ use crate::ui_tests::{MAC, PHONE, device, has, headless, home_settled, inbox, ke
 
 mod journey;
 mod message_journeys;
+mod pages_journey;
 
 /// `yardd`, `yard` and the example: this process's own, built once for its tests.
 struct Built {
@@ -141,6 +142,8 @@ pub(crate) struct Live {
     pub(crate) http: Arc<Http>,
     /// Flywheel's token, which `yard post` sends.
     role: String,
+    /// The token of flywheel's running activation, which `yardd` takes over the network.
+    activation: String,
     session: String,
     daemon: Child,
 }
@@ -194,6 +197,7 @@ impl Live {
         let mut lines = out.lines();
         let session = lines.next().unwrap();
         let role = lines.next().unwrap();
+        let activation = lines.next().unwrap();
         // A file, not a pipe: `yardd` writes for as long as it runs, and nothing reads a pipe here.
         let stderr_path = dir.join("yardd.err");
         let daemon = spawn_daemon(yardd, &dir);
@@ -205,6 +209,7 @@ impl Live {
             origin,
             http,
             role: role.into(),
+            activation: activation.into(),
             session: session.into(),
             daemon,
         };

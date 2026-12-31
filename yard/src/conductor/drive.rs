@@ -108,7 +108,7 @@ mod ci_excepted;
 mod ci_fix;
 mod ci_repeat;
 mod ci_verdict;
-pub use ci_ended::{check_ci_ended_add, end_unwaited_ci};
+pub use ci_ended::{check_ci_ended_add, end_unwaited_ci, github_wait_over};
 pub(crate) use ci_verdict::{Decider, Posted};
 pub use main_green::{MainSince, check_main_green_add, main_since};
 pub use released::{PortReleases, Releases, check_release_add, first_containing};
