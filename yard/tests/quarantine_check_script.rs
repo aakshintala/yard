@@ -1,6 +1,7 @@
-//! `scripts/quarantine-check.sh` (t-897, t-969, t-983): a branch fails when
-//! it has a quarantine entry file, in either workspace's folder, whose path
-//! main's history deleted.
+//! `scripts/quarantine-check.sh` (t-897, t-969, t-983, t-3394): a branch fails
+//! when it has a quarantine entry file, in either workspace's folder, whose
+//! path main's history deleted, unless the entry names a `t-<n>` ticket that
+//! no version of it in main's history named.
 
 use crate::hermetic;
 
@@ -183,4 +184,98 @@ fn an_entry_main_deleted_at_its_old_place_and_a_branch_adds_in_a_folder_fails() 
         text.contains(&format!("{DIR}/old::tests::fixed")) && text.contains(&removed_by),
         "{text}"
     );
+}
+
+/// t-3394: a deleted entry comes back under a ticket main never named for it.
+#[test]
+fn a_brought_back_entry_under_a_new_ticket_passes() {
+    let root = repo("quarantine-check-new-ticket");
+    git(&root, &["checkout", "-qb", "branch"]);
+    git(&root, &["checkout", "-q", "main"]);
+    remove(&root, "a::b");
+    commit(&root, "main removes a::b");
+    git(&root, &["checkout", "-q", "branch"]);
+    git(&root, &["merge", "-q", "main", "-m", "merge main"]);
+    add(&root, "a::b", "t-9");
+    commit(&root, "branch brings a::b back under t-9");
+
+    let (ok, text) = check(&root, ("QUARANTINE_BASE", "main"));
+    assert!(ok, "should pass: {text}");
+}
+
+/// t-3394: main repointed a::b from t-1 to t-5 before deleting it, so a branch
+/// that brings it back under either ticket fails.
+#[test]
+fn a_brought_back_entry_under_a_ticket_main_named_for_it_fails() {
+    let root = repo("quarantine-check-repointed");
+    git(&root, &["checkout", "-qb", "branch"]);
+    git(&root, &["checkout", "-q", "main"]);
+    add(&root, "a::b", "t-5");
+    commit(&root, "main repoints a::b to t-5");
+    remove(&root, "a::b");
+    commit(&root, "main removes a::b");
+    git(&root, &["checkout", "-q", "branch"]);
+    git(&root, &["merge", "-q", "main", "-m", "merge main"]);
+
+    for ticket in ["t-1", "t-5"] {
+        add(&root, "a::b", ticket);
+        let (ok, text) = check(&root, ("QUARANTINE_BASE", "main"));
+        assert!(
+            !ok,
+            "{ticket} was named for a::b on main, should fail: {text}"
+        );
+    }
+}
+
+/// t-3394: a brought-back entry must open with a ticket.
+#[test]
+fn a_brought_back_entry_whose_first_line_is_not_a_ticket_fails() {
+    let root = repo("quarantine-check-not-ticket");
+    git(&root, &["checkout", "-qb", "branch"]);
+    git(&root, &["checkout", "-q", "main"]);
+    remove(&root, "a::b");
+    commit(&root, "main removes a::b");
+    git(&root, &["checkout", "-q", "branch"]);
+    git(&root, &["merge", "-q", "main", "-m", "merge main"]);
+
+    for first in ["", "fix the flake"] {
+        add(&root, "a::b", first);
+        let (ok, text) = check(&root, ("QUARANTINE_BASE", "main"));
+        assert!(
+            !ok,
+            "first line {first:?} is not a ticket, should fail: {text}"
+        );
+    }
+}
+
+/// t-3394: a history that cannot be read fails the entry; it is not read as
+/// "no old ticket". The blob of main's old version is removed from the object
+/// store, so the check cannot see which ticket main named.
+#[test]
+fn a_brought_back_entry_whose_history_cannot_be_read_fails() {
+    let root = repo("quarantine-check-unreadable");
+    git(&root, &["checkout", "-qb", "branch"]);
+    git(&root, &["checkout", "-q", "main"]);
+    remove(&root, "a::b");
+    commit(&root, "main removes a::b");
+    git(&root, &["checkout", "-q", "branch"]);
+    git(&root, &["merge", "-q", "main", "-m", "merge main"]);
+    add(&root, "a::b", "t-9");
+    commit(&root, "branch brings a::b back under t-9");
+    let blob = rev(&root, &format!("main~1:{DIR}/a::b"));
+    std::fs::remove_file(root.join(".git/objects").join(&blob[..2]).join(&blob[2..])).unwrap();
+
+    let (ok, text) = check(&root, ("QUARANTINE_BASE", "main"));
+    assert!(!ok, "should fail: {text}");
+    assert!(text.contains("cannot read"), "{text}");
+}
+
+fn rev(root: &Path, spec: &str) -> String {
+    let output = hermetic::command("git")
+        .args(["rev-parse", spec])
+        .current_dir(root)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "git rev-parse {spec}: {output:?}");
+    String::from_utf8(output.stdout).unwrap().trim().to_string()
 }

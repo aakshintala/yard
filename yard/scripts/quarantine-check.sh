@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The quarantine bring-back check (t-897, t-969). This comment owns the rule.
+# The quarantine bring-back check (t-897, t-969, t-3394). This comment owns the rule.
 #
 # Each quarantine entry is a file in yard/scripts/quarantine/<workspace>/,
 # yard/ or app/ (the directory's README holds the list's rule). A branch fails when it has an entry file whose path
@@ -16,8 +16,16 @@
 #   - The same goes for the entry's old place, a file straight in the
 #     directory before the workspace folders: a deletion there counts.
 #   - An entry never on main passes: the coordinator's quarantine PRs add files.
+#   - A brought-back entry (t-3394) passes only when its first line is a ticket
+#     (`t-<n>`) and no version of that entry in main's history names that
+#     ticket. Every version counts: the old place, each repointing, and the
+#     versions that came before a deletion. A history that cannot be read
+#     fails the entry; it is never read as "no old ticket". The check reads
+#     the ticket's text only: the merge step refuses a closed ticket or the
+#     ticket being merged (conductor/drive/quarantine.rs), and review must
+#     check that the named ticket exists and is open.
 #   - On main (GITHUB_EVENT_NAME=push, or QUARANTINE_MODE=main) the base is
-#     HEAD^1, and a brought-back entry is a warning: the script exits 0.
+#     HEAD^1, and a failing brought-back entry is a warning: the script exits 0.
 #
 # Usage: quarantine-check.sh [<repo root>]
 #   <repo root>  default: the repo this script is in.
@@ -49,22 +57,58 @@ if [ -z "$base" ] || ! git rev-parse -q --verify "$base" >/dev/null 2>&1; then
   exit 0
 fi
 
+# Prints the first line of every version of an entry that <base>'s history
+# holds, at its workspace path or its old place: each commit that touched
+# either, and each of its parents. Returns non-zero when any of it cannot be
+# read, so the caller fails the entry instead of reading a gap as "none".
+main_first_lines() {
+  local base=$1 path=$2 legacy=$3 commit parents at place listed content line lines
+  lines=$(git log --format='%H %P' "$base" -- ":(literal)$path" ":(literal)$legacy") || return 1
+  while read -r commit parents; do
+    for at in $commit $parents; do
+      for place in "$path" "$legacy"; do
+        listed=$(git ls-tree "$at" -- "$place") || return 1
+        [ -n "$listed" ] || continue
+        content=$(git show "$at:$place") || return 1
+        line=$(head -n 1 <<<"$content")
+        printf '%s\n' "$line"
+      done
+    done
+  done <<<"$lines"
+}
+
 word=error
 [ "$mode" = main ] && word=warning
 count=0
 for path in "$dir"/*/*; do
   [ -f "$path" ] || continue
   git cat-file -e "$base:$path" 2>/dev/null && continue
-  commit=$(git log -1 --diff-filter=D --format=%H "$base" -- ":(literal)$path" 2>/dev/null || true)
-  if [ -z "$commit" ]; then
-    # Before the workspace folders the entry was a file straight in $dir: a
-    # fix that deleted it there is a deletion of this entry too (F-4429).
-    legacy="$dir/${path##*/}"
-    commit=$(git log -1 --diff-filter=D --format=%H "$base" -- ":(literal)$legacy" 2>/dev/null || true)
+  # Before the workspace folders the entry was a file straight in $dir: a
+  # fix that deleted it there is a deletion of this entry too (F-4429).
+  legacy="$dir/${path##*/}"
+  if ! commit=$(git log -1 --diff-filter=D --format=%H "$base" -- ":(literal)$path" ":(literal)$legacy"); then
+    echo "quarantine-check: $word: cannot read $base's history of $path; the entry fails without it"
+    count=$((count + 1))
+    continue
   fi
   [ -n "$commit" ] || continue
-  count=$((count + 1))
-  echo "quarantine-check: $word: $path is back, which ${commit:0:12} deleted on $base; delete the file or quarantine the test under a new ticket"
+  first=$(head -n 1 "$path")
+  if ! [[ $first =~ ^t-[0-9]+$ ]]; then
+    echo "quarantine-check: $word: $path is back, and its first line '$first' is not a ticket (t-<n>)"
+    count=$((count + 1))
+    continue
+  fi
+  if ! versions=$(main_first_lines "$base" "$path" "$legacy"); then
+    echo "quarantine-check: $word: cannot read $base's history of $path; the entry fails without it"
+    count=$((count + 1))
+    continue
+  fi
+  if grep -qxF -- "$first" <<<"$versions"; then
+    echo "quarantine-check: $word: $path is back under $first, which $base named for it (deleted by ${commit:0:12}); quarantine the test under a new ticket"
+    count=$((count + 1))
+    continue
+  fi
+  echo "quarantine-check: $path is back under $first, a ticket $base never named for it"
 done
 
 if [ "$count" = 0 ]; then
