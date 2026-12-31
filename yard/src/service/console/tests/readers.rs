@@ -319,6 +319,11 @@ fn the_owner_and_a_role_read_everything_and_a_job_only_its_session_log(part: usi
         // activation's token pass the reader; what the route answers then
         // is its own (a 404 for a path no route has).
         for head in [&cookie, &owner_bearer, &role] {
+            // The waiting words are not sealed: the owner's session alone.
+            if path == "/api/push/waiting" && head == &role {
+                refused(&get_as(&world, &host, &path, head), "403", "forbidden");
+                continue;
+            }
             let answer = get_as(&world, &host, &path, head);
             assert!(
                 !["401", "403"].contains(&status(&answer)),

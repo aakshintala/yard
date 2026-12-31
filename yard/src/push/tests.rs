@@ -1,6 +1,7 @@
 //! The sender against a fake push service that decrypts what it is sent
 //! with each device's private key.
 
+mod app;
 mod restart;
 
 use std::collections::VecDeque;

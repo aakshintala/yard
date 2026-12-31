@@ -193,13 +193,14 @@ impl Store {
             let rows = statement.query_map([credential], |row| row.get::<_, i64>(0))?;
             rows.collect::<Result<Vec<_>, _>>()?
         };
-        for id in ids {
+        let apps = self.app_notification_devices_of(credential)?;
+        for id in ids.into_iter().chain(apps) {
             self.remove_push_device(id, by, "passkey revoked")?;
         }
         Ok(())
     }
 
-    /// Remove device `id`; false when no device has it.
+    /// Remove device `id`, an open app's too; false when no device has it.
     pub(crate) fn remove_push_device(
         &self,
         id: i64,
@@ -209,7 +210,8 @@ impl Store {
         let removed = self
             .conn
             .execute("DELETE FROM push_subscriptions WHERE id = ?1", [id])?
-            > 0;
+            > 0
+            || self.remove_app_notification_device(id)?;
         if removed {
             self.audit_push(by, PUSH_REMOVED, json!({ "device": id, "why": why }))?;
         }
@@ -306,7 +308,7 @@ impl Store {
         Ok(())
     }
 
-    fn audit_push(
+    pub(super) fn audit_push(
         &self,
         by: &str,
         action: &str,

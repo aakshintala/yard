@@ -1,0 +1,81 @@
+//! Delivery to an open app's device: a waiting row where an Apple device
+//! would get a request.
+
+use super::*;
+
+fn open_app(bench: &Bench) -> i64 {
+    bench
+        .store
+        .add_app_notification_device(&"a".repeat(64), "laptop")
+        .unwrap()
+}
+
+/// The words that waited since `after`, moving it on.
+fn waited(bench: &Bench, device: i64, after: &mut i64) -> Vec<(String, String, Option<i64>)> {
+    let page = bench
+        .store
+        .waiting_app_notifications(device, Some(*after))
+        .unwrap();
+    *after = page.last;
+    page.rows
+        .into_iter()
+        .map(|row| (row.content.title, row.content.body, row.content.thread))
+        .collect()
+}
+
+/// With no contact and no Apple setting an open app is still given each
+/// notification, under the thread limit, the in-view skip, the switches and
+/// subscription; a test passes them all. A rotate leaves the device.
+#[test]
+fn an_open_app_gets_a_row_under_every_sending_rule() {
+    let mut bench = bench("open-app");
+    bench.pusher.config.console.as_mut().unwrap().push_contact = None;
+    let device = open_app(&bench);
+    let mut after = 0;
+    let root = bench.post("surveyor", OWNER, PostKind::Question, None, "Ship today?");
+    assert!(bench.tick().is_empty());
+    assert_eq!(
+        waited(&bench, device, &mut after),
+        [("surveyor".into(), "Ship today?".into(), Some(root))]
+    );
+
+    bench.owner_writes(root);
+    bench.tag(Some(root), "Again");
+    bench.tick();
+    assert!(waited(&bench, device, &mut after).is_empty(), "within 60 s");
+
+    bench.pass(Duration::from_secs(61));
+    bench.hub.seen(device, bench.clock.monotonic());
+    bench.post("surveyor", OWNER, PostKind::Question, None, "In view?");
+    bench.tick();
+    assert!(waited(&bench, device, &mut after).is_empty(), "in view");
+
+    bench.pass(IN_VIEW);
+    bench.switches(|switches| switches.needs_you = false);
+    bench.post("surveyor", OWNER, PostKind::Question, None, "Off?");
+    bench.tick();
+    assert!(
+        waited(&bench, device, &mut after).is_empty(),
+        "switched off"
+    );
+
+    bench.switches(|switches| switches.replies = true);
+    bench.pass(Duration::from_secs(61));
+    bench.owner_writes(root);
+    bench.store.unsubscribe_topic(root, OWNER).unwrap();
+    bench.post("surveyor", "all", PostKind::Post, Some(root), "Unheard");
+    bench.tick();
+    assert!(
+        waited(&bench, device, &mut after).is_empty(),
+        "unsubscribed"
+    );
+
+    assert_eq!(rotate(&bench.config, &bench.store, "owner"), Ok(0));
+    bench.hub.seen(device, bench.clock.monotonic());
+    bench.hub.ask_test();
+    bench.tick();
+    assert_eq!(
+        waited(&bench, device, &mut after),
+        [("yard".into(), TEST_TITLE.into(), None)]
+    );
+}

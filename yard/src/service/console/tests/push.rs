@@ -224,6 +224,82 @@ fn only_the_apps_form_is_taken() {
     assert!(world.store.push_devices().unwrap().is_empty());
 }
 
+/// An open app registers with no Apple setting, updates by its token, is
+/// listed and tested, reads what waits for it, and is gone once removed or
+/// once its passkey is revoked.
+#[test]
+fn an_open_app_registers_reads_what_waits_and_is_removed() {
+    let (world, phone) = console("push-open-app", false);
+    let session = &phone.session;
+    let subscriptions = "/api/push/subscriptions";
+    let token = "0f".repeat(32);
+    let form = |token: &str, label: &str| json!({ "kind": "app", "token": token, "label": label });
+    for bad in [token.to_uppercase(), "0f".repeat(31)] {
+        let (code, reply) = write(&world, session, subscriptions, &form(&bad, "Laptop"));
+        assert_eq!(code, "400", "{reply}");
+    }
+    let (code, reply) = write(&world, session, subscriptions, &form(&token, "Laptop"));
+    assert_eq!(code, "200", "{reply}");
+    let id = reply["id"].as_i64().unwrap();
+    let (_, again) = write(&world, session, subscriptions, &form(&token, "Desk"));
+    assert_eq!(again["id"], id);
+    let push = read(&world, session, "/api/push");
+    assert_eq!(push["devices"].as_array().unwrap().len(), 1);
+    assert_eq!(push["devices"][0]["kind"], "app");
+    assert_eq!(push["devices"][0]["label"], "Desk");
+    assert!(!push.to_string().contains(&token));
+
+    let waiting = format!("/api/push/waiting?device={id}");
+    assert_eq!(
+        read(&world, session, &waiting),
+        json!({ "last": 0, "notifications": [] })
+    );
+    let mut pusher = Pusher::new(
+        world.config.clone(),
+        world.clock.clone(),
+        world.shared.push.clone(),
+        Arc::new(Kept::default()),
+        &world.store,
+    )
+    .unwrap();
+    assert_eq!(
+        write(&world, session, "/api/push/test", &json!({})).0,
+        "200"
+    );
+    pusher.tick(&world.store).unwrap();
+    let got = read(&world, session, &format!("{waiting}&after=0"));
+    let n = got["last"].as_i64().unwrap();
+    assert_eq!(
+        got["notifications"],
+        json!([{
+            "n": n, "title": "yard", "subtitle": null, "body": "Test notification",
+            "thread": null, "confirm": null,
+        }])
+    );
+    assert_eq!(
+        read(&world, session, &waiting),
+        json!({ "last": n, "notifications": [] })
+    );
+    let (code, _) = call(&world, session, "GET", "/api/push/waiting", "", "");
+    assert_eq!(code, "400");
+
+    let one = format!("{subscriptions}/{id}");
+    assert_eq!(call(&world, session, "DELETE", &one, "", "").0, "200");
+    let (code, reply) = call(&world, session, "GET", &waiting, "", "");
+    assert_eq!(code, "404", "{reply}");
+    assert!(reply.contains("not_found"), "{reply}");
+
+    write(&world, session, subscriptions, &form(&token, "Laptop"));
+    let credential = world.store.owner_credentials().unwrap()[0].id;
+    assert!(
+        world
+            .store
+            .revoke_owner_credential(credential, "admin")
+            .unwrap()
+    );
+    assert!(world.store.app_notification_devices().unwrap().is_empty());
+}
+
 /// A label is up to 40 characters, not bytes (D-288-1): 40 of a letter
 /// that takes two bytes is taken.
 #[test]

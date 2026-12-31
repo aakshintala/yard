@@ -295,7 +295,7 @@ Linux needs the libraries `app/README.md` lists and fonts for the scripts it dra
 | Gap | Cause | Size |
 |---|---|---|
 | Sign-in: "this device cannot use a passkey" | Still open: `platform.rs` uses `NoPasskey` off Apple platforms. The browser approval is designed, not built (Sign-in, On Linux) | L |
-| No notifications and no badge | Still open: `platform/notify.rs` supports Apple devices, `platform.rs` sets badges only there, and the server pushes to APNs only | L |
+| No notifications and no badge | Still open: `platform/notify.rs` supports Apple devices, `platform.rs` sets badges only there, and, though `yardd` keeps and serves waiting notifications for an open app (Server), the app does not register or read them | L |
 | Ctrl+K does nothing, and labels show ⌘ | Still open: `ui.rs` matches a command-modified text key; Linux Ctrl+letter arrives as a command key | S |
 | Formatting shortcuts and plain paste are dead (read in code, not pressed) | Still open: `ui/rich.rs` and `ui/mac_box.rs` refuse a press with Ctrl held, Linux's command key | S |
 | The emoji button does nothing | Still open: `platform.rs` calls `character_palette` only on the Mac | S |
@@ -487,7 +487,7 @@ Rejected: opening the console's sign-in page inside the app. A passkey prompt in
 
 ## Notifications
 
-`console-api.md` (Notifications) decides what is sent and when. The app is one more kind of device under it.
+`console-api.md` (Notifications) decides what is sent and when. The app is one more kind of device under it: an `apns` device that Apple's push reaches, or an `app` device that reads what waits for it while it runs (Server).
 
 The table is the unencrypted notification. An encrypted one adds the thread's title and the start of the message (Encrypted notifications, below).
 
@@ -553,7 +553,8 @@ A device that holds both the installed page and the app would be sent each notif
 | `/auth/login` | A body with `"token": true` is answered with `"token"` and `"expires_at"` (Unix ms) and no cookie: a new session of the cookie's kind, ended by `session_days`, `POST /auth/logout` sent with it, and `yard owner revoke`. `Authorization: Bearer` is accepted wherever the session cookie is: a request with it is authenticated by it alone, the cookie unread; a live session's token is not held to the `Origin` rule, and any other value is 401 even with a good cookie. A role's or a worker's token is no console session, and a console session's token is unknown to `/v1/command` |
 | `GET /.well-known/apple-app-site-association` | The `webcredentials` list from `[console] app_ids`, as `application/json` with no redirect; 404 while it is unset. Besides the hosts every path takes, `Host` may be the `rp_id` host bare or on port 443, so the file can be forwarded from port 443 when `origin` names another port (`console-api.md`, #115) |
 | `/auth/enrol`, `/auth/approve`, `/auth/collect`, `/api/passkeys/codes` | Not built: signing in at enrolment on the console's page, approving an app from the browser, and a code for another device (`console-api.md`, Passkey) |
-| `POST /api/push/subscriptions` | Takes `{"kind": "apns", "token", "environment", "label", "key"}`, its only form since the Web Push form went (t-1129); `environment` is `sandbox` or `production`; `key`, optional, is the device's P-256 public key, raw X9.63 in base64, stored with the subscription and refused 400 `key` when malformed (Encrypted notifications) |
+| `POST /api/push/subscriptions` | Takes `{"kind": "apns", "token", "environment", "label", "key"}`; `environment` is `sandbox` or `production`; `key`, optional, is the device's P-256 public key, raw X9.63 in base64, stored with the subscription and refused 400 `key` when malformed (Encrypted notifications). It also takes `{"kind": "app", "token", "label"}` for an open app, which needs no Apple setting (console-api.md, Notifications). The Web Push form went (t-1129) |
+| `GET /api/push/waiting` | The notifications waiting for an `app` device, unsealed, to the owner's session alone; the app asks every 10 seconds (console-api.md, `GET /api/push/waiting`) |
 | APNs payload | The role-only alert, the badge, `device`, the subscription's id, `thread` when there is one and, for a record to confirm, its name as `confirm`; the ids are strings. A device with a key also gets `mutable-content` 1, `ct` and `enc` (HPKE of `{title, card_id, origin, subtitle, text}`); with no key, or when encryption fails, neither |
 | Config | `[console] app_ids`, `apns_key_file`, `apns_key_id`, `apns_team_id`, `apns_topic`: kept settings |
 

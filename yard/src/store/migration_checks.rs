@@ -395,6 +395,12 @@ fn seed(conn: &Connection) -> rusqlite::Result<()> {
 /// Rows the generic seed cannot write, by table: SQL run instead of it.
 const SEEDS: &[(&str, &str)] = &[
     (
+        // A device's kind is `app` and its token 64 hex digits.
+        "app_notification_devices",
+        "INSERT INTO app_notification_devices (token, label)
+             VALUES ('0000000000000000000000000000000000000000000000000000000000000000', 'x');",
+    ),
+    (
         // An item is shelved on a work or a direct thread, not both.
         "shelf_items",
         "INSERT INTO shelf_items (work, kind, ref, title, by, at)

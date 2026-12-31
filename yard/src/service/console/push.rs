@@ -1,10 +1,11 @@
 //! Notifications, as the console serves them (`docs/design/console-api.md`,
-//! Amendment 2026-12-05 (9), ticket 36): the devices, the three switches and
-//! "Send a test". The sending is [`crate::push`].
+//! Amendment 2026-12-05 (9), ticket 36): the devices, the three switches,
+//! "Send a test" and what waits for an open app. The sending is [`crate::push`].
 
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use super::http::query_of;
 use super::{Answer, Console, Request, passkey, writes};
 use crate::push::{LABEL_MAX_CHARS, PushKey, apns, binding, key_path};
 use crate::store::{OWNER, PushSwitches, Store, format_stamp};
@@ -18,12 +19,14 @@ pub(crate) const SUBSCRIPTIONS: &str = "/api/push/subscriptions";
 pub(crate) const TEST: &str = "/api/push/test";
 /// `POST`: set the three switches.
 pub(crate) const SETTINGS: &str = "/api/push/settings";
+/// `GET`: what waits for an open app's device.
+pub(crate) const WAITING: &str = "/api/push/waiting";
 /// The header a console's poll carries while its page is in view.
 pub(crate) const VISIBLE_HEADER: &str = "x-yard-visible";
 
 /// Whether `path` is one of the notification routes.
 pub(crate) fn routed(path: &str) -> bool {
-    [PUSH, SUBSCRIPTIONS, TEST, SETTINGS].contains(&path) || device_of(path).is_some()
+    [PUSH, SUBSCRIPTIONS, TEST, SETTINGS, WAITING].contains(&path) || device_of(path).is_some()
 }
 
 fn device_of(path: &str) -> Option<i64> {
@@ -48,6 +51,16 @@ struct AppSubscription {
     /// Encrypted notifications): the title is encrypted to it.
     #[serde(default)]
     key: Option<String>,
+}
+
+/// An open app's form: the 32 random bytes it made once, in lower-case hex.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OpenApp {
+    #[serde(rename = "kind")]
+    _kind: String,
+    token: String,
+    label: String,
 }
 
 fn not_allowed(allow: &'static str) -> Answer {
@@ -78,6 +91,8 @@ impl Console {
         match (path, by, request.method) {
             (PUSH, _, _) if read => self.push_read(),
             (PUSH, _, _) => not_allowed("GET, HEAD"),
+            (WAITING, _, _) if read => self.waiting(request),
+            (WAITING, _, _) => not_allowed("GET, HEAD"),
             (_, Some(by), "DELETE") if device_of(path).is_some() => {
                 let id = device_of(path).unwrap_or_default();
                 self.push_write(by, |store| {
@@ -128,7 +143,7 @@ impl Console {
         // key file refused. Never the key's path, contents or a token.
         let app_off = apns::off(&self.config.get());
         self.read(PUSH, |store| {
-            let devices: Vec<Value> = store
+            let mut devices: Vec<Value> = store
                 .push_devices()?
                 .into_iter()
                 .map(|device| {
@@ -142,6 +157,17 @@ impl Console {
                     })
                 })
                 .collect();
+            devices.extend(store.app_notification_devices()?.into_iter().map(|device| {
+                json!({
+                    "id": device.id,
+                    "kind": "app",
+                    "label": device.label,
+                    "added_at": device.added_at.0,
+                    "last_sent_at": device.last_sent_at.map(|at| at.0),
+                    "failing": false,
+                })
+            }));
+            devices.sort_by_key(|device| device["added_at"].as_i64());
             Ok(Some(json!({
                 "public_key": key.public(),
                 "key_fingerprint": key.fingerprint(),
@@ -155,8 +181,96 @@ impl Console {
         })
     }
 
+    /// `GET /api/push/waiting?device=<id>&after=<n>`, for the owner's
+    /// session alone: the words are not sealed, so the reader's role token is
+    /// refused.
+    fn waiting(&self, request: &Request<'_>) -> Answer {
+        let store = match Store::open_configured(&self.config.get(), self.clock.clone()) {
+            Ok(store) => store,
+            Err(error) => return writes::Refusal::from(error).answer(),
+        };
+        match self.signed_in(&store, request) {
+            Ok(true) => {}
+            Ok(false) => {
+                return writes::Refusal::coded(403, "forbidden", "only the owner's session")
+                    .answer();
+            }
+            Err(error) => return writes::Refusal::from(error).answer(),
+        }
+        let (mut device, mut after) = (None, None);
+        for pair in query_of(request.target)
+            .split('&')
+            .filter(|p| !p.is_empty())
+        {
+            let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
+            let slot = match name {
+                "device" => &mut device,
+                "after" => &mut after,
+                _ => continue,
+            };
+            match value.parse::<i64>() {
+                Ok(number) => *slot = Some(number),
+                Err(_) => {
+                    return writes::Refusal::new(400, format!("{name} is a number")).answer();
+                }
+            }
+        }
+        let Some(device) = device else {
+            return writes::Refusal::new(400, "name the device: device=<id>").answer();
+        };
+        match store.app_notification_devices() {
+            Ok(devices) if devices.iter().any(|held| held.id == device) => {}
+            Ok(_) => return writes::Refusal::new(404, "not_found").answer(),
+            Err(error) => return writes::Refusal::from(error).answer(),
+        }
+        self.read(WAITING, |store| {
+            let page = store.waiting_app_notifications(device, after)?;
+            let notifications: Vec<Value> = page
+                .rows
+                .into_iter()
+                .map(|row| {
+                    json!({
+                        "n": row.id,
+                        "title": row.content.title,
+                        "subtitle": row.content.subtitle,
+                        "body": row.content.body,
+                        "thread": row.content.thread,
+                        "confirm": row.content.record,
+                    })
+                })
+                .collect();
+            Ok(Some(
+                json!({ "last": page.last, "notifications": notifications }),
+            ))
+        })
+    }
+
+    /// `POST /api/push/subscriptions` with `"kind": "app"`. It needs no
+    /// Apple setting, no contact and no push key. The token is in no answer,
+    /// log or event.
+    fn register_app(&self, by: &passkey::Admitted, body: Value) -> Answer {
+        let app = match serde_json::from_value::<OpenApp>(body) {
+            Ok(app) => app,
+            Err(error) => return writes::Refusal::new(400, error.to_string()).answer(),
+        };
+        let hex = |b: u8| matches!(b, b'0'..=b'9' | b'a'..=b'f');
+        if app.token.len() != 64 || !app.token.bytes().all(hex) {
+            return writes::Refusal::new(400, "token is 64 lower-case hex digits").answer();
+        }
+        let label = match label_of(&app.label) {
+            Ok(label) => label,
+            Err(refusal) => return refusal.answer(),
+        };
+        self.push_write(by, |store| {
+            let credential = by.credential(store)?;
+            let id = store.add_app_notification_device(&app.token, label)?;
+            store.bind_app_notification_device(id, credential, OWNER)?;
+            Ok(json!({ "ok": true, "id": id, "text": "Notifications are on for this device" }))
+        })
+    }
+
     /// `POST /api/push/subscriptions`: the Yard app on a device, `"kind":
-    /// "apns"`. The page's Web Push form is gone with the page (t-1129): any
+    /// "apns"`, or an open one, `"app"`. The page's Web Push form is gone with the page (t-1129): any
     /// other kind is refused 400. The token is in no answer, log or event.
     fn subscribe(&self, by: &passkey::Admitted, request: &Request<'_>) -> Answer {
         // The kind is checked before the app's fields, so the page's old
@@ -165,8 +279,10 @@ impl Console {
             Ok(body) => body,
             Err(refusal) => return refusal.answer(),
         };
-        if body.get("kind").and_then(Value::as_str) != Some("apns") {
-            return writes::Refusal::coded(400, "kind", "kind is apns").answer();
+        match body.get("kind").and_then(Value::as_str) {
+            Some("apns") => {}
+            Some("app") => return self.register_app(by, body),
+            _ => return writes::Refusal::coded(400, "kind", "kind is apns or app").answer(),
         }
         let subscription = match serde_json::from_value::<AppSubscription>(body) {
             Ok(subscription) => subscription,

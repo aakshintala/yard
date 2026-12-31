@@ -102,15 +102,7 @@ pub(crate) fn seal(key: &str, notice: &Notice, origin: Option<&str>) -> Result<S
     });
     if let Some(text) = &notice.text {
         plain["text"] = json!(text);
-        let body = match text.is_empty() {
-            true => line(notice),
-            false => text,
-        };
-        if let Some(subtitle) = notice
-            .subtitle
-            .as_deref()
-            .filter(|subtitle| !repeats(subtitle, &notice.role, body))
-        {
+        if let Some(subtitle) = shown(notice).0 {
             plain["subtitle"] = json!(subtitle);
         }
     }
@@ -127,6 +119,23 @@ pub(crate) fn seal(key: &str, notice: &Notice, origin: Option<&str>) -> Result<S
         enc: STANDARD.encode(enc.to_bytes()),
         ct: STANDARD.encode(ct),
     })
+}
+
+/// The subtitle, if any, and the body an app shows under the role's name once
+/// it has opened `notice`'s sealed part ([`seal`]).
+pub(crate) fn shown(notice: &Notice) -> (Option<&str>, &str) {
+    let Some(text) = &notice.text else {
+        return (None, &notice.title);
+    };
+    let body = match text.is_empty() {
+        true => line(notice),
+        false => text,
+    };
+    let subtitle = notice
+        .subtitle
+        .as_deref()
+        .filter(|subtitle| !repeats(subtitle, &notice.role, body));
+    (subtitle, body)
 }
 
 /// Whether `subtitle` is the role's name or the start of `body`, compared

@@ -2321,7 +2321,9 @@ The app shows the label too, and reads a name typed after `@` (app.md, Role name
 
 ## Notifications
 
-The installed page's notifications are gone (t-1129): `sw.js` and the manifest are deleted, and `POST /api/push/subscriptions` takes only the app's `apns` form (app.md, Notifications); the Web Push form is refused 400 `kind`. What is sent, and to which device, stands for the app. The key pair and `yard push rotate` stay: an app device is stored under the key's fingerprint and the console's origin, so a new pair or origin ends app devices too, and the sender still serves a Web Push row stored before. The Web Push lines below record what was built.
+The installed page's notifications are gone (t-1129): `sw.js` and the manifest are deleted, and `POST /api/push/subscriptions` takes the app's two forms, `apns` and `app` (app.md, Notifications and Server); the Web Push form is refused 400 `kind`. What is sent, and to which device, stands for the app. The key pair and `yard push rotate` stay: an app device is stored under the key's fingerprint and the console's origin, so a new pair or origin ends app devices too, and the sender still serves a Web Push row stored before. The Web Push lines below record what was built.
+
+An open app is a device too, of kind `app` (t-3183). It needs no Apple setting, contact or push key, `yard push rotate` leaves it, and `app_off` does not apply to it. Every rule below applies to it, a test included: where an Apple device is sent a request, it gets a waiting row, which it reads with `GET /api/push/waiting` while it runs.
 
 The console is installed on the owner's phone from the browser, and an installed web page can receive push notifications. What decides what is sent, and to which device, is in `yardd` and serves a later app unchanged.
 
@@ -2388,7 +2390,7 @@ The notification sheet and System's notifications card. Fixture: `fixtures/push.
 | `app_off` | string or null | Why nothing goes to the Yard app (app.md, Notifications): "Push to the app is off: set <names> in [console]", naming each unset `apns_key_file`, `apns_key_id`, `apns_team_id` and `apns_topic`, or why the key file was refused. Null while push to the app is set up. Never the key's path or contents | config, the key file's mode |
 | `app_key_refused` | boolean | `app_off` is the key file refused, which System shows too | as above |
 | `devices[].id` | integer | The device; `DELETE /api/push/subscriptions/{id}` removes it, and a console it belongs to sends it in `X-Yard-Visible` | `push_subscriptions` |
-| `devices[].kind` | string | `web` for an installed console, `apns` for the Yard app | `push_subscriptions` |
+| `devices[].kind` | string | `web` for an installed console, `apns` for the Yard app on Apple's push, `app` for an open app | `push_subscriptions`, `app_notification_devices` |
 | `devices[].label` | string | The name the owner gave it when turning notifications on: 1 to 40 characters, filled in from the browser (`iPhone, Safari`, or `This device`) | as above |
 | `devices[].added_at` | ms | When it was subscribed | as above |
 | `devices[].last_sent_at` | ms or null | When a notification last reached its push service; null before the first | as above |
@@ -2398,13 +2400,20 @@ The notification sheet and System's notifications card. Fixture: `fixtures/push.
 
 | Where | Rule |
 |---|---|
-| Writes | `POST /api/push/subscriptions`, `{"kind": "apns", "token", "environment", "label", "key"}` (app.md, Server): the write binds the registration to the session's passkey, read in its transaction; re-registering the same token transfers it to that passkey (D-2602-3). Any other form or kind is 400 `kind`; the Web Push form, `{"endpoint", "keys", "label"}`, is no longer taken (t-1129). `key` is optional, the device's P-256 public key as a raw X9.63 point in standard base64, to which `yardd` encrypts the thread's title, card id, the console's origin and the start of the message (app.md, Encrypted notifications); a malformed one is 400 `key`. `DELETE /api/push/subscriptions/{id}`. `POST /api/push/test`. `POST /api/push/settings`, `{"needs_you", "alerts", "replies"}`; a `permission` field from an older client is ignored (D-1184-1) |
+| Writes | `POST /api/push/subscriptions`, `{"kind": "apns", "token", "environment", "label", "key"}` (app.md, Server): the write binds the registration to the session's passkey, read in its transaction; re-registering the same token transfers it to that passkey (D-2602-3). `{"kind": "app", "token", "label"}` registers an open app: `token` is 32 random bytes in lower-case hex (400 `token` otherwise) that the app makes once and keeps, and a second post with it updates the same device, which is how it is renamed. It is bound to the session's passkey the same way and answers as `apns` does. An `app` id never equals an `apns` or `web` one. Any other form or kind is 400 `kind`; the Web Push form, `{"endpoint", "keys", "label"}`, is no longer taken (t-1129). `key` is optional, the device's P-256 public key as a raw X9.63 point in standard base64, to which `yardd` encrypts the thread's title, card id, the console's origin and the start of the message (app.md, Encrypted notifications); a malformed one is 400 `key`. `DELETE /api/push/subscriptions/{id}`. `POST /api/push/test`. `POST /api/push/settings`, `{"needs_you", "alerts", "replies"}`; a `permission` field from an older client is ignored (D-1184-1) |
+| Waiting | `GET /api/push/waiting?device=<id>&after=<n>`, below |
 | Requests | A client may send `X-Yard-Visible: <subscription id>` on a poll while it is in view; the deleted page did, and no client sends it now |
 | Config | `[console] push_hosts`, `[console] push_contact`: kept settings |
 | Store | `push_subscriptions` and the three switches (the old `permission` column is dropped by t-1185). A nullable `credential` references the registering passkey; NULL means a legacy registration of unknown passkey. Revoking a live passkey removes its registrations and every NULL registration, each with `push.removed`, in the revocation transaction; revoking a non-live passkey removes none (D-2602-3). Other passkeys' registrations stay. The key pair is a file, not a row |
 | `yard push` | `rotate` |
 | Events | `push.subscribed`, `push.removed`, `push.failed` (device, status) |
 | `system` | `trouble[].kind` includes `push` |
+
+### GET /api/push/waiting
+
+What waits for an open app: `{"last": <n>, "notifications": [{"n", "title", "subtitle", "body", "thread", "confirm"}]}`, oldest first, at most 50. `title` is the role's label, `subtitle` the thread's title or null, `body` the start of the message, as the Mac shows them after opening a sealed one (app.md, Encrypted notifications); `thread` is the thread's id and `confirm` a record's name, each null when there is none. The words are not sealed, so it wants the owner's signed-in session: a role's token is 403 `forbidden`.
+
+With no `after`, `notifications` is empty and `last` is the newest number, so an app that starts replays nothing. With `after`, `last` is the number of the last row returned, or the newest number when none is. A device that is gone is 404 `not_found`. It answers at once; the app asks every 10 seconds. A held-open connection was rejected, since `yardd` holds few. A read deletes nothing; a row expires after one hour.
 
 ## System
 

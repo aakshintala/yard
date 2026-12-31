@@ -1,15 +1,34 @@
 //! Storage for open-app devices and their waiting notifications. This queue is
-//! separate from push delivery; it does not register a device for push or send.
+//! separate from push delivery: the sender ([`crate::push`]) puts a row here
+//! where it would send an Apple device a request.
 
 use rusqlite::{OptionalExtension, params};
+use serde_json::json;
 
+use super::push::PUSH_SUBSCRIBED;
 use super::{Store, StoreError};
+use crate::values::ids::Timestamp;
 
 /// A registered open-app device. The token is a credential and must not be logged.
 pub struct AppNotificationDevice {
     pub id: i64,
     pub token: String,
     pub label: String,
+    pub(crate) added_at: Timestamp,
+    /// When the newest row was made for it.
+    pub(crate) last_sent_at: Option<Timestamp>,
+}
+
+const COLUMNS: &str = "id, token, label, added_at, last_sent_at";
+
+fn device(row: &rusqlite::Row<'_>) -> rusqlite::Result<AppNotificationDevice> {
+    Ok(AppNotificationDevice {
+        id: row.get(0)?,
+        token: row.get(1)?,
+        label: row.get(2)?,
+        added_at: Timestamp(row.get(3)?),
+        last_sent_at: row.get::<_, Option<i64>>(4)?.map(Timestamp),
+    })
 }
 
 /// The content to keep for one open-app device.
@@ -42,11 +61,40 @@ impl Store {
     /// Register a lowercase 32-byte hex token, or relabel its existing device.
     pub fn add_app_notification_device(&self, token: &str, label: &str) -> Result<i64, StoreError> {
         Ok(self.conn.query_row(
-            "INSERT INTO app_notification_devices (token, label) VALUES (?1, ?2)
+            "INSERT INTO app_notification_devices (token, label, added_at) VALUES (?1, ?2, ?3)
              ON CONFLICT(token) DO UPDATE SET label = excluded.label RETURNING id",
-            params![token, label],
+            params![token, label, self.now().0],
             |row| row.get(0),
         )?)
+    }
+
+    /// Associate a registration with the passkey of its latest session, and
+    /// record it. The caller holds the same transaction as the registration.
+    pub(crate) fn bind_app_notification_device(
+        &self,
+        id: i64,
+        credential: i64,
+        by: &str,
+    ) -> Result<(), StoreError> {
+        let label: String = self.conn.query_row(
+            "UPDATE app_notification_devices SET credential = ?2 WHERE id = ?1 RETURNING label",
+            params![id, credential],
+            |row| row.get(0),
+        )?;
+        self.audit_push(by, PUSH_SUBSCRIBED, json!({ "device": id, "label": label }))
+    }
+
+    /// The devices of a revoked passkey, or of one that is unknown.
+    pub(super) fn app_notification_devices_of(
+        &self,
+        credential: i64,
+    ) -> Result<Vec<i64>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT id FROM app_notification_devices
+             WHERE credential = ?1 OR credential IS NULL ORDER BY id",
+        )?;
+        let rows = statement.query_map([credential], |row| row.get(0))?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 
     /// Look up an app's registration by its token.
@@ -57,31 +105,19 @@ impl Store {
         Ok(self
             .conn
             .query_row(
-                "SELECT id, token, label FROM app_notification_devices WHERE token = ?1",
+                &format!("SELECT {COLUMNS} FROM app_notification_devices WHERE token = ?1"),
                 [token],
-                |row| {
-                    Ok(AppNotificationDevice {
-                        id: row.get(0)?,
-                        token: row.get(1)?,
-                        label: row.get(2)?,
-                    })
-                },
+                device,
             )
             .optional()?)
     }
 
-    /// List registered open-app devices for a future sender.
+    /// Every registered open-app device, oldest first.
     pub fn app_notification_devices(&self) -> Result<Vec<AppNotificationDevice>, StoreError> {
-        let mut stmt = self
-            .conn
-            .prepare("SELECT id, token, label FROM app_notification_devices ORDER BY id")?;
-        let rows = stmt.query_map([], |row| {
-            Ok(AppNotificationDevice {
-                id: row.get(0)?,
-                token: row.get(1)?,
-                label: row.get(2)?,
-            })
-        })?;
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT {COLUMNS} FROM app_notification_devices ORDER BY id"
+        ))?;
+        let rows = stmt.query_map([], device)?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
@@ -103,7 +139,12 @@ impl Store {
             "INSERT INTO app_waiting_notifications (device_id, title, subtitle, body, thread, record, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             params![device_id, content.title, content.subtitle, content.body, content.thread, content.record, content.created_at],
         )?;
-        Ok(self.conn.last_insert_rowid())
+        let row = self.conn.last_insert_rowid();
+        self.conn.execute(
+            "UPDATE app_notification_devices SET last_sent_at = ?2 WHERE id = ?1",
+            params![device_id, content.created_at],
+        )?;
+        Ok(row)
     }
 
     /// Read at most 50 rows after the exclusive cursor. Without a cursor,

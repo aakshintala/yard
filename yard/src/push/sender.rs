@@ -1,6 +1,7 @@
 //! Durable notification progress and delivery to each device.
 
 use super::*;
+use crate::store::NewAppNotification;
 use serde::{Deserialize, Serialize};
 
 /// A send to try again.
@@ -183,6 +184,7 @@ impl Pusher {
         }
         self.source = None;
         self.born = self.clock.now();
+        store.expire_app_notifications(self.born.0)?;
         while self.hub.take_test() {
             if let Err(error) = self
                 .notify(store, &Notice::test())
@@ -325,20 +327,29 @@ impl Pusher {
             .is_some_and(|console| console.push_contact.is_some());
         let app = store.push_devices()?.iter().any(|device| device.is_app())
             && self.apns_settings().is_some();
-        if !contact && !app {
-            return Ok(());
-        }
-        self.key(store)?;
         let mut devices = Vec::new();
-        for device in store.push_devices()? {
-            let reached = if device.is_app() { app } else { contact };
-            if reached && !self.held_back(store, notice, Some(device.id), now)? {
-                devices.push(device);
+        if contact || app {
+            self.key(store)?;
+            for device in store.push_devices()? {
+                let reached = if device.is_app() { app } else { contact };
+                if reached && !self.held_back(store, notice, Some(device.id), now)? {
+                    devices.push(device);
+                }
             }
         }
-        if devices.is_empty() {
+        // An open app needs no setting and no key: where an Apple device
+        // gets a request, it gets a row. Made last, so a key that cannot be
+        // read leaves no row for the next tick to make again.
+        let mut open_apps = Vec::new();
+        for device in store.app_notification_devices()? {
+            if !self.held_back(store, notice, Some(device.id), now)? {
+                open_apps.push(device.id);
+            }
+        }
+        if devices.is_empty() && open_apps.is_empty() {
             return Ok(());
         }
+        self.queue_for_apps(store, &open_apps, notice)?;
         for device in devices {
             self.retries.push(Retry {
                 device: device.id,
@@ -353,6 +364,31 @@ impl Pusher {
             self.last_per_thread.insert(thread, now);
         }
         Ok(())
+    }
+
+    /// One waiting row of `notice` for each of `devices`, in the words an
+    /// Apple device shows once it has opened the sealed ones.
+    fn queue_for_apps(
+        &self,
+        store: &Store,
+        devices: &[i64],
+        notice: &Notice,
+    ) -> Result<(), StoreError> {
+        let (subtitle, body) = apns::shown(notice);
+        let content = NewAppNotification {
+            title: notice.role.clone(),
+            subtitle: subtitle.map(str::to_string),
+            body: body.to_string(),
+            thread: notice.thread,
+            record: notice.confirm.clone(),
+            created_at: self.clock.now().0,
+        };
+        store.joined(|| {
+            for device in devices {
+                store.enqueue_app_notification(*device, &content)?;
+            }
+            Ok(())
+        })
     }
 
     /// The app's settings and key, or `None` while push to the app is off.
