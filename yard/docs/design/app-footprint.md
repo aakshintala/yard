@@ -1,6 +1,6 @@
 # The Mac app's memory, CPU and energy
 
-Status: first measurement, 2026-12-13; step 4 on the owner's Mac, 2026-12-18; hidden and minimised measured again, 2026-12-23, on main `97017afca305` with Rune `080b6271e3f0` (holds rune#11348). The memory and idle-CPU budget it sets is in `app.md`, Budget. Items marked UNVERIFIED are claims nobody has checked; OPEN marks a measurement not yet taken.
+The memory and idle-CPU budget is in [app.md](app.md), Budget. Items marked UNVERIFIED are claims nobody has checked; OPEN marks a measurement not yet taken.
 
 ## How to measure
 
@@ -33,27 +33,7 @@ For GPU memory by resource (glyph atlas, images, avatars), record in Instruments
 
 ## At rest, window open
 
-Build 711 (commit `7fa2fa1431fb`, three app commits behind main on the day). Window 3534 × 2118 pixels (a Retina window filling most of a 16-inch screen), scale 2, Home open, signed in.
-
-| Measure | Value |
-|---|---|
-| Physical footprint | 121 MB |
-| Peak footprint during start | 259 MB |
-| Resident (RSS) | 32 MB; the rest of the footprint is compressed or swapped out (vmmap: 114 MB swapped of 258 MB writable) |
-
-The footprint by category:
-
-| Category | Size | What it is |
-|---|---|---|
-| IOSurface, 7 regions | 88 MB | The window's drawing surfaces. One surface at this size is 3534 × 2118 × 4 bytes = 29.9 MB, so 88 MB is three: a triple-buffered swap chain. It scales with the window's pixel area, not with what the app shows |
-| malloc (`MALLOC_SMALL`, `TINY`, metadata) | 17 MB | The app's own heap. `heap` finds 9 MB live in 38,464 nodes; the other 8 MB is fragmentation (49%) |
-| GPU, other (`IOAccelerator`, owned graphics) | 8 MB | Textures and buffers: the glyph atlas and decoded images live here |
-| Binary and libraries (`__DATA*`, `__AUTH*`) | 4 MB | Dirty pages of the loaded code |
-| The rest | 4 MB | Stacks, page table, Core Animation, Core UI |
-
-Clean memory (the binary's `__TEXT`, 14 MB, and mapped files, 4 MB) is not counted in the footprint: the system drops it at no cost.
-
-So the store of posts read, avatars and the glyph atlas together are under 25 MB at rest. Three quarters of the footprint is the swap chain. The 150 MB the owner saw is consistent with this plus a few screens' images; it does not point at a leak. Hidden, one surface stays; minimised, two do (Hidden and minimised, below).
+The window's triple-buffered swap chain scales with its pixel area. Hidden and minimised states retain drawable surfaces (see below).
 
 The 259 MB peak at start is transient. Part of it is measured: Rune's damage target, a fourth full-window texture of 32.56 MiB, lives for the first 12 seconds ("The heap and the GPU memory by part"). The rest is driver-side GPU memory the process owns for a second or two after launch (Peak over the hour, below).
 
@@ -79,38 +59,13 @@ Two readings. "At launch" is build 949, started fresh on 2026-12-16 with the own
 
 How far the caller figures reach: the bucket sizes and the nodes of 4 KB or more come from `heap` and are exact. The caller by stack comes from `malloc_history`, which has no stack for 40 KB of live blocks (above) and whose call graph holds 37,082 of the 38,015 nodes. The by-owner share of the nodes under 4 KB (`yard_app::client` 20 KB, the glyph cache 40 KB) is read from the leaves of that graph that parse cleanly; a parser that loses leaves understates a share, so read those as lower bounds. The readings are kept in `app-footprint-heap-b949.txt` (the `heap -s` totals, every node of 4 KB or more with its allocating function, the `malloc_history` stack gap, the stacks of the nodes of 128 KB or more, and the nodes under `yard_app::client` and the glyph cache), and `bash yard/scripts/footprint-heap-check.sh` checks them: the four buckets of the `Sizes:` line must equal its node and byte totals, the seven nodes of 128 KB or more must have the owners named above, the stack gap must read 1,015 blocks and 40 KB, and each figure must appear in this table. What the script cannot check, and the file shows only for reading, is the caller shares under 4 KB and the Rune paint build subtree total (332 KB, 13 nodes) taken from the call graph. The 4 to 128 KB list above comes from the kept `heap --addresses=all` section, which ran 7 s after `heap -s` and sees 241 nodes, not 240.
 
-The trace also shows the swap chain from launch: three `CAMetalLayer` drawables of 31.70 MiB each (3600 × 2260 × 4 bytes), 95.1 MiB, the IOSurface row above. And one more full-window texture: Rune's damage target (`rune_render` `arm_damage_target`), 32.56 MiB, made 1.2 s after launch and freed 11.7 s later. That texture is part of the peak at start.
+The trace also shows the swap chain from launch: three `CAMetalLayer` drawables of 31.70 MiB each (3600 × 2260 × 4 bytes), 95.1 MiB of IOSurface. And one more full-window texture: Rune's damage target (`rune_render` `arm_damage_target`), 32.56 MiB, made 1.2 s after launch and freed 11.7 s later. That texture is part of the peak at start.
 
 What this changes: the heap at launch is 7.8 MB live, and posts are almost none of it; most of it is the system frameworks, the window and Rune. The growth to 143 MB after three hours is mostly free heap (fragmentation), and live data grew by about 7 MB. A budget on the footprint at an hour needs to allow for it; the next measurement is whether the zone keeps growing over a day.
 
 ## The heap by caller, an hour after start
 
-Taken on 2026-12-13 from a copy of the app started with `MallocStackLogging=lite`, one hour after start (t-754). The window was made a little larger during the hour, which is why IOSurface is 95 MB, not 88 MB. Commands: `footprint -p $P` and `heap -s --sortBySize $P`.
-
-| Measure | Value |
-|---|---|
-| Physical footprint | 166 MB (peak 356 MB) |
-| IOSurface | 95 MB in 7 regions |
-| `IOAccelerator` (graphics) | 3.4 MB |
-| `MALLOC_SMALL` dirty | 33 MB |
-| Live heap | 13.3 MB in 57,848 nodes |
-
-The live heap after an hour (13.3 MB) is smaller than after three hours of the earlier build (14.9 MB), while the malloc zone holds 33 MB dirty. So the heap's growth is free space the allocator keeps, not live objects: this hour shows no leak.
-
-The largest live callers:
-
-| Caller | Live |
-|---|---|
-| Rune, vector growth (`rune` `RawVec` grow) | 0.9 MB |
-| Objective-C method caches | 0.76 MB |
-| `ureq` response buffers | 0.59 MB |
-| `rune_text` vectors | 0.80 MB in two sites |
-| `CFString` | 0.43 MB |
-| Rune's frame tables (`shrink_frame_tables`) | 0.41 MB |
-| Swift metadata | 0.37 MB |
-| Glyph cache entries (`rune_text` `glyph_cache`) | 0.18 MB |
-
-No caller holds more than 1 MB. UNVERIFIED: how much the app was used in that hour; a day-long reading is still the test of whether the zone keeps growing.
+UNVERIFIED: how much the app was used in the measured hour; a day-long reading is still the test of whether the zone keeps growing.
 
 ## Peak over the hour
 
@@ -125,17 +80,6 @@ Method:
 3. In a second start, record a Metal System Trace from launch (`xctrace record --template 'Metal System Trace' --launch`, 45 s) and read `metal-current-allocated-size` and `metal-resource-allocations`. Do not read a footprint peak from a traced run: tracing alone raises the footprint to 230 MB and more.
 4. In a third start under `MallocStackLogging=full`, run `malloc_history $P -highWaterMark` to see how much of the peak is malloc or `vm_allocate`.
 
-Numbers:
-
-| Measure | Value |
-|---|---|
-| Footprint, sampled every 0.1 s from launch | 153 MB for about 1 s, then 51 MB |
-| `Owned physical footprint (unmapped) (graphics)` at the peak | 98 MB in 35 regions; 2 MB at rest |
-| The same line over 10 `vmmap -summary` samples after the peak | 99, 83, 67, 55, 43, 35, 31, 27, 23, 19 MB: 16 MB steps at first, then 12, 8 and 4 MB, while the footprint already reads 51 MB: the memory is purgeable and no longer counted |
-| Installed copy, footprint only, first 28 s | 134, 245, 137, 256, 76 MB |
-| `malloc_history -highWaterMark`, heap and VM at the high water | 60.8 MB, against `Physical footprint (peak)` 190.5 MB. Its only large stack is `IOSurfaceCreate` under `CAMetalLayer nextDrawable` (24.8 MB, the swap chain) |
-| Metal System Trace, `metal-current-allocated-size` | never above 28.03 MiB: two 12.39 MiB drawables at 2200 × 1440, the 2.06 MiB glyph atlas, 128 KiB buffers. 31 resources, none above 12.4 MiB |
-
 So at least 130 MB of the peak is neither malloc nor a resource the trace lists, and a `malloc_history` call tree cannot name a caller for it. What the trace does not list and the graphics line counts is memory the Metal driver allocates for the process and releases within seconds, in steps of up to 16 MB. Ruled out as the cause of the launch burst: Rune's damage target, which is capped at 32 MiB on Apple Silicon (`APPLE_TBDR_RETAINED_MAX_BYTES`), and picture decoding, because the scratch copy had no posts and drew no picture. Picture decoding is not ruled out for the owner's hour-long run. `decode` in `pictures.rs` decodes a picture whole before `rgba` reduces it, and the app asks for a post image at up to 1200 pixels a side (`TILE_SIDE`) and for the full-size screen at up to 8192 (`FULL_SIDE`, `ui/image.rs`). The console fits a picture to 1024 pixels a side and 512 KB, so a fitted one decodes to about 4 MB (8 MB with the copy `to_rgba8` makes). A full-size image that is not fitted can decode to as much as 8192 × 8192 × 4 bytes, 256 MB, and no measurement covers it. The app uses no blur or backdrop layer.
 
 `Physical footprint (peak)` counts this driver memory. A peak reading is therefore not a budget measure, and `app.md`'s Budget stays on the footprint at rest.
@@ -146,7 +90,7 @@ OPEN: if a later measurement shows the burst costs something visible, a stall or
 
 ## CPU and energy, at rest
 
-Idle with the window open, over 30 samples of 2 seconds: CPU averages 0.3%, never above 1.8%; `top`'s energy impact tracks CPU (0.3 average). The samples are zero except for a short burst about every 10 seconds, which matches the app's periodic reads. Nine threads. No idle wakeups were counted by `top`.
+Idle CPU and energy are measured with the method above; the budget is in [app.md](app.md).
 
 ## Hidden and minimised
 

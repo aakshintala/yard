@@ -24,31 +24,35 @@ system-tab-fuel "" 241 137 55 32 bg=#e0e0e0 ink=#202020 label="Fuel 6"
 system-tab-reports "" 300 137 60 32 bg=#e0e0e0 ink=#202020 label="Reports"
 - "Reports" 310 147 40 12 bg=#e0e0e0 ink=#202020
 system-list "" 0 177 390 601 bg=#e0e0e0 ink=#202020
-system-panel "" 0 -165 390 967 under the bar label="Machines"
-- "Machines" 16 -145 65 21 empty
-- "2 connected" 89 -141 285 12 empty
-- "box" 28 -104 23 20 empty
-- "connected" 59 -100 55 12 empty
-- "Lanes" 28 -78 64 12 empty
-- "+2 waiting" 282 -78 54 12 empty
-- "Builds" 28 -60 64 12 empty
-- "Jobs" 28 -42 64 12 empty
-- "Disk" 28 -24 64 12 empty
-- "not known" 100 -24 174 12 empty
-- "Memory" 28 -6 64 12 cut by the top
-- "not known" 100 -6 174 12 cut by the top
-- "mac" 28 42 26 20 cut by the top
-- "connected" 62 46 55 12 cut by the top
-- "Lanes" 28 68 64 12 cut by the top
-- "Builds" 28 86 64 12 cut by the top
-- "Jobs" 28 104 64 12 cut by the top
-- "Disk" 28 122 64 14 cut by the top
-- "12 GB free" 119 123 54 12 cut by the top
-- "Memory" 28 142 64 14 cut by the top
-- "6 GB free" 119 143 49 12 cut by the top
-- "Worker" 28 162 64 28 cut by the top ink=#606369cc
-- "0.1.0, 2 threads" 100 162 174 12 cut by the top
-- "token expires in 3 days" 119 177 120 12 bg=#e0e0e0 ink=#202020
+system-panel "" 0 -201 390 1003 under the bar label="Machines"
+- "Machines" 16 -181 65 21 empty
+- "2 connected" 89 -177 285 12 empty
+- "box" 28 -140 23 20 empty
+- "connected" 59 -136 55 12 empty
+- "Lanes" 28 -114 64 12 empty
+- "+2 waiting" 282 -114 54 12 empty
+- "Builds" 28 -96 64 12 empty
+- "Jobs" 28 -78 64 12 empty
+- "Disk" 28 -60 64 12 empty
+- "not known" 100 -60 174 12 empty
+- "Memory" 28 -42 64 12 empty
+- "not known" 100 -42 174 12 empty
+- "Roles" 28 -24 64 12 empty
+- "remote role placement disabled" 100 -24 174 12 empty
+- "mac" 28 24 26 20 cut by the top
+- "connected" 62 28 55 12 cut by the top
+- "Lanes" 28 50 64 12 cut by the top
+- "Builds" 28 68 64 12 cut by the top
+- "Jobs" 28 86 64 12 cut by the top
+- "Disk" 28 104 64 14 cut by the top
+- "12 GB free" 119 105 54 12 cut by the top
+- "Memory" 28 124 64 14 cut by the top
+- "6 GB free" 119 125 49 12 cut by the top
+- "Worker" 28 144 64 28 cut by the top
+- "0.1.0, 2 threads" 100 144 174 12 cut by the top
+- "token expires in 3 days" 119 159 120 12 cut by the top
+- "Roles" 28 178 64 12 bg=#e0e0e0 ink=#808080
+- "remote role placement disabled" 100 178 174 12 bg=#e0e0e0 ink=#606060
 - "Check times by repo" 16 220 137 21 bg=#e0e0e0 ink=#202020
 - "example/fiber on box" 16 254 206 20 bg=#e0e0e0 ink=#202020
 - "check 11.5 / 19 min" 16 276 96 12 bg=#e0e0e0 ink=#606060

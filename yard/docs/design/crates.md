@@ -446,9 +446,9 @@ permission implicit in this document. Keep scans/fmt/clippy/app policy.
 
 ## 6. Read-only weekly replay
 
-[crates-history.md](crates-history.md) gives **every one of 652 first-parent
-landings**, not a hand-picked sample: a hypothetical checks-packaging-stage
-estimated share and a final-stage estimated share for each. The checks column
+The replay covered **every one of 652 first-parent landings**, not a
+hand-picked sample: a hypothetical checks-packaging-stage estimated share and
+a final-stage estimated share for each. The checks column
 is retained as evidence for rejecting it as the first savings-gated move;
 it is not a recommended first production stage. No production pilot was
 nominated, so none needs its own same-window replay (the 12-27 figures in

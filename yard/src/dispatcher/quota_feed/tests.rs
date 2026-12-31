@@ -949,6 +949,34 @@ fn a_job_depleted_reading_outlasts_a_newer_feed_reading_until_its_time() {
     assert_eq!(chosen(&list, view).as_deref(), Some("a-1"));
 }
 
+/// A session limit hidden from System still constrains the model pick.
+#[test]
+fn a_hidden_session_limit_still_affects_the_pick() {
+    let body = feed(json!([provider(
+        "p-a",
+        "healthy",
+        json!([
+            limit("session", 11, "2026-12-13T15:00:00Z", "healthy"),
+            limit("weekly", 80, "2026-12-16T00:00:00Z", "healthy")
+        ])
+    )]));
+    let (store, _clock, _dir) = store_with("session-pick", &body);
+    let list = [
+        entry("a-1", "p-a", Some("session")),
+        entry("b-1", "p-b", None),
+    ];
+    let mut quota = Quota::default();
+    quota.providers.insert(
+        "p-a".to_string(),
+        QuotaProvider {
+            min_left: Some(20),
+            ..Default::default()
+        },
+    );
+    let view = store.quota_view(&quota).unwrap();
+    assert_eq!(chosen(&list, view).as_deref(), Some("b-1"));
+}
+
 /// The feed's reset for a job whose message gave none: the reset of the
 /// entry's own quota, else of the provider's lowest; none from a stale
 /// reading.
