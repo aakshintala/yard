@@ -290,7 +290,15 @@ The `ci_failed` park stays for the limit below, not for every failure.
 
 The fix-CI brief differs from the review-findings fix brief in what it is given and in its steps:
 
-- Given: the failed jobs, each failing test by full identity, the full available log of each selected job (including any panic or assertion, wherever it appears), and the verdict's list of new failures.
+- Given: the failed jobs, each failing test by full identity, an excerpt of each selected job's log, the file of whole logs, and the verdict's list of new failures.
+  The brief carries the excerpts and the file carries every selected job's whole log, under a line naming the job (t-3306).
+  The logs' part of the brief, headings, fences and left-out markers included, is at most 50,000 bytes over all jobs; logs that fit it together stay whole.
+  Otherwise lines are taken a kind at a time over all the logs: panic and assertion lines with their compared values, surviving mutants, the rest of the messages, failed tests, last lines, errors.
+  A panic or assertion line, its first message line and its compared values are never cut, unless those lines alone pass the limit: then each long one keeps both ends, at least 300 bytes, and the file holds it whole.
+  A further message line is whole or left out, and any other line is cut to 2,000 bytes, keeping both ends.
+  Mutant lines past the limit are counted as only in the file, as is a job no line of which fits.
+  The runner writes the file in the job's directory on the job's host and names it in the brief.
+  A host that can't be sent it says the log is not available, and the job still runs; a log past the 16 MiB a host is sent is named as missing.
   main's failures are not its business: the verdict already left them out.
   When the verdict supplies a synthetic `yard/ci` failure while the PR check read still shows the jobs pending, the brief selects their logs by the new failures' full workflow/job identities, and includes each `fix_first_pattern` match as for a failed job read directly.
 - Steps, in order: reproduce each failing test locally, through `yard slot run`, or directly when it compiles nothing (`briefs/host-cpu.md` holds the list, t-2014).
@@ -310,8 +318,8 @@ Every round counts, a `blocked` one included.
 The review-findings fix brief drops "The whole suite runs on main after merge, not before", which stopped being true when PR CI came back.
 The same line goes from build.md, worker.md section 6d and pipeline.md section 5.
 
-For each new test named by the verdict, yardd reads the matching workflow and job's current-attempt JUnit report and adds the failure message and captured output to the fix brief, up to the first 8,000 characters per test.
-If the report cannot be read, names no matching test, or has no message or output, the brief says the JUnit failure message is missing and retains the usual logs.
+For each new test named by the verdict, yardd reads the matching workflow and job's current-attempt JUnit report and adds the failure message and captured output to the fix brief, up to the first 8,000 characters per test; the tests share 40,000 characters, at least 600 each.
+If the report cannot be read, names no matching test, or has no message or output, the brief says the JUnit failure message is missing and retains the usual log excerpts.
 The job gets no GitHub access; yardd reads the report.
 
 With a verdict, `wait_ci.failed` carries the unforgiven tests in `new` and every failed check in `checks`: main's own red does not remove a check, since the verdict judged it test by test, and the brief names each new test and leaves the rest of a job's log to main.

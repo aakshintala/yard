@@ -173,6 +173,11 @@ Usage is per run. The parser adds up the usage of the run's own turns from the s
 
 The parser also reports a compaction when the stream shows one, and roles.md section 10 takes a compaction from that report.
 
+After a compaction the runner sends a lane job's ticket back only to a session that no longer holds it (`Driver::keeps_person_messages`, t-3306).
+Fiber keeps every message from the person whole through a compaction (seen in t-3053, job 46618), so the ticket in the session's first prompt and each message since are still there, and nothing is sent.
+Claude Code summarises them, so it is sent the ticket after every compaction.
+UNVERIFIED for every other harness, so each is sent it too.
+
 ### The owner's messages
 
 A prompt is yard's text, then the owner's messages in order, each whole and unchanged (`Spec::owner_messages`). The status instruction, where a job gets it, stays with yard's text, so the owner's words come last. A job with no owner message is started as before. An activation's prompt carries them: `yardd` builds one per owner post new to the session, by the rules of roles.md section 10, "The owner's words". No other job has any.
