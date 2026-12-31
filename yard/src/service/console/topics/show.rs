@@ -62,12 +62,14 @@ fn text_of(post: &Post) -> String {
     }
 }
 
-/// Whether `post` is a question inside `topic` that ended with no answer. An
-/// app from before `question_state` takes any unanswered question of an open
-/// thread as waiting, so a read gives such a one as text and never as a card.
+/// Whether `post` is a question of `topic` that ended with no answer while
+/// its thread can go on: one inside it, or the root of a thread still open.
+/// An app from before `question_state` takes any unanswered question of an
+/// open thread as waiting, so a read gives such a one as text and never as a
+/// card. The root of a settled thread stays the card it was.
 pub(super) fn ended_inside(topic: &Topic, post: &Post) -> bool {
     post.kind == PostKind::Question
-        && post.id != topic.root.id
+        && (post.id != topic.root.id || topic.open)
         && !matches!(
             topic.question_state(post),
             QuestionState::Open | QuestionState::Answered

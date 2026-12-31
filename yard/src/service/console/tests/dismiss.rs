@@ -197,10 +197,10 @@ fn an_alert_still_owed_through_a_question_counts_once() {
     let body = format!(r#"{{"topics": [{one}]}}"#);
     let (_, value) = dismiss(&world, &phone, &body);
     assert_eq!(
-        value["dismissed"], 0,
-        "still owed through the question: {value}"
+        value["dismissed"], 1,
+        "the alert, not the question: {value}"
     );
-    assert_eq!(needs_you(&world), vec![one], "the thread stays");
+    assert_eq!(needs_you(&world), vec![one], "the question stays");
     let posts = all_posts(&world);
     let (_, value) = dismiss(&world, &phone, &body);
     assert_eq!(value["dismissed"], 0, "{value}");

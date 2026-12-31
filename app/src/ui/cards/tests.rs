@@ -197,6 +197,39 @@ fn on_the_mac_only_the_cards_send_answer_answers_and_the_boxs_send_replies() {
     only_the_cards_send_answer_answers((MAC.0, 2400.0));
 }
 
+/// t-3351: two open questions of one thread are two cards, each with its own controls, and one's
+/// answer or closing note names that one alone.
+#[test]
+fn each_open_question_of_a_thread_is_answered_or_closed_by_its_own_card() {
+    for size in [TALL, (MAC.0, 2400.0)] {
+        let fake = Arc::new(Fake::console());
+        serve(&fake, 10, |thread| {
+            let mut other = post(thread, 18).clone();
+            other["id"] = 900.into();
+            thread["posts"].as_array_mut().unwrap().push(other);
+        });
+        let mut rt = opened(&fake, size, 10);
+        assert!(has(&rt, "pick-18-A") && has(&rt, "pick-900-A"));
+        // The earlier one, though another was asked since.
+        click(&mut rt, "pick-18-B");
+        assert!(has(&rt, "send-answer-18") && !has(&rt, "send-answer-900"));
+        click(&mut rt, "send-answer-18");
+        assert_eq!(
+            sent(&fake, "/api/questions/18/answer"),
+            [json!({"option": "B"})]
+        );
+        assert!(sent(&fake, "/api/questions/900/answer").is_empty());
+        click(&mut rt, "add-note-900");
+        typed(&mut rt, "note-900", "Neither");
+        click(&mut rt, "close-note-900");
+        assert_eq!(
+            sent(&fake, "/api/questions/900/close"),
+            [json!({"text": "Neither"})]
+        );
+        assert!(sent(&fake, "/api/questions/18/close").is_empty());
+    }
+}
+
 #[test]
 fn a_question_to_the_owner_answers_with_the_option_picked_and_the_cards_note() {
     let fake = Arc::new(Fake::console());

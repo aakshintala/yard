@@ -64,7 +64,8 @@ pub(in crate::ui) fn heading(words: &str, k: &Kit) -> El {
 }
 
 /// One owed thread as Inbox draws it: the asker's mark, the title in full, wrapped and never
-/// cut, "<Role> in <channel>" and the time. `line` goes under the title. Opens the thread.
+/// cut, "<Role> in <channel>" and the time. `line` goes under the title. Opens the thread, at the
+/// question when it is one inside it.
 pub(in crate::ui) fn owed_entry(t: &Owed, nav: &Nav, line: Option<El>, k: &Kit) -> El {
     owed(t, nav, line, true, k)
 }
@@ -74,24 +75,24 @@ fn owed(t: &Owed, nav: &Nav, line: Option<El>, full: bool, k: &Kit) -> El {
         return park_row(t, k);
     }
     let id = t.id;
-    let title = t.title.clone();
+    let title = t.thread_name().to_owned();
+    let question = t.question;
     let open: Box<dyn Fn(&mut State)> = match t.direct() {
-        Some(role) => open_direct(role.to_owned(), t.direct_thread.clone(), t.last_id),
-        None => Box::new(move |st: &mut State| {
+        Some(role) if question.is_none() => {
+            open_direct(role.to_owned(), t.direct_thread.clone(), t.last_id)
+        }
+        _ => Box::new(move |st: &mut State| {
             let Some(origin) = find(st).map(|h| h.origin.clone()) else {
                 return;
             };
-            places::route(st, id, |st| thread::open(st, origin, id, title.clone()))
+            places::route(st, id, |st| match question {
+                Some(post) => thread::open_at(st, origin, id, title.clone(), post),
+                None => thread::open(st, origin, id, title.clone()),
+            })
         }),
     };
-    let shown = match t.direct() {
-        Some(role) => t
-            .direct_thread
-            .as_ref()
-            .map_or_else(|| name(role), |d| d.title.clone()),
-        None => t.title.clone(),
-    };
-    let row = press_row(format!("owed-{id}"), shown, open).center_y();
+    let shown = shown_title(t);
+    let row = press_row(format!("owed-{}", t.item()), shown, open).center_y();
     // The thread's ⋯ on a long press or a right click; rows in lists have no swipe (console-api.md,
     // app.md). A conversation's own row has none (D-1480-1, D-1517-1).
     let row = match owed_menu(t) {
@@ -104,6 +105,18 @@ fn owed(t: &Owed, nav: &Nav, line: Option<El>, full: bool, k: &Kit) -> El {
     row.children(owed_parts(t, nav, false, full, line, k))
 }
 
+/// What an owed row is headed with: the thread's title, or its role in a Direct conversation; a
+/// question inside a thread, its own.
+fn shown_title(t: &Owed) -> String {
+    match (t.question, t.direct()) {
+        (None, Some(role)) => t
+            .direct_thread
+            .as_ref()
+            .map_or_else(|| name(role), |d| d.title.clone()),
+        _ => t.title.clone(),
+    }
+}
+
 /// The thread an owed row's ⋯ acts on, its title and whether it is inside a Direct conversation.
 /// A Direct conversation's own row (a role and no thread) has none: its actions would act on the
 /// whole conversation. Decided from `direct()` and `direct_thread`, the fields the row opens by.
@@ -111,7 +124,7 @@ fn owed_menu(t: &Owed) -> Option<(u64, String, bool)> {
     match (t.direct(), t.direct_thread.as_ref()) {
         (Some(_), Some(d)) => Some((d.id, d.title.clone(), true)),
         (Some(_), None) => None,
-        (None, _) => Some((t.id, t.title.clone(), false)),
+        (None, _) => Some((t.id, t.thread_name().to_owned(), false)),
     }
 }
 
@@ -126,13 +139,7 @@ pub(in crate::ui) fn owed_parts(
     k: &Kit,
 ) -> [El; 3] {
     let title = if dim { k.c.text_muted } else { k.c.text_base };
-    let shown = match t.direct() {
-        Some(role) => t
-            .direct_thread
-            .as_ref()
-            .map_or_else(|| name(role), |d| d.title.clone()),
-        None => t.title.clone(),
-    };
+    let shown = shown_title(t);
     let title_text = text(shown).font(k.ty.ui).color(title);
     let title_text = if full {
         title_text.wrap()
@@ -171,7 +178,7 @@ pub(in crate::ui) fn owed_parts(
                 // Inbox names the ticket; Home's card stays short.
                 about::words(t.ticket.as_deref(), t.ticket_title.as_deref())
                     .filter(|_| full)
-                    .map(|words| about::quiet(format!("owed-about-{}", t.id), words, k)),
+                    .map(|words| about::quiet(format!("owed-about-{}", t.item()), words, k)),
             )
             .children(line),
         text(when(t.last_at)).font(k.ty.small).color(k.c.text_faint),

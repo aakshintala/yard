@@ -20,6 +20,8 @@ The store does not call a service or calculate costs.
   Reads delete nothing.
   Expiry deletes rows older than one hour; removing a device cascades to its queue.
   Existing push delivery is unchanged; routes and sending are not built here.
+- A settled thread reopened by a question (t-3351, migration `202612312003_question_reopens`) is known by `yardd`'s event with detail `thread reopened`: a closing post counts only while no later one follows it.
+  The migration changes no row: it adds the index `posts_reopened` and writes the views `topic_page_facts` and `console_live_candidates` again with that test.
 - Two-hour park reminder receipts (`park_reminders`, migration `202612301959_park_reminders`) associate each park notice and uninterrupted waiting-role interval with its sent notice, so a restart does not send it again.
   Delivery and its receipt are written in one transaction; the interval is identified by the activation that changed its waiting role, or zero for the original taker (parks.md section 4).
 - The ticket edit read's repo label choices are kept in `repo_ticket_labels`, counts of tickets using each `(repo, label)`, seeded from existing tickets and maintained by ticket insert, label or repo change, and deletion triggers (migration `202612292013_ticket_edit_reads`).

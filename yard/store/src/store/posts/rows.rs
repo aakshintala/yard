@@ -518,9 +518,9 @@ impl Store {
                AND (?7 IS NULL OR p.at >= ?7)
                AND p.kind <> 'closed'
                AND {kind_clause}
-               AND (?4 = 0 OR (p.topic IS NULL AND p.addressee = 'owner'
-                    AND NOT EXISTS (SELECT 1 FROM posts c WHERE c.topic = p.id AND {CLOSES})))
-             ORDER BY p.id"
+               AND (?4 = 0 OR (p.addressee = 'owner' AND {}))
+             ORDER BY p.id",
+            question_state::waits()
         ))?;
         let rows = statement.query_map(
             params![

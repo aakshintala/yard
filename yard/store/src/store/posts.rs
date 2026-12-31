@@ -262,7 +262,8 @@ pub struct Topic {
     pub root: Post,
     pub replies: Vec<Post>,
     /// Whether the thread is unsettled: its root question has no answer
-    /// and `yardd` has not resolved it. Threads never close (console-api.md,
+    /// and `yardd` has not resolved it, or a question inside it reopened it
+    /// since. Threads never close (console-api.md,
     /// The board); this is the one state a reader sees beside unread marks.
     pub open: bool,
     /// The thread's subscribers in the order they subscribed, ties broken
@@ -287,8 +288,8 @@ pub struct Topic {
     /// `owner` with detail [`DISMISSED_DETAIL`].
     #[serde(skip)]
     pub dismissed: bool,
-    /// The post that settled the thread when it is settled: its last answer
-    /// to the root or `yardd`'s resolving `event`. Kept here, so a reader
+    /// The post that settled the thread's root: its last answer to the root
+    /// or `yardd`'s resolving `event`. A thread reopened since keeps it. Kept here, so a reader
     /// that drops the thread's events still has it.
     #[serde(skip)]
     pub settled_by: Option<Post>,
@@ -313,7 +314,11 @@ impl Topic {
             .rev()
             .find(|post| resolves(post) || settles(post, &root, &replies))
             .cloned();
-        let open = settled_by.is_none();
+        let open = settled_by.as_ref().is_none_or(|settled| {
+            replies
+                .iter()
+                .any(|post| post.id > settled.id && question_state::reopens(post))
+        });
         let dismissed = replies.iter().any(|post| {
             post.kind == PostKind::Event
                 && post.sender == OWNER
@@ -440,19 +445,7 @@ impl Topic {
     /// [`Store::parks`], not by a thread: a park thread of old is not
     /// counted twice.
     pub fn needs(&self, name: &str) -> Option<&Post> {
-        if !self.open {
-            return None;
-        }
-        let resolved = self.resolved;
-        let dismissed = name == OWNER && self.dismissed;
-        self.said().find(|post| {
-            post.addressee == name
-                && match post.kind {
-                    PostKind::Question => self.awaits_answer(post),
-                    PostKind::Alert => post.id == self.root.id && !resolved && !dismissed,
-                    _ => false,
-                }
-        })
+        self.owed(name).next()
     }
 
     /// The roles subscribed to the thread when post `id` was written: whose
@@ -1055,7 +1048,7 @@ mod pages;
 pub use pages::TopicPage;
 mod question_state;
 pub use question_state::QuestionState;
-pub(super) use question_state::{CLOSED_WITH_NOTE, DISMISSED};
+pub(super) use question_state::{CLOSED_WITH_NOTE, DISMISSED, settled, waits as question_waits};
 mod recent;
 mod rows;
 mod topics;

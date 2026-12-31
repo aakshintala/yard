@@ -1,6 +1,6 @@
 # Worked cards
 
-Three cards a role posts with a question to the owner. Each passes `yard card check`. The question's title, context, options argued and recommendation go in its JSON, as the preamble says; the card holds only what the owner fills in and the buttons that answer. Write both files under `$TMPDIR`, never `/tmp`, and join each write, the check and the post with `&&`, so a failed one stops the post.
+Three cards a role posts with a question to the owner. Each passes `yard card check`. Add `--reply-to <id> --seen <id>` to ask in the thread the question is about. The question's title, context, options argued and recommendation go in its JSON, as the preamble says; the card holds only what the owner fills in and the buttons that answer. Write both files under `$TMPDIR`, never `/tmp`, and join each write, the check and the post with `&&`, so a failed one stops the post.
 
 ```
 yard card check "$TMPDIR/card.json" &&

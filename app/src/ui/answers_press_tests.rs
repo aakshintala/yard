@@ -12,6 +12,7 @@ fn press_card(rt: &mut Runtime<State>) {
     rt.update(|st, _| {
         let press = Press {
             thread: None,
+            question: None,
             confirm: Some("D-132-1".into()),
             device: None,
         };

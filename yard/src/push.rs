@@ -14,7 +14,8 @@
 //!   request held to [`SEND_LIMIT`], so a push service that never answers
 //!   delays no post and no read.
 //!
-//! The payload is the role, the title and the thread's id, and nothing else,
+//! The payload is the role, the title, the thread's id and the id of a
+//! question inside it, and nothing else,
 //! encrypted to the device's key (RFC 8291) by `web-push-native`. The Yard
 //! app is sent through Apple's push service instead, with fixed words in
 //! place of the title ([`apns`]); for a record to confirm it is also given
@@ -342,6 +343,10 @@ pub(crate) struct Notice {
     pub(crate) role: String,
     pub(crate) title: String,
     pub(crate) thread: Option<i64>,
+    /// The question inside `thread` this is about: the app opens a press of
+    /// it on that card, and it replaces no notification but its own.
+    #[serde(default)]
+    pub(crate) question: Option<i64>,
     /// The name of the pending record this asks the owner to confirm: the
     /// app opens a press of it on that card.
     pub(crate) confirm: Option<String>,
@@ -360,6 +365,7 @@ impl Notice {
             role: TEST_ROLE.to_string(),
             title: TEST_TITLE.to_string(),
             thread: None,
+            question: None,
             confirm: None,
             subtitle: None,
             text: None,
@@ -372,6 +378,7 @@ impl Notice {
             role: role.to_string(),
             title: cut(title, TITLE_MAX_BYTES).to_string(),
             thread,
+            question: None,
             confirm: None,
             subtitle: None,
             text: None,
@@ -385,12 +392,24 @@ impl Notice {
         self
     }
 
-    /// The bytes encrypted to a browser: the role, the title and the
-    /// thread's id, and nothing else.
+    /// What on a device it replaces: the earlier notification of the same
+    /// question, or of the same thread.
+    pub(crate) fn replaces(&self) -> Option<String> {
+        match (self.question, self.thread) {
+            (Some(question), _) => Some(format!("question-{question}")),
+            (None, Some(thread)) => Some(format!("thread-{thread}")),
+            (None, None) => None,
+        }
+    }
+
+    /// The bytes encrypted to a browser: the role, the title, the
+    /// thread's id and the question's, and nothing else.
     pub(crate) fn payload(&self) -> Vec<u8> {
-        json!({ "role": self.role, "title": self.title, "thread": self.thread })
-            .to_string()
-            .into_bytes()
+        let mut payload = json!({ "role": self.role, "title": self.title, "thread": self.thread });
+        if let Some(question) = self.question {
+            payload["question"] = json!(question);
+        }
+        payload.to_string().into_bytes()
     }
 
     fn switched_on(&self, switches: PushSwitches) -> bool {
@@ -492,15 +511,21 @@ fn notice_by_id(store: &Store, post: &Post) -> Result<Option<Notice>, StoreError
     let summary = standup.is_some_and(|state| state.summary == Some(post.id));
     let title = topic.shown_title();
     let thread_title = title;
+    // A question inside a thread is its own item in Needs you.
+    let inside = topic
+        .owed(OWNER)
+        .any(|owed| owed.id == post.id && owed.id != root);
     let title = if reminder {
         post.body.clone()
+    } else if inside {
+        post.headline()
     } else {
         thread_title.clone()
     };
     let why = if reminder || (post.kind == PostKind::Alert && to_owner) {
         Why::Alert
     } else if summary
-        || topic.needs(OWNER).is_some_and(|needs| needs.id == post.id)
+        || topic.owed(OWNER).any(|owed| owed.id == post.id)
         || (post.tags.iter().any(|tag| tag == OWNER)
             && topic
                 .waiting_on(OWNER)
@@ -513,9 +538,9 @@ fn notice_by_id(store: &Store, post: &Post) -> Result<Option<Notice>, StoreError
     } else {
         Why::Reply
     };
-    Ok(Some(
-        Notice::in_thread(why, &post.sender, &title, Some(root)).under(&thread_title),
-    ))
+    let mut notice = Notice::in_thread(why, &post.sender, &title, Some(root)).under(&thread_title);
+    notice.question = inside.then_some(post.id);
+    Ok(Some(notice))
 }
 
 /// Check a subscription's endpoint: `https`, on port 443, with no user
@@ -579,13 +604,8 @@ pub(crate) fn request(
     let headers = request.headers_mut();
     headers.insert("TTL", ttl.into());
     headers.insert("Urgency", ureq::http::HeaderValue::from_static("normal"));
-    if let Some(thread) = notice.thread {
-        headers.insert(
-            "Topic",
-            format!("thread-{thread}")
-                .parse()
-                .map_err(|_| "invalid push topic")?,
-        );
+    if let Some(replaces) = notice.replaces() {
+        headers.insert("Topic", replaces.parse().map_err(|_| "invalid push topic")?);
     }
     Ok(request)
 }

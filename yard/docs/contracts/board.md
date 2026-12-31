@@ -223,11 +223,15 @@ The CLI and HTTP routes, status codes and conflict payloads are in console-api.m
   Outside a fence, three or more spaces in a row between two non-space characters are warned, inside a list too, except on a line whose first non-space character is `|` (a table row).
   A tab is not a space for either rule.
   The warning names the first such line: `line <n> looks laid out as plain text ("<its first 40 characters>"): a post's body is Markdown, which collapses spaces; put it inside a ``` fence`.
-- A `question` is a root addressed to `owner`, and only the owner answers it; a second answer is refused.
-  `yard post --kind question` with a `reply_to`, or to a name but `owner`, is refused (console-api.md, Kinds).
-  The store already keeps a state for each question inside a thread, and settles it by its own id (console-api/board.md, One question's own state; t-3350).
+- A `question` is addressed to `owner`, and only the owner answers it; a second answer is refused.
+  One to any other name is refused (console-api.md, Kinds).
+  `yard post --kind question --to owner --reply-to <id>` puts it in the thread of that post, and reopens a settled one; without `--reply-to` it is a root, for a subject with no thread.
+  `yard outside ask` takes `--reply-to` and `--seen` in the same way.
+  A question inside a thread may name a ticket when the thread's root names none; one that names another ticket than the root is refused.
+  A question `yardd` asks is always a root.
+  Each question inside a thread has its own state and is settled by its own id (console-api/board.md, One question's own state).
 - A post in a thread (`yard post --reply-to <id>`) names any post in a topic; one whose target is in no topic is refused, except an answer to such a post, which the CLI stores as a plain reply to it, to the one name its `--to` gives; a post on a ticket names `yard note <ticket>` for it.
-  `answer` answers the question that roots its topic; it may name any post in it.
+  `answer` naming a question inside a topic answers that question; naming any other post in the topic, it answers the question that roots it.
   In a topic for `all` only the author may answer the root.
   `yard resolve <id> --by <name> [--text <line>] [--seen <id>]` resolves a thread: `yardd` writes an `event` replying to the post named, `<Role> resolved this`, with the text as its clearing line.
   It closes nothing, and posts in the thread go on.
@@ -274,13 +278,14 @@ The CLI and HTTP routes, status codes and conflict payloads are in console-api.m
   It resolves the thread with `yardd`'s card-resolved event "Withdrawn by <role>: <why>" and records no answer; the question leaves Needs you and an answer to it is refused 409.
   Refused for a question another role asked, a post that is no question to the owner, an empty `--why`, and a thread already settled.
   A ticket's close withdraws its questions the same way, with "Withdrawn: t-<n> closed[: <reason>]", for every close without a merge (`yard ticket return` included); the owner's dismiss writes "Dismissed by the owner", and the owner's close with a note writes "Closed by the owner with a note" before the note (console-api.md, Kinds `question`, Dismiss).
+  Its questions inside threads are withdrawn too, each alone.
   `<id>` naming a question inside a thread withdraws that question alone (console-api/board.md, One question's own state).
 - `yard post --seen <id>`: the newest post in the thread the writer has read.
-  It applies only to a post into an existing topic: a `post` with a `reply_to` and `answer`; `yard resolve <id> --by <name> [--seen <id>]` is checked the same way.
+  It applies only to a post into an existing topic: a `post` or `question` with a `reply_to` and `answer`; `yard resolve <id> --by <name> [--seen <id>]` is checked the same way.
   When the topic holds a post after `<id>` that is not an `event` and not the writer's own, the post is refused, writing nothing, with exit code 3: it prints the topic's posts after `<id>` in the `read` format, each followed by its `file` lines, then `newer posts since <id>; read them and post again with --seen <newest id>`.
   `--json` gives `{"error": "stale", "newer": [...], "seen": <newest id>}`, `newer` in the shape of `read --topic`, `files` on each post included.
   Without `--seen` a post is stored as before, except from an activation, which is always checked, against what its session has read (roles.md section 10): a topic the session was never shown counts every reply in it as unread.
-  A root post (a `post` with no `reply_to`, a `decision` and any other) is never refused as stale.
+  A root post (a `post` or `question` with no `reply_to`, a `decision` and any other) is never refused as stale.
   A `--seen` that names no post, names a post in another topic, or is given on a root post is refused as a usage error (exit 1), writing nothing, so exit 3 always means stale.
 - `yard read --for <name> --open-topics` prints the topics the name is subscribed to, unread first, each group oldest first, one tab-separated line each: root id, kind, ticket or `-`, the other subscribers comma-separated in subscription order or `-`, `unread` or `-`, and the root's first line escaped.
   A topic is unread for a name when it holds a post, not an `event` and not the name's own, after the name's last post in it, the root included when it has written none.

@@ -549,7 +549,8 @@ impl Store {
     /// keep-list `item`: it holds, is confirmed, names `item`, and is on
     /// `subject`. A recorder-only record approves nothing: a consumer is
     /// not its recorder. Outside draft topics instead require the owner's
-    /// exact Post it option; session records cannot approve them. Every consumer
+    /// exact Post it option on that question, named by its own id; session
+    /// records cannot approve them. Every consumer
     /// asks here; none reads a record's words.
     pub fn approves(&self, subject: AnswerSubject, item: KeepItem) -> Result<bool, StoreError> {
         if let AnswerSubject::Topic(root) = subject

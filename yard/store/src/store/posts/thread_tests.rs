@@ -186,17 +186,37 @@ fn a_reply_goes_to_all_whoever_is_subscribed() {
 }
 
 #[test]
-fn a_question_inside_a_topic_is_refused_and_a_root_one_is_answered() {
+fn two_questions_in_a_thread_are_answered_apart_and_leave_it_open() {
     let (store, clock) = store();
     let (root, _) = three(&store, &clock);
     let before = store.topic(root).unwrap().replies.len();
-    for (sender, to) in [("surveyor", "flywheel"), ("surveyor", "owner")] {
-        board(
-            store.new_post(&question(sender, to, Some(root))),
-            "a root to the owner only",
-        );
-    }
+    board(
+        store.new_post(&question("surveyor", "flywheel", Some(root))),
+        "to the owner only",
+    );
+    board(
+        store.new_post(&question("yardd", "owner", Some(root))),
+        "a root of its own",
+    );
     assert_eq!(store.topic(root).unwrap().replies.len(), before);
+    let one = store
+        .new_post(&question("surveyor", "owner", Some(root)))
+        .unwrap();
+    let two = store
+        .new_post(&question("flywheel", "owner", Some(one.id)))
+        .unwrap();
+    assert_eq!((one.topic, two.topic), (Some(root), Some(root)));
+    let owed = || {
+        let topic = store.topic(root).unwrap();
+        assert!(topic.open && !topic.resolved);
+        topic.owed("owner").map(|post| post.id).collect::<Vec<_>>()
+    };
+    assert_eq!(owed(), [one.id, two.id]);
+    store.new_post(&answer("owner", one.id)).unwrap();
+    assert_eq!(owed(), [two.id]);
+    board(store.new_post(&answer("owner", one.id)), "answered already");
+    store.new_post(&answer("owner", two.id)).unwrap();
+    assert!(owed().is_empty());
     // A root question's answer settles its topic.
     let root_question = store
         .new_post(&question("surveyor", "owner", None))
@@ -207,6 +227,49 @@ fn a_question_inside_a_topic_is_refused_and_a_root_one_is_answered() {
         store.new_post(&answer("owner", root_question.id)),
         "answered already",
     );
+}
+
+/// Settled by its answer or by a resolution, with the owner gone from it:
+/// either way the question is the owner's to answer in an open thread.
+#[test]
+fn a_question_in_a_settled_thread_reopens_it_and_brings_the_owner_back() {
+    let (store, _) = store();
+    let answered = store
+        .new_post(&question("surveyor", "owner", None))
+        .unwrap()
+        .id;
+    store.new_post(&answer("owner", answered)).unwrap();
+    let resolved = store.new_post(&note("owner", "surveyor")).unwrap().id;
+    store.resolve_topic(resolved, "yardd", None).unwrap();
+    // A refused `--seen` writes nothing, the reopening included.
+    let stale = store.write_post_seen(
+        &question("surveyor", "owner", Some(answered)),
+        &[],
+        (None, None),
+        None,
+        Some(answered),
+        &[],
+    );
+    assert!(stale.is_err(), "{stale:?}");
+    for root in [answered, resolved] {
+        store.unsubscribe_topic(root, "owner").unwrap();
+        assert!(!store.topic(root).unwrap().open);
+        let asked = store
+            .new_post(&question("surveyor", "owner", Some(root)))
+            .unwrap();
+        let topic = store.topic(root).unwrap();
+        assert!(topic.open);
+        assert_eq!(
+            topic.owed("owner").map(|post| post.id).collect::<Vec<_>>(),
+            [asked.id]
+        );
+        assert!(
+            store
+                .subscribers(root)
+                .unwrap()
+                .contains(&"owner".to_string())
+        );
+    }
 }
 
 #[test]

@@ -188,11 +188,29 @@ fn walk(st: &mut State, by: isize) {
     }
 }
 
-/// The Needs you entry after `open` in `owed`, wrapping at the end, never `open` itself. Every
-/// entry opens a thread: Needs you lists no ticket pages.
-pub(crate) fn after(owed: &[(u64, String)], open: Option<u64>) -> Option<&(u64, String)> {
-    let at = open.and_then(|id| owed.iter().position(|(i, _)| *i == id));
-    let from = at.map_or(0, |i| i + 1);
+/// One entry of Needs you to go to: a thread, or a question inside it, and the thread's title.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Stop {
+    pub(crate) thread: u64,
+    pub(crate) question: Option<u64>,
+    pub(crate) title: String,
+}
+
+/// The Needs you entry after `open` in `owed`, wrapping at the end, never `open` itself. `open`
+/// is the open thread and the post it was last opened at: the entry of the question there, else
+/// the thread's own. Every entry opens a thread: Needs you lists no ticket pages.
+pub(crate) fn after(owed: &[Stop], open: Option<(u64, Option<u64>)>) -> Option<&Stop> {
+    let place = |thread, question| {
+        owed.iter()
+            .position(|s| s.thread == thread && s.question == question)
+    };
+    let at = open.and_then(|(id, post)| place(id, post).or_else(|| place(id, None)));
+    // A thread open at none of its questions goes to its first.
+    let from = match (at, open) {
+        (Some(i), _) => i + 1,
+        (None, Some((id, _))) => owed.iter().position(|s| s.thread == id).unwrap_or(0),
+        (None, None) => 0,
+    };
     (0..owed.len())
         .map(|k| (from + k) % owed.len())
         .find(|i| Some(*i) != at)
@@ -200,7 +218,7 @@ pub(crate) fn after(owed: &[(u64, String)], open: Option<u64>) -> Option<&(u64, 
 }
 
 /// What Needs you lists, as Home last read it.
-fn owed(st: &State) -> Vec<(u64, String)> {
+fn owed(st: &State) -> Vec<Stop> {
     st.screens
         .iter()
         .find_map(|(_, s)| match s {
@@ -210,20 +228,39 @@ fn owed(st: &State) -> Vec<(u64, String)> {
             }) => lists.needs.as_ref(),
             _ => None,
         })
-        .map(|n| n.topics.iter().map(|o| (o.id, o.title.clone())).collect())
+        .map(|n| {
+            let stop = |o: &crate::client::needs_you::Owed| Stop {
+                thread: o.id,
+                question: o.question,
+                title: o.thread_name().to_owned(),
+            };
+            n.topics.iter().map(stop).collect()
+        })
         .unwrap_or_default()
 }
 
-/// Next thread that needs you (D-307-1, point 2).
+/// Next thread that needs you (D-307-1, point 2): a question inside a thread is a stop of its
+/// own, at its card.
 fn next_needing(st: &mut State, tx: &mut Tx) {
-    let owed = owed(st);
-    let Some((id, title)) = after(&owed, open_thread(st)).cloned() else {
+    let open = match st.conversation_top() {
+        Screen::Thread(t) => Some((t.id, t.asked)),
+        _ => None,
+    };
+    let Some(stop) = after(&owed(st), open).cloned() else {
         tx.announce("Nothing needs you", LiveRegion::Polite);
         return;
     };
     // It goes to the thread's home; Next and Previous thread keep the place (app.md, On the Mac).
     if let Some(origin) = st.kept() {
-        super::places::route(st, id, |st| thread::open(st, origin, id, title));
+        let Stop {
+            thread: id,
+            question,
+            title,
+        } = stop;
+        super::places::route(st, id, |st| match question {
+            Some(post) => thread::open_at(st, origin, id, title, post),
+            None => thread::open(st, origin, id, title),
+        });
     }
 }
 
@@ -433,17 +470,31 @@ mod tests {
 
     #[test]
     fn next_that_needs_you_wraps_and_skips_the_open_thread() {
-        let owed = rows(&[2, 1, 215]);
-        assert_eq!(id(after(&owed, None)), Some(2));
-        assert_eq!(id(after(&owed, Some(2))), Some(1));
-        assert_eq!(id(after(&owed, Some(215))), Some(2), "wraps at the end");
-        assert_eq!(
-            id(after(&owed, Some(30))),
-            Some(2),
-            "from a thread not owed"
-        );
-        assert_eq!(id(after(&rows(&[2]), Some(2))), None, "only the open one");
-        assert_eq!(id(after(&[], None)), None);
+        let stops = |of: &[(u64, Option<u64>)]| -> Vec<Stop> {
+            let stop = |&(thread, question): &(u64, Option<u64>)| Stop {
+                thread,
+                question,
+                title: format!("t{thread}"),
+            };
+            of.iter().map(stop).collect()
+        };
+        let to = |owed: &[Stop], open| after(owed, open).map(|s| (s.thread, s.question));
+        let owed = stops(&[(2, None), (1, None), (215, None)]);
+        assert_eq!(to(&owed, None), Some((2, None)));
+        assert_eq!(to(&owed, Some((2, None))), Some((1, None)));
+        assert_eq!(to(&owed, Some((2, Some(9)))), Some((1, None)));
+        assert_eq!(to(&owed, Some((215, None))), Some((2, None)), "wraps");
+        assert_eq!(to(&owed, Some((30, None))), Some((2, None)), "not owed");
+        let one = stops(&[(2, None)]);
+        assert_eq!(to(&one, Some((2, None))), None, "only the open one");
+        assert_eq!(to(&[], None), None);
+
+        // Two questions inside thread 7 are two stops, one after the other.
+        let inside = stops(&[(2, None), (7, Some(8)), (7, Some(9))]);
+        assert_eq!(to(&inside, Some((2, None))), Some((7, Some(8))));
+        assert_eq!(to(&inside, Some((7, Some(8)))), Some((7, Some(9))));
+        assert_eq!(to(&inside, Some((7, Some(9)))), Some((2, None)));
+        assert_eq!(to(&inside, Some((7, None))), Some((7, Some(8))), "at none");
     }
 
     #[test]

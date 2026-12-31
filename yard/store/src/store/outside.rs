@@ -115,15 +115,59 @@ pub fn outside_question(body: &str) -> bool {
     QuestionBody::parse(body).is_ok_and(|q| q.topic == TOPIC)
 }
 
+/// SQL: the answer `a` is to question ?1 of topic ?2: it replies to that
+/// question inside the thread, or, for the root, to no question inside it.
+const ANSWERS: &str = "a.topic = ?2 AND a.kind = 'answer' AND a.sender = 'owner'
+     AND a.body = 'A. Post it' AND (a.reply_to = ?1 OR (?1 = ?2 AND NOT EXISTS (
+         SELECT 1 FROM posts i WHERE i.id = a.reply_to AND i.kind = 'question'
+           AND i.topic IS NOT NULL)))";
+
 impl Store {
+    /// The question a reply or answer `post` is about: the question inside
+    /// the thread it replies to, else the thread's root. `None` for a post
+    /// in no thread.
+    fn question_replied(&self, post: &Post) -> Result<Option<Post>, StoreError> {
+        let Some(root) = post.topic else {
+            return Ok(None);
+        };
+        if let Some(id) = post.reply_to {
+            let named = self.post(id)?;
+            if named.kind == PostKind::Question && named.topic.is_some() {
+                return Ok(Some(named));
+            }
+        }
+        self.post(root).map(Some)
+    }
+
+    /// Write `body` as a step in posting the draft `question` holds. The
+    /// step of a question inside a thread replies to it, so each draft in a
+    /// thread has its own; a root's names no post, as every one of old does.
+    fn outside_step(&self, question: &Post, body: &str) -> Result<(), StoreError> {
+        match question.topic {
+            None => self.topic_event(question, None, body.into())?,
+            Some(root) => self.topic_event(&self.post(root)?, Some(question.id), body.into())?,
+        };
+        Ok(())
+    }
+
+    /// Whether posting the draft of `question` has reached the step `body`.
+    fn outside_reached(&self, question: &Post, body: &str) -> Result<bool, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM posts WHERE topic = ?1 AND kind = 'event'
+             AND sender = 'yardd' AND body = ?2 AND COALESCE(reply_to, topic) = ?3)",
+            rusqlite::params![question.topic.unwrap_or(question.id), body, question.id],
+            |r| r.get(0),
+        )?)
+    }
+
     /// The generated handoff is already covered by the owner's answer.
     pub fn outside_silent(&self, post: &Post) -> Result<bool, StoreError> {
-        let Some(root) = post.topic else {
+        if post.sender != "yardd" || !post.body.starts_with("Nothing has been posted.") {
             return Ok(false);
-        };
-        Ok(post.sender == "yardd"
-            && post.body.starts_with("Nothing has been posted.")
-            && outside_question(&self.post(root)?.body))
+        }
+        Ok(self
+            .question_replied(post)?
+            .is_some_and(|question| outside_question(&question.body)))
     }
 
     /// Every write path, including ordinary `post`, checks a reserved outside question.
@@ -131,7 +175,14 @@ impl Store {
         if new.kind == PostKind::Answer
             && let Some(id) = new.reply_to
             && let Ok(root) = self.topic_root(id)
-            && outside_question(&root.body)
+            && let named = self.post(id)?
+            && outside_question(
+                if named.kind == PostKind::Question && named.topic.is_some() {
+                    &named.body
+                } else {
+                    &root.body
+                },
+            )
             && new.sender == OWNER
             && self.caller.as_deref().is_some_and(|caller| caller != OWNER)
         {
@@ -237,15 +288,16 @@ impl Store {
             .any(|repo| repo.eq_ignore_ascii_case(name))
     }
 
-    pub fn outside_approved(&self, root: i64) -> Result<bool, StoreError> {
-        let question = self.post(root)?;
+    /// Whether the owner pressed **Post it** on the draft `question`: its own
+    /// id, never that of the thread it is in.
+    pub fn outside_approved(&self, question: i64) -> Result<bool, StoreError> {
+        let question = self.post(question)?;
         if question.kind != PostKind::Question || !outside_question(&question.body) {
             return Ok(false);
         }
         Ok(self.conn.query_row(
-            "SELECT EXISTS (SELECT 1 FROM posts WHERE topic = ?1 AND kind = 'answer'
-             AND sender = 'owner' AND body = 'A. Post it')",
-            [root],
+            &format!("SELECT EXISTS (SELECT 1 FROM posts a WHERE {ANSWERS})"),
+            [question.id, question.topic.unwrap_or(question.id)],
             |row| row.get(0),
         )?)
     }
@@ -255,21 +307,20 @@ impl Store {
         if post.kind != PostKind::Answer || post.sender != OWNER || post.body != "A. Post it" {
             return Ok(());
         }
-        let Some(root) = post.topic else {
+        let Some(question) = self.question_replied(post)? else {
             return Ok(());
         };
-        let question = self.post(root)?;
         let Some(draft) = OutsideDraft::from_body(&question.body) else {
             return Ok(());
         };
-        if !self.approves(AnswerSubject::Topic(root), KeepItem::Credentials)? {
+        if !self.approves(AnswerSubject::Topic(question.id), KeepItem::Credentials)? {
             return Ok(());
         }
         // Old manual-only asks never acquire automatic-post authority on upgrade.
         let automatic =
             QuestionBody::parse(&question.body).ok() == QuestionBody::parse(&draft.question()).ok();
         if self.routing.outside_posts && automatic {
-            self.topic_event(&question, None, PENDING.into())?;
+            self.outside_step(&question, PENDING)?;
             return Ok(());
         }
         self.new_post(&NewPost {
@@ -283,14 +334,17 @@ impl Store {
         Ok(())
     }
 
-    /// SQL selects only unfinished approved attempts, not the board's history.
+    /// The questions whose approved draft has no finished attempt. SQL selects
+    /// only those, not the board's history.
     pub fn outside_pending(&self, recovery: bool) -> Result<Vec<i64>, StoreError> {
         let mut stmt = self.conn.prepare(
-            "SELECT p.topic FROM posts p WHERE p.kind = 'event' AND p.sender = 'yardd'
+            "SELECT COALESCE(p.reply_to, p.topic) FROM posts p WHERE p.kind = 'event' AND p.sender = 'yardd'
              AND p.body = ?1 AND NOT EXISTS (SELECT 1 FROM posts f WHERE f.topic = p.topic
-               AND f.kind = 'event' AND f.sender = 'yardd' AND f.body = ?2)
+               AND f.kind = 'event' AND f.sender = 'yardd' AND f.body = ?2
+               AND f.reply_to IS p.reply_to)
              AND (?3 OR NOT EXISTS (SELECT 1 FROM posts i WHERE i.topic = p.topic
-               AND i.kind = 'event' AND i.sender = 'yardd' AND i.body = ?4))",
+               AND i.kind = 'event' AND i.sender = 'yardd' AND i.body = ?4
+               AND i.reply_to IS p.reply_to))",
         )?;
         let rows = stmt.query_map(
             rusqlite::params![
@@ -305,44 +359,33 @@ impl Store {
     }
 
     /// Commit before reaching the network. A competing sender cannot claim twice.
-    pub fn outside_claim(&self, root: i64) -> Result<Option<OutsideDraft>, StoreError> {
+    pub fn outside_claim(&self, question: i64) -> Result<Option<OutsideDraft>, StoreError> {
         let tx = self.transaction()?;
-        let ready: bool = self.conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM posts WHERE topic = ?1 AND kind = 'event'
-             AND sender = 'yardd' AND body = ?2) AND NOT EXISTS(SELECT 1 FROM posts
-             WHERE topic = ?1 AND kind = 'event' AND sender = 'yardd' AND body IN (?3, ?4))",
-            rusqlite::params![root, PENDING, INTENT, FINISHED],
-            |r| r.get(0),
-        )?;
-        if !ready || !self.approves(AnswerSubject::Topic(root), KeepItem::Credentials)? {
+        let question = self.post(question)?;
+        let ready = self.outside_reached(&question, PENDING)?
+            && !self.outside_reached(&question, INTENT)?
+            && !self.outside_reached(&question, FINISHED)?;
+        if !ready || !self.approves(AnswerSubject::Topic(question.id), KeepItem::Credentials)? {
             return Ok(None);
         }
-        let question = self.post(root)?;
         let Some(draft) = OutsideDraft::from_body(&question.body) else {
             return Ok(None);
         };
-        self.topic_event(&question, None, INTENT.into())?;
+        self.outside_step(&question, INTENT)?;
         tx.commit()?;
         Ok(Some(draft))
     }
 
     /// The result and the asking role's wake-up are committed together.
-    pub fn outside_finish(&self, root: i64, body: String) -> Result<(), StoreError> {
+    pub fn outside_finish(&self, question: i64, body: String) -> Result<(), StoreError> {
         let tx = self.transaction()?;
-        let finished: bool = self.conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM posts WHERE topic = ?1 AND kind = 'event'
-             AND sender = 'yardd' AND body = ?2)",
-            rusqlite::params![root, FINISHED],
-            |r| r.get(0),
-        )?;
-        if finished {
+        let question = self.post(question)?;
+        if self.outside_reached(&question, FINISHED)? {
             return Ok(());
         }
-        let question = self.post(root)?;
         let answer: i64 = self.conn.query_row(
-            "SELECT id FROM posts WHERE topic = ?1 AND kind = 'answer' AND sender = 'owner'
-             AND body = 'A. Post it' ORDER BY id LIMIT 1",
-            [root],
+            &format!("SELECT a.id FROM posts a WHERE {ANSWERS} ORDER BY a.id LIMIT 1"),
+            [question.id, question.topic.unwrap_or(question.id)],
             |r| r.get(0),
         )?;
         self.new_post(&NewPost {
@@ -350,10 +393,10 @@ impl Store {
             addressee: None,
             kind: PostKind::Post,
             ticket: question.ticket,
-            reply_to: Some(root),
+            reply_to: Some(question.id),
             body,
         })?;
-        self.topic_event(&question, None, FINISHED.into())?;
+        self.outside_step(&question, FINISHED)?;
         self.start_for_close_note(&self.post(answer)?, &question.sender)?;
         tx.commit()?;
         Ok(())
