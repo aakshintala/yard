@@ -216,7 +216,7 @@ impl Parser {
                         .unwrap_or_default();
                     if state == "ACTIVE" {
                         self.running_tools.insert(index, (name, input));
-                    } else if state == "DONE" {
+                    } else if state == "DONE" || state == "ERROR" {
                         let (old_name, old_input) =
                             self.running_tools.remove(&index).unwrap_or_default();
                         let name = if name == "tool" && !old_name.is_empty() {
@@ -225,11 +225,20 @@ impl Parser {
                             name
                         };
                         let input = if input.is_empty() { old_input } else { input };
+                        // A refused or failed call ends as `ERROR`, and says
+                        // why in `error.message`, not in `output`.
+                        let result = info["output"]
+                            .as_str()
+                            .filter(|output| !output.is_empty())
+                            .or_else(|| info["error"]["message"].as_str())
+                            .unwrap_or("")
+                            .to_string();
                         events.push(Event::Tool {
                             name,
                             input,
-                            result: info["output"].as_str().unwrap_or("").to_string(),
-                            failed: info.get("error").is_some_and(|e| !e.is_null()),
+                            result,
+                            failed: state == "ERROR"
+                                || info.get("error").is_some_and(|e| !e.is_null()),
                             action: None,
                         });
                     }

@@ -39,7 +39,8 @@ TOOLS = {
 }
 # The drivers this check can start a role on. `yardd` can start antigravity
 # too, but config refuses a role on it (`RoleCapabilities::refused`), so trying
-# it takes a throwaway copy with both opened.
+# it takes a throwaway copy with both opened, and `--program` naming the one
+# path the role launch allows.
 CAN_RUN_A_ROLE = ("claude", "grok")
 
 # A reviewer's or a rule's refusal as the call's result words it. A command's

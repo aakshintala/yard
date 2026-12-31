@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 const STDERR_KEEP: usize = 64 * 1024;
 
 /// How often the windows and the stop flag are checked.
-const TICK: Duration = Duration::from_millis(200);
+pub(crate) const TICK: Duration = Duration::from_millis(200);
 
 enum Pipe {
     Line(String),
@@ -329,12 +329,6 @@ pub(crate) fn watch(
             std::thread::sleep(TICK);
             Err(mpsc::RecvTimeoutError::Timeout)
         };
-        // Before the exit check: a run that ended by itself is judged too.
-        if stream.halted() && killed.is_none() {
-            killed = Some(clock.now());
-            // Asked first, as at a stop: the program ends what it started.
-            signal(pid, libc::SIGTERM);
-        }
         match got {
             Ok(Pipe::Line(line)) => {
                 last = clock.now();
@@ -360,6 +354,13 @@ pub(crate) fn watch(
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => open = false,
+        }
+        // Right after what was read, and before any way out of the loop: a
+        // line read as the drain runs out still ends the group.
+        if stream.halted() && killed.is_none() {
+            killed = Some(clock.now());
+            // Asked first, as at a stop: the program ends what it started.
+            signal(pid, libc::SIGTERM);
         }
         if exit_seen.is_none() && has_exited(pid) {
             exit_seen = Some(Instant::now());

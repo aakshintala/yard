@@ -1,6 +1,6 @@
 use super::*;
 use crate::{Driver, Ended, Startup, SystemClock};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 fn spec(program: &str) -> Spec {
     Spec {
@@ -102,7 +102,7 @@ fn a_role_starts_only_the_profiled_program_in_a_clean_home_resumes_included() {
 }
 
 /// A program that prints the recorded streams, then stays.
-fn replay(stdout: &str, stderr: &str) -> (crate::Outcome, Duration) {
+fn replay(stdout: &str, stderr: &str) -> (crate::Outcome, bool) {
     let streams = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/streams");
     let mut command = crate::hermetic::command("sh");
     let script = r#"[ -z "$2" ] || cat "$2" >&2; cat "$1"; exec sleep 30"#;
@@ -118,7 +118,6 @@ fn replay(stdout: &str, stderr: &str) -> (crate::Outcome, Duration) {
         .process_group(0);
     let (spec, handle) = (spec(ROLE_PROGRAM), Handle::default());
     let mut parser = Parser::role();
-    let began = Instant::now();
     let child = handle.spawn(&mut command).unwrap();
     let watched = process::watch(
         child,
@@ -132,17 +131,18 @@ fn replay(stdout: &str, stderr: &str) -> (crate::Outcome, Duration) {
     assert_eq!(watched.ended, Ended::Exited);
     (
         parser.finish(watched.clean, watched.stderr, None),
-        began.elapsed(),
+        // It stays 30 s and exits 0, so anything else is the driver's stop.
+        !watched.clean && watched.code.is_none(),
     )
 }
 
 #[test]
 fn the_auto_mode_warning_stops_a_role_that_would_have_succeeded() {
-    let (out, took) = replay(
+    let (out, killed) = replay(
         "antigravity-role-auto-off.stdout",
         "antigravity-role-auto-off.stderr",
     );
-    assert!(took < Duration::from_secs(20), "{took:?}");
+    assert!(killed);
     assert_eq!(out.is_error, Some(true));
     let error = out.error.unwrap();
     assert!(error.contains("its reviewer, is off"), "{error}");
@@ -150,9 +150,52 @@ fn the_auto_mode_warning_stops_a_role_that_would_have_succeeded() {
 }
 
 #[test]
+fn a_swarm_call_read_as_the_drain_runs_out_still_ends_the_group() {
+    let pid_file = crate::hermetic::temp_path("agy-swarm-worker");
+    let mut command = crate::hermetic::command("sh");
+    let script = r#"sleep 30 >/dev/null 2>&1 & echo $! >"$1"
+echo '{"event":"init","conversation_id":"c","init":{}}'
+echo '{"event":"step_update","step_update":{"step_index":1,"state":"DONE","step_type":"tool","tool_name":"swarm"}}'"#;
+    command
+        .args(["-c", script, "sh"])
+        .arg(&pid_file)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .process_group(0);
+    let (spec, handle) = (spec(ROLE_PROGRAM), Handle::default());
+    let child = handle.spawn(&mut command).unwrap();
+    // A slow reader of each event: the swarm line is handled after the time
+    // allowed for draining an exited program's output.
+    process::watch(
+        child,
+        &mut Parser::role(),
+        None,
+        &spec,
+        &handle,
+        &SystemClock,
+        &mut |_| std::thread::sleep(2 * process::TICK),
+    );
+    let worker: libc::pid_t = std::fs::read_to_string(&pid_file)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    // Gone once it has been reaped, shortly after the kill.
+    let gone = (0..100).any(|_| {
+        std::thread::sleep(Duration::from_millis(20));
+        unsafe { libc::kill(worker, 0) != 0 }
+    });
+    if !gone {
+        unsafe { libc::kill(worker, libc::SIGKILL) };
+    }
+    assert!(gone, "the worker outlived the run");
+}
+
+#[test]
 fn a_swarm_call_stops_a_roles_run() {
-    let (out, took) = replay("antigravity-role-swarm.stdout", "");
-    assert!(took < Duration::from_secs(20), "{took:?}");
+    let (out, killed) = replay("antigravity-role-swarm.stdout", "");
+    assert!(killed);
     assert_eq!(out.is_error, Some(true));
     assert!(out.error.unwrap().contains("called swarm"));
 }
@@ -164,9 +207,11 @@ fn a_refused_call_that_ends_the_run_is_not_a_success() {
         (Parser::role(), "stopped by a refusal"),
         (Parser::new(), "awaiting permission"),
     ] {
-        for line in lines.lines() {
-            parser.line(line);
-        }
+        let events: Vec<_> = lines.lines().flat_map(|line| parser.line(line)).collect();
+        assert!(events.iter().any(|event| matches!(
+            event,
+            Event::Tool { failed: true, result, .. } if result.contains("user denied permission")
+        )));
         let out = parser.finish(true, String::new(), None);
         assert_eq!(out.is_error, Some(true));
         assert!(out.error.unwrap().contains(says));
