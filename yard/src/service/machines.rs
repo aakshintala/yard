@@ -3,9 +3,12 @@
 //! Edit it for: deciding whether an operation fits within an existing yes.
 //! This module does not grant approval or perform operations: callers must
 //! verify the owner's answer to the particular question before saving a yes.
-//! The commands that ask are in `machines/asks.rs`.
+//! The commands that ask are in `machines/asks.rs`; the pass that keeps each
+//! machine as yard wants it is in `machines/pass.rs`, run by `machines/watcher.rs`.
 
 pub(crate) mod asks;
+pub(crate) mod pass;
+pub(crate) mod watcher;
 
 /// How a proposed size or plan compares with the one the owner approved.
 /// An unknown comparison must never be treated as a reduction.

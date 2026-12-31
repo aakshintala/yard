@@ -2,7 +2,9 @@
 
 Status: rented lane-host settings, validation and storage are built; the four host commands, their owner questions and the record of each yes are built, for the chief of staff and admin only and never over the network.
 Outside tests, `rent`, `sleep` and `delete` answer "Renting machines isn't ready yet", behind one switch in the code (`READY` in `src/service/machines/asks.rs`) that a later ticket removes; `list` works.
-No machine is made, started, stopped or deleted yet.
+The pass that keeps a machine's state and deadline is built behind the same switch (`src/service/machines/pass.rs`): every row of "Asleep, waking or dead" (section 3), the wake that keeps a disk, the price read before each start and deadline move, and section 4, "A machine nobody remembers", points 1, 2, 4 and 5.
+Not built: sleep after 20 idle minutes, the wake a ticket asks for, placement on an asleep host, the monthly limit, setup and deleting.
+So outside tests no machine is made, started, stopped or deleted yet.
 Boat's adapter states neither a storage price nor a plan yet, and `rent` refuses a storage price it can't read, so the adapter must state them before the switch goes.
 A configured rented host receives no tickets or down alerts, and doctor reports renting is not ready.
 The `Rental` port and fake cover check-machine operations and lane-host deletion; `PrivateNetwork`, its fake and the Tailscale adapter provide join keys, lookup and tag-checked removal, with shared redaction in `src/ports/redact.rs`.
@@ -83,7 +85,7 @@ need_free_gb = 32
 
 Both tables are optional.
 Rented lane hosts and check machines use the same `[rentals]` account settings and `Rental` port and adapter and may select the same account; a host's `monthly_limit_usd` and `[check_machines] monthly_limit_usd` are separate spending limits, not a shared budget.
-The lane-host use is planned, not built.
+The lane-host use is partly built and switched off (Status, above).
 With no settings, checks stay local.
 `enabled` defaults to false, `machines` to 1, `size` to `default`, and `timeout_mins` to 40.
 `env` defaults to an empty list of `NAME=value` entries; it is added to the repo's `check_env` only on a check machine, never to a local check.
@@ -216,7 +218,7 @@ Before each call that changes something, yard writes a row to `machine_ops`: the
 It writes the answer to the same row.
 After a lost answer or a restart of `yardd`, an open row says what may have happened, and yard reads the machine's state before it sends anything again.
 One machine has one open row at a time.
-The store enforces this with a partial unique index; the lane-host callers are not built yet.
+The store enforces this with a partial unique index; the pass over lane hosts writes it for `start`, `stop` and `set_deadline`, and the callers for `make` and `delete` are not built yet.
 
 | Operation | Takes | Returns | Fails | Safe to repeat because |
 |---|---|---|---|---|
@@ -716,7 +718,7 @@ Each remaining ticket carries its own tests; 2 to 9 use the fakes and need no ac
 | 3 | **Built:** `[rentals]`, `[network]`, `rented` host settings and validation; rented hosts remain unavailable until orchestration is built | 1 | `src/config.rs`, `src/config/hosts.rs`, `src/config/load.rs`, `src/config/rentals.rs`, `yard.example.toml`, `docs/contracts.md` |
 | 4 | **Built:** rented-host machine records, operations, runs and cost storage; orchestration and cost calculation remain in later tickets | 2 | New `src/store/machines.rs` and a new migration in `src/store/migrations/`; `src/store/mod.rs`, `src/store/host_workers.rs` |
 | 5 | **Built, switched off:** the four commands, the `spend` and `deletion` questions, what a yes records and the new-yes check; outside tests all but `list` refuse until a later ticket removes the switch | 3, 4 | `src/cli/args.rs`, `src/cli/roles.rs`, `src/service/authz.rs`, `src/service/machines.rs`, `src/service/machines/asks.rs`, `store/src/store/machine_asks.rs`; `docs/design/identities.md` |
-| 6 | **Not built:** add sleep, wake, deadline and asleep-host handling | 5 | New `src/service/machines/pass.rs`; `src/service/mod.rs`, `src/service/hosts.rs`, `src/service/server/status.rs`, `src/dispatcher/hosts.rs`, `src/dispatcher/waits.rs`, `src/dispatcher/wake.rs`, `docs/design/worker.md` |
+| 6 | **Partly built, switched off:** the pass that reads each machine, handles every row of section 3's table, keeps its deadline and finds forgotten or unused machines is built; sleep when idle, waking for a ticket and placement on an asleep host are not | 5 | `src/service/machines/pass.rs`, `src/service/machines/pass/`, `src/service/machines/watcher.rs`; `src/service/mod.rs`, `src/service/hosts.rs`, `src/service/server/status.rs`, `src/dispatcher/hosts.rs`, `src/dispatcher/waits.rs`, `src/dispatcher/wake.rs`, `docs/design/worker.md` |
 | 7 | **Not built:** add the lane-host cost count and limit, separate from checks | 6 | New `src/service/machines/cost.rs` and `src/service/machines/pass.rs`; `src/dispatcher/admits.rs`, `src/dispatcher/hosts.rs`, `src/dispatcher/waits.rs`, `docs/design/worker.md` |
 | 8 | **Not built:** add lane-host setup, joining and leaving | 5 | New `src/service/machines/setup.rs`, `src/service/machines/leave.rs` and scripts in `deploy/rented/`; `src/service/tokens.rs`, `src/service/hosts.rs`, `deploy/install-update-helper.sh`, `deploy/INSTALL.md` |
 | 9 | **Not built:** leave asleep hosts out of deploys and update them on waking | 6 | `src/service/deploy/run.rs`, `src/service/deploy/helpers.rs`, `src/service/workers/register.rs`, `docs/design/worker.md` |
@@ -773,7 +775,7 @@ Its guide and the tests every adapter must pass are release.md section 6.
 |---|---|
 | `AGENTS.md`, "Owning docs" | A line for this document |
 | spec.md section 4.9 | A lane host may be rented, marked not built |
-| worker.md section 5 | An asleep host is not a host that is gone, marked not built |
+| worker.md section 5 | An asleep host is not a host that is gone, and `yard host forget` refuses it |
 | worker.md section 6b | The reasons `host_waking` and `host_spend`, in tickets 6 and 7 |
 | worker.md section 9a | Asleep hosts are left out of a deploy, in ticket 9 |
 | identities.md, "Commands by identity" and worker tokens | The new commands, and the token `yardd` issues itself, in tickets 5 and 8 |
