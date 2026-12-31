@@ -44,6 +44,12 @@ UNVERIFIED: the mean check time; only the median and the 90th percentile were me
 
 ## 2. Settings a repo owns
 
+At worker registration, cleanup of moved, forgotten and closed host-check
+worktrees skips a ticket with a listed pending or running job; a later
+registration or close can remove it once the job has ended. A failed removal
+is logged with the ticket and paths, leaves no removal receipt, and is tried
+again later without disconnecting the worker (worker.md section 5).
+
 A host check reuses its registered scratch checkout. If its scratch path is
 present but is not a registered worktree, yard removes that path and makes a
 fresh checkout at the requested commit; a symlink at the path is removed,
