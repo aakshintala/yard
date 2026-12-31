@@ -7,6 +7,7 @@
 //! created from the owner's recorded yes. Renting remains switched off.
 
 use crate::ports::rental::{Failure, Machine, Make, Rental, State};
+use crate::store::machine_asks::DELETED;
 use crate::store::machines::{MachineOp, RentedMachine, utc_date};
 use crate::store::{Store, StoreError};
 
@@ -96,7 +97,7 @@ pub fn create(
     let mut row = store
         .rented_machine(id)?
         .ok_or(SetupError::MissingMachine)?;
-    if row.gone || row.question.is_empty() {
+    if row.gone || row.question.is_empty() || row.wanted == DELETED {
         return Err(SetupError::InvalidIntent);
     }
     let ops = store.machine_ops(id)?;

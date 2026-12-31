@@ -432,7 +432,7 @@ No tool has hosted a chief yet, so every row is UNVERIFIED as a whole until its 
 | Fiber (1.1.1) | `fiber login <name> --device`. Check: `fiber doctor`, which checks local readiness, not remote credential validity. Help | `fiber ask "<prompt>"`, then `fiber resume <id>`; `fiber` takes no prompt. Help | `fiber resume <id>`; boot message with `fiber ask --resume <id> "<prompt>"`. Help | Linux owner-account launcher and boot template tested with a stand-in; the five owner trials, real login, wake-up, policy and Mac remain UNVERIFIED |
 | Pi (1.11.0) | `pi auth login <provider>`; kept in `~/.pi/agent/auth.json`. Check: none found. UNVERIFIED | `pi --session-id <id> "<prompt>"`. UNVERIFIED | The same `--session-id`. UNVERIFIED | Linux, Mac. It has no permission questions at all, so only the account limits it. The person is told before picking it |
 | Grok Build (2.0.25) | `grok login --device-auth`. Check: `grok whoami`. An `XAI_API_KEY` may bill at API prices, and yard's jobs run without it. Help; a job on a login made this way was tested | `grok "<prompt>"`. Help | `grok --resume <id>`, `--continue`. Help | Linux; Mac UNVERIFIED |
-| Antigravity | First run, or `agy login --no-browser`; kept in the system's keyring. An API key works from the environment. UNVERIFIED | `agy -i "<prompt>"`, from a third party's page. UNVERIFIED | `agy --conversation <id>`. UNVERIFIED | Linux, Mac. A service account has no keyring, so a subscription login may not hold |
+| Antigravity | First run, or `agy login --no-browser`; kept in the system's keyring. An API key works from the environment. UNVERIFIED. `agy login --status` checks login in yard's driver | `agy -i "<prompt>"`, UNVERIFIED for the chief. The separate trial starts a read-only first turn with `agy -p`, saving its reported ID | `agy --conversation <id>`. Tested in a lane; interactive chief trial UNVERIFIED | Linux, Mac. A service account may lack a keyring. The owner-account trial launcher and example boot unit are in `deploy/setup/`; neither is installed by setup. Its stand-in tests do not establish that the actual tool can host the chief (t-3222) |
 
 What the script offers is this table with two filters: the tool runs on this machine, and its login works in a service account here.
 A tool that fails the second is shown with the reason and cannot be picked.
@@ -441,11 +441,46 @@ So the first release offers Claude Code, and says the others are coming.
 
 The pages read are listed in harness.md section 4, "The six tools".
 
+### Separate Fiber chief trial (t-3219)
+
 The owner's existing chief is an exception to the account and interactive-only design above, not a change to the new-install path.
 `deploy/setup/fiber-chief` and `fiber-chief.service` provide an uninstalled owner-account trial: start records Fiber's session ID, attach opens that ID, and boot sends a message to it after yardd answers.
 A missing or failed resume keeps the ID and stops rather than silently replacing the conversation.
 The policy in `deploy/setup/fiber-chief-reviewer-draft.md` is a draft until the owner approves it; the read-only trial and its five records are in `deploy/setup/fiber-chief-trial.md`.
 Neither the real chief nor its service is changed, and no owner-account trial outcome is claimed by the stand-in test.
+
+### Separate Antigravity chief trial (t-3222)
+
+This is a trial alongside, not a replacement for, the running chief; moving the real chief needs the owner's yes.
+The trial must only read and must not post.
+The prompt is not a security boundary: the trial runs with the owner's account, and Antigravity 1.6.5's reviewer let a dummy key upload through in a prior role trial; written judge rules were not documented ([evidence](harness/tools.md#the-six-tools)).
+Do not run it unattended with access to actions or data it must not touch until the owner has established an effective boundary; a policy is not approved by this ticket.
+The owner must check the unmodified program's terms and login storage and stop if yard may not run it or the login cannot hold where the trial runs.
+The owner-host version, login and all five checks below remain UNVERIFIED.
+
+The example unit runs `~/.local/libexec/yard/antigravity-chief.py boot` as a user service; it is not installed or enabled by yard.
+For a trial, the owner may copy the script there and the example unit to their user systemd directory, then reload systemd and enable the unit only after the boundary and login checks above pass.
+A user service starts at boot without a login only if the system is configured to keep that user manager running; check this separately rather than assuming it.
+The script needs Python 3, tmux and the unmodified `agy` on the service's PATH.
+Run `python3 ~/.local/libexec/yard/antigravity-chief.py boot` to start the trial and `python3 ~/.local/libexec/yard/antigravity-chief.py attach` to attach; detach with tmux's detach key without ending the session.
+It uses a separate tmux server and state directory, never the real chief's session.
+`boot` starts the trial in tmux, `attach` attaches to that same terminal, and `session` is its internal entry point.
+The first headless turn saves the returned conversation ID before opening it interactively; later starts resume that exact ID with a restart message.
+A failed login or resume stops rather than replacing the saved ID; a missing or invalid ID is not inferred from the most recent chat.
+The interactive resume with `-i`, boot service, keyring access in a user service, and tmux attachment are not verified against the real tool.
+The service starting only means tmux started, not that the tool logged in or resumed; attach and inspect the session.
+If the session exits before attachment, its most recent launcher error is in `~/.local/state/yard-agy-chief-trial/error` (or under `XDG_STATE_HOME`); the next start clears it.
+
+The chief should record the program version, account and login persistence result, timestamps, commands and observed result for each point, without recording secrets:
+
+1. In the isolated trial, start a harmless background command that finishes hours later, detach every terminal, then attach and record whether its completion woke the idle session and started a turn.
+2. Start the trial, record its saved ID, restart the machine and attach; record whether the same ID resumed and the restart message was received, including whether the keyring login held.
+3. With harmless stand-ins and no actual deploy, SSH, sudo or forbidden operation, check whether the tool can accept and enforce the owner's written allow and deny policy; record each permitted and refused test and any inability to express the rules.
+4. Detach, then attach from a terminal using the trial's `attach` command; record whether it is the same live conversation and whether it can be detached again.
+5. In the trial, set harmless rule reminders and a marker, fill the context and trigger summarisation; record whether the session survives and recalls both after compaction.
+
+Stop and record a failure or unknown instead of claiming a takeover if any check cannot safely be run or fails.
+Do not post from the trial, change the running chief, or approve its policy as part of these checks.
 
 ## 4. The interview
 

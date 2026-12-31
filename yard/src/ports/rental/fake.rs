@@ -22,6 +22,8 @@ struct Data {
     refuse_machine_start: Option<String>,
     lose_stop_answer: bool,
     lose_delete_answer: bool,
+    refuse_deletes: Option<String>,
+    slow_deletes: bool,
     busy: Option<u64>,
     now: Option<u64>,
     up_at_once: bool,
@@ -93,6 +95,14 @@ impl Fake {
     }
     pub fn lose_next_delete_answer(&self) {
         self.lock().lose_delete_answer = true;
+    }
+    /// Refuse every delete for this reason; none stops that.
+    pub fn refuse_deletes(&self, why: Option<&str>) {
+        self.lock().refuse_deletes = why.map(String::from);
+    }
+    /// A deleted machine stays `deleting` until it is removed by hand.
+    pub fn slow_deletes(&self) {
+        self.lock().slow_deletes = true;
     }
     /// Make the next changing machine operation report a wait without doing it.
     pub fn busy_next(&self, seconds: u64) {
@@ -333,7 +343,13 @@ impl Rental for Fake {
         if let Some(wait) = d.busy.take() {
             return Err(Failure::Busy(Some(wait)));
         }
-        if d.machines.remove(id).is_none() {
+        if let Some(why) = &d.refuse_deletes {
+            return Err(Failure::Refused(why.clone()));
+        }
+        if d.slow_deletes {
+            let (_, machine) = d.machines.get_mut(id).ok_or(Failure::Gone)?;
+            machine.state = State::Deleting;
+        } else if d.machines.remove(id).is_none() {
             return Err(Failure::Gone);
         }
         if std::mem::take(&mut d.lose_delete_answer) {

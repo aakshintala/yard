@@ -92,6 +92,8 @@ pub struct MachineWatch {
     pub down_since: Option<i64>,
     /// The service said to wait until then before another changing call.
     pub retry_at: Option<i64>,
+    /// Since when a leaving step has waited on another service.
+    pub leave_waits_since: Option<i64>,
     /// When the machine stopped: the service keeps its disk from then.
     pub stopped_at: Option<i64>,
     /// When it last stopped without yard asking.
@@ -176,9 +178,10 @@ impl Store {
         Ok(s.query_map([], machine_row)?.collect::<Result<_, _>>()?)
     }
 
-    /// Change operational facts, without changing the yes.
+    /// Change operational facts, without changing the yes. A yes to delete the
+    /// machine stands, whatever a caller that read the row before it writes.
     pub fn update_rented_machine(&self, m: &RentedMachine) -> Result<(), StoreError> {
-        let n = self.conn.execute("UPDATE rented_machines SET service_id = ?2, wanted = ?3, why = ?4, setup_step = ?5, leaving_step = ?6, gone = ?7 WHERE id = ?1", params![m.id, m.service_id, m.wanted, m.why, m.setup_step, m.leaving_step, m.gone])?;
+        let n = self.conn.execute("UPDATE rented_machines SET service_id = ?2, wanted = CASE wanted WHEN 'deleted' THEN wanted ELSE ?3 END, why = CASE wanted WHEN 'deleted' THEN why ELSE ?4 END, setup_step = ?5, leaving_step = ?6, gone = ?7 WHERE id = ?1", params![m.id, m.service_id, m.wanted, m.why, m.setup_step, m.leaving_step, m.gone])?;
         if n != 1 {
             return Err(rusqlite::Error::QueryReturnedNoRows.into());
         }
