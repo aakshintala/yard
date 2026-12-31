@@ -51,9 +51,13 @@ impl Config {
     }
 }
 
-impl Store {
+pub(crate) trait StoreHints {
+    fn with_environment_hints(self, config: &Config) -> Store;
+}
+
+impl StoreHints for Store {
     /// The store with each configured repo's environment hints.
-    pub(crate) fn with_environment_hints(self, config: &Config) -> Store {
+    fn with_environment_hints(self, config: &Config) -> Store {
         self.with_hint_inputs(
             config
                 .repos
@@ -62,9 +66,16 @@ impl Store {
                 .collect(),
         )
     }
+}
 
+/// Application-owned conversion of configured forms into storage inputs.
+pub trait StoreForms {
+    fn with_forms(self, config: &Config) -> Store;
+}
+
+impl StoreForms for Store {
     /// The store with validated forms, pipeline choices and split limits from config.
-    pub fn with_forms(self, config: &Config) -> Store {
+    fn with_forms(self, config: &Config) -> Store {
         self.with_form_inputs(FormInputs {
             loaded: config.pipelines.clone(),
             pipelines: config

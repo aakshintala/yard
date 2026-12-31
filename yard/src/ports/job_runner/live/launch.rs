@@ -266,6 +266,7 @@ impl LiveJobRunner {
             template.insert_str(at, &format!("{}\n\n", section.trim_end()));
         }
         order.restore = spec.lane.restore.clone();
+        order.check_log = spec.lane.ci_log.clone();
         order.compact_window_tokens = spec.lane.compact_window_tokens;
         order.session_keep_days = spec
             .lane

@@ -133,8 +133,10 @@ fn a_single_to_of_an_unbudgeted_role_on_a_root_is_refused() {
     assert!(refused.contains("max_tokens_per_day"), "{refused}");
 }
 
+/// An answer to a plain post in a thread is stored as a plain thread post
+/// (t-3268, P-22946): its names are tags, and it has no addressee.
 #[test]
-fn tag_on_an_answer_is_its_questions_writer() {
+fn tag_on_an_answer_to_a_plain_post_is_a_thread_tag() {
     let world = World::new("tag-answer");
     let q = post(
         &world,
@@ -144,7 +146,7 @@ fn tag_on_an_answer_is_its_questions_writer() {
     )
     .unwrap()
     .text;
-    let wrong = post(
+    let tagged = post(
         &world,
         &[
             "--from",
@@ -159,9 +161,55 @@ fn tag_on_an_answer_is_its_questions_writer() {
             "because",
         ],
     )
-    .unwrap_err()
-    .to_string();
-    assert!(wrong.contains("question"), "{wrong}");
+    .unwrap();
+    let stored = world.store.post(tagged.text.parse().unwrap()).unwrap();
+    assert_eq!(stored.kind, PostKind::Post);
+    // A thread post goes to all its subscribers.
+    assert_eq!(stored.addressee, "all");
+    assert_eq!(stored.tags, ["owner"]);
+    assert!(
+        tagged
+            .notes
+            .iter()
+            .any(|note| note.contains("is not a question")),
+        "{:?}",
+        tagged.notes
+    );
+}
+
+/// The same answer named with `--to` in a thread: the name is a tag too.
+#[test]
+fn to_on_an_answer_to_a_plain_post_is_a_thread_tag() {
+    let world = World::new("to-answer");
+    let q = post(
+        &world,
+        &[
+            "--from", "surveyor", "--ask", "flywheel", "--kind", "post", "--text", "why?",
+        ],
+    )
+    .unwrap()
+    .text;
+    let to = post(
+        &world,
+        &[
+            "--from",
+            "flywheel",
+            "--kind",
+            "answer",
+            "--reply-to",
+            &q,
+            "--to",
+            "owner",
+            "--text",
+            "because",
+        ],
+    )
+    .unwrap();
+    let stored = world.store.post(to.text.parse().unwrap()).unwrap();
+    assert_eq!(stored.kind, PostKind::Post);
+    // A thread post goes to all its subscribers.
+    assert_eq!(stored.addressee, "all");
+    assert_eq!(stored.tags, ["owner"]);
 }
 
 #[test]

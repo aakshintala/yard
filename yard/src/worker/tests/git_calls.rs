@@ -40,6 +40,55 @@ fn git_err(yardd: &mut FakeYardd, id: u64, call: GitCall) -> String {
 }
 
 #[test]
+fn a_worker_close_skips_empty_work_and_saves_behind_main() {
+    use crate::ports::git::{ClosedWorkflows, Worktree};
+    use crate::types::CommitSha;
+
+    let dir = temp_dir("close-behind-workflow");
+    seed_repo(&dir);
+    let (_worker, _listener, mut yardd, _thread) = connected(&dir);
+    let repo = "example/widgets".to_string();
+    let worktree: Worktree = git_ok(&mut yardd, 1, GitCall::Worktree { repo: repo.clone() });
+    let compare = || GitCall::ClosedWorkflows { repo: repo.clone() };
+    let save = || GitCall::SaveClosed { repo: repo.clone() };
+    let empty: Option<ClosedWorkflows> = git_ok(&mut yardd, 2, compare());
+    assert!(empty.is_none());
+    let empty: Option<CommitSha> = git_ok(&mut yardd, 3, save());
+    assert!(empty.is_none());
+
+    let main = dir.join("worker/clones/example/widgets");
+    fs::create_dir_all(main.join(".github/workflows")).unwrap();
+    fs::write(main.join(".github/workflows/ci.yml"), "main workflow\n").unwrap();
+    git(&main, &["add", ".github/workflows/ci.yml"]);
+    git(&main, &["commit", "--quiet", "-m", "main workflow"]);
+    git(&main, &["push", "--quiet", "origin", "main"]);
+    let empty: Option<ClosedWorkflows> = git_ok(&mut yardd, 4, compare());
+    assert!(empty.is_none());
+    let empty: Option<CommitSha> = git_ok(&mut yardd, 5, save());
+    assert!(empty.is_none());
+    assert!(!on_remote(&dir, "refs/yard/closed/t-1"));
+
+    fs::write(worktree.path.join("own.txt"), "own work\n").unwrap();
+    let compared: Option<ClosedWorkflows> = git_ok(&mut yardd, 6, compare());
+    assert!(compared.is_some());
+    let saved: Option<CommitSha> = git_ok(&mut yardd, 7, save());
+    assert!(saved.is_some());
+    let remote = dir.join("remote.git");
+    assert_eq!(
+        git_out(&remote, &["show", "refs/yard/closed/t-1:own.txt"]),
+        "own work"
+    );
+    assert_eq!(
+        git_out(
+            &remote,
+            &["show", "refs/yard/closed/t-1:.github/workflows/ci.yml"]
+        ),
+        "main workflow"
+    );
+    assert!(!worktree.path.join(".github/workflows/ci.yml").exists());
+}
+
+#[test]
 fn a_close_only_yields_to_a_later_reopening() {
     let dir = temp_dir("reopen-fence");
     seed_repo(&dir);

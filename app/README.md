@@ -33,22 +33,6 @@ For a logged-in Mac measurement run, use `bash app/measure-viewer-mac.sh <report
 
 The app asks for the console's address at first launch and keeps its origin. Settings live in `prefs.json` under `~/Library/Application Support/dev.yard.app`; delete the file to see the first launch again.
 
-## Web
-
-The app also builds for a browser. It opens on an invented showcase day in `showcase/`, with no connection to a Yard. Its fixed times shift together at startup, so the newest is two minutes old. Writes are refused with "This is a demo, so nothing is sent."; unavailable reads say "This isn't part of the demo." Typed text and controls remain available. Console fixtures are test-only.
-The release bundle from the latest push to main is kept 30 days as the `yard-web` artifact of that run's `app` job in GitHub Actions (Artifacts, at the foot of the run's page); unzip it and serve the folder as below.
-
-```sh
-rustup target add wasm32-unknown-unknown
-cargo install wasm-bindgen-cli --version <the wasm-bindgen version in Cargo.lock> --locked
-./build-web.sh /tmp/yard-web      # the release bundle; prints its size
-./build-web.sh --quick /tmp/yard-web  # faster, unoptimised browser check
-python3 -m http.server 8000 -d /tmp/yard-web   # then open http://localhost:8000
-node web-test.mjs /tmp/yard-web   # headless Chromium (CHROME=<path> if none is on PATH), Node 22 or newer
-```
-
-The build needs `clang` (on a Mac, one that targets wasm32, such as Homebrew's `llvm`).
-
 ## Linux
 
 Rune loads `libxkbcommon` and `libwayland-client` at run time and needs no headers to build. To open a window or run Rune's keyboard tests on Debian or Ubuntu:

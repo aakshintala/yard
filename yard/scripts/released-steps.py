@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """List and check released data steps and their fixtures.
 
-Paths are relative to yard/src/store. A repair appends: version path sum
+Paths are relative to yard/store/src/store. A repair appends: version path sum
 replaces=oldsum reason. Run `python3 yard/scripts/released-steps.py add X.Y.Z`
 in the release-number PR, after the last squash before 1.0.
 """
@@ -13,8 +13,8 @@ import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[2]
-STORE = ROOT / 'yard/src/store'
-MANIFEST = 'yard/src/store/migrations/released.txt'
+STORE = ROOT / 'yard/store/src/store'
+MANIFEST = 'yard/store/src/store/migrations/released.txt'
 VERSION = re.compile(r'(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\Z')
 SUM = re.compile(r'[0-9a-f]{64}\Z')
 

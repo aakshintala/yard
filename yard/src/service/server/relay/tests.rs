@@ -1,6 +1,7 @@
 //! Service transport regressions: a stolen helper grant cannot free a slot
 //! off-route, while its guard can clean up on its attested route after exit.
 use super::*;
+use crate::StoreConfig;
 use crate::ports::job_runner::remote::Connection;
 use crate::types::Timestamp;
 use crate::worker::protocol::{RelayCommand, RelayRoute};
