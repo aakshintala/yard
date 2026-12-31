@@ -2220,6 +2220,10 @@ fn answer_needs_the_questions_park_last() {
     use crate::types::JobId;
 
     let world = World::new("answer-park");
+    assert!(matches!(
+        world.yard(&["answer", "t-9", "--by", "surveyor", "--text", "A fade."]),
+        Err(CliError::Store(StoreError::NoTicket(TicketId(9))))
+    ));
     world.new_ticket("a", &[]);
     let (store, id) = (&world.store, TicketId(1));
     let (name, payload) = Event::QuestionsAsked {

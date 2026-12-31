@@ -650,6 +650,7 @@ pub(super) fn answer_command(
             )),
         }
     };
+    store.ticket(*ticket)?;
     let open = store.kept_stop(*ticket)?;
     let rows: Vec<_> = open.into_iter().map(|stop| stop.row).collect();
     let (park, reason) = last_park(&rows).map_err(CliError::Service)?;

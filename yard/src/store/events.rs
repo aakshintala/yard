@@ -346,6 +346,7 @@ impl Store {
         events: &[(String, Value)],
     ) -> Result<Vec<EventRow>, StoreError> {
         let tx = self.transaction()?;
+        self.ticket(ticket)?;
         check().map_err(|reason| StoreError::Refused { ticket, reason })?;
         let rows = events
             .iter()
@@ -1139,6 +1140,10 @@ mod tests {
         assert!(matches!(
             store.events(TicketId(9)),
             Err(StoreError::NoTicket(_))
+        ));
+        assert!(matches!(
+            store.append_events_checked(TicketId(9), || Err("guard ran".into()), &[]),
+            Err(StoreError::NoTicket(TicketId(9)))
         ));
     }
 

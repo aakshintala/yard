@@ -411,6 +411,7 @@ impl Store {
         check: impl FnOnce() -> Result<(), String>,
     ) -> Result<Vec<EventRow>, StoreError> {
         let tx = self.join()?;
+        self.ticket(ticket)?;
         let refused = |reason: &str| StoreError::Refused {
             ticket,
             reason: reason.to_string(),
@@ -1380,6 +1381,20 @@ mod tests {
         team(Some("flywheel"));
         let row = store.unpark(id, "flywheel", || Ok(())).unwrap();
         assert_eq!(row.payload["ruling"], "D-1-2");
+    }
+
+    #[test]
+    fn placing_a_missing_ticket_reports_the_ticket_before_the_guard() {
+        let (store, _) = store();
+        let result = store.place_ticket_ending_checks_kept(
+            TicketId(9),
+            "fix",
+            "flywheel",
+            "D-9-1",
+            false,
+            || Err("guard ran".into()),
+        );
+        assert!(matches!(result, Err(StoreError::NoTicket(TicketId(9)))));
     }
 
     /// A park past the fix limit's `max_round` is released by no bare
