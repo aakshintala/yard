@@ -1004,21 +1004,19 @@ fn reaches_nothing_in(browser: &str, chrome: &Path, node: &Path) {
     // runs, not a fixed time: the script holds the browser open until the
     // `release` file appears, because killing it drops reports not yet sent.
     let console = world.addr.ip().to_string();
-    let deadline = std::time::Instant::now() + Duration::from_secs(30);
-    let blocked = loop {
-        let blocked = audited(&world, crate::store::FILE_BLOCKED);
-        let rows: Vec<Value> = blocked
-            .iter()
-            .map(|subject| serde_json::from_str(subject).unwrap())
-            .collect();
-        let all = ids
-            .iter()
-            .all(|id| rows.iter().any(|row| row["file"] == json!(id)));
-        if all || output.is_finished() || std::time::Instant::now() > deadline {
-            break rows;
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    };
+    // The browser script has its own timeout. Do not release it on a shorter
+    // deadline: two startup attempts can consume 40 seconds before reports.
+    let blocked = wait_for_blocked_rows(
+        &ids,
+        || {
+            audited(&world, crate::store::FILE_BLOCKED)
+                .iter()
+                .map(|subject| serde_json::from_str(subject).unwrap())
+                .collect()
+        },
+        || output.is_finished(),
+        || std::thread::sleep(Duration::from_millis(50)),
+    );
     std::fs::write(work.join("release"), "").unwrap();
     let out = output.join().unwrap().unwrap();
     let stderr = String::from_utf8_lossy(&out.stderr);
@@ -1090,6 +1088,42 @@ fn reaches_nothing_in(browser: &str, chrome: &Path, node: &Path) {
             "{browser}: file {id}'s report names a host it was blocked from: {blocked:?}"
         );
     }
+}
+
+fn wait_for_blocked_rows(
+    ids: &[i64],
+    mut read: impl FnMut() -> Vec<Value>,
+    mut finished: impl FnMut() -> bool,
+    mut wait: impl FnMut(),
+) -> Vec<Value> {
+    loop {
+        let rows = read();
+        let all = ids
+            .iter()
+            .all(|id| rows.iter().any(|row| row["file"] == json!(id)));
+        if all || finished() {
+            return rows;
+        }
+        wait();
+    }
+}
+
+#[test]
+fn blocked_reports_can_arrive_after_a_slow_browser_retry() {
+    let elapsed = std::cell::Cell::new(0);
+    let rows = wait_for_blocked_rows(
+        &[42],
+        || {
+            if elapsed.get() >= 45 {
+                vec![json!({"file": 42})]
+            } else {
+                vec![]
+            }
+        },
+        || false,
+        || elapsed.set(elapsed.get() + 1),
+    );
+    assert_eq!(rows, vec![json!({"file": 42})]);
 }
 
 #[test]
