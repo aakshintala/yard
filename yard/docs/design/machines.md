@@ -1,6 +1,6 @@
 # Design: how yard uses a rented machine
 
-Status: rented lane hosts and their orchestration are planned again since 2026-12-30, but not built. The `Rental` port and fake cover check-machine operations and lane-host deletion; `PrivateNetwork` and its fake provide join keys, lookup and removal, with shared redaction in `src/ports/redact.rs`. The boat.dev deletion and Tailscale adapters are not built. Check machines are built and off by default (Check machines, below). The services were checked against their public documentation on 2026-12-24. A boat.dev trial ran on 2026-12-24 and ended early on 2026-12-25, when rented lane hosts were taken out of plan.
+Status: rented lane-host settings and their validation are built; renting and orchestration are not yet built. A configured rented host receives no tickets or down alerts, and doctor reports renting is not ready. The `Rental` port and fake cover check-machine operations and lane-host deletion; `PrivateNetwork` and its fake provide join keys, lookup and removal, with shared redaction in `src/ports/redact.rs`. The boat.dev adapter implements confirmed deletion and the lane-host port operations; the Tailscale adapter is not built. Check machines are built and off by default (Check machines, below). The services were checked against their public documentation on 2026-12-24. A boat.dev trial ran on 2026-12-24 and ended early on 2026-12-25, when rented lane hosts were taken out of plan.
 
 Someone with only a laptop can rent a machine from a service such as boat.dev and have yard use it as a lane host. This document says what yard asks of such a service, how a rented machine joins, sleeps, wakes and leaves, and what it may cost.
 
@@ -350,6 +350,7 @@ toolchain = "rented-toolchain.sh"   # optional: beside yard.toml, holds no secre
 - The table is `[rentals]`, since `[service]` already names `yardd`'s own settings.
 - `rented` says that the host runs through a worker. `worker_token` beside it is refused: `yardd` issues that token. A host with no `rented` table loads and behaves as today.
 - Refused at load: a `rental` that names no `[rentals]` entry, an unknown `kind`, a `rented` host with no `[network]` or no `[service] worker_listen`, no `monthly_limit_usd`, and `yardd`'s own host as a rented one. Like the rest of the file these tables refuse unknown keys.
+- `idle_minutes` defaults to 20 and must be at least 1; `monthly_limit_usd` must be positive and finite. Load requires exactly one nonempty `key_path` or file-name `key_credential` for each account and network, resolves paths beside the config, and never opens a key. Doctor reports a missing or widely readable key by path, never content. Until renting is ready, rented hosts take no tickets, raise no down alerts, and doctor reports renting is not ready.
 - When the config and the yes differ, the lower limit holds and the size stays the agreed one, until a new yes.
 - **Keys** follow a GitHub App's: `key_path`, or `key_credential`, a name under `$CREDENTIALS_DIRECTORY`. They are files on `yardd`'s host that only its user can read, read at each use and never copied to the store, a log or any lane host. The person makes them.
 - The service key gets the narrowest scope that works. On boat.dev that is create, read, update, stop, resume, run a command, read the account's limits (`account.read`, where the price is), and delete only what this key made. A replaced key therefore may not delete an older machine; yard says so and the person deletes it by hand.
@@ -461,8 +462,8 @@ Paths are relative to `yard/`; `new` marks a path that does not exist yet. Statu
 | # | Ticket and status | Needs | Files |
 |---|---|---|---|
 | 1 | **Partly built:** the trial and findings are recorded in section 6; the unanswered portions still need a trial | The owner's account | `docs/design/machines.md` |
-| 2 | **Partly built:** the rental and private-network ports, their fakes and shared redaction exist; boat.dev's lane-host operations remain in ticket 11 | 1 | `src/ports/mod.rs`, `src/ports/rental/`, `src/ports/network/`, `src/ports/redact.rs`, `docs/contracts.md` |
-| 3 | **Partly built:** `[rentals]` and its credentials exist for checks. Add `[network]`, `rented` host settings and their validation | 1 | `src/config.rs`, `src/config/hosts.rs`, `src/config/load.rs`, `src/config/rentals.rs`, `yard.example.toml`, `docs/contracts.md` |
+| 2 | **Built:** the rental and private-network ports, their fakes and shared redaction exist; boat.dev's lane-host adapter is built in ticket 11 | 1 | `src/ports/mod.rs`, `src/ports/rental/`, `src/ports/network/`, `src/ports/redact.rs`, `docs/contracts.md` |
+| 3 | **Built:** `[rentals]`, `[network]`, `rented` host settings and validation; rented hosts remain unavailable until orchestration is built | 1 | `src/config.rs`, `src/config/hosts.rs`, `src/config/load.rs`, `src/config/rentals.rs`, `yard.example.toml`, `docs/contracts.md` |
 | 4 | **Not built:** add rented-host machine records, operations, runs and cost | 2 | New `src/store/machines.rs` and a new migration in `src/store/migrations/`; `src/store/mod.rs`, `src/store/host_workers.rs` |
 | 5 | **Not built:** add `yard host rent`, `sleep`, `delete`, `list` and the two questions | 3, 4 | `src/cli/args.rs`, `src/cli/roles.rs`, `src/service/authz.rs`; new `src/service/machines.rs` and `src/service/machines/asks.rs`; `docs/design/identities.md` |
 | 6 | **Not built:** add sleep, wake, deadline and asleep-host handling | 5 | New `src/service/machines/pass.rs`; `src/service/mod.rs`, `src/service/hosts.rs`, `src/service/server/status.rs`, `src/dispatcher/hosts.rs`, `src/dispatcher/waits.rs`, `src/dispatcher/wake.rs`, `docs/design/worker.md` |
@@ -470,7 +471,7 @@ Paths are relative to `yard/`; `new` marks a path that does not exist yet. Statu
 | 8 | **Not built:** add lane-host setup, joining and leaving | 5 | New `src/service/machines/setup.rs`, `src/service/machines/leave.rs` and scripts in `deploy/rented/`; `src/service/tokens.rs`, `src/service/hosts.rs`, `deploy/install-update-helper.sh`, `deploy/INSTALL.md` |
 | 9 | **Not built:** leave asleep hosts out of deploys and update them on waking | 6 | `src/service/deploy/run.rs`, `src/service/deploy/helpers.rs`, `src/service/workers/register.rs`, `docs/design/worker.md` |
 | 10 | **Not built:** add the Tailscale adapter | 2, 3 | New `src/ports/network/tailscale.rs`; `src/service/mod.rs` |
-| 11 | **Partly built:** the boat.dev adapter exists for checks. Add delete, lane-host contract gaps and their tests, including price and lost-answer cases | 2, 3 | `src/ports/rental/boat.rs`, `src/service/mod.rs` |
+| 11 | **Built:** the boat.dev adapter supports the rental port, including confirmed deletion, and its local-server tests cover pricing and lost answers | 2, 3 | `src/ports/rental/boat.rs`, `src/service/mod.rs` |
 | 12 | **Not built:** show an asleep host, its cost and limit in the console and app | 7 | `docs/design/console-api.md` first, which names the files |
 | 13 | **Not built:** rent one for a ticket from claim to merge, sleep, wake, reach a limit and delete | 6 to 11 | `deploy/INSTALL.md`, `docs/design/machines.md` |
 

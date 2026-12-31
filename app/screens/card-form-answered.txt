@@ -11,6 +11,7 @@ mark-owner "" 16 -1027 28 28 empty
 - "Y" 26 -1019 8 12 empty
 - "You" 54 -1027 24 20 empty
 - "11:10" 84 -1023 24 12 empty
+- "to surveyor" 113 -1023 59 12 empty
 - "Touch ID needed for every decision I send is ridiculous. What's the threat model?\u{a0}\u{e000}" 54 -1005 320 45 empty
 tick-10 "" 296 -974 8 8 empty label="Picked up by Surveyor, 11:10"
 - "Surveyor put this in Identities and added design." 16 -954 358 12 empty
@@ -29,6 +30,7 @@ mark-owner "" 16 11 28 28 bg=#e0e0e0 ink=#e0e0e0
 - "Y" 26 19 8 12 bg=#e0e0e0 ink=#e0e0e0
 - "You" 54 11 24 20 bg=#e0e0e0 ink=#e0e0e0
 - "11:21" 84 15 23 12 bg=#e0e0e0 ink=#e0e0e0
+- "to design, switchyard" 113 15 111 12 bg=#e0e0e0 ink=#e0e0e0
 - "Yes, drop the per-answer touch.\u{a0}\u{e000}" 54 33 320 22 bg=#e0e0e0 ink=#202020
 tick-13 "" 271 41 8 8 bg=#e0e0e0 ink=#e0e0e0 label="Picked up by Design, 11:21\nPicked up by Switchyard, 11:21"
 - "HTML" 64 68 46 22 bg=#e0e0e0 ink=#606060
@@ -37,6 +39,7 @@ tick-13 "" 271 41 8 8 bg=#e0e0e0 ink=#e0e0e0 label="Picked up by Design, 11:21\n
 - "Reply" 39 523 29 12 bg=#e0e0e0 ink=#e0e0e0
 - "Design" 54 116 43 20 bg=#e0e0e0 ink=#202020
 - "11:40" 103 120 26 12 bg=#e0e0e0 ink=#808080
+- "to switchyard, flywheel, coordinator" 135 120 186 12 bg=#e0e0e0 ink=#606060
 - "Written up as a design change. I've asked switchyard, flywheel and coordinator one question each." 54 138 320 67 bg=#e0e0e0 ink=#202020
 - "Role" 65 223 76 22 bg=#e0e0e0 ink=#202020
 - "Asked" 161 223 79 22 bg=#e0e0e0 ink=#202020
