@@ -147,7 +147,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3, 4]
+        part: [1, 2, 3, 4, 5, 6, 7, 8]
     runs-on: ubuntu-22.04-arm
     timeout-minutes: 40
     defaults:
@@ -208,12 +208,12 @@ jobs:
       # artifacts themselves stay separate from the x86 check's downloads.
       - if: ${{ !cancelled() }}
         run: |
-          for n in 1 2 3 4; do
-            if [ -d "$RUNNER_TEMP/parts/arm-part-$n" ]; then
-              mv "$RUNNER_TEMP/parts/arm-part-$n" "$RUNNER_TEMP/parts/yard-part-$n"
+          for part in "$RUNNER_TEMP"/parts/arm-part-[0-9]*; do
+            if [ -d "$part" ]; then
+              mv "$part" "$RUNNER_TEMP/parts/yard-part-${part##*-}"
             fi
           done
-          python3 scripts/merge-parts.py "$RUNNER_TEMP/parts" target/nextest/ci 4 "$GITHUB_RUN_ATTEMPT"
+          python3 scripts/merge-parts.py "$RUNNER_TEMP/parts" target/nextest/ci 8 "$GITHUB_RUN_ATTEMPT"
       - if: ${{ always() }}
         env:
           NEEDS: ${{ toJSON(needs) }}
@@ -421,7 +421,7 @@ jobs:
           pattern: yard-part-*
           path: ${{ runner.temp }}/parts
       - if: ${{ !cancelled() && steps.scope.outputs.docs_only != 'true' }}
-        run: python3 scripts/merge-parts.py "$RUNNER_TEMP/parts" target/nextest/ci 4 "$GITHUB_RUN_ATTEMPT"
+        run: python3 scripts/merge-parts.py "$RUNNER_TEMP/parts" target/nextest/ci 8 "$GITHUB_RUN_ATTEMPT"
       # Every entry in scripts/quarantine/yard/ names a test in that list, so a renamed or
       # moved test is never left running unquarantined (t-983).
       - if: ${{ !cancelled() && steps.scope.outputs.docs_only != 'true' }}
@@ -615,7 +615,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3, 4]
+        part: [1, 2, 3, 4, 5, 6, 7, 8]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
