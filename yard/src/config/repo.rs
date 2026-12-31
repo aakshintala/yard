@@ -353,6 +353,9 @@ pub struct Repo {
     /// next fix job to a connected Mac host. Empty: no check is.
     #[serde(default)]
     pub mac_checks: Vec<String>,
+    /// CI checks that run on Linux; empty disables Linux-only routing.
+    #[serde(default)]
+    pub linux_checks: Vec<String>,
     /// Optional: this repo's most builds at once on any one host.
     #[serde(default)]
     pub(crate) builds: Option<u32>,

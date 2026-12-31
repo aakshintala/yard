@@ -376,6 +376,7 @@ impl Store {
                 MoveWhy::LaneWait => "lane_wait",
                 MoveWhy::SlotWait(_) => "slot_wait",
                 MoveWhy::OwnWork => "own_work",
+                MoveWhy::LinuxCi => "linux_ci",
             });
             if let MoveWhy::SlotWait(age) = why {
                 let age = i64::try_from(age.as_millis()).unwrap_or(i64::MAX);
@@ -418,6 +419,8 @@ pub enum MoveWhy {
     SlotWait(std::time::Duration),
     /// Its host's own work waits.
     OwnWork,
+    /// CI failed only on Linux.
+    LinuxCi,
 }
 
 /// Who moves a placed ticket: a role's mark, or `yardd` for one of

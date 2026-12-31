@@ -734,6 +734,7 @@ pub(super) fn run_pass(
     let hosts = || crate::conductor::HostFacts {
         marks: crate::dispatcher::mark_refusals(env.config, None, &row),
         kinds: crate::dispatcher::host_kinds(env.config, None),
+        only_marked: Default::default(),
     };
     let conductor = Conductor {
         told_main_red: Default::default(),

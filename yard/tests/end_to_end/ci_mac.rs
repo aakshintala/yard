@@ -39,6 +39,16 @@ fn checks_at(
 /// `check-macos`, with `hosts` as yardd's hosts: each with its kind, or
 /// `None` when it is not connected.
 fn run_on(world: &World, ticket: TicketId, on: &str, hosts: &[(&str, Option<HostKind>)]) -> Report {
+    run_on_with_linux(world, ticket, on, hosts, &["app", "app-tests (3)"])
+}
+
+fn run_on_with_linux(
+    world: &World,
+    ticket: TicketId,
+    on: &str,
+    hosts: &[(&str, Option<HostKind>)],
+    linux: &[&str],
+) -> Report {
     // The ticket's first lane holds its claim; a pass elsewhere claims it
     // as run@<host>.
     let holder = match on {
@@ -48,6 +58,7 @@ fn run_on(world: &World, ticket: TicketId, on: &str, hosts: &[(&str, Option<Host
     let mut conductor = world.conductor(&holder);
     conductor.host = on.to_string();
     conductor.repo_mut().mac_checks = vec![MAC_CHECK.to_string()];
+    conductor.repo_mut().linux_checks = linux.iter().map(|name| name.to_string()).collect();
     let facts = HostFacts {
         marks: hosts
             .iter()
@@ -57,6 +68,7 @@ fn run_on(world: &World, ticket: TicketId, on: &str, hosts: &[(&str, Option<Host
             .iter()
             .map(|(host, kind)| (host.to_string(), *kind))
             .collect::<BTreeMap<_, _>>(),
+        only_marked: Default::default(),
     };
     let read = || facts.clone();
     conductor.hosts = Some(&read);
@@ -94,6 +106,108 @@ const HOSTS: &[(&str, Option<HostKind>)] = &[
     ("test-host", Some(HostKind::Linux)),
     ("mac", Some(HostKind::Mac)),
 ];
+
+#[test]
+fn linux_ci_moves_a_yardd_marked_ticket_off_mac_and_explains_it() {
+    let world = World::new();
+    let ticket = failed_after_rerun(&world, &["app", "app-tests (3)"], &[]);
+    world
+        .store
+        .move_placement(ticket, "test-host", "mac", "yardd", false)
+        .unwrap();
+    let report = run_on(&world, ticket, "mac", HOSTS);
+    assert!(
+        matches!(
+            report.outcome,
+            Outcome::Wait {
+                step: Step::Fix,
+                ..
+            }
+        ),
+        "{:?}",
+        report.outcome
+    );
+    assert_eq!(world.store.ticket(ticket).unwrap().host_mark, None);
+    assert_eq!(
+        yard::dispatcher::placed(&world.store.events(ticket).unwrap()),
+        Some("test-host")
+    );
+    run_on(&world, ticket, "test-host", HOSTS);
+    let fixes = jobs_of(&world, JobKind::Fix);
+    assert_eq!(fixes.len(), 1);
+    assert!(fixes[0].brief.contains("CI fails only on Linux"));
+}
+
+#[test]
+fn linux_ci_keeps_a_roles_mark_and_falls_back_without_a_linux_host() {
+    for role in [true, false] {
+        let world = World::new();
+        let ticket = failed_after_rerun(&world, &["app"], &[]);
+        world
+            .store
+            .move_placement(
+                ticket,
+                "test-host",
+                "mac",
+                if role { "role" } else { "yardd" },
+                false,
+            )
+            .unwrap();
+        let hosts = if role {
+            HOSTS
+        } else {
+            &[("mac", Some(HostKind::Mac))][..]
+        };
+        run_on(&world, ticket, "mac", hosts);
+        assert_eq!(
+            world.store.ticket(ticket).unwrap().host_mark.as_deref(),
+            Some("mac")
+        );
+        let fixes = jobs_of(&world, JobKind::Fix);
+        assert_eq!(fixes.len(), 1);
+        assert!(fixes[0].brief.contains("may not reproduce here"));
+    }
+}
+
+#[test]
+fn mixed_linux_ci_failure_does_not_move_or_add_platform_text() {
+    let world = World::new();
+    let ticket = failed_after_rerun(&world, &["app", "other"], &[]);
+    world
+        .store
+        .move_placement(ticket, "test-host", "mac", "yardd", false)
+        .unwrap();
+    run_on(&world, ticket, "mac", HOSTS);
+    assert_eq!(
+        world.store.ticket(ticket).unwrap().host_mark.as_deref(),
+        Some("mac")
+    );
+    assert!(
+        !jobs_of(&world, JobKind::Fix)[0]
+            .brief
+            .contains("CI fails only on Linux")
+    );
+}
+
+#[test]
+fn linux_routing_unset_keeps_the_mac_and_has_no_note() {
+    let world = World::new();
+    let ticket = failed_after_rerun(&world, &["app"], &[]);
+    world
+        .store
+        .move_placement(ticket, "test-host", "mac", "yardd", false)
+        .unwrap();
+    run_on_with_linux(&world, ticket, "mac", HOSTS, &[]);
+    assert_eq!(
+        world.store.ticket(ticket).unwrap().host_mark.as_deref(),
+        Some("mac")
+    );
+    assert!(
+        !jobs_of(&world, JobKind::Fix)[0]
+            .brief
+            .contains("CI fails only on Linux")
+    );
+}
 
 #[test]
 fn a_failure_only_in_check_macos_sends_the_fix_job_to_the_mac_and_says_why() {
@@ -210,6 +324,7 @@ fn a_hand_mark_set_after_the_read_is_kept_and_the_ticket_parks() {
         HostFacts {
             marks: HOSTS.iter().map(|(h, _)| (h.to_string(), None)).collect(),
             kinds: HOSTS.iter().map(|(h, k)| (h.to_string(), *k)).collect(),
+            only_marked: Default::default(),
         }
     };
     conductor.hosts = Some(&read);

@@ -854,6 +854,7 @@ fn mac_facts(why: Option<&str>) -> yard::conductor::HostFacts {
     yard::conductor::HostFacts {
         marks: [("mac".to_string(), why.map(str::to_string))].into(),
         kinds: Default::default(),
+        only_marked: Default::default(),
     }
 }
 
@@ -953,6 +954,18 @@ fn a_second_host_check_failure_after_a_fix_moves_the_fix_round_to_the_mac() {
     assert!(conductor.run(ticket).is_err());
     assert_eq!(world.store.ticket(ticket).unwrap().host_mark, None);
     assert!(fixes_of(&world).is_empty());
+    // The Linux CI routing already moved this unmarked ticket off the Mac.
+    // A later failure of the same host check must still mark it back there.
+    world
+        .store
+        .append_event(
+            ticket,
+            "placement.moved",
+            &serde_json::json!({
+                "from": "mac", "to": "test-host", "by": "yardd", "saved": "none", "why": "linux_ci"
+            }),
+        )
+        .unwrap();
     conductor.retake = None;
 
     let outcome = drive_with(&world, &conductor, ticket);

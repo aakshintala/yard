@@ -786,6 +786,15 @@ impl Config {
             return Err(serde::de::Error::custom(refused.join("\n")));
         }
         for (name, repo) in &config.repos {
+            if let Some(check) = repo
+                .linux_checks
+                .iter()
+                .find(|check| repo.mac_checks.contains(check))
+            {
+                return Err(serde::de::Error::custom(format!(
+                    "[repos.{name:?}] check {check:?} is in both linux_checks and mac_checks"
+                )));
+            }
             repo.check_form()
                 .map_err(|error| serde::de::Error::custom(format!("[repos.{name:?}] {error}")))?;
             repo.import.check().map_err(|error| {

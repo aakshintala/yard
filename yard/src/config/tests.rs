@@ -15,6 +15,24 @@ mod subjects;
 mod unnamed;
 mod unset_routes;
 
+#[test]
+fn linux_and_mac_check_names_must_not_overlap() {
+    let scratch = crate::testing::TempDir::new("config", "linux-checks");
+    let base = testing::full("yard.db");
+    let text = base.replacen(
+        "[repos.\"example/widgets\"]",
+        "[repos.\"example/widgets\"]\nmac_checks = [\"same\"]\nlinux_checks = [\"same\"]",
+        1,
+    );
+    let error = Config::parse(&text, scratch.path())
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("both linux_checks and mac_checks"),
+        "{error}"
+    );
+}
+
 /// `[roles] standup_chair` and `standup_wait_minutes` sit beside the
 /// roles' tables; a chair that is not a configured role fails the load
 /// (roles.md section 4).
@@ -1452,6 +1470,7 @@ fn a_deep_path_prefix_matches_whole_components_only() {
         share_percent: 0,
         host_for_label: Default::default(),
         mac_checks: Vec::new(),
+        linux_checks: Vec::new(),
     };
     let touches = |paths: &[&str]| {
         let paths: Vec<String> = paths.iter().map(|path| path.to_string()).collect();
