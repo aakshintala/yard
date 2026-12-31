@@ -521,6 +521,7 @@ fn a_repo_decision_with_no_ticket_carries_its_repo_for_the_apps_pr_links() {
     let thread = one(&store, &ROLES, root.id).unwrap().unwrap();
     assert_eq!(thread["ticket_repo"], json!(null));
     assert_eq!(thread["posts"][0]["repo"], json!("example/yard"));
+    assert_eq!(thread["posts"][0]["for"], json!(["surveyor"]));
     // A post with no reach has none.
     let plain = store.new_post(&NewPost {
         kind: PostKind::Post,
@@ -558,6 +559,10 @@ fn a_thread_names_the_pull_request_while_its_ticket_is_parked_on_a_failing_check
     };
     // Before the park: nothing to add.
     let before = store.new_post(&ask("Merge past it?")).unwrap().id;
+    assert_eq!(
+        one(&store, &ROLES, before).unwrap().unwrap()["posts"][0]["for"],
+        json!(["owner"])
+    );
     assert_eq!(
         one(&store, &ROLES, before).unwrap().unwrap()["ci_failed"],
         Value::Null
@@ -603,6 +608,158 @@ fn a_thread_names_the_pull_request_while_its_ticket_is_parked_on_a_failing_check
     assert_eq!(
         one(&store, &ROLES, root).unwrap().unwrap()["ci_failed"],
         Value::Null
+    );
+}
+
+#[test]
+fn thread_and_channel_reads_name_recipients_without_the_reply_default() {
+    let (store, _) = store();
+    let root = post(&store, OWNER, "all", None, &[]);
+    let new = NewPost {
+        sender: OWNER.into(),
+        addressee: None,
+        kind: PostKind::Post,
+        ticket: None,
+        reply_to: Some(root.id),
+        body: "Reply".into(),
+    };
+    let asked = store
+        .write_post_fyi(
+            &new,
+            &["flywheel".into()],
+            &["switchyard".into()],
+            (None, None),
+            None,
+            None,
+            &[],
+        )
+        .unwrap();
+    let plain = store.new_post(&new).unwrap();
+    // Older board rows can contain questions inside a thread, even though new questions are
+    // roots. Their addressees still belong in the thread read.
+    let legacy = |kind, to: &str| {
+        store
+            .insert_old_post(&NewPost {
+                sender: "flywheel".into(),
+                addressee: Some(to.into()),
+                kind,
+                ..new.clone()
+            })
+            .unwrap()
+    };
+    let question = legacy(PostKind::Question, "owner");
+    // The current store forbids decision replies. Exercise the serializer's decision branch
+    // with an in-memory reply so it does not silently lose an addressee if it is ever given one.
+    let mut decision = question.clone();
+    decision.kind = PostKind::Decision;
+    decision.addressee = "switchyard".into();
+    let topic = store.topic(root.id).unwrap();
+    let decision_json = show::post_json(
+        &store,
+        &decision,
+        &[],
+        &topic,
+        &Default::default(),
+        &[],
+        &Default::default(),
+    )
+    .unwrap();
+    let thread = one(&store, &ROLES, root.id).unwrap().unwrap();
+    let posts = thread["posts"].as_array().unwrap();
+    let read = |id| posts.iter().find(|p| p["id"] == id).unwrap();
+    assert_eq!(read(root.id)["for"], json!(["all"]));
+    assert_eq!(read(asked.id)["for"], json!(["flywheel"]));
+    assert_eq!(read(asked.id)["fyi"], json!(["switchyard"]));
+    assert_eq!(read(plain.id)["for"], json!([]));
+    assert_eq!(read(plain.id)["fyi"], json!([]));
+    assert_eq!(read(question.id)["for"], json!(["owner"]));
+    assert_eq!(decision_json["for"], json!(["switchyard"]));
+    let page = list(&store, &ROLES, &Query::parse("").unwrap()).unwrap();
+    let row = page["topics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == root.id)
+        .unwrap();
+    assert_eq!(row["for"], json!(["all"]));
+    assert_eq!(row["fyi"], json!([]));
+
+    let multi = post(&store, OWNER, "flywheel", None, &["flywheel", "switchyard"]);
+    let read = one(&store, &ROLES, multi.id).unwrap().unwrap();
+    assert_eq!(read["posts"][0]["for"], json!(["flywheel", "switchyard"]));
+    let root_fyi = store
+        .write_post_fyi(
+            &NewPost {
+                reply_to: None,
+                addressee: Some("all".into()),
+                ..new.clone()
+            },
+            &[],
+            &["switchyard".into()],
+            (None, None),
+            None,
+            None,
+            &[],
+        )
+        .unwrap();
+    store
+        .open_work(&crate::store::NewWork {
+            slug: "release".into(),
+            name: "Release".into(),
+            scope: "Ship".into(),
+            keeper: None,
+            by: OWNER.into(),
+        })
+        .unwrap();
+    store
+        .place_topic(root_fyi.id, Some("release"), OWNER)
+        .unwrap();
+    let page = list(&store, &ROLES, &Query::parse("work=release").unwrap()).unwrap();
+    let row = page["topics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == root_fyi.id)
+        .unwrap();
+    assert_eq!(row["fyi"], json!(["switchyard"]));
+    let only_fyi = store
+        .write_post_fyi(
+            &new,
+            &[],
+            &["switchyard".into()],
+            (None, None),
+            None,
+            None,
+            &[],
+        )
+        .unwrap();
+    let only_asked = store
+        .write_post_fyi(
+            &new,
+            &["flywheel".into()],
+            &[],
+            (None, None),
+            None,
+            None,
+            &[],
+        )
+        .unwrap();
+    let read = one(&store, &ROLES, root.id).unwrap().unwrap();
+    let posts = read["posts"].as_array().unwrap();
+    let find = |id| posts.iter().find(|p| p["id"] == id).unwrap();
+    assert_eq!(
+        (
+            find(only_fyi.id)["for"].clone(),
+            find(only_fyi.id)["fyi"].clone()
+        ),
+        (json!([]), json!(["switchyard"]))
+    );
+    assert_eq!(
+        (
+            find(only_asked.id)["for"].clone(),
+            find(only_asked.id)["fyi"].clone()
+        ),
+        (json!(["flywheel"]), json!([]))
     );
 }
 

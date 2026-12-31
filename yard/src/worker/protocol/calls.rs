@@ -113,6 +113,13 @@ pub enum CacheCall {
     /// `[String]`, or null when the host cannot say. The worker cannot enter the lane user's worktrees, so it
     /// asks the runner, which can.
     Guards,
+    /// Remove each slot directory over its repo's cap in `caps` (GB) whose
+    /// `(repo, slot)` is not in `held`; the reply is a `[String]`, the
+    /// directories removed.
+    Sweep {
+        caps: std::collections::BTreeMap<String, u64>,
+        held: Vec<(String, u32)>,
+    },
     /// Expire the build of `job` that held slot `slot` of `repo` past its
     /// deadline (D-848-1): kill its command's group, `group` when the slot
     /// holds no group file, and set its directory aside when a process is
@@ -160,6 +167,10 @@ pub enum JobGitCall {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", content = "args", rename_all = "snake_case")]
 pub enum GitCall {
+    FetchNamedSaved {
+        worktree: Worktree,
+        body: String,
+    },
     Worktree {
         repo: String,
     },
@@ -497,7 +508,8 @@ impl GitCall {
     /// The worktree the call works in, for the calls that take one.
     pub(crate) fn worktree(&self) -> Option<&Worktree> {
         match self {
-            GitCall::SetAsideSavedCopies { worktree }
+            GitCall::FetchNamedSaved { worktree, .. }
+            | GitCall::SetAsideSavedCopies { worktree }
             | GitCall::Changed { worktree }
             | GitCall::Commit { worktree, .. }
             | GitCall::CommitPatch { worktree, .. }

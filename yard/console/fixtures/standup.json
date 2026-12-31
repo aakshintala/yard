@@ -15,7 +15,11 @@
   "direct_in": null,
   "direct_role": null,
   "direct_split": false,
+  "for": [
+    "all"
+  ],
   "from": "yardd",
+  "fyi": [],
   "headline": "All is well.",
   "id": 9,
   "keep_list": false,
@@ -42,6 +46,10 @@
       "edited": false,
       "files": [],
       "folded": true,
+      "for": [
+        "all"
+      ],
+      "fyi": [],
       "headline": "Stand-up SU-1: read the reports, object to a change or say nothing",
       "id": 9,
       "kind": "post",
@@ -72,6 +80,8 @@
       "edited": false,
       "files": [],
       "folded": true,
+      "for": [],
+      "fyi": [],
       "headline": "A report to the others.",
       "id": 10,
       "kind": "post",
@@ -102,6 +112,10 @@
       "edited": false,
       "files": [],
       "folded": false,
+      "for": [
+        "owner"
+      ],
+      "fyi": [],
       "headline": "The disk is full.",
       "id": 11,
       "kind": "post",
@@ -134,6 +148,8 @@
       "edited": false,
       "files": [],
       "folded": false,
+      "for": [],
+      "fyi": [],
       "headline": "Which disk?",
       "id": 12,
       "kind": "post",
@@ -169,6 +185,8 @@
       "edited": false,
       "files": [],
       "folded": false,
+      "for": [],
+      "fyi": [],
       "headline": "The box's.",
       "id": 13,
       "kind": "post",
@@ -199,6 +217,10 @@
       "edited": false,
       "files": [],
       "folded": false,
+      "for": [
+        "owner"
+      ],
+      "fyi": [],
       "headline": "All is well.",
       "id": 14,
       "kind": "post",
@@ -231,6 +253,8 @@
       "edited": false,
       "files": [],
       "folded": false,
+      "for": [],
+      "fyi": [],
       "headline": "Flywheel resolved this",
       "id": 15,
       "kind": "event",
