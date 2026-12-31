@@ -117,6 +117,30 @@ def committed(commit, path):
     return run(['git', '-C', str(ROOT), 'show', f'{commit}:{path}']).decode('utf-8')
 
 
+def check_data_steps(commit):
+    """A release carries every step and preserves the last final list."""
+    path = 'yard/src/store/migrations/released.txt'
+    text = committed(commit, path)
+    lines = text.splitlines()
+    names = {parts[1] for line in lines if line and not line.startswith('#')
+             and len(parts := line.split()) >= 3}
+    folder = 'yard/src/store/migrations/'
+    files = run(['git', '-C', str(ROOT), 'ls-tree', '-r', '--name-only', commit, '--', folder]).decode().splitlines()
+    missing = [f for f in files if f.endswith('.sql') and 'migrations/' + f[len(folder):] not in names]
+    if missing:
+        raise Refusal('release list lacks data steps: ' + ', '.join(missing))
+    if run(['git', '-C', str(ROOT), 'rev-parse', '--is-shallow-repository']).decode().strip() != 'false':
+        raise Refusal('cannot read all final tags in a shallow repository')
+    tags = run(['git', '-C', str(ROOT), 'tag', '--list']).decode().splitlines()
+    finals = [t for t in tags if re.fullmatch(r'v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)', t)]
+    if finals:
+        latest = max(finals, key=lambda t: tuple(map(int, t[1:].split('.'))))
+        old = committed(latest, path).splitlines()
+        it = iter(lines)
+        if any(not any(line == previous for line in it) for previous in old):
+            raise Refusal('release list lacks a line from ' + latest)
+
+
 def check_number(commit, number):
     for path in ('yard/Cargo.toml', 'yard/harness/Cargo.toml', 'app/Cargo.toml'):
         package = re.search(r'^\[package\]\n(.*?)(?=^\[|\Z)', committed(commit, path), re.M | re.S)
@@ -308,6 +332,7 @@ def unpack_build(data):
 
 def source_files(commit):
     paths = ['yard/deploy/systemd', 'yard/deploy/launchd', 'yard/deploy/yard-update.py',
+             'yard/deploy/INSTALL.md',
              'yard/deploy/install-update-helper.sh', 'yard/deploy/macos', 'yard/deploy/starter', 'yard/deploy/setup']
     names = run(['git', '-C', str(ROOT), 'ls-tree', '-r', '--name-only', commit, '--', *paths]).decode().splitlines()
     return {n.removeprefix('yard/'): run(['git', '-C', str(ROOT), 'show', f'{commit}:{n}']) for n in names}
@@ -348,6 +373,7 @@ def make(repo, commit, tag, record_file):
         raise Refusal('tag or release already exists')
     check_number(commit, number)
     notes(commit, number)
+    check_data_steps(commit)
     records = local_records(record_file)
     runs = pages(f'repos/{repo}/actions/runs?event=push&branch=main&head_sha={commit}&per_page=100', 'workflow_runs')
     if not runs or not all(r['head_sha'] == commit and r['event'] == 'push' and r['head_branch'] == 'main' and r['status'] == 'completed' and r['conclusion'] == 'success' for r in runs):

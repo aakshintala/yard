@@ -103,35 +103,34 @@ thread-more "" 1002 40 44 44 bg=#e0e0e0 ink=#202020 label="Thread actions"
 - "Expand" 1066 52 46 20 bg=#e0e0e0 ink=#202020
 thread-close "" 1132 40 44 44 bg=#e0e0e0 ink=#202020 label="Close"
 thread-posts "" 632 89 560 527 bg=#e0e0e0 ink=#202020
-thread-top "" 648 -311 528 16 empty
-- "Wed 2 Dec 2026" 868 -283 88 12 empty
-- "Coordinator" 686 -255 74 20 empty
-- "12:10" 766 -251 26 12 empty
-- "Coordinator asks you" 706 -213 450 12 empty
-- "Create the 22 eval repos now?" 706 -197 450 26 empty
-- "The eval needs one private repo per task, 22 in all." 706 -159 450 22 empty
-- "Each repo is empty until a run writes to it." 706 -125 450 22 empty
-- "A" 734 -77 12 22 empty
-- "Create them now" 754 -77 132 22 empty
-- "Recommended" 901 -72 79 12 empty
-- "The run tonight is the point, and empty repos cost nothing." 734 -51 422 22 empty
-- "Coordinator creates all 22 private repos tonight, each empty, and the first eval run starts as soon as they exist." 734 -21 422 45 cut by the top
-- "The run tonight is the point: it is the first full pass over every task, and tomorrow's work reads its results." 734 32 422 45 bg=#e0e0e0 ink=#202020
-- "The cost is 22 empty repos in the account for about a day. They hold nothing and are deleted with the eval if it is dropped." 734 85 422 45 bg=#e0e0e0 ink=#202020
-- "B" 734 155 11 22 bg=#e0e0e0 ink=#606060
-- "Create each repo when its task first runs" 753 155 313 22 bg=#e0e0e0 ink=#202020
-- "The eval creates a task's repo the first time that task runs, so no repo exists before it is used." 734 181 422 45 bg=#e0e0e0 ink=#202020
-- "No empty repos sit in the account, and a task that never runs never gets one." 734 233 422 45 bg=#e0e0e0 ink=#202020
-- "The first run waits on 22 creations, one after another, and a failed creation stops that task's run partway." 734 286 422 45 bg=#e0e0e0 ink=#202020
-- "C" 734 356 12 22 bg=#e0e0e0 ink=#606060
-- "Create the first 5 now and the rest later" 754 356 301 22 bg=#e0e0e0 ink=#202020
-- "Coordinator creates the repos for the five tasks the first run uses, and the other 17 when their tasks are scheduled." 734 382 422 45 bg=#e0e0e0 ink=#202020
-- "Tonight's run starts on time, and fewer empty repos wait." 734 435 422 22 bg=#e0e0e0 ink=#202020
-- "It needs a list of which tasks run first, which the eval does not keep yet, and two creation steps to watch instead of one." 734 465 422 45 bg=#e0e0e0 ink=#202020
-- "Add a note" 706 537 67 20 bg=#e0e0e0 ink=#202020
-- "+1" 993 -275 14 20 empty
-- "👍" 1033 -275 9 20 empty
-- "👀" 1067 -275 9 20 empty
-- "Selected machine for Surveyor, Switchyard, Flywheel: lane-host" 648 592 528 12 bg=#e0e0e0 ink=#606060
+thread-top "" 648 -278 528 16 empty
+- "Wed 2 Dec 2026" 868 -250 88 12 empty
+- "Coordinator" 686 -222 74 20 empty
+- "12:10" 766 -218 26 12 empty
+- "Coordinator asks you" 706 -180 450 12 empty
+- "Create the 22 eval repos now?" 706 -164 450 26 empty
+- "The eval needs one private repo per task, 22 in all." 706 -126 450 22 empty
+- "Each repo is empty until a run writes to it." 706 -92 450 22 empty
+- "A" 734 -44 12 22 empty
+- "Create them now" 754 -44 132 22 empty
+- "Recommended" 901 -39 79 12 empty
+- "The run tonight is the point, and empty repos cost nothing." 734 -18 422 22 cut by the top
+- "Coordinator creates all 22 private repos tonight, each empty, and the first eval run starts as soon as they exist." 734 12 422 45 bg=#e0e0e0 ink=#202020
+- "The run tonight is the point: it is the first full pass over every task, and tomorrow's work reads its results." 734 65 422 45 bg=#e0e0e0 ink=#202020
+- "The cost is 22 empty repos in the account for about a day. They hold nothing and are deleted with the eval if it is dropped." 734 118 422 45 bg=#e0e0e0 ink=#202020
+- "B" 734 188 11 22 bg=#e0e0e0 ink=#606060
+- "Create each repo when its task first runs" 753 188 313 22 bg=#e0e0e0 ink=#202020
+- "The eval creates a task's repo the first time that task runs, so no repo exists before it is used." 734 214 422 45 bg=#e0e0e0 ink=#202020
+- "No empty repos sit in the account, and a task that never runs never gets one." 734 266 422 45 bg=#e0e0e0 ink=#202020
+- "The first run waits on 22 creations, one after another, and a failed creation stops that task's run partway." 734 319 422 45 bg=#e0e0e0 ink=#202020
+- "C" 734 389 12 22 bg=#e0e0e0 ink=#606060
+- "Create the first 5 now and the rest later" 754 389 301 22 bg=#e0e0e0 ink=#202020
+- "Coordinator creates the repos for the five tasks the first run uses, and the other 17 when their tasks are scheduled." 734 415 422 45 bg=#e0e0e0 ink=#202020
+- "Tonight's run starts on time, and fewer empty repos wait." 734 468 422 22 bg=#e0e0e0 ink=#202020
+- "It needs a list of which tasks run first, which the eval does not keep yet, and two creation steps to watch instead of one." 734 498 422 45 bg=#e0e0e0 ink=#202020
+- "Add a note" 706 570 67 20 bg=#e0e0e0 ink=#202020
+- "+1" 993 -242 14 20 empty
+- "👍" 1033 -242 9 20 empty
+- "👀" 1067 -242 9 20 empty
 reply "" 650 675 524 51 bg=#e0e0e0 ink=#808080
 send "" 1118 726 44 44 bg=#a0a0a0 ink=#e0e0e0 label="Send"

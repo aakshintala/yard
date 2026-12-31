@@ -1003,10 +1003,27 @@ impl Store {
                 self.close_park(row.ticket, &text)?;
                 self.close_red_checks(row.ticket, None, "The stop on the failing check ended")?;
             }
-            // The same stop again keeps its park and taker: the event, on
-            // the ticket's Activity, is the record of what was seen, and it
-            // wakes the taker as the first did. No post is written.
-            AfterAppend::Keep => {}
+            // Keep the original notice and its taker, but make a repeated
+            // reason visible there as well as on the ticket's Activity.
+            AfterAppend::Keep => {
+                if row.name == "parked"
+                    && let Some(reason) = row.payload["reason"].as_str()
+                    && self.previous_park_matches(row, reason)?
+                    && let Some(post) = self.open_park(row.ticket)?
+                {
+                    let line = format!("The previous park had the same reason: {reason}.");
+                    let old = post.detail.as_deref().unwrap_or_default();
+                    if !old.contains(&line) {
+                        let detail = format!("{line}\n\n{old}");
+                        let detail = super::cards::fit_detail(&post.body, &detail, None);
+                        let detail = self.keeping_hosts_of(YARDD, || self.redacted(&detail))?;
+                        self.conn.execute(
+                            "UPDATE posts SET detail = ?2 WHERE id = ?1",
+                            params![post.id, detail],
+                        )?;
+                    }
+                }
+            }
             AfterAppend::Open {
                 close,
                 reason,
@@ -1107,6 +1124,16 @@ impl Store {
         ))
     }
 
+    /// Whether the immediately preceding parked event had this reason, even
+    /// if the ticket was released between the two parks.
+    fn previous_park_matches(&self, row: &EventRow, reason: &str) -> Result<bool, StoreError> {
+        Ok(row.name == "parked"
+            && self
+                .newest_named(row.ticket, &["parked"], row.seq)?
+                .last()
+                .is_some_and(|previous| previous.payload["reason"].as_str() == Some(reason)))
+    }
+
     /// The detail of a park topic: the ticket and its title, the reason, the
     /// step, `seen`, the logs, how often it parked with this reason, and
     /// the commands that end it.
@@ -1114,6 +1141,9 @@ impl Store {
         let ticket = self.ticket(row.ticket)?;
         let id = row.ticket;
         let mut body = format!("{id} {}\nreason: {reason}", ticket.title);
+        if self.previous_park_matches(row, reason)? {
+            body = format!("The previous park had the same reason: {reason}.\n\n{body}");
+        }
         if let Some(step) = row.payload["step"].as_str() {
             body += &format!("\nstep: {step}");
         }

@@ -32,6 +32,7 @@ mod outside;
 pub mod owner;
 pub(crate) mod pass;
 pub mod quick_check;
+pub mod rehearse;
 pub(crate) mod reload;
 mod requests;
 mod role_hosts;
@@ -84,6 +85,15 @@ pub use pass::{
     HostPorts, Ports, reserve_at_start, reserve_unfinished, run_pass, run_pass_on,
     run_pass_reaching, stop_jobs,
 };
+
+/// Construct a configured rental without reading its key or enabling a host.
+pub(crate) fn rental_for(config: &Config, name: &str) -> Option<crate::ports::rental::boat::Boat> {
+    config
+        .rentals
+        .get(name)?
+        .key_file()
+        .map(crate::ports::rental::boat::Boat::new)
+}
 
 /// The name passes on `host` hold their claims under. `yard run` uses the
 /// same one, so a pass run by hand and one `yardd` runs share the claim and
@@ -139,6 +149,8 @@ pub struct Shared {
     pub workers: Arc<Workers>,
     /// The hosts' slot directories as last read, for `yard status`.
     pub(crate) sizes: slot::SlotSizes,
+    /// The sweeps of the hosts' slot directories over their cap.
+    pub(crate) sweeps: slot::CacheSweeps,
     /// `yard wait` requests being answered now.
     pub waits: AtomicUsize,
     requests: requests::Requests,
@@ -472,6 +484,15 @@ impl State {
 }
 
 impl Shared {
+    /// Add the requests counted since the last call to today's tallies; what
+    /// cannot be written is kept for the next one.
+    pub(crate) fn save_request_tallies(&self, store: &Store) -> Result<(), StoreError> {
+        let tallies = self.requests.take_unsaved();
+        store.add_request_tallies(&tallies).inspect_err(|_| {
+            self.requests.keep_unsaved(tallies);
+        })
+    }
+
     /// Holds every role's account still for a start: take it before reading
     /// the config the start goes by.
     pub(crate) fn hold_accounts(&self) -> RwLockReadGuard<'_, ()> {
@@ -561,6 +582,7 @@ impl Shared {
             disk: Mutex::new(()),
             workers: Arc::new(Workers::default()),
             sizes: slot::SlotSizes::default(),
+            sweeps: Default::default(),
             waits: AtomicUsize::new(0),
             requests: requests::Requests::default(),
             heavy: console::heavy::Reads::default(),

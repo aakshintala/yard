@@ -164,6 +164,9 @@ impl Runner {
                 GitCall::ConflictsWithMain { worktree, commit } => json(serde_json::to_value(
                     git.conflicts_with_main(&worktree, &commit)?,
                 )),
+                GitCall::FetchNamedSaved { worktree, body } => json(serde_json::to_value(
+                    git.fetch_named_saved(&worktree, &body)?,
+                )),
                 GitCall::MergeMain { worktree } => {
                     json(serde_json::to_value(git.merge_main(&worktree)?))
                 }

@@ -29,6 +29,9 @@ pub(crate) struct Host {
     /// with. Set, the host's jobs run through its worker; absent, in `yardd`.
     #[serde(default)]
     pub(crate) worker_token: Option<PathBuf>,
+    /// A rented host has no worker until renting is implemented.
+    #[serde(default)]
+    pub(crate) rented: Option<super::rentals::RentedHost>,
     /// For a host that runs in `yardd`, the guards `worker.toml` sets for a
     /// worker's host (repos.md section 5): the disks a build writes to,
     /// besides the lanes disk (`worktrees`, 20 GB unless an entry names it).

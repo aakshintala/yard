@@ -1061,7 +1061,16 @@ fn the_setup_programs_config_files_load() {
         let name = Path::new(file).file_name().unwrap();
         std::fs::copy(Path::new("deploy").join(file), etc.join(name)).unwrap();
     }
+    std::fs::create_dir(etc.join("roles.d")).unwrap();
+    for (source, target) in [
+        ("deploy/setup/chief.toml", "roles.d/chief.toml"),
+        ("deploy/starter/chief.md", "roles.d/chief.md"),
+    ] {
+        std::fs::copy(source, etc.join(target)).unwrap();
+    }
     let config = Config::load(&etc.join("yard.toml")).unwrap();
+    assert_eq!(config.role_names(), ["chief"]);
+    assert_eq!(config.chief(), Some("chief"));
     assert!(config.github.is_none());
     assert!(config.repos.is_empty());
     assert!(config.remote(&config.service.host));
@@ -1071,6 +1080,12 @@ fn the_setup_programs_config_files_load() {
     assert_eq!(worker.host, config.service.host);
     let listen = config.service.worker_listen.unwrap().to_string();
     assert_eq!(worker.yardd, listen);
+    let path = Path::new("deploy/setup/review-worker.toml");
+    let review = crate::worker::WorkerConfig::load(path).unwrap();
+    assert!(review.review);
+    assert_eq!(review.host, "worker:review");
+    assert_eq!(review.yardd, listen);
+    assert_eq!(review.socket, Some(config.service.socket));
 }
 
 #[test]

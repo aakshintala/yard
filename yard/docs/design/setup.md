@@ -1,6 +1,6 @@
 # Design: from one command to a chief who sets up yard
 
-Status: design. Built: starting without GitHub (section 8), the public release producer with candidates, numbers, notes and check records, and Linux ARM artifacts (section 1), and, in `yard-setup` (`deploy/setup/yard-setup`), `base` steps 5a to 5f and the spare file of 5g without the chief's parts, plus `status` and lane Claude Code `login` as described below. The remaining setup design is not built. OPEN marks an undecided point. UNVERIFIED marks a claim nobody has checked.
+Status: design. Built: starting without GitHub (section 8), the public release producer with candidates, numbers, notes and check records, Linux ARM artifacts (section 1), and `yard-setup base`, review trust, `status`, and Claude Code login for the lane, review runner and chief. Base installs a separate chief account, charter, desk, role and UID-bound token, with a one-way sudoers rule. `yard-chief` starts or resumes that session without `yardd` or `yard`; `yard-setup token chief` replaces its token. The interview and remaining setup design are not built. OPEN marks an undecided point. UNVERIFIED marks a claim nobody has checked.
 
 Planned again since 2026-12-30: this setup design is for anyone to use, on Ubuntu first, with a Mac as a possible sole home. The Mac setup is not built as a whole: the account installer and sleep advice are built (identities.md section 3). What is built stays true.
 
@@ -113,8 +113,8 @@ It also stops, with nothing changed, when it is run as root (the person's own ac
 | 5a | Packages: git, curl, zstd, and python3 for the update helper | Yes | One line per step from here on: `[done]`, or `[already done]` |
 | 5b | The groups, accounts and folders, the chief's included | Yes | |
 | 5c | The programs and briefs, and the tool, into `/usr/local` | Yes | |
-| 5d | `/etc/yard`: `yard.toml` and a copy of it, `yard.toml.good` (section 5), `worker.toml`, `authority.md`, `auto-mode.json`, the chief's table and charter in `roles.d`, and an empty `repos.d` | Yes | |
-| 5e | The services, started with no repo and no GitHub; then the worker's token and the chief's | Yes | |
+| 5d | `/etc/yard`: `yard.toml` and a copy of it, `yard.toml.good` (section 5), `worker.toml`, `review-worker.toml`, `authority.md`, `auto-mode.json`, the chief's table and charter in `roles.d`, and an empty `repos.d` | Yes | |
+| 5e | The services, started with no repo and no GitHub; then the worker's token and the chief's; last, review trust, and the review worker's token and its two services (section 4, step 7) | Yes | |
 | 5f | The update helper, and its `--check` | Yes | |
 | 5g | The rule that lets the person open the chief (section 2), and the spare file (section 6) | Yes | |
 | 6 | Logs the tool in, in the chief's account | No (5g) | The tool's own login. `Logged in.` comes only from the check in section 3 |
@@ -125,7 +125,7 @@ The `yard.toml` it writes:
 - `[repos]` with no entry, which config load takes (checked: `config ok: 0 routes`). Without the table at all, load fails.
 - `[identity] enforce = "on"`, from the first start, so there is no later switch to forget. `yardd` starts with a configured worker token whose file does not yet exist, and `admin` can issue the worker's and the chief's tokens.
 - `[models]` with the tool's own models, and `review_family = "prefer_different"`. `[models]` is required, and with one family and `"different"` load fails, so `yardd` could not start with a single login. This is a value to start with, not the person's answer. Nothing can be reviewed under it: there is no repo and launching is paused. The interview asks (section 4, step 3), and the first repo waits for the answer.
-- `[alerts]` with `host`, `github_repo`, `ci_queued`, `activation_failed`, `token_cap`, `quota`, `idle` and `github` set to `chief`. The defaults name roles that a new install does not have. Until the chief's parts are built (t-1786) there is no `chief` to name, and config load takes no role that does not exist. So the file has no `[alerts]`, and `[tickets] unknown_filer`, which must name a role, names a stand-in, `caretaker`, that never activates; alerts that name no role go to it. t-1786 replaces it with `chief`. `base` never overwrites `yard.toml`, so an install made before then keeps the stand-in until its file is edited.
+- `[alerts]` with `host`, `github_repo`, `ci_queued`, `activation_failed`, `token_cap`, `quota`, `idle` and `github` set to `chief`. `[tickets] unknown_filer` names `chief`. `base` never overwrites `yard.toml`, so an install made before this keeps its stand-in until its file is edited.
 - `[service] worker_listen`, `[hosts.<name>] worker_token` and `[console] listen`, all on loopback.
 
 ### Running it again
@@ -188,8 +188,10 @@ A script stopped in the middle, by Ctrl-C or a power cut, leaves whole steps and
 | | The checks on the services, the lane's reach and the worktrees | Script, end of 5e (`yard doctor`, `yard check-perms`) |
 | | Pinned tools (`[tools]`) and the harness settings that allow them | Not needed: only for a repo that pins tools |
 | | A lane host with `yardd` elsewhere | Not needed: the home is its own first lane host. Another machine joins later (section 2, "Other machines") |
+| 12. The review worker | Its accounts, folders, config, token and two services; `yard review trust-on` | Script, 5b, 5d and 5e |
+| | The reviews' harness login | Interview, step 2 |
 
-INSTALL.md stays as the guide for doing it by hand and for what the script does not cover. Its section 10 (`check-perms`) is run by the script. Sections 11 and 13 are no part of setup: a separate Mac lane host and moving tickets. Section 12, the review worker, is to become part of it (section 4, step 7); until then it is done by hand.
+INSTALL.md stays as the guide for doing it by hand and for what the script does not cover. Its section 10 (`check-perms`) is run by the script. Sections 11 and 13 are no part of setup: a separate Mac lane host and moving tickets. Section 12, the review worker, is part of `yard-setup base` (section 4, step 7); by hand it is for an install made by hand.
 
 ### Linux and a Mac
 
@@ -344,7 +346,7 @@ The chief leads and one step is open at a time. Each step ends when a command sa
 | # | Step | The chief asks | Done when |
 |---|---|---|---|
 | 1 | Yard runs | Nothing. It says what is installed and what comes next, with about how many questions | `yard status` answers and shows the worker connected; `yard config check` exits 0. A worker connects with no repo configured (tested in `src/service/workers/tests.rs`) |
-| 2 | The lanes' login | Which tool and login the building jobs use. The same tool is the default; the login is its own | `yard-setup login yard-lane <tool>`, then the tool's own check from section 3, run in that account |
+| 2 | The lanes' login | Which tool and login the building jobs use. The same tool is the default; the login is its own | `yard-setup login yard-lane <tool>` and `yard-setup login yard-review-run <tool>`, then the tool's own check from section 3, run in each account: reviews run in an account no lane can reach, so they need a login of their own |
 | 3 | Models and review | "Have you a login for a second company's models?" Below | `yard config check` exits 0, and `state.json` holds the person's answer |
 | 4 | Spending | What yard may use in a day. It gives the default and what it means | `yard config check`, and the key in `yard.toml` |
 | 5 | Console and phone | Whether to use yard from a browser or phone. It needs a private network (Tailscale) and a passkey. May be skipped | `yard doctor` shows no failure on the console, and `yard owner list` shows the passkey (admin only, so `sudo yard-setup status` runs it) |
@@ -353,7 +355,7 @@ The chief leads and one step is open at a time. Each step ends when a command sa
 | 8 | The first repo | Which repo. Below | `yard doctor` shows the repo with no failure, and `yard status` lists it |
 | 9 | Start | "May I let yard start work?" | `yard status` no longer says launching is paused |
 
-The built Linux `yard-setup status` checks steps 1 and 2 on each run; it stores nothing. Steps 3 through 9 say `not built`. `--json` prints the same nine numbered steps and statuses. Without root it checks yard as the caller where the config and program are accessible, and marks the lane login inaccessible rather than claiming it failed; an inaccessible config or program is likewise marked. An unsuccessful available check says `ask`. The built `login` accepts only `yard-lane claude`, requires a terminal and root, refuses `SUDO_USER=yard-chief`, runs Claude's own interactive login as the lane, and says `Logged in.` only after its own status check succeeds. Tool status output is discarded, never printed.
+The built Linux `yard-setup status` checks steps 1 and 2 on each run; it stores nothing. Steps 3 through 9 say `not built`. Step 2 is done when both `yard-lane` and `yard-review-run` are logged in. Below the steps it prints `Review trust: on`, `off` or `unknown`. It is the switch in `yardd`'s store, read each time from `review_trust` in `yard --json status`, so it is right after a `trust-on` by hand, a run of `base` stopped partway, or a restored backup, whether or not the review worker is connected. `unknown` means `yardd` gave no answer. `--json` prints the same nine numbered steps and statuses, and trust as `review_trust`. Without root it checks yard as the caller where the config and program are accessible, and marks the lane login inaccessible rather than claiming it failed; an inaccessible config or program is likewise marked. An unsuccessful available check says `ask`. The built `login` accepts only `claude`, for `yard-lane` or `yard-review-run`, requires a terminal and root, refuses `SUDO_USER=yard-chief`, runs Claude's own interactive login as that account, and says `Logged in.` only after its own status check succeeds. Tool status output is discarded, never printed.
 
 A step the person skips is recorded as skipped and listed at the end, with the words that bring it back. Steps 4 to 7 can be skipped. Step 8 needs 2, 3 and 7. Step 9 is the end of step 8, asked by itself. **Stopping after step 3 is a finished install**: yard runs, holds no repo and starts nothing.
 
@@ -384,7 +386,7 @@ One App, the person's own, made once. The chief gives the page's address and the
 
 Setup makes two Apps today, one for agents and one that alone may write the review's result (identities.md section 5). One App can do both jobs: `yardd` alone holds the key, and hands out tokens cut down so that no agent's token can write a commit status or a check result. The design, the exact permissions and what is lost are in identities.md section 5, "One App in place of two". `yardd` runs with one App; this step still makes two until row 3 of section 8 lands.
 
-With one App or two, no agent can pass its own work only while review trust is on (identities.md section 5, "Review trust comes first"). So setup is to turn it on before the first repo: `yard-setup base` sets up the review worker and its accounts and runs `yard review trust-on`, and step 2 also logs the tool in for `yard-review-run`. Not built, and part of row 3. Until it is, INSTALL.md section 12 does it by hand, and the chief does not claim the guarantee before that is done. This step makes one App only once setup does it, and `yardd` refuses one App with a repo while trust is off. A person who wants the stronger split between tokens may keep two Apps after that.
+With one App or two, no agent can pass its own work only while review trust is on (identities.md section 5, "Review trust comes first"). So setup turns it on before the first repo: `yard-setup base` makes the accounts `yard-review` and `yard-review-run`, runs `yard review trust-on` once, issues the review worker's token, starts it and its runner, and waits until it is connected. Trust cannot be turned off, so this comes after `yard doctor` and `yard check-perms` pass. A later run asks `yardd` first, and neither turns it on nor issues the token again; after a restore of a backup from before trust it does both; one stopped in between goes on where it was. If `yardd` refuses `trust-on`, `base` stops with its reason. The chief claims the guarantee only when `yard-setup status` says `Review trust: on`. `yardd` is to refuse one App with a repo while trust is off (ticket 3 there, not built). A person who wants the stronger split between tokens may keep two Apps after that.
 
 GitHub can also make an App from a prepared form in one click, and its documentation allows one App to be made that way. That would replace most of this step; installing the App and setting the branch rule stay. The person pastes the code GitHub gives at `yard-setup`'s hidden prompt, never in the chat. Not built, and UNVERIFIED on a machine with no web server (identities.md section 5, "GitHub's one-click form").
 
@@ -430,7 +432,7 @@ A shell program, root's, at `/usr/local/sbin/yard-setup`. The person runs it wit
 |---|---|
 | `base` | The script's step 5 |
 | `status` | The list in section 4. Without `sudo` it shows what it can see and says what it could not |
-| `login <account> <tool>` | Runs the tool's own login as `yard-chief`, `yard-lane` or a role's account; or reads its token at a hidden prompt into that account's `harness.env` |
+| `login <account> <tool>` | Runs the tool's own login as `yard-chief`, `yard-lane`, `yard-review-run` or a role's account; or reads its token at a hidden prompt into that account's `harness.env` |
 | `key <name>` | A hidden prompt for one of the known keys: `github-app` today |
 | `config <file>` | Copies the proposed file to one only root can write, in `/etc/yard` so that relative paths in it still hold. Prints the difference from the installed one, asks, runs `yard config check` on it, installs it and runs `yard config reload`. If `yardd` refuses it, the old file goes back. If `yardd` is down, it installs what passed the check and says to start `yardd`. It says so when a changed key needs a restart |
 | `config --good` | The same, with `yard.toml.good` as the file |
@@ -456,8 +458,9 @@ The chief learns of it from `yard-setup status`: the key's name, whether it is s
 | Secret | Kept | Can the chief read it? |
 |---|---|---|
 | The GitHub App's key | `/etc/yard/credentials` | No |
-| The lanes' and each role's login | That account's home, 0700 | No |
+| The lanes', the reviews' and each role's login | That account's home, 0700 | No |
 | The worker's token | `yard-worker`'s home, 0400 | No |
+| The review worker's token | `yard-review`'s home, 0400 | No |
 | The chief's own tool login, role token and SSH key | The chief's home | Yes: its own programs use them |
 
 ### Why this holds on every tool
@@ -669,11 +672,11 @@ In the order they are built. Paths are under `yard/` unless they start with `.gi
 |---|---|---|---|
 | 1 | **Not built in full.** The public release producer, its numbers, notes and check records, and ARM artifacts are built; the installer and updates from releases are not. t-1912: release programs, briefs, units, helper, `install.sh` and sums. t-1913: `yard deploy` and the helper take builds from it when `own_repo` is not set | `deploy/release.sh`, `deploy/release.py`, `deploy/checks_record.py`, `deploy/test_release.py`, `deploy/yard-update.py`, `deploy/install-update-helper.sh`, their tests, `deploy/UPDATE.md`, `src/service/deploy_pick.rs`, `src/service/deploy/`, `src/config/load.rs`, `docs/design/worker.md` | |
 | 2 | **Built.** `yardd` starts with no GitHub App. Below | `src/config.rs`, `src/config/hosts.rs`, `src/config/load.rs`, `src/service/daemon.rs`, `src/cli/doctor.rs`, `src/cli/check_perms.rs`, `deploy/systemd/yardd.service`, `docs/contracts.md` | |
-| 3 | **Not built.** One GitHub App in place of two, with cut-down tokens. Designed; its six tickets are in identities.md section 5, "The build" | As listed there: the GitHub adapter, `src/config/hosts.rs`, then `deploy/setup/yard-setup` | 2; 4 for its ticket 4; 6 for its tickets 5 and 6 |
-| 4 | **Not built in full.** `yard-setup base` and its templates are built; the public installer, status and login are not. Accounts, config, services, tokens, spare file | `deploy/setup/install.sh`+, `deploy/setup/yard-setup`, `deploy/setup/yard.toml`, `deploy/setup/worker.toml`, their tests, `deploy/INSTALL.md` | 1, 2. `yard-setup base` does not wait for t-1913's part of row 1; the public script does. For a Mac, t-1804's tickets |
-| 5 | **Not built.** The chief on Claude Code: `yard-chief`, `chief-session`, the sudoers rule, the folder, its starter charter and role table | `deploy/setup/yard-chief`+, `deploy/setup/chief-session`+, `deploy/setup/desk/`+, `deploy/starter/chief.md`+ | 4 |
-| 6 | **Not built.** `yard-setup key`, `config`, `families`, `answer`, `token`, `report`, with the key search as a test | `deploy/setup/yard-setup`, its tests | 4 |
-| 7 | **Not built.** The interview: its text, the checks behind `status`, resume. Calls the add-a-repo commands | `deploy/setup/interview.md`+, `deploy/setup/yard-setup`, `deploy/starter/chief.md`+ | 5, 6; 3 for one App and for review trust, which step 8 waits for; rows 11 and 12 of repo-policy.md section 5 for step 8; the t-1727 tickets for a role's own account on Linux |
+| 3 | **Not built in full.** Review trust in setup (its ticket 4) is built. One GitHub App in place of two, with cut-down tokens. Designed; its six tickets are in identities.md section 5, "The build" | As listed there: the GitHub adapter, `src/config/hosts.rs`, then `deploy/setup/yard-setup` | 2; 6 for its tickets 5 and 6 |
+| 4 | **Not built in full.** `yard-setup base` and its templates are built, with `status` for steps 1 and 2 and Claude Code `login` for the chief, lanes and reviews; the public installer is not. Accounts, config, services, tokens, spare file | `deploy/setup/install.sh`+, `deploy/setup/yard-setup`, `deploy/setup/yard.toml`, `deploy/setup/worker.toml`, `deploy/setup/review-worker.toml`, their tests, `deploy/INSTALL.md` | 1, 2. `yard-setup base` does not wait for t-1913's part of row 1; the public script does. For a Mac, t-1804's tickets |
+| 5 | **Built.** The chief on Claude Code: `yard-chief`, `chief-session`, the sudoers rule, the folder, its starter charter and role table | `deploy/setup/yard-chief`+, `deploy/setup/chief-session`+, `deploy/setup/desk/`+, `deploy/starter/chief.md`+ | 4 |
+| 6 | **Not built in full.** `yard-setup token chief` is built. `key`, `config`, `families`, `answer`, other tokens and `report` remain, with the key search as a test | `deploy/setup/yard-setup`, its tests | 4 |
+| 7 | **Not built.** The interview: its text, the checks behind `status`, resume. Calls the add-a-repo commands | `deploy/setup/interview.md`+, `deploy/setup/yard-setup`, `deploy/starter/chief.md`+ | 5, 6; 3 for one App; rows 11 and 12 of repo-policy.md section 5 for step 8; the t-1727 tickets for a role's own account on Linux |
 | 8 | **Not built.** The unattended run on clean Ubuntu, the three failures included; then on a clean Mac | `deploy/setup/test/`+, `.github/workflows/` for the parts with no model | 7; t-1804's tickets for the Mac |
 | 9 | **Not built.** Codex hosts the chief | `deploy/setup/chief-session`+, `deploy/setup/yard-setup`, section 3 here | 8 |
 | 10 | **Not built.** Fiber | The same | 8 |

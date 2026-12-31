@@ -2,7 +2,7 @@
 
 Status: draft 3, 2026-12-02. Makes spec 4.6 ("the owner signs in with a passkey; each role and each lane gets its own token; lanes run as their own Unix user") buildable. Items marked UNVERIFIED are claims nobody has checked.
 
-Planned again since 2026-12-30: one GitHub App per install, for anyone to use on Ubuntu first. Its design is in section 5, "One App in place of two": the tokens it needs and running with one App are built; the setup that makes one App is not. A Mac as yard's only home, browser approval and QR sign-in are planned too (sections 3 and 4). Browser approval is for the planned Linux app; the unbuilt parts of the Mac-only home and of QR sign-in come later and are not being built yet. Role accounts are still being built.
+Planned again since 2026-12-30: one GitHub App per install, for anyone to use on Ubuntu first. Its design is in section 5, "One App in place of two": the tokens it needs, running with one App, and setup turning review trust on are built; the setup that makes one App is not. A Mac as yard's only home, browser approval and QR sign-in are planned too (sections 3 and 4). Browser approval is for the planned Linux app; the unbuilt parts of the Mac-only home and of QR sign-in come later and are not being built yet. Role accounts are still being built.
 
 ## 0. The one rule
 
@@ -436,7 +436,7 @@ Start order. launchd starts everything at once, so no service may need another t
 - Both App keys, and the app's push key, sit in `/etc/yard/credentials`: owner `yard`, folder 0700, files 0400. `dev.yard.yardd` sets `CREDENTIALS_DIRECTORY` to it. `yard.toml` keeps `key_credential`, and `yardd` needs no change to read them: it already takes a key file in that folder that its own account owns, with no access for group or others (section 5).
 - So the wall is the account. Whatever runs as `yard` can read the keys for as long as it runs, and root can, as on Linux. No role, lane, worker or review account can, and neither can the person's account without `sudo`.
 - The app's push key has no `key_credential` form, so `yard.toml` gives its full path: `[console] apns_key_file = "/etc/yard/credentials/apns.p8"`. On a Mac that already ran `yardd`, the person moves the key there, makes it `yard`'s and 0400, and changes the setting, all before `yardd` first starts as `yard`. A setting left on the old place turns push to the app off where `yard` cannot read it, and `yard doctor` then fails (section 5).
-- That holds only while nothing but `yardd` runs as `yard`. So a macOS `yardd` that runs as the account `yard` is a Mac home, whatever form its keys take. It refuses a config, at start and at a reload, unless every role with activations on has an account of its own, never `yard`, and this host has a `worker_token`, which keeps lane jobs out of `yardd`'s process. It refuses a `key_path` too: both App keys are `key_credential`. A Mac home therefore has no "unset" stage: every role has its own account from the first start, and the undo in point 9 below does not apply. `key_path` stays for tests and a scratch setup, which run as another account and are not a Mac home.
+- That holds only while nothing but `yardd` runs as `yard`. So a macOS `yardd` that runs as the account `yard` is a Mac home, whatever form its keys take. It refuses a config, at start and at a reload, unless every role with activations on has an account of its own, never `yard`, and every host that could run jobs has a `worker_token`, which keeps lane jobs out of `yardd`'s process. It refuses a `key_path` too: both App keys are `key_credential`. It names all faults and their settings together; a refused reload leaves the running config in force. A role with activations off needs no account, and no GitHub App is required when no repo is configured. Other accounts on macOS and Linux are unchanged. A Mac home therefore has no "unset" stage: every activating role has its own account from the first start, and the undo in point 9 below does not apply. `key_path` stays for tests and a scratch setup, which run as another account and are not a Mac home.
 - With no session running as `yardd`'s user, `enforce = "on"` can be set from the first day. The setup writes it into the first config, so it is on from the first start (setup.md section 1).
 - A Time Machine backup copies the keys. The setup tells the person so and gives the command that leaves the folder out (`sudo tmutil addexclusion -p /etc/yard/credentials`, UNVERIFIED for a folder of another owner).
 
@@ -514,7 +514,7 @@ A daemon has no login Keychain, so a role's tool must keep its login in a file i
 | Antigravity | An account login goes to the Keychain, with no file form given. An API key (`GEMINI_API_KEY`) works without one | Unsupported with a subscription. With an API key, UNVERIFIED |
 | Grok Build | `grok login --device-auth`, seen to work for a lane's account on Linux. Where it keeps the login on a Mac is UNVERIFIED | Unsupported until shown |
 
-- An unsupported tool is refused for a role on a Mac home, by name, in the config check and by `yard doctor`. Yard does not unlock a Keychain, log an account in, or run the tool as the person.
+- An unsupported tool is refused for a role on a Mac home, by name, in the config check and by `yard doctor`. Antigravity remains unsupported until its API-key login has been verified there; a supported tool marked UNVERIFIED is accepted. Yard does not unlock a Keychain, log an account in, or run the tool as the person.
 - The person makes each login once per account, so a home with four roles on Claude Code has five tokens, the lanes' included. `yard doctor` says when a login is missing.
 - Seen on the Mac: a Claude Code lane session belongs to launchd's `System` domain and has only the system Keychain. A person was logged in on the screen then, so the case with nobody logged in is likely and UNVERIFIED, and so is a role's long session resumed over days. To test it on the clean Mac below, load a daemon as a role's account, with `StartInterval` 3600, `HOME`, a `PATH` that finds `claude`, and its log in the role's home, that runs these two lines. Restart, log nobody in, and read the log a day later:
 
@@ -599,7 +599,7 @@ Paths are under `yard/`. "Needs" names what must be merged first; numbers are ro
 |---|---|---|---|
 | 1 | **Built.** Make a Mac home's accounts, groups and folders | `deploy/macos/install-users.sh` | t-1728 for the runner's socket and group |
 | 2 | **Built.** Mac home `yardd`, role and review plists, keys folder and log rule; existing lane and update plists stay in place | `deploy/launchd/`, `deploy/macos/` | 1; t-1728, t-1729 |
-| 3 | **Not built.** A macOS `yardd` that runs as `yard` refuses a config with a role that has no account of its own, a missing `worker_token`, a `key_path`, or a tool with no file login | `src/config/load.rs`, `src/config/role.rs`, `src/service/daemon.rs`, `docs/contracts.md` | t-1729, t-1731 |
+| 3 | **Built.** A macOS `yardd` that runs as `yard` refuses a config with a role that has no account of its own, a missing `worker_token`, a `key_path`, or an unsupported role tool, at start and reload | `src/config/mac_home.rs`, `src/service/daemon.rs`, `src/service/reload.rs`, `docs/contracts.md` | None |
 | 4 | **Partly built.** The update helper works on a Mac lane host, but refuses a store on macOS | `deploy/yard-update.py`, `deploy/install-update-helper.sh`, their tests, `deploy/UPDATE.md` | 2; t-1730 |
 | 5 | **Partly built.** `yard doctor` has Mac sleep notes; Mac-home permission checks and `check-home.sh` remain | `src/cli/check_perms.rs`, `src/cli/doctor.rs`, `deploy/macos/check-home.sh` (new) | 2, 3; t-1730, t-1731, t-1732, whose script it follows |
 | 6 | **Built.** Tell the person about sleep, FileVault and restarts; the status page shows the outage | `src/cli/doctor/sleep.rs`, the status page in `console/` | None |
@@ -820,7 +820,7 @@ Passkeys: one is enough, enrolled from the phone. A passkey kept in a synced sto
 
 ### Signing in through the browser, and by QR code
 
-Designed in t-1784, not built. A device whose app cannot use a passkey (Linux) signs in by the owner approving it in their own browser; a new phone is added by scanning a QR code. Both are one page with one set of rules. The passkey stays the only way in: no password, no account with us. The routes, with their inputs, answers and refusals, are in `console-api.md`, Passkey.
+Designed in t-1784. The approve and collect routes are built (`console-api.md`, Approve an app); the pages, the Linux app and the QR code are not. A device whose app cannot use a passkey (Linux) signs in by the owner approving it in their own browser; a new phone is added by scanning a QR code. Both are one page with one set of rules. The passkey stays the only way in: no password, no account with us. The routes, with their inputs, answers and refusals, are in `console-api.md`, Passkey.
 
 One page file is served at two addresses, and the address decides what it shows: `/enrol` adds this browser's passkey for a one-time code, `/approve` lets an app in. Rules for both:
 - The page works only at `[console] origin`, and only a browser on the tailnet can load it.
@@ -832,7 +832,7 @@ One page file is served at two addresses, and the address decides what it shows:
 
 The known weakness of approving in a browser is a person approving a request someone else started: in the device flow (RFC 8628, section 5.4) whoever started the request collects the session, and the standard offers only warnings against it. So the session here needs two things that meet only on the computer that asked: a secret the app keeps, and a code sent to that computer's own loopback address by the browser that approved. A request started on another computer gets nothing, even when the owner approves it.
 
-1. The owner presses "Sign in" in the app. The app makes a random 32-byte verifier, which it keeps in memory and shows to nobody, its `challenge` (base64url of the verifier's SHA-256) and a random `state`. It listens on `127.0.0.1`, on a free port, for this request only. It posts the `challenge` and its name, such as "Yard on <computer>", to `yardd`, which keeps the request for 5 minutes from then, by its own clock. After that it can be neither approved nor collected, however often the link is opened. A request already waiting is not started again, so its time cannot be put back.
+1. The owner presses "Sign in" in the app. The app makes a random 32-byte verifier, which it keeps in memory and shows to nobody, its `challenge` (base64url of the SHA-256 of those 32 bytes) and a random `state`. It listens on `127.0.0.1`, on a free port, for this request only. It posts the `challenge` and its name, such as "Yard on <computer>", to `yardd`, which keeps the request for 5 minutes from then, by its own clock. After that it can be neither approved nor collected, however often the link is opened. A challenge is started once: while its request waits, its time cannot be put back, and once it is approved or has run out, `yardd` keeps it and refuses it for good, so neither an old link nor an assertion made for it comes back to life.
 2. The app opens the browser at `<origin>/approve#challenge=<challenge>&port=<port>&state=<state>&app=<name>`. It shows a check code of six characters, made from the SHA-256 of the challenge.
 3. The page makes the same check code and shows: "<name> asks to sign in to Yard", the check code, and "Approve only if you just pressed Sign in in the Yard app on this computer and it shows this code." The name is the app's own claim, and the page says so. The buttons are "Approve" and "Refuse".
 4. "Approve" asks for the passkey. The assertion is over a challenge issued for this approval alone (its action is `approve`, the app's challenge and the name), so an assertion made for a sign-in or a write cannot approve, and an approval's cannot sign in or write. Only `[console] origin` is accepted in it. `yardd` gives that challenge, and takes the approval, only while the request it was told of in step 1 is waiting, with that name; an approval ends the request, so a link approves once.
@@ -909,7 +909,7 @@ Rejected: a token kept in the browser's storage, as the installed app keeps one 
 
 #### Stored
 
-One new migration:
+The approval's two tables are built; the two columns are not:
 - `app_requests`: `challenge` (the app's), `name`, `expires_at`. A row is deleted by the approval, in the transaction that stores its code; one that has run out is dead, and the next start removes it.
 - `app_approvals`: `code_hash`, `challenge` (the app's), `credential_id`, `name`, `expires_at`. A row is deleted by the attempt that collects it, in the transaction that makes the session.
 - `owner_enrolments.issued_by` and `owner_credentials.added_by`: a passkey's id, or NULL.
@@ -1064,11 +1064,11 @@ The `workflows` permission: roles, not lanes.
 - Conductor and lane tokens never carry `workflows` because the conductor acts on a lane's diff without judgement, so a lane could then rewrite the required check.
 - The agents App's installation must hold `workflows` write for this; granting it is the owner's step.
 
-### One App in place of two
+### One App in place of two (built in part)
 
 **One App can hold the guarantee, with one loss, once review trust is on.** The guarantee: nobody but yard can make a review count as passed. With two Apps, GitHub's rule tells the agents App from the reviewer App. With one App the rule cannot, so the split moves to the tokens: `yardd` alone holds the App's key, and no token it hands out can write a commit status or a check result. GitHub enforces what a token may do. What is lost is a second barrier ("What is lost", below). An install with two Apps keeps working and need not move.
 
-Built: the tokens ("How the tokens are kept apart", below), for two Apps too, and one App in the config ("Config", below): `yardd` refuses it with a repo, at start and at a reload, while review trust is off. Not built: tickets 4 to 6 below, the setup that turns review trust on and makes one App, and the guide to the move. Until they land, setup makes two Apps.
+Built: the tokens ("How the tokens are kept apart", below), for two Apps too; one App in the config ("Config", below), which `yardd` refuses with a repo, at start and at a reload, while review trust is off; and setup turning review trust on (ticket 4). Not built: tickets 5 and 6 below, the setup that makes one App, and the guide to the move. Until they land, setup makes two Apps.
 
 #### Review trust comes first
 
@@ -1227,7 +1227,7 @@ Paths are under `yard/`. Each ticket also changes this section and removes "not 
 | 1 | Done 2026-12-30: tests 1 to 5 and the free-plan check ran; the answers are under "What GitHub answered" | `docs/design/identities.md` | |
 | 2 | Done 2026-12-30. Tokens kept apart: written-out permissions, the working and posting tokens, the check of GitHub's answer, the refusal in `gh-token`. For two Apps too | `src/ports/github/live/request.rs`, `src/ports/github/live/port.rs`, `src/ports/github/live/artifact.rs`, `src/ports/github/live.rs`, `src/service/authz.rs`, `src/ports/github/live/tests/tokens.rs`, `docs/contracts.md` | Test 2 |
 | 3 | Done 2026-12-30. One App in the config: `reviewer` optional, the same `app_id` twice, `earlier_logins`, and one App in `status`, `doctor` and the key checks. `doctor` checks the installation's grant. One App with a repo is refused at start and reload while review trust is off | `src/config/hosts.rs`, `src/config/load.rs`, `src/cli/live.rs`, `src/cli/doctor.rs`, `src/cli/check_perms.rs`, `src/service/daemon.rs`, `src/service/reload.rs`, `src/service/server/status/github.rs`, `src/ports/github/redact.rs`, `src/ports/github/live/request.rs`, `src/sync.rs`, their tests, `yard.example.toml`, `docs/contracts.md`, `docs/spec.md` | 2; tests 1 and 3 |
-| 4 | Setup turns review trust on: `yard-setup base` makes `yard-review` and `yard-review-run`, runs `yard review trust-on` once, then issues the `worker:review` token and starts both units; `yard-setup login` covers `yard-review-run`; `yard-setup status` shows trust | `deploy/setup/yard-setup`, `deploy/setup/review-worker.toml`+, their tests, `deploy/INSTALL.md`, `docs/design/setup.md` | Row 4 of setup.md section 8 |
+| 4 | **Built.** Setup turns review trust on: `yard-setup base` makes `yard-review` and `yard-review-run`, runs `yard review trust-on` once, then issues the `worker:review` token and starts both units; `yard-setup login` covers `yard-review-run`; `yard-setup status` shows trust | `deploy/setup/yard-setup`, `deploy/setup/review-worker.toml`+, their tests, `deploy/INSTALL.md`, `docs/design/setup.md` | Row 4 of setup.md section 8 |
 | 5 | Setup makes one App; the install guide says one, with two as a choice, and has the move and the way back | `deploy/setup/yard-setup`, its tests, `deploy/INSTALL.md`, `docs/design/setup.md` | 3, 4; row 6 of setup.md section 8 |
 | 6 | The one-click form in `yard-setup key github-app` | `deploy/setup/yard-setup`, its tests, `docs/design/setup.md` | 5; test 5 |
 

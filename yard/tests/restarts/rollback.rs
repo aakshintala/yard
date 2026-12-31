@@ -77,8 +77,8 @@ fn said(pass: &Pass, args: &[&str]) -> String {
 }
 
 /// Run the deploy command `args`, wait for that deploy to end, and check that
-/// yardd and the host's worker are then of `build`.
-fn moves_to(pass: &Pass, args: &[&str], name: &str, build: &str) {
+/// yardd and the host's worker are then of `build`. The last status.
+fn moves_to(pass: &Pass, args: &[&str], name: &str, build: &str) -> String {
     said(pass, args);
     let root = pass.rig.yard.root.path();
     let mut status = String::new();
@@ -108,6 +108,7 @@ fn moves_to(pass: &Pass, args: &[&str], name: &str, build: &str) {
     );
     let worker = format!("lane-host: build {build}");
     assert!(status.contains(&worker), "no `{worker}` in\n{}", logs());
+    status
 }
 
 #[test]
@@ -184,18 +185,31 @@ fn a_rollback_after_a_deploy_leaves_an_open_ticket_to_finish_on_the_old_build() 
     let ticket = pass.ticket();
     pass.held(ticket, JobKind::Check);
 
-    moves_to(
+    let mut backup = String::new();
+    pass.wait("a backup to rehearse on", || {
+        // One that yardd makes by itself may be running.
+        let out = yard(&pass, &["backup", "now"]);
+        backup = String::from_utf8_lossy(&out.stdout).into_owned();
+        out.status.success()
+    });
+    let deployed = moves_to(
         &pass,
         &["deploy", "start", &commit, "--units-by-hand"],
         "deploy-1",
         &commit[..12],
     );
-    moves_to(
+    let passed = "\nRehearsal passed: total ";
+    assert!(deployed.contains(passed), "{deployed}");
+    let backup = backup.lines().next().unwrap();
+    assert!(deployed.contains(backup), "no {backup} in {deployed}");
+    assert!(!root.join("yard-rehearsal").exists());
+    let back = moves_to(
         &pass,
         &["deploy", "rollback", "--units-by-hand"],
         "deploy-2",
         &old,
     );
+    assert!(!back.contains("ehears"), "{back}");
     assert_eq!(pass.standing(ticket), None, "{}", pass.report(ticket));
 
     pass.open();

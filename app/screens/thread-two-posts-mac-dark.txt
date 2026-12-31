@@ -49,6 +49,7 @@ channel-list "" 301 89 318 426 bg=#000000 ink=#e0e0e0
 - "Yard" 355 267 28 20 bg=#000000 ink=#e0e0e0
 - "needs you" 397 271 55 12 bg=#202020 ink=#e0a060
 - "12:58" 466 271 28 12 bg=#000000 ink=#c0c0c0
+- "to you" 501 271 32 12 bg=#000000 ink=#e0e0e0
 - "The failing check is the socket test on Linux. It started with the merge at 15:37." 355 291 248 67 bg=#000000 ink=#e0e0e0
 - "Y" 413 368 8 12 bg=#404040 ink=#e0e0e0
 - "2 replies" 431 368 44 12 bg=#000000 ink=#80c0e0
@@ -58,6 +59,7 @@ mark-owner "" 317 402 28 28 bg=#404040 ink=#e0e0e0
 - "Y" 327 410 8 12 bg=#404040 ink=#e0e0e0
 - "You" 355 402 24 20 bg=#000000 ink=#e0e0e0
 - "12:30" 387 406 28 12 bg=#000000 ink=#c0c0c0
+- "to surveyor, flywheel" 423 406 108 12 bg=#000000 ink=#e0e0e0
 - "Nothing has merged since noon. What's stuck?\u{a0}\u{e000}" 355 426 248 45 bg=#000000 ink=#e0e0e0
 tick-70 "" 452 457 8 8 bg=#000000 ink=#80c0e0 label="Picked up by Surveyor, 12:31"
 mark-owner "" 409 479 16 16 bg=#404040 ink=#e0e0e0
@@ -83,17 +85,18 @@ thread-more "" 902 40 44 44 bg=#000000 ink=#e0e0e0 label="Thread actions"
 - "Expand" 966 52 46 20 bg=#000000 ink=#e0e0e0
 thread-close "" 1032 40 44 44 bg=#000000 ink=#e0e0e0 label="Close"
 thread-posts "" 628 89 464 447 bg=#000000 ink=#e0e0e0
-thread-top "" 644 259 432 16 bg=#000000 ink=#000000
-- "Wed 2 Dec 2026" 816 287 88 12 bg=#000000 ink=#e0e0e0
-- "Surveyor" 682 315 56 20 bg=#000000 ink=#e0e0e0
-- "11:10" 744 319 24 12 bg=#000000 ink=#c0c0c0
-- "Post 1, the first paragraph." 682 337 394 22 bg=#000000 ink=#e0e0e0
-- "A second paragraph." 682 372 394 22 bg=#000000 ink=#e0e0e0
-- "Reply" 667 438 29 12 bg=#000000 ink=#e0e0e0
-- "Surveyor" 682 412 56 20 bg=#000000 ink=#e0e0e0
-- "11:11" 744 416 21 12 bg=#000000 ink=#c0c0c0
-- "Post 2, the first paragraph." 682 434 394 22 bg=#000000 ink=#e0e0e0
-- "A second paragraph." 682 469 394 22 bg=#000000 ink=#e0e0e0
-- "Selected machine for Surveyor, Switchyard, Flywheel: lane-host" 644 512 432 12 bg=#000000 ink=#e0e0e0
+thread-top "" 644 292 432 16 bg=#000000 ink=#000000
+- "Wed 2 Dec 2026" 816 320 88 12 bg=#000000 ink=#e0e0e0
+- "Surveyor" 682 348 56 20 bg=#000000 ink=#e0e0e0
+- "11:10" 744 352 24 12 bg=#000000 ink=#c0c0c0
+- "to surveyor" 774 352 59 12 bg=#000000 ink=#e0e0e0
+- "Post 1, the first paragraph." 682 370 394 22 bg=#000000 ink=#e0e0e0
+- "A second paragraph." 682 405 394 22 bg=#000000 ink=#e0e0e0
+- "Reply" 667 471 29 12 bg=#000000 ink=#e0e0e0
+- "Surveyor" 682 445 56 20 bg=#000000 ink=#e0e0e0
+- "11:11" 744 449 21 12 bg=#000000 ink=#c0c0c0
+- "to surveyor" 771 449 59 12 bg=#000000 ink=#e0e0e0
+- "Post 2, the first paragraph." 682 467 394 22 bg=#000000 ink=#e0e0e0
+- "A second paragraph." 682 502 394 22 bg=#000000 ink=#e0e0e0
 reply "" 646 595 428 51 bg=#000000 ink=#c0c0c0
 send "" 1018 646 44 44 bg=#606060 ink=#000000 label="Send"
