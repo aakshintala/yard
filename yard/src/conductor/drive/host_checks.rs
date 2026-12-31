@@ -551,11 +551,15 @@ impl Conductor<'_> {
         ticket: TicketId,
         failure: &CheckFailed,
     ) -> Result<Option<String>, Halt> {
-        let events = self.events_named(ticket, &["host_check.failed"])?;
+        let failed = self.store.events_keyed(
+            ticket,
+            &["host_check.failed"],
+            EventKey::Job,
+            failure.job.0,
+        )?;
+        let events = self.counted(failed)?;
         Ok(events.into_iter().find_map(|event| match event {
-            Event::HostCheckFailed {
-                job, check, host, ..
-            } if job == failure.job && host != self.host => Some(format!(
+            Event::HostCheckFailed { check, host, .. } if host != self.host => Some(format!(
                 "## The failed check ran on another host\n\nIt is the host check `{check}`, run \
                  on the host `{host}`, not the local check here, and the failure may not \
                  reproduce on this host. Fix it from the output given with the failed check, and \

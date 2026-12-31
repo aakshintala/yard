@@ -76,10 +76,7 @@ impl Conductor<'_> {
     fn start_state(&self, ticket: TicketId, job: JobId) -> Result<Option<serde_json::Value>, Halt> {
         Ok(self
             .store
-            .events_named(ticket, &[START_STATE])?
-            .into_iter()
-            .rev()
-            .find(|row| row.payload["job"] == json!(job))
+            .newest_keyed(ticket, &[START_STATE], EventKey::Job, job.0, i64::MAX)?
             .map(|row| row.payload))
     }
 

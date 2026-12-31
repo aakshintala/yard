@@ -497,14 +497,7 @@ impl Conductor<'_> {
         lane: bool,
         why: &str,
     ) -> Result<(), Halt> {
-        let picked = self
-            .events_named(ticket, &["job.model_picked"])?
-            .into_iter()
-            .rev()
-            .find_map(|event| match event {
-                Event::JobModelPicked { job: id, .. } if id == job => Some(event),
-                _ => None,
-            });
+        let picked = self.model_picked(ticket, job)?;
         if let Some(Event::JobModelPicked {
             job,
             model,

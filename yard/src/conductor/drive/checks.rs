@@ -376,45 +376,30 @@ impl Conductor<'_> {
         } else {
             None
         };
-        let build_failed: Vec<String> = if verdict.is_some() {
-            self.store
-                .events(ticket.id)?
-                .iter()
-                .filter(|event| event.name == crate::store::VERDICT_POSTED)
-                .filter_map(|event| {
-                    serde_json::from_value::<super::ci_verdict::Posted>(event.payload.clone()).ok()
-                })
-                .filter(|posted| posted.head == commit.0)
-                .flat_map(|posted| {
-                    posted
-                        .failures
-                        .build_failed
-                        .into_iter()
-                        .map(|test| test.test)
-                })
-                .collect()
-        } else {
-            Vec::new()
+        let Some(verdict) = verdict else {
+            return Ok(tests.to_vec());
         };
-        Ok(tests
-            .iter()
-            .filter(|test| {
-                let name = crate::conductor::test_identity(test);
-                !build_failed.iter().any(|failed| failed == name)
-                    && !verdict.as_ref().is_some_and(|verdict| {
-                        verdict
-                            .failures
-                            .tests
-                            .iter()
-                            .any(|failed| failed.test == name)
-                            || verdict
-                                .forgiven
-                                .iter()
-                                .any(|failed| crate::conductor::test_identity(failed) == name)
-                    })
-            })
-            .cloned()
-            .collect())
+        let mut passed = Vec::new();
+        for test in tests {
+            let name = crate::conductor::test_identity(test);
+            let failed = verdict
+                .failures
+                .tests
+                .iter()
+                .any(|failed| failed.test == name)
+                || verdict
+                    .forgiven
+                    .iter()
+                    .any(|failed| crate::conductor::test_identity(failed) == name);
+            if !failed
+                && !self
+                    .store
+                    .test_build_failed_on(ticket.id, &commit.0, name)?
+            {
+                passed.push(test.clone());
+            }
+        }
+        Ok(passed)
     }
 
     /// CI went green on `commit` only after its rerun, and the repo's `flake
@@ -428,7 +413,12 @@ impl Conductor<'_> {
         commit: CommitSha,
         passed_tests: &[String],
     ) -> Result<(), Halt> {
-        let recorded = self.events(ticket.id)?;
+        let recorded = self.counted(self.store.events_keyed(
+            ticket.id,
+            &["flake.seen"],
+            EventKey::Commit,
+            &commit.0,
+        )?)?;
         let tests: Vec<String> = passed_tests
             .iter()
             .filter(|test| {
@@ -866,7 +856,12 @@ impl Conductor<'_> {
         // the same head seen by another check job's rerun is a sighting of
         // its own.
         let flakes = Self::local_flakes(ticket, JobState::Failed, &result);
-        let recorded = self.events(ticket.id)?;
+        let recorded = self.counted(self.store.events_keyed(
+            ticket.id,
+            &["flake.seen"],
+            EventKey::Job,
+            job.0,
+        )?)?;
         let flakes: Vec<String> = flakes
             .into_iter()
             .filter(|test| {
