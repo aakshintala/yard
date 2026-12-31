@@ -183,7 +183,7 @@ note-18 "" 698 2094 362 34 bg=#e0e0e0 ink=#202020
 - "+1" 867 1351 14 20 bg=#e0e0e0 ink=#202020
 - "👍" 907 1351 9 20 bg=#e0e0e0 ink=#202020
 - "👀" 941 1351 9 20 bg=#e0e0e0 ink=#202020
-- "Selected machine for Surveyor, Switchyard, Flywheel: lane-host" 644 2192 432 12 bg=#e0e0e0 ink=#606060
+- "Selected machine for Surveyor, Switchyard, Flywheel: lane-host" 644 2192 432 12 bg=#e0e0e0 ink=#202020
 reply "" 646 2275 428 51 bg=#e0e0e0 ink=#808080
 send "" 1018 2326 44 44 bg=#a0a0a0 ink=#e0e0e0 label="Send"
 - "https://example.invalid/x.png" 718 -447 192 23 empty label="https://example.invalid/x.png"

@@ -106,6 +106,9 @@ whole conversation or channel. Thread-list activity, Needs you summaries,
 search's thread results and Activity post rows also carry `role_machines`; failed-twice alerts name the
 execution machine in their text, retained by these reads.
 
+The app's placement controls (app.md, Role machines) add no field: their
+choices are the `hosts[]` of `/api/system` that carry `role_readiness`.
+
 Activation history, running activity rows and session/log reads include
 `machines: {selected_host, generation, actual_host, actual_generation,
 account_label, state, blocking_reason, delivery_state, deliveries, last_seen}`.

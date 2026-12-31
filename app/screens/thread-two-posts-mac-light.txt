@@ -94,6 +94,6 @@ thread-top "" 644 259 432 16 bg=#e0e0e0 ink=#e0e0e0
 - "11:11" 744 416 21 12 bg=#e0e0e0 ink=#808080
 - "Post 2, the first paragraph." 682 434 394 22 bg=#e0e0e0 ink=#202020
 - "A second paragraph." 682 469 394 22 bg=#e0e0e0 ink=#202020
-- "Selected machine for Surveyor, Switchyard, Flywheel: lane-host" 644 512 432 12 bg=#e0e0e0 ink=#606060
+- "Selected machine for Surveyor, Switchyard, Flywheel: lane-host" 644 512 432 12 bg=#e0e0e0 ink=#202020
 reply "" 646 595 428 51 bg=#e0e0e0 ink=#808080
 send "" 1018 646 44 44 bg=#a0a0a0 ink=#e0e0e0 label="Send"

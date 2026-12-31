@@ -158,6 +158,7 @@ mod page_cache;
 pub mod page_viewer;
 mod pause;
 mod phone_box;
+mod placement;
 mod places;
 mod post_actions;
 mod pull;
@@ -307,6 +308,8 @@ pub struct State {
     pub(crate) device: Device,
     /// The About sheet is open.
     pub(crate) about: bool,
+    /// The machines a role can run on, and the dialog that chooses one (`placement.rs`).
+    placement: placement::Placement,
     /// A channel's More menu is open (`hide.rs`).
     channel_more: bool,
     /// Home's New thread menu of places is open (`new_thread.rs`).
@@ -514,6 +517,7 @@ impl State {
         image::share::sweep_at_start();
         attach::thumb::start(attach::dir(prefs.path()));
         State {
+            placement: Default::default(),
             passkey: platform::passkey(handle.as_ref()),
             keychain,
             signin: signin::SignIn::default(),
@@ -760,6 +764,7 @@ fn poll(st: &mut State, now: f64, tx: &mut Tx) -> bool {
     mac::sync(st);
     changed |= shelf::sync(st);
     changed |= sheet::sync(st);
+    changed |= placement::sync(st);
     if home::pulled(st) {
         changed |= home::pull_read(st);
     }
@@ -785,6 +790,7 @@ fn poll(st: &mut State, now: f64, tx: &mut Tx) -> bool {
             changed |= session::tick(st);
             changed |= reports::tick(st);
             changed |= sheet::tick(st);
+            changed |= placement::tick(st);
             changed |= shelf::tick(st);
             changed |= tickets::tick(st);
             changed |= recent::tick(st);
@@ -1069,7 +1075,8 @@ fn keys(st: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
             true
         }
         Key::Escape => {
-            system_panel::escape(st)
+            placement::escape(st)
+                || system_panel::escape(st)
                 || thread::subscribers::escape(st)
                 || thread::rail::escape(st)
                 || sheet::escape(st)

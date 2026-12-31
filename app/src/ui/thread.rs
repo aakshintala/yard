@@ -80,6 +80,8 @@ pub(crate) struct Thread {
     /// The title the row that opened it gave, until the read lands.
     pub(super) title: String,
     pub(crate) read: Read,
+    /// The machines its foot offers (`placement.rs`).
+    pub(super) choices: super::placement::Choices,
     /// The marks, pictures and roles of `@`: Home's nav when the thread opened, and each nav
     /// Home reads after ([`nav_landed`]), so a thread opened before Home's nav landed still gets
     /// one (t-1155).
@@ -399,6 +401,7 @@ pub(in crate::ui) fn build(
         uid: st.opened,
         title,
         read: Read::Loading,
+        choices: Default::default(),
         first: None,
         last: None,
         before: draft.text.clone(),

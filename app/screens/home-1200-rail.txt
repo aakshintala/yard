@@ -132,6 +132,6 @@ thread-top "" 648 -311 528 16 empty
 - "+1" 993 -275 14 20 empty
 - "👍" 1033 -275 9 20 empty
 - "👀" 1067 -275 9 20 empty
-- "Selected machine for Surveyor, Switchyard, Flywheel: lane-host" 648 592 528 12 bg=#e0e0e0 ink=#606060
+- "Selected machine for Surveyor, Switchyard, Flywheel: lane-host" 648 592 528 12 bg=#e0e0e0 ink=#202020
 reply "" 650 675 524 51 bg=#e0e0e0 ink=#808080
 send "" 1118 726 44 44 bg=#a0a0a0 ink=#e0e0e0 label="Send"

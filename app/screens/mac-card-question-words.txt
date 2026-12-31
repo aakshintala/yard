@@ -171,7 +171,7 @@ pick-18-without "" 702 2009 171 22 bg=#e0e0e0 ink=#202020 label="Carry on withou
 - "Closes the gap in any browser." 730 2035 326 22 bg=#e0e0e0 ink=#202020
 - "One touch per approval, which is what you objected to." 730 2065 326 45 bg=#e0e0e0 ink=#202020
 - "Add a note" 702 2137 67 20 bg=#e0e0e0 ink=#202020
-- "Selected machine for Surveyor, Switchyard, Flywheel: lane-host" 644 2192 432 12 bg=#e0e0e0 ink=#606060
+- "Selected machine for Surveyor, Switchyard, Flywheel: lane-host" 644 2192 432 12 bg=#e0e0e0 ink=#202020
 reply "" 646 2275 428 51 bg=#e0e0e0 ink=#808080
 send "" 1018 2326 44 44 bg=#a0a0a0 ink=#e0e0e0 label="Send"
 - "https://example.invalid/x.png" 718 -267 192 23 empty label="https://example.invalid/x.png"

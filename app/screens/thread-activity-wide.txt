@@ -170,7 +170,7 @@ pick-18-B "" 786 331 403 22 bg=#e0e0e0 ink=#202020 label="Keep the touch for app
 - "One touch per approval, which is what you objected to." 814 388 422 22 bg=#e0e0e0 ink=#202020
 - "Add a note" 786 437 67 20 bg=#e0e0e0 ink=#202020
 thread-working "Flywheel is working, 12 min" 728 492 528 12 bg=#e0e0e0 ink=#606060
-- "Selected machine for Surveyor, Switchyard, Flywheel: lane-host" 728 512 528 12 bg=#e0e0e0 ink=#606060
+- "Selected machine for Surveyor, Switchyard, Flywheel: lane-host" 728 512 528 12 bg=#e0e0e0 ink=#202020
 reply "" 730 595 524 51 bg=#e0e0e0 ink=#808080
 send "" 1198 646 44 44 bg=#a0a0a0 ink=#e0e0e0 label="Send"
 - "https://example.invalid/x.png" 1012 -1778 192 23 empty label="https://example.invalid/x.png"

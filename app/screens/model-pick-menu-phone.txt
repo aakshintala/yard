@@ -25,7 +25,7 @@ thread-top "" 16 395 358 16 bg=#e0e0e0 ink=#e0e0e0
 - "Coordinator" 54 638 74 20 bg=#e0e0e0 ink=#202020
 - "11:10" 134 642 24 12 bg=#e0e0e0 ink=#808080
 - "Reply 4" 54 660 320 22 under the menu ink=#1a1c1fff
-- "Selected machine for Surveyor, Switchyard, Flywheel: lane-host" 16 704 358 12 under the menu ink=#606369ff
+- "Selected machine for Surveyor, Switchyard, Flywheel: lane-host" 16 704 358 12 under the menu ink=#1a1c1fff
 phone-shell "" 16 741 358 96 bg=#e0e0e0 ink=#202020
 reply "" 28 751 334 34 under the menu ink=none
 attach-plus "" 28 788 44 44 bg=#e0e0e0 ink=#202020 label="Attach"

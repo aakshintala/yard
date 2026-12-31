@@ -105,6 +105,6 @@ mark-scribe "" 644 447 28 28 bg=#e0e0e0 ink=#808080
 - "Scribe" 682 447 40 20 bg=#e0e0e0 ink=#202020
 - "11:58" 728 451 25 12 bg=#e0e0e0 ink=#808080
 - "Fine by me." 682 469 394 22 bg=#e0e0e0 ink=#202020
-- "Selected machine for Surveyor, Scribe, Mason: lane-host" 644 512 432 12 bg=#e0e0e0 ink=#606060
+- "Selected machine for Surveyor, Scribe, Mason: lane-host" 644 512 432 12 bg=#e0e0e0 ink=#202020
 reply "" 646 595 428 51 bg=#e0e0e0 ink=#808080
 send "" 1018 646 44 44 bg=#a0a0a0 ink=#e0e0e0 label="Send"

@@ -686,7 +686,12 @@ pub(in crate::ui) fn conversation(
             content
                 .child(drawn)
                 .children(newer(t, k))
-                .children(conversation::activity(thread, (device.now)(), k))
+                .children(conversation::activity(
+                    thread,
+                    (device.now)(),
+                    &t.choices,
+                    k,
+                ))
         }
         Read::Loading => content.child(
             text("Loading")
