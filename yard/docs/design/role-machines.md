@@ -1,347 +1,243 @@
 # Design: role sessions on worker machines
 
-Status: placement-record foundation built and tested by t-2832; opt-in target
-account/runner provisioning and protected-policy boundary built by t-2833;
-remote execution not built
-(t-2809). Ticket 1 adds configured role defaults, durable thread-root placements
-and queued snapshots, owner/admin-only storage gates and immutable local job
-route records. A reload does not move queued or returning work; a changed
-account/runner is refused by the activation engine. All nonlocal placements
-remain refused. Tickets 2–7 and the selected tool's role support must land
-before remote placement is exposed or enabled. Extends roles.md section 7. Nothing here
-moves an existing role, creates an exploring role, installs a login or grants
-access. Existing local placements, including the legacy shared account, remain
-unchanged until explicitly migrated. Ticket 2 adds administrator-only fresh
-account provisioning on Linux/macOS, private directories and actual protected
-read probes, root-owned account mappings and immutable policy bundles. The
-target runner checks its own account and the service peer uid, refuses another
-role or policy digest and lane/git calls, and drops inherited login environment.
-Legacy local runner configuration remains unchanged. Installer tests use fake
-OS account/service commands; native administrator probes remain a required
-pre-rollout check, not evidence of a production deployment. Ticket 3 adds the
-route-bound CLI grant and relay transport foundation: direct socket/TCP use of
-relay tokens is refused, account-runner sockets check the peer uid, the worker
-uses protected role mappings and its live host link, and service authorization
-checks the live job and immutable route with enforcement on. In-memory tests
-cover intended commands, wrong host/uid/generation, expiry/revocation, stop and
-kept-helper lifetime; persisted placement moves fence both role and helper
-grants. Service/worker bridge tests cover registered versus stale connections,
-frame forwarding, interleaved runner notifications, mapping checks and overload.
-Local and legacy shared-account roles remain unchanged. Relay installation and
-reconnection in the remote lifecycle await ticket 4. Ticket t-3024 builds
-slice 1 of ticket 4: a separate route-bound worker lifecycle namespace and an
-internal remote account-runner client. Saved launch marks retain the original
-route and policy digest; worker mapping/peer checks and durable runner route
-bindings refuse redirection, including stale generations. The existing supervisor
-keeps launches idempotent by key. Local direct sockets and shared-account roles
-remain unchanged. Focused fake-link and runner tests cover routing, retry,
-restart and refusals, including same-route resume and both directions of refused
-local/remote conversation transfer. Worker route fences bind only after runner
-acceptance. Remote sends validate at the runner but post as the trusted worker
-uid; supervisor acknowledgement waits have no turn-length deadline and close
-on link loss. The activation service still supplies no remote routes:
-remote placement remains disabled. Ticket t-3025 adds slice 2: route-scoped
-reconnect inventory recovers each saved job independently of lane inventory;
-missing links remain unknown rather than authorizing a second launch. Results,
-usage and bounded logs use the original saved route. Activation recovery retains
-running reservations and unacknowledged stops. Completion fences older placement
-generations: their log and usage remain history without settling messages,
-updating the conversation or starting a retry. Startup-failure streaks and holds
-are per execution host; existing resume/reload/restart still clear all holds,
-and `yard activation resume --host` (t-3058) one. Fake-link recovery tests lose
-the launch reply, reconnect without a configured route and recover one job with
-its usage and log; activation tests cover unknown and stop-pending recovery.
-Relay installation remains outstanding. Ticket t-3026 adds slice 3's durable
-message identifiers and acknowledgement reconciliation: the trusted worker
-journals each store delivery ID with its immutable route and exact message
-before posting, retains the supervisor acknowledgement across link loss and
-worker restart, and answers retries from that receipt without reposting.
-A claim without an acknowledgement stays pending/uncertain, including after
-job completion; it cannot silently rearm a message or authorize a second post.
-Fake-link tests disconnect after delivery and recover one message and its
-acknowledgement after recreating the worker. Tests also cover changed message
-or generation bindings and missing acknowledgements. Relay installation,
-tickets 5–7 and the selected tool's role support remain prerequisites; no
-target placement is enabled. The chief's outside-yard repair session
-remains outside this mechanism.
+Status: placement-record foundation built and tested by t-2832; opt-in target account/runner provisioning and protected-policy boundary built by t-2833; remote execution not built (t-2809).
+Ticket 1 adds configured role defaults, durable thread-root placements and queued snapshots, owner/admin-only storage gates and immutable local job route records.
+A reload does not move queued or returning work; a changed account/runner is refused by the activation engine.
+All nonlocal placements remain refused.
+Tickets 2–7 and the selected tool's role support must land before remote placement is exposed or enabled.
+Extends roles.md section 7.
+Nothing here moves an existing role, creates an exploring role, installs a login or grants access.
+Existing local placements, including the legacy shared account, remain unchanged until explicitly migrated.
+Ticket 2 adds administrator-only fresh account provisioning on Linux/macOS, private directories and actual protected read probes, root-owned account mappings and immutable policy bundles.
+The target runner checks its own account and the service peer uid, refuses another role or policy digest and lane/git calls, and drops inherited login environment.
+Legacy local runner configuration remains unchanged.
+Installer tests use fake OS account/service commands; native administrator probes remain a required pre-rollout check, not evidence of a production deployment.
+Ticket 3 adds the route-bound CLI grant and relay transport foundation: direct socket/TCP use of relay tokens is refused, account-runner sockets check the peer uid, the worker uses protected role mappings and its live host link, and service authorization checks the live job and immutable route with enforcement on.
+In-memory tests cover intended commands, wrong host/uid/generation, expiry/revocation, stop and kept-helper lifetime; persisted placement moves fence both role and helper grants.
+Service/worker bridge tests cover registered versus stale connections, frame forwarding, interleaved runner notifications, mapping checks and overload.
+Local and legacy shared-account roles remain unchanged.
+Relay installation and reconnection in the remote lifecycle await ticket 4.
+Ticket t-3024 builds slice 1 of ticket 4: a separate route-bound worker lifecycle namespace and an internal remote account-runner client.
+Saved launch marks retain the original route and policy digest; worker mapping/peer checks and durable runner route bindings refuse redirection, including stale generations.
+The existing supervisor keeps launches idempotent by key.
+Local direct sockets and shared-account roles remain unchanged.
+Focused fake-link and runner tests cover routing, retry, restart and refusals, including same-route resume and both directions of refused local/remote conversation transfer.
+Worker route fences bind only after runner acceptance.
+Remote sends validate at the runner but post as the trusted worker uid; supervisor acknowledgement waits have no turn-length deadline and close on link loss.
+The activation service still supplies no remote routes: remote placement remains disabled.
+Ticket t-3025 adds slice 2: route-scoped reconnect inventory recovers each saved job independently of lane inventory; missing links remain unknown rather than authorizing a second launch.
+Results, usage and bounded logs use the original saved route.
+Activation recovery retains running reservations and unacknowledged stops.
+Completion fences older placement generations: their log and usage remain history without settling messages, updating the conversation or starting a retry.
+Startup-failure streaks and holds are per execution host; existing resume/reload/restart still clear all holds, and `yard activation resume --host` (t-3058) one.
+Fake-link recovery tests lose the launch reply, reconnect without a configured route and recover one job with its usage and log; activation tests cover unknown and stop-pending recovery.
+Relay installation remains outstanding.
+Ticket t-3026 adds slice 3's durable message identifiers and acknowledgement reconciliation: the trusted worker journals each store delivery ID with its immutable route and exact message before posting, retains the supervisor acknowledgement across link loss and worker restart, and answers retries from that receipt without reposting.
+A claim without an acknowledgement stays pending/uncertain, including after job completion; it cannot silently rearm a message or authorize a second post.
+Fake-link tests disconnect after delivery and recover one message and its acknowledgement after recreating the worker.
+Tests also cover changed message or generation bindings and missing acknowledgements.
+Relay installation, tickets 5–7 and the selected tool's role support remain prerequisites; no target placement is enabled.
+The chief's outside-yard repair session remains outside this mechanism.
 
-Ticket t-2836 (ticket 5) builds the target readiness check and role-wide
-limits. For a role placed on another host, activation start asks that
-placement's account runner over its route for the tool, before launch. The
-answer comes from the role's own account; yardd's `PATH`, login and passes are
-not consulted. The run is held with the reason when the runner cannot be asked,
-the tool is missing or not logged in, its login check cannot start or does not
-finish, its version cannot be read, or no pass is
-kept for that host, account, policy digest, tool and version.
+Ticket t-2836 (ticket 5) builds the target readiness check and role-wide limits.
+For a role placed on another host, activation start asks that placement's account runner over its route for the tool, before launch.
+The answer comes from the role's own account; yardd's `PATH`, login and passes are not consulted.
+The run is held with the reason when the runner cannot be asked, the tool is missing or not logged in, its login check cannot start or does not finish, its version cannot be read, or no pass is kept for that host, account, policy digest, tool and version.
 `activation_check = []` drops the version and pass requirement only.
-`max_parallel` and `max_tokens_per_day` count the role on every host, and a
-plain helper on a placed host takes that host's build slot. A placed role's own
-session takes, waits for and frees its host's build slots over its relay route,
-naming itself to `yard slot run` by `YARD_SLOT_JOB`; a tool whose commands do
-not inherit the job's environment (Fiber) cannot yet. Such a session's guard
-is known to be running by its account runner listing it over that route, from
-the guards recorded in the runner's state folder (`contracts.md`); the worker's
-heartbeat listing does not decide it. Fake-runner,
-fake-link, relay and slot tests cover these. Not built: running the activation check
-on a target (until something records a pass there, a placed role is held unless
-the check is `[]`). The activation service still supplies no
-remote routes, so remote placement remains disabled.
+`max_parallel` and `max_tokens_per_day` count the role on every host, and a plain helper on a placed host takes that host's build slot.
+A placed role's own session takes, waits for and frees its host's build slots over its relay route, naming itself to `yard slot run` by `YARD_SLOT_JOB`; a tool whose commands do not inherit the job's environment (Fiber) cannot yet.
+Such a session's guard is known to be running by its account runner listing it over that route, from the guards recorded in the runner's state folder (`contracts.md`); the worker's heartbeat listing does not decide it.
+Fake-runner, fake-link, relay and slot tests cover these.
+Not built: running the activation check on a target (until something records a pass there, a placed role is held unless the check is `[]`).
+The activation service still supplies no remote routes, so remote placement remains disabled.
 
-Ticket t-3058 (ticket 6, slice 1) builds the owner/admin controls:
-`yard role host`, `yard role move` and `yard activation resume --host`, and the
-signed console routes for the first two. A move is a durable request: it stays
-`stop pending` until the engine has confirmed the old session's and plain
-helpers' stops, and holds the thread's queued work meanwhile. Abandoning a lost
-machine fences its generation, revokes its credentials, warns on the thread and
-keeps late results as history. In-memory store, engine, permission and console
-tests cover these. contracts.md, "Placement commands and moves", has the rules
-as built. While remote placement is disabled the only target is the service's
-own machine, so a move brings back a thread placed when the service ran under
-another host name.
+Ticket t-3058 (ticket 6, slice 1) builds the owner/admin controls: `yard role host`, `yard role move` and `yard activation resume --host`, and the signed console routes for the first two.
+A move is a durable request: it stays `stop pending` until the engine has confirmed the old session's and plain helpers' stops, and holds the thread's queued work meanwhile.
+Abandoning a lost machine fences its generation, revokes its credentials, warns on the thread and keeps late results as history.
+In-memory store, engine, permission and console tests cover these.
+contracts.md, "Placement commands and moves", has the rules as built.
+While remote placement is disabled the only target is the service's own machine, so a move brings back a thread placed when the service ran under another host name.
 
-Ticket t-3059 (ticket 6, slice 2) adds the role/thread, activation and session
-read projections and human/JSON command reads, including `yard role list/show`
-and `yard job list`. Selected placements remain separate from started immutable
-routes, pending/uncertain delivery and stop-pending states are explicit, helpers
-retain their own routes, and System/status show per-host members and holds.
-Activity post rows and Needs you/thread activity summaries carry per-role
-machine/delivery/blocking state; failed-twice alerts name the execution host.
+Ticket t-3059 (ticket 6, slice 2) adds the role/thread, activation and session read projections and human/JSON command reads, including `yard role list/show` and `yard job list`.
+Selected placements remain separate from started immutable routes, pending/uncertain delivery and stop-pending states are explicit, helpers retain their own routes, and System/status show per-host members and holds.
+Activity post rows and Needs you/thread activity summaries carry per-role machine/delivery/blocking state; failed-twice alerts name the execution host.
 A recorded login/tool hold takes precedence over a generic remote-machine wait.
 Session machine metadata stays redacted for author-side job readers.
-Doctor accepts role/host selectors and reports unknown readiness rather than
-assuming a connected machine passed its account checks. Historical heartbeat
-information remains null when unavailable. Contracts, "Role machine reads",
-and console-api.md own the fields. In-memory store/API/command tests cover
-intended versus actual routes, pending delivery and independent host holds.
-The app's views are built, to read only (t-3060; [app.md](app.md), Role machines). Not built: the app's controls for a default, an override or a move. Remote placement stays disabled.
+Doctor accepts role/host selectors and reports unknown readiness rather than assuming a connected machine passed its account checks.
+Historical heartbeat information remains null when unavailable.
+Contracts, "Role machine reads", and console-api.md own the fields.
+In-memory store/API/command tests cover intended versus actual routes, pending delivery and independent host holds.
+The app's views (t-3060) and its controls for a default, an override and a move (t-3256) are built; [app.md](app.md), Role machines.
+Remote placement stays disabled.
 
 ## 1. Placement
 
-Both a role default and a thread override are supported. Proposed config key
-`[roles.<name>] host` names a configured worker host; absent means `[service] host`,
-as today. A thread placement is keyed by `(role, subject kind, subject id)`, so
-two roles in one topic can run on different machines. A Direct thread uses its
-root, not the entire Direct conversation. Non-thread activations use the role
-default. A placement is resolved and persisted before launch; queued work keeps
-that placement across a reload. Changing the default affects only subjects with
-no saved placement, never a running or returning thread.
+Both a role default and a thread override are supported.
+Proposed config key `[roles.<name>] host` names a configured worker host; absent means `[service] host`, as today.
+A thread placement is keyed by `(role, subject kind, subject id)`, so two roles in one topic can run on different machines.
+A Direct thread uses its root, not the entire Direct conversation.
+Non-thread activations use the role default.
+A placement is resolved and persisted before launch; queued work keeps that placement across a reload.
+Changing the default affects only subjects with no saved placement, never a running or returning thread.
 
 Only the owner or admin sets a default, sets an override or moves a subject.
-A role may request a move on the board but cannot move itself. Choosing a host
-does not grant filesystem or login access: it must already have an approved
-role-account mapping and pass preflight. No fallback host is chosen, even when
-the default is unavailable. A configured remote placement without a role's own
-account or with identity enforcement off is refused. The old local shared-user
-path remains for existing roles only, not as a remote fallback.
+A role may request a move on the board but cannot move itself.
+Choosing a host does not grant filesystem or login access: it must already have an approved role-account mapping and pass preflight.
+No fallback host is chosen, even when the default is unavailable.
+A configured remote placement without a role's own account or with identity enforcement off is refused.
+The old local shared-user path remains for existing roles only, not as a remote fallback.
 
 ## 2. Start, stop, find and resume
 
-Extend both existing parts, not the lane runner. `yardd` retains scheduling,
-brief construction, identity issuance and all store writes. Extend the worker's
-outbound authenticated link with a distinct role-call namespace. It relays
-`launch`, `find`, `result`, `cancel`, `session`, `tokens`, `send`, log streaming
-and bounded `fetch` to the role's existing account runner. The runner retains
-supervision, session sockets, durable job folders and harness resume. Local
-placements continue to use the direct account-runner socket. This reuses the
-worker's reconnect path without giving a lane runner role privileges or adding
-SSH keys to a worker.
+Extend both existing parts, not the lane runner.
+`yardd` retains scheduling, brief construction, identity issuance and all store writes.
+Extend the worker's outbound authenticated link with a distinct role-call namespace.
+It relays `launch`, `find`, `result`, `cancel`, `session`, `tokens`, `send`, log streaming and bounded `fetch` to the role's existing account runner.
+The runner retains supervision, session sockets, durable job folders and harness resume.
+Local placements continue to use the direct account-runner socket.
+This reuses the worker's reconnect path without giving a lane runner role privileges or adding SSH keys to a worker.
 
-Before launch, store the job key, role, host, account mapping revision, runner
-identity and placement generation. All later calls use that immutable route,
-not current defaults. Worker and runner reject a key with another route. A
-launch is idempotent by key; reconnect inventories include role jobs separately
-from ticket jobs, so the lane-ticket stop rules never cancel a role job.
-Account/socket changes wait until all affected sessions and plain helpers have
-ended; a pending start and a placement change serialize in yardd.
+Before launch, store the job key, role, host, account mapping revision, runner identity and placement generation.
+All later calls use that immutable route, not current defaults.
+Worker and runner reject a key with another route.
+A launch is idempotent by key; reconnect inventories include role jobs separately from ticket jobs, so the lane-ticket stop rules never cancel a role job.
+Account/socket changes wait until all affected sessions and plain helpers have ended; a pending start and a placement change serialize in yardd.
 
-The worker may connect only to administrator-configured role runner sockets;
-it verifies peer uid and the runner verifies the worker's service uid. Calls
-have a role and key authorized by yardd, not a client-selected socket or arbitrary
-filesystem path. A role runner accepts no lane job or git call. Policy is
-supplied by yardd, installed read-only to the role by a trusted machine-side
-provisioner before launch, and identified by digest in the order. A mismatch or
-unwritable protected policy location refuses launch; the role cannot supply its
-own policy. The worker does not execute code in a role's account itself.
+The worker may connect only to administrator-configured role runner sockets; it verifies peer uid and the runner verifies the worker's service uid.
+Calls have a role and key authorized by yardd, not a client-selected socket or arbitrary filesystem path.
+A role runner accepts no lane job or git call.
+Policy is supplied by yardd, installed read-only to the role by a trusted machine-side provisioner before launch, and identified by digest in the order.
+A mismatch or unwritable protected policy location refuses launch; the role cannot supply its own policy.
+The worker does not execute code in a role's account itself.
 
 ## 3. Remote yard commands and credentials
 
-A uid-bound token continues to be local-socket-only. Do not make it a network
-bearer token or treat a remote uid as proof. Extend the role runner with a local
-CLI relay socket. A command presents its activation token there; the runner
-checks the peer uid against its role account. The trusted worker forwards the
-request on its authenticated host link, with role, activation, job key and
-placement generation. yardd requires all of: that worker's live host identity,
-a live activation token explicitly bound to this relay route, and a matching
-running activation. Direct TCP use of that token is refused. The relay carries
-the existing CLI request and response framing, including waits and bounded
-file uploads; it is not a shell or a general network proxy.
+A uid-bound token continues to be local-socket-only.
+Do not make it a network bearer token or treat a remote uid as proof.
+Extend the role runner with a local CLI relay socket.
+A command presents its activation token there; the runner checks the peer uid against its role account.
+The trusted worker forwards the request on its authenticated host link, with role, activation, job key and placement generation.
+yardd requires all of: that worker's live host identity, a live activation token explicitly bound to this relay route, and a matching running activation.
+Direct TCP use of that token is refused.
+The relay carries the existing CLI request and response framing, including waits and bounded file uploads; it is not a shell or a general network proxy.
 
-Remote tokens are scoped and expire with the activation, are renewed only on
-the same live route, and are revoked at stop, move or account remapping. Helpers
-have their own job-bound tokens and route, including kept helpers whose lifetime
-already outlasts the activation. The runner sets `YARD_URL` to its relay socket;
-no session receives a worker token, SSH key to yardd's host or database access.
-Original caller identity and activation remain in the audit record. The existing
-slot-guard cleanup exception survives retirement: only through the same attested
-relay with enforcement on and an unchanged placement/account mapping, a helper's
-retired token may free its own job's slots. It permits no other command and is
-never accepted directly on the Unix socket or TCP bearer API.
+Remote tokens are scoped and expire with the activation, are renewed only on the same live route, and are revoked at stop, move or account remapping.
+Helpers have their own job-bound tokens and route, including kept helpers whose lifetime already outlasts the activation.
+The runner sets `YARD_URL` to its relay socket; no session receives a worker token, SSH key to yardd's host or database access.
+Original caller identity and activation remain in the audit record.
+The existing slot-guard cleanup exception survives retirement: only through the same attested relay with enforcement on and an unchanged placement/account mapping, a helper's retired token may free its own job's slots.
+It permits no other command and is never accepted directly on the Unix socket or TCP bearer API.
 
 A stolen activation token alone is useless off this route or from another uid.
-Code already running as that role account can use it for every command allowed
-to that activation until revocation: board reads, posts and role decisions are
-not made safe by host binding. Compromise of the trusted worker or machine root
-can impersonate relay assertions for that host's live roles and expose their
-files and logins. It does not grant owner/admin authority or another host's
-identity. Lost-machine response revokes its worker and relay grants, refuses
-reconnect, and requires fresh enrolment; it cannot erase an offline disk.
+Code already running as that role account can use it for every command allowed to that activation until revocation: board reads, posts and role decisions are not made safe by host binding.
+Compromise of the trusted worker or machine root can impersonate relay assertions for that host's live roles and expose their files and logins.
+It does not grant owner/admin authority or another host's identity.
+Lost-machine response revokes its worker and relay grants, refuses reconnect, and requires fresh enrolment; it cannot erase an offline disk.
 
 ## 4. Accounts and access
 
-Default for every newly enabled machine is a dedicated `yard-role-<name>`
-account on Linux and macOS, never the person's account and never `yard-lane`.
-The machine's administrator provisions a mapping from stable role identity to
-local uid, home and runner socket; uids need not match between machines. No
-passwordless sudo, admin membership, worker token or yardd store access is
-provided. Homes and writable job/temp/session/clone directories are private
-(0700); policy and charter/authority snapshots are readable but not writable by
-the role. The runner's service account is the role account; protected policy
-installation is separate from it.
+Default for every newly enabled machine is a dedicated `yard-role-<name>` account on Linux and macOS, never the person's account and never `yard-lane`.
+The machine's administrator provisions a mapping from stable role identity to local uid, home and runner socket; uids need not match between machines.
+No passwordless sudo, admin membership, worker token or yardd store access is provided.
+Homes and writable job/temp/session/clone directories are private (0700); policy and charter/authority snapshots are readable but not writable by the role.
+The runner's service account is the role account; protected policy installation is separate from it.
 
-The role can reach its own files, tool logins, explicitly provisioned repo
-credentials and whatever that OS account can otherwise read. This is an OS
-boundary, not a promise that world-readable or shared folders are secret.
-Provisioning and doctor try actual reads of protected owner, store, key and
-other-role locations. On Linux use the existing systemd account-runner setup;
-on a Mac use a launchd daemon in the system domain with a private home and no
-`staff` or `admin` membership. No person's home, Keychain, browser session,
-connectors, SSH agent or login environment is inherited. A harness needing an
-unavailable unlocked Keychain or interactive desktop login is unavailable on
-that account, not permission to use the person's login. Needed signing or app
-credentials require a separate explicit owner grant; placement grants none.
+The role can reach its own files, tool logins, explicitly provisioned repo credentials and whatever that OS account can otherwise read.
+This is an OS boundary, not a promise that world-readable or shared folders are secret.
+Provisioning and doctor try actual reads of protected owner, store, key and other-role locations.
+On Linux use the existing systemd account-runner setup; on a Mac use a launchd daemon in the system domain with a private home and no `staff` or `admin` membership.
+No person's home, Keychain, browser session, connectors, SSH agent or login environment is inherited.
+A harness needing an unavailable unlocked Keychain or interactive desktop login is unavailable on that account, not permission to use the person's login.
+Needed signing or app credentials require a separate explicit owner grant; placement grants none.
 
-**Separate option, not allowed without the owner's yes:** running in the
-person's own user would expose every file that user can read, their Keychain
-when unlocked, browser/tool logins, SSH agents and keys, connectors and any
-admin powers. A prompt or sandbox claim is not equivalent to a separate
-account. This design provides no setting that enables that option. An owner
-request must name the machine, role, folders, credentials and desktop access
-being granted before a separate design/implementation may enable it.
+**Separate option, not allowed without the owner's yes:** running in the person's own user would expose every file that user can read, their Keychain when unlocked, browser/tool logins, SSH agents and keys, connectors and any admin powers.
+A prompt or sandbox claim is not equivalent to a separate account.
+This design provides no setting that enables that option.
+An owner request must name the machine, role, folders, credentials and desktop access being granted before a separate design/implementation may enable it.
 
 ## 5. Sleep, disconnect and recovery
 
-A queued message remains durably on the board with delivery state `waiting for
-machine`, the chosen machine, last seen time and reason (asleep/offline only
-when known, otherwise unreachable). It has not been delivered to a model.
-There is no automatic wake, timed migration or launch on yardd's host. A missing
-runner or failed preflight shows `blocked` with its exact remedy, not running.
+A queued message remains durably on the board with delivery state `waiting for machine`, the chosen machine, last seen time and reason (asleep/offline only when known, otherwise unreachable).
+It has not been delivered to a model.
+There is no automatic wake, timed migration or launch on yardd's host.
+A missing runner or failed preflight shows `blocked` with its exact remedy, not running.
 
-Mid-session link loss shows `machine unreachable; session state unknown`, not
-success, failure or a new activation. The existing supervisor may keep running
-and keep files/logs locally. yard commands fail closed while disconnected;
-mutating commands are not buffered for later replay. Owner messages remain
-pending and are reconciled against acknowledged delivery IDs after reconnect,
-so a message is not silently consumed or sent twice. An uncertain delivery is
-shown as such until reconciled. Each delivery uses its durable store send ID,
-scoped to the immutable job route; retries must carry the identical message.
-The trusted worker durably claims that ID before posting and records the
-supervisor's `sent`, `held` or `ended` acknowledgement before replying to yardd.
-The service link is checked before claiming; a claimed send proceeds to its
-post even if that link drops. It continues collecting the acknowledgement
-after service-link loss, but a requested worker restart interrupts the wait
-so an unbounded model turn cannot block the restart. A retry returns a recorded
-acknowledgement without posting again, including after worker restart. A claim
-without a receipt (for example a worker restart or crash while waiting for an
-acknowledgement) remains uncertain rather than being automatically replayed or
-reported delivered; reconnect alone cannot resolve an absent acknowledgement.
+Mid-session link loss shows `machine unreachable; session state unknown`, not success, failure or a new activation.
+The existing supervisor may keep running and keep files/logs locally.
+yard commands fail closed while disconnected; mutating commands are not buffered for later replay.
+Owner messages remain pending and are reconciled against acknowledged delivery IDs after reconnect, so a message is not silently consumed or sent twice.
+An uncertain delivery is shown as such until reconciled.
+Each delivery uses its durable store send ID, scoped to the immutable job route; retries must carry the identical message.
+The trusted worker durably claims that ID before posting and records the supervisor's `sent`, `held` or `ended` acknowledgement before replying to yardd.
+The service link is checked before claiming; a claimed send proceeds to its post even if that link drops.
+It continues collecting the acknowledgement after service-link loss, but a requested worker restart interrupts the wait so an unbounded model turn cannot block the restart.
+A retry returns a recorded acknowledgement without posting again, including after worker restart.
+A claim without a receipt (for example a worker restart or crash while waiting for an acknowledgement) remains uncertain rather than being automatically replayed or reported delivered; reconnect alone cannot resolve an absent acknowledgement.
 Job completion does not settle an in-flight or uncertain send as undelivered.
-No second session for the subject starts while
-the first might live. Stop shows `stop pending` until that machine acknowledges
-termination. Revocation prevents yard writes but is not proof of process death.
+No second session for the subject starts while the first might live.
+Stop shows `stop pending` until that machine acknowledges termination.
+Revocation prevents yard writes but is not proof of process death.
 
-On reconnect yardd finds by immutable route and key, reconciles results and
-usage, then resumes queued messages under normal harness rules. A lost machine
-can be abandoned only by an owner/admin action warning that code might still
-run there; it revokes credentials and fences the old placement generation
-before a fresh start elsewhere. Late results are retained as history, never
-accepted as the new placement's result. Startup-failure holds become per-host;
-one broken tool installation no longer holds every machine. Daily usage and
-unknown running reservations remain counted while disconnected.
+On reconnect yardd finds by immutable route and key, reconciles results and usage, then resumes queued messages under normal harness rules.
+A lost machine can be abandoned only by an owner/admin action warning that code might still run there; it revokes credentials and fences the old placement generation before a fresh start elsewhere.
+Late results are retained as history, never accepted as the new placement's result.
+Startup-failure holds become per-host; one broken tool installation no longer holds every machine.
+Daily usage and unknown running reservations remain counted while disconnected.
 
 ## 6. Moving a thread
 
-`yard role move <role> --subject <kind>:<id> --host <host>` is an owner/admin
-operation. It checks the target first, then stops the old session and its plain
-helpers, including kept ones, and waits for confirmed end and cleanup before
-changing placement. Explicitly placed slot/edit helpers follow their existing
-lifecycle and are listed as remaining on their original host; they are never
-silently moved. A disconnected source blocks a normal move. The explicit
-lost-machine abandonment above is the only override, with a warning recorded
-on the thread. Moving back is another move, not recovery of the old generation.
+`yard role move <role> --subject <kind>:<id> --host <host>` is an owner/admin operation.
+It checks the target first, then stops the old session and its plain helpers, including kept ones, and waits for confirmed end and cleanup before changing placement.
+Explicitly placed slot/edit helpers follow their existing lifecycle and are listed as remaining on their original host; they are never silently moved.
+A disconnected source blocks a normal move.
+The explicit lost-machine abandonment above is the only override, with a warning recorded on the thread.
+Moving back is another move, not recovery of the old generation.
 
-A move always starts a fresh harness conversation with the full brief and a
-move note. Never copy harness caches, homes, credentials or private temp paths,
-and never resume an old machine's conversation on the destination. Board,
-commitments, decisions, lessons and journal stay in yard's store. Already
-uploaded logs remain readable; files and unpushed work stay on the old disk.
-The move confirmation lists that fact and any unavailable logs. To transfer
-work the person explicitly commits/pushes approved repo work or attaches chosen
-files through the existing file path; there is no automatic home sync. A move
-therefore cannot promise to recover work from a lost machine.
+A move always starts a fresh harness conversation with the full brief and a move note.
+Never copy harness caches, homes, credentials or private temp paths, and never resume an old machine's conversation on the destination.
+Board, commitments, decisions, lessons and journal stay in yard's store.
+Already uploaded logs remain readable; files and unpushed work stay on the old disk.
+The move confirmation lists that fact and any unavailable logs.
+To transfer work the person explicitly commits/pushes approved repo work or attaches chosen files through the existing file path; there is no automatic home sync.
+A move therefore cannot promise to recover work from a lost machine.
 
 ## 7. Harness preflight
 
 Build on t-1818's config and doctor checks, not a second harness selection key.
-Every reachable model must have a driver supporting roles. Static config checks
-reject unknown hosts, absent role mappings, insufficient identity enforcement
-and unsupported capabilities. Machine availability is a runtime hold, not a
-reason to prevent yardd starting. The target runner checks program/version,
-login availability, private environment, policy digest and required tool
-capabilities in the actual role account, not in yardd or the worker's account.
-The version activation check in harness.md is cached by host, role account,
-harness version and policy revision, never shared across machines. Doctor
-reports missing/unavailable distinctly and never logs a credential. A probe
-that needs provider access follows that design's unavailable handling.
+Every reachable model must have a driver supporting roles.
+Static config checks reject unknown hosts, absent role mappings, insufficient identity enforcement and unsupported capabilities.
+Machine availability is a runtime hold, not a reason to prevent yardd starting.
+The target runner checks program/version, login availability, private environment, policy digest and required tool capabilities in the actual role account, not in yardd or the worker's account.
+The version activation check in harness.md is cached by host, role account, harness version and policy revision, never shared across machines.
+Doctor reports missing/unavailable distinctly and never logs a credential.
+A probe that needs provider access follows that design's unavailable handling.
 
-Refuse launch when the harness is missing, not logged in, unsupported, refused
-on that host or its required safety check has not passed. Never install a tool,
-copy a login, open an authentication flow or substitute another host/account
-silently. Resume is allowed only on the original route and when normal harness
-resume conditions hold; otherwise a fresh brief is used on that same machine.
+Refuse launch when the harness is missing, not logged in, unsupported, refused on that host or its required safety check has not passed.
+Never install a tool, copy a login, open an authentication flow or substitute another host/account silently.
+Resume is allowed only on the original route and when normal harness resume conditions hold; otherwise a fresh brief is used on that same machine.
 
 ## 8. Limits
 
-`max_parallel` and `max_tokens_per_day` aggregate the role across every machine,
-including outstanding reservations and usage not yet reconciled. A remote role
-session and its plain helpers take no lane slot and no build slot. Building or
-testing requires `yard slot run` on the execution machine and consumes that
-machine's build slots, shared with lanes; it cannot borrow yardd's slots. A
-role session's slot stays held until its command ends, its session ends or its
-deadline passes. Its guard is recorded in its account runner's state folder and
-is running while that runner lists it: a guard killed outright is not listed and
-the slot comes back, and a runner that cannot be asked keeps the hold until the
-deadline. A
-slot/edit helper retains its explicit host/lane rules and shows that distinct
-host. Unknown active jobs keep reservations until reconciled or explicitly
-abandoned. A host with zero lanes may still run roles; zero build capacity
-means build requests wait. Role launches obey that host's memory admission
-checks and per-host startup hold, not its lane count.
+`max_parallel` and `max_tokens_per_day` aggregate the role across every machine, including outstanding reservations and usage not yet reconciled.
+A remote role session and its plain helpers take no lane slot and no build slot.
+Building or testing requires `yard slot run` on the execution machine and consumes that machine's build slots, shared with lanes; it cannot borrow yardd's slots.
+A role session's slot stays held until its command ends, its session ends or its deadline passes.
+Its guard is recorded in its account runner's state folder and is running while that runner lists it: a guard killed outright is not listed and the slot comes back, and a runner that cannot be asked keeps the hold until the deadline.
+A slot/edit helper retains its explicit host/lane rules and shows that distinct host.
+Unknown active jobs keep reservations until reconciled or explicitly abandoned.
+A host with zero lanes may still run roles; zero build capacity means build requests wait.
+Role launches obey that host's memory admission checks and per-host startup hold, not its lane count.
 
 ## 9. What the person sees and changes
 
-These are required surfaces, not a second set of placement rules. Read APIs
-return role default, saved override, effective host/account label, generation,
-actual job host, last seen, delivery state and blocking reason separately; an
-intended destination is never presented as where a process is running.
+These are required surfaces, not a second set of placement rules.
+Read APIs return role default, saved override, effective host/account label, generation, actual job host, last seen, delivery state and blocking reason separately; an intended destination is never presented as where a process is running.
 
-Role-wide `placements` includes only threads with a queued/running activation
-or a pending move. Look these up from current work using its indexes, not by
-scanning historical placements. An idle thread retains its saved override in
-`thread_machines`. Host members use the running and per-role queued indexes;
-status reads members once per host. Human role, session and status commands
-print words, not machine JSON: sessions name selected host, actual host and
-state (no machine words for a job reader); status names each role, activation
-and state, and each helper job and state, omitting empty member lists.
+Role-wide `placements` includes only threads with a queued/running activation or a pending move.
+Look these up from current work using its indexes, not by scanning historical placements.
+An idle thread retains its saved override in `thread_machines`.
+Host members use the running and per-role queued indexes; status reads members once per host.
+Human role, session and status commands print words, not machine JSON: sessions name selected host, actual host and state (no machine words for a job reader); status names each role, activation and state, and each helper job and state, omitting empty member lists.
 
 | Surface | Required information/control |
 |---|---|
@@ -355,16 +251,15 @@ and state, and each helper job and state, omitting empty member lists.
 | Placement commands | `yard role host <role> <host>` changes default; `yard role move` changes an existing subject; `yard role host <role> --subject <kind>:<id> <host>` sets placement only before that subject first launches |
 | Start/stop/resume | `yard activation start` uses saved placement or default and prints it; stop prints the immutable route; `yard activation resume --host <host>` clears that host's startup hold only |
 
-The app's Mac and iPhone views and CLI must agree on these states. No new
-console screen or mock is needed in this design; the build ticket must update
-console-api.md and the existing app surfaces before exposing remote placement.
+The app's Mac and iPhone views and CLI must agree on these states.
+No new console screen or mock is needed in this design; the build ticket must update console-api.md and the existing app surfaces before exposing remote placement.
 No account uid, socket path, key or token is exposed in these public labels.
 
 ## Ordered build tickets (for the repo's role to file)
 
-Paths below are relative to `yard/` unless prefixed `app/`. These are planned
-tickets, not claims that interfaces already exist. Each ticket updates its
-owning contracts and this design's implementation status in the same PR.
+Paths below are relative to `yard/` unless prefixed `app/`.
+These are planned tickets, not claims that interfaces already exist.
+Each ticket updates its owning contracts and this design's implementation status in the same PR.
 
 | Order / ticket | Files and scope | Blockers | Smallest proof and harm prevented |
 |---|---|---|---|
@@ -376,6 +271,5 @@ owning contracts and this design's implementation status in the same PR.
 | 6. Placement controls and visible states | `src/cli/`, `src/pages/`, `src/service/`, `app/` existing role/thread/System views, `docs/design/console-api.md`, `docs/design/app.md`, `docs/contracts.md`: commands, API and Mac/iPhone displays | 4, 5; read app instructions before implementation | In-memory API/command tests enforce owner/admin move, pending stop and lost-host fencing; app fixture tests show intended versus actual host and pending message; prevents false running/delivery claims |
 | 7. Opt-in integration and operator guide | `deploy/INSTALL.md`, `docs/journeys.md`, `docs/journey-tests.md`, targeted `tests/` coverage and harness fixtures | 6; owner-approved test-machine accounts and logins | One opt-in two-machine journey: start, post, disconnect/reconnect, stop, move fresh, retain board memory and old files; verify existing local role unchanged. Proves the joined path without migrating production roles |
 
-Enable remote placement only when tickets 1–7 and the selected harness's role
-support have landed. The owner's machine/account provisioning and login remain
-manual; this design authorizes no production rollout by itself.
+Enable remote placement only when tickets 1–7 and the selected harness's role support have landed.
+The owner's machine/account provisioning and login remain manual; this design authorizes no production rollout by itself.

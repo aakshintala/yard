@@ -36,6 +36,8 @@ pub(crate) struct Sheet {
     opened: HashSet<String>,
     older: Older,
     older_loaded: usize,
+    /// The machines it offers (`placement.rs`).
+    pub(super) choices: super::placement::Choices,
 }
 
 enum Read {
@@ -90,6 +92,25 @@ impl Tab {
             Tab::ToDo => (role.commitments.len() + role.repo_decisions.len()) as u64,
             Tab::Lessons => role.lessons.len() as u64,
         })
+    }
+}
+
+impl Sheet {
+    /// Whether its read carries machine fields; an older server's does not.
+    pub(super) fn has_machines(&self) -> bool {
+        matches!(&self.read, Read::Ready(role, _) if role.machines.is_some())
+    }
+}
+
+#[cfg(test)]
+pub(super) fn loaded(s: &Sheet) -> bool {
+    matches!(s.read, Read::Ready(..))
+}
+
+/// Reads `role`'s sheet again.
+pub(super) fn refresh(st: &mut State, role: &str) {
+    if let Some(origin) = sheets(st, role).last().map(|s| s.origin.clone()) {
+        read(st, origin, role.to_owned());
     }
 }
 
@@ -205,6 +226,7 @@ fn build(st: &mut State, role: &str) -> Option<(String, Screen)> {
         opened: HashSet::new(),
         older: Older::Idle,
         older_loaded: 0,
+        choices: Default::default(),
     });
     Some((origin, sheet))
 }
@@ -718,7 +740,7 @@ fn body(s: &Sheet, role: &Role, threads: Option<&Page>, now: i64, k: &Kit) -> El
             .child(heading("Waiting on", k))
             .children(role.waiting.iter().map(|w| item(w.clone(), None, k)));
     }
-    out = machines::section(out, role, k);
+    out = machines::section(out, role, &s.choices, k);
     out = out.child(tabs(s, role, threads, k));
     let (entries, empty) = match s.tab {
         Tab::Threads => return threads_tab(out, s, threads, k),

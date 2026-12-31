@@ -31,6 +31,7 @@ use crate::update_helper::UpdateOrder;
 use crate::worker::protocol::{GitCall, JobDirState, JobEntry, Message, UNKNOWN_BUILD};
 use crate::worker::{key_kind, key_ticket};
 
+pub(crate) mod clones;
 mod register;
 mod tokens;
 
@@ -158,7 +159,7 @@ impl Listener {
         });
         // The place is held until the token is proven or the peer is
         // refused and closed.
-        let (host, proof, jobs, guards, pinned, tools, sent, update) =
+        let (host, proof, jobs, guards, pinned, tools, sent, update, worktrees) =
             match self.read_register(&mut reader) {
                 Ok(Some(message)) => match self.check(&message) {
                     Ok((host, proof)) => match message {
@@ -170,10 +171,13 @@ impl Listener {
                             version,
                             build,
                             update,
+                            worktrees,
                             ..
                         } => {
                             let sent = sent_of(version, &build, None);
-                            (host, proof, jobs, guards, pinned, tools, sent, update)
+                            (
+                                host, proof, jobs, guards, pinned, tools, sent, update, worktrees,
+                            )
                         }
                         _ => (
                             host,
@@ -184,6 +188,7 @@ impl Listener {
                             None,
                             WorkerSent::default(),
                             None,
+                            PathBuf::new(),
                         ),
                     },
                     Err(refusal) => {
@@ -357,7 +362,7 @@ impl Listener {
         let early = match settle {
             false => Ok(Vec::new()),
             true => self.clean_forgotten(
-                &host,
+                (&host, &jobs, &worktrees),
                 &connection,
                 &mut reader,
                 expires_at,
@@ -888,9 +893,9 @@ impl Listener {
     /// host check worktrees ([`super::hosts::left_on`]), each answered before
     /// the next, ahead of any other call. A
     /// heartbeat is acked; any other line is returned, for the connection
-    /// once it is in place. A failed removal ends the registration, so the
-    /// worker connects again and the removal is retried: the connection is
-    /// not anyone's to call through while a forgotten worktree remains.
+    /// once it is in place. Worktrees of pending or running jobs are left
+    /// for a later registration. A removal error is logged and retried later;
+    /// it does not prevent this worker from connecting.
     ///
     /// Each order and each line is under the connection's gate, as once it
     /// is in the table: a token revoked or expired meanwhile ends the
@@ -898,13 +903,14 @@ impl Listener {
     /// its heartbeat once a token is issued.
     fn clean_forgotten(
         &self,
-        host: &str,
+        registration: (&str, &[JobEntry], &std::path::Path),
         connection: &Connection,
         reader: &mut impl BufRead,
         expires_at: Option<i64>,
         proof: &Proof,
         named: &mut Option<Heard>,
     ) -> Result<Vec<Message>, String> {
+        let (host, jobs, worktrees) = registration;
         let dead = || "the worker's token is no longer live".to_string();
         let store = Store::open_configured(&self.config.get(), Arc::new(SystemClock))
             .map_err(|e| e.to_string())?;
@@ -913,7 +919,15 @@ impl Listener {
         let mut early = Vec::new();
         let mut beats_store = None;
         for ticket in tickets {
+            if jobs.iter().any(|job| {
+                matches!(job.state, JobDirState::Pending | JobDirState::Running)
+                    && key_ticket(check_of(&job.key)).and_then(|key| key.parse::<TicketId>().ok())
+                        == Some(ticket)
+            }) {
+                continue;
+            }
             let repo = store.ticket(ticket).map_err(|e| e.to_string())?.repo;
+            let root = worktrees.join(&repo);
             // A returned ticket keeps its worktree here: its scratch
             // checkout alone goes.
             let call = match checked.contains(&ticket)
@@ -923,6 +937,11 @@ impl Listener {
                 true => GitCall::RemoveScratchCheckout { repo },
                 false => GitCall::RemoveWorktree { repo },
             };
+            let path = root.join(match &call {
+                GitCall::RemoveScratchCheckout { .. } => format!("{ticket}-check"),
+                _ => ticket.to_string(),
+            });
+            let scratch = root.join(format!("{ticket}-check"));
             let id = connection.next_id();
             let call = Message::Git {
                 id,
@@ -936,6 +955,7 @@ impl Listener {
                 .gated(|| connection.send(&call))
                 .ok_or_else(dead)?
                 .map_err(|e| e.to_string())?;
+            let mut removed = true;
             loop {
                 let message = match read_message(reader, MAX_LINE).map_err(|e| e.to_string())? {
                     None => return Err("the worker closed the connection".to_string()),
@@ -983,10 +1003,14 @@ impl Listener {
                                 Ok(false)
                             }
                             Message::Reply { id: got, .. } if got == id => Ok(true),
-                            Message::Error { id: got, error } if got == id => Err(format!(
-                                "removing {ticket}'s left worktree on {host}: {}",
-                                error.message
-                            )),
+                            Message::Error { id: got, error } if got == id => {
+                                eprintln!(
+                                    "{}",
+                                    removal_error(ticket, &path, &scratch, host, &error.message)
+                                );
+                                removed = false;
+                                Ok(true)
+                            }
                             other => {
                                 early.push(other);
                                 Ok(false)
@@ -998,8 +1022,10 @@ impl Listener {
                     break;
                 }
             }
-            super::hosts::note_removed(&store, &checked, ticket, host)
-                .map_err(|e| e.to_string())?;
+            if removed {
+                super::hosts::note_removed(&store, &checked, ticket, host)
+                    .map_err(|e| e.to_string())?;
+            }
         }
         Ok(early)
     }
@@ -1166,6 +1192,21 @@ fn retry_while<E: std::fmt::Display>(
         std::thread::sleep(pause);
     }
     false
+}
+
+/// The operator needs the ticket and both possible paths to find a failure.
+fn removal_error(
+    ticket: TicketId,
+    path: &std::path::Path,
+    scratch: &std::path::Path,
+    host: &str,
+    error: &str,
+) -> String {
+    format!(
+        "yardd: removing {ticket}'s worktree {} (scratch {}) on {host}: {error}",
+        path.display(),
+        scratch.display()
+    )
 }
 
 #[cfg(test)]

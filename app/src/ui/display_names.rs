@@ -233,7 +233,7 @@ pub(super) enum Typed<'a> {
 
 /// Reads `text`, typed after an `@`. `ended` when no more of it is coming: the caret left, or it
 /// is being sent. A display name becomes a role at a space, punctuation or the end; an id at a
-/// space, and at the others only when it was held for a longer name.
+/// space or the end, and at other punctuation only when it was held for a longer name.
 pub(super) fn typed<'a>(
     text: &str,
     ids: &'a [String],
@@ -257,7 +257,7 @@ pub(super) fn typed<'a>(
             .iter()
             .any(|(k, _, _)| k.len() > m.len && starts(k, written))
     };
-    match m.named || rest.starts_with(' ') || held() {
+    match m.named || rest.starts_with(' ') || (ended && rest.is_empty()) || held() {
         true => Typed::Role(m),
         false => Typed::Nothing,
     }
@@ -318,10 +318,10 @@ mod tests {
         assert_eq!(read("Night Ow", true), role("night", 5));
         assert_eq!(read("Night Owls ", false), role("night", 5));
         assert_eq!(read("Nigh ", false), Some(None));
-        // An id with nothing longer waiting is a pill at a space, as before, and only there.
+        // An id settles on a space or when the name ends, but not on punctuation alone.
         assert_eq!(read("design ", false), role("design", 6));
         assert_eq!(read("design,", false), Some(None));
-        assert_eq!(read("design", true), Some(None));
+        assert_eq!(read("design", true), role("design", 6));
     }
 
     /// Reads `text` against the roles `ids` and `names`, as [`typed`] does.

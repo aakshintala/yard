@@ -259,7 +259,8 @@ fn the_credential_helper_answers_with_a_github_token_it_is_given() {
         1,
     );
     let config = Config::parse(&text, Path::new("etc")).unwrap();
-    let request = "protocol=https\nhost=github.com\npath=example/widgets.git\n\n";
+    // The skills pack's repo, which `[repos]` need not hold.
+    let request = "protocol=https\nhost=github.com\npath=example/skills.git\n\n";
     let output = credential_helper(
         "get",
         false,

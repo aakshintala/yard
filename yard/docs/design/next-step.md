@@ -1,16 +1,29 @@
 # One function decides a ticket's next step
 
-Status: a proposal for t-3205. Nothing here is built, and nothing changes until the owner has read it. Source read: `4af867212`. Functions named under "Today" exist at that commit; `decide`, `assign`, `Known`, `Next` and the names inside them are proposed.
+Status: a proposal for t-3205.
+Nothing here is built, and nothing changes until the owner has read it.
+Source read: `4af867212`.
+Functions named under "Today" exist at that commit; `decide`, `assign`, `Known`, `Next` and the names inside them are proposed.
 
 ## 1. The problem and the answer
 
-What a ticket does next is decided by the conductor, the service and the dispatcher together. Of recent changes to them, 52%, 48% and 47% were bug fixes, against 42% across yard (the ticket's figures).
+What a ticket does next is decided by the conductor, the service and the dispatcher together.
+Of recent changes to them, 52%, 48% and 47% were bug fixes, against 42% across yard (the ticket's figures).
 
-Yard already has a pure core. `place(shape, facts, pr)` in `values/src/values/position.rs` turns the kept record and one pull request read into a `Position`: run a step, wait, park or finished. The trouble is what surrounds it. `Conductor::drive` changes its answer in about fifteen places. Each step's own code decides again, after reading the store, the clock, git or GitHub. The dispatcher decides separately whether the ticket may run at all. No test can ask "given all this, what happens?" without running those parts.
+Yard already has a pure core.
+`place(shape, facts, pr)` in `values/src/values/position.rs` turns the kept record and one pull request read into a `Position`: run a step, wait, park or finished.
+The trouble is what surrounds it.
+`Conductor::drive` changes its answer in about fifteen places.
+Each step's own code decides again, after reading the store, the clock, git or GitHub.
+The dispatcher decides separately whether the ticket may run at all.
+No test can ask "given all this, what happens?"
+without running those parts.
 
 The design:
 
-1. **`decide(&Known) -> Next`** answers for one ticket. It absorbs `place` and every later change to its answer. It is not a second reading of the record beside `place`.
+1. **`decide(&Known) -> Next`** answers for one ticket.
+   It absorbs `place` and every later change to its answer.
+   It is not a second reading of the record beside `place`.
 2. **`assign(&Yard) -> Vec<Grant>`** stands beside it and answers across tickets: who goes first, and on which machine (section 5).
 3. The conductor, dispatcher and service become the hands: they gather facts, carry out the answer and record what happened.
 4. The checks made at the moment of writing stay (section 6).
@@ -19,7 +32,9 @@ The design:
 
 ## 2. Where it is decided today
 
-Paths are under `yard/src/` unless they start with `values/`. "Drive" is `conductor/drive/`. The last column says where the decision goes: **D** `decide`, **A** `assign`, **G** a guard that stays, **H** the hands (a fact is gathered or an answer carried out).
+Paths are under `yard/src/` unless they start with `values/`.
+"Drive" is `conductor/drive/`.
+The last column says where the decision goes: **D** `decide`, **A** `assign`, **G** a guard that stays, **H** the hands (a fact is gathered or an answer carried out).
 
 ### 2.1 Steps
 
@@ -131,14 +146,22 @@ Paths are under `yard/src/` unless they start with `values/`. "Drive" is `conduc
 
 ### 2.10 What the list shows
 
-- **The same question is asked in several places.** Blockers are judged in `admission`, in `blocked_start` and in the job's reservation. A merge hold is judged in `drive`, `step_as`, `begin_merge` and the service. The first two of each can disagree with the third only by mistake.
-- **One error has several meanings.** `drive` turns the same port errors into waits in several separate blocks.
-- **Standing is a second reading of the record.** `admission_history` scans events for what `place` also knows.
-- **Backoff is outside the record.** The time a ticket may be tried again (`not_before`) lives only in the dispatcher's memory, so a restart forgets it. The error count is kept twice: in memory, and as stored runs that `stored_errors` counts; `count_error` takes the larger.
+- **The same question is asked in several places.**
+  Blockers are judged in `admission`, in `blocked_start` and in the job's reservation.
+  A merge hold is judged in `drive`, `step_as`, `begin_merge` and the service.
+  The first two of each can disagree with the third only by mistake.
+- **One error has several meanings.**
+  `drive` turns the same port errors into waits in several separate blocks.
+- **Standing is a second reading of the record.**
+  `admission_history` scans events for what `place` also knows.
+- **Backoff is outside the record.**
+  The time a ticket may be tried again (`not_before`) lives only in the dispatcher's memory, so a restart forgets it.
+  The error count is kept twice: in memory, and as stored runs that `stored_errors` counts; `count_error` takes the larger.
 
 ## 3. The inputs
 
-`Known` is one plain value about one ticket. The function reads no store, clock, file or network, and draws no random number.
+`Known` is one plain value about one ticket.
+The function reads no store, clock, file or network, and draws no random number.
 
 ### 3.1 Every fact says how it is known
 
@@ -155,9 +178,16 @@ pub enum Fact<T> {
 
 Three rules cover every outside fact:
 
-1. **Missing is never good news.** `NotRead` never counts as "no failure" or "no hold". If the answer depends on it, the answer is `Next::Read(which)`.
-2. **Stale is `NotRead`.** A fact about another head, base or job than the record's is treated as not read. So is one older than its limit, measured against `now`.
-3. **Failed is a wait.** The error's kind sets the wait: a rate limit gives the time asked for, a host that is down gives `HostDown`, no answer to a write gives a read back. Only the counted error limit makes it a park. This one table replaces the separate copies in `drive`.
+1. **Missing is never good news.**
+   `NotRead` never counts as "no failure" or "no hold".
+   If the answer depends on it, the answer is `Next::Read(which)`.
+2. **Stale is `NotRead`.**
+   A fact about another head, base or job than the record's is treated as not read.
+   So is one older than its limit, measured against `now`.
+3. **Failed is a wait.**
+   The error's kind sets the wait: a rate limit gives the time asked for, a host that is down gives `HostDown`, no answer to a write gives a read back.
+   Only the counted error limit makes it a park.
+   This one table replaces the separate copies in `drive`.
 
 ### 3.2 The list
 
@@ -184,16 +214,25 @@ Three rules cover every outside fact:
 
 The function has no memory, so what it needs must be in the record or a table:
 
-- **The next try after a failed pass.** `not_before` moves from the dispatcher's memory to a small row per ticket, so a restart no longer tries the ticket early. This is the one behaviour the design would change; it ships in its own ticket and shows as an expected difference until then. The error count already survives a restart when the pass left a stored run; `decide` is given that count. An error before any run starts (`unread_failed`) is counted only in memory, so the row holds that count too.
-- **What a rule was spent on.** The kept state must hold every retry's rule, job kind and commit. Where a helper scans events for that today, the fact joins the projection (section 9).
+- **The next try after a failed pass.**
+  `not_before` moves from the dispatcher's memory to a small row per ticket, so a restart no longer tries the ticket early.
+  This is the one behaviour the design would change; it ships in its own ticket and shows as an expected difference until then.
+  The error count already survives a restart when the pass left a stored run; `decide` is given that count.
+  An error before any run starts (`unread_failed`) is counted only in memory, so the row holds that count too.
+- **What a rule was spent on.**
+  The kept state must hold every retry's rule, job kind and commit.
+  Where a helper scans events for that today, the fact joins the projection (section 9).
 
 ### 3.4 What stays outside as a function of its own
 
-`pick` keeps choosing the model: it depends on quotas shared by all tickets, and `models.md` owns its rules. `decide` says which kind of job is wanted and whether the session is fresh, new or resumed; `pick`'s answer comes back as an input. The words of a park or brief are also written outside: `decide` returns the reason and the facts it rests on, and the hands render them.
+`pick` keeps choosing the model: it depends on quotas shared by all tickets, and `models.md` owns its rules.
+`decide` says which kind of job is wanted and whether the session is fresh, new or resumed; `pick`'s answer comes back as an input.
+The words of a park or brief are also written outside: `decide` returns the reason and the facts it rests on, and the hands render them.
 
 ## 4. The results
 
-A closed list. A new result is a new variant, so the compiler shows every place that must handle it.
+A closed list.
+A new result is a new variant, so the compiler shows every place that must handle it.
 
 ```rust
 pub struct Decision {
@@ -238,34 +277,47 @@ pub enum Next {
 
 Notes on the list:
 
-- `Wait` and `ParkReason` are today's enums in `values/src/values/step.rs`, unchanged. Pages, alerts and briefs keep their words.
-- `Step` stays the pipeline's vocabulary, and a wait still names its step. `WaitCi` and a `park` node become a `Wait` and a `Park`.
-- `Need` says what a start requires: a lane, a job slot, a build slot, any host rule (a label, the Mac only, the host holding the worktree), and whether it is a fix of a red main. It never names a chosen machine.
+- `Wait` and `ParkReason` are today's enums in `values/src/values/step.rs`, unchanged.
+  Pages, alerts and briefs keep their words.
+- `Step` stays the pipeline's vocabulary, and a wait still names its step.
+  `WaitCi` and a `park` node become a `Wait` and a `Park`.
+- `Need` says what a start requires: a lane, a job slot, a build slot, any host rule (a label, the Mac only, the host holding the worktree), and whether it is a fix of a red main.
+  It never names a chosen machine.
 - `Keep` says whether the lane is held or given up during the wait, which `admission` infers today from the wait's text.
-- One act at a time. A group's independent members are the exception: `StartJob` may name several nodes, in pipeline order.
+- One act at a time.
+  A group's independent members are the exception: `StartJob` may name several nodes, in pipeline order.
 
 ### 4.1 Order of the rules
 
-Today's precedence is spread over `drive`, `place` and `admission`. In `decide` it is one list, in four stages. Each stage is a pure function of its own, and `decide` only calls them in turn. The first rule that applies answers.
+Today's precedence is spread over `drive`, `place` and `admission`.
+In `decide` it is one list, in four stages.
+Each stage is a pure function of its own, and `decide` only calls them in turn.
+The first rule that applies answers.
 
-**Standing**: may this ticket act at all? It needs nothing from outside yard's own state.
+**Standing**: may this ticket act at all?
+It needs nothing from outside yard's own state.
 
 1. Finished, or access only.
-2. Yard or the repo is paused, a deploy is unconfirmed, another holder has the claim, or a stopped job has not ended: `Wait`. A close waits for these too.
+2. Yard or the repo is paused, a deploy is unconfirmed, another holder has the claim, or a stopped job has not ended: `Wait`.
+   A close waits for these too.
 3. **A close in force** goes on to the work stage, past rules 4 to 6.
-4. An open stop or park: `Unpark` if its condition is met, otherwise it stands. The error limit parks here.
+4. An open stop or park: `Unpark` if its condition is met, otherwise it stands.
+   The error limit parks here.
 5. A hold, a mark that roles work the ticket by hand, or an open blocker on a ticket with no pushed head and no job under way.
 6. The time of the next try has not come.
-7. The spend limit. It binds a close too, as today.
+7. The spend limit.
+   It binds a close too, as today.
 
-**Work**: what is the next act? It proposes; it carries nothing out.
+**Work**: what is the next act?
+It proposes; it carries nothing out.
 
 8. A merge sent with no answer: `ReadBackMerge`.
 9. A close in force, or a pull request already merged: stop jobs, then `Close`.
 10. A job under way or newly ended: take it up, read it, accept it, retry it, or park.
 11. No progress.
 12. A head that moved, or a pipeline that changed.
-13. The step from `place`, with CI, local checks, red main, repairs and rounds worked in. At the merge step this includes the merge hold, the second review, host checks and overlap.
+13. The step from `place`, with CI, local checks, red main, repairs and rounds worked in.
+    At the merge step this includes the merge hold, the second review, host checks and overlap.
 
 **Permit**: may the proposed act go now?
 
@@ -273,10 +325,13 @@ Today's precedence is spread over `drive`, `place` and `admission`. In `decide` 
 
 **Supply**: does it have what it needs?
 
-15. Model, then room, then the claim. A close needs a claim and its host, but passes the lane caps, reserved lanes, the open pull request limit, the work in progress limit and the host's guards.
+15. Model, then room, then the claim.
+    A close needs a claim and its host, but passes the lane caps, reserved lanes, the open pull request limit, the work in progress limit and the host's guards.
 16. The act.
 
-**A close in force** is what `close_requested` (`store/tickets/close.rs`) returns today, and pipeline.md and parks.md (t-895) own the rule. A park from before the request, or a later park from ordinary work, does not end it: rule 3 comes before rule 4, so a parked ticket that is asked to close closes. These do end or suspend it, and then rule 4 applies:
+**A close in force** is what `close_requested` (`store/tickets/close.rs`) returns today, and pipeline.md and parks.md (t-895) own the rule.
+A park from before the request, or a later park from ordinary work, does not end it: rule 3 comes before rule 4, so a parked ticket that is asked to close closes.
+These do end or suspend it, and then rule 4 applies:
 
 | After the request | Effect |
 |---|---|
@@ -285,13 +340,16 @@ Today's precedence is spread over `drive`, `place` and `admission`. In `decide` 
 | The owner's Stop | Ends the request, even once unparked |
 | The ticket is reopened | Ends the request of the earlier run |
 
-`Known` carries the request as one value, `Close::None`, `InForce` or `Suspended`, so no rule works it out again. Ticket 1 has a test for each row, and for a park before the request.
+`Known` carries the request as one value, `Close::None`, `InForce` or `Suspended`, so no rule works it out again.
+Ticket 1 has a test for each row, and for a park before the request.
 
-The replay (section 8.1) tests this order. Where today's code has another order for a real ticket, today's order wins, unless a ticket is filed to change it.
+The replay (section 8.1) tests this order.
+Where today's code has another order for a real ticket, today's order wins, unless a ticket is filed to change it.
 
 ## 5. Choosing a machine and the order between tickets: a second function
 
-**Settled: a second pure function beside the first.** `assign(&Yard) -> Vec<Grant>`.
+**Settled: a second pure function beside the first.**
+`assign(&Yard) -> Vec<Grant>`.
 
 | | `decide` | `assign` |
 |---|---|---|
@@ -301,25 +359,40 @@ The replay (section 8.1) tests this order. Where today's code has another order 
 | Right answer means | Follows the rules | Follows the rules, and is fair over time |
 | Typical bug | A wrong step or an endless wait | A starved ticket, an idle host |
 
-Why not one function: whether ticket A gets the last lane depends on B's priority, the repo's share and the lanes kept back for urgent work. One function would need every ticket's facts to answer for one, and each step rule's test would need a yard around it. A change of B would also make A's decision out of date, so guards would refuse good work all day.
+Why not one function: whether ticket A gets the last lane depends on B's priority, the repo's share and the lanes kept back for urgent work.
+One function would need every ticket's facts to answer for one, and each step rule's test would need a yard around it.
+A change of B would also make A's decision out of date, so guards would refuse good work all day.
 
-Why not leave it in the dispatcher: 47% of its changes were fixes too, and its rules are as hard to test. `share.rs` is already pure.
+Why not leave it in the dispatcher: 47% of its changes were fixes too, and its rules are as hard to test.
+`share.rs` is already pure.
 
 How they meet:
 
-1. `decide` answers `Ask(need)`. The need is kept with the ticket's wait.
-2. `assign` takes all needs, the order's inputs (`order.md`), hosts with their caps, room in use, marks, connection and pressure, and `now`. It returns, for each ticket, `Granted`, `Refused(why)` or `Leave { to }`.
-3. That comes back to `decide` as `room`. A refusal becomes `Wait` with today's reason. `Leave` becomes stopping, saving and moving, by the ticket's own rules: `decide` may answer that a merge under way finishes first.
+1. `decide` answers `Ask(need)`.
+   The need is kept with the ticket's wait.
+2. `assign` takes all needs, the order's inputs (`order.md`), hosts with their caps, room in use, marks, connection and pressure, and `now`.
+   It returns, for each ticket, `Granted`, `Refused(why)` or `Leave { to }`.
+3. That comes back to `decide` as `room`.
+   A refusal becomes `Wait` with today's reason.
+   `Leave` becomes stopping, saving and moving, by the ticket's own rules: `decide` may answer that a merge under way finishes first.
 
 So one function still says what every ticket does, including "waits for a machine", and `assign` never changes a ticket.
 
-`admission`'s refusals divide by one test: *would the answer change if this were the only ticket in yard?* If not, it is `decide`'s: paused, claimed, stopped, held, blocked, spend. If so, it is `assign`'s: lane cap, reserved lanes, repo lanes, open pull requests, work in progress, job cap. Host facts such as a full disk are `assign`'s, since they are about a machine.
+`admission`'s refusals divide by one test: *would the answer change if this were the only ticket in yard?*
+If not, it is `decide`'s: paused, claimed, stopped, held, blocked, spend.
+If so, it is `assign`'s: lane cap, reserved lanes, repo lanes, open pull requests, work in progress, job cap.
+Host facts such as a full disk are `assign`'s, since they are about a machine.
 
-`assign` handles missing facts by the same rules. A host whose worker has not reported is not a candidate. An unread memory or disk guard refuses new work there, as `Unread` does today. If no candidate is left, the refusal names the host condition.
+`assign` handles missing facts by the same rules.
+A host whose worker has not reported is not a candidate.
+An unread memory or disk guard refuses new work there, as `Unread` does today.
+If no candidate is left, the refusal names the host condition.
 
 ## 6. Guards at the moment of writing
 
-A decision is advice until it is written. Between the two, a role may park the ticket, a reviewer may lose trust, or main may move. These guards stay:
+A decision is advice until it is written.
+Between the two, a role may park the ticket, a reviewer may lose trust, or main may move.
+These guards stay:
 
 | Write | Guard that stays | Refuses when |
 |---|---|---|
@@ -336,23 +409,41 @@ Each decision carries `given`: the last event's number, the claim's generation, 
 
 In the write transaction, the guard reads those again.
 
-- **All the same:** also read holds, blockers and stops, which may change without an event. If they are the same, write.
-- **Something differs:** build `Known` again from the rows in this transaction, keep the outside facts, and run `decide` again. If the answer has the same `next`, write it. If not, write nothing, return `Refused(old, new)`, and the pass starts again from a fresh read.
+- **All the same:** also read holds, blockers and stops, which may change without an event.
+  If they are the same, write.
+- **Something differs:** build `Known` again from the rows in this transaction, keep the outside facts, and run `decide` again.
+  If the answer has the same `next`, write it.
+  If not, write nothing, return `Refused(old, new)`, and the pass starts again from a fresh read.
 
-A comment or label therefore does not throw work away, and a hold or park always does. The function is pure and needs no input beyond the rows, so it can run inside the transaction. That is not possible with today's code.
+A comment or label therefore does not throw work away, and a hold or park always does.
+The function is pure and needs no input beyond the rows, so it can run inside the transaction.
+That is not possible with today's code.
 
 Limits of this:
 
-- An outside fact cannot be read again inside a transaction. The guards at the outside system stay for that: the head pinned in the merge call, the expected head in the push.
-- An outside act is recorded before it is sent (`MergeSent`), so a crash leaves a question to read back, not a second act. `open-findings.md` lists the known gaps; this design closes none of them.
-- Three refusals in a row for one ticket give a wait until the next tick, and a count that is reported. It never spins.
-- A guard checks the decision; it does not choose another. A guard that would pick a different step belongs in `decide`.
+- An outside fact cannot be read again inside a transaction.
+  The guards at the outside system stay for that: the head pinned in the merge call, the expected head in the push.
+- An outside act is recorded before it is sent (`MergeSent`), so a crash leaves a question to read back, not a second act.
+  `open-findings.md` lists the known gaps; this design closes none of them.
+- Three refusals in a row for one ticket give a wait until the next tick, and a count that is reported.
+  It never spins.
+- A guard checks the decision; it does not choose another.
+  A guard that would pick a different step belongs in `decide`.
 
 ## 7. Two interfaces compared
 
-**A. A question over everything known.** `decide(&Known) -> Decision`. It keeps nothing. If a needed fact is `NotRead`, it answers `Read(fact)`. The caller loops: gather, ask, act, record.
+**A.
+A question over everything known.**
+`decide(&Known) -> Decision`.
+It keeps nothing.
+If a needed fact is `NotRead`, it answers `Read(fact)`.
+The caller loops: gather, ask, act, record.
 
-**B. A machine that is fed events.** `step(State, Input) -> (State, Vec<Effect>)`. It holds its own state. Each thing that happens (job ended, pull request read, timer fired) goes in once, and effects come out for the hands to run.
+**B.
+A machine that is fed events.**
+`step(State, Input) -> (State, Vec<Effect>)`.
+It holds its own state.
+Each thing that happens (job ended, pull request read, timer fired) goes in once, and effects come out for the hands to run.
 
 The same case in both, a CI failure while main is red:
 
@@ -378,17 +469,26 @@ B  step(WaitingCi, PrRead(failed x))    -> (JudgingFailure{x}, [ReadMain])
 | Reaction to one event | Looks at everything each time | Cheapest: looks only at the event |
 | Two acts at once | Awkward: one act, or a named set | Natural: a list of effects |
 
-**Chosen: A.** Yard's record is already the state, and `place` already has this form. B's gains, cheap reactions and many effects at once, matter little for a ticket that takes a step every few minutes. B would add a second source of truth, the kind of mistake `ticket-state.md` has just removed.
+**Chosen: A.**
+Yard's record is already the state, and `place` already has this form.
+B's gains, cheap reactions and many effects at once, matter little for a ticket that takes a step every few minutes.
+B would add a second source of truth, the kind of mistake `ticket-state.md` has just removed.
 
-A form of A that demanded every fact up front was also rejected: each tick would then read GitHub and git for every ticket. `Read` keeps the reads as few as today. It cannot loop for ever, because each answer in one pass must name a fact not yet read. A test asserts that, and a second `Read` of the same fact is an error.
+A form of A that demanded every fact up front was also rejected: each tick would then read GitHub and git for every ticket.
+`Read` keeps the reads as few as today.
+It cannot loop for ever, because each answer in one pass must name a fact not yet read.
+A test asserts that, and a second `Read` of the same fact is an error.
 
 ## 8. Moving over
 
 ### 8.1 First, replay past tickets
 
-A test-only program takes a copy of the store. For each closed ticket it rebuilds the state at each event, asks `decide`, and compares the answer with what the record shows happened next.
+A test-only program takes a copy of the store.
+For each closed ticket it rebuilds the state at each event, asks `decide`, and compares the answer with what the record shows happened next.
 
-What replay can prove is limited. The record keeps what yard did, not everything it saw: a pull request read that changed nothing, free lanes and quotas were not kept. So each point falls in one of three classes:
+What replay can prove is limited.
+The record keeps what yard did, not everything it saw: a pull request read that changed nothing, free lanes and quotas were not kept.
+So each point falls in one of three classes:
 
 | Class | Example | Compared |
 |---|---|---|
@@ -396,18 +496,26 @@ What replay can prove is limited. The record keeps what yard did, not everything
 | A fact can be rebuilt from a later event | CI failed, as the next event names the run | The answer, with that fact marked as rebuilt |
 | It cannot be known | Why a ticket waited 40 minutes for a lane | Not compared; counted and reported |
 
-The third count is printed with every result, so a high score cannot hide a small share compared. The store's copy stays on the box and is never a fixture: this repo is public. Cases worth keeping become hand-written tests with invented values.
+The third count is printed with every result, so a high score cannot hide a small share compared.
+The store's copy stays on the box and is never a fixture: this repo is public.
+Cases worth keeping become hand-written tests with invented values.
 
-Old tickets ran under older rules. Replay uses the pipeline and limits recorded for the ticket where they exist, and starts with tickets begun after the newest change to a rule. A difference explained by a dated rule change is listed as such, with the change.
+Old tickets ran under older rules.
+Replay uses the pipeline and limits recorded for the ticket where they exist, and starts with tickets begun after the newest change to a rule.
+A difference explained by a dated rule change is listed as such, with the change.
 
 ### 8.2 Second, run silently beside the old code
 
 At each point where the old code settles on a step, wait, park or refusal, the pass also asks `decide` with the facts already gathered.
 
-- The old answer is carried out. The new one is never acted on.
-- The shadow makes no outside read. If `decide` answers `Read(fact)` for a fact the old code did not read, that is recorded as its own kind of difference.
-- Each stage of section 4.1 is compared with its own old counterpart, on the same facts and the live answer of the stage before. A stage the old code did not reach is counted as *not reached*, never as agreement.
-- The whole answers are compared too, where the facts for it were read. If every stage agrees and the whole does not, the stages are joined in the wrong order: that is a difference of its own, `order`, and it blocks every slice.
+- The old answer is carried out.
+  The new one is never acted on.
+- The shadow makes no outside read.
+  If `decide` answers `Read(fact)` for a fact the old code did not read, that is recorded as its own kind of difference.
+- Each stage of section 4.1 is compared with its own old counterpart, on the same facts and the live answer of the stage before.
+  A stage the old code did not reach is counted as *not reached*, never as agreement.
+- The whole answers are compared too, where the facts for it were read.
+  If every stage agrees and the whole does not, the stages are joined in the wrong order: that is a difference of its own, `order`, and it blocks every slice.
 - Old and new answers are put in one form, and every field that changes what yard does is compared:
 
 | Answer | Compared |
@@ -421,10 +529,15 @@ At each point where the old code settles on a step, wait, park or refusal, the p
 | `Unpark` | What released it, and the step it goes on at |
 | Room (`assign`) | For each ticket: **the host**, the lane and slots granted, whether over the cap; or **the refusal** with its limit and host; or the host to leave for |
 
-- Only wording is ignored: a park's `seen` and `logs`, and the text inside a wait. `because` and `given` are recorded, not compared.
-- The old deadline and lane are read from what the old code does: the time its wait gives, and whether the ticket still counts as holding its lane after the pass. Both sides use the same `now`, so deadlines must be equal.
-- A field that cannot be had from the old side counts as a difference, not as agreement. The comparison names every field of `Next` with no catch-all, so a new field does not compile until someone decides how it is compared.
-- A difference is one row in a table of its own, **never a ticket event**, since an event would change the very state being compared. The row holds the ticket, event number, stage, slice, the fields that differ, both answers, the `because` rule and a digest of the facts. The same difference at the same event number raises a count.
+- Only wording is ignored: a park's `seen` and `logs`, and the text inside a wait.
+  `because` and `given` are recorded, not compared.
+- The old deadline and lane are read from what the old code does: the time its wait gives, and whether the ticket still counts as holding its lane after the pass.
+  Both sides use the same `now`, so deadlines must be equal.
+- A field that cannot be had from the old side counts as a difference, not as agreement.
+  The comparison names every field of `Next` with no catch-all, so a new field does not compile until someone decides how it is compared.
+- A difference is one row in a table of its own, **never a ticket event**, since an event would change the very state being compared.
+  The row holds the ticket, event number, stage, slice, the fields that differ, both answers, the `because` rule and a digest of the facts.
+  The same difference at the same event number raises a count.
 - Agreements are only counted, by slice and rule.
 - A panic or error in the shadow is caught and recorded, and never fails the pass.
 
@@ -432,7 +545,8 @@ Every difference gets one of four labels from the ticket that owns the slice: *n
 
 ### 8.3 The agreement needed to switch a slice
 
-Proposed; the owner may set other numbers. All must hold for the slice:
+Proposed; the owner may set other numbers.
+All must hold for the slice:
 
 | Measure | Needed |
 |---|---|
@@ -442,11 +556,13 @@ Proposed; the owner may set other numbers. All must hold for the slice:
 | Dangerous differences in those 7 days | None of any label, where new would merge, approve, push or start a job and old would not; resume another session; or keep a lane that old gives up |
 | Guards | Every refusal in section 6 has a test that makes the facts old between decision and write |
 
-A percentage alone is not used: 99.9% agreement can hide the one wrong merge. Whether a slice reaches 1,000 decisions in 7 days is UNVERIFIED; the shadow's first week gives the rate, and a rare slice waits longer or relies on named tests.
+A percentage alone is not used: 99.9% agreement can hide the one wrong merge.
+Whether a slice reaches 1,000 decisions in 7 days is UNVERIFIED; the shadow's first week gives the rate, and a rare slice waits longer or relies on named tests.
 
 ### 8.4 The slices
 
-A slice is a **stage** of section 4.1, and the work stage is divided again by the step that `place` gives. The step alone could not divide them: a held build and a build waiting for a lane are both at the build step.
+A slice is a **stage** of section 4.1, and the work stage is divided again by the step that `place` gives.
+The step alone could not divide them: a held build and a build waiting for a lane are both at the build step.
 
 | Stage | Slice |
 |---|---|
@@ -456,7 +572,10 @@ A slice is a **stage** of section 4.1, and the work stage is divided again by th
 | Work, at the merge or `after_merge` | 3 |
 | Supply | 5 |
 
-Every `Rule` belongs to one stage, by a `match` with no catch-all. The work stage calls `place` first, before its other rules, and both versions use the same `place`, so they agree on the slice. A merge sent with no answer is at the merge step, and a close in force is at `after_merge`: both are slice 3. For example:
+Every `Rule` belongs to one stage, by a `match` with no catch-all.
+The work stage calls `place` first, before its other rules, and both versions use the same `place`, so they agree on the slice.
+A merge sent with no answer is at the merge step, and a close in force is at `after_merge`: both are slice 3.
+For example:
 
 | Ticket | Standing | Work | Permit | Supply |
 |---|---|---|---|---|
@@ -465,12 +584,21 @@ Every `Rule` belongs to one stage, by a `match` with no catch-all. The work stag
 | A merge with an open blocker | Goes on | Proposes `Merge`: slice 3 | `Wait`: **slice 4 answers** | Not reached |
 | A parked ticket asked to close | Goes on (rule 3) | Proposes `Close`: slice 3 | Goes on | A claim: slice 5 |
 
-**How the versions work together.** A stage hands the next one a plain value: go on, a proposed `Next`, or a final one. The old code of a stage is wrapped to give the same value, so either version can stand in each place. Until slice 5 is done, the pass calls the live version of each stage itself; after that, only `decide` does.
+**How the versions work together.**
+A stage hands the next one a plain value: go on, a proposed `Next`, or a final one.
+The old code of a stage is wrapped to give the same value, so either version can stand in each place.
+Until slice 5 is done, the pass calls the live version of each stage itself; after that, only `decide` does.
 
-- The old code asks some of slice 4's and slice 5's questions in `admission`, before a pass, and again inside it. Those checks stay where they are until their own slice switches. With slice 1 new and 4 and 5 old, `admission` lets the pass start, the new work stage proposes, and the old checks inside the pass may still stop the proposal.
-- This gives the same answer as `decide` because a proposal has no effect: nothing is done until every stage has let it through. The first stage that stops it gives the reason, and standing comes first in both.
-- When slice 4 is new and 5 is old, `admission` calls the new standing and permit stages, then its old room half. That room answer enters supply as `room`.
-- Slices switch in the order below, so the live versions are always new up to one slice and old after it. The setting refuses any other mix. Shadowing has no such limit, since each stage is compared on the live answer of the one before.
+- The old code asks some of slice 4's and slice 5's questions in `admission`, before a pass, and again inside it.
+  Those checks stay where they are until their own slice switches.
+  With slice 1 new and 4 and 5 old, `admission` lets the pass start, the new work stage proposes, and the old checks inside the pass may still stop the proposal.
+- This gives the same answer as `decide` because a proposal has no effect: nothing is done until every stage has let it through.
+  The first stage that stops it gives the reason, and standing comes first in both.
+- When slice 4 is new and 5 is old, `admission` calls the new standing and permit stages, then its old room half.
+  That room answer enters supply as `room`.
+- Slices switch in the order below, so the live versions are always new up to one slice and old after it.
+  The setting refuses any other mix.
+  Shadowing has no such limit, since each stage is compared on the live answer of the one before.
 
 | Order | Slice | Old code deleted with it |
 |---|---|---|
@@ -480,7 +608,9 @@ Every `Rule` belongs to one stage, by a `match` with no catch-all. The work stag
 | 4 | Standing and permit: a claim held elsewhere, pauses, close in force, holds, blockers, stops, unparks, backoff, spend | `drive`'s changes around `place`; the ticket half of `admission`; `standing`; `count_error` |
 | 5 | Supply: the waits for a model, room (`assign`), taking the claim | The waits `drive` makes of `pick`'s answer; the room half of `admission`; the choosing in `launch.rs`, `hosts.rs`, `moves.rs`, `reserve.rs`, `urgent.rs`, `wip.rs`, `fix_first.rs` |
 
-Jobs go first: the record covers them best, and a wrong start costs a job, not a merge. Each slice's old code is deleted in a pull request of its own, after 7 days on the new code with no switch back. The next slice does not switch until that is merged, so at most one slice has two live versions.
+Jobs go first: the record covers them best, and a wrong start costs a job, not a merge.
+Each slice's old code is deleted in a pull request of its own, after 7 days on the new code with no switch back.
+The next slice does not switch until that is merged, so at most one slice has two live versions.
 
 ### 8.5 The cost of running both
 
@@ -494,29 +624,41 @@ Jobs go first: the record covers them best, and a wrong start costs a job, not a
 
 ### 8.6 Switching back
 
-One setting per slice, `next_step.<slice>`, holds `old`, `shadow` or `new`. A pass reads it once, at its start.
+One setting per slice, `next_step.<slice>`, holds `old`, `shadow` or `new`.
+A pass reads it once, at its start.
 
 - **Forward** to `new` is admin's, in the kept file with a reload: it changes what stands between a change and main.
-- **Back** to `shadow` or `old` is open to any role with `yard set`, with no release. This follows the limits that a role may only make stricter (`settings.md`).
+- **Back** to `shadow` or `old` is open to any role with `yard set`, with no release.
+  This follows the limits that a role may only make stricter (`settings.md`).
 - Yard goes back by itself, and alerts the chief, if `decide` panics, reads one fact twice, or is refused by guards three times in a row on five tickets within an hour.
-- Once the old code is deleted, going back is a revert and a release. That is why deletion waits 7 days.
+- Once the old code is deleted, going back is a revert and a release.
+  That is why deletion waits 7 days.
 
-Both versions write the same events with the same words, so the record does not show which one ran, and either can continue from the other. A new event needed by a slice ships first, understood by both.
+Both versions write the same events with the same words, so the record does not show which one ran, and either can continue from the other.
+A new event needed by a slice ships first, understood by both.
 
 ### 8.7 Running tickets
 
-- Nothing is converted. A ticket has no stored "engine": the next pass asks whichever version the setting names.
+- Nothing is converted.
+  A ticket has no stored "engine": the next pass asks whichever version the setting names.
 - A pass under way finishes on the version it began with.
-- A job under way is left alone. Its key and record are the same for both versions; the next pass takes it up. No job is stopped or restarted by a switch.
-- An open park or wait stays, with its reason and taker. Rows written by the old code are read as today.
+- A job under way is left alone.
+  Its key and record are the same for both versions; the next pass takes it up.
+  No job is stopped or restarted by a switch.
+- An open park or wait stays, with its reason and taker.
+  Rows written by the old code are read as today.
 - A merge sent and not answered is read back by either version from `MergeSent`.
 - Backoff is lost once, at the release that starts keeping it, as at any restart today.
 
 ## 9. How this fits t-2659
 
-By this ticket's words, t-2659 moves the same readers to the kept state. No document in this repo names it, and its text was not available here, so matching it to steps 4 and 5 of `ticket-state.md` is UNVERIFIED. Whoever triages this should compare the two lists.
+By this ticket's words, t-2659 moves the same readers to the kept state.
+No document in this repo names it, and its text was not available here, so matching it to steps 4 and 5 of `ticket-state.md` is UNVERIFIED.
+Whoever triages this should compare the two lists.
 
-The two do not compete. t-2659 changes **where a fact comes from**; this changes **who decides with it**. Moving a reader is worth doing if the reader survives, or if its fact is one `Known` needs.
+The two do not compete.
+t-2659 changes **where a fact comes from**; this changes **who decides with it**.
+Moving a reader is worth doing if the reader survives, or if its fact is one `Known` needs.
 
 | Work | When |
 |---|---|
@@ -528,29 +670,45 @@ The two do not compete. t-2659 changes **where a fact comes from**; this changes
 | `admission_history.rs` and `store/admission.rs` | **Waits** for slice 4, which deletes them |
 | Closing the history boundary (step 6) | **Waits** until the last slice's old code is deleted; the old deciders still read events until then |
 
-If t-2659 is already under way in the helpers, it need not stop: a helper that reads the kept state is easier to compare. It should not start new ones.
+If t-2659 is already under way in the helpers, it need not stop: a helper that reads the kept state is easier to compare.
+It should not start new ones.
 
 ## 10. What an agent loop could share
 
-An agent loop also asks "given what is known, what next?": call a tool, ask, wait, or finish. This section says what could be shared. It asks for no framework, and nothing in sections 2 to 9 waits for one.
+An agent loop also asks "given what is known, what next?": call a tool, ask, wait, or finish.
+This section says what could be shared.
+It asks for no framework, and nothing in sections 2 to 9 waits for one.
 
 **Could share, as a pattern now and as code only if a second user appears:**
 
 - The form: a value of everything known in, one result from a closed list out, and the hands outside.
-- `Fact<T>`: not read, read about something at a time, or failed. An agent acting on an old file read has the same trouble as a merge on an old head.
+- `Fact<T>`: not read, read about something at a time, or failed.
+  An agent acting on an old file read has the same trouble as a merge on an old head.
 - `given` and the guard: an action names what it rests on and is refused if that has changed.
-- Rules around the choice: retry limits, no progress, spend, waiting with a time, stopping for a person. These are plain rules in both.
+- Rules around the choice: retry limits, no progress, spend, waiting with a time, stopping for a person.
+  These are plain rules in both.
 - The way of moving: replay a record, run silently beside, record differences, switch in slices.
 
 **Could not share:**
 
-- **The choice.** Yard's is a rule: the same facts give the same step. An agent's is a model's judgement, which differs between runs. It cannot be replayed for equality or judged by "no differences"; it needs scoring.
-- **The closed list.** An agent's tools and their arguments are open. A loop can close the *kinds* of result (call, ask, wait, finish), not the content.
-- **The input.** A ticket's state is small and typed. An agent's is a long text that must be cut to fit, and what to cut is itself a judgement.
-- **The rules in the middle**: pipeline, CI, reviews, merge. They are about landing software.
-- **The guards' content.** Claims, review trust and the merge lock are yard's.
+- **The choice.**
+  Yard's is a rule: the same facts give the same step.
+  An agent's is a model's judgement, which differs between runs.
+  It cannot be replayed for equality or judged by "no differences"; it needs scoring.
+- **The closed list.**
+  An agent's tools and their arguments are open.
+  A loop can close the *kinds* of result (call, ask, wait, finish), not the content.
+- **The input.**
+  A ticket's state is small and typed.
+  An agent's is a long text that must be cut to fit, and what to cut is itself a judgement.
+- **The rules in the middle**: pipeline, CI, reviews, merge.
+  They are about landing software.
+- **The guards' content.**
+  Claims, review trust and the merge lock are yard's.
 
-The split that works for both: rules decide what is *allowed* and when to *stop*, and the model picks among what is allowed. Yard already has this split, as the job is the agent and `decide` is the rules around it. So the function is written for tickets, with ticket names, and is not made general.
+The split that works for both: rules decide what is *allowed* and when to *stop*, and the model picks among what is allowed.
+Yard already has this split, as the job is the agent and `decide` is the rules around it.
+So the function is written for tickets, with ticket names, and is not made general.
 
 ## 11. Where it lives
 
@@ -564,15 +722,23 @@ The split that works for both: rules decide what is *allowed* and when to *stop*
 | Guards | `yard/src/store/`, `conductor/review_gate.rs`, `service/gate/` | Where they are |
 | Replay | A test-only program in `yard/` | Tests |
 
-`yard-values` already holds `place`, `Step`, `Wait`, `ParkReason`, `Limits` and the kept-state fold, and cannot depend on the store, the ports or `tokio`. So "reads nothing" is enforced by the crate, except for the standard library's clock, files and network. A check in the module's tests refuses `std::fs`, `std::net`, `SystemTime` and `Instant` in these two modules. The crate has a `clock` module of its own, which they may not use either.
+`yard-values` already holds `place`, `Step`, `Wait`, `ParkReason`, `Limits` and the kept-state fold, and cannot depend on the store, the ports or `tokio`.
+So "reads nothing" is enforced by the crate, except for the standard library's clock, files and network.
+A check in the module's tests refuses `std::fs`, `std::net`, `SystemTime` and `Instant` in these two modules.
+The crate has a `clock` module of its own, which they may not use either.
 
-No new crate: `crates.md` found that splitting further does not pay by itself. A change to `yard-values` rebuilds everything above it, so rules move into the slowest place to rebuild. Their tests, though, run in that small crate alone.
+No new crate: `crates.md` found that splitting further does not pay by itself.
+A change to `yard-values` rebuilds everything above it, so rules move into the slowest place to rebuild.
+Their tests, though, run in that small crate alone.
 
 Today's `next_step(shape, facts)` in `position.rs` becomes `walk_step` when the module is added, so one name does not mean two things.
 
 ## 12. The follow-up tickets
 
-Sizes are changed lines, tests included, and are estimates. Titles are what the tickets would be filed with. "Blocked by" uses the numbers here. All are blocked by the owner's reading of this document.
+Sizes are changed lines, tests included, and are estimates.
+Titles are what the tickets would be filed with.
+"Blocked by" uses the numbers here.
+All are blocked by the owner's reading of this document.
 
 | # | Title | Scope | Blocked by | Done when | Lines |
 |---|---|---|---|---|---|
@@ -589,11 +755,17 @@ Sizes are changed lines, tests included, and are estimates. Titles are what the 
 | 11 | One pure function shares out machines between tickets | `assign`, its input, and the shadow over `launch`; no switch | 5 | Each rule of `order.md` section 3 has a test on plain values; a different host, refusal or grant is recorded; shadow reads nothing new | 1,500 |
 | 12 | Tickets get machines from the new function, and the old code goes | Slice 5 (supply): model waits, room and the claim; switch, delete; the console's "waiting for" text reads the same answer | 10, 11 | As 7, for slice 5; no ticket waits longer than its order allows in the shadow week; the `next_step.*` settings and the differences table are removed | 1,300 |
 
-About 13,800 changed lines, of which a large part is deletion and tests. Tickets 7 to 10 and 12 are each two pull requests or more, so triage may split them at the switch. Tickets 1, 3 and t-2659's facts can start together.
+About 13,800 changed lines, of which a large part is deletion and tests.
+Tickets 7 to 10 and 12 are each two pull requests or more, so triage may split them at the switch.
+Tickets 1, 3 and t-2659's facts can start together.
 
 ## 13. Open points
 
-- OPEN: the numbers in section 8.3 (60 days, 7 days, 1,000 decisions). The owner's.
-- OPEN: whether going back by itself (section 8.6) should cover slice 3. A flap between versions during a merge is safe by the guards, but hard to follow afterwards.
+- OPEN: the numbers in section 8.3 (60 days, 7 days, 1,000 decisions).
+  The owner's.
+- OPEN: whether going back by itself (section 8.6) should cover slice 3.
+  A flap between versions during a merge is safe by the guards, but hard to follow afterwards.
 - UNVERIFIED: t-2659's exact scope (section 9), the shadow's cost (section 8.5), and the rate of decisions per slice.
-- UNVERIFIED: that section 2 is complete. It was made by reading and searching the source. The shadow is the real test: a missed decider shows as a difference with no rule behind it.
+- UNVERIFIED: that section 2 is complete.
+  It was made by reading and searching the source.
+  The shadow is the real test: a missed decider shows as a difference with no rule behind it.

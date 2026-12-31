@@ -49,6 +49,11 @@ The last word, [cited][far] and [Far].
 
 
 class Reflow(unittest.TestCase):
+    def test_deferred_documents_keep_their_old_form(self):
+        path = "yard/docs/design/pipeline.md"
+        text = "# Pipeline\n\nFirst sentence. Second sentence.\n"
+        self.assertEqual(split_docs.transform({path: text})[path], text)
+
     def check(self, before, after):
         self.assertEqual(split_docs.reflow(before), after)
         self.assertEqual(split_docs.reflow(after), after)
