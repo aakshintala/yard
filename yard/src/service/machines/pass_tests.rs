@@ -13,6 +13,8 @@ use crate::store::testing;
 
 #[path = "idle_tests.rs"]
 mod idle_tests;
+#[path = "leave_tests.rs"]
+mod leave_tests;
 
 const HOST: &str = "rented-1";
 const START: i64 = 1_000 * DAY;
@@ -576,50 +578,6 @@ fn a_failed_machine_gets_one_stop_and_one_start_and_then_an_alert() {
     world.after(MINUTE);
     assert_eq!((world.sent("stop"), world.sent("start")), (1, 2));
     assert_eq!(world.alerts(), [hosts::down_key(HOST)]);
-}
-
-/// The disk is lost with the machine, so its tickets park; the host's token
-/// and network device must not outlive it.
-#[test]
-fn a_vanished_machine_leaves_and_alerts() {
-    let (world, worker) = World::up();
-    world.job();
-    let identity = format!("worker:{HOST}");
-    let token = crate::store::NewToken {
-        identity: identity.clone(),
-        hash: "00".into(),
-        scope: serde_json::json!({}),
-        bind_uid: None,
-        ticket: None,
-        claim_gen: None,
-        expires_at: None,
-    };
-    world.store.issue_token(&token, "admin").unwrap();
-    world.network.insert(Device {
-        id: "d-1".into(),
-        name: HOST.into(),
-    });
-    world.shared.workers.remove(&worker);
-    world.fake.remove("m-rented-1");
-    // The person hears of it though the private network can't be asked.
-    world.wait(MINUTE);
-    let offline = |pass: &Pass<'_>| {
-        Pass {
-            network: None,
-            ..*pass
-        }
-        .look(HOST)
-    };
-    world.with(offline).unwrap();
-    assert_eq!(world.alerts(), ["machine rented-1 gone"]);
-    assert!(!world.row().gone);
-    world.after(MINUTE);
-    assert!(world.row().gone);
-    assert_eq!(world.jobs(), 0);
-    assert!(world.network.find(HOST).unwrap().is_empty());
-    assert_eq!(world.alerts(), ["machine rented-1 gone"]);
-    let tokens = world.store.live_tokens().unwrap();
-    assert!(tokens.iter().all(|token| token.identity != identity));
 }
 
 /// A silent service says nothing about a machine whose worker is there; with

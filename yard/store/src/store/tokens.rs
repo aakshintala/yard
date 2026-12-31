@@ -200,11 +200,17 @@ impl Store {
 
     /// Insert a token and its `token.issue` audit row, in one transaction.
     pub fn issue_token(&self, new: &NewToken, actor: &str) -> Result<Token, StoreError> {
-        let tx = self.transaction()?;
-        let token = self.insert_token(&tx, new, None)?;
-        audit(&tx, actor, "token.issue", &subject(&token), self.now())?;
-        tx.commit()?;
-        Ok(token)
+        self.joined(|| {
+            let token = self.insert_token(&self.conn, new, None)?;
+            audit(
+                &self.conn,
+                actor,
+                "token.issue",
+                &subject(&token),
+                self.now(),
+            )?;
+            Ok(token)
+        })
     }
 
     /// Insert a lane token for `new.ticket` under claim generation
