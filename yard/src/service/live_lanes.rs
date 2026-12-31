@@ -366,11 +366,13 @@ impl Lanes for LiveLanes {
                 .unwrap_or_else(|e| e.into_inner());
             all.entry(repo.to_string()).or_default().clone()
         };
-        let mut idle = idle.lock().unwrap_or_else(|e| e.into_inner());
-        let version = idle.observe(config).map_err(StoreError::from)?;
-        idle.run(
+        sync_idle::Idle::run_shared(
+            &idle,
             poll,
-            || Ok(version),
+            |gate| {
+                gate.observe(config)
+                    .map_err(|error| ConductorError::from(StoreError::from(error)))
+            },
             || {
                 let access_only = || {
                     self.config
