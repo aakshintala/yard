@@ -2,6 +2,8 @@
 
 A page is a JSON file. Run `yard page check page.json` to validate it without running its queries; `yard page fill page.json --out filled.json` checks and fills it using your own query rights. Filling stores no page. A query or part that fails carries an error; other parts still fill. Figures are snapshots, not formulas. Money is US dollars and must be labelled **list price**, not actual invoice spend. Count runs with no recorded cost separately; do not assume they cost nothing.
 
+To keep a page for later use, run `yard page put <name> page.json`: it is checked and kept under that name, and no query runs. Put the same name again to replace it, `yard page remove <name>` to remove it, and `yard page list` to see every page with its role and revision. A name is lowercase letters, digits and `-`, starting with a letter, at most 64 characters. You can change only your own pages; a name another role holds is refused, so choose another. Admin may remove any page. A kept page is not shown in the app yet.
+
 The top level has `v: 1`, `title`, optional `note`, optional `queries` (names to single SELECT or WITH queries), and `parts`. Unknown properties are refused. Parts:
 
 - `empty`: `title` and optional `text`, for a centered message when there is nothing to show. It takes no query, button or icon.

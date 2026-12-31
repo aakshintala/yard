@@ -1,6 +1,7 @@
 # Pages: charts, tables and screens a role describes
 
-Status: step 1 in build.
+Status: steps 1 and 3 in build.
+Of step 3, roles can keep named pages; nothing opens or fills one yet.
 Nothing here can be reached in the app.
 
 A **page** is one JSON file of parts and figures.
@@ -101,6 +102,23 @@ The command succeeds even when individual parts fail.
 A query has one second and 500 rows; exceeding 500 rows fails it.
 All results together are limited to 512 KiB.
 The short `briefs/pages.md` guide ships with yard but is not added to role briefs.
+
+## Named pages
+
+Built (t-3345): a role keeps the definition of a live page under a name.
+
+| Command | What it does | Who may |
+|---|---|---|
+| `yard page put <name> <file>` | Checks the page, then adds it, or replaces the role's own page of that name | A configured role |
+| `yard page remove <name>` | Removes the page | The role that owns it, or admin for any page |
+| `yard page list` | Lists each page's name, role, revision and times | Whoever may run `yard page check` |
+
+A name belongs to one role in the whole store, so two roles cannot keep pages with the same name.
+It is lowercase letters, digits and `-`, starts with a letter, and has at most 64 characters.
+Another role's name, a lane and an invalid page are refused, and the page kept before stays as it was.
+Keeping a page runs none of its queries and stores no figures.
+Replacing a page keeps the time it was added and adds one to its revision.
+A page whose role is no longer configured stays until admin removes it.
 
 ## HTML with live figures
 
@@ -217,7 +235,7 @@ The test viewer's miss blocks nothing; the release targets are measured again on
 3. Live pages, starting with spend: today against the last 7 days, cost per merged pull request, spend by model and by kind of work, and what is left of each subscription.
 4. HTML with live figures.
 
-Storing pages changes the store, so a second role agrees to that step before it is built.
+Storing pages changes the store, so a second role agrees to that step before it is built; for named pages the chief agreed.
 
 ## Rejected
 

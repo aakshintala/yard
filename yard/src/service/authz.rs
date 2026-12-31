@@ -8,9 +8,9 @@
 use super::actor::{Actor, OWNER_IDENTITY, role_of};
 use crate::cli::{
     ActivationCommand, BuildCommand, Command, CommitmentCommand, DeployCommand, FileCommand,
-    JobCommand, JournalCommand, LessonCommand, MilestoneCommand, PostArgs, RepoCommand,
-    RepoLookArgs, RoleCommand, ShelfCommand, StateCommand, TicketCommand, TokenCommand, UnparkArgs,
-    WorkCommand, variant_args::*,
+    JobCommand, JournalCommand, LessonCommand, MilestoneCommand, PageCommand, PostArgs,
+    RepoCommand, RepoLookArgs, RoleCommand, ShelfCommand, StateCommand, TicketCommand,
+    TokenCommand, UnparkArgs, WorkCommand, variant_args::*,
 };
 use crate::conductor::{Event, ParkReason};
 use crate::config::Config;
@@ -931,6 +931,27 @@ pub(crate) fn authorize(
         },
         // Looking things up (roles.md, section 10): a role's or the owner's
         // token, never a lane's. The store holds a role to its own journal.
+        // A named page is kept by its own role; the store holds the name to
+        // the role that owns it (pages.md, "Named pages").
+        Command::Page {
+            command: PageCommand::Put { by, .. },
+        } => match who {
+            Who::Role(own) => check(
+                Ok(by.as_deref().is_none_or(|by| by == own)),
+                "keep a page as another role",
+            ),
+            _ => refuse("keep a page: only a configured role may"),
+        },
+        Command::Page {
+            command: PageCommand::Remove { by, .. },
+        } => match who {
+            Admin => Ok(()),
+            Who::Role(own) => check(
+                Ok(by.as_deref().is_none_or(|by| by == own)),
+                "remove a page as another role",
+            ),
+            _ => refuse("remove a page: only the role that owns it or admin may"),
+        },
         Command::Page { .. }
         | Command::Search(crate::cli::SearchArgs { .. })
         | Command::Query(_)
@@ -1198,7 +1219,6 @@ pub(crate) fn owner_token_may(command: &Command) -> bool {
         | Command::Archive { .. }
         | Command::Search(_)
         | Command::Query(_)
-        | Command::Page { .. }
         | Command::Find(_)
         | Command::Skill { .. }
         | Command::Settings
@@ -1208,6 +1228,7 @@ pub(crate) fn owner_token_may(command: &Command) -> bool {
             ..
         }) => true,
         Command::Milestone { command } => matches!(command, MilestoneCommand::List { .. }),
+        Command::Page { command } => command.only_reads(),
         Command::Work { command } => matches!(command, WorkCommand::List),
         Command::Shelf { command } => matches!(command, ShelfCommand::Ls { .. }),
         Command::Role {

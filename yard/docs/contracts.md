@@ -408,6 +408,19 @@ Check-machine accounting lives in `src/store/check_machines.rs`. `check_machine.
 
 - The activation check (t-1821; harness.md, "When a tool updates"). When the dispatcher starts a queued activation, after it picks the run's model, it reads the version of the tool serving that model: `--version` of the `[harness.<name>]` program, looked up on `[jobs] path`, killed after 10 seconds and then not asked for a minute. A version with no pass leaves the row `queued` with the reason in `activations.held` (`held` in the JSON of `yard activation list` and `show`, and ` held: <why>` on the line). `yardd` runs `[jobs] activation_check` with `<tool> --program <file>` added, one at a time per tool, its stdout and stderr in `<[jobs] state>/tool-check/<tool>.json` and `.log`. It reads the JSON report's `driver`, `version`, `result` and `steps` (`step`, `name`, `required`, `result`, `detail`; eval.md section 12) and keeps them per host and tool in `tool_checks` (migration `202612301002_tool_checks`): `passed` lets roles start; `failed` holds them; any other result, a report of another tool or version, no report, or a run over an hour keeps what that version had. A report's `version` matches when it is the whole `--version` line or its first word. A report of a version that is no longer installed is dropped. A step `failed`, required or not, raises one alert per tool and version to the chief, or to the owner when the report explicitly identifies an owner sign-in failure; ambiguous failures go to the chief. It names the roles using the tool and whether they are held or can continue, and is resolved when a later check of the tool passes. With the setting unset, the first version seen is kept as `unchecked` and goes on, any other is held, and each raises an alert to the chief naming those roles and explaining the hold on a later update; `[]` turns the hold off. A role placed on another host uses only its target's report: a pass is read from `tool_checks` with `<host>/<account>/<policy digest>` in the host column, for the version the target reports. Nothing writes such a row yet, so a placed role is held unless the setting is `[]`, which still requires the tool installed and logged in (t-2836).
 
+## Named pages
+
+`yard page put <name> <file>` checks the page as `page check` does, then keeps the file as sent under the name, running no query.
+A configured role adds a name nobody holds and replaces one it owns, which adds one to its `revision`; the owner, admin, lanes and every other caller are refused.
+A name is `[a-z][a-z0-9-]*`, at most 64 bytes, and belongs to one role across the whole store, so another role's name is refused.
+An invalid page is refused with locations and reasons, and the page kept before stays.
+`yard page remove <name>` is for the role that owns the page, and for admin on any page.
+`yard page list` gives each page's `name`, `role`, `revision`, `created_at` and `updated_at`, to whoever may check a page.
+`--by` names only the caller, and these rules hold under every authorization mode.
+The rows are in `live_pages` (t-3345, migration `202612310750_live_pages`), written only by `store/src/store/live_pages.rs`; the migration adds the table and changes no other.
+`yard query` does not read that table.
+A page whose role has left the config stays until admin removes it.
+
 ## Migrations
 
 - A migration is one file in `store/src/store/migrations/`, named `<YYYYMMDDHHMM>_<slug>.sql`: the UTC date and time it was written, then lowercase letters, digits and `_`. The first is `0000_baseline.sql`, which sorts before every dated name.
