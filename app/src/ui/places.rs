@@ -1,7 +1,7 @@
 //! Which place is in the main column, the thread each place had open when the owner left it, and
 //! the places Back returns to (app.md, On the Mac).
 //!
-//! A place is a channel, a role's page, Needs you, System, Tickets or a stub standing for one. A
+//! A place is a channel, a role's page, Needs you, System, Tickets, Pages or a stub standing for one. A
 //! move to another place closes the open thread and keeps it for the place left; going back to
 //! that place, by Back or by choosing it again, opens it beside it as it was, scrolled where it
 //! was. Search and Settings open over the place and keep the thread. A thread opened by a route
@@ -26,6 +26,7 @@ pub(super) enum Spot {
     Recent,
     System,
     Tickets,
+    Pages,
     Stub(String),
 }
 
@@ -37,6 +38,7 @@ impl Spot {
             Screen::Recent(_) => Spot::Recent,
             Screen::System(_) => Spot::System,
             Screen::Tickets(_) => Spot::Tickets,
+            Screen::Pages(_) => Spot::Pages,
             Screen::Stub(s) => Spot::Stub(s.name.clone()),
             _ => return None,
         })
@@ -51,6 +53,7 @@ impl Spot {
             Spot::Recent => "recent".into(),
             Spot::System => "system".into(),
             Spot::Tickets => "tickets".into(),
+            Spot::Pages => "pages".into(),
             Spot::Stub(name) => format!("stub:{name}"),
         }
     }
@@ -61,6 +64,7 @@ impl Spot {
             Spot::Recent => super::recent::open(st),
             Spot::System => super::system::open(st),
             Spot::Tickets => super::tickets::open(st),
+            Spot::Pages => super::pages::again(st),
             Spot::Stub(name) => home::open_stub(name)(st),
         }
     }

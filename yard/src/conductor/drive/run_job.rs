@@ -73,7 +73,6 @@ impl Conductor<'_> {
         if step == Step::Build
             && spec.kind == JobKind::Build
             && build_baseline(self.store, spec.ticket)?.is_none()
-            && self.store.unfinished_job(spec.ticket, spec.kind)?.is_none()
         {
             let worktree = self.worktree_of(spec.ticket)?;
             let question_start = build_start_head(self.store, spec.ticket, "questions.start_head")?;
@@ -349,8 +348,7 @@ impl Conductor<'_> {
             filled.brief.push_str(note);
         }
         let spec = filled.as_ref();
-        // Write before reserving the first job: an unfinished job without an
-        // event belongs to a legacy build and must keep its old recovery rule.
+        // Write before reserving or resuming the first job.
         self.ensure_build_baseline(step, spec)?;
         let (job, handle) = loop {
             let (job, left_behind) = loop {

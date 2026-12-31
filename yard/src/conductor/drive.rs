@@ -66,6 +66,12 @@ fn build_baseline(store: &Store, ticket: TicketId) -> Result<Option<CommitSha>, 
     build_start_head(store, ticket, "build.baseline")
 }
 
+/// A running build keeps its baseline even if the ticket is edited while it
+/// starts or runs; the edit ends the scope for a subsequent build instead.
+fn build_job_baseline(store: &Store, ticket: TicketId) -> Result<Option<CommitSha>, StoreError> {
+    build_start_head_in_scope(store, ticket, "build.baseline", false)
+}
+
 /// Read a head recorded under `name` within the current build's scope: the
 /// newest one, unless a record that ends the scope came after it.
 fn build_start_head(
@@ -73,9 +79,18 @@ fn build_start_head(
     ticket: TicketId,
     name: &str,
 ) -> Result<Option<CommitSha>, StoreError> {
+    build_start_head_in_scope(store, ticket, name, true)
+}
+
+fn build_start_head_in_scope(
+    store: &Store,
+    ticket: TicketId,
+    name: &str,
+    edits_end_scope: bool,
+) -> Result<Option<CommitSha>, StoreError> {
     let mut names = vec![name, "build.done", "ticket.placed", "ticket.reopened"];
     let baseline = name == "build.baseline";
-    if baseline {
+    if baseline && edits_end_scope {
         names.extend(["ticket.edited", "ticket.body_changed"]);
     }
     let rows = store.newest_named(ticket, &names, i64::MAX)?;
@@ -108,7 +123,7 @@ mod ci_excepted;
 mod ci_fix;
 mod ci_repeat;
 mod ci_verdict;
-pub use ci_ended::{check_ci_ended_add, end_unwaited_ci};
+pub use ci_ended::{check_ci_ended_add, end_unwaited_ci, github_wait_over};
 pub(crate) use ci_verdict::{Decider, Posted};
 pub use main_green::{MainSince, check_main_green_add, main_since};
 pub use released::{PortReleases, Releases, check_release_add, first_containing};

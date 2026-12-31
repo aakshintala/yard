@@ -523,11 +523,13 @@ def git(*args: str) -> str:
     return run("git", *args, cwd=APP_DIR).stdout.strip()
 
 
-def build(platform: str) -> Path:
+def build(platform: str, page_viewer: bool = False) -> Path:
     """The release executable. Cargo builds every binary, so the notification extension's
     (NOTIFY_EXECUTABLE) is beside it."""
     env = dict(os.environ)
     cmd = ["cargo", "build", "--release", "--locked"]
+    if page_viewer:
+        cmd += ["--features", "page-viewer"]
     if platform == "iphone":
         env["IPHONEOS_DEPLOYMENT_TARGET"] = MIN_IOS
         cmd += ["--target", IOS_TARGET]
@@ -951,6 +953,7 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--yard-config", type=Path,
                         help="yard's config, whose [console] rp_id is the console's host")
     parser.add_argument("--check", action="store_true", help="stop after the preflight")
+    parser.add_argument("--page-viewer", action="store_true", help="build the inspection copy")
     args = parser.parse_args(argv)
     yard_config = args.yard_config.expanduser() if args.yard_config else None
     settings_path = args.settings or Path(os.environ.get("YARD_APP_SIGNING") or DEFAULT_SETTINGS)
@@ -962,7 +965,7 @@ def main(argv: list[str]) -> int:
         commit = git("rev-parse", "--short=12", "HEAD") or "unknown"
         if git("status", "--porcelain", "--", "."):
             commit += " with changes"
-        app = bundle(args.platform, settings, build(args.platform), identity, commit, data,
+        app = bundle(args.platform, settings, build(args.platform, args.page_viewer), identity, commit, data,
                      notify[1] if notify else None)
         if notify is None:
             print(

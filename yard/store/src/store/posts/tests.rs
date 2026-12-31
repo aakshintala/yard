@@ -824,7 +824,7 @@ fn an_answer_closes_a_question_and_may_name_any_post_in_its_topic() {
 }
 
 #[test]
-fn a_question_is_a_root_to_the_owner_only() {
+fn a_question_goes_to_the_owner_only() {
     let (store, _) = store();
     let note = store
         .new_post(&post("owner", "surveyor", PostKind::Post, "x"))
@@ -835,12 +835,12 @@ fn a_question_is_a_root_to_the_owner_only() {
         post("flywheel", "surveyor", PostKind::Question, "tier?"),
         NewPost {
             reply_to: Some(note.id),
-            ..post("surveyor", "owner", PostKind::Question, "tier?")
+            ..post("flywheel", "surveyor", PostKind::Question, "tier?")
         },
     ] {
         match store.new_post(&refused) {
             Err(StoreError::Board(why)) => {
-                assert!(why.contains("a root to the owner only"), "{why}")
+                assert!(why.contains("to the owner only"), "{why}")
             }
             other => panic!("{other:?}"),
         }

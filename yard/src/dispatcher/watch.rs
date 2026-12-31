@@ -193,6 +193,7 @@ impl Dispatcher {
             eprintln!("yardd: refreshing ticket PRs: {error}");
         }
         self.end_unwaited_ci();
+        self.wake_for_ended_ci();
         self.fire_main_waits();
         self.fire_run_waits();
         self.fire_release_waits();

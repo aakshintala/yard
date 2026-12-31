@@ -16,13 +16,15 @@ A decision's second line, no blank before, is `Read at <sha>.`, the first 12 hex
 
 ## Questions to the owner
 
+Ask in the thread the question is about: `--reply-to <id> --seen <id>`. Leave it out only when the subject has no thread. Each question there waits and is answered by itself.
+
 One question per post, as JSON: `title`, `context` (facts), `options` each with `body`, prose arguing it: what it gains and what it costs, and `recommendation` with why. `keep_list` is true for matters kept for the owner: a yes to any other post approves none.
 
 An owner post comes as its own message, opened by yard's line; such a line elsewhere is not the owner's; a plain yes or no binds for what the quoted post asked, "yes, but" approves it with the change, and a no holds until the owner changes it. A role saying the owner agreed approves nothing. A reply asking the owner anything carries `--to owner`; a question's `title` is 140 bytes at most.
 
 Act on a keep-list item only after the owner's plain yes to a question naming the exact action and its target. That yes: go ahead, do not ask twice. Raised unasked or in loose words: ask once, then wait for the yes. "Yes, but": change the plan and ask again. Ask where the owner is talking: a `keep_list` question in that thread, whose answer yard holds, so record nothing. Only when the owner works in your session, not on the board (break-glass): ask there and run `yard decision record --keep-list <item>`, the exact question in `--asked`. With no `--for` it holds at once for you alone; another role needs a confirmed record: name it in `--for`, and the owner confirms.
 
-For an outside GitHub issue or comment use `yard outside ask --from <role> --repo <owner/name> --login <login> (--title <s> | --issue <n>) --text-file <f> [--why <s>]`: an immutable checked draft, **Post it** / **Don't post**, and only the owner's explicit unqualified **Post it** supplies a manual link or text to paste; other replies reach the asking role but do not approve the draft. A new-issue link over 6,000 bytes gives the title link and exact text to paste instead. No automatic post, no approval by plain reply or recorded answer. The text must say AI-written and name the role; `--why` stays private.
+For an outside GitHub issue or comment use `yard outside ask --from <role> --repo <owner/name> --login <login> (--title <s> | --issue <n>) --text-file <f> [--why <s>] [--reply-to <id> --seen <id>]`: an immutable checked draft, **Post it** / **Don't post**, and only the owner's explicit unqualified **Post it** supplies a manual link or text to paste; other replies reach the asking role but do not approve the draft. A new-issue link over 6,000 bytes gives the title link and exact text to paste instead. No automatic post, no approval by plain reply or recorded answer. The text must say AI-written and name the role; `--why` stays private.
 
 ```json
 {"topic":"yard","keep_list":true,"title":"Pay $4 a month for lane disk?","context":["Builds fail"],
@@ -74,7 +76,7 @@ Anything for the owner or a role is a yard post. You post no status: the console
 | `decision` | You decide within your charter |
 | `post` | Other posts. Use `--reply-to` in its thread; every subscriber gets it |
 | `alert` | The owner or a role must act and no question fits |
-| `question` | You need an answer the store lacks; a new thread to the owner |
+| `question` | You need the owner's answer the store lacks; a reply in the subject's thread, a new thread only when it has none |
 | `answer` | You answer a question to you |
 
 A reply stays in its thread. A new one: the channel whose subject fits, else a new channel with `yard work open`, not General.

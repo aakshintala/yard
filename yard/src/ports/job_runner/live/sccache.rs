@@ -6,14 +6,16 @@
 //! kills the job's whole group and session, would kill the server under every
 //! other build sharing it (switchyard sy#1909). So before a job whose host
 //! builds with sccache, yard starts the server itself, in a session of its
-//! own; the job's cargo finds it running and starts none.
+//! own; the job's cargo finds it running and starts none. It outlives every
+//! job, so yard also stops it before it stops the machine under it
+//! (machines.md section 3).
 
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::os::unix::process::CommandExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -27,6 +29,10 @@ use super::{CHECK_ENV, LiveJobRunner, POLL, check_env_values, failed, sccache_wr
 /// the bound should it hang. A runner's own may differ
 /// ([`LiveJobRunner::with_sccache_wait`], tests only).
 pub(super) const START_WAIT: Duration = Duration::from_secs(30);
+
+/// The file in the state root naming each wrapper yard has started a server
+/// through, one a line, so a runner that restarted can still stop it.
+const WRAPPERS: &str = "sccache-wrappers";
 
 /// The wrapper variables a test build's model job does not inherit from its
 /// caller, both for the sccache start and for the job itself: the two must
@@ -99,6 +105,7 @@ impl LiveJobRunner {
             // the server leaves it outside the job's group.
             let tmp = &self.config.check_tmp;
             let wait = self.sccache_wait;
+            self.note_wrapper(&wrapper, cwd);
             let _ = run_detached(&wrapper, "--start-server", cwd, tmp, env, wait);
             run_detached(&wrapper, "--show-stats", cwd, tmp, env, wait).map_err(|why| {
                 failed(format!(
@@ -107,6 +114,48 @@ impl LiveJobRunner {
             })?;
         }
         Ok(())
+    }
+
+    fn wrappers(&self) -> PathBuf {
+        self.config.state.join(WRAPPERS)
+    }
+
+    /// Keep `wrapper` for [`LiveJobRunner::stop_sccache`]. One named by a
+    /// path relative to `cwd` is kept in full; a plain name stays for `PATH`.
+    fn note_wrapper(&self, wrapper: &str, cwd: &Path) {
+        let name = match wrapper.contains('/') {
+            true => cwd.join(wrapper).to_string_lossy().into_owned(),
+            false => wrapper.to_string(),
+        };
+        let file = self.wrappers();
+        let kept = fs::read_to_string(&file).unwrap_or_default();
+        if kept.lines().any(|line| line == name) {
+            return;
+        }
+        let noted = fs::create_dir_all(&self.config.state)
+            .and_then(|()| fs::OpenOptions::new().create(true).append(true).open(&file))
+            .and_then(|mut file| file.write_all(format!("{name}\n").as_bytes()));
+        if let Err(error) = noted {
+            eprintln!("yard: keeping the sccache wrapper's name: {error}");
+        }
+    }
+
+    /// Stop each sccache server yard has started here. sccache finishes what
+    /// the server is writing first. A wrapper that finds no server says so by
+    /// failing, as one that is gone does, so a failure is only logged.
+    pub(crate) fn stop_sccache(&self) {
+        let env = self.model_job_env(&[]);
+        let kept = fs::read_to_string(self.wrappers()).unwrap_or_default();
+        for wrapper in kept.lines() {
+            let cwd = &self.config.state;
+            #[cfg(test)]
+            super::machine_sccache::refuse(wrapper, cwd, env.get(OsStr::new("PATH"))).unwrap();
+            let tmp = &self.config.check_tmp;
+            let wait = self.sccache_wait;
+            if let Err(why) = run_detached(wrapper, "--stop-server", cwd, tmp, &env, wait) {
+                eprintln!("yard: stopping the sccache server through {wrapper}: {why}");
+            }
+        }
     }
 }
 

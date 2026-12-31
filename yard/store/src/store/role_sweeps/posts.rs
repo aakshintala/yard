@@ -39,7 +39,7 @@ impl Store {
         let settled: bool = self.conn.query_row(
             &format!(
                 "SELECT EXISTS (SELECT 1 FROM posts c WHERE c.topic = ?1 AND c.id > ?2 AND {})",
-                super::super::posts::CLOSES
+                super::super::posts::settled()
             ),
             params![root, post],
             |row| row.get(0),
