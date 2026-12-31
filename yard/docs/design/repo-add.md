@@ -1,6 +1,6 @@
 # Adding a repo
 
-Status: design (t-1994, D-1994-1). The proposed add commands are not built; `access_only` is built (section 3). Until the add commands are built, `deploy/INSTALL.md` has the steps by hand. The repo-add journey in `tests/restarts/journeys.rs` uses the existing config and restart path, not the proposed commands. OPEN marks an undecided point. UNVERIFIED marks a claim nobody has checked.
+Status: design (t-1994, D-1994-1). The proposed add commands are not built; `access_only` is built (section 3), and so are making and removing a clone, on `yardd`'s host and on a lane host, which nothing calls on its own (section 8; t-3131). Until the add commands are built, `deploy/INSTALL.md` has the steps by hand. The repo-add journey in `tests/restarts/journeys.rs` uses the existing config and restart path, not the proposed commands. OPEN marks an undecided point. UNVERIFIED marks a claim nobody has checked.
 
 Planned again since 2026-12-30: this repository addition design is for anyone to use, on Ubuntu first. What is built stays true.
 
@@ -153,7 +153,7 @@ Nothing of a draft works on tickets, so an add can stop anywhere and stay stoppe
 | The App is installed | The App on the repo. It lets yard read and write there, and yard does neither until there is a draft, but for `look` |
 | The role is made | The role, its account, folder, charter and login. It answers posts like any role and has no repo |
 | The draft | A file in `repos.d` with `on = false` |
-| The clones | Clones on `yardd`'s host and each lane host. A clone that failed part-way is removed and tried again at the next `add` or restart |
+| The clones | Clones on `yardd`'s host and each lane host. A clone that failed part-way is removed and tried again at the next `add` or restart. Making and removing them is built (t-3131); the commands that call it are not |
 | The tools | The tools, for every repo |
 | The merge block | The rule on GitHub. With yard not on, nobody posts `yard/review`, so **nothing can be merged into that branch**. The chief says so before step 8, and does step 8 last when people already work in the repo |
 
@@ -173,7 +173,7 @@ Each row of setup.md section 1 marked "Interview, by adding a repo", and where i
 | `refuse_harness` | Not part of adding a repo: it says which harnesses a host will not start. Setup's `worker.toml` starts with it empty, and the chief brings it up only if a host cannot run one |
 | Install the App on a repo | Part `app` |
 | The repo's ruleset | Part `merge_block`, section 6 |
-| A clone per repo and its push credential; the clone for `yardd`; the lane's clone | Parts `clone` and `host:<name>`. `yardd` clones with its App token, through `yard credential`. Each host's runner clones as the lane user when `yardd` orders it, with a token that can only read, given for that one call and stored nowhere |
+| A clone per repo and its push credential; the clone for `yardd`; the lane's clone | Parts `clone` and `host:<name>`. `yardd` clones with its App token, through `yard credential`. Each host's runner clones as the lane user when `yardd` orders it, with a token that can only read, given for that one call and stored nowhere. Built (t-3131), with nothing that calls it until the add commands are built (worker.md section 2, `clone_repo`) |
 | Per-repo keys: base branch, role, checks, required checks, deep paths | The draft, section 3 |
 | `standup_chair` | Part `role`. The second role asks the owner who leads the stand-up; it is a key of `yard.toml`, set with `sudo yard-setup config` |
 
