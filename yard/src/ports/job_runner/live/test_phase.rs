@@ -128,7 +128,7 @@ impl LiveJobRunner {
             tokens.insert(test.clone(), token.clone());
         }
         let rev = order.head.as_ref().map(|head| head.0.clone());
-        let (cwd, check) = self.ready_slot(&test, &order, &check, rev.as_deref())?;
+        let (cwd, check, slot) = self.ready_slot(&test, &order, &check, rev.as_deref())?;
         // Where the test slot's checkout is, so its supervisor samples the size.
         let _ = fs::write(
             dir.join(supervise::CHECKOUT),
@@ -138,7 +138,7 @@ impl LiveJobRunner {
         // The test job uses its check's tools.
         self.tools_env(&mut command, &self.dir(key), &[]);
         let command = self.with_lane_token(command, token.as_ref())?;
-        self.spawn_supervisor(&dir, command)
+        self.spawn_in_slot(&dir, command, slot)
     }
 
     /// Remove the archive of the check `key`: its test job has ended, or its

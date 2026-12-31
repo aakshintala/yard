@@ -1,4 +1,4 @@
-//! The small config tables: `[tools]`, waits, the owner's settings, session
+//! The small config tables: `[tools]`, `[skills]`, waits, the owner's settings, session
 //! logs, the store, quotas, parks, status notes and tickets.
 
 use super::*;
@@ -22,6 +22,36 @@ pub(crate) struct Tools {
     /// such a version.
     #[serde(default)]
     pub(crate) forbid: Vec<String>,
+}
+
+/// `[skills]` (`docs/design/skills.md`).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Skills {
+    /// The pack's GitHub repo, `owner/name`. It need not be in `[repos]`.
+    pub(crate) repo: String,
+}
+
+impl Skills {
+    /// The repo's name goes into a URL and a path, so it is held to the
+    /// characters GitHub allows.
+    pub(super) fn validate(&self) -> Result<(), String> {
+        let part = |part: &str| {
+            !part.is_empty()
+                && !part.starts_with('.')
+                && !part.ends_with(".git")
+                && part
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        };
+        match self.repo.split_once('/') {
+            Some((owner, name)) if part(owner) && part(name) => Ok(()),
+            _ => Err(format!(
+                "[skills] repo is {:?}: name the GitHub repository as owner/name",
+                self.repo
+            )),
+        }
+    }
 }
 
 /// `[waits]` (`docs/design/parks.md`, section 1): when a wait that lasts

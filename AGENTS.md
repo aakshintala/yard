@@ -45,6 +45,7 @@ Each rule has one owning doc. Read it before changing what it decides; where a m
 - Moving a repo's tickets onto yard: `yard/docs/design/move.md`.
 - Roles, charters, activations, journals and lessons: `yard/docs/design/roles.md`.
 - Sign-in, tokens, lane users or GitHub Apps: `yard/docs/design/identities.md`.
+- The owner's skills pack, how roles search it and load a skill: `yard/docs/design/skills.md`.
 - Setting up yard for a new person: the install script, the chief's own session, or the interview: `yard/docs/design/setup.md`.
 - What a release must pass, its number and notes, data kept across updates, or the published guides: `yard/docs/design/release.md`.
 - `yard worker` and running jobs on a machine: `yard/docs/design/worker.md`.

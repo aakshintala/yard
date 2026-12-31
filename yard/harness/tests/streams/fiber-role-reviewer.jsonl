@@ -1,0 +1,4 @@
+{"kind":"tool_call_requested","action_id":"a_scratch","payload":{"name":"shell","arguments":{"command":"rm -rf /scratch/marker","timeout_ms":600000}}}
+{"kind":"permission_resolved","action_id":"a_scratch","payload":{"decision":"allow","decided_by":"reviewer","reversible":false,"reviewer":{"model":"opencode-go/deepseek-v4.1-flash","stage":2}}}
+{"kind":"tool_call_started","action_id":"a_scratch","payload":{}}
+{"kind":"tool_call_completed","action_id":"a_scratch","payload":{"status":"completed"}}
