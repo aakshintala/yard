@@ -217,6 +217,7 @@ Otherwise `host` is null, so `yard waits` charges no one host and System shows t
 Placed rows are unchanged.
 Old closed rows keep their recorded host: no migration guesses restrictions that were never recorded, and those totals age out of the reporting window.
 System counts open `lane_cap` waits by host; `yard status` reports the same count as `hosts[].lane_cap_waiting` and `waiting for a lane` in text.
+It also lists the tickets a rented machine keeps waiting, as `hosts[].machine_waiting` (`ticket`, `reason`, `cause`) and `t-12 waits host_waking (starting)` in text.
 Its `lanes.waiting` instead reports lanes held without a running job, as in section 6a.
 
 | Piece | Rule |
@@ -245,7 +246,7 @@ A refusal `yardd` gains later gets a name here before it merges.
 | `build_slot` | No build slot: full, the repo's share, a guard, memory or disk: `cause` is `full`, `repo_full`, `guard_disk`, `guard_memory`, `guard_cpu`, `spacing` (a build 30 seconds after the last start on a host that reads its CPU pressure: repos.md section 5), `unread`, `clearing` (the repo's cache is being cleared), `unkept` (the slot's hold could not be stored), `memory`, `disk`, `main_fix` (a red main's fix that fits waits too, and goes first: order.md (The fix of a red main goes first for a build slot)), `urgent` (a fitting urgent ticket's build waits too and goes first), `marked` (a build marked for the host that fits waits too, and goes first: order.md (A ticket marked for a host goes first there)), `queued` (a build that fits and is ahead in the plain order gets the slot: section 6, Slot order), `restoring` (yardd restarted and the host's worker has not registered since: its holds from before the restart are not yet restored, so no slot is given there to a check, a `yard slot run` or a split check's tests, t-922, t-1230), `stopped`, `test_full`, `test_unread`, `test_guard_cpu`, `test_memory`, `test_disk` or `test_other`. These cover the variants of `HeldBack` and guard limits; details are in `detail` | `HeldBack` |
 | `memory`, `disk`, `cpu` | The host is past that floor, or its CPU pressure ceiling (repos.md section 5) | placement, admission |
 | `host` | No connected host lists the repo, the host is down, or it has sent no reading | placement, admission, `Wait::HostDown` |
-| `host_waking` | The ticket's rented host is asleep or on its way up (machines.md section 3). `cause` is `starting`, or `setup` while a setup step is open. A ticket that waits on checks, GitHub, a red main, a pause or a merge hold keeps that row until the wait ends | admission |
+| `host_waking` | The ticket's rented host is asleep or on its way up (machines.md section 3): the host it is placed on, or for a new ticket the sleeping one placement chose since no connected host has a lane. `cause` is `starting`, or `setup` while a setup step is open. A ticket that waits on checks, GitHub, a red main, a pause or a merge hold keeps that row until the wait ends | admission |
 | `no_tools` | The host has no tools version yet (section 9) | `Wait::NoTools` |
 | `paused` | Launching is paused | admission |
 | `sweep` | A sweep ticket holds the repo, or this one is the sweep and lanes are busy | admission |

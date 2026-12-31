@@ -18,7 +18,7 @@ pub(in crate::service::machines) fn refused_start(service: &str, why: &str) -> S
 
 /// Whether `why` says a start was refused: yard does not ask again until a
 /// person says so with `yard host sleep`.
-pub(in crate::service::machines) fn start_was_refused(why: &str) -> bool {
+pub(crate) fn start_was_refused(why: &str) -> bool {
     why.contains(REFUSED)
 }
 
@@ -63,15 +63,10 @@ impl Look<'_> {
     /// The ticket a sleeping machine may be woken for now.
     pub(super) fn woken_for(&self) -> Result<Option<TicketId>, PassError> {
         let Pass { store, .. } = *self.pass;
-        let host = &self.row.host;
-        if self.watch.held
-            || self.waiting()
-            || start_was_refused(&self.row.why)
-            || store.open_machine_ask(KeepItem::Deletion, host)?.is_some()
-        {
+        if self.watch.held || self.waiting() || !sleeping::may_wake(store, &self.row)? {
             return Ok(None);
         }
-        Ok(rented_need::asks_to_wake(store, host)?)
+        Ok(rented_need::asks_to_wake(store, &self.row.host)?)
     }
 
     /// Wake a stopped machine for work on its disk. One still stopping is

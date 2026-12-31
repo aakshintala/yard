@@ -540,6 +540,11 @@ impl Dispatcher {
                     match row {
                         Some(row) => {
                             if let Some(row) = self.refused_row(&state, id, row)? {
+                                // The next ticket of this tick counts the
+                                // lane this one is to have there.
+                                if row.reason == Reason::HostWaking {
+                                    write_wait(&self.store, id, Some(&row))?;
+                                }
                                 rows.push((id, Some(row)));
                             }
                         }

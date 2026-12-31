@@ -9,7 +9,7 @@ use crate::ports::job_runner::supervise::tests::LeasedJob;
 use crate::ports::network::{Device, fake::Fake as FakeNetwork};
 use crate::ports::rental::Limits;
 use crate::ports::rental::fake::Fake;
-use crate::store::testing;
+use crate::store::{Reason, Waiting, testing};
 
 #[path = "idle_tests.rs"]
 mod idle_tests;
@@ -999,7 +999,7 @@ fn a_bounded_call_to_a_silent_worker_ends_at_its_limit() {
     assert!(error.contains("no answer within"), "{error}");
 }
 
-/// `yard status` says why a host sleeps, and never offers to forget it:
+/// `yard status` says why a host sleeps and which ticket wakes it, and never offers to forget it:
 /// forgetting parks its tickets as lost while its disk is safe.
 #[test]
 fn an_asleep_host_shows_its_reason_and_is_not_forgotten() {
@@ -1011,9 +1011,20 @@ fn an_asleep_host_shows_its_reason_and_is_not_forgotten() {
     store
         .create_rented_machine(&row(HOST, ASLEEP, "no ticket for 20 minutes"))
         .unwrap();
+    let waits = testing::ticket(&store, "waits", &[]).id;
+    let waking = Waiting::new(Reason::HostWaking).on(HOST).cause("starting");
+    store.start_yardd_run_of("test").unwrap();
+    store.yardd_ticked().unwrap();
+    store.wait_set(waits, &waking).unwrap();
     let shared = Shared::new(1);
-    let (_, text) = crate::service::server::status(&config, &clock, &shared).unwrap();
+    let (json, text) = crate::service::server::status(&config, &clock, &shared).unwrap();
     assert!(text.contains("asleep: no ticket for 20 minutes"), "{text}");
+    let shown = format!("{waits} waits host_waking (starting)");
+    assert!(text.contains(&shown), "{text}");
+    let hosts = json["hosts"].as_array().unwrap();
+    let rented = hosts.iter().find(|host| host["name"] == HOST).unwrap();
+    let row = serde_json::json!({"ticket": waits, "reason": "host_waking", "cause": "starting"});
+    assert_eq!(rented["machine_waiting"], serde_json::json!([row]));
     let error = hosts::forget(&store, &config, &shared, HOST, "admin", 0).unwrap_err();
     assert!(error.to_string().contains("asleep"), "{error}");
 }

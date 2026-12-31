@@ -194,6 +194,9 @@ pub struct Shared {
     pub(crate) wake: Arc<dispatcher::Wake>,
     /// Raised by a config reload, so the skills pack is read at once.
     pub(crate) skills_wake: Arc<dispatcher::Wake>,
+    /// The rented hosts that take no new work though their worker may be
+    /// connected: they sleep or are going to, or are being set up.
+    resting: Mutex<BTreeSet<String>>,
     /// How long the dispatcher's tick has run and its step, for
     /// `yard status` to say when it is stuck.
     pub(crate) tick: dispatcher::TickProgress,
@@ -502,6 +505,21 @@ impl State {
 }
 
 impl Shared {
+    /// Note whether a rented host rests.
+    pub(crate) fn rest(&self, host: &str, rests: bool) {
+        let mut resting = self.resting.lock().unwrap_or_else(|e| e.into_inner());
+        match rests {
+            true => resting.insert(host.to_string()),
+            false => resting.remove(host),
+        };
+    }
+
+    /// Whether a rented host rests.
+    pub(crate) fn rests(&self, host: &str) -> bool {
+        let resting = self.resting.lock().unwrap_or_else(|e| e.into_inner());
+        resting.contains(host)
+    }
+
     /// Add the requests counted since the last call to today's tallies; what
     /// cannot be written is kept for the next one.
     pub(crate) fn save_request_tallies(&self, store: &Store) -> Result<(), StoreError> {
@@ -617,6 +635,7 @@ impl Shared {
             drops: drops::Drops::default(),
             wake: Arc::new(dispatcher::Wake::default()),
             skills_wake: Arc::default(),
+            resting: Mutex::default(),
             tick: dispatcher::TickProgress::default(),
             backups: dispatcher::BackupRuns::default(),
             issue_turns: Mutex::new(HashMap::new()),

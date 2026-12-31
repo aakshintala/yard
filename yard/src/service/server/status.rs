@@ -24,7 +24,10 @@ use crate::dispatcher::{self, LaneUse, host_lanes, parked};
 use crate::ports::clock::Clock;
 use crate::ports::github::live::{GhToken, TokenCache};
 use crate::store::machine_asks::ASLEEP;
-use crate::store::{Store, StoreError, TicketState};
+use crate::store::{Reason, Store, StoreError, TicketState};
+
+/// The waits a rented machine causes (worker.md section 6b).
+const MACHINE_WAITS: [Reason; 1] = [Reason::HostWaking];
 
 /// `yard gh-token`: a 1-hour token of the agents App for `repo` alone, with
 /// the permissions [`authz::gh_token_permissions`] gives `actor`, with
@@ -471,6 +474,13 @@ pub(crate) fn status(
             .iter()
             .filter(|wait| wait.reason == "lane_cap" && wait.host.as_deref() == Some(name.as_str()))
             .count();
+        // Tickets a rented machine keeps waiting, with why (worker.md
+        // section 6b).
+        let machine_waits: Vec<_> = open_waits
+            .iter()
+            .filter(|wait| wait.host.as_deref() == Some(name.as_str()))
+            .filter(|wait| MACHINE_WAITS.iter().any(|why| why.name() == wait.reason))
+            .collect();
         // The lanes held for a repo here, each with the lanes its tickets
         // take now (repos.md section 5, "Lanes held for a repo").
         let reserve = dispatcher::reserve_use(&store, config, name, &taking)?;
@@ -532,6 +542,9 @@ pub(crate) fn status(
             "asleep": asleep,
             "lanes": lanes_json(in_use, caps.lanes, waiting_here, released, here.at_merge.len()),
             "lane_cap_waiting": lane_cap_waiting,
+            "machine_waiting": machine_waits.iter().map(|wait| json!({
+                "ticket": wait.ticket, "reason": wait.reason, "cause": wait.cause,
+            })).collect::<Vec<_>>(),
             "reserve": reserve.iter().map(|hold| json!({
                 "repo": hold.repo, "held": hold.held, "used": hold.used,
             })).collect::<Vec<_>>(),
@@ -606,6 +619,15 @@ pub(crate) fn status(
             }
         ));
         host_lines.push(format!("; waiting for a lane {lane_cap_waiting}"));
+        for wait in &machine_waits {
+            let cause = wait.cause.as_deref().map(|cause| format!(" ({cause})"));
+            host_lines.push(format!(
+                "; {} waits {}{}",
+                wait.ticket,
+                wait.reason,
+                cause.unwrap_or_default()
+            ));
+        }
         host_lines.push(format!("; on checks without a lane {released}"));
         host_lines.push(at_merge);
         if !reserve.is_empty() {

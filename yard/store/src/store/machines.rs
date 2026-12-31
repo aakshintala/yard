@@ -105,6 +105,8 @@ pub struct MachineWatch {
     pub asked_price: Option<f64>,
     /// When the person was asked about a machine no config names.
     pub asked_left: Option<i64>,
+    /// Its worker last said that it takes only tickets marked for its host.
+    pub only_marked: bool,
     /// When the person was asked about a machine no ticket has used.
     pub asked_unused: Option<i64>,
 }

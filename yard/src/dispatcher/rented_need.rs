@@ -5,12 +5,13 @@
 //! wake (`service/machines/pass/idle.rs`) and the dispatcher's wait rows all
 //! read it here, so they cannot disagree.
 
+use super::hosts::connected;
 use super::passes::{merge_wait_stands, stands_down};
+use super::sleeping::may_wake;
 use super::waits;
 use crate::config::{Config, shown_host};
 use crate::service::{Shared, State, hosts};
-use crate::store::machine_asks::{DELETED, UP};
-use crate::store::{KeepItem, OpenWait, Reason, Store, StoreError, Waiting};
+use crate::store::{OpenWait, Reason, Store, StoreError, Waiting};
 use crate::types::TicketId;
 
 /// How much a rented host is needed, least first.
@@ -155,13 +156,14 @@ pub(super) fn refused_row(
         _ => return Ok(Some(row)),
     };
     let rented = config.hosts.get(&host).is_some_and(|h| h.rented.is_some());
-    if !rented || store.placed_on(id)?.as_deref() != Some(host.as_str()) {
+    // A ticket placed nowhere is only offered the host once it is up.
+    if !rented || store.placed_on(id)?.is_some_and(|on| on != host) {
         return Ok(Some(row));
     }
     let Some(machine) = store.live_rented_machine(&host)? else {
         return Ok(Some(row));
     };
-    if machine.wanted == UP && shared.workers.get(&host).is_some() {
+    if connected(config, shared, &host) {
         return Ok(Some(row));
     }
     if !store.close_requested()?.contains(&id) {
@@ -175,11 +177,7 @@ pub(super) fn refused_row(
         }
     }
     // Nothing wakes it: the ticket waits on a host that is not there.
-    if machine.wanted == DELETED
-        || machine.leaving_step.is_some()
-        || store.machine_watch(machine.id)?.held
-        || store.open_machine_ask(KeepItem::Deletion, &host)?.is_some()
-    {
+    if !may_wake(store, &machine)? {
         return Ok(Some(row));
     }
     let cause = match machine.setup_step {

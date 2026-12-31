@@ -1,18 +1,23 @@
-//! The waits of tickets whose worktree is on a rented host that sleeps, and
-//! what asks for it (machines.md section 3, worker.md section 6b).
+//! Tickets placed on a rented host that sleeps, their waits, and what asks
+//! for it (machines.md section 3, worker.md section 6b).
 
 use super::wait_rows::{Rig, reasons, rig_with};
 use super::*;
 use crate::ports::github::{Check, CheckState, Mergeable, PrSnapshot, PrState};
 use crate::store::machine_asks::{ASLEEP, UP};
-use crate::store::machines::RentedMachine;
+use crate::store::machines::{MachineCapacity, RentedMachine};
 use crate::store::{Reason, Waiting};
 
 const RENTED: &str = "rented-1";
 
 /// The service host, and a rented one whose machine is `wanted`.
 fn rig(name: &str, wanted: &str) -> Rig {
+    rig_edited(name, wanted, |_| {})
+}
+
+fn rig_edited(name: &str, wanted: &str, edit: impl FnOnce(&mut Config)) -> Rig {
     let rig = rig_with(name, 2, |config| {
+        edit(config);
         let mut host = config.hosts[&config.service.host].clone();
         host.worker_token = Some(PathBuf::from("token"));
         host.rented = Some(crate::config::rentals::RentedHost {
@@ -145,4 +150,80 @@ fn checks_that_end_ask_their_sleeping_host_up() {
     rig.advance(120);
     rig.tick();
     assert_eq!(open(&rig, id), waking("starting"));
+}
+
+/// What the rented host's worker last said, kept while its machine sleeps.
+fn reported(rig: &Rig, lanes: u32, system: &str) {
+    let machine = rig.store.live_rented_machine(RENTED).unwrap().unwrap();
+    let capacity = MachineCapacity {
+        lanes: Some(lanes),
+        repos: rig.config.repos.keys().cloned().collect(),
+        system: Some(system.into()),
+    };
+    rig.store
+        .put_machine_capacity(machine.id, &capacity)
+        .unwrap();
+}
+
+/// The machine costs money only when no connected host has a lane, and one
+/// lane there is never promised to two tickets.
+#[test]
+fn a_new_ticket_wakes_a_sleeping_host_only_when_no_other_has_a_lane() {
+    let mut rig = rig("waking-new", ASLEEP);
+    reported(&rig, 1, "linux");
+    rig.filler("busy");
+    let runs = ticket(&rig.store, "runs", &[]).id;
+    rig.script(runs, vec![super::wait_rows::ci()]);
+    let wakes = ticket(&rig.store, "wakes", &[]).id;
+    let waits = ticket(&rig.store, "waits", &[]).id;
+    rig.tick();
+    assert_eq!(open(&rig, wakes), waking("starting"));
+    let wait = rig.store.open_wait(waits).unwrap().unwrap();
+    assert_ne!(wait.reason, "host_waking");
+    let ran = rig.store.open_wait(runs).unwrap();
+    assert!(ran.is_none_or(|row| row.host.as_deref() != Some(RENTED)));
+    // Nothing of it is on that disk, so a lane that frees takes it.
+    assert_eq!(rig.store.placed_on(wakes).unwrap(), None);
+}
+
+/// No machine is woken for a ticket that could not run there or may not
+/// start, nor one that yard holds.
+#[test]
+fn a_ticket_that_cannot_run_there_wakes_no_machine() {
+    for case in ["kind", "repo", "held", "limit", "marked"] {
+        let mut rig = rig_edited(&format!("no-wake-{case}"), ASLEEP, |config| {
+            for repo in config.repos.values_mut() {
+                let mac = crate::config::HostKind::Mac;
+                repo.host_for_label.insert("area:app".into(), mac);
+            }
+            if case == "limit" {
+                config.started_limit = Some(0);
+            }
+        });
+        reported(&rig, 1, "linux");
+        for title in ["one", "two"] {
+            rig.filler(title);
+        }
+        let machine = rig.store.live_rented_machine(RENTED).unwrap().unwrap();
+        let mut watch = rig.store.machine_watch(machine.id).unwrap();
+        let id = ticket(&rig.store, "new", &[]).id;
+        match case {
+            "kind" => rig.store.label(id, "area:app", false).map(|_| ()).unwrap(),
+            "repo" => {
+                let none = MachineCapacity {
+                    lanes: Some(1),
+                    repos: Vec::new(),
+                    system: None,
+                };
+                rig.store.put_machine_capacity(machine.id, &none).unwrap();
+            }
+            "held" => watch.held = true,
+            "marked" => watch.only_marked = true,
+            _ => {}
+        }
+        rig.store.put_machine_watch(machine.id, &watch).unwrap();
+        rig.tick();
+        let wait = rig.store.open_wait(id).unwrap().unwrap();
+        assert_ne!(wait.reason, "host_waking", "{case}");
+    }
 }

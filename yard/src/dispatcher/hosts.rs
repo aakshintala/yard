@@ -1,6 +1,7 @@
 //! Hosts' caps, connections and marks, tickets in flight, and placement.
 
 use super::*;
+use crate::service::machines::asks::READY;
 
 /// The caps of `host`: the store's, else the config's, each lowered to
 /// the host's own ceiling: its worker's `capacity`, or for a host that runs
@@ -153,9 +154,13 @@ pub fn apply_review_job_cap(shared: &Shared) {
 
 /// Whether `host` can take calls now: a host with no `worker_token` runs in
 /// this process and always can; any other needs its worker connected. A
-/// host not in `[hosts]` never can.
+/// rented host takes none until renting is ready, nor while its machine
+/// rests. A host not in `[hosts]` never can.
 pub fn connected(config: &Config, shared: &Shared, host: &str) -> bool {
-    config.hosts.get(host).is_some_and(|h| h.rented.is_none())
+    config
+        .hosts
+        .get(host)
+        .is_some_and(|h| h.rented.is_none() || (READY && !shared.rests(host)))
         && (!config.remote(host) || shared.workers.get(host).is_some())
 }
 
@@ -736,6 +741,23 @@ pub fn placement(
     {
         best = spared;
     }
+    // A connected host always comes before waking one, and so does one whose
+    // state is about to be read.
+    if best.as_ref().is_none_or(|((.., score), _)| *score <= 0)
+        && unread.is_none()
+        && fit_unread.is_none()
+    {
+        // Its worktree is on that disk: no other host is offered it.
+        let asleep = match &placed_on {
+            Some(host) => (super::sleeping::rented(config, host)
+                && !connected(config, shared, host))
+            .then(|| host.clone()),
+            None => super::sleeping::sleeping_host(store, config, shared, ticket, &rule)?,
+        };
+        if let Some(host) = asleep {
+            return Ok(Ok(host));
+        }
+    }
     if !own_work.is_empty() && best.as_ref().is_none_or(|((.., score), _)| *score <= 0) {
         return Ok(Err(Unplaced::OwnWork { hosts: own_work }));
     }
@@ -892,6 +914,8 @@ pub fn open_prs(
             limit += caps(store, config, shared, host)?.lanes;
         }
     }
+    // Lanes of a sleeping host count: new work there wakes it.
+    limit += super::sleeping::lanes_asleep(store, config, shared, repo)?;
     if let Some(cap) = config.repos.get(repo).and_then(|repo| repo.open_pr_limit) {
         limit = limit.min(cap);
     }

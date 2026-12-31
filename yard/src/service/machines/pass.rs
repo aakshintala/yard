@@ -14,10 +14,13 @@ mod forgotten;
 pub(super) mod idle;
 mod stopped;
 
+pub(crate) use idle::start_was_refused;
+
 use std::sync::Arc;
 use std::time::Duration;
 
 use crate::config::{Config, shown_host};
+use crate::dispatcher::sleeping;
 use crate::ports::network::PrivateNetwork;
 use crate::ports::rental::{Failure, Machine, Rental, State};
 use crate::service::{Shared, hosts};
@@ -25,7 +28,7 @@ use crate::store::Revoke;
 use crate::store::alerts::{ANY_REMOTE, AlertKind, Raise};
 use crate::store::cards::{Card, host_back, host_card};
 use crate::store::machine_asks::{ASLEEP, DELETED, RentAsk, UP, dollars};
-use crate::store::machines::{MachineWatch, RentedMachine, utc_date};
+use crate::store::machines::{MachineCapacity, MachineWatch, RentedMachine, utc_date};
 use crate::store::{KeepItem, Labels, Store, StoreError};
 use crate::types::{TicketId, Timestamp};
 
@@ -326,6 +329,9 @@ impl Look<'_> {
             row.wanted = wanted.into();
             row.why = why;
         })?;
+        self.pass
+            .shared
+            .rest(&self.row.host, sleeping::rests(&self.row));
         self.new_stretch();
         self.save()
     }
@@ -416,6 +422,7 @@ impl Look<'_> {
     fn step(mut self) -> Result<(), PassError> {
         let now = self.pass.now;
         let connected = self.pass.connected(&self.row.host);
+        self.keep_capacity()?;
         if self.row.leaving_step.is_some() && self.row.wanted != DELETED {
             return self.leave();
         }
@@ -521,6 +528,26 @@ impl Look<'_> {
             }
         }
         self.save()
+    }
+
+    /// Keep what a connected worker says it can run: placement reads it
+    /// while the machine sleeps.
+    fn keep_capacity(&mut self) -> Result<(), PassError> {
+        let store = self.pass.store;
+        let worker = self.pass.shared.workers.get(&self.row.host);
+        let Some(said) = worker.and_then(|worker| worker.capacity()) else {
+            return Ok(());
+        };
+        self.watch.only_marked = said.only_marked;
+        let said = MachineCapacity {
+            lanes: said.lanes,
+            repos: said.repos,
+            system: said.os,
+        };
+        if store.machine_capacity(self.row.id)?.as_ref() != Some(&said) {
+            store.put_machine_capacity(self.row.id, &said)?;
+        }
+        Ok(())
     }
 
     /// Close the call whose answer was lost, and the machine's running span,
