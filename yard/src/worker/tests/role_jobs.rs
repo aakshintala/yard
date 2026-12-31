@@ -41,12 +41,12 @@ fn remote_calls_keep_the_saved_route_and_launch_only_once() {
         runner: "configured-role.sock".into(),
         mapping_revision: "mapping-1".into(),
     };
-    jobs.remote.insert(
-        SESSION.into(),
-        RemoteRole {
+    jobs.route_to(
+        SESSION,
+        Some(RemoteRole {
             route: route.clone(),
             policy_digest: "a".repeat(64),
-        },
+        }),
     );
     jobs.workers = Some(workers);
     let expected = route.clone();
@@ -143,12 +143,12 @@ fn remote_calls_keep_the_saved_route_and_launch_only_once() {
     restored.send_mid_run = false; // The service host's setting is not the remote session's ack.
     let mut changed = route;
     changed.host = "wrong-host".into();
-    restored.remote.insert(
-        SESSION.into(),
-        RemoteRole {
+    restored.route_to(
+        SESSION,
+        Some(RemoteRole {
             route: changed,
             policy_digest: "b".repeat(64),
-        },
+        }),
     );
     assert_eq!(restored.start(SESSION, &session).unwrap(), handle);
     assert_eq!(
@@ -209,7 +209,7 @@ fn remote_resume_stays_on_the_original_route() {
         route,
         policy_digest: "a".repeat(64),
     };
-    jobs.remote.insert(SESSION.into(), saved(route.clone()));
+    jobs.route_to(SESSION, Some(saved(route.clone())));
     let responses = connection.clone();
     let fake = std::thread::spawn(move || {
         let mut reader = BufReader::new(remote);
@@ -244,7 +244,7 @@ fn remote_resume_stays_on_the_original_route() {
     let session = spec(JobKind::Activation, hosts.charter());
     let from = jobs.start(SESSION, &session).unwrap();
     // Restarted routing must use the launch mark, even with no configured source.
-    jobs.remote.remove(SESSION);
+    jobs.route_to(SESSION, None);
     let next = "t-0-activation-1000-2";
     let refused = |jobs: &RoleRouter, key: &str, from: &JobHandle| {
         let error = jobs.resume(key, from, &session, "continue").unwrap_err();
@@ -271,10 +271,10 @@ fn remote_resume_stays_on_the_original_route() {
             5 => changed.mapping_revision = "mapping-2".into(),
             _ => changed.generation += 1,
         }
-        jobs.remote.insert(next.into(), saved(changed));
+        jobs.route_to(next, Some(saved(changed)));
         refused(&jobs, next, &from);
     }
-    jobs.remote.insert(next.into(), saved(same));
+    jobs.route_to(next, Some(saved(same)));
     refused(&jobs, next, &JobHandle(OTHER.into())); // home -> remote
     refused(&jobs, next, &JobHandle("t-0-activation-1000-4".into())); // account -> remote
     assert_eq!(
@@ -356,7 +356,7 @@ impl Hosts {
         RoleRouter {
             home: LiveJobRunner::new(home),
             send_mid_run: true,
-            remote: BTreeMap::new(),
+            remote: Box::new(|_| Ok(None)),
             workers: None,
             accounts: BTreeMap::from([("surveyor".to_string(), account)]),
             role_of: Box::new(|key| {
@@ -631,17 +631,19 @@ fn other_jobs_stay_in_yardds_own_runner() {
         assert!(hosts.at_home(key).join("order.json").exists());
     }
     // A later remote route proposal must not relocate an existing local job.
-    jobs.remote.insert(
-        OTHER.into(),
-        serde_json::from_value(serde_json::json!({
-            "route": {
-                "role": "chief", "activation": 3, "key": OTHER, "host": "remote",
-                "generation": 1, "uid": own_uid(), "account": "yard-role-chief",
-                "runner": "configured-role.sock", "mapping_revision": "mapping-1"
-            },
-            "policy_digest": "a".repeat(64)
-        }))
-        .unwrap(),
+    jobs.route_to(
+        OTHER,
+        Some(
+            serde_json::from_value(serde_json::json!({
+                "route": {
+                    "role": "chief", "activation": 3, "key": OTHER, "host": "remote",
+                    "generation": 1, "uid": own_uid(), "account": "yard-role-chief",
+                    "runner": "configured-role.sock", "mapping_revision": "mapping-1"
+                },
+                "policy_digest": "a".repeat(64)
+            }))
+            .unwrap(),
+        ),
     );
     assert!(!hosts.charter().join("policy").exists());
     for key in [SESSION, OTHER] {

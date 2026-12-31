@@ -21,6 +21,38 @@ pub(super) fn drawn(t: &Thread) -> u64 {
     }
 }
 
+/// The last laid-out position of the visible thread, for opt-in measurement.
+#[cfg(target_os = "macos")]
+pub(in crate::ui) fn measure_position(st: &State) -> Option<ScrollPos> {
+    let Screen::Thread(t) = st.conversation_top() else {
+        return None;
+    };
+    if !matches!(t.read, Read::Ready(_)) {
+        return None;
+    }
+    let (pos, laid) = t.scroll.get();
+    (laid != 0 && laid == drawn(t)).then_some(pos)
+}
+
+/// Reveal all already-read posts before the opt-in scroll measurement starts.
+#[cfg(target_os = "macos")]
+pub(in crate::ui) fn measure_reveal_all(st: &mut State) -> bool {
+    let Screen::Thread(t) = st.conversation_top_mut() else {
+        return false;
+    };
+    let Read::Ready(thread) = &t.read else {
+        return false;
+    };
+    let Some(first) = thread.posts.first().map(|post| post.id) else {
+        return false;
+    };
+    if bounds(t.first, t.last, &thread.posts).0 == 0 {
+        return false;
+    }
+    t.first = Some(first);
+    true
+}
+
 /// Runs each frame: when the thread drawn is scrolled to its top and older posts are left,
 /// shows the next [`WINDOW`] above and keeps the post that was at the top where it is. A
 /// stand-up's head is above its window, so there every older post shows, under the head, and the

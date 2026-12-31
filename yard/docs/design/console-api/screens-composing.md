@@ -56,7 +56,7 @@ Settled in D-448-1:
    A reaction after the item is sent opens a new window.
    Reactions to two posts are two items.
    With one reactor the item reads `<Name> reacted <emoji> to your post <id>: <its first line>`; with several, `<Name> reacted <emoji> and <Name> reacted <emoji> <emoji> to your post <id>: <its first line>`, the reactors in the order they first reacted, each with its emojis in order, joined by ", " and a final " and ".
-   The pending window is a row in `reaction_windows`, written with the reaction, so the CLI and the console, which write through their own stores, open it alike; D-448-1 allowed it to be held in memory and lost on a restart.
+   The pending window is a row in `reaction_windows`, written with the reaction, so the CLI and the console, which write through their own stores, open it alike.
    `yardd` sends the items due every 2 seconds, so an item arrives 5 to 7 seconds after the first reaction.
    The window is settled at its deadline, not at the tick: a reaction or removal that arrives after the 5 seconds and before the tick first sends the item the window held, then applies.
    A reaction belongs to the window with `opened_at <= at < opened_at + 5s`, so one made in the millisecond a window ends opens the next.
@@ -119,7 +119,6 @@ The cutoff is fixed, not a setting.
 A line after the threads counts older open threads omitted and gives `yard search --kind post <words>` to search them; there is no line when none are omitted.
 If one-line entries still exceed the subject budget, the quietest threads are omitted first and included in that count.
 Channels, roles and instructions are never omitted; if these cannot fit the brief still fails.
-This replaces D-125-5's rule that no entry is omitted.
 No thread is changed, closed or hidden, and app lists and `yard read --open-topics` are unchanged.
 
 ### The Direct box

@@ -12,6 +12,15 @@ mod external;
 use crate::store::Job;
 pub(crate) use external::hold_external;
 
+fn capture_ticket_body(
+    store: &Store,
+    ticket: TicketId,
+    body: &str,
+    parent: &Ticket,
+) -> Result<String, CliError> {
+    Ok(capture_body(body, parent, &store.facts(ticket)?.ruled_out))
+}
+
 pub(super) fn commitment_command(
     command: &CommitmentCommand,
     store: &Store,
@@ -375,25 +384,25 @@ pub(super) fn ticket_command(
                 return Err(CliError::Usage("the body is blank".to_string()));
             }
             let parent = store.ticket(*ticket)?;
-            let events = store
-                .events(*ticket)?
-                .iter()
-                .map(Event::from_row)
-                .collect::<Result<Vec<_>, _>>()?;
-            let ruled_out = capture_ruled_out(&events);
             let fields = NewTicket {
                 github_issue: None,
                 repo: parent.repo.clone(),
                 title: title.trim().to_string(),
-                body: capture_body(&body, &parent, &ruled_out),
+                body: capture_ticket_body(store, *ticket, &body, &parent)?,
                 kind: TicketKind::Task,
                 internal: true,
                 blocked_by: Vec::new(),
                 tier: Tier::Normal,
             };
-            let check = |rows: &[EventRow]| {
+            let check = || {
                 guard()?;
-                cause_not_found_parked(*ticket, rows)
+                let rows: Vec<_> = store
+                    .kept_stop(*ticket)
+                    .map_err(|error| error.to_string())?
+                    .into_iter()
+                    .map(|stop| stop.row)
+                    .collect();
+                cause_not_found_parked(*ticket, &rows)
             };
             let warning = sighting_unavailable(&parent, config);
             let (capture, rows) =
@@ -447,24 +456,16 @@ pub(super) fn ticket_command(
             }
             let name = named_decision.name();
             let ends_checks = pipeline.writes_code(node);
-            let rows = store.place_ticket_ending_checks(
+            let rows = store.place_ticket_ending_checks_kept(
                 *ticket,
                 node,
                 by,
                 &name,
                 ends_checks,
-                |rows| {
+                || {
                     guard()?;
-                    let events = rows
-                        .iter()
-                        .map(Event::from_row)
-                        .collect::<Result<Vec<_>, _>>()
-                        .map_err(|error| error.to_string())?;
-                    match pipeline.placement_refused(
-                        *ticket,
-                        node,
-                        &crate::conductor::Facts::fold(&events),
-                    ) {
+                    let facts = store.facts(*ticket).map_err(|error| error.to_string())?;
+                    match pipeline.placement_refused(*ticket, node, &facts) {
                         Some(reason) => Err(reason),
                         None => Ok(()),
                     }
@@ -876,10 +877,6 @@ fn not_a_day(ticket: TicketId, until: &str) -> String {
     }
 }
 
-fn capture_ruled_out(events: &[Event]) -> Vec<String> {
-    conductor::Facts::fold(events).ruled_out
-}
-
 /// Why an issue comment cannot end a ticket's sighting hold.
 fn sighting_unavailable(ticket: &Ticket, config: &Config) -> Option<String> {
     if ticket.internal {
@@ -1083,12 +1080,8 @@ pub(super) fn short_show(store: &Store, id: TicketId) -> Result<String, CliError
             crate::store::shown_trigger(&trigger)
         ));
     }
-    let events = store.events(id)?;
-    if let Some(stop) = events
-        .iter()
-        .rev()
-        .find(|event| event.name == "parked" || event.name == "spend.stopped")
-    {
+    let stops = store.newest_named(id, &["parked", "spend.stopped"], i64::MAX)?;
+    if let Some(stop) = stops.last() {
         let reason = stop
             .payload
             .get("reason")
@@ -1115,11 +1108,8 @@ pub(super) fn short_show(store: &Store, id: TicketId) -> Result<String, CliError
             ));
         }
     }
-    if let Some(edit) = events
-        .iter()
-        .rev()
-        .find(|event| event.name == "ticket.edited" || event.name == "ticket.body_changed")
-    {
+    let edits = store.newest_named(id, &["ticket.edited", "ticket.body_changed"], i64::MAX)?;
+    if let Some(edit) = edits.last() {
         let by = edit
             .payload
             .get("by")
@@ -1135,7 +1125,8 @@ pub(super) fn short_show(store: &Store, id: TicketId) -> Result<String, CliError
             crate::store::shown_at(edit.at)
         ));
     }
-    let recent: Vec<_> = events.iter().rev().take(3).collect();
+    let recent_events = store.last_events(id, 3)?;
+    let recent: Vec<_> = recent_events.iter().rev().collect();
     if !recent.is_empty() {
         lines.push(format!(
             "recent changes: {}",
@@ -1158,7 +1149,18 @@ pub(super) fn show(store: &Store, id: TicketId) -> Result<Output, CliError> {
         text += &format!("\nsummary: {summary}");
     }
     text += &format!("\nvisible: {}", if ticket.visible { "yes" } else { "no" });
-    let events = store.events(id)?;
+    // The rest of the display is historical evidence, not current facts.
+    let events = store.events_named(
+        id,
+        &[
+            crate::store::CHECK_MACHINE_RESERVED,
+            crate::store::CHECK_MACHINE_USAGE,
+            "job.retried",
+            "job.model_picked",
+            "close.saved",
+            "close.saved_deleted",
+        ],
+    )?;
     let remote_checks = crate::service::check_machines::lines(
         events
             .iter()
@@ -1168,7 +1170,19 @@ pub(super) fn show(store: &Store, id: TicketId) -> Result<Output, CliError> {
         .iter()
         .map(Event::from_row)
         .collect::<Result<Vec<_>, _>>()?;
-    let facts = conductor::Facts::fold(&events);
+    // Direct reads still work while another build owns the kept version.
+    // Preserve the former strict history read only until state is ready again.
+    let facts = match store.facts(id) {
+        Err(crate::store::StoreError::StateNotReady { .. }) => {
+            let rows = store.events(id)?;
+            let events = rows
+                .iter()
+                .map(Event::from_row)
+                .collect::<Result<Vec<_>, _>>()?;
+            conductor::Facts::fold(&events)
+        }
+        result => result?,
+    };
     let effective = facts.tier(ticket.tier);
     // Where a close saved the unmerged work, until yardd deletes the ref.
     let mut saved = None;

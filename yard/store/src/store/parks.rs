@@ -6,7 +6,7 @@
 mod moves;
 mod routing;
 pub use moves::{LaneMove, MoveWhy, PARK_MOVED, ParkMoves};
-pub use routing::ParkRouting;
+pub use routing::{ParkRouting, RemoteRoles};
 
 use crate::values::step::ParkReportHints;
 
@@ -235,7 +235,7 @@ pub fn last_record(rows: &[EventRow]) -> Option<&EventRow> {
 }
 
 /// A ticket's open stop, from [`Store::kept_stop`].
-pub(crate) struct KeptStop {
+pub struct KeptStop {
     /// The stop event.
     pub row: EventRow,
     /// Its `parked` reason, or `spend.stopped`.
@@ -560,7 +560,7 @@ impl Store {
     /// The ticket's open stop, as kept beside its events: what
     /// [`open_stop`] and [`run_start`] give over its whole history, in one
     /// keyed read.
-    pub(crate) fn kept_stop(&self, ticket: TicketId) -> Result<Option<KeptStop>, StoreError> {
+    pub fn kept_stop(&self, ticket: TicketId) -> Result<Option<KeptStop>, StoreError> {
         if self.stops_unkept {
             return self.stop_from_history(ticket);
         }

@@ -213,6 +213,7 @@ fn needs_you_and_activity_report_machine_delivery_and_stop_state() {
             &crate::store::RoleMapping {
                 account: None,
                 runner: None,
+                remote: None,
                 granted: true,
             },
             "execution-host",

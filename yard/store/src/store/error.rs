@@ -182,6 +182,9 @@ pub enum StoreError {
     /// `code` is `ref`, `title`, `duplicate`, `work` or `missing`.
     #[error("{reason}")]
     Shelf { code: &'static str, reason: String },
+    /// A write of a named page was refused (docs/design/pages.md, Named pages).
+    #[error("{0}")]
+    LivePage(String),
     /// `files/` beside the database could not be read or written.
     #[error("files: {0}")]
     Files(String),

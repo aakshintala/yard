@@ -12,7 +12,7 @@ pub(crate) const SHIPPED_TICKET: &str = include_str!("../templates/ticket.md");
 pub const SHIPPED_PR: &str = include_str!("../templates/pr.md");
 
 /// Every placeholder `pr.md` may hold, in section 4's order.
-pub(crate) const PLACEHOLDERS: [&str; 14] = [
+pub(crate) const PLACEHOLDERS: [&str; 15] = [
     "link",
     "problem",
     "after",
@@ -20,6 +20,7 @@ pub(crate) const PLACEHOLDERS: [&str; 14] = [
     "check",
     "left_out",
     "why_no_test",
+    "unreproduced",
     "weakened",
     "done_when",
     "decisions",

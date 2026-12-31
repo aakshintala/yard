@@ -62,6 +62,10 @@ impl JobRunner for PlacedRouter {
         self.by_key(key)?.ready(key)
     }
 
+    fn open_relay(&self, key: &str) -> Result<(), PortError> {
+        self.by_key(key)?.open_relay(key)
+    }
+
     fn target_tool(
         &self,
         key: &str,
