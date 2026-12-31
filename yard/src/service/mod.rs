@@ -82,6 +82,15 @@ pub use pass::{
     run_pass_reaching, stop_jobs,
 };
 
+/// Construct a configured rental without reading its key or enabling a host.
+pub(crate) fn rental_for(config: &Config, name: &str) -> Option<crate::ports::rental::boat::Boat> {
+    config
+        .rentals
+        .get(name)?
+        .key_file()
+        .map(crate::ports::rental::boat::Boat::new)
+}
+
 /// The name passes on `host` hold their claims under. `yard run` uses the
 /// same one, so a pass run by hand and one `yardd` runs share the claim and
 /// the host's pass lock.

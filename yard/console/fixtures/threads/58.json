@@ -35,6 +35,8 @@
   "posts": [
     {
       "id": 58,
+      "for": ["all"],
+      "fyi": [],
       "at": 1796132400000,
       "revision": 1,
       "edited": false,
