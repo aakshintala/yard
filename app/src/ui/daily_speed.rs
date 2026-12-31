@@ -256,6 +256,15 @@ pub(super) fn drawn(st: &State) {
     }
 }
 
+/// On iOS Rune calls this after the first frame actually drawn. Later polls are not proof that
+/// their preceding turn drew, or that the app did not go idle between turns.
+#[cfg(any(target_os = "ios", test))]
+pub(super) fn ios_ready(st: &State, wall: SystemTime, clock: Instant) {
+    if let Some(t) = &st.speed {
+        t.borrow_mut().drawn(st, wall, clock);
+    }
+}
+
 /// The app went off screen, where iOS may end it with no further word.
 pub(super) fn hidden(st: &mut State) {
     if let Some(t) = &mut st.speed {

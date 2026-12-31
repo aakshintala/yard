@@ -354,7 +354,7 @@ pub(crate) fn app_with(
         app = app.on_frame_drawn(move |_| timing.borrow_mut().drawn());
     }
     let ordinary = daily_speed::wanted(&flags);
-    if ordinary {
+    if ordinary && !cfg!(target_os = "ios") {
         app = app.on_frame_drawn(|rt| daily_speed::drawn(&rt.state));
     }
     let handle = app.handle();
@@ -385,7 +385,11 @@ pub(crate) fn app_with(
     })
     // A kept origin goes straight to Home, which reads once the first frame is up.
     .on_ready(move |_| {
-        ready.update(|st, _| {
+        #[cfg(target_os = "ios")]
+        let (wall, frame_clock) = (std::time::SystemTime::now(), std::time::Instant::now());
+        ready.update(move |st, _| {
+            #[cfg(target_os = "ios")]
+            daily_speed::ios_ready(st, wall, frame_clock);
             signin::restore(st);
         });
         keep_clock_fresh(clock.clone());

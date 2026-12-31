@@ -173,6 +173,35 @@ fn a_day_of_use_is_sent_whole_once_it_is_over_and_taken() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// The iOS ready hook marks the first drawn frame without a drawn-frame callback. Later polls,
+/// whether close together or after a pause, must not invent an opening time.
+#[test]
+fn ios_first_frame_and_unconfirmed_openings() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = runtime_with(&fake, Prefs::memory(), device_for(PHONE), PHONE);
+    let wall = SystemTime::now();
+    let clock = Instant::now();
+    rt.update(|st, _| {
+        let tracker = st.speed.as_mut().unwrap().get_mut();
+        tracker.start = Some(wall - Duration::from_millis(500));
+        tracker.drawn = false;
+    });
+    ios_ready(&rt.state, wall, clock);
+    let figures = |rt: &Runtime<State>| {
+        serde_json::to_value(&rt.state.speed.as_ref().unwrap().borrow().days).unwrap()
+    };
+    let day = figures(&rt);
+    assert_eq!(day["days"]["2026-12-02"]["timings"]["start_ms"][0], 500.0);
+
+    rt.update(|st, _| system::open(st));
+    rt.frame(1.0 / 60.0);
+    rt.frame(1.0 / 60.0);
+    rt.frame(1.0);
+    let day = figures(&rt);
+    assert!(day["days"]["2026-12-02"]["timings"]["system_ms"].is_null());
+    assert_eq!(day["days"]["2026-12-02"]["frames"], 0);
+}
+
 /// A run that moves by itself would be sent as the owner's use.
 #[test]
 fn a_measuring_run_or_a_copy_is_not_ordinary_use() {
