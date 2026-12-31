@@ -11,26 +11,27 @@ sheet-id "flywheel" 116 29 258 12 bg=#e0e0e0 ink=#606060
 - "t-58's plan" 16 247 358 20 bg=#e0e0e0 ink=#202020
 - "Machines" 0 273 390 32 bg=#e0e0e0 ink=#808080
 - "Default machine lane-host" 16 311 358 20 bg=#e0e0e0 ink=#202020
-- "A-2 · improve" 16 343 358 20 bg=#e0e0e0 ink=#202020
-- "selected machine unknown · actual machine unknown · running · no pending delivery · generation unknown · account unknown" 16 365 358 24 bg=#e0e0e0 ink=#606060
-- "A-3 · improve" 16 401 358 20 bg=#e0e0e0 ink=#202020
-- "selected machine unknown · actual machine unknown · queued · delivery pending · generation unknown · account unknown" 16 423 358 24 bg=#e0e0e0 ink=#606060
-- "Today" 22 475 32 12 bg=#e0e0e0 ink=#202020
-- "4" 60 475 7 12 bg=#e0e0e0 ink=#606060
-- "Threads" 91 475 43 12 bg=#e0e0e0 ink=#202020
-- "3" 140 475 7 12 bg=#e0e0e0 ink=#606060
-- "To do" 171 475 29 12 bg=#e0e0e0 ink=#202020
-- "5" 206 475 7 12 bg=#e0e0e0 ink=#606060
-- "Lessons" 237 475 43 12 bg=#e0e0e0 ink=#202020
-- "3" 286 475 7 12 bg=#e0e0e0 ink=#606060
-- "D-56-1: hold t-56 until t-38 lands: both touch the dispatcher." 16 509 266 20 bg=#e0e0e0 ink=#202020
-- "13:58 · Decision" 292 513 82 12 bg=#e0e0e0 ink=#606060
-- "t-38 parked twice on a merge conflict. Lane agent started." 16 545 286 20 bg=#e0e0e0 ink=#202020
-- "13:56 · Alert" 312 549 62 12 bg=#e0e0e0 ink=#606060
-- "Red main on yard at the t-35 merge. Launches held; revert PR #47 opened." 16 581 288 20 bg=#e0e0e0 ink=#202020
-- "10:31 · Alert" 314 585 60 12 bg=#e0e0e0 ink=#606060
-- "Box lane cap 3 → 4 while builds stay under 2 slots." 16 617 263 20 bg=#e0e0e0 ink=#202020
-- "08:00 · Decision" 289 621 85 12 bg=#e0e0e0 ink=#606060
+- "Change default" 28 339 95 20 bg=#e0e0e0 ink=#202020
+- "A-2 · improve" 16 375 358 20 bg=#e0e0e0 ink=#202020
+- "selected machine unknown · actual machine unknown · running · no pending delivery · generation unknown · account unknown" 16 397 358 24 bg=#e0e0e0 ink=#606060
+- "A-3 · improve" 16 433 358 20 bg=#e0e0e0 ink=#202020
+- "selected machine unknown · actual machine unknown · queued · delivery pending · generation unknown · account unknown" 16 455 358 24 bg=#e0e0e0 ink=#606060
+- "Today" 22 507 32 12 bg=#e0e0e0 ink=#202020
+- "4" 60 507 7 12 bg=#e0e0e0 ink=#606060
+- "Threads" 91 507 43 12 bg=#e0e0e0 ink=#202020
+- "3" 140 507 7 12 bg=#e0e0e0 ink=#606060
+- "To do" 171 507 29 12 bg=#e0e0e0 ink=#202020
+- "5" 206 507 7 12 bg=#e0e0e0 ink=#606060
+- "Lessons" 237 507 43 12 bg=#e0e0e0 ink=#202020
+- "3" 286 507 7 12 bg=#e0e0e0 ink=#606060
+- "D-56-1: hold t-56 until t-38 lands: both touch the dispatcher." 16 541 266 20 bg=#e0e0e0 ink=#202020
+- "13:58 · Decision" 292 545 82 12 bg=#e0e0e0 ink=#606060
+- "t-38 parked twice on a merge conflict. Lane agent started." 16 577 286 20 bg=#e0e0e0 ink=#202020
+- "13:56 · Alert" 312 581 62 12 bg=#e0e0e0 ink=#606060
+- "Red main on yard at the t-35 merge. Launches held; revert PR #47 opened." 16 613 288 20 bg=#e0e0e0 ink=#202020
+- "10:31 · Alert" 314 617 60 12 bg=#e0e0e0 ink=#606060
+- "Box lane cap 3 → 4 while builds stay under 2 slots." 16 649 263 20 bg=#e0e0e0 ink=#202020
+- "08:00 · Decision" 289 653 85 12 bg=#e0e0e0 ink=#606060
 home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#806000
 bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#2080e0 label="Home"
 - "Home" 45 813 31 12 bg=#e0e0e0 ink=#2080e0

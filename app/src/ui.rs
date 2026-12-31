@@ -158,6 +158,7 @@ mod page_cache;
 pub mod page_viewer;
 mod pause;
 mod phone_box;
+mod placement;
 mod places;
 mod post_actions;
 mod pull;
@@ -274,7 +275,8 @@ fn keys(st: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
             true
         }
         Key::Escape => {
-            system_panel::escape(st)
+            placement::escape(st)
+                || system_panel::escape(st)
                 || thread::subscribers::escape(st)
                 || thread::rail::escape(st)
                 || sheet::escape(st)

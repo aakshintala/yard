@@ -74,6 +74,7 @@ pub(super) fn poll(st: &mut State, now: f64, tx: &mut Tx) -> bool {
     mac::sync(st);
     changed |= shelf::sync(st);
     changed |= sheet::sync(st);
+    changed |= placement::sync(st);
     if home::pulled(st) {
         changed |= home::pull_read(st);
     }
@@ -99,6 +100,7 @@ pub(super) fn poll(st: &mut State, now: f64, tx: &mut Tx) -> bool {
             changed |= session::tick(st);
             changed |= reports::tick(st);
             changed |= sheet::tick(st);
+            changed |= placement::tick(st);
             changed |= shelf::tick(st);
             changed |= tickets::tick(st);
             changed |= recent::tick(st);

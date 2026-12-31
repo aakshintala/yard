@@ -776,8 +776,8 @@ In a thread and a channel entry, after the time and model, show the post's `for`
 
 ## Role machines
 
-Built (t-3060), to read only: [role-machines.md](role-machines.md), section 9,
-lists the surfaces; console-api.md, "Role machine fields", owns the fields. The
+Built (t-3060, and t-3256 for the controls): [role-machines.md](role-machines.md),
+section 9, lists the surfaces; console-api.md, "Role machine fields", owns the fields. The
 Mac and the iPhone draw the same words, from `app/src/client/machines.rs`. The
 selected machine and the actual one are always said apart, an unknown one as
 "unknown"; a selected machine never stands in for an actual one.
@@ -800,6 +800,25 @@ selected machine and the actual one are always said apart, an unknown one as
   unknown, running elsewhere than selected, or started with a message not known to
   be delivered. Recent, its Needs you filter, a channel's entries and thread search
   results then say the state first: "Flywheel: waiting for machine · …".
+- With two or more configured machines the app has the controls; with one, or
+  from an older server, there are none. The choices are the machines in
+  `/api/system` `hosts` that report role readiness. In the sheet's Machines,
+  Change default sits under the default. A thread's ⋯ holds Machine, which lists
+  each of its roles with that role's machine; picking one opens a dialog that
+  lists the machines with the current one marked. The thread's foot names
+  machines and is not a control. No screen is added.
+- Machine is in the ⋯ of the thread's own bar, not in a list row's menu, which
+  has not read the thread. A role's Direct conversation has none: its menu holds
+  Details alone (D-1480-1).
+- A thread the role has not run in is placed there. One it has run in is moved:
+  the request goes without `confirm`, the dialog shows the server's text, and
+  only Confirm sends it again. Abandoning a lost machine is a separate button,
+  offered when the old machine is unreachable, under its own warning. A refusal
+  is shown in the server's words.
+- A request with no answer is not sent again until the state has been read back,
+  even after the dialog is closed and opened again: the dialog says what Yard now
+  holds, or offers Check again. The app keeps this while it runs.
+- The comments at a ticket's foot name machines but have no controls.
 - A session's page has the same words on a line under its facts, and says its state
   in place of "running". A ticket's Sessions rows name both machines in place of
   the one host. Where nothing is recorded there is no line.
@@ -807,10 +826,8 @@ selected machine and the actual one are always said apart, an unknown one as
   readiness, when its worker was last seen, failed role starts or the hold with the
   command that clears it, and each role activation and helper job placed there.
 
-The app has no control that changes a default, sets an override or moves a
-thread; the CLI does that. Such a control must show the fresh-session and
-no-file-transfer warning and cannot imply that an unreachable process has
-stopped. Remote placement stays disabled.
+Remote placement stays disabled: the server refuses it, and the app shows the
+refusal.
 
 ## Role names
 
