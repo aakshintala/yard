@@ -624,9 +624,9 @@ fn stopped(time: Duration) -> String {
     format!("stopped: the query ran past {} seconds", time.as_secs_f64())
 }
 
-/// Whether `sql`'s first word is SELECT or WITH: `VALUES (1)` is a
-/// read-only statement the authorizer sees as a select, and is not one.
-fn starts_a_select(sql: &str) -> bool {
+/// Whether `sql` begins with SELECT or WITH after leading SQL comments.
+/// This is only a prefix check; callers must enforce read-only execution separately.
+pub fn starts_a_select(sql: &str) -> bool {
     let mut rest = sql.trim_start();
     loop {
         if let Some(after) = rest.strip_prefix("--") {
