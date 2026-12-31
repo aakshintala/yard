@@ -137,6 +137,10 @@ fn built(c: &Channel, row: &Row, k: &Kit, device: &Device) -> Option<El> {
                 device.phone,
                 thumbs,
                 &c.ticks,
+                match &c.place {
+                    Place::Role(role) => Some(role.as_str()),
+                    _ => None,
+                },
                 (device.now)(),
             )
         }

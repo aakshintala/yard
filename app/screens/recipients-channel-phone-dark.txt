@@ -1,0 +1,37 @@
+channel "" 0 0 390 778 bg=#000000 ink=#e0e0e0
+back "" 16 2 44 44 bg=#000000 ink=#e0e0e0 label="Back"
+- "# Identities" 68 8 202 21 bg=#000000 ink=#e0e0e0
+channel-counts "1 thread, 1 needs you" 68 29 202 12 bg=#000000 ink=#c0c0c0
+channel-shelf "" 278 2 44 44 bg=#000000 ink=#e0e0e0 label="Shelf"
+channel-list "" 0 49 390 662 bg=#000000 ink=#e0e0e0
+- "2 Dec" 180 562 30 12 bg=#000000 ink=#c0c0c0
+- "Reply" 23 635 29 12 bg=#000000 ink=#000000
+mark-owner "" 16 586 28 28 bg=#404040 ink=#e0e0e0
+- "Y" 26 594 8 12 bg=#404040 ink=#e0e0e0
+- "You" 54 586 24 20 bg=#000000 ink=#e0e0e0
+- "needs you" 92 590 55 12 bg=#202020 ink=#e0a060
+- "11:10" 160 590 24 12 bg=#000000 ink=#c0c0c0
+- "to you, unknown-role · fyi flywheel" 192 590 180 12 bg=#000000 ink=#e0e0e0
+- "Touch ID needed for every decision I send is ridiculous. What's the threat model?\u{a0}\u{e000}" 54 610 320 45 bg=#000000 ink=#e0e0e0
+tick-10 "" 296 641 8 8 bg=#000000 ink=#80c0e0 label="Picked up by Surveyor, 11:11"
+- "+3" 130 665 14 12 bg=#000000 ink=#c0c0c0
+- "8 replies" 150 665 45 12 bg=#000000 ink=#80c0e0
+- "Last reply 12:06" 201 665 83 12 bg=#000000 ink=#c0c0c0
+new-replies "" 70 61 137 24 bg=#000000 ink=#e0e0e0 label="1 unread thread"
+- "1 unread thread" 99 63 96 20 bg=#000000 ink=#e0e0e0
+- "Mark all read" 227 63 81 20 bg=#000000 ink=#e0e0e0
+phone-shell "" 12 715 366 51 bg=#000000 ink=#e0e0e0
+attach-plus "" 16 719 44 44 bg=#202020 ink=#e0e0e0 label="Attach"
+compose-text "" 64 724 310 34 bg=#000000 ink=#c0c0c0
+home-bar "" 0 778 390 66 bg=#000000 ink=#e0e0e0
+bar-home "" 16 786 90 44 bg=#002020 ink=#80c0e0 label="Home"
+- "Home" 45 813 31 12 bg=#002020 ink=#80c0e0
+bar-recent "" 106 786 90 44 bg=#000000 ink=#e0e0e0 label="Recent, 4 need you"
+bar-recent-icon "" 139 791 22 22 bg=#000000 ink=#e0e0e0
+bar-recent-count "" 161 785 16 16 bg=#202020 ink=#e0a060
+- "4" 166 787 7 12 bg=#202020 ink=#e0a060
+- "Recent" 132 813 36 12 bg=#000000 ink=#e0e0e0
+bar-tickets "" 195 786 90 44 bg=#000000 ink=#e0e0e0 label="Tickets"
+- "Tickets" 221 813 38 12 bg=#000000 ink=#e0e0e0
+bar-search "" 285 786 90 44 bg=#000000 ink=#e0e0e0 label="Search"
+- "Search" 311 813 37 12 bg=#000000 ink=#e0e0e0
