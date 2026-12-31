@@ -58,12 +58,9 @@ Join keys represent single-use, ten-minute, preapproved, non-ephemeral keys carr
 The adapter checks that tag before removal, reads the two-line OAuth credential and obtains a fresh in-memory token per call.
 Calls are bounded and a lost answer may mean the action happened.
 
-Check-machine accounting lives in `src/store/check_machines.rs`.
+Check-machine accounting lives in `src/store/check_machines.rs` and follows [check-machine spending](../design/machines.md#check-machine-spending).
 `check_machine.reserved`, `check_machine.started` and `check_machine.usage` are per-ticket annotations, not check receipts.
-Reservation atomically includes all unsettled reservations and this UTC month's settled usage, requires a fresh readable rental limits result with at least two hours, and never authorizes the same job key or occupied machine twice.
-Settlement is ticket- and machine-bound and idempotent for the same final bill; unknown billing retains the reservation across restarts and month boundaries.
-A settlement may append a `correction` usage event to an earlier run on the same machine; a key's newest usage event is its bill.
-Payloads and rounding are owned by machines.md, Check-machine spending.
+A key's newest usage event is its bill.
 A sent check's job handle is `check-machine:<job key>`, and `Git::saved_head` reads the head saved on the remote before one is sent.
 
 ## Check-machine fallback
@@ -83,21 +80,14 @@ The run keeps the repo and commit set (or an unavailable marker) so startup firi
 
 ## Page check
 
-`yard page fill <file> [--out <path>]` checks the page, then runs each named query once through the caller's `yard query` rights and views.
+`yard page fill <file> [--out <path>]` follows [the page filling rules](../design/pages.md#filling-a-checked-page).
 Only configured roles, the owner and admin may fill; lanes are refused.
-Each query has one second and 500 rows; a query with more rows fails rather than being truncated.
-Results total at most 512 KiB per page.
-The result is JSON with `filled_at` in epoch milliseconds and an `errors` map of failed queries.
-Each affected part has `error` instead of figures; other parts fill and the command exits successfully.
-Missing columns, no first row for a stat, wrong types and part limits fail the affected part.
-Empty chart, table and timeline results are valid; NULL is an empty table cell and an error in a chart.
-No page is stored.
+Each named query runs once.
 `--out` writes the result on the caller's machine.
 
-`yard page check <file>` reads the caller's file and sends its contents to yardd, which validates it without running queries or storing the page.
-A configured role, the owner or admin may check; lanes and other callers are refused under every authorization mode.
-Success exits 0 with the plain-text form, including the name of each query feeding a part.
-Invalid pages are refused with locations and reasons.
+`yard page check <file>` follows [the page validation rules](../design/pages.md#version-1-format-and-validation); callers other than configured roles, the owner and admin are refused under every authorization mode.
+It stores no page.
+Success exits 0.
 `--json` returns the text in `text`.
 
 - The activation check (t-1821; harness.md, "When a tool updates").

@@ -1,9 +1,6 @@
 ## Events
 
-The GitHub port's main-run cache shares successful run lists per repo and commit between verdict and local-test readers.
-Main's commit list is read each time.
-Lists expire after 60 seconds, except older fully completed lists with a cancelled push run, which expire after ten minutes.
-A yard-requested rerun invalidates its commit; an unsuccessful read is never kept (order.md section 4).
+The GitHub port's main-run cache follows [the main-run reading rules](../design/order.md#which-run-decides-main).
 
 A step that finishes appends `<step>.done` to the ticket's record.
 The store keeps `seq`, `ticket`, `name`, `payload` (a JSON object) and `at`.
@@ -15,9 +12,7 @@ Failed or unavailable readings keep the previous observation.
 A `parked` event of reason `stopped` made by a role's own stop carries `stopped_by`, that role; the park starts no run of it (parks.md section 2, "A role's own stop").
 A `yard job stop --until <trigger>` unparks the ticket when the trigger fires, and `park.moved` carries `dropped_until` when it drops one (parks.md section 2, "A stop can say when to unpark").
 
-`diagnose.done` carries `job`, `report` and `verdict`: `confirmed`, `unreproduced` or `not_found` (review-rounds.md section 2a).
-`confirmed` has `file`, `line`, `test`, `command`, `local` and `ci_job`; `unreproduced` has `cause`, `file`, `line`, `explains` and `tried`; `not_found` has `ruled_out`.
-A record with no `verdict` reads as `confirmed`.
+The `diagnose.done` payload and its compatibility default are documented on `Event::Diagnosed` in `values/src/values/event.rs` (review-rounds.md section 2a).
 
 A node's event (pipeline.md, section 1) also carries `node`, the pipeline node it is of, and `outcome`: `questions.done`, `diagnose.done`, `build.done`, `fix.done`, `check.fixed` and `check.repaired` (`done`, which name the `job` node they ran for in `node`, so a node renamed with its brief kept is gone for a ticket whose last result is of it); `plan.done` (`done`, with the `plan` the plan job's form gave) and `plan_verify.done` (`done` when the plan holds, `findings` with the `findings` list sending it back to the plan node), which name their `job` node in `node` (pipeline.md section 1); `check.done` (`pass`) and `check.failed` (`fail`), in a `group` node too, which writes no event of its own (pipeline.md section 1, "Groups"), and whose failed check also writes `check.compared`, the comparison with main, which places nothing; `push.done` and `open_pr.done` (`publish`, `done`); `wait_ci.done` (`pass`); `review.done` (the review node it ran for, which it names in `node`: `code_review`, or `behaviour_review` for kind `behaviour`, or `second_review` for the second review for named paths) and `verify.done` (the review node whose findings it judged, named in `node`, else `code_review`), `findings` when it leaves one open and `approved` otherwise; `merge.done` (`merged`); `command.done` (`pass`) and `command.failed` (`fail`), which name their `command` node in `node`.
 A record without them reads as the default pipeline's node with the outcome its name implies.

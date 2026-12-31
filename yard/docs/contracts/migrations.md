@@ -145,8 +145,6 @@ The store does not call a service or calculate costs.
   `GET /api/system`'s `backup.nightly_at` is the oldest of each destination's last push that worked (null while one has none), and `nightly_ok` whether every destination's last push worked; both are null with no destination or no push yet.
   The trouble kinds are `backup_push` (count of failing destinations, since the earliest such failure) and `backup_push_stale` (since the last push that worked, or the first push when none has).
 
-  Tests: a fake destination directory takes the push (the `rsync` form with a local path), and the test checks zstd round-trip, `.partial` renaming, Sunday's weekly copy, pruning of `daily/` and `weekly/` but not `files/`, only new files copied, a failed destination retried while a successful one is not, the trouble sentence from the first failure until a push works, and the 25-hour one.
-
   **`yard backup now` (t-1432).**
   Use it when a copy is wanted off the host before the next one is due, such as after a host move or before a risky step, instead of copying by hand, which can miss the attachments.
   Admin and the chief's role may run it.

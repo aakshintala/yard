@@ -7,7 +7,6 @@ An edit whose `--at` is missing or is not the ticket's revision is refused, nami
 While a job of the ticket has not ended an edit is refused, naming the job and `--running`; with `--running` it goes through, the running job keeps the brief it started with, and the next job reads the new text.
 An edit changes text only: blockers, tiers, holds and marks keep their own commands.
 Tickets belong to no channel; `yard post --work` and `yard topic place --work` place threads, not tickets.
-Migration `202612301102_remove_ticket_work` removes the old assignment without removing tickets or channel data.
 `yard ticket show` prints `revision:` and its JSON and `GET /api/tickets/{id}` carry `revision`.
 
 A console owner may also change priority, milestone and labels and may hold or close an open ticket under the role commands' limits, as `owner`; lanes and workers gain no permissions.
