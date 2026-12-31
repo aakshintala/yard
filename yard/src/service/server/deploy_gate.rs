@@ -267,7 +267,12 @@ pub(super) fn needs_confirmed(command: &Command) -> bool {
             ToolsCommand::Deploy { .. } => false,
         },
         Command::Host { command } => match command {
-            HostCommand::Forget { .. } | HostCommand::Resume { .. } => false,
+            HostCommand::Forget { .. }
+            | HostCommand::Resume { .. }
+            | HostCommand::Rent { .. }
+            | HostCommand::Sleep { .. }
+            | HostCommand::Delete { .. }
+            | HostCommand::List => false,
         },
         Command::Alert { command } => match command {
             AlertCommand::Hand { .. } => false,

@@ -1,4 +1,5 @@
-//! Daily app-owned speed figures: typed inputs, completed-day summaries and silent delivery.
+//! Daily speed figures, the app's own and the system's reports on it: typed inputs, completed-day
+//! summaries and silent delivery.
 //! This module has no timer; callers choose when to record, persist and attempt delivery.
 
 use std::collections::BTreeMap;
@@ -33,6 +34,122 @@ impl Timing {
     }
 }
 
+/// One of the system's daily reports on the app, only as far as it gives a figure exactly
+/// (`platform/metrickit.rs` reads it).
+#[derive(Clone, Default, Serialize)]
+#[cfg_attr(
+    not(any(target_os = "macos", target_os = "ios", test)),
+    allow(dead_code)
+)]
+pub(crate) struct Report {
+    /// The period it covers, in milliseconds since 1970.
+    pub(crate) begin: i64,
+    pub(crate) end: i64,
+    /// CPU time over the whole period.
+    pub(crate) cpu_ms: Option<f64>,
+    /// The most memory held at once in the period.
+    pub(crate) peak_bytes: Option<f64>,
+    /// Time hitching over time animating, in the animations the system tracks.
+    pub(crate) hitch_ratio: Option<f64>,
+    /// Histogram buckets: where each starts, in milliseconds, and how many fell in it.
+    pub(crate) launches: Vec<(f64, u64)>,
+    pub(crate) hangs: Vec<(f64, u64)>,
+}
+
+/// The bands launches and hangs are counted in, by where the system's bucket starts, in
+/// milliseconds: a band runs to the next one's start, and the last has no end. The system's own
+/// buckets are too many to be a fixed set of names.
+const BANDS: [u32; 7] = [0, 250, 500, 1000, 2000, 5000, 9000];
+
+/// The most reports remembered, to tell one delivered again.
+const SEEN: usize = 32;
+
+/// What the reports that arrived on one day add up to.
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+struct System {
+    cpu_ms: Reading,
+    peak_bytes: Reading,
+    hitch_ratio: Reading,
+    /// Counts by band.
+    launches: BTreeMap<u32, u64>,
+    hangs: BTreeMap<u32, u64>,
+}
+
+/// One number and how many reports it comes from.
+#[derive(Clone, Copy, Default, Serialize, Deserialize)]
+struct Reading {
+    value: f64,
+    reports: u32,
+}
+
+impl Reading {
+    fn add(&mut self, new: Option<f64>, both: fn(f64, f64) -> f64) -> bool {
+        let Some(new) = new.filter(|v| v.is_finite() && *v >= 0.0) else {
+            return false;
+        };
+        self.value = both(self.value, new);
+        self.reports = self.reports.saturating_add(1);
+        true
+    }
+}
+
+fn count(bands: &mut BTreeMap<u32, u64>, buckets: &[(f64, u64)]) -> bool {
+    let mut any = false;
+    for (start, n) in buckets {
+        let band = BANDS.iter().rev().find(|b| f64::from(**b) <= *start);
+        if let (Some(band), 1..) = (band, *n) {
+            let kept = bands.entry(*band).or_default();
+            *kept = kept.saturating_add(*n);
+            any = true;
+        }
+    }
+    any
+}
+
+impl System {
+    /// Adds what `report` gives; false when that is nothing.
+    fn add(&mut self, report: &Report) -> bool {
+        // Not short-circuited: each is added.
+        self.cpu_ms.add(report.cpu_ms, |a, b| a + b)
+            | self.peak_bytes.add(report.peak_bytes, f64::max)
+            | self.hitch_ratio.add(report.hitch_ratio, |_, b| b)
+            | count(&mut self.launches, &report.launches)
+            | count(&mut self.hangs, &report.hangs)
+    }
+
+    fn figures(&self, figures: &mut BTreeMap<String, Figure>) {
+        let mut put = |name: String, value: f64, samples: u64| {
+            if samples > 0 && value.is_finite() && value >= 0.0 {
+                let samples = u32::try_from(samples).unwrap_or(u32::MAX);
+                figures.insert(name, Figure { value, samples });
+            }
+        };
+        for (name, r) in [
+            ("app.cpu_ms.total", self.cpu_ms),
+            ("app.memory_bytes.peak", self.peak_bytes),
+        ] {
+            put(name.into(), r.value, r.reports.into());
+        }
+        // Two ratios make no third without the time each was over.
+        if self.hitch_ratio.reports == 1 {
+            put(
+                "app.animation_hitch.ratio".into(),
+                self.hitch_ratio.value,
+                1,
+            );
+        }
+        for (name, bands) in [("launch_ms", &self.launches), ("hang_ms", &self.hangs)] {
+            let of = |band: &u32| bands.get(band).copied().unwrap_or(0);
+            let all = BANDS.iter().map(of).fold(0, u64::saturating_add);
+            put(format!("app.{name}.count"), all as f64, all);
+            for band in &BANDS {
+                put(format!("app.{name}.from_{band}"), of(band) as f64, all);
+            }
+        }
+    }
+}
+
 /// The most samples kept of one timing in one day. Past it, evenly spaced ones stay.
 const SAMPLES: usize = 128;
 
@@ -47,6 +164,8 @@ struct Day {
     /// The app and system versions the day was last measured on.
     #[serde(default)]
     versions: Option<(String, String)>,
+    #[serde(default)]
+    system: System,
 }
 
 /// Every reading of one timing: how many, the slowest, and one in how many is kept.
@@ -65,6 +184,9 @@ pub(crate) struct Days {
     /// clock or time zone moved back would otherwise send part of a day over the whole one.
     #[serde(default)]
     sent: Option<String>,
+    /// The system's latest reports, each as its own JSON, oldest first. They outlive their day.
+    #[serde(default)]
+    seen: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -187,6 +309,29 @@ impl Days {
         self.retain();
     }
 
+    /// Counts one of the system's reports on `day`, the day it arrived. False when it changed
+    /// nothing: a report counted before, an empty one, or a day the service already has.
+    pub(crate) fn report(&mut self, day: &str, report: &Report) -> bool {
+        let Ok(key) = serde_json::to_string(report) else {
+            return false;
+        };
+        if self.seen.contains(&key) {
+            return false;
+        }
+        if !System::default().add(report) {
+            return false;
+        }
+        let Some(day) = self.day(day) else {
+            return false;
+        };
+        day.system.add(report);
+        self.seen.push(key);
+        let extra = self.seen.len().saturating_sub(SEEN);
+        self.seen.drain(..extra);
+        self.retain();
+        true
+    }
+
     /// Whether a day before `today` waits to be sent.
     pub(crate) fn waiting(&self, today: &str) -> bool {
         self.days
@@ -305,6 +450,7 @@ impl Days {
                     );
                 }
             }
+            day.system.figures(&mut figures);
             if figures.is_empty() {
                 continue;
             }
@@ -588,6 +734,94 @@ mod tests {
         days.scroll_frame("2026-12-30", 1.0);
         days.send(&s, args.0, args.1, args.2, args.3, args.4);
         assert_eq!(s.sent.lock().unwrap().len(), 1);
+    }
+
+    /// The system's reports count once each, on the day they arrive, with only figures they give.
+    #[test]
+    fn system_reports_count_once_on_the_day_they_arrive() {
+        let first = Report {
+            begin: 1,
+            end: 2,
+            cpu_ms: Some(1500.5),
+            peak_bytes: Some(300e6),
+            hitch_ratio: Some(2.5),
+            launches: vec![(240.0, 2), (250.0, 1), (12_000.0, 1)],
+            hangs: vec![(400.0, 3)],
+        };
+        // Another period, then one with nothing usable in it.
+        let second = Report {
+            begin: 2,
+            end: 3,
+            cpu_ms: Some(500.0),
+            peak_bytes: Some(200e6),
+            hitch_ratio: Some(1.0),
+            ..Report::default()
+        };
+        let empty = Report {
+            cpu_ms: Some(f64::NAN),
+            launches: vec![(10.0, 0)],
+            ..Report::default()
+        };
+        let s = service(200);
+        let mut days = Days::default();
+        assert!(days.report("2026-12-29", &first));
+        assert!(!days.report("2026-12-29", &empty));
+        let send = |days: &mut Days, today: &str| {
+            days.send(&s, "https://example.test", today, "mac", "1.0", "26.0")
+        };
+        send(&mut days, "2026-12-30");
+
+        // Saved and read back, the report is still known, though its day is gone.
+        let kept = serde_json::to_string(&days).unwrap();
+        let mut days: Days = serde_json::from_str(&kept).unwrap();
+        assert!(!days.report("2026-12-30", &first));
+        // The clock moved back to the day the service has: not counted, so not remembered.
+        assert!(!days.report("2026-12-29", &second));
+        assert!(days.report("2026-12-30", &second));
+        let third = Report {
+            begin: 3,
+            ..second.clone()
+        };
+        assert!(days.report("2026-12-30", &third));
+        send(&mut days, "2026-12-31");
+
+        let sent = s.sent.lock().unwrap();
+        assert_eq!(sent.len(), 2);
+        assert_eq!(
+            sent[0]["figures"],
+            serde_json::json!({
+                "app.cpu_ms.total": {"value": 1500.5, "samples": 1},
+                "app.memory_bytes.peak": {"value": 300e6, "samples": 1},
+                "app.animation_hitch.ratio": {"value": 2.5, "samples": 1},
+                "app.launch_ms.count": {"value": 4.0, "samples": 4},
+                "app.launch_ms.from_0": {"value": 2.0, "samples": 4},
+                "app.launch_ms.from_250": {"value": 1.0, "samples": 4},
+                "app.launch_ms.from_500": {"value": 0.0, "samples": 4},
+                "app.launch_ms.from_1000": {"value": 0.0, "samples": 4},
+                "app.launch_ms.from_2000": {"value": 0.0, "samples": 4},
+                "app.launch_ms.from_5000": {"value": 0.0, "samples": 4},
+                "app.launch_ms.from_9000": {"value": 1.0, "samples": 4},
+                "app.hang_ms.count": {"value": 3.0, "samples": 3},
+                "app.hang_ms.from_0": {"value": 0.0, "samples": 3},
+                "app.hang_ms.from_250": {"value": 3.0, "samples": 3},
+                "app.hang_ms.from_500": {"value": 0.0, "samples": 3},
+                "app.hang_ms.from_1000": {"value": 0.0, "samples": 3},
+                "app.hang_ms.from_2000": {"value": 0.0, "samples": 3},
+                "app.hang_ms.from_5000": {"value": 0.0, "samples": 3},
+                "app.hang_ms.from_9000": {"value": 0.0, "samples": 3},
+            })
+        );
+        // Two reports on one day: time adds up, the peak is the higher, and a ratio is left out.
+        assert_eq!(
+            (&sent[1]["day"], &sent[1]["figures"]),
+            (
+                &"2026-12-30".into(),
+                &serde_json::json!({
+                    "app.cpu_ms.total": {"value": 1000.0, "samples": 2},
+                    "app.memory_bytes.peak": {"value": 200e6, "samples": 2},
+                })
+            )
+        );
     }
 
     #[test]

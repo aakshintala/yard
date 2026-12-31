@@ -100,6 +100,7 @@ The message (`text`, t-1505, D-1505-1).
 - It is the post's text as plain words: no Markdown marks, link targets, code blocks or tables, and line breaks as spaces; HTML stays as written, since a post names a type such as `Vec<String>`, save a comment.
   It is cut at 400 bytes on a word, ending "…".
   `yardd` cuts it further where the payload would pass Apple's 4096 bytes; where it would pass them with no text left, as with a very long `origin`, the role-only payload goes, with no `ct` or `enc`.
+- A post's page follows its words as its plain form, line breaks as spaces, inside the same 400 bytes; with no words the plain form stands alone.
 - For a question it is what is asked; for a record to confirm, the question the record asks; for a card (a post `yardd` wrote by the card rule), its first line.
 - With no words it names what the post holds: its files (one by its name; several "<first name> and <n> more"; an image sent without a name "Picture", and several such "<n> pictures": the upload says it had none (console-api.md, `POST /api/files`), whatever name the client made for it, so an image the owner named `image.png` shows its name), else "Code" or "Table", whichever comes first.
   A post with files and words shows the words only.

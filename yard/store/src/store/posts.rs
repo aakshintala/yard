@@ -1046,6 +1046,8 @@ mod nav;
 pub use nav::TopicNav;
 mod pages;
 pub use pages::TopicPage;
+mod post_page;
+pub use post_page::{FILLED_PAGE_BYTES, FilledPage};
 mod question_state;
 pub use question_state::QuestionState;
 pub(super) use question_state::{CLOSED_WITH_NOTE, DISMISSED, settled, waits as question_waits};

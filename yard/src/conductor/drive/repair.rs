@@ -425,7 +425,7 @@ impl Conductor<'_> {
                     && !(newest_blocked && original_head.is_some())
                     && !self.asked_question(job.id) =>
             {
-                let events = self.events(ticket.id)?;
+                let events = self.events_named(ticket.id, &["job.retried"])?;
                 let retry_pending = events.iter().any(
                     |event| matches!(event, Event::JobRetried { job: id, .. } if *id == job.id),
                 );
@@ -726,13 +726,12 @@ impl Conductor<'_> {
 
     /// The workflow paths the ticket's last held push changes.
     pub(super) fn held_paths(&self, ticket: TicketId) -> Result<Vec<String>, StoreError> {
-        let rows = self.store.events(ticket)?;
-        let held = rows
-            .iter()
-            .rev()
-            .find(|row| row.name == crate::store::PUSH_HELD);
+        let held = self
+            .store
+            .last_event_named(ticket, crate::store::PUSH_HELD)?;
         Ok(held
-            .and_then(|row| row.payload["paths"].as_array())
+            .as_ref()
+            .and_then(|payload| payload["paths"].as_array())
             .map(|paths| {
                 paths
                     .iter()
@@ -1052,8 +1051,9 @@ impl Conductor<'_> {
         if let Some(job) = facts.placed_after {
             return Ok(job);
         }
-        let events = self.store.events(ticket)?;
-        let Some(placed) = events.iter().rfind(|e| e.name == "ticket.placed") else {
+        let names = ["ticket.placed"];
+        let placed = self.store.newest_named(ticket, &names, i64::MAX)?;
+        let Some(placed) = placed.last() else {
             return Ok(JobId(0));
         };
         let jobs = self.store.jobs(ticket)?;

@@ -32,7 +32,7 @@ mod role_reads;
 pub use board_search::{
     BoardHit, BoardKey, BoardPlace, BoardQuery, TicketHit, TopicHit, board_words,
 };
-pub use posts::{BetweenFilter, TopicNav, TopicPage};
+pub use posts::{BetweenFilter, FILLED_PAGE_BYTES, FilledPage, TopicNav, TopicPage};
 pub use pr_written::PrWritten;
 pub use role_moves::{MoveAnswer, MoveAsk, RoleMove};
 pub use role_placements::{RemoteMapping, RoleMapping, RoleRoute};
@@ -94,6 +94,10 @@ mod handoffs;
 mod headline_writes;
 mod helpers;
 mod host_serving;
+pub mod machine_asks;
+#[cfg(test)]
+#[path = "machine_asks_tests.rs"]
+mod machine_asks_tests;
 pub mod machines;
 #[cfg(test)]
 #[path = "machines_tests.rs"]
@@ -112,6 +116,7 @@ mod error;
 pub use error::StoreError;
 mod issue_sync;
 pub use entries::{Entry, EntryRow, EntryRowKind, EntryScope, may_write_entry};
+mod job_skills;
 mod journal;
 mod lessons;
 mod local_time;
@@ -348,9 +353,7 @@ pub use local_time::instant_of;
 pub use local_time::{shown_at, shown_trigger};
 pub use major::DecisionStanding;
 pub use marks::{RoleMark, mark_set};
-pub use overrides::{
-    OVERRIDE_RAN, OverrideRequest, open_denied_park, pending_override, pushed_source,
-};
+pub use overrides::{OVERRIDE_RAN, OverrideRequest, open_denied_park, pushed_source};
 #[cfg(any(test, feature = "test-support"))]
 pub use owner::MAX_CHALLENGES;
 pub use owner::{Consumed, OwnerAnswer, OwnerCredential};

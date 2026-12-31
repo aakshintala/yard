@@ -81,16 +81,13 @@ impl Conductor<'_> {
             .join(", ");
         let on_mac = facts.kinds.get(&self.host).copied().flatten() == Some(HostKind::Mac);
         if !on_mac {
-            let events = self.store.events(ticket.id)?;
-            let moved_here = events
-                .iter()
-                .rev()
-                .find(|event| event.name == "placement.moved" || event.name == "fix.done")
-                .is_some_and(|event| {
-                    event.name == "placement.moved"
-                        && event.payload["why"] == "linux_ci"
-                        && event.payload["to"] == self.host
-                });
+            let placed = ["placement.moved", "fix.done"];
+            let events = self.store.newest_named(ticket.id, &placed, i64::MAX)?;
+            let moved_here = events.last().is_some_and(|event| {
+                event.name == "placement.moved"
+                    && event.payload["why"] == "linux_ci"
+                    && event.payload["to"] == self.host
+            });
             return Ok(moved_here.then(|| format!("## CI fails only on Linux\n\nCI failed only in {names}, which run on Linux; this job moved here to reproduce them.\n")));
         }
         let note = format!(
@@ -115,16 +112,12 @@ impl Conductor<'_> {
         };
         let result = self.store.write_held(self.held(ticket.id), || {
             let current = self.store.ticket(ticket.id)?;
-            let events = self.store.events(ticket.id)?;
             if current.host_mark.is_some() {
                 if current.host_mark.as_deref() != Some(self.host.as_str()) {
                     return Ok(false);
                 }
-                let by = events
-                    .iter()
-                    .rev()
-                    .find(|event| event.name == "ticket.marked")
-                    .and_then(|event| event.payload["by"].as_str());
+                let marked = self.store.last_event_named(ticket.id, "ticket.marked")?;
+                let by = marked.as_ref().and_then(|payload| payload["by"].as_str());
                 if by != Some(crate::store::YARDD) {
                     return Ok(false);
                 }
@@ -248,14 +241,11 @@ impl Conductor<'_> {
                     ),
                 });
             }
-            let events = self.store.events(ticket.id)?;
-            match placed(&events).filter(|from| *from != host) {
-                Some(from) => {
-                    let from = from.to_string();
-                    self.store
-                        .move_placement(ticket.id, &from, host, crate::store::YARDD, false)
-                        .map(|_| true)
-                }
+            match self.store.placed_on(ticket.id)?.filter(|from| from != host) {
+                Some(from) => self
+                    .store
+                    .move_placement(ticket.id, &from, host, crate::store::YARDD, false)
+                    .map(|_| true),
                 None => self
                     .store
                     .set_host_mark(ticket.id, Some(host), crate::store::YARDD)

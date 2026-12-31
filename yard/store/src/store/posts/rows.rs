@@ -739,6 +739,11 @@ impl Store {
                 "an outside draft has immutable Post it / Don't post options, not a card".into(),
             );
         }
+        if super::super::machine_asks::machine_question(&post.body) {
+            return refuse(
+                "a question about a rented machine has fixed options, not a card".into(),
+            );
+        }
         let by_lane = self
             .caller
             .as_deref()
@@ -796,7 +801,10 @@ impl Store {
     }
 
     /// `value` with every string in it, not its keys, through the redactor.
-    fn redacted_strings(&self, value: serde_json::Value) -> Result<serde_json::Value, StoreError> {
+    pub(super) fn redacted_strings(
+        &self,
+        value: serde_json::Value,
+    ) -> Result<serde_json::Value, StoreError> {
         use serde_json::Value;
         Ok(match value {
             Value::String(text) => Value::String(self.redacted(&text)?),

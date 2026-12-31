@@ -51,6 +51,8 @@
       "id": 101,
       "kind": "post",
       "model": null,
+      "page": false,
+      "page_text": null,
       "picked_up": [
         {
           "at": 1796212000000,
@@ -91,6 +93,8 @@
       "id": 203,
       "kind": "post",
       "model": null,
+      "page": false,
+      "page_text": null,
       "picked_up": [],
       "picked_up_by_all": false,
       "question": null,
@@ -126,6 +130,8 @@
       "id": 204,
       "kind": "event",
       "model": null,
+      "page": false,
+      "page_text": null,
       "picked_up": [],
       "picked_up_by_all": false,
       "question": null,

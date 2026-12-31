@@ -66,6 +66,14 @@ pub struct MachineCapacity {
     pub system: Option<String>,
 }
 
+/// The UTC date of `at`, in milliseconds, as `YYYY-MM-DD`: its first seven
+/// letters are the month a cost is kept under.
+pub fn utc_date(at: i64) -> String {
+    let (year, month, day) =
+        super::commitments::civil_from_days(at.div_euclid(24 * 60 * 60 * 1000));
+    format!("{year:04}-{month:02}-{day:02}")
+}
+
 fn machine_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<RentedMachine> {
     Ok(RentedMachine {
         id: row.get(0)?,
@@ -104,6 +112,17 @@ impl Store {
         let mut s = self.conn.prepare("SELECT id, host, service, service_id, label, wanted, why, setup_step, leaving_step, question, size, hourly_price, storage_price, plan, monthly_limit, gone FROM rented_machines WHERE host = ?1 ORDER BY id")?;
         Ok(s.query_map([host], machine_row)?
             .collect::<Result<_, _>>()?)
+    }
+
+    /// The machine of `host` that is not gone. A host has at most one.
+    pub fn live_rented_machine(&self, host: &str) -> Result<Option<RentedMachine>, StoreError> {
+        Ok(self.conn.query_row("SELECT id, host, service, service_id, label, wanted, why, setup_step, leaving_step, question, size, hourly_price, storage_price, plan, monthly_limit, gone FROM rented_machines WHERE host = ?1 AND gone = 0", [host], machine_row).optional()?)
+    }
+
+    /// Every machine that is not gone, by host.
+    pub fn live_rented_machines(&self) -> Result<Vec<RentedMachine>, StoreError> {
+        let mut s = self.conn.prepare("SELECT id, host, service, service_id, label, wanted, why, setup_step, leaving_step, question, size, hourly_price, storage_price, plan, monthly_limit, gone FROM rented_machines WHERE gone = 0 ORDER BY host")?;
+        Ok(s.query_map([], machine_row)?.collect::<Result<_, _>>()?)
     }
 
     /// Change operational facts, without changing the yes.
@@ -172,6 +191,18 @@ impl Store {
             params![machine, at, price],
         )?;
         Ok(self.conn.last_insert_rowid())
+    }
+
+    /// The span still running, if the machine has one.
+    pub fn open_machine_run(&self, machine: i64) -> Result<Option<i64>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT id FROM machine_runs WHERE machine = ?1 AND ended_at IS NULL",
+                [machine],
+                |r| r.get(0),
+            )
+            .optional()?)
     }
 
     /// Close a span when the machine stops or its price changes.

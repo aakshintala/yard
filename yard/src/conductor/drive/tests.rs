@@ -1884,3 +1884,217 @@ fn a_flaky_test_is_not_failed_beside_the_reruns_log() {
         assert_eq!(failed, expected, "{log}");
     }
 }
+
+/// What `read` answers from a conductor on fakes over `store`.
+fn on_conductor<T>(store: &Store, ticket: &Ticket, read: impl FnOnce(&Conductor) -> T) -> T {
+    use crate::ports::git::fake::FakeGit;
+    use crate::ports::github::fake::FakeCodeHost;
+    use crate::ports::job_runner::fake::FakeJobRunner;
+    let (jobs, git, code_host) = (FakeJobRunner::new(), FakeGit::new(), FakeCodeHost::new());
+    let lease = Duration::from_secs(600);
+    let config = crate::conductor::settings::testing::config_leased(&ticket.repo, lease);
+    read(&Conductor {
+        store,
+        code_host: &code_host,
+        jobs: &jobs,
+        git: &git,
+        holder: "lane".into(),
+        host: "lane".into(),
+        passes: crate::testing::temp_path("kept-state-pass"),
+        repo: ticket.repo.clone(),
+        config: Arc::new(config),
+        fresh: None,
+        hosts: None,
+        others: None,
+        retake: None,
+        told_main_red: Default::default(),
+    })
+}
+
+/// What a ticket's history holds ever more of.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Longer {
+    Edits,
+    Reviews,
+    ReviewsAskedAgain,
+    /// Parks since the build's baseline, each released.
+    Parks,
+}
+
+/// A longer history must not make each choice of work slower, or a busy
+/// ticket stops the lane; and the choice stays the same. With review trust on
+/// neither a review that counts nor one asked for again is read again.
+#[test]
+fn choosing_work_reads_no_more_of_a_longer_history() {
+    use crate::store::testing::{count_operation, store, ticket};
+    use crate::store::{REVIEW_ASKED_AGAIN, REVIEW_WORKER, ReceiptAnswer, ReviewAnswer};
+
+    let read = |trusted: bool, longer: Longer, size: usize| {
+        let case = format!("trusted {trusted}, {size} {longer:?}");
+        let (mut store, _) = store();
+        let ticket = ticket(&store, "long history", &[]);
+        if trusted {
+            store.trust_reviews("admin").unwrap();
+        }
+        let run = store.start_run(ticket.id, "lane").unwrap();
+        let add = |name: &str, payload| store.append_event(ticket.id, name, &payload).unwrap();
+        let review = |head: &str| {
+            let job = store.new_job(run, ticket.id, JobKind::Review).unwrap();
+            if trusted {
+                let nonce = store
+                    .order_review(&job.key, &CommitSha(head.into()))
+                    .unwrap();
+                let answer = ReviewAnswer {
+                    key: job.key.clone(),
+                    nonce,
+                    head: head.into(),
+                };
+                store
+                    .record_receipt(&answer, ReceiptAnswer::Started, "conn", 1)
+                    .unwrap()
+                    .unwrap();
+            }
+            add(
+                "review.done",
+                json!({"job": job.id.0, "review": 1, "commit": head, "findings": [],
+                       "kind": "code", "by": trusted.then_some(REVIEW_WORKER)}),
+            );
+            job.id
+        };
+        for n in 0..size {
+            match longer {
+                Longer::Edits => {
+                    add("ticket.edited", json!({"by": format!("role {n}")}));
+                }
+                Longer::Reviews => {
+                    review(&format!("old{n}"));
+                }
+                Longer::ReviewsAskedAgain => {
+                    let head = format!("old{n}");
+                    review(&head);
+                    add(REVIEW_ASKED_AGAIN, json!({"commit": head, "epoch": 1}));
+                }
+                Longer::Parks => {}
+            }
+        }
+        add("build.baseline", json!({"head": "b1"}));
+        if longer == Longer::Parks {
+            for _ in 0..size {
+                add(
+                    "parked",
+                    json!({"reason": "environment", "step": "build", "seen": "", "logs": []}),
+                );
+                add("unparked", json!({"by": "yard"}));
+            }
+        }
+        add("questions.done", json!({"job": 9, "questions": []}));
+        let job = review("c1");
+        for started in [JobId(9), job] {
+            add("job.started", json!({"job": started.0, "revision": 1}));
+        }
+        add(
+            "job.retried",
+            json!({"job": job.0, "kind": "review", "rule": "no_verdict"}),
+        );
+        let operation = count_operation(&mut store);
+        on_conductor(&store, &ticket, |conductor| {
+            let facts = conductor.recorded_facts(ticket.id).unwrap();
+            assert!(facts.questions_asked, "{case}");
+            let counted = match longer {
+                Longer::Reviews => size + 1,
+                Longer::Edits | Longer::ReviewsAskedAgain | Longer::Parks => 1,
+            };
+            assert_eq!(facts.reviewed.len(), counted, "{case}");
+            assert!(
+                conductor
+                    .retry_chain(ticket.id, run, JobKind::Review, None)
+                    .is_ok()
+            );
+            assert!(conductor.stopped_jobs(ticket.id).unwrap().is_empty());
+        });
+        let baseline = build_baseline(&store, ticket.id).unwrap();
+        assert_eq!(baseline, Some(CommitSha("b1".into())), "{case}");
+        // What the write that starts a job reads of its earlier starts.
+        assert_eq!(store.job_starts(ticket.id, job).unwrap().len(), 1, "{case}");
+        operation.taken().event_rows
+    };
+    for (trusted, longer) in [
+        (false, Longer::Edits),
+        (true, Longer::Edits),
+        (true, Longer::Reviews),
+        (true, Longer::ReviewsAskedAgain),
+        (false, Longer::Parks),
+    ] {
+        assert_eq!(
+            read(trusted, longer, 3),
+            read(trusted, longer, 30),
+            "trusted {trusted}, {longer:?}"
+        );
+    }
+}
+
+/// With review trust on, a review the review worker did not write never
+/// stands in the state work is chosen by: the head would merge unreviewed.
+#[test]
+fn an_uncounted_review_is_not_in_the_state_work_is_chosen_by() {
+    use crate::store::testing::{store, ticket};
+
+    let (store, _) = store();
+    let ticket = ticket(&store, "uncounted review", &[]);
+    store.trust_reviews("admin").unwrap();
+    for (name, payload) in [
+        ("questions.done", json!({"job": 9, "questions": []})),
+        (
+            "review.done",
+            json!({"job": 1, "review": 1, "commit": "c1", "findings": [], "kind": "code",
+                   "by": "admin"}),
+        ),
+    ] {
+        store.append_event(ticket.id, name, &payload).unwrap();
+    }
+    assert_eq!(store.facts(ticket.id).unwrap().reviewed.len(), 1);
+    on_conductor(&store, &ticket, |conductor| {
+        let facts = conductor.recorded_facts(ticket.id).unwrap();
+        assert!(facts.questions_asked);
+        assert_eq!(facts.reviewed.len(), 0);
+    });
+}
+
+/// A build's saved starting head ends with the build it was saved for: a
+/// later one starting from it would lose or repeat work.
+#[test]
+fn a_build_baseline_ends_with_its_build() {
+    use crate::store::testing::{store, ticket};
+
+    for (after, stands) in [
+        (vec![], true),
+        (vec![("parked", json!({"reason": "environment"}))], true),
+        (
+            vec![
+                ("parked", json!({"reason": "nothing_built"})),
+                ("parked", json!({"reason": "environment"})),
+            ],
+            false,
+        ),
+        (vec![("ticket.edited", json!({"by": "owner"}))], false),
+        (
+            vec![("build.done", json!({"job": 1, "commit": "c1"}))],
+            false,
+        ),
+    ] {
+        let (store, _) = store();
+        let ticket = ticket(&store, "baseline", &[]);
+        let add = |name: &str, payload: &serde_json::Value| {
+            store.append_event(ticket.id, name, payload).unwrap()
+        };
+        add("build.baseline", &json!({"head": "b1"}));
+        for (name, payload) in &after {
+            add(name, payload);
+        }
+        assert_eq!(
+            build_baseline(&store, ticket.id).unwrap(),
+            stands.then(|| CommitSha("b1".into())),
+            "{after:?}"
+        );
+    }
+}

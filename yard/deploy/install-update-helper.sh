@@ -3,11 +3,15 @@
 # folders, its config, and the units (Linux) or the plist (macOS) that start it
 # (docs/design/worker.md section 9a; deploy/UPDATE.md says what it does).
 #
-#   sudo sh deploy/install-update-helper.sh yardd|lane <owner/name>
+#   sudo sh deploy/install-update-helper.sh yardd|lane|rented <owner/name>
 #
-# `yardd` is yardd's host, `lane` a lane host. <owner/name> is the one repo
-# builds come from. The host's users, binaries and services must be there
-# already (deploy/INSTALL.md): this makes no user, and restarts no service.
+# `yardd` is yardd's host, `lane` a lane host. `rented` is a new rented Linux
+# lane host, whose binaries the helper itself fetches first and whose services
+# come after them (docs/design/machines.md, "First-time setup"): only its users
+# must be there, and the helper's last check waits until `yard` is installed.
+# <owner/name> is the one repo builds come from. The host's users, binaries and
+# services must be there already (deploy/INSTALL.md): this makes no user, and
+# restarts no service.
 #
 # It can be run again. It replaces the program and the units, and never
 # replaces an existing config: it only adds installed review services and role
@@ -32,8 +36,9 @@ die() {
 }
 
 [ "$(id -u)" = 0 ] || die "run it as root (sudo sh $0 ...)"
-[ $# = 2 ] || die "usage: install-update-helper.sh yardd|lane <owner/name>"
-kind=$1 repo=$2
+[ $# = 2 ] || die "usage: install-update-helper.sh yardd|lane|rented <owner/name>"
+kind=$1 repo=$2 new=""
+[ "$kind" != rented ] || kind=lane new=yes
 case $repo in
   *[!A-Za-z0-9_./-]* | */*/* | /* | */) die "the repo must be owner/name" ;;
   */*) ;;
@@ -42,7 +47,7 @@ esac
 case $kind in
   yardd) user=yard ;;
   lane) user=yard-worker ;;
-  *) die "the kind of host is yardd or lane, not $kind" ;;
+  *) die "the kind of host is yardd, lane or rented, not $kind" ;;
 esac
 case "$(uname -s) $(uname -m)" in
   "Linux x86_64") platform=linux private="" units=/etc/systemd/system ;;
@@ -51,6 +56,7 @@ case "$(uname -s) $(uname -m)" in
     # /etc and /var are links there; the helper opens the real folders.
     platform=macos private=/private units=/Library/LaunchDaemons
     [ "$kind" = lane ] || die "yardd's host is Linux; a Mac is a lane host"
+    [ -z "$new" ] || die "a rented host is Linux"
     ;;
   *) die "yard has no builds for this system" ;;
 esac
@@ -144,7 +150,7 @@ review="" roles=""
 if [ "$platform" != macos ]; then
   services=""
   for name in yardd.service yard-runner.service yard-worker.service; do
-    if [ -e "$R$units/$name" ]; then
+    if [ -e "$R$units/$name" ] || { [ -n "$new" ] && [ "$name" != yardd.service ]; }; then
       services="$services $name"
     fi
   done
@@ -316,7 +322,9 @@ else
   fi
 fi
 
-if "$R$program" --check; then
+if [ -n "$new" ] && [ ! -e "$R/usr/local/bin/yard" ]; then
+  echo "The helper is installed. It accepts this host once yard is."
+elif "$R$program" --check; then
   echo "The helper would accept this host."
 else
   echo "The helper would NOT accept this host: mend what it names above, then run this again." >&2

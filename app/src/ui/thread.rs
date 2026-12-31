@@ -27,6 +27,7 @@ pub(super) mod history;
 pub(super) mod keep;
 pub(super) mod mention;
 pub(super) mod menu;
+pub(in crate::ui) mod pages;
 mod post_link;
 pub(crate) mod rail;
 mod send;

@@ -24,7 +24,7 @@ pub(crate) mod split;
 pub mod supervise;
 pub(crate) mod test_report;
 
-use crate::worker::protocol::ToolReport;
+use crate::worker::protocol::{TargetCheck, ToolReport};
 use std::fmt;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -296,6 +296,18 @@ pub struct LaneJob {
     /// sent and a later verify left open (t-1816). Its brief then opens the
     /// findings with `fix-again.md`.
     pub fix_again: bool,
+    /// The skills this job's node names, as its brief gives them.
+    pub(crate) skills: SkillText,
+}
+
+/// A job's skills (`docs/design/skills.md`), in order of name.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SkillText {
+    /// Name, how it is given, and the text of its `SKILL.md` for an
+    /// `Always` one or its description for a `Useful` one.
+    pub(crate) skills: Vec<(String, crate::values::pipeline::SkillUse, String)>,
+    /// Whether the session this job resumes was given them already.
+    pub(crate) held: bool,
 }
 
 /// Adds to a spec what is read only for a job that starts
@@ -350,6 +362,25 @@ pub trait JobRunner {
     ) -> Result<Option<TargetTool>, PortError> {
         let _ = (key, harness, program);
         Ok(None)
+    }
+
+    /// What became of the attempt `run` to check `version` of `harness`'s
+    /// `program` where the job keyed `key` would run on another machine. An
+    /// attempt no runner there has seen is started, unless a check of the
+    /// tool already runs. Default, for a job on this machine: an error.
+    fn target_check(
+        &self,
+        key: &str,
+        harness: &str,
+        program: &str,
+        version: &str,
+        run: &str,
+    ) -> Result<TargetCheck, PortError> {
+        let _ = (harness, program, version, run);
+        Err(PortError::Failed {
+            port: "job_runner",
+            message: format!("{key} runs on no other machine"),
+        })
     }
 
     /// Start a job under `key`, the caller's own name for this attempt. The

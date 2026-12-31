@@ -748,6 +748,7 @@ pub(crate) fn one(store: &Store, roles: &[&str], id: i64) -> Result<Option<Value
         .map(|post| post.id)
         .collect();
     let files = store.post_files(&ids)?;
+    let pages = store.page_texts(&ids)?;
     let skills = store.post_skills(&ids)?;
     let reactions = store.reactions_on(&ids)?;
     let named: Vec<i64> = std::iter::once(&topic.root)
@@ -761,6 +762,9 @@ pub(crate) fn one(store: &Store, roles: &[&str], id: i64) -> Result<Option<Value
         .map(|post| {
             let on = files.get(&post.id).map_or(&[][..], Vec::as_slice);
             let mut value = post_json(store, post, &answers, &topic, &pickups, on, &quotes)?;
+            if let Some(page) = pages.get(&post.id) {
+                super::post_page::show(&mut value, page);
+            }
             value["skills"] = json!(skills.get(&post.id).map_or(&[][..], Vec::as_slice));
             if thread.hides(post) {
                 value["text"] = json!("");
@@ -801,12 +805,16 @@ pub(crate) fn one(store: &Store, roles: &[&str], id: i64) -> Result<Option<Value
         .collect::<Result<Vec<_>, _>>()?;
     let mut ready = super::tickets::ReadyList::default();
     let goes_to = store.reply_goes_to(&topic.root)?;
+    let mut question = question_of(&topic.root).as_ref().map(question_json);
+    if let (Some(question), Some(page)) = (&mut question, pages.get(&topic.root.id)) {
+        super::post_page::show_in_question(question, page);
+    }
     let fields = json!({
         // Whom a reply with no tag and no quote goes to (roles.md section 3).
         "reply_goes_to": {"lead": goes_to.lead, "waiting": goes_to.waiting},
         // The number of its newest mark, for the view's `/seen`; 0 unmarked.
         "mark": thread.marks.values().max().copied().unwrap_or(0),
-        "question": question_of(&topic.root).as_ref().map(question_json),
+        "question": question,
         "posts": posts,
         "continues": continues,
         "continued_in": continued_in,

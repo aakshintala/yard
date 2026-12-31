@@ -68,8 +68,15 @@ fn set_read(settings: &Settings<'_>, facts: &Facts, mut snapshot: PrSnapshot) ->
 }
 
 fn record(store: &Store, ticket: &Ticket) -> Result<Facts, StoreError> {
-    let events = crate::conductor::event_read::lenient(&store.events(ticket.id)?);
-    Ok(Facts::fold(&events))
+    // Every push counts here, so the facts read only as far as the head
+    // (`event_read::lenient_facts`) are not enough.
+    match store.facts(ticket.id) {
+        Err(StoreError::BadEvent { .. } | StoreError::StateNotReady { .. }) => {
+            let rows = store.history(ticket.id)?;
+            Ok(Facts::fold(&crate::conductor::event_read::lenient(&rows)))
+        }
+        facts => facts,
+    }
 }
 
 /// Whether yard is in its CI wait for the ticket: not parked or held, and
@@ -164,9 +171,14 @@ pub fn end_unwaited_ci(
     ticket: TicketId,
     read: impl FnOnce(&str, PrNumber) -> Option<PrSnapshot>,
 ) -> Result<(), StoreError> {
-    let last_event = || -> Result<_, StoreError> {
-        let events = store.events(ticket)?;
-        Ok(events.last().map(|row| row.seq))
+    let last_event = || -> Result<i64, StoreError> {
+        match store.kept(ticket) {
+            Ok(kept) => Ok(kept.seq),
+            Err(StoreError::StateNotReady { .. }) => {
+                Ok(store.history(ticket)?.last().map_or(0, |row| row.seq))
+            }
+            Err(error) => Err(error),
+        }
     };
     let before = last_event()?;
     let seen = store.ticket(ticket)?;

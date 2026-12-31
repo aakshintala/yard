@@ -65,6 +65,9 @@ fn rows(store: &Store) -> String {
          FROM ticket_state ORDER BY ticket",
         "SELECT json_array(ticket, collection, ordinal, key, value)
          FROM ticket_state_members ORDER BY ticket, collection, ordinal",
+        "SELECT json_array(ticket, state) FROM ticket_counted_state ORDER BY ticket",
+        "SELECT json_array(ticket, collection, ordinal, key, value)
+         FROM ticket_counted_members ORDER BY ticket, collection, ordinal",
         "SELECT json_array(version) FROM ticket_state_version",
     ] {
         let mut statement = store.conn.prepare(sql).unwrap();
@@ -113,6 +116,75 @@ fn the_state_after_each_append_is_a_full_fold() {
     let again = open(&dir);
     assert_eq!(rows(&again), before);
     assert_kept(&again, id);
+}
+
+/// A review that stops or starts to count changes the state the conductor
+/// chooses work by at once: read as counting when it does not, a head would
+/// merge unreviewed.
+#[test]
+fn the_counted_state_holds_only_the_reviews_that_count() {
+    use crate::store::{REVIEW_ASKED_AGAIN, REVIEW_WORKER, ReceiptAnswer, ReviewAnswer};
+    use crate::values::ids::CommitSha;
+    use crate::values::runner::JobKind;
+
+    let store = crate::store::testing::store().0;
+    let id = ticket(&store, "counted", &[]).id;
+    // How many reviews count, in a state that is a fold of what counts.
+    let counted = |step: &str| {
+        let mut fold = EventState::default();
+        for row in store.counting(store.events(id).unwrap()).unwrap() {
+            fold.advance(&Event::from_row(&row).unwrap());
+        }
+        let state = store.counted_state(id).unwrap();
+        assert!(state == fold, "{step}");
+        assert_eq!(differs(&store, id), Vec::<String>::new(), "{step}");
+        state.facts.reviewed.len()
+    };
+    let review = |job: i64, head: &str, by: &str| {
+        let payload = json!({"job": job, "review": 1, "commit": head, "findings": [],
+                             "kind": "code", "by": by});
+        store.append_event(id, "review.done", &payload).unwrap();
+    };
+    let run = store.start_run(id, "box").unwrap();
+    let ordered = |head: &str| {
+        let job = store.new_job(run, id, JobKind::Review).unwrap();
+        let nonce = store.order_review(&job.key, &CommitSha(head.into()));
+        let answer = ReviewAnswer {
+            key: job.key,
+            nonce: nonce.unwrap(),
+            head: head.into(),
+        };
+        (job.id.0, answer)
+    };
+    let receive = |answer: &ReviewAnswer| {
+        let receipt = store.record_receipt(answer, ReceiptAnswer::Started, "conn", 1);
+        receipt.unwrap().unwrap();
+    };
+
+    review(900, "c0", "admin");
+    assert_eq!(counted("trust off"), 1);
+    store.trust_reviews("admin").unwrap();
+    assert_eq!(counted("trust on"), 0);
+    let (job, answer) = ordered("c1");
+    receive(&answer);
+    review(job, "c1", REVIEW_WORKER);
+    assert_eq!(counted("received"), 1);
+    review(901, "c1", "admin");
+    assert_eq!(counted("by admin"), 1);
+    let (job, answer) = ordered("c2");
+    review(job, "c2", REVIEW_WORKER);
+    assert_eq!(counted("no receipt yet"), 1);
+    receive(&answer);
+    assert_eq!(counted("late receipt"), 2);
+    let asked = json!({"commit": "c1", "epoch": 1});
+    store.append_event(id, REVIEW_ASKED_AGAIN, &asked).unwrap();
+    assert_eq!(counted("asked again"), 1);
+    for (name, payload) in every_event() {
+        store.append_event(id, &name, &payload).unwrap();
+        counted(&name);
+    }
+    store.rebuild_states(Some(id)).unwrap();
+    counted("rebuilt");
 }
 
 #[test]

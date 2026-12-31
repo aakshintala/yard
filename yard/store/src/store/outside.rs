@@ -126,7 +126,7 @@ impl Store {
     /// The question a reply or answer `post` is about: the question inside
     /// the thread it replies to, else the thread's root. `None` for a post
     /// in no thread.
-    fn question_replied(&self, post: &Post) -> Result<Option<Post>, StoreError> {
+    pub(super) fn question_replied(&self, post: &Post) -> Result<Option<Post>, StoreError> {
         let Some(root) = post.topic else {
             return Ok(None);
         };

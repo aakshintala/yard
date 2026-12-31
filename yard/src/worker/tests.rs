@@ -1301,6 +1301,7 @@ mod rotation;
 mod seed;
 mod serving;
 mod start_notes;
+mod target_check;
 mod test_hand_off;
 mod tool_versions;
 mod update_helper;

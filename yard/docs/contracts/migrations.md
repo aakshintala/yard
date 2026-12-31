@@ -20,7 +20,7 @@ The store does not call a service or calculate costs.
   Reads delete nothing.
   Expiry deletes rows older than one hour; removing a device cascades to its queue.
   Existing push delivery is unchanged; routes and sending are not built here.
-- A settled thread reopened by a question (t-3351, migration `202612312003_question_reopens`) is known by `yardd`'s event with detail `thread reopened`: a closing post counts only while no later one follows it.
+- A settled thread reopened by a question (t-3351, migration `202612312103_question_reopens`) is known by `yardd`'s event with detail `thread reopened`: a closing post counts only while no later one follows it.
   The migration changes no row: it adds the index `posts_reopened` and writes the views `topic_page_facts` and `console_live_candidates` again with that test.
 - Two-hour park reminder receipts (`park_reminders`, migration `202612301959_park_reminders`) associate each park notice and uninterrupted waiting-role interval with its sent notice, so a restart does not send it again.
   Delivery and its receipt are written in one transaction; the interval is identified by the activation that changed its waiting role, or zero for the original taker (parks.md section 4).
@@ -189,6 +189,9 @@ The store does not call a service or calculate costs.
 - Kept ticket state (t-2973, D-2657-1; design/ticket-state.md, section 3).
   `ticket_state` holds one row per ticket, `ticket_state_members` one row per member of each growing collection, and `ticket_state_version` the version of the fold that wrote them (`VERSION` in `src/ticket_state/position/kept.rs`; raise it with any change to what the fold gives or to the kept shape).
   They are derived: the events stay the record.
+  - `ticket_counted_state` and `ticket_counted_members` (t-3390) hold the same for the conductor's reading of a ticket, without the reviews and verifies that review trust leaves out.
+    A ticket has rows there only while one is left out.
+    They are written, filled, checked and marked with `ticket_state`; whatever changes which reviews count must refresh them in the same transaction (`store/src/store/ticket_state.rs`).
   - Every append updates the state once, in a savepoint inside the event's transaction, before anything reads it.
     If the update fails for that ticket, the event is still stored and the ticket is marked unreadable with the reason.
     A database error that fails the whole write (disk full, busy) fails it as before.

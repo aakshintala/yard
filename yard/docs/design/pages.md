@@ -1,7 +1,8 @@
 # Pages: charts, tables and screens a role describes
 
-Status: steps 1 and 3 in build.
-Of step 3, roles can keep named pages and `yardd` fills the ones being read; the app has no Pages screen yet, so nothing here can be reached in it.
+Status: steps 1 and 3 in build; of step 2, a role can post a page, the Mac app draws it, and every other reader gets its plain form.
+On iPhone and iPad the app shows the plain form until the figures under "Apple runtime figures for the inspection slice" are measured on a real iPhone and recorded there.
+Of step 3, roles can keep named pages and `yardd` fills the ones being read; the app has no Pages screen yet.
 
 A **page** is one JSON file of parts and figures.
 It holds no code and no formulas.
@@ -19,7 +20,7 @@ What no part can show goes in an HTML file, opened in the browser.
 | Under Pages | Screens with a name and live figures. The owner asks a role for one, or for a change to one, in chat. No app build |
 | In the browser | An HTML page for the rare thing no part can draw, with live figures too |
 
-Every page shows which role made it, the time of its figures, and Reload.
+Every page shows which role made it and the time of its figures; a live page also has Reload, and one on a post does not, since its figures never change.
 The app draws that line, not the page.
 
 ## Buttons
@@ -94,13 +95,45 @@ The pages were not drawn.
 ## Filling a checked page
 
 `yard page fill <file> [--out <path>]` checks first, then evaluates named queries with the caller's query rights and views.
-It returns filled JSON without storing the page, with `filled_at` in epoch milliseconds and an `errors` map for failed queries.
+It returns filled JSON without storing the page (a post stores one: "A page on a post"), with `filled_at` in epoch milliseconds and an `errors` map for failed queries.
 Each part fed by a failed query, missing column, missing stat row, wrong type or excessive figure count carries an error instead of its figures; other parts still fill.
 Empty charts, tables and timelines are valid, and NULL is an empty table cell but an error in a chart.
 The command succeeds even when individual parts fail.
 A query has one second and 500 rows; exceeding 500 rows fails it.
 All results together are limited to 512 KiB.
 The short `briefs/pages.md` guide ships with yard but is not added to role briefs.
+
+## A page on a post
+
+`yard post --page <file>` sends a page with a configured role's message or question.
+`yardd` checks it, fills it with the rights of the role the post is from, and keeps the result with the post.
+
+- The filled page (JSON v1, with `filled_at`) and its plain form are one row of `post_pages`, not columns of `posts`, so a list of threads or posts never reads page data.
+  The row is written in the post's transaction and never changed: later figures, and an edit of the post's text, leave it as it was.
+  Every string in it passes the redactor first, as a post's text does.
+- Filling comes before that transaction and holds no write lock, so a slow query delays only its own post.
+- The post is refused, naming the reason, with nothing written, when the check fails, when any query or part fails to fill, when the filled page is over 512 KiB as JSON, when the writer is a lane or not a configured role, or when the post is neither a message nor a question.
+  `yard page fill` still returns a page whose parts failed, each with its error, so a role can see what to mend.
+- `yard read` shows the plain form after the post's text, under `Page:`, and as `page_text` in its JSON.
+  A notification has it after the post's words, inside the same size limit.
+  The thread read puts it in the message's text or the question's context, so an app that draws no pages needs no change (console-api.md, "A post's page").
+- `service.pages` (settings.md; default true) turns the pages on all posts off at once; named pages have their own switch, `[console] pages`.
+  Off, the app is not offered the page itself; the post's text and the plain form stay everywhere, and a page posted meanwhile is checked, filled and kept as usual, so it shows once pages are back on.
+
+`yard query` does not read `post_pages`.
+
+On the Mac the app draws the page under the message's text, or in the question's card above its options, in place of the plain form.
+
+- It reads each page once, after its thread, and draws the figures it was posted with.
+  Until the page is read, and when it cannot be read or is of a version the app does not know, the plain form stays.
+- A line over the page says the role and "Figures from" with the time they were read (`filled_at`).
+- "Full screen" opens it over the whole window; Close or Escape goes back to the thread.
+- "Ask about this" adds a line naming the part and the page to the reply's draft and puts the cursor there.
+  It sends nothing.
+- A link shows its full address in a dialog, and only Open there opens it, in the browser.
+  Only an `http` or `https` address has Open.
+- When `service.pages` is turned off, the next read of the thread puts the plain form back and closes a page, diagram or link dialog that is open over the window.
+- The card's options, note and send button are the same with a page or without one.
 
 ## Named pages
 
@@ -188,8 +221,7 @@ Heading, text, note, Markdown, code, fold, diff, big numbers, timeline and chart
 A donut shows each slice's name, formatted figure and percent in a legend and in the chart's accessibility label; an empty or zero-total donut says "No figures".
 Rune's charts hold figures as 32-bit numbers, too coarse for a time, so a chart writes each figure from the page's own number; one whose figures read differently but are the same in 32 bits shows an error instead.
 Bars lie flat under 500 points wide, numbers wrap onto more rows and a diff wraps its lines.
-A link opens nothing until the app can show its address and ask.
-No ordinary screen shows a page yet.
+The ordinary app draws pages on posts only ("A page on a post"); it has no screen for named pages yet.
 
 A page fills its space up to 760 points, aligned left.
 Its title, headings, body and labels use distinct theme styles; big numbers are larger than the headings and their labels.
@@ -257,6 +289,8 @@ The test viewer's miss blocks nothing; the release targets are measured again on
 1. The format, the check and the guide, with queries filling parts, tried blind by our own models.
    Drawing on the Mac and iPhone, measured.
 2. Pages in messages, and the four card properties.
+   Built: storing a page with a post, its plain form for every reader, and drawing it in threads on the Mac.
+   Not built: drawing it on iPhone and iPad, which waits for the real-device figures, and the card properties.
 3. Live pages, starting with spend: today against the last 7 days, cost per merged pull request, spend by model and by kind of work, and what is left of each subscription.
 4. HTML with live figures.
 

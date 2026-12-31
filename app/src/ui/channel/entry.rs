@@ -350,7 +350,8 @@ pub(super) fn entry_with(
             let below = image && !r.root_more;
             super::direct::markdown_text(
                 &excerpt,
-                None,
+                // The list's read names no skills: they show once the thread is opened.
+                (None, &[]),
                 tick.as_ref(),
                 below,
                 at,

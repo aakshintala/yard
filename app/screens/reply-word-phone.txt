@@ -94,6 +94,7 @@ pick-18-B "" 70 439 288 56 bg=#e0e0e0 ink=#202020 label="Keep the touch for appr
 - "One touch per approval, which is what you objected to." 98 530 260 45 bg=#e0e0e0 ink=#202020
 - "Add a note" 70 612 67 20 bg=#e0e0e0 ink=#202020
 - "Goes to Night Owl" 16 681 358 12 bg=#e0e0e0 ink=#606060
+reply-panel "" 16 697 358 40 bg=#e0e0e0 ink=#202020
 - "Night Owl" 28 707 334 20 bg=#e0e0e0 ink=#202020
 phone-shell "" 16 741 358 96 bg=#e0e0e0 ink=#202020
 reply "" 28 751 334 34 bg=#e0e0e0 ink=#202020

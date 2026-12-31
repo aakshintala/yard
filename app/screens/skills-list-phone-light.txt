@@ -1,0 +1,112 @@
+thread "" 0 0 390 844 bg=#e0e0e0 ink=#202020
+thread-bar "" 0 0 390 48 bg=#e0e0e0 ink=#202020
+back "" 16 2 44 44 bg=#e0e0e0 ink=#202020 label="Back"
+thread-heading "Thread" 68 14 48 21 bg=#e0e0e0 ink=#202020
+thread-place "#identities" 124 14 64 20 bg=#e0e0e0 ink=#606060 label="#identities"
+thread-more "" 330 2 44 44 bg=#e0e0e0 ink=#202020 label="Thread actions"
+thread-posts "" 0 48 390 588 bg=#e0e0e0 ink=#202020
+thread-top "" 16 -2326 358 16 empty
+- "Wed 2 Dec 2026" 151 -2298 88 12 empty
+mark-owner "" 16 -2270 28 28 empty
+- "Y" 26 -2262 8 12 empty
+- "You" 54 -2270 24 20 empty
+- "11:10" 84 -2266 24 12 empty
+- "to surveyor" 113 -2266 59 12 empty
+- "Touch ID needed for every decision I send is ridiculous. What's the threat model?\u{a0}\u{e000}" 54 -2248 320 45 empty
+tick-10 "" 296 -2217 8 8 empty label="Picked up by Surveyor, 11:10"
+- "Surveyor put this in Identities and added design." 16 -2197 358 12 empty
+- "Reply" 39 -1721 29 12 empty
+- "Design" 54 -2163 43 20 empty
+- "11:14" 103 -2159 24 12 empty
+- "The prompt proves your device made one approval. The roles' sessions run as the same user that owns yard's records, so a session that set out to forge an answer would not go through the console at all." 54 -2141 320 112 empty
+- "Sign-in by passkey stays. <img src=\"https://example.invalid/x.png\"> <script>alert(1)</script> is how a page would try to load more, and this one does not. Nor do" 54 -2017 320 90 empty
+- "a diagram" 54 -1904 66 22 empty
+- ", run it or open it." 54 -1857 320 22 empty
+- "PDF" 64 -1280 35 22 empty
+- "rollout-plan.pdf" 109 -1279 95 20 empty
+- "182.0 KB" 214 -1275 46 12 empty
+- "Reply" 39 -1203 29 12 empty
+mark-owner "" 16 -1232 28 28 empty
+- "Y" 26 -1224 8 12 empty
+- "You" 54 -1232 24 20 empty
+- "11:21" 84 -1228 23 12 empty
+- "to design, switchyard" 113 -1228 111 12 empty
+- "Yes, drop the per-answer touch.\u{a0}\u{e000}" 54 -1210 320 22 empty
+tick-13 "" 271 -1202 8 8 empty label="Picked up by Design, 11:21\nPicked up by Switchyard, 11:21"
+- "HTML" 64 -1176 46 22 empty
+- "timeline.html" 120 -1175 78 20 empty
+- "6.1 KB" 208 -1171 31 12 empty
+- "Reply" 39 -721 29 12 empty
+- "Design" 54 -1128 43 20 empty
+- "11:40" 103 -1124 26 12 empty
+- "to switchyard, flywheel, coordinator" 135 -1124 186 12 empty
+- "Written up as a design change. I've asked switchyard, flywheel and coordinator one question each." 54 -1106 320 67 empty
+- "Role" 65 -1020 76 22 empty
+- "Asked" 161 -1020 79 22 empty
+- "Why it matters to the change" 259 -1020 104 45 empty
+- "switchyard" 65 -963 76 22 empty
+- "Can an agent drive a browser that is signed in to the console?" 161 -963 79 157 empty
+- "It runs the machines the agents use, and knows which of them keep a signed-in browser open through a working day" 259 -963 104 202 empty
+- "flywheel" 65 -749 76 22 empty
+- "Should Resume ask again after a paused reason?" 161 -749 79 134 empty
+- "It runs the pause and resume buttons every day" 259 -749 104 90 empty
+- "coordinator" 65 -602 76 22 empty
+- "Can the merge wait for your answer?" 161 -602 79 90 empty
+- "It holds the merge" 259 -602 104 45 empty
+- "•" 54 -490 32 75 empty
+- "Changed" 86 -490 288 22 empty
+- "•" 86 -463 32 22 empty
+- "identities.md, section 4" 118 -463 256 22 empty
+- "•" 86 -437 32 22 empty
+- "the console's answer path" 118 -437 256 22 empty
+- "•" 54 -411 32 22 empty
+- "Unchanged: sign-in by passkey" 86 -411 288 22 empty
+- "yard decision record --owner-said D-118-2 --text \"Keep the touch off for answers; keep it for sign-in and for every keep-list action\"" 66 -364 1037 20 empty
+- "The change: https://example.com/pull/118" 54 -308 320 22 empty
+- "Reply" 39 -248 29 12 empty
+- "Flywheel" 54 -268 56 20 empty
+- "11:52" 116 -264 25 12 empty
+- "Fine by me. Resume should ask \"are you sure\" when the pause had a reason or main is red." 54 -246 320 45 empty
+- "Reply" 39 -141 29 12 empty
+- "Switchyard" 54 -183 69 20 empty
+- "11:58" 129 -179 25 12 empty
+- "A direct write to the record would be refused by the permission rules. A click on a web page looks harmless to them. See https://example.com/notes and #12." 54 -161 320 90 empty
+- "Coordinator reviewed the change and is holding the merge for your answer." 16 -65 358 24 empty
+- "Reply" 39 288 29 12 bg=#e0e0e0 ink=#806000
+- "Design" 54 -19 43 20 cut by the top
+- "12:06" 103 -15 28 12 empty
+question-18 "" 54 3 320 621 bg=#e0e0e0 ink=#202020
+- "Design asks you" 70 19 288 12 bg=#e0e0e0 ink=#202020
+- "Keep the touch off, given the browser gap?" 70 35 288 52 bg=#e0e0e0 ink=#202020
+- "An agent that drives a signed-in browser can click approve." 70 99 288 45 bg=#e0e0e0 ink=#202020
+pick-18-A "" 70 158 288 78 bg=#e0e0e0 ink=#202020 label="Keep it off, and use the console in a browser no agent drives"
+- "A" 98 168 12 22 bg=#e0e0e0 ink=#606060
+- "Keep it off, and use the console in a browser no agent drives" 118 168 240 66 bg=#e0e0e0 ink=#202020
+recommended-18 "" 98 244 95 16 bg=#e0e0e0 ink=#2080e0 label="Design recommends this"
+- "Recommended" 106 246 79 12 bg=#e0e0e0 ink=#2080e0
+- "the gap is closed by where you sign in, and the touch costs you every answer." 98 264 260 45 bg=#e0e0e0 ink=#202020
+- "No touches after sign-in." 98 317 260 22 bg=#e0e0e0 ink=#202020
+- "It relies on your habit. Yard can't check it." 98 348 260 45 bg=#e0e0e0 ink=#202020
+pick-18-B "" 70 407 288 56 bg=#e0e0e0 ink=#202020 label="Keep the touch for approvals and buttons only"
+- "B" 98 417 11 22 bg=#e0e0e0 ink=#606060
+- "Keep the touch for approvals and buttons only" 117 417 241 44 bg=#e0e0e0 ink=#202020
+- "Closes the gap in any browser." 98 467 260 22 bg=#e0e0e0 ink=#202020
+- "One touch per approval, which is what you objected to." 98 498 260 45 bg=#e0e0e0 ink=#202020
+- "Add a note" 70 580 67 20 bg=#e0e0e0 ink=#202020
+- "Goes to design" 16 649 358 12 bg=#e0e0e0 ink=#606060
+reply-panel "" 16 665 358 72 bg=#e0e0e0 ink=#202020
+- "code-review" 28 675 77 20 bg=#e0e0e0 ink=#202020
+- "Review a change against the repo's standards and its ticket." 113 679 249 12 bg=#e0e0e0 ink=#606060
+- "diagnose" 28 707 56 20 bg=#e0e0e0 ink=#202020
+- "Find a bug's cause before changing code." 92 711 270 12 bg=#e0e0e0 ink=#606060
+phone-shell "" 16 741 358 96 bg=#e0e0e0 ink=#202020
+reply "" 28 751 334 34 bg=#e0e0e0 ink=#202020
+- "/" 36 759 318 18 bg=#e0e0e0 ink=#202020 label="Reply"
+attach-plus "" 28 788 44 44 bg=#e0e0e0 ink=#202020 label="Attach"
+send "" 318 788 44 44 bg=#e0e0e0 ink=#202020 label="Send"
+- "https://example.invalid/x.png" 90 -1995 192 23 empty label="https://example.invalid/x.png"
+- "run it" 62 -1857 34 23 empty label="run it"
+- "open it" 117 -1857 45 23 empty label="open it"
+- "https://example.com/pull/118" 141 -308 190 23 empty label="https://example.com/pull/118"
+- "https://example.com/notes" 54 -94 178 23 empty label="https://example.com/notes"
+- "#12" 264 -94 23 23 empty label="#12"
