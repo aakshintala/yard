@@ -11,17 +11,15 @@ Existing local placements, including the legacy shared account, remain unchanged
 Ticket 2 adds administrator-only fresh account provisioning on Linux/macOS, private directories and actual protected read probes, root-owned account mappings and immutable policy bundles.
 The target runner checks its own account and the service peer uid, refuses another role or policy digest and lane/git calls, and drops inherited login environment.
 Legacy local runner configuration remains unchanged.
-Installer tests use fake OS account/service commands; native administrator probes remain a required pre-rollout check, not evidence of a production deployment.
+Native administrator probes remain a required pre-rollout check.
 Ticket 3 adds the route-bound CLI grant and relay transport foundation: direct socket/TCP use of relay tokens is refused, account-runner sockets check the peer uid, the worker uses protected role mappings and its live host link, and service authorization checks the live job and immutable route with enforcement on.
-In-memory tests cover intended commands, wrong host/uid/generation, expiry/revocation, stop and kept-helper lifetime; persisted placement moves fence both role and helper grants.
-Service/worker bridge tests cover registered versus stale connections, frame forwarding, interleaved runner notifications, mapping checks and overload.
+Persisted placement moves fence both role and helper grants.
 Local and legacy shared-account roles remain unchanged.
 Ticket t-3254 opens the relay in the remote lifecycle, below.
 Ticket t-3024 builds slice 1 of ticket 4: a separate route-bound worker lifecycle namespace and an internal remote account-runner client.
 Saved launch marks retain the original route and policy digest; worker mapping/peer checks and durable runner route bindings refuse redirection, including stale generations.
 The existing supervisor keeps launches idempotent by key.
 Local direct sockets and shared-account roles remain unchanged.
-Focused fake-link and runner tests cover routing, retry, restart and refusals, including same-route resume and both directions of refused local/remote conversation transfer.
 Worker route fences bind only after runner acceptance.
 Remote sends validate at the runner but post as the trusted worker uid; supervisor acknowledgement waits have no turn-length deadline and close on link loss.
 Ticket t-3025 adds slice 2: route-scoped reconnect inventory recovers each saved job independently of lane inventory; missing links remain unknown rather than authorizing a second launch.
@@ -29,11 +27,8 @@ Results, usage and bounded logs use the original saved route.
 Activation recovery retains running reservations and unacknowledged stops.
 Completion fences older placement generations: their log and usage remain history without settling messages, updating the conversation or starting a retry.
 Startup-failure streaks and holds are per execution host; existing resume/reload/restart still clear all holds, and `yard activation resume --host` (t-3058) one.
-Fake-link recovery tests lose the launch reply, reconnect without a configured route and recover one job with its usage and log; activation tests cover unknown and stop-pending recovery.
 Ticket t-3026 adds slice 3's durable message identifiers and acknowledgement reconciliation: the trusted worker journals each store delivery ID with its immutable route and exact message before posting, retains the supervisor acknowledgement across link loss and worker restart, and answers retries from that receipt without reposting.
 A claim without an acknowledgement stays pending/uncertain, including after job completion; it cannot silently rearm a message or authorize a second post.
-Fake-link tests disconnect after delivery and recover one message and its acknowledgement after recreating the worker.
-Tests also cover changed message or generation bindings and missing acknowledgements.
 Tickets 5–7 and the selected tool's role support remain prerequisites; no target placement is enabled.
 The chief's outside-yard repair session remains outside this mechanism.
 
@@ -45,7 +40,6 @@ The run is held with the reason when the runner cannot be asked, the tool is mis
 `max_parallel` and `max_tokens_per_day` count the role on every host, and a plain helper on a placed host takes that host's build slot.
 A placed role's own session takes, waits for and frees its host's build slots over its relay route, naming itself to `yard slot run` by `YARD_SLOT_JOB`; a tool whose commands do not inherit the job's environment (Fiber) cannot yet.
 Such a session's guard is known to be running by its account runner listing it over that route, from the guards recorded in the runner's state folder (`contracts.md`); the worker's heartbeat listing does not decide it.
-Fake-runner, fake-link, relay and slot tests cover these.
 
 Ticket t-3255 finishes ticket 5: the target's account runner runs the activation check.
 The command is `activation_check` in its protected `[role.target]` config, written by `deploy/provision-role.py --activation-check`; yardd asks by tool name and sends no command.
@@ -60,13 +54,11 @@ The service supplies the router's remote routes from saved routes, or before one
 The relay is opened before launch and again on later ticks after a lost link or a restart.
 Section 2, "As built", has the rules.
 One gate value refuses remote placement in config, in placement and in route binding; real config always loads it off, and no key, environment variable or command turns it on.
-Fake-link service tests open it.
 Remote placement therefore remains disabled until ticket 7 (t-2838) lifts the gate.
 
 Ticket t-3058 (ticket 6, slice 1) builds the owner/admin controls: `yard role host`, `yard role move` and `yard activation resume --host`, and the signed console routes for the first two.
 A move is a durable request: it stays `stop pending` until the engine has confirmed the old session's and plain helpers' stops, and holds the thread's queued work meanwhile.
 Abandoning a lost machine fences its generation, revokes its credentials, warns on the thread and keeps late results as history.
-In-memory store, engine, permission and console tests cover these.
 contracts.md, "Placement commands and moves", has the rules as built.
 While remote placement is disabled the only target is the service's own machine, so a move brings back a thread placed when the service ran under another host name.
 
@@ -78,7 +70,6 @@ Session machine metadata stays redacted for author-side job readers.
 Doctor accepts role/host selectors and reports unknown readiness rather than assuming a connected machine passed its account checks.
 Historical heartbeat information remains null when unavailable.
 Contracts, "Role machine reads", and console-api.md own the fields.
-In-memory store/API/command tests cover intended versus actual routes, pending delivery and independent host holds.
 The app's views (t-3060) and its controls for a default, an override and a move (t-3256) are built; [app.md](app.md), Role machines.
 Remote placement stays disabled.
 

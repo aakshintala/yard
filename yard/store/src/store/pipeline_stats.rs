@@ -375,79 +375,107 @@ impl Store {
                 facts.ci_failures.push(self.week_of(Timestamp(at)).0);
             }
         };
-        for event in self.events(ticket)? {
-            let payload = &event.payload;
-            let at = event.at.0;
-            let text = |field: &str| payload[field].as_str().map(str::to_string);
-            match event.name.as_str() {
-                "job.model_picked" => {
-                    facts.model_jobs += 1;
-                    if let Some(session) = payload["session"].as_str() {
-                        recorded = true;
-                        let fix = payload["job"]
-                            .as_i64()
-                            .and_then(|job| kinds.get(&job))
-                            .is_some_and(|kind| *kind == JobKind::Fix);
-                        new_fix |= fix && session == "new";
+        let names = [
+            "job.model_picked",
+            "fix.done",
+            "verify.done",
+            "job.form_refused",
+            "job.retried",
+            "parked",
+            "unparked",
+            "question.answered",
+            "close.requested",
+            "after_merge.done",
+            "merge.done",
+            "claim.done",
+            "push.done",
+            "head.adopted",
+            "check.done",
+            "wait_ci.rerun",
+            "wait_ci.merged_main_before_rerun",
+        ];
+        let mut after = i64::MIN;
+        loop {
+            let page = self.named_page(ticket, &names, after, 128)?;
+            let Some(last) = page.last() else { break };
+            after = last.seq;
+            for event in page {
+                let payload = &event.payload;
+                let at = event.at.0;
+                let text = |field: &str| payload[field].as_str().map(str::to_string);
+                match event.name.as_str() {
+                    "job.model_picked" => {
+                        facts.model_jobs += 1;
+                        if let Some(session) = payload["session"].as_str() {
+                            recorded = true;
+                            let fix = payload["job"]
+                                .as_i64()
+                                .and_then(|job| kinds.get(&job))
+                                .is_some_and(|kind| *kind == JobKind::Fix);
+                            new_fix |= fix && session == "new";
+                        }
+                        facts.resets += u32::from(payload["why"].as_str() == Some("reset"));
                     }
-                    facts.resets += u32::from(payload["why"].as_str() == Some("reset"));
-                }
-                "fix.done" if matches!(payload["outcome"].as_str(), None | Some("done")) => {
-                    facts.rounds += 1;
-                    claimed = claimed_fixed(payload);
-                }
-                "verify.done" => {
-                    let open = ids(&payload["open"]);
-                    facts.repeated += claimed.intersection(&open).count() as u32;
-                    claimed.clear();
-                }
-                "job.form_refused" => facts.form_refusals += 1,
-                "job.retried" if payload["rule"].as_str() == Some("no_result") => {
-                    facts.no_result_retries += 1;
-                }
-                "job.retried" if payload["rule"].as_str() == Some("no_verdict") => {
-                    facts.no_verdict_retries += 1;
-                }
-                "parked" => match payload["reason"].as_str() {
-                    Some("job_failed")
-                        if text("seen").is_some_and(|seen| seen.contains("no result recorded")) =>
-                    {
-                        facts.no_result_parks += 1;
+                    "fix.done" if matches!(payload["outcome"].as_str(), None | Some("done")) => {
+                        facts.rounds += 1;
+                        claimed = claimed_fixed(payload);
                     }
-                    Some("question") => question = question.or(Some(at)),
-                    Some("ci_failed") => {
+                    "verify.done" => {
+                        let open = ids(&payload["open"]);
+                        facts.repeated += claimed.intersection(&open).count() as u32;
+                        claimed.clear();
+                    }
+                    "job.form_refused" => facts.form_refusals += 1,
+                    "job.retried" if payload["rule"].as_str() == Some("no_result") => {
+                        facts.no_result_retries += 1;
+                    }
+                    "job.retried" if payload["rule"].as_str() == Some("no_verdict") => {
+                        facts.no_verdict_retries += 1;
+                    }
+                    "parked" => match payload["reason"].as_str() {
+                        Some("job_failed")
+                            if text("seen")
+                                .is_some_and(|seen| seen.contains("no result recorded")) =>
+                        {
+                            facts.no_result_parks += 1;
+                        }
+                        Some("question") => question = question.or(Some(at)),
+                        Some("ci_failed") => {
+                            ci_failed(head.clone(), at, &checked, &mut failed, &mut facts)
+                        }
+                        _ => {}
+                    },
+                    "unparked" | "question.answered" | "close.requested" | "after_merge.done"
+                    | "merge.done" => {
+                        if let Some(start) = question.take() {
+                            facts.questions.push(at - start);
+                        }
+                        if event.name == "merge.done"
+                            && facts.claim_to_merge.is_none()
+                            && let Some(claim) = claim_at
+                        {
+                            facts.claim_to_merge = Some(at - claim);
+                        }
+                    }
+                    "claim.done" => claim_at = claim_at.or(Some(at)),
+                    "push.done" | "head.adopted" => head = text("commit"),
+                    "check.done" => {
+                        if let Some(commit) = text("commit") {
+                            checked.insert(commit);
+                        }
+                        if let Some(receipt) = payload["receipt"].as_i64() {
+                            facts.receipts += 1;
+                            facts.receipt_ms += self.check_run_ms(receipt)?;
+                        }
+                    }
+                    "wait_ci.rerun" => {
+                        ci_failed(text("commit"), at, &checked, &mut failed, &mut facts)
+                    }
+                    "wait_ci.merged_main_before_rerun" => {
                         ci_failed(head.clone(), at, &checked, &mut failed, &mut facts)
                     }
                     _ => {}
-                },
-                "unparked" | "question.answered" | "close.requested" | "after_merge.done"
-                | "merge.done" => {
-                    if let Some(start) = question.take() {
-                        facts.questions.push(at - start);
-                    }
-                    if event.name == "merge.done"
-                        && facts.claim_to_merge.is_none()
-                        && let Some(claim) = claim_at
-                    {
-                        facts.claim_to_merge = Some(at - claim);
-                    }
                 }
-                "claim.done" => claim_at = claim_at.or(Some(at)),
-                "push.done" | "head.adopted" => head = text("commit"),
-                "check.done" => {
-                    if let Some(commit) = text("commit") {
-                        checked.insert(commit);
-                    }
-                    if let Some(receipt) = payload["receipt"].as_i64() {
-                        facts.receipts += 1;
-                        facts.receipt_ms += self.check_run_ms(receipt)?;
-                    }
-                }
-                "wait_ci.rerun" => ci_failed(text("commit"), at, &checked, &mut failed, &mut facts),
-                "wait_ci.merged_main_before_rerun" => {
-                    ci_failed(head.clone(), at, &checked, &mut failed, &mut facts)
-                }
-                _ => {}
             }
         }
         facts.split = Some(match (recorded, new_fix) {

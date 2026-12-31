@@ -285,6 +285,61 @@ fn posts_after(read: bool) -> Vec<Post> {
 }
 
 #[test]
+fn app_slowdowns_are_compared_per_device() {
+    let rig = Rig::new();
+    for ago in 0..17 {
+        let day = rig
+            .store
+            .day_numbered(rig.store.today().number - ago)
+            .date();
+        for (device, recent) in [("iphone", 126.0), ("mac", 150.0)] {
+            let value = if ago < 3 { recent } else { 100.0 };
+            rig.store
+                .conn
+                .execute(
+                    "INSERT INTO speed_figures (day, source, device, name, value, samples, few)
+                 VALUES (?1, 'app', ?2, 'app.start_ms.median', ?3, 10, 0)",
+                    params![day, device, value],
+                )
+                .unwrap();
+            // Even a large increase at the 50 ms floor, and counts, are not slowdowns.
+            for (name, value) in [
+                ("app.screen_ms.median", if ago < 3 { 50.0 } else { 10.0 }),
+                ("app.start_ms.count", if ago < 3 { 200.0 } else { 10.0 }),
+            ] {
+                rig.store
+                    .conn
+                    .execute(
+                        "INSERT INTO speed_figures (day, source, device, name, value, samples, few)
+                     VALUES (?1, 'app', ?2, ?3, ?4, 10, 0)",
+                        params![day, device, name, value],
+                    )
+                    .unwrap();
+            }
+        }
+    }
+    rig.pass(DAY_MS);
+    rig.store.save_speed_figures().unwrap();
+    let posts = rig.posts();
+    assert_eq!(posts.len(), 1);
+    let text = format!(
+        "{}\n{}",
+        posts[0].body,
+        posts[0].detail.as_deref().unwrap_or_default()
+    );
+    assert!(
+        text.contains("app iphone app.start_ms.median: 100 to 126"),
+        "{text}"
+    );
+    assert!(
+        text.contains("app mac app.start_ms.median: 100 to 150"),
+        "{text}"
+    );
+    assert!(!text.contains("app.screen_ms"), "{text}");
+    assert!(!text.contains("app.start_ms.count"), "{text}");
+}
+
+#[test]
 fn a_slowdown_past_its_floor_is_posted_once_after_17_nights() {
     assert_eq!(posts_after(false).len(), 0);
 

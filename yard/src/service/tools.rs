@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use crate::config::Config;
 use crate::ports::job_runner::remote::Workers;
+use crate::service::work_log::WorkLog;
 use crate::store::{
     NewPost, PostKind, Store, StoreError, ToolsMove, ToolsWanted, YARDD, fit_template,
 };
@@ -60,9 +61,10 @@ impl Deployer {
         self
     }
 
-    /// Run until `yardd` is killed.
-    pub(crate) fn run(mut self) {
+    /// Run until `yardd` is killed, counting its CPU in `work`.
+    pub(crate) fn run(mut self, work: &WorkLog) {
         loop {
+            let cpu = work.cpu_span("tools deploy");
             let pass = Store::open_configured(
                 &self.config.get(),
                 Arc::new(crate::ports::clock::SystemClock),
@@ -71,6 +73,7 @@ impl Deployer {
             if let Err(error) = pass {
                 eprintln!("yardd: deploying tools: {error}");
             }
+            drop(cpu);
             std::thread::sleep(TICK);
         }
     }

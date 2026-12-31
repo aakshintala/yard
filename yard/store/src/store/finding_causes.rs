@@ -12,7 +12,6 @@ use serde::Serialize;
 use super::{Cause, DecisionKind, Store, StoreError, text};
 use crate::values::event::Event;
 use crate::values::ids::{FindingId, TicketId};
-use crate::values::position::Facts;
 use crate::values::step::ParkReason;
 
 /// Where the reason for a correction is: a decision already recorded on the
@@ -128,18 +127,16 @@ impl Store {
         }
         .to_row()?;
         self.append_event(ticket, &name, &payload)?;
-        let rows = self.events(ticket)?;
-        let events: Vec<Event> = rows
-            .iter()
-            .map(|row| {
-                Event::from_row(row).unwrap_or_else(|_| Event::Other {
-                    name: row.name.clone(),
-                    payload: row.payload.clone(),
-                })
-            })
-            .collect();
-        let lifted = super::decisions::open_park(&rows) == Some(ParkReason::Environment)
-            && Facts::fold(&events).environment_findings().is_empty();
+        let park = self.open_park_event(ticket)?;
+        let environment = park.as_ref().is_some_and(|row| {
+            matches!(Event::from_row(row), Ok(Event::Parked(report)) if report.reason == ParkReason::Environment)
+        });
+        let lifted = environment
+            && self
+                .lenient(ticket)?
+                .facts
+                .environment_findings()
+                .is_empty();
         if lifted {
             let (name, payload) = Event::Unparked {
                 by: by.to_string(),
@@ -205,10 +202,16 @@ mod tests {
     }
 
     fn reviewed(review: ReviewId, findings: &[FindingId]) -> serde_json::Result<(String, Value)> {
-        Ok((
-            "review.done".to_string(),
-            json!({"review": review, "findings": findings}),
-        ))
+        Event::Reviewed {
+            job: crate::values::ids::JobId(1),
+            review,
+            commit: CommitSha("c1".to_string()),
+            findings: findings.to_vec(),
+            kind: ReviewKind::Code,
+            causes: Vec::new(),
+            node: None,
+        }
+        .to_row()
     }
 
     fn verified(
@@ -297,8 +300,12 @@ mod tests {
 
     #[test]
     fn correcting_the_last_environment_cause_lifts_the_park() {
-        let (store, _) = store();
+        let (mut store, _) = store();
         let (id, findings) = environment_parked(&store);
+        for _ in 0..100 {
+            store.append_event(id, "ticket.notes", &json!({})).unwrap();
+        }
+        let operation = crate::store::testing::count_operation(&mut store);
 
         // One corrected: the other still parks the fix, so no unpark.
         let first = store
@@ -312,6 +319,7 @@ mod tests {
         assert_eq!(first.ticket, id);
         assert_eq!(first.ruling, format!("D-{}-1", id.0));
         assert!(!first.lifted);
+        assert!(operation.taken().event_rows < 10);
         assert_eq!(cause_of(&store, id, findings[0]), Cause::Implementation);
         assert_eq!(cause_of(&store, id, findings[1]), Cause::Environment);
         let rows = store.events(id).unwrap();

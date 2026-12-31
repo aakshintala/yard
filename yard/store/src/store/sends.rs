@@ -584,6 +584,7 @@ impl Store {
     /// delivered, the mark is set then (or, the activation having ended, the
     /// activation is queued). For the caller's transaction.
     pub(super) fn send_and_activate_on_post(&self, post: &Post) -> Result<(), StoreError> {
+        self.set_pending_skills(post)?;
         if self.outside_silent(post)? {
             return Ok(());
         }
@@ -612,7 +613,18 @@ impl Store {
                 if !correction && (left_out || !self.in_subject(&activation, post)?) {
                     continue;
                 }
-                let text = self.subject_entry(&activation, post, correction)?;
+                let mut text = self.subject_entry(&activation, post, correction)?;
+                // The thread's skills the run has not had go with it.
+                let skills = match self.in_subject(&activation, post)? {
+                    true => self.skills_due(
+                        &[Self::root_of(post)],
+                        &self.held_skills(activation.id, true)?,
+                    )?,
+                    false => Default::default(),
+                };
+                if !skills.text.is_empty() {
+                    text = format!("{text}\n\n{}", skills.text.trim_end());
+                }
                 let queued = self.queue_send(
                     &activation.job_key(),
                     None,
@@ -627,6 +639,7 @@ impl Store {
                     ),
                 )?;
                 if let Some(send) = queued {
+                    self.record_send_skills(send, &skills.given)?;
                     // What the session holds is this text, whatever the post
                     // says once the run has ended.
                     self.conn.execute(
