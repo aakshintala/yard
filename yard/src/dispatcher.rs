@@ -211,6 +211,12 @@ pub struct Dispatcher {
     /// For each job log stored from this host, the next line to store and the
     /// byte it starts at.
     log_read: std::cell::RefCell<HashMap<String, (u64, u64)>>,
+    /// Local directories whose completion receipt was successfully recorded.
+    whole_local_logs: std::cell::RefCell<BTreeSet<PathBuf>>,
+    /// Runner directories already known to have a completion receipt.
+    whole_role_logs: std::cell::RefCell<BTreeSet<PathBuf>>,
+    /// The last successful session-event retention sweep.
+    last_session_prune: std::cell::Cell<Option<Duration>>,
     /// Runner I/O never occupies the dispatcher's tick.
     role_logs: std::cell::RefCell<Option<JoinHandle<()>>>,
     /// Last periodic refresh of externally closed and reopened PRs.
@@ -311,6 +317,9 @@ impl Dispatcher {
             saves_failed: BTreeSet::new(),
             last_watch: None,
             log_read: Default::default(),
+            whole_local_logs: Default::default(),
+            whole_role_logs: Default::default(),
+            last_session_prune: Default::default(),
             role_logs: Default::default(),
             last_pr_refresh: None,
             main_reads: std::cell::RefCell::new(HashMap::new()),
