@@ -16,7 +16,11 @@ async function readyFile(file, parse, ms = 20000, signal) {
     try { text = fs.readFileSync(file, "utf8"); } catch {}
     const value = text === null ? undefined : parse(text);
     if (value !== undefined) return value;
-    if (Date.now() > end) throw new Error(`${file}: not complete after ${ms} ms: ` + (text === null ? "never written" : JSON.stringify(text)));
+    if (Date.now() > end) {
+      const error = new Error(`${file}: not complete after ${ms} ms: ` + (text === null ? "never written" : JSON.stringify(text)));
+      if (text === null) error.code = "READY_FILE_NEVER_WRITTEN";
+      throw error;
+    }
     await new Promise(r => setTimeout(r, 50));
   }
 }
