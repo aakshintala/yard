@@ -240,6 +240,9 @@ path (`design/role-machines.md`, section 2, "As built").
   or a digest that is not 64 lowercase hex digits. A role without a mapping for
   its placement's host is held there. The service's own host still takes `account`
   and `runner` of `[roles.<name>]`.
+  A reload that changes `account`, `uid` or `runner` there, or drops the table,
+  is refused while a session or plain helper of the role runs on that host;
+  `policy_digest` alone may change.
 - `RoleRouter.remote` answers for one key when asked: the saved route, else the
   mapping for the placement's host, else an error. `None` means a job of yardd's
   own machine. A launch mark on disk is read first, so a started job's route

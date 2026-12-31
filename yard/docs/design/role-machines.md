@@ -125,6 +125,9 @@ As built (t-3254):
   It never runs on yardd's own machine instead.
 - A started job keeps its saved route whatever the mapping says later.
   After a change it can still be found, read and stopped there, but its relay's commands are refused, as section 3 requires.
+- `yard config reload` is refused, naming the work, when it changes the `account`, `uid` or `runner` of a role's mapping for a host, or drops that mapping, while a session or plain helper of the role runs on that host.
+  A change of `policy_digest` alone, or of a host where the role runs nothing, is applied.
+  So a mapping changes under a started job only when the file changes across a restart.
 - The policy digest is not part of the saved route: the target's runner checks it at launch.
   So a new bundle alone does not cut off a running session.
 - A plain helper (`yard job run` without `--slot`) runs on the machine of its activation, in the account's `session` folder unless it names one.
