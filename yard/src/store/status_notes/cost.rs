@@ -22,9 +22,9 @@ const AS_EXPECTED: &str = "As expected: leave cost out of the note.";
 
 /// One repo's jobs and merges over a span of time.
 #[derive(Default)]
-struct Period {
-    spend: f64,
-    merged: u32,
+pub(super) struct Period {
+    pub(super) spend: f64,
+    pub(super) merged: u32,
     /// The `fix.done` events of the tickets merged in the span.
     fix_rounds: u32,
     by_kind: BTreeMap<String, f64>,
@@ -38,9 +38,9 @@ impl Period {
 }
 
 /// The last 24 hours and the 7 days before them, as of one time.
-struct Compared {
-    day: Period,
-    week: Period,
+pub(super) struct Compared {
+    pub(super) day: Period,
+    pub(super) week: Period,
     /// Whether the repo's first job is at least 7 days old.
     seasoned: bool,
 }
@@ -81,7 +81,7 @@ impl Store {
     }
 
     /// The two periods as they stood at `as_of`.
-    fn compared(&self, repo: &str, as_of: Timestamp) -> Result<Compared, StoreError> {
+    pub(super) fn compared(&self, repo: &str, as_of: Timestamp) -> Result<Compared, StoreError> {
         let day_start = as_of.0 - DAY_MS;
         let first: Option<i64> = self.conn.query_row(
             "SELECT MIN(j.started_at)

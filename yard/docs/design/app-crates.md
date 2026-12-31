@@ -519,6 +519,10 @@ Split once: by step 3 or 4, within the crate, so the later move carries whole fi
 | `ui/recent.rs` | 13 | 2,159 | `recent/reads.rs` (184 to 540), `recent/rows.rs` (542 to 779), `recent/tests.rs` (from 833) | 4 |
 | `ui/mac_box.rs` | 13 | 1,920 | `mac_box/keys.rs` (22 to 180, 366 to 545), `mac_box/tests.rs` (from 626) | 4 |
 
+- **Settings and search split (t-3313):** the shared page frame, search reads and rows, and each screen's tests live in the modules above.
+  The move preserves behaviour, kept drawings and the workspace test count, and updates filters for moved tests.
+- **Channel and post actions split (t-3312):** channel reads and opening, and post swipe, sheet, destinations and words live in the modules above.
+  The move preserves behaviour, kept drawings, test names and the workspace test count.
 - **`ui/home.rs` split (t-3252):** role names, opening places, lists, health and capsules live in the five Home modules above.
   The move preserves behaviour, kept drawings and the workspace test count, and updates filters for moved tests.
 - **`ui/thread.rs` split (t-3251):** reading, seen markers and picks live in the three modules above; thread state and opening remain in `thread.rs`.

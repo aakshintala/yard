@@ -153,6 +153,7 @@ mod owner_cards;
 #[cfg_attr(not(test), allow(dead_code))]
 mod page;
 mod page_cache;
+mod page_frame;
 #[cfg(feature = "page-viewer")]
 pub mod page_viewer;
 mod pause;

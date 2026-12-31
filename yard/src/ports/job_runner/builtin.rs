@@ -274,7 +274,10 @@ pub(crate) fn run(
         // has to have one.
         if !matches!(
             driver,
-            harness::Driver::Claude | harness::Driver::Grok | harness::Driver::Fiber
+            harness::Driver::Claude
+                | harness::Driver::Grok
+                | harness::Driver::Fiber
+                | harness::Driver::Antigravity
         ) {
             return Err(invalid(format!(
                 "{} cannot start an activation yet",
@@ -338,10 +341,12 @@ pub(crate) fn run(
         if let Some(text) = &order.system {
             spec.prompt = format!("{text}{}", spec.prompt);
         }
-        // Grok and Fiber use startup as the marker of a role launch.
-        if order.kind == super::JobKind::Activation
-            && matches!(driver, harness::Driver::Grok | harness::Driver::Fiber)
-        {
+        // These role launches take nothing but the fact that they are one.
+        let marked = matches!(
+            driver,
+            harness::Driver::Grok | harness::Driver::Fiber | harness::Driver::Antigravity
+        );
+        if order.kind == super::JobKind::Activation && marked {
             spec.startup = Some(harness::Startup::default());
         }
     }

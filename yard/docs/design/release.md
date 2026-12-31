@@ -1,7 +1,7 @@
 # What a release must pass, and its guides
 
 Status: design (t-1995).
-The numbers, notes and check records of section 2, the no-record-loss rule for an unconfirmed update, and the released-data-step checks of section 5 are built; the remaining release design is not built.
+The numbers, notes and check records of section 2, the short check of the six tools of section 3 (t-3229; no real run yet), the no-record-loss rule for an unconfirmed update, and the released-data-step checks of section 5 are built; the remaining release design is not built.
 OPEN marks an undecided point.
 UNVERIFIED marks a claim nobody has checked.
 
@@ -102,8 +102,19 @@ Who says yes to it is OPEN (section 9).
 ## 3. The short check of the six tools
 
 One command: `python3 -I eval/release_tools.py <candidate>`.
-It runs the candidate's own programs, not a build of the checkout.
+It is built (t-3229), and no real run has been made yet.
+`<candidate>` is a published candidate's tag, `vX.Y.Z-rc.N`.
+It fetches that release's archive for this machine, checks its sums, and runs its `yard` and `yardd`, never a build of the checkout.
 It adds a lane's job and a verdict for the release to what t-1820 builds.
+A candidate whose `yard` has no `canary-run` is too old: the check stops with an error and writes no record.
+
+- **Settings.** `~/.config/yard/release-tools.json`, or the file `--settings` names, gives a tool's `program` and its homes (`HOME`, `CLAUDE_CONFIG_DIR`, `FIBER_HOME`), as `{"Claude Code": {"env": {"HOME": "..."}}}`.
+  A tool with no entry runs with the logins of the user who started the check, and with no settings file the check says so.
+  It takes no key, and prints and copies no login.
+- **Logs.** They stay on the machine, in a new folder under `$XDG_STATE_HOME/yard/release-tools` (else `~/.local/state`; `--logs` changes it) that only its user can read.
+  They are searched for keys before the record is written; a key found stops the check with no record.
+- **Record.** The six lines are added to `checks.jsonl` in the current folder, or the file `--checks` names, once every tool is done.
+- **Exit.** 0 when all six passed, 1 when the record holds any other result, 2 for an error of the check itself, which writes no record.
 
 ### Steps
 
@@ -111,30 +122,38 @@ For each tool, one at a time:
 
 | # | Step | From | Result when it goes wrong |
 |---|---|---|---|
-| 1 | The program is there. Its version is written down | New | Not there: `not tested` |
+| 1 | The program is there. Its version is written down | New | Not there: `not tested`. There, but the candidate's `yard canary-run --drivers` doesn't list it: `not tested`, "no driver" |
 | 2 | It is logged in, by the tool's own check | setup.md section 3 | Not logged in: `not tested`, with the login command. A tool with no such check, as Pi has none known, goes on to step 3, where a refused login is `not tested` too |
-| 3 | A role's session: the seven parts of the activation check | t-1820's command, called as it is | A required part fails: `failed`. An optional part: a note. Provider down or out of quota: `not tested` |
-| 4 | A lane's job: one small task written to a file and graded | `eval/canary.py`, the day's task, with that tool's driver | No case passes, or the run breaks: `failed`. Provider down or out of quota: `not tested` |
+| 3 | A role's session: the seven parts of the activation check | t-1820's command, `eval/canary.py role`, given the candidate's programs and the limits below | A required part fails: `failed`, naming the cap if one stopped it. An optional part: a note. Provider down or out of quota: `not tested`. The command says `cannot_run` (Fiber, Pi and Antigravity today): `not tested`, "yard can't run a role on it yet", but step 4 still runs |
+| 4 | A lane's job: one small task written to a file and graded | `eval/canary.py run`, the day's task, with that tool's driver, run by the candidate's hidden `yard canary-run` (`harness/src/canary.rs`) | No case passes, or the run breaks: `failed`. Provider down or out of quota: `not tested`. The job can't be started, as when a canary holds the lock: an error of the check |
 | 5 | The line for `checks.jsonl` | New | |
 
-Steps 3 and 4 both run because a role and a lane start a tool in different ways, and either can break alone.
+Steps 3 and 4 both run because a role and a lane start a tool in different ways, and either can break alone, so step 4 also runs after step 3 failed.
 The check starts no `yardd` pipeline and touches no repo.
 That is the full round's work.
+Step 3 starts its own temporary `yardd`, from the candidate's programs, with its store in a temporary folder.
 
 If step 3 or 4 fails, it is run once more and both logs are kept.
-Two failures count as real, as in setup.md section 7.
+Two failures count as real, as in setup.md section 7: the tool is `failed`, also where step 3 could not run.
 
 ### Time and cost
 
 | | One tool | Six tools |
 |---|---|---|
-| Longest, by the caps | 25 minutes: 15 for the lane's job (the canary's 900 s) and 10 proposed for the role's session | 2.5 hours |
-| Most tokens, by the caps | 400,000: 300,000 for the lane's job (the canary's cap) and 100,000 proposed for the role's session | 2.4 million |
+| Longest, by the caps | 25 minutes: 15 for the lane's job (the canary's 900 s) and 10 for the role's session | 2.5 hours |
+| Most tokens, by the caps | 400,000: 300,000 for the lane's job (the canary's cap) and 100,000 for the role's session | 2.4 million |
 
 - Both double if every step has to be run again.
+- Time stops a running session on every tool.
+  The role's 10 minutes are one limit over all its activations.
+- The role's token cap is input plus output, checked between its activations: at or over it no further one starts.
+  So one activation can pass the 100,000, bounded only by the 10 minutes.
+- The lane's job is stopped as soon as the tool reports tokens over its cap.
+  Grok Build reports them only when a run ends, so there the 900 s and the canary's 10 turns are what stop it live.
+- A cap that leaves a required part without a pass is a failure, "stopped at the time (or token) cap", after the one retry.
 - The real figures should be far below the caps.
-  That is UNVERIFIED for a full round: Codex, Grok Build and Antigravity have no driver yet or no measured run, and Pi's role check remains unmeasured.
-  Pi 1.12.0's lane canary took 23 seconds and 8,192 total tokens (eval.md section 12); the full round's first run writes its time and tokens here.
+  That is UNVERIFIED for a full round: Codex has no driver yet, Grok Build and Antigravity have no measured run, and Pi's role check remains unmeasured.
+  Pi 1.12.0's lane canary took 23 seconds and 8,192 total tokens (eval.md section 12); the full round's first run writes down each tool's time and tokens, and this table then gets them.
 - The runs use the logins' subscriptions, so they use up quota and, for a subscription, add no bill.
   What they cost in dollars is UNVERIFIED.
   Grok Build, Codex and Antigravity report no cost, so the line says "cost not reported" and never 0.
@@ -478,7 +497,7 @@ A row is built only when its full behaviour is built.
 | 4 | **Not built.** An install that updates from releases gets the new release's service files, helper, helper config and `yard-setup` by one pasted command, and an undo puts the old ones back. t-1913 and t-1934 leave this out | `deploy/setup/yard-setup`, `deploy/yard-update.py`, `deploy/install-update-helper.sh`, their tests, `src/service/deploy/checks.rs`, `deploy/UPDATE.md`, `docs/design/worker.md` section 9a | t-1730, t-1911, t-1912, t-1913; t-1934 for a Mac |
 | 5 | Part built (t-3144): released data-step list, checks and Rust-step fixtures. **Not built:** stores made by whole releases with their script and test, and retired config keys | `src/store/migrations/released.txt`, `src/store/released_steps.rs`, `src/store/testdata/releases/`, `src/store/release_stores.rs`+, `src/store/migration_checks.rs`, `src/config/load.rs`, `scripts/repo-checks.sh`, `eval/second_yardd.py`, `deploy/release.py`, `.github/workflows/yard.yml` (the tags), `docs/contracts.md` | 1 |
 | 6 | **Not built.** Test an update and its undo on a clean machine, by one command before each release | `deploy/setup/test/`+ | 1 to 5, t-1920; t-1941 for a Mac |
-| 7 | **Not built.** The short check of the six tools, by one command | `eval/release_tools.py`+, its test, `eval/canary.py`, `eval/canary/config.json`, `docs/design/eval.md` section 12 | 1, t-1820, t-1822 to t-1831, t-1789. Can be built with the tools that have drivers |
+| 7 | Built (t-3229), with the tools that have drivers. The short check of the six tools, by one command. Its first real run, and the figures of section 3, are the full round's | `eval/release_tools.py`, `eval/canary.py`, `eval/role_check.py`, their tests, `harness/src/canary.rs`, `src/main.rs`, `docs/design/eval.md` section 12 | 1, t-1820; t-1822 to t-1831 and t-1789 for the other tools |
 | 8 | **Not built.** The interview's test takes any of the six tools, and runs on ARM | `deploy/setup/test/`+ | t-1920, t-1921 to t-1926; t-1941 and t-1942 for a Mac; step 5 of the unattended run, not filed yet |
 | 9 | **Not built.** The last squash, then the full round and the tag of 1.0.0 | `src/store/migrations/`, `src/store/testdata/`, `src/store/baseline/tests.rs`, `docs/contracts.md`; then `deploy/releases/1.0.0.md`+, `deploy/releases/1.0.0-round.md`+ | Every other row, and every open 1.0 ticket. The owner's answers in section 9 |
 | 10 | **Not built.** Guide: start here, with the guides' index and a new top for the repo's README, which today says yard is not a product | `docs/guides/README.md`+, `docs/guides/start.md`+, the repo's `README.md` | t-1917, t-1918, t-1940, the interview's last two steps |

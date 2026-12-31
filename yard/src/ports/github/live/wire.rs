@@ -203,6 +203,7 @@ pub(super) struct CheckRun {
     pub(super) name: String,
     pub(super) status: String,
     pub(super) conclusion: Option<String>,
+    pub(super) details_url: Option<String>,
     pub(super) app: Option<CheckApp>,
     pub(super) check_suite: Option<CheckSuite>,
 }
