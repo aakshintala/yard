@@ -1218,6 +1218,9 @@ fn retry_chain_of(
     while let Some(job) = chain.next_if(|job| retried.contains_key(&job.id)) {
         match retried[&job.id].as_str() {
             QUOTA => tried.extend(job.model),
+            // A continuation is a new job: quota is read afresh rather
+            // than bypassed as for a job that never reached its model.
+            "unfinished" => break,
             // The move off a model: the next job does not stay on it.
             GAVE_UP => {}
             _ if last => same = job.model,
@@ -1587,6 +1590,7 @@ fn why_said(why: &str) -> &'static str {
         "cut" => "its last job was cut short",
         "context" => "its last job filled its context",
         "gave_up" => "its last job gave up with nothing changed",
+        "unfinished" => "its last job saved work with more left to do",
         "size" => {
             "it went past its harness's cache TTL with a transcript over `[jobs] \
              resume_max_tokens`"

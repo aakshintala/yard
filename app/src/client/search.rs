@@ -108,6 +108,8 @@ pub(crate) struct Topic {
     #[serde(default)]
     pub(crate) activity: Vec<super::thread::Activity>,
     #[serde(default)]
+    pub(crate) role_machines: Vec<super::machines::InThread>,
+    #[serde(default)]
     pub(crate) in_title: bool,
 }
 

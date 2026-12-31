@@ -13,22 +13,50 @@ struct Data {
     next: u64,
     lose_make_answer: bool,
     lose_start_answer: bool,
+    lose_machine_start_answer: bool,
+    lose_stop_answer: bool,
+    lose_delete_answer: bool,
+    busy: Option<u64>,
+    now: Option<u64>,
     up_at_once: bool,
     answer: Option<Answer>,
     limits: Option<Result<Limits>>,
     commands: Vec<Sent>,
 }
 /// A command as the rental was sent it, by `run` or `start_command`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Sent {
     pub machine: String,
     pub user: String,
     pub command: String,
     pub stdin: String,
+    /// Exact bytes sent, even when they are not UTF-8.
+    pub stdin_bytes: Vec<u8>,
+}
+impl std::fmt::Debug for Sent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Sent")
+            .field("machine", &self.machine)
+            .field("user", &self.user)
+            .field("command", &self.command)
+            .field("stdin", &"[redacted]")
+            .finish()
+    }
 }
 #[derive(Default)]
 pub struct Fake {
     data: Mutex<Data>,
+}
+impl Data {
+    fn remaining(&self, deadline: u64) -> Result<u64> {
+        match self.now {
+            Some(now) => deadline
+                .checked_sub(now)
+                .filter(|n| *n > 0)
+                .ok_or_else(|| Failure::Refused("Deadline has passed".into())),
+            None => remaining(deadline),
+        }
+    }
 }
 impl Fake {
     /// Simulate a create that took effect but whose response was lost.
@@ -38,6 +66,36 @@ impl Fake {
     /// Simulate a detached start that took effect but whose response was lost.
     pub fn lose_next_start_answer(&self) {
         self.lock().lose_start_answer = true;
+    }
+    /// Lose the next response after the indicated machine operation takes effect.
+    pub fn lose_next_machine_start_answer(&self) {
+        self.lock().lose_machine_start_answer = true;
+    }
+    pub fn lose_next_stop_answer(&self) {
+        self.lock().lose_stop_answer = true;
+    }
+    pub fn lose_next_delete_answer(&self) {
+        self.lock().lose_delete_answer = true;
+    }
+    /// Make the next changing machine operation report a wait without doing it.
+    pub fn busy_next(&self, seconds: u64) {
+        self.lock().busy = Some(seconds);
+    }
+    /// Set the test clock and stop machines whose absolute deadlines have passed.
+    pub fn set_time(&self, now: u64) {
+        let mut d = self.lock();
+        d.now = Some(now);
+        for (_, machine) in d.machines.values_mut() {
+            if matches!(machine.state, State::Starting | State::Up | State::Stopping)
+                && machine
+                    .deadline
+                    .as_ref()
+                    .and_then(|s| s.parse::<u64>().ok())
+                    .is_some_and(|t| t <= now)
+            {
+                machine.state = State::Stopped;
+            }
+        }
     }
     /// Machines made or started from now on are up at once.
     pub fn up_at_once(&self) {
@@ -76,6 +134,12 @@ impl Fake {
             },
         );
     }
+    /// Add an externally created machine, including a duplicate label.
+    pub fn insert_machine(&self, label: String, machine: Machine) {
+        self.lock()
+            .machines
+            .insert(machine.id.clone(), (label, machine));
+    }
     /// The machine is gone, as if deleted by hand.
     pub fn remove(&self, id: &str) {
         self.lock().machines.remove(id);
@@ -100,6 +164,9 @@ impl Rental for Fake {
             ));
         }
         let mut d = self.lock();
+        if let Some(wait) = d.busy.take() {
+            return Err(Failure::Busy(Some(wait)));
+        }
         let found: Vec<_> = d
             .machines
             .values()
@@ -150,30 +217,72 @@ impl Rental for Fake {
             .ok_or(Failure::Gone)
     }
     fn start(&self, id: &str, deadline: u64) -> Result<Machine> {
-        let m = self.read(id)?;
-        match m.state {
+        let mut d = self.lock();
+        if let Some(wait) = d.busy.take() {
+            return Err(Failure::Busy(Some(wait)));
+        }
+        let state = d.machines.get(id).ok_or(Failure::Gone)?.1.state;
+        match state {
             State::Stopping => Err(Failure::Busy(None)),
             State::Stopped => {
-                remaining(deadline)?;
-                let up = self.lock().up_at_once;
-                self.set_state(id, if up { State::Up } else { State::Starting });
-                self.set_deadline(id, deadline)
+                d.remaining(deadline)?;
+                let state = if d.up_at_once {
+                    State::Up
+                } else {
+                    State::Starting
+                };
+                let m = &mut d.machines.get_mut(id).ok_or(Failure::Gone)?.1;
+                m.state = state;
+                m.deadline = Some(deadline.to_string());
+                let result = m.clone();
+                if std::mem::take(&mut d.lose_machine_start_answer) {
+                    Err(Failure::NoAnswer)
+                } else {
+                    Ok(result)
+                }
             }
-            State::Up | State::Starting => Ok(m),
+            State::Up | State::Starting => Ok(d.machines.get(id).ok_or(Failure::Gone)?.1.clone()),
             _ => Err(Failure::Refused("Machine is not stopped".into())),
         }
     }
     fn stop(&self, id: &str) -> Result<Machine> {
+        if let Some(wait) = self.lock().busy.take() {
+            return Err(Failure::Busy(Some(wait)));
+        }
         let m = self.read(id)?;
         if !matches!(m.state, State::Stopping | State::Stopped) {
             self.set_state(id, State::Stopping);
         }
+        if std::mem::take(&mut self.lock().lose_stop_answer) {
+            return Err(Failure::NoAnswer);
+        }
         self.read(id)
     }
-    fn set_deadline(&self, id: &str, ttl: u64) -> Result<Machine> {
-        self.read(id)?;
-        remaining(ttl)?;
+    fn delete(&self, id: &str, confirmation: &str) -> Result<State> {
+        if id != confirmation {
+            return Err(Failure::Refused(
+                "Confirmation does not match machine".into(),
+            ));
+        }
         let mut d = self.lock();
+        if let Some(wait) = d.busy.take() {
+            return Err(Failure::Busy(Some(wait)));
+        }
+        if d.machines.remove(id).is_none() {
+            return Err(Failure::Gone);
+        }
+        if std::mem::take(&mut d.lose_delete_answer) {
+            Err(Failure::NoAnswer)
+        } else {
+            Ok(State::Deleting)
+        }
+    }
+    fn set_deadline(&self, id: &str, ttl: u64) -> Result<Machine> {
+        let mut d = self.lock();
+        if !d.machines.contains_key(id) {
+            return Err(Failure::Gone);
+        }
+        d.remaining(ttl)?;
         let m = &mut d.machines.get_mut(id).ok_or(Failure::Gone)?.1;
         m.deadline = Some(ttl.to_string());
         Ok(m.clone())
@@ -200,14 +309,36 @@ impl Rental for Fake {
             "xlarge" => 50.0 / 9.0,
             _ => return Err(Failure::Refused("Unknown machine size".into())),
         };
-        Ok(Some(0.036 * multiplier))
+        Ok(self.limits()?.hourly_dollars.map(|rate| rate * multiplier))
+    }
+    fn price_details(&self, size: &str) -> Result<Price> {
+        Ok(Price {
+            hourly: self.price(size)?,
+            stopped_monthly: None,
+            plan: None,
+        })
+    }
+    fn facts(&self) -> Facts {
+        Facts {
+            disk_retention_days: Some(14),
+            max_deadline_seconds: Some(30 * 24 * 60 * 60),
+            sizes: [
+                ("small", 0.5),
+                ("default", 1.0),
+                ("large", 2.0),
+                ("xlarge", 50.0 / 9.0),
+            ]
+            .into_iter()
+            .map(|(s, n)| (s.into(), Some(n)))
+            .collect(),
+        }
     }
     fn run(
         &self,
         id: &str,
         command: &str,
         user: &str,
-        stdin: &str,
+        stdin: Input<'_>,
         timeout: u64,
     ) -> Result<CommandStatus> {
         self.read(id)?;
@@ -220,7 +351,8 @@ impl Rental for Fake {
             machine: id.into(),
             user: user.into(),
             command: command.into(),
-            stdin: stdin.into(),
+            stdin: String::from_utf8_lossy(stdin.expose()).into_owned(),
+            stdin_bytes: stdin.expose().to_vec(),
         });
         Ok(CommandStatus {
             state: CommandState::Exited,
@@ -237,6 +369,7 @@ impl Rental for Fake {
             user: user.into(),
             command: command.into(),
             stdin: String::new(),
+            stdin_bytes: Vec::new(),
         });
         d.next += 1;
         let p = d.next;

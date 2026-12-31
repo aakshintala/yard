@@ -185,7 +185,10 @@ pub(crate) fn down_since(
     shared: &Shared,
     host: &str,
 ) -> Result<Option<i64>, StoreError> {
-    if !config.remote(host) || shared.workers.get(host).is_some() {
+    if config.hosts.get(host).is_some_and(|h| h.rented.is_some())
+        || !config.remote(host)
+        || shared.workers.get(host).is_some()
+    {
         return Ok(None);
     }
     if let Some(at) = shared.workers.down_since(host) {
@@ -304,6 +307,9 @@ pub fn alert_down(store: &Store, config: &Config, shared: &Shared, now: i64) {
     let review = REVIEW_WORKER.to_string();
     let hosts = config.hosts.keys().chain(std::iter::once(&review));
     for host in hosts {
+        if config.hosts.get(host).is_some_and(|h| h.rented.is_some()) {
+            continue;
+        }
         let is_review = host == &review;
         let since = match is_review {
             true => review_down_since(store, shared),

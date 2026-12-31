@@ -34,6 +34,7 @@ pub(crate) use run::Engine;
 #[cfg(test)]
 pub(crate) use run::apply_all;
 pub(crate) use start::{Start, start, status, stop};
+pub(crate) use verification::check_states;
 
 /// Where the updater (`deploy/yard-update.py`) writes the state of the
 /// request it last took.

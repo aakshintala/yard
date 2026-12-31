@@ -271,6 +271,7 @@ Every fenced or indented code block and every diff block drawn from Markdown, wh
 - `app/` at the root of the repository, a Cargo workspace of its own, so building `yardd` never builds Rune.
 - `app/src/platform/` holds every call to an Apple API the app makes itself (the passkey and the Mac's character palette) and the calls to Rune's pickers. The rest of the app is plain Rust and builds on Linux and on the Mac, so an app ticket runs on any lane host.
 - The app speaks JSON to `yardd` and shares no crate with it. The contract is the document.
+- The app is one crate today. The layers it is to become, the crates that follow from them and the order of the steps are in `app-crates.md`.
 - Nothing that names a person, a team, a device or a host is committed. The console's address is typed at first launch (Setting up the address). Signing settings are a file outside the repository (Install).
 
 ## How it is checked
@@ -620,8 +621,8 @@ A thread whose root names a ticket says which, as "About t-1484: <title>". The t
 
 - In an open thread it is the first line of the first block, wraps, and the whole of it is a link that opens the ticket's page.
 - A channel's entry, and every entry of a role's Direct conversation whose root names a ticket, draws it on one quiet line under the starter's name, cut at the end with "…"; pressing it opens the ticket. A message of the conversation whose own post names a ticket draws the line too, with a thread or without one. A reply drawn under its root does not repeat it.
-- A thread's queued or working roles appear as quiet elapsed-time lines at its foot; a short reply leaves them there until the session ends. Recent's rows under each filter and thread search results show the first such line instead of their preview. Pick-ups alone draw no activity line (console-api.md, Whether anything is being done).
-- A Recent row draws the same quiet line, which is no link of its own: the row opens the thread. Home's Needs you rows and Search do not draw it.
+- A thread's queued or working roles appear as quiet elapsed-time lines at its foot; a short reply leaves them there until the session ends. Recent's rows under each filter and thread search results show the first such line instead of their preview. A role held up on its machine has other words (Role machines, below). Pick-ups alone draw no activity line (console-api.md, Whether anything is being done).
+- A Recent row draws the same quiet line, which is no link of its own: the row opens the thread. Home's Needs you rows do not draw it.
 
 At a text size over the plain one the quiet line wraps, as other cut lines do. Ticket ids inside a message stay links of their own.
 
@@ -683,7 +684,7 @@ An iPhone app that ends with no system crash report leaves nothing to diagnose, 
 - From 900 points the bottom bar is never drawn over a full-size image: the picture, and its zoom buttons, take the height the bar would keep clear. Under 900 points the bar shows as on every other screen there. The rule follows the window's width, so resizing across 900 points with an image open adds or removes the bar and the image keeps its place (console-api.md, The bar; t-1371).
 - A role's picture opens at full size on the same screen (t-1579, D-1579-1, `app/src/ui/image/face.rs`). Where it is drawn small the app draws the role's close-up, when nav gives one (`small`, t-2741), and the picture otherwise; the close-up is all it loads until the picture is opened, and what opens, shares and saves is always the full picture. It opens from three places: a message, the role list under Direct, and the head of the role's sheet. Everywhere else (Recent rows, reply marks, search results) a press does what its row does. The viewer shows the full stored picture, up to 1024 pixels a side, with the role's display name as its title, and Share and save work as for a post's picture, the file named after the title. Until the full picture is read the small one (the close-up, when there is one) shows enlarged; a failed read keeps the small one and says so with Retry, as the post viewer does. A role with no picture opens nothing: a press on its letter does what the row does. In the role list only the picture opens the viewer, its press area no larger than the picture; the rest of the row, its name and its badge open the conversation. For VoiceOver the picture is a button named "<display name>, picture"; in the role list the row stays one stop that opens the conversation, with "View picture" as an extra action. A retired role's picture opens the same way where it is still drawn.
 - Another kind draws as a row. A press on a Markdown, plain text, CSV or JSON file of at most 1 MB (1,000,000 bytes), in a post, on the shelf or in the thread rail, opens a screen of its own (t-1393):
-  - The bar holds Back, the file's name and "Open in browser", which opens the viewer's address in the system's browser and goes under the name where both do not fit. The file is read as text (`GET /api/files/{id}/text`; console-api.md, Read as text).
+  - The bar holds Back, the file's name, and "Open in browser", which opens the viewer's address in the system's browser. On the Mac and Linux it also has "Save a copy…" before the browser button, opening a save dialog with the file's name filled in; on iPhone it has Share, opening the picture share sheet with the file under its name, including Save to Files. The browser build has no save or share button. Both buttons go under the name together where they do not fit. The action is disabled while reading and absent on a failed read. It writes the original text sent by the server, not its linked or fenced drawing. Cancel writes nothing; a failed save says "Couldn't save <name>", a failed share says "Couldn't share <name>", and a dialog that cannot open says "Couldn't open the file picker.". Sharing uses the same temporary folder, cleanup and anchor rules as pictures. The file is read as text (`GET /api/files/{id}/text`; console-api.md, Read as text).
   - Markdown is drawn as a post is, with its links, so raw HTML in it shows as text. JSON is drawn as a code block, as written. CSV and plain text are drawn in the fixed-width font, not wrapped, and scroll sideways and down.
   - The text can be selected and copied.
   - While the read is out the screen shows "Loading"; a read that fails shows "Could not read it" and Retry.
@@ -772,15 +773,39 @@ A post's header is its author and time. A post by a role that lists models then 
 
 ## Role machines
 
-Decided, not built (t-2809): [role-machines.md](role-machines.md), section 9,
-lists every placement surface for Mac and iPhone: role sheets/settings,
-thread/Direct details, activation/session history, System running members,
-activity and delivery errors. Show selected machine separately from actual
-session machine, with waiting, unreachable and stop-pending states. Owner/admin
-placement and move controls must show the fresh-session/no-file-transfer warning
-and cannot imply an unreachable process has stopped. The placement-controls
-ticket supplies API fields, fixtures and view changes before remote placement
-is enabled. Current local sessions and screens are unchanged by this design.
+Built (t-3060), to read only: [role-machines.md](role-machines.md), section 9,
+lists the surfaces; console-api.md, "Role machine fields", owns the fields. The
+Mac and the iPhone draw the same words, from `app/src/client/machines.rs`. The
+selected machine and the actual one are always said apart, an unknown one as
+"unknown"; a selected machine never stands in for an actual one.
+
+- A role's sheet has Machines under Now: the default machine, each placement with
+  its generation, and each activation with its selected and actual machines, state,
+  reason, delivery, generation and account. An older server sends none, and the
+  section is not drawn.
+- An open thread's foot, Direct or channel, has a line per session: "Flywheel A-8 ·
+  selected machine box · actual machine box · stop pending: waiting for confirmed
+  termination · delivery pending". That route is the session's own and never
+  changes. Under them each machine the thread selects now has a line with its
+  roles, those with a session too: "Selected machine for Flywheel, Surveyor: mac, set
+  for this thread (default box)". A machine set for the thread is always said so,
+  one equal to the default too, since it stays when the default changes.
+- A role held up on its machine is never drawn as "is working" or "is waiting to
+  start". Held up means blocked, waiting for a machine, stop pending, state
+  unknown, running elsewhere than selected, or started with a message not known to
+  be delivered. Recent, its Needs you filter, a channel's entries and thread search
+  results then say the state first: "Flywheel: waiting for machine · …".
+- A session's page has the same words on a line under its facts, and says its state
+  in place of "running". A ticket's Sessions rows name both machines in place of
+  the one host. Where nothing is recorded there is no line.
+- System's Machines tab has a Roles row in every machine's block, connected or not:
+  readiness, when its worker was last seen, failed role starts or the hold with the
+  command that clears it, and each role activation and helper job placed there.
+
+The app has no control that changes a default, sets an override or moves a
+thread; the CLI does that. Such a control must show the fresh-session and
+no-file-transfer warning and cannot imply that an unreachable process has
+stopped. Remote placement stays disabled.
 
 ## Role names
 
@@ -822,6 +847,7 @@ The Tickets place (console-api.md, Tickets) is built from `GET /api/tickets` (t-
 - The ticket page is a head and four tabs (t-1500; console-api.md, The ticket page). `app/src/ui/ticket.rs` holds the page's state and its reads, and `app/src/ui/ticket/` one file for the head, one for the row of tabs with the page's layout, and one for each tab. The open tab is kept by ticket id in the app's state, so it is gone when the app quits. The page measures the head and the tabs against the height under the header; when they would take more than half of it, everything goes in one scrolling area with the tabs held at its top, and else only the tab's content scrolls. Both use the same key for the scrolling area, so focus stays in the row of tabs when the window's height changes.
 - Title and text editing (t-3064; console-api.md, The ticket page): an open ticket's ⋯ offers "Edit title and text" when the read has `body` and a revision. `ticket/edit.rs` keeps a snapshot and the draft outside polling reads. "Edit ticket" is a bottom sheet on the phone and the existing dialog on the Mac, with Title, Text as whole Markdown source, and Cancel and Save at the bottom right. Only changed fields are sent. Save is off while pending or unchanged; refusal retains both fields and says "Not sent: <the console's words>". Success closes the sheet and reads the page from the server. A running build shows the amber "A build is running and keeps the old text." from opening, and "Save anyway" sends `running`; a server `confirm` lists its reasons and offers that same action. A stale answer keeps the draft and says the ticket changed since opening: "See the new text" replaces the fields with the returned version for further editing, while "Save mine anyway" resends the changed fields at the returned revision. Closed tickets and older servers without `body` have no editor. Lists, the board and previews stay read-only, and other ticket actions are unchanged. Phone and Mac light/dark drawings and headless PNGs cover the editor under descriptions.md section 4b.
 - Priority, milestone and labels (t-3065; console-api.md, The ticket page): open tickets whose read has `body` show Change on each Details row, including Normal and empty values. Phone sheets and Mac dialogs select the ticket's own priority (Urgent requires a reason), a ranked repo milestone or None, or labels in use and a new label. Inherited urgent retains its source, and milestone and label values still open filtered Tickets. A refusal keeps the draft and shows the console's words, while a pending write disables Save; success rereads the server. Closed tickets and older servers offer no controls.
+- Hold and close (t-3066; console-api.md, The ticket page): open tickets on servers with `body` offer signed Hold and Close in ⋯. Hold sets a date or a merge-only hold with a reason; the page offers removal of each active hold separately. Close takes a reason, optional note and another ticket for a duplicate. A running job is warned about before the red Stop and close button; the first close does not confirm, so the server can list every reason, including an open PR, before asking again. Refusals retain inputs, pending writes disable sending, and success rereads the page. Closed tickets and old servers hide the controls.
 - Ticket comments (t-2844, t-2995; console-api.md, The ticket page) end Overview after Details, including on closed tickets. `ticket/comments.rs` supplies metadata and navigation only; `thread/comments.rs` adapts the ticket's single conversation to the shared thread message list and composer. There is no ticket-only message row or send box. Comments have the thread's model and effort picks, reactions, message menu, attachments, formatting, drafts, send errors and working line. A comment offers no Reply in thread: the whole ticket has one thread, including all existing comments. Quote inserts selected words as quoted text without a per-comment reply target or “Replying to” line; Command-R focuses the box without targeting a comment. Before the first comment creates a thread, model and effort offers come only from the destination role's capabilities in `/api/nav`, as for a new Direct message; no advertised capability means no picker. The first and later sends use the ticket comments endpoint with optional model and effort; omitted picks remain compatible with older apps. Ticket-keyed drafts survive tabs, navigation and the first thread's creation. Missing metadata or no destination role hides the section; an empty thread has only the heading and box. The newest 20 posts appear oldest first, with Show earlier and the heading opening the thread. Visible comments send seen receipts, and the open Overview polls on the thread's five-second schedule. Refused sends retain the draft and console error. The box scrolls with the page, and the phone's keyboard inset and focus scroll keep it reachable. Kept drawings cover empty and populated ticket comments on phone and Mac in light and dark; the matching headless PNGs follow descriptions.md section 4b.
 - A parked ticket's head shows "Waiting for the sweep at <time>. Waiting since <time>." when `park.sweep_wait` is present (t-2204). The times are in the device's zone. It keeps the frozen due time while queued, even when overdue, and disappears when a read says the stop no longer waits. A missing field from an older console leaves the usual "Since" line unchanged.
 - Stop on the ticket page (t-1518, D-1518-1; console-api.md, The ticket page): a running ticket's head has Stop on every tab, a plain button, and the Stop a lane form opens with the ticket chosen, the same sheet and write as Settings. Confirm is disabled while the write is out. An accepted Stop closes the form and the page reads the ticket again, with "Stopping…" and Stop disabled until a read shows it parked. A console warning shows as one line under the head with a close button. A refused or failed Stop keeps the form open with the reason typed and the error shown, and a refused one reads the ticket again when the form closes. Settings' Stop a lane is unchanged.

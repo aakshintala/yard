@@ -833,6 +833,7 @@ mod tests {
         let redacting = crate::ports::github::redact::Redacting {
             code_host: &hold,
             redactor: &redactor,
+            failed: &|| {},
         };
         let outer: &dyn GitHub = &redacting;
         let scoped = outer.for_ticket(TicketId(1));

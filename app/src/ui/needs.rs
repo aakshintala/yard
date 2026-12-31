@@ -686,10 +686,7 @@ fn latest_parts(
     } else {
         &u.last.line
     };
-    let activity = u
-        .activity
-        .first()
-        .and_then(|a| super::conversation::activity_line(a, now));
+    let activity = super::conversation::row_activity(&u.activity, &u.role_machines, now);
     let latest = super::row_text::line(activity.as_deref().unwrap_or(markdown));
     let link = k.role_color(TextRole::Link);
     let reply = if let Some(thread) = &u.direct_thread {

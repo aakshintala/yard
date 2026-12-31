@@ -101,3 +101,25 @@ fn failed_model_output_is_scrubbed_before_saving_and_repair() {
     assert!(!prompt.contains(key), "{prompt}");
     assert!(!prompt.contains(known), "{prompt}");
 }
+
+/// A supervisor that could not build the remover can log nothing: its job's
+/// result is the error yardd alerts the chief on, not an ordinary failure.
+#[test]
+fn a_supervisor_without_a_remover_makes_the_result_say_so() {
+    use crate::values::redact::RemoverFailed;
+    let setup = Setup::new("supervisor-remover-failed");
+    let runner = LiveJobRunner::new(setup.config());
+    for (kind, key) in [("check", "t-3-check-1-1"), ("build", "t-3-build-1-1")] {
+        let dir = setup.job_dir(key);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("kind"), kind).unwrap();
+        let ran = Err(std::io::Error::other(RemoverFailed));
+        let ended = super::super::super::supervise::ended_of(&dir, ran);
+        fs::write(dir.join("exit"), ended).unwrap();
+        let error = runner.result(&JobHandle(key.to_string())).unwrap_err();
+        assert!(
+            error.to_string().contains(&RemoverFailed.to_string()),
+            "{error}"
+        );
+    }
+}
