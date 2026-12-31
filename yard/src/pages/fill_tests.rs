@@ -112,6 +112,11 @@ fn the_spend_dashboard_fills_from_an_empty_store_and_from_a_week_of_runs() {
         [ticket.0],
     )
     .unwrap();
+    conn.execute_batch(
+        "INSERT INTO quota_readings(provider,status,left_pct,resets_at,at,source,service,label) VALUES
+         ('claude#weekly','healthy',40,5678,1234,'feed','Claude','Weekly');",
+    )
+    .unwrap();
     let filled = fill(&page, &store);
     assert_eq!(
         serde_json::json!(values(&filled)),
@@ -129,6 +134,12 @@ fn the_spend_dashboard_fills_from_an_empty_store_and_from_a_week_of_runs() {
             serde_json::json!([{"name": name, "today": 2.5, "week": 1.25, "missing": 1.0}])
         );
     }
+    assert_eq!(
+        filled["parts"][7]["rows"],
+        serde_json::json!([
+            {"service": "Claude", "quota": "Weekly", "percent_left": 40, "resets_at": 5678, "read_at": 1234}
+        ])
+    );
 }
 
 #[test]
