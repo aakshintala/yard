@@ -86,7 +86,7 @@ What each test job uploads, and how yardd finds it (D-858-1):
 
 ### The split
 
-One Linux machine took about 26 minutes over a pull request, 22 of them in the tests. So on a pull request yard.yml runs these jobs at once (t-2306), each on a standard `ubuntu-latest` runner:
+One Linux machine took about 26 minutes over a pull request, 22 of them in the tests. On pull requests and main pushes yard.yml runs these jobs at once, each on a standard `ubuntu-latest` runner (t-2306, t-3165):
 
 | Job | What it runs | Waits for |
 |---|---|---|
@@ -95,6 +95,9 @@ One Linux machine took about 26 minutes over a pull request, 22 of them in the t
 | `root` | the two reruns as root and with a lane user, from the archive | `build` |
 | `lint` | clippy, fmt, repo-checks, the quarantine check, the console's checks and contract, eval | |
 | `check` | no check of its own: joins the parts' reports, holds the quarantine entries against the full list, and passes only if every job above ended `success` | all of them |
+| `arm-build` | on main only, build the ARM archive and test list without a cache | |
+| `arm-tests (1)` to `arm-tests (4)` | on main only, run one ARM part each without browser setup | `arm-build` |
+| `check-linux-arm64` | on main only, join ARM reports and fail for any missing, failed, skipped or cancelled part, or missing or duplicate result | `arm-build`, `arm-tests` |
 
 On pull requests **and main**, app.yml runs the app's suite in four parts (t-3167):
 
@@ -112,7 +115,9 @@ The live filter is read from the group's nextest override, so group membership a
 - A docs-only change runs every job with its Rust steps skipped, and `check` uploads the empty report. No job is skipped, so `check` needs no exception for one.
 - The app job (app.yml) skips its steps the same way when a pull request changes only documentation: the `docs` pattern of yard.yml's scope step. Documentation that the app's tests or the yardd build read is never skipped: `yard/docs/design/app.md` (`app/tests/design_lines.rs`), `yard/docs/design/settings.md` (`yard/src/settings.rs`), and anything under `yard/briefs/` or `yard/console/`. A pull request that mixes documentation with another file, or whose changed files cannot be listed or are none, runs every step. A change to nothing under `app/`, `yard/` or app.yml still skips, as before.
 - The app's macOS `platform` job runs only on main pushes, when the app or its workflow changes or the scope cannot be determined. Its Rust cache uses a separate `v1-rust` prefix and attempts a save on failure too. The 50-minute job limit leaves time for a cold build and cache save; the nextest step, which also compiles, has a 35-minute limit so an overlong test step fails rather than leaving the job cancelled at its limit (t-2823). After a lock-file change, check that a main run saves the cache and a subsequent run restores an exact match and passes in under 20 minutes. If the new prefix also cannot be saved, investigate cache space.
-- On main yard.yml is not split: `check` runs every step itself. The steps are written once, in `check`, and the split's jobs name them by YAML alias. The build cache is saved on main only, and the split's jobs read it.
+- On main `build` alone saves the `check` Rust cache and `lint` alone saves the separate `lint` cache; pull requests restore them without saving. ARM has no cache. The 10 GB cache limit is shared with the app's caches; the role checks cache sizes after the merge. The first two main runs are checked by the Yard role, which reverts if either is wrong.
+- Main's `check` and `check-linux-arm64` logs print failed test names from the joined reports in libtest format, so yardd can identify main failures from counted jobs. The `root` job uploads its test output under an attempt-specific name, and `check` forwards its failed-test lines when root fails on a main push; an earlier attempt's log is never reused.
+- Steps shared by split jobs are written once in `check` and named by YAML alias.
 - The tests read files by the path they were built at, so a part unpacks the archive over its own checkout, at the same path.
 
 How the verdict reads it:

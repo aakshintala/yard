@@ -66,6 +66,52 @@ fn a_scratch_checkout_leaves_the_ticket_worktree_and_its_unpublished_work_alone(
     );
 }
 
+#[test]
+fn orphaned_scratch_paths_are_replaced_without_touching_their_surroundings() {
+    let sandbox = Sandbox::new();
+    let (worktree, _) = dirty(&sandbox);
+    let pushed = sandbox.git.push(&worktree, None).unwrap();
+    let path = sandbox.git.scratch_located(Path::new(REPO), TICKET).path;
+    let outside = sandbox.root.join("outside");
+    sandbox.write(&outside, "keep", "important\n");
+
+    // An abandoned directory, including a link inside it, is not a worktree.
+    sandbox.write(&path, "leftover", "old\n");
+    std::os::unix::fs::symlink(&outside, path.join("link")).unwrap();
+    let scratch = sandbox
+        .git
+        .scratch_checkout(REPO, TICKET, &pushed)
+        .unwrap()
+        .unwrap();
+    assert_eq!(sandbox.run(&scratch.path, &["rev-parse", "HEAD"]), pushed.0);
+    assert!(!path.join("leftover").exists());
+    assert_eq!(
+        fs::read_to_string(outside.join("keep")).unwrap(),
+        "important\n"
+    );
+
+    sandbox.git.remove_scratch_checkout(REPO, TICKET).unwrap();
+    // Even a symlink at the path itself must not redirect cleanup or checkout.
+    std::os::unix::fs::symlink(&outside, &path).unwrap();
+    let scratch = sandbox
+        .git
+        .scratch_checkout(REPO, TICKET, &pushed)
+        .unwrap()
+        .unwrap();
+    assert!(
+        !fs::symlink_metadata(&path)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert_eq!(sandbox.run(&scratch.path, &["rev-parse", "HEAD"]), pushed.0);
+    assert_eq!(
+        fs::read_to_string(outside.join("keep")).unwrap(),
+        "important\n"
+    );
+    assert!(worktree.path.exists());
+}
+
 /// A returned ticket's scratch checkout goes alone: its own worktree, with
 /// its unpublished work, stays (t-1065).
 #[test]
