@@ -786,6 +786,11 @@ impl Config {
             return Err(serde::de::Error::custom(refused.join("\n")));
         }
         for (name, repo) in &config.repos {
+            if repo.no_ci && config.service.own_repo.as_deref() == Some(name.as_str()) {
+                return Err(serde::de::Error::custom(format!(
+                    "`no_ci` on {name}: yard deploys itself from it, and picks a commit by its finished CI run"
+                )));
+            }
             repo.check_policy()
                 .map_err(|error| serde::de::Error::custom(format!("[repos.{name:?}] {error}")))?;
             repo.check_form()

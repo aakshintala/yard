@@ -429,5 +429,6 @@ fn forget(st: &mut State, origin: &str, id: u64, sent: &str) {
     if crate::prefs::get::<String>(&st.prefs, &key).as_deref() == Some(sent) {
         st.unset(&key);
         st.unset(&mention::picked_key(&key));
+        st.unset(&mention::unfinished_key(&key));
     }
 }

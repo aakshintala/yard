@@ -1,8 +1,16 @@
 # Installing yardd
 
+## Opening the chief
+
+After `yard-setup base` has installed the chief, run `yard-chief` from the
+person's account. It resumes the previous chat; `yard-chief --new` starts a new
+one and `yard-chief --login` repeats Claude Code's login. The chat remains
+available when `yardd` or `yard` is broken. To replace the chief's role token,
+run `sudo yard-setup token chief` in a separate terminal.
+
 yardd runs as a systemd system unit, so it starts at boot with nobody logged in. These steps are for yardd's host (Linux). Run them from the `yard/` directory of a checkout. `owner/name` stands for each repo yard serves; repeat its steps per repo.
 
-On Ubuntu 24.04, the release's `deploy/setup/yard-setup` can set up the base from an unpacked release with `sudo sh deploy/setup/yard-setup base <release-folder>`. It is not yet a complete installer: this manual guide remains available for the other steps. After the base, `sudo sh deploy/setup/yard-setup status` checks progress (`--json` gives the same list); without sudo it reports checks it cannot access. In a separate terminal, `sudo sh deploy/setup/yard-setup login yard-lane claude` starts Claude Code's own interactive lane login, and `login yard-review-run claude` the one for reviews; both are needed. `base` also turns review trust on (section 12), and `status` shows it. Never put credentials in a chat. See [setup design](../docs/design/setup.md) for scope and prerequisites.
+On Ubuntu 24.04, the release's `deploy/setup/yard-setup` can set up the base from an unpacked release with `sudo sh deploy/setup/yard-setup base <release-folder>`. `base` needs Python 3.10 or newer available as `python3` before it starts. It is not yet a complete installer: this manual guide remains available for the other steps. After the base, `sudo sh deploy/setup/yard-setup status` checks progress (`--json` gives the same list); without sudo it reports checks it cannot access. In a separate terminal, `sudo sh deploy/setup/yard-setup login yard-lane claude` starts Claude Code's own interactive lane login, and `login yard-review-run claude` the one for reviews; both are needed. `base` also turns review trust on (section 12), and `status` shows it. Never put credentials in a chat. See [setup design](../docs/design/setup.md) for scope and prerequisites.
 
 The optional helper `yard-update` ([UPDATE.md](UPDATE.md)) fetches a verified CI
 build and installs, confirms or undoes it when a request file asks. The manual
@@ -17,7 +25,7 @@ Run `check-role-accounts.py` on the empty test machine, as root, after two roles
 sudo python3 deploy/check-role-accounts.py [flags] <role> <other role>
 ```
 
-It prints one `ok` or `FAIL` line per check and exits 1 on any `FAIL`. A forbidden action that succeeds is a `FAIL`, and so is a probe that could not run. It creates no account, login or long-lived token: it says what is missing and stops. Without flags it starts throwaway role sessions, posts throwaway messages to the board, restarts `yardd`, and stops the sessions it started. It refuses a store that holds any ticket. It posts as the first configured role in name order with `activations = false` that is not one of the two roles under test (`caretaker` in the config `yard-setup` writes). If there is none, it posts nothing and exits 1; `--read-only` does not need one.
+It prints one `ok` or `FAIL` line per check and exits 1 on any `FAIL`. A forbidden action that succeeds is a `FAIL`, and so is a probe that could not run. It creates no account, login or long-lived token: it says what is missing and stops. Without flags it starts throwaway role sessions, posts throwaway messages to the board, restarts `yardd`, and stops the sessions it started. It refuses a store that holds any ticket. It posts as the first configured role in name order with `activations = false` that is not one of the two roles under test (`chief` in the config `yard-setup` writes). If there is none, it posts nothing and exits 1; `--read-only` does not need one.
 
 | Flag | What it does |
 | --- | --- |

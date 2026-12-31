@@ -83,6 +83,19 @@ pub use pass::{
     run_pass_reaching, stop_jobs,
 };
 
+/// Construct the configured private network without enabling renting.
+/// The orchestration that uses it is not yet built.
+#[allow(dead_code)]
+pub(crate) fn private_network(
+    config: &Config,
+) -> Option<crate::ports::network::tailscale::Tailscale> {
+    let network = config.network.as_ref()?;
+    Some(crate::ports::network::tailscale::Tailscale::new(
+        network.key_file()?,
+        network.tag.clone(),
+    ))
+}
+
 /// Construct a configured rental without reading its key or enabling a host.
 pub(crate) fn rental_for(config: &Config, name: &str) -> Option<crate::ports::rental::boat::Boat> {
     config

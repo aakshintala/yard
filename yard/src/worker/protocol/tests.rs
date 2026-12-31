@@ -197,6 +197,17 @@ fn tools_messages_round_trip() {
     assert!(!format!("{tree:?}").contains("worker-secret"));
     assert_eq!(tree.id(), Some(4));
     round_trip(tree, "tools_tree");
+    let clone = Message::CloneRepo {
+        id: 4,
+        repo: "example/widgets".to_string(),
+        github_token: Some(crate::ports::job_runner::LaneToken(
+            "worker-secret".to_string(),
+        )),
+    };
+    assert!(!format!("{clone:?}").contains("worker-secret"));
+    round_trip(clone, "clone_repo");
+    let repo = "example/widgets".to_string();
+    round_trip(Message::RemoveClone { id: 4, repo }, "remove_clone");
     let key = "t-1-build-1-1".to_string();
     let fail = Message::Fail {
         id: 7,

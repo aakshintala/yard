@@ -1479,6 +1479,8 @@ impl Server {
         guard: crate::cli::Guard<'_>,
         on_base: crate::cli::OnBase<'_>,
     ) -> Result<Output, CliError> {
+        // The host as `host:<name>` or its bare name: both file the same mark.
+        let host = host.strip_prefix("host:").unwrap_or(host);
         let unmarked = Command::Ticket {
             command: TicketCommand::New(crate::cli::NewArgs {
                 host: None,

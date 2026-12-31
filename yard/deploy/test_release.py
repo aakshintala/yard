@@ -211,7 +211,7 @@ class ReleaseTest(unittest.TestCase):
             paths = git(self.repo, 'ls-tree', '-r', '--name-only', self.commit, '--',
                 'yard/deploy/systemd', 'yard/deploy/launchd', 'yard/deploy/macos',
                 'yard/deploy/starter', 'yard/deploy/setup', 'yard/deploy/yard-update.py',
-                'yard/deploy/install-update-helper.sh').splitlines()
+                'yard/deploy/install-update-helper.sh', 'yard/deploy/INSTALL.md').splitlines()
             for name in ('yard', 'yardd', 'briefs/test.md', *(p.removeprefix('yard/') for p in paths)):
                 self.assertIn(name, t.getnames())
             for path in paths:
