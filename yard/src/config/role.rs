@@ -174,6 +174,50 @@ pub(crate) struct Role {
     /// [`Role::runner_socket`]'s default.
     #[serde(default)]
     pub(crate) runner: Option<PathBuf>,
+    /// `[roles.<name>.machines.<host>]`: the role's account on each other
+    /// host it may be placed on (role-machines.md section 2).
+    #[serde(default)]
+    pub(crate) machines: BTreeMap<String, RoleMachine>,
+}
+
+/// A role's account on another host, as `deploy/provision-role.py` set it up
+/// there: the administrator copies what it printed.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RoleMachine {
+    pub(crate) account: String,
+    /// The account's uid on that host, which `yardd` cannot look up.
+    pub(crate) uid: u32,
+    /// The account runner's socket on that host.
+    pub(crate) runner: PathBuf,
+    pub(crate) policy_digest: String,
+}
+
+impl RoleMachine {
+    fn check(&self) -> Result<(), &'static str> {
+        if !account_name(&self.account) {
+            return Err("account is the name of a user of that host");
+        }
+        if self.uid == 0 {
+            return Err("uid is the account's, never root's");
+        }
+        if !self.runner.is_absolute() {
+            return Err("runner is the absolute path of the account runner's socket");
+        }
+        if self.policy_digest.len() != 64
+            || !self
+                .policy_digest
+                .bytes()
+                .all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
+        {
+            return Err("policy_digest is the 64 hex digits the provisioner printed");
+        }
+        Ok(())
+    }
+}
+
+fn account_name(account: &str) -> bool {
+    !account.is_empty() && !account.contains('/') && account.trim() == account
 }
 
 /// Cache settings by wake, including topics independently of posts.
@@ -367,6 +411,7 @@ impl Default for Role {
             host: None,
             account: None,
             runner: None,
+            machines: BTreeMap::new(),
         }
     }
 }
@@ -584,11 +629,16 @@ impl Role {
             }
         }
         if let Some(account) = &self.account
-            && (account.is_empty() || account.contains('/') || account.trim() != account)
+            && !account_name(account)
         {
             return Err(format!(
                 "[roles.{name}] account is {account:?}: it is the name of a user of this host"
             ));
+        }
+        for (host, machine) in &self.machines {
+            machine
+                .check()
+                .map_err(|why| format!("[roles.{name}.machines.{host}] {why}"))?;
         }
         if self.runner.is_some() && self.account.is_none() {
             return Err(format!(

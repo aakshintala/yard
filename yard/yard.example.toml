@@ -721,6 +721,15 @@ sweep_minutes = 15
 # That runner's socket. Default /run/<account>/runner.sock; refused without
 # account.
 # runner = "/run/yard-role-coordinator/runner.sock"
+# The role's account on another host, as a table after every other key here:
+# what deploy/provision-role.py set up there (docs/design/role-machines.md,
+# section 2). All four are required. Placing a role on another host is still
+# refused, so this has no effect yet.
+# [machines.<host>]
+# account = "yard-role-coordinator"
+# uid = 12001
+# runner = "/run/yard-role-coordinator/runner.sock"
+# policy_digest = "<64 hex digits>"
 # How many of its activations run at once. Default 2; 0 is refused.
 # max_parallel = 2
 # How long one activation may run, in minutes. Default 30.
