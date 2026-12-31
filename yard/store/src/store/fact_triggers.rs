@@ -700,6 +700,20 @@ mod tests {
     }
 
     #[test]
+    fn live_fires_when_unrecorded_build_commit_descends_from_merge() {
+        let (store, _) = store();
+        let waited = ticket(&store, "waited", &[]).id;
+        let added = store
+            .add_commitment("coordinator", &format!("live:{waited}"), "tell the owner", CAP)
+            .unwrap();
+        // These are parent and child commits in this repository; only the
+        // parent's merge is recorded in the store.
+        merge(&store, waited, "1ddf248f2cf312f22c5726ecde6e719c7993733f");
+        store.start_yardd_run_of("1.0.0+72d5c77b3eed").unwrap();
+        assert_eq!(state(&store, &added), CommitmentState::Fired);
+    }
+
+    #[test]
     fn live_on_a_ticket_that_closes_unmerged_fires_by_the_close_rule() {
         let (store, _) = store();
         let id = ticket(&store, "one", &[]).id;
