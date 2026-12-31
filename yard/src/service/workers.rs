@@ -1004,8 +1004,8 @@ impl Listener {
                             Message::Reply { id: got, .. } if got == id => Ok(true),
                             Message::Error { id: got, error } if got == id => {
                                 eprintln!(
-                                    "yardd: removing {ticket}'s worktree {} (scratch {}) on {host}: {}",
-                                    path.display(), scratch.display(), error.message
+                                    "{}",
+                                    removal_error(ticket, &path, &scratch, host, &error.message)
                                 );
                                 removed = false;
                                 Ok(true)
@@ -1191,6 +1191,21 @@ fn retry_while<E: std::fmt::Display>(
         std::thread::sleep(pause);
     }
     false
+}
+
+/// The operator needs the ticket and both possible paths to find a failure.
+fn removal_error(
+    ticket: TicketId,
+    path: &std::path::Path,
+    scratch: &std::path::Path,
+    host: &str,
+    error: &str,
+) -> String {
+    format!(
+        "yardd: removing {ticket}'s worktree {} (scratch {}) on {host}: {error}",
+        path.display(),
+        scratch.display()
+    )
 }
 
 #[cfg(test)]
