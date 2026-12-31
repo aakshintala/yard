@@ -277,7 +277,8 @@ pub struct Node {
 }
 
 /// How a node's job is given a skill it names.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum SkillUse {
     /// Its full text is in the brief.
     Always,

@@ -337,7 +337,20 @@ fn a_job_reads_only_the_skills_pinned_to_it_at_their_version() {
     world.refresher.round();
 
     let config = world.refresher.config.get();
-    let store = Store::open_configured(&config, world.clock.clone()).unwrap();
+    let mut routing = config.park_routing();
+    routing.activating.insert(
+        "surveyor".into(),
+        crate::store::Activating {
+            wake_on: vec![],
+            max_parallel: 1,
+            max_tokens_per_day: None,
+            improve_every_hours: 0,
+            always_max_bytes: 8000,
+        },
+    );
+    let store = Store::open_configured(&config, world.clock.clone())
+        .unwrap()
+        .with_routing(routing);
     let ticket = crate::store::testing::ticket(&store, "a job with a skill", &[]);
     store
         .claim(ticket.id, "lane", Duration::from_secs(600))
@@ -348,6 +361,30 @@ fn a_job_reads_only_the_skills_pinned_to_it_at_their_version() {
     let index = Pack::of(&config).unwrap().state().index;
     let (pin, _) = Pin::of("example/skills", "build", &named, index.as_ref());
     store.set_job_skills(job.id, &pin).unwrap();
+    let activation = store
+        .start_activation(
+            "surveyor",
+            crate::store::Subject::parse("improve").unwrap(),
+            "owner",
+        )
+        .unwrap();
+    let started = crate::store::Started {
+        key: activation.job_key(),
+        ..Default::default()
+    };
+    store.mark_running(activation.id, &started).unwrap();
+    let (role_pin, _) = Pin::for_role("example/skills", "surveyor", &named, index.as_ref());
+    store
+        .set_activation_skills(activation.id, &role_pin)
+        .unwrap();
+    store
+        .issue_activation_token(
+            activation.id,
+            "surveyor",
+            &actor::hash("yard_role_pin"),
+            Timestamp(i64::MAX / 2),
+        )
+        .unwrap();
     let issue = |identity: &str, text: &str, job: &str| {
         let token = crate::store::NewToken {
             identity: identity.to_string(),
@@ -403,6 +440,26 @@ fn a_job_reads_only_the_skills_pinned_to_it_at_their_version() {
             listed.contains("tables") && !listed.contains("grilling"),
             "{token}: {listed}"
         );
+    }
+    // A role reads every skill at the pinned version, not just its selection.
+    for name in ["tables", "grilling"] {
+        let shown = world
+            .ask(
+                "yard_role_pin",
+                Command::Skill {
+                    command: SkillCommand::Show {
+                        name: name.into(),
+                        file: None,
+                        out: None,
+                    },
+                },
+            )
+            .unwrap()
+            .text;
+        assert!(shown.contains(&format!("at version {first}")), "{shown}");
+        if name == "tables" {
+            assert!(shown.contains("description: Tables\n"), "{shown}");
+        }
     }
     let unpinned = store.new_job(run, ticket.id, JobKind::Review).unwrap();
     review("yard_unpinned", &unpinned.key);

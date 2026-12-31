@@ -6,6 +6,10 @@ use super::*;
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Role {
+    /// Skills selected for role runs; an absent key selects none.
+    #[serde(default)]
+    pub(crate) skills:
+        Option<std::collections::BTreeMap<String, crate::values::pipeline::SkillUse>>,
     /// The charter file, relative to the config file. Needed to build a
     /// brief; a role table from before briefs has none.
     #[serde(default)]
@@ -369,6 +373,7 @@ fn default_improve_brief_max_bytes() -> usize {
 impl Default for Role {
     fn default() -> Role {
         Role {
+            skills: None,
             charter: None,
             charter_max_bytes: default_charter_max_bytes(),
             authority_max_bytes: authority::default_max_bytes(),
