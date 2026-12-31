@@ -563,56 +563,34 @@ impl Store {
     /// The open, unresolved topic root from `yardd` to the owner keyed by
     /// `key`.
     pub fn open_card(&self, key: &str) -> Result<Option<i64>, StoreError> {
-        self.open_card_or_legacy(key, None)
+        self.open_card_for(key, false)
     }
 
-    /// [`Store::open_card`], and an open post written before cards had a
-    /// detail whose text starts with `legacy`.
-    pub fn open_card_or_legacy(
-        &self,
-        key: &str,
-        legacy: Option<&str>,
-    ) -> Result<Option<i64>, StoreError> {
-        self.open_card_for(key, legacy, false)
-    }
-
-    pub fn open_card_for(
-        &self,
-        key: &str,
-        legacy: Option<&str>,
-        any_recipient: bool,
-    ) -> Result<Option<i64>, StoreError> {
+    pub fn open_card_for(&self, key: &str, any_recipient: bool) -> Result<Option<i64>, StoreError> {
         Ok(self
             .conn
             .query_row(
                 &format!(
                     "SELECT r.id FROM posts r
-                     WHERE r.topic IS NULL AND r.sender = 'yardd' AND (?4 OR r.addressee = ?3)
-                       AND ({KEYED} OR (?2 <> '' AND r.detail IS NULL
-                                        AND substr(r.body, 1, length(?2)) = ?2))
+                     WHERE r.topic IS NULL AND r.sender = 'yardd' AND (?3 OR r.addressee = ?2)
+                       AND {KEYED}
                        AND NOT EXISTS (SELECT 1 FROM posts c
                                        WHERE c.topic = r.id AND {CLOSES})
                        AND NOT EXISTS (SELECT 1 FROM posts e WHERE {RESOLVES})
                      ORDER BY r.id DESC LIMIT 1"
                 ),
-                params![key_line(key), legacy.unwrap_or(""), OWNER, any_recipient],
+                params![key_line(key), OWNER, any_recipient],
                 |row| row.get(0),
             )
             .optional()?)
     }
 
-    /// The card keyed by `key` (or the post [`Store::open_card_or_legacy`]
-    /// finds by `legacy`) has ended: close its open topic from `yardd` with
+    /// The card keyed by `key` has ended: close its open topic from `yardd` with
     /// `text`, the one line saying what ended. Nothing when none is open.
     /// Returns the `closed` post.
-    pub fn close_card(
-        &self,
-        key: &str,
-        legacy: Option<&str>,
-        text: &str,
-    ) -> Result<Option<Post>, StoreError> {
+    pub fn close_card(&self, key: &str, text: &str) -> Result<Option<Post>, StoreError> {
         let tx = self.join()?;
-        let Some(root) = self.open_card_or_legacy(key, legacy)? else {
+        let Some(root) = self.open_card(key)? else {
             return Ok(None);
         };
         let closed = self.resolve_topic(root, super::commitments::YARDD, Some(text))?;
@@ -640,7 +618,7 @@ impl Store {
     ) -> Result<Option<Post>, StoreError> {
         let tx = self.join()?;
         let root = if any_recipient {
-            self.open_card_for(key, None, true)?
+            self.open_card_for(key, true)?
         } else {
             self.open_card(key)?
         };
@@ -663,18 +641,12 @@ impl Store {
         }))
     }
 
-    /// The card keyed by `key` (or the post [`Store::open_card_or_legacy`]
-    /// finds by `legacy`) gains a line: `text` in its thread as an `event`
+    /// The card keyed by `key` gains a line: `text` in its thread as an `event`
     /// from `yardd`, which changes nothing else about it. Nothing when none
     /// is open. Returns the event.
-    pub fn note_card(
-        &self,
-        key: &str,
-        legacy: Option<&str>,
-        text: &str,
-    ) -> Result<Option<Post>, StoreError> {
+    pub fn note_card(&self, key: &str, text: &str) -> Result<Option<Post>, StoreError> {
         let tx = self.join()?;
-        let Some(root) = self.open_card_or_legacy(key, legacy)? else {
+        let Some(root) = self.open_card(key)? else {
             return Ok(None);
         };
         let root = self.post(root)?;
@@ -948,14 +920,6 @@ pub fn host_refused(mut card: Card, reason: &str) -> Card {
     card.means = format!("{} Its worker was refused: {reason}.", card.means);
     card.evidence.push(format!("Refused: {reason}"));
     card
-}
-
-/// How a host alert written before cards had a detail starts.
-pub fn host_legacy_prefix(host: &str, review: bool) -> String {
-    match review {
-        true => "The review worker has not been connected for over ".to_string(),
-        false => format!("Host {host} has had no worker for over "),
-    }
 }
 
 /// The line that closes a host card when its worker registers.

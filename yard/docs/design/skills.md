@@ -1,11 +1,11 @@
 # Design: skills pack
 
-Status: built (t-3263; skills on posts, server and command side, t-3264; skills on pipeline jobs and reviews, t-3315).
+Status: built (t-3263; skills on posts, server and command side, t-3264; skills on pipeline jobs and reviews, t-3315; skills on role runs, t-3316; operating settings for selections, t-3317).
 
 A role can discover a method when it needs one, without loading the pack into its session at startup.
 Yard, not a harness's own skills mechanism, serves the text.
 Harnesses continue to start with their own skills disabled.
-The composer's `/`, `[roles.<name>] skills`, setting skills with `yard set` and an app Skills page are separate work.
+The composer's `/` and an app Skills page are separate work.
 
 ## Pack and refresh
 
@@ -88,6 +88,18 @@ One whose job's node names no skill, or a claim's token, is refused.
 
 ## Role brief
 
+A role may name `skills = { tdd = "always", design = "useful" }` in its own table.
+Unlisted skills remain available for the role to look up, but do not appear in its brief.
+A skills key without a `[skills]` repo fails config load, naming the key.
+A missing name is omitted from the run and produces one alert to that role naming `roles.<name>.skills.<skill>`.
+
+Each activation pins the pack repository, version and selected skills at its start, and a resumed conversation keeps its original pin.
+Its skill commands read the entire pinned pack, including unselected skills, even if the configured repo changes.
+The brief gives selected skills in name order: `always` gives the full text and `useful` gives the name, a description of at most 200 characters and `yard skill show <name>`.
+A skill whose full text cannot be read is offered as useful instead.
+The role's charter, authority file, repo documents, the owner's instructions and the brief win over a skill.
+No configured role skills leaves the existing brief unchanged.
+
 When configured, the activation brief tells a role to run `yard skill list <words>`, then `yard skill show <name>`, when the owner names a skill or way of working, or when starting work for which a method may exist.
 It does not list the skills.
 When the pack contains `grilling` or `codebase-design`, the corresponding method line names `yard skill show <name>` instead of the built-in file; otherwise the built-in file remains.
@@ -117,4 +129,4 @@ Each comes under a heading with its name and `yard skill show <name> --file <pat
 The run is told that the owner, or the role, asked for it in this thread, that its charter, the authority file and yard's posting rules win where they differ, and to stop following it when the thread says to.
 The text is read from the stored version.
 When that cannot be read, the run starts without it and is told which skill is missing, so it can say so.
-`yard skill show` reads the newest version yardd has read, so an other file it prints may be newer than the text given.
+`yard skill show` in an activation reads that run's pinned pack version; a thread skill can have been brought from a different version.

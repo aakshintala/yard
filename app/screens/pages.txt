@@ -1,0 +1,48 @@
+home "" 0 28 300 692 bg=#e0e0e0 ink=#202020
+home-title "Yard" 16 40 30 21 bg=#e0e0e0 ink=#202020
+home-health "" 54 44 14 14 bg=#008020 ink=#e0e0e0 label="Yard running"
+side-search "" 16 69 268 32 bg=#e0e0e0 ink=#606060 label="Search"
+- "Search" 28 75 216 20 bg=#e0e0e0 ink=#606060
+- "⌘K" 254 79 18 12 bg=#e0e0e0 ink=#808080
+home-list "" 0 109 300 567 bg=#e0e0e0 ink=#202020
+recent "" 0 66 300 36 bg=#e0e0e0 ink=#606060 label="Recent, 4"
+- "Recent" 16 74 251 20 bg=#e0e0e0 ink=#606060
+- "4" 277 78 7 12 bg=#e0e0e0 ink=#e0e0e0
+- "Channels" 0 102 300 32 bg=#e0e0e0 ink=#808080
+- "General" 48 142 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 146 5 12 bg=#e0e0e0 ink=#202020
+- "Eval" 48 178 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 182 5 12 bg=#e0e0e0 ink=#202020
+- "Identities" 48 214 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 218 5 12 bg=#e0e0e0 ink=#202020
+- "Fiber cutover" 48 250 236 20 bg=#e0e0e0 ink=#202020
+- "Release notes" 48 286 236 20 bg=#e0e0e0 ink=#202020
+- "Flaky tests" 48 322 236 20 bg=#e0e0e0 ink=#202020
+- "Direct" 0 350 300 32 bg=#e0e0e0 ink=#808080
+working-coordinator "" 30 404 11 11 bg=#e0e0e0 ink=#008020
+- "Coordinator" 48 391 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 395 5 12 bg=#e0e0e0 ink=#202020
+idle-surveyor "" 30 442 11 11 bg=#e0e0e0 ink=#208040
+- "Surveyor" 48 429 236 20 bg=#e0e0e0 ink=#202020
+working-flywheel "" 30 480 11 11 bg=#e0e0e0 ink=#008020
+- "Flywheel" 48 467 236 20 bg=#e0e0e0 ink=#202020
+stuck-switchyard "" 30 518 11 11 bg=#e0e0e0 ink=#008060
+- "Switchyard" 48 505 236 20 bg=#e0e0e0 ink=#202020
+- "Design" 48 543 236 20 bg=#e0e0e0 ink=#202020
+- "Yard" 0 572 300 32 bg=#e0e0e0 ink=#808080
+home-tickets "" 0 604 300 36 bg=#e0e0e0 ink=#202020 label="Tickets"
+- "Tickets" 16 612 249 20 bg=#e0e0e0 ink=#202020
+- "11" 275 616 9 12 bg=#e0e0e0 ink=#606060
+home-pages "" 0 640 300 36 bg=#e0e0e0 ink=#202020 label="Pages"
+- "Pages" 16 648 268 20 bg=#e0e0e0 ink=#202020
+home-system "" 0 676 300 36 bg=#e0e0e0 ink=#202020 label="System"
+- "System" 16 684 268 20 bg=#e0e0e0 ink=#202020
+side-settings "" 5 676 44 44 bg=#e0e0e0 ink=#202020 label="Settings"
+side-glance "" 49 676 44 44 bg=#e0e0e0 ink=#202020 label="System at a glance"
+main "" 300 28 800 692 bg=#e0e0e0 ink=#202020
+- "Pages" 316 52 50 21 bg=#e0e0e0 ink=#202020
+- "Reload" 1021 52 43 20 bg=#e0e0e0 ink=#202020
+- "cost" 332 113 728 21 bg=#e0e0e0 ink=#202020
+- "Flywheel" 332 136 728 20 bg=#e0e0e0 ink=#606060
+- "old-counts" 332 172 728 21 bg=#e0e0e0 ink=#202020
+- "Scout, no longer a role: not refreshed" 332 195 728 20 bg=#e0e0e0 ink=#606060

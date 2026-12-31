@@ -109,6 +109,8 @@ pub struct State {
     pub(crate) signin: signin::SignIn,
     /// The channel and Direct pages left, for the session.
     pub(super) pages: page_cache::Cache,
+    /// The live pages of Pages; `pages` above is the threads' posts.
+    pub(super) live_pages: pages::Kept,
     pub(crate) enrol: enrol::Enrol,
     /// What a gesture lands in when its image has closed under it.
     pub(super) spare_zoom: StageZoom,
@@ -234,6 +236,7 @@ impl State {
             keychain,
             signin: signin::SignIn::default(),
             pages: page_cache::Cache::default(),
+            live_pages: pages::Kept::default(),
             enrol: enrol::Enrol::default(),
             pictures: crate::pictures::dir(prefs.path()),
             ended: crate::ended::dir(prefs.path()),

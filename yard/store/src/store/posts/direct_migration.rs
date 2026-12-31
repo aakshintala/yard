@@ -41,7 +41,9 @@ impl Store {
                 };
                 let Some(thread) = thread else {
                     out.reply_to = None;
-                    out.addressee = Some(match new.sender == role {
+                    // A question is to the owner, whoever asks it there.
+                    let to_owner = new.sender == role || new.kind == PostKind::Question;
+                    out.addressee = Some(match to_owner {
                         true => OWNER.to_string(),
                         false => role,
                     });

@@ -130,6 +130,6 @@ Every word the page shows, and the store's word under it:
 | Parked | park |
 | System | lanes, slots, waits, main's state, quota |
 
-The page's places are Chat (Recent, channels, Direct), Tickets and System.
+The page's places are Chat (Recent, channels, Direct), Tickets, Pages (pages.md, "Pages in the app") and System.
 They are yard's, as an app; they are not what every app on Fiber has.
 Routes, slugs, endpoints, fields and commands keep `work` and `topic`: the on-screen word is the page's.

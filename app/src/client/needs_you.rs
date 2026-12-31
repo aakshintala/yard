@@ -1,4 +1,4 @@
-//! `GET /api/needs-you`: the threads the owner owes, oldest first by `last_at`; and
+//! `GET /api/needs-you`: what the owner owes, oldest first by its thread's `last_at`; and
 //! `POST /api/needs-you/dismiss`, which takes alerts and questions out of it (console-api.md, Needs you, Dismiss).
 
 use serde::Deserialize;
@@ -20,12 +20,19 @@ pub(crate) struct NeedsYou {
     pub(crate) recorded_answers: Vec<super::system::Recorded>,
 }
 
-/// One thread the owner owes.
+/// One thing the owner owes: a thread by its root, one question inside a thread, or a park. A
+/// thread may hold several.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub(crate) struct Owed {
     /// The thread; none for a park, which opens no thread.
     #[serde(default)]
     pub(crate) id: u64,
+    /// The question, when it is one inside the thread rather than its root.
+    #[serde(default)]
+    pub(crate) question: Option<u64>,
+    /// The thread's own title, beside `question`; `title` is then the question's.
+    #[serde(default)]
+    pub(crate) thread_title: Option<String>,
     pub(crate) title: String,
     /// The role whose post the owner owes; none for a park.
     #[serde(default)]
@@ -49,7 +56,8 @@ pub(crate) struct Owed {
     /// Where the thread is, as the thread read's `place`; empty for a park.
     #[serde(default)]
     pub(crate) place: String,
-    /// `question`, `alert` or `park`: an alert or a question may be dismissed, a park may not.
+    /// `question`, `reply_question` (one inside the thread), `alert` or `park`: an alert or a
+    /// question may be dismissed, a park may not.
     #[serde(default)]
     pub(crate) kind: String,
     /// The newest post's first line.
@@ -78,12 +86,23 @@ pub(crate) struct Owed {
 }
 
 impl Owed {
+    /// What tells this entry from every other, and what a dismiss names: the question inside the
+    /// thread, else the thread.
+    pub(crate) fn item(&self) -> u64 {
+        self.question.unwrap_or(self.id)
+    }
+
+    /// The title of the thread it opens.
+    pub(crate) fn thread_name(&self) -> &str {
+        self.thread_title.as_deref().unwrap_or(&self.title)
+    }
+
     /// This thread as Recent's row draws it when neither Inbox nor Recent holds it. An older
     /// server leaves the writer unknown and the unread dot absent.
     pub(crate) fn thread(&self) -> super::inbox::Unread {
         super::inbox::Unread {
             id: self.id,
-            title: self.title.clone(),
+            title: self.thread_name().to_owned(),
             mark: 0,
             read: !self.unread,
             place: self.place.clone(),
@@ -120,9 +139,9 @@ impl Owed {
     }
 
     /// A row the owner may dismiss without answering: an alert, or a question, which yardd
-    /// resolves with "Dismissed by the owner" and no answer (console-api.md, Dismiss).
+    /// settles as dismissed with no answer (console-api.md, Dismiss).
     pub(crate) fn dismissable(&self) -> bool {
-        self.alert() || self.kind == "question"
+        self.alert() || self.question.is_some() || self.kind == "question"
     }
 
     /// A park the owner takes, which opens its ticket and no thread.
@@ -182,6 +201,27 @@ mod tests {
         assert_eq!(park.ticket.as_deref(), Some("t-49"));
         assert_eq!(park.since, Some(1700));
         assert_eq!(n.topics[1].id, 2);
+    }
+
+    #[test]
+    fn a_question_inside_a_thread_is_an_item_of_its_own() {
+        let mut body: serde_json::Value =
+            serde_json::from_str(crate::fixtures::needs_you::NEEDS_YOU).unwrap();
+        let mut inside = body["topics"][0].clone();
+        inside["question"] = 31.into();
+        inside["thread_title"] = "The thread".into();
+        inside["title"] = "Which one?".into();
+        inside["kind"] = "reply_question".into();
+        body["topics"].as_array_mut().unwrap().insert(1, inside);
+        let n: NeedsYou = serde_json::from_value(body).unwrap();
+        let [root, inside] = &n.topics[..2] else {
+            unreachable!()
+        };
+        assert_eq!((root.id, root.item()), (2, 2));
+        assert_eq!((inside.id, inside.item()), (2, 31));
+        assert_eq!(inside.title, "Which one?");
+        assert_eq!(inside.thread_name(), "The thread");
+        assert!(inside.dismissable());
     }
 
     #[test]

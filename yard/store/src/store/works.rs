@@ -5,7 +5,7 @@ use rusqlite::{OptionalExtension, Row, params};
 use serde::Serialize;
 
 use super::commitments::YARDD;
-use super::posts::{CLOSES, NewPost, OWNER, Post, PostKind, Topic, check_name};
+use super::posts::{CLOSES, NewPost, OWNER, Post, PostKind, Topic, check_name, settled};
 use super::triage::{MOVED_PREFIX, PLACED_PREFIX};
 use super::{Store, StoreError};
 use crate::values::ids::Timestamp;
@@ -232,8 +232,9 @@ impl Store {
                     "SELECT r.id FROM posts r
                      WHERE r.topic IS NULL AND r.work = ?1 AND r.key = ?2
                        AND (?3 IS NULL OR r.id <> ?3)
-                       AND NOT EXISTS (SELECT 1 FROM posts c WHERE c.topic = r.id AND {CLOSES})
-                     ORDER BY r.id LIMIT 1"
+                       AND NOT EXISTS (SELECT 1 FROM posts c WHERE c.topic = r.id AND {})
+                     ORDER BY r.id LIMIT 1",
+                    settled()
                 ),
                 params![work.id, key, moving],
                 |row| row.get(0),
@@ -468,8 +469,9 @@ impl Store {
             .prepare(&format!(
                 "SELECT r.id FROM posts r
                  WHERE r.topic IS NULL AND r.work = ?1
-                   AND NOT EXISTS (SELECT 1 FROM posts c WHERE c.topic = r.id AND {CLOSES})
-                 ORDER BY r.id"
+                   AND NOT EXISTS (SELECT 1 FROM posts c WHERE c.topic = r.id AND {})
+                 ORDER BY r.id",
+                settled()
             ))?
             .query_map([work.id], |row| row.get(0))?
             .collect::<Result<_, _>>()?;

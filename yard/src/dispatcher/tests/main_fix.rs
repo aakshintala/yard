@@ -13,6 +13,8 @@ struct RedRun {
     ci: Mutex<BaseCi>,
     head: Mutex<String>,
     log: Mutex<String>,
+    check: Mutex<String>,
+    extra_logs: Mutex<Vec<(i64, String, String)>>,
     history: Mutex<Vec<(CommitSha, CommitCi)>>,
     attempt: Mutex<u32>,
     /// Heads the next `base_head` reads answer, as main moving on.
@@ -25,6 +27,8 @@ impl RedRun {
             ci: Mutex::new(BaseCi::Red),
             head: Mutex::new(String::new()),
             log: Mutex::new(String::new()),
+            check: Mutex::new("test".to_string()),
+            extra_logs: Mutex::new(Vec::new()),
             history: Mutex::new(Vec::new()),
             attempt: Mutex::new(1),
             heads: Mutex::new(Vec::new()),
@@ -54,10 +58,20 @@ impl RedRun {
     fn github(&self) -> FakeCodeHost {
         let github = FakeCodeHost::new();
         let head = self.head.lock().unwrap().clone();
-        github.set_main_red_attempt(&head, &["test"], *self.attempt.lock().unwrap());
+        let check = self.check.lock().unwrap();
+        github.set_main_red_attempt(&head, &[&check], *self.attempt.lock().unwrap());
         let heads = self.heads.lock().unwrap().clone();
         github.queue_base_heads(&heads.iter().map(String::as_str).collect::<Vec<_>>());
-        github.add_failed_log(&CommitSha(head), "test", &self.log.lock().unwrap());
+        github.add_failed_log_in(
+            &CommitSha(head.clone()),
+            "CI",
+            9,
+            &check,
+            &self.log.lock().unwrap(),
+        );
+        for (run, job, log) in self.extra_logs.lock().unwrap().iter() {
+            github.add_failed_log_in(&CommitSha(head.clone()), "CI", *run, job, log);
+        }
         github.set_history(self.history.lock().unwrap().clone());
         github
     }
@@ -175,6 +189,33 @@ fn a_red_run_files_one_urgent_ticket_with_its_range_and_tests() {
     }
     assert!(!fix.body.contains("Red again"));
     assert!(notes(&store, fix.id).is_empty());
+}
+
+/// An aggregate check's shard failure must reach the job diagnosing main,
+/// without attributing failures from an unrelated workflow to the red check.
+#[test]
+fn an_aggregate_red_check_includes_its_failed_shard() {
+    let lanes = Arc::new(RedRun::new());
+    lanes.red("ccc333", &[], "aaa111", &[]);
+    *lanes.check.lock().unwrap() = "check".to_string();
+    *lanes.log.lock().unwrap() = "tests: failure\n".to_string();
+    *lanes.extra_logs.lock().unwrap() = vec![
+        (9, "tests (6)".into(), "test browser::opens ... FAILED\nthread 'browser::opens' panicked: Chrome did not start\n".into()),
+        (10, "check".into(), "test unrelated ... FAILED\nunrelated failure\n".into()),
+    ];
+    let (mut dispatcher, store, _dir) = red_main_config("fix-shard", lanes, |config| {
+        for repo in config.repos.values_mut() {
+            repo.main_checks = vec!["check".to_string()];
+        }
+    });
+    dispatcher.tick().unwrap();
+    let filed = fixes(&store);
+    assert_eq!(filed.len(), 1);
+    let body = &filed[0].body;
+    assert!(body.contains("`browser::opens`"), "{body}");
+    assert!(body.contains("Chrome did not start"), "{body}");
+    assert!(body.contains("tests (6)"), "{body}");
+    assert!(!body.contains("unrelated"), "{body}");
 }
 
 /// Failure output must survive clean-up after the failed step.

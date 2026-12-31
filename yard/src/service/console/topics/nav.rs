@@ -20,7 +20,7 @@ impl Counts {
         self.last_at = Some(self.last_at.map_or(at, |held| held.max(at)));
         if topic.open {
             self.open += 1;
-            self.owed += usize::from(topic.owed);
+            self.owed += topic.owed;
             self.unread += topic.unread;
             self.waiting = (self.open == 1 || self.waiting) && topic.waiting;
         } else {
@@ -46,7 +46,7 @@ pub(crate) fn nav(
     let mut needs_you = super::owner_parks(store)?.len() + pending_answers;
     let mut alert = false;
     store.visit_topic_nav(|topic| {
-        needs_you += usize::from(topic.owed);
+        needs_you += topic.owed;
         alert |= topic.open && topic.kind == PostKind::Alert && topic.sender == "yardd";
         let mine = topic.subscribers.iter().any(|name| name == OWNER);
         let direct_role = match &topic.split_role {
@@ -68,7 +68,7 @@ pub(crate) fn nav(
         }
         let ended_notice = topic.only_yardd
             && !topic.open_alert
-            && !topic.owed
+            && topic.owed == 0
             && !(topic.open && matches!(topic.kind, PostKind::Question | PostKind::Park));
         if (mine || topic.marked > 0)
             && topic.work.is_none()

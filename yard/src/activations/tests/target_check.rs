@@ -16,6 +16,7 @@ fn place_on(tool: &Tool, host: &str) {
             signed_in: Some(true),
             login_unread: false,
             version: Some("1.0".to_string()),
+            home: None,
         },
     });
 }

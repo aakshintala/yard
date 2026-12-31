@@ -461,12 +461,17 @@ impl Store {
                 .filter(|later| later.id > id)
                 .find(|later| match post.kind {
                     PostKind::Question => {
-                        later.kind == PostKind::Answer
-                            && answered_by(later, &topic.root, &topic.replies) == id
+                        (later.kind == PostKind::Answer
+                            && answered_by(later, &topic.root, &topic.replies) == id)
+                            || topic.settles_alone(later, post)
                     }
                     _ => later.sender == OWNER && later.kind != PostKind::Event,
                 })
-                .or(topic.settled_by.as_ref())
+                // What settled the thread ended this too, unless the thread
+                // is open again and the question in it still waits.
+                .or(topic.settled_by.as_ref().filter(|end| {
+                    !topic.open || (end.id > id && topic.owed(OWNER).all(|owed| owed.id != id))
+                }))
                 .map(|end| end.at.0);
             match ended {
                 Some(at) => wait.ended = Some(wait.ended.map_or(at, |was: i64| was.max(at))),

@@ -508,6 +508,7 @@ fn the_pages_old_assets_are_not_served() {
         ENROL_JS,
         ORIGIN_JS,
         VIEWER_JS,
+        LIVE_FILE_JS,
         HOME,
         actions::PAUSE_JS,
     ] {
@@ -1436,6 +1437,7 @@ mod headlines;
 mod heavy;
 mod hidden;
 mod inbox;
+mod live_files;
 mod live_pages;
 mod model_picks;
 mod nav_state;

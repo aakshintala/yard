@@ -20,6 +20,12 @@ pub enum OutsideCommand {
         text_file: Option<PathBuf>,
         #[arg(long)]
         why: Option<String>,
+        /// Ask inside the thread of this post, the one the draft is about.
+        #[arg(long)]
+        reply_to: Option<i64>,
+        /// With --reply-to, the last post of the thread you have read.
+        #[arg(long, requires = "reply_to")]
+        seen: Option<i64>,
     },
 }
 
@@ -37,6 +43,8 @@ pub(super) fn execute(
         issue,
         text_file,
         why,
+        reply_to,
+        seen,
     } = command;
     if !config.role_names().contains(&from.as_str()) {
         return Err(CliError::Usage("only a configured role may ask".into()));
@@ -68,14 +76,15 @@ pub(super) fn execute(
         )?,
         why: why.clone(),
     };
-    let post = store.new_post(&NewPost {
+    let question = NewPost {
         sender: from.clone(),
         addressee: Some(OWNER.into()),
         kind: PostKind::Question,
         ticket: None,
-        reply_to: None,
+        reply_to: *reply_to,
         body: draft.question(),
-    })?;
+    };
+    let post = store.write_post_seen(&question, &[], (None, None), None, *seen, &[])?;
     let text = post.id.to_string();
     Output::new(post, text)
 }

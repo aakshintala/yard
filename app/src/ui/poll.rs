@@ -76,6 +76,7 @@ pub(super) fn poll(st: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= channel::dwell(st, now, tx);
     changed |= channel::seek(st, tx);
     changed |= needs::tick(st, now, tx);
+    changed |= pages::tick(st, now, tx);
     changed |= measure::step(st, now, tx);
     #[cfg(target_os = "macos")]
     if home::nav_now(st).is_some()

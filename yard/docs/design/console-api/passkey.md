@@ -110,7 +110,7 @@ The console is reachable from the whole tailnet, and the build boxes on it run m
   The app and the page offer Sign in.
 - A live token whose scope does not reach the read (a job's token on any read but the session log's): 403 `{"ok": false, "error": "forbidden", "detail": "<why>"}`.
   The app shows no sign-in sheet for it: signing in would not change the answer.
-- Left open, behind the same `Host` check as everything else (421 otherwise): `GET /auth/origin`; the sign-in and enrol routes under `/auth/`; the pages and static files they need, `/`, `/enrol`, `/enrol.js`, `/origin.js`, `/viewer.js`, `/pause` and `/pause.js` (which sign in first), the viewer's `/files/` page and `/.well-known/apple-app-site-association`.
+- Left open, behind the same `Host` check as everything else (421 otherwise): `GET /auth/origin`; the sign-in and enrol routes under `/auth/`; the pages and static files they need, `/`, `/enrol`, `/enrol.js`, `/origin.js`, `/viewer.js`, `/live_file.js`, `/live_probe`, `/pause` and `/pause.js` (which sign in first), the viewer's `/files/` page and `/.well-known/apple-app-site-association`.
   Once built, also `/approve` and its script, and the approve and collect routes, which are under `/auth/`.
 - Without `[console] rp_id` no session can be made, so only a role's token reads.
 

@@ -105,7 +105,9 @@ A run is matched against yardd's open fix tickets by those names (D-552-1):
    The list the match reads is kept by yardd beside the ticket, never parsed from the body: `main_fix.filed` {`commit`, `run`, `tests`} and `main_fix.noted` {`commit`, `run`, `tests`, the new names} on the ticket's record, whose union is the list.
 
 A new ticket is a bug filed by yardd, `urgent` and marked `fixes_main` (order.md section 4), in one transaction with its `main_fix.filed`.
-Its body names the run and its failed checks, the range `<green>..<head>` with the commits in it (or says no green run was found in the 30), the failing tests, and failure contexts from each counted job's log, bounded to 40 lines and 4,000 bytes per log.
+Its body names the run and its failed checks, the range `<green>..<head>` with the commits in it (or says no green run was found in the 30), the failing tests, and failure contexts from each counted job's log and each failed job in the same Actions run, bounded to 40 lines and 4,000 bytes per log.
+This includes shard failures behind an aggregate counted check, without taking logs from an unrelated run.
+When no log matches a counted job or its run, the available failed logs are used as before.
 Each `##[error]` gets preceding context no earlier than its step's `##[group]Run ` line, sharing the budget across failures.
 With no error annotation, the excerpt is the tail before a `Post job cleanup:` or `Post job cleanup.`
 line (or the log's end).

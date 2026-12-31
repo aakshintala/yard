@@ -1524,18 +1524,19 @@ fn answer_write(
         error => error,
     })?;
     // `{id}` names a question inside the thread, or any post of a
-    // topic whose root is the question. One inside the thread is refused on
-    // its own state, never on its thread's.
+    // topic whose root is the question. Each is refused on its own state: a
+    // root that ended stays so in a thread another question holds open.
     let named = store.post(id)?;
     let inside = named.kind == PostKind::Question && named.id != topic.root.id;
     let state = topic.question_state(match inside {
         true => &named,
         false => &topic.root,
     });
+    // An answered one in an open thread is refused below, as answered.
+    let ended = !matches!(state, QuestionState::Open | QuestionState::Answered);
     let settled = match inside {
-        // An answered one is refused below, as answered.
-        true => !matches!(state, QuestionState::Open | QuestionState::Answered),
-        false => !topic.open,
+        true => ended,
+        false => !topic.open || (topic.root.kind == PostKind::Question && ended),
     };
     if settled {
         let question = if inside { named.id } else { topic.root.id };
