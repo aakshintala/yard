@@ -5,7 +5,8 @@ Outside tests, `rent`, `sleep` and `delete` answer "Renting machines isn't ready
 The pass that keeps a machine's state and deadline is built behind the same switch (`src/service/machines/pass.rs`): every row of "Asleep, waking or dead" (section 3), the wake that keeps a disk, the price read before each start and deadline move, and section 4, "A machine nobody remembers", points 1, 2, 4 and 5.
 Making a machine and setup steps 1 `users` and 2 `binary` are built and tested with the fakes, but nothing calls them yet; steps 3 to 9, joining, leaving and the rest of orchestration remain unbuilt.
 Sleep after the idle minutes, the wake for a ticket already placed there and the placement of a new ticket on an asleep host are built behind it too (`src/service/machines/pass/idle.rs`, `src/dispatcher/rented_need.rs`, `src/dispatcher/sleeping.rs`).
-Also not built: the monthly limit and deleting.
+The count of what a machine costs and its monthly limit are built behind it as well (section 4, "The count" and "At the limit"; `src/service/machines/cost.rs`, `src/service/machines/pass/spend.rs`).
+Also not built: deleting.
 So outside tests no machine is made, started, stopped or deleted yet.
 Boat's adapter states neither a storage price nor a plan yet, and `rent` refuses a storage price it can't read, so the adapter must state them before the switch goes.
 A configured rented host receives no tickets or down alerts, and doctor reports renting is not ready.
@@ -499,6 +500,8 @@ Yard never buys or changes a plan, tops up a balance or gives the service a card
 - At each start, each stop and every hour between, yard reads `cost`.
   The higher of the two figures counts.
   When they differ by more than a tenth and more than $1, the person is told once.
+  What ran since the service was last asked is added to its figure, so an old answer never hides it.
+- Where the config now names a lower limit than the yes, the lower one holds.
 - The limit is on use at the listed price.
   A plan paid by the month is stated beside it and not added, since its price buys the same use.
   `yard host rent` refuses a limit below the plan's price, because the plan alone would cost more than the limit says.
@@ -506,9 +509,12 @@ Yard never buys or changes a plan, tops up a balance or gives the service a card
 ### At the limit
 
 1. **No new ticket** is placed when the hours left, the rest of the limit divided by the price, are fewer than a ticket needs: the 90th percentile of host hours over the repo's last 50 closed tickets, or 4 hours with fewer than 10.
+   A ticket's host hours are the time from its first placement to its close, less its waits for CI, its parks (a question is one) and its jobs on other hosts, such as a review.
 2. **The machine is stopped before the limit**, also in the middle of a job.
    Yard moves the deadline only as far as the money left allows, so the service holds the limit even if `yardd` is gone.
    Ten minutes before that time yard stops the jobs as it stops any job, so their work is on the disk, then the machine.
+   A stopped machine starts again for a ticket only when the money left runs it for at least 20 minutes, so what such a stop leaves never starts it once more.
+   A month's end brings new money, so a machine may run across it.
 3. **The tickets wait** with the reason `host_spend`.
    One that has not started may go to another host.
    One that has started waits, because its worktree is there; a role can move it by the existing rules.
@@ -751,7 +757,7 @@ Each remaining ticket carries its own tests; 2 to 9 use the fakes and need no ac
 | 4 | **Built:** rented-host machine records, operations, runs and cost storage; orchestration and cost calculation remain in later tickets | 2 | New `src/store/machines.rs` and a new migration in `src/store/migrations/`; `src/store/mod.rs`, `src/store/host_workers.rs` |
 | 5 | **Built, switched off:** the four commands, the `spend` and `deletion` questions, what a yes records and the new-yes check; outside tests all but `list` refuse until a later ticket removes the switch | 3, 4 | `src/cli/args.rs`, `src/cli/roles.rs`, `src/service/authz.rs`, `src/service/machines.rs`, `src/service/machines/asks.rs`, `store/src/store/machine_asks.rs`; `docs/design/identities.md` |
 | 6 | **Built, switched off:** the pass that reads each machine, handles every row of section 3's table, has the runner stop its build daemons and flush the disk before a stop, keeps its deadline and finds forgotten or unused machines is built, and so are sleep when idle and waking for a ticket already placed there or for a new one no connected host has a lane for | 5 | `src/service/machines/pass.rs`, `src/service/machines/pass/`, `src/service/machines/watcher.rs`, `src/service/machines/bounded.rs`; `src/service/mod.rs`, `src/service/hosts.rs`, `src/service/server/status.rs`, `src/dispatcher/hosts.rs`, `src/dispatcher/waits.rs`, `src/dispatcher/wake.rs`, `src/dispatcher/rented_need.rs`, `src/dispatcher/sleeping.rs`, `docs/design/worker.md` |
-| 7 | **Not built:** add the lane-host cost count and limit, separate from checks | 6 | New `src/service/machines/cost.rs` and `src/service/machines/pass.rs`; `src/dispatcher/admits.rs`, `src/dispatcher/hosts.rs`, `src/dispatcher/waits.rs`, `docs/design/worker.md` |
+| 7 | **Built, switched off:** the lane-host cost count, separate from checks, the stop before the monthly limit, the price rules, the wait `host_spend` and the two notices | 6 | `src/service/machines/cost.rs`, `src/service/machines/pass/spend.rs`, `src/service/machines/pass.rs`; `src/dispatcher/hosts.rs`, `src/dispatcher/sleeping.rs`, `src/dispatcher/rented_need.rs`, `src/dispatcher/waits.rs`, `store/src/store/host_hours.rs`, `docs/design/worker/capacity.md` |
 | 8 | **Partly built, switched off:** making a machine, recovering a lost answer, stopping a second machine, setup steps 1 and 2, and the stop after three failures; steps 3 to 9, joining, leaving and integration remain unbuilt | 5 | `src/service/machines/setup.rs`, `src/service/machines/setup/steps.rs`, new `src/service/machines/leave.rs`, and scripts in `deploy/rented/`; `src/service/tokens.rs`, `src/service/hosts.rs`, `deploy/install-update-helper.sh`, `deploy/INSTALL.md` |
 | 9 | **Not built:** leave asleep hosts out of deploys and update them on waking | 6 | `src/service/deploy/run.rs`, `src/service/deploy/helpers.rs`, `src/service/workers/register.rs`, `docs/design/worker.md` |
 | 10 | **Built:** Tailscale adapter for keys, lookup and tag-checked removal; orchestration remains off | 2, 3 | `src/ports/network/tailscale.rs`; `src/service/mod.rs` |

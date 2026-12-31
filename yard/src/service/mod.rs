@@ -197,6 +197,9 @@ pub struct Shared {
     /// The rented hosts that take no new work though their worker may be
     /// connected: they sleep or are going to, or are being set up.
     resting: Mutex<BTreeSet<String>>,
+    /// The hours of a host a repo's new ticket is taken to need, and when that
+    /// was read.
+    host_hours: Mutex<std::collections::BTreeMap<String, (i64, f64)>>,
     /// How long the dispatcher's tick has run and its step, for
     /// `yard status` to say when it is stuck.
     pub(crate) tick: dispatcher::TickProgress,
@@ -514,6 +517,21 @@ impl Shared {
         };
     }
 
+    /// The hours of a host a new ticket of `repo` is taken to need, read from
+    /// the store once an hour.
+    pub(crate) fn host_hours(&self, store: &Store, repo: &str) -> Result<f64, StoreError> {
+        let now = store.now().0;
+        let mut kept = self.host_hours.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((read, hours)) = kept.get(repo)
+            && now - read < 60 * 60 * 1000
+        {
+            return Ok(*hours);
+        }
+        let hours = store.host_hours(repo)?;
+        kept.insert(repo.to_string(), (now, hours));
+        Ok(hours)
+    }
+
     /// Whether a rented host rests.
     pub(crate) fn rests(&self, host: &str) -> bool {
         let resting = self.resting.lock().unwrap_or_else(|e| e.into_inner());
@@ -636,6 +654,7 @@ impl Shared {
             wake: Arc::new(dispatcher::Wake::default()),
             skills_wake: Arc::default(),
             resting: Mutex::default(),
+            host_hours: Mutex::default(),
             tick: dispatcher::TickProgress::default(),
             backups: dispatcher::BackupRuns::default(),
             issue_turns: Mutex::new(HashMap::new()),

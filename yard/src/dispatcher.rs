@@ -66,7 +66,7 @@ pub(crate) mod builds;
 mod cpu;
 pub(crate) mod quota_feed;
 pub mod release;
-mod waits;
+pub(crate) mod waits;
 pub(crate) mod wake;
 mod workflow_alerts;
 pub(crate) use waits::{HeldFor, LaneKey, OVERLAP, Refusal, Unplaced, placed_word, wait_waiting};

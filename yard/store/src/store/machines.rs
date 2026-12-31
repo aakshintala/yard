@@ -109,6 +109,19 @@ pub struct MachineWatch {
     pub only_marked: bool,
     /// When the person was asked about a machine no ticket has used.
     pub asked_unused: Option<i64>,
+    /// What each start costs, and whether the service drops a stopped disk:
+    /// kept, so that the money left is counted without asking the service.
+    pub start_charge: f64,
+    pub keeps_disk: bool,
+    /// When yard last asked the service for its figure of the month's cost,
+    /// and when it last had one. A start and a stop clear the first.
+    pub cost_asked_at: Option<i64>,
+    pub cost_read_at: Option<i64>,
+    /// The person was told that the service's figure and yard's count differ.
+    pub differs_told: bool,
+    /// The price last read does not let the machine run: none was stated, or
+    /// one above the yes.
+    pub no_price: bool,
 }
 
 /// The last capacity reported by a machine's worker.
@@ -218,6 +231,22 @@ impl Store {
             return Err(rusqlite::Error::QueryReturnedNoRows.into());
         }
         Ok(())
+    }
+
+    /// How many times the machine was made or started in `[from, until)`: a
+    /// call with no answer counts, a refused one does not.
+    pub fn machine_starts_between(
+        &self,
+        machine: i64,
+        from: i64,
+        until: i64,
+    ) -> Result<u32, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT COUNT(*) FROM machine_ops WHERE machine = ?1 AND operation IN ('make', 'start')
+             AND sent_at >= ?2 AND sent_at < ?3 AND (answer IS NULL OR answer NOT LIKE 'refused%')",
+            params![machine, from, until],
+            |r| r.get(0),
+        )?)
     }
 
     /// Read a machine's operations in send order, including any open intent.

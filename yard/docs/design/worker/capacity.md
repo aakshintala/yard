@@ -247,6 +247,7 @@ A refusal `yardd` gains later gets a name here before it merges.
 | `memory`, `disk`, `cpu` | The host is past that floor, or its CPU pressure ceiling (repos.md section 5) | placement, admission |
 | `host` | No connected host lists the repo, the host is down, or it has sent no reading | placement, admission, `Wait::HostDown` |
 | `host_waking` | The ticket's rented host is asleep or on its way up (machines.md section 3): the host it is placed on, or for a new ticket the sleeping one placement chose since no connected host has a lane. `cause` is `starting`, or `setup` while a setup step is open. A ticket that waits on checks, GitHub, a red main, a pause or a merge hold keeps that row until the wait ends | admission |
+| `host_spend` | The money of the ticket's rented host does not let it run (machines.md section 4, "At the limit"): the host it is placed on, or for a new ticket the one placement would have chosen, since no other host has a lane. `cause` is `limit` when too little of the month's limit is left, or `price` when the price can't be read or is above the yes. It ends on the first of the next month, with a new yes, or once the price can be read. A new ticket goes to another host as soon as one has a lane | admission |
 | `no_tools` | The host has no tools version yet (section 9) | `Wait::NoTools` |
 | `paused` | Launching is paused | admission |
 | `sweep` | A sweep ticket holds the repo, or this one is the sweep and lanes are busy | admission |

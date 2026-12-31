@@ -13,6 +13,8 @@ use crate::store::{Reason, Waiting, testing};
 
 #[path = "idle_tests.rs"]
 mod idle_tests;
+#[path = "spend_tests.rs"]
+mod spend_tests;
 
 const HOST: &str = "rented-1";
 const START: i64 = 1_000 * DAY;
@@ -96,6 +98,8 @@ struct World {
     /// how often it was asked.
     ready: AtomicBool,
     prepares: AtomicI64,
+    /// Whether the worker ends a job it is told to stop.
+    ends_jobs: AtomicBool,
 }
 
 impl World {
@@ -116,6 +120,7 @@ impl World {
             peers: Vec::new(),
             ready: AtomicBool::new(true),
             prepares: AtomicI64::new(0),
+            ends_jobs: AtomicBool::new(false),
         };
         world.new_workers_clock();
         world
@@ -156,7 +161,16 @@ impl World {
             shared: &self.shared,
             rental: &|_| Some(self.fake.clone()),
             network: Some(self.network.clone()),
-            stop_jobs: &|_, _| Ok(()),
+            stop_jobs: &|_, keys| {
+                for key in keys
+                    .iter()
+                    .filter(|_| self.ends_jobs.load(Ordering::SeqCst))
+                {
+                    let ended = (None, Default::default());
+                    self.store.end_job_unfenced(key, "stopped", ended).unwrap();
+                }
+                Ok(())
+            },
             prepare: &|_, _| {
                 self.prepares.fetch_add(1, Ordering::SeqCst);
                 let ready = self.ready.load(Ordering::SeqCst);
@@ -333,7 +347,7 @@ fn a_start_whose_answer_was_not_stored_is_not_sent_again_after_its_deadline() {
             .execute_batch(text)
             .unwrap()
     };
-    sql("CREATE TRIGGER dies BEFORE INSERT ON machine_runs \
+    sql("CREATE TRIGGER dies BEFORE UPDATE ON machine_ops \
          BEGIN SELECT RAISE(ABORT, 'yardd died'); END");
     assert!(world.with(|pass| pass.look(HOST)).is_err());
     sql("DROP TRIGGER dies");

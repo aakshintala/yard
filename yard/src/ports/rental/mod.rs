@@ -111,6 +111,8 @@ pub struct Facts {
     pub disk_retention_days: Option<u64>,
     pub max_deadline_seconds: Option<u64>,
     pub sizes: Vec<(String, Option<f64>)>,
+    /// What each start costs beside its hours, in dollars.
+    pub start_charge: f64,
 }
 /// Current service prices; absent values mean the service did not state them.
 #[derive(Debug, Clone, PartialEq)]

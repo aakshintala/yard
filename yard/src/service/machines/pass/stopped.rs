@@ -118,7 +118,7 @@ impl Look<'_> {
             .get_or_insert(sent.or(passed).unwrap_or(now));
         if self.row.why == PRICE_UP
             && self.watch.asked_price.is_none()
-            && let Err(Unpriced::Higher(price)) = self.priced(machine)
+            && let Err(Unpriced::Higher(price)) = self.read_price(machine)
         {
             self.ask_price(price)?;
         }
@@ -129,16 +129,26 @@ impl Look<'_> {
         if now < goes - DISK_MARGIN_DAYS * DAY || self.waiting() {
             return Ok(());
         }
-        let held = match self.priced(machine) {
-            Ok(_) => {
+        let (means, act) = match self.read_price(machine) {
+            Ok(_) if self.affords_start(true)? => {
                 self.want(UP, KEEP_DISK.into())?;
                 return self.first_start(machine);
             }
-            Err(held) => held,
+            Ok(_) => (
+                "Its monthly limit is reached. Work there that is not pushed goes too.",
+                "Say yes to a higher limit, or start the machine at the service.",
+            ),
+            Err(held) => {
+                if let Unpriced::Higher(price) = held {
+                    self.ask_price(price)?;
+                }
+                (
+                    "The service states no price within your yes. Work there that is not pushed \
+                     goes too.",
+                    "Say yes to the new price, or start the machine at the service.",
+                )
+            }
         };
-        if let Unpriced::Higher(price) = held {
-            self.ask_price(price)?;
-        }
         self.tell(
             "disk",
             format!(
@@ -146,8 +156,8 @@ impl Look<'_> {
                 shown_host(&host),
                 utc_date(goes)
             ),
-            "The service states no price within your yes. Work there that is not pushed goes too.",
-            "Say yes to the new price, or start the machine at the service.",
+            means,
+            act,
         )
     }
 
@@ -206,7 +216,7 @@ impl Look<'_> {
                 Ok(())
             }
             1 if self.wanted_up() => {
-                let Ok(price) = self.priced(machine) else {
+                let Ok(price) = self.read_price(machine) else {
                     return self.stays_failed();
                 };
                 self.watch.recovery = 2;

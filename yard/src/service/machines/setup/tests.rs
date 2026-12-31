@@ -89,6 +89,10 @@ fn lost_answer_recovers_same_machine_after_restart() {
     assert_eq!(fake.find(LABEL).unwrap().len(), 1);
     // The cost counts from the send, not from the recovery.
     assert_eq!(counted(&store, id), 9_000_000);
+    let watch = store.machine_watch(id).unwrap();
+    let price = store.rented_machine(id).unwrap().unwrap().hourly_price;
+    let cost = crate::service::machines::cost::own_count(&store, id, &watch, 0, 10_000_000);
+    assert!((cost.unwrap() - 2.5 * price).abs() < 1e-9);
 }
 
 #[test]

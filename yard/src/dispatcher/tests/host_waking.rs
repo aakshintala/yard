@@ -24,7 +24,7 @@ fn rig_edited(name: &str, wanted: &str, edit: impl FnOnce(&mut Config)) -> Rig {
             rental: "boat".into(),
             size: "default".into(),
             idle_minutes: 20,
-            monthly_limit_usd: crate::config::Fraction(40.0),
+            monthly_limit_usd: crate::config::Fraction(100.0),
             toolchain: None,
         });
         config.hosts.insert(RENTED.into(), host);
@@ -226,4 +226,80 @@ fn a_ticket_that_cannot_run_there_wakes_no_machine() {
         let wait = rig.store.open_wait(id).unwrap().unwrap();
         assert_ne!(wait.reason, "host_waking", "{case}");
     }
+}
+
+fn no_money(cause: &str) -> (String, Option<String>) {
+    ("host_spend".into(), Some(cause.into()))
+}
+
+/// A month's money that is used up holds both kinds of ticket, and says so
+/// rather than that the host wakes. A yes to a higher limit, or a new month,
+/// lets both go on.
+#[test]
+fn the_monthly_limit_holds_new_and_started_tickets_until_there_is_money() {
+    for higher in [true, false] {
+        let mut rig = rig(&format!("limit-{higher}"), ASLEEP);
+        reported(&rig, 2, "linux");
+        for title in ["one", "two"] {
+            rig.filler(title);
+        }
+        let now = rig.store.now().0;
+        let run = rig.store.begin_machine_run(1, now, 50.0).unwrap();
+        rig.advance(3600);
+        rig.store.end_machine_run(run, rig.store.now().0).unwrap();
+        let started = placed(&rig);
+        let new = ticket(&rig.store, "new", &[]).id;
+        rig.tick();
+        for id in [started, new] {
+            assert_eq!(open(&rig, id), no_money("limit"), "{id}");
+        }
+        assert_eq!(rig.store.placed_on(new).unwrap(), None);
+        if higher {
+            let mut row = rig.store.live_rented_machine(RENTED).unwrap().unwrap();
+            row.monthly_limit = 100.0;
+            rig.store.update_machine_yes(&row).unwrap();
+        } else {
+            rig.advance(31 * 24 * 3600);
+        }
+        rig.tick();
+        for id in [started, new] {
+            assert_eq!(open(&rig, id), waking("starting"), "{id}, higher {higher}");
+        }
+    }
+}
+
+/// With money for two hours, work that is on the machine goes on, and no new
+/// ticket starts what could not end there.
+#[test]
+fn too_few_hours_hold_only_a_new_ticket() {
+    let mut rig = rig("few-hours", ASLEEP);
+    reported(&rig, 2, "linux");
+    for title in ["one", "two"] {
+        rig.filler(title);
+    }
+    let now = rig.store.now().0;
+    let run = rig
+        .store
+        .begin_machine_run(1, now, 40.0 - 2.0 * 0.036)
+        .unwrap();
+    rig.advance(3600);
+    rig.store.end_machine_run(run, rig.store.now().0).unwrap();
+    let started = placed(&rig);
+    let new = ticket(&rig.store, "new", &[]).id;
+    rig.tick();
+    assert_eq!(open(&rig, started), waking("starting"));
+    assert_eq!(open(&rig, new), no_money("limit"));
+}
+
+/// No price within the yes: the ticket says that, and not that its host wakes.
+#[test]
+fn a_ticket_waits_for_a_price_yard_may_pay() {
+    let mut rig = rig("no-price", ASLEEP);
+    reported(&rig, 2, "linux");
+    let mut watch = rig.store.machine_watch(1).unwrap();
+    watch.no_price = true;
+    rig.store.put_machine_watch(1, &watch).unwrap();
+    let started = placed(&rig);
+    rig.tick();
+    assert_eq!(open(&rig, started), no_money("price"));
 }

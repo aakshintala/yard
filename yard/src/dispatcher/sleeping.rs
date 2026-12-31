@@ -2,7 +2,8 @@
 //! 3, "When it wakes").
 //!
 //! Edit it for: which rented hosts are resting, which of them may be woken,
-//! and which one a ticket no connected host has a lane for goes to. Connected
+//! which have no money for a ticket (section 4, "At the limit"), and which one
+//! a ticket no connected host has a lane for goes to. Connected
 //! hosts are placed on in `hosts.rs`; the row the ticket gets is in
 //! `rented_need.rs`; the wake itself is `service/machines/pass/idle.rs`.
 
@@ -11,9 +12,11 @@ use std::collections::BTreeSet;
 use super::hosts::{caps, in_flight, repo_lanes};
 use super::kinds::KindRule;
 use super::reserve::held_from;
+use super::waits::{self, Unplaced};
 use crate::config::{Config, HostKind};
 use crate::service::Shared;
 use crate::service::machines::asks::READY;
+use crate::service::machines::cost::Money;
 use crate::service::machines::pass::{KEEP_DISK, start_was_refused};
 use crate::store::machine_asks::{DELETED, UP};
 use crate::store::machines::RentedMachine;
@@ -64,6 +67,48 @@ pub(crate) fn may_wake(store: &Store, machine: &RentedMachine) -> Result<bool, S
             .is_none())
 }
 
+/// Why `machine` has no money for a ticket: [`waits::LIMIT`] or
+/// [`waits::PRICE`]. `new` is the repo of a ticket not placed yet, which must
+/// be able to finish there; one placed there goes on while any is left.
+pub(super) fn held(
+    store: &Store,
+    config: &Config,
+    shared: &Shared,
+    machine: &RentedMachine,
+    new: Option<&str>,
+) -> Result<Option<&'static str>, StoreError> {
+    let watch = store.machine_watch(machine.id)?;
+    let money = Money::of(store, config, machine, &watch, store.now().0)?;
+    let enough = money.wakes()
+        && match new {
+            Some(repo) => money.takes_new(shared.host_hours(store, repo)?),
+            None => true,
+        };
+    if !enough {
+        return Ok(Some(waits::LIMIT));
+    }
+    let runs = new.is_none() && store.open_machine_run(machine.id)?.is_some();
+    Ok((watch.no_price && !runs).then_some(waits::PRICE))
+}
+
+/// [`held`] for a new ticket of `repo` on a connected `host`; never one that
+/// is not rented.
+pub(super) fn connected_held(
+    store: &Store,
+    config: &Config,
+    shared: &Shared,
+    host: &str,
+    repo: &str,
+) -> Result<Option<&'static str>, StoreError> {
+    if !rented(config, host) {
+        return Ok(None);
+    }
+    match store.live_rented_machine(host)? {
+        Some(machine) => held(store, config, shared, &machine, Some(repo)),
+        None => Ok(None),
+    }
+}
+
 /// A host whose machine a ticket may wake, and the facts its worker last
 /// reported.
 struct Sleeper {
@@ -71,6 +116,8 @@ struct Sleeper {
     lanes: u32,
     kind: Option<HostKind>,
     only_marked: bool,
+    /// Why it has no money for a new ticket of the repo.
+    held: Option<&'static str>,
 }
 
 /// `host` as a sleeping host that serves `repo`, if it is one that may wake.
@@ -107,6 +154,7 @@ fn sleeper(
         lanes: reported.lanes.map_or(lanes, |most| lanes.min(most)),
         kind: reported.system.as_deref().and_then(HostKind::of),
         only_marked: watch.only_marked,
+        held: held(store, config, shared, &machine, Some(repo))?,
         machine,
     }))
 }
@@ -121,7 +169,9 @@ pub(super) fn lanes_asleep(
 ) -> Result<u32, StoreError> {
     let mut lanes = 0;
     for host in config.hosts.keys() {
-        if let Some(sleeper) = sleeper(store, config, shared, host, repo)? {
+        if let Some(sleeper) = sleeper(store, config, shared, host, repo)?
+            && sleeper.held.is_none()
+        {
             lanes += sleeper.lanes;
         }
     }
@@ -130,20 +180,22 @@ pub(super) fn lanes_asleep(
 
 /// The sleeping host `ticket` goes to when no connected one has a lane for
 /// it: the one it already waits for, else one on its way up, else the one
-/// with most lanes free, else the first in the config.
+/// with most lanes free, else the first in the config. `Err` names one that
+/// would take it and has no money, when no other may.
 pub(super) fn sleeping_host(
     store: &Store,
     config: &Config,
     shared: &Shared,
     ticket: &Ticket,
     rule: &KindRule,
-) -> Result<Option<String>, StoreError> {
+) -> Result<Option<Result<String, Unplaced>>, StoreError> {
     if !READY || !config.hosts.values().any(|host| host.rented.is_some()) {
         return Ok(None);
     }
     let in_flight = in_flight(store, config, shared, Some(ticket.id))?;
     let waits = store.open_waits()?;
     let mut best: Option<((bool, bool, bool, i64), String)> = None;
+    let mut no_money = None;
     for host in config.host_order() {
         let Some(sleeper) = sleeper(store, config, shared, host, &ticket.repo)? else {
             continue;
@@ -178,6 +230,11 @@ pub(super) fn sleeping_host(
         if free <= 0 {
             continue;
         }
+        if let Some(cause) = sleeper.held {
+            let host = host.clone();
+            no_money.get_or_insert(Unplaced::HostSpend { host, cause });
+            continue;
+        }
         let rank = (
             !rule.spares(sleeper.kind),
             its_own,
@@ -188,5 +245,5 @@ pub(super) fn sleeping_host(
             best = Some((rank, host.clone()));
         }
     }
-    Ok(best.map(|(_, host)| host))
+    Ok(best.map(|(_, host)| Ok(host)).or(no_money.map(Err)))
 }

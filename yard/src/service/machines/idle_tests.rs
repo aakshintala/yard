@@ -30,7 +30,7 @@ impl World {
     }
 
     /// A ticket on the sleeping host's disk asks for it.
-    fn asks(&self) -> TicketId {
+    pub(super) fn asks(&self) -> TicketId {
         self.ticked();
         let ticket = self.placed();
         self.waits(ticket, &Waiting::new(Reason::HostWaking).on(HOST));

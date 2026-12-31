@@ -27,7 +27,7 @@ use crate::store::machine_asks::ASLEEP;
 use crate::store::{Reason, Store, StoreError, TicketState};
 
 /// The waits a rented machine causes (worker.md section 6b).
-const MACHINE_WAITS: [Reason; 1] = [Reason::HostWaking];
+const MACHINE_WAITS: [Reason; 2] = [Reason::HostWaking, Reason::HostSpend];
 
 /// `yard gh-token`: a 1-hour token of the agents App for `repo` alone, with
 /// the permissions [`authz::gh_token_permissions`] gives `actor`, with

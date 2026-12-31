@@ -31,6 +31,8 @@ struct Data {
     commands: Vec<Sent>,
     silent: bool,
     no_price: bool,
+    cost: Option<Result<Option<f64>>>,
+    start_charge: f64,
 }
 /// A command as the rental was sent it, by `run` or `start_command`.
 #[derive(Clone, PartialEq, Eq)]
@@ -102,6 +104,14 @@ impl Fake {
     /// State no hourly price.
     pub fn hide_price(&self, hidden: bool) {
         self.lock().no_price = hidden;
+    }
+    /// Answer every read of the month's cost so.
+    pub fn set_cost(&self, cost: Result<Option<f64>>) {
+        self.lock().cost = Some(cost);
+    }
+    /// Charge this for every start.
+    pub fn charge_starts(&self, dollars: f64) {
+        self.lock().start_charge = dollars;
     }
     /// Set the test clock and stop machines whose absolute deadlines have passed.
     pub fn set_time(&self, now: u64) {
@@ -358,7 +368,7 @@ impl Rental for Fake {
     }
     fn cost(&self, id: &str, _: &str, _: &str) -> Result<Option<f64>> {
         self.read(id)?;
-        Ok(Some(0.0))
+        self.lock().cost.clone().unwrap_or(Ok(Some(0.0)))
     }
     fn price(&self, size: &str) -> Result<Option<f64>> {
         self.answers()?;
@@ -387,6 +397,7 @@ impl Rental for Fake {
         Facts {
             disk_retention_days: Some(14),
             max_deadline_seconds: Some(30 * 24 * 60 * 60),
+            start_charge: self.lock().start_charge,
             sizes: [
                 ("small", 0.5),
                 ("default", 1.0),

@@ -6,12 +6,14 @@
 //! or is forgotten, and how its deadline is kept. Every row of the table
 //! "Asleep, waking or dead" is a case of [`judge`]. Sleeping when idle and
 //! waking for a ticket are in `pass/idle.rs`, machines nobody remembers in
-//! `pass/forgotten.rs`, stopped ones in `pass/stopped.rs`. Setting a machine
+//! `pass/forgotten.rs`, stopped ones in `pass/stopped.rs`, the monthly limit in
+//! `pass/spend.rs`. Setting a machine
 //! up or deleting it is not here. What runs the pass, one thread for each
 //! machine, is in `machines/watcher.rs`.
 
 mod forgotten;
 pub(super) mod idle;
+mod spend;
 mod stopped;
 
 pub(crate) use idle::start_was_refused;
@@ -33,6 +35,7 @@ use crate::store::{KeepItem, Labels, Store, StoreError};
 use crate::types::{TicketId, Timestamp};
 
 use super::asks::{Asks, READY, SLEEP_WHEN_DONE};
+use super::cost;
 
 const MINUTE: i64 = 60 * 1000;
 const DAY: i64 = 24 * 60 * MINUTE;
@@ -413,6 +416,7 @@ impl Look<'_> {
     /// that never ran.
     fn has_started(&mut self) -> Result<(), PassError> {
         self.watch.started = true;
+        self.watch.cost_asked_at = None;
         if self.watch.recovery == 1 {
             self.watch.recovery = 2;
         }
@@ -427,6 +431,7 @@ impl Look<'_> {
             return self.leave();
         }
         self.new_stretch();
+        cost::note_facts(&mut self.watch, &self.rental.facts());
         self.forgotten()?;
         let read = self.rental.read(&self.id);
         // Only a missing answer keeps the state unknown; a refusal or a busy
@@ -436,6 +441,9 @@ impl Look<'_> {
             read => read,
         };
         self.settle(&read)?;
+        if read.is_ok() {
+            self.read_cost()?;
+        }
         // Setup or a person gave it this one; yard must stop its jobs before.
         if self.watch.deadline.is_none() {
             self.watch.deadline = read.as_ref().ok().and_then(Machine::deadline_ms);
@@ -452,6 +460,7 @@ impl Look<'_> {
             return self.save();
         }
         self.unused()?;
+        self.limit_told()?;
         self.note_up(state);
         let since = match self.wanted_up() {
             true => self.watch.up_since,
@@ -587,6 +596,7 @@ impl Look<'_> {
             Some(State::Stopped) | None => {
                 if let Some((run, _)) = run {
                     store.end_machine_run(run, now)?;
+                    self.watch.cost_asked_at = None;
                 }
                 // It ran until its deadline, unseen.
                 if start.is_some() && self.watch.deadline.is_some_and(|at| at <= now) {
@@ -726,14 +736,15 @@ impl Look<'_> {
         Ok(())
     }
 
-    /// The furthest deadline that still ends after the jobs' lease, and
-    /// whether the service allows as much as that needs.
-    fn deadline(&self) -> (i64, bool) {
+    /// The furthest deadline that still ends after the jobs' lease, but none
+    /// past `ends`, when the money does, and whether the service allows as much
+    /// as the lease needs.
+    fn deadline(&self, ends: i64) -> (i64, bool) {
         let lease = self.pass.config.service.worker_lease_secs as i64 * 1000;
         let ahead = lease + TEN_MINUTES;
         let most = self.rental.facts().max_deadline_seconds;
         let most = most.map_or(i64::MAX, |secs| (secs as i64).saturating_mul(1000));
-        (self.pass.now + ahead.min(most), ahead <= most)
+        ((self.pass.now + ahead.min(most)).min(ends), ahead <= most)
     }
 
     fn waiting(&self) -> bool {
@@ -745,7 +756,13 @@ impl Look<'_> {
         if self.waiting() {
             return Ok(Start::Later);
         }
-        let (deadline, allowed) = self.deadline();
+        if !self.affords_start(self.row.why == KEEP_DISK)? {
+            self.want(ASLEEP, spend::LIMIT_REACHED.into())?;
+            self.tell_limit()?;
+            return Ok(Start::Later);
+        }
+        let ends = self.money()?.after_start().lasts_until();
+        let (deadline, allowed) = self.deadline(ends);
         let host = shown_host(&self.row.host);
         if !allowed {
             self.tell(
@@ -763,18 +780,28 @@ impl Look<'_> {
         self.watch.deadline_moved_at = Some(self.pass.now);
         self.save()?;
         let secs = (deadline / 1000) as u64;
-        let op = self.begin("start")?;
+        let (store, now) = (self.pass.store, self.pass.now);
+        // The run counts from the send, so a lost answer counts too.
+        let price = price.max(self.row.hourly_price);
+        let (op, run) = store.joined(|| {
+            let op = self.begin("start")?;
+            let run = match store.open_machine_run(self.row.id)? {
+                Some(_) => None,
+                None => Some(store.begin_machine_run(self.row.id, now, price)?),
+            };
+            Ok::<_, PassError>((op, run))
+        })?;
         let answer = self.rental.start(&self.id, secs);
-        let store = self.pass.store;
         store.joined(|| {
             self.answered(op, &answer)?;
+            // Only a refused call counts nothing.
+            if let (Err(Failure::Refused(_)), Some(run)) = (&answer, run) {
+                store.end_machine_run(run, now)?;
+            }
             if answer.is_ok() {
                 self.watch.up_since = None;
                 self.watch.stopped_at = None;
                 self.watch.retry_at = None;
-                if store.open_machine_run(self.row.id)?.is_none() {
-                    store.begin_machine_run(self.row.id, self.pass.now, price)?;
-                }
                 self.has_started()?;
             }
             Ok::<_, PassError>(())
@@ -804,7 +831,7 @@ impl Look<'_> {
         }
         let recovering = self.watch.recovery == 1;
         let host = shown_host(&self.row.host);
-        let price = match self.priced(machine) {
+        let price = match self.read_price(machine) {
             Ok(price) => price,
             Err(Unpriced::Higher(price)) => {
                 self.ask_price(price)?;
@@ -845,10 +872,11 @@ impl Look<'_> {
     /// when none is due or it moved.
     fn move_deadline(&mut self, machine: Option<&Machine>) -> Result<bool, PassError> {
         let now = self.pass.now;
-        let due = self
-            .watch
-            .deadline_moved_at
-            .is_none_or(|at| now - at >= TEN_MINUTES);
+        let ends = self.money()?.lasts_until();
+        // Less money is left than the deadline counted on.
+        let short = self.watch.deadline.is_some_and(|at| ends < at - MINUTE);
+        let moved_at = self.watch.deadline_moved_at;
+        let due = short || moved_at.is_none_or(|at| now - at >= TEN_MINUTES);
         if !due {
             return Ok(true);
         }
@@ -858,10 +886,11 @@ impl Look<'_> {
         if self.waiting() {
             return Ok(false);
         }
-        let price = match self.priced(Some(machine)) {
-            Ok(price) => price,
+        let price = match self.read_price(Some(machine)) {
+            Ok(price) => price.max(self.row.hourly_price),
             Err(Unpriced::Unread) => return Ok(false),
             Err(Unpriced::Higher(price)) => {
+                self.paid_since(price, moved_at)?;
                 self.ask_price(price)?;
                 // Setup and deleting end by their own steps, or at the
                 // deadline, which stays where it is.
@@ -878,7 +907,11 @@ impl Look<'_> {
         {
             store.change_machine_run_price(self.row.id, run, now, price)?;
         }
-        let (deadline, _) = self.deadline();
+        let (deadline, _) = self.deadline(ends);
+        // The money is gone: the deadline it has stops it.
+        if deadline <= now {
+            return Ok(false);
+        }
         let secs = (deadline / 1000) as u64;
         Ok(
             match self.send("set_deadline", |rental, id| rental.set_deadline(id, secs))? {
@@ -892,9 +925,31 @@ impl Look<'_> {
         )
     }
 
-    /// Keep an up machine's deadline ahead of it. When that can't be done, stop
+    /// Count the open run at a price above the yes from when a price was last
+    /// read: it may have gone up at any time since.
+    fn paid_since(&self, price: f64, read: Option<i64>) -> Result<(), PassError> {
+        let Pass { store, now, .. } = *self.pass;
+        let Some((run, paid)) = store.open_machine_run(self.row.id)? else {
+            return Ok(());
+        };
+        if price <= paid {
+            return Ok(());
+        }
+        let runs = store.machine_runs_between(self.row.id, 0, now)?;
+        let began = runs.last().map_or(now, |run| run.started_at);
+        let from = read.unwrap_or(began).clamp(began, now);
+        store.change_machine_run_price(self.row.id, run, from, price)?;
+        Ok(())
+    }
+
+    /// Keep an up machine's deadline ahead of it, within its money. When that can't be done, stop
     /// its jobs and then the machine ten minutes before the deadline would.
     fn keep_up(&mut self, machine: Option<&Machine>) -> Result<(), PassError> {
+        let not_told_to_sleep = self.wanted_up() || self.row.why == SLEEP_WHEN_DONE;
+        let ends = self.money()?.lasts_until();
+        if not_told_to_sleep && self.stop_at_limit(machine, ends)? {
+            return Ok(());
+        }
         let moved = self.move_deadline(machine)?;
         let near = |at: i64| self.pass.now >= at - TEN_MINUTES;
         let not_told_to_sleep = self.wanted_up() || self.row.why == SLEEP_WHEN_DONE;

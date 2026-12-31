@@ -62,6 +62,7 @@ pub use decision_life::{
     Withheld, recorder_only_note,
 };
 mod decisions;
+mod host_hours;
 mod host_label;
 mod host_placement;
 pub use host_label::HostAsk;

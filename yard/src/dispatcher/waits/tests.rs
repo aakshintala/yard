@@ -227,6 +227,14 @@ fn every_placement_refusal_maps_to_its_reason() {
             Reason::Host,
             "whether box can run",
         ),
+        (
+            Unplaced::HostSpend {
+                host: "box".into(),
+                cause: LIMIT,
+            },
+            Reason::HostSpend,
+            "box: its monthly limit leaves no money",
+        ),
     ];
     for (unplaced, reason, text) in cases {
         assert_eq!(unplaced.reason(), reason, "{unplaced:?}");

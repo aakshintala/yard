@@ -516,7 +516,7 @@ impl Dispatcher {
                     && let Some(row) =
                         self.refusal_row(why, id, (&keys, &positions), &lane_given, false)
                     && let Some(row) = self.refused_row(&state, id, row)?
-                    && row.reason == Reason::HostWaking
+                    && [Reason::HostWaking, Reason::HostSpend].contains(&row.reason)
                 {
                     rows.push((id, Some(row)));
                 }

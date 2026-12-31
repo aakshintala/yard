@@ -7,7 +7,7 @@
 
 use super::hosts::connected;
 use super::passes::{merge_wait_stands, stands_down};
-use super::sleeping::may_wake;
+use super::sleeping::{held, may_wake};
 use super::waits;
 use crate::config::{Config, shown_host};
 use crate::service::{Shared, State, hosts};
@@ -104,8 +104,12 @@ pub(crate) fn host_need(
     let placed = hosts::placed_on(store, host)?;
     // A ready ticket that would be placed there, or a check another ticket's
     // merge runs there.
-    let from_outside =
-        |open: &OpenWait| open.host.as_deref() == Some(host) && !placed.contains(&open.ticket);
+    // One held by the monthly limit gets no more of the machine.
+    let from_outside = |open: &OpenWait| {
+        open.host.as_deref() == Some(host)
+            && !placed.contains(&open.ticket)
+            && open.cause.as_deref() != Some(waits::LIMIT)
+    };
     if store.open_waits()?.iter().any(from_outside) {
         return Ok(Need::Work);
     }
@@ -125,11 +129,14 @@ pub(crate) fn host_need(
 }
 
 /// The first ticket whose recorded wait asks for `host`'s sleeping machine:
-/// its worktree is there, or its merge runs a check there.
+/// its worktree is there, or its merge runs a check there. One held by the
+/// price asks too, since only the wake reads it again.
 pub(crate) fn asks_to_wake(store: &Store, host: &str) -> Result<Option<TicketId>, StoreError> {
     let asks = |open: &OpenWait| {
         open.host.as_deref() == Some(host)
             && (open.reason == Reason::HostWaking.name()
+                || (open.reason == Reason::HostSpend.name()
+                    && open.cause.as_deref() == Some(waits::PRICE))
                 || open.cause.as_deref() == Some(waits::HOST_CHECK))
     };
     Ok(store
@@ -179,6 +186,13 @@ pub(super) fn refused_row(
     // Nothing wakes it: the ticket waits on a host that is not there.
     if !may_wake(store, &machine)? {
         return Ok(Some(row));
+    }
+    let repo = store.ticket(id)?.repo;
+    let new = store.placed_on(id)?.is_none().then_some(repo.as_str());
+    if let Some(cause) = held(store, config, shared, &machine, new)? {
+        let wait = Waiting::new(Reason::HostSpend).on(&host).cause(cause);
+        let text = waits::no_money(&host, cause);
+        return Ok(Some(wait.detail(text).holding(row.holds_lane)));
     }
     let cause = match machine.setup_step {
         Some(_) => "setup",

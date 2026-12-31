@@ -652,6 +652,8 @@ pub fn placement(
     // The hosts that would take the ticket but where a dispatch stop keeps
     // every entry of a step out, each with that step.
     let mut stops: Vec<(String, JobKind)> = Vec::new();
+    // A rented host that would take it but has no money for a new ticket.
+    let mut no_money: Option<Unplaced> = None;
     for host in config.host_order() {
         if !connected(config, shared, host)
             || awaiting.contains(host)
@@ -723,6 +725,14 @@ pub fn placement(
             own_work.push(host.clone());
             continue;
         }
+        if placed_on.is_none()
+            && score > 0
+            && let Some(cause) = super::sleeping::connected_held(store, config, shared, host, repo)?
+        {
+            let host = host.clone();
+            no_money.get_or_insert(Unplaced::HostSpend { host, cause });
+            continue;
+        }
         let queue = slot_queue(store, config, shared, host, ticket.id)?;
         choices.push((score, host.clone(), rule.spares(kind), queue));
     }
@@ -751,11 +761,15 @@ pub fn placement(
         let asleep = match &placed_on {
             Some(host) => (super::sleeping::rented(config, host)
                 && !connected(config, shared, host))
-            .then(|| host.clone()),
+            .then(|| Ok(host.clone())),
             None => super::sleeping::sleeping_host(store, config, shared, ticket, &rule)?,
         };
-        if let Some(host) = asleep {
-            return Ok(Ok(host));
+        match asleep {
+            Some(Ok(host)) => return Ok(Ok(host)),
+            Some(Err(held)) => {
+                no_money.get_or_insert(held);
+            }
+            None => {}
         }
     }
     if !own_work.is_empty() && best.as_ref().is_none_or(|((.., score), _)| *score <= 0) {
@@ -776,6 +790,14 @@ pub fn placement(
         if best.is_none() {
             return Ok(Err(Unplaced::Guard { host, limit, why }));
         }
+    }
+    // Only the limit or the price keeps it from a lane there is.
+    if best.as_ref().is_none_or(|((.., score), _)| *score <= 0)
+        && unread.is_none()
+        && fit_unread.is_none()
+        && let Some(held) = no_money
+    {
+        return Ok(Err(held));
     }
     // No host fits: the ticket stays ready. Not while a host that fits is
     // only kept from it by an unread gauge or fit, or a guard: that is the

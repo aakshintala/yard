@@ -7,8 +7,10 @@
 //! created from the owner's recorded yes. Renting remains switched off.
 
 use crate::ports::rental::{Failure, Machine, Make, Rental, State};
-use crate::store::machines::{MachineOp, RentedMachine, utc_date};
+use crate::store::machines::{MachineOp, RentedMachine};
 use crate::store::{Store, StoreError};
+
+use super::cost::{Money, note_facts};
 
 pub mod steps;
 #[cfg(test)]
@@ -17,9 +19,6 @@ mod tests;
 /// The start of the operation that stops a second machine with our label. Its
 /// id follows.
 const STOP_OTHER: &str = "stop-other:";
-/// Kept from the limit for one wake that only keeps the disk: the machine
-/// sleeps again as soon as it is up, which takes under 10 minutes.
-const KEEP_DISK_WAKE_SECS: u64 = 600;
 /// Yard stops the jobs 10 minutes before the money ends, so less is no use.
 const LEAST_RUN_SECS: u64 = 600;
 
@@ -191,6 +190,7 @@ pub fn create(
                 // The pass keeps the machine within it from its first look on.
                 let mut watch = store.machine_watch(id)?;
                 watch.deadline = Some(millis(deadline));
+                note_facts(&mut watch, &rental.facts());
                 store.put_machine_watch(id, &watch)?;
                 store.begin_machine_op(id, "make", &key, millis(now))
             })?;
@@ -279,32 +279,10 @@ fn first_deadline(
     if facts.max_deadline_seconds.is_none_or(|max| wanted > max) {
         return Err(SetupError::DeadlineTooShort);
     }
-    let date = utc_date(millis(now));
-    let day: u64 = date[8..].parse().map_err(|_| SetupError::InvalidIntent)?;
-    let month_start = millis(now - now % 86_400 - (day - 1) * 86_400);
-    let ran: f64 = store
-        .machine_runs_between(row.id, month_start, millis(now))?
-        .iter()
-        .map(|run| {
-            let ended = run.ended_at.unwrap_or(millis(now));
-            (ended - run.started_at) as f64 / 3_600_000.0 * run.hourly_price
-        })
-        .sum();
-    let told = store
-        .machine_cost(row.id, &date[..7])?
-        .and_then(|cost| cost.service_cost)
-        .unwrap_or(0.0);
-    let wake = match facts.disk_retention_days {
-        Some(_) => KEEP_DISK_WAKE_SECS as f64 / 3600.0 * row.hourly_price,
-        None => 0.0,
-    };
-    let left = row.monthly_limit - ran.max(told) - row.storage_price - wake;
-    // A price of nothing is held by the lease alone. `as` keeps a NaN at 0.
-    let affordable = match row.hourly_price > 0.0 {
-        true => (left / row.hourly_price * 3600.0).round() as u64,
-        false if left >= 0.0 => u64::MAX,
-        false => 0,
-    };
+    let mut watch = store.machine_watch(row.id)?;
+    note_facts(&mut watch, &facts);
+    let money = Money::read(store, row, &watch, row.monthly_limit, millis(now))?.after_start();
+    let affordable = ((money.lasts_until() - millis(now)) / 1000) as u64;
     if affordable < LEAST_RUN_SECS {
         return Err(SetupError::LimitReached);
     }
