@@ -1,10 +1,9 @@
 # Design: role sessions on worker machines
 
-Status: placement-record foundation built and tested by t-2832; opt-in target account/runner provisioning and protected-policy boundary built by t-2833; the normal start path reaches another machine since t-3254, behind a gate that only tests open, so remote execution is not enabled (t-2809).
+Status: placement-record foundation built and tested by t-2832; opt-in target account/runner provisioning and protected-policy boundary built by t-2833; the normal start path reaches another machine since t-3254; t-2838 lifted the gate and added the opt-in two-machine journey, whose run on real machines is outstanding.
 Ticket 1 adds configured role defaults, durable thread-root placements and queued snapshots, owner/admin-only storage gates and immutable local job route records.
 A reload does not move queued or returning work; a changed account/runner is refused by the activation engine.
-All nonlocal placements remain refused.
-Tickets 2–7 and the selected tool's role support must land before remote placement is exposed or enabled.
+A nonlocal placement needs an account mapping for that host, identity enforcement on and a tool that passes on its job's environment; the first such tool is Claude.
 Extends roles.md section 7.
 Nothing here moves an existing role, creates an exploring role, installs a login or grants access.
 Existing local placements, including the legacy shared account, remain unchanged until explicitly migrated.
@@ -53,14 +52,12 @@ Ticket t-3254 finishes ticket 4: it joins the parts above into the ordinary star
 The service supplies the router's remote routes from saved routes, or before one is saved from that mapping, for new starts and for jobs found after a restart.
 The relay is opened before launch and again on later ticks after a lost link or a restart.
 Section 2, "As built", has the rules.
-One gate value refuses remote placement in config, in placement and in route binding; real config always loads it off, and no key, environment variable or command turns it on.
-Remote placement therefore remains disabled until ticket 7 (t-2838) lifts the gate.
+Config load, placement and route binding refuse a remote host that lacks any of the status's conditions, with the reason, and never choose another host.
 
 Ticket t-3058 (ticket 6, slice 1) builds the owner/admin controls: `yard role host`, `yard role move` and `yard activation resume --host`, and the signed console routes for the first two.
 A move is a durable request: it stays `stop pending` until the engine has confirmed the old session's and plain helpers' stops, and holds the thread's queued work meanwhile.
 Abandoning a lost machine fences its generation, revokes its credentials, warns on the thread and keeps late results as history.
 contracts.md, "Placement commands and moves", has the rules as built.
-While remote placement is disabled the only target is the service's own machine, so a move brings back a thread placed when the service ran under another host name.
 
 Ticket t-3059 (ticket 6, slice 2) adds the role/thread, activation and session read projections and human/JSON command reads, including `yard role list/show` and `yard job list`.
 Selected placements remain separate from started immutable routes, pending/uncertain delivery and stop-pending states are explicit, helpers retain their own routes, and System/status show per-host members and holds.
@@ -71,7 +68,6 @@ Doctor accepts role/host selectors and reports unknown readiness rather than ass
 Historical heartbeat information remains null when unavailable.
 Contracts, "Role machine reads", and console-api.md own the fields.
 The app's views (t-3060) and its controls for a default, an override and a move (t-3256) are built; [app.md](app.md), Role machines.
-Remote placement stays disabled.
 
 ## 1. Placement
 
@@ -297,8 +293,7 @@ Each ticket updates its owning contracts and this design's implementation status
 | 5, last part (t-3255, built). Target activation check | `src/activations/`, `src/ports/job_runner/`, `src/worker/runner/`, `docs/design/harness.md`: run the activation check in the role's account on the target and record its pass for that host, account, policy digest, tool and version | t-3254 | Fake-link tests: a pass recorded on one host does not start a role on another, and a failed check holds the start; prevents a session running where its tool was never checked |
 | 6. Placement controls and visible states | `src/cli/`, `src/pages/`, `src/service/`, `app/` existing role/thread/System views, `docs/design/console-api.md`, `docs/design/app.md`, `docs/contracts.md`: commands, API and Mac/iPhone displays | 4, 5; read app instructions before implementation | In-memory API/command tests enforce owner/admin move, pending stop and lost-host fencing; app fixture tests show intended versus actual host and pending message; prevents false running/delivery claims |
 | 6, last part (t-3256, built). App controls | `app/` role and thread views, `docs/design/app.md`: set a default or an override and move a role from the Mac and iPhone app | the rest of 6; read app instructions before implementation | App fixture tests show a move as pending until its stop is confirmed; prevents a false claim that a role moved |
-| 7. Opt-in integration and operator guide (t-2838); lifts the gate | `deploy/INSTALL.md`, `docs/journeys.md`, `docs/journey-tests.md`, targeted `tests/` coverage and harness fixtures; removes the gate value t-3254 added | 6, t-3254, the target activation check and the app controls; owner-approved test-machine accounts and logins | One opt-in two-machine journey: start, post, disconnect/reconnect, stop, move fresh, retain board memory and old files; verify existing local role unchanged. Proves the joined path without migrating production roles |
+| 7. Opt-in integration and operator guide (t-2838); lifts the gate | `deploy/INSTALL.md`, `docs/journeys.md`, `docs/journey-tests.md`, targeted `tests/` coverage and harness fixtures; removed the gate value t-3254 added | 6, t-3254, the target activation check and the app controls; owner-approved test-machine accounts and logins | One opt-in two-machine journey: start, post, disconnect/reconnect, stop, move fresh, retain board memory and old files; verify existing local role unchanged. Proves the joined path without migrating production roles |
 
-Ticket 7 lifts the gate, and nothing before it does.
-Enable remote placement only when tickets 1–7, with the rows between them, and the selected harness's role support have landed.
+Ticket 7 lifted the gate, when the tickets before it and Claude's role support had landed.
 The owner's machine/account provisioning and login remain manual; this design authorizes no production rollout by itself.

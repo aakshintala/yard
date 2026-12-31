@@ -2,12 +2,11 @@
 //! `yard` commands (`docs/design/role-machines.md`, sections 1 to 3). The
 //! machine is the role's own account runner, reached over the link through a
 //! thread that stands for its worker, whose mapping file only root can write.
-//! The gate is on here only.
 use super::*;
 use crate::ports::clock::SystemClock;
 use crate::ports::job_runner::JobRunner;
 use crate::service::{LiveLanes, tokens::LaneTokens};
-use crate::store::{Activation, ActivationState, NewPost, PostKind, RemoteRoles};
+use crate::store::{Activation, ActivationState, NewPost, PostKind};
 use crate::testing::wait;
 use crate::worker::WorkerConfig;
 use crate::worker::protocol::{CallError, Message};
@@ -81,6 +80,11 @@ case "$prompt" in
   *) name=session;;
 esac
 while [ -d "$at" ] && [ ! -e "$at/stop-$name" ]; do
+  if [ -e "$at/post-$name" ]; then
+    said=$(cat "$at/post-$name"); rm "$at/post-$name"
+    {{ {yard:?} post --from flywheel --kind post --reply-to "$said" --text "from the second machine"; echo "exit $?"; }} > "$at/part-$name" 2>&1
+    mv "$at/part-$name" "$at/posted-$name"
+  fi
   if [ -e "$at/ask-$name" ]; then
     rm "$at/ask-$name"
     {{ pwd; {yard:?} status; echo "exit $?"; }} > "$at/part-$name" 2>&1
@@ -149,7 +153,6 @@ fn placed() -> Placed {
     config.status.every_hours = 0;
     config.jobs.state = dir.join("jobs");
     config.identity.enforce = Enforce::On;
-    config.remote_roles = RemoteRoles::ON;
     Placed {
         config,
         runner,
@@ -580,4 +583,80 @@ fn a_placed_roles_helpers_run_there_and_reach_yardd_over_their_own_relays() {
     let yardd = placed.yardd();
     yardd.tick(&placed.config);
     placed.reaches_yardd("helper-kept");
+}
+
+/// The two-machine journey over the fake link; `tests/two_machines.rs` runs
+/// it on real ones.
+#[test]
+fn a_placed_thread_survives_a_disconnect_stops_and_moves_fresh_with_its_record() {
+    let placed = placed();
+    let here = placed.config.service.host.clone();
+    let yardd = placed.yardd();
+    let owner = crate::service::actor::Actor::Owner;
+    let local = |yardd: &Yardd| yardd.store.role_default_host("surveyor").unwrap();
+    let local_before = local(&yardd);
+
+    yardd.place();
+    yardd.tick(&placed.config);
+    let first = yardd.row();
+    assert_eq!(first.state, ActivationState::Running, "{:?}", first.held);
+    let root: i64 = crate::store::testing::value(&yardd.store, "SELECT min(id) FROM posts", []);
+    std::fs::write(placed.dir.join("post-session"), root.to_string()).unwrap();
+    let posted = placed.dir.join("posted-session");
+    wait::wait_until("the post", || posted.exists());
+    let said = std::fs::read_to_string(&posted).unwrap();
+    assert!(said.ends_with("exit 0\n"), "{said}");
+    let old_file = placed.dir.join("session").join("notes");
+    std::fs::write(&old_file, "kept").unwrap();
+
+    yardd.link.close();
+    drop(yardd);
+    let yardd = placed.yardd();
+    yardd.tick(&placed.config);
+    assert_eq!(yardd.row().id, first.id);
+    placed.reaches_yardd("session");
+
+    yardd.store.stop_activation(first.id).unwrap();
+    wait::wait_until("the stop", || {
+        yardd.tick(&placed.config);
+        yardd.store.activation(first.id).unwrap().state == ActivationState::Ended
+    });
+
+    let subject = crate::store::Subject::parse(&format!("topic:{root}")).unwrap();
+    let ask = crate::store::MoveAsk {
+        role: "flywheel",
+        subject,
+        host: &here,
+        abandon_lost: false,
+        confirm: true,
+    };
+    yardd.store.move_role(&owner, &ask).unwrap();
+    yardd.tick(&placed.config);
+    assert!(yardd.store.pending_role_moves().unwrap().is_empty());
+    yardd
+        .store
+        .new_post(&NewPost {
+            sender: "owner".into(),
+            addressee: Some("flywheel".into()),
+            kind: PostKind::Post,
+            ticket: None,
+            reply_to: Some(root),
+            body: "again".into(),
+        })
+        .unwrap();
+    yardd.tick(&placed.config);
+    let next = yardd.row();
+    assert_ne!(next.id, first.id);
+    assert!(!next.resumed, "{next:?}");
+    assert_eq!(placed.launches().len(), 1, "{:?}", next.held);
+
+    let bodies: Vec<_> = yardd.store.topic(root).unwrap().replies;
+    assert!(bodies.iter().any(|p| p.body == "from the second machine"));
+    assert_eq!(std::fs::read_to_string(&old_file).unwrap(), "kept");
+    assert_eq!(local(&yardd), local_before);
+    yardd.store.stop_activation(next.id).unwrap();
+    wait::wait_until("the local stop", || {
+        yardd.tick(&placed.config);
+        yardd.store.activation(next.id).unwrap().state == ActivationState::Ended
+    });
 }

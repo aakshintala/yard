@@ -63,7 +63,6 @@ pub struct SharedCharter {
 pub struct Config {
     /// Whether a role may be placed on another machine. No key sets it.
     #[serde(skip)]
-    pub(crate) remote_roles: crate::store::RemoteRoles,
     /// Optional global work-in-progress limit; reporting only until admission is built.
     #[serde(default)]
     pub(crate) started_limit: Option<u32>,

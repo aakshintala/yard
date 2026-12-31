@@ -108,9 +108,7 @@ fn send_due(store: &Store, config: &Config, jobs: &dyn JobRunner) -> Result<(), 
         };
         // A session on another machine reads that machine's account's cache,
         // which a warm-up from here would not keep.
-        if config.remote_roles.is_on()
-            && store.role_default_host(name).map_err(failed)? != config.service.host
-        {
+        if store.role_default_host(name).map_err(failed)? != config.service.host {
             continue;
         }
         let members: Vec<&str> = config

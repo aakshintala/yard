@@ -324,8 +324,19 @@ impl Config {
                 read: crate::skills::read_post_skill,
             }),
             outside_posts: self.github.as_ref().is_some_and(|g| g.outside.is_some()),
-            remote_roles: self.remote_roles,
             role_host: self.service.host.clone(),
+            remote_hosts: roles
+                .iter()
+                .flat_map(|name| {
+                    self.hosts
+                        .keys()
+                        .filter(|host| **host != self.service.host)
+                        .map(move |host| {
+                            let why = self.remote_role_refusal(name, host);
+                            ((name.clone(), host.clone()), why.map_or(Ok(()), Err))
+                        })
+                })
+                .collect(),
             role_hosts: roles
                 .iter()
                 .map(|name| {
@@ -1133,17 +1144,12 @@ impl Config {
                     )));
                 }
             }
-            if let Some(host) = &role.host {
-                if !config.hosts.contains_key(host) {
-                    return Err(serde::de::Error::custom(format!(
-                        "[roles.{name}] host {host:?} names no configured host"
-                    )));
-                }
-                if host != &config.service.host && !config.remote_roles.is_on() {
-                    return Err(serde::de::Error::custom(format!(
-                        "[roles.{name}] remote placement is not enabled; keep host at [service] host"
-                    )));
-                }
+            if let Some(host) = &role.host
+                && !config.hosts.contains_key(host)
+            {
+                return Err(serde::de::Error::custom(format!(
+                    "[roles.{name}] host {host:?} names no configured host"
+                )));
             }
             let role_part = config
                 .shared_charters
@@ -1394,6 +1400,14 @@ impl Config {
         // with no reviewer is told everything it is missing.
         super::role_tools::check(&config, &super::role_tools::declared)
             .map_err(serde::de::Error::custom)?;
+        for (name, role) in config.roles.iter().flatten() {
+            if let Some(host) = &role.host
+                && host != &config.service.host
+                && let Some(why) = config.remote_role_refusal(name, host)
+            {
+                return Err(serde::de::Error::custom(format!("[roles.{name}] {why}")));
+            }
+        }
         if config.identity.enforce == Enforce::On && in_process {
             return Err(serde::de::Error::custom(format!(
                 "[identity] enforce = \"on\" while yardd runs jobs and checks as its own \

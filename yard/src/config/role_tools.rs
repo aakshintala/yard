@@ -26,6 +26,37 @@ pub(crate) fn reached<'a>(config: &'a Config, role: &'a Role) -> Vec<(&'a str, &
     found
 }
 
+impl Config {
+    /// Why role `name` may not run on `host`, a machine other than
+    /// `yardd`'s own: it needs the role's account mapping for that host,
+    /// identity enforcement on, and tools that pass their job's environment
+    /// on to the commands they start.
+    pub(crate) fn remote_role_refusal(&self, name: &str, host: &str) -> Option<String> {
+        if let Err(why) = self.role_mapping(name, host) {
+            return Some(why);
+        }
+        if self.identity.enforce != Enforce::On {
+            return Some(format!(
+                "role {name} cannot run on host {host} while identity enforcement is off"
+            ));
+        }
+        let role = self.role(name);
+        reached(self, &role)
+            .into_iter()
+            .find(|(harness, _)| {
+                // Fiber's hub builds a session's environment itself.
+                Driver::named(harness) == Some(Driver::Fiber)
+                    || (self.harness.get(*harness)).is_some_and(|tool| !tool.carries_env)
+            })
+            .map(|(harness, model)| {
+                format!(
+                    "role {name} cannot run on host {host}: model {model:?} runs on {harness}, \
+                     which does not pass its job's environment to its commands"
+                )
+            })
+    }
+}
+
 /// Why yard can't run a role on a tool with these capabilities at all.
 fn cannot_run(tool: RoleCapabilities) -> Option<&'static str> {
     if tool.refused.is_some() {

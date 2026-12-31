@@ -87,7 +87,7 @@ fn only_the_owner_and_admin_move_a_thread() {
 fn a_move_that_cannot_happen_stops_nothing() {
     let (store, subject) = setup();
     let owner = Actor::Owner;
-    let remote = "remote role placement is not enabled";
+    let remote = "host \"far\" names no configured host";
     refused(&store, &owner, &ask(subject, "far"), remote);
     let unknown = MoveAsk {
         role: "nobody",

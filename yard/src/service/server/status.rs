@@ -516,7 +516,7 @@ pub(crate) fn status(
             "role_hold": store.role_host_hold(name)?,
             "role_members": role_members,
             "last_seen": shared.workers.last_ack(name),
-            "role_readiness": if name != &config.service.host { "remote placement disabled" } else { "local; see role holds and tool checks" },
+            "role_readiness": if name != &config.service.host { "remote; see role holds and tool checks" } else { "local; see role holds and tool checks" },
             "in_process": in_process,
             "slot_dirs": slot_dirs.iter().map(|size| json!({
                 "repo": size.repo, "dir": size.dir, "slot_dir_gb": size.gb,
@@ -590,7 +590,7 @@ pub(crate) fn status(
         host_lines.push(format!(
             "; role readiness: {}",
             if name != &config.service.host {
-                "remote placement disabled"
+                "remote; see role holds and tool checks"
             } else {
                 "local; see role holds and tool checks"
             }

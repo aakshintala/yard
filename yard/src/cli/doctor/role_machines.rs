@@ -55,11 +55,14 @@ pub(super) fn lines(
                 .and_then(|r| r["role_hold"]["held"].as_bool())
                 .map_or("unknown", |h| if h { "held" } else { "not held" });
             let mapping = if machine != &config.service.host {
-                "unavailable (remote placement disabled)"
+                match config.remote_role_refusal(name, machine) {
+                    Some(why) => format!("unavailable ({why})"),
+                    None => "role account configured".to_string(),
+                }
             } else if settings.account.is_some() {
-                "role account configured"
+                "role account configured".to_string()
             } else {
-                "legacy shared account"
+                "legacy shared account".to_string()
             };
             lines.push(format!("role {name}, machine {}: default {selected}; {connected}; startup {hold}; mapping {mapping}; harness readiness unknown (use the account tool checks; connectivity is not readiness)", shown_host(machine)));
             if let Some(remedy) = reading.and_then(|r| r["role_hold"]["remedy"].as_str()) {

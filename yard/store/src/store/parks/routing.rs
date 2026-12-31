@@ -5,21 +5,6 @@ use std::collections::BTreeMap;
 
 use super::super::{Activating, OWNER};
 
-/// Whether a role may be placed on a machine other than `yardd`'s own: the
-/// one gate that config load, placement and route binding all ask. It is off
-/// in every build that is not a test; ticket t-2838 removes it.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct RemoteRoles(bool);
-
-impl RemoteRoles {
-    pub fn is_on(self) -> bool {
-        self.0
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub const ON: RemoteRoles = RemoteRoles(true);
-}
-
 /// What the default table needs from config: the roles in config order, the
 /// reasons a role's `parks` list moves to it, and the holders of the
 /// `workflows` grant in config order.
@@ -29,10 +14,12 @@ pub struct ParkRouting {
     pub outside_posts: bool,
     /// Where the skill packs are kept, with `[skills]`.
     pub skills: Option<crate::store::SkillPacks>,
-    pub remote_roles: RemoteRoles,
     /// Local role runner and each role's configured default placement.
     pub role_host: String,
     pub role_hosts: BTreeMap<String, String>,
+    /// Each role and other configured machine, with why the role may not be
+    /// placed there (`docs/design/role-machines.md`, section 1).
+    pub remote_hosts: BTreeMap<(String, String), Result<(), String>>,
     pub roles: Vec<String>,
     /// The roles with a table in `[roles]` or `roles.d`, in name order: the
     /// only ones a card to the owner names (console-api.md, "Alerts a role
@@ -104,9 +91,9 @@ impl Default for ParkRouting {
         ParkRouting {
             skills: None,
             outside_posts: false,
-            remote_roles: RemoteRoles::default(),
             role_host: String::new(),
             role_hosts: BTreeMap::new(),
+            remote_hosts: BTreeMap::new(),
             roles: Vec::new(),
             set_up: Vec::new(),
             parks: BTreeMap::new(),

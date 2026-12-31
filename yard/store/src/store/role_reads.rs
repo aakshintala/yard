@@ -59,9 +59,9 @@ impl Store {
                 Some("startup failure hold; use yard activation resume --host"),
             ),
             ActivationState::Queued if row.held.is_some() => ("blocked", row.held.as_deref()),
-            ActivationState::Queued if remote => (
+            ActivationState::Queued if remote && !connected => (
                 "waiting for machine",
-                Some("remote role placement is not enabled; no fallback host is chosen"),
+                Some("machine unreachable; no fallback host is chosen"),
             ),
             ActivationState::Queued => ("queued", None),
         };

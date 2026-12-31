@@ -927,12 +927,26 @@ It adds both services to the helper's `services` and puts the gate on them, so a
 
 ## A new target machine's role account
 
-This is ticket 2's opt-in provisioning foundation from
-[role-machines.md section 4](../docs/design/role-machines.md#4-accounts-and-access),
-not permission to enable remote placement. Tickets 3–7 and the chosen harness's
-role support must land first. Existing local roles and the shared account keep
-their existing setup below. Do not copy conversations, homes or logins to a new
-target machine. Every provisioning step requires administrator/owner approval.
+This sets up a second machine for one role ([role-machines.md section 4](../docs/design/role-machines.md#4-accounts-and-access)).
+`yardd` accepts that machine for the role only when all of these hold, and otherwise refuses it with the reason and never picks another machine:
+
+- the role has an account mapping for the host, `[roles.<name>.machines.<host>]` (below);
+- `[identity] enforce = "on"`;
+- the role's model runs on a tool that passes its job's environment to its commands.
+  Claude does; Fiber does not.
+
+Before you start:
+
+- Enforcement needs more on `yardd`'s host: every role with activations on has its own `account` and runner there ("A role's own runner", below), and `yardd`'s host has a worker.
+  So the role you place away also keeps an account on `yardd`'s host, where a move brings it back.
+- The second machine needs a worker and runner for that host ("A lane host with `yardd` elsewhere", section 9).
+  Its `[hosts.<host>]` table may set `lanes = 0` and `builds = 0` if it runs no tickets.
+  `yardd` needs `[service] worker_listen` for that worker to connect to.
+- `--service-user` below is the user that worker runs as, `yard-worker` in section 9.
+
+Existing local roles and the shared account keep their setup.
+Do not copy conversations, homes or logins to the new machine.
+Every provisioning step requires administrator/owner approval.
 
 `deploy/provision-role.py` runs as root on Linux or macOS. It refuses to adopt
 an existing account or overwrite a mapping. It creates a dedicated account,
@@ -1024,10 +1038,38 @@ by its u64 big-endian byte length. Files live in the root-owned policy directory
 under `<digest>/settings.json` and `<digest>/system.md`, mode 0444. Neither files
 nor parents may be role-writable or symlinks. A `role_launch` order must name the
 mapped role and that digest; wrong peer uid, role, digest or ordinary lane/git
-calls are refused. On yardd's host the administrator copies the role's account,
-its uid, the runner socket and this digest to
-`[roles.<name>.machines.<host>]` in `yard.toml`. yardd still refuses to place a
-role on another host, so the entry has no effect yet.
+calls are refused.
+
+### Placing the role there
+
+1. Sign the tool in as the role's account on the second machine, with a login the owner approved for it.
+   The program must be on the runner's `PATH`, `/usr/local/bin:/usr/bin:/bin`.
+
+   ```sh
+   (cd / && sudo -u yard-role-<name> -H <harness> login)
+   ```
+
+2. On `yardd`'s host, add to the role's table in `yard.toml` what provisioning printed: the account, its uid and the runner socket are in the mapping file, and the digest is its `policy_digest`.
+   Then restart `yardd`.
+
+   ```toml
+   [roles.<name>.machines.<host>]
+   account = "yard-role-<name>"
+   uid = 993
+   runner = "/run/yard-role-<name>/runner.sock"
+   policy_digest = "<policy digest>"
+   ```
+
+3. Place the role, as an admin or the owner.
+   `role host` sets where its new threads start, and `role move` moves one existing thread.
+
+   ```sh
+   yard role host <name> <host>
+   yard role move <name> --subject topic:<n> --host <host> --confirm
+   ```
+
+A moved thread starts a new conversation on the other machine from the board's memory; its old files stay where they were.
+While the machine is unreachable its threads wait for it.
 
 ## A role's own runner
 

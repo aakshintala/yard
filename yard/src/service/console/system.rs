@@ -163,7 +163,7 @@ impl Console {
                 "role_hold": store.role_host_hold(name)?,
                 "role_members": store.role_machine_members(name)?,
                 "last_seen": workers.last_ack(name),
-                "role_readiness": if name != &config.service.host { "remote placement disabled" } else { "local; see role holds and tool checks" },
+                "role_readiness": if name != &config.service.host { "remote; see role holds and tool checks" } else { "local; see role holds and tool checks" },
                 "since": since,
                 "jobs": jobs.cap,
                 "jobs_busy": slots.jobs_in_use(),
