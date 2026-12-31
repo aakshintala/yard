@@ -40,7 +40,7 @@ choose() { out+=("$1"); }
 # One path, relative to the repo root.
 map() {
   case "$1" in
-    yard/docs/design/console-api.md | yard/docs/design/app.md) choose console ;;
+    yard/docs/design/console-api.md | yard/docs/design/app.md | yard/docs/design/console-api/* | yard/docs/design/app/*) choose console ;;
     yard/docs/*) ;;
     */*.md) case "$1" in yard/*/*) map_yard "$1" ;; esac ;;
     *.md) ;;

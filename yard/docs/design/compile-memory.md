@@ -1,10 +1,15 @@
 # What Yard's library tests cost to compile (t-2576)
 
-Compiling `rustc --crate-name yard --test` peaked near 7 GiB, so a few such builds reached the lane user's memory limit. No compiler setting reached the under-3-GB aim. The gate evidence for the store extraction passes on split `e8313f201` plus the F-9775–F-9778 fixes against main `44f184e5f`: standalone store test rustc 2.200 GB, whole cold build 6.788 GB, and paired median edit ratios 0.608x for yard and 0.679x for store including dependent yard. Earlier commit pairs and unpaired misses below are historical, not current gate evidence.
+Compiling `rustc --crate-name yard --test` peaked near 7 GiB, so a few such builds reached the lane user's memory limit.
+No compiler setting reached the under-3-GB aim.
+The gate evidence for the store extraction passes on split `e8313f201` plus the F-9775–F-9778 fixes against main `44f184e5f`: standalone store test rustc 2.200 GB, whole cold build 6.788 GB, and paired median edit ratios 0.608x for yard and 0.679x for store including dependent yard.
+Earlier commit pairs and unpaired misses below are historical, not current gate evidence.
 
 ## Before and after
 
-Linux, `/usr/bin/time -v` peak of the largest process, dependencies already built, one run each on a shared host, so times vary with load. "Cold" builds `yard` from nothing; "one line" rebuilds after appending a comment to `src/lib.rs`. No setting was changed, so "after" is the same as main.
+Linux, `/usr/bin/time -v` peak of the largest process, dependencies already built, one run each on a shared host, so times vary with load.
+"Cold" builds `yard` from nothing; "one line" rebuilds after appending a comment to `src/lib.rs`.
+No setting was changed, so "after" is the same as main.
 
 | Commit | Cold | One line |
 |---|---|---|
@@ -22,17 +27,14 @@ Linux, `/usr/bin/time -v` peak of the largest process, dependencies already buil
 | Historical paired t-3057 split vs main `e7476d657ac8` | Retained memory passes above | Median 12.161 / 18.735 s = 0.649x, passes | Median 14.174 / 18.834 s = 0.753x, passes |
 | Historical split `b6a2e1796` vs main `2bf70024f` | Store rustc 1.969 GiB; whole build 204.044 s, aggregate 6.278 GB | Median 24.811 / 44.253 s = 0.561x, passes | Median 37.017 / 53.773 s = 0.688x, passes |
 
-The design fallback at `80a0b52d2` makes no before/after saving claim. No
-compilation was run for this docs-only dependency audit. Configured opening,
-effective-settings caching, pipeline interpretation, live token masking and
-cross-layer tests need separate cuts before the crate move; see
-[store-crate.md](store-crate.md) for each reference, its destination and five
-proposed pieces. Its measurement protocol requires a same-host unsplit
-baseline, store and remaining-library peaks, and combined one-line rebuilds
-for both library and store edits. The historical Linux figures cannot serve
-as a same-host baseline for an experiment on the Mac.
+The design fallback at `80a0b52d2` makes no before/after saving claim.
+No compilation was run for this docs-only dependency audit.
+Configured opening, effective-settings caching, pipeline interpretation, live token masking and cross-layer tests need separate cuts before the crate move; see [store-crate.md](store-crate.md) for each reference, its destination and five proposed pieces.
+Its measurement protocol requires a same-host unsplit baseline, store and remaining-library peaks, and combined one-line rebuilds for both library and store edits.
+The historical Linux figures cannot serve as a same-host baseline for an experiment on the Mac.
 
-Between the two supplied December measurements, the peak grew by about 0.5 GiB. `yard/src` gained about 35,000 net lines over 208 commits in that time, and no merge added more than 1,500, so this is steady growth and not one merge (inferred from line counts; merges were not compiled one by one).
+Between the two supplied December measurements, the peak grew by about 0.5 GiB.
+`yard/src` gained about 35,000 net lines over 208 commits in that time, and no merge added more than 1,500, so this is steady growth and not one merge (inferred from line counts; merges were not compiled one by one).
 
 ## Unsplit baseline and extraction measurement stop (t-3057)
 
@@ -369,13 +371,20 @@ An earlier job measured these on `254f5b602`; compare them only with its baselin
 | monomorphization | 6.2 GiB | 3.4 GiB |
 | code generation (peak) | 6.9 GiB | 4.1 GiB (118 s in all) |
 
-The test compile passes 3 GiB before any code is generated, so debug information, codegen units and incremental settings cannot bring it under. `cargo check` of the test library alone peaks at 5.07 GiB (89 s). Even with every test moved out, the plain library is over the limit.
+The test compile passes 3 GiB before any code is generated, so debug information, codegen units and incremental settings cannot bring it under.
+`cargo check` of the test library alone peaks at 5.07 GiB (89 s).
+Even with every test moved out, the plain library is over the limit.
 
 ## Proposed split
 
-Main has about 256,000 lines of library code and 280,000 of tests. The two measured sizes give about 1.4 GiB plus 10.5 MiB per 1,000 lines. By that estimate a crate, with its tests, stays under 3 GB up to about 130,000 lines.
+Main has about 256,000 lines of library code and 280,000 of tests.
+The two measured sizes give about 1.4 GiB plus 10.5 MiB per 1,000 lines.
+By that estimate a crate, with its tests, stays under 3 GB up to about 130,000 lines.
 
-The obstacle: 25 top-level modules, nearly all of the code, depend on one another in one cycle. A crate cannot be cut from it until the upward references are gone. The largest case is `store`, which should be near the bottom but names `conductor` (47 times), `ports` (43), `dispatcher` (42) and `config` (31). These are counts of `crate::` paths outside test files and inline test modules.
+The obstacle: 25 top-level modules, nearly all of the code, depend on one another in one cycle.
+A crate cannot be cut from it until the upward references are gone.
+The largest case is `store`, which should be near the bottom but names `conductor` (47 times), `ports` (43), `dispatcher` (42) and `config` (31).
+These are counts of `crate::` paths outside test files and inline test modules.
 
 Crates, bottom first, with lines of code and tests as they are today:
 
@@ -390,11 +399,22 @@ Crates, bottom first, with lines of code and tests as they are today:
 
 Steps, each its own ticket, measured before the next:
 
-1. Cut store's upward references in the separately reviewable pieces in [store-crate.md](store-crate.md), including test-only and build-time dependencies. Then extract and measure store and remaining yard cold and after one-line edits. D-3057-4 accepts the first 1.624x store-edit result for memory saved (cold yard test rustc 7.251 to 5.747 GiB, store edit 5.325 to 3.945 GiB at about ten seconds' cost), because memory limits concurrent builds and no other cut is known to avoid dependent yard test recompilation. Store tests must stay below 3 GB; yard-root edits stay within 1.20x; the median of at least five paired store edits, dependent yard included, must stay within 1.75x its same-host unsplit median. The earlier unpaired repeats are history only under D-3057-5; the completed paired measurements decide the gate, without silently relaxing either limit. The full cold workspace sample refreshed after main `44f184e5f` is 6.788 GB; top-insert and store-only probes are report-only. Ports still needs its own decision. Undo: revert the PR.
-2. **Ports is not worth an extraction ticket yet:** first require the measured store experiment to pass those limits and identify the remaining memory bottleneck. Its estimated peak alone is not a reason. If justified, audit and cut ports' upward closure before extraction, then reassess conductor.
+1. Cut store's upward references in the separately reviewable pieces in [store-crate.md](store-crate.md), including test-only and build-time dependencies.
+Then extract and measure store and remaining yard cold and after one-line edits.
+D-3057-4 accepts the first 1.624x store-edit result for memory saved (cold yard test rustc 7.251 to 5.747 GiB, store edit 5.325 to 3.945 GiB at about ten seconds' cost), because memory limits concurrent builds and no other cut is known to avoid dependent yard test recompilation.
+Store tests must stay below 3 GB; yard-root edits stay within 1.20x; the median of at least five paired store edits, dependent yard included, must stay within 1.75x its same-host unsplit median.
+The earlier unpaired repeats are history only under D-3057-5; the completed paired measurements decide the gate, without silently relaxing either limit.
+The full cold workspace sample refreshed after main `44f184e5f` is 6.788 GB; top-insert and store-only probes are report-only.
+Ports still needs its own decision.
+Undo: revert the PR.
+2. **Ports is not worth an extraction ticket yet:** first require the measured store experiment to pass those limits and identify the remaining memory bottleneck.
+Its estimated peak alone is not a reason.
+If justified, audit and cut ports' upward closure before extraction, then reassess conductor.
 3. Cut the top: `service` and `cli` use each other today.
 
-UNVERIFIED: every estimated peak above except the measured store extraction. Store's cold tests and paired rebuild paths are now measured; later cuts still need their own evidence. The historical all-tests-removed experiment lowered peak from 6.93 to 4.07 GiB but is not an authorized reduction in test selection.
+UNVERIFIED: every estimated peak above except the measured store extraction.
+Store's cold tests and paired rebuild paths are now measured; later cuts still need their own evidence.
+The historical all-tests-removed experiment lowered peak from 6.93 to 4.07 GiB but is not an authorized reduction in test selection.
 
 Until the split lands, the ways to stop the kills are fewer builds at once or a higher memory limit.
 
