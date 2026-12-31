@@ -172,9 +172,19 @@ impl Dispatcher {
             .iter()
             .filter(|check| counted(&check.name))
             .collect();
-        // The logs of the jobs that make main red; all of them when none is
-        // named as a counted check.
-        let mut logs: Vec<&FailedLog> = run.logs.iter().filter(|log| counted(&log.job)).collect();
+        // Include failed jobs in a counted check's Actions run: a required
+        // aggregate can fail without carrying the shard's failure output.
+        let mut logs: Vec<&FailedLog> = run
+            .logs
+            .iter()
+            .filter(|log| {
+                named.is_empty()
+                    || checks.iter().any(|check| match check.run {
+                        Some(run) if log.run != 0 => run.run == log.run,
+                        _ => check.name == log.job,
+                    })
+            })
+            .collect();
         if logs.is_empty() {
             logs = run.logs.iter().collect();
         }
