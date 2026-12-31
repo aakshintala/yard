@@ -14,7 +14,7 @@ fn spend_page() -> String {
 
 #[test]
 fn the_owner_opens_the_spend_dashboard_a_role_published() {
-    let mut live = Live::start("spend dashboard");
+    let live = Live::start("spend dashboard");
     let file = live.dir.join("spend.json");
     std::fs::write(&file, spend_page()).unwrap();
     run(&built().yard, |c| {
@@ -23,18 +23,14 @@ fn the_owner_opens_the_spend_dashboard_a_role_published() {
             .args(["page", "check"])
             .arg(&file)
     });
-    // The store is changed only while its sole writer is stopped.
-    live.daemon.kill().unwrap();
-    live.daemon.wait().unwrap();
-    run(&built().app_store, |c| {
-        c.arg(&live.dir).args(["page", "spend"]).arg(&file)
+    // Over the network, as the role: on the socket the test's own uid is admin, which may keep no
+    // page.
+    run(&built().yard, |c| {
+        c.args(["page", "put", "spend"])
+            .arg(&file)
+            .env("YARD_URL", &live.origin)
+            .env("YARD_TOKEN", &live.activation)
     });
-    live.daemon = spawn_daemon(&built().yardd, &live.dir);
-    let start = Instant::now();
-    while nav::get(&*live.http, &live.origin).is_err() {
-        assert!(start.elapsed() < Duration::from_secs(60), "yardd is back");
-        std::thread::sleep(Duration::from_millis(100));
-    }
 
     let mut rt = live.app(MAC);
     rt.update(|_, tx| tx.scroll_into_view_in("home-list", "home-pages"));

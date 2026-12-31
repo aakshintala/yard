@@ -413,7 +413,14 @@ fn a_pages_spend_merges_and_quota_are_those_the_console_shows() {
             ["other", "daily", 40, NOW + HOUR, NOW],
         ])
     );
-    assert!(role.query("SELECT * FROM quota_readings").is_err());
+    for raw in [
+        "SELECT * FROM quota_readings",
+        // A subquery named like the view is not the view.
+        "WITH quota AS (SELECT * FROM main.quota_readings) SELECT * FROM quota",
+    ] {
+        let refused = role.query(raw).unwrap_err().to_string();
+        assert!(refused.contains("quota_readings"), "{raw}: {refused}");
+    }
     // A query may still give a subquery one of these names.
     assert_eq!(
         rows("WITH spend AS (SELECT 7 AS n) SELECT n FROM spend"),

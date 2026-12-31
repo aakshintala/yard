@@ -4,12 +4,13 @@
 //!
 //! `app_store <dir> <port>` writes `<dir>/yard.toml` (the example config, with the console on
 //! `127.0.0.1:<port>` and a passkey set up for `http://localhost:<port>`), opens the store, signs
-//! the owner in and issues flywheel a role token. It prints two lines: the session token the app
-//! sends as its bearer token, and the role token `yard post` sends as flywheel, which changes the
-//! store while `yardd` runs (`yardd` is then its one writer). `app_store <dir> pause` changes
-//! the stored pause only while the daemon is stopped, for the app's recovery journey, and
-//! `app_store <dir> page <name> <file>` keeps a page as flywheel then: `yardd` takes any caller
-//! under its own uid for admin, which may keep no page.
+//! the owner in, issues flywheel a role token and leaves it a running activation. It prints three
+//! lines: the session token the app sends as its bearer token, the role token `yard post` sends as
+//! flywheel, which changes the store while `yardd` runs (`yardd` is then its one writer), and the
+//! activation's token. `yardd` takes any caller under its own uid on the socket for admin, so a
+//! command only a role may run goes to the console's address with the last of these, the one kind
+//! of role token accepted there. `app_store <dir> pause` changes the stored pause only while the
+//! daemon is stopped, for the app's recovery journey.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -19,7 +20,7 @@ use yard::config::Config;
 use yard::ports::clock::SystemClock;
 use yard::service::actor::{self, Kind};
 use yard::service::owner::sha256_hex;
-use yard::store::{NewToken, Store};
+use yard::store::{NewToken, Started, Store, Subject, SubjectKind};
 use yard::types::Timestamp;
 
 const DAY_MS: i64 = 86_400_000;
@@ -59,21 +60,12 @@ fn main() {
             .expect("the pause is stored");
         return;
     }
-    if let [dir, action, name, file] = &args[..]
-        && action == "page"
-    {
-        let page = std::fs::read_to_string(file).expect("the page");
-        open(Path::new(dir))
-            .put_live_page(name, &page, "flywheel")
-            .expect("the page is kept");
-        return;
-    }
     let [dir, port] = &args[..] else {
         eprintln!("usage: app_store <dir> <port>");
         std::process::exit(2);
     };
-    let (session, role) = seed(Path::new(dir), port);
-    println!("{session}\n{role}");
+    let [session, role, activation] = seed(Path::new(dir), port);
+    println!("{session}\n{role}\n{activation}");
 }
 
 /// The config `yardd` runs on: the example's, on one host with no worker, its console on
@@ -99,9 +91,9 @@ fn open(dir: &Path) -> Store {
     Store::open_configured(&config, Arc::new(SystemClock)).expect("the store opens")
 }
 
-/// Writes the config and the store, signs the owner in and issues flywheel a token: the
-/// session token and the role token.
-fn seed(dir: &Path, port: &str) -> (String, String) {
+/// Writes the config and the store, signs the owner in and gives flywheel its tokens: the
+/// session's, the role's and the activation's.
+fn seed(dir: &Path, port: &str) -> [String; 3] {
     for sub in ["clones", "worktrees", "jobs", "tmp", "backups"] {
         std::fs::create_dir_all(dir.join(sub)).expect("the store's directories");
     }
@@ -140,5 +132,61 @@ fn seed(dir: &Path, port: &str) -> (String, String) {
         expires_at: None,
     };
     store.issue_token(&new, "admin").expect("a role token");
-    (session, role)
+    [session, role, activation(dir, port)]
+}
+
+/// Leaves flywheel an activation that runs for as long as the store lasts: its token. Only this
+/// program's own config lets flywheel activate. `yardd`'s has no role that does, so it never
+/// looks for the activation's job, which there is none of, and never ends it.
+fn activation(dir: &Path, port: &str) -> String {
+    for (name, text) in [
+        (
+            "flywheel.md",
+            "# Flywheel\n\n## May decide\n\n- What to publish.\n",
+        ),
+        ("authority.md", "The owner decides.\n"),
+        (
+            "auto-mode.json",
+            r#"{"autoMode": {"environment": [], "allow": []}}"#,
+        ),
+    ] {
+        std::fs::write(dir.join(name), text).expect("the role's files");
+    }
+    let text = config_text(port);
+    let on = [
+        (
+            "\n[roles]\n",
+            "\n[roles]\nauthority = \"authority.md\"\nauto_mode_rules = \"auto-mode.json\"\n",
+        ),
+        (
+            "[roles.flywheel]\nactivations = false\n",
+            "[roles.flywheel]\ncharter = \"flywheel.md\"\nmax_tokens_per_day = 1000\n\
+             model = { model = \"model-b\", effort = \"medium\", family = \"openai\" }\n",
+        ),
+    ];
+    let text = on.iter().fold(text, |text, (from, to)| {
+        assert!(text.contains(from), "the example config has {from}");
+        text.replace(from, to)
+    });
+    let config = Config::parse(&text, dir).expect("the activating config parses");
+    let store = Store::open_configured(&config, Arc::new(SystemClock)).expect("the store opens");
+    let subject = Subject {
+        kind: SubjectKind::Improve,
+        id: None,
+        wake: None,
+    };
+    let row = store
+        .start_activation("flywheel", subject, "admin")
+        .expect("an activation");
+    let started = Started {
+        key: row.job_key(),
+        ..Started::default()
+    };
+    store.mark_running(row.id, &started).expect("it runs");
+    let role = actor::generate(Kind::Role).expect("random bytes");
+    let expires = Timestamp(store.now().0 + DAY_MS);
+    store
+        .issue_activation_token(row.id, "flywheel", &actor::hash(&role), expires)
+        .expect("a role token");
+    role
 }

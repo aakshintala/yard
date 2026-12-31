@@ -170,6 +170,31 @@ fn pages_is_not_offered_or_read_when_off_or_on_iphone() {
     }
 }
 
+/// Figures left on screen after the owner turned Pages off break the off setting, a diagram
+/// shown full screen over the page too.
+#[test]
+fn turning_pages_off_closes_a_diagram_shown_full_screen() {
+    let fake = Arc::new(Fake::console());
+    let graph = json!({"type": "graph", "id": "g",
+        "nodes": [{"id": "a", "title": "Build"}, {"id": "b", "title": "Merge"}],
+        "edges": [{"from": "a", "to": "b"}]});
+    fake.serve(COST, cost(0, |live| live["page"]["parts"] = json!([graph])));
+    let mut rt = opened(&fake);
+    rt.click_by_role("button", "Open the diagram full screen");
+    rt.frame(1.0 / 60.0);
+    assert!(has(&rt, "diagram.full"));
+
+    let nav = include_str!("../../../../yard/console/fixtures/nav.json");
+    let mut nav: serde_json::Value = serde_json::from_str(nav).unwrap();
+    nav["pages"] = false.into();
+    fake.serve("/api/nav", nav.to_string());
+    rt.update(|st, _| home::refresh(st));
+    until(&mut rt, |st| home::nav_now(st).is_some_and(|n| !n.pages));
+    rt.frame(1.0 / 60.0);
+    assert!(has(&rt, "pages-off"));
+    assert!(!has(&rt, "diagram.full"));
+}
+
 #[test]
 fn the_list_and_an_open_page_are_drawn() {
     let fake = Arc::new(Fake::console());

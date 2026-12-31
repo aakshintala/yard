@@ -64,15 +64,24 @@ fn empty_part_survives_filling_when_another_part_fails() {
     );
 }
 
-/// Builds by model A: $2.50 and one with no cost today, $1.25 yesterday, and $99 eight days ago.
+/// The instant [`at_noon`] and [`spent`] take for now, so no test spans a real midnight.
+const NOON: &str = "'2026-12-10 12:00:00'";
+
+/// A page of `json` whose queries read [`NOON`] where they would read SQLite's clock.
+fn at_noon(json: &str) -> Page {
+    assert!(json.contains("'now'"), "{json}");
+    parse(json.replace("'now'", NOON).as_bytes()).unwrap()
+}
+
+/// Builds by model A as of [`NOON`]: $2.50 and one with no cost today, $1.25 yesterday, and $99 eight days ago.
 fn spent(conn: &rusqlite::Connection) {
-    conn.execute_batch(
+    conn.execute_batch(&format!(
         "INSERT INTO jobs(kind,key,started_at,ended_at,model,cost_usd,caller) VALUES
-         ('build','a',1,unixepoch('now')*1000,'A',2.5,'test'),
-         ('build','b',1,unixepoch('now','-1 day')*1000,'A',1.25,'test'),
-         ('build','c',1,unixepoch('now')*1000,'A',NULL,'test'),
-         ('build','d',1,unixepoch('now','-8 days')*1000,'A',99,'test');",
-    )
+         ('build','a',1,unixepoch({NOON})*1000,'A',2.5,'test'),
+         ('build','b',1,unixepoch({NOON},'-1 day')*1000,'A',1.25,'test'),
+         ('build','c',1,unixepoch({NOON})*1000,'A',NULL,'test'),
+         ('build','d',1,unixepoch({NOON},'-8 days')*1000,'A',99,'test');"
+    ))
     .unwrap();
 }
 
@@ -80,7 +89,7 @@ fn spent(conn: &rusqlite::Connection) {
 #[test]
 fn the_spend_dashboard_fills_from_an_empty_store_and_from_a_week_of_runs() {
     let json = crate::briefs::SPEND_PAGE.split("```json\n").nth(1).unwrap();
-    let page = parse(json.split("\n```").next().unwrap().as_bytes()).unwrap();
+    let page = at_noon(json.split("\n```").next().unwrap());
     let (dir, store) = disk();
     let values = |page: &serde_json::Value| -> Vec<serde_json::Value> {
         assert_eq!(page["errors"], serde_json::json!({}), "{page}");
@@ -96,8 +105,10 @@ fn the_spend_dashboard_fills_from_an_empty_store_and_from_a_week_of_runs() {
     spent(&conn);
     let ticket = crate::store::testing::ticket(&store, "merged", &[]).id;
     conn.execute(
-        "INSERT INTO events (ticket_id, name, payload, at)
-         VALUES (?1, 'merge.done', '{}', unixepoch('now','-1 day')*1000)",
+        &format!(
+            "INSERT INTO events (ticket_id, name, payload, at)
+             VALUES (?1, 'merge.done', '{{}}', unixepoch({NOON},'-1 day')*1000)"
+        ),
         [ticket.0],
     )
     .unwrap();
@@ -137,7 +148,7 @@ fn guide_examples_check_and_spend_fills() {
     let (dir, store) = disk();
     let conn = rusqlite::Connection::open(dir.join("yard.db")).unwrap();
     spent(&conn);
-    let filled = fill(&pages[1], &store);
+    let filled = fill(&at_noon(examples[1]), &store);
     assert_eq!(filled["filled_at"], 1234);
     assert_eq!(
         filled["parts"][0]["rows"],

@@ -228,9 +228,14 @@ fn show(st: &mut State, answer: Option<Live>) {
     open.live = Some(live);
 }
 
+/// Pages was turned off, perhaps while open: it then shows no figures it still holds.
+fn off(st: &State) -> bool {
+    home::nav_now(st).is_some_and(|n| !n.pages)
+}
+
 /// A diagram of the page, over the window.
 pub(super) fn layer(st: &State, k: &Kit, size: (f32, f32), layer: &mut Vec<El>) {
-    if on_screen(st) && drawn(st).is_some() {
+    if on_screen(st) && !off(st) && drawn(st).is_some() {
         layer.extend(PageView::full_screen(st, page, page_mut, k, size));
     }
 }
@@ -257,8 +262,7 @@ fn note(words: impl Into<String>, k: &Kit) -> El {
 
 pub(super) fn view(st: &State, k: &Kit, back: bool, device: &Device) -> El {
     let kept = &st.live_pages;
-    // Turned off while Pages is open, it shows no figures it still holds.
-    let off = home::nav_now(st).is_some_and(|n| !n.pages);
+    let off = off(st);
     let open = kept.open.as_ref().filter(|_| !off);
     let title = open.map_or("Pages", |o| &o.name);
     let mut head = card::bar(device)

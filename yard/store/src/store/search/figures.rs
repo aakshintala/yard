@@ -15,7 +15,7 @@ pub(super) struct FigureView {
     pub(super) sql: &'static str,
 }
 
-/// The view that alone may read `quota_readings`.
+/// The view over `quota_readings`, which only the hidden view beneath it may read.
 pub(super) const QUOTA: &str = "quota";
 
 pub(super) const FIGURE_VIEWS: [FigureView; 3] = [

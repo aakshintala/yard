@@ -311,9 +311,9 @@ fn hidden_view(view: &str) -> Result<String, StoreError> {
     Ok(format!("{view}_{hex}"))
 }
 
-/// The hidden view of each table of [`GUARDED`], in its order: the only
-/// view a role's read of that table is allowed from.
-type Hidden = [String; 5];
+/// The hidden view of each table of [`GUARDED`], in its order, then those of
+/// `github_calls` and `quota_readings`: the only view a read of that table is allowed from.
+type Hidden = [String; 6];
 
 /// Why the authorizer refused `action`, or None when it allows it.
 /// `journal_reader` is the role a caller's journal and session log reads
@@ -353,7 +353,7 @@ fn refused(
             if db.is_none_or(|db| db == "temp") && FIGURE_VIEWS.iter().any(|v| table == v.name) {
                 return None;
             }
-            if table == "quota_readings" && context.accessor == Some(figures::QUOTA) {
+            if table == "quota_readings" && context.accessor == Some(hidden[5].as_str()) {
                 return None;
             }
             if table == "github_calls" {
@@ -776,8 +776,9 @@ fn run_query_try(
             hidden_view(SESSION_EVENTS_VIEW)?,
             hidden_view(DECISIONS_VIEW)?,
             hidden_view("github_call_log")?,
+            hidden_view(figures::QUOTA)?,
         ];
-        let [journal, runs, events, decisions, github_calls] = &hidden;
+        let [journal, runs, events, decisions, github_calls, quota] = &hidden;
         let (rows, readable) = match &reader {
             Some(role) => (
                 format!("WHERE role = {}", quoted(role)),
@@ -810,7 +811,14 @@ fn run_query_try(
              "
         ))?;
         for view in &FIGURE_VIEWS {
-            conn.execute_batch(&format!("CREATE TEMP VIEW {} AS {}", view.name, view.sql))?;
+            let sql = match view.name {
+                figures::QUOTA => {
+                    conn.execute_batch(&format!("CREATE TEMP VIEW {quota} AS {}", view.sql))?;
+                    format!("SELECT * FROM {quota}")
+                }
+                _ => view.sql.to_string(),
+            };
+            conn.execute_batch(&format!("CREATE TEMP VIEW {} AS {sql}", view.name))?;
         }
         if aliases {
             for table in [
