@@ -330,8 +330,8 @@ The numbers come from the first measurement (`app-footprint.md`, 2026-12-13): 12
 |---|---|---|
 | At rest, window open, a window filling a 16-inch Retina screen | 140 MB | 1% |
 | After an hour of normal use, the same window | 200 MB (OPEN: provisional until t-1014 measures it) | 1% |
-| Hidden by Command-H (`--measure-state hidden`, a whole-app hide) | 80 MB: 67 MB was measured as a window hide before t-1108, one drawing surface kept; whole-app hide measured on 2026-12-23 at 66 to 68 MB at 60 s (`--measure-state`); OPEN: a Command-H key press on the Mac, which t-826's next run takes (`app-footprint.md`, Hidden and minimised). Lowered to 40 MB once Rune releases it (t-924) | 0.5%: 0.02% was measured as a window hide; whole-app hide 0.13 to 0.15% (2026-12-23); OPEN: a Command-H key press not measured |
-| Minimised | 120 MB: measured 99 MB, two drawing surfaces kept. Lowered to 40 MB once Rune releases them (t-924) | 0.5%: measured 0.02% |
+| Hidden by Command-H (`--measure-state hidden`, a whole-app hide) | 80 MB: 67 MB was measured as a window hide before t-1108, one drawing surface kept; whole-app hide measured on 2026-12-23 at 66 to 68 MB at 60 s (`--measure-state`); OPEN: a Command-H key press on the Mac, which t-826's next run takes (`app-footprint.md`, Hidden and minimised). Lowered to 40 MB once Rune releases it (t-3308) | 0.5%: 0.02% was measured as a window hide; whole-app hide 0.13 to 0.15% (2026-12-23); OPEN: a Command-H key press not measured |
+| Minimised | 120 MB: measured 99 MB, two drawing surfaces kept. Lowered to 40 MB once Rune releases them (t-3308) | 0.5%: measured 0.02% |
 
 The footprint is `footprint -p`, the number Activity Monitor shows; resident size is not the measure, since most of the footprint sits compressed.
 Rejected: a budget on resident size, which moves with the system's memory pressure and not with the app.

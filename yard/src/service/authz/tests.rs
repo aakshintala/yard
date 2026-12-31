@@ -1249,6 +1249,7 @@ fn role_github_tokens_are_scoped_to_named_repos_and_the_chief() {
         )
         .unwrap_err();
         assert!(error.0.contains("o/other"));
+        assert!(error.0.contains("without a token"), "{}", error.0);
         assert_eq!(
             gh_token_permissions(&actor, false, false, &config),
             Some(exact.clone())
