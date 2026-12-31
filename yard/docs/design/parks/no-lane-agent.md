@@ -1,10 +1,7 @@
 ## 3. No lane agent
 
-Spec 4.4 gave every park that does not wait on an edge to a lane agent: a model session that "repairs the situation and reruns the conductor, or escalates to the roles".
-It is removed, with its glossary line.
-
 Why:
-- A repair that recurs and is mechanical belongs in the conductor (spec 4.4's own rule), and the ones seen so far went there: a merge conflict goes back to the lane (every time: conductor-holes.md (A conflict with main is repaired every time)), a failed check merges main before a rerun, a job that never reached a model is started again.
+- A recurring mechanical repair belongs in the conductor (spec 4.4), not a lane agent; a job that never reached a model is started again.
 - What is left after those is judgement: is the ticket still wanted, is the finding right, is the tool broken.
   That is a role's work, and a role already has the ticket's history, its decisions and its lessons in its brief.
   A lane agent would start with none of them.

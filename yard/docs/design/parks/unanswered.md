@@ -127,6 +127,4 @@ A ticket already at work can still have a `ticket_waits` row while its blocker i
 
 ## Old amendment numbers
 
-| Old amendment | Now in |
-|---|---|
-| Amendment of 2026-12-07: blocked time, by the ticket that blocks | Section 5a |
+See [Blocked time, by the ticket that blocks](#5a-blocked-time-by-the-ticket-that-blocks).
