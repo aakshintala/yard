@@ -1,12 +1,12 @@
 <!-- Index made by yard/scripts/split_docs.py. A branch that conflicts here runs `python3 yard/scripts/split_docs.py carry`. -->
 
-# The Yard app: Mac and iPhone
+# The Yard app: Mac, iPhone and planned Linux desktop
 
-The unbuilt web version comes later and is not being built yet; the Linux app remains not planned.
+The Linux desktop app and the web version are planned again since 2026-12-30.
 What is built stays true.
 
 `console-api.md` is the console's contract and stands.
-This page adds a client of it: a native app for the Mac and the iPhone, in one Rust codebase.
+This page adds a client of it: a native app for the Mac and the iPhone, with a Linux desktop app planned, in one Rust codebase.
 The page in the browser takes no new work and is deleted once the app covers it, except three break-glass pages (console-api.md, The page's end).
 
 - [app/toolkit.md](app/toolkit.md): Decisions · What is fixed and what is not · The toolkit

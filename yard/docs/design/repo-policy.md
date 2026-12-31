@@ -53,7 +53,7 @@ So each repo gets a file beside it, as each role has one in `roles.d`:
 |---|---|
 | Place | `repos.d/<owner>--<name>.toml`, beside the config file. The folder has the owner and mode of `roles.d`: `yard`, group `yard-clients`, 2750. Files are 0640 |
 | Contents | `repo = "<owner>/<name>"`, then the keys of that repo's `[repos."<owner>/<name>"]` table, with no header. The name of the repo is read from `repo`; a file whose name does not match it fails load |
-| Order | Config load reads the config file, then each `repos.d/*.toml` in name order. Subdirectories are not read |
+| Order | Config load, check and reload read the config file, then each `repos.d/*.toml` in name order. A missing directory is fine; subdirectories and dotfiles are not read |
 | The same repo in both | The two are joined key by key. A key set in both fails load, naming the key and both files. So an existing repo can take `merge_approval` from `repos.d` while its other keys stay in `yard.toml` |
 | Who writes it | `yardd`, after the owner's yes (section 3) or for a repo not yet turned on (repo-add.md). A person with root may edit it by hand and run `yard config reload` |
 | Who reads it | Members of `yard-clients`, the chief among them. No lane can write it |
@@ -299,7 +299,7 @@ A row is built only when its full behaviour is built.
 
 | # | Ticket | Files | Needs |
 |---|---|---|---|
-| 1 | **Not built.** Read `repos.d`, and the keys `review`, `merge_approval`, `added_checks`, `on` | `src/config/repos_d.rs`+, `src/config/repo_policy.rs`+, `src/config/load.rs`, `src/config/repo.rs`, `src/config.rs`, `yard.example.toml`, `docs/contracts.md` | |
+| 1 | **Part built:** existing repo keys load from `repos.d`; `review`, `merge_approval`, `added_checks`, and `on` are not built | `src/config/repos_d.rs`, `src/config/repo_policy.rs`+, `src/config/load.rs`, `src/config/repo.rs`, `src/config.rs`, `yard.example.toml`, `docs/contracts.md` | |
 | 2 | **Not built.** `no_ci`: the CI wait, merge and load refusals | `src/conductor/drive/checks.rs`, `src/conductor/drive/wait_ci.rs`, `src/conductor/drive/merging.rs`, `src/config/repo_policy.rs`+, `tests/end_to_end/` | 1 |
 | 3 | **Not built.** A bug's proof with `no_ci`: refuse `ci_job`, and run the reproduction once where there is no check | `src/cli/job_end.rs`, `src/cli/park.rs`, `src/conductor/drive/proof.rs`+, `src/ticket_state/event.rs`, `src/conductor/drive/steps.rs`, `briefs/diagnose.md` | 1, 2 |
 | 4 | **Not built.** `review` per repo: which models a review may take, and `off` | `src/conductor/review_gate.rs`, `src/ticket_state/pipeline.rs`, `src/ticket_state/position.rs`, `src/conductor/drive/pick.rs`, `src/config/repo_policy.rs`+; the call that posts `yard/review` | 1 |

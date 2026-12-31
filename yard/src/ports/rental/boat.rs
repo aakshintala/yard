@@ -185,6 +185,11 @@ fn command_status(v: &Value) -> CommandStatus {
 }
 impl Rental for Boat {
     fn make(&self, r: &Make) -> Result<Machine> {
+        if r.disk_gb.is_some() {
+            return Err(Failure::Refused(
+                "Explicit disk size is not implemented by this adapter".into(),
+            ));
+        }
         if r.label.is_empty() || r.key.is_empty() {
             return Err(Failure::Refused(
                 "A label and idempotency key are required".into(),
@@ -243,6 +248,11 @@ impl Rental for Boat {
             self.action(id, "/stop", json!({"requireDiskRetention":true}))
         }
     }
+    fn delete(&self, _id: &str, _confirmation: &str) -> Result<State> {
+        Err(Failure::Refused(
+            "Machine deletion is not implemented by this adapter".into(),
+        ))
+    }
     fn set_deadline(&self, id: &str, ttl: u64) -> Result<Machine> {
         let v = self.request(
             "PATCH",
@@ -275,12 +285,34 @@ impl Rental for Boat {
         let factor = multiplier(size)?;
         Ok(self.limits()?.hourly_dollars.map(|rate| rate * factor))
     }
+    fn price_details(&self, size: &str) -> Result<Price> {
+        Ok(Price {
+            hourly: self.price(size)?,
+            stopped_monthly: None,
+            plan: None,
+        })
+    }
+    fn facts(&self) -> Facts {
+        Facts {
+            disk_retention_days: Some(14),
+            max_deadline_seconds: Some(30 * 24 * 60 * 60),
+            sizes: [
+                ("small", 0.5),
+                ("default", 1.0),
+                ("large", 2.0),
+                ("xlarge", 50.0 / 9.0),
+            ]
+            .into_iter()
+            .map(|(s, n)| (s.into(), Some(n)))
+            .collect(),
+        }
+    }
     fn run(
         &self,
         id: &str,
         command: &str,
         user: &str,
-        stdin: &str,
+        stdin: Input<'_>,
         timeout: u64,
     ) -> Result<CommandStatus> {
         if !(1..=600).contains(&timeout) {
@@ -288,14 +320,30 @@ impl Rental for Boat {
                 "Command timeout must be between 1 and 600 seconds".into(),
             ));
         }
-        let v = self.request(
-            "POST",
-            &format!("{}/commands", Self::machine_path(id)),
-            &[],
-            Some(json!({"command":command,"user":user,"stdin":stdin,"timeoutSeconds":timeout})),
-            None,
-        )?;
-        Ok(command_status(&v))
+        let secret = std::str::from_utf8(stdin.expose())
+            .map_err(|_| Failure::Refused("This adapter requires UTF-8 standard input".into()))?;
+        let v = self
+            .request(
+                "POST",
+                &format!("{}/commands", Self::machine_path(id)),
+                &[],
+                Some(
+                    json!({"command":command,"user":user,"stdin":secret,"timeoutSeconds":timeout}),
+                ),
+                None,
+            )
+            .map_err(|e| match e {
+                Failure::Refused(message) if !secret.is_empty() => {
+                    Failure::Refused(message.replace(secret, "[redacted]"))
+                }
+                other => other,
+            })?;
+        let mut result = command_status(&v);
+        if !secret.is_empty() {
+            result.stdout = result.stdout.replace(secret, "[redacted]");
+            result.stderr = result.stderr.replace(secret, "[redacted]");
+        }
+        Ok(result)
     }
     fn start_command(&self, id: &str, command: &str, user: &str) -> Result<u64> {
         self.request(

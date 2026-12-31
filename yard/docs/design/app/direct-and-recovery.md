@@ -155,9 +155,10 @@ With a ticket whose title the console cannot read, the open thread reads "About 
   A reply drawn under its root does not repeat it.
 - A thread's queued or working roles appear as quiet elapsed-time lines at its foot; a short reply leaves them there until the session ends.
   Recent's rows under each filter and thread search results show the first such line instead of their preview.
+  A role held up on its machine has other words (Role machines, below).
   Pick-ups alone draw no activity line (console-api.md, Whether anything is being done).
 - A Recent row draws the same quiet line, which is no link of its own: the row opens the thread.
-  Home's Needs you rows and Search do not draw it.
+  Home's Needs you rows do not draw it.
 
 At a text size over the plain one the quiet line wraps, as other cut lines do.
 Ticket ids inside a message stay links of their own.

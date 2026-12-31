@@ -297,7 +297,7 @@ The gate is a check before `start`, not a runner: `gate.start(&runners, spec)`.
 `LiveJobRunner`, `RemoteJobRunner` and `RoleJobRunner`'s real behaviour stay.
 OPEN: `RoleJobRunner` both chooses and runs; its pull request decides whether it is one runner or two.
 
-[simplify-plan.md](simplify-plan.md) step 1, one construction of the gated runner, goes before this.
+One construction of the gated runner goes before this.
 
 ### 4.4 When a role starts (inventory E)
 
@@ -566,7 +566,7 @@ A redesign never shares a pull request with a move of the same code.
 | 6 | Park reasons in one exhaustive match (4.8) | 24, with 7 | Low: text compared before and after | Stop-notice, card and console-ticket tests |
 | 7 | One age and one set of line helpers | with 6 | Low | Status, commitment and rollback tests |
 | 8 | Pure `may_start` with a typed `Hold` (4.4) | 49, with 11 | Medium: a wrong answer stops a role or overspends | `activations`, `store::activations` |
-| 9 | `Runners` chooses; the pass and the gate stop being runners (4.3), after 2 and simplify-plan.md step 1 | with 2 | High: stops, slots and running jobs | End-to-end host, slot and restart tests |
+| 9 | `Runners` chooses; the pass and the gate stop being runners (4.3), after 2 and one construction of the gated runner | with 2 | High: stops, slots and running jobs | End-to-end host, slot and restart tests |
 | 10 | The placed, review and role routers become `Runners` | with 2 | High | The same, and the remote runner's tests |
 | 11 | Who a post starts, and the model it needs, as rules (4.4) | with 8 | Medium | Wake, sweep and thread-move tests |
 | 12 | Briefs load first, then render (4.5); one brief kind for each pull request if it is large | 24 | Medium: roles act on this text. Compare whole briefs | `brief`, `activations::brief` |

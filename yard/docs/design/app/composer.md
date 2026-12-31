@@ -32,8 +32,8 @@ Its controls are icons, and Photo and File sit in a + menu.
     Selection starts with the next tap in the card.
     An empty box behaves the same as before.
     One exception is Rune's: a second tap that lands before the keyboard has raised the card may open Paste | Select All, and selects nothing (D-1413-4).
-  - The cursor of a focused box is dragged by touch within its paragraph.
-    The pinned Rune contains fixes for dragging across line breaks (t-3039) and triple tapping to select a paragraph (t-3031); those tickets check the iPhone behaviour.
+  - The cursor of a focused box can be dragged by touch across lines, including empty lines.
+    The pinned Rune contains fixes for dragging across line breaks (t-3039) and triple tapping to select a paragraph (t-3031); the latter ticket checks triple tapping on iPhone.
 
 ## The box on the Mac
 
@@ -149,8 +149,24 @@ A post that names its model is never grouped under the one before: each has its 
 
 ## Role machines
 
-Decided, not built (t-2809): [role-machines.md](../role-machines.md), section 9, lists every placement surface for Mac and iPhone: role sheets/settings, thread/Direct details, activation/session history, System running members, activity and delivery errors.
-Show selected machine separately from actual session machine, with waiting, unreachable and stop-pending states.
-Owner/admin placement and move controls must show the fresh-session/no-file-transfer warning and cannot imply an unreachable process has stopped.
-The placement-controls ticket supplies API fields, fixtures and view changes before remote placement is enabled.
-Current local sessions and screens are unchanged by this design.
+Built (t-3060), to read only: [role-machines.md](../role-machines.md), section 9, lists the surfaces; console-api.md, "Role machine fields", owns the fields.
+The Mac and the iPhone draw the same words, from `app/src/client/machines.rs`.
+The selected machine and the actual one are always said apart, an unknown one as "unknown"; a selected machine never stands in for an actual one.
+
+- A role's sheet has Machines under Now: the default machine, each placement with its generation, and each activation with its selected and actual machines, state, reason, delivery, generation and account.
+  An older server sends none, and the section is not drawn.
+- An open thread's foot, Direct or channel, has a line per session: "Flywheel A-8 · selected machine box · actual machine box · stop pending: waiting for confirmed termination · delivery pending".
+  That route is the session's own and never changes.
+  Under them each machine the thread selects now has a line with its roles, those with a session too: "Selected machine for Flywheel, Surveyor: mac, set for this thread (default box)".
+  A machine set for the thread is always said so, one equal to the default too, since it stays when the default changes.
+- A role held up on its machine is never drawn as "is working" or "is waiting to start".
+  Held up means blocked, waiting for a machine, stop pending, state unknown, running elsewhere than selected, or started with a message not known to be delivered.
+  Recent, its Needs you filter, a channel's entries and thread search results then say the state first: "Flywheel: waiting for machine · …".
+- A session's page has the same words on a line under its facts, and says its state in place of "running".
+  A ticket's Sessions rows name both machines in place of the one host.
+  Where nothing is recorded there is no line.
+- System's Machines tab has a Roles row in every machine's block, connected or not: readiness, when its worker was last seen, failed role starts or the hold with the command that clears it, and each role activation and helper job placed there.
+
+The app has no control that changes a default, sets an override or moves a thread; the CLI does that.
+Such a control must show the fresh-session and no-file-transfer warning and cannot imply that an unreachable process has stopped.
+Remote placement stays disabled.

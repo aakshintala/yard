@@ -133,6 +133,11 @@ Posts and GitHub text use `session_log::Redactor::remove_output` (its counted va
 It matches known values, including their JSON-escaped spelling, and built-in token shapes; runtime held tokens and issued-token checks remain covered.
 Unknown passwords and encoded secrets are not covered.
 Existing saved logs are not rewritten, and no unredacted copy is kept by this pass.
+There is no limit on how many values yardd holds: every one is removed.
+When the secret remover cannot be built, the text is refused, never saved or sent uncleaned: the post, the GitHub write or the job's output fails with an error that says so.
+The chief then gets one alert, at most once an hour while it lasts, and the owner gets it when no chief is set.
+Its words are fixed, so it is the one post written without the remover.
+A job's supervisor cannot reach the store, so it leaves an empty mark in the job's directory, and `yardd` writes the alert when starting that job, waiting on it or reading its result fails for this reason.
 A lane's brief still says to write no path or host name.
 
 When the body is written.

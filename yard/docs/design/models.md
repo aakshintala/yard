@@ -291,6 +291,14 @@ A build that quits with no edit moves to the next model by itself:
 | Other limits | The quota retry and the no-model retry are counted apart. The job that quit keeps its cost on the ticket |
 | The record | `job.retried` with `rule` `gave_up`: the job, its `model`, its `text`, and `next`, the entry it moved to, absent when the ticket is to wait for one. `yard ticket show` prints a line with the job, its model, the next entry and the text |
 
+A build or fix job may instead end `blocked` with kind `unfinished` when work is going well and more remains; its `details` say what is done and what is left.
+If that job changed the branch by a new commit or saved uncommitted work, yard starts the same step again on the saved branch, carrying those details.
+It records `job.retried` with `rule` `unfinished`, and `yard ticket show` prints it.
+It does so at most twice per ticket and step; the third, or a job that made no branch change, parks `job_failed` with what each job said.
+The record supplies the count across restarts; a role's unpark or placement resets it.
+Spend, quota, holds, pauses and model pins still apply, and the resulting work takes the usual checks and reviews.
+A failing test the job could not fix, a missing decision, and a refused command are not `unfinished`.
+
 The spend brake and a list.
 The brake stops a ticket whose cost is more than eight times the upper median of the cost of its repo's merged tickets (spec section 4.4, contracts.md).
 It counts cost, not tokens: with a list, a ticket moved to a stronger entry uses fewer, dearer tokens, and one moved to a cheaper entry would trip a token brake on tokens that cost little.

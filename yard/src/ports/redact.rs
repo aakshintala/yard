@@ -7,12 +7,12 @@
 
 use std::path::PathBuf;
 
-use super::{
+use crate::config::Config;
+use crate::ports::PortError;
+use crate::ports::github::{
     BaseCi, Check, FailedLog, GitHub, IssueClose, OpenPr, PrSnapshot, Rerun, Reruns, ReviewStatus,
     Squash,
 };
-use crate::config::Config;
-use crate::ports::PortError;
 use crate::types::{CommitSha, IssueNumber, PrNumber, TicketId, Timestamp};
 
 pub(crate) use crate::values::redact::{Known, origin_host};
@@ -84,23 +84,34 @@ impl KnownConfig for Known {
 pub struct Redacting<'a> {
     pub code_host: &'a dyn GitHub,
     pub redactor: &'a Redactor<'a>,
+    /// Told when the secret remover could not be built, and the send was
+    /// refused: yard alerts the chief from it (descriptions.md, section 4).
+    pub failed: &'a dyn Fn(),
 }
 
 impl Redacting<'_> {
     /// `text` redacted, with the tokens the GitHub adapter holds now: the
     /// text as GitHub receives it, which is also what a sync compares with.
-    pub(crate) fn clean(&self, text: &str) -> String {
+    /// An error means it could not be cleaned, and nothing is sent.
+    pub(crate) fn clean(&self, text: &str) -> Result<String, PortError> {
         self.redactor
             .redact_with(text, &self.code_host.held_tokens())
+            .map_err(|error| {
+                (self.failed)();
+                PortError::Failed {
+                    port: "github",
+                    message: error.to_string(),
+                }
+            })
     }
 
     /// The squash commit's title and message, each redacted.
-    fn squash(&self, squash: &Squash) -> Squash {
-        Squash {
-            title: self.clean(&squash.title),
-            message: self.clean(&squash.message),
+    fn squash(&self, squash: &Squash) -> Result<Squash, PortError> {
+        Ok(Squash {
+            title: self.clean(&squash.title)?,
+            message: self.clean(&squash.message)?,
             method: squash.method,
-        }
+        })
     }
 }
 
@@ -124,8 +135,8 @@ impl GitHub for Redacting<'_> {
     }
     fn open_pr(&self, request: &OpenPr) -> Result<PrNumber, PortError> {
         let request = OpenPr {
-            title: self.clean(&request.title),
-            body: self.clean(&request.body),
+            title: self.clean(&request.title)?,
+            body: self.clean(&request.body)?,
             ..request.clone()
         };
         self.code_host.open_pr(&request)
@@ -140,7 +151,11 @@ impl GitHub for Redacting<'_> {
         self.code_host.find_pr(repo, branch, created_since)
     }
 
-    fn pr_state(&self, repo: &str, pr: PrNumber) -> Result<super::PrState, PortError> {
+    fn pr_state(
+        &self,
+        repo: &str,
+        pr: PrNumber,
+    ) -> Result<crate::ports::github::PrState, PortError> {
         self.code_host.pr_state(repo, pr)
     }
 
@@ -171,11 +186,11 @@ impl GitHub for Redacting<'_> {
     }
 
     fn set_pr_body(&self, repo: &str, pr: PrNumber, body: &str) -> Result<(), PortError> {
-        self.code_host.set_pr_body(repo, pr, &self.clean(body))
+        self.code_host.set_pr_body(repo, pr, &self.clean(body)?)
     }
 
     fn set_pr_title(&self, repo: &str, pr: PrNumber, title: &str) -> Result<(), PortError> {
-        self.code_host.set_pr_title(repo, pr, &self.clean(title))
+        self.code_host.set_pr_title(repo, pr, &self.clean(title)?)
     }
 
     fn merge(
@@ -185,7 +200,7 @@ impl GitHub for Redacting<'_> {
         head: &CommitSha,
         squash: &Squash,
     ) -> Result<CommitSha, PortError> {
-        self.code_host.merge(repo, pr, head, &self.squash(squash))
+        self.code_host.merge(repo, pr, head, &self.squash(squash)?)
     }
 
     fn mark_ready(&self, repo: &str, pr: PrNumber) -> Result<(), PortError> {
@@ -205,7 +220,7 @@ impl GitHub for Redacting<'_> {
         watch: &std::sync::Arc<crate::types::LockWatch>,
     ) -> Result<CommitSha, PortError> {
         self.code_host
-            .merge_unless_lost(repo, pr, head, &self.squash(squash), watch)
+            .merge_unless_lost(repo, pr, head, &self.squash(squash)?, watch)
     }
 
     fn post_resolution(
@@ -215,7 +230,7 @@ impl GitHub for Redacting<'_> {
         marker: &str,
         body: &str,
     ) -> Result<(), PortError> {
-        let body = self.clean(body);
+        let body = self.clean(body)?;
         self.code_host.post_resolution(repo, issue, marker, &body)
     }
 
@@ -235,7 +250,8 @@ impl GitHub for Redacting<'_> {
         marker: &str,
         body: &str,
     ) -> Result<(), PortError> {
-        self.code_host.close_pr(repo, pr, marker, &self.clean(body))
+        self.code_host
+            .close_pr(repo, pr, marker, &self.clean(body)?)
     }
 
     fn rerun_failed(&self, repo: &str, commit: &CommitSha) -> Result<Rerun, PortError> {
@@ -292,7 +308,7 @@ impl GitHub for Redacting<'_> {
         self.code_host.failed_logs(repo, commit)
     }
 
-    fn main_reading(&self, repo: &str) -> super::MainReading {
+    fn main_reading(&self, repo: &str) -> crate::ports::github::MainReading {
         self.code_host.main_reading(repo)
     }
 
@@ -378,8 +394,8 @@ impl GitHub for Redacting<'_> {
         issue: &crate::ports::github::NewIssue,
     ) -> Result<IssueNumber, PortError> {
         let issue = crate::ports::github::NewIssue {
-            title: self.clean(&issue.title),
-            body: self.clean(&issue.body),
+            title: self.clean(&issue.title)?,
+            body: self.clean(&issue.body)?,
             ..issue.clone()
         };
         self.code_host.create_issue(&issue)
@@ -392,8 +408,16 @@ impl GitHub for Redacting<'_> {
         write: &crate::ports::github::IssueWrite,
     ) -> Result<(), PortError> {
         let write = crate::ports::github::IssueWrite {
-            title: write.title.as_deref().map(|title| self.clean(title)),
-            body: write.body.as_deref().map(|body| self.clean(body)),
+            title: write
+                .title
+                .as_deref()
+                .map(|title| self.clean(title))
+                .transpose()?,
+            body: write
+                .body
+                .as_deref()
+                .map(|body| self.clean(body))
+                .transpose()?,
             ..write.clone()
         };
         self.code_host.write_issue(repo, issue, &write)
@@ -415,7 +439,7 @@ impl GitHub for Redacting<'_> {
         body: &str,
     ) -> Result<crate::ports::github::CommentWrite, PortError> {
         self.code_host
-            .upsert_comment(repo, issue, marker, &self.clean(body))
+            .upsert_comment(repo, issue, marker, &self.clean(body)?)
     }
 
     fn add_label(&self, repo: &str, issue: IssueNumber, label: &str) -> Result<(), PortError> {
@@ -561,7 +585,7 @@ impl GitHub for Redacting<'_> {
         description: &str,
     ) -> Result<(), PortError> {
         self.code_host
-            .post_ci_status(repo, commit, state, &self.clean(description))
+            .post_ci_status(repo, commit, state, &self.clean(description)?)
     }
 
     fn base_commits(&self, repo: &str, n: usize) -> Result<Vec<CommitSha>, PortError> {
@@ -635,11 +659,12 @@ mod tests {
         .unwrap();
         assert_eq!(shared.remove_output(&text), "failure: [secret removed]");
         let outbound = Redactor::new(Vec::new(), Box::new(|_| false), None, Vec::new());
-        assert_eq!(outbound.redact(&text), "failure: [secret removed]");
+        assert_eq!(outbound.redact(&text).unwrap(), "failure: [secret removed]");
         let code_host = crate::ports::github::fake::FakeCodeHost::new();
         let github = Redacting {
             code_host: &code_host,
             redactor: &outbound,
+            failed: &|| {},
         };
         github
             .upsert_comment("example/app", IssueNumber(1), "result", &text)
@@ -648,5 +673,22 @@ mod tests {
             code_host.comments(),
             vec![(IssueNumber(1), "result\n\nfailure: [secret removed]".into())]
         );
+    }
+    #[test]
+    fn a_failed_remover_sends_nothing_and_says_so() {
+        let mut outbound = Redactor::new(Vec::new(), Box::new(|_| false), None, Vec::new());
+        outbound.known = outbound.known.unbuildable();
+        let code_host = crate::ports::github::fake::FakeCodeHost::new();
+        let told = std::cell::Cell::new(0);
+        let github = Redacting {
+            code_host: &code_host,
+            redactor: &outbound,
+            failed: &|| told.set(told.get() + 1),
+        };
+        github
+            .upsert_comment("example/app", IssueNumber(1), "result", "uncleaned text")
+            .unwrap_err();
+        assert_eq!(code_host.comments(), vec![]);
+        assert_eq!(told.get(), 1);
     }
 }

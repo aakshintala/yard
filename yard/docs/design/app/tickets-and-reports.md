@@ -123,6 +123,12 @@ Where the app draws it differently, it is recorded here.
   Inherited urgent retains its source, and milestone and label values still open filtered Tickets.
   A refusal keeps the draft and shows the console's words, while a pending write disables Save; success rereads the server.
   Closed tickets and older servers offer no controls.
+- Hold and close (t-3066; console-api.md, The ticket page): open tickets on servers with `body` offer signed Hold and Close in ⋯.
+  Hold sets a date or a merge-only hold with a reason; the page offers removal of each active hold separately.
+  Close takes a reason, optional note and another ticket for a duplicate.
+  A running job is warned about before the red Stop and close button; the first close does not confirm, so the server can list every reason, including an open PR, before asking again.
+  Refusals retain inputs, pending writes disable sending, and success rereads the page.
+  Closed tickets and old servers hide the controls.
 - Ticket comments (t-2844, t-2995; console-api.md, The ticket page) end Overview after Details, including on closed tickets.
   `ticket/comments.rs` supplies metadata and navigation only; `thread/comments.rs` adapts the ticket's single conversation to the shared thread message list and composer.
   There is no ticket-only message row or send box.

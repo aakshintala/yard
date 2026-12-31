@@ -160,6 +160,10 @@ pub enum JobGitCall {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", content = "args", rename_all = "snake_case")]
 pub enum GitCall {
+    FetchNamedSaved {
+        worktree: Worktree,
+        body: String,
+    },
     Worktree {
         repo: String,
     },
@@ -222,6 +226,9 @@ pub enum GitCall {
         /// that rewrote it may be rebuilt on.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         own_last_push: Option<CommitSha>,
+    },
+    WipTree {
+        worktree: Worktree,
     },
     SaveWip {
         worktree: Worktree,
@@ -494,12 +501,14 @@ impl GitCall {
     /// The worktree the call works in, for the calls that take one.
     pub(crate) fn worktree(&self) -> Option<&Worktree> {
         match self {
-            GitCall::SetAsideSavedCopies { worktree }
+            GitCall::FetchNamedSaved { worktree, .. }
+            | GitCall::SetAsideSavedCopies { worktree }
             | GitCall::Changed { worktree }
             | GitCall::Commit { worktree, .. }
             | GitCall::CommitPatch { worktree, .. }
             | GitCall::CurrentHead { worktree }
             | GitCall::Push { worktree, .. }
+            | GitCall::WipTree { worktree }
             | GitCall::SaveWip { worktree }
             | GitCall::ConflictsWithMain { worktree, .. }
             | GitCall::MergeMain { worktree }

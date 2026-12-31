@@ -152,7 +152,14 @@ The app draws and attaches files as follows.
   A retired role's picture opens the same way where it is still drawn.
 - Another kind draws as a row.
   A press on a Markdown, plain text, CSV or JSON file of at most 1 MB (1,000,000 bytes), in a post, on the shelf or in the thread rail, opens a screen of its own (t-1393):
-  - The bar holds Back, the file's name and "Open in browser", which opens the viewer's address in the system's browser and goes under the name where both do not fit.
+  - The bar holds Back, the file's name, and "Open in browser", which opens the viewer's address in the system's browser.
+    On the Mac and Linux it also has "Save a copy…" before the browser button, opening a save dialog with the file's name filled in; on iPhone it has Share, opening the picture share sheet with the file under its name, including Save to Files.
+    The browser build has no save or share button.
+    Both buttons go under the name together where they do not fit.
+    The action is disabled while reading and absent on a failed read.
+    It writes the original text sent by the server, not its linked or fenced drawing.
+    Cancel writes nothing; a failed save says "Couldn't save <name>", a failed share says "Couldn't share <name>", and a dialog that cannot open says "Couldn't open the file picker.".
+    Sharing uses the same temporary folder, cleanup and anchor rules as pictures.
     The file is read as text (`GET /api/files/{id}/text`; console-api.md, Read as text).
   - Markdown is drawn as a post is, with its links, so raw HTML in it shows as text.
     JSON is drawn as a code block, as written.

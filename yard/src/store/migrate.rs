@@ -343,11 +343,7 @@ fn refuse_unknown(conn: &Connection, migrations: &[(&str, &str)]) -> Result<(), 
 
 /// The part of a migration SQL cannot say, run in its transaction right
 /// after its SQL: by the migration's name.
-pub(super) fn data_step(
-    tx: &Transaction<'_>,
-    name: &str,
-    now: Timestamp,
-) -> Result<(), StoreError> {
+pub(super) fn data_step(tx: &Connection, name: &str, now: Timestamp) -> Result<(), StoreError> {
     match name {
         baseline::BASELINE => {
             baseline::set_generation(tx, baseline::squashes().len())?;

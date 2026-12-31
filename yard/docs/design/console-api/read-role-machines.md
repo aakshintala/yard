@@ -11,7 +11,7 @@ Human command output uses words, not machine JSON; session machine words are abs
 An active row is `{activation, subject, machines}`.
 Topic/thread detail has `role_machines[]`: `{role, default_host, saved_override, selected_host, generation, sessions}`, with sessions carrying `{activation, machines}`.
 Direct and channel threads use their own root, not the whole conversation or channel.
-Thread-list activity, Needs you summaries and Activity post rows also carry `role_machines`; failed-twice alerts name the execution machine in their text, retained by these reads.
+Thread-list activity, Needs you summaries, search's thread results and Activity post rows also carry `role_machines`; failed-twice alerts name the execution machine in their text, retained by these reads.
 
 Activation history, running activity rows and session/log reads include `machines: {selected_host, generation, actual_host, actual_generation, account_label, state, blocking_reason, delivery_state, deliveries, last_seen}`.
 Null means unknown/not recorded, not local.
@@ -28,6 +28,10 @@ Last seen is a live worker acknowledgement when available; historical reads leav
 Readiness text does not treat connectivity as a passed harness check.
 Contracts, "Role machine reads", owns the shared CLI/API projection and doctor selectors.
 
+The app draws these fields (t-3060): a role's `machines` on its sheet, a thread's `role_machines` at its foot, a list row's when the role is held up on its machine, a run's `machines` on its session page and its ticket's Sessions rows, and a host's on its System block.
+It does not read an individual `deliveries` entry, an activation's `last_seen`, `roles_running[].machines` (the same activations are in `role_members`), or `/api/activity` and `/api/roles/<name>/activations`.
+The words are app.md's, Role machines.
+
 
 The thread reads have their own fixtures (`nav.json`, `threads.json`, `threads/*.json`, `direct/*.json`), which the page reads in fixtures mode for `nav`, `topics?…`, `topics/{id}` and `direct/{role}`.
 
@@ -37,6 +41,9 @@ Rows a figure counts may add work in proportion, held by a per-row limit: each t
 `yard/src/service/console/topics/cost_tests.rs` seeds ten times the closed threads and one long open thread, and holds nav, needs-you, inbox, thread lists (open, closed and any), Direct and channel mark-all-read to that, and tests the open ticket list against ten times the closed tickets.
 `yard/src/service/console/tests/cost.rs` checks the system response against ten times the closed tickets; `a_closed_page_costs_the_same_with_ten_times_the_closed_tickets` in `store/tickets/tests.rs` holds the Done page to it, an empty last page included.
 `yard/src/service/console/topics/history_cost_tests.rs` holds a ticket's thread list and the needs-you and inbox round alerts to the same bound, and search to the one below.
+
+A thread's stand-up lookup uses an index on its root, and the retired-role read skips historical lane senders on a partial sender index.
+Neither lookup changes which stand-up or retired role is shown (t-2978).
 
 A shared-thread reply finds a subscriber's latest relevant ended activation from the thread's subjects and posts, not from unrelated activations.
 An owner-session answer lookup and the search for a later answer seek by subject; polling a kept helper looks up its named job, not ended jobs.
@@ -126,7 +133,9 @@ What makes it so:
   Direct rows seek `(direct_role, root)` and batch their ordinary topic payloads; activity reads running activations once and combines live Direct threads with the closed roots those jobs name.
   Mark-all-read visits the live set plus subscribed roots with `last_id > read_id`, deduplicated, so closed-but-behind marks still move and a repeat returns zero.
   Full-scan reference reads remain test-only, with mixed-store equivalence checks for both pages, unread counters, activity and read marks.
-- `events_close` and `closed_unstamped` (`202612210500`, `202612210502`) give the Done page its order and its tail of closed tickets with no closing event.
+- `closed_order` (migration `202612302000_closed_order`) holds each closed ticket's repository and last closing-event time by event sequence, or zero without one; triggers maintain it on close, reopen, repository change and late closing events.
+  Its global and repository indexes let either Done page seek directly to its rows, independent of other repositories' closed history.
+  `events_close` remains for closed-save reads.
 - Alerts are read from the posts since the alert window began, by `posts_kind`.
 - `round_alerts` (migration `202612221403_round_alerts`) holds each open ticket's round alert, written where the ticket's events or labels change and refreshed when `yardd` starts, so needs-you and inbox load no event history.
 - `recent_keys` (migration `202612261200_recent_keys`) holds, for each thread the owner is subscribed to, its newest post as the thread list orders by it, indexed on that id, so a page by latest activity (`Store::recent_threads`) costs its rows.

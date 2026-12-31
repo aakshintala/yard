@@ -173,6 +173,8 @@ Inline code, tables and drawn diagrams have none, and so does an empty block and
   The rest of the app is plain Rust and builds on Linux and on the Mac, so an app ticket runs on any lane host.
 - The app speaks JSON to `yardd` and shares no crate with it.
   The contract is the document.
+- The app is one crate today.
+  The layers it is to become, the crates that follow from them and the order of the steps are in `app-crates.md`.
 - Nothing that names a person, a team, a device or a host is committed.
   The console's address is typed at first launch (Setting up the address).
   Signing settings are a file outside the repository (Install).
@@ -209,15 +211,16 @@ Sizes: S, one small change; M, a ticket with new platform code; L, a design firs
 ### Linux desktop
 
 Linux needs the libraries `app/README.md` lists and fonts for the scripts it draws.
+Compared with the current code, all six gaps below remain; the trial observations are not a new desktop test.
 
 | Gap | Cause | Size |
 |---|---|---|
-| Sign-in: "this device cannot use a passkey" | The passkey is Apple only (`platform.rs`, `NoPasskey`). Designed, not built: the owner approves the app in their browser (Sign-in, On Linux) | L |
-| No notifications and no badge | Both are Apple only, and the server pushes to APNs only | L |
-| Ctrl+K does nothing, and labels show ⌘ | On Linux Ctrl+letter arrives as a command key, and `ui.rs` matches the text key | S |
-| Formatting shortcuts and plain paste are dead (read in code, not pressed) | `ui/rich.rs` and `ui/mac_box.rs` refuse a press with Ctrl held, which is Linux's command key | S |
-| The emoji button does nothing | `character_palette` is a no-op off the Mac | S |
-| No package or installer | `install.py` is for the Mac | M |
+| Sign-in: "this device cannot use a passkey" | Still open: `platform.rs` uses `NoPasskey` off Apple platforms. The browser approval is designed, not built (Sign-in, On Linux) | L |
+| No notifications and no badge | Still open: `platform/notify.rs` supports Apple devices, `platform.rs` sets badges only there, and the server pushes to APNs only | L |
+| Ctrl+K does nothing, and labels show ⌘ | Still open: `ui.rs` matches a command-modified text key; Linux Ctrl+letter arrives as a command key | S |
+| Formatting shortcuts and plain paste are dead (read in code, not pressed) | Still open: `ui/rich.rs` and `ui/mac_box.rs` refuse a press with Ctrl held, Linux's command key | S |
+| The emoji button does nothing | Still open: `platform.rs` calls `character_palette` only on the Mac | S |
+| No package or installer | Still open: `install.py` installs the Mac and iPhone builds, not Linux | M |
 
 Untested on a real Linux desktop: opening a file or picture, saving a picture, dragging and dropping files, and opening links.
 Also untested: the kept session token (Rune uses the Secret Service over D-Bus, and the trial had neither), input methods and dead keys, a device time zone other than UTC, a console certificate from a private authority (`ureq` trusts only the public roots it ships).
@@ -280,20 +283,20 @@ Files, from a post and from the shelf, tried in Chromium: pictures and text open
 A PDF opens `yardd`'s viewer in a new tab, which asks for the passkey again (not pressed).
 A picture's Share, the app's only way to save a file, stops the whole app (Chromium and Firefox).
 
-| Gap | Cause | Size |
-|---|---|---|
-| No network calls | `ureq` needs sockets, and the app's calls block; the browser's `fetch` does not | L |
-| Times do not refresh | No threads; the refresh timers need another source | S |
-| Sign-in: "this device cannot use a passkey" | No web passkey code | M |
-| The session is lost on reload | Rune has no credential store on the web; the console's session cookie is unused by the app. Decided, not built: the web version uses that cookie, so a reload keeps the session (`identities.md` section 4, The web version's session) | M |
-| `yardd` cannot serve it | It serves only its own page's files, and its content policy blocks the inline start script and WebAssembly (needs `'wasm-unsafe-eval'` too) | M |
-| No notifications | Apple only; the server would need Web Push | L |
-| Attach fails: "native file dialogs are unsupported on web", and picture code uses files | No picker or in-memory path in the app | M |
-| A picture's Share crashes the app; no file can be saved | `ui/image/share.rs` writes under `std::env::temp_dir()`, which panics in a browser; Rune has no share sheet or download there | M |
-| CJK and emoji draw as boxes (Firefox drew one emoji) | Rune embeds Latin fonts and finds no system fonts | M |
-| Ctrl+K, the emoji button, ⌘ labels and the Ctrl shortcuts | As on Linux; the same change closes both | S |
-| The sign-in sheet stayed over a loaded app | Rune reports window focus before `on_ready`, so Home reads before the kept session is restored; the refused read opens the sheet and the restore does not close it (traced with the stubbed token) | S |
-| The address field needs a click before typing | The screen never focuses it (`ui/field.rs`, read in code, so every platform) | S |
+| Gap in the trial | Status on main | Cause | Size |
+|---|---|---|---|
+| No network calls | **Not built.** The web bundle uses showcase data and refuses real reads and writes | `ureq` needs sockets, and the app's calls block; the browser's `fetch` does not | L |
+| Times do not refresh | **Not built.** Showcase times shift at startup, not afterwards | No threads; the refresh timers need another source | S |
+| Sign-in: "this device cannot use a passkey" | **Not built.** The showcase refuses sign-in | No web passkey code | M |
+| The session is lost on reload | **Not built.** The web version has no sign-in; it is to use the console's session cookie (`identities.md` section 4, The web version's session) | Rune has no credential store on the web; the console's session cookie is unused by the app | M |
+| `yardd` cannot serve it | **Not built.** The bundle is built in CI but is not served by `yardd` | It serves only its own page's files, and its content policy blocks the inline start script and WebAssembly (needs `'wasm-unsafe-eval'` too) | M |
+| No notifications | **Not built.** Web Push is missing | Apple only; the server would need Web Push | L |
+| Attach fails: "native file dialogs are unsupported on web", and picture code uses files | **Not built.** The showcase refuses uploads | No picker or in-memory path in the app | M |
+| A picture's Share crashes the app; no file can be saved | **Not built.** Startup skips the temporary-directory sweep on web, but sharing still needs a browser download path | `app/src/ui/image/share.rs` writes under `std::env::temp_dir()`, which panics in a browser; Rune has no share sheet or download there | M |
+| CJK and emoji draw as boxes (Firefox drew one emoji) | **Not built.** The trial's font gap remains | Rune embeds Latin fonts and finds no system fonts | M |
+| Ctrl+K, the emoji button, ⌘ labels and the Ctrl shortcuts | **Not built.** The web-specific keyboard work remains | As on Linux; the same change closes both | S |
+| The sign-in sheet stayed over a loaded app | **Not built.** The showcase has no restored session; the trial's race still needs a connected web client to address it | Rune reports window focus before `on_ready`, so Home reads before the kept session is restored; the refused read opens the sheet and the restore does not close it (traced with the stubbed token) | S |
+| The address field needs a click before typing | **Not built.** The showcase opens Home rather than the address screen | The screen never focuses it (`app/src/ui/field.rs`, read in code, so every platform) | S |
 
 Also not measured or tried: input methods, time zones.
 The release bundle is about 22 MB, 9.0 MB under gzip.

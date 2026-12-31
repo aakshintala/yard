@@ -75,7 +75,7 @@ Fixture: `fixtures/system*.json`: `system.json` a busy day, with a host whose ti
 | `quota[].name` | string | The limit's raw name, the provider's id and the quota's key. It is shown only by a client reading a server without `service` and `limit` | `quota_readings` (Fuel) |
 | `quota[].service` | string | The service the limit belongs to, for a reader: the feed's provider `name`, else made from the id (models.md section 2) | `quota_readings.service` (Fuel) |
 | `quota[].limit` | string | The limit, for a reader: the feed's quota `label`, else made from the key | `quota_readings.label` (Fuel) |
-| `quota[].left` | integer | Percent left | `quota_readings` (Fuel) |
+| `quota[].left` | integer | Percent left; session limits with more than 10% left are omitted | `quota_readings` (Fuel) |
 | `quota[].reset` | string | When it resets, in words | `quota_readings` (Fuel) |
 | `quota[].resets_at` | ms or null | When it resets; null when the source gives no reset | `quota_readings.resets_at` |
 | `quota[].rate_per_day` | number or null | The burn rate, in percentage points a day ("Fuel", The burn rate); null with too few readings | `quota_history` (Fuel) |
@@ -133,7 +133,10 @@ Fixture: `fixtures/system*.json`: `system.json` a busy day, with a host whose ti
 | `silent[].since` | ms | When the oldest such post was written | posts.at |
 | `start_command` | string or null | `[console] start_command`, the command that starts `yardd`; null with none set, and the page then names no command | configuration |
 
-With no subscription read from the quota source, `quota` is `[]` and the app shows "Not known".
+With no subscription visible in the quota read, `quota` is `[]` and the app shows "Not known".
+Session limits with more than 10% left are omitted; at 10% or less they are served.
+Other limits are always served.
+Readings, history and model picks still use session limits.
 `quota[]` is ordered by `service`, ignoring case (names that differ only in case stay apart, so each one's limits are together), and within a service by the limit's length: session, daily, weekly, monthly, then any other by `limit`.
 The length is read from the key's part after the last ":", in any case.
 The order does not move with use.

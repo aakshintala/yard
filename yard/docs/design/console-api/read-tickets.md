@@ -26,7 +26,7 @@ Every open ticket, blocked and held ones included (D-713-1); closed tickets come
 With no query the read gives every ticket whose state is not closed, `{"tickets": [...]}`; `?state=open` is the same.
 The open list stays well under 100 KB where every ticket was over 700 KB.
 
-`?state=closed` gives closed tickets, newest close first (the last `after_merge.done` or `close.requested`; ties newest id first), in a fixed page of 50 read from an index on those events, so a page costs its 50 rows, not the closed tickets there are, as `{"tickets": [...], "next_before": "t-<n>" or null}`.
+`?state=closed` gives closed tickets, newest close first (the time of the last `after_merge.done` or `close.requested` by event sequence; ties newest id first, tickets without either event last by id), in a fixed page of 50 read from `closed_order`, so a page costs its 50 rows, not the closed tickets there are, as `{"tickets": [...], "next_before": "t-<n>" or null}`.
 `next_before` is the page's last ticket while the page is full, else `null`; pass it as `?state=closed&before=t-<n>` for the next page.
 There is no limit parameter.
 `repo=<owner/name>` keeps the read to one repository's tickets (t-1706): it combines with `before`, a page is still 50 of that repository's tickets, `next_before` walks them all, and a repository with no closed ticket gives an empty page.
@@ -173,5 +173,5 @@ Every ticket the store has gets a detail, listed or not: one closed before today
 | `waiting.detail` | string or null | The refusal's own words | ticket_waits.detail |
 | `waiting.since` | ms | When the row opened | ticket_waits.started_at |
 | `comments` | object | The ticket's comment thread (Comments on a ticket): `{topic, to, count}`. `topic` is its root, `null` before the first comment; `to` the role the next comment goes to, `null` when the repo has none; `count` the thread's posts, events aside. The posts are read with `GET /api/topics/{id}`, and the thread is in `threads[]` once. Overview draws them with the shared thread message list and composer | ticket_comments, posts, config |
-| `merge_hold` | object or null | The ticket's merge hold (move.md, section 3), `{by, why, since}` with `since` in ms; `null` with none. The page does not draw it yet | merge_holds |
+| `merge_hold` | object or null | The ticket's merge hold (move.md, section 3), `{by, why, since}` with `since` in ms; `null` with none | merge_holds |
 | `external` | object array | As `tickets[].external` of the list. While it is not empty the held text reads `waiting on <owner>/<repo>#<n>`, parked or not | external_holds |
