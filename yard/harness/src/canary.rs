@@ -200,11 +200,7 @@ mod tests {
     /// A scratch directory holding a stand-in Claude Code that prints the
     /// recorded stream `name`, so no model is started.
     fn fake(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "canary-run-{name}-{}-{:?}",
-            std::process::id(),
-            Instant::now()
-        ));
+        let dir = crate::hermetic::temp_path(&format!("canary-run-{name}"));
         std::fs::create_dir_all(&dir).unwrap();
         let stream =
             Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("tests/streams/{name}.stdout"));
