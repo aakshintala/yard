@@ -121,7 +121,8 @@ fn home_that_cannot_read_offers_try_again_and_change_address() {
     let fake = Arc::new(Fake::silent());
     let mut rt = runtime(&fake, kept(KEPT), PHONE);
     rt.update(|st, _| ui::home::refresh(st));
-    until(&mut rt, home_settled);
+    // Three failed nav reads and their backoffs need more wall time on a busy check host.
+    until_within(&mut rt, Duration::from_secs(60), home_settled);
     assert!(texts(&rt).contains(&format!("Could not reach Yard at {KEPT}")));
     assert!(has(&rt, "try-again") && has(&rt, "change-address"));
     compare(&mut rt, "home-failed-phone");
@@ -143,7 +144,7 @@ fn a_changed_origin_that_fails_leaves_the_kept_one() {
     let fake = Arc::new(Fake::silent());
     let mut rt = runtime(&fake, kept(KEPT), PHONE);
     rt.update(|st, _| ui::home::refresh(st));
-    until(&mut rt, home_settled);
+    until_within(&mut rt, Duration::from_secs(60), home_settled);
     tap(&mut rt, "change-address");
     rt.frame(1.0 / 60.0);
     assert!(
