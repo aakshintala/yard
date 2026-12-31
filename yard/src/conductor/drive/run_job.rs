@@ -352,10 +352,11 @@ impl Conductor<'_> {
             filled.brief.push_str(note);
         }
         let spec = filled.as_ref();
-        // Write before reserving or resuming the first job.
-        self.ensure_build_baseline(step, spec)?;
         let (job, handle) = loop {
             let (job, left_behind) = loop {
+                // A discarded unstarted job can expose a new ticket revision.
+                // Check again before every reservation, not only the first.
+                self.ensure_build_baseline(step, spec)?;
                 // A blocker added since the pass began: a job under way is
                 // read, and no other starts, a retry included.
                 let blockable = step != Step::AfterMerge;
