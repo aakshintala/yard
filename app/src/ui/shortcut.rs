@@ -63,7 +63,11 @@ fn label_for(mac_label: &str, mac: bool) -> String {
 }
 
 pub(super) fn primary(ev: &KeyEvent) -> bool {
-    ev.mods.cmd && (!mac() || !ev.mods.ctrl)
+    primary_for(ev, mac())
+}
+
+fn primary_for(ev: &KeyEvent, mac: bool) -> bool {
+    ev.mods.cmd && if mac { !ev.mods.ctrl } else { !ev.mods.logo }
 }
 
 pub(super) fn letter(ev: &KeyEvent, letter: char) -> bool {
@@ -77,6 +81,27 @@ pub(super) fn letter(ev: &KeyEvent, letter: char) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn primary_uses_the_host_command_key() {
+        let event = |cmd, ctrl, logo| KeyEvent {
+            key: Key::Command('k'),
+            mods: rune::Mods {
+                cmd,
+                ctrl,
+                logo,
+                ..Default::default()
+            },
+        };
+        assert!(primary_for(&event(true, true, false), false));
+        assert!(!primary_for(&event(true, false, true), false));
+        assert!(!primary_for(&event(true, true, true), false));
+        assert!(primary_for(&event(true, false, true), true));
+        assert!(!primary_for(&event(true, true, true), true));
+        assert!(!primary_for(&event(false, false, false), false));
+        assert!(primary_for(&event(true, false, false), false));
+        assert!(primary_for(&event(true, false, false), true));
+    }
+
     #[test]
     fn host_platform_and_labels() {
         assert!(browser_is_mac("MacIntel"));

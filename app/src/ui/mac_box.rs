@@ -807,6 +807,15 @@ pub(crate) mod tests {
                 .unwrap_or_else(|| panic!("no {key}"));
             assert_eq!(e.accessible_name.as_deref(), Some(name.as_str()), "{key}");
             assert_eq!(e.help.as_deref(), Some(help.as_str()), "{key}");
+            if cfg!(target_os = "linux") {
+                assert!(
+                    !e.help
+                        .as_deref()
+                        .unwrap_or_default()
+                        .contains(['⌘', '⌥', '⌃']),
+                    "{key}: Mac shortcut glyph in help"
+                );
+            }
             assert!(
                 e.rect[2] >= icons::TARGET && e.rect[3] >= icons::TARGET,
                 "{key} is {:?}",

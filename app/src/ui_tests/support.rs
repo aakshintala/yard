@@ -1049,6 +1049,15 @@ pub(crate) fn compare_with(rt: &mut Runtime<State>, name: &str, shots: Option<Pa
             !now.contains(['⌘', '⌥', '⌃']),
             "{name}: Mac shortcut glyph on a Ctrl screen"
         );
+        for e in on_screen(rt) {
+            if let Some(help) = e.help.as_deref() {
+                assert!(
+                    !help.contains(['⌘', '⌥', '⌃']),
+                    "{name}: Mac shortcut glyph in help for {:?}: {help}",
+                    e.key
+                );
+            }
+        }
     }
     // A desktop shortcut is drawn differently off the Mac. Keep both drawings so Mac's
     // unchanged labels and geometry remain checked as well as Linux's.
