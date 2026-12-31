@@ -12,7 +12,9 @@ use super::{
     REPLIERS_MAX, ROOT_TEXT_MAX, SIGHTINGS_MS, Thread, closing, cut, question_of, replies_shown,
     resolution, standup, summary_with,
 };
-use crate::store::{OWNER, Pickup, Post, PostKind, QuestionBody, Store, StoreError, Topic};
+use crate::store::{
+    OWNER, Pickup, Post, PostKind, QuestionBody, QuestionState, Store, StoreError, Topic,
+};
 
 pub(super) fn question_json(question: &QuestionBody) -> Value {
     let mut value = json!({
@@ -57,6 +59,35 @@ fn text_of(post: &Post) -> String {
         Some(question) => question.title,
         None => post.body.clone(),
     }
+}
+
+/// Whether `post` is a question inside `topic` that ended with no answer. An
+/// app from before `question_state` takes any unanswered question of an open
+/// thread as waiting, so a read gives such a one as text and never as a card.
+pub(super) fn ended_inside(topic: &Topic, post: &Post) -> bool {
+    post.kind == PostKind::Question
+        && post.id != topic.root.id
+        && !matches!(
+            topic.question_state(post),
+            QuestionState::Open | QuestionState::Answered
+        )
+}
+
+/// A question as text: its title, context, options and recommendation, then
+/// its form card's text form.
+fn question_text(post: &Post, question: &QuestionBody) -> String {
+    let options: Vec<String> = question
+        .options
+        .iter()
+        .map(|option| format!("- {}. {}", option.key, option.label))
+        .collect();
+    let mut parts = vec![question.title.clone()];
+    parts.extend(question.context.iter().cloned());
+    parts.push(options.join("\n"));
+    parts.push(question.recommendation.clone());
+    parts.extend(post.card_text.clone());
+    parts.retain(|part| !part.trim().is_empty());
+    parts.join("\n\n")
 }
 
 /// Post `post`'s reactions as a read draws them: `{emoji, by}` in the order
@@ -269,6 +300,7 @@ pub(super) fn post_json(
 ) -> Result<Value, StoreError> {
     let (picked, by_all) = picked_up(store, post, topic, pickups)?;
     let question = question_of(post);
+    let as_text = question.as_ref().filter(|_| ended_inside(topic, post));
     let answered = question.as_ref().and_then(|_| {
         answers
             .iter()
@@ -280,7 +312,7 @@ pub(super) fn post_json(
         "at": post.at.0,
         "sender": post.sender,
         "kind": post.kind.word(),
-        "text": text_of(post),
+        "text": as_text.map_or_else(|| text_of(post), |question| question_text(post, question)),
         "revision": post.revision,
         "edited": post.edited,
         "repo": post.decision.as_ref().and_then(|reach| reach.repo.clone()),
@@ -290,7 +322,7 @@ pub(super) fn post_json(
         "fyi": post.fyi,
         "reply_to": post.reply_to,
         "quote": quote_json(post, topic, quotes),
-        "question": question.as_ref().map(question_json),
+        "question": question.as_ref().filter(|_| as_text.is_none()).map(question_json),
         "answered": answered,
         "question_state": question.as_ref().map(|_| topic.question_state(post).word()),
         "to": question.as_ref().map(|_| post.addressee.clone()),

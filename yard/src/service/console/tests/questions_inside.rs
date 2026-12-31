@@ -6,6 +6,7 @@ use super::close::{activating, ask, asks, close, queued};
 use super::dismiss::{dismiss, needs_you};
 use super::passkey::{enrolled_with, json_body, request, sign};
 use super::tickets::json_of;
+use super::writes::example_card;
 use super::*;
 use crate::store::{NewPost, PostKind};
 
@@ -57,6 +58,9 @@ fn settling_one_question_leaves_the_thread_and_every_other_question() {
     assert_eq!(dismiss(&world, &phone, &body).1["dismissed"], 1);
     assert_eq!(dismiss(&world, &phone, &body).1["dismissed"], 0, "once");
 
+    let card = example_card().to_string();
+    let closed_card = store.post(closed).unwrap();
+    store.put_card(closed_card, &card).unwrap();
     store.close_with_note(closed, "Neither.", &[]).unwrap();
     let topic = store.topic(root).unwrap();
     let note = topic.replies.last().unwrap();
@@ -66,8 +70,6 @@ fn settling_one_question_leaves_the_thread_and_every_other_question() {
     );
     assert_eq!(store.quotes_in(root).unwrap()[&note.id], closed);
     assert!(store.close_line(note).unwrap().is_some());
-    let asker = ("switchyard".to_string(), format!("topic:{root}"));
-    assert_eq!(queued(&store), [asker], "the asker starts once");
 
     assert!(
         store
@@ -87,6 +89,28 @@ fn settling_one_question_leaves_the_thread_and_every_other_question() {
     assert_eq!(states(&world, root, &all), expected);
     assert!(store.topic(root).unwrap().open);
     assert_eq!(needs_you(&world), [root]);
+
+    // An app from before `question_state` draws a card, with its controls,
+    // for any post with a `question` or a `card` and no `answered`. The three
+    // that ended with no answer are text to it; the others stay cards.
+    let read = json_of(&world, &format!("/api/topics/{root}"));
+    let post = |id: i64| {
+        let mut posts = read["posts"].as_array().unwrap().iter();
+        posts.find(|post| post["id"] == id).unwrap()
+    };
+    for id in [dismissed, closed, withdrawn] {
+        for field in ["question", "card", "card_text", "answered"] {
+            assert_eq!(post(id)[field], Value::Null, "{id} {field}");
+        }
+    }
+    let words = "May I delete them?\n\n- A. Delete\n- B. Keep\n\nA";
+    assert_eq!(post(dismissed)["text"], words);
+    let card_text = store.post(closed).unwrap().card_text.unwrap();
+    assert_eq!(post(closed)["text"], format!("{words}\n\n{card_text}"));
+    for id in [root, answered, open] {
+        assert_eq!(post(id)["text"], "May I delete them?", "{id}");
+        assert!(post(id)["question"].is_object(), "{id}");
+    }
 
     // A settled one takes no answer, pressed, typed or written, and no note.
     for id in [dismissed, closed, withdrawn] {
@@ -115,6 +139,43 @@ fn settling_one_question_leaves_the_thread_and_every_other_question() {
     assert!(needs_you(&world).is_empty());
     assert!(answer(open).0.contains("200"));
     assert_eq!(states(&world, root, &[open]), ["answered"]);
+}
+
+/// In a thread another role opened and follows, closing a question and
+/// answering one each start the role that asked it, once, and no one else.
+#[test]
+fn closing_or_answering_a_question_starts_its_asker_alone() {
+    use super::super::writes::{By, Target, run};
+    for operation in ["close", "answer"] {
+        let (world, _phone) = enrolled_with(&format!("inside-{operation}"), false);
+        let store = activating(&world);
+        let body = asks(false, true);
+        let root = super::writes::root(&world, "flywheel", "owner", PostKind::Question, &body);
+        let question = ask_inside(&world, root);
+        assert!(store.topic(root).unwrap().is_subscribed("flywheel"));
+        assert_eq!(queued(&store), [], "{operation}: nothing waits before it");
+        let id = question.to_string();
+        let (target, body) = match operation {
+            "close" => (Target::Close(id), json!({"text": "Neither."})),
+            _ => (Target::Answer(id), json!({"option": "A"})),
+        };
+        let by = By {
+            label: "phone",
+            signed: true,
+            signed_writes: false,
+        };
+        let roles = ["switchyard", "flywheel"];
+        let body = body.to_string();
+        run(&store, &roles, "switchyard", &target, body.as_bytes(), by).unwrap();
+        // A note starts it on the thread, an answer on the answer itself.
+        let last = store.topic(root).unwrap().replies.last().unwrap().id;
+        let subject = match operation {
+            "close" => format!("topic:{root}"),
+            _ => format!("post:{last}"),
+        };
+        let asker = ("switchyard".to_string(), subject);
+        assert_eq!(queued(&store), [asker], "{operation}");
+    }
 }
 
 /// A thread whose alert is dismissed leaves Needs you with the last of its
