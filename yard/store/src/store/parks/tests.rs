@@ -781,9 +781,17 @@ fn park_moves_are_counted_per_reason_and_pair_of_roles_in_the_window() {
     let (store, clock) = store();
     let roles = ["surveyor", "flywheel", "switchyard"];
     let parks = [("questions", "surveyor"), ("ci_missing", "switchyard")];
-    let store = store.with_routing(routing(&roles, &["switchyard"], &parks));
+    let mut store = store.with_routing(routing(&roles, &["switchyard"], &parks));
     let id = ticket(&store, "one", &[]).id;
     park(&store, id, "questions", "q");
+    // The move's reason precedes a page boundary; unrelated records are not
+    // part of the report's input.
+    for _ in 0..130 {
+        store
+            .append_event(id, "parked", &json!({"reason": "questions"}))
+            .unwrap();
+        store.append_event(id, "padding", &json!({})).unwrap();
+    }
     let mv = |to: &str| {
         store
             .move_park(id, to, "surveyor", Some("yours"), || Ok(()))
@@ -806,6 +814,7 @@ fn park_moves_are_counted_per_reason_and_pair_of_roles_in_the_window() {
         to: to.to_string(),
         moves,
     };
+    let operation = crate::store::testing::count_operation(&mut store);
     assert_eq!(
         store.park_moves(since).unwrap(),
         [
@@ -813,6 +822,8 @@ fn park_moves_are_counted_per_reason_and_pair_of_roles_in_the_window() {
             moves("questions", "flywheel", "switchyard", 1),
         ]
     );
+    assert!(operation.taken().event_rows < 140);
+    drop(operation);
     assert_eq!(store.park_moves(Timestamp(0)).unwrap().len(), 3);
 }
 

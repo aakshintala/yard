@@ -191,43 +191,39 @@ impl Store {
     /// Whether `ticket` is a slice: a `ticket.split` on its record lists it
     /// among the slices.
     pub fn is_slice(&self, ticket: TicketId) -> Result<bool, StoreError> {
-        let own = ticket.to_string();
-        Ok(self.events(ticket)?.iter().any(|row| {
-            row.name == TICKET_SPLIT
-                && row.payload["slices"]
-                    .as_array()
-                    .is_some_and(|slices| slices.iter().any(|id| id.as_str() == Some(&own)))
-        }))
+        self.ticket(ticket)?;
+        Ok(self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM events INDEXED BY events_ticket_name
+             WHERE ticket_id = ?1 AND name = ?2 AND json_type(payload, '$.slices') = 'array'
+             AND EXISTS (SELECT 1 FROM json_each(payload, '$.slices')
+                         WHERE type = 'text' AND value = ?3))",
+            rusqlite::params![ticket.0, TICKET_SPLIT, ticket.to_string()],
+            |row| row.get(0),
+        )?)
     }
 
     /// Whether `ticket` is part of split work: a `ticket.split` is on its
     /// record, as a slice or as the ticket that was split.
     pub fn is_split_work(&self, ticket: TicketId) -> Result<bool, StoreError> {
-        Ok(self
-            .events(ticket)?
-            .iter()
-            .any(|row| row.name == TICKET_SPLIT))
+        self.ticket(ticket)?;
+        Ok(self.last_event_named(ticket, TICKET_SPLIT)?.is_some())
     }
 
     /// The `job` node that ran the ticket's newest questions pass: the name
     /// its `questions.done` event records, which a custom pipeline may give
     /// other than `questions`. A record with none reads as `questions`.
     pub fn questions_node(&self, ticket: TicketId) -> Result<String, StoreError> {
+        self.ticket(ticket)?;
         Ok(self
-            .events(ticket)?
-            .iter()
-            .rev()
-            .find(|row| row.name == "questions.done")
-            .and_then(|row| row.payload["node"].as_str().map(str::to_string))
+            .last_event_named(ticket, "questions.done")?
+            .and_then(|payload| payload["node"].as_str().map(str::to_string))
             .unwrap_or_else(|| "questions".to_string()))
     }
 
     /// Whether the triage role ruled that `ticket` stays whole.
     pub fn is_whole(&self, ticket: TicketId) -> Result<bool, StoreError> {
-        Ok(self
-            .events(ticket)?
-            .iter()
-            .any(|row| row.name == TICKET_WHOLE))
+        self.ticket(ticket)?;
+        Ok(self.last_event_named(ticket, TICKET_WHOLE)?.is_some())
     }
 
     /// File `slices` for the split of the held ticket, in one transaction
@@ -271,19 +267,25 @@ impl Store {
         }
         let slices: Vec<Slice> = serde_json::from_value(slices.clone())?;
         let tx = self.transaction()?;
-        let rows = self.events(ticket)?;
+        let park = self.open_park_event(ticket)?;
         use crate::values::step::ParkReason;
-        let parked = match super::decisions::open_park(&rows) {
-            Some(ParkReason::TooBig) => "too_big",
-            // A role's plan review splits as a too-big park does (t-1260).
-            Some(ParkReason::PlanReview) => "plan_review",
-            _ => {
-                return Err(refuse(format!(
-                    "{ticket} is not parked too_big or plan_review: only a ticket parked at \
+        let parked =
+            match park
+                .as_ref()
+                .and_then(|row| match crate::values::event::Event::from_row(row) {
+                    Ok(crate::values::event::Event::Parked(report)) => Some(report.reason),
+                    _ => None,
+                }) {
+                Some(ParkReason::TooBig) => "too_big",
+                // A role's plan review splits as a too-big park does (t-1260).
+                Some(ParkReason::PlanReview) => "plan_review",
+                _ => {
+                    return Err(refuse(format!(
+                        "{ticket} is not parked too_big or plan_review: only a ticket parked at \
                      one of them is split by hand"
-                )));
-            }
-        };
+                    )));
+                }
+            };
         // The recorded taker: a park moved by hand, or opened before a
         // routing change, is split by the role holding it.
         let taker = match self.open_park(ticket)? {
@@ -448,6 +450,34 @@ fn parent_problem(body: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn split_and_question_records_ignore_unrelated_history() {
+        let (mut store, _) = crate::store::testing::store();
+        let id = crate::store::testing::ticket(&store, "slice", &[]).id;
+        store
+            .append_event(id, TICKET_SPLIT, &json!({"slices": [id.to_string()]}))
+            .unwrap();
+        store.append_event(id, TICKET_WHOLE, &json!({})).unwrap();
+        store
+            .append_event(id, "questions.done", &json!({"node": "custom"}))
+            .unwrap();
+        for _ in 0..100 {
+            store.append_event(id, "padding", &json!({})).unwrap();
+        }
+        let operation = crate::store::testing::count_operation(&mut store);
+        assert!(store.is_slice(id).unwrap());
+        assert!(store.is_split_work(id).unwrap());
+        assert!(store.is_whole(id).unwrap());
+        assert_eq!(store.questions_node(id).unwrap(), "custom");
+        assert!(operation.taken().event_rows <= 3);
+        drop(operation);
+        store
+            .append_event(id, "questions.done", &json!({}))
+            .unwrap();
+        assert_eq!(store.questions_node(id).unwrap(), "questions");
+        assert!(store.is_slice(TicketId(i64::MAX)).is_err());
+    }
 
     /// t-1250: a slice takes its parent's `## Problem`, else the prose
     /// before `Done when`, else nothing.

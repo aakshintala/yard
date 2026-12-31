@@ -49,10 +49,20 @@ The last word, [cited][far] and [Far].
 
 
 class Reflow(unittest.TestCase):
-    def test_deferred_documents_keep_their_old_form(self):
+    def test_install_guide_links_to_unix_users_section(self):
+        install = SCRIPTS.parent / "deploy/INSTALL.md"
+        link = "../docs/design/identities/unix-users.md#3-unix-users-and-what-protects-what"
+        self.assertIn(f"[identities.md section 3]({link})", install.read_text())
+        self.assertIn("## 3. Unix users and what protects what\n", (install.parent / link.split("#")[0]).read_text())
+
+    def test_formerly_deferred_document_is_split_and_incoming_links_follow(self):
         path = "yard/docs/design/pipeline.md"
-        text = "# Pipeline\n\nFirst sentence. Second sentence.\n"
-        self.assertEqual(split_docs.transform({path: text})[path], text)
+        text = "# Pipeline\n\n## Steps\n\nFirst sentence. Second sentence.\n"
+        with mock.patch.object(split_docs, "TABLE", {path: [("steps", "## Steps")]}):
+            result = split_docs.transform({path: text, OTHER: "[Steps](pipeline.md#steps)\n"})
+        self.assertIn("[pipeline/steps.md](pipeline/steps.md): Steps", result[path])
+        self.assertIn("First sentence.\nSecond sentence.", result["yard/docs/design/pipeline/steps.md"])
+        self.assertIn("[Steps](pipeline/steps.md#steps)", result[OTHER])
 
     def check(self, before, after):
         self.assertEqual(split_docs.reflow(before), after)
