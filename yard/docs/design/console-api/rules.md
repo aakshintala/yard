@@ -78,6 +78,9 @@ The API, the fixtures and `contract.sh` stay: the app's tests read the fixtures.
 - Held connections (t-3302): each dispatcher pass, `wait` and slot take keeps its own store connection open while it runs or waits, so every connection's page cache is capped at 512 KiB, not SQLite's 2,000 KiB.
   Twenty connections that had each read 1,499 tickets of the memory fixture's store held 60 MB in use before the cap and 29 MB with it; about 1.1 MB of each is held from opening, whatever the cap.
   How many the live service holds at once, and so how much of the 30 December rise this was, is **not yet measured**.
+  The cap does not lower what idle waits cost: with 8 `wait`s and 28 slot takes held at once, the fixture's `yardd` held 96 MB with it and 94 MB without.
+  The live work record of 31 December (20:20Z to 20:40Z) shows memory highs of 247 to 349 MB while `command build` and `dispatcher pass` ran most often; it does not say what holds the memory.
+  The memory test runs no dispatcher pass, so what holds the rise is **still not named** and the service is not shown to stay under 150 MB at that load.
 - Allocator diagnosis (t-2752): on Linux with glibc, `yard status --history` also prints each sample's allocator in-use bytes (including mmap allocations and thread caches), free bytes and arena count; its JSON adds `allocator: {in_use_bytes, free_bytes, arenas}`.
   Other platforms and samples taken before this instrumentation have `allocator: null`; a failed arena-count read has `arenas: null`.
   `yard status --json` gives the current accounting at `memory.allocator`.

@@ -8,13 +8,16 @@
 
 use crate::hermetic;
 
-use std::io::{BufReader, Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::os::unix::net::UnixStream;
 use std::process::{Child, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use yard::cli::{BuildCommand, Command, SlotCommand, WaitArgs};
 use yard::ports::clock::SystemClock;
+use yard::service::server::Request;
 use yard::store::Store;
 
 struct Daemon(Child, std::path::PathBuf);
@@ -396,6 +399,29 @@ fn fixture() -> (
         [session],
     )
     .unwrap();
+    // One lane token per running job, so it can wait for a build slot.
+    let jobs: Vec<(i64, i64)> = db
+        .prepare(
+            "SELECT j.id, r.ticket_id FROM jobs j JOIN runs r ON r.id = j.run_id
+             WHERE j.state IS NULL ORDER BY j.id",
+        )
+        .unwrap()
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    for (job, ticket) in jobs {
+        let hash: String = ring::digest::digest(&ring::digest::SHA256, lane_token(job).as_bytes())
+            .as_ref()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        db.execute(
+            "INSERT INTO tokens (identity, hash, ticket_id, created_at) VALUES (?1, ?2, ?3, 0)",
+            rusqlite::params![format!("lane:t-{ticket}"), hash, ticket],
+        )
+        .unwrap();
+    }
     drop(db);
 
     let log = std::fs::File::create(root.join("yardd.log")).unwrap();
@@ -636,4 +662,94 @@ fn console_read_timing_sweep() {
             );
         }
     }
+}
+
+fn lane_token(job: i64) -> String {
+    format!("memory-fixture-lane-token-{job:020}")
+}
+
+/// Send `command` to `yardd` and give its answer: on the network API with
+/// `token`, as a lane elsewhere does, or else on the socket as the owner.
+fn ask(socket: &std::path::Path, listen: &str, command: Command, token: Option<String>) -> String {
+    let request = Request {
+        command,
+        stdin: String::new(),
+        token: None,
+    };
+    let body = serde_json::to_string(&request).unwrap();
+    let mut answer = String::new();
+    match token {
+        None => {
+            let mut stream = UnixStream::connect(socket).unwrap();
+            stream.write_all(format!("{body}\n").as_bytes()).unwrap();
+            BufReader::new(stream).read_line(&mut answer).unwrap();
+        }
+        Some(token) => {
+            let mut stream = TcpStream::connect(listen).unwrap();
+            write!(
+                stream,
+                "POST /v1/command HTTP/1.1\r\nHost: {listen}\r\nAuthorization: Bearer {token}\r\n\
+                 Content-Type: application/json\r\nContent-Length: {}\r\n\
+                 Connection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+            stream.read_to_string(&mut answer).unwrap();
+            answer = answer
+                .split("\r\n\r\n")
+                .nth(1)
+                .unwrap_or(&answer)
+                .to_string();
+        }
+    }
+    answer
+}
+
+/// 28 lanes waiting for a build slot and 8 `wait`s, held open at once
+/// (t-3302). The cap on a connection's pages does not change this figure, and
+/// no dispatcher pass runs here.
+#[test]
+fn yardd_stays_within_its_memory_limit_while_waits_and_slot_takes_are_held() {
+    let (root, _config, daemon, listen, worker) = fixture();
+    let pid = daemon.0.id();
+    let socket = root.join("yardd.sock");
+    allocator_sample(&listen, "before-held");
+    std::thread::scope(|scope| {
+        let (socket, listen) = (&socket, &listen);
+        let waits = (0..8).map(|_| {
+            scope.spawn(move || {
+                let command = Command::Wait(WaitArgs {
+                    for_name: "surveyor".to_string(),
+                    after: 1_000_000_000,
+                    timeout: Some(20),
+                });
+                ask(socket, listen, command, None)
+            })
+        });
+        let takes = (0..28).map(|n| {
+            scope.spawn(move || {
+                let job = 31679 + n % 22;
+                let command = Command::Build(BuildCommand::Slot {
+                    command: SlotCommand::Take {
+                        job: format!("k{job}"),
+                        wait_ms: Some(20_000),
+                        run: None,
+                    },
+                });
+                ask(socket, listen, command, Some(lane_token(job)))
+            })
+        });
+        let held: Vec<_> = waits.chain(takes).collect();
+        std::thread::sleep(Duration::from_secs(10));
+        let open = held.iter().filter(|request| !request.is_finished()).count();
+        let own = status_kb(pid, "RssAnon:") / 1024;
+        allocator_sample(&listen, "held");
+        eprintln!("memory held: open={open} now={own} MiB");
+        for request in held {
+            eprintln!("answer: {:.200}", request.join().unwrap());
+        }
+        assert_eq!(open, 36, "not every request was held open");
+        assert!(own < 150, "yardd holds {own} MB with {open} requests held");
+    });
+    drop(worker);
 }
