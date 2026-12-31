@@ -1,8 +1,8 @@
 #!/bin/sh
 # Yard's repo's `merge_check` (contracts.md, the merge step): run at the merge
-# step on the pushed head merged with main. Lists src/store/migrations/ and
+# step on the pushed head merged with main. Lists store/src/store/migrations/ and
 # fails, naming both files, when two migrations share a version outside
-# SHARED_VERSIONS in src/store/migration_checks.rs (an exact match of the
+# SHARED_VERSIONS in store/src/store/migration_checks.rs (an exact match of the
 # version and its slugs, as `no_two_migrations_share_a_version_but_the_listed_ones`
 # reads it). Two branches that each add a migration at one version both pass
 # their own CI; only the merged tree shows the clash (t-398).
@@ -12,8 +12,8 @@
 # Usage: merge-check.sh [<crate dir>], default the directory above this script.
 set -eu
 crate="${1:-$(cd "$(dirname "$0")/.." && pwd)}"
-migrations="$crate/src/store/migrations"
-checks="$crate/src/store/migration_checks.rs"
+migrations="$crate/store/src/store/migrations"
+checks="$crate/store/src/store/migration_checks.rs"
 for path in "$migrations" "$checks"; do
   if [ ! -e "$path" ]; then
     echo "merge-check.sh: $path is missing" >&2

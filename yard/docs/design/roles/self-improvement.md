@@ -109,8 +109,10 @@ An open or fired commitment whose last three recorded runs after fires added not
 - The summary is a reply in the stand-up's topic, so there is one thread and the owner's replies go there (D-1503-1).
   It is the chair's first reply there that names `owner` (`--to owner`) or replies to one of the owner's posts, from its `standup` activation or its session, at most 1,500 bytes; a longer one is refused, naming the limit.
   Later replies of the chair to `owner` are ordinary replies with no such limit.
+  It takes the status note's shape (### The status note, The template; t-3309): a bold opening sentence, then **What changed**, **What's going right**, **What's going wrong** and **What I'm doing next**, each always present, saying "None."
+  when empty.
   It says what changed and why it matters to the owner, what was dropped and why, what each problem cost and who is on it, and what to expect by the next stand-up; it uses no ids and explains any term the owner hasn't used.
-  It asks nothing; a keep-list matter is a question of its own.
+  It asks nothing, so it has no **From you**; a keep-list matter is a question of its own.
   Summaries posted before this in a thread of their own stay there.
   What the owner is shown of the thread, and told of, is console-api.md (Stand-ups).
 - The owner's post in the topic starts a role, before and after the close, by the rules any thread has (D-1511-1): each role it tags, else the role whose post the owner chose with Reply, else the chair (t-3019, changing D-1511-1: a tag no longer also starts the role replied to); the post's `--fyi` keeps a role it names from starting, and no brief lists the post (section 3, For your information).

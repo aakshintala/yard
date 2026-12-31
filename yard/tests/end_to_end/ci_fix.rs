@@ -2,6 +2,7 @@
 //! `rerun_failed_checks`; t-847, D-847-1).
 
 use super::*;
+use yard::StoreConfig;
 
 const TEST: &str = "widget::holds_three";
 

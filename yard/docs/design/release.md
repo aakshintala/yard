@@ -212,7 +212,7 @@ It is public, so it names no machine, account or person.
 | 5 | On a Mac home, each tool identities.md section 3 supports hosts the chief. Each it does not support is refused by name, and that refusal is the pass | A clean Mac |
 | 6 | An update from `rc.1`, its undo, and a restore from a backup | Clean Ubuntu and a clean Mac |
 | 7 | Sleep, and a restart with FileVault on (t-1939, setup.md section 7) | A real Mac |
-| 8 | The apps by hand: web in Safari (t-1791) and in Chrome on Android (t-1792), Linux on a real desktop (t-1862), the Mac, the iPhone | Real devices, and Android's emulator |
+| 8 | The apps by hand: Linux on a real desktop (t-1862), the Mac, the iPhone | Real devices |
 | 9 | A rented machine takes a real ticket (t-1894) | boat.dev |
 | 10 | Each guide of section 6 is followed from its first line by someone who did not write it: a user guide by a person or a chief on a clean machine, an extension guide by a job told to add a made-up adapter from the guide alone | As each guide says |
 
@@ -260,7 +260,7 @@ On an install that updates from releases:
    The chief reads the notes and tells the person, in its own words, what changed, what they must do, how long yard will be paused, and whether it can be rolled back later.
 3. The chief runs `yard deploy start <number>`.
    That files a question with the number and changes nothing.
-   The update goes on only at the person's recorded yes: from the app, the web version, or `yard-setup answer` in a terminal.
+   The update goes on only at the person's recorded yes: from the app or `yard-setup answer` in a terminal.
    This is the pattern of `yard host rent` (machines.md section 4).
 4. A yes covers that release and no later one.
    After "Not now" the same release is not raised again unless the person asks.
@@ -572,7 +572,7 @@ For the owner, beside the table at the end of section 4:
 - OPEN: whether yard takes changes from people outside, and who reviews them.
 - OPEN: how a person other than the owner gets the iPhone and Mac app.
   Today it is built and signed on one Mac for one person's devices (app.md).
-  The web version is the answer unless the owner wants a store or TestFlight, which needs a paid Apple account and tickets this list doesn't have.
+  A store or TestFlight needs a paid Apple account and tickets this list does not have.
 
 To be checked by the row named:
 

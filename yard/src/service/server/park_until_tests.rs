@@ -1,6 +1,7 @@
 //! `yard job stop --until` (`docs/design/parks.md`, section 2, "A stop can
 //! say when to unpark").
 
+use crate::StoreConfig;
 use std::time::Duration;
 
 use super::*;

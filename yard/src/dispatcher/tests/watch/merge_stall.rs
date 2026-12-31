@@ -1,6 +1,7 @@
 //! The merge stall (pipeline.md, "The watch"; t-2825).
 
 use super::*;
+use crate::StoreConfig;
 use crate::ports::HeldBy;
 
 /// A ticket whose record has it at the merge step.

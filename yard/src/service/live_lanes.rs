@@ -1,5 +1,6 @@
 //! [`LiveLanes`], the real adapters a pass runs with.
 
+use crate::StoreConfig;
 use crate::ports::github::redact::RedactorConfig;
 
 use std::path::{Path, PathBuf};
@@ -404,7 +405,7 @@ impl Lanes for LiveLanes {
         // The worktree is on the ticket's host: read it through that host's
         // worker when the host has one.
         let host = ticket_host(&store, &self.config.get(), ticket)?;
-        let git: Box<dyn Git> = match dispatcher::forgotten(&store.events(ticket)?) {
+        let git: Box<dyn Git> = match store.forgotten_placement(ticket)? {
             Some(_) => Box::new(live.git),
             None => self.git(&host, live.git)?,
         };
@@ -713,7 +714,7 @@ impl Lanes for LiveLanes {
         // As `adopt` reads it: on the ticket's host, through its worker when
         // it has one; a ticket `yard host forget` took is on this box.
         let host = ticket_host(&store, &self.config.get(), ticket)?;
-        let git: Box<dyn Git> = match dispatcher::forgotten(&store.events(ticket)?) {
+        let git: Box<dyn Git> = match store.forgotten_placement(ticket)? {
             Some(_) => Box::new(live.git),
             None => self.git(&host, live.git)?,
         };
@@ -786,10 +787,9 @@ pub(crate) fn ticket_host(
     config: &Config,
     ticket: TicketId,
 ) -> Result<String, StoreError> {
-    let events = store.events(ticket)?;
-    Ok(dispatcher::placed(&events)
-        .unwrap_or(&config.service.host)
-        .to_string())
+    Ok(store
+        .placed_on(ticket)?
+        .unwrap_or_else(|| config.service.host.clone()))
 }
 
 /// A host not in `[hosts]` is down, never this process: a ticket placed on
@@ -928,7 +928,7 @@ impl LiveLanes {
         ticket: TicketId,
         live: LiveGit,
     ) -> Result<Box<dyn Git>, ConductorError> {
-        let forgotten = dispatcher::forgotten(&store.events(ticket)?).is_some();
+        let forgotten = store.forgotten_placement(ticket)?.is_some();
         Ok(match config.remote(host) && !forgotten {
             true => Box::new(RemoteGit {
                 workers: self.workers.clone(),
@@ -1074,7 +1074,7 @@ impl LiveLanes {
     ) -> Result<Report, ConductorError> {
         // A ticket `yard host forget` took from its host runs here, on the
         // box's own clone, where its worktree is not.
-        let forgotten = dispatcher::forgotten(&store.events(ticket)?).is_some();
+        let forgotten = store.forgotten_placement(ticket)?.is_some();
         let remote = config.remote(host) && !forgotten;
         // Each job and check starts on the config file in force then, with
         // the set values over it, not the one the pass began with; a running

@@ -1,8 +1,8 @@
 ## Migrations
 
-- A migration is one file in `src/store/migrations/`, named `<YYYYMMDDHHMM>_<slug>.sql`: the UTC date and time it was written, then lowercase letters, digits and `_`.
+- A migration is one file in `store/src/store/migrations/`, named `<YYYYMMDDHHMM>_<slug>.sql`: the UTC date and time it was written, then lowercase letters, digits and `_`.
   The first is `0000_baseline.sql`, which sorts before every dated name.
-- `build.rs` lists the directory in name order at compile time.
+- `store/build.rs` lists the directory in name order at compile time.
   There is no list to edit, so two branches that each add a migration do not conflict.
 - The store records each applied migration by name in the `migrations` table (`name`, `applied_at`).
   At open it applies, in name order, every known migration not recorded, each in its own transaction with its record.
@@ -26,7 +26,7 @@
 - The start-to-finish upgrade test opens a historical-schema store with the new `yardd` and reads its ticket, post and decision through `yard`, so an upgrade must leave that history accessible.
 - A recorded name this build does not know is refused at open: the binary is older than the store.
 - Old migrations may be squashed while no kept store needs them; this ends at the 1.0.0 tag (`design/release.md` section 5).
-  `0000_baseline.sql` holds the schema and seed rows a fresh store had when the migrations before it were squashed, and `src/store/migrations/replaced.txt` names those migrations, under one `## squash <date>` line per squash.
+  `0000_baseline.sql` holds the schema and seed rows a fresh store had when the migrations before it were squashed, and `store/src/store/migrations/replaced.txt` names those migrations, under one `## squash <date>` line per squash.
   A migration from a branch cut before a squash that merges after it still applies after the baseline, on a fresh store and on the live one (t-603).
 
 | Until 1.0.0 is tagged | From the tag on |
@@ -43,8 +43,8 @@
 - `scripts/repo-checks.sh`'s `merge-check` warns, without failing, when more than 50 SQL migrations follow `0000_baseline.sql`.
 - To squash, when more than 50 migrations follow the baseline or on request: squash only migrations the running build already has; a newer migration stays a file after the baseline.
   The ticket names that build.
-  Rewrite `0000_baseline.sql` as a fresh store's schema and seed rows (rows before triggers), delete the migrations it now holds, list them under a new `## squash` line in `replaced.txt`, and replace the fixtures `src/store/testdata/pre_squash.db` (a store the build before wrote), `pre_squash_schema.sql` and `pre_squash_rows.txt` (its schema and a fresh store's rows) with ones from the build before.
-  `src/store/baseline/tests.rs` proves the squash against them.
+  Rewrite `0000_baseline.sql` as a fresh store's schema and seed rows (rows before triggers), delete the migrations it now holds, list them under a new `## squash` line in `replaced.txt`, and replace the fixtures `store/src/store/testdata/pre_squash.db` (a store the build before wrote), `pre_squash_schema.sql` and `pre_squash_rows.txt` (its schema and a fresh store's rows) with ones from the build before.
+  `store/src/store/baseline/tests.rs` proves the squash against them.
   A data step the deleted migrations ran in Rust goes with them, unless a fresh store needs it, when it becomes the baseline's.
 - `yardd` and the CLI open the store with `Store::open_configured`: when a migration is pending, a fold included, it first writes a `VACUUM INTO` copy to `[service] backup_dir`, named `yard-before-<last applied migration>-<UTC time>.db.zst` (compressed, below), the time as `YYYYMMDDTHHMMSSZ`, and refuses to open if the copy fails.
   The config's role names are set on the store before a migration runs, so a data step that asks which names are roles sees the configured ones; the rest of the routing is set after.
@@ -208,5 +208,5 @@
   The one exception is a squash, which replaces the listed migrations wholesale by the procedure above.
 - A migration that rebuilds a table (create a new table, copy, drop, rename) copies every column and row the table has on `main` at the time it merges, not only those its branch knew.
   A branch whose migration sorts before one already on `main` renames it to sort after it, to a version no other migration has.
-  `src/store/migration_checks.rs` applies every migration to an empty store with a row in each table and fails on a lost column, row or value, unless listed there beside the migration with a reason, and on two migrations that share a version, unless listed there, a list that never grows (t-140).
-  A squash empties both lists with the migrations they name; `src/store/baseline/tests.rs` checks that a store built from the baseline has the schema (tables, columns, types, indexes, views, triggers) and seed rows of the store the replaced migrations built, and that a store at the last replaced migration folds and loses no row.
+  `store/src/store/migration_checks.rs` applies every migration to an empty store with a row in each table and fails on a lost column, row or value, unless listed there beside the migration with a reason, and on two migrations that share a version, unless listed there, a list that never grows (t-140).
+  A squash empties both lists with the migrations they name; `store/src/store/baseline/tests.rs` checks that a store built from the baseline has the schema (tables, columns, types, indexes, views, triggers) and seed rows of the store the replaced migrations built, and that a store at the last replaced migration folds and loses no row.

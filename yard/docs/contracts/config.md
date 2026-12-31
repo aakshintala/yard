@@ -156,7 +156,10 @@
   Any other value fails config load.
 - `[repos.<name>] host_for_label = { "<label>" = "<kind>" }` (default none): a ticket carrying the label is placed only on a host of that kind, the `os` the host's worker sends in `capacity` (yardd's own for a host in process), and one carrying none prefers the other kinds; labels naming two kinds hold it, and a `host:` mark overrides it (worker.md section 6).
   A kind other than `mac` or `linux` fails config load.
-- `[repos.<name>] mac_checks = ["<check>"]` (default none): checks that run only on macOS; a CI failure only in them sends the next fix job to a connected Mac host, or parks `ci_failed` with none (repos.md section 2).
+- `[repos.<name>] linux_checks = ["<check>"]` (default none): Linux CI checks; a failure exclusively in these moves an eligible yardd-marked Mac ticket to an unmarked Linux host, or keeps a role-marked ticket or one that cannot move on Mac with a warning.
+  The same entry in both lists fails config load.
+  In both lists, `*` matches any text and all other characters, including brackets, are literal; a check matched by both lists counts as neither (repos.md section 2).
+- `[repos.<name>] mac_checks = ["<check>"]` (default none): checks that run only on macOS, with the same wildcard and dual-match rules as `linux_checks`; a CI failure only in them sends the next fix job to a connected Mac host, or parks `ci_failed` with none (repos.md section 2).
   Yard's `check-macos` runs on a timer and not on pull requests, so it reaches a pushed head only when started by hand (t-2337).
 - `[repos.<name>] generated = [{ paths = "<glob>", regenerate = "<command>" }]` (repos.md section 2; t-838): generated files and the command that writes them, default none.
   `paths` is a glob as `merge_uncounted`'s; an empty `regenerate`, a glob that does not parse or an unknown key fails config load.

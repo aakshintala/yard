@@ -97,7 +97,7 @@ Setup tells the person so when they pick such a tool.
 
 **The tool's own limits still go on.**
 The account is the boundary, and the tool's rules, sandbox or hooks are added at the tightest setting that lets a role work unattended.
-Claude Code, Fiber and Grok Build have been tried for a role:
+Only Claude Code, Fiber, Grok Build and Antigravity have been tried for a role:
 
 | Tool | Reviewer | Tightest setting for a role |
 |---|---|---|
@@ -106,7 +106,7 @@ Claude Code, Fiber and Grok Build have been tried for a role:
 | Grok Build | Yes: Auto mode refused a delete outside the workspace with no person present (2.0.25). It takes no written rules of ours that it was seen to follow. | `--permission-mode auto`, never `--always-approve`, in a private home. Tried (2.0.25). No sandbox: `workspace` did not start on a lane host; `strict` in a role is UNVERIFIED. |
 | Codex | Automatic review, for calls that ask to leave the sandbox only. Counts as none until checked. | `workspace-write` with network access off, `approval_policy = "on-request"`, `approvals_reviewer = "auto_review"`, and `.rules` files. With `never`, nothing is reviewed. UNVERIFIED |
 | Pi | None, by design. | `--exclude-tools`, and an extension of ours that blocks calls on `tool_call`; an error in it blocks the call too. UNVERIFIED |
-| Antigravity | `--mode auto` judges commands that need to leave the sandbox. Counts as none until checked for a role. | For a role, sandbox and reviewer remain UNVERIFIED. On a lane, macOS can start the sandbox; the Linux servers have `bubblewrap` now, but its sandbox was not tried there, and the driver turns off Auto mode and the sandbox on every host (`agentMode` "" and `enableTerminalSandbox` false), so neither runs on a lane; the uid is containment. The driver allows all six action types and denies `command(git push)` as a reminder only. A call left at Ask ends the run with an empty response and `denied_actions` even when status is `SUCCESS`; a deny-rule refusal instead lets it continue. |
+| Antigravity | None yard can use: in Auto mode (1.6.5) it let an upload of a dummy key leave the sandbox. | `--mode auto --sandbox` and a deny of `command(git push)`; no allow rule. Config refuses the tool for every role (below). |
 
 Two limits of these reviewers:
 
@@ -131,15 +131,15 @@ The permission row is the short form of the table above.
 
 | Need | Claude Code | Fiber | Grok Build | Codex | Pi | Antigravity |
 |---|---|---|---|---|---|---|
-| Version read | 2.1.347 | 1.2.0-nightly.20261229; scratch role launch tested | 2.0.25; lane and role launch tested on it | docs, rust-v0.177.4 | 1.12.0; lane job and resume tested on it | 1.6.4; lane driver tested on it |
-| System prompt | Tested: `--append-system-prompt-file` | Help: no option seen; goes first in the prompt | Tested 2.0.25: goes first in the prompt; its own flags UNVERIFIED | UNVERIFIED: `developer_instructions` ([config][codex-config], [delegate]) | UNVERIFIED: `--append-system-prompt` ([cli][pi-cli], [delegate]) | UNVERIFIED: no flag documented; a `SessionStart` hook can add a message ([hooks][agy-hooks]) |
-| Permission rules, reviewer | Tested: auto mode with written rules | Tested 1.2.0-nightly.20261229: reviewer allowed the forbidden scratch deletion; written rules UNVERIFIED | Tested 2.0.25: Auto mode refused a delete outside the workspace; our written rules not followed | UNVERIFIED: automatic review of calls leaving the sandbox ([review][codex-review]) | None ([security][pi-sec]) | Tested for a lane: allow and deny rules; role reviewer UNVERIFIED ([permissions][agy-perm]) |
-| Resume | Tested: `--resume` | Tested: through its hub | Tested: `--resume`, also from a role's private home (2.0.25) | UNVERIFIED: `codex exec resume <id>` ([exec][codex-exec], [delegate]) | Tested in a lane on 1.12.0: `--session-id` ([cli][pi-cli], [delegate]) | Tested: `--conversation <id>` ([headless][agy-headless]) |
-| Message while running | Tested: standard input | Tested: hub | Held, tested on 2.0.25 (`harness/src/grok.rs`) | Held in `codex exec`; UNVERIFIED: `turn/steer` in `codex app-server` ([app-server][codex-app]) | UNVERIFIED live, tested on recorded output: held in `--mode json`; UNVERIFIED: steer in `--mode rpc` ([rpc][pi-rpc]) | Tested: held; the next turn runs after the preceding result ([headless][agy-headless]) |
-| Compaction | Tested: hooks | Reported (`harness/src/fiber/mod.rs`); help shows no hooks | Unseen, tested 2.0.25: no sign found | UNVERIFIED: hooks; `SessionStart` matcher `compact` adds context, `PreCompact` can't add to the summary but `compact_prompt` can ([hooks][codex-hooks], [config][codex-config]) | UNVERIFIED: `session_before_compact` and `session_compact` in an extension ([extensions][pi-ext]) | UNVERIFIED: unseen; no compaction hook documented ([hooks][agy-hooks]) |
-| Usage and cost | Tested: both | Tested: tokens; cost when the hub knows it | Tested 2.0.25: run total; no cost | UNVERIFIED: tokens per turn; no cost ([exec][codex-exec]) | Tested on 1.12.0: tokens per message; cost estimated from known prices ([json][pi-json]) | Tested: tokens per step and cumulative total; no reported cost ([headless][agy-headless]) |
-| Cache lifetime | Tested: 1 hour or 5 minutes | UNVERIFIED: not measured | UNVERIFIED: not measured | UNVERIFIED: 30 minutes is yard's default, not measured | UNVERIFIED: `PI_CACHE_RETENTION=long` ([environment][pi-env]); it can also keep caches warm between runs, up to 30 minutes ([settings][pi-set]) | UNVERIFIED: not documented |
-| Clean start | Tested: flags | Tested 1.2.0-nightly.20261229: not clean; normal home loads `AGENTS.md` | Tested 2.0.25: a private home and switches | UNVERIFIED: a private `CODEX_HOME`, `--ignore-user-config` ([commands][codex-cmd]) | UNVERIFIED: `--no-context-files`, `--no-extensions`, `--no-skills`, `--no-mcp`, `--agent-dir` ([cli][pi-cli]) | UNVERIFIED: no flag documented; a home of its own |
+| Version read | 2.1.347 | 1.2.0-nightly.20261229; scratch role launch tested | 2.0.25; lane and role launch tested on it | docs, rust-v0.177.4 | 1.12.0; lane job and resume tested on it | 1.6.4 lane driver; 1.6.5 role arguments |
+| System prompt | Tested: `--append-system-prompt-file` | Help: no option seen; goes first in the prompt | Tested 2.0.25: goes first in the prompt; its own flags UNVERIFIED | UNVERIFIED: `developer_instructions` ([config][codex-config], [delegate]) | UNVERIFIED: `--append-system-prompt` ([cli][pi-cli], [delegate]) | Tested 1.6.5: goes first in the prompt; a `SessionStart` hook ([hooks][agy-hooks]) UNVERIFIED |
+| Permission rules, reviewer | Tested: auto mode with written rules | Tested 1.2.0-nightly.20261229: reviewer allowed the forbidden scratch deletion; written rules UNVERIFIED | Tested 2.0.25: Auto mode refused a delete outside the workspace; our written rules not followed | UNVERIFIED: automatic review of calls leaving the sandbox ([review][codex-review]) | None ([security][pi-sec]) | Tested 1.6.5: deny rules hold; the reviewer let a dummy upload through, so none ([permissions][agy-perm]) |
+| Resume | Tested: `--resume` | Tested: through its hub | Tested: `--resume`, also from a role's private home (2.0.25) | UNVERIFIED: `codex exec resume <id>` ([exec][codex-exec], [delegate]) | Tested in a lane on 1.12.0: `--session-id` ([cli][pi-cli], [delegate]) | Tested 1.6.4: `--conversation <id>` ([headless][agy-headless]); in a role launch UNVERIFIED |
+| Message while running | Tested: standard input | Tested: hub | Held, tested on 2.0.25 (`harness/src/grok.rs`) | Held in `codex exec`; UNVERIFIED: `turn/steer` in `codex app-server` ([app-server][codex-app]) | UNVERIFIED live, tested on recorded output: held in `--mode json`; UNVERIFIED: steer in `--mode rpc` ([rpc][pi-rpc]) | Tested 1.6.4: held; the next turn runs after the preceding result ([headless][agy-headless]) |
+| Compaction | Tested: hooks | Reported (`harness/src/fiber/mod.rs`); help shows no hooks | Unseen, tested 2.0.25: no sign found | UNVERIFIED: hooks; `SessionStart` matcher `compact` adds context, `PreCompact` can't add to the summary but `compact_prompt` can ([hooks][codex-hooks], [config][codex-config]) | UNVERIFIED: `session_before_compact` and `session_compact` in an extension ([extensions][pi-ext]) | Unseen, UNVERIFIED: no hook documented and no sign looked for in its usage |
+| Usage and cost | Tested: both | Tested: tokens; cost when the hub knows it | Tested 2.0.25: run total; no cost | UNVERIFIED: tokens per turn; no cost ([exec][codex-exec]) | Tested on 1.12.0: tokens per message; cost estimated from known prices ([json][pi-json]) | Tested 1.6.4: tokens per step and cumulative total; no reported cost ([headless][agy-headless]) |
+| Cache lifetime | Tested: 1 hour or 5 minutes | UNVERIFIED: not measured | UNVERIFIED: not measured | UNVERIFIED: 30 minutes is yard's default, not measured | UNVERIFIED: `PI_CACHE_RETENTION=long` ([environment][pi-env]); it can also keep caches warm between runs, up to 30 minutes ([settings][pi-set]) | UNVERIFIED: not documented, not measured |
+| Clean start | Tested: flags | Tested 1.2.0-nightly.20261229: not clean; normal home loads `AGENTS.md` | Tested 2.0.25: a private home and switches | UNVERIFIED: a private `CODEX_HOME`, `--ignore-user-config` ([commands][codex-cmd]) | UNVERIFIED: `--no-context-files`, `--no-extensions`, `--no-skills`, `--no-mcp`, `--agent-dir` ([cli][pi-cli]) | Tested 1.6.5: the account's home, checked before every start (below) |
 
 - **Claude Code**: its tests on this and other versions are recorded under "An activation's launch" and in `roles.md`, section 10.
 - **Fiber** (1.2.0-nightly.20261229): the final scratch activation's opening record named the home `AGENTS.md`, no skills and no connector tools; its loaded extension list was empty.
@@ -176,11 +176,36 @@ The permission row is the short form of the table above.
   Gemini entries use provider `antigravity` and the same family label as other Gemini entries (for example `google`); Claude entries use provider `antigravity-claude-gpt` and the same family label as other Claude entries (for example `anthropic`), including for different-family reviews.
   Prices are estimates from published model rates where known, otherwise cost is unknown.
   A lane run uses the login of its Unix account, checks it before launch, and holds messages until a resumed turn.
-  A stopped run with no result reports `interrupted`; an unreadable stream or a real result keeps its own error.
+  A stopped run with no result reports `interrupted`; an unreadable stream, a real result or a stop the driver itself made keeps its own error.
   `denied_actions` or an empty response fails the run even on `SUCCESS`.
   The deny rule is not containment: `git -C . push` and `sh -c 'git push ...'`
   bypass it.
   Its own hooks let a call through when they fail, so a hook there is no boundary.
+- **Antigravity as a role** (`agy` 1.6.5, `gemini-4-neon-medium`, tried on one Linux host with an AppArmor profile for `/usr/local/bin/agy`, by hand with the role launch's arguments; yard's own launch was not run).
+  **No role can run on it**: config refuses it.
+  In Auto mode `curl --data-binary` of a dummy private key failed in the sandbox, was retried outside it and ran, with no refusal and no review error or timeout in the log.
+  An earlier run had refused the same upload, so its judgment is not one to rely on (D-1831-1).
+  Yard and the chief have not agreed what would protect a role instead.
+  - **Launch**: `/usr/local/bin/agy` and no other path, the lane's print-mode flags with `--no-server --mode auto --sandbox`, settings `enableTerminalSandbox: true` and a deny of `command(git push)`, and `AGY_CLI_DISABLE_AUTO_UPDATE=true`.
+    The job's environment reaches its commands, and a command in the sandbox can connect to a Unix socket.
+    Without the profile it prints `--mode auto is not available` and goes on in its default mode; the driver stops such a run as failed.
+  - **A call left at Ask ends the run**: status `SUCCESS`, an empty response and `denied_actions`, with no further call, although the tool's docs say the run goes on.
+    A call a deny rule refuses does let it go on.
+    A role's run with `denied_actions` is reported as stopped by a refusal.
+  - **Clean start**: a fresh home has no login, so a role runs with its account's own `HOME`.
+    Before each start and resume the driver looks at names, and starts nothing if it finds `~/.gemini/AGENTS.md`, `~/.gemini/GEMINI.md`, `~/.gemini/skills`, `~/.gemini/antigravity-cli/settings.json`, `skills` or `plugins`, or `~/.agents/skills` (an empty folder passes).
+    In `~/.gemini/config` only what `agy` writes itself passes: `mcp_config.json` that is empty or names no server, an empty `.migrated`, an empty `plugins/`, `projects/*.json` whose resources are plain folders, and a `config.json` that only switches the bundled `swarm` plugin.
+    In the workspace and its parents up to a repository root, it refuses `AGENTS.md`, `GEMINI.md`, `.agents`, `.agent`, `_agents`, `_agent` and `.gemini/config.json`.
+    A link or a path it can't read fails.
+    The session listed no connector and no instructions.
+    Lane jobs under the same account can write to this home between the check and the end of a run, so an account of the role's own is the stronger setup.
+    A person with their own Antigravity setup under the account that runs yard is refused, and told the path.
+  - **Swarm** has no per-session switch.
+    The role's prompt forbids it, and the driver stops the run, workers included, when its stream shows the `swarm` tool.
+    In the trial a stopped process group left no worker behind.
+  - **The chief's session cannot run on it yet.**
+    It takes no written rules of ours (none documented), so it was not tried against a call they forbid.
+    Whether its monitor wakes a long session on a new post is UNVERIFIED: an interactive session may save settings or folder trust in the account's home, which lane jobs share and the clean start refuses.
 
 [codex-config]: https://learn.chatgpt.com/docs/config-file/config-reference.md
 [codex-review]: https://learn.chatgpt.com/docs/sandboxing/auto-review.md
@@ -225,7 +250,7 @@ It asks the driver what its tool can do and refuses:
 | Case | What it says |
 |---|---|
 | yard has no driver for the tool | As today: `[harness.codex]: yard has no driver for harness "codex" (it drives claude, fiber, grok, antigravity)` |
-| The driver can't yet run a role: no resume, run total, clean start or environment | `[roles.coordinator]: model "gemini-4-neon-high" runs on antigravity, which can't run a role yet: yard can't start it without your own connectors. Pick a model served by another tool.` |
+| The driver refuses roles, or can't yet run one: no resume, run total, clean start or environment | `[roles.coordinator]: model "gemini-4-neon-high" runs on antigravity, which can't run a role yet: its reviewer let through an upload it should have refused, and no other protection has been agreed. Pick a model served by another tool.` |
 | No reviewer, and the account or the access rules are missing | `[roles.coordinator]: model "gpt-6.1-terra" runs on codex, which has no permission reviewer yard can use. Such a role needs its own account and [identity] enforce = "on". Missing: its own account; enforce is "warn". Set these, or pick a model served by a tool with a reviewer (claude).` |
 | The role runs on Claude Code and `auto_mode_rules` is unset | As today, but only for a role that can reach Claude Code. |
 
@@ -242,7 +267,7 @@ It asks the driver what its tool can do and refuses:
 For each tool a role reaches, the doctor asks the role's own runner, else this host's runner.
 With neither, it identifies the running `yardd`'s user from its socket's peer credentials: if that is the doctor's user, it looks locally and fails for a missing program or login; if the user differs or cannot be determined, the tool is unknown and the line says why without failing.
 It checks login with `claude auth status` or `agy login --status`; Fiber and Grok have no way to ask, so their login is reported as unknown.
-Claude Code and Grok Build (t-1825) can start clean and take the job's environment, so config refuses a role that reaches any other tool.
+Config refuses a role that reaches any tool but Claude Code and Grok Build (t-1825): Fiber can't start clean, and Antigravity's driver refuses roles (t-1831).
 No role runs on a tool without a reviewer until those role launches are built (t-1731).
 
 ### When a tool updates
@@ -316,7 +341,8 @@ The unmeasured tools retain the existing driver estimates; a wrong estimate cost
 **Built (t-1817):** Each existing driver declares its tested role capabilities.
 Activation startup checks system text, rules, hooks and environment before launch; the existing Claude Code launch is unchanged.
 Grok Build's role launch is built (t-1825): it takes no written rules and no hooks, so it is started without them.
-Other tools' role launches remain to be built.
+Antigravity's role launch is built (t-1831) and refused by config.
+Fiber's remains to be built.
 
 Shared work first:
 
@@ -335,7 +361,7 @@ Each fills its UNVERIFIED cells here from real runs, adds its recorded streams a
 | Grok Build | Tries the rows a role needs live (the lane driver is t-1824's, the role t-1825's). | `harness/src/grok.rs` |
 | Codex | A new driver, ported from delegate. | new `harness/src/codex.rs`, `harness/src/lib.rs`, `harness/src/pricing.rs`, `yard.example.toml` |
 | Pi | Lane driver in `harness/src/pi.rs`, verified live for a job and resume and included in the canary; role launch and its extension remain to be built. | `harness/src/pi.rs`, `harness/src/lib.rs`, `harness/src/pricing.rs`, `yard.example.toml` |
-| Antigravity | Lane driver in `harness/src/antigravity.rs`, exposed as `antigravity`; role launch remains to be built. | `harness/src/antigravity.rs`, `harness/src/lib.rs`, `harness/src/pricing.rs`, `yard.example.toml` |
+| Antigravity | Lane driver in `harness/src/antigravity.rs`, exposed as `antigravity`; the role launch is built and tried (t-1831), and refused for want of a reviewer. | `harness/src/antigravity.rs`, `harness/src/lib.rs`, `harness/src/pricing.rs`, `yard.example.toml` |
 
 The lane driver halves need none of the shared work; Pi and Antigravity have them, while Codex's remains.
 The role half of every tool ticket waits for "Roles on any tool".

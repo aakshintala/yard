@@ -9,6 +9,7 @@
 //! Edit it for: Command dispatch or global options. Declarations are in
 //! `command.rs`, store execution in `execute.rs`, and service communication in `send.rs`.
 
+use crate::StoreConfig;
 use crate::conductor::pipeline_load::LoadedConfig;
 
 use crate::ports::github::reader::reading;
@@ -485,6 +486,7 @@ fn delegated_refuses_writes(
 pub(crate) fn reads_only(command: &Command) -> bool {
     match command {
         Command::Find(args) => args.only_reads(),
+        Command::Page { command } => command.only_reads(),
         Command::Guide { .. }
         | Command::Read { .. }
         | Command::Export(ExportArgs { topic: Some(_), .. })
@@ -492,7 +494,6 @@ pub(crate) fn reads_only(command: &Command) -> bool {
         | Command::Wait(_)
         | Command::Waits(_)
         | Command::Query(_)
-        | Command::Page { .. }
         | Command::Search { .. }
         | Command::Pipeline { .. }
         | Command::Stats { .. }
@@ -730,7 +731,7 @@ fn run_in_inner(cli: &Cli, env: &dyn Fn(&str) -> Option<String>) -> Result<Outpu
     }
     if cli.direct && matches!(cli.command, Command::Page { .. }) {
         return Err(CliError::Usage(
-            "page check requires yardd authorization".into(),
+            "page commands require yardd authorization".into(),
         ));
     }
     if cli.direct {
@@ -1094,7 +1095,8 @@ fn request_with_input(command: &Command, input: &mut dyn Read) -> Result<Request
     let mut command = command.clone();
     let mut stdin = String::new();
     if let Command::Page {
-        command: PageCommand::Check { file } | PageCommand::Fill { file, .. },
+        command:
+            PageCommand::Check { file } | PageCommand::Fill { file, .. } | PageCommand::Put { file, .. },
     } = &mut command
     {
         let mut bytes = Vec::new();

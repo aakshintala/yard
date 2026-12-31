@@ -274,10 +274,10 @@ The lists are the code's: `authorize` in `yard/src/service/authz.rs` applies `cl
 - **A `--slot` helper's token** (`helper:<key>`).
   `authorize` refuses it every command `reads_only` does not name, except `build slot` (`HELPER_ONLY`).
   It reads: `guide`; `ticket show`, `template`, `list` and `ready`; `events`; `waits`; `status`, without `--role` or `--note`; `stats`; `flake`; `card check`; `pipeline`, except `check`; `milestone list`; `work list`; `shelf ls`; `commitment list`; `lesson list`; `role mark`, without `--glyph` or `--colour`; and the entry reads.
-  It is refused the board (`read`, `wait`), `search`, `query`, `page check`, `find`, `export --topic`, `journal`, `ledger`, `session`, `activation`, `file get` and `file read`, `job show`, `job wait` and `job output`, `topic list`, `owner list`, `token list`, `pipeline check`, and `deploy pick` and `deploy status`.
+  It is refused the board (`read`, `wait`), `search`, `query`, `page` (every command), `find`, `export --topic`, `journal`, `ledger`, `session`, `activation`, `file get` and `file read`, `job show`, `job wait` and `job output`, `topic list`, `owner list`, `token list`, `pipeline check`, and `deploy pick` and `deploy status`.
   The test `a_slot_helper_token_runs_builds_and_reads_and_writes_nothing` (`yard/src/service/authz/tests.rs`) checks that boundary.
 - **The owner token** (`owner_token_may`, `yard/src/service/authz.rs`).
-  It reads: `ticket show`, `template`, `list` and `ready`; `pipeline`, except `check`; `events`; `status`, without `--note` or `--role`; `card check` alone (`card withdraw` is a write, so it is refused); `waits`; `stats`; `flake`; `read` and `wait`; `archive`; `search`, `query`, `page check` and `find`; `settings`; `export --topic`; `milestone list`; `work list`; `shelf ls`; `role mark`, without `--glyph` or `--colour`; `commitment list`; `lesson list`; `ledger list`; `journal`, except `add`; `file get` and `file read`; `session list`, `show` and `search`; and `activation brief`, `list`, `show` and `cost`.
+  It reads: `ticket show`, `template`, `list` and `ready`; `pipeline`, except `check`; `events`; `status`, without `--note` or `--role`; `card check` alone (`card withdraw` is a write, so it is refused); `waits`; `stats`; `flake`; `read` and `wait`; `archive`; `search`, `query`, `page check`, `fill` and `list`, and `find`; `settings`; `export --topic`; `milestone list`; `work list`; `shelf ls`; `role mark`, without `--glyph` or `--colour`; `commitment list`; `lesson list`; `ledger list`; `journal`, except `add`; `file get` and `file read`; `session list`, `show` and `search`; and `activation brief`, `list`, `show` and `cost`.
   A role token has four reads it does not: entry reads, `topic list`, `deploy pick` and `deploy status`, and `job show`.
   The owner token is refused all four.
   `status --role <role>` is a write of that role's status, so `owner_token_may` refuses it under every `enforce` value, as it refuses `card withdraw`.
@@ -363,6 +363,7 @@ A refusal of a command that is not kept for the owner may be overridden (parks.m
 
 - `yard unpark <ticket> --override --decision <D-name>` is accepted only when that decision is recorded on the ticket, has been ratified by a role other than the one that recorded it (never a lane), and its text contains the park's recorded `command` byte for byte.
   It is refused otherwise, naming what is missing.
+- A linked ticket decision post qualifies when it was posted major and its addressed role ratified it, including an existing ratification; an objection, retraction or replacement disqualifies it, as does a minor post even if later promoted by a ratification.
 - The job's next brief carries the decision, its ratification and the command, and tells the job to run that command once, word for word.
   A second refusal in a row of one job's command parks `denied` again with `refused_twice: true`.
 - Under the same ratified decision a role may then do what the command would have done, itself, within these limits.

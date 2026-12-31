@@ -253,9 +253,11 @@ Executable references now name store, values or the already-lowered `local_effec
 All test-only references listed below are now cleared: store-local fixtures use the lower definitions directly; 13 orchestration/parser scenarios moved to yard's `store_integration`.
 Rental tests use literal limits with unchanged fake defaults.
 Shared decision/reach fixtures live in `store::testing`, with compatibility exports from the old store test-helper path.
+Compiling `test-support` alone preserves production durability, process-wide dropped-event counts and uninstrumented connections: store unit tests or explicit store/scratch fixtures opt the test process into templates, synchronous OFF and work hooks; child binaries start opted out.
 
 Store support includes the dependency-free `src/testing/hermetic.rs` source directly; callers use `store::testing`, never yard's `testing`.
-Yard's own `testing` re-exports that same module so it is compiled once in this library.
+Yard's own `testing` includes the same source locally so build-environment and Cargo binary captures belong to yard, suite or lane_uid, not yard-store (D-3057-9).
+Both include the same fixture wrapper; its explicit `enable_test_runtime` helper opts store into fixture behavior when scratch paths or TempDir are used.
 At extraction, move this source and `build_env_allow.rs` into crate-neutral dev-only support shared by yard and store (source inclusion suffices), keeping one implementation and no yard dev-dependency.
 Package `local_effects` below yard with store as planned in t-3047 and keep yard's compatibility exports.
 No application operation is hidden behind a test-support callback.
@@ -384,15 +386,20 @@ The 37 yard integration tests and 1,438 store-local tests pass separately.
 No production behaviour, CI selection or local-check selection changes here.
 Crate extraction, binary discovery changes and measurements belong to t-3057.
 
-[The full identity map](store-test-identities.tsv) records all 1,475 current store and store-integration tests, including unchanged identities, with old and new test programs.
-The 24 tests from t-3055 already had their new names at this slice's start; the preceding table preserves their earlier names.
-Every test still belongs to yard's `src/lib.rs` library test program.
-Only the following 13 identities change in this slice.
-During extraction t-3057 must update the store rows' program and module prefixes and verify the map against both compiled inventories, not infer coverage from a module filter.
+[The full identity map](store-test-identities.tsv) originally recorded 1,475 store and store-integration tests at t-3056.
+After merging main `44f184e5f`, it has 1,548 historical/current rows, checked against all 1,532 compiled store/integration tests on that main and all 1,534 split library tests plus the production-runtime integration test.
+Rows marked `not present (added in split)` have no unsplit identity; they record the two extraction assertions and the feature-enabled production-runtime regression.
+The 24 t-3055 tests already had their new names at that slice's start; the preceding table preserves their earlier names.
+All programs were yard at t-3056; t-3057 changes store rows to yard-store and maps the five application contracts to their new names.
+Both compiled inventories were compared, not inferred from a module filter.
+The following 13 are historical t-3056 moves.
 
-Static source inspection found no platform-gated or `#[ignore]` tests under store or these integration modules: these same identities apply on Linux and macOS.
+At the t-3056 baseline, static source inspection found no platform-gated or `#[ignore]` tests under store or these integration modules.
+Main `3168078a6` later adds two ignored manual measurements in `store::ticket_state::tests`: `seed_a_store_of_live_size` writes a live-sized store, and `time_a_fill` times a store explicitly supplied by the operator.
+Both identities are retained, not newly ignored by extraction.
+No store library identity is platform-gated; the separate production-runtime regression requires `test-support`.
+This host verified the compiled Linux lists; no macOS execution is claimed.
 `backup_copy` has a platform-dependent executable lookup, not a test identity gate.
-This host verified the compiled Linux list; no macOS execution is claimed.
 Store template's child-process opt-in keeps the same identity and runs through its parent test.
 Its hardcoded exact self-filter `store::template::tests::a_second_test_process_reuses_the_migrated_template` must follow that test's module prefix at extraction.
 
@@ -420,6 +427,114 @@ At extraction, retain those yard binaries and recheck quarantine and executable 
 | `store::tokens::tests::a_stop_revokes_the_lanes_tokens_and_keeps_the_claim` | `store_integration::tokens::a_stop_revokes_the_lanes_tokens_and_keeps_the_claim` |
 | `store::workflow_question::tests::owner_card_names_each_risk_from_the_workflow_comparison` | `store_integration::workflow_question::owner_card_names_each_risk_from_the_workflow_comparison` |
 
+## Extraction results and historical measurement stop (t-3057, D-3057-4)
+The stop below is historical: D-3057-5 requires completion followed by new paired measurements, not a decision based on the old unpaired ratios.
+
+### Completed discovery audit (D-3057-5, original baseline)
+Against merged main `e7476d657ac8`, compiled Linux inventories contain 7,398 unsplit and 7,400 split yard/store library tests.
+All 1,481 current-main store/integration identities map to compiled split tests in the 1,494-row `store-test-identities.tsv`, which retains earlier preparation-stage names.
+Five contracts moved to `store_integration::source_contracts`; 1,439 store tests retain names in yard-store and 44 application tests live in yard.
+Two additions cover configured access-only and application binary version; the store's literal-version assertion stays.
+No compiled test was lost.
+No store test was ignored or platform-gated at that baseline; quarantine had no entries.
+See the refreshed inventory below for the later manual measurements.
+Workspace-wide CI list/archive/run includes yard-store via default members.
+Exact template-child and both privileged worker filters each match once.
+`cli::doctor::` and `ports::job_runner::live::` match 77 and 427 tests; local `store::` and `store_integration::` select 1,439 and 44.
+Privileged execution remains CI's obligation; no host users were created here.
+All 37 helper, 36 build-script/selection/quarantine and 44 application integration tests pass, as does final all-target clippy.
+The fixture copies the shared build-environment rule; without it both build-script tests fail.
+No assertion was weakened.
+Five fresh pairs per case pass: root median 12.161 / 18.735 s = **0.649x** (limit 1.20x), store including dependent yard 14.174 / 18.834 s = **0.753x** (limit 1.75x).
+The retained 2.10 GB store and 6.57 GB whole-build memory passes stood for that baseline; no cap was needed.
+[compile-memory.md](compile-memory.md) retains every original observation.
+After merging main `2bf70024f`, the historical measurements of split `b6a2e1796` replaced that earlier pair's gate evidence: root 24.811 / 44.253 s = **0.561x**; store including dependent yard 37.017 / 53.773 s = **0.688x**.
+Store test rustc is 2,114,142,208 bytes (1.969 GiB); whole-build sampled peak is 6,277,783,552 bytes in 204.044 s.
+Those four gates passed; no cap was needed.
+The historical F-9592 refresh compares main `3168078a6` with split `9590b22cd` plus the F-9589–F-9591 fixes: five alternating pairs per case give root 23.447 / 36.341 s = **0.645x** (limit 1.20x), and store including dependent yard 27.874 / 35.458 s = **0.786x** (limit 1.75x).
+Standalone store test rustc is **2,036,617,216 bytes (1.897 GiB)**; the full cold split build peaks at **6,740,951,040 bytes** in **193.055 s**.
+All four historical gates passed; no cap was required.
+Ports still needs its own decision.
+The F-9777 gate evidence compares main `44f184e5f` with split `e8313f201` plus the release-path and documentation fixes.
+Five alternating pairs per case give root 15.260 / 25.099 s = **0.608x** (limit 1.20x), and store including dependent yard 18.892 / 27.836 s = **0.679x** (limit 1.75x).
+Standalone store test rustc is **2,199,965,696 bytes (2.049 GiB)**; whole cold split peak is **6,788,411,392 bytes** in **195.984 s**.
+All four gates passed at those commits without a concurrency cap; D-3057-9 retains this evidence.
+Ports still needs its own decision.
+After F-9789, the final cold split sample at `3d29a6a4780d` plus that fix peaks at **6,757,351,424 bytes** in **122.723 s**, below 7 GB without a cap; store test rustc is **2,252,554,240 bytes**.
+The paired gate evidence remains at `e8313f201` / `44f184e5f`.
+[compile-memory.md](compile-memory.md) records all current and historical observations, each rustc's CPU, start loads and cold commands.
+The earlier exact local-check command, `cargo test --lib -- store:: store_integration:: --list --format terse`, listed 1,439 store and 52 application tests after that merge (the current inventory follows below).
+Cargo's default members include yard-store, so no package switch is needed.
+The machine-status test and all-target clippy also pass; a child module's `use super::*` imports the parent's private `StoreConfig` use.
+
+
+### Refreshed discovery audit after main `44f184e5f` (F-9776)
+
+Compiled unsplit `cargo test -p yard --lib --locked -- --list --format terse` and split `cargo test --all-targets --locked -- --list --format terse` again, with separate private targets.
+All 1,532 main store/integration tests map to compiled split identities.
+The current split lists 1,482 store library tests and 52 application integration tests, plus `yard-store (tests/production_runtime.rs)::fixture_feature_alone_preserves_production_runtime`.
+The 1,548-row map retains the historical preparation names; it includes all 15 persisted-state tests, the production-runtime test and the two already existing extraction assertions, and adds the 28 tests merged with `44f184e5f`.
+No test is missing, deleted or weakened.
+The two manual measurements named above stay ignored, as on main.
+CI's workspace list/run includes the feature-gated production-runtime test through feature unification; standalone execution needs `--features test-support`.
+
+A store-only local check now selects `base_branch::`, `store::` and `store_integration::`, listing 5, 1,482 and 52 tests respectively.
+The existing selection regression fails without the new base-branch choice.
+Root rerun prefixes `cli::doctor::` and `ports::job_runner::live::` list 78 and 427 tests; the template-child exact filter and both privileged worker exact filters still match once.
+Quarantine has no entries.
+Privileged execution remains CI's obligation.
+The changed selection test file passes all 18 tests, and the feature-enabled production-runtime test passes once.
+The production crate's four panic/placeholder lints remain enabled with `test-support`; only explicitly gated fixture code allows unwrap/expect.
+
+The same-host unsplit baseline at `500968c864701d65c01f4a05b99da03e1436b45c` remains recorded in [compile-memory.md](compile-memory.md).
+D-3057-1 permits application-owned extension traits: `StoreConfig` holds configured opening, migration marking, opened config, split reads, daemon-run start and job end; `StoreForms` holds `with_forms`, and crate-visible `StoreHints` holds `with_environment_hints`.
+Type/module compatibility means the same re-exported definitions, not inherent Config-taking methods.
+No Config/settings code may move into yard-store, and no wrapper or callback may replace this boundary.
+
+D-3057-2's saved move was retained.
+Workspace/dependency wiring, migration build-script separation and public exports were added before the first standalone compile.
+The marks asset now belongs to store, with the old console path retained as a symlink for existing consumers.
+Yard keeps version, host environment and stamp generation; its source-hash inputs now include store.
+These extraction edits remain unfinished; the latest validation is below.
+
+D-3057-3 resolves the access-only boundary: Store holds an empty-by-default private set of repo names, with `with_access_only` and an inherent `repo_access_only` membership lookup.
+Configured opening supplies that set immediately after `open_shared`, before routing and settling.
+Reload still reopens the store; no Config or file reading moved into storage.
+The eleven production callers retain their names and exclusions.
+`start_yardd_run` is now application-owned and passes yard's VERSION to `start_yardd_run_of`; store-local tests pass a literal version.
+The binary-version assertion moved from the waits test into `store_integration::configured_opening`.
+Unconfigured job-ending fixtures use `testing::StoreTestEnd`, which calls `end_job_within` with `SplitLimit::Held`; this is a trait, not an inherent method that could shadow the configured application's method.
+
+All targets passed `cargo clippy --all-targets -- -D warnings` before the latest discovery/build-fixture edits.
+Standalone store execution passes 1,437 tests; focused yard execution passes 415 tests, including all 44 `store_integration` tests and configured access-only true/false/unknown coverage.
+Five source/brief contract tests found during standalone execution now live in `store_integration::source_contracts`, preserving their assertions; the source scan includes `store/src` as well as `src` and `console`.
+Harness test programs include the shared hermetic helper directly, avoiding a harness-to-store dependency cycle.
+Its binary build locates the enclosing yard manifest.
+Hermetic discovery recognizes `cfg(any(test, ...))`
+and the shared helper's moved location.
+Local store-file discovery selects `store::` and the application-owned `store_integration::` through workspace libraries.
+Those latest discovery/build-fixture test edits still need execution.
+
+D-3057-4 accepts the original 1.624x store-edit result for memory saved: cold yard test rustc 7.251 to 5.747 GiB, root edit 14.7 to 13.7 seconds, and store edit 5.325 to 3.945 GiB at a cost of about ten seconds.
+Memory limits build concurrency; no other cut is known to avoid rebuilding yard's tests after a store edit.
+The store-edit limit is now a **median of 1.75x**; the yard-root limit remains **1.20x** and store tests remain below **3 GB**.
+
+**Stop again on the repeated measurements.**
+Source `6c56c79a2` plus the saved extraction/follow-up edits, same box/compiler/profile and appended comments: root 20.344 / 26.073 seconds (unsplit 14.726 / 14.673), store including yard 24.222 / 41.583 seconds (unsplit 16.707 / 16.194).
+The root observations both miss 1.20x; the store median is 32.9025 seconds versus 16.4505, **2.000x**, above 1.75x.
+Yard's test rustc accounts for 19.93 / 25.57 seconds after root edits and 21.17 / 36.22 after store edits; store's library adds 2.59 / 4.64 seconds.
+No external dependencies rebuilt in these combined edit paths.
+Store's cold test rustc is 2,100,518,912 bytes.
+The prepared whole build with all test programs takes 150.551 seconds and peaks at 6,565,208,064 bytes sampled every 0.5 seconds, below 7 GB; that case does not require a cap.
+Report-only top insertions are separate from the gate; see [compile-memory.md](compile-memory.md) for all figures.
+
+D-3057-5 supersedes this historical stop: finish the audit and checks, then measure five fresh pairs per case.
+Old unpaired ratios decide nothing.
+The report-only unsplit insertion comparison is dropped.
+No test, assertion, CI selection, profile or concurrency cap changed.
+Ports still needs its own decision.
+Undo: revert this PR.
+
 ## Measurement protocol and decision gate
 
 Run the experiment on one host/toolchain/profile before and after; the supplied Linux `82b4d5eb3` figure is historical context, not a Mac baseline.
@@ -435,15 +550,32 @@ Before splitting, measure `yard --lib` cold and rebuild after a comment in `src/
 After splitting, measure store and remaining yard test compiles cold, then combined rebuilds after a comment in yard and after a comment in store.
 Restore each comment and return to a warm unchanged build before the next case.
 State whether linking and dependency recompilation are included.
-Repeat paired cases to show shared-host noise; report individual observations, not just a best run.
+Under D-3057-5, use the main commit last merged into the branch as the unsplit copy outside the worktree, with its own target.
+Prepare dependencies and warm each unchanged side before every edit.
+Run at least five pairs per case, both sides back to back in one build slot per pair, alternating which side runs first.
+Use the same sampler, rustc time wrapper and incremental setting on both sides; compare the medians, recording every wall time, each rustc's user/system CPU seconds and load average at each start.
+D-3057-6 requires starting the slot in the worktree and changing to the copy inside its command.
+Old unpaired ratios are history, not gate evidence.
 Run tests separately from `--no-run` compile timing so execution isn't counted.
 
-Require store's own test compile below **3 GB** (3,000,000,000 bytes; also report GiB), and no measured one-line path over **1.20 times** its same-host unsplit wall time.
-A store edit must include recompilation of dependants: measuring only store would conceal the likely regression.
-Also report the remaining library's peak even if it still exceeds the budget.
-If either gate fails, publish the figures and ask yard's role to choose different cuts; it does not cancel the owner-approved split.
-No automatic ports extraction.
+D-3057-9 replaces D-3057-6 rule 3 for later merges: the paired figures stay valid when main is merged again.
+The set taken at split `e8313f201` against main `44f184e5f` is the gate evidence (0.608x root, 0.679x store).
+Repeat the pairs only if this ticket's own change alters the crate boundary, dependencies, features or build profile.
+After the last code fix, take one cold whole-build sample of the split because its earlier peak (6.79 GB) is close to 7 GB.
+The old-to-new test map covers store tests on main through `44f184e5f`; store tests main adds later need no row, but must still run.
+
+Require store's own test compile below **3 GB** (3,000,000,000 bytes; also report GiB), and yard-root one-line paths at most **1.20 times** their same-host unsplit wall time.
+D-3057-4 changes the store-edit gate alone: the median of at least five paired appended-comment observations must be at most **1.75 times** the same-host unsplit median, including dependent yard recompilation.
+The accepted initial 1.624x buys the cold and edit memory savings described above; do not hide dependant cost by timing only store.
+Report store-only edits and split top-insert comments separately; D-3057-5 drops the report-only unsplit top-insertion comparison.
+Neither report-only probe has an edit-time gate.
+Also report remaining yard's peak.
+Sample whole-build-with-tests aggregate RSS at least once a second; above 7 GB, measure and apply a crate-concurrency cap and report its peak and full-build time before merge.
+If a gate fails, publish figures and stop for yard's role to decide.
+This does not cancel the owner-approved split.
+Ports still needs its own decision.
 All tests remain mandatory regardless of the benchmark result.
+Undo: revert the PR.
 
 **Ports decision now: do not file an extraction ticket yet.**
 There is no measured split gain.

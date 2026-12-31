@@ -6,6 +6,7 @@
 //! registered worker's lines are at most [`MAX_LINE`] bytes, and one silent
 //! for [`SILENCE`] is dropped.
 
+use crate::StoreConfig;
 use std::io::{BufRead, BufReader};
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
@@ -854,8 +855,7 @@ impl Listener {
             let keep = match ticket {
                 Some(ticket) => match store.ticket(ticket) {
                     Ok(row) => {
-                        let events = store.events(ticket)?;
-                        let placed = dispatcher::placed(&events);
+                        let placed = store.placed_on(ticket)?;
                         let cross_host_check = if key_kind(owner) == Some(JobKind::Check)
                             && store.job_host(owner)?.as_deref() == Some(host)
                         {
@@ -865,7 +865,8 @@ impl Listener {
                                 .find(|row| row.key == owner && row.state.is_none());
                             match check {
                                 Some(check) => store.runs(ticket)?.iter().any(|run| {
-                                    run.id == check.run && placed == Some(run.host.as_str())
+                                    run.id == check.run
+                                        && placed.as_deref() == Some(run.host.as_str())
                                 }),
                                 None => false,
                             }
@@ -874,7 +875,7 @@ impl Listener {
                         };
                         row.state == TicketState::Open
                             && !closing.contains(&ticket)
-                            && (placed == Some(host) || cross_host_check)
+                            && (placed.as_deref() == Some(host) || cross_host_check)
                     }
                     Err(StoreError::NoTicket(_)) => false,
                     Err(error) => return Err(error),

@@ -100,7 +100,7 @@ Other ends and subjects keep the rules above (t-2677, t-2920).
 
 ### The status note
 
-A repo's role writes the repo's status note: one post that tells the owner what needs them, what was done since the last note, what is running now, and why anything went wrong, with what is being changed about it (t-1181, D-1181-1; t-1771, D-1771-1).
+A repo's role writes the repo's status note: one post that tells the owner what changed since the last note, what is going right, what is going wrong and why, with what is being changed about it, and what the role is doing next; what needs the owner is named in the opening sentence and under **From you** (t-1181, D-1181-1; t-1771, D-1771-1; t-3309).
 The note replaces the 8-hour snapshot a role posted by habit; that was no code, so nothing was removed.
 The chief of staff's note is not this: the chief has activations off.
 
@@ -160,6 +160,7 @@ Every item is listed unless the byte limit below leaves it out:
 | Open milestone gates | Each open gate ticket an import made, with the count of open tickets behind it |
 | Stopped or failed the same way twice or more (7 days) | An open ticket that parked with one reason, wrote one `*.failed` or `ci.tests_failed` event, or stopped on spend, two or more times in 7 days, with the count and the reason of each of its newest 3 stops or failures, or "no reason recorded"; a repeated park or spend stop carries the marks of a parked ticket's line, read at its newest park of that reason. A `wip.failed` whose error is GitHub's refusal of a workflow change (`refused_for_workflows`) is left out of the count and the reasons, since the ticket goes on with it (parks.md section 3); any other `wip.failed` gives git's cause, the text after its first ` failed: `, not the push command |
 | Cost | "As expected: leave cost out of the note.", with no figures, unless cost is news (below). Then, for the last 24 hours and as a daily average of the 7 days before: spend, tickets merged, spend per merged ticket and fix rounds per merged ticket, then spend by kind of job and by model for both periods, the largest increase first; a period with no merges says nothing merged |
+| Progress | Tickets merged in the last 24 hours, and their daily average over the 7 days before, counted as Cost counts them (the same two periods). Always given, even as 0 and 0.0: the before and after figure of What's going right (t-3309) |
 | Merged since the last note | Each ticket of the repo merged since the last settled note (or the last 7 days, for the first), with its summary, or its title when it has none; the `visible` ones are marked and come first. Yard keeps no deploy record, so merged-not-deployed is read as merged since the owner last saw a note |
 | Running now | Each running ticket with its title, step derived from its repo's configured pipeline, time in that step and count of failed rounds, and each round's step and reason: the failed tests or checks (for a local check that names no test, the compiler errors, format diffs, lints and scans its log names), or the first line of each of that round's findings, or "no reason recorded" |
 | What the role did since the last note | The role's unparks, answers, settled findings, merge holds set and lifted, closes and tickets filed, with their ruling or summary, then its journal lines about the repo's tickets |
@@ -190,18 +191,25 @@ When cost is news (t-1589, D-1589-1).
 The brief is `briefs/status.md` (the rules and the template), the authority file, the charter and the pack, in that order (section 6 budgets do not apply; the pack keeps its own limit, above).
 It carries no lessons, commitments, headlines or factory lines, and of the journal only the lines above, to keep a note under $0.50 (UNVERIFIED: not yet measured on the live store).
 
-The template.
-One post, sections in this order, an empty section left out:
+The template (t-3309, the chief's update of 2026-12-30, adopted for every status update).
+One post, its four headings always present in this order, each saying "None."
+when it has nothing; only **From you** is left out when nothing is owed.
+Each heading is a bold line, not a `##` title:
 
-1. The opening sentence: when there is an item in Needs you, state the most urgent one, what it is and the action ("Choose whether 1.0 supports Grok Build in place of Cursor").
+1. The opening sentence, bold: when there is an item under From you, state the most urgent one, what it is and the action ("Choose whether 1.0 supports Grok Build in place of Cursor").
    Otherwise state what changed most ("17 tickets merged; long threads now open at once").
    Never open by saying that something, or nothing, needs the owner.
-2. `## Needs you`: at most 3 items, each saying what, why it matters, what happens if the owner waits, and the one action.
-3. `## Done since the last update`: related tickets grouped, in plain words.
-4. `## Running now`: each running ticket and its step in one short line.
-5. `## Worth knowing`: at most 3 risks, surprises or trends, each with what happened, why, and what the role is changing to fix it.
-   Where the pack does not show the cause, it says the cause is not known; it never guesses.
-6. `## Everything else`: one line of counts per milestone.
+2. **What changed**: the merged tickets grouped in plain words, `visible` ones first, and one line of milestone counts.
+3. **What's going right**: what works or got better, with the figure before and after: the Progress section's tickets merged, last 24 hours against the daily average, or the cost figures when cost is news.
+4. **What's going wrong**: at most 3 items, each with its problem, its cause (or "cause not known"), what it cost, and who is fixing it and whether that fix is live.
+5. **What I'm doing next**: the role's actions, each with when its result will show, or "timing not known" when the pack gives no date for it (the pack gives a running ticket's step and elapsed time, not a date, so no date is guessed); running tickets only where they matter.
+6. **From you**: the owner's items, at most 3, each saying what, why it matters, what happens if the owner waits, and the one action.
+   The status note has it; the stand-up summary does not, since it asks nothing.
+
+The facts pack gives the inputs: the merges and milestones for What changed; the Progress section for a before and after figure, always, and the cost section too when cost is news; the failed rounds and repeats for What's going wrong; the running tickets for What I'm doing next; and Owed to the owner for From you.
+Where neither figure shows the change, What's going right says what works without one.
+
+The stand-up's summary (`briefs/standup.md`, step 4) uses the same shape, minus **From you**, at most 1,500 bytes, with no ids (section 4, "The stand-up").
 
 A park the role holds is not listed as news: the note says what the role did about it.
 A park the owner chose is left out: always when the pack marks it "stopped by the owner", and when it carries an owner's decision that says to leave the ticket parked.

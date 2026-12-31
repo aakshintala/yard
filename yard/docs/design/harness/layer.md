@@ -67,7 +67,7 @@ A `[harness.<name>]` names one of these; any other name fails config load (`harn
 | `claude` | Claude Code, print mode | Standard input kept open | `harness/tests/contract.rs`, the shared suite, and `send.rs` |
 | `fiber` | Fiber's hub, over its socket | The hub's steer | `harness/tests/fiber.rs` |
 | `grok` | Grok Build's `grok -p` | None: held | `harness/tests/contract.rs`, the shared suite, `grok.rs` and `send.rs` |
-| `antigravity` | Antigravity's `agy -p` | None: held | `harness/tests/contract.rs` and `antigravity.rs` |
+| `antigravity` | Antigravity's `agy -p` | None: held | `harness/tests/contract.rs`, `antigravity.rs` and the tests in `harness/src/antigravity/` |
 | `pi` | Pi's `-p --mode json` | None: held | `harness/tests/contract.rs` and `pi.rs` |
 
 Pi lane start and resume are tested live on 1.12.0; held messages, stop and failure reporting remain **UNVERIFIED live, tested on recorded output**.
@@ -197,6 +197,11 @@ The parser adds up the usage of the run's own turns from the stream.
 A cost the harness reports at the end is stored beside it and never summed, since on a resumed session it can cover the session's earlier runs (roles.md section 10).
 
 The parser also reports a compaction when the stream shows one, and roles.md section 10 takes a compaction from that report.
+
+After a compaction the runner sends a lane job's ticket back only to a session that no longer holds it (`Driver::keeps_person_messages`, t-3306).
+Fiber keeps every message from the person whole through a compaction (seen in t-3053, job 46618), so the ticket in the session's first prompt and each message since are still there, and nothing is sent.
+Claude Code summarises them, so it is sent the ticket after every compaction.
+UNVERIFIED for every other harness, so each is sent it too.
 
 ### The owner's messages
 

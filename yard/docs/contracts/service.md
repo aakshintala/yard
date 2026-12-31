@@ -350,6 +350,14 @@
   `yard status --history` prints the last 24 hours of samples, oldest first, one line each; with `--json`, `samples[]` of `{at, now_bytes, peak_bytes, cpu_percent, allocator}`.
   `allocator` is nullable JSON accounting (`in_use_bytes`, `free_bytes`, nullable `arenas`) from glibc's `mallinfo2` and `malloc_info`, not resident memory; old rows and other allocators have none (console-api.md, Allocator diagnosis).
   The samples open and close `yardd:memory` and `yardd:cpu` (`docs/design/parks.md`, section 1).
+- What `yardd` was doing (t-3305; migration `202612311200_yardd_work`).
+  `yardd` reads its own memory, as for the samples, as each piece of work starts and ends, and keeps in `yardd_work` (`at`, `run_started`, `kinds`; one row per five-minute window and run, for 28 days) the names that ran in that window.
+  The names are `dispatcher tick`, `dispatcher pass` (a ticket's pass, without the ticket), `tick: <step>` (listed only when memory or its peak rose 1 MiB or more over the step), and for requests the same fixed kinds as request CPU, `command <words>` over the Unix socket too.
+  `kinds` is JSON by name: `runs`, the largest `rise_bytes` (at the end over at the start) and `peak_rise_bytes` of one run, and `high_bytes`, the highest reading at a start or end; a figure that could not be read is null.
+  Work is listed in every window it overlaps, with its figures from its start to the latest reading, so a window's rise may have come partly in the next one.
+  Each tick writes what was noted, the work still under way included, so a run that dies keeps the names it had written; work begun after the last tick's write of a run that dies is lost, and so is a request whose kind was not yet settled then: no tick writes one while it runs, so a kept row never names it `other` or `command refused` before it has its kind.
+  Work running at once reads the same memory, so each shows the rise: the rows say what overlapped, not what holds the bytes.
+  `yard status --history` prints the last 24 hours, one line per window and run, largest rise first; `--json` adds `work[]` of `{at, run_started, kinds: [{kind, runs, rise_bytes, peak_rise_bytes, high_bytes}]}`.
 - Daily speed figures (t-3169).
   `yardd` counts each finished console request and each Unix socket command (`command <words>`, so `yard status` over the socket too; the kinds are the fixed set above) with its thread CPU time and its time to answer, and every 5 minutes, with its own sample, adds them to the day's row in `request_days`, so a restart loses at most 5 minutes of them.
   A request counts in the day it completed.

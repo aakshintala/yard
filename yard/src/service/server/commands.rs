@@ -1,5 +1,6 @@
 //! The `Server` commands that run on the store, the lanes or the config.
 
+use crate::StoreConfig;
 use crate::ports::github::redact::RedactorConfig;
 
 use serde_json::json;
@@ -20,6 +21,19 @@ use crate::types::TicketId;
 
 use super::checks::resume_line;
 use super::*;
+
+fn pinned_ticket(
+    store: &Store,
+    ticket: TicketId,
+    config: &crate::config::Config,
+) -> Result<Option<String>, StoreError> {
+    if let Some(host) = store.placed_on(ticket)? {
+        return Ok(Some(host));
+    }
+    Ok(store
+        .last_event_named(ticket, "claim.done")?
+        .map(|_| config.service.host.clone()))
+}
 
 impl Server {
     /// `yard export` and `ticket return`: written through the box's clone
@@ -167,7 +181,11 @@ impl Server {
                 // The park's recorded command names the commits a
                 // push would send; for any other command there
                 // are none to read.
-                let events = store.events(*ticket)?;
+                let events = store.newest_named(
+                    *ticket,
+                    &["parked", "unparked", "close.requested"],
+                    i64::MAX,
+                )?;
                 let read_for = crate::store::open_denied_park(&events);
                 let source = read_for.and_then(|(_, command)| crate::store::pushed_source(command));
                 let pushed = match source {
@@ -266,8 +284,9 @@ impl Server {
         // one it is placed on, else `[service] host`.
         let on = match asked {
             Some(asked) => asked.clone(),
-            None => dispatcher::pinned(&store.events(*ticket)?, &self.config.get())
-                .unwrap_or_else(|| host.clone()),
+            None => {
+                pinned_ticket(&store, *ticket, &self.config.get())?.unwrap_or_else(|| host.clone())
+            }
         };
         if as_holder
             .as_ref()
@@ -1467,8 +1486,7 @@ impl Server {
             if let Some(why) = self.host_mark_refusal(host, &ticket) {
                 return Err(CliError::Service(format!("{id} not marked: {why}")));
             }
-            moving = dispatcher::pinned(&store.events(id)?, &self.config.get())
-                .filter(|placed| placed != host);
+            moving = pinned_ticket(&store, id, &self.config.get())?.filter(|placed| placed != host);
         }
         let (row, text) = match (host, moving) {
             (Some(host), Some(from)) => {

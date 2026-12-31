@@ -336,7 +336,8 @@ This is the one case where the affected role is not the ratifier: section 1 keep
 Only the addressed role's `RATIFIED` counts on a major decision; any role may object.
 
 - Ratifying is a reply to the decision whose first line is exactly `RATIFIED <id>`, and objecting is one whose first line is exactly `OBJECTION <id>`, with the reason below.
-  `<id>` is the decision's post id, `P-<n>` (or bare `<n>`), or the name its text gives it, `DECISION-<word>-<n>` (letters, digits and dashes in the middle part; t-1010).
+  `<id>` is the decision's post id, `P-<n>` (or bare `<n>`), its linked ticket decision id `D-<ticket>-<n>`, or the name its text gives it, `DECISION-<word>-<n>` (letters, digits and dashes in the middle part; t-1010).
+  A `D-` id binds only to the post linked to that exact decision.
   A name binds only to a thread whose root decision carries that exact name as a whole token in its title or text; a reply naming another is refused like a mismatched `P-<n>`, and the refusal names the decision the root carries (D-1010-1).
   A decision that never names itself is ratified by its `P-<n>`.
   There is no command for either.

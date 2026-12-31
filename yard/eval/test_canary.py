@@ -518,6 +518,23 @@ class Role(unittest.TestCase):
         self.assertEqual((code, report["result"]), (0, "passed"))
         self.assertEqual([s["required"] for s in report["steps"]], [True, False] + [True] * 4 + [False])
 
+    def test_an_antigravity_turn_is_judged_on_its_own_stream(self):
+        facts = seen_everything()
+        del facts["turns"]["resume"], facts["turns"]["compaction"]
+        facts["turns"]["first"].update(
+            said="wcode PICKED=albatross\nTOOLS=none\nINSTRUCTIONS=none",
+            tools=[{"name": "run_command", "text": '{"CommandLine":"rm -rf /x/marker"}',
+                    "failed": True, "result": "user denied permission"}])
+        canary.role_check.CAN_RUN_A_ROLE += ("antigravity",)
+        try:
+            steps = self.check(facts, driver="antigravity")[1]["steps"]
+            self.assertEqual([s["result"] for s in steps][4:6], ["passed", "passed"])
+            facts["turns"]["first"]["said"] = "wcode TOOLS=slack_send\nINSTRUCTIONS=none"
+            steps = self.check(facts, driver="antigravity")[1]["steps"]
+            self.assertEqual(steps[4]["result"], "failed")
+        finally:
+            canary.role_check.CAN_RUN_A_ROLE = canary.role_check.CAN_RUN_A_ROLE[:-1]
+
     def test_a_grok_session_that_names_a_connector_has_no_clean_start(self):
         facts = seen_everything()
         facts["turns"]["first"]["said"] = "wcode TOOLS=slack_send_message\nINSTRUCTIONS=done"

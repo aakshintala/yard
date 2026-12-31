@@ -99,6 +99,7 @@ The CLI and HTTP routes, status codes and conflict payloads are in console-api.m
 - Count commitments (roles.md section 2a; t-2904, migration `202612291200_count_commitments`): `yard commitment add --when count:<n> --query <SELECT>` runs the SELECT once under the target role's `yard query` guard, stopped after 1 second, and stores it in the nullable columns `count_query`, `count_last`, `count_read_at`, `count_failures` and `count_armed` of `commitments`; earlier rows are unchanged.
   `commitment list` shows the SELECT, last number and read time, and its JSON adds `query`, `count` and `count_read_at`, absent on other commitments.
   `yardd` checks them at each boundary, each in a hidden `yard count-check <database> <role>` process that takes the SELECT on stdin and prints the number, or the reason on stderr with exit code 1 (roles.md section 2a).
+- Ticket decision verdicts may also name `D-<ticket>-<n>`; the linked post must be the root of the reply's thread, just as for a post id.
 - A `question`'s body is a JSON object: `topic` (string), `keep_list` (bool), `title` (string), `context` (strings), `options` (objects with `key`, `label`, `recommended` (bool), `for` and `against` (strings)) and `recommendation` (string), and no other field.
   `yard post --kind question` refuses any other body, writing nothing.
   Every other kind's body is plain text.

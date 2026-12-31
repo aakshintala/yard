@@ -158,7 +158,7 @@ A request started on another computer gets nothing, even when the owner approves
 - It works only when the browser and the app are on one computer.
   In a browser elsewhere the last step finds nothing listening, and no session is made.
 - It is for an app that cannot use a passkey itself.
-  The Mac and iPhone app keep their own sign-in (app.md, Sign-in), and the web version uses the passkey in its own page.
+  The Mac and iPhone app keep their own sign-in (app.md, Sign-in).
 
 | What runs out | After |
 |---|---|
@@ -210,14 +210,13 @@ Rejected:
 - The browser it was scanned in is signed in, and only that (D-1784-1).
   `POST /auth/enrol` carries `"sign_in": true` from the page.
   `yardd` then makes the session in the transaction that uses the code and stores the passkey, and the answer sets the session cookie.
-  The page goes to the web version, `/app/`, with no second passkey prompt.
+  The page remains on the enrolment confirmation.
   The code and a user-verified passkey creation are enough to start it: whoever holds both could sign in straight after.
 - `"sign_in": true` is taken only when the credential's client data names `[console] origin`.
   The app's origin, `https://<rp_id>`, which an enrolment without it may use, is refused.
   With the console on port 443 the two are the same text, so there it is the flag that tells them apart: the app does not send it, and its "Enrol with a code" adds the passkey and does not sign in, as app.md has it.
 - A phone that already holds a synced passkey for Yard cannot make a second one in the same store.
   The page then says "This device can already sign in to Yard."
-  with "Sign in", which opens `/app/`.
   The code stays good.
 - A code that is wrong, used or expired: "That code is wrong, used or expired.
   Make a new one."
@@ -253,18 +252,7 @@ It puts a secret in a link that another app or a log could catch, and needs code
   It is a thread root like any alert to the owner.
 - The sheet watches the passkey list and changes to "Added: <label>" when the device is in.
 - An app that cannot use a passkey cannot make the assertion.
-  On Linux "Add a device" opens the web version in the browser, where the owner does it.
-  For the same reason, with `signed_writes` on the Linux app cannot send signed writes; they are made in the web version.
-
-#### The web version's session
-
-It uses the console's session cookie.
-It signs in with `POST /auth/login` without `"token"`, so the browser holds the session, a reload keeps it, and an enrolment made on the page is already signed in when `/app/` opens.
-The cookie is `HttpOnly`, so the app cannot read it; it learns whether it is signed in from its first read, which answers or gives 401 `sign_in`.
-`POST /auth/logout` ends it.
-
-Rejected: a token kept in the browser's storage, as the installed app keeps one in the Keychain.
-Any script that ran in the page could read it and take it away.
+  On Linux the app cannot make signed writes or add a device itself.
 
 #### Stored
 
@@ -283,12 +271,11 @@ The first lands before the other two, which run side by side.
 
 | Ticket | What it does | Files |
 |---|---|---|
-| 1. The shared page | **Partly built.** `/enrol` and its passkey enrolment exist. A shared page, `/approve`, approve and collect routes, sign-in at enrolment and the new-passkey alert remain. Until `/app/` is served (t-1783), a finished enrolment stays on the page and says "This device is added and signed in." | New `yard/console/connect.html` and `connect.js` (in place of `enrol.html` and `enrol.js`), `yard/console/home.html`, `yard/console/check.sh`; `yard/src/service/console.rs`, `yard/src/service/console/passkey.rs`, `yard/src/service/console/tests/`; `yard/src/store/owner.rs`, a new migration in `yard/src/store/migrations/`; `yard/docs/contracts.md` (Console: the pages and the `/auth/` routes) |
+| 1. The shared page | **Partly built.** `/enrol` and its passkey enrolment exist. A shared page, `/approve`, approve and collect routes, sign-in at enrolment and the new-passkey alert remain. A finished enrolment stays on the page and says "This device is added and signed in." | New `yard/console/connect.html` and `connect.js` (in place of `enrol.html` and `enrol.js`), `yard/console/home.html`, `yard/console/check.sh`; `yard/src/service/console.rs`, `yard/src/service/console/passkey.rs`, `yard/src/service/console/tests/`; `yard/src/store/owner.rs`, a new migration in `yard/src/store/migrations/`; `yard/docs/contracts.md` (Console: the pages and the `/auth/` routes) |
 | 2. The Linux app | **Not built.** First tries the UNVERIFIED points of the approval above. Then the listener, opening the browser, collecting the token, and the sheet's words. Keeping the session across a restart is a ticket of its own | `app/src/platform.rs`, a new file under `app/src/platform/`, `app/src/client/auth.rs`, `app/src/ui/signin.rs`; `yard/docs/design/app.md` |
 | 3. The QR code | **Partly built.** `yard owner enroll` issues a one-time text code and the app has code enrolment. The QR code and address, route issuing a code with its always-signed tier, and "Add a device" sheet remain | `yard/Cargo.toml` (a new QR crate), `yard/src/service/owner.rs`, `yard/src/service/console/passkey.rs`, `writes.rs` and `settings.rs` in `yard/src/service/console/`, `yard/src/store/owner.rs`; `app/Cargo.toml`, `app/src/client/auth.rs`, `app/src/ui/settings.rs`, a new sheet beside `app/src/ui/enrol.rs`; `yard/docs/contracts.md` (Console: the write tiers) |
 
 Tickets 2 and 3 both touch `app/src/client/auth.rs`, each adding calls of its own.
-The web version's use of the cookie goes with the ticket that builds its sign-in.
 
 ## 4a. An answer given in a role's session
 

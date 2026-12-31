@@ -1,6 +1,7 @@
 //! `GET /api/rounds` through a socket: the missing-part notes counted per
 //! filer as the ticket stores it (`docs/design/descriptions.md`, section 3).
 
+use crate::StoreConfig;
 use serde_json::json;
 
 use super::tickets::{append, at, json_of};

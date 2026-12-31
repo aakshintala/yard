@@ -4,6 +4,7 @@
 //! own file goes in `tests/`.
 
 use super::*;
+use crate::StoreConfig;
 use crate::config::Config;
 use crate::testing::wait::{self, wait_until};
 use crate::worker::protocol::{BUILD, VERSION};

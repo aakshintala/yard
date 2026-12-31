@@ -110,6 +110,11 @@ check_tests = "cargo test -- --exact"
 # Optional: also when CI's failure was the reason for the merge. Needs
 # ci_covers_check_on. Default false.
 #   skip_check_after_ci_failed = true
+# CI checks that run on Linux. A Linux-only failure on a Mac can move the
+# next fix to a connected Linux host; identical entries must not appear in
+# mac_checks. In either list, * matches any text; all other characters are
+# literal. Checks matched by both lists count as neither platform.
+# linux_checks = ["check", "app", "tests (*)", "app-tests (*)"]
 # Optional: checks run before the merge on a named host, each a name, a
 # host, globs matched against the PR's diff with main, and a command run in a
 # scratch checkout of the pushed head under that host's build slot. One runs

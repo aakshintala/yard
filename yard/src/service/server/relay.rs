@@ -2,6 +2,7 @@
 //! It reuses the normal command admission and audit path, not bearer auth.
 
 use super::*;
+use crate::StoreConfig;
 use crate::ports::job_runner::remote::Connection;
 use crate::worker::protocol::RelayCommand;
 

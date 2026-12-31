@@ -23,6 +23,7 @@ impl Settings<'_> {
         HostFacts {
             marks: dispatcher::mark_refusals(config, Some(self.shared), self.row),
             kinds: dispatcher::host_kinds(config, Some(self.shared)),
+            only_marked: dispatcher::only_marked_hosts(config, self.shared),
         }
     }
 }
