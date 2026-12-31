@@ -21,8 +21,7 @@ pub(super) fn drawn(t: &Thread) -> u64 {
     }
 }
 
-/// The last laid-out position of the visible thread, for opt-in measurement.
-#[cfg(target_os = "macos")]
+/// The last laid-out position of the visible thread, for the speed measurements.
 pub(in crate::ui) fn measure_position(st: &State) -> Option<ScrollPos> {
     let Screen::Thread(t) = st.conversation_top() else {
         return None;

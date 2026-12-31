@@ -292,6 +292,11 @@ pub struct Topic {
     /// that drops the thread's events still has it.
     #[serde(skip)]
     pub settled_by: Option<Post>,
+    /// The questions inside the thread settled on their own without an
+    /// answer. Read [`Topic::question_state`]. Kept here, so a reader that
+    /// drops the thread's events still has them.
+    #[serde(skip)]
+    settled_alone: HashMap<i64, QuestionState>,
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -314,6 +319,7 @@ impl Topic {
                 && post.sender == OWNER
                 && post.detail.as_deref() == Some(DISMISSED_DETAIL)
         });
+        let settled_alone = question_state::settled_alone(&replies);
         Topic {
             root,
             replies,
@@ -325,6 +331,7 @@ impl Topic {
             resolved,
             dismissed,
             settled_by,
+            settled_alone,
         }
     }
 
@@ -427,7 +434,7 @@ impl Topic {
     }
 
     /// What in the open thread waits on `name` (console-api.md, The board,
-    /// Needs you): the oldest of a question to it with no answer, and a
+    /// Needs you): the oldest of a question to it still open, and a
     /// root to it that is an alert `yardd` has not resolved. `None` on a
     /// closed thread. A park is in Needs you by
     /// [`Store::parks`], not by a thread: a park thread of old is not
@@ -441,7 +448,7 @@ impl Topic {
         self.said().find(|post| {
             post.addressee == name
                 && match post.kind {
-                    PostKind::Question => !self.is_answered(post),
+                    PostKind::Question => self.awaits_answer(post),
                     PostKind::Alert => post.id == self.root.id && !resolved && !dismissed,
                     _ => false,
                 }
@@ -1046,6 +1053,11 @@ mod nav;
 pub use nav::TopicNav;
 mod pages;
 pub use pages::TopicPage;
+mod post_page;
+pub use post_page::{FILLED_PAGE_BYTES, FilledPage};
+mod question_state;
+pub use question_state::QuestionState;
+pub(super) use question_state::{CLOSED_WITH_NOTE, DISMISSED};
 mod recent;
 mod rows;
 mod topics;

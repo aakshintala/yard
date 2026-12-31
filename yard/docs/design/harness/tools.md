@@ -1,6 +1,6 @@
 ## What a role needs from its tool
 
-**Machine extension — partly built (t-2809, t-2836):** activation start asks a placed role's account runner for its tool, login and version, and reads a pass kept for that host, account and policy revision; running the activation check on a target is not built.
+**Machine extension — partly built (t-2809, t-2836):** activation start asks a placed role's account runner for its tool, login and version, and reads a pass kept for that host, account and policy revision; with none, that runner runs the activation check there (t-3255, "When a tool updates").
 [role-machines.md](../role-machines.md), section 7, applies these capabilities and t-1818's config/doctor checks in the selected machine's actual role account.
 A program or login on yardd's host proves nothing about another machine.
 Preflight and the version activation check are keyed by host, role account, harness version and policy revision.
@@ -328,6 +328,14 @@ A `--version` still running after 10 seconds is killed and holds the run.
 Existing alerts are not rewritten; a later pass resolves them.
 A version that did not pass is checked again after 30 minutes when the check could not say, and after 6 hours when it failed.
 A check running over an hour is killed and counts as unavailable.
+
+**Built for a role on another machine (t-3255):** the check runs on that machine, by the role's own account runner, in the role's account and with the tool and login it has there.
+Its command is `activation_check` in that runner's root-owned config, which the machine's administrator sets (`deploy/INSTALL.md`); `yardd` names the tool and sends no command.
+With none set there, the role is held and the reason and an alert say what the administrator must set.
+The limits, retry waits, reading of the report and alerts are those above, and the alerts also name the account and machine.
+The result counts for that host, account, policy digest and version only.
+A lost link or a restart of `yardd` or the runner records nothing and starts no second check: `yardd` asks again for the same attempt.
+`[jobs] activation_check = []` turns this hold off too, but leaving it unset lets no placed role through.
 
 The recorded streams in `harness/tests/contract.rs` catch a change of ours that breaks a parser.
 They can't catch a new version of the tool.

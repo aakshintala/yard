@@ -407,12 +407,9 @@ impl Conductor<'_> {
                     if self.asked_again(ticket.id, head, facts, false)? {
                         return Ok(());
                     }
-                    self.store.record_review_post(
-                        ticket.id,
-                        &ticket.repo,
-                        head,
-                        facts.review_epoch,
-                    )?;
+                    if !self.record_post(ticket, head, facts)? {
+                        return Err(Halt::Wait(Step::Merge, Wait::Fenced));
+                    }
                     github.post_status(&ticket.repo, head, ReviewStatus::Approved)?;
                 }
                 // A 405 clears on its own often enough (a check still due, main
@@ -544,14 +541,22 @@ impl Conductor<'_> {
         Ok(true)
     }
 
-    /// The park `events` place the ticket at, if any. Its own frame, so the
-    /// folded `Facts` is not on [`Self::step`]'s stack.
+    /// The park the ticket's record places it at once `next` is on it, if
+    /// any. Its own frame, so the `Facts` is not on [`Self::step`]'s stack.
     #[inline(never)]
-    pub(super) fn placed_park(&self, ticket: &Ticket, events: &[Event]) -> Option<ParkReport> {
-        match place(self.shape(ticket), &Facts::fold(events), None).position {
-            Position::Park(report) => Some(report),
-            _ => None,
-        }
+    pub(super) fn placed_park(
+        &self,
+        ticket: &Ticket,
+        next: &Event,
+    ) -> Result<Option<ParkReport>, ConductorError> {
+        let mut state = self.recorded_state(ticket.id)?;
+        state.advance(next);
+        Ok(
+            match place(self.shape(ticket), &state.facts, None).position {
+                Position::Park(report) => Some(report),
+                _ => None,
+            },
+        )
     }
 
     /// Launch a job of `kind` for [`Self::step`] and wait for it: each job
@@ -757,10 +762,12 @@ impl Conductor<'_> {
         // is the merge of main the push step made for it. A branch that
         // edited a workflow and put it back is refused for its history,
         // and parks as an ordinary refusal.
-        let merged_for_behind = self.store.events(ticket.id)?.iter().any(|row| {
-            row.name == "wait_ci.merged_main"
-                && row.payload["commit"].as_str() == Some(head.0.as_str())
-        });
+        let merges = self
+            .store
+            .events_named(ticket.id, &["wait_ci.merged_main"])?;
+        let merged_for_behind = merges
+            .iter()
+            .any(|row| row.payload["commit"].as_str() == Some(head.0.as_str()));
         let held = if remote.is_none() && (behind_now || merged_for_behind) {
             HeldFor::Behind
         } else {
@@ -927,8 +934,8 @@ impl Conductor<'_> {
         // the move, which releases the claim.
         let marked = self.store.append_held_if_then(
             self.held(ticket.id),
-            |events| {
-                *from.borrow_mut() = placed(events).map(str::to_string);
+            || {
+                *from.borrow_mut() = self.store.placed_on(ticket.id)?;
                 Ok(Some(record))
             },
             |_| {

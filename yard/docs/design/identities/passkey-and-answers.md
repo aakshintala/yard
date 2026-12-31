@@ -49,6 +49,7 @@ In a repo with `review = "off"` `yardd` posts `yard/review` from the repo's rule
     A yes or no that quotes the question answers it wherever it is.
     Posts by the owner and events by yard do not count as a role's.
     Two open questions answer neither.
+  - A question inside a thread is open by its own state, not only its thread's (console-api/board.md, One question's own state): one dismissed, closed with a note or withdrawn takes no typed yes or no, and is not counted among the open ones.
   - Ordinary posts are not candidates for this answer: yard checks for a question to the owner with `keep_list` set before looking for an answer to it, so a history of ordinary messages does not cause a reply-by-reply answer scan for each one (t-2976).
   - A question that offers choices takes the word only when exactly one option is for it: its key is the word, or its label is the word or starts with it followed by a comma, a full stop, a colon or a dash ("Yes, delete it").
     An en or em dash may have spaces before it; a hyphen must have one, so "No-op for now" is not a no (D-1487-1).

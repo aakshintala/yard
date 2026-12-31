@@ -551,9 +551,10 @@ impl Store {
             When::Shared(trigger) => self.shared_stands(row, trigger, hosts),
             When::Answered(id) => {
                 let topic = self.topic(*id)?;
-                Ok(if topic.is_answered(&self.post(*id)?) {
+                let question = self.post(*id)?;
+                Ok(if topic.is_answered(&question) {
                     Stands::Fired
-                } else if topic.open {
+                } else if topic.awaits_answer(&question) {
                     Stands::Waiting
                 } else {
                     Stands::Never(format!("question {id} was resolved with no answer"))

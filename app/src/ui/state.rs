@@ -187,6 +187,8 @@ pub struct State {
     /// Shared with the submission callback only during an opt-in measurement.
     #[cfg(target_os = "macos")]
     pub(super) app_measure: Option<std::rc::Rc<std::cell::RefCell<app_measure::Timing>>>,
+    /// The figures of ordinary use, off in a measuring run and a `--data-dir` copy.
+    pub(super) speed: Option<std::cell::RefCell<daily_speed::Tracker>>,
     /// The last System and Tickets reads that landed, drawn when either opens again (`last`).
     pub(super) last: last::Last,
 }
@@ -258,6 +260,7 @@ impl State {
             measure: None,
             #[cfg(target_os = "macos")]
             app_measure: None,
+            speed: None,
             last: last::Last::default(),
             spare_zoom: StageZoom::default(),
             spare_swipe: Default::default(),

@@ -4,15 +4,20 @@
 //! them.
 //!
 //! Holds: the rows of `ticket_state`, `ticket_state_members` and
-//! `ticket_state_version`; the update that runs with each append; the
-//! strict and the unreadable read; the fill and the check. What an event does
+//! `ticket_state_version`, and of `ticket_counted_state` and
+//! `ticket_counted_members`, the state of the reviews that count for a ticket
+//! with one left out; the update that runs with each append; the strict and
+//! the unreadable read; the fill and the check. What an event does
 //! to the state is `ticket_state::position`'s, and is not decided here.
 //!
 //! Edit it for: how the kept state is stored, filled, checked or refused.
 
+use std::collections::HashSet;
+
 use rusqlite::{ErrorCode, OptionalExtension, params};
 use serde_json::Value;
 
+use super::review_trust::{REVIEW_ASKED_AGAIN, REVIEW_RECEIPT, REVIEW_RECORDS, is_review_record};
 use super::{EventRow, Store, StoreError, is_annotation};
 use crate::values::ids::{TicketId, Timestamp};
 use crate::values::position::EventState;
@@ -73,10 +78,16 @@ struct Folded {
     state: Result<Box<EventState>, Bad>,
 }
 
-/// The member rows of one ticket.
+/// The table of the kept state's members.
+const MEMBERS: &str = "ticket_state_members";
+/// The table of the members of the state of the reviews that count.
+const COUNTED: &str = "ticket_counted_members";
+
+/// The member rows of one ticket in `table`: [`MEMBERS`] or [`COUNTED`].
 struct Members<'a> {
     store: &'a Store,
     ticket: TicketId,
+    table: &'static str,
 }
 
 /// How far a read of the kept members goes.
@@ -84,6 +95,8 @@ struct Members<'a> {
 enum Reach {
     Whole,
     Head,
+    /// The whole state of the reviews and verifies that count.
+    Counted,
 }
 
 impl Members<'_> {
@@ -114,26 +127,35 @@ impl Rows for Members<'_> {
 
     fn all(&self, collection: &str) -> Result<Vec<Row>, StoreError> {
         self.rows(
-            "SELECT ordinal, key, value FROM ticket_state_members
+            &format!(
+                "SELECT ordinal, key, value FROM {table}
              WHERE ticket = ?1 AND collection = ?2 ORDER BY ordinal",
+                table = self.table
+            ),
             params![self.ticket.0, collection],
         )
     }
 
     fn keyed(&self, collection: &str, keys: &[String]) -> Result<Vec<Row>, StoreError> {
         self.rows(
-            "SELECT ordinal, key, value FROM ticket_state_members
-             INDEXED BY ticket_state_members_key
+            &format!(
+                "SELECT ordinal, key, value FROM {table}
+             INDEXED BY {table}_key
              WHERE ticket = ?1 AND collection = ?2
                AND key IN (SELECT value FROM json_each(?3)) ORDER BY +ordinal",
+                table = self.table
+            ),
             params![self.ticket.0, collection, serde_json::to_string(keys)?],
         )
     }
 
     fn tail(&self, collection: &str) -> Result<Option<Row>, StoreError> {
         let rows = self.rows(
-            "SELECT ordinal, key, value FROM ticket_state_members
+            &format!(
+                "SELECT ordinal, key, value FROM {table}
              WHERE ticket = ?1 AND collection = ?2 ORDER BY ordinal DESC LIMIT 1",
+                table = self.table
+            ),
             params![self.ticket.0, collection],
         )?;
         Ok(rows.into_iter().next())
@@ -141,9 +163,12 @@ impl Rows for Members<'_> {
 
     fn put(&mut self, collection: &str, row: &Row) -> Result<(), StoreError> {
         self.write(
-            "INSERT INTO ticket_state_members (ticket, collection, ordinal, key, value)
+            &format!(
+                "INSERT INTO {table} (ticket, collection, ordinal, key, value)
              VALUES (?1, ?2, ?3, ?4, ?5)
              ON CONFLICT DO UPDATE SET key = excluded.key, value = excluded.value",
+                table = self.table
+            ),
             params![
                 self.ticket.0,
                 collection,
@@ -156,15 +181,21 @@ impl Rows for Members<'_> {
 
     fn remove(&mut self, collection: &str, ordinal: i64) -> Result<(), StoreError> {
         self.write(
-            "DELETE FROM ticket_state_members
+            &format!(
+                "DELETE FROM {table}
              WHERE ticket = ?1 AND collection = ?2 AND ordinal = ?3",
+                table = self.table
+            ),
             params![self.ticket.0, collection, ordinal],
         )
     }
 
     fn clear(&mut self, collection: &str) -> Result<(), StoreError> {
         self.write(
-            "DELETE FROM ticket_state_members WHERE ticket = ?1 AND collection = ?2",
+            &format!(
+                "DELETE FROM {table} WHERE ticket = ?1 AND collection = ?2",
+                table = self.table
+            ),
             params![self.ticket.0, collection],
         )
     }
@@ -278,15 +309,9 @@ impl Store {
                 Some(state) => serde_json::from_str(state)?,
                 None => kept::empty()?,
             };
-            let mut members = Members {
-                store: self,
-                ticket: row.ticket,
-            };
-            let next =
-                kept::advance(&scalar, &mut members, &event).map_err(|error| match error {
-                    KeptError::Rows(error) => error,
-                    KeptError::Json(error) => StoreError::Json(error),
-                })?;
+            // First, while the kept state is still the one before this event.
+            self.note_counted(row, &event, &scalar)?;
+            let next = self.advanced(row.ticket, MEMBERS, &scalar, &event)?;
             self.conn
                 .prepare_cached(
                     "INSERT INTO ticket_state (ticket, seq, record, state) VALUES (?1, ?2, ?3, ?4)
@@ -296,6 +321,169 @@ impl Store {
                 .execute(params![row.ticket.0, row.seq, record, next.to_string()])?;
             Ok(())
         })
+    }
+
+    /// Bring `ticket`'s rows in `table` forward by `event`: the new scalar.
+    fn advanced(
+        &self,
+        ticket: TicketId,
+        table: &'static str,
+        scalar: &Value,
+        event: &Event,
+    ) -> Result<Value, StoreError> {
+        let mut members = Members {
+            store: self,
+            ticket,
+            table,
+        };
+        kept::advance(scalar, &mut members, event).map_err(|error| match error {
+            KeptError::Rows(error) => error,
+            KeptError::Json(error) => StoreError::Json(error),
+        })
+    }
+
+    /// Bring the state of the reviews that count forward by `row`. `before`
+    /// is the kept state's scalar without `row`, and its member rows are
+    /// without it still. A ticket starts to have the rows at its first review
+    /// left out, as a copy of the kept state. Only what changes whether an
+    /// earlier review counts has the history folded again.
+    fn note_counted(
+        &self,
+        row: &EventRow,
+        event: &Event,
+        before: &Value,
+    ) -> Result<(), StoreError> {
+        if (row.name == REVIEW_ASKED_AGAIN && self.review_trusted()?)
+            || (row.name == REVIEW_RECEIPT && self.receipt_is_late(row)?)
+        {
+            return self.fill_counted(row.ticket);
+        }
+        let counted = self.counted_scalar(row.ticket)?;
+        if is_review_record(&row.name) && self.counting(vec![row.clone()])?.is_empty() {
+            if counted.is_none() {
+                self.conn
+                    .prepare_cached(
+                        "INSERT INTO ticket_counted_members
+                         SELECT ticket, collection, ordinal, key, value
+                         FROM ticket_state_members WHERE ticket = ?1",
+                    )?
+                    .execute([row.ticket.0])?;
+                self.put_counted(row.ticket, before)?;
+            }
+            return Ok(());
+        }
+        let Some(counted) = counted else {
+            return Ok(());
+        };
+        let next = self.advanced(row.ticket, COUNTED, &serde_json::from_str(&counted)?, event)?;
+        self.put_counted(row.ticket, &next)
+    }
+
+    /// Whether the job of the receipt `row` has a review record already,
+    /// which the receipt may make count.
+    fn receipt_is_late(&self, row: &EventRow) -> Result<bool, StoreError> {
+        Ok(self
+            .conn
+            .prepare_cached(
+                "SELECT EXISTS (SELECT 1 FROM events INDEXED BY events_ticket_name
+                 WHERE ticket_id = ?1 AND name IN (?2, ?3)
+                   AND json_extract(payload, '$.job') = ?4)",
+            )?
+            .query_row(
+                params![
+                    row.ticket.0,
+                    REVIEW_RECORDS[0],
+                    REVIEW_RECORDS[1],
+                    row.payload["job"].as_i64()
+                ],
+                |row| row.get(0),
+            )?)
+    }
+
+    /// The scalar of the state of the reviews that count; `None` when none
+    /// is left out, and the kept state says it.
+    fn counted_scalar(&self, ticket: TicketId) -> Result<Option<String>, StoreError> {
+        Ok(self
+            .conn
+            .prepare_cached("SELECT state FROM ticket_counted_state WHERE ticket = ?1")?
+            .query_row([ticket.0], |row| row.get(0))
+            .optional()?)
+    }
+
+    fn put_counted(&self, ticket: TicketId, scalar: &Value) -> Result<(), StoreError> {
+        self.conn
+            .prepare_cached(
+                "INSERT INTO ticket_counted_state (ticket, state) VALUES (?1, ?2)
+                 ON CONFLICT DO UPDATE SET state = excluded.state",
+            )?
+            .execute(params![ticket.0, scalar.to_string()])?;
+        Ok(())
+    }
+
+    /// The reviews and verifies of `ticket` that review trust leaves out.
+    fn left_out(&self, ticket: TicketId) -> Result<HashSet<i64>, StoreError> {
+        if !self.review_trusted()? {
+            return Ok(HashSet::new());
+        }
+        let names = [REVIEW_RECORDS[0], REVIEW_RECORDS[1], REVIEW_ASKED_AGAIN];
+        let rows = self.events_named(ticket, &names)?;
+        let mut out: HashSet<i64> = rows.iter().map(|row| row.seq).collect();
+        for row in self.counting(rows)? {
+            out.remove(&row.seq);
+        }
+        Ok(out)
+    }
+
+    /// Fill `ticket`'s state of the reviews that count from its history, in
+    /// the caller's transaction: no rows when none is left out, or when the
+    /// history does not read.
+    fn fill_counted(&self, ticket: TicketId) -> Result<(), StoreError> {
+        for table in ["ticket_counted_members", "ticket_counted_state"] {
+            self.conn
+                .prepare_cached(&format!("DELETE FROM {table} WHERE ticket = ?1"))?
+                .execute([ticket.0])?;
+        }
+        let out = self.left_out(ticket)?;
+        if out.is_empty() {
+            return Ok(());
+        }
+        let Ok(state) = self.fold_history(ticket, &out)?.state else {
+            return Ok(());
+        };
+        let scalar = self.put_whole(ticket, COUNTED, &state)?;
+        self.put_counted(ticket, &scalar)
+    }
+
+    /// [`Store::fill_counted`] for every ticket with a review or verify, as
+    /// review trust turns on, in the caller's transaction.
+    pub(super) fn fill_every_counted(&self) -> Result<(), StoreError> {
+        let reviewed = self.ticket_ids(
+            "SELECT DISTINCT ticket_id FROM events
+             WHERE name IN ('review.done', 'verify.done') ORDER BY ticket_id",
+        )?;
+        for ticket in reviewed {
+            self.fill_counted(ticket)?;
+        }
+        Ok(())
+    }
+
+    /// Write every member of `state` to `table`: its scalar.
+    fn put_whole(
+        &self,
+        ticket: TicketId,
+        table: &'static str,
+        state: &EventState,
+    ) -> Result<Value, StoreError> {
+        let (scalar, rows) = kept::whole(state)?;
+        let mut members = Members {
+            store: self,
+            ticket,
+            table,
+        };
+        for (collection, row) in &rows {
+            members.put(collection, row)?;
+        }
+        Ok(scalar)
     }
 
     /// Run `keep` in a savepoint: undone, with the ticket marked unreadable at
@@ -351,8 +539,9 @@ impl Store {
         Ok(())
     }
 
-    /// Fold `ticket`'s whole history, one event in memory at a time.
-    fn fold_history(&self, ticket: TicketId) -> Result<Folded, StoreError> {
+    /// Fold `ticket`'s whole history without the events in `out`, one event
+    /// in memory at a time.
+    fn fold_history(&self, ticket: TicketId, out: &HashSet<i64>) -> Result<Folded, StoreError> {
         let mut statement = self.conn.prepare_cached(
             "SELECT seq, name, payload, at FROM events WHERE ticket_id = ?1 ORDER BY seq",
         )?;
@@ -367,6 +556,9 @@ impl Store {
             folded.seq = seq;
             if !is_annotation(&name) {
                 folded.record = Some(seq);
+            }
+            if out.contains(&seq) {
+                continue;
             }
             let Ok(state) = &mut folded.state else {
                 continue;
@@ -399,7 +591,7 @@ impl Store {
     /// Fill `ticket`'s kept state from its history, in the caller's
     /// transaction. Clears an unreadable mark when the history folds.
     fn fill_state(&self, ticket: TicketId) -> Result<(), StoreError> {
-        let folded = self.fold_history(ticket)?;
+        let folded = self.fold_history(ticket, &HashSet::new())?;
         self.conn
             .prepare_cached("DELETE FROM ticket_state_members WHERE ticket = ?1")?
             .execute([ticket.0])?;
@@ -429,14 +621,8 @@ impl Store {
             }
         };
         self.keeping(&last, folded.record, || {
-            let (scalar, rows) = kept::whole(&state)?;
-            let mut members = Members {
-                store: self,
-                ticket,
-            };
-            for (collection, row) in &rows {
-                members.put(collection, row)?;
-            }
+            self.fill_counted(ticket)?;
+            let scalar = self.put_whole(ticket, MEMBERS, &state)?;
             self.conn
                 .prepare_cached(
                     "INSERT INTO ticket_state (ticket, seq, record, state) VALUES (?1, ?2, ?3, ?4)",
@@ -470,8 +656,10 @@ impl Store {
             false => "SELECT id FROM tickets ORDER BY id",
         })?;
         if !same {
-            self.conn
-                .execute_batch("DELETE FROM ticket_state_members; DELETE FROM ticket_state;")?;
+            self.conn.execute_batch(
+                "DELETE FROM ticket_state_members; DELETE FROM ticket_state;
+                 DELETE FROM ticket_counted_members; DELETE FROM ticket_counted_state;",
+            )?;
         }
         for ticket in &tickets {
             self.fill_state(*ticket)?;
@@ -548,6 +736,14 @@ impl Store {
         self.reading(|| self.kept_now(ticket, &[], Reach::Whole))
     }
 
+    /// `ticket`'s state as the conductor counts it: [`Store::kept`]'s, without
+    /// the reviews and verifies that [`Store::counting`] leaves out. Refused
+    /// as that is. Reads none of the ticket's reviews.
+    pub fn counted_state(&self, ticket: TicketId) -> Result<EventState, StoreError> {
+        self.reading(|| self.kept_now(ticket, &[], Reach::Counted))?
+            .state
+    }
+
     /// `only` names the collections to read, none for every one: those left
     /// out come back empty.
     fn kept_now(
@@ -597,7 +793,13 @@ impl Store {
                 },
             )?),
             (None, None) => Ok(EventState::default()),
-            (None, Some(scalar)) => self.restored(ticket, &scalar, only, reach),
+            (None, Some(scalar)) => match reach {
+                Reach::Counted => match self.counted_scalar(ticket)? {
+                    Some(counted) => self.restored(ticket, COUNTED, &counted, only, reach),
+                    None => self.restored(ticket, MEMBERS, &scalar, only, reach),
+                },
+                _ => self.restored(ticket, MEMBERS, &scalar, only, reach),
+            },
         };
         Ok(KeptTicket {
             seq: row.get(1)?,
@@ -612,13 +814,14 @@ impl Store {
     fn restored(
         &self,
         ticket: TicketId,
+        table: &str,
         scalar: &str,
         only: &[&str],
         reach: Reach,
     ) -> Result<EventState, StoreError> {
         let named: Vec<&str> = match (reach, only) {
-            (Reach::Whole, []) => Vec::new(),
-            (Reach::Whole, names) => names.to_vec(),
+            (Reach::Whole | Reach::Counted, []) => Vec::new(),
+            (Reach::Whole | Reach::Counted, names) => names.to_vec(),
             // Named one by one, so that the rows left out are never visited.
             (Reach::Head, only) => kept::names()
                 .filter(|name| only.is_empty() || only.contains(name))
@@ -632,6 +835,7 @@ impl Store {
         let scalar: serde_json::Value = serde_json::from_str(scalar)?;
         let mut members = Vec::new();
         self.members_where(
+            table,
             &format!("WHERE ticket = ?1 {named} ORDER BY collection, ordinal"),
             [ticket.0],
             &mut members,
@@ -644,6 +848,7 @@ impl Store {
             for name in kept::AT_HEAD {
                 if only.is_empty() || only.contains(name) {
                     self.members_where(
+                        MEMBERS,
                         // The planner prefers the primary key, which visits every
                         // head's members.
                         "INDEXED BY ticket_state_members_key
@@ -658,15 +863,16 @@ impl Store {
         Ok(kept::restore(&scalar, members)?)
     }
 
-    /// The member rows `filter` picks, added to `members`.
+    /// The member rows of `table` that `filter` picks, added to `members`.
     fn members_where(
         &self,
+        table: &str,
         filter: &str,
         params: impl rusqlite::Params,
         members: &mut Vec<(String, Row)>,
     ) -> Result<(), StoreError> {
         let mut statement = self.conn.prepare_cached(&format!(
-            "SELECT collection, ordinal, key, value FROM ticket_state_members {filter}"
+            "SELECT collection, ordinal, key, value FROM {table} {filter}"
         ))?;
         let mut found = statement.query(params)?;
         while let Some(row) = found.next()? {
@@ -811,7 +1017,8 @@ impl Store {
             }
             Err(error) => return Err(error),
         };
-        let folded = self.fold_history(ticket)?;
+        let folded = self.fold_history(ticket, &HashSet::new())?;
+        let readable = kept.state.is_ok();
         let why = match (kept.state, folded.state) {
             (Ok(kept), Ok(folded)) => (kept != *folded)
                 .then(|| "its kept state is not what its events fold to".to_string()),
@@ -846,7 +1053,34 @@ impl Store {
             )),
         };
         let place = (kept.seq, kept.record.map(|row| row.seq)) != (folded.seq, folded.record);
-        Ok(why.or_else(|| place.then(|| "its last event is not the one kept".to_string())))
+        if why.is_some() || place {
+            return Ok(why.or(Some("its last event is not the one kept".to_string())));
+        }
+        match readable {
+            true => self.counted_differs(ticket),
+            false => Ok(None),
+        }
+    }
+
+    /// [`Store::state_differs`] of the reviews that count, for a ticket whose
+    /// kept state is right.
+    fn counted_differs(&self, ticket: TicketId) -> Result<Option<String>, StoreError> {
+        let out = self.left_out(ticket)?;
+        let same = match self.counted_scalar(ticket)? {
+            None => out.is_empty(),
+            Some(_) if out.is_empty() => false,
+            Some(_) => match (
+                self.kept_now(ticket, &[], Reach::Counted)?.state,
+                self.fold_history(ticket, &out)?.state,
+            ) {
+                (Ok(kept), Ok(folded)) => kept == *folded,
+                (Err(error), _) if fails_the_write(&error) => return Err(error),
+                (kept, folded) => kept.is_err() && folded.is_err(),
+            },
+        };
+        Ok((!same).then(|| {
+            "the kept state of its counted reviews is not what those events fold to".to_string()
+        }))
     }
 
     /// Whether a start filled state that no check has passed since.

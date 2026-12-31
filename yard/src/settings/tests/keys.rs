@@ -262,6 +262,7 @@ fn each_bound_holds() {
             &["0", "300", "86400"],
             &["1", "299", "86401", "-1"],
         ),
+        ("service.pages", &["true", "false"], &["1", "\"off\""]),
         ("repos.example/widgets.ci_start_minutes", &["1"], &["0"]),
         (
             "repos.example/widgets.fix_cancel_after_secs",

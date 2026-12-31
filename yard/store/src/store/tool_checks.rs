@@ -16,7 +16,8 @@ pub struct ToolAlertAudience<'a> {
     pub sign_in: bool,
 }
 
-/// What is kept of one tool on one host.
+/// What is kept of one tool on one host, or in one role's account on another
+/// machine: there `host` is `host/account/policy digest`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ToolCheck {
     /// The version in use when no check was set, which goes on unchecked.
@@ -27,6 +28,26 @@ pub struct ToolCheck {
     pub failed: Option<(String, String)>,
     /// The last version a check ran on without passing it, why, and when.
     pub tried: Option<(String, String, i64)>,
+}
+
+/// `key` of an alert about the tool at `host`. One about a role's account on
+/// another machine names both, so that a pass elsewhere never ends it. It
+/// leaves the policy digest out: a pass under a newer policy does end it.
+fn at(host: &str, key: String) -> String {
+    let mut parts = host.split('/');
+    match (parts.next(), parts.next()) {
+        (Some(host), Some(account)) => format!("{key}:{host}/{account}"),
+        _ => key,
+    }
+}
+
+/// How an alert names the place `host`, or nothing for yardd's own machine.
+fn place(host: &str) -> String {
+    let mut parts = host.split('/');
+    match (parts.next(), parts.next()) {
+        (Some(host), Some(account)) => format!(" for account {account} on {host}"),
+        _ => String::new(),
+    }
 }
 
 /// The alert that holds `version`'s roles.
@@ -98,8 +119,11 @@ impl Store {
             )?;
             for key in over {
                 self.resolve_card_for(
-                    &key,
-                    &format!("{tool} {version} passed its activation check."),
+                    &at(host, key),
+                    &format!(
+                        "{tool} {version} passed its activation check{}.",
+                        place(host)
+                    ),
                     true,
                 )?;
             }
@@ -135,8 +159,10 @@ impl Store {
     }
 
     /// Alert once per version of the steps it failed.
+    #[allow(clippy::too_many_arguments)]
     pub fn tool_alert(
         &self,
+        host: &str,
         tool: &str,
         last_passed: Option<&str>,
         version: &str,
@@ -145,8 +171,9 @@ impl Store {
         audience: &ToolAlertAudience<'_>,
     ) -> Result<(), StoreError> {
         let before = last_passed.unwrap_or("none");
+        let place = place(host);
         let card = Card {
-            first: format!("{tool} {version} failed its activation check."),
+            first: format!("{tool} {version} failed its activation check{place}."),
             means: match holds {
                 true => format!(
                     "The roles {} cannot start on {tool} until a check passes.",
@@ -158,9 +185,9 @@ impl Store {
                 ),
             },
             act: vec![if audience.sign_in {
-                format!("The owner needs to sign in to {tool}.")
+                format!("The owner needs to sign in to {tool}{place}.")
             } else {
-                format!("The chief fixes {tool} or goes back to a version that passed.")
+                format!("The chief fixes {tool}{place} or goes back to a version that passed.")
             }],
             controls: vec![],
             evidence: vec![
@@ -174,6 +201,7 @@ impl Store {
             true => card_key(tool, version),
             false => optional_key(tool, version),
         };
+        let key = at(host, key);
         let to = if audience.sign_in {
             super::posts::OWNER
         } else {
@@ -186,13 +214,15 @@ impl Store {
     /// Tell the chief once per version that no activation check is set.
     pub fn tool_unset_alert(
         &self,
+        host: &str,
         tool: &str,
         version: &str,
         holds: bool,
         audience: &ToolAlertAudience<'_>,
     ) -> Result<(), StoreError> {
+        let place = place(host);
         let card = Card {
-            first: format!("{tool} {version} has no activation check."),
+            first: format!("{tool} {version} has no activation check{place}."),
             means: match holds {
                 true => format!(
                     "The roles {} cannot start on {tool} until a check passes.",
@@ -204,14 +234,18 @@ impl Store {
                 ),
             },
             act: vec![
-                "The chief sets up the activation check in [jobs] activation_check.".to_string(),
+                match place.is_empty() {
+                    true => "The chief sets up the activation check in [jobs] activation_check.",
+                    false => "The administrator of that machine sets activation_check under [role.target] in the role's runner config and restarts the runner.",
+                }
+                .to_string(),
             ],
             controls: vec![],
             evidence: vec![format!("Installed version: {version}.")],
             detail: None,
             key: None,
         };
-        let key = unset_key(tool, version);
+        let key = at(host, unset_key(tool, version));
         self.card_once_for(PostKind::Alert, audience.chief, None, &key, card, true)?;
         Ok(())
     }

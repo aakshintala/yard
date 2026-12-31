@@ -24,7 +24,7 @@ pub(super) const STEPS: [&str; 7] = [
 ];
 
 /// The keys that are numbers or role names, with their bounds.
-const FIXED: [(&str, Bound); 27] = [
+const FIXED: [(&str, Bound); 28] = [
     ("started_limit", Bound::AtLeast(1)),
     ("jobs.job_timeout_secs", Bound::Range(60, 86_400)),
     ("jobs.check_timeout_secs", Bound::Range(60, 86_400)),
@@ -36,6 +36,7 @@ const FIXED: [(&str, Bound); 27] = [
         "service.lane_wait_move_secs",
         Bound::OffOrRange(300, 86_400),
     ),
+    ("service.pages", Bound::Switch),
     ("alerts.host", Bound::Role),
     ("alerts.github_repo", Bound::Role),
     ("alerts.ci_queued", Bound::Role),
@@ -107,7 +108,7 @@ pub(crate) const LIST: &str = "models.<step> and models.<step>.<small|normal|dee
      build, review, behaviour, questions, fix, verify), roles.<name>.model, \
      jobs.job_timeout_secs, jobs.check_timeout_secs, waits.alert_after_minutes, \
      waits.ci_minutes, parks.absent_minutes, service.host_alert_secs, \
-     service.lane_wait_move_secs, repos.<name>.ci_start_minutes, repos.<name>.fix_cancel_after_secs, \
+     service.lane_wait_move_secs, service.pages, repos.<name>.ci_start_minutes, repos.<name>.fix_cancel_after_secs, \
      repos.<name>.open_pr_limit, repos.<name>.share_milestones, repos.<name>.share_percent, repos.<name>.pr_title, \
      repos.<name>.commit_message, repos.<name>.overlap_wait_minutes, \
      repos.<name>.failure_group_hours, repos.<name>.pull_requests.labels, \
@@ -145,6 +146,8 @@ pub(super) enum Bound {
     Names,
     /// A PR title or commit subject template with no CI skip marker.
     Template,
+    /// true or false.
+    Switch,
     /// Checked by config load, including nested workflow tables.
     RepoValue,
 }
@@ -153,6 +156,7 @@ impl Bound {
     /// The bound in words, as the console's Settings rows show it.
     fn words(self) -> String {
         match self {
+            Bound::Switch => "true or false".to_string(),
             Bound::RepoValue => "as config load checks it".to_string(),
             Bound::Models => "model names from the file's pool".to_string(),
             Bound::Range(low, high) => format!("{low} to {high}"),
@@ -311,6 +315,8 @@ impl Key {
         let value = parse_value(text).map_err(|error| format!("{name}: {error}"))?;
         match self.bound {
             Bound::RepoValue => Ok(value),
+            Bound::Switch if value.is_bool() => Ok(value),
+            Bound::Switch => Err(format!("{name} is true or false; {text} is not")),
             Bound::Models => {
                 // A role may have no model: `[]` takes its list away
                 // (console-api.md, Settings, `model`'s "None").
@@ -475,8 +481,8 @@ impl Key {
             // No control of the app's edits a list of names, and an app
             // shows a row without one as it is.
             Bound::Names => return Value::Null,
-            // Nor a template.
-            Bound::Template | Bound::RepoValue => return Value::Null,
+            // Nor a template or a switch.
+            Bound::Template | Bound::Switch | Bound::RepoValue => return Value::Null,
             Bound::Kinds => {
                 let kinds = crate::store::FileKind::ALL.map(|kind| kind.word());
                 return json!({"kind": "kinds", "choices": kinds});

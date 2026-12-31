@@ -14,6 +14,7 @@ pub mod platform;
 pub mod prefs;
 pub mod profile;
 pub mod push_key;
+mod speed;
 pub mod time;
 pub mod ui;
 

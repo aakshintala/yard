@@ -32,7 +32,7 @@ mod role_reads;
 pub use board_search::{
     BoardHit, BoardKey, BoardPlace, BoardQuery, TicketHit, TopicHit, board_words,
 };
-pub use posts::{BetweenFilter, TopicNav, TopicPage};
+pub use posts::{BetweenFilter, FILLED_PAGE_BYTES, FilledPage, TopicNav, TopicPage};
 pub use pr_written::PrWritten;
 pub use role_moves::{MoveAnswer, MoveAsk, RoleMove};
 pub use role_placements::{RemoteMapping, RoleMapping, RoleRoute};
@@ -348,9 +348,7 @@ pub use local_time::instant_of;
 pub use local_time::{shown_at, shown_trigger};
 pub use major::DecisionStanding;
 pub use marks::{RoleMark, mark_set};
-pub use overrides::{
-    OVERRIDE_RAN, OverrideRequest, open_denied_park, pending_override, pushed_source,
-};
+pub use overrides::{OVERRIDE_RAN, OverrideRequest, open_denied_park, pushed_source};
 #[cfg(any(test, feature = "test-support"))]
 pub use owner::MAX_CHALLENGES;
 pub use owner::{Consumed, OwnerAnswer, OwnerCredential};
@@ -372,7 +370,7 @@ pub use pictures::{PICTURE_MAX_BYTES, check_picture, too_large as picture_too_la
 pub use posts::{
     BETWEEN_PAGE, BetweenPage, HEADLINE_MAX, MAIN_GREEN_HEADLINE, MAIN_RED_HEADLINE, NewPost,
     OWNER, POST_EDITED, Post, PostActivation, PostEdit, PostFilter, PostKind, PostVersion,
-    QuestionBody, QuestionDiff, QuestionOption, Silent, TEMPLATE_HEADLINE_CHARS,
+    QuestionBody, QuestionDiff, QuestionOption, QuestionState, Silent, TEMPLATE_HEADLINE_CHARS,
     TEMPLATE_LINE_CHARS, TEMPLATE_LINES, TEMPLATE_TEXT_BYTES, Topic, Unstarted,
     check_question_title, check_title, first_line, fit_headline, fit_template, fit_text, headed,
     outside_comments_headline, post_activations, red_main_title, replaced_text_headline, resolves,

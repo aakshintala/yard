@@ -323,6 +323,7 @@ fn a_restarted_account_runner_gets_the_relay_again_on_the_same_link() {
             home: dir.to_path_buf(),
             policy: dir.join("policy"),
             protected: vec![],
+            activation_check: Vec::new(),
             policy_owner: None,
         }),
     });

@@ -2,7 +2,7 @@
 //! rights the caller gives.
 
 use super::Page;
-use crate::store::{QueryRows, Store};
+use crate::store::{QueryRows, Store, StoreError};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -14,10 +14,22 @@ type Results = BTreeMap<String, Result<QueryRows, String>>;
 
 /// [`fill_with`] the rights of `store`'s caller.
 pub fn fill(page: &Page, store: &Store) -> Result<Value, String> {
+    fill_at(page, store, |sql| store.query_within(sql, QUERY_TIME))
+}
+
+/// [`fill`] with the rights of `role`, whoever the caller is.
+pub fn fill_as(page: &Page, store: &Store, role: &str) -> Result<Value, String> {
+    fill_at(page, store, |sql| store.query_as(role, sql, QUERY_TIME))
+}
+
+/// [`fill_with`] at the time of `store`'s clock.
+fn fill_at(
+    page: &Page,
+    store: &Store,
+    run: impl Fn(&str) -> Result<QueryRows, StoreError>,
+) -> Result<Value, String> {
     fill_with(page, store.now().0, |sql| {
-        store
-            .query_within(sql, QUERY_TIME)
-            .map_err(|e| e.to_string())
+        run(sql).map_err(|e| e.to_string())
     })
 }
 

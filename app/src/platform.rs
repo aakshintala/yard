@@ -27,7 +27,7 @@ pub(crate) mod device;
 mod keychain;
 #[cfg(all(target_os = "macos", not(test)))]
 mod mac;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 pub(crate) mod process_start;
 // A test sets a fake passkey in its place.
 pub mod notify;

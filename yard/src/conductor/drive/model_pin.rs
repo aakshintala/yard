@@ -1,7 +1,7 @@
 //! A role's pin of a step to one entry of its list (`yard unpark --model`,
 //! `docs/design/models.md` section 3).
 
-use super::{Conductor, Event, Facts, Halt, JobKind, JobSpec, ParkReport, RunId, Step};
+use super::{Conductor, Facts, Halt, JobKind, JobSpec, ParkReport, RunId, Step};
 use crate::conductor::Shape;
 use crate::config::Config;
 use crate::config::ReviewFamily;
@@ -167,25 +167,13 @@ pub(crate) fn parked_job(
         }
     };
     let row = store.ticket(ticket).map_err(|error| error.to_string())?;
-    let events = store
-        .events(ticket)
-        .map_err(|error| error.to_string())?
-        .iter()
-        .map(Event::from_row)
-        .collect::<Result<Vec<_>, _>>()
+    let facts = crate::conductor::event_read::strict_facts(store, ticket)
         .map_err(|error| error.to_string())?;
     let conflict = report.step == Step::MergeMain;
     let repair = repairs && !conflict;
     let author = super::author_name(job, repair, conflict);
     let list = author
-        .and_then(|author| {
-            node_list(
-                config.shape(&row),
-                &Facts::fold(&events),
-                author,
-                report.step,
-            )
-        })
+        .and_then(|author| node_list(config.shape(&row), &facts, author, report.step))
         .unwrap_or(job);
     Ok(ParkedJob { job, list })
 }

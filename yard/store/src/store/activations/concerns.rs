@@ -251,7 +251,8 @@ impl Store {
 
     /// Whether `post`, in the thread rooted at `thread`, may start `role`,
     /// which did not write it. A post from anyone but a configured role
-    /// may. A role's post may when it names `role` (the addressee, a `--to`
+    /// may, save the owner's answer to a role's question inside the thread,
+    /// which concerns that role alone. A role's post may when it names `role` (the addressee, a `--to`
     /// name, or a root to `all`); replies with `--reply-to` to a question
     /// or decision of `role`, or to a post of `role` naming the writer; or
     /// `role`'s last run on the thread declared it was waiting on the
@@ -265,6 +266,18 @@ impl Store {
         let names = |post: &Post, name: &str| {
             post.addressee == name || post.tags.iter().any(|tag| tag == name)
         };
+        if post.sender == OWNER
+            && post.kind == PostKind::Answer
+            && let Some(id) = post.reply_to
+        {
+            let asked = self.post(id)?;
+            if asked.kind == PostKind::Question
+                && asked.topic.is_some()
+                && self.is_role(&asked.sender)
+            {
+                return Ok(asked.sender == role);
+            }
+        }
         if !self.is_role(&post.sender)
             || names(post, role)
             || post.id == thread && post.addressee == "all"

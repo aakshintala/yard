@@ -333,7 +333,8 @@ impl Conductor<'_> {
         host: &str,
     ) -> Result<Option<(CommitSha, Option<JobId>)>, Halt> {
         let mut lost = None;
-        for event in self.events(ticket)? {
+        let names = ["host_check.lost", "host_check.completed", UNPARKED];
+        for event in self.events_named(ticket, &names)? {
             match event {
                 Event::HostCheckLost {
                     step: at,
@@ -519,7 +520,7 @@ impl Conductor<'_> {
         head: &CommitSha,
     ) -> Result<bool, Halt> {
         let mut first = None;
-        for event in self.events(ticket)? {
+        for event in self.events_named(ticket, &["host_check.failed", UNPARKED])? {
             match event {
                 Event::HostCheckFailed {
                     job, commit, check, ..
@@ -550,7 +551,7 @@ impl Conductor<'_> {
         ticket: TicketId,
         failure: &CheckFailed,
     ) -> Result<Option<String>, Halt> {
-        let events = self.events(ticket)?;
+        let events = self.events_named(ticket, &["host_check.failed"])?;
         Ok(events.into_iter().find_map(|event| match event {
             Event::HostCheckFailed {
                 job, check, host, ..

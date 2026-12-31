@@ -209,87 +209,87 @@ impl Conductor<'_> {
             (Some(_), _) => LanePlan::New(Some("unfinished")),
             (None, plan) => plan,
         };
-        let started = self
-            .store
-            .append_held_at_start(self.held(spec.ticket), |ticket, rows| {
-                let mut started = self.rebrief(spec, ticket)?;
-                // The marks are read again here, in the transaction: a mark
-                // set since the pick above leaves the job unstarted, and the
-                // next pick reads it.
-                // A dispatch stop recorded since the pick bars its entry too.
-                let stopped = match &model {
-                    Some((model, ..)) => self
-                        .store
-                        .dispatch_stop(&host, &step_node, &model.model)?
-                        .is_some(),
-                    None => false,
-                };
-                if started_at(rows, job.id).is_some_and(|had| had != started.revision)
-                    || ticket.not_harness != spec.not_harness
-                    || picked_model(rows, job.id).is_some_and(|was| barred.contains(&was))
-                    || stopped
-                {
-                    return Ok((None, None));
-                }
-                self.mark_briefed(job, &mut started)?;
-                if let Some(node) = node {
-                    self.lane_brief(&plan, node, session.as_ref(), ticket, &mut started)?;
-                }
-                if let Some(section) = &unfinished_brief {
-                    started.brief.push_str(section);
-                    if let Some(news) = &mut started.lane.news {
-                        news.push_str(section);
+        let started =
+            self.store
+                .append_held_at_start(self.held(spec.ticket), job.id, |ticket, rows| {
+                    let mut started = self.rebrief(spec, ticket)?;
+                    // The marks are read again here, in the transaction: a mark
+                    // set since the pick above leaves the job unstarted, and the
+                    // next pick reads it.
+                    // A dispatch stop recorded since the pick bars its entry too.
+                    let stopped = match &model {
+                        Some((model, ..)) => self
+                            .store
+                            .dispatch_stop(&host, &step_node, &model.model)?
+                            .is_some(),
+                        None => false,
+                    };
+                    if started_at(rows, job.id).is_some_and(|had| had != started.revision)
+                        || ticket.not_harness != spec.not_harness
+                        || picked_model(rows, job.id).is_some_and(|was| barred.contains(&was))
+                        || stopped
+                    {
+                        return Ok((None, None));
                     }
-                }
-                // A verify that resumes its reviewer is sent the fix in place
-                // of the ticket; it holds no lane session.
-                if let (JobKind::Verify, LanePlan::Resume(from)) = (spec.kind, &plan) {
-                    started.lane.news = Some(verify_resume::verify_news(&started.brief));
-                    started.lane.resume = Some(from.clone());
-                }
-                // A job an earlier pass recorded the start of, on this
-                // revision and this model, and that a host's job cap held
-                // unstarted since, records no second start: the event is the
-                // job's start, once (t-899).
-                let picked = model.as_ref().map(|(model, ..)| model.model.clone());
-                if started_at(rows, job.id) == Some(started.revision)
-                    && picked_model(rows, job.id) == picked
-                {
-                    return Ok((Some(started), None));
-                }
-                let event = match model {
-                    Some((model, skipped, list, paces)) => Event::JobModelPicked {
-                        chosen_by: chosen_by(&spec.quota, &model.model),
-                        // Set only where the family is a preference
-                        // (`family_preference`), and only reviews carry one.
-                        author_family: reviews_on_author(spec, &model.family),
-                        job: job.id,
-                        model: model.model,
-                        provider: model.provider,
-                        skipped: skipped
-                            .into_iter()
-                            .map(|(model, why)| Skipped { model, why })
-                            .collect(),
-                        revision: Some(started.revision),
-                        list: list
-                            .into_iter()
-                            .map(|(model, provider)| Listed { model, provider })
-                            .collect(),
-                        paces: paces
-                            .into_iter()
-                            .map(|(model, pace_pct)| Paced { model, pace_pct })
-                            .collect(),
-                        session: Some(plan.name().to_string()),
-                        why: plan.why().map(str::to_string),
-                    },
-                    None => Event::JobStarted {
-                        job: job.id,
-                        revision: started.revision,
-                    },
-                };
-                let row = event.to_row().map_err(StoreError::Json)?;
-                Ok((Some(started), Some(row)))
-            })?;
+                    self.mark_briefed(job, &mut started)?;
+                    if let Some(node) = node {
+                        self.lane_brief(&plan, node, session.as_ref(), ticket, &mut started)?;
+                    }
+                    if let Some(section) = &unfinished_brief {
+                        started.brief.push_str(section);
+                        if let Some(news) = &mut started.lane.news {
+                            news.push_str(section);
+                        }
+                    }
+                    // A verify that resumes its reviewer is sent the fix in place
+                    // of the ticket; it holds no lane session.
+                    if let (JobKind::Verify, LanePlan::Resume(from)) = (spec.kind, &plan) {
+                        started.lane.news = Some(verify_resume::verify_news(&started.brief));
+                        started.lane.resume = Some(from.clone());
+                    }
+                    // A job an earlier pass recorded the start of, on this
+                    // revision and this model, and that a host's job cap held
+                    // unstarted since, records no second start: the event is the
+                    // job's start, once (t-899).
+                    let picked = model.as_ref().map(|(model, ..)| model.model.clone());
+                    if started_at(rows, job.id) == Some(started.revision)
+                        && picked_model(rows, job.id) == picked
+                    {
+                        return Ok((Some(started), None));
+                    }
+                    let event = match model {
+                        Some((model, skipped, list, paces)) => Event::JobModelPicked {
+                            chosen_by: chosen_by(&spec.quota, &model.model),
+                            // Set only where the family is a preference
+                            // (`family_preference`), and only reviews carry one.
+                            author_family: reviews_on_author(spec, &model.family),
+                            job: job.id,
+                            model: model.model,
+                            provider: model.provider,
+                            skipped: skipped
+                                .into_iter()
+                                .map(|(model, why)| Skipped { model, why })
+                                .collect(),
+                            revision: Some(started.revision),
+                            list: list
+                                .into_iter()
+                                .map(|(model, provider)| Listed { model, provider })
+                                .collect(),
+                            paces: paces
+                                .into_iter()
+                                .map(|(model, pace_pct)| Paced { model, pace_pct })
+                                .collect(),
+                            session: Some(plan.name().to_string()),
+                            why: plan.why().map(str::to_string),
+                        },
+                        None => Event::JobStarted {
+                            job: job.id,
+                            revision: started.revision,
+                        },
+                    };
+                    let row = event.to_row().map_err(StoreError::Json)?;
+                    Ok((Some(started), Some(row)))
+                })?;
         // Boxed to keep `run_job`'s frame under the stack lint.
         Ok(started.map(Box::new))
     }
@@ -498,7 +498,7 @@ impl Conductor<'_> {
         why: &str,
     ) -> Result<(), Halt> {
         let picked = self
-            .events(ticket)?
+            .events_named(ticket, &["job.model_picked"])?
             .into_iter()
             .rev()
             .find_map(|event| match event {

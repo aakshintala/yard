@@ -113,10 +113,23 @@ impl Store {
         reply_to: Option<i64>,
         body: String,
     ) -> Result<Post, StoreError> {
+        self.thread_event(root, YARDD, reply_to, body, None)
+    }
+
+    /// Write an `event` from `sender` in the topic of `root`, `detail` the
+    /// words that tell what it settles.
+    pub(super) fn thread_event(
+        &self,
+        root: &Post,
+        sender: &str,
+        reply_to: Option<i64>,
+        body: String,
+        detail: Option<String>,
+    ) -> Result<Post, StoreError> {
         self.insert_post(Post {
             id: 0,
             at: self.now(),
-            sender: YARDD.to_string(),
+            sender: sender.to_string(),
             addressee: "all".to_string(),
             kind: PostKind::Event,
             ticket: root.ticket,
@@ -126,7 +139,7 @@ impl Store {
             tags: Vec::new(),
             fyi: Vec::new(),
             decision: None,
-            detail: None,
+            detail,
             card: None,
             card_text: None,
             card_answer: None,
@@ -136,7 +149,8 @@ impl Store {
         })
     }
 
-    /// The owner dismisses the alerts and questions whose roots are `roots`
+    /// The owner dismisses the alerts and questions `ids`: roots, or
+    /// questions inside a thread, each named by its own id
     /// (console-api.md, Needs you, Dismiss). An alert gets one `event` from
     /// `owner` in its thread, which takes it out of Needs you and leaves it
     /// unresolved. A question is withdrawn: `yardd` resolves its thread with
@@ -145,19 +159,22 @@ impl Store {
     /// answer, and the event starts no activation. The owner's read mark
     /// moves to the event, so the thread is not unread by anything before
     /// it, opened or not (t-1143); a later reply is unread as before. All or
-    /// nothing: `Board` when `roots` is empty or names a post that is not an
-    /// alert or a question root addressed to `owner`, and then nothing is
-    /// written. One already dismissed, answered, resolved or closed changes
-    /// nothing. Returns how many left Needs you.
-    pub fn dismiss_waiting(&self, roots: &[i64]) -> Result<usize, StoreError> {
-        if roots.is_empty() {
+    /// nothing: `Board` when `ids` is empty or names a post that is not an
+    /// alert root or a question addressed to `owner`, and then nothing is
+    /// written. A question inside a thread is settled alone
+    /// ([`Store::settle_question`]): its thread, the thread's read mark and
+    /// every other question stay as they are. One already dismissed,
+    /// answered, resolved or closed changes nothing. Returns how many roots
+    /// left Needs you and how many questions inside a thread were dismissed.
+    pub fn dismiss_waiting(&self, ids: &[i64]) -> Result<usize, StoreError> {
+        if ids.is_empty() {
             return Err(StoreError::Board(
                 "name at least one alert or question".to_string(),
             ));
         }
         self.joined(|| {
-            let mut topics = Vec::new();
-            for &id in roots {
+            let (mut topics, mut inside) = (Vec::new(), Vec::new());
+            for &id in ids {
                 let post = match self.post(id) {
                     Ok(post) => post,
                     Err(StoreError::NoPost(_)) => return Err(not_dismissable(id)),
@@ -165,12 +182,23 @@ impl Store {
                 };
                 let waiting = matches!(post.kind, PostKind::Alert | PostKind::Question)
                     && post.addressee == OWNER;
+                if waiting && post.kind == PostKind::Question && post.topic.is_some() {
+                    inside.push(post);
+                    continue;
+                }
                 if !waiting || !self.is_root(&post)? {
                     return Err(not_dismissable(id));
                 }
                 topics.push(self.topic(id)?);
             }
             let mut dismissed = 0;
+            for question in inside {
+                match self.settle_question(&question, QuestionState::Dismissed, DISMISSED) {
+                    Ok(_) => dismissed += 1,
+                    Err(StoreError::QuestionSettled(_)) => {}
+                    Err(error) => return Err(error),
+                }
+            }
             let mut done = std::collections::HashSet::new();
             for topic in topics {
                 if !done.insert(topic.root.id)
@@ -182,36 +210,16 @@ impl Store {
                     continue;
                 }
                 let event = if topic.root.kind == PostKind::Question {
-                    self.resolve_topic_waking(
-                        topic.root.id,
-                        YARDD,
-                        Some("Dismissed by the owner"),
-                        None,
-                        false,
-                    )?
+                    self.resolve_topic_waking(topic.root.id, YARDD, Some(DISMISSED), None, false)?
                 } else {
                     let body = "You dismissed this alert".to_string();
-                    self.insert_post(Post {
-                        id: 0,
-                        at: self.now(),
-                        sender: OWNER.to_string(),
-                        addressee: "all".to_string(),
-                        kind: PostKind::Event,
-                        ticket: topic.root.ticket,
-                        reply_to: Some(topic.root.id),
+                    self.thread_event(
+                        &topic.root,
+                        OWNER,
+                        Some(topic.root.id),
                         body,
-                        topic: Some(topic.root.id),
-                        tags: Vec::new(),
-                        fyi: Vec::new(),
-                        decision: None,
-                        detail: Some(super::DISMISSED_DETAIL.to_string()),
-                        card: None,
-                        card_text: None,
-                        card_answer: None,
-                        turn: false,
-                        revision: 1,
-                        edited: false,
-                    })?
+                        Some(super::DISMISSED_DETAIL.to_string()),
+                    )?
                 };
                 // Seen: dismissed from the list, it is not unread (t-1143).
                 self.mark_read(topic.root.id, event.id)?;
@@ -568,6 +576,8 @@ impl Store {
         )?;
         let mut topic = self.topic_with(root, replies)?;
         topic.open = closed.is_none();
+        // What settled it may be before `after`, and the root's state is read from it.
+        topic.settled_by = closed.map(|id| self.post(id)).transpose()?;
         Ok((topic, newest))
     }
 
@@ -969,8 +979,8 @@ impl Store {
     /// settled, and nothing is recorded as an answer (console-api.md, Kinds,
     /// `question`). An `event` starts no activation. A thread that also
     /// holds a waiting question from another ticket or none is left as it is,
-    /// as one event would settle that question too. Returns the roots
-    /// withdrawn.
+    /// as its event would take that question out of Needs you too. A question
+    /// inside a thread stays open. Returns the roots withdrawn.
     pub fn withdraw_questions(&self, ticket: TicketId, text: &str) -> Result<Vec<i64>, StoreError> {
         let roots: Vec<i64> = self
             .conn
@@ -985,14 +995,14 @@ impl Store {
         let mut withdrawn = Vec::new();
         for root in roots {
             let topic = self.topic(root)?;
-            // The event settles the whole thread: a waiting question in it
+            // The event settles the thread: a waiting question in it
             // from another ticket (an older shape, a reply inside this
             // thread) keeps the thread, so the root stays in Needs you.
             let shared = topic.said().any(|post| {
                 post.kind == PostKind::Question
                     && post.addressee == OWNER
                     && post.ticket != Some(ticket)
-                    && !topic.is_answered(post)
+                    && topic.awaits_answer(post)
             });
             if question_waiting(&topic) && !shared {
                 self.resolve_topic_waking(root, YARDD, Some(text), None, false)?;
@@ -1007,10 +1017,13 @@ impl Store {
     /// `question`): `yardd` resolves the thread with the card-resolved event
     /// "Withdrawn by <by>: <why>". It leaves Needs you, an answer to it is
     /// refused as settled, nothing is recorded as an answer, and the event
-    /// starts no activation. `id` is the question or any post in its thread.
-    /// `Board` when the root is not a question to the owner that `by`
-    /// asked, or `why` is empty; [`StoreError::Settled`] when it is already
-    /// answered or withdrawn.
+    /// starts no activation. `id` is the question or any other post in its
+    /// thread. When `id` is a question inside a thread, that question alone
+    /// is withdrawn ([`Store::settle_question`]).
+    /// `Board` when the question is not a question to the owner that `by`
+    /// asked, or `why` is empty; [`StoreError::Settled`], or
+    /// [`StoreError::QuestionSettled`] for one inside a thread, when it is
+    /// already answered or withdrawn.
     pub fn withdraw_question(&self, id: i64, by: &str, why: &str) -> Result<Post, StoreError> {
         check_sender(by)?;
         let why = why.trim();
@@ -1020,25 +1033,27 @@ impl Store {
             ));
         }
         self.joined(|| {
-            let topic = self.topic(self.topic_root(id)?.id)?;
-            let root = &topic.root;
-            if root.kind != PostKind::Question || root.addressee != OWNER || root.sender != by {
+            let named = self.post(id)?;
+            let inside = named.kind == PostKind::Question && named.topic.is_some();
+            let question = match inside {
+                true => named,
+                false => self.topic_root(id)?,
+            };
+            if question.kind != PostKind::Question
+                || question.addressee != OWNER
+                || question.sender != by
+            {
                 return Err(StoreError::Board(format!(
                     "post {} is not a question to the owner that {by} asked: a role withdraws \
                      only its own",
-                    root.id
+                    question.id
                 )));
             }
-            if !question_waiting(&topic) {
-                return Err(StoreError::Settled(root.id));
+            let line = format!("Withdrawn by {by}: {why}");
+            if inside {
+                return self.settle_question(&question, QuestionState::Withdrawn, &line);
             }
-            self.resolve_topic_waking(
-                root.id,
-                YARDD,
-                Some(&format!("Withdrawn by {by}: {why}")),
-                None,
-                false,
-            )
+            self.resolve_topic_waking(question.id, YARDD, Some(&line), None, false)
         })
     }
 
@@ -1077,14 +1092,12 @@ fn not_dismissable(id: i64) -> StoreError {
 }
 
 /// Whether `topic` is open and its root is a question to the owner with no
-/// answer. Only the root counts: a withdrawal settles the whole thread, so a
-/// question that is a reply inside another thread (an older shape) never
-/// makes that thread withdrawable.
+/// answer. Only the root counts: a question inside the thread is withdrawn
+/// alone and never makes its thread withdrawable.
 fn question_waiting(topic: &Topic) -> bool {
-    topic.open
-        && topic.root.kind == PostKind::Question
+    topic.root.kind == PostKind::Question
         && topic.root.addressee == OWNER
-        && !topic.is_answered(&topic.root)
+        && topic.awaits_answer(&topic.root)
 }
 
 /// `by` as a thread's event names it: "The owner", or the role's name

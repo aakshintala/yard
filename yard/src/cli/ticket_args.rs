@@ -140,6 +140,23 @@ pub struct ReactArgs {
     pub(crate) remove: bool,
 }
 
+// `yard post`'s page. Boxed there, to keep `Command` small. A doc comment here
+// would replace the command's own help.
+#[derive(Debug, Clone, Default, Args, Serialize, Deserialize)]
+pub(crate) struct PostPageArgs {
+    /// A page file, JSON v1, to go with a configured role's message or
+    /// question: filled once with that role's rights and never changed
+    /// after. See `yard page check`.
+    #[arg(long = "page", value_name = "PAGE")]
+    #[serde(default)]
+    pub(crate) file: Option<PathBuf>,
+    /// The page file's text: what `--page` becomes once the client has
+    /// read it.
+    #[arg(long = "page-body", hide = true)]
+    #[serde(default)]
+    pub(crate) body: Option<String>,
+}
+
 #[derive(Debug, Clone, Args, Serialize, Deserialize)]
 pub struct PostArgs {
     /// Who writes it: a name.
@@ -261,7 +278,7 @@ pub struct PostArgs {
     #[serde(default)]
     pub(crate) file_ids: Vec<i64>,
     /// A skill of the pack that whoever this post reaches follows for the
-    /// rest of its thread (`yard skill search`). Repeat for each, at most 5.
+    /// rest of its thread (`yard skill list <words>`). Repeat for each, at most 5.
     #[arg(long = "skill")]
     #[serde(default)]
     pub(crate) skills: Vec<String>,
@@ -277,6 +294,9 @@ pub struct PostArgs {
     #[arg(long = "card-body", hide = true)]
     #[serde(default)]
     pub(crate) card_body: Option<String>,
+    #[command(flatten)]
+    #[serde(default)]
+    pub(crate) page: Box<PostPageArgs>,
     /// An earlier post of the same thread that this one answers, shown
     /// above it as a quote line. Only for a post inside a thread; use it
     /// when the post answered is not the latest in a long thread.

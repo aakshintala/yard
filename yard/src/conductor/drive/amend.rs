@@ -226,12 +226,11 @@ pub(super) fn answered_park(
     ruling: &str,
     brief: String,
 ) -> Result<String, StoreError> {
-    let rows = store.events(ticket)?;
-    let unparked = rows
-        .iter()
-        .rposition(|row| row.name == "unparked" && row.payload["ruling"] == ruling);
-    let park = unparked.and_then(|at| rows[..at].iter().rev().find(|row| row.name == "parked"));
-    let Some(park) = park else {
+    let unparked = store.events_named(ticket, &["unparked"])?;
+    let Some(unparked) = unparked.iter().rfind(|row| row.payload["ruling"] == ruling) else {
+        return Ok(brief);
+    };
+    let Some(park) = store.newest_named(ticket, &["parked"], unparked.seq)?.pop() else {
         return Ok(brief);
     };
     let field = |name: &str| park.payload[name].as_str().unwrap_or_default().to_string();

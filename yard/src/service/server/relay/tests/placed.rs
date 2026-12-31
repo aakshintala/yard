@@ -105,6 +105,7 @@ done
             home: dir.to_path_buf(),
             policy,
             protected: Vec::new(),
+            activation_check: Vec::new(),
             policy_owner: Some(uid()),
         }),
     });

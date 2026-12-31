@@ -13,8 +13,7 @@ impl Conductor<'_> {
             ..
         } = at;
         let worktree = need(&facts.worktree, "a worktree")?;
-        let events = self.store.events(ticket.id)?;
-        if build_start_head(&events, "questions.start_head").is_none() {
+        if build_start_head(self.store, ticket.id, "questions.start_head")?.is_none() {
             let head = self.git.current_head(worktree)?;
             self.append(
                 ticket.id,
@@ -69,10 +68,8 @@ impl Conductor<'_> {
         // in together, so an answer cannot land between them and be
         // parked over. A missing part of the body parks nothing: the
         // filer's note goes in with them.
-        let mut events = self.events(ticket.id)?;
-        events.push(asked.clone());
         let mut rows = vec![asked.to_record().map_err(StoreError::Json)?];
-        let parked = match self.placed_park(ticket, &events) {
+        let parked = match self.placed_park(ticket, &asked)? {
             Some(mut report) => {
                 rows.push(self.parked_row(&mut report)?);
                 Some(report)

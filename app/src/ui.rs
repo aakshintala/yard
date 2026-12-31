@@ -135,6 +135,7 @@ pub(crate) mod cards;
 mod code;
 pub(crate) mod compose;
 mod conversation;
+mod daily_speed;
 mod destination_picker;
 mod dialog_surface;
 mod display_names;
@@ -344,9 +345,14 @@ pub(crate) fn app_with(
             flags.measure.is_none(),
         )))
     });
+    // Rune holds one such callback, so ordinary use is not timed in a measuring run.
     #[cfg(target_os = "macos")]
     if let Some(timing) = timing.clone() {
         app = app.on_frame_drawn(move |_| timing.borrow_mut().drawn());
+    }
+    let ordinary = daily_speed::wanted(&flags);
+    if ordinary {
+        app = app.on_frame_drawn(|rt| daily_speed::drawn(&rt.state));
     }
     let handle = app.handle();
     let ready = handle.clone();
@@ -364,6 +370,9 @@ pub(crate) fn app_with(
         #[cfg(target_os = "macos")]
         {
             st.app_measure = timing;
+        }
+        if ordinary {
+            st.speed = Some(daily_speed::Tracker::new(&st).into());
         }
         st
     })

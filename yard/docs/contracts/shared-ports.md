@@ -85,6 +85,10 @@ Only configured roles, the owner and admin may fill; lanes are refused.
 Each named query runs once.
 `--out` writes the result on the caller's machine.
 
+`yard post --page <file>` makes the same check and fill with the sending role's rights, before the post's transaction and outside every write lock, then writes the filled JSON and its plain form as one `post_pages` row in the transaction that writes the post.
+A page that fails the check, any failed query or part, a filled page over 512 KiB, a lane or unconfigured sender, and a kind other than a message or question refuse the post with nothing written.
+A row never changes, no list of posts reads it, and `yard query` has no view of it (design/pages.md, "A page on a post").
+
 `yard page check <file>` follows [the page validation rules](../design/pages.md#version-1-format-and-validation); callers other than configured roles, the owner and admin are refused under every authorization mode.
 It stores no page.
 Success exits 0.
@@ -101,7 +105,9 @@ Success exits 0.
   It names the roles using the tool and whether they are held or can continue, and is resolved when a later check of the tool passes.
   With the setting unset, the first version seen is kept as `unchecked` and goes on, any other is held, and each raises an alert to the chief naming those roles and explaining the hold on a later update; `[]` turns the hold off.
   A role placed on another host uses only its target's report: a pass is read from `tool_checks` with `<host>/<account>/<policy digest>` in the host column, for the version the target reports.
-  Nothing writes such a row yet, so a placed role is held unless the setting is `[]`, which still requires the tool installed and logged in.
+  That target's own runner makes the check (t-3255), by `JobRunner::target_check` ([roles.md](roles.md), "Provisioned target role runners"), with the same reading of the report, retry waits and time limit.
+  Its alerts end in `:<host>/<account>`, so a pass on one machine ends no other machine's alert.
+  `[]` drops the check and still requires the tool installed and logged in; unset lets no placed role through.
 
 ## Named pages
 
