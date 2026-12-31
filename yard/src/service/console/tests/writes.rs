@@ -187,6 +187,18 @@ fn a_reply_with_a_stale_seen_gets_409_stale_and_a_bad_one_400() {
             })
             .unwrap()
     });
+    // A second newer post brings no skill: it shows `skills: []`, not none.
+    let plain = world
+        .store
+        .new_post(&NewPost {
+            sender: "surveyor".to_string(),
+            addressee: None,
+            kind: PostKind::Post,
+            ticket: None,
+            reply_to: Some(note),
+            body: "A2".to_string(),
+        })
+        .unwrap();
     // A file on the newer post comes with it, as `read --topic` gives it.
     let chart = world
         .store
@@ -206,22 +218,24 @@ fn a_reply_with_a_stale_seen_gets_409_stale_and_a_bad_one_400() {
     let (status, value) = post_json(world.addr, &phone, &path, &stale);
     assert_eq!(status, "409", "{value}");
     assert_eq!(value["error"], "stale");
-    assert_eq!(value["seen"], theirs.id);
+    assert_eq!(value["seen"], plain.id);
     assert_eq!(value["newer"][0]["id"], theirs.id);
     assert_eq!(value["newer"][0]["body"], "A");
     assert_eq!(value["newer"][0]["files"][0]["id"], chart.id);
     assert_eq!(value["newer"][0]["files"][0]["name"], "chart.png");
     assert_eq!(value["newer"][0]["skills"], json!(["method"]));
-    assert_eq!(topic(&world, note).replies.len(), 1, "nothing written");
+    assert_eq!(value["newer"][1]["id"], plain.id);
+    assert_eq!(value["newer"][1]["skills"], json!([]));
+    assert_eq!(topic(&world, note).replies.len(), 2, "nothing written");
 
     let other = root(&world, "owner", "flywheel", PostKind::Post, "elsewhere");
     for seen in [9999, other] {
         let body = format!(r#"{{"text": "B", "seen": {seen}}}"#);
         assert_eq!(refused(world.addr, &phone, &path, &body), "400", "{seen}");
     }
-    assert_eq!(topic(&world, note).replies.len(), 1, "nothing written");
+    assert_eq!(topic(&world, note).replies.len(), 2, "nothing written");
 
-    let fresh = format!(r#"{{"text": "B", "seen": {}}}"#, theirs.id);
+    let fresh = format!(r#"{{"text": "B", "seen": {}}}"#, plain.id);
     let (status, value) = post_json(world.addr, &phone, &path, &fresh);
     assert_eq!(status, "200", "{value}");
 
