@@ -11,6 +11,7 @@ mark-owner "" 16 -2249 28 28 empty
 - "Y" 26 -2241 8 12 empty
 - "You" 54 -2249 24 20 empty
 - "11:10" 84 -2245 24 12 empty
+- "to surveyor" 113 -2245 59 12 empty
 - "Touch ID needed for every decision I send is ridiculous. What's the threat model?\u{a0}\u{e000}" 54 -2227 320 45 empty
 tick-10 "" 296 -2196 8 8 empty label="Picked up by Surveyor, 11:10"
 - "Surveyor put this in Identities and added design." 16 -2176 358 12 empty
@@ -29,6 +30,7 @@ mark-owner "" 16 -1211 28 28 empty
 - "Y" 26 -1203 8 12 empty
 - "You" 54 -1211 24 20 empty
 - "11:21" 84 -1207 23 12 empty
+- "to design, switchyard" 113 -1207 111 12 empty
 - "Yes, drop the per-answer touch.\u{a0}\u{e000}" 54 -1189 320 22 empty
 tick-13 "" 271 -1181 8 8 empty label="Picked up by Design, 11:21\nPicked up by Switchyard, 11:21"
 - "HTML" 64 -1154 46 22 empty
@@ -37,6 +39,7 @@ tick-13 "" 271 -1181 8 8 empty label="Picked up by Design, 11:21\nPicked up by S
 - "Reply" 39 -699 29 12 empty
 - "Design" 54 -1106 43 20 empty
 - "11:40" 103 -1102 26 12 empty
+- "to switchyard, flywheel, coordinator" 135 -1102 186 12 empty
 - "Written up as a design change. I've asked switchyard, flywheel and coordinator one question each." 54 -1084 320 67 empty
 - "Role" 65 -999 76 22 empty
 - "Asked" 161 -999 79 22 empty

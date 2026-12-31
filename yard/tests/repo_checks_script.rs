@@ -76,6 +76,22 @@ fn release_workflow_guard_tests_pass() {
     );
 }
 
+/// The released-step guard's tests cover the release history in CI.
+#[test]
+fn released_step_guard_tests_pass() {
+    let output = hermetic::command("python3")
+        .args(["-B", "scripts/test_released_steps.py"])
+        .current_dir(CRATE)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
 /// The update helper's installer, units and plists, on both platforms, with
 /// fake system commands and a temporary folder for `/` (t-1358). The Python
 /// discovery guard checks that these parts cover every discovered case.
@@ -695,6 +711,11 @@ fn two_migrations_at_one_version_fail_the_merge_check() {
         "src/store/migration_checks.rs",
         "const SHARED_VERSIONS: &[(&str, &[&str], &str)] = &[\n];\n",
     );
+    tree.write(
+        "scripts/released-steps.py",
+        &std::fs::read_to_string(Path::new(CRATE).join("scripts/released-steps.py")).unwrap(),
+    );
+    tree.write("src/store/migrations/released.txt", "# released\n");
     tree.write("src/store/migrations/202601010000_a.sql", "-- a\n");
     let (passed, text) = script(&tree.0, &["merge-check"]);
     assert!(passed, "{text}");

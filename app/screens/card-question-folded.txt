@@ -11,6 +11,7 @@ mark-owner "" 16 1309 28 28 bg=#e0e0e0 ink=#202020
 - "Y" 26 1317 8 12 bg=#e0e0e0 ink=#202020
 - "You" 54 1309 24 20 bg=#e0e0e0 ink=#202020
 - "10:00" 84 1313 28 12 bg=#e0e0e0 ink=#808080
+- "to surveyor" 118 1313 59 12 bg=#e0e0e0 ink=#606060
 - "Can the merge queue run on the box now, or is the box still too small?\u{a0}\u{e000}" 54 1331 320 45 bg=#e0e0e0 ink=#202020
 tick-30 "" 204 1362 8 8 bg=#e0e0e0 ink=#2080e0 label="Picked up by Surveyor, 10:00"
 - "Surveyor put this in Fiber cutover and added flywheel." 16 1382 358 12 bg=#e0e0e0 ink=#808080
@@ -22,6 +23,7 @@ tick-30 "" 204 1362 8 8 bg=#e0e0e0 ink=#2080e0 label="Picked up by Surveyor, 10:
 - "Reply" 39 1694 29 12 bg=#e0e0e0 ink=#e0e0e0
 - "Flywheel" 54 1559 56 20 bg=#e0e0e0 ink=#202020
 - "10:15" 116 1563 26 12 bg=#e0e0e0 ink=#808080
+- "to switchyard" 147 1563 70 12 bg=#e0e0e0 ink=#606060
 question-34 "" 54 1581 320 277 bg=#e0e0e0 ink=#202020
 - "Move the queue now, or after the third box worker?" 94 1593 30 200 bg=#e0e0e0 ink=#202020
 - "A. Move now with 2 workers" 140 1687 147 12 bg=#e0e0e0 ink=#008020
@@ -37,6 +39,7 @@ mark-owner "" 16 1982 28 28 bg=#e0e0e0 ink=#202020
 - "Y" 26 1990 8 12 bg=#e0e0e0 ink=#202020
 - "You" 54 1982 24 20 bg=#e0e0e0 ink=#202020
 - "10:52" 84 1986 28 12 bg=#e0e0e0 ink=#808080
+- "to flywheel, coordinator" 117 1986 123 12 bg=#e0e0e0 ink=#606060
 - "A third slower is fine for a week. Go ahead, \u{2068}@flywheel\u{2069}.\u{a0}\u{e000}" 54 2004 320 45 bg=#e0e0e0 ink=#202020
 thread-working "Flywheel is working, 66 min" 16 2070 358 12 bg=#e0e0e0 ink=#606060
 - "Selected machine for Surveyor, Switchyard, Flywheel: lane-host" 16 2090 358 12 bg=#e0e0e0 ink=#606060

@@ -581,7 +581,9 @@ pub use expire::{
 };
 
 mod sizes;
+mod sweep;
 pub(crate) use sizes::{SlotSizes, slot_dirs};
+pub(crate) use sweep::{CacheSweeps, sweep_caches};
 
 #[cfg(test)]
 mod tests;
