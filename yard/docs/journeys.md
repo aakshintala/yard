@@ -34,7 +34,7 @@ Whatever a line's grade, a wrong number, a wrong state, old information shown as
 - **A small test stays only if we can name the harm it prevents**, in the words of this list.
   No kind of test is kept just for being that kind: a test about locks or speed stays when it prevents lost work or stopped work, and goes when it only fixes how the code is written.
 
-A CI nextest test that runs past five minutes is stopped and fails the check; the profile guard in `app/tests/test_web_build.py` covers both workspaces, preventing a stalled test from passing unnoticed (repos.md).
+A CI nextest test that runs past five minutes is stopped and fails the check; the profile guard in `app/tests/test_ci_safeguards.py` covers both workspaces, preventing a stalled test from passing unnoticed (repos.md).
 
 The real-daemon memory test keeps its concurrent-read and backup memory limits and checks the diagnostic routes once in CI.
 Its serial timing sweep at the original and doubled history sizes is an ignored, manually run diagnostic; timings are not assertions.

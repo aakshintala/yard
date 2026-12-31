@@ -262,7 +262,9 @@ yard finds out that a version broke a driver in this order:
    The canary plays each driver (`eval.md`, section 12).
    It plays a plain job today and starts no activation, and its timer is not installed: that is the owner's to approve.
 
-Before each release, all six tools also get this check and a lane's job (release.md section 3; not built).
+Before each release, all six tools also get this check and a lane's job, from the candidate's own programs.
+The chief runs `python3 -I eval/release_tools.py <candidate>` (from `yard/`) by hand once a candidate is published (release.md section 3; built, t-3229).
+A tool with no driver, or that yard can't run a role on yet, is `not tested` there.
 
 The **activation check** is one short run per tool on a cheap model.
 It is a command (`eval.md`, section 12) that `yardd` runs on a new version, holding roles on its result (built, t-1821):
@@ -321,7 +323,7 @@ Shared work first:
 | Ticket | What it does | Files | Blocked by |
 |---|---|---|---|
 | Roles on any tool | Each driver declares its reviewer, compaction kind, resume, clean start and environment. Config load and `yard doctor` check them. The launch hands each driver the system text, rules, hooks and environment, and refuses to drop one silently, as `builtin.rs` does today with the rules and hooks for any tool but Claude Code. The unseen-compaction rule and cache defaults are built (t-1819). | `harness/src/lib.rs`, `src/ports/job_runner/builtin.rs`, `src/ports/job_runner/live/launch.rs`, `src/config/{load,auto_mode,hosts}.rs`, `src/activations.rs`, `src/cli/doctor.rs`, `docs/contracts.md`, `yard.example.toml` | t-1729, t-1731 |
-| Activation check | Built (t-1821): the check above, the last version that passed, the alert and the hold. | `eval/canary.py`, `eval/canary/config.json`, `harness/examples/canary_run.rs`, `src/activations.rs`, `docs/design/eval.md` | Roles on any tool |
+| Activation check | Built (t-1821): the check above, the last version that passed, the alert and the hold. | `eval/canary.py`, `eval/role_check.py`, `eval/canary/config.json`, `harness/src/canary.rs` (`yard canary-run`), `src/activations.rs`, `docs/design/eval.md` | Roles on any tool |
 
 Then one per tool.
 Each fills its UNVERIFIED cells here from real runs, adds its recorded streams and tests under `harness/tests/`, and joins the canary:

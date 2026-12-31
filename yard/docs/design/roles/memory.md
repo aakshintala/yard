@@ -26,7 +26,7 @@ Each names something `yardd` already records.
 | `host:<name>:free` | The dispatcher's first tick that finds a lane or build slot free on that host, connected |
 | `release:<ticket>`, `release:<ticket>:prerelease`, `release:<ticket>:nightly` | The first published release of the ticket's repo that contains its merge (below) |
 | `deploy:done` | The start of a `yardd` run on another version than the last run's: a restart onto a new build |
-| `at:<YYYY-MM-DDTHH:MM>`, `at:<YYYY-MM-DDTHH:MMZ>` | That time, on the dispatcher's tick. Without `Z` it is read in the owner's time zone (`[console] time_zone`), with `Z` in UTC; either way it is stored as `at:…Z` and printed in the zone (contracts.md, Printed times). A time skipped when the clocks go forward is refused; one that occurs twice means the first. For a real deadline only, with `--no-event` (below) |
+| `at:<YYYY-MM-DDTHH:MM>`, `at:<YYYY-MM-DDTHH:MMZ>` | That time, on the dispatcher's tick. Without `Z` it is read in the owner's time zone (`[console] time_zone`), with `Z` in UTC; either way it is stored as `at:…Z` and printed in the zone (contracts.md, Printed times). A time skipped when the clocks go forward is refused; one that occurs twice means the first. The time as yard prints it (`at:2026-12-24 1:13 pm PST`) is accepted and stores the same instant, when its zone is the owner's zone on that date (contracts.md, Printed times). For a real deadline only, with `--no-event` (below) |
 | `in:<n>m`, `in:<n>h`, `in:<n>d` | Stored as `at:` at add time |
 | `every:<n>h`, `every:<n>d` | Each `n` hours or days from add time (repeating commitments only); at least 1 hour |
 | `count:<n>`, with `--query "<SELECT>"` | The query's number reaching `n` (count commitments, below) |

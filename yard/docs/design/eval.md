@@ -342,8 +342,8 @@ It replaces the old canary, which ran on one build host against the old `delegat
 |---|---|
 | Drivers | `claude`, `fiber`, `grok`, `antigravity` and `pi`, each with one fixed model in `eval/canary/config.json` |
 | Tasks | Three small fixed tasks in `eval/canary/<task>/`: `json_unescape` (decode a JSON string body), `float_print` (shortest round-trip digits, no exponent) and `utf16` (code units to and from a string). Each has `task.md`, the prompt, and `cases.json`, the hidden graded cases. One task a day, in turn by day number; `--full` runs all three |
-| A session | `harness/examples/canary_run.rs` runs it through `harness::run`, in a fresh scratch directory, with no status line. The session writes `solution.py`; what the harness kept of the session is deleted after it |
-| Caps | A turn cap, default 10, 1 to 60 (`--turns`); a turn is counted per tool call the stream shows, the nearest every driver's stream gives. A token cap on input plus output (default 300,000) and a deadline (default 900 s). At a cap the session is stopped and what it wrote is still graded |
+| A session | `harness/src/canary.rs` runs it through `harness::run`, called by the example `canary_run` or the hidden command `yard canary-run`, in a fresh scratch directory, with no status line. The session writes `solution.py`; what the harness kept of the session is deleted after it |
+| Caps | A turn cap, default 10, 1 to 60 (`--turns`); a turn is counted per tool call the stream shows, the nearest every driver's stream gives. A token cap on input plus output (default 300,000) and a deadline (default 900 s). At a cap the session is stopped and what it wrote is still graded. Grok Build reports its tokens only when a run ends, so there the turn cap and the deadline are what stop it live. The activation check has limits of its own (below) |
 | Grade | `score` is the number of the task's cases `solution.py` passes, run by `python3 -I` with a 60 s limit |
 | A lock | `run.lock` beside the default series file, one per host whatever `--series` names, so two runs never overlap: a second exits 3 |
 | Result | `ok`; `unavailable` for a usage limit, a 429, a provider 5xx left after the harness's retries, or an error naming a rate limit, quota or overload; else `fail` when the runner gave no result, the harness reported an error or exited unclean, a watchdog or anything but a cap stopped it, the session the harness kept could not be deleted, or no case passed. A partial score is `ok`: the canary is after a broken harness, not a weaker model |
@@ -352,6 +352,7 @@ It replaces the old canary, which ran on one build host against the old `delegat
 It prints one line per driver (result, score, tokens, cost, wall time, why) and the run's total cost, and exits 1 when any driver failed, printing `FAILED: <driver> on <task>: <why>` for each.
 An unavailable driver does not fail the run and never stops the others.
 Exit 2 is bad input or a runner that does not build.
+With `--program-dir <folder>` nothing is built: the runner is that folder's `yard canary-run`.
 
 ### The series
 
@@ -365,7 +366,7 @@ It exits 1 when a driver has no row for a task another driver ran in the window,
 ### Cost and calls
 
 The daily run makes real calls, on the subscriptions: one session per driver, about one task's worth of turns, capped as above, with its cost on each line and in the total.
-CI and the tests never call a model: `eval/test_canary.py` plays each driver with a stand-in runner, and the runner's own tests (`cargo test -p harness --example canary_run`) play recorded streams.
+CI and the tests never call a model: `eval/test_canary.py` plays each driver with a stand-in runner, and the runner's own tests (`cargo test -p harness canary`) play recorded streams.
 
 No one model runs in all five drivers on the subscriptions.
 So each driver keeps its own fixed model, a driver's trend is read against itself, and the ratio to the baseline compares harness and model together.
@@ -394,7 +395,7 @@ The canary plays a plain job, so it can't show that a role would still run.
 A second check does, for one tool at a time: `python3 -I eval/canary.py role <driver> [--program FILE]` (from `yard/`), on the driver's cheap model in `eval/canary/config.json`.
 Its code is `eval/role_check.py`.
 
-It builds `yard` and `yardd` from the checkout and starts a `yardd` of its own in one temporary folder, which holds its store, roles, identity and files and is removed afterwards.
+It builds `yard` and `yardd` from the checkout, or takes them from the folder `--program-dir` names and builds nothing, and starts a `yardd` of its own in one temporary folder, which holds its store, roles, identity and files and is removed afterwards.
 The live store, roles and tokens are never touched.
 Claude Code reads its own config and sign-in from the environment as a normal session does (`CLAUDE_CONFIG_DIR`), and the session files it keeps for the folder are removed too.
 Grok Build reads its sign-in under `HOME` and runs in the activation's private home (harness.md, "The drivers").
@@ -420,6 +421,17 @@ Step 2 is required only for a tool whose compaction yard sees, as yard never res
 Claude Code and Grok Build can run a role; for any other driver the check reads its version and reports `cannot_run`.
 Exit status: 0 passed, 1 failed, 2 no report, 4 anything else.
 
+Two optional limits, off unless given:
+
+- `--total-secs N` is one limit over all the activations.
+  At it, the live activation is stopped and no more start.
+- `--max-tokens N` counts input plus output over the activations that ended.
+  At or over it no further activation starts.
+  One activation can pass it, and passing it in the last one changes nothing.
+
+When a limit stopped the check, the report's `stopped_at` is `time` or `tokens`.
+The steps are judged as always.
+
 For a Fiber trial only, copy the checkout into a fresh folder under `$TMPDIR`; in that copy set Fiber's `clean_start` and `reviewer` declarations true in `harness/src/lib.rs` and add `fiber` to `CAN_RUN_A_ROLE` in `eval/role_check.py`.
 The first trial also needed `environment=true` in the copy; that declaration now reflects the observed identity pass on the branch.
 From the lane worktree run `yard slot run -- bash -c 'unset FIBER_HOME; cd "$1" && exec python3 -I eval/canary.py role fiber' _ "$TMPDIR/fiber-role-trial/yard"`.
@@ -431,6 +443,18 @@ Its observed results and the remaining unverified checks are in harness.md, "The
 `--runner PROGRAM` replaces the built-in runner, which is how `eval/test_canary.py` plays each result with no model called.
 `yardd` runs it by itself on a new version and holds roles on its result when `[jobs] activation_check` names it (harness.md, "When a tool updates"; built, t-1821): the value is this command up to `role`, with the checkout's full path, and `yardd` adds the driver and `--program` with the file it read the version from.
 The check's own `yardd` sets `activation_check = []`, so it never holds or checks itself.
+
+### Before a release
+
+`python3 -I eval/release_tools.py <candidate>` (from `yard/`) runs both checks above on each of the six tools with the candidate's own programs, and adds `passed`, `failed` or `not tested` for each to the release's `checks.jsonl`.
+The chief runs it by hand once a candidate `vX.Y.Z-rc.N` is published and before the final release, on the host whose lanes hold the logins.
+No timer or merge starts it.
+It makes real calls: up to two role sessions and two jobs a tool.
+
+It gives the activation check 600 seconds and 100,000 tokens, and the job a series file in its own log folder, never the daily one.
+The job shares the daily run's lock (`--lock` names it, as a tool may run with another `HOME`), so the two are not run at once.
+Rules, settings, logs and exit status: `release.md`, section 3.
+`eval/test_release_tools.py` plays every tool with a stand-in.
 
 ### Scheduling (proposed, not installed)
 

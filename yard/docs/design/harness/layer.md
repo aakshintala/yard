@@ -335,6 +335,8 @@ Continue after skips, so a later smaller file can fit.
 Skipping never fails the job.
 
 `yard job output <id>` lists the kept names/sizes and skipped names/reasons; `yard job output <id> --file <name>` writes the selected kept bytes to stdout.
+For a helper still running, with no manifest yet, it is refused and names `yard job wait <id>` (then `yard job output <id>`); an empty manifest says it kept nothing, and for one that ended with no manifest it says its outputs are not available: none were kept, or they were removed after `output_keep_days` (t-3268).
+With `--file`, either is the missing-file error.
 The `--output` feature has a separate namespace: worker protocol `fetch` accepts exactly one of `file` or `output`, never both.
 `file` addresses the fixed job files in `FILES`; `output` addresses only a manifest-listed output name, including names such as `text`, `stdout`, `stderr`, `exit` and `lock`, which cannot collide with job files.
 Unknown and skipped names cannot be read.

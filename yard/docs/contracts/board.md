@@ -45,6 +45,7 @@ The CLI and HTTP routes, status codes and conflict payloads are in console-api.m
 - Kinds (console-api.md, Kinds): `question`, `answer`, `decision`, `alert`, `post`, and `due`, `park` and `event`, which only `yardd` writes.
   Rows of the older kinds `note`, `reply`, `report` and `action` were migrated to `post`, and `closed` is gone.
   Every kind but `answer`, a `post` with a `reply_to` and a role's `post` naming roles with `--fyi` alone needs `--to` (or `--ask`), and may carry `reply_to` as a plain pointer that no topic rule touches.
+  An `answer` whose `reply_to` is a post that is not a question (in a topic, with no question at its root) is stored as a `post` with that `reply_to`, and the output says so (t-3268); an answer to a question is unchanged.
   `due` is written only by `yardd`, from `yardd` to a commitment's role, when the commitment fires (migration `202612022358_commitments`); its body is `C-<id>: <text>`, `trigger: <trigger>`, then `event: <name>`, `post: <id>`, `time: <YYYY-MM-DDTHH:MMZ>` or `ticket closed before <trigger>`, one per line.
   `event` is written only by `yardd`, inside a topic, as one plain sentence (an owner answer recorded in session names, `<role> recorded your answer: "<text>"` from `yard answer --owner-said` or `yard decision record --owner-said`, a keep-list record for its recorder only without the words, and `You retracted the answer <role> recorded` on its retraction); it starts nothing, and `yard post --kind event` is refused from every peer.
 - A ticket's close and its commitments (roles.md section 2a, t-1475, migration `202612231200_met_commitments`): an open one waiting on `closed`, `merged` or `live`, or with `commitments.even_if_closed` set (`yard commitment add --even-if-closed`, not with `--repeat`), fires; a `live:` on a merged ticket stays open.
@@ -224,7 +225,7 @@ The CLI and HTTP routes, status codes and conflict payloads are in console-api.m
   The warning names the first such line: `line <n> looks laid out as plain text ("<its first 40 characters>"): a post's body is Markdown, which collapses spaces; put it inside a ``` fence`.
 - A `question` is a root addressed to `owner`, and only the owner answers it; a second answer is refused.
   `yard post --kind question` with a `reply_to`, or to a name but `owner`, is refused (console-api.md, Kinds).
-- A post in a thread (`yard post --reply-to <id>`) names any post in a topic; one whose target is in no topic is refused; a post on a ticket names `yard note <ticket>` for it.
+- A post in a thread (`yard post --reply-to <id>`) names any post in a topic; one whose target is in no topic is refused, except an answer to such a post, which the CLI stores as a plain reply to it, to the one name its `--to` gives (t-3268); a post on a ticket names `yard note <ticket>` for it.
   `answer` answers the question that roots its topic; it may name any post in it.
   In a topic for `all` only the author may answer the root.
   `yard resolve <id> --by <name> [--text <line>] [--seen <id>]` resolves a thread: `yardd` writes an `event` replying to the post named, `<Role> resolved this`, with the text as its clearing line.

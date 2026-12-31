@@ -65,8 +65,8 @@ Three such losses in a row on one head park the ticket `environment`; merge and 
 CI is the full gate, and `wait_ci` is where the ticket waits for it.
 A local check that repeats CI doubles the time to a PR and proves nothing CI does not.
 The measures of section 6 say when a repo's local check is too narrow.
-Yard's live check runs source scans, fmt and clippy, and app tests when the app changes; it runs no server tests.
-The checked-in module-selection scripts are not the live configured command (ci-throughput.md section 4).
+Yard's tracked replacement, `yard/scripts/lane-check.sh`, runs source scans, fmt and conditional clippy, plus app tests on a Mac when the app changes; it runs no server tests.
+The chief switches the live configuration after it lands (ci-throughput.md section 4).
 The proposed crate-based replacement and its separate local-check decision are in crates.md.
 
 A job runs only the tests for the code it changed, through `yard slot run`, except a command that compiles nothing, which runs directly in the worktree; `briefs/host-cpu.md` holds the list of what takes a slot (t-2014).
