@@ -1542,6 +1542,86 @@ fn a_job_whose_inputs_were_written_for_an_older_revision_is_discarded_not_starte
     }
 }
 
+/// A retry left unlaunched on old inputs must not carry the old revision's
+/// baseline into the replacement build after the ticket is edited.
+#[test]
+fn discarded_old_revision_retry_does_not_count_earlier_work_as_a_new_build() {
+    let world = World::new();
+    world.jobs.use_model(JobKind::Questions, "q-1", "a");
+    world.jobs.use_model(JobKind::Build, "b-1", "a");
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world
+        .store
+        .append_event(ticket, "build.baseline", &serde_json::json!({"head": "c0"}))
+        .unwrap();
+    let run = world.store.start_run(ticket, "test-host").unwrap();
+    let failed = world.store.new_job(run, ticket, JobKind::Build).unwrap();
+    world
+        .store
+        .finish_job(failed.id, JobState::Failed, &empty_report(&world), None)
+        .unwrap();
+    // The failed attempt committed its work before its retry was reserved.
+    world.git.set_head(sha("earlier-work"));
+    let die = Cell::new(Some(JobKind::Build));
+    let nothing = |_: JobKind| {};
+    let jobs = EditAtPick {
+        inner: &world.jobs,
+        before: &nothing,
+        die_at_start: &die,
+    };
+    let conductor = Conductor {
+        fresh: None,
+        hosts: None,
+        others: None,
+        jobs: &jobs,
+        ..world.conductor("lane-a")
+    };
+    let died = conductor.run(ticket);
+    assert!(died.is_err() || matches!(died.as_ref().unwrap().outcome, Outcome::Park(_)));
+    let old = world
+        .store
+        .jobs(ticket)
+        .unwrap()
+        .into_iter()
+        .find(|job| job.kind == JobKind::Build && job.state.is_none())
+        .unwrap();
+    assert!(old.handle.is_none());
+    // The reserved retry never launched and cannot own the edited revision.
+    world.git.leave_unchanged();
+    world
+        .store
+        .edit_ticket(
+            ticket,
+            &yard::store::TicketEdit {
+                at: Some(1),
+                title: Some("Updated widget"),
+                body: None,
+                by: "surveyor",
+                running: true,
+            },
+        )
+        .unwrap();
+    world
+        .store
+        .append_event(ticket, "unparked", &serde_json::json!({"by": "surveyor"}))
+        .ok();
+
+    let outcome = conductor.run(ticket).unwrap().outcome;
+    assert!(
+        matches!(outcome, Outcome::Park(ref park) if park.reason == ParkReason::NothingBuilt),
+        "{outcome:?}"
+    );
+    let events = world.store.events(ticket).unwrap();
+    let baselines: Vec<_> = events
+        .iter()
+        .filter(|event| event.name == "build.baseline")
+        .map(|event| event.payload["head"].as_str().unwrap())
+        .collect();
+    assert_eq!(baselines, ["c0", "earlier-work"]);
+    assert!(!events.iter().any(|event| event.name == "build.done"));
+    assert!(world.jobs.stopped().contains(&old.key));
+}
+
 /// Identities ticket 3: every job starts with a lane token of its own,
 /// minted under the pass's claim, and every one dies with the claim at
 /// `after_merge.done`.
