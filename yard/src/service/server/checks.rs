@@ -18,7 +18,7 @@ use super::*;
 pub(super) fn refuse_reserved(command: &Command) -> Result<(), CliError> {
     let board = matches!(
         command,
-        Command::Post(crate::cli::PostArgs { .. })
+        Command::Post(_)
             | Command::Edit(_)
             | Command::Resolve(_)
             | Command::Card(crate::cli::CardArgs {
@@ -121,9 +121,9 @@ pub(super) fn names_a_path(command: &Command) -> Option<&'static str> {
             | TicketCommand::Unblock(_) => None,
         },
         // A post's files go up in chunks first and travel as ids.
-        Command::Post(crate::cli::PostArgs { files, .. }) if !files.is_empty() => Some("file"),
+        Command::Post(post) if !post.files.is_empty() => Some("file"),
         // The client reads a card file and sends its text as `card_body`.
-        Command::Post(crate::cli::PostArgs { card: Some(_), .. }) => Some("card"),
+        Command::Post(post) if post.card.is_some() => Some("card"),
         // `card check` is local: the client opens the file, never yardd.
         Command::Card(crate::cli::CardArgs {
             command: crate::cli::CardCommand::Check { .. },
@@ -145,8 +145,12 @@ pub(super) fn names_a_path(command: &Command) -> Option<&'static str> {
             .filter(|path| path.as_os_str() != "-")
             .map(|_| "text_file"),
         Command::Answer(crate::cli::AnswerArgs { text_file, .. })
-        | Command::Edit(crate::cli::PostEditArgs { text_file, .. })
-        | Command::Post(crate::cli::PostArgs { text_file, .. }) => text_file
+        | Command::Edit(crate::cli::PostEditArgs { text_file, .. }) => text_file
+            .as_ref()
+            .filter(|path| path.as_os_str() != "-")
+            .map(|_| "text_file"),
+        Command::Post(post) => post
+            .text_file
             .as_ref()
             .filter(|path| path.as_os_str() != "-")
             .map(|_| "text_file"),
@@ -469,8 +473,8 @@ pub(super) fn claimed_name(command: &Command) -> Option<&str> {
             command: crate::cli::OutsideCommand::Ask { from, .. },
         } => Some(from),
         Command::Resolve(ResolveArgs { by: name, .. })
-        | Command::Post(crate::cli::PostArgs { from: name, .. })
         | Command::React(crate::cli::ReactArgs { from: name, .. }) => Some(name),
+        Command::Post(post) => Some(&post.from),
         Command::Status(StatusArgs { role, by, .. }) => role.as_deref().or(by.as_deref()),
         Command::Commitment {
             command: CommitmentCommand::Add { role, .. },

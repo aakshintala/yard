@@ -150,6 +150,7 @@ impl Server {
                     continue;
                 }
             };
+            let _cpu = server.shared.work.cpu_span("socket accept");
             if open.fetch_add(1, Ordering::SeqCst) >= MAX_CONNECTIONS {
                 open.fetch_sub(1, Ordering::SeqCst);
                 let reason = format!("{MAX_CONNECTIONS} connections are open; answered busy");

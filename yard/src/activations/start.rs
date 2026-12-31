@@ -11,7 +11,9 @@ use crate::ports::job_runner::live::model_id;
 use crate::ports::job_runner::{ActivationJob, JobKind, JobSpec};
 use crate::service::actor::Kind;
 use crate::session_age::Verdict;
-use crate::store::{EndReason, Started, Subject, SubjectKind, TicketKind, Wake};
+use crate::store::{
+    DueSkills, EndReason, HeldSkills, Started, Subject, SubjectKind, TicketKind, Wake,
+};
 use crate::types::{TicketId, Tier};
 use std::path::{Path, PathBuf};
 
@@ -825,7 +827,16 @@ pub(super) fn start(
     // A resume prompt, saying as a brief does that its run is on a cheaper
     // model, then ending on the owner's words that follow it.
     let noted = wake_key.clone();
-    let close = |owners: &Owners, text: String| -> Result<String, String> {
+    let skills = RunSkills::due(
+        store,
+        subject,
+        resume
+            .as_ref()
+            .map(|(before, ..)| before.id)
+            .or(adopt.as_ref().map(|(run, _)| run.id)),
+    )?;
+    let close = |owners: &Owners, mut text: String| -> Result<String, String> {
+        skills.append(&mut text);
         Ok(owners.close(note_cheaper(config, text, &noted)?))
     };
     let mut attempt = match resume {
@@ -1112,6 +1123,7 @@ pub(super) fn start(
     store
         .set_activation_handle(row.id, &handle.0)
         .map_err(|error| error.to_string())?;
+    skills.record(store, row.id, fresh.then_some(&brief.skills_given))?;
     // The job is launched: this is a restart of what a failed-activation
     // alert was about.
     store
@@ -1160,6 +1172,46 @@ pub(super) fn cache_ttl(config: &Config, model: &str) -> Duration {
         || Duration::from_secs(harness::Driver::default_cache_ttl_secs("")),
         |(name, table)| table.cache_ttl(name),
     )
+}
+
+/// The skills a run's thread carries (docs/design/skills.md): all of them for
+/// a fresh start, and after a resume only those the conversation has not had.
+struct RunSkills {
+    held: HeldSkills,
+    new: DueSkills,
+}
+
+impl RunSkills {
+    /// What a run is due, where `from` is the run whose conversation it goes on.
+    fn due(store: &Store, subject: Subject, from: Option<i64>) -> Result<Self, String> {
+        let text = |error: crate::store::StoreError| error.to_string();
+        let roots =
+            crate::brief::skill_threads(store, subject).map_err(|error| error.to_string())?;
+        let held = match from {
+            Some(from) => store.held_skills(from, false).map_err(text)?,
+            None => Default::default(),
+        };
+        let new = store.skills_due(&roots, &held).map_err(text)?;
+        Ok(Self { held, new })
+    }
+
+    fn append(&self, prompt: &mut String) {
+        if !self.new.text.is_empty() {
+            *prompt = format!("{prompt}\n\n{}", self.new.text.trim_end());
+        }
+    }
+
+    /// Records what the launched run's conversation now holds: for a fresh
+    /// start, what its brief included.
+    fn record(&self, store: &Store, run: i64, fresh: Option<&HeldSkills>) -> Result<(), String> {
+        let had = match fresh {
+            Some(given) => given.clone(),
+            None => &self.held | &self.new.given,
+        };
+        store
+            .record_skills(run, &had)
+            .map_err(|error| error.to_string())
+    }
 }
 
 /// The `improve` run of stand-up `standup` whose conversation `name`'s

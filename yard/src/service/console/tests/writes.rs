@@ -12,7 +12,12 @@ use crate::ports::job_runner::{JobHandle, JobKind, JobResult, JobRunner, JobSpec
 use crate::store::{NewPost, PostKind, Topic};
 
 /// `body` posted as JSON to `path`, in `phone`'s session.
-fn post_json(addr: SocketAddr, phone: &Authenticator, path: &str, body: &str) -> (String, Value) {
+pub(super) fn post_json(
+    addr: SocketAddr,
+    phone: &Authenticator,
+    path: &str,
+    body: &str,
+) -> (String, Value) {
     let answer = request(addr, Some(&phone.session), "POST", path, body, None);
     let value = serde_json::from_str(self::body(&answer)).unwrap_or(Value::Null);
     (status(&answer).to_string(), value)

@@ -5,17 +5,8 @@ Items marked UNVERIFIED are claims nobody has checked.
 
 ## The problem
 
-| Fact | Where |
-|---|---|
-| Spec 4.4 says the conductor "picks each job's model from the model ladder and quota headroom at launch" | spec.md |
-| Config names one model per step, and one per review tier. Nothing reads quota | `[models]`, `GET /api/system` returns `quota: []` |
-| A job whose provider is out of quota fails at its first step and parks `job_failed` | contracts.md, Conductor |
-
 Yard runs on subscriptions with weekly and hourly limits, across several providers.
-When one runs out, every ticket whose next step names a model of that provider parks, one park each, until a role notices and edits the config.
-parks.md calls that shape a wait: it clears with no change to the ticket.
-
-The project that yard is sized for paces its lanes by quota today, by hand: the lowest-priced model that covers the job and still has headroom, read from a quota feed when the job is placed.
+A provider that runs out is a wait, not a park: it clears with no change to the ticket (parks.md).
 
 ## What this design sets
 
@@ -143,7 +134,7 @@ Two sources:
 | A job | A job that fails with a provider's limit message sets that provider to `depleted` until, in order: the reset time the message gives; else the feed's reset time for that provider's tightest limit; else `[quota] backoff_minutes` (default 30) from now. The messages are config: `[quota] limit_patterns`, tried for every provider, an entry with no `provider` included, and `[quota.providers.<name>] limit_patterns`, tried for that one as well. Each is a list of regular expressions, and one that does not compile fails config load. They are matched against the failed job's output, which is its final text and the harness's own error output (a builtin harness writes its limit message to the second alone; a job output that cannot be read is an error of the pass, not a job that hit no limit), with an optional capture group named `reset` holding an epoch time. The observed Cursor error `Increase limits for faster responses: You're out of usage. Switch to Auto, or increase your limit to continue.` also counts as a limit without a configured pattern; a matching configured pattern takes precedence for its reset. Other messages are config because harnesses change their wording and most have never been seen in a real run |
 
 
-The feed (D-183-1, as amended by t-1380).
+The feed (D-183-1).
 `GET <[quota] feed>` returns JSON of this shape, the one the local quota service already serves, so the real feed needs no adapter and the tests' fake serves the same:
 
 ```
@@ -307,7 +298,7 @@ The price list's cost is what a token on an entry costs, so an entry carries no 
 `spend.stopped` always has `measure` `cost` and carries `cost_usd` and `median_cost_usd` beside the raw token counts.
 
 Jobs with no cost recorded.
-Some harnesses report no usage, and on one busy day about half the job records had none.
+Some harnesses report no usage.
 The brake would see zero for them and never fire.
 So a started job with no cost is counted at the upper median cost of the repo's jobs of its step and of the tier it ran under, as recorded on the job's row, on both sides of the comparison.
 With no costed job of that step and tier, it is counted at the median of its step across tiers; with none of its step either, at $0.
@@ -372,11 +363,9 @@ Fallback picks that fail review more often than first picks mean a list's second
 UNVERIFIED:
 - The limit patterns.
   One harness reports a rejected rate limit with a reset time in its event stream; two report a plain error string with none; for the rest no limit message is known.
-  None has been seen in about 12,000 recorded jobs, so every pattern starts as a guess from tests and stream formats.
+  None has been seen in a real recorded job, so every pattern starts as a guess from tests and stream formats.
   `limit_failures` (above) beside `job_failed` parks whose output names a limit is how a wrong pattern shows.
 - That the job's output as yard stores it still holds the harness's limit event; the layer that runs the harness may drop it.
-
-Checked: the lane hosts each serve a quota feed locally and log in to the same subscriptions, so one reading per provider fits both.
 
 ## Where this shows elsewhere
 
@@ -391,12 +380,6 @@ Checked: the lane hosts each serve a quota feed locally and log in to the same s
 | console-api.md | `quota[]` gains `status`, `source`, `at`; the per-provider measures of section 5; the step line for a job on an author's family; no `family` limit in settings under `prefer_different` |
 | settings.md "The pool" | A set list carries no `equal` mark |
 | move.md section 10 | The second review follows `review_family` |
-
-## Old amendment numbers
-
-| Old amendment | Now in |
-|---|---|
-| Amendment 2026-12-09: a host that cannot run a ticket's steps | Section 4, "A host that cannot run a ticket's steps", and its first-step row; "Where this shows elsewhere", contracts.md Conductor |
 
 ## Amendment 2026-12-11: a step that fails instantly on a host stops there (DECISION-pipeline-3, D-548-1)
 

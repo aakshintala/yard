@@ -254,6 +254,7 @@ impl Helpers {
         }
         let shared = shared.clone();
         std::thread::spawn(move || {
+            let _cpu = shared.work.cpu_span("deploy install");
             let (id, host) = &key;
             let asked = shared.helpers.ask_host(&shared.workers, host, &order);
             let mut inner = shared.helpers.lock();

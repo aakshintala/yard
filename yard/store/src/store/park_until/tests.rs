@@ -3,6 +3,61 @@
 use crate::store::testing::{store, ticket};
 
 #[test]
+fn ticket_triggers_read_named_records_after_the_baseline() {
+    use super::{Pending, Stands, Trigger, Until, When};
+    use crate::values::step::ParkReason;
+    use serde_json::json;
+    use std::collections::BTreeSet;
+
+    let (mut store, _) = store();
+    let stopped = ticket(&store, "stopped", &[]).id;
+    let watched = ticket(&store, "watched", &[]).id;
+    let before = store
+        .append_event(watched, "parked", &json!({"reason": "ci_failed"}))
+        .unwrap();
+    let pending = Pending {
+        ticket: stopped,
+        by: "flywheel".into(),
+        until: Until {
+            held: 0,
+            trigger: String::new(),
+            set_seq: before.seq,
+            set_post: 0,
+            set_at: 0,
+        },
+        met: false,
+        skip_parks: None,
+    };
+    for _ in 0..130 {
+        store
+            .append_event(watched, "parked", &json!({"reason": "job_failed"}))
+            .unwrap();
+        store.append_event(watched, "padding", &json!({})).unwrap();
+    }
+    let parked = When::Shared(Trigger::Parked(watched, Some(ParkReason::CiFailed)));
+    assert!(matches!(
+        store.stands(&pending, &parked, &BTreeSet::new()).unwrap(),
+        Stands::Waiting
+    ));
+    store
+        .append_event(watched, "parked", &json!({"reason": "ci_failed"}))
+        .unwrap();
+    store.append_event(watched, "unparked", &json!({})).unwrap();
+    let operation = crate::store::testing::count_operation(&mut store);
+    assert!(matches!(
+        store.stands(&pending, &parked, &BTreeSet::new()).unwrap(),
+        Stands::Fired
+    ));
+    assert!(matches!(
+        store
+            .stands(&pending, &When::Unparked(watched), &BTreeSet::new())
+            .unwrap(),
+        Stands::Fired
+    ));
+    assert!(operation.taken().event_rows <= 131);
+}
+
+#[test]
 fn a_replaced_trigger_is_not_settled_from_a_stale_snapshot() {
     use super::Pending;
     use std::collections::BTreeSet;

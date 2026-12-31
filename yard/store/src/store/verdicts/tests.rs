@@ -16,7 +16,7 @@ fn posted(store: &Store, ticket: TicketId, payload: Value) {
 /// that forgave something counts.
 #[test]
 fn a_merged_ticket_s_last_verdict_gives_what_it_forgave() {
-    let (store, _clock) = store();
+    let (mut store, _clock) = store();
     let merged = ticket(&store, "merged", &[]).id;
     posted(
         &store,
@@ -44,7 +44,13 @@ fn a_merged_ticket_s_last_verdict_gives_what_it_forgave() {
         json!({"head": "d", "state": "success", "forgiven": ["y"]}),
     );
 
+    for _ in 0..100 {
+        store.append_event(merged, "padding", &json!({})).unwrap();
+    }
+    let operation = crate::store::testing::count_operation(&mut store);
     let found = store.verdicts_forgiven(REPO).unwrap();
+    assert!(operation.taken().event_rows < 20);
+    drop(operation);
     assert_eq!(
         found,
         vec![Forgave {

@@ -11,7 +11,7 @@ use super::*;
 use crate::config::store_inputs::{StoreForms, StoreHints};
 use crate::ports::clock::Clock;
 use crate::ports::github::redact::KnownConfig;
-use crate::store::{Handoff, JobEnd, ParkRouting, SplitLimit};
+use crate::store::{Handoff, JobEnd, ParkRouting, PostSkill, SplitLimit};
 use crate::types::TicketId;
 
 /// The park routing of the config in force. Apart, so the config it
@@ -44,6 +44,9 @@ pub trait StoreConfig {
     ) -> Result<Store, StoreError>;
     fn start_yardd_run(&self) -> Result<(), StoreError>;
     fn opened_with(&self) -> Option<Arc<Config>>;
+    /// What a post asking for the skills `names` stores of each, by the
+    /// config this store was opened with; why it is refused otherwise.
+    fn skills_for_post(&self, names: &[String]) -> Result<Vec<PostSkill>, String>;
     fn split_lines(&self, repo: &str) -> Result<u32, StoreError>;
     fn split_pending(&self, ticket: TicketId) -> Result<bool, StoreError>;
     fn end_job_with_form(
@@ -57,6 +60,16 @@ pub trait StoreConfig {
 }
 
 impl StoreConfig for Store {
+    fn skills_for_post(&self, names: &[String]) -> Result<Vec<PostSkill>, String> {
+        if names.is_empty() {
+            return Ok(Vec::new());
+        }
+        match self.opened_with() {
+            Some(config) => crate::skills::attach(&config, names),
+            None => Err("no [skills] is set up, so a post takes no skill".to_string()),
+        }
+    }
+
     fn start_yardd_run(&self) -> Result<(), StoreError> {
         self.start_yardd_run_of(crate::values::constants::VERSION)
     }

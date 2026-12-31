@@ -5,9 +5,6 @@ A configured rented host receives no tickets or down alerts, and doctor reports 
 The `Rental` port and fake cover check-machine operations and lane-host deletion; `PrivateNetwork`, its fake and the Tailscale adapter provide join keys, lookup and tag-checked removal, with shared redaction in `src/ports/redact.rs`.
 The boat.dev adapter implements confirmed deletion and the lane-host port operations.
 Check machines are built and off by default (Check machines, below).
-The Tailscale [OAuth documentation](https://tailscale.com/docs/features/oauth-clients) and [API schema](https://api.tailscale.com/api/v2?outputOpenapiSchema=true) were checked on 2026-12-30.
-The services were checked against their public documentation on 2026-12-24.
-A boat.dev trial ran on 2026-12-24 and ended early on 2026-12-25, when rented lane hosts were taken out of plan.
 
 Someone with only a laptop can rent a machine from a service such as boat.dev and have yard use it as a lane host.
 This document says what yard asks of such a service, how a rented machine joins, sleeps, wakes and leaves, and what it may cost.
@@ -724,9 +721,6 @@ Each remaining ticket carries its own tests; 2 to 9 use the fakes and need no ac
 | 11 | **Built:** the boat.dev adapter supports the rental port, including confirmed deletion, and its local-server tests cover pricing and lost answers | 2, 3 | `src/ports/rental/boat.rs`, `src/service/mod.rs` |
 | 12 | **Not built:** show an asleep host, its cost and limit in the console and app | 7 | `docs/design/console-api.md` first, which names the files |
 | 13 | **Not built:** rent one for a ticket from claim to merge, sleep, wake, reach a limit and delete | 6 to 11 | `deploy/INSTALL.md`, `docs/design/machines.md` |
-
-Ticket 7's tests count a first run from the send of `make`, its answer lost.
-Ticket 11's tests price a `small` and a `large` machine from one rate, take no running time from the service's seconds, and start nothing when the rate is missing.
 
 Adding another service later is ticket 11 again, plus its row in section 6.
 Its guide and the tests every adapter must pass are release.md section 6.
