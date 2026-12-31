@@ -444,7 +444,7 @@ impl Conductor<'_> {
                 // A build's result is of the node it was sent for, which a
                 // restart on a changed config must still read back.
                 if author == "build"
-                    && let Some(node) = self.job_node(&ticket, &facts, step, Brief::Build)
+                    && let Some(node) = self.job_node(&ticket, facts, step, Brief::Build)
                 {
                     self.store.set_job_producer(job.id, &node)?;
                 }
@@ -459,7 +459,7 @@ impl Conductor<'_> {
                         .and_then(|node| node.form.clone()),
                     _ => shape
                         .pipeline
-                        .job_due(shape, &facts, step)
+                        .job_due(shape, facts, step)
                         .and_then(|node| node.form.clone()),
                 };
                 match named {
