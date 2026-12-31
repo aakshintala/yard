@@ -5,7 +5,7 @@
 //! | Condition | Holds while |
 //! |---|---|
 //! | `stall:<ticket>` | the open ticket, not stopped, held by no other wait condition, with no hold, and not waiting with no running job at its merge on a merge hold, an overlap, a blocker or a second review's approval (nor with an open overlap under any stored wait, or a merge hold or open blocker with the merge next; nor on a `lane_cap` wait on a connected host with no lane or job slot free, its window counting from when one frees; t-2774), has a running job whose own activity (its job dir's last `events.jsonl` write, or its stored session log) is [`STALL_MINUTES`] old, whatever its ticket events (a job whose supervisor is gone has no activity, so its ticket events decide), or an open PR with no running job, no ticket event inside [`STALL_MINUTES`] and, inside the same time, no read of its head's checks that showed one running (a check still running once the wait is `[waits] ci_minutes` old holds nothing back) |
-//! | `churn:<ticket>` | repeated parks, three green-main merges while no work runs, or a test failing on three successive heads |
+//! | `churn:<ticket>` | repeated parks except workflow edits or parks held by the alert's sole role; three green-main merges while no work runs; or a test failing on three successive heads |
 //! | `build-blockage:<host>` | the same holders fill all build slots for two hours |
 //! | `idle:<host>` | the connected host has had a lane free [`IDLE_MINUTES`] while a ticket it may take has waited on a lane as long |
 //!
@@ -368,6 +368,7 @@ fn head_event(event: &EventRow) -> bool {
 pub(super) fn churn(
     events: &[EventRow],
     moving: bool,
+    park_at_alert_role: bool,
     red_at: impl Fn(&EventRow) -> bool,
 ) -> Option<(String, i64)> {
     // Only a park still standing: an unpark since it ends that episode, so
@@ -383,9 +384,9 @@ pub(super) fn churn(
         .filter(|_| parked);
     let reason = |event: &EventRow| event.payload["reason"].as_str().map(str::to_string);
     let repeated = match (parks.next(), parks.next()) {
-        (Some(last), Some(before)) => {
-            reason(last).filter(|why| Some(why) == reason(before).as_ref())
-        }
+        (Some(last), Some(before)) => reason(last).filter(|why| {
+            why != "workflow_edit" && !park_at_alert_role && Some(why) == reason(before).as_ref()
+        }),
         _ => None,
     };
     let green = events
@@ -838,7 +839,11 @@ impl Dispatcher {
                 .rev()
                 .find(|event| event.name == "wait_ci.done")
                 .map_or(0, |event| event.seq);
-            if let Some((detail, last)) = churn(events, moving, red_at)
+            let park_at_alert_role = self.store.open_park(id)?.is_some_and(|park| {
+                self.store
+                    .condition_only_role(&format!("churn:{id}"), &park.addressee)
+            });
+            if let Some((detail, last)) = churn(events, moving, park_at_alert_role, red_at)
                 && !self.store.churn_acknowledged_through(id, green_seq, last)?
             {
                 holds.insert(format!("churn:{id}"), detail);
@@ -1012,7 +1017,7 @@ mod tests {
     use serde_json::json;
 
     fn churn(events: &[EventRow]) -> Option<String> {
-        super::churn(events, false, |_| false).map(|(detail, _)| detail)
+        super::churn(events, false, false, |_| false).map(|(detail, _)| detail)
     }
 
     const MIN: i64 = 60_000;
@@ -1061,15 +1066,19 @@ mod tests {
                 0,
             ),
         ];
-        let (detail, last) = super::churn(&events, true, |_| false).unwrap();
+        let (detail, last) = super::churn(&events, true, false, |_| false).unwrap();
         assert!(detail.contains("test_a"));
         assert_eq!(last, 3);
         let job_only: Vec<_> = (1..=3).map(|seq| event(seq, "wait_ci.failed", json!({"commit":seq.to_string(), "new":["ci/build ended failure"], "jobs":["ci/build ended failure"]}), 0)).collect();
-        assert_eq!(super::churn(&job_only, true, |_| false), None);
+        assert_eq!(super::churn(&job_only, true, false, |_| false), None);
         for name in ["head.adopted", "check.repaired"] {
             let mut interrupted = events.clone();
             interrupted.insert(2, event(4, name, json!({"commit":"other"}), 0));
-            assert_eq!(super::churn(&interrupted, true, |_| false), None, "{name}");
+            assert_eq!(
+                super::churn(&interrupted, true, false, |_| false),
+                None,
+                "{name}"
+            );
         }
     }
 
