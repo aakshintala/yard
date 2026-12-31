@@ -82,12 +82,7 @@ fn build_start_head(
     let Some(row) = rows.last().filter(|row| row.name == name) else {
         return Ok(None);
     };
-    if baseline
-        && store
-            .events_named_between(ticket, &["parked"], row.seq, i64::MAX)?
-            .iter()
-            .any(|park| park.payload["reason"] == "nothing_built")
-    {
+    if baseline && store.parked_for_after(ticket, "nothing_built", row.seq)? {
         return Ok(None);
     }
     Ok(row.payload["head"]

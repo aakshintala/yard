@@ -1917,6 +1917,8 @@ enum Longer {
     Edits,
     Reviews,
     ReviewsAskedAgain,
+    /// Parks since the build's baseline, each released.
+    Parks,
 }
 
 /// A longer history must not make each choice of work slower, or a busy
@@ -1972,9 +1974,19 @@ fn choosing_work_reads_no_more_of_a_longer_history() {
                     review(&head);
                     add(REVIEW_ASKED_AGAIN, json!({"commit": head, "epoch": 1}));
                 }
+                Longer::Parks => {}
             }
         }
         add("build.baseline", json!({"head": "b1"}));
+        if longer == Longer::Parks {
+            for _ in 0..size {
+                add(
+                    "parked",
+                    json!({"reason": "environment", "step": "build", "seen": "", "logs": []}),
+                );
+                add("unparked", json!({"by": "yard"}));
+            }
+        }
         add("questions.done", json!({"job": 9, "questions": []}));
         let job = review("c1");
         add(
@@ -1987,7 +1999,7 @@ fn choosing_work_reads_no_more_of_a_longer_history() {
             assert!(facts.questions_asked, "{case}");
             let counted = match longer {
                 Longer::Reviews => size + 1,
-                Longer::Edits | Longer::ReviewsAskedAgain => 1,
+                Longer::Edits | Longer::ReviewsAskedAgain | Longer::Parks => 1,
             };
             assert_eq!(facts.reviewed.len(), counted, "{case}");
             assert!(
@@ -2006,6 +2018,7 @@ fn choosing_work_reads_no_more_of_a_longer_history() {
         (true, Longer::Edits),
         (true, Longer::Reviews),
         (true, Longer::ReviewsAskedAgain),
+        (false, Longer::Parks),
     ] {
         assert_eq!(
             read(trusted, longer, 3),
