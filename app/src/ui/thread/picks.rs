@@ -75,7 +75,14 @@ pub(in crate::ui) fn keep_draft(st: &mut State, id: u64) {
     let words = rich::to_markdown(&t.draft);
     let (key, pills) = (draft_key(&t.origin, id), rich::pills(&t.draft));
     let picked = mention::keep_picked(t);
+    let unfinished = mention::unfinished(t);
     mac_box::keep_pills(st, &key, &words, pills);
+    let unfinished_key = mention::unfinished_key(&key);
+    if let Some(unfinished) = unfinished {
+        st.put(&unfinished_key, &unfinished);
+    } else {
+        st.unset(&unfinished_key);
+    }
     let picked_key = mention::picked_key(&key);
     if picked.is_empty() {
         st.unset(&picked_key);
