@@ -154,8 +154,6 @@ mod needs;
 mod new_thread;
 mod notify;
 mod owner_cards;
-// Only the feature-gated inspection window draws a page today.
-#[cfg_attr(not(test), allow(dead_code))]
 mod page;
 mod page_cache;
 mod page_frame;

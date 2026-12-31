@@ -73,6 +73,7 @@ pub(crate) fn view(st: &State, cx: &mut Cx<State>) -> El {
     let full = matches!(st.top(), Screen::Image(_));
     // A text file covers the window too, but starts below the band like any other screen.
     let covers = covers(st.top());
+    thread::pages::show(st, &k);
     let band = controls_band(st, cx);
     let top = if full { safe_top } else { safe_top.max(band) };
     let width = cx.window_size().0 - left - right;
@@ -176,6 +177,7 @@ pub(crate) fn view(st: &State, cx: &mut Cx<State>) -> El {
     destination_picker::layer(st, &k, cx, &mut layer);
     thread::history::layer(st, &k, cx.window_size().1, &mut layer);
     cards::layer(st, &k, &mut layer);
+    thread::pages::layer(st, &k, cx, top, &mut layer);
     thread::menu::layer(st, &k, cx, &mut layer);
     thread::bar::moving::layer(st, &k, &mut layer);
     setting::layer(st, &k, &mut layer);

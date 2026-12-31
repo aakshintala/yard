@@ -14,10 +14,9 @@ pub(crate) mod inbox;
 pub(crate) mod machines;
 pub(crate) mod nav;
 pub(crate) mod needs_you;
-// Nothing reachable draws a page yet.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) mod page;
 pub(crate) mod picture;
+pub(crate) mod post_page;
 pub(crate) mod push;
 pub(crate) mod reactions;
 pub(crate) mod recent;
