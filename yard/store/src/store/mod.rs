@@ -35,7 +35,7 @@ pub use board_search::{
 pub use posts::{BetweenFilter, TopicNav, TopicPage};
 pub use pr_written::PrWritten;
 pub use role_moves::{MoveAnswer, MoveAsk, RoleMove};
-pub use role_placements::RoleMapping;
+pub use role_placements::{RemoteMapping, RoleMapping, RoleRoute};
 mod brief_facts;
 mod builds;
 pub mod cards;
@@ -94,6 +94,10 @@ mod handoffs;
 mod headline_writes;
 mod helpers;
 mod host_serving;
+pub mod machines;
+#[cfg(test)]
+#[path = "machines_tests.rs"]
+mod machines_tests;
 pub use host_serving::{SERVES_NONE_AFTER_MS, serves_none_condition, serves_none_host};
 mod host_workers;
 mod import;
@@ -224,12 +228,14 @@ mod hand_verdicts;
 mod thread_costs;
 mod thread_moves;
 mod thread_picks;
+mod thread_skills;
 #[cfg(any(test, feature = "test-support"))]
 pub use thread_costs::ThreadRow;
 pub use thread_costs::{MOVE_REASONS, ThreadCosts};
 #[cfg(any(test, feature = "test-support"))]
 pub use thread_moves::ThreadMove;
 pub use thread_picks::RunPicks;
+pub use thread_skills::{DueSkills, HeldSkills, PostSkill, SkillPacks};
 pub mod ticket_state;
 mod tickets;
 mod tokens;
@@ -355,8 +361,8 @@ pub use park_until::Until;
 pub use park_waits::TicketWait;
 pub use parks::{
     BUILD_CLEARED, FormInputs, LaneMove, MoveWhy, PARK_BUNDLED, PARK_MOVED, PARKED_SAVE_FAILED,
-    Park, ParkMoves, ParkRouting, WIP_FAILED, WIP_SAVED, is_annotation, is_stop_event, is_wip,
-    last_record, open_stop,
+    Park, ParkMoves, ParkRouting, RemoteRoles, WIP_FAILED, WIP_SAVED, is_annotation, is_stop_event,
+    is_wip, last_record, open_stop,
 };
 pub use pause::Pause;
 pub use pickups::Pickup;
@@ -396,7 +402,7 @@ pub use sends::{LANE, author_side, frame, takes_decisions};
 pub use service::{BrakeSpend, RepoSpends, UnfinishedJob};
 pub use severity::{Marks, Severity};
 pub use slots::{Caps, SlotHold, SlotWait};
-pub use speed_figures::RequestTallies;
+pub use speed_figures::{AppSpeedFigure, AppSpeedSummary, RequestTallies};
 pub use stale_quarantine::entry_ticket;
 pub use tickets::{
     Effective, ExternalHold, HOLD_MAIN, HOLD_RELEASE, Hold, Milestones, Moved, NewExternalHold,
@@ -468,6 +474,8 @@ pub struct Store {
     /// The pick the post being written came with ([`Store::with_pick`]).
     // Boxed: callers hold a `Store` on the stack, up to clippy's frame limit.
     pending_pick: std::cell::RefCell<Option<thread_picks::PendingPick>>,
+    /// The skills the post being written brings ([`Store::with_skills`]).
+    pending_skills: std::cell::RefCell<Option<thread_skills::PendingSkills>>,
     /// Set while an owner's own post queues activations (`caused_by`).
     owner_wake: std::cell::Cell<bool>,
     /// Set while a post queues activations, including nested post wakes.
@@ -788,6 +796,7 @@ impl Store {
             closing_note: Default::default(),
             quoting: Default::default(),
             pending_pick: Default::default(),
+            pending_skills: Default::default(),
             owner_wake: Default::default(),
             post_wake: Default::default(),
             routing: ParkRouting::default(),

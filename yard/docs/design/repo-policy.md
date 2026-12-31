@@ -1,11 +1,11 @@
 # Each repo's rules, and the owner's yes to a merge
 
-Status: partly built, 2026-12-30 (t-3118).
+Status: partly built.
 Added checks and `no_ci` load and are enforced; review and approval changes are not built.
 OPEN marks an undecided point.
 UNVERIFIED marks a claim nobody has checked.
 
-Planned again since 2026-12-30: this repository policy design is for anyone to use, on Ubuntu first.
+This repository policy design is for anyone to use, on Ubuntu first.
 What is built stays true.
 
 Yard carries out the rules a repo has and assumes none.
@@ -304,7 +304,7 @@ A row is built only when its full behaviour is built.
 | # | Ticket | Files | Needs |
 |---|---|---|---|
 | 1 | **Part built:** existing repo keys load from `repos.d`; `review`, `merge_approval`, `added_checks`, and `on` are not built | `src/config/repos_d.rs`, `src/config/repo_policy.rs`+, `src/config/load.rs`, `src/config/repo.rs`, `src/config.rs`, `yard.example.toml`, `docs/contracts.md` | |
-| 2 | Built (t-3118). `no_ci`: the CI wait, merge and load refusals | `src/conductor/drive/merging.rs`, `src/conductor/drive/close.rs`, `src/config/repo.rs`, `src/config/load.rs`, `tests/end_to_end/` | 1 |
+| 2 | Built. `no_ci`: the CI wait, merge and load refusals | `src/conductor/drive/merging.rs`, `src/conductor/drive/close.rs`, `src/config/repo.rs`, `src/config/load.rs`, `tests/end_to_end/` | 1 |
 | 3 | **Not built.** A bug's proof with `no_ci`: refuse `ci_job`, and run the reproduction once where there is no check | `src/cli/job_end.rs`, `src/cli/park.rs`, `src/conductor/drive/proof.rs`+, `src/ticket_state/event.rs`, `src/conductor/drive/steps.rs`, `briefs/diagnose.md` | 1, 2 |
 | 4 | **Not built.** `review` per repo: which models a review may take, and `off` | `src/conductor/review_gate.rs`, `src/ticket_state/pipeline.rs`, `src/ticket_state/position.rs`, `src/conductor/drive/pick.rs`, `src/config/repo_policy.rs`+; the call that posts `yard/review` | 1 |
 | 5 | **Not built.** The yes as data: table, card, press, close, dismiss, refusals, `yard ticket ask-merge` | `src/store/merge_approval.rs`+, `src/store/merge_card.rs`+, a migration, `src/store/close_note.rs`, `src/store/typed_answer.rs`, `src/store/owner_said.rs`, `src/store/question_card.rs`, `src/service/console/writes.rs`, `src/service/authz.rs`, `src/cli/merge_approval.rs`+, `src/cli.rs`, `src/service/server/commands.rs` | 1 |
@@ -337,7 +337,6 @@ It never turns a repo on with a rule that does nothing.
 - **A pipeline node for the approval.**
   The same, and the yes has to be judged with the merge call anyway.
 - **Reject and Later buttons.**
-  The owner approved one button (P-12713).
   Closing with a note says why, which a Reject would not.
 - **Keeping the lane while waiting,** as a merge hold does.
   Holds are rare; with approval on, every ticket waits.

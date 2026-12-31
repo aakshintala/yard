@@ -258,6 +258,7 @@ Beside the thread row's fields, `marked` says the thread holds the owner's unrea
 | `question.options[].for` | string[] | Arguments for | question body |
 | `question.options[].against` | string[] | Arguments against | question body |
 | `question.recommendation` | string | The recommendation and why | question body |
+| `posts[].skills` | string[] | The names of the pack skills the post brought (skills.md, Skills on posts); `[]` for none. Direct's posts hold it too | post_skills |
 | `posts[].id`, `posts[].at`, `posts[].sender` | integer, ms, string | Post id, when, who wrote it | posts |
 | `posts[].revision`, `posts[].edited` | integer, bool | Revision starts at 1; `edited` is true after an edit. Text and other existing fields keep their shapes | posts.revision |
 | `posts[].kind` | `question`, `answer`, `decision`, `alert`, `post`, `event` | Kind | posts.kind |

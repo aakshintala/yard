@@ -177,6 +177,7 @@ impl Console {
                     continue;
                 }
             };
+            let _cpu = console.shared.work.cpu_span("console accept");
             let peer = tcp_peer(&stream);
             let Some(place) = console.shared.places.connections.place() else {
                 let reason = format!("{MAX_CONNECTIONS} connections are open");

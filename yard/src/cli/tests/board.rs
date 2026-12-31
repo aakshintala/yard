@@ -2334,3 +2334,33 @@ fn reply_to_a_post_in_no_topic_is_refused_and_names_yard_note() {
     let text = error.to_string();
     assert!(text.contains(&format!("yard note {}", t.id)), "{text}");
 }
+
+#[test]
+fn yard_post_takes_skills_and_refuses_one_it_cannot_give() {
+    let mut world = World::new("post-skills");
+    let post = |world: &World, name: &str| {
+        world.yard(&[
+            "post", "--from", "surveyor", "--ask", "flywheel", "--kind", "post", "--text", "hi",
+            "--skill", name,
+        ])
+    };
+    let refused = post(&world, "method").unwrap_err();
+    assert!(refused.to_string().contains("[skills]"), "{refused}");
+    let posted = world.yard(&["read", "--for", "flywheel", "--open-topics"]);
+    assert_eq!(posted.unwrap().text, "");
+
+    world.config.skills = Some(crate::config::Skills {
+        repo: "example/pack".into(),
+    });
+    let dir = world.config.jobs.state.join("skills/example/pack");
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = serde_json::json!({"path": "SKILL.md", "mode": "100644", "size": 1, "blob": "0123456789012345678901234567890123456789"});
+    let skill =
+        serde_json::json!({"name": "method", "description": "d", "size": 1, "files": [file]});
+    let index = serde_json::json!({"version": "abc123", "skills": [skill], "problems": []});
+    let pack = serde_json::json!({"index": index, "read_at": 1, "failing": null});
+    std::fs::write(dir.join("pack.json"), pack.to_string()).unwrap();
+    let root = post(&world, "method").unwrap().text;
+    let read = world.yard(&["read", "--topic", &root]).unwrap().text;
+    assert!(read.contains("skills: method"), "{read}");
+}

@@ -11,7 +11,7 @@ use crate::store::testing::{store, ticket};
 fn approving_an_old_permissions_card_does_not_cancel_the_current_head() {
     let (store, clock) = store();
     let id = ticket(&store, "one", &[]).id;
-    let store = store.with_branch_heads(Arc::new(|_, _| Ok(Some(CommitSha("head-2".into())))));
+    let mut store = store.with_branch_heads(Arc::new(|_, _| Ok(Some(CommitSha("head-2".into())))));
     let edits = WorkflowEdits {
         paths: vec![".github/workflows/check.yml".into()],
         permissions: vec![".github/workflows/check.yml".into()],
@@ -64,6 +64,16 @@ fn approving_an_old_permissions_card_does_not_cancel_the_current_head() {
     }
     let answers = store.owner_answers(YARDD).unwrap();
     assert!(answers.iter().all(|answer| answer.approves));
+    for _ in 0..100 {
+        store.append_event(id, "padding", &json!({})).unwrap();
+    }
+    let operation = crate::store::testing::count_operation(&mut store);
+    let current = answers
+        .iter()
+        .find(|answer| answer.post.reply_to == Some(questions[1]))
+        .unwrap();
+    assert!(store.workflow_approval_holds(id, &current.post).unwrap());
+    assert!(operation.taken().event_rows < 10);
     eprintln!(
         "approval states: {:?}",
         answers
@@ -80,6 +90,39 @@ fn approving_an_old_permissions_card_does_not_cancel_the_current_head() {
             .iter()
             .any(|row| row.name == "push.done" && row.payload["commit"] == "head-2")
     );
+}
+
+#[test]
+fn workflow_park_lookup_ignores_unrelated_history_and_release() {
+    let (mut store, _) = store();
+    let id = ticket(&store, "one", &[]).id;
+    store
+        .append_event(
+            id,
+            "parked",
+            &json!({"step":"push", "reason":"workflow_edit", "seen":"held", "logs":[]}),
+        )
+        .unwrap();
+    for _ in 0..100 {
+        store.append_event(id, "padding", &json!({})).unwrap();
+    }
+    let operation = crate::store::testing::count_operation(&mut store);
+    assert!(store.parked_workflow_edit(id).unwrap());
+    assert!(operation.taken().event_rows < 10);
+    store.append_event(id, "unparked", &json!({})).unwrap();
+    assert!(!store.parked_workflow_edit(id).unwrap());
+}
+
+#[test]
+fn withdrawing_questions_does_not_read_unrelated_history() {
+    let (mut store, _) = store();
+    let id = ticket(&store, "one", &[]).id;
+    for _ in 0..100 {
+        store.append_event(id, "padding", &json!({})).unwrap();
+    }
+    let operation = crate::store::testing::count_operation(&mut store);
+    store.withdraw_permissions(id).unwrap();
+    assert!(operation.taken().event_rows < 10);
 }
 
 #[test]

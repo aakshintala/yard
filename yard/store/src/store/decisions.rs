@@ -217,11 +217,26 @@ pub struct Ruled<'a> {
 }
 
 impl Store {
+    /// The last parked record after the last release, with the same legacy
+    /// interpretation as `open_park_report`, without loading unrelated events.
+    pub(super) fn open_park_event(&self, ticket: TicketId) -> Result<Option<EventRow>, StoreError> {
+        let mut names = vec!["parked"];
+        names.extend(crate::values::constants::RELEASES);
+        Ok(self
+            .newest_named(ticket, &names, i64::MAX)?
+            .pop()
+            .filter(|row| row.name == "parked"))
+    }
+
     /// Whether the ticket's open park is `plan_review`: a role's plain
     /// unpark of it accepts the plan, and needs no reason (pipeline.md,
     /// the plan step; t-1260).
     pub fn parked_plan_review(&self, ticket: TicketId) -> Result<bool, StoreError> {
-        Ok(open_park(&self.events(ticket)?) == Some(ParkReason::PlanReview))
+        let park = self.open_park_event(ticket)?;
+        Ok(park.as_ref().and_then(|row| match Event::from_row(row) {
+            Ok(Event::Parked(report)) => Some(report.reason),
+            _ => None,
+        }) == Some(ParkReason::PlanReview))
     }
 
     /// Record a decision on `ticket`, made by `decided_by`, and return it
@@ -1147,6 +1162,32 @@ pub struct RoleDecision {
 mod tests {
     use super::*;
     use crate::store::testing::{store, ticket};
+
+    #[test]
+    fn plan_review_guard_ignores_unrelated_history_and_honours_release() {
+        let (mut store, _) = store();
+        let id = ticket(&store, "one", &[]).id;
+        let report = crate::values::step::ParkReport {
+            step: crate::values::step::Step::Plan,
+            reason: ParkReason::PlanReview,
+            seen: "review".into(),
+            logs: vec![],
+        };
+        let (name, payload) = Event::Parked(report).to_row().unwrap();
+        store.append_event(id, &name, &payload).unwrap();
+        for _ in 0..100 {
+            store
+                .append_event(id, "padding", &serde_json::json!({}))
+                .unwrap();
+        }
+        let operation = crate::store::testing::count_operation(&mut store);
+        assert!(store.parked_plan_review(id).unwrap());
+        assert!(operation.taken().event_rows < 10);
+        store
+            .append_event(id, "unparked", &serde_json::json!({}))
+            .unwrap();
+        assert!(!store.parked_plan_review(id).unwrap());
+    }
 
     /// `--recheck` says the host failed the check: it answers a `job_failed`
     /// park at the check step and is refused, naming the park, on any

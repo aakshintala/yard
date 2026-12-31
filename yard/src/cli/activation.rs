@@ -670,6 +670,8 @@ pub(super) fn activation_command(
             .map_err(CliError::Usage)?;
     }
     // The owner's posts as a session is given them, after yard's text.
+    let brief = crate::brief::with_thread_skills(store, subject, brief)
+        .map_err(|error| CliError::Usage(error.to_string()))?;
     let mut text = brief.owners.close(brief.text());
     for message in brief.owners.texts() {
         text += &format!("\n{message}\n");

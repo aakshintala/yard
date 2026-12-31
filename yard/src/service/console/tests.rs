@@ -1463,6 +1463,7 @@ mod serves_none;
 mod sessions;
 mod settings;
 mod shelf;
+mod skills;
 mod system;
 mod threads;
 mod ticket_edit;

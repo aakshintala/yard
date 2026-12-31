@@ -7,6 +7,8 @@ use crate::types::Timestamp;
 use crate::worker::protocol::{RelayCommand, RelayRoute};
 use std::net::{TcpListener, TcpStream};
 
+mod placed;
+
 const TOKEN: &str = "yard_helper_relay_transport_test";
 
 struct World {
@@ -36,7 +38,9 @@ fn world(helper: bool) -> World {
     store
         .bind_role_route(
             &store.activation(activation).unwrap(),
-            &config.role_mapping("flywheel"),
+            &config
+                .role_mapping("flywheel", &config.service.host)
+                .unwrap(),
             &config.service.host,
         )
         .unwrap();
@@ -63,7 +67,7 @@ fn world(helper: bool) -> World {
     store
         .issue_relay_token(
             config.identity.enforce == crate::config::Enforce::On,
-            &config.role_mapping(&route.role),
+            &config.role_mapping(&route.role, &route.host).unwrap(),
             &route,
             &actor::hash(TOKEN),
             Timestamp(i64::MAX),
@@ -97,6 +101,17 @@ fn command(route: &RelayRoute, command: Command) -> RelayCommand {
     }
 }
 
+fn status() -> Command {
+    Command::Status(crate::cli::StatusArgs {
+        role: None,
+        doing: None,
+        waiting: Vec::new(),
+        note: None,
+        by: None,
+        history: false,
+    })
+}
+
 fn answer(world: &World, link: &Arc<Connection>, command: &RelayCommand) -> Response {
     serde_json::from_str(
         &world
@@ -113,17 +128,7 @@ fn only_the_registered_live_link_can_execute_a_relay_command() {
     let (registered, _peer) = connection(&world.route.host);
     let (stale, _old_peer) = connection(&world.route.host);
     assert!(world.server.shared.workers.insert(registered.clone()));
-    let request = command(
-        &world.route,
-        Command::Status(crate::cli::StatusArgs {
-            role: None,
-            doing: None,
-            waiting: Vec::new(),
-            note: None,
-            by: None,
-            history: false,
-        }),
-    );
+    let request = command(&world.route, status());
     assert!(matches!(
         answer(&world, &registered, &request),
         Response::Ok(_)

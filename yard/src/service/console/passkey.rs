@@ -380,6 +380,7 @@ impl Console {
                 | Target::Work(_)
                 | Target::Works
                 | Target::AppReport
+                | Target::AppSpeed
                 | Target::Place(_)
                 | Target::Subscribe(_)
                 | Target::Unsubscribe(_)

@@ -10,6 +10,7 @@ mod check_sweep;
 mod ci_released;
 mod count_checks;
 mod cpu;
+mod cpu_totals;
 mod deploy;
 mod ended_checks;
 mod error_counts;

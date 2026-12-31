@@ -535,18 +535,27 @@ fn activation_brief_prints_the_brief_and_records_nothing() {
         ]
         .into(),
     );
-    let note = world.value(&[
-        "post",
-        "--from",
-        "surveyor",
-        "--to",
-        "coordinator",
-        "--kind",
-        "alert",
-        "--text",
-        "A host is down.",
-    ]);
-    let evidence = format!("P-{}", note["id"]);
+    // The note brings a skill whose text cannot be read.
+    let asked = crate::store::PostSkill {
+        name: "method".into(),
+        repo: "example/pack".into(),
+        version: "v1".into(),
+        blob: "0".repeat(40),
+    };
+    let note = crate::store::NewPost {
+        sender: "surveyor".into(),
+        addressee: Some("coordinator".into()),
+        kind: crate::store::PostKind::Post,
+        ticket: None,
+        reply_to: None,
+        body: "A host is down.".into(),
+    };
+    let note = world
+        .store
+        .with_skills("surveyor", vec![asked], || world.store.new_post(&note))
+        .unwrap()
+        .id;
+    let evidence = format!("P-{note}");
     world
         .yard(&[
             "lesson",
@@ -564,7 +573,7 @@ fn activation_brief_prints_the_brief_and_records_nothing() {
         ])
         .unwrap();
     let before = world.store.posts_since(Timestamp(0)).unwrap();
-    let subject = format!("post:{}", note["id"]);
+    let subject = format!("post:{note}");
     let printed = world
         .yard(&[
             "activation",
@@ -583,6 +592,7 @@ fn activation_brief_prints_the_brief_and_records_nothing() {
     assert!(printed.text.contains("- Rule one."));
     assert!(printed.text.contains("hosts come back on their own"));
     assert!(printed.text.contains("A host is down."));
+    assert!(printed.text.contains("## Skill method is missing"));
     assert_eq!(printed.value["brief_bytes"], printed.text.len());
     let lessons = world.store.live_lessons("coordinator").unwrap();
     assert_eq!(lessons[0].last_applied_at, None);

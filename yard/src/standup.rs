@@ -13,7 +13,7 @@
 
 use crate::brief::{Brief, Part, whole};
 use crate::cli::{
-    ActivationCommand, Command, ExportArgs, JournalCommand, LedgerCommand, LessonCommand, PostArgs,
+    ActivationCommand, Command, ExportArgs, JournalCommand, LedgerCommand, LessonCommand,
     ResolveArgs, TicketCommand,
 };
 use crate::store::{PostKind, Store, standup_name};
@@ -151,12 +151,9 @@ pub(crate) fn refusal(
         return None;
     }
     let allowed = match command {
-        Command::Post(PostArgs {
-            kind: PostKind::Post,
-            reply_to: Some(id),
-            reach: None,
-            ..
-        }) => in_topic(*id),
+        Command::Post(post) if post.kind == PostKind::Post && post.reach.is_none() => {
+            post.reply_to.is_some_and(in_topic)
+        }
         Command::Resolve(ResolveArgs { id, .. }) => chair && in_topic(*id),
         Command::Ledger { .. } => chair,
         _ => false,
