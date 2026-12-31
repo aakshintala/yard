@@ -1246,6 +1246,17 @@ mod tests {
     }
 
     #[test]
+    fn model_setting_default_uses_display_names() {
+        let fake = Arc::new(Fake::console());
+        let rt = open(&fake, "settings-models", "models.fix");
+        let shown = texts(&rt);
+        assert!(
+            shown.contains(&"Default Claude Sonnet 5.5".to_owned()),
+            "expected a display name for the default, got {shown:?}"
+        );
+    }
+
+    #[test]
     fn models_are_removed_and_added_at_the_foot() {
         let fake = Arc::new(Fake::console());
         let mut rt = open(&fake, "settings-models", "models.fix");
