@@ -1824,6 +1824,15 @@ mod tests {
     }
 
     #[test]
+    fn early_unfinished_build_is_refused() {
+        let (store, _) = store();
+        let (ticket, key) = running_of(&store, JobKind::Build);
+        let form = r#"{"blocked":{"kind":"unfinished","details":"Done: one part. Left: tests."},"summary":"Work remains"}"#;
+        let result = store.end_job_with_form(ticket, Some(&key), &key, "blocked", form);
+        assert!(result.is_err(), "early unfinished result was accepted: {result:?}");
+    }
+
+    #[test]
     fn unfinished_is_only_accepted_from_build_and_fix_jobs() {
         let form = r#"{"blocked":{"kind":"unfinished","details":"Done: one part. Left: tests."},"summary":"Work remains"}"#;
         for kind in [JobKind::Build, JobKind::Fix] {
