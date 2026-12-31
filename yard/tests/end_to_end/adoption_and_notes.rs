@@ -207,6 +207,42 @@ fn questions_work_committed_before_an_empty_build_counts() {
 }
 
 #[test]
+fn edited_running_build_keeps_its_baseline_when_reattached() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    for event in [
+        Event::Claimed {
+            holder: "lane-a".to_string(),
+            worktree: world.worktree(ticket),
+        },
+        Event::QuestionsAsked {
+            job: JobId(1),
+            questions: Vec::new(),
+            description: Default::default(),
+            warning: None,
+            node: None,
+        },
+    ] {
+        append(&world, ticket, &event);
+    }
+    let run = world.store.start_run(ticket, "test-host").unwrap();
+    let asked = world.store.new_job(run, ticket, JobKind::Questions).unwrap();
+    world.store.finish_job(asked.id, JobState::Succeeded, &empty_report(&world), None).unwrap();
+    world.store.append_event(ticket, "build.baseline", &serde_json::json!({"head": "before-build"})).unwrap();
+    let build = world.store.new_job(run, ticket, JobKind::Build).unwrap();
+    world.store.append_event(ticket, "ticket.edited", &serde_json::json!({"by": "owner"})).unwrap();
+    // The build committed c0, and main has since reached that same commit.
+    // Being no longer ahead of main must not erase the build's own work.
+    world.git.set_head(sha("c0"));
+    world.git.leave_unchanged();
+
+    let report = world.conductor("lane-a").run(ticket).unwrap();
+    assert!(world.store.events(ticket).unwrap().iter().any(|event|
+        event.name == "build.done" && event.payload["job"] == build.id.0
+    ), "the reattached build's commit must count: {:?}", report.outcome);
+}
+
+#[test]
 fn a_build_that_changes_nothing_on_a_fresh_branch_parks_nothing_built() {
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
