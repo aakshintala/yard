@@ -154,7 +154,36 @@ Idle CPU and energy are measured with the method above; the budget is in [app.md
 
 ## Hidden and minimised
 
-### 2026-12-23, current
+### 2026-12-30, current: with Rune's release option on
+
+Taken for t-924 by step 4 on the owner's Mac: a release build of commit `b6845e90` (main at `1dc4ffc57a07` plus one line that sets `App::release_surface_when_hidden`, after 5 seconds), Rune pin `56c687a6`, macOS 26.6.2, sample data.
+One maximised window, not full screen, a 3600 × 2260 drawable, the screen unlocked.
+The app does not set the option: the build that did was for this measurement.
+The footprint was read 3, 15 and 60 seconds after the window went.
+
+| State | 3 s | 15 s | 60 s |
+|---|---|---|---|
+| Minimised, run 1 | 62 MB | 62 MB | 63 MB |
+| Minimised, run 2 | 63 MB | 63 MB | 63 MB |
+| Hidden, run 1 | 63 MB | 63 MB | 63 MB |
+| Hidden, run 2 | 63 MB | 63 MB | 64 MB |
+
+CPU was 0.02 to 0.04% on average and 0.2% at most.
+The peak while shown was 201 MB.
+Every run misses the 40 MB target, by about 23 MB.
+
+- Hidden, at about 50 s, the footprint is: 31.8 MB "Owned physical footprint (unmapped)", 17 MB `MALLOC_SMALL`, 4.7 MB owned unmapped graphics, and small parts.
+- At 3 s there is one mapped 31.7 MB `CAMetalLayer` drawable.
+  By 15 s this last frame, 31.8 MB, is unmapped, but it is still charged to the app at 60 s.
+  What holds it is not known.
+  Without it the app would be at about 32 MB.
+- Full screen, an earlier set on the same build: hidden 96, 64 and 65 MB, and in a second run 131, 235 and 66 MB with three drawables at 3 s and 15 s.
+  These readings are rough: the Mac was in use, and was locked during the first.
+  macOS does not allow a minimise in full screen.
+- A redraw forced at the moment of hiding was not measured.
+  The second full-screen run is the nearest reading to it.
+
+### 2026-12-23
 
 Measured with `--measure-state` on the installed app: main `97017afca305`, Rune `080b6271e3f0`, which holds rune#11348.
 `hidden` is the whole-app hide that Command-H leaves (`app.md`, The toolkit), not a window hide.
@@ -205,27 +234,6 @@ It is not taken.
 It does nothing on a minimise, it rebuilds the window and the device on every reopen, and no person has checked whether that return flickers.
 The fix that meets the target for both states is Rune's (below).
 
-### With Rune's release (t-924), 2026-12-20
-
-Taken by step 4 on the owner's Mac with release builds of t-924's branch, signed ad hoc, each a scratch copy beside the owner's copy.
-Footprint read every 15 seconds for 2 minutes from the `measuring` line; CPU the mean of 30 `top` samples of 2 seconds.
-The window is the copy's restored size, so it differs between runs.
-No opt-in was set.
-
-At Rune `61ddc2e` (main at `ec5456795`), which holds Rune's #9624 and its rework in #9693 and #9842:
-
-| State | Footprint, flat from | Drawables kept | CPU |
-|---|---|---|---|
-| Hidden, a window hide, run 1 | 120 MB from 75 s (185 to 216 MB before) | three, 3024 × 1944, 22.8 MB each (68 MB) | 6.85% |
-| Hidden, a window hide, run 2 | 50 MB from 15 s | one, 2596 × 1944, 19.7 MB | 0.09% |
-| Hidden, a window hide, run 3 | 53 MB from 15 s | one, 2596 × 1944, 19.7 MB | 0.07% |
-| Minimised | 50 MB from 15 s | one, 2596 × 1944, 19.7 MB | 0.10% |
-
-Run 1 kept drawing while hidden.
-UNVERIFIED that it was a hide during a redraw; no run timed the hide on purpose.
-
-At Rune `72bba9d` (main at `dfc7c8cca`, 2026-12-19), before #9693, no state dropped a drawable: hidden 93 MB with two of 30.6 MB (3520 × 2228) and 180 MB with three, minimised 95 MB with two.
-
 ## Step 4 on the owner's Mac
 
 Older: taken on 2026-12-18 by step 4 on the owner's Mac (t-826, raw numbers on issue #1684), with the installed app, build 1033 (main at `a091fe22e`), signed in to its console.
@@ -243,11 +251,12 @@ Against `app.md`, Budget:
 
 - Hidden is over its line: 98 MB against 80 MB, up from 67 MB in t-739.
   Its IOSurface is 63 MB, the same as minimised, so a window hide now keeps two window-sized drawables, not one.
-  t-1012 found the second drawable is held inside Rune's hide path when the window hides during a redraw, so the app cannot release it; t-924 carries it to Rune.
+  t-1012 found the second drawable is held inside Rune's hide path when the window hides during a redraw, so the app cannot release it; t-924 carried it to Rune.
   CPU, 0.16%, is within 0.5%.
 - Minimised is within its lines: 98 MB against 120 MB, CPU 0.08% against 0.5%.
   It matches t-739 (99 MB).
-- The 40 MB target for both states (Causes and targets, t-924): not yet met.
+- The 40 MB target for both states (Causes and targets): not yet met.
+  anomalyco/rune#11441 closed with an opt-in, `App::release_surface_when_hidden`, that does not reach 40 MB (Hidden and minimised, 2026-12-30); t-3308 carries the target.
 - Scrolling is recorded only; `app.md` has no line for it yet.
   CPU stayed near idle across the `top` minute, so the copy scrolled once and then sat still: these are the footprint after a scroll, not during a sustained one.
   UNVERIFIED: what the 106 MB dropped between the series and the `heap` run was.
@@ -278,12 +287,10 @@ The largest cause found then gets a ticket with a target, as the swap chain does
 
 | Cause | At rest | Target | Ticket |
 |---|---|---|---|
-| Triple-buffered swap chain sized to the window | 88 MB of 121 MB; 32 MB hidden, 63 MB minimised | Release the drawable surfaces while the window is hidden or minimised; footprint hidden and minimised ≤ 40 MB | Measured in t-739: the swap chain is Rune's. Open on t-924, with the 40 MB target, waiting on anomalyco/rune#11441; t-924 meets the target once Rune ships it |
+| Triple-buffered swap chain sized to the window | 88 MB of 121 MB; 32 MB hidden, 63 MB minimised | Release the drawable surfaces while the window is hidden or minimised; footprint hidden and minimised ≤ 40 MB | Measured in t-739: the swap chain is Rune's. anomalyco/rune#11441 closed with an opt-in, `App::release_surface_when_hidden`, that does not reach 40 MB (measured 2026-12-30). Open on t-3308, which carries the 40 MB target and waits on a further Rune fix |
 | malloc fragmentation | 8 MB | None yet: below the budget's margin | |
 
-The app now sets Rune's `release_surface_when_hidden` (rune#11441, in the pin `56c687a6`), which drops a Mac window's surface once it has been hidden or minimised for 5 seconds.
-OPEN: footprint hidden, hidden during a redraw and minimised with it set are not measured.
-
 Rune issues, filed after the 2026-12-18 readings: [anomalyco/rune#9606](https://github.com/anomalyco/rune/issues/9606) and [anomalyco/rune#11441](https://github.com/anomalyco/rune/issues/11441).
-The swap chain row above is open on t-924 and waits on rune#11441.
+anomalyco/rune#11441 closed with an opt-in, `App::release_surface_when_hidden`, that does not reach 40 MB.
+The swap chain row above is open: t-3308 carries the target.
 The drafted issue text is replaced by these links.

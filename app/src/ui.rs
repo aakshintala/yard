@@ -302,9 +302,6 @@ pub fn start(fetch: Arc<dyn Fetch>, device: Device, flags: Flags) -> App<State> 
     app_with(fetch, prefs, device, flags)
 }
 
-/// How long a hidden or minimised Mac window keeps its drawing surface.
-const SURFACE_KEPT: std::time::Duration = std::time::Duration::from_secs(5);
-
 /// The app with its own flags and the `prefs` given: a `--data-dir` copy writes no credential.
 pub(crate) fn app_with(
     fetch: Arc<dyn Fetch>,
@@ -334,10 +331,7 @@ pub(crate) fn app_with(
             .on_close(mac::closed)
             .on_quit(mac::quit)
             .on_reopen(mac::reopened)
-            .on_placement(mac::placed)
-            // Hidden or minimised this long, the window gives up its drawing surface, the last
-            // full-size drawable with it (app-footprint.md, Hidden and minimised).
-            .release_surface_when_hidden(SURFACE_KEPT);
+            .on_placement(mac::placed);
         if let Some(placed) = mac::kept_place(&prefs) {
             app = app.window_placement(placed);
         }
