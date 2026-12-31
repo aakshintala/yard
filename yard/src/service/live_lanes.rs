@@ -31,6 +31,11 @@ use super::*;
 
 mod pick_policy;
 
+pub(super) mod sync_idle;
+
+#[cfg(test)]
+mod sync_measure;
+
 /// The real adapters, built per pass for the ticket's repo.
 pub(crate) struct LiveLanes {
     pub(crate) config: crate::config::Live,
@@ -346,49 +351,75 @@ impl Lanes for LiveLanes {
     }
 
     fn sync_issues(&self, repo: &str, poll: bool, shared: &Shared) -> Result<(), ConductorError> {
-        let access_only = || {
-            self.config
-                .get()
-                .repos
-                .get(repo)
-                .is_none_or(|settings| settings.access_only)
-        };
-        if access_only() {
+        let config = self.config.get();
+        if config
+            .repos
+            .get(repo)
+            .is_none_or(|settings| settings.access_only)
+        {
             return Ok(());
         }
-        let store = Store::open_configured(&self.config.get(), Arc::new(SystemClock))?
-            .with_held_tokens(self.tokens.clone());
-        let live = live_ports(&self.config.get(), &self.yard, Some(repo), &self.tokens)?;
-        let store = &store;
-        let issued = move |word: &str| !matches!(store.token_by_hash(&actor::hash(word)), Ok(None));
-        let redactor = Redactor::from_config(&self.config.get(), Box::new(issued));
-        let github = Redacting {
-            code_host: &live.code_host,
-            redactor: &redactor,
-            failed: &|| store.remover_failed(),
+        let idle = {
+            let mut all = shared
+                .issue_sync_idle
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            all.entry(repo.to_string()).or_default().clone()
         };
-        let clean = |text: &str| github.clean(text);
-        if poll {
-            shared.polling(repo, |go_on| {
-                crate::sync::poll(store, &self.config.get(), &github, repo, &clean, &|| {
-                    !access_only() && go_on()
-                })
-            })?;
-        }
-        if access_only() {
-            return Ok(());
-        }
-        crate::sync::publish(store, &self.config.get(), &github, repo, &clean)?;
-        // After the issues are written, so a milestone one of them made is
-        // there to close. A poll is paced, so only it looks again for a
-        // milestone GitHub did not have.
-        shared.retiring(repo, |told| {
-            if access_only() {
-                return Ok(());
-            }
-            crate::sync::retire_milestones(store, &github, repo, told, poll)
-        })?;
-        Ok(())
+        sync_idle::Idle::run_shared(
+            &idle,
+            poll,
+            |gate| {
+                gate.observe(config)
+                    .map_err(|error| ConductorError::from(StoreError::from(error)))
+            },
+            || {
+                let access_only = || {
+                    self.config
+                        .get()
+                        .repos
+                        .get(repo)
+                        .is_none_or(|settings| settings.access_only)
+                };
+                if access_only() {
+                    return Ok(false);
+                }
+                let store = Store::open_configured(&self.config.get(), Arc::new(SystemClock))?
+                    .with_held_tokens(self.tokens.clone());
+                let live = live_ports(&self.config.get(), &self.yard, Some(repo), &self.tokens)?;
+                let store = &store;
+                let issued =
+                    move |word: &str| !matches!(store.token_by_hash(&actor::hash(word)), Ok(None));
+                let redactor = Redactor::from_config(&self.config.get(), Box::new(issued));
+                let github = Redacting {
+                    code_host: &live.code_host,
+                    redactor: &redactor,
+                    failed: &|| store.remover_failed(),
+                };
+                let clean = |text: &str| github.clean(text);
+                if poll {
+                    shared.polling(repo, |go_on| {
+                        crate::sync::poll(store, &self.config.get(), &github, repo, &clean, &|| {
+                            !access_only() && go_on()
+                        })
+                    })?;
+                }
+                if access_only() {
+                    return Ok(false);
+                }
+                crate::sync::publish(store, &self.config.get(), &github, repo, &clean)?;
+                // After the issues are written, so a milestone one of them made is
+                // there to close. A poll is paced, so only it looks again for a
+                // milestone GitHub did not have.
+                shared.retiring(repo, |told| {
+                    if access_only() {
+                        return Ok(());
+                    }
+                    crate::sync::retire_milestones(store, &github, repo, told, poll)
+                })?;
+                Ok(store.issues_wanted(repo)?.is_empty())
+            },
+        )
     }
 
     fn adopt(
