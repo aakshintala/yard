@@ -8,7 +8,8 @@
 //! what the chief is told. `helpers` holds what yardd asks of its own host's
 //! updater and of the lane hosts', `run` the steps of a deploy, `start`
 //! the commands that start, show and stop one, `rollback` the one that goes
-//! back to the build before, and `checks` what it and `start` both refuse.
+//! back to the build before, `checks` what it and `start` both refuse, and
+//! `rehearsal` the new build's rehearsal before the drain.
 //!
 //! Edit it for: What yardd does on the updater's result.
 
@@ -24,11 +25,14 @@ use crate::update_helper::{Answer, read};
 mod checks;
 mod config_check;
 mod helpers;
+mod rehearsal;
 mod rollback;
 mod run;
 mod start;
 mod verification;
 pub(crate) use helpers::Helpers;
+#[cfg(test)]
+pub(crate) use rehearsal::State as RehearsalState;
 pub(crate) use rollback::{Rollback, rollback};
 pub(crate) use run::Engine;
 #[cfg(test)]

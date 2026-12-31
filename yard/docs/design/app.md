@@ -771,6 +771,8 @@ A small text control just before Send, on the Mac in the Controls row and on iPh
 
 A post's header is its author and time. A post by a role that lists models then names the model that wrote it, "· Sonnet", in the secondary text colour, in a thread and on a Direct page; nothing when the post has no model, and never its effort. Where the header is too narrow, as at the largest text sizes, the name goes to a line of its own. A post that names its model is never grouped under the one before: each has its header.
 
+In a thread and a channel entry, after the time and model, show the post's `for` names as "to a, b", then its `fyi` names as "fyi a, b", in secondary text and in its accessible label. Use role labels, falling back to ids; `owner` is "you" and `all` is "everyone". Empty lists show nothing, including when an older server sends neither field. In a Direct thread omit both lists when they name only its role and the owner; if another role is named, show all names. On a question card to the owner omit "you", already expressed by the card. Names wrap onto their own line when the header is narrow, without clipping, including at the largest text size. A post naming recipients has its own header. These rules apply to every writer, not mentions in the text; Inbox, Recent, Search, events, folded answers and the web page do not change.
+
 ## Role machines
 
 Built (t-3060), to read only: [role-machines.md](role-machines.md), section 9,
@@ -783,13 +785,15 @@ selected machine and the actual one are always said apart, an unknown one as
   its generation, and each activation with its selected and actual machines, state,
   reason, delivery, generation and account. An older server sends none, and the
   section is not drawn.
-- An open thread's foot, Direct or channel, has a line per session: "Flywheel A-8 ·
-  selected machine box · actual machine box · stop pending: waiting for confirmed
+- An open thread's foot, Direct or channel, has a session line only when the
+  session is held up on its machine, as defined below: "Flywheel A-8 · selected
+  machine box · actual machine box · stop pending: waiting for confirmed
   termination · delivery pending". That route is the session's own and never
-  changes. Under them each machine the thread selects now has a line with its
-  roles, those with a session too: "Selected machine for Flywheel, Surveyor: mac, set
-  for this thread (default box)". A machine set for the thread is always said so,
-  one equal to the default too, since it stays when the default changes.
+  changes. A selected-machine line appears only for roles with a saved thread
+  machine different from the default: "Selected machine for Flywheel, Surveyor:
+  mac, set for this thread (default box)". A saved machine equal to the default
+  stays saved but draws no line. With no machine lines or working line, the foot
+  and its rule are absent.
 - A role held up on its machine is never drawn as "is working" or "is waiting to
   start". Held up means blocked, waiting for a machine, stop pending, state
   unknown, running elsewhere than selected, or started with a message not known to
