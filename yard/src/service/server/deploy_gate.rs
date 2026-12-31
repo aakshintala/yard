@@ -179,7 +179,7 @@ pub(super) fn needs_confirmed(command: &Command) -> bool {
             FlakeCommand::List => true,
         },
         Command::Stats { command } => match command {
-            StatsCommand::Pipeline { .. } => true,
+            StatsCommand::Pipeline { .. } | StatsCommand::Speed => true,
         },
         Command::Claim(_)
         | Command::Run(_)
