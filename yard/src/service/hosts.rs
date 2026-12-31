@@ -12,7 +12,7 @@ use crate::ports::job_runner::Usage;
 use crate::store::alerts::{ANY_REMOTE, AlertKind, Raise};
 use crate::store::cards::{host_back, host_card, host_legacy_prefix, host_refused};
 use crate::store::machine_asks::ASLEEP;
-use crate::store::{REVIEW_WORKER, Reason, Store, StoreError, TicketState};
+use crate::store::{REVIEW_WORKER, Reason, Store, StoreError, TicketState, UnfinishedJob};
 use crate::types::{TicketId, Timestamp};
 
 use super::{Shared, holder};
@@ -36,10 +36,12 @@ pub(crate) fn placed_on(store: &Store, host: &str) -> Result<Vec<TicketId>, Stor
 /// Every ticket that waits on `host`, placed there or not, as `ticket_waits`
 /// has it: a host check's ticket is placed elsewhere.
 pub(crate) fn waiting_on(store: &Store, host: &str) -> Result<Vec<TicketId>, StoreError> {
-    let reason = Reason::Host.name();
+    let reasons = [Reason::Host.name(), Reason::HostWaking.name()];
     let waits = store.open_waits()?.into_iter();
     Ok(waits
-        .filter(|wait| wait.reason == reason && wait.host.as_deref() == Some(host))
+        .filter(|wait| {
+            reasons.contains(&wait.reason.as_str()) && wait.host.as_deref() == Some(host)
+        })
         .map(|wait| wait.ticket)
         .collect())
 }
@@ -525,8 +527,36 @@ pub(crate) fn end_lost_jobs(
     host: &str,
     why: &str,
 ) -> Result<(), StoreError> {
+    end_as_lost(store, shared, host, store.unfinished_jobs_on(host)?, why)
+}
+
+/// The unfinished jobs that run on `host` itself: not a review its lane sent
+/// to the review worker, but a check another host's lane sent here.
+pub(crate) fn jobs_there(store: &Store, host: &str) -> Result<Vec<UnfinishedJob>, StoreError> {
+    let mut jobs = store.unfinished_jobs_placed_on(host)?;
+    jobs.retain(|job| !job.to_review_worker);
+    Ok(jobs)
+}
+
+/// End [`jobs_there`] as lost, for `why`.
+pub(crate) fn end_jobs_there(
+    store: &Store,
+    shared: &Shared,
+    host: &str,
+    why: &str,
+) -> Result<(), StoreError> {
+    end_as_lost(store, shared, host, jobs_there(store, host)?, why)
+}
+
+fn end_as_lost(
+    store: &Store,
+    shared: &Shared,
+    host: &str,
+    jobs: Vec<UnfinishedJob>,
+    why: &str,
+) -> Result<(), StoreError> {
     let slots = shared.slots(host);
-    for job in store.unfinished_jobs_on(host)? {
+    for job in jobs {
         slots.free_key(&job.key);
         store.end_job_unfenced(&job.key, &format!("lost: {why}"), (None, Usage::default()))?;
         shared.stopped(&job.key);

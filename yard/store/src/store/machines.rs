@@ -73,12 +73,20 @@ pub struct MachineWatch {
     pub up_since: Option<i64>,
     /// Since when yard waits for its jobs to stop before it stops it.
     pub draining_since: Option<i64>,
+    /// Since when yard has asked the runner to make the machine ready for a
+    /// stop, and whether it has answered that it is.
+    pub preparing_since: Option<i64>,
+    pub prepared: bool,
     pub stop_sent_at: Option<i64>,
     pub stop_tries: u32,
     /// The machine has been read as stopped since it was wanted asleep.
     pub settled: bool,
     /// How far the one stop and one start of a failed machine have gone.
     pub recovery: u32,
+    /// Since when nothing has needed the machine.
+    pub idle_since: Option<i64>,
+    /// The look that found only a dispatcher pass on it.
+    pub passing_since: Option<i64>,
     pub no_answer_since: Option<i64>,
     /// Since when the host is down, for `yard status`.
     pub down_since: Option<i64>,

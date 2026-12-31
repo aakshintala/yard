@@ -601,6 +601,13 @@ fn jobs_and_ended_round_trip_and_a_reply_takes_a_new_id() {
     );
     round_trip(
         Message::Cache {
+            id: 7,
+            call: CacheCall::Settle,
+        },
+        "cache",
+    );
+    round_trip(
+        Message::Cache {
             id: 8,
             call: CacheCall::Sweep {
                 caps: std::collections::BTreeMap::from([("o/r".to_string(), 20)]),

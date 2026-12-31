@@ -190,6 +190,21 @@ pub(crate) enum Answer {
     Value(serde_json::Value),
 }
 
+/// Write everything the host holds in memory to its disk.
+#[cfg(not(test))]
+fn flush_disk(_state: &Path) {
+    // SAFETY: sync takes nothing and cannot fail. On Linux it returns once
+    // the disk has everything.
+    unsafe { libc::sync() };
+}
+
+/// A test's flush leaves a mark in `state`: a real one waits for every write
+/// of the machine the tests share.
+#[cfg(test)]
+fn flush_disk(state: &Path) {
+    fs::write(state.join("flushed"), "").unwrap();
+}
+
 impl Runner {
     /// A runner for `config`. It reads `state`, `clones`, `worktrees`,
     /// `check_tmp`, `yard`, `lease` and `runner`, and never
@@ -560,6 +575,11 @@ impl Runner {
                     |repo: &str, slot: u32| held.iter().any(|(r, s)| r == repo && *s == slot);
                 let removed = slots::sweep_over_cap(&self.config.worktrees, &caps, &held);
                 serde_json::to_value(removed)
+            }
+            super::protocol::CacheCall::Settle => {
+                LiveJobRunner::new(self.config.live()).stop_sccache();
+                flush_disk(&self.config.state);
+                serde_json::to_value(())
             }
             super::protocol::CacheCall::Expire {
                 repo,
