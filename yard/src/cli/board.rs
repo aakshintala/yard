@@ -140,9 +140,14 @@ pub(super) fn post_command(
         major: *major,
         repos: config.repos.keys().cloned().collect(),
     });
-    // A converted answer's `--to` is the answer's recipient syntax: one name
-    // or none.
-    let recipient_kind = if plain_reply { PostKind::Answer } else { *kind };
+    // A converted answer to a post in a thread names its recipients as a
+    // plain thread post does: they are tags (P-22946). One to a post in no
+    // topic keeps the answer's syntax: one name or none.
+    let recipient_kind = match (plain_reply, reply_to) {
+        (true, Some(id)) if store.in_a_topic(*id)? => PostKind::Post,
+        (true, _) => PostKind::Answer,
+        (false, _) => *kind,
+    };
     let (addressee, tags, deprecated) =
         recipients(recipient_kind, *reply_to, &named, tags, &roles, from)?;
     let tags = &tags;

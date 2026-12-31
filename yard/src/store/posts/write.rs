@@ -778,6 +778,15 @@ impl Store {
         )
     }
 
+    /// Whether post `id` is in a topic, or is one: a reply to it is a reply
+    /// in a thread. False for a post in no topic (t-3268).
+    pub(crate) fn in_a_topic(&self, id: i64) -> Result<bool, StoreError> {
+        match self.topic_root(id) {
+            Err(StoreError::NotInTopic(_)) => Ok(false),
+            root => root.map(|_| true),
+        }
+    }
+
     /// The addressee and topic of an answer replying to post `id`, or why
     /// it is refused. An answer naming a question inside a topic answers
     /// that question: its addressee or the owner answers it, once. Any
