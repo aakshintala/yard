@@ -234,6 +234,9 @@ A third or a job with no branch change parks `job_failed`, naming each job's rep
 The record supplies the count after a restart; a role's unpark or placement resets it.
 Spend, quota, holds, pauses, pins, local checks and reviews apply as for any job.
 Only build and fix jobs can submit this kind.
+Before 45 minutes from a job's start, `yard job end` refuses its first two valid `unfinished` submissions, tells it nothing is stopping it and there is no pass or turn limit, and to carry on and then end `done`.
+The refusal leaves the same job running and records `job.form_refused` with `job`, `node` and `rule` `early_unfinished`, so the count survives a restart and applies only to that job.
+The third submission, or one at or after 45 minutes, is accepted as above; other blocked kinds are unaffected.
 The other exceptions are as follows.
 First, a build step's build job that ends `blocked` of kind `other` with the worktree as it found it starts once more on the next entry of its list, recorded as `job.retried` with `rule` `gave_up`, which carries the entry that quit (`model`), what it said (`text`) and the entry moved to (`next`); it happens once per ticket, never over a role's pin (models.md section 3).
 Before such a job starts, the conductor appends `build.start_state` with payload `{"job": <id>, "head": <worktree head>, "clean": <bool>}`; a job found running after a restart keeps its record.

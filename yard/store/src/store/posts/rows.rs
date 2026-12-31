@@ -739,6 +739,11 @@ impl Store {
                 "an outside draft has immutable Post it / Don't post options, not a card".into(),
             );
         }
+        if super::super::machine_asks::machine_question(&post.body) {
+            return refuse(
+                "a question about a rented machine has fixed options, not a card".into(),
+            );
+        }
         let by_lane = self
             .caller
             .as_deref()

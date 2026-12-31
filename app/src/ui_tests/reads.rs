@@ -22,7 +22,7 @@ fn the_lists_are_read_again_every_ten_seconds() {
     let home_reads = || {
         fake.asked()
             .iter()
-            .filter(|url| !url.ends_with("/api/system"))
+            .filter(|url| !url.ends_with("/api/system") && !url.ends_with("/api/skills"))
             .count()
     };
     let before = home_reads();
@@ -40,10 +40,17 @@ fn a_pull_past_the_top_reads_again() {
     let mut rt = runtime(&fake, kept(KEPT), PHONE);
     rt.update(|st, _| ui::home::refresh(st));
     until(&mut rt, home_settled);
-    let before = fake.asked().len();
+    // The pack's read is its own, and may land on either side of the pull.
+    let home_reads = || {
+        fake.asked()
+            .iter()
+            .filter(|url| !url.ends_with("/api/skills"))
+            .count()
+    };
+    let before = home_reads();
     pull_down(&mut rt);
     until(&mut rt, |st| st.landed == 2);
-    assert_eq!(fake.asked().len(), before + 3, "one pull reads once");
+    assert_eq!(home_reads(), before + 3, "one pull reads once");
 }
 
 /// A finger dragged down 360 points from near the top of the window, then lifted.
@@ -273,7 +280,7 @@ impl SlowFirst {
 
 impl Fetch for SlowFirst {
     fn get(&self, url: &str) -> Result<Answer, NoAnswer> {
-        if !url.ends_with("/api/system") {
+        if !url.ends_with("/api/system") && !url.ends_with("/api/skills") {
             self.reads.fetch_add(1, Ordering::SeqCst);
         }
         if url.ends_with("/api/nav") && self.nav_reads.fetch_add(1, Ordering::SeqCst) == 0 {

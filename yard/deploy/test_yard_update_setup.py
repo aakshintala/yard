@@ -176,6 +176,19 @@ class InstallerTests(unittest.TestCase):
                 # The gate is asked before anything can be kept down by it.
                 self.assertEqual(self.logged("helper"), ["helper --gate", "helper --check"])
 
+    def test_a_rented_host_gets_the_helper_before_its_services_and_yard(self):
+        self.host("lane")
+        for name in SERVICES["lane"]:
+            (self.units / name).unlink()
+        self.refused("not installed", "lane", "owner/repo")
+        self.assertIn("once yard is", self.run_script("rented", "owner/repo"))
+        self.accepted(json.loads(self.config.read_text()), USERS["yard-worker"])
+        self.units_of("lane")
+        self.assertEqual(self.logged("helper"), ["helper --gate"])
+        # With yard there, the helper's own check decides again.
+        (self.root / "usr/local/bin/yard").touch()
+        self.run_script("rented", "owner/repo", code=1, FAKE_REFUSES="check")
+
     def units_of(self, kind):
         """What starts the helper is in place and on. No service is restarted."""
         if self.mac:
@@ -389,7 +402,7 @@ class InstallerTests(unittest.TestCase):
         self.refused("run it as root", FAKE_UID="1003")
         for arguments in (("lane",), ("lane", "owner"), ("lane", "owner/repo\nx/y z"),
                           ("mac", "owner/repo")):
-            self.refused("usage|owner/name|yardd or lane", *arguments)
+            self.refused("usage|owner/name|yardd, lane or rented", *arguments)
         self.refused("yardd.service is not installed", "yardd", "owner/repo")
         self.refused("no builds for this system", FAKE_MACHINE="riscv64")
         (self.units / "yard-runner.service").unlink()

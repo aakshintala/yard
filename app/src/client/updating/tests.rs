@@ -43,6 +43,7 @@ fn a_refused_write_keeps_its_body_waits_with_a_cap_and_stops_after_one_acceptanc
             &[7],
             Some(3),
             &["design".into()],
+            &[],
             None,
         )
         .unwrap();
@@ -97,7 +98,7 @@ fn a_stale_answer_or_an_unknown_outcome_after_a_refusal_is_never_retried() {
     let changed = |_| {};
     let fetch = Waiting::new(&fake, &pause, &changed);
     assert_eq!(
-        thread::reply(&fetch, ORIGIN, 10, "Once", &[], None, &[], None),
+        thread::reply(&fetch, ORIGIN, 10, "Once", &[], None, &[], &[], None),
         Err(picture::WriteError::NoAnswer)
     );
     assert_eq!(
@@ -120,7 +121,7 @@ fn an_older_server_accepts_a_post_without_a_wait_and_other_conflicts_are_not_upd
         let pause = |_| panic!("not an update refusal");
         let changed = |_| panic!("no updating line");
         let fetch = Waiting::new(&fake, &pause, &changed);
-        let _ = thread::reply(&fetch, ORIGIN, 10, "Once", &[], None, &[], None);
+        let _ = thread::reply(&fetch, ORIGIN, 10, "Once", &[], None, &[], &[], None);
         assert_eq!(fake.written().len(), 1);
     }
 }
@@ -261,6 +262,6 @@ fn a_refused_upload_retains_its_bytes_and_a_closed_app_stops_retrying() {
     fake.answer_writes(409, DEPLOYING);
     let pause = |_| false;
     let fetch = Waiting::new(&fake, &pause, &changed);
-    assert!(thread::reply(&fetch, ORIGIN, 10, "Kept", &[], None, &[], None).is_err());
+    assert!(thread::reply(&fetch, ORIGIN, 10, "Kept", &[], None, &[], &[], None).is_err());
     assert_eq!(fake.written().len(), 1);
 }

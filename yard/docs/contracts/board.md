@@ -487,8 +487,9 @@ The CLI and HTTP routes, status codes and conflict payloads are in console-api.m
 - The skills pack (skills.md).
   `yard skill list [<words>]` prints the version, then name, size of `SKILL.md` in bytes and description of each skill whose name or description holds every word, then the folders left out and why; `--json` gives `repo`, `version`, `read_at`, `failing`, `skills` and `problems`.
   `yard skill show <name>` prints `SKILL.md` and names the other files, `--file <path>` prints one, and `--out <dir>` writes the folder to a new directory on the caller's host.
-  A role, the owner and admin may run them; a lane, a worker and the review worker are refused, under every `enforce` value.
+  A role, the owner and admin may run them; a worker is refused, and a lane or review job's token reads only the names and version in its job's `jobs.skills`, and is refused when there are none, under every `enforce` value.
   They read what `yardd` last fetched and write nothing in the store.
+  `jobs.skills` (migration `202612312102_job_skills`) is NULL or the JSON `{node, repo, version, skills: [{always, skill}]}`, written at the job's start.
   The pack is `skills/<owner>/<name>/` in `[jobs] state`: `pack.git`, a bare clone, and `pack.json`, the index of the version read.
 - Files on a post (console-api.md (Files on a post), migration `202612071700_files`).
   `files` (`id`, `post` or NULL while the upload waits, `name`, `kind`, `size`, `hash`, `width`, `height`, `by`, `at`, `removed`) and `file_uploads` (`id`, `by`, `name`, `size`, `at`); the bytes are `files/<sha256>` beside the database.

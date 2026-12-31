@@ -93,6 +93,7 @@ fn send_as(st: &mut State, id: u64, send: Sending, again: bool) {
     let nav = t.nav.clone();
     let sendable = sendable(nav.as_ref(), edit::reply_draft(t));
     let tags = mention::tags(t);
+    let skills = mention::sent_skills(t);
     let words = sendable.trim().to_owned();
     // The card written to, with the option picked on it; none for a close.
     let card: Option<(u64, Option<String>)> = match send {
@@ -212,6 +213,7 @@ fn send_as(st: &mut State, id: u64, send: Sending, again: bool) {
                     picks.effort.as_deref(),
                     &up.all(),
                     &tags,
+                    &skills,
                 ))
             }
             (None, None) => Some(client::reply(
@@ -222,6 +224,7 @@ fn send_as(st: &mut State, id: u64, send: Sending, again: bool) {
                 &up.all(),
                 quoting,
                 &tags,
+                &skills,
                 addressee.as_deref(),
             )),
         };
