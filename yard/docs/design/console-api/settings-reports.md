@@ -8,9 +8,10 @@ The app's menu holds "Settings…" on Command-comma (app.md).
 
 In the app each row but "Theme" and "Text size" opens a screen of its own.
 Models and Limits and timeouts show each operating setting as a row: a setting whose `input` is `int`, `bytes`, `model`, or `role` without `many` is edited on that row (see "Changing an operating setting"), and every other setting's row opens a screen of its own.
-Model values use the choices' display names in order, joined by ", then "; an unknown model keeps its name.
+Model values on list rows and on a setting's own screen use the choices' display names in order, joined by ", then "; an unknown model keeps its name.
 Roles use display names, kinds a comma-separated list, bytes their size and numbers their unit.
-A default line appears only when the value differs from the default or was set, with the setter and reason when present.
+On list rows and on a model setting's own screen, a default line appears only when the value differs from the default or was set; list rows show the setter and reason when present.
+On a setting's own screen, list defaults use display names for models and comma-separated values for other lists, never raw JSON brackets or quotes.
 Models names steps by their word, groups tiers under the step, and names roles by their display names.
 Limits groups keys by the part before their last dot, using the last part as the row name; keys without a dot go last under "Other".
 Each row's accessibility label is its full key.
