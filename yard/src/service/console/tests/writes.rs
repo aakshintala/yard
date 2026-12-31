@@ -9,7 +9,7 @@ use super::topics::{N100, Q2, Q95};
 use super::*;
 use crate::ports::PortError;
 use crate::ports::job_runner::{JobHandle, JobKind, JobResult, JobRunner, JobSpec, JobState, Pick};
-use crate::store::{NewPost, PostKind, Topic};
+use crate::store::{NewPost, PostKind, PostSkill, Topic};
 
 /// `body` posted as JSON to `path`, in `phone`'s session.
 pub(super) fn post_json(
@@ -167,17 +167,26 @@ fn a_reply_is_refused_with_the_status_the_table_names() {
 fn a_reply_with_a_stale_seen_gets_409_stale_and_a_bad_one_400() {
     let (world, phone) = enrolled("w-reply-seen");
     let note = root(&world, "owner", "surveyor", PostKind::Post, "which?");
-    let theirs = world
-        .store
-        .new_post(&NewPost {
-            sender: "surveyor".to_string(),
-            addressee: None,
-            kind: PostKind::Post,
-            ticket: None,
-            reply_to: Some(note),
-            body: "A".to_string(),
-        })
-        .unwrap();
+    // The newer post brings a skill, which the stale reply shows as `read` does.
+    let brought = PostSkill {
+        name: "method".into(),
+        repo: "example/pack".into(),
+        version: "abc123".into(),
+        blob: "0123456789012345678901234567890123456789".into(),
+    };
+    let theirs = world.store.with_skills("surveyor", vec![brought], || {
+        world
+            .store
+            .new_post(&NewPost {
+                sender: "surveyor".to_string(),
+                addressee: None,
+                kind: PostKind::Post,
+                ticket: None,
+                reply_to: Some(note),
+                body: "A".to_string(),
+            })
+            .unwrap()
+    });
     // A file on the newer post comes with it, as `read --topic` gives it.
     let chart = world
         .store
@@ -202,6 +211,7 @@ fn a_reply_with_a_stale_seen_gets_409_stale_and_a_bad_one_400() {
     assert_eq!(value["newer"][0]["body"], "A");
     assert_eq!(value["newer"][0]["files"][0]["id"], chart.id);
     assert_eq!(value["newer"][0]["files"][0]["name"], "chart.png");
+    assert_eq!(value["newer"][0]["skills"], json!(["method"]));
     assert_eq!(topic(&world, note).replies.len(), 1, "nothing written");
 
     let other = root(&world, "owner", "flywheel", PostKind::Post, "elsewhere");

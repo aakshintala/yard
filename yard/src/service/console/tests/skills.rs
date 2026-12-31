@@ -92,5 +92,5 @@ fn a_post_stores_the_skills_it_brings_or_is_refused_whole() {
     let (status, value) = send(&path, json!({"text": "Note", "skills": ["b"]}));
     assert_eq!(status, "200", "{value}");
     let post = value["post"].as_i64().unwrap();
-    assert_eq!(world.store.post_skills(post).unwrap(), ["b"]);
+    assert_eq!(world.store.post_skills(&[post]).unwrap()[&post], ["b"]);
 }

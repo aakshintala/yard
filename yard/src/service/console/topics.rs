@@ -740,6 +740,7 @@ pub(crate) fn one(store: &Store, roles: &[&str], id: i64) -> Result<Option<Value
         .map(|post| post.id)
         .collect();
     let files = store.post_files(&ids)?;
+    let skills = store.post_skills(&ids)?;
     let reactions = store.reactions_on(&ids)?;
     let named: Vec<i64> = std::iter::once(&topic.root)
         .chain(&topic.replies)
@@ -752,6 +753,7 @@ pub(crate) fn one(store: &Store, roles: &[&str], id: i64) -> Result<Option<Value
         .map(|post| {
             let on = files.get(&post.id).map_or(&[][..], Vec::as_slice);
             let mut value = post_json(store, post, &answers, &topic, &pickups, on, &quotes)?;
+            value["skills"] = json!(skills.get(&post.id).map_or(&[][..], Vec::as_slice));
             if thread.hides(post) {
                 value["text"] = json!("");
                 value["headline"] = json!(thread.line_of(post));
