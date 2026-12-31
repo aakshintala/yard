@@ -177,6 +177,9 @@ class HandoverTests(unittest.TestCase):
         worker = self.root / "var/lib/yard-worker/worker.token"
         worker.parent.mkdir(parents=True)
         worker.write_text("worker-opaque-value")
+        review = self.root / "var/lib/yard-review/review.token"
+        review.parent.mkdir(parents=True)
+        review.write_text("review-opaque-value")
         chief = self.root / "var/lib/yard-chief/.config/yard/token"
         chief.parent.mkdir(parents=True)
         chief.write_text("chief-opaque-value")
@@ -185,7 +188,7 @@ class HandoverTests(unittest.TestCase):
         envfile.write_text("export API_TOKEN='lane-opaque-value'\n")
         (self.state / "harness-env.json").write_text(json.dumps(["/var/lib/yard-lane/.config/yard/harness.env"]))
         secrets = ["stored-opaque-value", "second-key-line", "worker-opaque-value",
-                   "chief-opaque-value", "lane-opaque-value", "ghp_abc123", "gho_abc123",
+                   "review-opaque-value", "chief-opaque-value", "lane-opaque-value", "ghp_abc123", "gho_abc123",
                    "ghu_abc123", "ghs_abc123", "ghr_abc123", "github_pat_abc123",
                    "sk-abc123", "eyJabc.abcdef.signature", "arbitrary-bearer", "basic-value",
                    "-----BEGIN PRIVATE KEY-----\nopaque-pem\n-----END PRIVATE KEY-----"]
@@ -211,6 +214,14 @@ class HandoverTests(unittest.TestCase):
         with mock.patch.object(handover, "command", side_effect=fake), contextlib.redirect_stdout(io.StringIO()):
             handover.main(["report"])
         self.assertIn("cannot read bad.pem", (self.state / "report.txt").read_text())
+        (self.etc / "credentials/bad.pem").unlink()
+        review.unlink()
+        review.symlink_to(self.root / "missing")
+        with mock.patch.object(handover, "command", side_effect=fake), contextlib.redirect_stdout(io.StringIO()):
+            handover.main(["report"])
+        omitted = (self.state / "report.txt").read_text()
+        self.assertEqual(omitted.count("Log omitted:"), len(handover.SERVICES))
+        self.assertIn("cannot read review.token", omitted)
 
     def terminal_key(self, outcome):
         for path in ("var/lib/yard", "var/lib/yard-lane", "var/lib/yard-worker",

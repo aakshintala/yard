@@ -374,6 +374,7 @@ def secret_inventory():
                     raise Refusal("credential directory is a link")
             paths.extend(Path(directory) / name for name in files)
     paths.extend((ROOT / "var/lib/yard-worker/worker.token",
+                  ROOT / "var/lib/yard-review/review.token",
                   ROOT / "var/lib/yard-chief/.config/yard/token"))
     # This release's only login runs Claude's own login; it does not write a
     # harness.env. When that changes the writer must maintain this root-owned
