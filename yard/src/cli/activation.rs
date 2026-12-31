@@ -616,8 +616,12 @@ pub(super) fn activation_command(
         .iter()
         .map(|(id, name)| (id.as_str(), name.as_str()))
         .collect();
-    let preamble =
-        crate::briefs::activation_preamble(&config.jobs.briefs, &names).map_err(CliError::Usage)?;
+    let preamble = crate::briefs::activation_preamble(
+        &config.jobs.briefs,
+        &names,
+        crate::skills::names(config).as_deref(),
+    )
+    .map_err(CliError::Usage)?;
     let triage = crate::brief::triage_for(store, config, role, subject).map_err(CliError::Usage)?;
     let is_standup = subject.kind == crate::store::SubjectKind::Topic
         && subject

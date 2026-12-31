@@ -103,6 +103,7 @@ mod finding;
 mod live;
 mod park;
 mod roles;
+pub(crate) mod skill;
 mod stats;
 mod stop;
 mod thread_costs;
@@ -522,6 +523,7 @@ pub(crate) fn reads_only(command: &Command) -> bool {
                 | ActivationCommand::Show { .. }
                 | ActivationCommand::Cost { .. }
         ),
+        Command::Skill { .. } => true,
         Command::File { command } => {
             matches!(command, FileCommand::Get { .. } | FileCommand::Read { .. })
         }
@@ -763,6 +765,14 @@ fn run_remote(cli: &Cli, env: &dyn Fn(&str) -> Option<String>) -> Result<Output,
         Command::File {
             command: FileCommand::Get { id, out, by },
         } => return file::get(*id, out, by.clone(), &mut ask),
+        Command::Skill {
+            command:
+                SkillCommand::Show {
+                    name,
+                    out: Some(out),
+                    ..
+                },
+        } => return skill::save(name, out, &mut ask),
         Command::Job {
             command:
                 JobCommand::Log {

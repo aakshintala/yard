@@ -182,7 +182,7 @@ Two Apps (spec 4.6): one the agents act through, and the reviewer, which only po
 | Workflows | Read and write, only if a role holds the `workflows` grant (the example config grants it to `switchyard`; `docs/design/identities.md`, section 5) | No access |
 | Metadata | Read-only (GitHub adds it) | Read-only (GitHub adds it) |
 
-On each App's page, note its App ID and generate a private key, which downloads a `.pem` file. Under "Install App", install both Apps on every repo yard serves.
+On each App's page, note its App ID and generate a private key, which downloads a `.pem` file. Under "Install App", install both Apps on every repo yard serves. When `yard.toml` has a `[skills]` table (`docs/design/skills.md`), also install the agents App on that repo, so `yardd` can read it: `yardd` asks for a token with Contents read-only on it, and the reviewer App is not needed there.
 
 Then, on each repo, under Settings, Rules, Rulesets, add a branch ruleset (the owner's step of spec 4.6): enforcement Active, target the default branch, and "Require status checks to pass" with each of the repo's CI checks and `yard/review`. Set the source of `yard/review` to the reviewer App, so nothing else can satisfy it. If GitHub does not offer that source before the App has posted its first status, add the check now and set its source after the first review. Keep the agents App out of the bypass list. Require no approving review: yard's review is the status. Leave the repo's "Allow auto-merge" off.
 

@@ -8,7 +8,7 @@ use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::thread;
@@ -28,12 +28,15 @@ mod clear;
 pub(crate) mod clones;
 mod diff;
 mod jobs;
+mod pack;
 mod patch;
 mod plumbing;
 mod port;
 mod renumber;
 mod saves;
 mod strays;
+
+pub(crate) use pack::TreeEntry;
 
 const REMOTE: &str = "origin";
 /// The most bytes of the branch's work [`GitPort::uncommitted`] gives.
@@ -71,7 +74,7 @@ pub struct LiveGit {
     /// The lane's token, as `YARD_TOKEN` (beside `url` when there is one);
     /// never a worker's own.
     pub(crate) token: Option<String>,
-    /// A GitHub token for the one fetch of a tools commit, as
+    /// A GitHub token for the one fetch of a tools commit or the skills pack, as
     /// `YARD_GIT_TOKEN` in each git process this adapter starts: `yard
     /// credential` answers git with it and asks `yardd` for nothing.
     pub(crate) github_token: Option<String>,
@@ -168,11 +171,15 @@ fn duplicate(file: &File, shown: &str) -> Result<Stdio, PortError> {
         .map_err(|error| failed(format!("{shown}: cannot capture output: {error}")))
 }
 
-fn read_all(mut file: File) -> String {
+fn read_all(file: File) -> String {
+    String::from_utf8_lossy(&read_bytes(file)).into_owned()
+}
+
+fn read_bytes(mut file: File) -> Vec<u8> {
     let mut bytes = Vec::new();
     let _ = file.seek(SeekFrom::Start(0));
     let _ = file.read_to_end(&mut bytes);
-    String::from_utf8_lossy(&bytes).into_owned()
+    bytes
 }
 
 fn describe<S: AsRef<OsStr>>(args: &[S]) -> String {

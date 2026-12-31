@@ -146,6 +146,11 @@ pub enum Command {
         #[command(subcommand)]
         command: FileCommand,
     },
+    /// Search the owner's skills and load one.
+    Skill {
+        #[command(subcommand)]
+        command: SkillCommand,
+    },
     /// Block until a post for a name, or for `all`, has an id above `--after`,
     /// then print every such post in the `read` format, and a line `seen:
     /// <topic> <id>` for each topic they are in, with the newest printed.
