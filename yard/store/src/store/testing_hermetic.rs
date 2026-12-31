@@ -12,12 +12,12 @@ pub struct TempDir(super::hermetic_core::TempDir);
 
 impl TempDir {
     pub fn new(prefix: &str, name: &str) -> Self {
-        super::super::test_runtime::enable();
+        super::enable_test_runtime();
         Self(super::hermetic_core::TempDir::new(prefix, name))
     }
 
     pub fn shared(prefix: &str, name: &str) -> Self {
-        super::super::test_runtime::enable();
+        super::enable_test_runtime();
         Self(super::hermetic_core::TempDir::shared(prefix, name))
     }
 
@@ -46,11 +46,11 @@ impl AsRef<OsStr> for TempDir {
 }
 
 pub fn temp_path(name: &str) -> PathBuf {
-    super::super::test_runtime::enable();
+    super::enable_test_runtime();
     super::hermetic_core::temp_path(name)
 }
 
 pub fn shared_path(name: &str) -> PathBuf {
-    super::super::test_runtime::enable();
+    super::enable_test_runtime();
     super::hermetic_core::shared_path(name)
 }

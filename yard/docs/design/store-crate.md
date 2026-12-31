@@ -354,7 +354,10 @@ binaries start opted out.
 
 Store support includes the dependency-free `src/testing/hermetic.rs` source
 directly; callers use `store::testing`, never yard's `testing`. Yard's own
-`testing` re-exports that same module so it is compiled once in this library.
+`testing` includes the same source locally so build-environment and Cargo binary
+captures belong to yard, suite or lane_uid, not yard-store (D-3057-9).
+Both include the same fixture wrapper; its explicit `enable_test_runtime`
+helper opts store into fixture behavior when scratch paths or TempDir are used.
 At extraction,
 move this source and `build_env_allow.rs` into crate-neutral dev-only support
 shared by yard and store (source inclusion suffices), keeping one implementation
@@ -656,13 +659,17 @@ dependent yard 27.874 / 35.458 s = **0.786x** (limit 1.75x). Standalone
 store test rustc is **2,036,617,216 bytes (1.897 GiB)**; the full cold split
 build peaks at **6,740,951,040 bytes** in **193.055 s**. All four historical
 gates passed; no cap was required. Ports still needs its own decision.
-The F-9777 refresh compares last-merged main `44f184e5f` with split
+The F-9777 gate evidence compares main `44f184e5f` with split
 `e8313f201` plus the release-path and documentation fixes. Five alternating
 pairs per case give root 15.260 / 25.099 s = **0.608x** (limit 1.20x), and
 store including dependent yard 18.892 / 27.836 s = **0.679x** (limit 1.75x).
 Standalone store test rustc is **2,199,965,696 bytes (2.049 GiB)**; whole
-cold split peak is **6,788,411,392 bytes** in **195.984 s**. All four current
-gates pass without a concurrency cap. Ports still needs its own decision.
+cold split peak is **6,788,411,392 bytes** in **195.984 s**. All four gates
+passed at those commits without a concurrency cap; D-3057-9 retains this evidence.
+Ports still needs its own decision. After F-9789, the final cold split sample
+at `3d29a6a4780d` plus that fix peaks at **6,757,351,424 bytes** in
+**122.723 s**, below 7 GB without a cap; store test rustc is **2,252,554,240
+bytes**. The paired gate evidence remains at `e8313f201` / `44f184e5f`.
 [compile-memory.md](compile-memory.md) records all current and historical
 observations, each rustc's CPU, start loads and cold commands.
 The earlier exact local-check command, `cargo test --lib -- store:: store_integration::
@@ -799,6 +806,15 @@ seconds and load average at each start. D-3057-6 requires starting the slot
 in the worktree and changing to the copy inside its command. Old unpaired
 ratios are history, not gate evidence.
 Run tests separately from `--no-run` compile timing so execution isn't counted.
+
+D-3057-9 replaces D-3057-6 rule 3 for later merges: the paired figures stay
+valid when main is merged again. The set taken at split `e8313f201` against
+main `44f184e5f` is the gate evidence (0.608x root, 0.679x store). Repeat the
+pairs only if this ticket's own change alters the crate boundary, dependencies,
+features or build profile. After the last code fix, take one cold whole-build
+sample of the split because its earlier peak (6.79 GB) is close to 7 GB.
+The old-to-new test map covers store tests on main through `44f184e5f`;
+store tests main adds later need no row, but must still run.
 
 Require store's own test compile below **3 GB** (3,000,000,000 bytes; also
 report GiB), and yard-root one-line paths at most **1.20 times** their

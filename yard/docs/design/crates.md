@@ -316,14 +316,19 @@ F-9589–F-9591 fixes, after all checks. Five alternating pairs per case give
 root 23.447 / 36.341 s = **0.645x** (limit 1.20x), and store including yard
 27.874 / 35.458 s = **0.786x** (limit 1.75x). Standalone store test rustc is
 **2,036,617,216 bytes**; whole cold split peak **6,740,951,040 bytes**, taking
-**193.055 s**. Those four gates passed without a cap. The current F-9777
-refresh uses last-merged main `44f184e5f3f9aafe1232020037ba407a699937e8`
+**193.055 s**. Those four gates passed without a cap. The F-9777 gate
+evidence uses main `44f184e5f3f9aafe1232020037ba407a699937e8`
 and split `e8313f201` plus the release-path/documentation fixes. Five
 alternating pairs per case give root 15.260 / 25.099 s = **0.608x** (limit
 1.20x) and store including yard 18.892 / 27.836 s = **0.679x** (limit 1.75x).
 Standalone store test rustc peaks at **2,199,965,696 bytes**; the whole cold
-split peak is **6,788,411,392 bytes**, taking **195.984 s**. All four current
-gates pass without a cap. Every observation,
+split peak is **6,788,411,392 bytes**, taking **195.984 s**. All four gates
+passed at those commits without a cap. D-3057-9 retains these pairs across later
+main merges unless this ticket changes the crate boundary, dependencies,
+features or build profile; one final cold split sample checks the close memory
+gate. The final F-9789 cold sample (`3d29a6a4780d` plus the fix) peaks at
+**6,757,351,424 bytes** in **122.723 s**, below 7 GB without a cap; store test
+rustc peaks at **2,252,554,240 bytes**. Every observation,
 start load, command and per-rustc CPU record is in
 [compile-memory.md](compile-memory.md). These results finish this memory
 experiment, not the separate approval or evidence needed for a ports cut.

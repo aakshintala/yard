@@ -386,6 +386,11 @@ pub fn handed_by(value: &OsStr, parent: u32) -> Option<PathBuf> {
         .then(|| PathBuf::from(OsStr::from_bytes(&bytes[colon + 1..])))
 }
 
+/// Cargo's binary path captured in the crate that includes this source.
+pub fn compiled_yard_binary() -> Option<&'static str> {
+    option_env!("CARGO_BIN_EXE_yard")
+}
+
 /// The `yard` binary, which runs the job supervisor. An integration test has
 /// it from cargo. A plain `cargo test` also builds it beside the test
 /// binary's `deps` dir, but `cargo test --lib` does not, so the first call in
@@ -396,7 +401,7 @@ pub fn handed_by(value: &OsStr, parent: u32) -> Option<PathBuf> {
 /// A host that set [`YARD_TEST_BINARY_BUILT`] has built it already, and
 /// nothing is built either.
 pub fn yard_binary() -> PathBuf {
-    if let Some(built) = option_env!("CARGO_BIN_EXE_yard") {
+    if let Some(built) = compiled_yard_binary() {
         return PathBuf::from(built);
     }
     static BUILT: OnceLock<PathBuf> = OnceLock::new();
@@ -499,11 +504,16 @@ pub fn build_env_allows(name: &str) -> bool {
     !pinned().iter().any(|(pin, _)| *pin == name) && build_env_allow::passes(name)
 }
 
+/// The raw build-script capture in the crate that includes this source.
+pub fn compiled_build_env() -> Option<&'static str> {
+    option_env!("YARD_BUILD_ENV")
+}
+
 /// The host's variables [`build_env_allows`] as they were when `cargo test`
 /// compiled this crate (the build script took them), never as they are now:
 /// like the pins, they cannot change under a test that sets one in-process.
 pub fn compiled_host() -> Vec<(OsString, OsString)> {
-    option_env!("YARD_BUILD_ENV")
+    compiled_build_env()
         .unwrap_or("")
         .split('\x1f')
         .filter_map(|pair| pair.split_once('='))

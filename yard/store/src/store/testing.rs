@@ -10,6 +10,11 @@ pub mod hermetic;
 pub mod hermetic_core;
 pub use hermetic::*;
 
+/// Explicit fixture opt-in; compiling test-support alone changes no runtime behavior.
+pub fn enable_test_runtime() {
+    super::test_runtime::enable();
+}
+
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 

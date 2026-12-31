@@ -1,6 +1,6 @@
 # What Yard's library tests cost to compile (t-2576)
 
-Compiling `rustc --crate-name yard --test` peaked near 7 GiB, so a few such builds reached the lane user's memory limit. No compiler setting reached the under-3-GB aim. The current store extraction gates pass on split `e8313f201` plus the F-9775–F-9778 fixes against last-merged main `44f184e5f`: standalone store test rustc 2.200 GB, whole cold build 6.788 GB, and paired median edit ratios 0.608x for yard and 0.679x for store including dependent yard. Earlier commit pairs and unpaired misses below are historical, not current gate evidence.
+Compiling `rustc --crate-name yard --test` peaked near 7 GiB, so a few such builds reached the lane user's memory limit. No compiler setting reached the under-3-GB aim. The gate evidence for the store extraction passes on split `e8313f201` plus the F-9775–F-9778 fixes against main `44f184e5f`: standalone store test rustc 2.200 GB, whole cold build 6.788 GB, and paired median edit ratios 0.608x for yard and 0.679x for store including dependent yard. Earlier commit pairs and unpaired misses below are historical, not current gate evidence.
 
 ## Before and after
 
@@ -504,12 +504,16 @@ r3-unsplit-cold 214.806 7882280960
 ```
 
 
-## Current gates after merging main 44f184e5f (F-9777)
+## Gate evidence at split e8313f201 against main 44f184e5f (F-9777)
+
+D-3057-9 retains these pairs across later merges of main; repeat only for this
+ticket's changes to the crate boundary, dependencies, features or build profile.
+A cold whole-build sample after the final code fix checks the close memory gate.
 
 Measured on the box, Linux x86_64, 31 December 2026. Split source is
 `e8313f201897f2cf256453a1dd743b067746cbc2` plus the F-9775 release-path fix
 and F-9776/F-9778 documentation fixes. Unsplit source is an archive of
-last-merged main `44f184e5f3f9aafe1232020037ba407a699937e8`.
+main `44f184e5f3f9aafe1232020037ba407a699937e8` at that comparison.
 Compiler: rustc 1.99.1 (58cf8f9c3 2026-10-13), target
 `x86_64-unknown-linux-gnu`, unchanged test/dev profiles, default Cargo jobs,
 locked dependencies, CARGO_INCREMENTAL=1, no requested features; workspace
@@ -608,3 +612,49 @@ r4-unsplit-cold 213.221 7985336320
 {'name': 'harness', 'kind': 'lib', 'user': '4.13', 'system': '0.45', 'wall': '0:02.28', 'rss': 300072960}
 {'name': 'yard', 'kind': 'test', 'user': '317.28', 'system': '15.30', 'wall': '3:23.32', 'rss': 7981768704}
 ```
+
+## Final cold split sample after F-9789 (D-3057-9)
+
+Source: `3d29a6a4780dbe696a9a7bb0f153d5aef60eed56` plus the F-9789
+source-inclusion fix and regressions, 31 December 2026, same Linux x86_64
+box and rustc 1.99.1 (58cf8f9c3). The finished code passed focused tests,
+all-target clippy, formatting and repository scans before this sample.
+No dependencies, features, crate boundary or build profile changed; the paired
+gate evidence at `e8313f201` against `44f184e5f` therefore stands under D-3057-9.
+
+Command in one build slot: `cargo test --all-targets --no-run --locked`,
+with `CARGO_INCREMENTAL=1`, default Cargo jobs and unchanged profiles. External
+dependencies were prepared in a private target; `cargo clean -p yard -p
+yard-store -p yard-values -p harness` then removed workspace outputs only.
+The same rustc `/usr/bin/time -v` wrapper and descendant-RSS sampler (0.5 s)
+recorded case `f9789-whole-cold`. Linking is included; tests are compiled, not
+executed. Cargo succeeded in **122.723 s**; aggregate peak was
+**6,757,351,424 bytes (6.757 GB)**, below **7,000,000,000 bytes**. No concurrency
+cap is needed. Largest process: yard library test rustc, **6,402,486,272 bytes**,
+165.61 user / 7.65 system CPU seconds. Store test rustc was **2,252,554,240
+bytes**, 50.88 user / 2.88 system CPU seconds, also below its 3 GB gate.
+
+Per-rustc CPU seconds and peak bytes (build scripts listed separately):
+
+| Target | User s | System s | Peak bytes |
+|---|---:|---:|---:|
+| harness lib | 3.12 | 0.39 | 312631296 |
+| store build script | 0.05 | 0.07 | 101363712 |
+| yard-values lib | 11.35 | 0.83 | 839307264 |
+| yard build script | 0.04 | 0.08 | 105017344 |
+| yard-values test | 13.55 | 1.02 | 943017984 |
+| harness test | 3.60 | 0.50 | 323620864 |
+| canary_run test | 0.40 | 0.16 | 164978688 |
+| harness suite | 2.32 | 0.38 | 270864384 |
+| yard-store lib | 26.87 | 1.50 | 1556217856 |
+| yard-store test | 50.88 | 2.88 | 2252554240 |
+| yard lib | 87.46 | 3.89 | 3386150912 |
+| yard lib test | 165.61 | 7.65 | 6402486272 |
+| production_runtime | 0.58 | 0.34 | 396349440 |
+| lane_uid | 2.13 | 0.72 | 956616704 |
+| yardd binary | 1.94 | 0.69 | 1108103168 |
+| yardd test | 0.24 | 0.15 | 511623168 |
+| yard suite | 32.43 | 2.09 | 1455480832 |
+| yard binary | 2.20 | 0.75 | 1044021248 |
+| yard binary test | 1.31 | 0.68 | 896258048 |
+| app_store test | 0.24 | 0.17 | 512380928 |

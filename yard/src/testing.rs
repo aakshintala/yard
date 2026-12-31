@@ -4,7 +4,7 @@
 //! around them. The history-cost bound and its exception list are in
 //! [`history_cost`].
 
-pub(crate) use crate::store::testing::hermetic;
+pub(crate) mod hermetic;
 pub(crate) mod history_cost;
 
 pub(crate) use hermetic::*;
@@ -334,6 +334,13 @@ mod tests {
         let reached = command.get_envs().any(|(n, _)| n == name);
         unsafe { std::env::remove_var(name) };
         assert!(!reached, "{name} reached the build");
+        assert_eq!(compiled_build_env(), Some(env!("YARD_BUILD_ENV")));
+        let expected: Vec<(OsString, OsString)> = env!("YARD_BUILD_ENV")
+            .split('\x1f')
+            .filter_map(|pair| pair.split_once('='))
+            .map(|(name, value)| (name.into(), value.into()))
+            .collect();
+        assert_eq!(compiled_host(), expected);
         for (name, _) in compiled_host() {
             let name = name.to_str().unwrap();
             let pin = pinned().iter().any(|(pin, _)| *pin == name);
