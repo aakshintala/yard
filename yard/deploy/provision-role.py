@@ -127,7 +127,8 @@ def check_account(mapping):
         result = subprocess.run(["sudo", "-n", "-l", "-U", account.pw_name],
                                 capture_output=True, env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin"})
         denial = result.stdout + result.stderr
-        if result.returncode != 1 or not any(text in denial for text in
+        # sudo-rs exits 0 on a denial; sudo exits 1. Either one, with the denial text.
+        if result.returncode not in (0, 1) or not any(text in denial for text in
                 (b"not allowed to run sudo", b"may not run sudo")):
             raise ValueError("role has sudo permissions or sudo denial could not be verified")
     for path in mapping["protected"]:
