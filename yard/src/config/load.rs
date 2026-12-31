@@ -255,6 +255,21 @@ impl Config {
         }
         None
     }
+
+    /// Why this config needs review trust on, or `None` when it does not:
+    /// with one App the author of a `yard/review` status says nothing of
+    /// who wrote it, so only the store's record can (identities.md section
+    /// 5, "One App in place of two"). With no repo there is nothing to gate.
+    pub(crate) fn needs_review_trust(&self) -> Option<String> {
+        let repo = self.repos.keys().next()?;
+        self.github.as_ref()?.one_app().then(|| {
+            format!(
+                "[github] has one App and [repos.{repo:?}] is configured while review trust is \
+                 off: take the repos out, start yardd, run `yard review trust-on`, then add \
+                 them; or give [github.reviewer] an App of its own"
+            )
+        })
+    }
 }
 
 /// The config as the table deserializes, with `[roles]`'s two settings
@@ -999,10 +1014,9 @@ impl Config {
                         ));
                     }
                 }
-                for (table, app) in [
-                    ("agents", &mut github.agents),
-                    ("reviewer", &mut github.reviewer),
-                ] {
+                let agents = std::iter::once(("agents", &mut github.agents));
+                let reviewer = github.reviewer.iter_mut().map(|app| ("reviewer", app));
+                for (table, app) in agents.chain(reviewer) {
                     match (&mut app.key_path, &app.key_credential) {
                         (Some(path), None) => resolve(path),
                         (None, Some(name))
@@ -1020,12 +1034,19 @@ impl Config {
                         }
                     }
                 }
+                if github.one_app() && *github.posting() != github.agents {
+                    return Err(serde::de::Error::custom(
+                        "[github.agents] and [github.reviewer] have one app_id and different \
+                         keys: for one App leave [github.reviewer] out or give both tables the \
+                         same key; for two Apps give each its own app_id",
+                    ));
+                }
             }
             None => {
                 if let Some(repo) = config.repos.keys().next() {
                     return Err(serde::de::Error::custom(format!(
                         "[github] is missing and [repos.{repo:?}] needs it: add [github] with \
-                         its api, [github.agents] and [github.reviewer]"
+                         its api and [github.agents]"
                     )));
                 }
             }

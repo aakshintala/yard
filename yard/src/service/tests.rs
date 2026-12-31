@@ -1,4 +1,4 @@
-use super::daemon::{bind_new, load_keys_in};
+use super::daemon::{bind_new, check_trust, load_keys_in};
 use super::tokens::LaneTokens;
 use super::*;
 use crate::dispatcher;
@@ -87,6 +87,11 @@ fn yardd_needs_a_key_only_where_one_is_configured() {
     let key = crate::ports::github::live::tests::key_file("unconnected");
     std::fs::copy(&*key, dir.join("agents.pem")).unwrap();
     std::fs::write(dir.join("reviewer.pem"), "not-connected\n").unwrap();
+    // One App: the key it has not is not asked for.
+    let start = credentials.find("[github.reviewer]").unwrap();
+    let end = credentials.find("[jobs]").unwrap();
+    let one = format!("{}{}", &credentials[..start], &credentials[end..]);
+    assert_eq!(load(&one, &dir).unwrap(), ["agents"]);
     let missing = load(&credentials, &dir).unwrap_err();
     for said in [
         "[github.reviewer] the key file is missing",
@@ -94,6 +99,45 @@ fn yardd_needs_a_key_only_where_one_is_configured() {
     ] {
         assert!(missing.contains(said), "{missing}");
     }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// identities.md section 5: one App with a repo runs only with review trust
+/// on; two Apps, or no repo yet, start as before.
+#[test]
+fn yardd_will_not_start_one_app_with_a_repo_before_review_trust_is_on() {
+    let dir = temp_dir("one-app");
+    let two = crate::config::testing::full("yard.db")
+        .replacen("enforce = \"off\"", "enforce = \"on\"", 1)
+        .replacen(
+            "builds = 1\n",
+            "builds = 1\nworker_token = \"keys/lane.token\"\n",
+            1,
+        )
+        .replacen(
+            "[service]\n",
+            "[service]\nworker_listen = \"127.0.0.1:7979\"\n",
+            1,
+        );
+    let cut = |text: &str, from: &str, to: &str, with: &str| {
+        let (start, end) = (text.find(from).unwrap(), text.find(to).unwrap());
+        format!("{}{with}{}", &text[..start], &text[end..])
+    };
+    let one = cut(&two, "[github.reviewer]", "[jobs]", "");
+    let no_repo = cut(&one, "[repos.", "[hosts.", "[repos]\n");
+    let parse = |text: &str| Config::parse(text, &dir).unwrap();
+    let (one, two, no_repo) = (parse(&one), parse(&two), parse(&no_repo));
+    let store = Store::open_configured(&one, Arc::new(SystemClock)).unwrap();
+
+    let refused = check_trust(&one, &store).unwrap_err();
+    for said in ["one App", "review trust is off", "yard review trust-on"] {
+        assert!(refused.contains(said), "{refused}");
+    }
+    assert_eq!(check_trust(&two, &store), Ok(()));
+    assert_eq!(check_trust(&no_repo, &store), Ok(()));
+
+    store.trust_reviews("admin").unwrap();
+    assert_eq!(check_trust(&one, &store), Ok(()));
     let _ = std::fs::remove_dir_all(&dir);
 }
 

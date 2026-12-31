@@ -39,14 +39,15 @@ impl LiveGitHub {
         Ok(())
     }
 
-    /// The permissions the agents App's installation on `repo` was granted,
+    /// The permissions `app`'s installation on `repo` was granted,
     /// as GitHub names them (`pull_requests` → `write`). Read with the App's
     /// JWT, so it needs no installation token.
     pub(crate) fn installation_permissions(
         &self,
+        app: App,
         repo: &str,
     ) -> Result<std::collections::BTreeMap<String, String>, PortError> {
-        self.find_installation(App::Agents, repo)
+        self.find_installation(app, repo)
     }
 }
 

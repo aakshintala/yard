@@ -119,7 +119,7 @@ pub fn live_job_runner(config: &Config, yard: &Path, repo: Option<&str>) -> Live
     })
 }
 
-/// How `yardd` reaches GitHub: with both App keys, or, with no `[github]`,
+/// How `yardd` reaches GitHub: with its Apps' keys, or, with no `[github]`,
 /// not at all.
 pub(crate) fn github_config(config: &Config, base_branch: &str) -> live_github::LiveConfig {
     let app = |app: &crate::config::App| AppConfig {
@@ -130,7 +130,7 @@ pub(crate) fn github_config(config: &Config, base_branch: &str) -> live_github::
         Some(github) => (
             github.api.clone(),
             TokenSource::Key(app(&github.agents)),
-            app(&github.reviewer),
+            app(github.posting()),
         ),
         None => (
             String::new(),
@@ -149,7 +149,7 @@ pub(crate) fn github_config(config: &Config, base_branch: &str) -> live_github::
     }
 }
 
-/// The GitHub adapter with both App keys, opening PRs against
+/// The GitHub adapter with its Apps' keys, opening PRs against
 /// `base_branch`. Calls are logged through a connection of their own to the
 /// same database. Its tokens are kept in `tokens`.
 pub(crate) fn live_github(
@@ -174,6 +174,28 @@ pub(crate) fn live_github(
             })
             .collect(),
     ))
+}
+
+/// What the installation of each of yard's Apps on `repo` was granted, each
+/// read now with the App's key.
+pub(crate) fn installation_grants(
+    config: &Config,
+    repo: &str,
+    tokens: &TokenCache,
+) -> Result<crate::service::Grants, StoreError> {
+    use crate::values::tokens::App;
+    let github = live_github(config, "", tokens)?;
+    let apps = config.github.iter().flat_map(|github| github.apps());
+    Ok(apps
+        .map(|(name, _)| {
+            let app = match name {
+                "reviewer" => App::Reviewer,
+                _ => App::Agents,
+            };
+            let granted = github.installation_permissions(app, repo);
+            (name.to_string(), granted.map_err(|error| error.to_string()))
+        })
+        .collect())
 }
 
 /// The list of each model job kind at each ticket tier.

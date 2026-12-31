@@ -63,8 +63,12 @@ use crate::types::TicketId;
 
 use gate::{BuildSlots, Starts};
 
+/// The permissions each of yard's Apps was granted on one repo, by the
+/// App's name, or why they could not be read.
+pub type Grants = BTreeMap<String, Result<BTreeMap<String, String>, String>>;
+
 pub use daemon::{ServiceError, bind, main, pipeline_parks, started};
-use daemon::{check_install, load_keys};
+use daemon::{check_install, check_trust, load_keys};
 pub(crate) use daemon::{named_thread, restart_text, restart_workers, workers_up};
 #[cfg(test)]
 pub(crate) use live_lanes::lane_token_from;
@@ -907,6 +911,12 @@ pub trait Lanes: Send + Sync {
             port: "github",
             message: format!("cannot read whether {repo} allows auto-merge here"),
         }))
+    }
+
+    /// What the installation of each of yard's Apps on `repo` was granted,
+    /// by the App's name, each read now.
+    fn installation_grants(&self, _repo: &str) -> Result<Grants, ConductorError> {
+        Ok(Grants::new())
     }
 
     /// The newest finished push run for outside-main alerts, separately

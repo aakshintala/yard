@@ -2,7 +2,7 @@
 
 Status: draft 3, 2026-12-02. Makes spec 4.6 ("the owner signs in with a passkey; each role and each lane gets its own token; lanes run as their own Unix user") buildable. Items marked UNVERIFIED are claims nobody has checked.
 
-Planned again since 2026-12-30: one GitHub App per install, for anyone to use on Ubuntu first. Its design is in section 5, "One App in place of two": the tokens it needs are built, and running with one App is not. A Mac as yard's only home, browser approval and QR sign-in are planned too (sections 3 and 4). Browser approval is for the planned Linux app; the unbuilt parts of the Mac-only home and of QR sign-in come later and are not being built yet. Role accounts are still being built.
+Planned again since 2026-12-30: one GitHub App per install, for anyone to use on Ubuntu first. Its design is in section 5, "One App in place of two": the tokens it needs and running with one App are built; the setup that makes one App is not. A Mac as yard's only home, browser approval and QR sign-in are planned too (sections 3 and 4). Browser approval is for the planned Linux app; the unbuilt parts of the Mac-only home and of QR sign-in come later and are not being built yet. Role accounts are still being built.
 
 ## 0. The one rule
 
@@ -1068,7 +1068,7 @@ The `workflows` permission: roles, not lanes.
 
 **One App can hold the guarantee, with one loss, once review trust is on.** The guarantee: nobody but yard can make a review count as passed. With two Apps, GitHub's rule tells the agents App from the reviewer App. With one App the rule cannot, so the split moves to the tokens: `yardd` alone holds the App's key, and no token it hands out can write a commit status or a check result. GitHub enforces what a token may do. What is lost is a second barrier ("What is lost", below). An install with two Apps keeps working and need not move.
 
-Built: the tokens ("How the tokens are kept apart", below, except `yard doctor`'s check of the grant), for two Apps too. Not built: the config, setup and move that make one App a supported choice. Until tickets 3 and 4 below land, make two Apps. Today's config accepts the same App in both tables, but nothing yet refuses it while review trust is off.
+Built: the tokens ("How the tokens are kept apart", below), for two Apps too, and one App in the config ("Config", below): `yardd` refuses it with a repo, at start and at a reload, while review trust is off. Not built: tickets 4 to 6 below, the setup that turns review trust on and makes one App, and the guide to the move. Until they land, setup makes two Apps.
 
 #### Review trust comes first
 
@@ -1105,7 +1105,7 @@ An installation token can be made with fewer permissions than the App holds, and
 | `yardd` compares the permissions in GitHub's answer with those it asked for. If the answer has no list, or anything more than was asked (`metadata` read aside), the token is dropped, the request fails, and the outcome is recorded: `wrong_permissions` on the token request's row in `github_calls` | A mistake is caught before the token is used |
 | The code behind `yard gh-token` refuses to ask for `statuses`, `checks` or `administration` write, whoever the caller is | One place to read, and one test |
 | The posting token has no command and is never handed out, printed or logged. It is masked in outbound text like the others | As the reviewer key today |
-| The App is never given `checks` write or `administration`. `yard doctor` fails when the installation has either (not built: ticket 3) | No token can then have them |
+| The App is never given `checks` write or `administration`. `yard doctor` fails when the installation has either; it asks `yardd`, which holds the key | No token can then have them |
 
 These rules apply to an install with two Apps as well.
 
@@ -1164,6 +1164,8 @@ GitHub adds `metadata` read to an App. Nobody gets `checks` write or `administra
 - One App: `[github.agents]` names it, and `[github.reviewer]` is left out. The key file keeps the name `agents.pem`. The unit needs no change: a missing `reviewer.pem` matters only when the config names it.
 - Two Apps: both tables, as today, with the same meaning.
 - Both tables with the same `app_id` also mean one App. An older `yardd` needs both tables, so this is the form to use before going back to an older release.
+- A mix is refused when the config loads, with the reason: both tables with one `app_id` and different keys, or `[github.reviewer]` without `[github.agents]`.
+- One App with a repo in `[repos]` is refused at start and at a reload while review trust is off. The error names `yard review trust-on`. With no repo yet it starts, so that trust can be turned on. `yard doctor` reports the same.
 - With one App, `yard status`, `yard doctor` and `github_calls` name it `agents`. The route shows which calls posted a result.
 - `[github] earlier_logins`, empty by default, lists logins yard's App had before a move. Yard finds its own earlier issues by their author (`sync.rs`), and a move changes that author.
 
@@ -1224,7 +1226,7 @@ Paths are under `yard/`. Each ticket also changes this section and removes "not 
 |---|---|---|---|
 | 1 | Done 2026-12-30: tests 1 to 5 and the free-plan check ran; the answers are under "What GitHub answered" | `docs/design/identities.md` | |
 | 2 | Done 2026-12-30. Tokens kept apart: written-out permissions, the working and posting tokens, the check of GitHub's answer, the refusal in `gh-token`. For two Apps too | `src/ports/github/live/request.rs`, `src/ports/github/live/port.rs`, `src/ports/github/live/artifact.rs`, `src/ports/github/live.rs`, `src/service/authz.rs`, `src/ports/github/live/tests/tokens.rs`, `docs/contracts.md` | Test 2 |
-| 3 | One App in the config: `reviewer` optional, the same `app_id` twice, `earlier_logins`, and one App in `status`, `doctor` and the key checks. `doctor` checks the installation's grant. One App with a repo is refused at start and reload while review trust is off | `src/config/hosts.rs`, `src/config/load.rs`, `src/cli/live.rs`, `src/cli/doctor.rs`, `src/cli/check_perms.rs`, `src/service/daemon.rs`, `src/service/reload.rs`, `src/service/server/status/github.rs`, `src/ports/github/redact.rs`, `src/ports/github/live/request.rs`, `src/sync.rs`, their tests, `yard.example.toml`, `docs/contracts.md`, `docs/spec.md` | 2; tests 1 and 3 |
+| 3 | Done 2026-12-30. One App in the config: `reviewer` optional, the same `app_id` twice, `earlier_logins`, and one App in `status`, `doctor` and the key checks. `doctor` checks the installation's grant. One App with a repo is refused at start and reload while review trust is off | `src/config/hosts.rs`, `src/config/load.rs`, `src/cli/live.rs`, `src/cli/doctor.rs`, `src/cli/check_perms.rs`, `src/service/daemon.rs`, `src/service/reload.rs`, `src/service/server/status/github.rs`, `src/ports/github/redact.rs`, `src/ports/github/live/request.rs`, `src/sync.rs`, their tests, `yard.example.toml`, `docs/contracts.md`, `docs/spec.md` | 2; tests 1 and 3 |
 | 4 | Setup turns review trust on: `yard-setup base` makes `yard-review` and `yard-review-run`, runs `yard review trust-on` once, then issues the `worker:review` token and starts both units; `yard-setup login` covers `yard-review-run`; `yard-setup status` shows trust | `deploy/setup/yard-setup`, `deploy/setup/review-worker.toml`+, their tests, `deploy/INSTALL.md`, `docs/design/setup.md` | Row 4 of setup.md section 8 |
 | 5 | Setup makes one App; the install guide says one, with two as a choice, and has the move and the way back | `deploy/setup/yard-setup`, its tests, `deploy/INSTALL.md`, `docs/design/setup.md` | 3, 4; row 6 of setup.md section 8 |
 | 6 | The one-click form in `yard-setup key github-app` | `deploy/setup/yard-setup`, its tests, `docs/design/setup.md` | 5; test 5 |

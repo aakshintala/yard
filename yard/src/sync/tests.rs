@@ -696,6 +696,32 @@ fn a_retry_after_a_lost_filing_finds_the_issue_and_files_no_second() {
     assert!(github.issue(IssueNumber(2)).is_none());
 }
 
+/// identities.md section 5, "Config": a move to one App changes the login
+/// yard files under, and `earlier_logins` keeps its older issues its own.
+#[test]
+fn an_issue_filed_under_an_earlier_login_is_still_yards_own() {
+    for (earlier, own) in [(vec![], false), (vec!["yard-old[bot]".to_string()], true)] {
+        let (store, _clock) = store();
+        let github = FakeCodeHost::new();
+        let mut config = config();
+        config.github.as_mut().unwrap().earlier_logins = earlier;
+        let id = made_in_yard(&store, "Public");
+        store.set_filing(id, "00ff00ff").unwrap();
+        github.add_issue(Issue {
+            number: IssueNumber(9),
+            title: "Public".into(),
+            body: format!("Made in yard.\n\n{MARK}00ff00ff -->"),
+            labels: vec!["yard".into()],
+            milestone: None,
+            author: "yard-old[bot]".into(),
+        });
+        let made = (poll(&store, &config, &github, REPO, &same).unwrap()).made;
+        assert_eq!(made.is_empty(), own);
+        let linked = store.ticket(id).unwrap().github_issue;
+        assert_eq!(linked, own.then_some(IssueNumber(9)));
+    }
+}
+
 #[test]
 fn an_issue_with_a_tickets_title_and_body_is_not_linked_to_it() {
     let (store, _clock) = store();

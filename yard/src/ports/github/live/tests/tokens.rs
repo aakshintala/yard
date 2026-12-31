@@ -504,3 +504,57 @@ fn a_renewed_token_and_a_dropped_one_are_held_until_their_hour_and_slack_pass() 
     h.clock.advance(minutes(50));
     assert_eq!(cleaned(), "later-shape-1 later-shape-2 [secret removed]");
 }
+
+/// Only yard's own posting token can write a review result, for each form of
+/// `[github]` a config may have (identities.md, section 5): `yardd` posts it
+/// with that token, and no token it hands out may write one.
+#[test]
+fn a_review_result_is_written_by_yard_alone_with_one_app_and_with_two() {
+    let two = crate::config::testing::full("yard.db");
+    let start = two.find("[github.reviewer]").unwrap();
+    let end = two.find("[jobs]").unwrap();
+    let form = |reviewer: &str| format!("{}{reviewer}{}", &two[..start], &two[end..]);
+    let same = "[github.reviewer]\napp_id = 1\nkey_path = \"keys/agents.pem\"\n\n";
+    let key = key_file("one-app");
+    // The form, and what the App that posts is called in the call log.
+    for (text, poster) in [
+        (two.clone(), "reviewer"),
+        (form(""), "agents"),
+        (form(same), "agents"),
+    ] {
+        let config = crate::config::Config::parse(&text, Path::new("")).unwrap();
+        let stub = Stub::start(vec![
+            granted(FULL_GRANT),
+            given("posting", r#"{"statuses": "write"}"#),
+            reply("POST /repos/example/widgets/statuses/c1", 201, "{}"),
+        ]);
+        let mut live = crate::cli::github_config(&config, "main");
+        live.api = stub.url.clone();
+        live.reviewer.key_path = Ok(key.to_path_buf());
+        if let TokenSource::Key(agents) = &mut live.agents {
+            agents.key_path = Ok(key.to_path_buf());
+        }
+        let (store, clock) = store();
+        let store = Rc::new(store);
+        let log = store.clone();
+        let github = LiveGitHub::new(
+            live,
+            clock,
+            Box::new(move |call| log.record_github_call(call)),
+        );
+
+        let write = serde_json::json!({ "contents": "read", "statuses": "write" });
+        assert!(github.scoped_token(REPO, &write).is_err());
+        assert!(stub.sent().is_empty(), "{:?}", stub.lines());
+
+        let commit = CommitSha("c1".to_string());
+        (github.post_status(REPO, &commit, ReviewStatus::Approved)).unwrap();
+        assert_eq!(stub.sent()[2].authorization, "Bearer posting");
+        let calls = store.github_calls(Timestamp(0)).unwrap();
+        assert!(!calls.is_empty());
+        assert!(
+            calls.iter().all(|(_, call)| call.app == poster),
+            "{calls:?}"
+        );
+    }
+}

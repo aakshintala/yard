@@ -1086,7 +1086,7 @@ fn load_makes_every_path_absolute_against_the_files_dir() {
         (&config.worktrees, "worktrees"),
         (github.agents.key_path.as_ref().unwrap(), "keys/agents.pem"),
         (
-            github.reviewer.key_path.as_ref().unwrap(),
+            github.posting().key_path.as_ref().unwrap(),
             "keys/reviewer.pem",
         ),
         (&jobs.state, "jobs"),
@@ -1626,4 +1626,43 @@ fn unset_repo_alert_keys_need_no_flywheel_role() {
     assert_eq!(sent, expected.map(|(to, name)| (to.into(), name.into())));
     let outside = store.outside_main_roles("example/widgets");
     assert_eq!(outside.names(), ["ops"]);
+}
+
+/// identities.md section 5, "Config": what counts as one App, as two, and
+/// what is refused.
+#[test]
+fn one_app_or_two_load_and_a_mix_is_refused() {
+    let two = testing::full("yard.db");
+    let reviewer = "[github.reviewer]\napp_id = 2\nkey_path = \"keys/reviewer.pem\"\n";
+    let same = reviewer.replace("= 2", "= 1");
+    let same_key = same.replace("reviewer.pem", "agents.pem");
+    let parse = |edit: &str| {
+        assert!(two.contains(reviewer));
+        Config::parse(&two.replacen(reviewer, edit, 1), Path::new("etc"))
+    };
+    for (text, one, apps) in [
+        (reviewer, false, vec![("agents", 1), ("reviewer", 2)]),
+        ("", true, vec![("agents", 1)]),
+        (&same_key, true, vec![("agents", 1)]),
+    ] {
+        let config = parse(text).unwrap();
+        let github = config.github.as_ref().unwrap();
+        assert_eq!(github.one_app(), one, "{text}");
+        let named: Vec<_> = (github.apps().iter())
+            .map(|(name, app)| (*name, app.app_id))
+            .collect();
+        assert_eq!(named, apps, "{text}");
+        assert!(github.earlier_logins.is_empty());
+    }
+    // One App has one key: two are a half-made move.
+    let error = parse(&same).unwrap_err().to_string();
+    assert!(error.contains("one app_id and different keys"), "{error}");
+    // The App agents act through is the one that may not be left out.
+    let start = two.find("[github.agents]").unwrap();
+    let end = two.find("[github.reviewer]").unwrap();
+    let alone = format!("{}{}", &two[..start], &two[end..]);
+    let error = Config::parse(&alone, Path::new("etc"))
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("missing field `agents`"), "{error}");
 }

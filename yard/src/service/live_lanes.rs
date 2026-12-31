@@ -299,6 +299,14 @@ impl Lanes for LiveLanes {
         Ok(live.code_host.allows_auto_merge(repo)?)
     }
 
+    fn installation_grants(&self, repo: &str) -> Result<super::Grants, ConductorError> {
+        Ok(crate::cli::installation_grants(
+            &self.config.get(),
+            repo,
+            &self.tokens,
+        )?)
+    }
+
     fn workflow_runs(
         &self,
         repo: &str,

@@ -1113,8 +1113,12 @@ impl Server {
                     .repos
                     .keys()
                     .map(|repo| {
-                        let answer = match self.lanes.allows_auto_merge(repo) {
+                        let mut answer = match self.lanes.allows_auto_merge(repo) {
                             Ok(allows) => json!({"allows": allows}),
+                            Err(error) => json!({"error": error.to_string()}),
+                        };
+                        answer["grants"] = match self.lanes.installation_grants(repo) {
+                            Ok(grants) => json!(grants),
                             Err(error) => json!({"error": error.to_string()}),
                         };
                         (repo.clone(), answer)

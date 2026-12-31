@@ -762,7 +762,13 @@ pub(crate) fn status(
         .iter()
         .map(|park| store.stop_sweep_wait(park.ticket))
         .collect::<Result<Vec<_>, _>>()?;
-    let (github_usage, github_text) = github_status(&store)?;
+    let (github_usage, github_text) = github_status(
+        &store,
+        config
+            .github
+            .as_ref()
+            .is_some_and(|github| github.one_app()),
+    )?;
     let outage = store.outage()?;
 
     let role_machines = config

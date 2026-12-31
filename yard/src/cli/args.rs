@@ -866,8 +866,9 @@ pub enum ReviewCommand {
     /// `worker:review` token or record. It is never turned off. Admin only.
     TrustOn,
     /// Read, for each configured repo, whether it allows GitHub's
-    /// auto-merge: what `yard doctor` reports, asked of `yardd` because the
-    /// agents App's key is its to read. Admin only.
+    /// auto-merge, and what yard's Apps were granted on it: what `yard
+    /// doctor` reports, asked of `yardd` because the Apps' keys are its to
+    /// read. Admin only.
     AutoMerge,
 }
 

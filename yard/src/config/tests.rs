@@ -470,7 +470,7 @@ fn a_full_config_parses_and_relative_paths_follow_the_file() {
     );
     let github = config.github.as_ref().unwrap();
     assert_eq!(github.api, "https://api.github.com");
-    assert_eq!(github.reviewer.app_id, 2);
+    assert_eq!(github.posting().app_id, 2);
     assert_eq!(
         github.agents.key_path,
         Some(PathBuf::from("etc/keys/agents.pem"))

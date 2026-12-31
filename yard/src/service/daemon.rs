@@ -74,7 +74,7 @@ pub enum ServiceError {
     },
     #[error("{0}")]
     WorkerToken(String),
-    #[error("review trust is on, and {0}")]
+    #[error("{0}")]
     ReviewTrust(String),
     #[error(
         "the configured pipelines would park {} open ticket(s) pipeline_changed; start with \
@@ -213,7 +213,7 @@ pub(super) fn load_keys_in(config: &Config, dir: Option<&Path>) -> Result<Vec<St
     let Some(github) = &config.github else {
         return Ok(loaded);
     };
-    for (name, app) in [("agents", &github.agents), ("reviewer", &github.reviewer)] {
+    for (name, app) in github.apps() {
         let Some(credential) = &app.key_credential else {
             continue;
         };
@@ -238,6 +238,17 @@ pub(super) fn load_keys_in(config: &Config, dir: Option<&Path>) -> Result<Vec<St
         loaded.push("outside".into());
     }
     Ok(loaded)
+}
+
+/// Whether the config fits review trust as the store holds it: with it on,
+/// jobs must not be able to write a record; with it off, one App may have no
+/// repo. A start and a reload both ask.
+pub(super) fn check_trust(config: &Config, store: &Store) -> Result<(), String> {
+    let refusal = match store.review_trusted().map_err(|error| error.to_string())? {
+        true => (config.review_trust_refusal()).map(|why| format!("review trust is on, and {why}")),
+        false => config.needs_review_trust(),
+    };
+    refusal.map_or(Ok(()), Err)
 }
 
 pub(super) fn check_install(config: &Config) -> Result<(), ServiceError> {
@@ -594,11 +605,7 @@ pub fn main() -> Result<(), ServiceError> {
     let store = Store::open_marking_migration(&config, clock.clone())?;
     quick_check::alert_earlier(&store, &config.database, clock.now())?;
     workers::check_tokens(&config, &store).map_err(ServiceError::WorkerToken)?;
-    if store.review_trusted()?
-        && let Some(why) = config.review_trust_refusal()
-    {
-        return Err(ServiceError::ReviewTrust(why));
-    }
+    check_trust(&config, &store).map_err(ServiceError::ReviewTrust)?;
     let parks = pipeline_parks(&config, &store)?;
     if !parks.is_empty() {
         if !args.accept_pipeline_parks {

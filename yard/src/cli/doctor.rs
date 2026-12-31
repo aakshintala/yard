@@ -349,9 +349,10 @@ pub(crate) fn all_checks(config: &Config) -> Vec<Check> {
     let loaded = || yardd_keys(&status);
     match &config.github {
         Some(github) => {
-            for (name, app) in [("agents", &github.agents), ("reviewer", &github.reviewer)] {
+            for (name, app) in github.apps() {
                 checks.push(key_check(name, app, &loaded));
             }
+            checks.extend(one_app_check(config));
             if github.outside.is_some() {
                 checks.push(outside_key_check(&loaded));
             }
@@ -385,7 +386,9 @@ pub(crate) fn all_checks(config: &Config) -> Vec<Check> {
     if config.database.exists() {
         checks.push(files_check(&config.database));
     }
-    checks.extend(auto_merge_live(config));
+    let asked = ask_repos(config);
+    checks.extend(auto_merge_live(config, &asked));
+    checks.extend(grant_checks(config, &asked));
     for (name, repo) in &config.repos {
         if !repo.milestones.is_empty() {
             checks.push(milestones_check(name));
@@ -451,26 +454,112 @@ fn ready_access_check(
 /// The auto-merge check of each configured repo, read through `yardd`,
 /// which holds the agents App's key (the CLI need not); with `yardd` not
 /// answering, each repo's line says it cannot check.
-fn auto_merge_live(config: &Config) -> Vec<Check> {
-    let asked = ask_auto_merge(config);
+fn auto_merge_live(config: &Config, asked: &RepoAnswers) -> Vec<Check> {
     config
         .repos
         .keys()
         .map(|name| {
-            let answer = match &asked {
-                Ok(answers) => answers
-                    .get(name)
-                    .cloned()
-                    .unwrap_or_else(|| Err("yardd gave no answer for it".to_string())),
-                Err(why) => Err(why.clone()),
-            };
+            let answer = repo_answer(asked, name).and_then(|answer| {
+                (answer["allows"].as_bool())
+                    .ok_or_else(|| answer["error"].as_str().unwrap_or("no answer").to_string())
+            });
             auto_merge_check(name, answer)
         })
         .collect()
 }
 
-/// `yardd`'s answer, per configured repo, to whether it allows auto-merge.
-fn ask_auto_merge(config: &Config) -> Result<BTreeMap<String, Result<bool, String>>, String> {
+/// The check of what each of yard's Apps was granted on each configured
+/// repo, read through `yardd` as [`auto_merge_live`] is.
+fn grant_checks(config: &Config, asked: &RepoAnswers) -> Vec<Check> {
+    let apps = config.github.iter().flat_map(|github| github.apps());
+    let apps: Vec<&str> = apps.map(|(name, _)| name).collect();
+    let read = |repo: &str, app: &str| {
+        let grants = &repo_answer(asked, repo)?["grants"];
+        let error = |value: &serde_json::Value| value.as_str().map(str::to_string);
+        serde_json::from_value(grants[app]["Ok"].clone()).map_err(|_| {
+            error(&grants[app]["Err"])
+                .or_else(|| error(&grants["error"]))
+                .unwrap_or_else(|| "yardd gave no answer for it".to_string())
+        })
+    };
+    (config.repos.keys())
+        .flat_map(|repo| apps.iter().map(move |app| (repo, app)))
+        .map(|(repo, app)| grant_check(repo, app, read(repo, app)))
+        .collect()
+}
+
+/// Whether the installation of `app` on `repo` holds neither `checks` write
+/// nor `administration`: with one a leaked key could write a CI result or
+/// change the rule that requires it (identities.md, section 5). A grant that
+/// could not be read is a note.
+fn grant_check(repo: &str, app: &str, granted: Result<BTreeMap<String, String>, String>) -> Check {
+    let name = format!("{repo} {app} App's grant");
+    let granted = match granted {
+        Ok(granted) => granted,
+        Err(why) => {
+            return Check {
+                note: Some(format!("cannot check: {why}")),
+                ..Check::new(name, Ok(()))
+            };
+        }
+    };
+    let over: Vec<String> = granted
+        .iter()
+        .filter(|(permission, level)| match permission.as_str() {
+            "checks" => *level != "read",
+            "administration" => true,
+            _ => false,
+        })
+        .map(|(permission, level)| format!("{permission} {level}"))
+        .collect();
+    let result = match over.is_empty() {
+        true => Ok(()),
+        false => Err(format!(
+            "its installation has {}: yard's App is never given checks write or \
+             administration; take it away in the App's settings on GitHub",
+            over.join(" and ")
+        )),
+    };
+    Check::new(name, result)
+}
+
+/// One App with a repo needs review trust on, as `yardd`'s start does. The
+/// store is read without migrating it; none yet means trust is off.
+fn one_app_check(config: &Config) -> Option<Check> {
+    let why = config.needs_review_trust()?;
+    let trusted = match config.database.try_exists() {
+        Ok(true) => crate::store::Store::open_read_only(
+            &config.database,
+            std::sync::Arc::new(crate::ports::clock::SystemClock),
+        )
+        .and_then(|store| store.review_trusted())
+        .map_err(|error| error.to_string()),
+        Ok(false) => Ok(false),
+        Err(error) => Err(error.to_string()),
+    };
+    let name = "[github] one App: review trust on";
+    Some(match trusted {
+        Ok(true) => Check::new(name, Ok(())),
+        Ok(false) => Check::new(name, Err(why)),
+        Err(error) => Check {
+            note: Some(format!("cannot check: {error}")),
+            ..Check::new(name, Ok(()))
+        },
+    })
+}
+
+/// What `yardd` answered of each configured repo, by its name, or why it
+/// gave no answer.
+type RepoAnswers = Result<serde_json::Map<String, serde_json::Value>, String>;
+
+fn repo_answer<'a>(asked: &'a RepoAnswers, repo: &str) -> Result<&'a serde_json::Value, String> {
+    (asked.as_ref().map_err(Clone::clone)?.get(repo))
+        .ok_or_else(|| "yardd gave no answer for it".to_string())
+}
+
+/// `yardd`'s answer, per configured repo, to whether it allows auto-merge
+/// and what yard's Apps were granted on it.
+fn ask_repos(config: &Config) -> RepoAnswers {
     let request = crate::service::server::Request {
         command: crate::cli::Command::Review {
             command: crate::cli::ReviewCommand::AutoMerge,
@@ -480,19 +569,8 @@ fn ask_auto_merge(config: &Config) -> Result<BTreeMap<String, Result<bool, Strin
     };
     let output = crate::service::server::ask(&config.service.socket, &request)
         .map_err(|_| "yardd is not answering".to_string())?;
-    let repos = output.value["repos"]
-        .as_object()
-        .ok_or_else(|| "yardd's answer names no repos".to_string())?;
-    Ok(repos
-        .iter()
-        .map(|(name, answer)| {
-            let answer = match answer["allows"].as_bool() {
-                Some(allows) => Ok(allows),
-                None => Err(answer["error"].as_str().unwrap_or("no answer").to_string()),
-            };
-            (name.clone(), answer)
-        })
-        .collect())
+    (output.value["repos"].as_object().cloned())
+        .ok_or_else(|| "yardd's answer names no repos".to_string())
 }
 
 fn auto_merge_name(repo: &str) -> String {
@@ -529,7 +607,7 @@ fn installation_permissions(
         Box::new(|_| Ok(())),
     );
     github
-        .installation_permissions(repo)
+        .installation_permissions(crate::values::tokens::App::Agents, repo)
         .map_err(|error| error.to_string())
 }
 

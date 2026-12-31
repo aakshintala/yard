@@ -80,6 +80,7 @@ pub(crate) fn poll(
         return Ok(polled);
     };
     let triage = config.repo_triage(repo);
+    let earlier = earlier_logins(config);
     let label = settings.only_label.as_deref();
     let import = store.poll_import(repo, label)?;
     // After an import the poll goes on from the place saved before it, under
@@ -112,6 +113,7 @@ pub(crate) fn poll(
                 settings,
                 triage,
                 github,
+                earlier,
                 repo,
                 listed,
                 clean,
@@ -134,13 +136,15 @@ pub(crate) fn poll(
         store.set_poll_since(repo, &cursor, label)?;
     }
     let redacted = match &import {
-        Some(import) => redact_imported(store, settings, github, repo, import, clean, go_on)
-            .and_then(|done| {
-                if done {
-                    store.end_import(repo, import)?;
-                }
-                Ok(())
-            }),
+        Some(import) => redact_imported(
+            store, settings, github, earlier, repo, import, clean, go_on,
+        )
+        .and_then(|done| {
+            if done {
+                store.end_import(repo, import)?;
+            }
+            Ok(())
+        }),
         None => Ok(()),
     };
     if !go_on() {
@@ -166,10 +170,12 @@ pub(crate) fn poll(
 /// `false` when `go_on` stopped it. An issue that fails leaves the others to
 /// be done, and its error is returned after them. A rate limit ends the pass
 /// at once. Either way the import stays for the next poll.
+#[allow(clippy::too_many_arguments)]
 fn redact_imported(
     store: &Store,
     settings: &Repo,
     github: &dyn GitHub,
+    earlier: &[String],
     repo: &str,
     import: &IssueImport,
     clean: Clean<'_>,
@@ -180,7 +186,7 @@ fn redact_imported(
         if !go_on() {
             return Ok(false);
         }
-        match redact_issue(store, settings, github, repo, &ticket, clean) {
+        match redact_issue(store, settings, github, earlier, repo, &ticket, clean) {
             Ok(()) => {}
             Err(error @ SyncError::Port(PortError::RateLimited { .. })) => return Err(error),
             Err(error) => failed = failed.or(Some(error)),
@@ -194,6 +200,7 @@ fn redact_issue(
     store: &Store,
     settings: &Repo,
     github: &dyn GitHub,
+    earlier: &[String],
     repo: &str,
     ticket: &Ticket,
     clean: Clean<'_>,
@@ -215,7 +222,7 @@ fn redact_issue(
     if skipped(settings, &remote.issue.labels) {
         return Ok(());
     }
-    let remote = unmarked(github, repo, &remote)?.0.issue;
+    let remote = unmarked(github, earlier, repo, &remote)?.0.issue;
     if !fenced(settings, &remote.labels) {
         return Ok(());
     }
@@ -255,6 +262,7 @@ fn poll_issue(
     settings: &Repo,
     triage: &str,
     github: &dyn GitHub,
+    earlier: &[String],
     repo: &str,
     listed: &PolledIssue,
     clean: Clean<'_>,
@@ -263,7 +271,7 @@ fn poll_issue(
     if skipped(settings, &listed.issue.labels) {
         return Ok(());
     }
-    let (found, filing) = unmarked(github, repo, listed)?;
+    let (found, filing) = unmarked(github, earlier, repo, listed)?;
     let found = &found;
     let issue = &found.issue;
     // Outside the fence an issue is not yard's, whether or not it has a
@@ -591,11 +599,19 @@ fn split_mark(body: &str) -> (&str, Option<&str>) {
     (head, Some(word))
 }
 
+/// `[github] earlier_logins`: what yard's App was called before a move. An
+/// issue by one of them is yard's own, as one by its login now is.
+fn earlier_logins(config: &Config) -> &[String] {
+    (config.github.as_ref()).map_or(&[], |github| &github.earlier_logins)
+}
+
 /// `found` as yard reads it: without the filing line, and the word that
-/// line held. Only an issue by yard's own login has such a line; on any
-/// other author's issue the same text is the author's, and stays.
+/// line held. Only an issue by yard's own login, now or before a move,
+/// has such a line; on any other author's issue the same text is the
+/// author's, and stays.
 fn unmarked(
     github: &dyn GitHub,
+    earlier: &[String],
     repo: &str,
     found: &PolledIssue,
 ) -> Result<(PolledIssue, Option<String>), SyncError> {
@@ -604,7 +620,8 @@ fn unmarked(
     let Some(word) = word.map(str::to_string) else {
         return Ok((found, None));
     };
-    if found.issue.author != github.own_login(repo)? {
+    let author = &found.issue.author;
+    if !earlier.contains(author) && *author != github.own_login(repo)? {
         return Ok((found, None));
     }
     found.issue.body = body.to_string();
@@ -1000,12 +1017,13 @@ pub(crate) fn publish(
     let Some(settings) = config.repos.get(repo) else {
         return Ok(());
     };
+    let earlier = earlier_logins(config);
     for id in store.issues_wanted(repo)? {
         // Another sync, in another connection, may be filing it.
         if !store.claim_filing(id, FILING_LEASE)? {
             continue;
         }
-        let filed = file_issue(store, settings, github, repo, id);
+        let filed = file_issue(store, settings, github, earlier, repo, id);
         if filed.is_err() {
             store.release_filing(id)?;
         }
@@ -1016,6 +1034,7 @@ pub(crate) fn publish(
         settings,
         config.repo_triage(repo),
         github,
+        earlier,
         repo,
         clean,
     )
@@ -1030,6 +1049,7 @@ fn file_issue(
     store: &Store,
     settings: &Repo,
     github: &dyn GitHub,
+    earlier: &[String],
     repo: &str,
     id: TicketId,
 ) -> Result<(), SyncError> {
@@ -1039,20 +1059,20 @@ fn file_issue(
             // An earlier filing may have reached GitHub without its
             // number reaching the store: look for it before filing again.
             let own = github.own_login(repo)?;
-            let earlier = github.issues_since(repo, None)?.into_iter().find(|polled| {
-                polled.issue.author == own
+            let sent = github.issues_since(repo, None)?.into_iter().find(|polled| {
+                (polled.issue.author == own || earlier.contains(&polled.issue.author))
                     && split_mark(&polled.issue.body).1 == Some(word.as_str())
             });
-            if let Some(earlier) = earlier {
+            if let Some(sent) = sent {
                 // The issue may have gained a skip label, or lost the trial
                 // label, since it was filed: then it is not yard's. Nothing
                 // is linked, closed or filed; the claim runs out and the
                 // next sync looks again.
-                let labels = &earlier.issue.labels;
+                let labels = &sent.issue.labels;
                 if skipped(settings, labels) || !fenced(settings, labels) {
                     return Ok(());
                 }
-                let mut issue = earlier.issue;
+                let mut issue = sent.issue;
                 issue.body = split_mark(&issue.body).0.to_string();
                 link_filed(
                     store,
@@ -1104,6 +1124,7 @@ fn publish_changes(
     settings: &Repo,
     triage: &str,
     github: &dyn GitHub,
+    earlier: &[String],
     repo: &str,
     clean: Clean<'_>,
 ) -> Result<(), SyncError> {
@@ -1138,7 +1159,7 @@ fn publish_changes(
         if skipped(settings, &remote.issue.labels) {
             continue;
         }
-        let remote = unmarked(github, repo, &remote)?.0;
+        let remote = unmarked(github, earlier, repo, &remote)?.0;
         if !fenced(settings, &remote.issue.labels) {
             continue;
         }

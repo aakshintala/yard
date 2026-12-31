@@ -285,6 +285,9 @@ api = "https://api.github.com"
 # the last read (docs/design/move.md, section 5). 0 reads them every tick.
 # Default 300.
 # issue_poll_secs = 300
+# Optional: logins yard's App had before a move to another App, such as
+# "old-app[bot]". Yard's own earlier issues are known by their author.
+# earlier_logins = []
 
 # The App agents act through: opens, reads and merges PRs.
 [github.agents]
@@ -295,7 +298,10 @@ app_id = 1
 # Set exactly one of the two.
 key_path = "keys/agents.pem"
 
-# The App that posts the review status and nothing else.
+# The App that posts the review status and nothing else. Leave this table
+# out to run with one App, which [github.agents] then names: yardd refuses
+# that with a repo until `yard review trust-on` has run
+# (docs/design/identities.md, section 5, "One App in place of two").
 [github.reviewer]
 app_id = 2
 key_path = "keys/reviewer.pem"

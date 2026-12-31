@@ -93,6 +93,17 @@ impl LiveGitHub {
         }
     }
 
+    /// The name `app` goes by in the call log and in errors: with one App
+    /// both are `agents` (identities.md, section 5).
+    fn app_name(&self, app: App) -> &'static str {
+        match &self.config.agents {
+            TokenSource::Key(agents) if agents.app_id == self.config.reviewer.app_id => {
+                App::Agents.name()
+            }
+            _ => app.name(),
+        }
+    }
+
     /// A request to the repo's API as `app`, with an installation token. A
     /// 401 on a cached token means GitHub no longer takes it: the token is
     /// dropped and a new one made, and the request is sent once more.
@@ -149,7 +160,14 @@ impl LiveGitHub {
             .key_path
             .as_ref()
             .map_err(|why| failed(format!("the key for App {}: {why}", config.app_id)))?;
-        let sign = || auth::jwt(app.name(), config.app_id, key_path, self.clock.as_ref());
+        let sign = || {
+            auth::jwt(
+                self.app_name(app),
+                config.app_id,
+                key_path,
+                self.clock.as_ref(),
+            )
+        };
         let answer = self.send(app, RequestAuth::App(&sign()?), method, route, path, body)?;
         if answer.status != 401 {
             return Ok(answer);
@@ -291,7 +309,10 @@ impl LiveGitHub {
             #[serde(default)]
             permissions: BTreeMap<String, String>,
         }
-        let what = format!("find the {} App's installation on {repo}", app.name());
+        let what = format!(
+            "find the {} App's installation on {repo}",
+            self.app_name(app)
+        );
         let answer = self
             .send_as_app(
                 app,
@@ -320,7 +341,7 @@ impl LiveGitHub {
         repo: &str,
         permissions: &Value,
     ) -> Result<GhToken, PortError> {
-        let what = format!("make a token for the {} App", app.name());
+        let what = format!("make a token for the {} App", self.app_name(app));
         // GitHub reads a request that names none as one for all of them.
         if permissions.as_object().is_none_or(|set| set.is_empty()) {
             return Err(failed(format!(
@@ -394,7 +415,7 @@ impl LiveGitHub {
             };
             self.log_call(GithubCall {
                 caller: reader().map(str::to_string),
-                app: app.name().to_string(),
+                app: self.app_name(app).to_string(),
                 method: method.to_string(),
                 route: route.to_string(),
                 status: sent.status,

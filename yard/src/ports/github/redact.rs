@@ -45,8 +45,12 @@ impl KnownConfig for Known {
     fn from_config(config: &Config) -> Known {
         let mut files: Vec<&PathBuf> = Vec::new();
         for github in config.github.iter() {
-            files.extend(github.agents.key_path.as_ref());
-            files.extend(github.reviewer.key_path.as_ref());
+            files.extend(
+                github
+                    .apps()
+                    .iter()
+                    .filter_map(|(_, app)| app.key_path.as_ref()),
+            );
         }
         files.extend(config.client.token_file.as_ref());
         files.extend(

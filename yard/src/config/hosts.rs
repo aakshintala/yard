@@ -153,15 +153,23 @@ pub fn clear_below_applied(
     gauges
 }
 
-/// The GitHub API and the two Apps: agents act through one, the review
-/// status is posted through the other.
+/// The GitHub API and yard's Apps: one that does everything, or two, where
+/// the review status is posted through the second (identities.md, section 5,
+/// "One App in place of two").
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct GitHub {
     /// The API root: `https://api.github.com` for github.com.
     pub(crate) api: String,
     pub(crate) agents: App,
-    pub(crate) reviewer: App,
+    /// The App that posts results on an install with two. Left out, or with
+    /// the `app_id` of `agents`, the install has one App.
+    #[serde(default)]
+    pub(crate) reviewer: Option<App>,
+    /// The logins yard's App had before a move to another App. Yard finds
+    /// its own earlier issues by them.
+    #[serde(default)]
+    pub(crate) earlier_logins: Vec<String>,
     /// Optional personal credential, read only by yardd.
     #[serde(default)]
     pub(crate) outside: Option<Outside>,
@@ -169,6 +177,27 @@ pub(crate) struct GitHub {
     /// section 5); 0 reads them on every tick.
     #[serde(default = "default_issue_poll_secs")]
     pub(crate) issue_poll_secs: u64,
+}
+
+impl GitHub {
+    /// The App results are posted through.
+    pub(crate) fn posting(&self) -> &App {
+        self.reviewer.as_ref().unwrap_or(&self.agents)
+    }
+
+    /// Whether one App does everything.
+    pub(crate) fn one_app(&self) -> bool {
+        self.posting().app_id == self.agents.app_id
+    }
+
+    /// Each App once, with its table's name. One App is `agents`.
+    pub(crate) fn apps(&self) -> Vec<(&'static str, &App)> {
+        let mut apps = vec![("agents", &self.agents)];
+        if !self.one_app() {
+            apps.push(("reviewer", self.posting()));
+        }
+        apps
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]

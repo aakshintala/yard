@@ -1128,7 +1128,7 @@ fn doctor_reports_auto_merge_from_yardds_answer() {
     let mut config = Config::load(&install(&dir)).unwrap();
     config.github.as_mut().unwrap().agents.key_path = None;
     config.service.socket = dir.join("none.sock");
-    let lines = auto_merge_live(&config);
+    let lines = auto_merge_live(&config, &ask_repos(&config));
     assert!(lines.iter().all(|c| c.name.ends_with("auto-merge off")));
     assert!(lines.iter().all(|c| {
         c.note
@@ -1723,4 +1723,50 @@ fn the_doctor_fails_a_worker_only_config_with_a_role_and_no_api_address() {
     assert_eq!(check.problem, None);
     assert!(check.note.unwrap().starts_with("not applicable"));
     let _ = fs::remove_dir_all(&dir);
+}
+
+/// identities.md section 5: yard's App is never given `checks` write or
+/// `administration`, whatever else it holds.
+#[test]
+fn doctor_fails_an_app_granted_checks_write_or_administration() {
+    let check = |permission: &str, level: &str| {
+        let granted = BTreeMap::from([
+            ("statuses".to_string(), "write".to_string()),
+            (permission.to_string(), level.to_string()),
+        ]);
+        grant_check("o/r", "agents", Ok(granted)).problem
+    };
+    assert_eq!(check("checks", "read"), None);
+    for (permission, level) in [
+        ("checks", "write"),
+        ("administration", "read"),
+        ("administration", "write"),
+    ] {
+        let problem = check(permission, level).unwrap();
+        assert!(
+            problem.contains(&format!("{permission} {level}")),
+            "{problem}"
+        );
+    }
+    let unread = grant_check("o/r", "agents", Err("no answer".to_string()));
+    assert_eq!(unread.problem, None);
+    assert_eq!(unread.note.as_deref(), Some("cannot check: no answer"));
+}
+
+#[test]
+fn doctor_fails_one_app_with_a_repo_until_review_trust_is_on() {
+    let dir = temp_dir("one-app");
+    let mut config = Config::load(&install(&dir)).unwrap();
+    config.database = dir.join("trust.db");
+    assert!(one_app_check(&config).is_none());
+    config.github.as_mut().unwrap().reviewer = None;
+    // No store yet: trust was never turned on.
+    let problem = one_app_check(&config).unwrap().problem.unwrap();
+    assert!(problem.contains("yard review trust-on"), "{problem}");
+    let clock = std::sync::Arc::new(crate::ports::clock::SystemClock);
+    let store = crate::store::Store::open_configured(&config, clock).unwrap();
+    assert!(one_app_check(&config).unwrap().problem.is_some());
+    store.trust_reviews("admin").unwrap();
+    let on = one_app_check(&config).unwrap();
+    assert_eq!((on.problem, on.note), (None, None));
 }

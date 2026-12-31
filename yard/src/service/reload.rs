@@ -182,11 +182,7 @@ fn checked(config: &Config, store: &Store) -> Result<Vec<String>, String> {
     }
     let keys = super::load_keys(config)?;
     super::workers::check_tokens(config, store)?;
-    if store.review_trusted().map_err(|error| error.to_string())?
-        && let Some(why) = config.review_trust_refusal()
-    {
-        return Err(why);
-    }
+    super::check_trust(config, store)?;
     Ok(keys)
 }
 
@@ -754,6 +750,31 @@ pub(crate) mod tests {
         let server = self::server(&connected);
         write(&dir, |text| unconnected(&text));
         refused(&server, "changes github,");
+    }
+
+    /// identities.md section 5: a reload may not put one App with a repo in
+    /// force while review trust is off, as a start may not.
+    #[test]
+    fn a_reload_to_one_app_is_refused_while_review_trust_is_off() {
+        let dir = TempDir::new("reload", "one-app");
+        let path = write(&dir, |text| text);
+        let live = live(&path);
+        let server = server(&live);
+        let before = live.get();
+        write(&dir, |text| {
+            let start = text.find("[github.reviewer]").unwrap();
+            let end = text.find("[jobs]").unwrap();
+            format!("{}{}", &text[..start], &text[end..])
+        });
+        match reload(&server) {
+            Response::Error(error) => {
+                assert!(error.contains("review trust is off"), "{error}");
+                assert!(error.contains("yard review trust-on"), "{error}");
+            }
+            Response::Ok(output) => panic!("reloaded: {}", output.text),
+        }
+        assert!(Arc::ptr_eq(&before, &live.get()));
+        assert!(reloads(&live).is_empty());
     }
 
     /// setup.md section 8: a configured key that is missing or malformed
