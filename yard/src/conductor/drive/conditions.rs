@@ -905,10 +905,10 @@ impl Conductor<'_> {
             .collect())
     }
 
-    /// The facts [`Conductor::events`] fold to, from the ticket's kept state.
-    /// The history is read where that state cannot answer: when review trust
-    /// leaves one of the ticket's reviews or verifies out; with an event that
-    /// does not parse, for this pass's own error; or before a rebuild.
+    /// The facts [`Conductor::events`] fold to, from the ticket's kept state
+    /// of the reviews that count. The history is read only where that state
+    /// cannot answer: with an event that does not parse, for this pass's own
+    /// error, or before a rebuild.
     pub(super) fn recorded_facts(&self, ticket: TicketId) -> Result<Facts, ConductorError> {
         Ok(self.recorded_state(ticket)?.facts)
     }
@@ -916,11 +916,9 @@ impl Conductor<'_> {
     /// The fold's state behind [`Conductor::recorded_facts`], for a reader
     /// that adds an event not yet written.
     pub(super) fn recorded_state(&self, ticket: TicketId) -> Result<EventState, ConductorError> {
-        // Before the reviews are read, so none the check misses is in it.
-        let kept = self.store.kept(ticket).and_then(|kept| kept.state);
-        match kept {
-            Ok(state) if self.all_reviews_count(ticket)? => return Ok(state),
-            Ok(_) | Err(StoreError::BadEvent { .. } | StoreError::StateNotReady { .. }) => {}
+        match self.store.counted_state(ticket) {
+            Ok(state) => return Ok(state),
+            Err(StoreError::BadEvent { .. } | StoreError::StateNotReady { .. }) => {}
             Err(error) => return Err(error.into()),
         }
         let mut state = EventState::default();
@@ -928,22 +926,6 @@ impl Conductor<'_> {
             state.advance(&event);
         }
         Ok(state)
-    }
-
-    /// Whether review trust leaves none of the ticket's reviews and verifies
-    /// out: only then does its kept state, which holds each, say what counts.
-    fn all_reviews_count(&self, ticket: TicketId) -> Result<bool, ConductorError> {
-        if !self.store.review_trusted()? {
-            return Ok(true);
-        }
-        let names = [
-            "review.done",
-            "verify.done",
-            crate::store::REVIEW_ASKED_AGAIN,
-        ];
-        let rows = self.store.events_named(ticket, &names)?;
-        let recorded = rows.len();
-        Ok(self.store.counting(rows)?.len() == recorded)
     }
 
     pub(super) fn events(&self, ticket: TicketId) -> Result<Vec<Event>, ConductorError> {

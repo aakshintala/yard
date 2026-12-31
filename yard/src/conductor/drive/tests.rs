@@ -1911,55 +1911,85 @@ fn on_conductor<T>(store: &Store, ticket: &Ticket, read: impl FnOnce(&Conductor)
     })
 }
 
+/// What a ticket's history holds ever more of.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Longer {
+    Edits,
+    Reviews,
+    ReviewsAskedAgain,
+}
+
 /// A longer history must not make each choice of work slower, or a busy
 /// ticket stops the lane; and the choice stays the same. With review trust on
-/// a ticket whose reviews all count is read the same way.
+/// neither a review that counts nor one asked for again is read again.
 #[test]
 fn choosing_work_reads_no_more_of_a_longer_history() {
     use crate::store::testing::{count_operation, store, ticket};
-    use crate::store::{REVIEW_WORKER, ReceiptAnswer, ReviewAnswer};
+    use crate::store::{REVIEW_ASKED_AGAIN, REVIEW_WORKER, ReceiptAnswer, ReviewAnswer};
 
-    let read = |trusted: bool, unrelated: usize| {
+    let read = |trusted: bool, longer: Longer, size: usize| {
+        let case = format!("trusted {trusted}, {size} {longer:?}");
         let (mut store, _) = store();
         let ticket = ticket(&store, "long history", &[]);
         if trusted {
             store.trust_reviews("admin").unwrap();
         }
         let run = store.start_run(ticket.id, "lane").unwrap();
-        let job = store.new_job(run, ticket.id, JobKind::Review).unwrap();
         let add = |name: &str, payload| store.append_event(ticket.id, name, &payload).unwrap();
-        add(
-            "job.retried",
-            json!({"job": job.id.0, "kind": "review", "rule": "no_verdict"}),
-        );
-        for n in 0..unrelated {
-            add("ticket.edited", json!({"by": format!("role {n}")}));
+        let review = |head: &str| {
+            let job = store.new_job(run, ticket.id, JobKind::Review).unwrap();
+            if trusted {
+                let nonce = store
+                    .order_review(&job.key, &CommitSha(head.into()))
+                    .unwrap();
+                let answer = ReviewAnswer {
+                    key: job.key.clone(),
+                    nonce,
+                    head: head.into(),
+                };
+                store
+                    .record_receipt(&answer, ReceiptAnswer::Started, "conn", 1)
+                    .unwrap()
+                    .unwrap();
+            }
+            add(
+                "review.done",
+                json!({"job": job.id.0, "review": 1, "commit": head, "findings": [],
+                       "kind": "code", "by": trusted.then_some(REVIEW_WORKER)}),
+            );
+            job.id
+        };
+        for n in 0..size {
+            match longer {
+                Longer::Edits => {
+                    add("ticket.edited", json!({"by": format!("role {n}")}));
+                }
+                Longer::Reviews => {
+                    review(&format!("old{n}"));
+                }
+                Longer::ReviewsAskedAgain => {
+                    let head = format!("old{n}");
+                    review(&head);
+                    add(REVIEW_ASKED_AGAIN, json!({"commit": head, "epoch": 1}));
+                }
+            }
         }
         add("build.baseline", json!({"head": "b1"}));
-        if trusted {
-            let head = CommitSha("c1".into());
-            let nonce = store.order_review(&job.key, &head).unwrap();
-            let answer = ReviewAnswer {
-                key: job.key.clone(),
-                nonce,
-                head: head.0,
-            };
-            store
-                .record_receipt(&answer, ReceiptAnswer::Started, "conn", 1)
-                .unwrap()
-                .unwrap();
-        }
         add("questions.done", json!({"job": 9, "questions": []}));
+        let job = review("c1");
         add(
-            "review.done",
-            json!({"job": job.id.0, "review": 1, "commit": "c1", "findings": [], "kind": "code",
-                   "by": trusted.then_some(REVIEW_WORKER)}),
+            "job.retried",
+            json!({"job": job.0, "kind": "review", "rule": "no_verdict"}),
         );
         let operation = count_operation(&mut store);
         on_conductor(&store, &ticket, |conductor| {
             let facts = conductor.recorded_facts(ticket.id).unwrap();
-            assert!(facts.questions_asked, "trusted {trusted}");
-            assert_eq!(facts.reviewed.len(), 1, "trusted {trusted}");
+            assert!(facts.questions_asked, "{case}");
+            let counted = match longer {
+                Longer::Reviews => size + 1,
+                Longer::Edits | Longer::ReviewsAskedAgain => 1,
+            };
+            assert_eq!(facts.reviewed.len(), counted, "{case}");
             assert!(
                 conductor
                     .retry_chain(ticket.id, run, JobKind::Review, None)
@@ -1968,11 +1998,20 @@ fn choosing_work_reads_no_more_of_a_longer_history() {
             assert!(conductor.stopped_jobs(ticket.id).unwrap().is_empty());
         });
         let baseline = build_baseline(&store, ticket.id).unwrap();
-        assert_eq!(baseline, Some(CommitSha("b1".into())));
+        assert_eq!(baseline, Some(CommitSha("b1".into())), "{case}");
         operation.taken().event_rows
     };
-    for trusted in [false, true] {
-        assert_eq!(read(trusted, 10), read(trusted, 100), "trusted {trusted}");
+    for (trusted, longer) in [
+        (false, Longer::Edits),
+        (true, Longer::Edits),
+        (true, Longer::Reviews),
+        (true, Longer::ReviewsAskedAgain),
+    ] {
+        assert_eq!(
+            read(trusted, longer, 3),
+            read(trusted, longer, 30),
+            "trusted {trusted}, {longer:?}"
+        );
     }
 }
 

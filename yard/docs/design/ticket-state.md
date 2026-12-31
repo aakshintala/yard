@@ -1,7 +1,7 @@
 # One current state per ticket
 
 Design for t-2648, answering P-17069.
-Steps 1 to 3 of the last section are built, and step 5's readers that choose work (t-3390); the chief ratified their store migration (D-2657-1).
+Steps 1 to 3 of the last section are built, and step 5's readers that choose work (t-3390); the chief ratified the store migration of steps 1 to 3 (D-2657-1).
 The rest is a proposal.
 "As built" in section 3 says what the store keeps now.
 
@@ -230,9 +230,13 @@ Document and test restore/downgrade before shipping the migration.
   Section 1's other readers still load the history, and move in steps 4 and 5.
 - The conductor chooses work from the kept state (t-3390): its position, the pipeline load check, the job picks, retry chains, build baselines, overlap waits and the checks for missing CI.
   A fact the state does not hold is a read of the few event names it turns on, or of the newest row of each; such rows are never folded.
-  With review trust on, the kept state is used only when every `review.done` and `verify.done` of the ticket counts.
-  A ticket with one left out folds its counted history, since the kept state holds that review too.
-  So does a ticket whose state awaits a rebuild or holds an event that does not parse.
+  It reads `Store::counted_state`: the kept state without the reviews and verifies that review trust leaves out.
+  The kept state holds those too, so a ticket with one left out has a second state, in `ticket_counted_state` and `ticket_counted_members`; a ticket without that row has none left out.
+  The append that writes a review that does not count starts the second state as a copy, and each later append brings both forward.
+  The history is folded again, in the write and not in a read, when an earlier review stops or starts to count: at a `review.asked_again`, a receipt that comes after its review, and `yard review trust-on`.
+  Fill, rebuild and `yard state check` cover the second state with the first.
+  So a choice of work reads no review row, however many the ticket has.
+  Only a ticket whose state awaits a rebuild or holds an event that does not parse still folds its counted history.
 - The open stop is kept apart (t-3081), in `ticket_stops`: its event, reason, and the stop that began its run of that reason.
   Insert triggers on the events keep it, so every append and rollback covers it, an unreadable ticket has it too, direct commands read the same rows, and it has no version to raise.
   `Store::kept_stop` reads it.
