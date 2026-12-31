@@ -600,7 +600,7 @@ pub(crate) fn execute_store_on(
                 },
         } => {
             let work = store.joined(|| {
-                let work = store.open_work(&NewWork {
+                let mut work = store.open_work(&NewWork {
                     slug: slug.clone(),
                     name: name.clone(),
                     scope: scope.clone(),
@@ -608,14 +608,16 @@ pub(crate) fn execute_store_on(
                     by: named(by)?.to_string(),
                 })?;
                 if let Some(role) = answers {
-                    store.edit_work(
-                        &work.slug,
-                        &crate::store::WorkEdit {
-                            answers: Some(Some(role.clone())),
-                            ..Default::default()
-                        },
-                        named(by)?,
-                    )?;
+                    work = store
+                        .edit_work(
+                            &work.slug,
+                            &crate::store::WorkEdit {
+                                answers: Some(Some(role.clone())),
+                                ..Default::default()
+                            },
+                            named(by)?,
+                        )?
+                        .work;
                 }
                 Ok::<_, CliError>(work)
             })?;

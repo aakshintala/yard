@@ -62,8 +62,9 @@ fn answer_flags_set_clear_and_refuse_unknown_roles_without_opening() {
         .to_string();
     assert!(error.contains("missing"), "{error}");
     assert!(world.store.find_work("kiln").unwrap().is_none());
-    world
+    let opened = world
         .yard(&[
+            "--json",
             "work",
             "open",
             "--name",
@@ -78,6 +79,8 @@ fn answer_flags_set_clear_and_refuse_unknown_roles_without_opening() {
             "surveyor",
         ])
         .unwrap();
+    assert_eq!(opened.value["answers"], "surveyor");
+    assert_eq!(opened.text, "kiln");
     assert_eq!(
         world.store.work("kiln").unwrap().answers.as_deref(),
         Some("surveyor")
