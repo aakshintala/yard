@@ -116,6 +116,7 @@ mod error;
 pub use error::StoreError;
 mod issue_sync;
 pub use entries::{Entry, EntryRow, EntryRowKind, EntryScope, may_write_entry};
+mod job_skills;
 mod journal;
 mod lessons;
 mod local_time;

@@ -172,6 +172,7 @@ pub(crate) mod rich;
 mod rounds;
 mod row_text;
 pub(crate) mod signin;
+mod skills;
 pub(crate) mod split;
 mod system_fuel;
 mod system_glance;
@@ -202,6 +203,8 @@ mod find_lint_tests;
 mod foot_tests;
 #[cfg(test)]
 mod places_tests;
+#[cfg(test)]
+mod skills_tests;
 #[cfg(test)]
 mod system_layout_tests;
 #[cfg(test)]
@@ -351,6 +354,7 @@ pub(crate) fn app_with(
         app = app.on_frame_drawn(|rt| daily_speed::drawn(&rt.state));
     }
     let handle = app.handle();
+    let reports = handle.clone();
     let ready = handle.clone();
     let clock = handle.clone();
     let count = handle.clone();
@@ -369,6 +373,9 @@ pub(crate) fn app_with(
         }
         if ordinary {
             st.speed = Some(daily_speed::Tracker::new(&st).into());
+            crate::platform::on_reports(move |found| {
+                reports.update(move |st, _| daily_speed::reported(st, &found));
+            });
         }
         st
     })

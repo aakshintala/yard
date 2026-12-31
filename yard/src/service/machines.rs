@@ -8,6 +8,7 @@
 
 pub(crate) mod asks;
 pub(crate) mod pass;
+pub mod setup;
 pub(crate) mod watcher;
 
 /// How a proposed size or plan compares with the one the owner approved.

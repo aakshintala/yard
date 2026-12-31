@@ -3,7 +3,8 @@
 Status: rented lane-host settings, validation and storage are built; the four host commands, their owner questions and the record of each yes are built, for the chief of staff and admin only and never over the network.
 Outside tests, `rent`, `sleep` and `delete` answer "Renting machines isn't ready yet", behind one switch in the code (`READY` in `src/service/machines/asks.rs`) that a later ticket removes; `list` works.
 The pass that keeps a machine's state and deadline is built behind the same switch (`src/service/machines/pass.rs`): every row of "Asleep, waking or dead" (section 3), the wake that keeps a disk, the price read before each start and deadline move, and section 4, "A machine nobody remembers", points 1, 2, 4 and 5.
-Not built: sleep after 20 idle minutes, the wake a ticket asks for, placement on an asleep host, the monthly limit, setup and deleting.
+Making a machine and setup steps 1 `users` and 2 `binary` are built and tested with the fakes, but nothing calls them yet; steps 3 to 9, joining, leaving and the rest of orchestration remain unbuilt.
+Also not built: sleep after 20 idle minutes, the wake a ticket asks for, placement on an asleep host, the monthly limit and deleting.
 So outside tests no machine is made, started, stopped or deleted yet.
 Boat's adapter states neither a storage price nor a plan yet, and `rent` refuses a storage price it can't read, so the adapter must state them before the switch goes.
 A configured rented host receives no tickets or down alerts, and doctor reports renting is not ready.
@@ -245,6 +246,12 @@ After that the label is the guard.
 If `find` ever returns two, yard keeps the one whose id it recorded, or else the older, stops the other and asks the person whether to delete it.
 The other gets a row of its own, named `<host>-extra-<its id>`, so its stop is recorded before it is sent and the question names it.
 It never deletes one by itself.
+While a second machine is still running, its hours are not in yard's own count; the service's figure for the month has them where there is one.
+
+**The first deadline.**
+It is the worker lease plus 10 minutes, or earlier where the month's money ends first.
+The storage price and 10 minutes of running, for the wake that keeps the disk, are set aside from that money.
+When less than 10 minutes of running are left, no machine is made.
 
 ### First-time setup
 
@@ -267,12 +274,16 @@ An action that can outlast the service's limit on one command (10 minutes on bot
 
 - Yard makes the units and files the same way for a rented host as INSTALL.md says for any other.
   The step scripts live in the repo and hold no secret.
+- `yardd` carries the step scripts and the update helper's files in its own binary, so they are always those of its own commit, and sends them through `run`.
+  Step 2 runs the helper's installer as the kind `rented`, which does not ask for the services that step 5 makes, and copies the first verified build into place itself, because the helper's own install restarts services that are not there yet.
 - Step 8 is the person's.
   Yard never copies a model login from another machine.
   It gives the command that opens a terminal on the machine through the service, and stops the machine if nobody has signed in after an hour.
   `yard host rent <name>` starts it again at that step.
 - A step that fails three times stops the machine and tells the person which step and its last error line.
   A half-made machine is never left running.
+  Failures are counted from yard's own record, so a restart does not start the count again, but a stop does.
+  A lost answer or a busy service is not a failure; a refusal by the service is not repeated, so it stops the machine at once.
 - The host takes no ticket until step 9 passes.
 
 ## 2. Joining and leaving
@@ -721,7 +732,7 @@ Each remaining ticket carries its own tests; 2 to 9 use the fakes and need no ac
 | 5 | **Built, switched off:** the four commands, the `spend` and `deletion` questions, what a yes records and the new-yes check; outside tests all but `list` refuse until a later ticket removes the switch | 3, 4 | `src/cli/args.rs`, `src/cli/roles.rs`, `src/service/authz.rs`, `src/service/machines.rs`, `src/service/machines/asks.rs`, `store/src/store/machine_asks.rs`; `docs/design/identities.md` |
 | 6 | **Partly built, switched off:** the pass that reads each machine, handles every row of section 3's table, keeps its deadline and finds forgotten or unused machines is built; sleep when idle, waking for a ticket and placement on an asleep host are not | 5 | `src/service/machines/pass.rs`, `src/service/machines/pass/`, `src/service/machines/watcher.rs`; `src/service/mod.rs`, `src/service/hosts.rs`, `src/service/server/status.rs`, `src/dispatcher/hosts.rs`, `src/dispatcher/waits.rs`, `src/dispatcher/wake.rs`, `docs/design/worker.md` |
 | 7 | **Not built:** add the lane-host cost count and limit, separate from checks | 6 | New `src/service/machines/cost.rs` and `src/service/machines/pass.rs`; `src/dispatcher/admits.rs`, `src/dispatcher/hosts.rs`, `src/dispatcher/waits.rs`, `docs/design/worker.md` |
-| 8 | **Not built:** add lane-host setup, joining and leaving | 5 | New `src/service/machines/setup.rs`, `src/service/machines/leave.rs` and scripts in `deploy/rented/`; `src/service/tokens.rs`, `src/service/hosts.rs`, `deploy/install-update-helper.sh`, `deploy/INSTALL.md` |
+| 8 | **Partly built, switched off:** making a machine, recovering a lost answer, stopping a second machine, setup steps 1 and 2, and the stop after three failures; steps 3 to 9, joining, leaving and integration remain unbuilt | 5 | `src/service/machines/setup.rs`, `src/service/machines/setup/steps.rs`, new `src/service/machines/leave.rs`, and scripts in `deploy/rented/`; `src/service/tokens.rs`, `src/service/hosts.rs`, `deploy/install-update-helper.sh`, `deploy/INSTALL.md` |
 | 9 | **Not built:** leave asleep hosts out of deploys and update them on waking | 6 | `src/service/deploy/run.rs`, `src/service/deploy/helpers.rs`, `src/service/workers/register.rs`, `docs/design/worker.md` |
 | 10 | **Built:** Tailscale adapter for keys, lookup and tag-checked removal; orchestration remains off | 2, 3 | `src/ports/network/tailscale.rs`; `src/service/mod.rs` |
 | 11 | **Built:** the boat.dev adapter supports the rental port, including confirmed deletion, and its local-server tests cover pricing and lost answers | 2, 3 | `src/ports/rental/boat.rs`, `src/service/mod.rs` |

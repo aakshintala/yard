@@ -35,6 +35,7 @@ pub mod relay;
 pub mod rental;
 pub mod scans;
 pub mod secret_removal;
+pub mod skills;
 pub mod text;
 pub mod ticket_body;
 pub mod tokens;

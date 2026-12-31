@@ -415,14 +415,24 @@ pub(super) fn markdown(
     nav: Option<&Nav>,
     k: &Kit,
 ) -> (El, bool) {
-    markdown_text(&p.text, p.repo.as_deref(), tick, image, at, false, nav, k)
+    markdown_text(
+        &p.text,
+        (p.repo.as_deref(), &p.skills),
+        tick,
+        image,
+        at,
+        false,
+        nav,
+        k,
+    )
 }
 
-/// Draw the text of a post, including a channel's locally shortened root.
+/// Draw the text of a post, including a channel's locally shortened root, with the repo its
+/// references are of and the skills it brought.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn markdown_text(
     body: &str,
-    repo: Option<&str>,
+    (repo, skills): (Option<&str>, &[String]),
     tick: Option<&Tick>,
     image: bool,
     at: At,
@@ -435,7 +445,10 @@ pub(super) fn markdown_text(
     } else {
         (body.to_owned(), None)
     };
-    let shown = links::link(&body, &links::Known::of(nav, None, repo));
+    let shown = links::link(
+        &body,
+        &links::Known::of(nav, None, repo).with_skills(skills),
+    );
     let doc = crate::ui::code::Doc::new(format!(
         "at-{}-{}-{}-{}",
         at.thread, at.post, at.entry, at.direct
@@ -450,6 +463,7 @@ pub(super) fn markdown_text(
             .selectable(!post_actions::phone() || at.entry)
             .link_targets(move |url| unfinished.as_deref() != Some(url))
             .on_link_tx(links::press)
+            .link_pill(links::skill_pill)
     });
     let drawn = crate::ui::theme::select_tree(drawn, k);
     let out = el()

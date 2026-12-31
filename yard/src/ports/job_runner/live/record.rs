@@ -2,6 +2,7 @@
 //! model job's record says about its text, usage and state.
 
 use super::*;
+use crate::values::pipeline::SkillUse;
 
 pub(super) fn check_state(ended: &str) -> JobState {
     match ended.trim() {
@@ -16,6 +17,59 @@ pub(super) fn check_state(ended: &str) -> JobState {
 /// its rules are a section and not a brief of their own
 /// (`docs/design/pipeline.md`, section 5).
 pub(crate) const REPAIR_BRIEF: &str = "repair.md";
+
+/// The head of the skills part of a brief (`docs/design/skills.md`).
+pub(crate) const SKILLS_BRIEF: &str = "job-skills.md";
+
+/// What goes ahead of the list of the `useful` ones.
+pub(crate) const USEFUL_SKILLS_BRIEF: &str = "job-skills-useful.md";
+
+/// The part of a brief that gives a job its skills: empty with none. It is
+/// put into a brief already split at `{{docs}}`, so a skill's own text is
+/// never searched for placeholders.
+pub(super) fn skills_section(
+    briefs: &crate::briefs::Briefs,
+    skills: &SkillText,
+) -> Result<String, PortError> {
+    if skills.skills.is_empty() {
+        return Ok(String::new());
+    }
+    let head = briefs.read(SKILLS_BRIEF).map_err(failed)?;
+    let mut section = format!("{}\n\n", head.trim_end());
+    let mut skills = skills.skills.iter().peekable();
+    while let Some((name, how, said)) = skills.next() {
+        match how {
+            SkillUse::Always => {
+                section.push_str(&format!("### Skill: {name}\n\n{}\n\n", said.trim_end()));
+            }
+            SkillUse::Useful => {
+                // Each run of them gets the line ahead of it, so none reads
+                // as a part of the skill's text before.
+                let ahead = briefs.read(USEFUL_SKILLS_BRIEF).map_err(failed)?;
+                section.push_str(&format!("{}\n", ahead.trim_end()));
+                section.push_str(&useful_line(name, said));
+                while let Some((name, _, said)) =
+                    skills.next_if(|(_, how, _)| *how == SkillUse::Useful)
+                {
+                    section.push_str(&useful_line(name, said));
+                }
+                section.push_str("\n\n");
+            }
+        }
+    }
+    Ok(section)
+}
+
+/// A `useful` skill's line. A folder's name may hold what a shell would
+/// split or expand, so such a name is quoted in the command.
+fn useful_line(name: &str, said: &str) -> String {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "-_.".contains(c);
+    let word = match name.chars().all(plain) {
+        true => name.to_string(),
+        false => format!("'{}'", name.replace('\'', r"'\''")),
+    };
+    format!("\n- `yard skill show {word}`: {said}")
+}
 
 /// The heading a brief's ending lines start under.
 pub(super) const HOW_TO_END: &str = "## How to end";

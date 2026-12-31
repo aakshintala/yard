@@ -491,3 +491,49 @@ fn forms_load_with_their_fields_and_refuse_a_shipped_name_or_an_unknown_reader()
         "reader \"everyone\" is not one of pr, reviewer, author, role",
     );
 }
+
+#[test]
+fn skills_alone_add_to_a_built_in_node_and_change_nothing_else() {
+    let loaded = load(
+        "[pipeline.default.build]\nskills = { tdd = \"always\", design = \"useful\" }\n\
+         [pipeline.default.code_review]\nskills = { review = \"useful\" }\n",
+    )
+    .unwrap();
+    let pipeline = loaded.get("default").unwrap();
+    let mut plain = pipeline.clone();
+    let mut named = Vec::new();
+    for node in &mut plain.nodes {
+        for (skill, how) in node.skills.take().unwrap_or_default() {
+            named.push((node.name.clone(), skill, how));
+        }
+    }
+    assert_eq!(&plain, Pipeline::default_pipeline());
+    let expected = [
+        ("build", "design", SkillUse::Useful),
+        ("build", "tdd", SkillUse::Always),
+        ("code_review", "review", SkillUse::Useful),
+    ]
+    .map(|(node, skill, how)| (node.to_string(), skill.to_string(), how));
+    named.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
+    assert_eq!(named, expected);
+}
+
+#[test]
+fn skills_are_refused_off_a_job_or_review_and_for_another_value() {
+    for (text, fault) in [
+        (
+            "[pipeline.default.publish]\nskills = { tdd = \"always\" }",
+            "no job or review node of that name",
+        ),
+        (
+            "[pipeline.default.build]\nskills = { tdd = \"never\" }",
+            "skills.tdd: \"always\" or \"useful\"",
+        ),
+        (
+            "[pipeline.default.build]\nskills = \"tdd\"",
+            "a table of skill names",
+        ),
+    ] {
+        has(&refused(text), fault);
+    }
+}
