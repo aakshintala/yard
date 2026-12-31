@@ -400,6 +400,12 @@ Check-machine accounting lives in `src/store/check_machines.rs`. `check_machine.
 
 `JobRunner::rerun_check` accepts the remote log and JUnit report for a named failure, after the normal local gate has granted a build slot and token. Live and worker runners persist them with the check order and reuse the existing local rerun, base comparison and repair; a runner without this support runs a whole local check instead. No remote failure grants a host mark or fails a ticket by itself. The first wait and both logs survive the fallback; `check_machine.wait` and `check_machine.failure` are evidence events, never receipts. Their payloads and the exact-head rule are owned by machines.md, Fallback evidence. A worker exposes the combined remote and local output as its ordinary `stdout` or `rerun/stdout` job file, leaving the raw logs unchanged.
 
+## Live build history
+
+`Git::build_history` reads the complete local ancestry of a build only when the build is in the locally held main and the clone is not shallow; it fetches nothing and reports an error when the history cannot be trusted.
+Before starting a yardd run, the service supplies the result to the store outside its transaction.
+The run keeps the repo and commit set (or an unavailable marker) so startup firing and later add-time checks use the same fact across store connections; other repos retain their event-order rule.
+
 ## Page check
 
 `yard page fill <file> [--out <path>]` checks the page, then runs each named query once through the caller's `yard query` rights and views. Only configured roles, the owner and admin may fill; lanes are refused. Each query has one second and 500 rows; a query with more rows fails rather than being truncated. Results total at most 512 KiB per page. The result is JSON with `filled_at` in epoch milliseconds and an `errors` map of failed queries. Each affected part has `error` instead of figures; other parts fill and the command exits successfully. Missing columns, no first row for a stat, wrong types and part limits fail the affected part. Empty chart, table and timeline results are valid; NULL is an empty table cell and an error in a chart. No page is stored. `--out` writes the result on the caller's machine.

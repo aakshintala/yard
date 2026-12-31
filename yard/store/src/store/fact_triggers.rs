@@ -87,17 +87,48 @@ impl Store {
         )?)
     }
 
-    /// Whether the ticket's merge commit is in the running build: the
-    /// newest run's version names a commit (`<version>+<hex>`), that commit
-    /// is the merge commit of a `merge.done` on a ticket of the same repo,
-    /// and the ticket's own `merge.done` is no later. Main is linear (pull
-    /// requests are squash merged), so an earlier merge is in a later
-    /// build. A build of a commit no `merge.done` names, as a hand push,
-    /// makes no ticket live.
+    /// Whether the ticket's merge is in the running build. For yard's own
+    /// repo the service supplies the build's git history before the run's
+    /// transaction. Other repos retain the event-order rule.
     pub(super) fn live(&self, ticket: TicketId) -> Result<bool, StoreError> {
         let Some(build) = self.running_build()? else {
             return Ok(false);
         };
+        let history: Option<String> = self.conn.query_row(
+            "SELECT live_history FROM yardd_runs ORDER BY id DESC LIMIT 1",
+            [],
+            |row| row.get(0),
+        )?;
+        let Some(history) = history else {
+            return Ok(false);
+        };
+        let value: serde_json::Value = serde_json::from_str(&history)
+            .map_err(|error| StoreError::Board(format!("invalid live history: {error}")))?;
+        let Some(commits) = value.get("commits").and_then(|value| value.as_array()) else {
+            return Ok(false);
+        };
+        let repo = value
+            .get("repo")
+            .and_then(|value| value.as_str())
+            .unwrap_or("");
+        if self.ticket(ticket)?.repo == repo {
+            let mut statement = self.conn.prepare(
+                "SELECT json_extract(payload, '$.commit') FROM events
+                 WHERE ticket_id = ?1 AND name = 'merge.done'",
+            )?;
+            let merges = statement.query_map([ticket.0], |row| row.get::<_, Option<String>>(0))?;
+            for merge in merges {
+                if let Some(merge) = merge?
+                    && commits
+                        .iter()
+                        .filter_map(|commit| commit.as_str())
+                        .any(|commit| commit.eq_ignore_ascii_case(&merge))
+                {
+                    return Ok(true);
+                }
+            }
+            return Ok(false);
+        }
         Ok(self.conn.query_row(
             "SELECT EXISTS (
                  SELECT 1 FROM events e JOIN tickets t ON t.id = e.ticket_id
@@ -647,7 +678,11 @@ mod tests {
         elsewhere.repo = "example/other".to_string();
         let elsewhere = store.new_ticket(&elsewhere).unwrap().id;
         merge(&store, early, "aaaaaaaaaaaa1111");
-        store.start_yardd_run_of("1.0.0+aaaaaaaaaaaa").unwrap();
+        let repo = store.ticket(early).unwrap().repo;
+        let a = vec!["aaaaaaaaaaaa1111".to_string()];
+        store
+            .start_yardd_run_with_history("1.0.0+aaaaaaaaaaaa", Some((&repo, Some(&a))))
+            .unwrap();
         let added = store
             .add_commitment(
                 "coordinator",
@@ -658,12 +693,17 @@ mod tests {
             .unwrap();
         // Merged, but the running build is from before its merge.
         merge(&store, waited, "bbbbbbbbbbbb2222");
-        store.start_yardd_run_of("1.0.0+aaaaaaaaaaaa").unwrap();
-        // A build of another repo's merge, or of a commit no merge names,
-        // carries nothing of this repo's.
+        store
+            .start_yardd_run_with_history("1.0.0+aaaaaaaaaaaa", Some((&repo, Some(&a))))
+            .unwrap();
+        // Neither of these supplied histories carries this repo's merge.
         merge(&store, elsewhere, "dddddddddddd4444");
-        store.start_yardd_run_of("1.0.0+dddddddddddd").unwrap();
-        store.start_yardd_run_of("1.0.0+eeeeeeeeeeee").unwrap();
+        store
+            .start_yardd_run_with_history("1.0.0+dddddddddddd", Some((&repo, Some(&[]))))
+            .unwrap();
+        store
+            .start_yardd_run_with_history("1.0.0+eeeeeeeeeeee", Some((&repo, Some(&[]))))
+            .unwrap();
         assert!(due(&store, "coordinator").is_empty());
         // Closing it after the merge keeps it waiting.
         store.close_ticket(waited).unwrap();
@@ -671,8 +711,17 @@ mod tests {
 
         // A build of a later merge on the same repo carries it.
         merge(&store, later, "cccccccccccc3333");
-        store.start_yardd_run_of("1.0.0+CCCCCCCCCCCC").unwrap();
-        store.start_yardd_run_of("1.0.0+cccccccccccc").unwrap();
+        let history = vec![
+            "aaaaaaaaaaaa1111".to_string(),
+            "bbbbbbbbbbbb2222".to_string(),
+            "cccccccccccc3333".to_string(),
+        ];
+        store
+            .start_yardd_run_with_history("1.0.0+CCCCCCCCCCCC", Some((&repo, Some(&history))))
+            .unwrap();
+        store
+            .start_yardd_run_with_history("1.0.0+cccccccccccc", Some((&repo, Some(&history))))
+            .unwrap();
         let posts = due(&store, "coordinator");
         assert_eq!(posts.len(), 1);
         assert_eq!(posts[0].ticket, Some(waited));
@@ -704,13 +753,72 @@ mod tests {
         let (store, _) = store();
         let waited = ticket(&store, "waited", &[]).id;
         let added = store
-            .add_commitment("coordinator", &format!("live:{waited}"), "tell the owner", CAP)
+            .add_commitment(
+                "coordinator",
+                &format!("live:{waited}"),
+                "tell the owner",
+                CAP,
+            )
             .unwrap();
         // These are parent and child commits in this repository; only the
         // parent's merge is recorded in the store.
         merge(&store, waited, "1ddf248f2cf312f22c5726ecde6e719c7993733f");
-        store.start_yardd_run_of("1.0.0+72d5c77b3eed").unwrap();
+        let history = vec![
+            "1ddf248f2cf312f22c5726ecde6e719c7993733f".to_string(),
+            "72d5c77b3eed39ab4c68fa78ce417a12265af8d2".to_string(),
+        ];
+        let repo = store.ticket(waited).unwrap().repo;
+        store
+            .start_yardd_run_with_history("1.0.0+72d5c77b3eed", Some((&repo, Some(&history))))
+            .unwrap();
         assert_eq!(state(&store, &added), CommitmentState::Fired);
+    }
+
+    #[test]
+    fn live_history_refuses_already_live_and_keeps_later_or_unreadable_open() {
+        let (store, _) = store();
+        let equal = ticket(&store, "equal", &[]).id;
+        let later = ticket(&store, "later", &[]).id;
+        let mut other = new_ticket("other repo", &[]);
+        other.repo = "example/other".to_string();
+        let other = store.new_ticket(&other).unwrap().id;
+        let other_wait = store
+            .add_commitment("coordinator", &format!("live:{other}"), "x", CAP)
+            .unwrap();
+        let equal_wait = store
+            .add_commitment("coordinator", &format!("live:{equal}"), "x", CAP)
+            .unwrap();
+        let later_wait = store
+            .add_commitment("coordinator", &format!("live:{later}"), "x", CAP)
+            .unwrap();
+        let build = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        merge(&store, equal, build);
+        merge(&store, later, "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
+        merge(&store, other, build);
+        let repo = store.ticket(equal).unwrap().repo;
+        store.start_yardd_run_of("1.0+aaaaaaaaaaaa").unwrap();
+        assert_eq!(state(&store, &equal_wait), CommitmentState::Open);
+        assert_eq!(state(&store, &other_wait), CommitmentState::Open);
+        store
+            .start_yardd_run_with_history("1.0+aaaaaaaaaaaa", Some((&repo, None)))
+            .unwrap();
+        assert_eq!(state(&store, &equal_wait), CommitmentState::Open);
+        assert_eq!(state(&store, &later_wait), CommitmentState::Open);
+        assert_eq!(state(&store, &other_wait), CommitmentState::Open);
+        let history = vec![build.to_string()];
+        store
+            .start_yardd_run_with_history("1.0+aaaaaaaaaaaa", Some((&repo, Some(&history))))
+            .unwrap();
+        assert_eq!(state(&store, &equal_wait), CommitmentState::Fired);
+        assert_eq!(state(&store, &later_wait), CommitmentState::Open);
+        assert_eq!(state(&store, &other_wait), CommitmentState::Fired);
+        assert!(
+            store
+                .add_commitment("coordinator", &format!("live:{equal}"), "x", CAP)
+                .unwrap_err()
+                .to_string()
+                .contains("live in the running build")
+        );
     }
 
     #[test]
