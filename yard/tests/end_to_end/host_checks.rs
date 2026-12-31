@@ -6,6 +6,7 @@ use super::check_failures::local_failure;
 use super::receipts::jobs_of;
 use super::*;
 use crate::hermetic;
+use yard::StoreConfig;
 use yard::conductor::OtherHosts;
 use yard::config::HostCheck;
 use yard::store::StoreError;

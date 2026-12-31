@@ -1,4 +1,5 @@
 use super::*;
+use yard::StoreConfig;
 use yard::ports::job_runner::UNSENT_CHECK_LOG;
 
 // ci-throughput.md, section 3: a CI failure that stands after wait_ci's

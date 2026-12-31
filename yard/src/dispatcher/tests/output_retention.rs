@@ -1,5 +1,6 @@
 //! Output retention uses job end times and survives a dispatcher restart.
 use super::*;
+use crate::StoreConfig;
 
 #[test]
 fn startup_and_daily_sweep_keep_recent_outputs_across_restart() {

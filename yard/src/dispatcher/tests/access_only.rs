@@ -1,6 +1,7 @@
 //! Access-only repos must not spend requests or start factory work.
 
 use super::*;
+use crate::StoreConfig;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 struct ReloadingPass {

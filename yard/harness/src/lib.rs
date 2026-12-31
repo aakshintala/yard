@@ -22,7 +22,7 @@ pub mod env;
 pub mod fiber;
 pub mod grok;
 #[cfg(test)]
-#[path = "../../src/testing/hermetic.rs"]
+#[path = "../../store/src/testing/hermetic.rs"]
 pub(crate) mod hermetic;
 mod inbox;
 pub mod pi;

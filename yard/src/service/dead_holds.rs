@@ -3,6 +3,7 @@
 
 use super::Shared;
 use super::slot;
+use crate::StoreConfig;
 use crate::ports::clock::SystemClock;
 use crate::store::{Store, StoreError};
 use std::sync::Arc;

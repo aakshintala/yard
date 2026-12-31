@@ -3,6 +3,7 @@
 //! their host has left the config, and then the ticket closes.
 
 use super::*;
+use crate::StoreConfig;
 use crate::ports::job_runner::{JobKind, JobState, Usage};
 use crate::store::testing::ticket;
 use crate::types::JobId;

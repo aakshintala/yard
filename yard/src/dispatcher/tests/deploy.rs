@@ -3,6 +3,7 @@
 //! section 9a).
 
 use super::*;
+use crate::StoreConfig;
 use crate::config::CiVerdict;
 use crate::ports::clock::fake::FakeClock;
 use crate::ports::job_runner::{JobRunner, fake::FakeJobRunner};
