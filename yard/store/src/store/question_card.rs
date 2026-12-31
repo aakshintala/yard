@@ -30,6 +30,10 @@ struct Field {
     key: Option<String>,
     label: String,
     kind: Kind,
+    required: bool,
+    show_when: Option<(String, Value)>,
+    min_len: Option<u64>,
+    max_len: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -207,6 +211,10 @@ impl Field {
                 key: None,
                 label: String::new(),
                 kind: Kind::Note(text),
+                required: false,
+                show_when: None,
+                min_len: None,
+                max_len: None,
             });
         }
         let key = match value.get("key") {
@@ -232,7 +240,37 @@ impl Field {
                 ));
             }
         };
-        let map = object(value, &at, allowed)?;
+        let mut allowed = allowed.to_vec();
+        allowed.extend(["required", "show_when"]);
+        if kind == "text" {
+            allowed.extend(["min_len", "max_len"]);
+        }
+        let map = object(value, &at, &allowed)?;
+        let required = flag(map, &at, "required")?;
+        let show_when = match map.get("show_when") {
+            None => None,
+            Some(value) => {
+                let condition = object(value, &at, &["field", "equals"])?;
+                let field = text_of(condition, &at, "field")?;
+                let equals = condition
+                    .get("equals")
+                    .ok_or_else(|| format!("{at}: `show_when` needs `equals`"))?
+                    .clone();
+                Some((field, equals))
+            }
+        };
+        let length = |name: &str| -> Result<Option<u64>, String> {
+            map.get(name)
+                .map(|v| {
+                    v.as_u64()
+                        .ok_or_else(|| format!("{at}: `{name}` must be a nonnegative integer"))
+                })
+                .transpose()
+        };
+        let (min_len, max_len) = (length("min_len")?, length("max_len")?);
+        if min_len.zip(max_len).is_some_and(|(min, max)| min > max) {
+            return Err(format!("{at}: `min_len` must be at most `max_len`"));
+        }
         let label = text_of(map, &at, "label")?;
         let kind = match kind {
             "text" => Kind::Text {
@@ -320,6 +358,10 @@ impl Field {
             key: Some(key),
             label,
             kind,
+            required,
+            show_when,
+            min_len,
+            max_len,
         })
     }
 
@@ -504,6 +546,24 @@ impl QuestionCard {
             }
             fields.push(field);
         }
+        for field in &fields {
+            let mut seen = std::collections::HashSet::new();
+            let mut current = field;
+            while let Some((key, _)) = &current.show_when {
+                if !seen.insert(key) {
+                    return Err(format!("{}: `show_when` has a cycle", field.named(0)));
+                }
+                current = fields
+                    .iter()
+                    .find(|f| f.key.as_ref() == Some(key))
+                    .ok_or_else(|| {
+                        format!(
+                            "{}: `show_when` names unknown field `{key}`",
+                            field.named(0)
+                        )
+                    })?;
+            }
+        }
         let raw = list("buttons")?;
         if !(1..=4).contains(&raw.len()) {
             return Err(format!("the card holds 1 to 4 buttons, not {}", raw.len()));
@@ -553,10 +613,40 @@ impl QuestionCard {
         for (index, field) in self.fields.iter().enumerate() {
             let Some(key) = &field.key else { continue };
             let at = format!("{what} {}", field.named(index));
+            if what == "the value of"
+                && field
+                    .show_when
+                    .as_ref()
+                    .is_some_and(|(other, expected)| values.get(other) != Some(expected))
+            {
+                if values.contains_key(key) {
+                    return Err(format!("{at}: hidden field must be omitted"));
+                }
+                continue;
+            }
             let value = values.get(key).ok_or_else(|| {
                 format!("values: `{key}` is missing: every field but a note takes a value")
             })?;
             field.check(value, &at)?;
+            if what == "the value of" {
+                let empty = match value {
+                    Value::Null | Value::Bool(false) => true,
+                    Value::String(s) => s.is_empty(),
+                    Value::Array(a) => a.is_empty(),
+                    _ => false,
+                };
+                if field.required && empty {
+                    return Err(format!("{at}: required"));
+                }
+                if let Some(text) = value.as_str() {
+                    let len = text.chars().count() as u64;
+                    if field.min_len.is_some_and(|min| len < min)
+                        || field.max_len.is_some_and(|max| len > max)
+                    {
+                        return Err(format!("{at}: text length is outside its bounds"));
+                    }
+                }
+            }
         }
         if let Some(extra) = values.keys().find(|key| {
             !self
@@ -629,7 +719,10 @@ impl QuestionCard {
         let mut lines = vec![button.says.clone()];
         for field in &self.fields {
             let Some(key) = &field.key else { continue };
-            let (given, start) = (&values[key], &self.values[key]);
+            let Some(given) = values.get(key) else {
+                continue;
+            };
+            let start = &self.values[key];
             if !field.same(given, start) {
                 changed.push(key.clone());
                 lines.push(format!("{}: {}", field.label, field.shown(given)));
@@ -907,6 +1000,59 @@ mod tests {
         ok(
             json!({"key": "f", "type": "pick", "label": "P", "options": [{"label": "A", "value": "a"}, {"label": "A", "value": "b"}]}),
             json!(null),
+        );
+    }
+
+    #[test]
+    fn conditional_required_and_length_rules_are_checked_on_answers() {
+        let value = json!({
+            "fields": [
+                {"type":"check","key":"more","label":"More"},
+                {"type":"text","key":"reason","label":"Reason","required":true,"min_len":2,"max_len":3,
+                 "show_when":{"field":"more","equals":true}}
+            ],
+            "buttons":[{"id":"go","label":"Go","says":"Go"}],
+            "values":{"more":false,"reason":""}
+        });
+        let card = QuestionCard::parse_file(&value.to_string()).unwrap();
+        let values = |v: Value| v.as_object().unwrap().clone();
+        assert!(card.answer("go", &values(json!({"more":false}))).is_ok());
+        assert!(
+            card.answer("go", &values(json!({"more":false,"reason":"ok"})))
+                .unwrap_err()
+                .contains("reason")
+        );
+        for reason in ["", "a", "abcd"] {
+            assert!(
+                card.answer("go", &values(json!({"more":true,"reason":reason})))
+                    .unwrap_err()
+                    .contains("reason")
+            );
+        }
+        assert!(
+            card.answer("go", &values(json!({"more":true,"reason":"éé"})))
+                .is_ok()
+        );
+        let mut bad = value.clone();
+        bad["fields"][1]["show_when"]["field"] = json!("missing");
+        assert!(
+            QuestionCard::parse_file(&bad.to_string())
+                .unwrap_err()
+                .contains("reason")
+        );
+        bad = value.clone();
+        bad["fields"][1]["min_len"] = json!(4);
+        assert!(
+            QuestionCard::parse_file(&bad.to_string())
+                .unwrap_err()
+                .contains("reason")
+        );
+        bad = value;
+        bad["fields"][0]["show_when"] = json!({"field":"reason","equals":"ok"});
+        assert!(
+            QuestionCard::parse_file(&bad.to_string())
+                .unwrap_err()
+                .contains("cycle")
         );
     }
 

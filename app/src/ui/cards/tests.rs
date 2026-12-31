@@ -722,6 +722,42 @@ fn iphone_form_card_controls_have_44_point_targets() {
 }
 
 #[test]
+fn conditional_field_and_length_error_follow_the_owners_edits() {
+    let fake = Arc::new(Fake::console());
+    let card = json!({"v":1,
+        "fields":[
+            {"type":"check","key":"more","label":"More"},
+            {"type":"text","key":"reason","label":"Reason","required":true,"min_len":2,"max_len":3,
+             "show_when":{"field":"more","equals":true}}
+        ],
+        "buttons":[{"id":"go","label":"Go","says":"Go"}],
+        "values":{"more":false,"reason":""}
+    });
+    serve(&fake, 10, with_card(card));
+    let mut rt = opened(&fake, TALL, 10);
+    assert!(!has(&rt, "field-18-reason"));
+    press_words(&mut rt, "field-18-more", "More");
+    assert!(has(&rt, "field-18-reason"));
+    assert!(shows(&rt, "Reason: required"));
+    click(&mut rt, "button-18-go");
+    assert!(sent(&fake, "/api/questions/18/answer").is_empty());
+    typed(&mut rt, "field-18-reason", "a");
+    assert!(shows(&rt, "Reason: enter at least 2 characters"));
+    typed(&mut rt, "field-18-reason", "b");
+    assert!(!has(&rt, "field-error-18-reason"));
+    assert!(!has(&rt, "card-error-18"));
+    typed(&mut rt, "field-18-reason", "cd");
+    assert!(shows(&rt, "Reason: enter at most 3 characters"));
+    press_words(&mut rt, "field-18-more", "More");
+    assert!(!has(&rt, "field-18-reason"));
+    click(&mut rt, "button-18-go");
+    assert_eq!(
+        sent(&fake, "/api/questions/18/answer"),
+        [json!({"source":"go","values":{"more":false}})]
+    );
+}
+
+#[test]
 fn a_form_card_draws_each_field_kind_and_sends_its_values_with_the_button() {
     let fake = Arc::new(Fake::console());
     serve(&fake, 10, with_card(every_field()));

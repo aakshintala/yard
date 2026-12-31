@@ -96,6 +96,68 @@ impl Form {
         }
     }
 
+    /// Whether a field's condition is met, including the visibility of its dependency.
+    pub(super) fn visible(&self, card: &FormCard, field: &Field) -> bool {
+        fn visit(form: &Form, card: &FormCard, field: &Field, seen: &mut HashSet<String>) -> bool {
+            let Some(condition) = field.rules().and_then(|r| r.show_when.as_ref()) else {
+                return true;
+            };
+            if !seen.insert(condition.field.clone()) {
+                return false;
+            }
+            let Some(other) = card
+                .fields
+                .iter()
+                .find(|f| f.named().is_some_and(|(key, _)| key == condition.field))
+            else {
+                return false;
+            };
+            if !visit(form, card, other, seen) {
+                return false;
+            }
+            let mut value = form.value(&condition.field);
+            if matches!(other, Field::Number { .. })
+                && let Some(s) = value.as_str()
+                && let Ok(n) = s.trim().parse::<f64>()
+            {
+                value = number(n);
+            }
+            value == condition.equals
+        }
+        visit(self, card, field, &mut HashSet::new())
+    }
+
+    pub(super) fn rule_error(&self, field: &Field) -> Option<String> {
+        let (key, label) = field.named()?;
+        let rules = field.rules()?;
+        let value = self.value(key);
+        let empty = match &value {
+            Value::Null | Value::Bool(false) => true,
+            Value::String(s) => s.is_empty(),
+            Value::Array(a) => a.is_empty(),
+            _ => false,
+        };
+        if rules.required && empty {
+            return Some(format!("{label}: required"));
+        }
+        if let Field::Text { .. } = field {
+            let len = value.as_str().unwrap_or("").chars().count();
+            if rules.min_len.is_some_and(|min| len < min) {
+                return Some(format!(
+                    "{label}: enter at least {} characters",
+                    rules.min_len.unwrap()
+                ));
+            }
+            if rules.max_len.is_some_and(|max| len > max) {
+                return Some(format!(
+                    "{label}: enter at most {} characters",
+                    rules.max_len.unwrap()
+                ));
+            }
+        }
+        None
+    }
+
     /// The values to send, or the line that says which field is wrong.
     pub(super) fn read(&self, card: &FormCard) -> Result<Map<String, Value>, String> {
         let mut out = Map::new();
@@ -103,6 +165,12 @@ impl Form {
             let Some((key, label)) = f.named() else {
                 continue;
             };
+            if !self.visible(card, f) {
+                continue;
+            }
+            if let Some(error) = self.rule_error(f) {
+                return Err(error);
+            }
             let v = match f {
                 Field::Number {
                     min: Some(_),

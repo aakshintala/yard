@@ -56,11 +56,18 @@ Field types:
 
 Every field but `note` has a `key`, unique in the card, and a `label`.
 A key is lowercase letters, digits and `_`.
+A value-taking field may have `required` (a boolean) and `show_when` (`{"field": "key", "equals": value}`); a text field may also have `min_len` and `max_len` (nonnegative character counts, inclusive).
+A field is shown only when the named field is visible and its value equals `equals`; a hidden field is omitted from the answer and is not required.
+A required field cannot be empty: empty text or selection, null and false are empty.
+Length counts Unicode scalar values, and applies to empty text too.
+Starting values need not satisfy these answer-only rules, so an owner can fill a required field.
+Unknown condition fields, cyclic conditions, malformed properties and a minimum greater than the maximum are refused when the card is posted.
+The app shows validation errors while typing, and yardd checks the answer again.
 
 | Rule | Detail |
 |---|---|
 | Unknown keys | Refused, at every level. `yardd` checks a card with typed structures of its own |
-| Starting values | Each must be valid for its field. A `text` may start empty and a `pick` with nothing chosen, and each may be sent back so: no field must be filled before a press (see Later) |
+| Starting values | Each must be valid for its field's type. A `text` may start empty and a `pick` with nothing chosen; the optional answer rules above may require more before a press |
 | Size | The file is at most 16 KB |
 | Nothing loaded | No field type takes a URL, an image or markup. A `note` and a `label` are drawn as plain text |
 | No secrets | There is no hidden or password field. No secret goes through the board |
@@ -122,7 +129,7 @@ A client that cannot draw a card shows the text form and the reply box, and says
 1. Refuses as it does today: the question is closed, answered or withdrawn (409), not the owner's to answer (403), or carries `keep_list` without what its tier needs (401).
 2. Finds the button in the stored card.
    An unknown `source` is 400.
-3. Checks `values`: exactly the card's keys, each valid for its field by the table above.
+3. Checks `values`: exactly the visible card keys, each valid for its field and answer rules above.
    The request body as sent is at most 24 KB.
    A `keep_list` answer sends that body again as a JSON string inside the challenge request (console-api.md, Sign-in), where escaping can at most double it, so the challenge request stays under the 64 KiB limit.
    The page counts the body before a press and says when the answers are too long.
@@ -363,7 +370,6 @@ It is the name to come back to only if the app ever fronts more than yard.
 - The app: its own design, Mac first (see "What is fixed, and what is not").
   That design decides again between this format and A2UI.
 - An A2UI renderer for the app's toolkit, as a contribution to it, if A2UI is adopted and the toolkit has none.
-- A field the owner must fill before a button is pressed.
 - A diff drawn in the client, with coloured code.
 - A card with no button on a role's report: a comparison or a table to read.
 - An approval that names one exact command and runs it once, as approved.
