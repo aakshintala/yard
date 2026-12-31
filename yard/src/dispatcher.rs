@@ -282,7 +282,7 @@ impl Dispatcher {
         let store = Store::open_configured(&file, clock.clone())?;
         // A new run of yardd: rows the last left open end where it was last
         // seen (worker.md section 6b).
-        store.start_yardd_run()?;
+        crate::service::live_reminders::start(&store, &file, crate::values::constants::VERSION)?;
         store.refresh_round_alerts()?;
         let started_at = clock.now().0;
         shared.tick.mark_ended(clock.as_ref());
@@ -566,7 +566,12 @@ impl Dispatcher {
     pub fn tick(&mut self) -> Result<Vec<TicketId>, DispatchError> {
         *self.stop_targets.get_mut() = Some(HashMap::new());
         self.store.keep_histories();
-        let launched = self.run_tick();
+        let shared = self.shared.clone();
+        let clock = self.clock.clone();
+        let launched = {
+            let _span = shared.work.span(&*clock, "dispatcher tick");
+            self.run_tick()
+        };
         *self.stop_targets.get_mut() = None;
         let too_large = self.store.drop_histories();
         if too_large > 0 {
@@ -579,6 +584,9 @@ impl Dispatcher {
         // Worker-only traffic must give them back too, without waiting for
         // a large console request to happen to trim the allocator.
         crate::memory::trim_after_work();
+        if let Err(error) = shared.work.save(&self.store, &*clock, self.started_at) {
+            eprintln!("yardd: keeping what it was doing: {error}");
+        }
         launched
     }
 
@@ -586,7 +594,9 @@ impl Dispatcher {
         // What `yard status` says of a tick that runs long: each step names
         // itself before it starts, and the drop, on any end, clears it.
         let shared = self.shared.clone();
-        let progress = shared.tick.begin(self.clock.clone());
+        let clock = self.clock.clone();
+        let mut progress = shared.tick.begin(clock.clone());
+        progress.note_in(&shared.work, &*clock);
         self.passes.retain(|pass| !pass.is_finished());
         progress.step("taking the config in force");
         self.take_config()?;

@@ -6,11 +6,12 @@
 //! Edit it for: What is measured of a request.
 
 use std::collections::BTreeMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
+use super::work_log::{Span, WorkLog};
 use crate::ports::clock::Clock;
 use crate::store::RequestTallies;
 
@@ -23,6 +24,7 @@ pub(super) struct Requests {
     totals: Mutex<BTreeMap<String, Total>>,
     /// What the dispatcher has not written to the store yet.
     unsaved: Mutex<RequestTallies>,
+    work: Arc<WorkLog>,
 }
 
 #[derive(Clone, Default)]
@@ -38,11 +40,20 @@ impl Default for Requests {
             since: crate::ports::clock::SystemClock.now().0,
             totals: Mutex::default(),
             unsaved: Mutex::default(),
+            work: Arc::default(),
         }
     }
 }
 
 impl Requests {
+    /// Totals whose requests are also noted in `work`.
+    pub(super) fn noting(work: Arc<WorkLog>) -> Self {
+        Self {
+            work,
+            ..Self::default()
+        }
+    }
+
     /// Measure a request; `time` says when it completed.
     pub(super) fn guard<'a>(&'a self, time: &'a dyn Clock) -> Guard<'a> {
         Guard {
@@ -53,6 +64,7 @@ impl Requests {
             kind: "other".into(),
             began: Instant::now(),
             in_history: true,
+            span: self.work.unnamed(time, "other"),
         }
     }
 
@@ -107,10 +119,18 @@ pub(super) struct Guard<'a> {
     began: Instant,
     in_history: bool,
     time: &'a dyn Clock,
+    span: Span<'a>,
 }
 
 impl Guard<'_> {
     pub(super) fn kind(&mut self, kind: String) {
+        self.span.rename(kind.clone());
+        self.kind = kind;
+    }
+
+    /// The kind unless [`Guard::kind`] says another later.
+    pub(super) fn kind_for_now(&mut self, kind: String) {
+        self.span.rename_for_now(kind.clone());
         self.kind = kind;
     }
 }
@@ -274,6 +294,24 @@ mod tests {
         let snapshot = requests.snapshot().0;
         assert_eq!(snapshot["kinds"][0]["count"], 1);
         assert_eq!(snapshot["kinds"][0]["kind"], "GET /api/tickets/{id}");
+    }
+
+    #[test]
+    fn a_request_is_noted_under_its_kind() {
+        let dir = crate::testing::TempDir::new("requests", "work");
+        let clock: Arc<dyn Clock> = Arc::new(FakeClock::new(Timestamp(1_000)));
+        let store = crate::store::Store::open(&dir.path().join("yard.db"), clock.clone()).unwrap();
+        let requests = Requests::default();
+        // A tick saves while the request is not yet named.
+        let mut request = requests.guard(&*clock);
+        requests.work.save(&store, &*clock, 0).unwrap();
+        request.kind_for_now("command refused".into());
+        requests.work.save(&store, &*clock, 0).unwrap();
+        request.kind("command status".into());
+        drop(request);
+        requests.work.save(&store, &*clock, 0).unwrap();
+        let kept = store.yardd_work(Timestamp(0)).unwrap();
+        assert_eq!(kept[0].kinds.keys().collect::<Vec<_>>(), ["command status"]);
     }
 
     #[test]
