@@ -132,6 +132,9 @@ pub(super) fn names_a_path(command: &Command) -> Option<&'static str> {
             command: crate::cli::FileCommand::Get { .. },
         } => Some("out"),
         Command::File { .. } => None,
+        Command::Skill {
+            command: crate::cli::SkillCommand::Show { out: Some(_), .. },
+        } => Some("out"),
         Command::Outside {
             command: crate::cli::OutsideCommand::Ask { text_file, .. },
         } => text_file
@@ -226,6 +229,7 @@ pub(super) fn names_a_path(command: &Command) -> Option<&'static str> {
         | Command::Session { .. }
         | Command::Journal { .. }
         | Command::Shelf { .. }
+        | Command::Skill { .. }
         | Command::Search(crate::cli::SearchArgs { .. })
         | Command::Query(_)
         | Command::Find(_)
@@ -251,6 +255,7 @@ pub(super) fn names_a_path(command: &Command) -> Option<&'static str> {
         | Command::Stats { .. }
         | Command::Flake { .. }
         | Command::Guide { .. }
+        | Command::Repo { .. }
         | Command::Check { .. } => None,
     }
 }

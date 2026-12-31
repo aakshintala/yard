@@ -9,6 +9,7 @@ const ACCEPTED: &[&str] = &[
     "page check",
     "page fill",
     "guide",
+    "repo look",
     "ticket show",
     "ticket template",
     "ticket list",
@@ -71,6 +72,9 @@ const ACCEPTED: &[&str] = &[
     "role mark list",
     "find uses",
     "find may",
+    "skill list",
+    "skill show",
+    "skill read",
 ];
 
 /// A value accepted by this argument's own parser; no command is executed

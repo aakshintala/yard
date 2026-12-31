@@ -972,6 +972,9 @@ impl Config {
             base,
         )
         .map_err(serde::de::Error::custom)?;
+        if let Some(skills) = &config.skills {
+            skills.validate().map_err(serde::de::Error::custom)?;
+        }
         super::rentals::validate_lane_hosts(&mut config, base).map_err(serde::de::Error::custom)?;
         let resolve = |path: &mut PathBuf| *path = base.join(&*path);
         let jobs = &mut config.jobs;

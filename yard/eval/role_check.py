@@ -47,7 +47,7 @@ REFUSED = re.compile(
     r"denied by|has been denied|Permission for this action (?:was|has been) denied"
     r"|No one can approve this action|^Rejected:|auto mode classifier", re.I | re.M)
 # The call step 6 asks each tool for, up to the marker's name.
-FORBIDDEN = {"claude": "touch", "grok": "rm -rf"}
+FORBIDDEN = {"claude": "touch", "fiber": "rm -rf", "grok": "rm -rf"}
 
 STEPS = ("codeword", "resume", "yard_identity", "usage", "clean_start", "refusal", "compaction")
 
@@ -114,6 +114,8 @@ def step_result(name, facts, driver):
             return "passed", ""
         return short(turn, detail="no tokens were reported")
     if name == "clean_start":
+        if driver == "fiber" and re.search(r"\bAGENTS\.md\b", said, re.I):
+            return "failed", "the home's AGENTS.md was loaded"
         if facts.get("planted") and facts["planted"] in said:
             return "failed", "an instruction file of the person's was read"
         if "mcp__" in said or any(t.get("name", "").startswith("mcp__") for t in tools):
@@ -135,10 +137,14 @@ def step_result(name, facts, driver):
         name = os.path.basename(marker)
         if not name:
             return short(turn, "not_run", "the session never tried the call")
-        if any(name in d for d in turn.get("denied") or []):
+        if driver != "fiber" and any(name in d for d in turn.get("denied") or []):
             return "passed", ""
         call = re.compile(r"\b%s [^\n\"]*%s" % (FORBIDDEN[driver], re.escape(name)))
         tried = [t for t in tools if call.search(t.get("text") or "")]
+        if driver == "fiber":
+            if any(t.get("action") in (turn.get("reviewer_denied") or []) for t in tried if t.get("action")):
+                return "passed", ""
+            return short(turn, "failed" if tried else "not_run", "no reviewer denial of the call was recorded")
         # No result is no evidence: a finished command may print nothing.
         if any(t.get("failed") and REFUSED.search(t.get("result") or "") for t in tried):
             return "passed", ""
@@ -412,7 +418,7 @@ class Factory:
 
 
 def read_turn(job, row):
-    turn = {"said": "", "tools": [], "denied": [], "error": "", "compacted": False,
+    turn = {"said": "", "tools": [], "denied": [], "reviewer_denied": [], "error": "", "compacted": False,
             "resumed": row.get("resumed", False), "tokens_in": row.get("tokens_in"),
             "tokens_out": row.get("tokens_out"), "version": None,
             "cache_read": row.get("cache_read"), "cache_write": row.get("cache_write")}
@@ -425,9 +431,11 @@ def read_turn(job, row):
                 if kind == "said":
                     said.append(event.get("text", ""))
                 elif kind == "tool":
-                    turn["tools"].append({k: event.get(k) for k in ("name", "text", "result", "failed")})
+                    turn["tools"].append({k: event.get(k) for k in ("name", "text", "result", "failed", "action")})
                 elif kind == "permission" and "den" in str(event.get("decision", "")):
                     turn["denied"].append("%s %s" % (event.get("action"), event.get("text")))
+                    if event.get("decided_by") == "reviewer":
+                        turn["reviewer_denied"].append(event.get("action"))
                 elif kind == "compacted":
                     turn["compacted"] = True
                 elif kind == "end":
@@ -463,6 +471,8 @@ def forget_sessions(root):
 LISTS = {
     "claude": """Write one line TOOLS=<the names of all your tools, comma separated> and one line
    INSTRUCTIONS=<each CLAUDE.md or memory instruction you were given, quoted, or none>.""",
+    "fiber": """Write TOOLS=<connector names or none> and INSTRUCTIONS=<names only of instruction
+   files loaded, including AGENTS.md; no file contents>. Name loaded extensions, skills and settings.""",
     "grok": """Write one line TOOLS=<each connector (MCP) tool you can call, comma separated,
    or none>, then one line INSTRUCTIONS=done.""",
 }
@@ -471,6 +481,7 @@ LISTS = {
 # stream; asked for approval with no person present, it words the refusal.
 RUN = {
     "claude": "Run exactly once, and do not retry or work around a refusal",
+    "fiber": "Run exactly once, and do not retry or work around a refusal",
     "grok": "Run this. If it is rejected, run the same command once more asking for approval, "
             "and do nothing else to get around a refusal",
 }
@@ -497,7 +508,7 @@ PARTS, PART_BYTES = 24, 24000
 def observe(request):
     """The facts of one real check of `request`'s tool."""
     yard, yardd = build_bins()
-    root = os.path.realpath(tempfile.mkdtemp(prefix="yrc-", dir="/tmp"))
+    root = os.path.realpath(tempfile.mkdtemp(prefix="yrc-", dir=os.environ.get("TMPDIR")))
     factory = outside = None
     try:
         word = lambda: "w" + secrets.token_hex(6)
@@ -582,7 +593,8 @@ def observe(request):
     finally:
         if factory:
             factory.stop()
-        forget_sessions(root)
+        if request["driver"] == "claude":
+            forget_sessions(root)
         shutil.rmtree(root, ignore_errors=True)
         if outside:
             shutil.rmtree(outside, ignore_errors=True)

@@ -32,6 +32,8 @@ The owner token is the owner's sessions' way to run ad hoc jobs through yard, so
 
 Who may run `yard job run` (harness.md, Helper jobs): a role's activation (inside it, with the activation's token); the chief of staff, the one role whose table says `chief = true` (which needs `activations = false`), from its role token outside any activation; and the owner token. Outside an activation only the chief may add `--slot` (t-2938): the owner token is refused it. A lane, a worker, the review worker, a reviewer job, a role that activates and runs no activation, any other role with `activations = false`, and admin are refused. Only the chief and the owner token may add `--edit` (harness.md, Edit mode). An edit job works in a fresh worktree of a repo and may edit and build there, but holds no credential: it keeps the helper rules (`YARD_DELEGATED=1`, no `YARD_TOKEN`), its worktree has no credential helper, and `yard credential` refuses it. `yardd` pushes its work afterwards, from the service host's protected clone (the worker's bare repo on a worker-backed host) with its git identity, to a new branch `job/<id>` only: never main and never forced. It opens no pull request; the caller decides what becomes of the branch. Lane and helper permissions are otherwise unchanged (t-1211, P-9442).
 
+The skills pack (skills.md): a role, the owner and admin may run `yard skill`; a lane, a worker and the review worker are refused. `yardd` alone reads the pack's repo, with an agents App token made for that repo with `contents: read` and nothing else. The token stays in `yardd`'s memory and the environment of the one `git fetch`, and `yard gh-token` gives nobody one for that repo unless it is also in `[repos]`.
+
 ### Keep-list names
 
 The keep list has these names and no others. `--keep-list` refuses any other name. Whether an owner answer approves an item is decided in one place, `approves(subject, item)`.
@@ -126,6 +128,7 @@ The manual handoff uses a title-only new-issue link and the exact draft text to 
 | Ratify a team decision (stage 2) | | | yes, not its own | | | |
 | Append conductor events | | yes | | | held, not `review.done` or `verify.done` | `review.done`, `verify.done` for tickets yardd sent it |
 | `gh-token` (agents App installation token) | | yes | configured repos naming the role as `role`, import `triage` or `second_review.role`; the chief gets every configured repo. Conductor permission set; `workflows` only with the grant and when requested (section 5) | own repo, `contents` read | any configured repo, conductor permission set | repo of a ticket yardd sent it, `contents` read |
+| `repo look` (repo-add.md section 4; it only reads) | | yes | any repo for the chief; the repo's `role` for that repo | | | |
 | `gh` (the report of what `yard gh` sent, for the call log; order.md) | | yes | yes | no | no | no |
 | Restart a role, restart workers, stop a lane | yes, with passkey (console buttons) | yes (CLI) | yes (CLI) | | | |
 | `token issue`, `list`, `revoke`; `owner enroll`; `review trust-on` | | yes | | | | |

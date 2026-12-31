@@ -126,6 +126,8 @@ pub(crate) fn repos(clones: &Path) -> Vec<String> {
         .flat_map(|(owner, path)| {
             dirs(&path)
                 .into_iter()
+                // One half made or half removed is not a clone to work in.
+                .filter(|(name, _)| !name.contains(crate::ports::git::live::clones::UNFINISHED))
                 .filter(|(_, clone)| is_clone(clone))
                 .map(move |(name, _)| format!("{owner}/{name}"))
         })

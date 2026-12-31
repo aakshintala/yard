@@ -139,6 +139,10 @@ pub struct Config {
     /// jobs start unpinned.
     #[serde(default)]
     pub(crate) tools: Option<Tools>,
+    /// Optional: the one collection of skills roles search and load
+    /// (`docs/design/skills.md`). Absent, `yard skill` says none is set up.
+    #[serde(default)]
+    pub(crate) skills: Option<Skills>,
     /// How long a wait lasts before the owner hears of it.
     #[serde(default)]
     pub waits: Waits,
