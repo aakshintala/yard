@@ -203,6 +203,7 @@ pub(super) fn needs_confirmed(command: &Command) -> bool {
         | Command::GhToken(_)
         | Command::Gh(_) => false,
         Command::Find(args) => args.only_reads(),
+        Command::Skill { .. } => true,
         Command::Decision { command } => match command {
             DecisionCommand::Record { .. }
             | DecisionCommand::Use { .. }

@@ -939,6 +939,13 @@ pub(crate) fn authorize(
             _ if role => Ok(()),
             _ => refuse("search or query the store: only a role, the owner or admin may"),
         },
+        // The skills pack (skills.md): a lane gets its skills with its job,
+        // in a later slice.
+        Command::Skill { .. } => match who {
+            Owner | Admin => Ok(()),
+            _ if role => Ok(()),
+            _ => refuse("read the skills pack: only a role, the owner or admin may"),
+        },
         // The session log (harness.md section 3): the owner, admin and the
         // roles, and a lane, whose reads the store holds to the job its
         // token names: an author-side job its own ticket's runs, any other
@@ -1174,6 +1181,7 @@ pub(crate) fn owner_token_may(command: &Command) -> bool {
         | Command::Query(_)
         | Command::Page { .. }
         | Command::Find(_)
+        | Command::Skill { .. }
         | Command::Settings
         | Command::Export(ExportArgs {
             topic: Some(_),
@@ -1372,6 +1380,8 @@ pub(crate) fn always_applied(command: &Command) -> bool {
             | Command::Query(_)
             | Command::Page { .. }
             | Command::Find(_)
+            // New with the skills pack (skills.md): the same.
+            | Command::Skill { .. }
             // New with sessions (roles.md, section 10, R15) and the session
             // log (harness.md section 3).
             | Command::Session {

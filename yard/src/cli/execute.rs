@@ -370,6 +370,9 @@ pub(crate) fn execute_store_on(
             full,
         }) => search::query(store, select.as_deref(), *schema, *full),
         Command::Find(args) => find::stored(store, &find::known(config), args),
+        Command::Skill { command } => {
+            super::skill::skill_command(command, config, store.now(), None)
+        }
         Command::Activation {
             command: ActivationCommand::Restore,
         } => restore_command(store, config, stdin),
