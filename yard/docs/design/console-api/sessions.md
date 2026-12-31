@@ -164,5 +164,3 @@ No other parameter: the place and sender chips do not narrow session hits.
 | `hits[].role` | string or null | The run's role, for an activation | session_runs.role |
 | `hits[].at` | ms | When the event was written | session_events.at |
 | `hits[].snippet` | string | The matching text, each word found between `[` and `]` | session_events_fts |
-
-Until the panel's other kinds are built, the panel holds Sessions alone: "Search" in the left column, or Command-K (Control-K off the Mac), opens it in the list column, with the kind chip reading Sessions and no place or sender chip.

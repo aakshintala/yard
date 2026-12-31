@@ -3,7 +3,6 @@
 Settings holds what is administration: passkeys, backups, recorded answers, settings and the stopping controls.
 From 900px it is reached from the gear at the foot of the left column; under 900px from a gear at the top right of home, named "Settings".
 The route is `#settings`.
-The page binds no key for it: a browser keeps Command-comma for itself.
 The app's menu holds "Settings…" on Command-comma (app.md).
 
 In the app each row but "Theme" and "Text size" opens a screen of its own.
@@ -55,7 +54,7 @@ A head, Now, "Waiting on" and four tabs, in this order (D-584-1, t-1425):
 | Opening and closing | Rule |
 |---|---|
 | The button | The pill at the top of the Direct page, holding the role's name and its thread count, is one button. It carries no picture: the sheet shows that |
-| From 900px | The sheet opens in the right pane, where a thread goes, under an "About" bar with a close button. The conversation stays in view and usable, and the name shows pressed. Unlike a thread, the sheet never covers the conversation here: where a thread would not fit beside it ([A narrow window](../console-api.md#the-macs-shell)), the conversation keeps 320px, the sheet takes what is left, less than a thread's 460px, and the boundary between them does not drag. The name again, Escape or the close button shuts it |
+| From 900px | The sheet opens in the right pane, where a thread goes, under an "About" bar with a close button. The conversation stays in view and usable, and the name shows pressed. Unlike a thread, the sheet never covers the conversation here: where a thread would not fit beside it ([A narrow window](screens-shell.md#the-thread-beside-its-channel-from-900px)), the conversation keeps 320px, the sheet takes what is left, less than a thread's 460px, and the boundary between them does not drag. The name again, Escape or the close button shuts it |
 | A thread | A thread whose home is this Direct page goes over the sheet, and closing it brings the sheet back. A thread that lives in a channel opens in that channel |
 | From a thread | From 900px the sheet takes the thread's place and size in the right pane, under its About bar, without changing the main column. Close, Escape and Back return to the thread with its scroll and draft. Below 900px it is a screen over the thread, with Back to the thread. A sheet already under that thread does not leave a second copy on the stack. Moving to another place closes a sheet opened from a thread; the place keeps its thread, not the sheet |
 | Leaving the page | The page keeps its open sheet for the session, on the same tab, as a place keeps its thread (app.md, On the Mac) |
