@@ -20,6 +20,7 @@ fn cli_frames_cross_only_the_installed_account_relay() {
             home: dir.to_path_buf(),
             policy: dir.join("policy"),
             protected: vec![],
+            policy_owner: None,
         }),
     });
     let runner = Arc::new(Runner::new(config));

@@ -7,9 +7,9 @@
 
 use crate::config::{Config, Enforce};
 use crate::ports::PortError;
-use crate::ports::job_runner::JobRunner;
 use crate::ports::job_runner::role::RemoteRole;
-use crate::store::{Activation, RoleMapping, RoleRoute, Store, StoreError};
+use crate::ports::job_runner::{JobRunner, LaneToken};
+use crate::store::{Activation, Helper, RoleMapping, RoleRoute, Store, StoreError};
 use crate::types::Timestamp;
 use crate::values::relay::RelayRoute;
 
@@ -34,6 +34,17 @@ fn saved_relay(store: &Store, row: &Activation) -> Result<Option<RelayRoute>, St
     Ok(store
         .role_route(row.id)?
         .and_then(|saved| relay_of(row, &row.job_key(), saved)))
+}
+
+/// The relay route of the plain job `helper`, from its activation's saved
+/// route; `None` for one that runs on `yardd`'s own machine or a lane host.
+fn helper_relay(store: &Store, helper: &Helper) -> Result<Option<RelayRoute>, StoreError> {
+    let Some(row) = store.routed_activation(&helper.key)? else {
+        return Ok(None);
+    };
+    Ok(store
+        .role_route(row.id)?
+        .and_then(|saved| relay_of(&row, &helper.key, saved)))
 }
 
 /// The route a start was bound to.
@@ -79,6 +90,37 @@ pub(super) fn issue_token(
     }
     .map(drop)
     .map_err(|error| error.to_string())
+}
+
+/// Open the relay of the plain job `helper`, about to start, and issue the
+/// token its `yard` commands present there; `None` for one that does not run
+/// on another machine, which holds no token.
+pub(super) fn helper_token(
+    store: &Store,
+    config: &Config,
+    jobs: &dyn JobRunner,
+    helper: &Helper,
+    expires: Timestamp,
+) -> Result<Option<LaneToken>, String> {
+    let read = |error: StoreError| error.to_string();
+    let Some(route) = helper_relay(store, helper).map_err(read)? else {
+        return Ok(None);
+    };
+    let mapping = config.role_mapping(&route.role, &route.host)?;
+    jobs.open_relay(&route.key)
+        .map_err(|error| format!("its relay cannot be opened: {error}"))?;
+    let token = crate::service::actor::generate(crate::service::actor::Kind::Helper)
+        .map_err(|_| "no random bytes for its token".to_string())?;
+    store
+        .issue_relay_token(
+            config.identity.enforce == Enforce::On,
+            &mapping,
+            &route,
+            &crate::service::actor::hash(&token),
+            expires,
+        )
+        .map_err(read)?;
+    Ok(Some(LaneToken(token)))
 }
 
 /// Where the job keyed `key` runs when that is another machine: by its
@@ -172,15 +214,30 @@ pub(super) fn reopen(store: &Store, jobs: &dyn JobRunner, row: &Activation) {
     if row.stop_requested_at.is_some() {
         return;
     }
-    let opened = saved_relay(store, row)
-        .map_err(|error| error.to_string())
-        .and_then(|relay| match relay {
-            Some(route) => jobs
-                .open_relay(&route.key)
-                .map_err(|error| error.to_string()),
-            None => Ok(()),
-        });
-    if let Err(error) = opened {
+    if let Err(error) = open_again(jobs, saved_relay(store, row)) {
         eprintln!("yardd: relay of activation A-{}: {error}", row.id);
+    }
+}
+
+/// [`reopen`] for the running plain job `helper`, whose relay is its own. A
+/// kept one outlives its activation, and its relay with it.
+pub(super) fn reopen_helper(store: &Store, jobs: &dyn JobRunner, helper: &Helper) {
+    if helper.handle.is_none() {
+        return;
+    }
+    if let Err(error) = open_again(jobs, helper_relay(store, helper)) {
+        eprintln!("yardd: relay of helper job {}: {error}", helper.id.0);
+    }
+}
+
+fn open_again(
+    jobs: &dyn JobRunner,
+    relay: Result<Option<RelayRoute>, StoreError>,
+) -> Result<(), String> {
+    match relay.map_err(|error| error.to_string())? {
+        Some(route) => jobs
+            .open_relay(&route.key)
+            .map_err(|error| error.to_string()),
+        None => Ok(()),
     }
 }
