@@ -332,6 +332,7 @@ def unpack_build(data):
 
 def source_files(commit):
     paths = ['yard/deploy/systemd', 'yard/deploy/launchd', 'yard/deploy/yard-update.py',
+             'yard/deploy/INSTALL.md',
              'yard/deploy/install-update-helper.sh', 'yard/deploy/macos', 'yard/deploy/starter', 'yard/deploy/setup']
     names = run(['git', '-C', str(ROOT), 'ls-tree', '-r', '--name-only', commit, '--', *paths]).decode().splitlines()
     return {n.removeprefix('yard/'): run(['git', '-C', str(ROOT), 'show', f'{commit}:{n}']) for n in names}
