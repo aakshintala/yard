@@ -519,6 +519,8 @@ Split once: by step 3 or 4, within the crate, so the later move carries whole fi
 | `ui/recent.rs` | 13 | 2,159 | `recent/reads.rs` (184 to 540), `recent/rows.rs` (542 to 779), `recent/tests.rs` (from 833) | 4 |
 | `ui/mac_box.rs` | 13 | 1,920 | `mac_box/keys.rs` (22 to 180, 366 to 545), `mac_box/tests.rs` (from 626) | 4 |
 
+- **Recent and Mac box split (t-3314):** Recent reads, rows and tests, and Mac box draft and key handling and tests live in the modules above.
+  The move preserves behaviour, kept drawings and the workspace test count, and keeps the existing test paths and filters.
 - **Settings and search split (t-3313):** the shared page frame, search reads and rows, and each screen's tests live in the modules above.
   The move preserves behaviour, kept drawings and the workspace test count, and updates filters for moved tests.
 - **Channel and post actions split (t-3312):** channel reads and opening, and post swipe, sheet, destinations and words live in the modules above.
