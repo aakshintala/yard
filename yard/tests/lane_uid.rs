@@ -155,7 +155,7 @@ fn the_lane_uid_cannot_reach_the_store_the_keys_the_worker_token_or_its_environm
 
     // `yard check-perms` passes each path the probes below try.
     let stand = Stand { me, lane: lane_ids };
-    let lines = check_perms::lines(&config, Some(&worker), &credentials, &stand);
+    let lines = check_perms::lines(&config, Some(&worker), &credentials, &stand, None);
     for label in [
         "store directory",
         "store",

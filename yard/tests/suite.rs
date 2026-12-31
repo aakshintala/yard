@@ -26,6 +26,7 @@ mod binary_version;
 mod build_script;
 mod build_version;
 mod card_zone;
+mod check_home_script;
 mod check_lane_script;
 mod check_select_script;
 mod check_tests_script;

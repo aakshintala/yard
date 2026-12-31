@@ -1407,11 +1407,12 @@ fn sleep_notes_print_and_never_change_the_exit_code() {
     };
     let note = |_: &Config| vec!["note laptop: stand-in".to_string()];
     let none = |_: &Config| Vec::<String>::new();
+    let elsewhere = |_: &Config, _: Option<&crate::worker::WorkerConfig>| None;
 
     let mut quiet = Vec::new();
-    let quiet_code = report(args(), &mut quiet, &open_file, &none);
+    let quiet_code = report(args(), &mut quiet, &open_file, &none, &elsewhere);
     let mut noted = Vec::new();
-    let noted_code = report(args(), &mut noted, &open_file, &note);
+    let noted_code = report(args(), &mut noted, &open_file, &note, &elsewhere);
     let noted = String::from_utf8(noted).unwrap();
     assert_eq!(quiet_code, 0, "{quiet:?}");
     assert_eq!(noted_code, quiet_code, "{noted}");
@@ -1419,7 +1420,7 @@ fn sleep_notes_print_and_never_change_the_exit_code() {
 
     fs::remove_file(dir.join("bin/claude")).unwrap();
     let mut broken = Vec::new();
-    let broken_code = report(args(), &mut broken, &open_file, &note);
+    let broken_code = report(args(), &mut broken, &open_file, &note, &elsewhere);
     let broken = String::from_utf8(broken).unwrap();
     assert_eq!(broken_code, 1, "{broken}");
     assert!(broken.contains("note laptop: stand-in\n"), "{broken}");
@@ -1746,4 +1747,30 @@ fn the_doctor_fails_a_worker_only_config_with_a_role_and_no_api_address() {
     assert_eq!(check.problem, None);
     assert!(check.note.unwrap().starts_with("not applicable"));
     let _ = fs::remove_dir_all(&dir);
+}
+
+/// On a Mac home, a thing doctor cannot see is said, is not an `ok` line and
+/// is not a pass.
+#[test]
+fn a_mac_home_thing_doctor_cannot_see_is_not_a_pass() {
+    let dir = temp_dir("mac-home-unseen");
+    let path = install(&dir);
+    let args: Vec<std::ffi::OsString> =
+        vec!["doctor".into(), "--config".into(), path.clone().into()];
+    let none = |_: &Config| Vec::<String>::new();
+    let home = |_: &Config, _: Option<&crate::worker::WorkerConfig>| {
+        Some(vec![Check {
+            note: Some("cannot check: permission denied".to_string()),
+            ..Check::new("service dev.yard.yardd", Ok(()))
+        }])
+    };
+    let mut out = Vec::new();
+    let code = report(args, &mut out, &open_file, &none, &home);
+    let out = String::from_utf8(out).unwrap();
+    assert_eq!(code, 2, "{out}");
+    assert!(
+        out.contains("cannot check service dev.yard.yardd: permission denied\n"),
+        "{out}"
+    );
+    assert!(!out.contains("ok   service dev.yard.yardd"), "{out}");
 }

@@ -9,21 +9,21 @@ use super::Check;
 use crate::config::Config;
 use crate::worker::protocol::Message;
 
-fn cannot(name: String, why: impl std::fmt::Display) -> Check {
+pub(super) fn cannot(name: String, why: impl std::fmt::Display) -> Check {
     Check {
         note: Some(format!("cannot check: {why}")),
         ..Check::new(name, Ok(()))
     }
 }
 
-fn connect(path: &Path) -> std::io::Result<UnixStream> {
+pub(super) fn connect(path: &Path) -> std::io::Result<UnixStream> {
     let stream = UnixStream::connect(path)?;
     stream.set_read_timeout(Some(Duration::from_secs(2)))?;
     stream.set_write_timeout(Some(Duration::from_secs(2)))?;
     Ok(stream)
 }
 
-fn daemon_build(path: &Path) -> Result<String, String> {
+pub(super) fn daemon_build(path: &Path) -> Result<String, String> {
     let mut stream = connect(path).map_err(|e| e.to_string())?;
     stream
         .write_all(b"{\"build\":true}\n")
@@ -40,7 +40,7 @@ fn daemon_build(path: &Path) -> Result<String, String> {
         .ok_or_else(|| "yardd did not report its build".to_string())
 }
 
-fn runner_build(mut stream: UnixStream) -> Result<String, String> {
+pub(super) fn runner_build(mut stream: UnixStream) -> Result<String, String> {
     stream
         .write_all(Message::Build { id: 1 }.line().as_bytes())
         .map_err(|e| e.to_string())?;
@@ -61,7 +61,8 @@ fn runner_build(mut stream: UnixStream) -> Result<String, String> {
     }
 }
 
-pub(super) fn checks(config: &Config, helper: &Path) -> Vec<Check> {
+/// `mac` names each runner's service as launchd does.
+pub(super) fn checks(config: &Config, helper: &Path, mac: bool) -> Vec<Check> {
     let roles: Vec<_> = config
         .roles
         .iter()
@@ -91,7 +92,10 @@ pub(super) fn checks(config: &Config, helper: &Path) -> Vec<Check> {
     let daemon = daemon_build(&config.service.socket);
     let mut checks = Vec::new();
     for (role, setting) in roles {
-        let unit = format!("yard-role-runner@{role}.service");
+        let unit = match mac {
+            true => format!("dev.yard.role.{role}"),
+            false => format!("yard-role-runner@{role}.service"),
+        };
         let label = format!("role runner {unit}");
         let service_label = format!("{label} in update helper services");
         checks.push(match &services {
@@ -215,7 +219,7 @@ mod tests {
                 None
             };
             let server = answer(&daemon, "{\"build\":\"123456789abc\"}\n");
-            let found = checks(&config, &helper);
+            let found = checks(&config, &helper, false);
             if let Some(held) = held {
                 held.join().unwrap();
             }
@@ -238,7 +242,7 @@ mod tests {
             &socket,
             "{\"type\":\"reply\",\"id\":1,\"ok\":\"abcdef012345\"}\n",
         );
-        let found = checks(&config, &helper);
+        let found = checks(&config, &helper, false);
         server.join().unwrap();
         runner.join().unwrap();
         std::fs::remove_file(&daemon).unwrap();
@@ -258,7 +262,7 @@ mod tests {
             &socket,
             "{\"type\":\"reply\",\"id\":1,\"ok\":\"123456789abc\"}\n",
         );
-        let found = checks(&config, &helper);
+        let found = checks(&config, &helper, false);
         server.join().unwrap();
         runner.join().unwrap();
         std::fs::remove_file(&daemon).unwrap();
@@ -276,7 +280,7 @@ mod tests {
             &socket,
             "{\"type\":\"reply\",\"id\":1,\"ok\":\"123456789abc\"}\n",
         );
-        let found = checks(&config, &helper);
+        let found = checks(&config, &helper, false);
         server.join().unwrap();
         runner.join().unwrap();
         assert!(super::super::failures(&found).is_none());

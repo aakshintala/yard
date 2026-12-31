@@ -670,7 +670,7 @@ For each configured role account, `yard check-perms` also checks that its only g
 sudo yard check-perms --config /etc/yard/yard.toml --worker-config /etc/yard/worker.toml
 ```
 
-Run it as root, while `yardd` runs: the socket exists only then. It prints one line per path: `ok`, `FAIL` with the owner and mode the path has and those it should have, `cannot check:` with the reason (no such path, no access, no such user), or `skip` for a path that is not configured, such as a role token file in a config that names none, or one the caller cannot see. It reads `worker.toml` only when given `--worker-config`; without it the worker's lines are skipped, as on a single-host install. The Mac has no `yard.toml`; `deploy/macos/check-lane.sh` checks its paths (section 11). It exits 1 on any `FAIL`, else 2 on any `cannot check:`, else 0.
+Run it as root, while `yardd` runs: the socket exists only then. It prints one line per path: `ok`, `FAIL` with the owner and mode the path has and those it should have, `cannot check:` with the reason (no such path, no access, no such user), or `skip` for a path that is not configured, such as a role token file in a config that names none, or one the caller cannot see. It reads `worker.toml` only when given `--worker-config`; without it the worker's lines are skipped, as on a single-host install. A Mac that only does work has no `yard.toml`; `deploy/macos/check-lane.sh` checks its paths (section 11). On a Mac that runs all of yard, `sudo yard check-perms` checks all of it, access lists included, and `sudo sh deploy/macos/check-home.sh` tries the forbidden things from each account. It exits 1 on any `FAIL`, else 2 on any `cannot check:`, else 0.
 
 ## 11. The Mac as a lane host
 

@@ -14,6 +14,7 @@
 # and exits 1 on any FAIL. --store names yardd's config folder: both listing
 # it and reading its yard.db must fail, including through private ancestors.
 set -u
+here=$(dirname "$0")
 
 owner=${SUDO_USER:-}
 app=
@@ -37,29 +38,8 @@ if [ -z "$owner" ] || ! id "$owner" >/dev/null 2>&1; then
   echo "check-lane.sh: name the owner's account: sudo sh $0 <owner>" >&2
   exit 2
 fi
-# The whole value: a home may hold spaces (`/Volumes/User Homes/owner`).
-home=$(dscl . -read "/Users/$owner" NFSHomeDirectory 2>/dev/null | sed -n '1s/^NFSHomeDirectory: //p')
-if [ -z "$home" ] || [ ! -d "$home" ]; then
-  echo "check-lane.sh: the home of $owner is not a directory (dscl gave: ${home:-nothing}); refusing to probe a path that is not there" >&2
-  exit 2
-fi
-
 failed=0
-pass() { echo "ok    $1"; }
-fail() { echo "FAIL  $1"; failed=1; }
-# expect <what> <command...>: the command must succeed.
-expect() {
-  what=$1; shift
-  if detail=$("$@" 2>&1 >/dev/null); then pass "$what"; else
-    result=$?; fail "$what"; [ "$result" != 125 ] || echo "  $detail"
-  fi
-}
-# refuse <what> <command...>: the command must fail.
-refuse() {
-  what=$1; shift
-  if detail=$("$@" 2>&1 >/dev/null); then result=0; else result=$?; fi
-  case $result in 0|125|126|127) fail "$what"; [ "$result" != 125 ] || echo "  $detail" ;; *) pass "$what" ;; esac
-}
+. "${here:-.}/check-lib.sh"
 # A job's groups: the runner starts jobs as yard-lane with primary group
 # yard-worker (dev.yard.runner.plist), so the probes do too.
 as_lane() {
@@ -117,28 +97,12 @@ as_lane() {
     exec @command; abort_drop("exec failed: $!");
   ' -- "$groups" "$@"
 }
-# refuse_at <what> <path> <command...>: the path must exist, as root sees it,
-# and the command must fail. A command that fails on a path that is not there
-# shows nothing about access.
-refuse_at() {
-  what=$1; path=$2; shift 2
-  if [ ! -e "$path" ]; then fail "$what (no such path: $path)"; return; fi
-  refuse "$what" "$@"
-}
-
 # Read the root-level quoted path keys used in the installed worker config.
-worker_path() {
-  perl -e '
-    my ($key, $file) = @ARGV;
-    open my $fh, "<", $file or exit;
-    while (<$fh>) {
-      last if /^\s*\[/;
-      if (/^\s*\Q$key\E\s*=\s*(["\x27])(.*?)\1\s*(?:#.*)?$/) {
-        print "$2\n"; last;
-      }
-    }
-  ' "$1" "$worker_config"
-}
+home=$(home_of "$owner")
+if [ -z "$home" ] || [ ! -d "$home" ]; then
+  echo "check-lane.sh: the home of $owner is not a directory (dscl gave: ${home:-nothing}); refusing to probe a path that is not there" >&2
+  exit 2
+fi
 clones=$(worker_path clones)
 worktrees=$(worker_path worktrees)
 clones=${clones:-/var/lib/yard-lane/clones}

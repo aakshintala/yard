@@ -69,7 +69,7 @@ fn role_home_and_forbidden_group_are_reported() {
         groups: vec![own, 3_000_000_001, 3_000_000_002],
         worker_present: false,
     };
-    let result = lines(&config, Some(&worker), &credentials, &accounts);
+    let result = lines(&config, Some(&worker), &credentials, &accounts, None);
     let found = outcomes(&result);
     assert!(matches!(found["role surveyor home"], Outcome::Mismatch(_)));
     assert!(matches!(
@@ -80,7 +80,7 @@ fn role_home_and_forbidden_group_are_reported() {
     mode(&socket, 0o600);
     mode(&home, 0o700);
     accounts.groups.pop();
-    let result = lines(&config, Some(&worker), &credentials, &accounts);
+    let result = lines(&config, Some(&worker), &credentials, &accounts, None);
     let found = outcomes(&result);
     assert_eq!(found["role surveyor home"], Outcome::Ok);
     assert_eq!(found["role surveyor groups"], Outcome::Ok);
@@ -89,7 +89,7 @@ fn role_home_and_forbidden_group_are_reported() {
         Outcome::Mismatch(_)
     ));
     mode(&socket, 0o660);
-    let result = lines(&config, Some(&worker), &credentials, &accounts);
+    let result = lines(&config, Some(&worker), &credentials, &accounts, None);
     assert_eq!(
         outcomes(&result)["role surveyor runner socket"],
         Outcome::Ok
@@ -237,7 +237,7 @@ fn a_box_laid_out_as_install_md_says_passes_every_line() {
     let (config, worker, credentials) = the_box(&dir);
     let _socket = crate::service::bind(&config.service.socket, None).unwrap();
     let mut accounts = Fake::new();
-    let lines = lines(&config, Some(&worker), &credentials, &accounts);
+    let lines = lines(&config, Some(&worker), &credentials, &accounts, None);
     // The role token's owner is no INSTALL.md user name yet.
     let role = "role token ([client] token_file)";
     assert!(
@@ -246,7 +246,7 @@ fn a_box_laid_out_as_install_md_says_passes_every_line() {
     );
     accounts.name = "yard-role-surveyor".to_string();
     // ... and with it, the other users' paths are still matched by uid.
-    let lines = super::lines(&config, Some(&worker), &credentials, &accounts);
+    let lines = super::lines(&config, Some(&worker), &credentials, &accounts, None);
     for line in &lines {
         assert_eq!(line.outcome, Outcome::Ok, "{line}");
     }
@@ -291,7 +291,7 @@ fn a_box_with_no_github_passes_with_a_note() {
     let _socket = crate::service::bind(&config.service.socket, None).unwrap();
     let mut accounts = Fake::new();
     accounts.name = "yard-role-surveyor".to_string();
-    let lines = lines(&config, Some(&worker), &credentials, &accounts);
+    let lines = lines(&config, Some(&worker), &credentials, &accounts, None);
     let note = lines.iter().find(|line| line.label == "GitHub").unwrap();
     assert_eq!(note.to_string(), "skip  GitHub: not connected yet");
     // With no App there is no key directory to check either.
@@ -313,7 +313,7 @@ fn a_mismatch_exits_1_and_names_what_the_path_has() {
     mode(&worker.token_file, 0o440);
     mode(&worker.bare(), 0o750);
     // No socket either: a mismatch still decides the code.
-    let lines = lines(&config, Some(&worker), &credentials, &Fake::new());
+    let lines = lines(&config, Some(&worker), &credentials, &Fake::new(), None);
     let found = outcomes(&lines);
     assert_eq!(
         found["store directory"],
@@ -344,7 +344,7 @@ fn a_socket_with_the_wrong_group_or_mode_is_a_mismatch() {
     let (config, worker, credentials) = the_box(&dir);
     let _socket = crate::service::bind(&config.service.socket, None).unwrap();
     mode(&config.service.socket, 0o666);
-    let lines = lines(&config, Some(&worker), &credentials, &Fake::new());
+    let lines = lines(&config, Some(&worker), &credentials, &Fake::new(), None);
     assert_eq!(
         outcomes(&lines)["socket"],
         Outcome::Mismatch("yard:yard-clients 0666".to_string())
@@ -364,7 +364,7 @@ fn a_regular_file_at_the_socket_path_is_not_ok() {
     mode(&config.service.socket, 0o660);
     let mut accounts = Fake::new();
     accounts.name = "yard-role-surveyor".to_string();
-    let lines = lines(&config, Some(&worker), &credentials, &accounts);
+    let lines = lines(&config, Some(&worker), &credentials, &accounts, None);
     assert!(
         matches!(&outcomes(&lines)["socket"], Outcome::CannotCheck(why) if why.contains("not a socket")),
         "{lines:#?}"
@@ -377,7 +377,7 @@ fn what_cannot_be_checked_exits_2_and_says_why() {
     let dir = temp_dir("cannot");
     let (config, worker, credentials) = the_box(&dir);
     // No socket: yardd is not running.
-    let lines = lines(&config, Some(&worker), &credentials, &Fake::new());
+    let lines = lines(&config, Some(&worker), &credentials, &Fake::new(), None);
     assert!(matches!(
         &outcomes(&lines)["socket"],
         Outcome::CannotCheck(_)
@@ -386,12 +386,12 @@ fn what_cannot_be_checked_exits_2_and_says_why() {
     assert!(shown.starts_with("cannot check: socket "), "{shown}");
     let mut accounts = Fake::new();
     accounts.name = "yard-role-surveyor".to_string();
-    let lines = super::lines(&config, Some(&worker), &credentials, &accounts);
+    let lines = super::lines(&config, Some(&worker), &credentials, &accounts, None);
     assert_eq!(exit_code(&lines), 2, "{lines:#?}");
 
     // No `yard` user: nothing of yardd's can be checked.
     accounts.missing = vec![YARD];
-    let lines = super::lines(&config, Some(&worker), &credentials, &accounts);
+    let lines = super::lines(&config, Some(&worker), &credentials, &accounts, None);
     assert_eq!(
         outcomes(&lines)["store"],
         Outcome::CannotCheck("no yard user".to_string())
@@ -420,7 +420,7 @@ fn a_single_host_install_skips_the_box_only_lines() {
     }
     let _socket = crate::service::bind(&config.service.socket, None).unwrap();
     // The socket's group is `yard`'s own.
-    let lines = lines(&config, None, Path::new(CREDENTIALS), &Fake::new());
+    let lines = lines(&config, None, Path::new(CREDENTIALS), &Fake::new(), None);
     let found = outcomes(&lines);
     for label in [
         "credentials source directory",
@@ -462,7 +462,7 @@ fn a_role_token_file_the_caller_cannot_see_is_skipped() {
     fs::create_dir_all(&closed).unwrap();
     config.client.token_file = Some(closed.join("surveyor.token"));
     mode(&closed, 0o000);
-    let lines = lines(&config, Some(&worker), &credentials, &Fake::new());
+    let lines = lines(&config, Some(&worker), &credentials, &Fake::new(), None);
     mode(&closed, 0o755);
     let role = outcomes(&lines)["role token ([client] token_file)"].clone();
     assert!(
@@ -508,6 +508,7 @@ fn the_socket_yardd_binds_with_its_group_passes() {
         Some(&worker),
         &credentials,
         &Real(Fake::new(), group),
+        None,
     );
     assert_eq!(outcomes(&lines)["socket"], Outcome::Ok, "{lines:#?}");
     let _ = fs::remove_dir_all(&dir);
@@ -521,7 +522,13 @@ fn no_yardd_copy_is_skipped_and_the_worker_token_directory_is_the_workers() {
     let (config, worker, credentials) = the_box(&dir);
     fs::remove_file(dir.join("yardd-worker.token")).unwrap();
     mode(&dir.join("worker"), 0o755);
-    let found = outcomes(&lines(&config, Some(&worker), &credentials, &Fake::new()));
+    let found = outcomes(&lines(
+        &config,
+        Some(&worker),
+        &credentials,
+        &Fake::new(),
+        None,
+    ));
     assert!(
         matches!(
             &found["worker token (yardd's copy, host lane-host)"],
@@ -534,4 +541,148 @@ fn no_yardd_copy_is_skipped_and_the_worker_token_directory_is_the_workers() {
         Outcome::Mismatch("yard 0755".to_string())
     );
     let _ = fs::remove_dir_all(&dir);
+}
+
+/// A Mac home laid out as identities.md section 3 says, one role included.
+struct Home {
+    dir: PathBuf,
+    config: Config,
+    worker: WorkerConfig,
+    credentials: PathBuf,
+    accounts: HomeAccounts,
+    _sockets: [std::os::unix::net::UnixListener; 2],
+}
+
+struct HomeAccounts {
+    fake: Fake,
+    home: PathBuf,
+    groups: Vec<u32>,
+    /// `yard`'s uid, when it is not the one the test's files have.
+    yard: Option<u32>,
+}
+
+const EVERYONE: u32 = 3_000_000_004;
+const STAFF: u32 = 3_000_000_005;
+
+impl Accounts for HomeAccounts {
+    fn user(&self, name: &str) -> Option<(u32, u32)> {
+        let (uid, gid) = self.fake.user(name)?;
+        match name {
+            YARD => Some((self.yard.unwrap_or(uid), gid)),
+            _ => Some((uid, gid)),
+        }
+    }
+    fn group(&self, name: &str) -> Option<u32> {
+        match name {
+            "role-user" | "yard-clients" => Some(self.fake.gid),
+            "staff" => Some(STAFF),
+            _ => None,
+        }
+    }
+    fn user_name(&self, uid: u32) -> Option<String> {
+        self.fake.user_name(uid)
+    }
+    fn group_name(&self, gid: u32) -> Option<String> {
+        match gid {
+            STAFF => Some("staff".to_string()),
+            EVERYONE => Some("everyone".to_string()),
+            _ => Some("yard-clients".to_string()),
+        }
+    }
+    fn home(&self, _: &str) -> Option<PathBuf> {
+        Some(self.home.clone())
+    }
+    fn groups(&self, _: &str) -> Option<Vec<u32>> {
+        Some(self.groups.clone())
+    }
+}
+
+fn mac_home(name: &str) -> Home {
+    let dir = temp_dir(name);
+    let (mut config, worker, credentials) = the_box(&dir);
+    let home = dir.join("role-home");
+    let folder = dir.join("run");
+    for (path, bits) in [(&home, 0o700), (&folder, 0o750)] {
+        fs::create_dir(path).unwrap();
+        mode(path, bits);
+    }
+    let role = config.roles.as_mut().unwrap().get_mut("surveyor").unwrap();
+    role.account = Some("role-user".into());
+    role.runner = Some(folder.join("r.sock"));
+    let role_socket = std::os::unix::net::UnixListener::bind(folder.join("r.sock")).unwrap();
+    mode(&folder.join("r.sock"), 0o660);
+    let socket = crate::service::bind(&config.service.socket, None).unwrap();
+    let key = credentials.join("agents.pem");
+    fs::write(&key, "key").unwrap();
+    mode(&key, 0o400);
+    fs::write(dir.join("surveyor.token"), "token").unwrap();
+    let mut fake = Fake::new();
+    // Only the role token's owner is read by name.
+    fake.name = "yard-role-surveyor".to_string();
+    let groups = vec![fake.gid, EVERYONE];
+    Home {
+        accounts: HomeAccounts {
+            fake,
+            home,
+            groups,
+            yard: None,
+        },
+        dir,
+        config,
+        worker,
+        credentials,
+        _sockets: [role_socket, socket],
+    }
+}
+
+impl Home {
+    /// The lines that are not ok, with `listed` the paths `ls -le` shows an
+    /// access list on.
+    fn faults(&self, listed: &[PathBuf]) -> Vec<String> {
+        let access_list = |path: &Path| Ok(listed.iter().any(|at| at == path));
+        lines(
+            &self.config,
+            Some(&self.worker),
+            &self.credentials,
+            &self.accounts,
+            Some(&access_list),
+        )
+        .iter()
+        .filter(|line| line.outcome != Outcome::Ok)
+        .map(|line| format!("{}: {:?}", line.label, line.outcome))
+        .collect()
+    }
+}
+
+#[test]
+fn a_mac_home_is_checked_in_full() {
+    let mut home = mac_home("mac-home");
+    assert_eq!(home.faults(&[]), Vec::<String>::new());
+
+    let key = home.credentials.join("agents.pem");
+    assert_eq!(
+        home.faults(std::slice::from_ref(&key)),
+        [r#"key agents.pem: Mismatch("an access list")"#]
+    );
+
+    // The keys' folder is `yard`'s: one that another account owns, as a
+    // box's root does, is wrong.
+    home.accounts.yard = Some(3_000_000_009);
+    let faults = home.faults(&[]);
+    assert!(
+        faults.contains(
+            &r#"credentials source directory: Mismatch("yard-role-surveyor 0700")"#.to_string()
+        ),
+        "{faults:#?}"
+    );
+    home.accounts.yard = None;
+
+    home.accounts.groups.push(STAFF);
+    let faults = home.faults(&[]);
+    assert_eq!(faults.len(), 1, "{faults:#?}");
+    assert!(
+        faults[0].starts_with("role surveyor groups: Mismatch(") && faults[0].contains("staff"),
+        "{faults:#?}"
+    );
+    let _ = fs::remove_dir_all(&home.dir);
 }

@@ -373,7 +373,11 @@ pub(crate) fn all_checks(config: &Config) -> Vec<Check> {
         Ok(()),
     ));
     checks.push(job_api_check(config));
-    checks.extend(roles::checks(config, Path::new("/etc/yard-update.json")));
+    checks.extend(roles::checks(
+        config,
+        Path::new("/etc/yard-update.json"),
+        cfg!(target_os = "macos"),
+    ));
     checks.extend(clear_below_checks(config, &status));
     let mut git = LiveGit::new(&config.clones, &config.worktrees);
     git.credential_config = config.source.clone();
@@ -1538,9 +1542,47 @@ fn mac_notes(config: &Config) -> Vec<String> {
     )
 }
 
+/// The checks of a Mac home, or `None` on any other host.
+type HomeFn = dyn Fn(&Config, Option<&crate::worker::WorkerConfig>) -> Option<Vec<Check>>;
+
+/// A Mac with the account `yard` is a Mac home: the account says so to the
+/// person too, who cannot see its store without `sudo`.
+fn this_home(config: &Config, worker: Option<&crate::worker::WorkerConfig>) -> Option<Vec<Check>> {
+    if !cfg!(target_os = "macos") || crate::accounts::user("yard").is_none() {
+        return None;
+    }
+    let host = mac_home::Host {
+        run: &sleep::run_command,
+        uid: &|name| crate::accounts::user(name).map(|(uid, _)| uid),
+        daemons: "/Library/LaunchDaemons".into(),
+        review_config: "/etc/yard/review-worker.toml".into(),
+    };
+    Some(mac_home::checks(
+        config,
+        worker,
+        &yardd_status(config),
+        &host,
+    ))
+}
+
+/// What a check's note says when it could not look. On a Mac home that is
+/// not a pass.
+fn unseen(check: &Check) -> Option<&str> {
+    check.note.as_deref().filter(|note| {
+        [
+            "cannot check",
+            "tool unknown",
+            "login unknown",
+            "not checked",
+        ]
+        .iter()
+        .any(|start| note.starts_with(start))
+    })
+}
+
 /// `cli`, writing its report to `out`, opening files with `open`.
 fn cli_to(args: impl IntoIterator<Item = OsString>, out: &mut dyn Write, open: &OpenFn) -> u8 {
-    report(args, out, open, &mac_notes)
+    report(args, out, open, &mac_notes, &this_home)
 }
 
 /// `cli_to`, printing the notes `notes` gives in place of this host's.
@@ -1549,6 +1591,7 @@ fn report(
     out: &mut dyn Write,
     open: &OpenFn,
     notes: &NotesFn,
+    home: &HomeFn,
 ) -> u8 {
     let args = Args::parse_from(args);
     let config = match Config::load(&args.config) {
@@ -1616,7 +1659,17 @@ fn report(
             Err(error) => checks.push(Check::new("worker.toml", Err(error.to_string()))),
         }
     }
+    let home = home(&config, worker.as_ref());
+    let is_home = home.is_some();
+    checks.extend(home.into_iter().flatten());
+    let mut not_seen = false;
     for check in &checks {
+        if let Some(why) = unseen(check).filter(|_| is_home && check.problem.is_none()) {
+            not_seen = true;
+            let why = why.strip_prefix("cannot check: ").unwrap_or(why);
+            let _ = writeln!(out, "cannot check {}: {why}", check.name);
+            continue;
+        }
         let _ = match &check.problem {
             None => match &check.note {
                 None => writeln!(out, "ok   {}", check.name),
@@ -1643,11 +1696,16 @@ fn report(
     {
         let _ = writeln!(out, "{line}");
     }
-    u8::from(checks.iter().any(|check| check.problem.is_some()))
+    match checks.iter().any(|check| check.problem.is_some()) {
+        true => 1,
+        false if not_seen => 2,
+        false => 0,
+    }
 }
 
 #[cfg(test)]
 mod cargo_tests;
+mod mac_home;
 mod memory;
 mod role_machines;
 mod role_tools;

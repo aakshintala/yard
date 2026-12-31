@@ -572,8 +572,8 @@ These are notes, not failures: `yard doctor` still passes. Turning FileVault off
 #### Checks
 
 - `yard check-perms`, run with `sudo`, checks a Mac home in full: the lines for yardd's host are no longer skipped there. It expects the keys' folder to be `yard`'s and not root's, fails on an access list (`ls -le`) on the keys, the store or a token, and lists each role's home, socket folder and group.
-- `yard doctor` adds: every plist is loaded and runs as its account, the build each service runs, a login for each role's tool, a tool a Mac home does not support, and the notes on sleep and restarts.
-- `deploy/macos/check-home.sh`, new, is to a Mac home what `check-lane.sh` is to a lane host. As root it becomes each account in turn, with that account's real groups. It first shows that the right account can reach a thing, so a refusal means something, then that these fail:
+- `yard doctor` adds: every plist is loaded and runs as its account, the build each service runs, a login for each role's tool, a tool a Mac home does not support, and the notes on sleep and restarts. What it cannot see without `sudo` it prints as `cannot check`, and it then exits 2, not 0.
+- `deploy/macos/check-home.sh`, new, is to a Mac home what `check-lane.sh` is to a lane host. As root it becomes each account in turn, with that account's real groups. It first shows that the right account can reach a thing, so a refusal means something, then that these fail. One it cannot try (no account, file or shared folder) is printed `skip` with the reason and counts as neither:
 
 | From | Must fail |
 |---|---|
@@ -601,7 +601,7 @@ Paths are under `yard/`. "Needs" names what must be merged first; numbers are ro
 | 2 | **Built.** Mac home `yardd`, role and review plists, keys folder and log rule; existing lane and update plists stay in place | `deploy/launchd/`, `deploy/macos/` | 1; t-1728, t-1729 |
 | 3 | **Built.** A macOS `yardd` that runs as `yard` refuses a config with a role that has no account of its own, a missing `worker_token`, a `key_path`, or an unsupported role tool, at start and reload | `src/config/mac_home.rs`, `src/service/daemon.rs`, `src/service/reload.rs`, `docs/contracts.md` | None |
 | 4 | **Partly built.** The update helper works on a Mac lane host, but refuses a store on macOS | `deploy/yard-update.py`, `deploy/install-update-helper.sh`, their tests, `deploy/UPDATE.md` | 2; t-1730 |
-| 5 | **Partly built.** `yard doctor` has Mac sleep notes; Mac-home permission checks and `check-home.sh` remain | `src/cli/check_perms.rs`, `src/cli/doctor.rs`, `deploy/macos/check-home.sh` (new) | 2, 3; t-1730, t-1731, t-1732, whose script it follows |
+| 5 | **Built.** Mac-home permission checks, `yard doctor` lines and `check-home.sh`; not yet run on a clean Mac | `src/cli/check_perms.rs`, `src/cli/doctor.rs`, `deploy/macos/check-home.sh` (new) | 2, 3; t-1730, t-1731, t-1732, whose script it follows |
 | 6 | **Built.** Tell the person about sleep, FileVault and restarts; the status page shows the outage | `src/cli/doctor/sleep.rs`, the status page in `console/` | None |
 | 7 | **Not built.** Install steps for a Mac home, with the app's push key moved to the keys' folder and `[console] apns_key_file` set to it | `deploy/INSTALL.md` | 1 to 5 |
 | 8 | **Not built.** Prove it on a clean Mac: the two UNVERIFIED tests above, 20 groups, an update, an undo and a power cut at each step; then sleep and FileVault on a real one | A new script in `deploy/macos/`; the results go here | 1 to 7 |

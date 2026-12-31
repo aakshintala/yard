@@ -18,6 +18,12 @@ fn tool(bin: &Path, name: &str, body: &str) {
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
 
+/// The file the script sources, beside its copy.
+fn copy_lib(dir: &Path) {
+    let lib = Path::new(env!("CARGO_MANIFEST_DIR")).join("deploy/macos/check-lib.sh");
+    std::fs::copy(lib, dir.join("check-lib.sh")).unwrap();
+}
+
 /// Stand in for the lane identity switch, while leaving config parsing to Perl.
 /// The lane can list its own controls but cannot access protected paths.
 fn lane_perl(bin: &Path) {
@@ -123,6 +129,7 @@ esac"#,
     );
     let script_path = dir.path().join("check-lane.sh");
     std::fs::write(&script_path, script).unwrap();
+    copy_lib(script_path.parent().unwrap());
     let output = hermetic::command("sh")
         .arg(&script_path)
         .arg("owner")
@@ -354,6 +361,7 @@ fn no_job_alone_makes_a_healthy_host_exit_1() {
     );
     let script_path = root.join("check-lane.sh");
     std::fs::write(&script_path, script).unwrap();
+    copy_lib(script_path.parent().unwrap());
     let bin = root.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
     tool(

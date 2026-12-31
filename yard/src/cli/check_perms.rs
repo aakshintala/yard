@@ -1,13 +1,15 @@
 //! `yard check-perms`: every path `yardd` relies on, with its owner and
 //! mode against what `deploy/INSTALL.md`'s table of paths says. Meant to
-//! run as root on the box; on a Mac or a single-host install the box-only
-//! lines print as skipped.
+//! run as root on the box; on a single-host install, or a Mac that only does
+//! work, the box-only lines print as skipped. A Mac home (identities.md
+//! section 3) is checked in full.
 //!
 //! Holds: `yard check-perms`: each path's owner and mode against
 //! `deploy/INSTALL.md` section 10.
 //!
 //! Edit it for: A path `yardd` relies on to keep lanes out.
 
+use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::io::Write;
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
@@ -26,6 +28,43 @@ pub const YARD: &str = "yard";
 pub const LANE: &str = "yard-lane";
 pub const WORKER: &str = "yard-worker";
 pub const ROOT: &str = "root";
+/// The folder of a Mac home's socket (identities.md section 3).
+const CLIENTS: &str = "yard-clients";
+/// Groups a role account of a Mac home is never in, beside other roles'.
+const MAC_FORBIDDEN: [&str; 8] = [
+    YARD,
+    WORKER,
+    LANE,
+    "yard-review",
+    "yard-review-run",
+    "staff",
+    "admin",
+    "wheel",
+];
+
+/// Whether `path` carries an access list, asked only on a Mac home.
+pub type AccessList<'a> = &'a dyn Fn(&Path) -> Result<bool, String>;
+
+/// Ask `ls -lde`, which prints each entry of an access list on a line of its
+/// own, numbered, under the file's.
+fn has_access_list(path: &Path) -> Result<bool, String> {
+    let output = std::process::Command::new("/bin/ls")
+        .arg("-lde")
+        .arg(path)
+        .output()
+        .map_err(|error| format!("cannot run ls: {error}"))?;
+    if !output.status.success() {
+        return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
+    }
+    Ok(String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .skip(1)
+        .any(|line| {
+            line.trim_start()
+                .split_once(':')
+                .is_some_and(|(n, _)| n.parse::<u32>().is_ok())
+        }))
+}
 pub(crate) const ROLE_PREFIX: &str = "yard-role-";
 
 /// Users and groups by name and id: the system's, or a test's.
@@ -137,6 +176,8 @@ struct Want {
     skip_unreadable: bool,
     /// The path must be a socket: a regular file there is no yardd.
     socket: bool,
+    /// A Mac home fails an access list on it: a key, the store or a token.
+    secret: bool,
 }
 
 fn skipped(label: &str, path: Option<&Path>, expected: String, why: &str) -> Line {
@@ -149,12 +190,14 @@ fn skipped(label: &str, path: Option<&Path>, expected: String, why: &str) -> Lin
 }
 
 /// Every path, in INSTALL.md's order. `worker` is the box's worker config,
-/// when given; `credentials` is the directory systemd loads the keys from.
+/// when given; `credentials` is the directory the keys are loaded from.
+/// `mac_home` is given on a Mac home, where the keys are `yard`'s.
 pub fn lines(
     config: &Config,
     worker: Option<&WorkerConfig>,
     credentials: &Path,
     accounts: &dyn Accounts,
+    mac_home: Option<AccessList>,
 ) -> Vec<Line> {
     let user = |name: &'static str| Owner::User(name);
     let plain = |label: &str, path: &Path, owner: Owner, mode: u32| Want {
@@ -165,19 +208,25 @@ pub fn lines(
         mode,
         skip_unreadable: false,
         socket: false,
+        secret: false,
     };
+    let secret = |label: &str, path: &Path, owner: Owner, mode: u32| Want {
+        secret: true,
+        ..plain(label, path, owner, mode)
+    };
+    let check = |want: Want, accounts: &dyn Accounts| check(want, accounts, mac_home);
     let mut out = Vec::new();
     let store_dir = config.database.parent().unwrap_or(Path::new("/"));
     out.push(check(
-        plain("store directory", store_dir, user(YARD), 0o700),
+        secret("store directory", store_dir, user(YARD), 0o700),
         accounts,
     ));
     out.push(check(
-        plain("store", &config.database, user(YARD), 0o600),
+        secret("store", &config.database, user(YARD), 0o600),
         accounts,
     ));
     out.push(check(
-        plain("backups", &config.service.backup_dir, user(YARD), 0o700),
+        secret("backups", &config.service.backup_dir, user(YARD), 0o700),
         accounts,
     ));
 
@@ -210,21 +259,70 @@ pub fn lines(
         },
     });
 
+    if let Some(access_list) = mac_home {
+        // SQLite's log holds the latest writes.
+        let mut log = config.database.clone().into_os_string();
+        log.push("-wal");
+        let log = PathBuf::from(log);
+        if log.exists() {
+            let want = secret("store log", &log, user(YARD), 0o600);
+            out.push(self::check(want, accounts, Some(access_list)));
+        }
+    }
+
     let label = "credentials source directory";
     let loaded = config.github.iter().any(|github| {
         [&github.agents, &github.reviewer]
             .iter()
             .any(|app| app.key_credential.is_some())
     });
-    out.push(match loaded {
-        true => check(plain(label, credentials, user(ROOT), 0o700), accounts),
+    let keys_owner = if mac_home.is_some() { YARD } else { ROOT };
+    let apns = config
+        .console
+        .as_ref()
+        .and_then(|console| console.apns_key_file.as_ref())
+        .filter(|path| path.starts_with(credentials));
+    out.push(match loaded || (mac_home.is_some() && apns.is_some()) {
+        true => check(
+            secret(label, credentials, user(keys_owner), 0o700),
+            accounts,
+        ),
         false => skipped(
             label,
             Some(credentials),
-            format!("{ROOT} 0700"),
+            format!("{keys_owner} 0700"),
             "no App has key_credential",
         ),
     });
+    if mac_home.is_some() {
+        // Every key the config names, and whatever else was put beside them.
+        let mut keys: BTreeSet<PathBuf> = config
+            .github
+            .iter()
+            .flat_map(|github| [&github.agents, &github.reviewer])
+            .filter_map(|app| app.key_credential.as_ref())
+            .map(|name| credentials.join(name))
+            .chain(apns.cloned())
+            .collect();
+        match std::fs::read_dir(credentials) {
+            Ok(entries) => keys.extend(entries.flatten().map(|entry| entry.path())),
+            // With no key to look for, the line above says all there is.
+            Err(_) if keys.is_empty() => {}
+            Err(error) => out.push(Line {
+                label: "keys".to_string(),
+                path: Some(credentials.to_path_buf()),
+                expected: format!("{YARD} 0400"),
+                outcome: Outcome::CannotCheck(format!("cannot list them: {error}")),
+            }),
+        }
+        for key in keys {
+            let name = key.file_name().unwrap_or_default().to_string_lossy();
+            out.push(check(
+                secret(&format!("key {name}"), &key, user(YARD), 0o400),
+                accounts,
+            ));
+        }
+    }
     if config.github.is_none() {
         out.push(skipped("GitHub", None, String::new(), "not connected yet"));
     }
@@ -257,7 +355,7 @@ pub fn lines(
             // The file need not exist: the host's worker registers with its
             // issued token (identities.md, amendment 2026-12-06).
             out.push(match token.exists() {
-                true => check(plain(&label, token, user(YARD), 0o600), accounts),
+                true => check(secret(&label, token, user(YARD), 0o600), accounts),
                 false => skipped(
                     &label,
                     Some(token),
@@ -278,7 +376,7 @@ pub fn lines(
     let label = "worker token (the worker's)";
     out.push(match worker {
         Some(worker) => check(
-            plain(label, &worker.token_file, user(WORKER), 0o400),
+            secret(label, &worker.token_file, user(WORKER), 0o400),
             accounts,
         ),
         None => skipped(
@@ -324,7 +422,7 @@ pub fn lines(
         Some(path) => check(
             Want {
                 skip_unreadable: true,
-                ..plain(label, path, Owner::Role, 0o600)
+                ..secret(label, path, Owner::Role, 0o600)
             },
             accounts,
         ),
@@ -351,6 +449,24 @@ pub fn lines(
         let Some(socket) = role.runner_socket() else {
             continue;
         };
+        if let (Some(_), Some(folder)) = (mac_home, socket.parent()) {
+            let label = format!("role {name} socket folder");
+            match accounts.group(account) {
+                Some(gid) => out.push(check(
+                    Want {
+                        group: Some((gid, account.clone())),
+                        ..plain(&label, folder, Owner::Named(account.clone()), 0o750)
+                    },
+                    accounts,
+                )),
+                None => out.push(Line {
+                    label,
+                    path: Some(folder.to_path_buf()),
+                    expected: format!("{account}:{account} 0750"),
+                    outcome: Outcome::CannotCheck(format!("no group {account}")),
+                }),
+            }
+        }
         match accounts.group(account) {
             Some(gid) => out.push(check(
                 Want {
@@ -368,7 +484,28 @@ pub fn lines(
             }),
         }
         let label = format!("role {name} groups");
-        let expected = format!("{account}, yard-clients only");
+        let expected = match mac_home {
+            // macOS adds groups of its own, so only the wrong ones are named.
+            Some(_) => format!("{account}, {CLIENTS} and none of yard's, staff or admin"),
+            None => format!("{account}, yard-clients only"),
+        };
+        let others: Vec<u32> = config
+            .roles
+            .iter()
+            .flatten()
+            .filter_map(|(_, other)| other.account.as_ref())
+            .filter(|other| *other != account)
+            .filter_map(|other| accounts.group(other))
+            .collect();
+        let allowed = |group: u32, own: u32, clients: u32| match mac_home {
+            Some(_) => {
+                !others.contains(&group)
+                    && !MAC_FORBIDDEN
+                        .iter()
+                        .any(|name| accounts.group(name) == Some(group))
+            }
+            None => group == own || group == clients,
+        };
         let outcome = match (
             accounts.groups(account),
             accounts.group(account),
@@ -383,7 +520,7 @@ pub fn lines(
                     && !accounts
                         .group("yard-worker")
                         .is_some_and(|gid| groups.contains(&gid))
-                    && groups.iter().all(|g| *g == own || *g == clients)
+                    && groups.iter().all(|g| allowed(*g, own, clients))
                 {
                     Outcome::Ok
                 } else {
@@ -408,7 +545,7 @@ pub fn lines(
     out
 }
 
-fn check(want: Want, accounts: &dyn Accounts) -> Line {
+fn check(want: Want, accounts: &dyn Accounts, mac_home: Option<AccessList>) -> Line {
     let expected = match &want.group {
         Some((_, group)) => format!("{}:{group} {:04o}", want.owner.shown(), want.mode),
         None => format!("{} {:04o}", want.owner.shown(), want.mode),
@@ -458,7 +595,11 @@ fn check(want: Want, accounts: &dyn Accounts) -> Line {
         .is_none_or(|(gid, _)| meta.gid() == *gid);
     let mode = meta.mode() & 0o7777;
     if owner_ok && group_ok && mode == want.mode {
-        return line(Outcome::Ok);
+        return match mac_home.filter(|_| want.secret).map(|ask| ask(&want.path)) {
+            Some(Ok(true)) => line(Outcome::Mismatch("an access list".to_string())),
+            Some(Err(why)) => line(Outcome::CannotCheck(format!("access list: {why}"))),
+            Some(Ok(false)) | None => line(Outcome::Ok),
+        };
     }
     let owner = owner.unwrap_or(meta.uid().to_string());
     let found = match &want.group {
@@ -499,7 +640,7 @@ struct Args {
     /// token file. Absent, those lines are skipped.
     #[arg(long, env = "YARD_WORKER_CONFIG")]
     worker_config: Option<PathBuf>,
-    /// The directory systemd loads the App keys from.
+    /// The directory the App keys are loaded from.
     #[arg(long, default_value = CREDENTIALS)]
     credentials: PathBuf,
 }
@@ -523,7 +664,15 @@ pub fn cli(args: impl IntoIterator<Item = OsString>) -> u8 {
             return 2;
         }
     };
-    let lines = lines(&config, worker.as_ref(), &args.credentials, &System);
+    // A Mac that only does work has no account `yard`.
+    let mac_home = cfg!(target_os = "macos") && System.user(YARD).is_some();
+    let lines = lines(
+        &config,
+        worker.as_ref(),
+        &args.credentials,
+        &System,
+        mac_home.then_some(&has_access_list as AccessList),
+    );
     for line in &lines {
         let _ = writeln!(out, "{line}");
     }
