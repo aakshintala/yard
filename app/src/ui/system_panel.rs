@@ -162,6 +162,7 @@ fn refresh(st: &mut State) -> bool {
         st.system_panel.failed = Some((String::new(), serial));
         return false;
     };
+    st.system_panel.failed = None;
     st.system_panel.reading = true;
     let at = (st.device.now)();
     let serial = st.last.start_system();
