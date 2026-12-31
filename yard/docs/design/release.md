@@ -1,6 +1,6 @@
 # What a release must pass, and its guides
 
-Status: design (t-1995). The no-record-loss rule for an unconfirmed update is built; the remaining release design is not built. OPEN marks an undecided point. UNVERIFIED marks a claim nobody has checked.
+Status: design (t-1995). The numbers, notes and check records of section 2, the no-record-loss rule for an unconfirmed update, and the released-data-step checks of section 5 are built; the remaining release design is not built. OPEN marks an undecided point. UNVERIFIED marks a claim nobody has checked.
 
 Planned again since 2026-12-30: this release design is for anyone to use, on Ubuntu first. The rule that no record is lost when an unconfirmed update is undone is built (t-2411, t-2412, t-2413).
 
@@ -19,7 +19,7 @@ Open tickets and built work cover parts of this. The right column is what this p
 
 | Subject | Open tickets | Left out by them |
 |---|---|---|
-| Making a release | The public release producer and Linux ARM artifacts are built (t-1912, t-1807) | Its installer, number, notes, and proof of what it passed (section 2) |
+| Making a release | The public release producer and Linux ARM artifacts are built (t-1912, t-1807) | Its installer. Its number, notes and record of what it passed are built (t-3141, section 2) |
 | Updating from a release, and undoing it | t-1913; the no-record-loss rule for an unconfirmed update is built (t-2411, t-2412, t-2413) | Telling the person, asking them, service files and the helper itself (t-1934 too), and the remaining data guarantees (section 5) |
 | Install and interview on clean Ubuntu | t-1919, t-1920 | Any tool but Claude Code, and ARM (section 4) |
 | Install and interview on a clean Mac | t-1938, t-1939, t-1941 | Any tool but Claude Code (section 4) |
@@ -51,12 +51,14 @@ A release is `X.Y.Z`:
 
 `yard/deploy/releases/<number>.md`, in the same pull request, in plain words and in this order:
 
-1. What changed for you.
-2. What you must do, or "Nothing".
-3. Whether the store's form changes. If it does, the release can't be rolled back once it is kept (section 5).
-4. What does not work.
+1. `## What changed for you`
+2. `## What you must do`, or "Nothing".
+3. `## Whether the store's form changes`. If it does, the release can't be rolled back once it is kept (section 5).
+4. `## What does not work`
 
-`release.sh` uses the file as the release's text and adds one table under it: each of the six tools, the version tested, and `passed`, `failed` or `not tested`, with the last release it passed in.
+Each part is a heading written as above, in this order, with text under it, and there is no other `##` heading.
+
+`release.sh` uses the file as the release's text and adds one table under it: each of the six tools, the version tested, and `passed`, `failed` or `not tested`, with the last release it passed in, read from earlier final releases' records. A tool with no line yet shows as `not tested`. Publishing writes the text again, so it holds the results recorded since the draft was made.
 
 ### What must pass
 
@@ -71,7 +73,7 @@ A release is `X.Y.Z`:
 
 A release that mends one fault passes the same gates. An urgent fix is when a broken update hurts most.
 
-Each gate's command writes one line to `checks.jsonl`: the commit, the gate, the result, the date and the versions used. It names no machine and no person, since it is attached to the public draft. `release.sh --publish` refuses, and names what is missing, when a gate has no line for that commit or one that holds the release.
+Each gate's command writes one line to `checks.jsonl`: the commit, the gate, the result, the date and the versions used. It names no machine and no person, since it is attached to the public draft. The format is setup.md section 1, "Check records". `release.sh --publish` of a final release refuses, and names everything that is missing, when a gate has no line for that commit or one that holds the release; `tools` needs a line for each of the six. `update-mac` and `round` are needed for 1.0.0 only. A candidate needs `suite` alone, since the other checks fetch it to test it.
 
 Publishing is the last step and is never automatic. Who says yes to it is OPEN (section 9).
 
@@ -118,7 +120,7 @@ It runs on the host whose lanes hold the logins, under a user of its own or the 
 | Result | An ordinary release | 1.0.0 |
 |---|---|---|
 | All `passed` | Goes on | Goes on |
-| A tool `failed` | Held until it is mended in a new candidate, or the owner says yes to shipping with that tool named under "What does not work" | Held until it is mended |
+| A tool `failed` | Held until it is mended in a new candidate, or the owner says yes to shipping with that tool named under "What does not work" (`--owner-yes "<tool>=<post>"`, recorded with no name) | Held until it is mended |
 | A tool `not tested` | Goes on. The notes say so, and name the last release it passed in | Held |
 | Claude Code `failed` or `not tested` | Held, with no way round | Held |
 
@@ -234,13 +236,17 @@ More than 50 steps already follow the baseline, so the last squash is due anyway
 
 **What stops a later change from dropping one.** Three things, each catching what the others can't:
 
-1. **A list.** `src/store/migrations/released.txt` has one line per step in each release: the release, the file's name and its SHA-256, the baseline included. The test stores of item 2 and their rows are listed the same way. The pull request that sets a release's number adds the lines, by a script. `repo-checks.sh` fails when a listed file is missing, or when its sum differs from the newest line for its name. A sum that differs from the line before it for that name fails too, unless its line says which sum it replaces. It also compares the list with the one at the newest final tag, and fails if a line is gone or edited. So deleting a step and its line together fails too. In CI, not being able to read the tags is a failure. In a local check with no tags it says that part was skipped.
+1. **A list (built, t-3144).** `src/store/migrations/released.txt` has one line per step in each release: the release, the file's name and its SHA-256, the baseline included. The test stores of item 2 and their rows are listed the same way. The pull request that sets a release's number adds the lines, by a script. `repo-checks.sh` fails when a listed file is missing, or when its sum differs from the newest line for its name. A sum that differs from the line before it for that name fails too, unless its line says which sum it replaces. It also compares the list with the one at the newest final tag, and fails if a line is gone or edited. So deleting a step and its line together fails too. In CI, not being able to read the tags is a failure. In a local check with no tags it says that part was skipped.
 2. **A store from just before each step with a Rust part** (below). The list's sums don't cover the Rust part, and a store made by a release has already run that release's steps, so neither would see it go.
 3. **The release itself.** `release.sh` refuses a commit whose list lacks a line of the last final release, or whose folder holds a step not on its list.
+
+The list is empty except for its heading until the last squash before 1.0. The number-setting PR runs `python3 yard/scripts/released-steps.py add X.Y.Z` from the repo root. Paths in the list are relative to `yard/src/store`; a repair appends `replaces=<old sum>` and a reason. The check compares with the newest final tag, not a candidate; with no final tag CI reports that there is nothing to compare. A shallow CI checkout fails rather than treating unread tags as absent.
 
 One exception, for a step that can't run at all on some person's store. That store rolled the step back and never recorded it, so a new step after it would never be reached. The step may then be mended in place. The repair adds a line to `released.txt` with the file's name, its new sum, the sum it replaces and the reason. The file on disk must match the newest line for its name, and every older line stays, unedited. A new step does the same work for stores that had already passed the mended one. Stores from every release must open to the same form both ways.
 
 ### The test for a step's Rust part
+
+Built (t-3144). Fixtures are named `<step>.db` and `<step>.txt`; the text is the store's sorted row dump immediately after that step, at clock time 1000.
 
 A store made by a release never runs that release's steps again. So each released step with a Rust part (`data_step` in `src/store/migrate.rs`) also has, in `src/store/testdata/releases/steps/`:
 
@@ -325,11 +331,11 @@ Paths are under `yard/` unless they start with `app/` or `.github/`. `+` marks a
 
 | # | Ticket | Files | Waits for |
 |---|---|---|---|
-| 1 | **Not built.** A release has a number, notes and proof of its checks: candidates, the tag's rule, `checks.jsonl`, what `--publish` refuses | `deploy/release.sh`, its tests, `deploy/releases/`+, `Cargo.toml`, `harness/Cargo.toml`, `app/Cargo.toml`, `docs/design/setup.md` section 1 | t-1912 |
+| 1 | Built (t-3141). A release has a number, notes and proof of its checks: candidates, the tag's rule, `checks.jsonl`, what `--publish` refuses | `deploy/release.sh`, `deploy/release.py`, `deploy/checks_record.py`, their tests, `deploy/releases/`+, `Cargo.toml`, `harness/Cargo.toml`, `app/Cargo.toml`, `docs/design/setup.md` section 1 | t-1912 |
 | 2 | **Not built.** Tell the person a release is out, and update only at their yes | `src/service/deploy_pick.rs`, `src/service/deploy/start.rs`, `src/service/release_check.rs`+, `src/store/` with a migration, `src/service/authz.rs`, `src/config/load.rs`, `deploy/setup/yard-setup`, the starter charter, `docs/contracts.md`, `docs/design/worker.md` | 1, t-1913, t-1916, t-1917 |
 | 3 | Built (t-2411, t-2412, t-2413). An undone update loses no record: every write is refused until the deploy is kept; `yard job end` and the app send again | `src/service/server.rs`, `src/service/server/`, `src/service/console/writes.rs`, `src/cli/job_end.rs`, `app/src/client/`, `docs/design/worker.md` section 9a | Nothing |
 | 4 | **Not built.** An install that updates from releases gets the new release's service files, helper, helper config and `yard-setup` by one pasted command, and an undo puts the old ones back. t-1913 and t-1934 leave this out | `deploy/setup/yard-setup`, `deploy/yard-update.py`, `deploy/install-update-helper.sh`, their tests, `src/service/deploy/checks.rs`, `deploy/UPDATE.md`, `docs/design/worker.md` section 9a | t-1730, t-1911, t-1912, t-1913; t-1934 for a Mac |
-| 5 | **Not built.** Released data steps and config keys are kept: `released.txt`, its check, the stores made by releases with their script and test, a store from before each released step with a Rust part with the rows expected after it and its test, retired config keys | `src/store/migrations/released.txt`+, `src/store/release_stores.rs`+, `src/store/testdata/releases/`+, `src/store/migration_checks.rs`, `src/config/load.rs`, `scripts/repo-checks.sh`, `eval/second_yardd.py`, `deploy/release.sh`, `.github/workflows/yard.yml` (the tags), `docs/contracts.md` | 1 |
+| 5 | Part built (t-3144): released data-step list, checks and Rust-step fixtures. **Not built:** stores made by whole releases with their script and test, and retired config keys | `src/store/migrations/released.txt`, `src/store/released_steps.rs`, `src/store/testdata/releases/`, `src/store/release_stores.rs`+, `src/store/migration_checks.rs`, `src/config/load.rs`, `scripts/repo-checks.sh`, `eval/second_yardd.py`, `deploy/release.py`, `.github/workflows/yard.yml` (the tags), `docs/contracts.md` | 1 |
 | 6 | **Not built.** Test an update and its undo on a clean machine, by one command before each release | `deploy/setup/test/`+ | 1 to 5, t-1920; t-1941 for a Mac |
 | 7 | **Not built.** The short check of the six tools, by one command | `eval/release_tools.py`+, its test, `eval/canary.py`, `eval/canary/config.json`, `docs/design/eval.md` section 12 | 1, t-1820, t-1822 to t-1831, t-1789. Can be built with the tools that have drivers |
 | 8 | **Not built.** The interview's test takes any of the six tools, and runs on ARM | `deploy/setup/test/`+ | t-1920, t-1921 to t-1926; t-1941 and t-1942 for a Mac; step 5 of the unattended run, not filed yet |

@@ -334,7 +334,8 @@ pub(crate) fn view(s: &Session, k: &Kit, back: bool, device: &Device) -> El {
 }
 
 /// The line under the header: the ticket as a link or the role, the kind, the model and harness,
-/// when it started and ended, how many events it holds, and the secrets removed.
+/// when it started and ended, how many events it holds, and the secrets removed; then its
+/// selected and actual machines, when recorded.
 fn facts(log: &Log, k: &Kit) -> El {
     let r = &log.run;
     let mut out = row()
@@ -380,7 +381,9 @@ fn facts(log: &Log, k: &Kit) -> El {
     }
     words.push(
         r.ended_at
-            .map_or("running".into(), |at| format!("ended {}", super::when(at))),
+            .map(|at| format!("ended {}", super::when(at)))
+            // A run that waits to stop, or cannot be reached, is not said to be running.
+            .unwrap_or_else(|| r.machines.state_word().unwrap_or("running").to_owned()),
     );
     words.push(format!(
         "{} event{}",
@@ -399,6 +402,14 @@ fn facts(log: &Log, k: &Kit) -> El {
             .grow(1.0)
             .min_w(0.0),
     )
+    .children(r.machines.recorded().then(|| {
+        text(r.machines.full())
+            .key("session-machines")
+            .font(k.ty.small)
+            .color(k.c.text_muted)
+            .wrap()
+            .w_full()
+    }))
 }
 
 fn number(meta: &Value, name: &str) -> Option<u64> {

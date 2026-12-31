@@ -63,7 +63,7 @@ system-tab-fuel "" 557 152 55 32 bg=#e0e0e0 ink=#202020 label="Fuel 6"
 system-tab-reports "" 615 152 60 32 bg=#e0e0e0 ink=#202020 label="Reports"
 - "Reports" 625 162 40 12 bg=#e0e0e0 ink=#202020
 system-list "" 300 192 892 600 bg=#e0e0e0 ink=#202020
-system-panel "" 300 192 892 401 bg=#e0e0e0 ink=#202020 label="Machines"
+system-panel "" 300 192 892 437 bg=#e0e0e0 ink=#202020 label="Machines"
 - "Machines" 332 212 65 21 bg=#e0e0e0 ink=#202020
 - "2 connected" 405 217 755 12 bg=#e0e0e0 ink=#606060
 - "box" 344 253 23 20 bg=#e0e0e0 ink=#202020
@@ -75,16 +75,20 @@ system-panel "" 300 192 892 401 bg=#e0e0e0 ink=#202020 label="Machines"
 - "180 GB free" 435 334 61 12 bg=#e0e0e0 ink=#202020
 - "Memory" 344 353 64 14 bg=#e0e0e0 ink=#808080
 - "39 GB free" 435 354 56 12 bg=#e0e0e0 ink=#202020
-- "mac" 344 403 26 20 bg=#e0e0e0 ink=#202020
-- "connected" 378 407 55 12 bg=#e0e0e0 ink=#606060
-- "Lanes" 344 429 64 12 bg=#e0e0e0 ink=#808080
-- "Off" 416 429 16 12 bg=#e0e0e0 ink=#808080
-- "Builds" 344 447 64 12 bg=#e0e0e0 ink=#808080
+- "Roles" 344 373 64 12 bg=#e0e0e0 ink=#808080
+- "remote role placement disabled" 416 373 644 12 bg=#e0e0e0 ink=#606060
+- "mac" 344 421 26 20 bg=#e0e0e0 ink=#202020
+- "connected" 378 425 55 12 bg=#e0e0e0 ink=#606060
+- "Lanes" 344 447 64 12 bg=#e0e0e0 ink=#808080
 - "Off" 416 447 16 12 bg=#e0e0e0 ink=#808080
-- "Jobs" 344 465 64 12 bg=#e0e0e0 ink=#808080
+- "Builds" 344 465 64 12 bg=#e0e0e0 ink=#808080
 - "Off" 416 465 16 12 bg=#e0e0e0 ink=#808080
-- "Disk" 344 483 64 12 bg=#e0e0e0 ink=#808080
-- "not known" 416 483 644 12 bg=#e0e0e0 ink=#808080
-- "Memory" 344 501 64 12 bg=#e0e0e0 ink=#808080
+- "Jobs" 344 483 64 12 bg=#e0e0e0 ink=#808080
+- "Off" 416 483 16 12 bg=#e0e0e0 ink=#808080
+- "Disk" 344 501 64 12 bg=#e0e0e0 ink=#808080
 - "not known" 416 501 644 12 bg=#e0e0e0 ink=#808080
-- "Check times by repo" 332 543 137 21 bg=#e0e0e0 ink=#202020
+- "Memory" 344 519 64 12 bg=#e0e0e0 ink=#808080
+- "not known" 416 519 644 12 bg=#e0e0e0 ink=#808080
+- "Roles" 344 537 64 12 bg=#e0e0e0 ink=#808080
+- "remote role placement disabled" 416 537 644 12 bg=#e0e0e0 ink=#606060
+- "Check times by repo" 332 579 137 21 bg=#e0e0e0 ink=#202020

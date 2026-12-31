@@ -2,6 +2,8 @@
 
 yardd runs as a systemd system unit, so it starts at boot with nobody logged in. These steps are for yardd's host (Linux). Run them from the `yard/` directory of a checkout. `owner/name` stands for each repo yard serves; repeat its steps per repo.
 
+On Ubuntu 24.04, the release's `deploy/setup/yard-setup` can set up the base from an unpacked release with `sudo sh deploy/setup/yard-setup base <release-folder>`. It is not yet a complete installer: this manual guide remains available for the other steps. After the base, `sudo sh deploy/setup/yard-setup status` checks progress (`--json` gives the same list); without sudo it reports checks it cannot access. In a separate terminal, `sudo sh deploy/setup/yard-setup login yard-lane claude` starts Claude Code's own interactive lane login, and `login yard-review-run claude` the one for reviews; both are needed. `base` also turns review trust on (section 12), and `status` shows it. Never put credentials in a chat. See [setup design](../docs/design/setup.md) for scope and prerequisites.
+
 The optional helper `yard-update` ([UPDATE.md](UPDATE.md)) fetches a verified CI
 build and installs, confirms or undoes it when a request file asks. The manual
 steps here work with or without it. One command installs it, under "The update
@@ -853,6 +855,8 @@ The lease binds on the Mac as on a box: it is in `/var/lib/yard-worker`, which `
 
 ## 12. The review worker and its runner
 
+`yard-setup base` does all of this section but the login: it makes the users, turns review trust on, issues the token (to `/var/lib/yard-review/review.token`, which the worker can rotate itself), writes `/etc/yard/review-worker.toml` and starts both units. `sudo sh deploy/setup/yard-setup login yard-review-run claude` is the login. The steps below are for an install made by hand.
+
 Reviews run out of lanes' reach (`docs/design/identities.md`, section 3, ticket 6): a review worker holds `worker:review`'s token, and its runner fetches the pushed head into a checkout of its own. Until `yard review trust-on`, nothing here is needed: reviews run and post as before. After it, `yardd` posts `yard/review` only from `worker:review`'s records, so start the review worker before a ticket reaches review, or the conductor waits on it as on a down host.
 
 Users. Neither is in `yard-worker` or `yard-lane`, and `yard-lane` is in neither of theirs. Only `yard-review` joins `yard-clients`; the runner and its jobs hold no yard token and do not reach the socket:
@@ -1351,11 +1355,11 @@ As the chief or admin, on yardd's host:
 
 ```sh
 yard deploy start     # the newest green commit; or name one by its full hash
-yard deploy status    # the step, what it waits on, each host's build
+yard deploy status    # the step, the rehearsal's result, what it waits on, each host's build
 yard deploy rollback  # back to the build before, on every host or none
 ```
 
-yardd then upgrades every host, or puts every host back, and posts the result to the chief. `yard deploy stop` ends it before any host has changed. `docs/design/worker.md`, section 9a, has the steps. Install the update helper on every host before the deploy starts ("The update helper", below). When `start` refuses because a unit, a plist, the helper or its installer changed, install the new ones on each host first: the units as below or in section 11, the helper by running its script again from the new commit. On the Mac, the chief can install a newer helper with `sudo -n /usr/local/sbin/yard-admin helper <full commit>`; without `yard-admin`, run the script by hand with the admin's password. A changed plist or any other admin step on the Mac is still the owner's. A helper from before `yard deploy start` needs that script run again on yardd's host too: it makes the fetched builds readable for `yardd`, which checks `yard.toml` with the new build. Then add `--units-by-hand`. `rollback` refuses in the same way when the older build's differ: install that build's first. `--without <host>`, for both, leaves out a lane host that is off: it takes no jobs until it connects and gets the build. A review worker (section 12) is one of the deploy's hosts while it has a live token and review trust is on; `--without worker:review` leaves it out. Where it runs on a lane host left out, name both.
+yardd then upgrades every host, or puts every host back, and posts the result to the chief. `yard deploy stop` ends it before any host has changed. `docs/design/worker.md`, section 9a, has the steps. Before anything stops, the new build is started on a private copy of the newest hourly backup; when that rehearsal fails, nothing is changed and `yard deploy status` gives the reason. It needs an hourly backup in `backup_dir` (`yard backup now` makes one) and free space beside the store of three times its size. The hand steps below do not rehearse. Install the update helper on every host before the deploy starts ("The update helper", below). When `start` refuses because a unit, a plist, the helper or its installer changed, install the new ones on each host first: the units as below or in section 11, the helper by running its script again from the new commit. On the Mac, the chief can install a newer helper with `sudo -n /usr/local/sbin/yard-admin helper <full commit>`; without `yard-admin`, run the script by hand with the admin's password. A changed plist or any other admin step on the Mac is still the owner's. A helper from before `yard deploy start` needs that script run again on yardd's host too: it makes the fetched builds readable for `yardd`, which checks `yard.toml` with the new build. Then add `--units-by-hand`. `rollback` refuses in the same way when the older build's differ: install that build's first. `--without <host>`, for both, leaves out a lane host that is off: it takes no jobs until it connects and gets the build. A review worker (section 12) is one of the deploy's hosts while it has a live token and review trust is on; `--without worker:review` leaves it out. Where it runs on a lane host left out, name both.
 
 `rollback` also refuses when a migration ran since the last deploy, and names the store's copy from before it. Going back then takes the hand steps below with the older commit and that copy, and loses every record made since the copy.
 

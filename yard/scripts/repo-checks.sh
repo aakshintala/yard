@@ -420,6 +420,7 @@ run_rules() {
 }
 
 check_merge_check() {
+  python3 yard/scripts/released-steps.py check || return 1
   grep '^yard/src/store/migrations/[^/]*\.sql$' "$list" | sed 's|.*/||' | sort >"$scratch/migrations"
   if [ ! -s "$scratch/migrations" ]; then
     echo "yard/src/store/migrations:1: no migrations"

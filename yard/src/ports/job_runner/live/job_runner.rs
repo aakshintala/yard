@@ -352,6 +352,18 @@ impl JobRunner for LiveJobRunner {
             errors: None,
             cut: false,
         };
+        // A run whose supervisor could not build the secret remover saved
+        // no output: the result is that error, so yardd alerts the chief.
+        let mut runs = vec![key.to_string()];
+        if kind == JobKind::Check {
+            runs.extend([rerun_key(key), base_key(key)]);
+        }
+        if runs
+            .iter()
+            .any(|run| self.dir(run).join(supervise::REMOVER_FAILED).exists())
+        {
+            return Err(failed(crate::values::redact::RemoverFailed.to_string()));
+        }
         // A split check's result is its test job's, with its build's
         // measure.
         if kind == JobKind::Check

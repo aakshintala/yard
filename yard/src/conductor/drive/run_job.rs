@@ -5,6 +5,26 @@ use super::pr::BriefTexts;
 use super::*;
 use crate::ports::job_runner::Fill;
 
+// A step may start jobs through several layers of helpers. Keep the position
+// it was dispatched from scoped to this thread, including nested host checks.
+thread_local! {
+    static POSITION_PLACEMENTS: std::cell::Cell<Option<(TicketId, u32)>> = const { std::cell::Cell::new(None) };
+}
+
+pub(super) struct PositionGuard(Option<(TicketId, u32)>);
+
+impl PositionGuard {
+    pub(super) fn new(ticket: TicketId, placements: u32) -> Self {
+        Self(POSITION_PLACEMENTS.with(|current| current.replace(Some((ticket, placements)))))
+    }
+}
+
+impl Drop for PositionGuard {
+    fn drop(&mut self) {
+        POSITION_PLACEMENTS.with(|current| current.set(self.0));
+    }
+}
+
 impl Conductor<'_> {
     /// Lays a save a reroot kept aside over the worktree of an author job.
     /// Apart from `run_job`, whose frame it would grow past the stack limit.
@@ -174,7 +194,7 @@ impl Conductor<'_> {
     ) -> Result<(JobId, JobState, JobResult, bool), Halt> {
         match self.run_job_read(step, run, spec, on, retry, None, None)? {
             Some(ran) => Ok(ran),
-            None => Err(Halt::Error(ConductorError::Missing("a job to run"))),
+            None => Err(Halt::Superseded),
         }
     }
 
@@ -228,7 +248,7 @@ impl Conductor<'_> {
     ) -> Result<(JobId, JobState, JobResult, bool), Halt> {
         let running = self
             .start_job(step, run, spec, Some(on), None, None, Some(identity))?
-            .ok_or(Halt::Error(ConductorError::Missing("a job to run")))?;
+            .ok_or(Halt::Superseded)?;
         let state = self.wait_for_job(step, &running, Some(on))?;
         self.ended_job(step, &running, Some(on), false, state)
     }
@@ -346,7 +366,16 @@ impl Conductor<'_> {
                         Some(read) => self
                             .store
                             .reserve_review_job(held, run, kind, node, read, blockable),
-                        None => self.store.reserve_job(held, run, kind, blockable).map(Some),
+                        None => {
+                            let placements = POSITION_PLACEMENTS.with(|current| {
+                                current
+                                    .get()
+                                    .filter(|(ticket, _)| *ticket == spec.ticket)
+                                    .map(|(_, count)| count)
+                            });
+                            self.store
+                                .reserve_job_at(held, run, kind, blockable, placements)
+                        }
                     }
                 };
                 let reserved = match reserved {

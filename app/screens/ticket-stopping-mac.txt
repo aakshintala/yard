@@ -47,45 +47,47 @@ ticket-block "" 340 130 712 68 bg=#e0e0e0 ink=#202020
 - "In review on box" 375 142 509 20 bg=#e0e0e0 ink=#202020
 - "Started 2 Dec 12:58" 375 164 509 12 bg=#e0e0e0 ink=#606060
 - "Stopping…" 906 144 68 20 bg=#e0e0e0 ink=#808080
-- "the box kept a half-written commit" 340 226 660 12 bg=#e0e0e0 ink=#606060
-ticket-tabs "" 340 254 712 48 bg=#e0e0e0 ink=#202020 label="Ticket"
-ticket-tab-overview "" 340 262 70 32 bg=#e0e0e0 ink=#202020 label="Overview"
-- "Overview" 350 272 50 12 bg=#e0e0e0 ink=#202020
-ticket-tab-activity "" 414 262 72 32 bg=#e0e0e0 ink=#202020 label="Activity 3"
-- "Activity" 424 272 39 12 bg=#e0e0e0 ink=#202020
-- "3" 469 272 7 12 bg=#e0e0e0 ink=#606060
-ticket-tab-decisions "" 490 262 81 32 bg=#e0e0e0 ink=#202020 label="Decisions 1"
-- "Decisions" 500 272 51 12 bg=#e0e0e0 ink=#202020
-- "1" 556 272 4 12 bg=#e0e0e0 ink=#606060
-ticket-tab-runs "" 575 262 46 32 bg=#e0e0e0 ink=#202020 label="Runs"
-- "Runs" 585 272 26 12 bg=#e0e0e0 ink=#202020
-ticket-main "" 300 302 792 410 bg=#e0e0e0 ink=#202020
-- "What changes" 340 322 118 23 bg=#e0e0e0 ink=#202020
-- "The notice fades." 340 353 712 22 bg=#e0e0e0 ink=#202020
-- "Problem" 340 403 68 23 bg=#e0e0e0 ink=#202020
-- "The notice stays up." 340 434 712 22 bg=#e0e0e0 ink=#202020
-- "Done when" 340 484 93 23 bg=#e0e0e0 ink=#202020
-- "0 of 2" 441 484 612 22 bg=#e0e0e0 ink=#606060
-- "The notice fades after 10 s" 363 515 689 22 bg=#e0e0e0 ink=#202020
-- "docs/tui.md states it" 363 545 689 22 bg=#e0e0e0 ink=#202020
-- "Details" 340 595 56 23 bg=#e0e0e0 ink=#202020
-ticket-facts "" 340 626 712 327 bg=#e0e0e0 ink=#202020
-- "State" 340 635 112 22 bg=#e0e0e0 ink=#606060
-- "Running" 483 635 58 22 bg=#e0e0e0 ink=#202020
-- "Pull request" 340 676 112 22 bg=#e0e0e0 ink=#606060
-- "#5302" 464 676 588 22 bg=#e0e0e0 ink=#202020 label="#5302"
-- "Changes" 340 717 112 22 cut by the foot ink=#606369ff
-- "Files changed" 464 717 588 22 cut by the foot ink=#1a1c1fff label="Files changed"
-- "Issue" 340 758 112 22 empty
-- "#5277" 464 758 588 22 empty label="#5277"
-- "Milestone" 340 799 112 22 empty
-- "None" 464 799 521 22 empty
-ticket-change-milestone "Change" 997 799 55 22 empty label="Change Milestone"
-- "Priority" 340 840 112 22 empty
-- "Normal" 464 840 521 22 empty
-ticket-change-priority "Change" 997 840 55 22 empty label="Change Priority"
-- "Labels" 340 881 112 22 empty
-- "None" 464 881 521 22 empty
-ticket-change-labels "Change" 997 881 55 22 empty label="Change Labels"
-- "Filed" 340 922 112 22 empty
-- "2 Dec 05:40" 464 922 588 22 empty
+- "Don't merge: wait for a measured week" 340 216 204 12 bg=#e0e0e0 ink=#606060
+- "Remove hold" 564 212 80 20 bg=#e0e0e0 ink=#202020
+- "the box kept a half-written commit" 340 262 660 12 bg=#e0e0e0 ink=#606060
+ticket-tabs "" 340 290 712 48 bg=#e0e0e0 ink=#202020 label="Ticket"
+ticket-tab-overview "" 340 298 70 32 bg=#e0e0e0 ink=#202020 label="Overview"
+- "Overview" 350 308 50 12 bg=#e0e0e0 ink=#202020
+ticket-tab-activity "" 414 298 72 32 bg=#e0e0e0 ink=#202020 label="Activity 3"
+- "Activity" 424 308 39 12 bg=#e0e0e0 ink=#202020
+- "3" 469 308 7 12 bg=#e0e0e0 ink=#606060
+ticket-tab-decisions "" 490 298 81 32 bg=#e0e0e0 ink=#202020 label="Decisions 1"
+- "Decisions" 500 308 51 12 bg=#e0e0e0 ink=#202020
+- "1" 556 308 4 12 bg=#e0e0e0 ink=#606060
+ticket-tab-runs "" 575 298 46 32 bg=#e0e0e0 ink=#202020 label="Runs"
+- "Runs" 585 308 26 12 bg=#e0e0e0 ink=#202020
+ticket-main "" 300 338 792 374 bg=#e0e0e0 ink=#202020
+- "What changes" 340 358 118 23 bg=#e0e0e0 ink=#202020
+- "The notice fades." 340 389 712 22 bg=#e0e0e0 ink=#202020
+- "Problem" 340 439 68 23 bg=#e0e0e0 ink=#202020
+- "The notice stays up." 340 470 712 22 bg=#e0e0e0 ink=#202020
+- "Done when" 340 520 93 23 bg=#e0e0e0 ink=#202020
+- "0 of 2" 441 520 612 22 bg=#e0e0e0 ink=#606060
+- "The notice fades after 10 s" 363 551 689 22 bg=#e0e0e0 ink=#202020
+- "docs/tui.md states it" 363 581 689 22 bg=#e0e0e0 ink=#202020
+- "Details" 340 631 56 23 bg=#e0e0e0 ink=#202020
+ticket-facts "" 340 662 712 327 bg=#e0e0e0 ink=#202020
+- "State" 340 671 112 22 bg=#e0e0e0 ink=#606060
+- "Running" 483 671 58 22 bg=#e0e0e0 ink=#202020
+- "Pull request" 340 712 112 22 cut by the foot ink=#606369ff
+- "#5302" 464 712 588 22 cut by the foot ink=#1a1c1fff label="#5302"
+- "Changes" 340 753 112 22 empty
+- "Files changed" 464 753 588 22 empty label="Files changed"
+- "Issue" 340 794 112 22 empty
+- "#5277" 464 794 588 22 empty label="#5277"
+- "Milestone" 340 835 112 22 empty
+- "None" 464 835 521 22 empty
+ticket-change-milestone "Change" 997 835 55 22 empty label="Change Milestone"
+- "Priority" 340 876 112 22 empty
+- "Normal" 464 876 521 22 empty
+ticket-change-priority "Change" 997 876 55 22 empty label="Change Priority"
+- "Labels" 340 917 112 22 empty
+- "None" 464 917 521 22 empty
+ticket-change-labels "Change" 997 917 55 22 empty label="Change Labels"
+- "Filed" 340 958 112 22 empty
+- "2 Dec 05:40" 464 958 588 22 empty

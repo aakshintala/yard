@@ -1032,7 +1032,7 @@ pub(super) fn start(
         if let Some(activation) = &mut resumed.activation {
             activation.owner_messages = owners.texts();
         }
-        match jobs.resume(&key, &from, &resumed, &prompt) {
+        match store.heed_remover(jobs.resume(&key, &from, &resumed, &prompt)) {
             Ok(handle) => Some((handle, prompt, event, one_line, owners)),
             Err(error) => {
                 eprintln!(
@@ -1075,7 +1075,9 @@ pub(super) fn start(
             )
         }
         None => (
-            jobs.start(&key, &spec).map_err(|error| error.to_string())?,
+            store
+                .heed_remover(jobs.start(&key, &spec))
+                .map_err(|error| error.to_string())?,
             brief.posts.clone(),
             crate::brief::delivered_post_revisions(store, &spec.brief)
                 .map_err(|error| error.to_string())?,

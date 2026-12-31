@@ -1,7 +1,9 @@
 text-file "" 0 28 1200 772 bg=#e0e0e0 ink=#202020
 file-bar "" 0 28 1200 48 bg=#e0e0e0 ink=#202020
 back "" 16 30 44 44 bg=#e0e0e0 ink=#202020 label="Back"
-file-name "rollout.md" 68 42 982 21 bg=#e0e0e0 ink=#202020
+file-name "rollout.md" 68 42 871 21 bg=#e0e0e0 ink=#202020
+file-save "" 947 40 110 24 bg=#e0e0e0 ink=#202020 label="Save a copy…"
+- "Save a copy…" 959 42 86 20 bg=#e0e0e0 ink=#202020
 file-browser "" 1058 40 126 24 bg=#e0e0e0 ink=#202020 label="Open in browser"
 - "Open in browser" 1070 42 102 20 bg=#e0e0e0 ink=#202020
 file-body "" 0 77 1200 723 bg=#e0e0e0 ink=#202020

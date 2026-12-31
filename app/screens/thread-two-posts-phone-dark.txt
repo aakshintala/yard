@@ -5,17 +5,20 @@ thread-heading "Thread" 68 14 48 21 bg=#000000 ink=#e0e0e0
 thread-place "#identities" 124 14 64 20 bg=#000000 ink=#e0e0e0 label="#identities"
 thread-more "" 330 2 44 44 bg=#000000 ink=#e0e0e0 label="Thread actions"
 thread-posts "" 0 48 390 658 bg=#000000 ink=#e0e0e0
-thread-top "" 16 462 358 16 bg=#000000 ink=#000000
-- "Wed 2 Dec 2026" 151 490 88 12 bg=#000000 ink=#e0e0e0
-- "Surveyor" 54 518 56 20 bg=#000000 ink=#e0e0e0
-- "11:10" 116 522 24 12 bg=#000000 ink=#c0c0c0
-- "Post 1, the first paragraph." 54 540 320 22 bg=#000000 ink=#e0e0e0
-- "A second paragraph." 54 575 320 22 bg=#000000 ink=#e0e0e0
-- "Reply" 39 641 29 12 bg=#000000 ink=#e0e0e0
-- "Surveyor" 54 615 56 20 bg=#000000 ink=#e0e0e0
-- "11:11" 116 619 21 12 bg=#000000 ink=#c0c0c0
-- "Post 2, the first paragraph." 54 637 320 22 bg=#000000 ink=#e0e0e0
-- "A second paragraph." 54 672 320 22 bg=#000000 ink=#e0e0e0
+thread-top "" 16 429 358 16 bg=#000000 ink=#000000
+- "Wed 2 Dec 2026" 151 457 88 12 bg=#000000 ink=#e0e0e0
+- "Surveyor" 54 485 56 20 bg=#000000 ink=#e0e0e0
+- "11:10" 116 489 24 12 bg=#000000 ink=#c0c0c0
+- "to surveyor" 146 489 59 12 bg=#000000 ink=#e0e0e0
+- "Post 1, the first paragraph." 54 507 320 22 bg=#000000 ink=#e0e0e0
+- "A second paragraph." 54 542 320 22 bg=#000000 ink=#e0e0e0
+- "Reply" 39 608 29 12 bg=#000000 ink=#e0e0e0
+- "Surveyor" 54 582 56 20 bg=#000000 ink=#e0e0e0
+- "11:11" 116 586 21 12 bg=#000000 ink=#c0c0c0
+- "to surveyor" 143 586 59 12 bg=#000000 ink=#e0e0e0
+- "Post 2, the first paragraph." 54 604 320 22 bg=#000000 ink=#e0e0e0
+- "A second paragraph." 54 639 320 22 bg=#000000 ink=#e0e0e0
+- "Selected machine for Surveyor, Switchyard, Flywheel: lane-host" 16 682 358 12 bg=#000000 ink=#e0e0e0
 phone-shell "" 16 719 358 51 bg=#000000 ink=#e0e0e0
 attach-plus "" 20 723 44 44 bg=#202020 ink=#e0e0e0 label="Attach"
 reply "" 68 728 302 34 bg=#000000 ink=#c0c0c0

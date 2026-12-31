@@ -39,6 +39,8 @@
   "posts": [
     {
       "id": 70,
+      "for": ["surveyor","flywheel"],
+      "fyi": [],
       "at": 1796214600000,
       "revision": 1,
       "edited": false,
@@ -77,6 +79,8 @@
     },
     {
       "id": 71,
+      "for": [],
+      "fyi": [],
       "at": 1796215680000,
       "revision": 1,
       "edited": false,

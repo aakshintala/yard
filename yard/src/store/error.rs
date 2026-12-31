@@ -324,6 +324,10 @@ pub enum StoreError {
     UnknownRole(String),
     #[error("say what the role is doing: --doing is blank")]
     BlankDoing,
+    /// The text could not be cleaned of secrets, so nothing was written; the
+    /// chief is alerted ([`crate::store::Store::remover_failed`]).
+    #[error(transparent)]
+    RemoverFailed(#[from] crate::values::redact::RemoverFailed),
 }
 
 fn list(tickets: &[TicketId]) -> String {
