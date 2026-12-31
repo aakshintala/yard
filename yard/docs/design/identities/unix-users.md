@@ -76,7 +76,7 @@ This table says who runs what, and where the two differ INSTALL.md holds.
 
 ### yardd's host (a Mac)
 
-A Mac with an Apple chip can be yard's only home in 1.0; this is planned and partly built: the accounts and sleep advice are built, but a Mac home as a whole is not.
+A Mac with an Apple chip can be yard's home in 1.0, with no other machine; this is planned and partly built: the accounts and sleep advice are built, but a Mac home as a whole is not.
 This part says "a Mac home" for one Mac that is yardd's host and its own lane host.
 Until the remaining tickets at its end land, the update helper, its config and its install script refuse one, and nothing here changes a Linux install.
 
