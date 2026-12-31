@@ -42,12 +42,7 @@ fn rented_hosts_load_and_refuse_bad_settings() {
         None
     );
     crate::service::hosts::alert_down(&store, &config, &shared, i64::MAX);
-    assert!(
-        store
-            .open_card_or_legacy("host rented-1", None)
-            .unwrap()
-            .is_none()
-    );
+    assert!(store.open_card("host rented-1").unwrap().is_none());
     assert_eq!(
         config.network.as_ref().unwrap().key_path.as_deref(),
         Some(Path::new("config/network.key"))

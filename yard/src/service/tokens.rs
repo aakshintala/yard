@@ -17,7 +17,8 @@ use super::actor::{self, Actor, Caller, Kind, Presented};
 use crate::cli::{CliError, Output, TokenCommand};
 use crate::config::{Config, Identity};
 use crate::ports::PortError;
-use crate::store::{NewToken, Revoke, Store, Token};
+use crate::store::machine_asks::DELETED;
+use crate::store::{NewToken, Revoke, Store, StoreError, Token};
 use crate::types::{TicketId, Timestamp};
 
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
@@ -161,6 +162,54 @@ pub(crate) fn token_command(
             })
         }
     }
+}
+
+/// The identity a rented host's worker holds.
+pub(crate) fn rented_identity(host: &str) -> String {
+    format!("worker:{host}")
+}
+
+/// Issue the token of a rented host's worker, in place of every one it held.
+/// `yardd` calls this itself, under the person's yes to rent the machine:
+/// `question` is the one they answered, and both the row and its `audit` line
+/// name it. No command reaches it, so no role may issue by it
+/// (machines.md, "The worker token"). Refused for a machine that is leaving or
+/// gone, whose access was cut.
+pub(crate) fn issue_rented(
+    store: &Store,
+    host: &str,
+    days: u32,
+    question: &str,
+) -> Result<String, CliError> {
+    let name = rented_identity(host);
+    if question.is_empty() || host.is_empty() || name == "worker:review" {
+        return Err(refused("no yes allows a worker token for this host"));
+    }
+    let actor = format!("yardd (yes {question})");
+    // One transaction: a yes to delete the machine comes before it or after.
+    store.joined(|| {
+        let stays = store
+            .live_rented_machine(host)?
+            .is_some_and(|machine| machine.wanted != DELETED && machine.leaving_step.is_none());
+        if !stays {
+            return Err(refused("this host's machine is leaving or gone"));
+        }
+        store.revoke_tokens(&Revoke::Identity(&name), &actor)?;
+        let scope = json!({"yes": question});
+        let (token, _) = mint(store, Kind::Worker, &name, scope, None, days, &actor, None)?;
+        Ok(token)
+    })
+}
+
+/// The hashes of the tokens a rented host's worker may still use `secs` from
+/// now.
+pub(crate) fn rented_hashes(
+    store: &Store,
+    host: &str,
+    secs: u32,
+) -> Result<Vec<String>, StoreError> {
+    let at = store.now().0.saturating_add(i64::from(secs) * 1000);
+    store.token_hashes(&rented_identity(host), Timestamp(at))
 }
 
 fn default_days(kind: Kind, identity: &Identity) -> u32 {

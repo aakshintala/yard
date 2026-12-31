@@ -324,7 +324,7 @@ fn another_card_once_caller_stays_suppressed_after_its_card_closes() {
             .unwrap()
     };
     let first = write().expect("the first card");
-    store.close_card("other key", None, "it ended").unwrap();
+    store.close_card("other key", "it ended").unwrap();
     assert!(!store.topic(first.id).unwrap().open);
     assert!(write().is_none(), "card_once still writes a key once ever");
 }
@@ -983,7 +983,7 @@ fn a_card_shows_resolved_when_its_cause_ends_and_still_takes_posts() {
         "{error}"
     );
     assert_eq!(store.open_card(key).unwrap(), Some(post.id));
-    let closed = store.close_card(key, None, "It is back").unwrap();
+    let closed = store.close_card(key, "It is back").unwrap();
     assert!(closed.is_some());
     let topic = store.topic(post.id).unwrap();
     assert!(!topic.open, "resolved");
@@ -1004,52 +1004,6 @@ fn a_card_shows_resolved_when_its_cause_ends_and_still_takes_posts() {
     let topic = store.topic(post.id).unwrap();
     assert_eq!(topic.replies.len(), 2);
     assert!(!topic.open, "it stays resolved");
-}
-
-#[test]
-fn a_host_alert_from_before_cards_had_a_detail_is_found_and_closed() {
-    use crate::store::cards::host_legacy_prefix;
-
-    let (store, _) = store();
-    let text = "Host lane-host has had no worker for over 600 s (down since 5 ms since \
-                the epoch). If it will not return, `yard host forget lane-host` parks \
-                its tickets.";
-    let old = store
-        .new_post(&NewPost {
-            sender: "yardd".into(),
-            addressee: Some(OWNER.into()),
-            kind: PostKind::Alert,
-            ticket: None,
-            reply_to: None,
-            body: text.into(),
-        })
-        .unwrap();
-    // Written before the one template: its text whole, and no detail.
-    store
-        .conn
-        .execute(
-            "UPDATE posts SET body = ?2, detail = NULL WHERE id = ?1",
-            rusqlite::params![old.id, text],
-        )
-        .unwrap();
-    let key = "host lane-host";
-    assert_eq!(store.open_card(key).unwrap(), None, "only by its words");
-    let legacy = host_legacy_prefix("lane-host", false);
-    assert_eq!(
-        store.open_card_or_legacy(key, Some(&legacy)).unwrap(),
-        Some(old.id)
-    );
-    assert_eq!(
-        store
-            .open_card_or_legacy(key, Some(&host_legacy_prefix("other", false)))
-            .unwrap(),
-        None
-    );
-    store
-        .close_card(key, Some(&legacy), "Lane-host is reachable again")
-        .unwrap()
-        .expect("the old alert closes");
-    assert!(!store.topic(old.id).unwrap().open);
 }
 
 /// `yard park bundle` (section 3b): only a `workflow_edit` park's

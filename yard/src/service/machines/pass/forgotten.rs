@@ -1,9 +1,10 @@
-//! Machines nobody remembers, and machines that are gone (machines.md section 4,
-//! "A machine nobody remembers", and "Leaving").
+//! Machines nobody remembers (machines.md section 4, "A machine nobody
+//! remembers").
 //!
 //! Edit it for: what yard does with a machine it finds at a service with no
-//! record, one whose host left the config, one long unused, or one that
-//! vanished. What a remembered machine's state calls for is in `pass.rs`.
+//! record, one whose host left the config, or one long unused. What a
+//! remembered machine's state calls for is in `pass.rs`, and how one leaves in
+//! `pass/leave.rs`.
 
 use super::*;
 
@@ -117,86 +118,9 @@ fn extra_host(host: &str, id: &str) -> String {
 }
 
 impl Look<'_> {
-    /// The machine vanished: "Leaving", steps 1 to 3 (machines.md section 2).
-    /// Each is recorded before it is done, so a restart goes on from it.
-    pub(super) fn leave(&mut self) -> Result<(), PassError> {
-        let Pass { store, shared, .. } = *self.pass;
-        let host = self.row.host.clone();
-        let from = self.row.leaving_step.clone();
-        let from = from.and_then(|step| LEAVING.iter().position(|name| *name == step));
-        for step in &LEAVING[from.unwrap_or(0)..] {
-            self.put_row(|row| row.leaving_step = Some(step.to_string()))?;
-            match *step {
-                "tickets" => {
-                    let seen = format!("{host}'s machine is gone, and its worktree with it");
-                    hosts::park_lost(store, &host, &seen)?;
-                    hosts::end_lost_jobs(store, shared, &host, &seen)?;
-                    // Told here: the steps below may wait on the network.
-                    store.end_alerts(&hosts::down_key(&host), "Its machine is gone.")?;
-                    self.tell(
-                        "gone",
-                        format!(
-                            "{}'s machine is gone from {}",
-                            shown_host(&host),
-                            self.row.service
-                        ),
-                        "Its tickets are parked; work there that was not pushed is lost.",
-                        "Rent it again if you still want it.",
-                    )?;
-                }
-                "token" => {
-                    let worker = format!("worker:{host}");
-                    shared
-                        .workers
-                        .revoking(|| store.revoke_tokens(&Revoke::Identity(&worker), "yardd"))?;
-                }
-                _ => {
-                    if !self.off_network() {
-                        return Ok(());
-                    }
-                }
-            }
-        }
-        if let Some((run, _)) = store.open_machine_run(self.row.id)? {
-            store.end_machine_run(run, self.pass.now)?;
-        }
-        self.put_row(|row| {
-            row.leaving_step = None;
-            row.gone = true;
-        })
-    }
-
-    /// Whether the machine is off the private network; what fails is tried
-    /// again at the next look.
-    pub(super) fn off_network(&self) -> bool {
-        let host = &self.row.host;
-        let Some(network) = &self.pass.network else {
-            eprintln!("yardd: {host} can't leave the private network: none is set up");
-            return false;
-        };
-        let removed = network.find(host).and_then(|devices| {
-            devices
-                .iter()
-                .try_for_each(|device| match network.remove(&device.id) {
-                    Err(Failure::Gone) => Ok(()),
-                    removed => removed,
-                })
-        });
-        if let Err(failure) = &removed {
-            eprintln!(
-                "yardd: taking {host} off the private network: {}",
-                said(failure)
-            );
-        }
-        removed.is_ok()
-    }
-
     /// A machine whose host left the config is stopped, and so was one found
     /// with no record; the person is asked once whether to delete it.
     pub(super) fn forgotten(&mut self) -> Result<(), PassError> {
-        if self.row.wanted == DELETED {
-            return Ok(());
-        }
         let in_config = self.pass.rented_in_config(&self.row.host);
         if in_config && self.row.why != NO_RECORD {
             self.watch.asked_left = None;

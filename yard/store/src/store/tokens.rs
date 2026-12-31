@@ -200,11 +200,17 @@ impl Store {
 
     /// Insert a token and its `token.issue` audit row, in one transaction.
     pub fn issue_token(&self, new: &NewToken, actor: &str) -> Result<Token, StoreError> {
-        let tx = self.transaction()?;
-        let token = self.insert_token(&tx, new, None)?;
-        audit(&tx, actor, "token.issue", &subject(&token), self.now())?;
-        tx.commit()?;
-        Ok(token)
+        self.joined(|| {
+            let token = self.insert_token(&self.conn, new, None)?;
+            audit(
+                &self.conn,
+                actor,
+                "token.issue",
+                &subject(&token),
+                self.now(),
+            )?;
+            Ok(token)
+        })
     }
 
     /// Insert a lane token for `new.ticket` under claim generation
@@ -489,6 +495,19 @@ impl Store {
             .query_map([identity], token_from)?
             .collect::<Result<_, _>>()?;
         Ok(tokens)
+    }
+
+    /// The hashes of `identity`'s tokens that are not revoked and end after
+    /// `at`, oldest first.
+    pub fn token_hashes(&self, identity: &str, at: Timestamp) -> Result<Vec<String>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT hash FROM tokens WHERE identity = ?1 AND revoked_at IS NULL
+             AND (expires_at IS NULL OR expires_at > ?2) ORDER BY id",
+        )?;
+        let hashes = statement
+            .query_map(params![identity, at.0], |row| row.get(0))?
+            .collect::<Result<_, _>>()?;
+        Ok(hashes)
     }
 
     /// Every live token, oldest first. A lane token is live only while its

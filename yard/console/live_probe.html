@@ -1,0 +1,27 @@
+<!doctype html><title>Probe</title><script>
+"use strict";
+/* Run by live_file.js in a frame sealed as a file with live figures is, but for `connect-src`: only
+   `Connection-Allowlist` can stop what is tried here. It says which ways out the browser left open. */
+const say = message => parent.postMessage(message, "*");
+const prefetched = () => new Promise(done => {
+  const link = Object.assign(document.createElement("link"), { rel: "prefetch", href: "/live_probe?prefetch" });
+  link.onload = () => done(true);
+  link.onerror = () => done(false);
+  setTimeout(done, 1000, false);
+  document.head.append(link);
+});
+(async () => {
+  const open = [];
+  if (await fetch("/live_probe?fetch", { mode: "no-cors", cache: "no-store" }).then(() => true, () => false)) open.push("a request");
+  if (await prefetched()) open.push("a prefetch");
+  try {
+    const call = new RTCPeerConnection();
+    const gathered = () => say({ call: true });
+    call.onicecandidate = gathered;
+    call.onicegatheringstatechange = () => { if (call.iceGatheringState === "complete") gathered(); };
+    call.createDataChannel("x");
+    await call.setLocalDescription(await call.createOffer());
+  } catch (e) { /* No call can be made from here. */ }
+  say({ open });
+})();
+</script>

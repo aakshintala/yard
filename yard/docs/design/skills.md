@@ -1,11 +1,13 @@
 # Design: skills pack
 
-Status: built (t-3263; skills on posts, server and command side, t-3264; skills on pipeline jobs and reviews, t-3315; skills on role runs, t-3316).
+Status: built (t-3263; skills on posts, server and command side, t-3264; skills on pipeline jobs and reviews, t-3315; skills on role runs, t-3316; operating settings for selections, t-3317).
 
 A role can discover a method when it needs one, without loading the pack into its session at startup.
 Yard, not a harness's own skills mechanism, serves the text.
 Harnesses continue to start with their own skills disabled.
-The composer's `/`, setting skills with `yard set` and an app Skills page are separate work.
+The composer's `/` and an app Skills page are separate work.
+The shared Skills settings API reads the collection and the role and pipeline selections in force, and its owner-signed one-skill write uses the operating settings path and records the owner.
+It preserves other selections, including names no longer in the collection, and permits a missing name only to be turned off; the wire contract is in `console-api/read-roles.md` and `console-api/writes.md`.
 
 ## Pack and refresh
 

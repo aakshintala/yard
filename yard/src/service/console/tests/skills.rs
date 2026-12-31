@@ -1,6 +1,6 @@
 //! The owner's read of the skills pack index.
 
-use super::passkey::enrolled;
+use super::passkey::{enrolled, enrolled_in, request, sign};
 use super::writes::post_json;
 use super::*;
 
@@ -12,10 +12,13 @@ fn skills_lists_the_last_read_pack_and_reports_when_unconfigured() {
         assert_eq!(status(&response), "200");
         serde_json::from_str::<Value>(body(&response)).unwrap()
     };
-    assert_eq!(
-        get(),
-        json!({"configured": false, "version": null, "read_at": null, "skills": []})
-    );
+    let empty = get();
+    assert_eq!(empty["configured"], false);
+    assert_eq!(empty["version"], Value::Null);
+    assert_eq!(empty["read_at"], Value::Null);
+    assert_eq!(empty["skills"], json!([]));
+    assert!(empty["roles"].is_array());
+    assert!(empty["pipelines"].is_array());
 
     let mut config = world.config.clone();
     config.skills = Some(crate::config::Skills {
@@ -29,10 +32,143 @@ fn skills_lists_the_last_read_pack_and_reports_when_unconfigured() {
         "failing": null
     }).to_string()).unwrap();
     world.live.replace(config, world.live.file());
+    let read = get();
+    assert_eq!(read["configured"], true);
+    assert_eq!(read["version"], "abc123");
+    assert_eq!(read["read_at"], 1234);
     assert_eq!(
-        get(),
-        json!({"configured": true, "version": "abc123", "read_at": 1234, "skills": [{"name": "method", "description": "A method", "bytes": 42}]})
+        read["skills"],
+        json!([{"name": "method", "description": "A method", "bytes": 42}])
     );
+    assert!(read["roles"].is_array());
+    assert!(
+        read["pipelines"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["name"] == "default")
+    );
+}
+
+#[test]
+fn owner_changes_one_skill_without_losing_missing_selections() {
+    let text = crate::config::testing::own_roles(&crate::config::testing::full("yard.db")).replace(
+        "[roles.flywheel]",
+        "[roles.flywheel]\nskills = { missing = \"always\" }",
+    ) + "\n[skills]\nrepo = \"example/pack\"\n";
+    let (world, phone) = enrolled_in(world_from(
+        "skills-set",
+        Duration::from_secs(5),
+        None,
+        Some(true),
+        &text,
+    ));
+    let dir = world.config.jobs.state.join("skills/example/pack");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("pack.json"), json!({
+        "index": {"version": "v1", "skills": [{"name": "method", "description": "A method", "size": 42, "files": []}], "problems": []},
+        "read_at": 1234, "failing": null
+    }).to_string()).unwrap();
+    let path = "/api/skills/set";
+    let send = |target: &str, skill: &str, value: &str| {
+        let body = json!({"target": target, "skill": skill, "value": value}).to_string();
+        let signature = sign(world.addr, &phone, path, &body);
+        let answer = request(
+            world.addr,
+            Some(&phone.session),
+            "POST",
+            path,
+            &body,
+            Some(&signature),
+        );
+        (
+            status(&answer).to_string(),
+            serde_json::from_str::<Value>(body_of_response(&answer)).unwrap(),
+        )
+    };
+    let unsigned = post_json(
+        world.addr,
+        &phone,
+        path,
+        &json!({"target":"roles.flywheel.skills", "skill":"method", "value":"always"}).to_string(),
+    );
+    assert_eq!(unsigned.0, "401");
+    for value in ["useful", "always", "off"] {
+        let (status, response) = send("roles.flywheel.skills", "method", value);
+        assert_eq!(status, "200", "{response}");
+        assert_eq!(response["event"]["by"], "owner");
+        let response = owner_get(&world, "/api/skills");
+        let read: Value = serde_json::from_str(body(&response)).unwrap();
+        let role = read["roles"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|role| role["name"] == "flywheel")
+            .unwrap();
+        assert_eq!(role["skills"]["missing"], "always");
+        assert_eq!(
+            role["skills"]["method"],
+            if value == "off" {
+                Value::Null
+            } else {
+                json!(value)
+            }
+        );
+        let settings: Value =
+            serde_json::from_str(body(&owner_get(&world, "/api/settings"))).unwrap();
+        let row = settings["operating"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["key"] == "roles.flywheel.skills")
+            .unwrap();
+        assert_eq!(
+            row["value"]["method"],
+            if value == "off" {
+                Value::Null
+            } else {
+                json!(value)
+            }
+        );
+    }
+    assert_eq!(send("roles.flywheel.skills", "missing", "useful").0, "400");
+    assert_eq!(send("roles.flywheel.skills", "missing", "off").0, "200");
+    assert_eq!(
+        send("pipeline.default.build.skills", "method", "always").0,
+        "200"
+    );
+    let read: Value = serde_json::from_str(body(&owner_get(&world, "/api/skills"))).unwrap();
+    let pipeline = read["pipelines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["name"] == "default")
+        .unwrap();
+    let node = pipeline["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["name"] == "build")
+        .unwrap();
+    assert_eq!(node["skills"]["method"], "always");
+
+    let (empty, phone) = enrolled("skills-no-pack");
+    let payload =
+        json!({"target":"roles.flywheel.skills", "skill":"method", "value":"always"}).to_string();
+    let signature = sign(empty.addr, &phone, path, &payload);
+    let response = request(
+        empty.addr,
+        Some(&phone.session),
+        "POST",
+        path,
+        &payload,
+        Some(&signature),
+    );
+    assert_eq!(status(&response), "400");
+}
+
+fn body_of_response(response: &str) -> &str {
+    body(response)
 }
 
 #[test]

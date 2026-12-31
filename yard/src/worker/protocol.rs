@@ -136,6 +136,11 @@ pub struct ToolReport {
     /// The first line `--version` prints; `None` when it could not be read.
     #[serde(default)]
     pub version: Option<String>,
+    /// Whether the account's Fiber home could start a role on each of the
+    /// `models` asked about, or why not; `None` when none was, or from a
+    /// runner that does not check it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub home: Option<Result<(), String>>,
 }
 
 /// The reply to `tool_check`: how an attempt at a tool's activation check
@@ -554,11 +559,14 @@ pub enum Message {
     Cargo { id: u64, repos: Vec<String> },
     /// yardd's doctor, to a role's own runner: whether `harness`'s
     /// `program` is on the runner's `path` and signed in, as the runner's
-    /// user. The reply carries a [`ToolReport`].
+    /// user. `models` are the role's models on Fiber, whose home is then
+    /// checked as a start checks it. The reply carries a [`ToolReport`].
     Tool {
         id: u64,
         harness: String,
         program: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        models: Vec<String>,
     },
     /// yardd to a placed role's account runner: what became of the attempt
     /// `run` to check `version` of `harness`'s `program`, started now when it

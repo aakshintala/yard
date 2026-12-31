@@ -545,7 +545,7 @@ impl Store {
                     "{} has stood parked for {age}: this card counts as its 24-hour alert.",
                     park.ticket
                 );
-                self.note_card(&card_key, None, &line)?;
+                self.note_card(&card_key, &line)?;
                 (root, None)
             }
             None => {
