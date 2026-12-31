@@ -99,3 +99,7 @@ Nothing is held or marked on the product repo: the pool's issues are closed, so 
 ## The daily harness canary
 
 `canary.py` runs one small task through each driver of the harness crate and keeps a scored series (`docs/design/eval.md`, section 12): `python3 -I eval/canary.py run`, then `report --days 14`.
+
+## The short check before a release
+
+`release_tools.py` tries each of the six tools with a release candidate's own programs and adds the results to the release's check record (`docs/design/release.md`, section 3): `python3 -I eval/release_tools.py v0.1.0-rc.1`. It makes real calls.
