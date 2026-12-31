@@ -331,6 +331,26 @@ fn work_cut_off_by_the_deadline_wakes_the_machine_after_a_restart() {
     assert!(world.alerts().is_empty());
 }
 
+/// Its update helper could not install yardd's build, so its worker is refused:
+/// the ticket on its disk neither keeps it up at a cost nor wakes it again.
+#[test]
+fn a_machine_whose_update_failed_sleeps_and_is_not_woken() {
+    let (world, worker) = World::up();
+    let ticket = world.asks();
+    world.after(IDLE);
+    assert_eq!(world.sent("stop"), 0, "{ticket} needs it");
+    world.shared.workers.remove(&worker);
+    let failed = Some(crate::service::deploy::HostUpdate::Failed);
+    world.shared.helpers.note_update(HOST, failed);
+    world.after(MINUTE);
+    world.after(IDLE);
+    assert_eq!((world.wants().0.as_str(), world.sent("stop")), (ASLEEP, 1));
+    world.fake.set_state("m-rented-1", State::Stopped);
+    let starts = world.sent("start");
+    world.run(HOUR);
+    assert_eq!(world.sent("start"), starts);
+}
+
 /// Nothing starts a machine yard holds, may delete, was refused, or has no
 /// yes to pay for.
 #[test]

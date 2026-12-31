@@ -15,6 +15,7 @@ use super::reserve::held_from;
 use super::waits::{self, Unplaced};
 use crate::config::{Config, HostKind};
 use crate::service::Shared;
+use crate::service::deploy::HostUpdate;
 use crate::service::machines::asks::READY;
 use crate::service::machines::cost::Money;
 use crate::service::machines::pass::{KEEP_DISK, start_was_refused};
@@ -55,12 +56,18 @@ pub(crate) fn note_resting(
 }
 
 /// Whether a ticket may wake `machine`: the one rule of placement, of the
-/// row a ticket gets, and of the wake itself.
-pub(crate) fn may_wake(store: &Store, machine: &RentedMachine) -> Result<bool, StoreError> {
+/// row a ticket gets, and of the wake itself. Waking one whose update failed
+/// would only have its worker refused again.
+pub(crate) fn may_wake(
+    store: &Store,
+    shared: &Shared,
+    machine: &RentedMachine,
+) -> Result<bool, StoreError> {
     Ok(!machine.gone
         && machine.wanted != DELETED
         && machine.leaving_step.is_none()
         && !start_was_refused(&machine.why)
+        && shared.helpers.update_of(&machine.host) != Some(HostUpdate::Failed)
         && !store.machine_watch(machine.id)?.held
         && store
             .open_machine_ask(KeepItem::Deletion, &machine.host)?
@@ -135,7 +142,7 @@ fn sleeper(
     let Some(machine) = store.live_rented_machine(host)? else {
         return Ok(None);
     };
-    if !may_wake(store, &machine)? {
+    if !may_wake(store, shared, &machine)? {
         return Ok(None);
     }
     let watch = store.machine_watch(machine.id)?;

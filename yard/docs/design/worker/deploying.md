@@ -184,6 +184,10 @@ The steps, each recorded in the store before it starts, so a restarted yardd goe
    Each host's helper fetches and checks its own, then runs `yard --version` on the new file while the old service still runs, because macOS can hold a new file's first run for minutes.
    A host that is off, or cannot fetch, stops the deploy here, with nothing changed.
    `yard deploy start --without <host>` leaves one out: it takes no jobs until it has the new build, which it installs when it next connects.
+   A rented host that sleeps, or is on its way there, is left out without anyone naming it, and the deploy never wakes it (machines.md section 3).
+   The deploy's record lists those hosts as `asleep`, apart from the ones a person named, and `start`, `status` and the chief's post say so.
+   One put to sleep before the build is kept is added then.
+   One that is waking is waited for as any host is, and `start` does not refuse it for being away.
    - `start` refuses at once when a worker in the deploy is not connected, and names `--without`.
      yardd's own host cannot be left out.
      A worker that goes away in the fetch has two minutes to come back.
@@ -256,8 +260,12 @@ The steps, each recorded in the store before it starts, so a restarted yardd goe
    As each old worker is refused (section 2), its helper installs the build and restarts the worker and the runner.
    - The refusal carries the order: an id, `install` or `previous` (what yardd's own host did), the full commit, and for a `previous` the read-only token its fallback needs.
      It is sent only to a lane host whose token is proven, and only while yardd's own build is there by a deploy that runs, or by the newest that changed any host's build.
-     After one that was rolled back, any lane host gets it; after one that was kept, only a host that `--without` left out does, as a `previous`, whose fallback fetches and installs the build.
+     After one that was rolled back, any lane host gets it; after one that was kept, only a host that was left out, by `--without` or asleep, does, as a `previous`, whose fallback fetches and installs the build.
      With no such deploy a worker of another build is refused as before, and nothing is installed.
+   - A rented host that wakes on another build gets the same order, however many deploys it slept through, and after a rollback too.
+     It takes no ticket until it registers on yardd's build; its tickets wait as `host_waking` with cause `updating`.
+     One left out of a deploy that still runs gets its order when that deploy ends.
+     When its helper ends the order without the build, its tickets wait as `host`, and its machine sleeps by its idle rule and is not woken for them.
    - The worker's next `register` carries its helper's last answer, so yardd knows how the order ended.
      The same order given again does nothing twice.
      One that ended with the worker still on another build is not given again.
@@ -295,7 +303,7 @@ The steps, each recorded in the store before it starts, so a restarted yardd goe
      Any other deploy starts no check and writes no verification record.
      The helper is unchanged.
    - The deploy that adds the kept state migrates the store, so `yard deploy rollback` refuses after it, as after any migration.
-5. Caps return to what they were, and yardd posts the result to the chief: the commit, the time the factory was paused, and any host left out.
+5. Caps return to what they were, and yardd posts the result to the chief: the commit, the time the factory was paused, and any host left out, with those that slept listed apart.
    After an undo, the post is the one for `restored` (below); which hosts were not back, and why, is in yardd's log only, because the store that knew is the one put back.
 
 Yard's own repo (P-11806) is the one whose main `start` picks from, whose clone the units are compared in, and whose read-only token the helpers download with.

@@ -4,6 +4,7 @@
 use super::wait_rows::{Rig, reasons, rig_with};
 use super::*;
 use crate::ports::github::{Check, CheckState, Mergeable, PrSnapshot, PrState};
+use crate::service::deploy::HostUpdate;
 use crate::store::machine_asks::{ASLEEP, UP};
 use crate::store::machines::{MachineCapacity, RentedMachine};
 use crate::store::{Reason, Waiting};
@@ -302,4 +303,21 @@ fn a_ticket_waits_for_a_price_yard_may_pay() {
     let started = placed(&rig);
     rig.tick();
     assert_eq!(open(&rig, started), no_money("price"));
+}
+
+/// A machine that wakes on an old build is refused until its helper has put
+/// yardd's in. When the helper cannot, waiting for it would never end.
+#[test]
+fn a_ticket_waits_for_the_update_of_its_host_and_not_for_one_that_failed() {
+    let mut rig = rig("waking-updating", UP);
+    let id = placed(&rig);
+    let helpers = |rig: &Rig, update| rig.shared.helpers.note_update(RENTED, update);
+    helpers(&rig, Some(HostUpdate::Going));
+    rig.tick();
+    assert_eq!(open(&rig, id), waking("updating"));
+
+    helpers(&rig, Some(HostUpdate::Failed));
+    rig.advance(60);
+    rig.tick();
+    assert_eq!(open(&rig, id).0, "host");
 }

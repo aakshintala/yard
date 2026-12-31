@@ -667,6 +667,8 @@ pub(super) const HOST_CHECK: &str = "host_check";
 
 /// The cause of a wait on a rented machine that sleeps or starts.
 pub(super) const STARTING: &str = "starting";
+/// Up on another build than yardd's, which its update helper changes.
+pub(super) const UPDATING: &str = "updating";
 
 /// The cause of a wait on a rented machine whose money for the month is used
 /// up, or too little for the ticket.

@@ -6,6 +6,7 @@ The pass that keeps a machine's state and deadline is built behind the same swit
 Making a machine and setup steps 1 `users` and 2 `binary` are built and tested with the fakes, but nothing calls them yet; steps 3 to 9, joining, leaving and the rest of orchestration remain unbuilt.
 Sleep after the idle minutes, the wake for a ticket already placed there and the placement of a new ticket on an asleep host are built behind it too (`src/service/machines/pass/idle.rs`, `src/dispatcher/rented_need.rs`, `src/dispatcher/sleeping.rs`).
 The count of what a machine costs and its monthly limit are built behind it as well (section 4, "The count" and "At the limit"; `src/service/machines/cost.rs`, `src/service/machines/pass/spend.rs`).
+Leaving an asleep host out of a deploy, and updating it once it wakes, are built behind it too (section 3, "When it wakes"; `src/service/deploy/checks.rs`, `src/service/deploy/helpers.rs`).
 Also not built: deleting.
 So outside tests no machine is made, started, stopped or deleted yet.
 Boat's adapter states neither a storage price nor a plan yet, and `rent` refuses a storage price it can't read, so the adapter must state them before the switch goes.
@@ -435,13 +436,16 @@ After three tries the person is told, since the machine may still cost money, an
 - **The disk would run out.**
   A service that keeps a stopped disk for a limited time gets a wake at five days before the end, day 9 of boat.dev's 14, and the machine sleeps again as soon as it is up.
 
-A waking ticket has the wait reason `host_waking`, with `cause` `starting`, `setup` or `updating` (`updating` comes with ticket 9).
+A waking ticket has the wait reason `host_waking`, with `cause` `starting`, `setup` or `updating` (its update helper is bringing it to yardd's build).
 The worker connecting ends it.
 That open row is what wakes the machine.
 A ticket that waits elsewhere keeps its own row while the machine sleeps; when its checks or its read of GitHub end, `yardd` sees that and opens `host_waking` itself.
 No ticket wakes a machine that yard holds after a second unasked stop, that is leaving, that has an open `deletion` question, or whose start the service refused.
 A person clears a refused start with `yard host sleep`, and the next ticket that needs the machine asks again.
 A machine that slept through a deploy is refused for its old version and updated by the update helper, as worker.md section 9a has it for any host left out of a deploy; an asleep host is left out of a deploy without anyone naming it.
+A machine on its way to sleep counts as asleep, also when it is put to sleep while the deploy runs; one that is waking is waited for as any host is.
+When the update fails, the host is as any that was left out: its tickets wait on the reason `host`, they neither keep the machine up nor wake it, and it sleeps after its idle minutes.
+That ends when its worker registers on yardd's build, or when `yardd` restarts, as the next deploy has it do.
 
 ### Asleep, waking or dead
 
@@ -759,7 +763,7 @@ Each remaining ticket carries its own tests; 2 to 9 use the fakes and need no ac
 | 6 | **Built, switched off:** the pass that reads each machine, handles every row of section 3's table, has the runner stop its build daemons and flush the disk before a stop, keeps its deadline and finds forgotten or unused machines is built, and so are sleep when idle and waking for a ticket already placed there or for a new one no connected host has a lane for | 5 | `src/service/machines/pass.rs`, `src/service/machines/pass/`, `src/service/machines/watcher.rs`, `src/service/machines/bounded.rs`; `src/service/mod.rs`, `src/service/hosts.rs`, `src/service/server/status.rs`, `src/dispatcher/hosts.rs`, `src/dispatcher/waits.rs`, `src/dispatcher/wake.rs`, `src/dispatcher/rented_need.rs`, `src/dispatcher/sleeping.rs`, `docs/design/worker.md` |
 | 7 | **Built, switched off:** the lane-host cost count, separate from checks, the stop before the monthly limit, the price rules, the wait `host_spend` and the two notices | 6 | `src/service/machines/cost.rs`, `src/service/machines/pass/spend.rs`, `src/service/machines/pass.rs`; `src/dispatcher/hosts.rs`, `src/dispatcher/sleeping.rs`, `src/dispatcher/rented_need.rs`, `src/dispatcher/waits.rs`, `store/src/store/host_hours.rs`, `docs/design/worker/capacity.md` |
 | 8 | **Partly built, switched off:** making a machine, recovering a lost answer, stopping a second machine, setup steps 1 and 2, and the stop after three failures; steps 3 to 9, joining, leaving and integration remain unbuilt | 5 | `src/service/machines/setup.rs`, `src/service/machines/setup/steps.rs`, new `src/service/machines/leave.rs`, and scripts in `deploy/rented/`; `src/service/tokens.rs`, `src/service/hosts.rs`, `deploy/install-update-helper.sh`, `deploy/INSTALL.md` |
-| 9 | **Not built:** leave asleep hosts out of deploys and update them on waking | 6 | `src/service/deploy/run.rs`, `src/service/deploy/helpers.rs`, `src/service/workers/register.rs`, `docs/design/worker.md` |
+| 9 | **Built, switched off:** asleep hosts are left out of deploys and rollbacks, the deploy's record lists them, and one that wakes on another build is updated before it takes work | 6 | `src/service/deploy/checks.rs`, `src/service/deploy/run.rs`, `src/service/deploy/helpers.rs`, `src/service/workers/register.rs`, `docs/design/worker.md` |
 | 10 | **Built:** Tailscale adapter for keys, lookup and tag-checked removal; orchestration remains off | 2, 3 | `src/ports/network/tailscale.rs`; `src/service/mod.rs` |
 | 11 | **Built:** the boat.dev adapter supports the rental port, including confirmed deletion, and its local-server tests cover pricing and lost answers | 2, 3 | `src/ports/rental/boat.rs`, `src/service/mod.rs` |
 | 12 | **Not built:** show an asleep host, its cost and limit in the console and app | 7 | `docs/design/console-api.md` first, which names the files |
@@ -815,7 +819,7 @@ Its guide and the tests every adapter must pass are release.md section 6.
 | spec.md section 4.9 | A lane host may be rented, marked not built |
 | worker.md section 5 | An asleep host is not a host that is gone, and `yard host forget` refuses it |
 | worker.md section 6b | The reasons `host_waking` and `host_spend`, in tickets 6 and 7 |
-| worker.md section 9a | Asleep hosts are left out of a deploy, in ticket 9 |
+| worker.md section 9a | Asleep hosts are left out of a deploy, built in ticket 9 |
 | identities.md, "Commands by identity" and worker tokens | The new commands, and the token `yardd` issues itself, in tickets 5 and 8 |
 | contracts.md | The two ports and the config tables, in tickets 2 and 3 |
 | INSTALL.md section 9 | A rented host is set up by yard, in ticket 8 |

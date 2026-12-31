@@ -10,7 +10,9 @@ use super::passes::{merge_wait_stands, stands_down};
 use super::sleeping::{held, may_wake};
 use super::waits;
 use crate::config::{Config, shown_host};
+use crate::service::deploy::HostUpdate;
 use crate::service::{Shared, State, hosts};
+use crate::store::machine_asks::UP;
 use crate::store::{OpenWait, Reason, Store, StoreError, Waiting};
 use crate::types::TicketId;
 
@@ -101,6 +103,10 @@ pub(crate) fn host_need(
     {
         return Ok(Need::Work);
     }
+    // Its worker is refused and stays so: being up gets no ticket further.
+    if shared.helpers.update_of(host) == Some(HostUpdate::Failed) {
+        return Ok(Need::Nothing);
+    }
     let placed = hosts::placed_on(store, host)?;
     // A ready ticket that would be placed there, or a check another ticket's
     // merge runs there.
@@ -184,7 +190,7 @@ pub(super) fn refused_row(
         }
     }
     // Nothing wakes it: the ticket waits on a host that is not there.
-    if !may_wake(store, &machine)? {
+    if !may_wake(store, shared, &machine)? {
         return Ok(Some(row));
     }
     let repo = store.ticket(id)?.repo;
@@ -194,13 +200,16 @@ pub(super) fn refused_row(
         let text = waits::no_money(&host, cause);
         return Ok(Some(wait.detail(text).holding(row.holds_lane)));
     }
-    let cause = match machine.setup_step {
-        Some(_) => "setup",
-        None => waits::STARTING,
+    let updating =
+        machine.wanted == UP && shared.helpers.update_of(&host) == Some(HostUpdate::Going);
+    let (cause, why) = match machine.setup_step {
+        Some(_) => ("setup", machine.why.as_str()),
+        None if updating => (waits::UPDATING, "its update helper installs yardd's build"),
+        None => (waits::STARTING, machine.why.as_str()),
     };
     Ok(Some(
         waking(&host, cause)
-            .detail(format!("{}: {}", shown_host(&host), machine.why))
+            .detail(format!("{}: {why}", shown_host(&host)))
             .holding(row.holds_lane),
     ))
 }

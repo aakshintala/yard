@@ -2,14 +2,19 @@
 //! section 9a), and the record both begin with.
 //!
 //! Holds: a deploy that already runs, the hosts left out and those not
-//! connected, when the review worker is one of those hosts, which served repo is
+//! connected, which rented hosts sleep, when the review worker is one of those hosts, which served repo is
 //! yard's, and changed units.
 //!
 //! Edit it for: A refusal that holds for a deploy and for a rollback.
 
+use std::collections::BTreeSet;
+
 use crate::cli::CliError;
 use crate::config::Config;
+use crate::dispatcher::sleeping::rented;
 use crate::service::{Lanes, Shared};
+use crate::store::machine_asks::{ASLEEP, UP};
+use crate::store::machines::RentedMachine;
 use crate::store::{Deploy, REVIEW_WORKER, Store, StoreError};
 
 /// What a deploy does not install, so a hand step does when one differs: the
@@ -32,6 +37,62 @@ pub(super) fn review_worker_counts(store: &Store) -> Result<bool, StoreError> {
             .tokens_of(REVIEW_WORKER)?
             .iter()
             .any(|token| token.live(now)))
+}
+
+/// The hosts whose rented machine sleeps or is on its way there: a deploy
+/// leaves them out without anyone naming them, and wakes none.
+pub(super) fn asleep(config: &Config, store: &Store) -> Result<Vec<String>, StoreError> {
+    rented_where(config, store, |machine| machine.wanted == ASLEEP)
+}
+
+/// The hosts whose rented machine is on its way up: a deploy waits for their
+/// workers as for any host's.
+fn waking(config: &Config, store: &Store) -> Result<Vec<String>, StoreError> {
+    let mut hosts = rented_where(config, store, |machine| {
+        machine.wanted == UP && machine.setup_step.is_none() && machine.leaving_step.is_none()
+    })?;
+    let mut down = BTreeSet::new();
+    for host in &hosts {
+        if let Some(machine) = store.live_rented_machine(host)?
+            && store.machine_watch(machine.id)?.down_since.is_some()
+        {
+            down.insert(host.clone());
+        }
+    }
+    hosts.retain(|host| !down.contains(host));
+    Ok(hosts)
+}
+
+fn rented_where(
+    config: &Config,
+    store: &Store,
+    is: impl Fn(&RentedMachine) -> bool,
+) -> Result<Vec<String>, StoreError> {
+    if !config.hosts.values().any(|host| host.rented.is_some()) {
+        return Ok(Vec::new());
+    }
+    let machines = store.live_rented_machines()?;
+    let hosts = machines
+        .into_iter()
+        .filter(|machine| rented(config, &machine.host) && is(machine));
+    Ok(hosts.map(|machine| machine.host).collect())
+}
+
+/// The line that says which hosts of `deploy` were left out asleep, if any.
+pub(super) fn asleep_line(deploy: &Deploy) -> Option<String> {
+    (!deploy.asleep.is_empty()).then(|| {
+        format!(
+            "Asleep, so left out: {}. Each gets this build when it wakes, before it takes work.",
+            deploy.asleep.join(", ")
+        )
+    })
+}
+
+/// The hosts of `deploy` a person left out.
+pub(super) fn named(deploy: &Deploy) -> Vec<String> {
+    let mut named = deploy.without.clone();
+    named.retain(|host| !deploy.asleep.contains(host));
+    named
 }
 
 /// One command's checks, with what it was given.
@@ -110,7 +171,11 @@ impl Checks<'_> {
             self.without,
             self.config.own_repo(),
         )? {
-            return Ok(deploy);
+            let asleep = asleep(self.config, self.store)?;
+            if !self.store.leave_out_asleep(deploy.id, &asleep)? {
+                return Ok(deploy);
+            }
+            return Ok(self.store.deploy()?.unwrap_or(deploy));
         }
         Err(match self.store.deploy()? {
             Some(deploy) => self.runs_already(&deploy),
@@ -146,13 +211,15 @@ impl Checks<'_> {
                 return Err(self.refused(format!("{host} runs no worker to leave out")));
             }
         }
+        let mut away = asleep(config, self.store)?;
+        away.extend(waking(config, self.store)?);
         let (_, down) = crate::service::daemon::workers_up(config, shared);
         let review_down = (review && shared.workers.get(REVIEW_WORKER).is_none())
             .then(|| REVIEW_WORKER.to_string());
         if let Some(host) = down
             .iter()
             .chain(&review_down)
-            .find(|host| !without.contains(host))
+            .find(|host| !without.contains(host) && !away.contains(host))
         {
             return Err(self.refused(format!(
                 "the worker on {host} is not connected: `--without {host}` leaves it out"

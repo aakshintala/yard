@@ -18,7 +18,7 @@ use crate::service::{Lanes, Shared};
 use crate::store::{Deploy, Store, copy_schema, pre_migration_copy_time};
 use crate::types::Timestamp;
 
-use super::checks::Checks;
+use super::checks::{Checks, asleep_line};
 use super::start::output;
 
 /// What `yard deploy rollback` was given.
@@ -86,12 +86,16 @@ pub(crate) fn rollback(
     // that key refuses a config that holds it.
     checks.units(config.own_repo(), running.as_deref(), &sha)?;
     let deploy = checks.begin(&sha, Store::begin_rollback)?;
-    let text = format!(
+    let mut text = format!(
         "{} started, a rollback to {sha}\n`yard deploy status` shows its steps",
         deploy.name()
     );
+    if let Some(asleep) = asleep_line(&deploy) {
+        text.push_str(&format!("\n{asleep}"));
+    }
     let value = json!({
-        "deploy": deploy.name(), "sha": sha, "without": deploy.without, "rollback": true,
+        "deploy": deploy.name(), "sha": sha, "without": deploy.without,
+        "asleep": deploy.asleep, "rollback": true,
     });
     Ok(output(value, text))
 }

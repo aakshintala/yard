@@ -21,7 +21,7 @@ use crate::store::{
     Deploy, DeployEnding, DeployStep, DeployStop, OWNER, REVIEW_WORKER, Store, format_stamp,
 };
 
-use super::checks::{Checks, review_worker_counts};
+use super::checks::{Checks, asleep_line, named, review_worker_counts};
 use super::rehearsal;
 use super::run::{apply_all, back_by, drained_by, not_back, others, running_jobs};
 
@@ -89,11 +89,12 @@ pub(crate) fn start(
     {
         return Err(refused(format!("yardd already runs {sha}")));
     }
+    let asleep = super::checks::asleep(config, store)?;
     let macs: Vec<&str> = config
         .hosts
         .keys()
         .map(String::as_str)
-        .filter(|host| !asked.without.iter().any(|out| out == host))
+        .filter(|host| !asked.without.iter().chain(&asleep).any(|out| out == host))
         .filter(|host| host_kind(config, shared, host) == Some(HostKind::Mac))
         .collect();
     let tested = macs.is_empty()
@@ -112,8 +113,11 @@ pub(crate) fn start(
     if let Some(from) = &rollback_from {
         text.push_str(&format!("\nthis commit is older than the running {from}"));
     }
+    if let Some(asleep) = asleep_line(&deploy) {
+        text.push_str(&format!("\n{asleep}"));
+    }
     let value = json!({
-        "deploy": deploy.name(), "sha": sha, "without": deploy.without,
+        "deploy": deploy.name(), "sha": sha, "without": deploy.without, "asleep": deploy.asleep,
         "rollback_from": rollback_from,
     });
     Ok(output(value, text))
@@ -215,13 +219,18 @@ pub(crate) fn status(
     for wait in &waits {
         text.push_str(&format!("\nwaits on {wait}"));
     }
-    if !deploy.without.is_empty() {
-        text.push_str(&format!("\nleft out: {}", deploy.without.join(", ")));
+    let named = named(&deploy);
+    if !named.is_empty() {
+        text.push_str(&format!("\nleft out: {}", named.join(", ")));
+    }
+    if !deploy.asleep.is_empty() {
+        text.push_str(&format!("\nleft out asleep: {}", deploy.asleep.join(", ")));
     }
     let value = json!({
         "rehearsal": rehearsal, "verification": verification,
         "deploy": deploy.name(), "sha": deploy.commit, "outcome": outcome,
         "step": deploy.step.as_str(), "waits_on": waits, "without": deploy.without,
+        "asleep": deploy.asleep,
         "started_at": deploy.started_at, "rollback": deploy.rollback, "hosts": hosts,
     });
     Ok(output(value, with_hosts(text, &hosts)))

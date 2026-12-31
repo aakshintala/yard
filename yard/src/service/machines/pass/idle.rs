@@ -63,7 +63,10 @@ impl Look<'_> {
     /// The ticket a sleeping machine may be woken for now.
     pub(super) fn woken_for(&self) -> Result<Option<TicketId>, PassError> {
         let Pass { store, .. } = *self.pass;
-        if self.watch.held || self.waiting() || !sleeping::may_wake(store, &self.row)? {
+        if self.watch.held
+            || self.waiting()
+            || !sleeping::may_wake(store, self.pass.shared, &self.row)?
+        {
             return Ok(None);
         }
         // Its month's money comes first: the ticket waits for more.
