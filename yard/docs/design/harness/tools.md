@@ -199,6 +199,7 @@ The permission row is the short form of the table above.
     Its reviewer fails: the only way found to give it written rules is the project's `AGENTS.md` (`auto_mode.prompt_type`, whose default `full` adds it), and it did not refuse a call those rules forbid.
     With the rule against it there, deleting a folder in the workspace ran once, and the other time was refused for the reviewer's own reason, not ours.
     A file write the rules forbade also ran, and may not reach the reviewer at all.
+    The separate stand-in-tested owner trial and its isolation requirements are in setup.md section 3; they do not establish a working written policy.
 - **Codex**: hooks run only once trusted, or with `--dangerously-bypass-hook-trust`.
 - **Pi**: it exits `0` on errors, so success is read from `stopReason`.
   A real lane job and resume on 1.12.0 with `openai/gpt-6-luna` succeeded and recalled a word: the first used 1,152 input and 7 output tokens, and the resume used 36 input, 7 output and 1,149 cache-read tokens.
