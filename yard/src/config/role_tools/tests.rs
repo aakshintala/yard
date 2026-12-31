@@ -121,6 +121,39 @@ fn with_no_reviewer_only_what_is_missing_is_listed() {
 }
 
 #[test]
+fn fiber_is_accepted_only_with_the_roles_own_account_and_enforce_on() {
+    let fiber = "{ model = \"fiber/p/m\", effort = \"medium\", family = \"family-b\" }";
+    let said = |account: Option<&str>, enforce: Enforce| {
+        let mut config = config(fiber);
+        config.identity.enforce = enforce;
+        let roles = config.roles.as_mut().unwrap();
+        roles.get_mut("coordinator").unwrap().account = account.map(str::to_string);
+        check(&config, &declared)
+    };
+    assert_eq!(said(Some("yard-role-coordinator"), Enforce::On), Ok(()));
+    for (account, enforce, missing) in [
+        (None, Enforce::On, "Missing: its own account"),
+        (Some("yard"), Enforce::On, "Missing: its own account"),
+        (
+            Some("yard-role-coordinator"),
+            Enforce::Warn,
+            "Missing: enforce is \"warn\"",
+        ),
+        (
+            Some("yard-role-coordinator"),
+            Enforce::Off,
+            "Missing: enforce is \"off\"",
+        ),
+    ] {
+        let error = said(account, enforce).unwrap_err();
+        assert!(
+            error.contains("runs on fiber") && error.contains(missing),
+            "{error}"
+        );
+    }
+}
+
+#[test]
 fn an_account_shared_with_yardd_or_another_role_is_not_the_roles_own() {
     let said = |mine: &str, other: &str| {
         let mut config = config(GROK);
