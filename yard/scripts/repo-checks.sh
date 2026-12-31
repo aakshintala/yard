@@ -656,6 +656,23 @@ check_briefs() {
 # `UNDECIDED:` prefix. Until RR4 the fix and verify briefs treat it as an
 # undecided finding, so a fix proposes a doc line and a verify holds a
 # user-visible one for surveyor.
+# t-3309: a status note and the stand-up summary take the owner's four headings,
+# in this order (roles.md, "The template"); the stand-up has no From you.
+= yard/briefs/status.md
+*;;has;;**What changed**
+*;;has;;**What's going right**
+*;;has;;**What's going wrong**
+*;;has;;**What I'm doing next**
+*;;has;;**From you:**
+*;;lacks;;## Needs you
+
+= yard/briefs/standup.md
+*;;has;;**What changed**
+*;;has;;**What's going right**
+*;;has;;**What's going wrong**
+*;;has;;**What I'm doing next**
+*;;lacks;;From you
+
 = yard/briefs/verify.md
 *;;has;;UNDECIDED
 *;;has;;`spec_gap`
