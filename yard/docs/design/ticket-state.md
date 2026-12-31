@@ -126,6 +126,8 @@ Worker registration cleanup remains governed by worker.md and t-2092.
 
 During implementation, classify every remaining production call of `Store::events`, `Store::history`, conductor `events`, `Facts::fold`, `Event::from_row`, and direct SQL over ticket events against these destinations.
 A named-event lookup is not a license to replay those events into state; if its answer is current state, add that fact to the projection instead.
+The past-stop interval and park-move reports read sequence-ordered, SQL-filtered pages of stop and move records, including records before the reporting window where needed to preserve repeat and reason attribution.
+These reports do not load unrelated ticket events; their output and treatment of repeated stops, closes and spend stops remain unchanged.
 Retain non-ticket event streams unchanged.
 The table sets the destination even where a helper mixes several categories today.
 
