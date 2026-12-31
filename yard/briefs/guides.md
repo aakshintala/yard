@@ -76,7 +76,7 @@ Anything for the owner or a role is a yard post. You post no status: the console
 | `decision` | You decide within your charter |
 | `post` | Other posts. Use `--reply-to` in its thread; every subscriber gets it |
 | `alert` | The owner or a role must act and no question fits |
-| `question` | You need an answer the store lacks; a new thread to the owner |
+| `question` | You need the owner's answer the store lacks; a reply in the subject's thread, a new thread only when it has none |
 | `answer` | You answer a question to you |
 
 A reply stays in its thread. A new one: the channel whose subject fits, else a new channel with `yard work open`, not General.
