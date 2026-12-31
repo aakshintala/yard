@@ -17,7 +17,7 @@ One rule holds for every post `yardd` addresses to `owner`, and for a park whose
 | The detail | A park's `seen` text, a command, a job's log names, a working directory and JSON go under "Show the detail", closed. Nothing above it depends on reading it. The post carries its detail apart from its text |
 | Commands | A `yard` command is never the owner's way out. Where only a command does it, the card names the role that runs it, and the owner's reply reaches that role ("A reply to `yardd`" below) |
 | Links | The ticket opens the ticket page. A pull request and a failed check link to GitHub when they exist there |
-| When it ends | A card whose cause ends is resolved with one line saying so. A host card written before cards had a detail is found by its first words and is resolved the same way |
+| When it ends | A card whose cause ends is resolved with one line saying so |
 
 The rule is on the words `yardd` composes: text it quotes, a workflow's diff or the words of a recorded answer, is outside it.
 

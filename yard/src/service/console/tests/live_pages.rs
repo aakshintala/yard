@@ -235,6 +235,11 @@ fn a_removed_role_or_pages_turned_off_runs_nothing_and_drops_all_figures() {
         .put_live_page("cost", &definition(&[COUNT]), "scout")
         .unwrap();
     settled(&world, "cost");
+    let offered = || {
+        let nav: Value = serde_json::from_str(body(&owner_get(&world, "/api/nav"))).unwrap();
+        nav["pages"].clone()
+    };
+    assert_eq!(offered(), true);
 
     // Taken away and given back with no read in between and no time passed:
     // the next read finds nothing old and fills again.
@@ -262,6 +267,7 @@ fn a_removed_role_or_pages_turned_off_runs_nothing_and_drops_all_figures() {
     assert_eq!(page["filling"], false);
 
     reload(true, false);
+    assert_eq!(offered(), false);
     assert_eq!(status(&owner_get(&world, "/api/pages/cost")), "404");
     let listed: Value = serde_json::from_str(body(&owner_get(&world, "/api/pages"))).unwrap();
     assert_eq!(listed, json!({ "on": false, "pages": [] }));

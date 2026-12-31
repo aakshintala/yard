@@ -18,6 +18,7 @@ use crate::store::machines::{RentedMachine, utc_date};
 use crate::store::{KeepItem, NewPost, OWNER, PostKind, Store, StoreError, WIP_FAILED, WIP_SAVED};
 use crate::types::TicketId;
 
+use super::pass::idle::start_was_refused;
 use super::{Change, NewYes, Request, new_yes};
 
 /// The one switch that keeps renting off outside tests. A later ticket of
@@ -245,25 +246,41 @@ impl Asks<'_> {
         }
     }
 
+    /// Want `host` asleep. The row is read and written in one transaction, so
+    /// the pass and this never write over each other. One already going to
+    /// sleep keeps its reason, but `now` ends a wait for its jobs, and a
+    /// person's word lets yard ask again after a refused start.
     fn sleep(&self, host: &str, now: bool) -> Result<Output, CliError> {
-        let mut machine = self.staying(host)?;
-        machine.wanted = ASLEEP.into();
-        machine.why = match now {
-            true => "yard host sleep --now",
-            false => SLEEP_WHEN_DONE,
-        }
-        .into();
-        self.store.update_rented_machine(&machine)?;
-        Ok(output(
-            serde_json::json!({"host": host, "wanted": ASLEEP, "now": now}),
-            format!(
-                "{}: wanted asleep, {}",
-                shown_host(host),
-                match now {
-                    true => "ending its jobs",
-                    false => "once its jobs end",
+        let shown = shown_host(host);
+        let changed = self.store.joined(|| -> Result<bool, CliError> {
+            let mut machine = self.staying(host)?;
+            if machine.leaving_step.is_some() {
+                return refuse(format!("{shown} is leaving yard"));
+            }
+            if machine.setup_step.is_some() || machine.service_id.is_none() {
+                return refuse(format!("{shown} is still being set up"));
+            }
+            let replaces = machine.wanted != ASLEEP
+                || (now && machine.why == SLEEP_WHEN_DONE)
+                || start_was_refused(&machine.why);
+            if replaces {
+                machine.wanted = ASLEEP.into();
+                machine.why = match now {
+                    true => "yard host sleep --now",
+                    false => SLEEP_WHEN_DONE,
                 }
-            ),
+                .into();
+                self.store.update_rented_machine(&machine)?;
+            }
+            Ok(replaces)
+        })?;
+        Ok(output(
+            serde_json::json!({"host": host, "wanted": ASLEEP, "now": now, "changed": changed}),
+            match (changed, now) {
+                (false, _) => format!("{shown}: already wanted asleep"),
+                (true, true) => format!("{shown}: wanted asleep, ending its jobs"),
+                (true, false) => format!("{shown}: wanted asleep, once its jobs end"),
+            },
         ))
     }
 

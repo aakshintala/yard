@@ -633,11 +633,20 @@ impl LaneKey {
 pub(crate) const OVERLAP: &str = "overlap";
 
 /// The cause of a merge wait on a merge hold (move.md section 3).
-const MERGE_HOLD: &str = "merge_hold";
+pub(super) const MERGE_HOLD: &str = "merge_hold";
 
 /// The cause of a merge wait that gave its lane up and whose hold or overlap
 /// has since ended: the ticket waits for a lane (worker.md section 6a).
 pub(super) const HOLD_OVER: &str = "hold_over";
+
+/// The cause of a merge held while the repo's release run is red.
+pub(super) const RELEASE_RED: &str = "release_red";
+
+/// The cause of a merge whose check on another host has not run.
+pub(super) const HOST_CHECK: &str = "host_check";
+
+/// The cause of a wait on a rented machine that sleeps or starts.
+pub(super) const STARTING: &str = "starting";
 
 pub(super) use crate::values::admission::{off_lane_at_merge, on_checks};
 
@@ -668,7 +677,7 @@ pub(crate) fn wait_waiting(wait: &Wait, queued: bool, host: Option<&str>) -> Wai
             detail,
         } => Waiting::new(Reason::Merge)
             .on(host.clone())
-            .cause("host_check")
+            .cause(HOST_CHECK)
             .detail(format!("{check}: {detail}")),
         Wait::Blockers(why) => Waiting::new(Reason::Merge)
             .cause("blocker")
@@ -691,7 +700,7 @@ pub(crate) fn wait_waiting(wait: &Wait, queued: bool, host: Option<&str>) -> Wai
                 .detail(repo.clone()),
             HeldBy::Paused => Waiting::new(Reason::Paused),
             HeldBy::RepoPaused(repo) => Waiting::new(Reason::Paused).detail(repo.clone()),
-            HeldBy::ReleaseRed => Waiting::new(Reason::Merge).cause("release_red"),
+            HeldBy::ReleaseRed => Waiting::new(Reason::Merge).cause(RELEASE_RED),
             HeldBy::JobCap {
                 ahead: Some((ticket, key)),
                 host,

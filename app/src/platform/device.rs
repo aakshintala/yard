@@ -1,5 +1,6 @@
 //! The device's model, OS version and the app's memory footprint, through `sysctlbyname` and
 //! `task_info`, for the report on how the app last ended (`ended::probe`, t-1197).
+//! The inspection viewer also reads resident memory here for its measurement report.
 
 use std::ffi::{CString, c_char, c_int, c_void};
 
@@ -67,6 +68,23 @@ struct VmInfo {
 }
 
 const TASK_VM_INFO: u32 = 22;
+
+#[cfg(feature = "page-viewer")]
+pub(crate) fn resident_bytes() -> Option<u64> {
+    let mut info = VmInfo::default();
+    let mut count = (std::mem::size_of::<VmInfo>() / std::mem::size_of::<u32>()) as u32;
+    // SAFETY: the buffer holds `count` 32-bit words and task_info writes no more than that.
+    let ok = unsafe {
+        task_info(
+            mach_task_self_,
+            TASK_VM_INFO,
+            (&raw mut info).cast(),
+            &mut count,
+        )
+    };
+    let needed = (std::mem::offset_of!(VmInfo, sizes) + 8) / 4;
+    (ok == 0 && count as usize >= needed && info.sizes[0] > 0).then_some(info.sizes[0])
+}
 
 pub(crate) fn footprint() -> Option<u64> {
     let mut info = VmInfo::default();

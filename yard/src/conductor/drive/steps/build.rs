@@ -136,35 +136,6 @@ impl Conductor<'_> {
             })
             .transpose()?
             .flatten();
-        // A reattached legacy job may have no start-state event. Capture its
-        // baseline before waiting, when it is still known to be unfinished.
-        let unfinished = self.store.unfinished_job(ticket.id, JobKind::Build)?;
-        let legacy_baseline = match &unfinished {
-            Some(job)
-                if self
-                    .store
-                    .newest_keyed(
-                        ticket.id,
-                        &[gave_up::START_STATE],
-                        EventKey::Job,
-                        job.id.0,
-                        i64::MAX,
-                    )?
-                    .is_none() =>
-            {
-                Some((
-                    job.id,
-                    build_start_head_before(
-                        self.store,
-                        ticket.id,
-                        "build.baseline",
-                        i64::MAX,
-                        false,
-                    )?,
-                ))
-            }
-            _ => None,
-        };
         let (job, log) = match done {
             Some(done) => (done.id, done.log.unwrap_or_default()),
             None => {
@@ -239,21 +210,10 @@ impl Conductor<'_> {
                 (job, result.log)
             }
         };
-        // Read at the job's start, not after a ticket edit during the job.
-        // Jobs without a baseline keep the old recovery rule.
-        let baseline = if let Some((_, baseline)) = legacy_baseline.filter(|(id, _)| *id == job) {
-            baseline
-        } else if let Some(start) = self.store.newest_keyed(
-            ticket.id,
-            &[gave_up::START_STATE],
-            EventKey::Job,
-            job.0,
-            i64::MAX,
-        )? {
-            build_start_head_before(self.store, ticket.id, "build.baseline", start.seq, true)?
-        } else {
-            build_baseline(self.store, ticket.id)?
-        };
+        // An edit made while this job starts or runs does not change its
+        // starting head; it ends the baseline's scope for a later build.
+        let baseline = build_job_baseline(self.store, ticket.id)?
+            .ok_or(Halt::Error(ConductorError::Missing("a build baseline")))?;
         let commit = match self.git.changed(worktree)? {
             true => {
                 let message = format!("{}: {}", ticket.id, ticket.title);
@@ -261,11 +221,7 @@ impl Conductor<'_> {
             }
             false => {
                 let head = self.git.current_head(worktree)?;
-                let unchanged = match baseline {
-                    Some(start) => start == head,
-                    None => !self.git.ahead_of_main(worktree)?,
-                };
-                if unchanged {
+                if baseline == head {
                     self.save_wip(ticket.id, job)?;
                     return Err(Halt::Park(ParkReport {
                         step,

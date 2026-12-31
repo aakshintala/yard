@@ -19,6 +19,9 @@ pub(crate) struct Nav {
     /// The tickets not closed, for Home's count; `None` from a `yardd` that does not send it.
     #[serde(default)]
     pub(crate) open_tickets: Option<u32>,
+    /// Whether live pages are on; off from a `yardd` that has none.
+    #[serde(default)]
+    pub(crate) pages: bool,
     pub(crate) works: Vec<Work>,
     pub(crate) general: Counts,
     pub(crate) direct: Vec<Direct>,

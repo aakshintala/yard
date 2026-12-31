@@ -66,6 +66,12 @@ fn build_baseline(store: &Store, ticket: TicketId) -> Result<Option<CommitSha>, 
     build_start_head(store, ticket, "build.baseline")
 }
 
+/// A running build keeps its baseline even if the ticket is edited while it
+/// starts or runs; the edit ends the scope for a subsequent build instead.
+fn build_job_baseline(store: &Store, ticket: TicketId) -> Result<Option<CommitSha>, StoreError> {
+    build_start_head_in_scope(store, ticket, "build.baseline", false)
+}
+
 /// Read a head recorded under `name` within the current build's scope: the
 /// newest one, unless a record that ends the scope came after it.
 fn build_start_head(
@@ -73,16 +79,13 @@ fn build_start_head(
     ticket: TicketId,
     name: &str,
 ) -> Result<Option<CommitSha>, StoreError> {
-    build_start_head_before(store, ticket, name, i64::MAX, true)
+    build_start_head_in_scope(store, ticket, name, true)
 }
 
-/// A job's starting baseline is read at its start, before later edits can
-/// end the scope for a subsequent build.
-fn build_start_head_before(
+fn build_start_head_in_scope(
     store: &Store,
     ticket: TicketId,
     name: &str,
-    before: i64,
     edits_end_scope: bool,
 ) -> Result<Option<CommitSha>, StoreError> {
     let mut names = vec![name, "build.done", "ticket.placed", "ticket.reopened"];
@@ -90,7 +93,7 @@ fn build_start_head_before(
     if baseline && edits_end_scope {
         names.extend(["ticket.edited", "ticket.body_changed"]);
     }
-    let rows = store.newest_named(ticket, &names, before)?;
+    let rows = store.newest_named(ticket, &names, i64::MAX)?;
     let Some(row) = rows.last().filter(|row| row.name == name) else {
         return Ok(None);
     };
@@ -120,7 +123,7 @@ mod ci_excepted;
 mod ci_fix;
 mod ci_repeat;
 mod ci_verdict;
-pub use ci_ended::{check_ci_ended_add, end_unwaited_ci};
+pub use ci_ended::{check_ci_ended_add, end_unwaited_ci, github_wait_over};
 pub(crate) use ci_verdict::{Decider, Posted};
 pub use main_green::{MainSince, check_main_green_add, main_since};
 pub use released::{PortReleases, Releases, check_release_add, first_containing};
