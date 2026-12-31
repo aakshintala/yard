@@ -49,6 +49,7 @@ fn fixed_brief(charter: &str, text: &str) -> Brief {
     ];
     let stable_bytes = parts[..4].iter().map(|part| part.text.len()).sum();
     Brief {
+        skills_given: Default::default(),
         parts,
         stable_bytes,
         cache_bytes: None,

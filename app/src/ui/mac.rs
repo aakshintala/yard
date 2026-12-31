@@ -335,12 +335,14 @@ pub(super) fn kept_place(prefs: &Prefs) -> Option<WindowPlacement> {
 /// The window closed: the app keeps running, and its place is kept.
 pub(super) fn closed(st: &mut State, _: &mut Tx) {
     keep_place(st);
+    super::daily_speed::save(st);
     st.closed = true;
 }
 
 pub(super) fn quit(st: &mut State, _: &mut Tx) {
     crate::ended::quitting();
     keep_place(st);
+    super::daily_speed::save(st);
 }
 
 pub(super) fn shown(st: &mut State, visible: bool, _: &mut Tx) {

@@ -20,6 +20,27 @@ fn an_unknown_state_exits_2() {
 }
 
 #[test]
+fn an_ordinary_headless_launch_writes_no_timing_line() {
+    let dir = std::env::temp_dir().join(format!("yard-app-no-timing-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_yard-app"))
+        .arg("--data-dir")
+        .arg(&dir)
+        .arg("--snap")
+        .arg(dir.join("screen.png"))
+        .args(["--size", "390x844"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(!String::from_utf8_lossy(&out.stderr).contains("yard-app-measure "));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn a_flag_with_no_value_exits_2() {
     assert_eq!(run(&["--data-dir"]).status.code(), Some(2));
     assert_eq!(run(&["--measure-state"]).status.code(), Some(2));

@@ -167,9 +167,10 @@ fn check(line: &str) -> Result<(), String> {
         .map(String::from)
         .chain(words.into_iter().skip(1));
     let cli = Cli::try_parse_from(args).map_err(|error| error.to_string())?;
-    let Command::Post(PostArgs { kind, text, .. }) = cli.command else {
+    let Command::Post(post) = cli.command else {
         return Err("not a post".into());
     };
+    let PostArgs { kind, text, .. } = *post;
     let body = text.unwrap_or_else(|| "A body read from a file.".into());
     if body.trim().is_empty() {
         return Err("the body is blank".into());

@@ -24,7 +24,13 @@ fn setup() -> (Store, Config, RelayRoute) {
         rusqlite::params![activation, config.service.host],
     );
     store
-        .bind_role_route(&row, &config.role_mapping(&row.role), &config.service.host)
+        .bind_role_route(
+            &row,
+            &config
+                .role_mapping(&row.role, &config.service.host)
+                .unwrap(),
+            &config.service.host,
+        )
         .unwrap();
     let saved = store.role_route(activation).unwrap().unwrap();
     let route = RelayRoute {
@@ -41,7 +47,7 @@ fn setup() -> (Store, Config, RelayRoute) {
     store
         .issue_relay_token(
             config.identity.enforce == Enforce::On,
-            &config.role_mapping(&route.role),
+            &config.role_mapping(&route.role, &route.host).unwrap(),
             &route,
             &hash(TOKEN),
             Timestamp(store.now().0 + 1000),
@@ -128,7 +134,7 @@ fn only_the_live_attested_route_may_run_the_role_command() {
             store
                 .issue_relay_token(
                     config.identity.enforce == Enforce::On,
-                    &config.role_mapping(&route.role),
+                    &config.role_mapping(&route.role, &route.host).unwrap(),
                     &route,
                     &hash("refused"),
                     Timestamp(i64::MAX)
@@ -231,7 +237,7 @@ fn persisted_moves_fence_existing_role_and_helper_grants() {
                 store
                     .issue_relay_token(
                         config.identity.enforce == Enforce::On,
-                        &config.role_mapping(&route.role),
+                        &config.role_mapping(&route.role, &route.host).unwrap(),
                         &route,
                         &hash("moving-helper"),
                         Timestamp(i64::MAX),
@@ -292,7 +298,7 @@ fn a_kept_helper_has_its_own_grant_and_survives_only_until_its_own_end() {
     store
         .issue_relay_token(
             config.identity.enforce == Enforce::On,
-            &config.role_mapping(&route.role),
+            &config.role_mapping(&route.role, &route.host).unwrap(),
             &route,
             &hash("helper"),
             Timestamp(i64::MAX),

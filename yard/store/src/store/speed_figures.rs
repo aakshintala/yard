@@ -102,6 +102,50 @@ impl RequestTally {
 /// Requests not yet written, by the time they completed (ms) and kind.
 pub type RequestTallies = BTreeMap<(i64, String), RequestTally>;
 
+/// A bounded app summary, keyed by a calendar day and device kind.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AppSpeedSummary {
+    pub day: String,
+    pub device: String,
+    pub app_version: String,
+    pub system_version: String,
+    pub figures: BTreeMap<String, AppSpeedFigure>,
+}
+
+/// One daily reading and the number of observations behind it.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AppSpeedFigure {
+    pub value: f64,
+    pub samples: u32,
+}
+
+/// The daily wire contract is deliberately finite: no screen names or other
+/// user content may be supplied as arbitrary figure names.
+fn app_figure_allowed(name: &str) -> bool {
+    let Some((base, stat)) = name.rsplit_once('.') else {
+        return false;
+    };
+    let timing = matches!(
+        base,
+        "app.start_ms"
+            | "app.content_ms"
+            | "app.home_ms"
+            | "app.channel_ms"
+            | "app.thread_ms"
+            | "app.direct_ms"
+            | "app.system_ms"
+            | "app.launch_ms"
+            | "app.hang_ms"
+            | "app.hitch_ms"
+            | "app.memory_bytes"
+            | "app.cpu_ms"
+    );
+    (timing && matches!(stat, "count" | "median" | "p95" | "max"))
+        || matches!(name, "app.scroll.frames" | "app.scroll.over_16_7")
+}
+
 /// One figure of one day.
 struct Figure {
     name: String,
@@ -173,6 +217,17 @@ fn floor(name: &str) -> Option<f64> {
     if figure == "count" {
         return None;
     }
+    // App timings are in milliseconds and memory in bytes, like their
+    // service counterparts. Other app figures need their own comparison rule.
+    if rest.starts_with("app.") {
+        if rest.ends_with("_ms") {
+            return Some(50.0);
+        }
+        if rest.ends_with("_bytes") {
+            return Some((100 << 20) as f64);
+        }
+        return None;
+    }
     if rest.starts_with("service.cpu_percent") {
         return Some(5.0);
     }
@@ -191,6 +246,40 @@ fn floor(name: &str) -> Option<f64> {
 }
 
 impl Store {
+    /// Atomically replace a day's app figures. Repeating a send never adds to
+    /// the readings; a later corrected summary replaces the complete day.
+    pub fn save_app_speed_summary(&self, summary: &AppSpeedSummary) -> Result<(), StoreError> {
+        let invalid = || StoreError::Board("invalid app speed summary".into());
+        let Some(day) = self.day_named(&summary.day) else {
+            return Err(invalid());
+        };
+        let today = self.today().number;
+        let version = |s: &str| {
+            !s.is_empty() && s.len() <= 32 && s.bytes().all(|c| c.is_ascii_digit() || c == b'.')
+        };
+        if day.number > today
+            || day.number < today - KEPT_DAYS
+            || !matches!(summary.device.as_str(), "iphone" | "mac")
+            || !version(&summary.app_version)
+            || !version(&summary.system_version)
+            || summary.figures.is_empty()
+            || summary.figures.len() > 128
+            || summary.figures.iter().any(|(name, f)| {
+                !app_figure_allowed(name) || !f.value.is_finite() || f.value < 0.0 || f.samples == 0
+            })
+        {
+            return Err(invalid());
+        }
+        self.joined(|| {
+            self.conn.execute("DELETE FROM speed_figures WHERE day = ?1 AND source = 'app' AND device = ?2", params![summary.day, summary.device])?;
+            self.conn.execute("INSERT OR REPLACE INTO app_speed_days (day, device, app_version, system_version) VALUES (?1, ?2, ?3, ?4)", params![summary.day, summary.device, summary.app_version, summary.system_version])?;
+            for (name, figure) in &summary.figures {
+                self.conn.execute("INSERT INTO speed_figures (day, source, device, name, value, samples, few) VALUES (?1, 'app', ?2, ?3, ?4, ?5, ?6)", params![summary.day, summary.device, name, figure.value, figure.samples, figure.samples < 5])?;
+            }
+            Ok(())
+        })
+    }
+
     /// Add `tallies`, each to the day its requests completed in.
     pub fn add_request_tallies(&self, tallies: &RequestTallies) -> Result<(), StoreError> {
         self.joined(|| {
@@ -259,6 +348,10 @@ impl Store {
             }
             self.conn.execute(
                 "DELETE FROM speed_figures WHERE day < ?1",
+                [self.day_numbered(today - KEPT_DAYS).date()],
+            )?;
+            self.conn.execute(
+                "DELETE FROM app_speed_days WHERE day < ?1",
                 [self.day_numbered(today - KEPT_DAYS).date()],
             )?;
             self.conn.execute(
@@ -378,49 +471,68 @@ impl Store {
     /// have readings. The owner is never written to.
     fn tell_slowdown(&self, last: i64) -> Result<(), StoreError> {
         let date = |n| self.day_numbered(n).date();
-        let nights: i64 = self.conn.query_row(
-            "SELECT COUNT(DISTINCT day) FROM speed_figures WHERE samples > 0 AND source = ?1",
-            [SERVICE],
-            |row| row.get(0),
-        )?;
         let role = self.condition_role("yardd:cpu");
-        if nights < RECENT + BASE || role == OWNER {
+        if role == OWNER {
             return Ok(());
         }
         let recent_from = date(last - RECENT + 1);
         let rows = self
             .conn
             .prepare(
-                "SELECT day, name, value, samples FROM speed_figures
-                 WHERE source = ?1 AND day >= ?2 AND day <= ?3
-                     AND value IS NOT NULL AND few = 0",
+                "SELECT day, source, device, name, value, samples, few FROM speed_figures
+                 WHERE source IN ('service', 'app') AND day >= ?1 AND day <= ?2
+                     AND value IS NOT NULL AND samples > 0",
             )?
-            .query_map(
-                params![SERVICE, date(last - RECENT - BASE + 1), date(last)],
-                |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, String>(1)?,
-                        row.get::<_, f64>(2)?,
-                        row.get::<_, i64>(3)?,
-                    ))
-                },
-            )?
+            .query_map(params![date(last - RECENT - BASE + 1), date(last)], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, f64>(4)?,
+                    row.get::<_, i64>(5)?,
+                    row.get::<_, bool>(6)?,
+                ))
+            })?
             .collect::<Result<Vec<_>, _>>()?;
-        let mut series: BTreeMap<String, (Vec<f64>, Vec<f64>)> = BTreeMap::new();
-        for (day, name, value, samples) in rows {
-            let value = match name.ends_with(".cpu_ms") {
+        // A source and device become eligible after 17 days with readings,
+        // independently of the other sources and devices.
+        let nights: BTreeMap<(String, String), i64> = self
+            .conn
+            .prepare(
+                "SELECT source, device, COUNT(DISTINCT day) FROM speed_figures
+             WHERE samples > 0 AND day <= ?1 GROUP BY source, device",
+            )?
+            .query_map([date(last)], |row| {
+                Ok(((row.get(0)?, row.get(1)?), row.get(2)?))
+            })?
+            .collect::<Result<_, _>>()?;
+        type Series = BTreeMap<(String, String, String), (Vec<f64>, Vec<f64>)>;
+        let mut series = Series::new();
+        for (day, source, device, name, value, samples, few) in rows {
+            if few {
+                continue;
+            }
+            let value = match source == SERVICE && name.ends_with(".cpu_ms") {
                 true => value / samples.max(1) as f64,
                 false => value,
             };
-            let (recent, base) = series.entry(name).or_default();
+            let (recent, base) = series.entry((source, device, name)).or_default();
             match day >= recent_from {
                 true => recent.push(value),
                 false => base.push(value),
             }
         }
         let mut worse = Vec::new();
-        for (name, (mut recent, mut base)) in series {
+        for ((source, device, name), (mut recent, mut base)) in series {
+            if nights
+                .get(&(source.clone(), device.clone()))
+                .copied()
+                .unwrap_or(0)
+                < RECENT + BASE
+            {
+                continue;
+            }
             let Some(floor) = floor(&name) else { continue };
             // Most of each stretch must have a usable reading.
             if recent.len() < 2 || base.len() < 7 {
@@ -432,11 +544,16 @@ impl Store {
                 continue;
             };
             if now > floor && now > before * WORSE {
-                let each = match name.ends_with(".cpu_ms") {
+                let each = match source == SERVICE && name.ends_with(".cpu_ms") {
                     true => " per request",
                     false => "",
                 };
-                worse.push(format!("{name}{each}: {before:.0} to {now:.0}"));
+                let label = if source == SERVICE {
+                    name
+                } else {
+                    format!("{source} {device} {name}")
+                };
+                worse.push(format!("{label}{each}: {before:.0} to {now:.0}"));
             }
         }
         if worse.is_empty() {

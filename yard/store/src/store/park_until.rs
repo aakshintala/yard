@@ -551,25 +551,29 @@ impl Store {
             When::Shared(trigger) => self.shared_stands(row, trigger, hosts),
             When::Answered(id) => {
                 let topic = self.topic(*id)?;
-                Ok(if topic.is_answered(&self.post(*id)?) {
+                let question = self.post(*id)?;
+                Ok(if topic.is_answered(&question) {
                     Stands::Fired
-                } else if topic.open {
+                } else if topic.awaits_answer(&question) {
                     Stands::Waiting
                 } else {
                     Stands::Never(format!("question {id} was resolved with no answer"))
                 })
             }
             When::Unparked(on) => {
-                let unparked = |event: &super::EventRow| {
-                    event.seq > row.until.set_seq && event.name == "unparked"
-                };
-                Ok(if self.events(*on)?.iter().any(unparked) {
-                    Stands::Fired
-                } else if self.ticket(*on)?.state == TicketState::Closed {
-                    Stands::Never(format!("{on} is closed"))
-                } else {
-                    Stands::Waiting
-                })
+                self.ticket(*on)?;
+                Ok(
+                    if self
+                        .first_named(*on, &["unparked"], row.until.set_seq)?
+                        .is_some()
+                    {
+                        Stands::Fired
+                    } else if self.ticket(*on)?.state == TicketState::Closed {
+                        Stands::Never(format!("{on} is closed"))
+                    } else {
+                        Stands::Waiting
+                    },
+                )
             }
             // The line that clears an alert resolves its topic.
             When::Resolved(id) => Ok(match self.topic(*id)?.open {
@@ -586,15 +590,26 @@ impl Store {
         hosts: &BTreeSet<&str>,
     ) -> Result<Stands, StoreError> {
         let has = |ticket: TicketId, name: &str| -> Result<bool, StoreError> {
-            Ok(self.events(ticket)?.iter().any(|event| event.name == name))
+            self.ticket(ticket)?;
+            Ok(self.last_event_named(ticket, name)?.is_some())
         };
         let fired = match trigger {
             Trigger::Closed(on) => has(*on, "after_merge.done")?,
             Trigger::Merged(on) => self.merged(*on)?,
-            Trigger::Parked(on, _) => self
-                .events(*on)?
-                .iter()
-                .any(|event| event.seq > row.until.set_seq && trigger.matches(event)),
+            Trigger::Parked(on, _) => {
+                self.ticket(*on)?;
+                let mut after = row.until.set_seq;
+                loop {
+                    let page = self.named_page(*on, &["parked"], after, 128)?;
+                    let Some(last) = page.last() else {
+                        break false;
+                    };
+                    after = last.seq;
+                    if page.iter().any(|event| trigger.matches(event)) {
+                        break true;
+                    }
+                }
+            }
             // A stop's notice is part of the stop.
             Trigger::Post(kind, on) => self.conn.query_row(
                 "SELECT EXISTS (SELECT 1 FROM posts

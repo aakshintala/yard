@@ -785,8 +785,7 @@ impl Store {
         };
         let unread = |error: serde_json::Error| StoreError::OwnerSaid(error.to_string());
         let mut kept: serde_json::Value = serde_json::from_str(&kept).map_err(unread)?;
-        let rows = self.events(ticket)?;
-        let open = super::open_stop(&rows).map(|at| json!(rows[at].seq));
+        let open = self.kept_stop(ticket)?.map(|stop| json!(stop.row.seq));
         if open.as_ref() != Some(&kept["park"]) {
             return Ok(());
         }
@@ -1711,11 +1710,16 @@ mod tests {
         assert_eq!(retraction.reparked, None);
         assert!(releases(&store, id).is_empty());
 
-        let (store, id, decision) = answered("flywheel");
+        let (mut store, id, decision) = answered("flywheel");
         let by = json!({"by": "design"});
         store.append_event(id, "unparked", &by).unwrap();
         park(&store, id);
+        for _ in 0..100 {
+            store.append_event(id, "padding", &json!({})).unwrap();
+        }
+        let operation = crate::store::testing::count_operation(&mut store);
         let confirmed = store.confirm_decision(&decision.name(), "owner").unwrap();
+        assert!(operation.taken().event_rows < 10);
         assert_eq!(confirmed.state, LifeState::Holds);
         assert_eq!(releases(&store, id), ["unparked"]);
         let retraction = store.retract_decision(&decision.name(), "owner").unwrap();

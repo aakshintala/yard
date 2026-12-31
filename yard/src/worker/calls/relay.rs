@@ -21,7 +21,17 @@ pub(crate) struct Pending {
     /// Routes seen by this worker process survive host-link reconnects. The
     /// account runner owns the durable fence across worker restarts.
     routes: Mutex<HashMap<String, RelayRoute>>,
+    /// The relays open now, by job key.
+    open: Mutex<HashMap<String, Open>>,
 }
+
+/// An open relay: the host link it serves and the runner's answer.
+struct Open {
+    number: u64,
+    route: RelayRoute,
+    answer: serde_json::Value,
+}
+
 impl Pending {
     pub(crate) fn check_role_route(&self, route: &RelayRoute) -> Result<(), String> {
         let routes = self.routes.lock().unwrap_or_else(PoisonError::into_inner);
@@ -120,6 +130,21 @@ impl Worker {
             if self.config.review || self.config.role.is_some() || route.host != self.config.host {
                 return Err("relay requires this host's trusted worker".to_string());
             }
+            // yardd asks again on every pass over a running job.
+            let known = {
+                let open = self
+                    .relay
+                    .open
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                open.get(&route.key)
+                    .filter(|open| open.number == number && open.route == route)
+                    .map(|open| open.answer.clone())
+            };
+            if let Some(ok) = known {
+                self.answer(number, Message::Reply { id, ok });
+                return Ok(());
+            }
             let path = mapping(&route)?;
             let mut stream = UnixStream::connect(path).map_err(|e| e.to_string())?;
             if runner::peer_ids(stream.as_raw_fd()).map(|p| p.0) != Some(route.uid) {
@@ -153,12 +178,24 @@ impl Worker {
                     None => return Err("role runner closed before installing relay".into()),
                 }
             };
-            let installed = matches!(&answer, Message::Reply { .. });
-            self.answer(number, answer);
-            if !installed {
+            let Message::Reply { ok, .. } = &answer else {
+                self.answer(number, answer);
                 return Ok(());
-            }
+            };
             stream.set_read_timeout(None).map_err(|e| e.to_string())?;
+            self.relay
+                .open
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(
+                    route.key.clone(),
+                    Open {
+                        number,
+                        route: route.clone(),
+                        answer: ok.clone(),
+                    },
+                );
+            self.answer(number, answer);
             let writer = Mutex::new(stream);
             let done = std::sync::atomic::AtomicBool::new(false);
             std::thread::scope(|scope| {
@@ -209,6 +246,17 @@ impl Worker {
                     });
                 }
                 done.store(true, std::sync::atomic::Ordering::SeqCst);
+                let mut open = self
+                    .relay
+                    .open
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                if open
+                    .get(&route.key)
+                    .is_some_and(|open| open.number == number && open.route == route)
+                {
+                    open.remove(&route.key);
+                }
             });
             Ok::<_, String>(())
         })();

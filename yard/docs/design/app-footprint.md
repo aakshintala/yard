@@ -107,6 +107,44 @@ What this changes: the heap at launch is 7.8 MB live, and posts are almost none 
 The growth to 143 MB after three hours is mostly free heap (fragmentation), and live data grew by about 7 MB.
 A budget on the footprint at an hour needs to allow for it; the next measurement is whether the zone keeps growing over a day.
 
+## Ordinary-app timing and repeatable footprint run
+
+The chief runs `bash app/measure-app-mac.sh "$TMPDIR/app-measure-report.txt" "$TMPDIR/yard-measure-prefs.json"` on an unlocked, logged-in Mac after merge, with the second argument a previously prepared scratch `prefs.json` containing the console address.
+Omit it for an empty, unsigned copy; in that case Home and data-dependent figures can be unmeasured.
+Do not pass the owner's live settings file: the runner copies only the supplied seed into a fresh directory for each process, and gives that process its own temporary directory as well.
+It builds the ordinary release binary, never installs it, and terminates only child processes it started.
+Record in this document whether other builds were running.
+The report itself belongs outside the repo.
+
+Before the thread scroll is positioned, the run exposes all already-read posts so reaching the top cannot reveal another window during capture.
+
+`--measure-app` requires `--data-dir` and emits one `yard-app-measure` JSON line per available figure, with `signal` `frame_drawn`.
+Process creation comes from the Mac kernel's process start timestamp; Home content is counted on the first submission callback after its nav read succeeds.
+Opening starts at the app's navigation action, not at a synthetic mouse click; first frame and first frame containing the available data are separate.
+The measurement opens each screen twice.
+A channel is selected from Home; a thread with at least ten replies is selected from that channel's loaded rows.
+A Direct page requires a role with messages.
+A screen that never supplies data has no figures, including its first frame.
+To choose the channel for scrolling, the run counts all loaded pages of every visible channel; an incomplete scan is unmeasured.
+The long thread for scrolling has at least ten replies and is the one with most replies among those channel rows.
+Each scroll moves from the foot to the top; the report lists the median, nearest-rank 95th percentile, slowest interval and number over 16.7 ms.
+Intervals are between Rune's drawn callbacks during the scroll: **submission-side**, including scheduling, not verified physical scanout (`pages.md`).
+
+The runner makes five copies per state: open, hidden, minimised and sustained scrolling.
+It waits for a drawn callback and, for the last three, the existing state confirmation; no confirmation, including when the screen is locked, means unmeasured rather than a zero.
+After the state settles it takes the step 3 `footprint`, `vmmap`, `heap`, `ps` and 31 `top` samples.
+It drops the first `top` sample and reports the mean of 30 for CPU and energy impact.
+The summary reports the median and maximum of the five runs only when all five valid readings exist.
+Missing, malformed, duplicate or non-finite timing lines are unmeasured, not launch-time substitutes.
+This run does not send the figures anywhere.
+
+### First run pending
+
+The lane host was Mac15,6, macOS 26.6.2, at `2dd61263c916`; other builds at the time of measurement are unverified.
+No logged-in graphical session was accessible, so no ordinary-app measurements were taken here.
+**All** first-run startup, Home, channel, thread, Direct and System opening, channel and thread scrolling, and open, hidden, minimised and scrolling footprint, CPU and energy figures are unmeasured.
+The chief takes and records the first figures with the command above after merge; these are not the older, differently scoped readings below.
+
 ## The heap by caller, an hour after start
 
 UNVERIFIED: how much the app was used in the measured hour; a day-long reading is still the test of whether the zone keeps growing.

@@ -22,6 +22,11 @@ pub(crate) struct TargetAccount {
     pub(crate) policy: PathBuf,
     /// Owner homes, keys and other-role homes: actual reads must fail.
     pub(crate) protected: Vec<PathBuf>,
+    /// The uid that owns the policy in a test, which cannot make it root's;
+    /// the folder `policy` is then as far up as the check goes.
+    #[cfg(test)]
+    #[serde(skip)]
+    pub(crate) policy_owner: Option<u32>,
 }
 
 impl TargetAccount {
@@ -170,6 +175,12 @@ impl TargetAccount {
         order: &Order,
         state: &Path,
     ) -> Result<Order, String> {
+        #[cfg(test)]
+        if let Some(owner) = self.policy_owner {
+            return self.order_with(role, digest, order, state, |path, directory| {
+                protected_by(path, directory, owner, &self.policy)
+            });
+        }
         self.order_with(role, digest, order, state, protected)
     }
 
@@ -368,6 +379,7 @@ mod tests {
                     home,
                     policy,
                     protected: vec![],
+                    policy_owner: None,
                 },
                 root,
                 config,

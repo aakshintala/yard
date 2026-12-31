@@ -210,11 +210,8 @@ impl Store {
     pub fn close_without_repo(&self, id: TicketId) -> Result<Vec<TicketId>, StoreError> {
         let tx = self.transaction()?;
         let reason = self
-            .events(id)?
-            .iter()
-            .rev()
-            .find(|row| row.name == "close.requested")
-            .and_then(|row| row.payload["reason"].as_str().map(str::to_string));
+            .last_event_named(id, "close.requested")?
+            .and_then(|payload| payload["reason"].as_str().map(str::to_string));
         let unblocked = self.close(id)?;
         let merged: bool = tx.query_row(
             "SELECT EXISTS (SELECT 1 FROM events WHERE ticket_id = ?1 AND name = 'merge.done'

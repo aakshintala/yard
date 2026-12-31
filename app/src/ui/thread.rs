@@ -43,6 +43,9 @@ use view::{cut, posts};
 
 pub(super) use post_link::fade;
 pub(crate) use post_link::open_at;
+pub(super) use seen::measure_position;
+#[cfg(target_os = "macos")]
+pub(super) use seen::measure_reveal_all;
 pub(super) use send::{busy, files, taken};
 pub(crate) use send::{send, send_answer, send_close};
 

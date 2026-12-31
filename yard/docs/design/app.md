@@ -14,6 +14,55 @@ The page in the browser takes no new work and is deleted once the app covers it,
 - [app/threads.md](app/threads.md): How a channel draws its list · Thread and post controls · Editing a post · Links in a post · A stand-up · Dialog surfaces · Glyphs and words on buttons
 - [app/platforms.md](app/platforms.md): On the Mac · Theme · Text size · Tables · Code blocks · Accessibility · Where the code lives · How it is checked · Platforms · Linux desktop · Android and Windows · Budget
 
+## Daily speed figures
+
+The app times its own ordinary use on the Mac and the iPhone, sums up each day and sends the finished days to the signed-in console.
+The owner does nothing and sees nothing: no screen, line or setting mentions it.
+The wire form is [console-api/writes.md](console-api/writes.md), Daily app speed summaries; what the service does with a figure is `yard/docs/contracts.md`, Daily speed figures.
+
+What is timed:
+
+- `start_ms` is from the start of the process to the first frame drawn, and `content_ms` from the same start to the first drawn frame whose screen shows what was read for it.
+- `home_ms`, `channel_ms`, `thread_ms`, `direct_ms` and `system_ms` are each opening of that screen, from the start of the first frame that shows it to the first drawn frame with its read shown; coming back to a screen counts as an opening.
+- `app.scroll.frames` counts the intervals between drawn frames in which the list of Home, a channel, a Direct page or a thread moved, and `app.scroll.over_16_7` those longer than 16.7 ms.
+  A gap over 250 ms is a finger held still, not a slow frame.
+- Frame callbacks measure submission, not screen scanout: the app has drawn the frame and handed it to the system, and the display shows it a little later.
+- A 60 Hz display draws every 16.7 ms, so small jitter puts ordinary frames over the line; compare the share between days, and do not read it as frames lost.
+
+What is left out:
+
+- A start or opening that the app goes off screen during, that waits on sign-in or the address field, or that takes over 60 seconds.
+- The start when iOS launched the process ahead of the owner opening the app.
+- Measuring runs (`--measure-app`, `--measure-state`), a run on a copy (`--data-dir`) and debug builds, so automated navigation never counts.
+- What Apple's MetricKit reports: that is a later ticket.
+
+A summary holds the day, `mac` or `iphone` (an iPad counts as `iphone`), the app and system versions and the fixed figure names with their numbers.
+It holds no text, title, id, address or device name.
+The day is the device's own calendar day, and the versions are those the day was last measured on, not those of the day it is sent.
+
+What waits on the device:
+
+- The figures are in the app's settings file, saved when the app is hidden, loses focus, closes or quits; a crash loses what came after the last save.
+- At most 14 days are kept, today included, and the oldest goes first.
+- At most 128 samples of each timing are kept a day; past that every second one is dropped, evenly, and the count and the slowest still cover every reading.
+
+Sending:
+
+- Only a day that is over is sent, because a second send replaces the whole day.
+- Once the service has taken a day, nothing more is recorded for it or an earlier one, so a clock or time zone moved back cannot replace a whole day with part of one.
+- A send is tried when the app comes to the front, when sign-in completes or is restored, and in Home's existing read for a Mac left open past midnight; it adds no timer and no background wake-up.
+- It runs off the UI thread, one at a time, and at most once an hour in a session for the same day and sign-in.
+- A day leaves the device only on a 2xx answer.
+  A 400 for a day still ahead in the owner's time zone, a 404 from an older service, any other refusal and no answer all keep it for a later try, and show nothing.
+
+What it costs, measured on a Mac with a release build and no window:
+
+- About 0.1 microseconds a drawn frame, and about 0.2 while a list scrolls, of the 16.7 ms a frame has.
+- About 5 KB saved for a day with 30 readings of each timing, and at most about 165 KB for 14 full days.
+- About 5 to 9 ms for a save, which writes the settings file on the UI thread as the app leaves the front, and only when there is something new.
+- One request of about 1.7 KB for each finished day.
+- UNVERIFIED on an iPhone: its cost there, and that its frame callback arrives as the Mac's does.
+
 ## Stopping things
 
 On Restart a role and Stop a lane, Confirm with no selection says "Pick one first" and sends nothing.

@@ -8,14 +8,15 @@
 //! is `yardd`'s.
 
 use super::picks::Pick;
+use crate::StoreConfig;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use crate::store::OWNER;
 use crate::store::{
-    ANSWER_MAX_BYTES, DecisionKind, NewPost, NewWork, Post, PostKind, QuestionBody, QuestionCard,
-    ShelfPlace, Store, StoreError, WorkEdit, check_title,
+    ANSWER_MAX_BYTES, DecisionKind, NewPost, NewWork, Post, PostKind, PostSkill, QuestionBody,
+    QuestionCard, QuestionState, ShelfPlace, Store, StoreError, WorkEdit, check_title,
 };
 use crate::types::TicketId;
 
@@ -24,6 +25,8 @@ use crate::types::TicketId;
 pub(crate) enum Target {
     /// `POST /api/app-reports`: the app's report of how it ended.
     AppReport,
+    /// `POST /api/app-speed`: a daily app speed summary.
+    AppSpeed,
     /// `POST /api/topics`: start a thread.
     Open,
     /// `POST /api/works`: open a channel.
@@ -129,6 +132,7 @@ impl Target {
         match rest {
             "topics" => return Some(Target::Open),
             "app-reports" => return Some(Target::AppReport),
+            "app-speed" => return Some(Target::AppSpeed),
             "works" => return Some(Target::Works),
             "picture" => return Some(Target::Picture),
             "files" => return Some(Target::Files),
@@ -303,7 +307,7 @@ impl From<StoreError> for Refusal {
                 };
                 return Refusal::coded(status, code, reason);
             }
-            StoreError::Settled(_) | StoreError::Taken(_) => 409,
+            StoreError::Settled(_) | StoreError::QuestionSettled(_) | StoreError::Taken(_) => 409,
             StoreError::NotAParty { .. } => 403,
             StoreError::BlankPost | StoreError::BlankWhy | StoreError::BadSeen(_) => 400,
             // A board rule refused it: a tag of a name that is no role, say.
@@ -378,6 +382,9 @@ struct Reply {
     model: Option<String>,
     #[serde(default)]
     effort: Option<String>,
+    /// Skills of the pack for the thread to follow.
+    #[serde(default)]
+    skills: Vec<String>,
 }
 
 /// The body of `POST /api/questions/{id}/close`.
@@ -428,6 +435,9 @@ struct Open {
     model: Option<String>,
     #[serde(default)]
     effort: Option<String>,
+    /// Skills of the pack for the thread to follow.
+    #[serde(default)]
+    skills: Vec<String>,
 }
 
 /// `to` of `POST /api/topics`: one role, or a list of roles.
@@ -784,6 +794,7 @@ pub(crate) fn run(
         }
         Target::Open => open_write(store, roles, triage, body),
         Target::AppReport => app_report_write(store, body),
+        Target::AppSpeed => app_speed_write(store, body),
         Target::Works => works_write(store, roles, body),
         Target::Place(id) => place_write(store, id, body),
         Target::Title(id) => {
@@ -1046,6 +1057,21 @@ fn decision_refusal(error: StoreError) -> Refusal {
     }
 }
 
+/// Accept only small, strictly typed daily summaries from a signed-in client.
+fn app_speed_write(store: &Store, body: &[u8]) -> Result<(Value, Option<i64>), Refusal> {
+    if body.len() > 16 * 1024 {
+        return Err(Refusal::new(413, "app speed summary is too large"));
+    }
+    let summary: crate::store::AppSpeedSummary = parse(body)?;
+    store
+        .save_app_speed_summary(&summary)
+        .map_err(|error| match error {
+            StoreError::Board(_) => Refusal::new(400, "invalid app speed summary"),
+            other => other.into(),
+        })?;
+    Ok((json!({"ok": true, "text": "Summary taken"}), None))
+}
+
 /// [`run`]'s `Open` write, in its own frame (t-470).
 /// The longest id a report may carry.
 const APP_REPORT_ID_MAX: usize = 64;
@@ -1094,9 +1120,11 @@ fn open_write(
         files,
         model,
         effort,
+        skills,
     } = parse(body)?;
     let pick = Pick { model, effort };
     pick.check()?;
+    let skills = skills_of(store, &skills)?;
     let mut tags = every_role(tags, roles);
     if to.is_some() && work.is_some() {
         return Err(Refusal::new(
@@ -1168,8 +1196,10 @@ fn open_write(
             body: text,
         };
         let write = || {
-            store.with_pick(pick.model.clone(), pick.effort.clone(), || {
-                store.new_post_placed(&new, &tags, work.as_deref(), None)
+            store.with_skills(OWNER, skills, || {
+                store.with_pick(pick.model.clone(), pick.effort.clone(), || {
+                    store.new_post_placed(&new, &tags, work.as_deref(), None)
+                })
             })
         };
         // Triage and multi-role notes are not Direct; a note to one role is
@@ -1311,9 +1341,11 @@ fn reply_write(
         to,
         model,
         effort,
+        skills,
     } = parse(body)?;
     let pick = Pick { model, effort };
     pick.check()?;
+    let skills = skills_of(store, &skills)?;
     let tags = every_role(tags, roles);
     let id = post_id(id)?;
     // `reply_to` is named only after the Reply control, so it is the post the
@@ -1350,13 +1382,23 @@ fn reply_write(
         reply_to: Some(reply_to),
         body: text,
     };
-    let (post, answered) = send_reply(store, by, id, new, &tags, &files, seen, quote, &pick)?;
+    let (post, answered) = store.with_skills(OWNER, skills, || {
+        send_reply(store, by, id, new, &tags, &files, seen, quote, &pick)
+    })?;
     let reply = json!({
         "ok": true,
         "text": reply_text(&post, answered.as_ref()),
         "post": post.id,
     });
     Ok((reply, Some(post.id)))
+}
+
+/// The skills `names` asks for, or the 422 that says why not, before
+/// anything is written.
+pub(super) fn skills_of(store: &Store, names: &[String]) -> Result<Vec<PostSkill>, Refusal> {
+    store
+        .skills_for_post(names)
+        .map_err(|reason| Refusal::new(422, reason))
 }
 
 /// What a reply or a comment says was done.
@@ -1436,25 +1478,37 @@ fn answer_write(
         StoreError::NotInTopic(id) => StoreError::NotAQuestion(id),
         error => error,
     })?;
-    if !topic.open {
+    // `{id}` names a question inside the thread, or any post of a
+    // topic whose root is the question. One inside the thread is refused on
+    // its own state, never on its thread's.
+    let named = store.post(id)?;
+    let inside = named.kind == PostKind::Question && named.id != topic.root.id;
+    let state = topic.question_state(match inside {
+        true => &named,
+        false => &topic.root,
+    });
+    let settled = match inside {
+        // An answered one is refused below, as answered.
+        true => !matches!(state, QuestionState::Open | QuestionState::Answered),
+        false => !topic.open,
+    };
+    if settled {
+        let question = if inside { named.id } else { topic.root.id };
         // A card its ticket's close or its role withdrew is told apart from
         // one an answer settled (console-api.md, Errors, 409).
-        let withdrawn = topic
-            .settled_by
-            .as_ref()
-            .is_some_and(|post| crate::store::resolves(post) && post.body.starts_with("Withdrawn"));
-        if withdrawn {
+        if state == QuestionState::Withdrawn {
             return Err(Refusal::coded(
                 409,
                 "withdrawn",
-                &format!("question {} was withdrawn", topic.root.id),
+                &format!("question {question} was withdrawn"),
             ));
         }
-        return Err(StoreError::Settled(topic.root.id).into());
+        return Err(match inside {
+            true => StoreError::QuestionSettled(question),
+            false => StoreError::Settled(question),
+        }
+        .into());
     }
-    // `{id}` names a question inside the thread, or any post of a
-    // topic whose root is the question.
-    let named = store.post(id)?;
     let question = match (named.kind, topic.root.kind) {
         (PostKind::Question, _) => named,
         (_, PostKind::Question) => topic.root.clone(),

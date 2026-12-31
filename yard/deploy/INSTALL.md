@@ -19,7 +19,7 @@ helper" below.
 
 ## Checking the role accounts
 
-Run `check-role-accounts.py` on the empty test machine, as root, after two roles have their accounts, runners and charters and before any role moves to its account on a machine that holds real work ([identities.md section 3](../docs/design/identities.md#3-unix-users-and-what-protects-what)). Run it again after a change to the accounts, their runners or those files' owners.
+Run `check-role-accounts.py` on the empty test machine, as root, after two roles have their accounts, runners and charters and before any role moves to its account on a machine that holds real work ([identities.md section 3](../docs/design/identities/unix-users.md#3-unix-users-and-what-protects-what)). Run it again after a change to the accounts, their runners or those files' owners.
 
 ```sh
 sudo python3 deploy/check-role-accounts.py [flags] <role> <other role>
@@ -1011,8 +1011,10 @@ by its u64 big-endian byte length. Files live in the root-owned policy directory
 under `<digest>/settings.json` and `<digest>/system.md`, mode 0444. Neither files
 nor parents may be role-writable or symlinks. A `role_launch` order must name the
 mapped role and that digest; wrong peer uid, role, digest or ordinary lane/git
-calls are refused. This ticket does not provide the worker routing/relay that
-will eventually send that order, nor a way to select a remote placement.
+calls are refused. On yardd's host the administrator copies the role's account,
+its uid, the runner socket and this digest to
+`[roles.<name>.machines.<host>]` in `yard.toml`. yardd still refuses to place a
+role on another host, so the entry has no effect yet.
 
 ## A role's own runner
 

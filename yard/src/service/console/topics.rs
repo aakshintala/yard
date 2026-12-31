@@ -740,6 +740,7 @@ pub(crate) fn one(store: &Store, roles: &[&str], id: i64) -> Result<Option<Value
         .map(|post| post.id)
         .collect();
     let files = store.post_files(&ids)?;
+    let skills = store.post_skills(&ids)?;
     let reactions = store.reactions_on(&ids)?;
     let named: Vec<i64> = std::iter::once(&topic.root)
         .chain(&topic.replies)
@@ -752,6 +753,7 @@ pub(crate) fn one(store: &Store, roles: &[&str], id: i64) -> Result<Option<Value
         .map(|post| {
             let on = files.get(&post.id).map_or(&[][..], Vec::as_slice);
             let mut value = post_json(store, post, &answers, &topic, &pickups, on, &quotes)?;
+            value["skills"] = json!(skills.get(&post.id).map_or(&[][..], Vec::as_slice));
             if thread.hides(post) {
                 value["text"] = json!("");
                 value["headline"] = json!(thread.line_of(post));
@@ -761,9 +763,11 @@ pub(crate) fn one(store: &Store, roles: &[&str], id: i64) -> Result<Option<Value
             value["detail"] = json!(post.detail.as_ref().filter(|detail| !detail.is_empty()));
             value["card_rule"] = json!(post.detail.is_some());
             // A role's card on a question, and the owner's answer by its
-            // button (console-cards.md, Reads).
-            value["card"] = json!(post.card);
-            value["card_text"] = json!(post.card_text);
+            // button (console-cards.md, Reads). A question given as text has
+            // its card's words in that text.
+            let card = !show::ended_inside(&topic, post);
+            value["card"] = json!(post.card.as_ref().filter(|_| card));
+            value["card_text"] = json!(post.card_text.as_ref().filter(|_| card));
             value["card_answer"] = json!(post.card_answer);
             value["reactions"] = json!(reactions.get(&post.id).map_or(&[][..], Vec::as_slice));
             // Installed apps read `thread` and `direct_in`; both are always null.

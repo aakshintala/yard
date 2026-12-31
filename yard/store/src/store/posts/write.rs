@@ -826,6 +826,9 @@ impl Store {
                     question.id
                 )));
             }
+            if self.topic(root.id)?.question_state(&question) != QuestionState::Open {
+                return Err(StoreError::QuestionSettled(question.id));
+            }
             if new.sender != question.addressee && new.sender != OWNER {
                 return Err(StoreError::Board(format!(
                     "{} may not answer question {}: its addressee or the owner answers it",

@@ -180,23 +180,32 @@ impl Store {
         let mut all = Vec::with_capacity(tickets.len());
         for ticket in tickets {
             let mut parks: Vec<Park> = Vec::new();
-            for event in self.events(TicketId(ticket))? {
-                let open = parks.last_mut().filter(|park| park.end.is_none());
-                if event.name == "parked" {
-                    if open.is_none() {
-                        let reason = event.payload["reason"].as_str().unwrap_or_default();
-                        parks.push(Park {
-                            reason: reason.to_string(),
-                            start: event.at.0,
-                            end: None,
-                        });
+            let mut after = i64::MIN;
+            loop {
+                let page = self.named_page(
+                    TicketId(ticket),
+                    &["parked", "unparked", "close.requested", "after_merge.done"],
+                    after,
+                    128,
+                )?;
+                let Some(last) = page.last() else {
+                    break;
+                };
+                after = last.seq;
+                for event in page {
+                    let open = parks.last_mut().filter(|park| park.end.is_none());
+                    if event.name == "parked" {
+                        if open.is_none() {
+                            let reason = event.payload["reason"].as_str().unwrap_or_default();
+                            parks.push(Park {
+                                reason: reason.to_string(),
+                                start: event.at.0,
+                                end: None,
+                            });
+                        }
+                    } else if let Some(park) = open {
+                        park.end = Some(event.at.0);
                     }
-                } else if matches!(
-                    event.name.as_str(),
-                    crate::values::constants::UNPARKED | "close.requested" | "after_merge.done"
-                ) && let Some(park) = open
-                {
-                    park.end = Some(event.at.0);
                 }
             }
             all.push(parks);
@@ -218,19 +227,34 @@ impl Store {
             .collect::<Result<_, _>>()?;
         let mut unassisted = 0;
         for ticket in &merged {
-            let events = self.events(TicketId(*ticket))?;
-            let claim = events
-                .iter()
-                .position(|event| event.name == "claim.done")
-                .unwrap_or(0);
+            let id = TicketId(*ticket);
+            let mut names = ASSISTED.to_vec();
+            names.extend(["claim.done", "merge.done", "ticket.placed"]);
+            let mut events = Vec::new();
+            let mut after = i64::MIN;
+            loop {
+                let page = self.named_page(id, &names, after, 128)?;
+                let Some(last) = page.last() else { break };
+                after = last.seq;
+                events.extend(page);
+            }
+            let first_claim = events.iter().position(|event| event.name == "claim.done");
+            let claim = first_claim.unwrap_or(0);
             let merge = events
                 .iter()
                 .rposition(|event| event.name == "merge.done")
                 .unwrap_or(events.len());
-            let (from, to) = match (events.get(claim), events.get(merge)) {
+            let (mut from, to) = match (events.get(claim), events.get(merge)) {
                 (Some(claim), Some(merge)) => (claim.at.0, merge.at.0),
                 _ => (0, i64::MAX),
             };
+            if first_claim.is_none() {
+                from = self.conn.query_row(
+                    "SELECT at FROM events WHERE ticket_id = ?1 ORDER BY seq LIMIT 1",
+                    [*ticket],
+                    |row| row.get(0),
+                )?;
+            }
             // `yard note` writes a decision post and `yard decide` a decision
             // row, neither an event, and the next brief carries both
             // (`conductor::drive::amendments`): a hand, as a ruling is.
@@ -284,7 +308,19 @@ impl Store {
         for ticket in merged {
             let ticket = TicketId(ticket);
             let jobs = self.jobs(ticket)?;
-            let events = self.events(ticket)?;
+            let mut events = Vec::new();
+            let mut after = i64::MIN;
+            loop {
+                let page = self.named_page(
+                    ticket,
+                    &["job.model_picked", "build.done", "fix.done"],
+                    after,
+                    128,
+                )?;
+                let Some(last) = page.last() else { break };
+                after = last.seq;
+                events.extend(page);
+            }
             let fallback = |job: i64| {
                 events
                     .iter()
@@ -471,7 +507,7 @@ mod tests {
         use crate::values::ids::Tier;
         use crate::values::runner::JobModel;
 
-        let (store, _) = store();
+        let (mut store, _) = store();
         let id = ticket(&store, "merged", &[]).id;
         let open = ticket(&store, "open", &[]).id;
         let run = store.start_run(id, "host").unwrap();
@@ -514,10 +550,15 @@ mod tests {
             provider: Some(provider.to_string()),
             fallback,
         };
+        for _ in 0..100 {
+            store.append_event(id, "padding", &json!({})).unwrap();
+        }
+        let operation = crate::store::testing::count_operation(&mut store);
         assert_eq!(
             store.round_models(Timestamp(0)).unwrap(),
             vec![line(0, "a", "p1", false), line(1, "b", "p2", true)]
         );
+        assert!(operation.taken().event_rows < 10);
     }
 
     fn events(store: &Store, id: TicketId, names: &[(&str, serde_json::Value)]) {
@@ -586,7 +627,7 @@ mod tests {
 
     #[test]
     fn parks_are_counted_by_park_time_with_their_lengths_and_repeats() {
-        let (store, clock) = store();
+        let (mut store, clock) = store();
         let minute = Duration::from_secs(60);
         let a = ticket(&store, "a", &[]).id;
         let b = ticket(&store, "b", &[]).id;
@@ -602,6 +643,11 @@ mod tests {
         };
         // An old ci_failed park on `a`, before the window, ended.
         park(a, "ci_failed");
+        // Cross a page boundary with one open park and unrelated history.
+        for _ in 0..130 {
+            park(a, "ci_failed");
+            store.append_event(a, "padding", &json!({})).unwrap();
+        }
         clock.advance(minute);
         unpark(a);
         let since = Timestamp(store.now().0 + 1);
@@ -623,7 +669,10 @@ mod tests {
         // record began it.
         store.append_event(a, "spend.stopped", &json!({})).unwrap();
         clock.advance(3 * minute);
+        let operation = crate::store::testing::count_operation(&mut store);
         let parks = store.park_report(since).unwrap();
+        assert!(operation.taken().event_rows < 140);
+        drop(operation);
         assert_eq!(
             parks,
             vec![ParkStat {

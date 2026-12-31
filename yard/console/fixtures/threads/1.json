@@ -88,6 +88,7 @@
       "fyi": [],
       "at": 1796213400000,
       "revision": 1,
+      "skills": [],
       "edited": false,
       "sender": "coordinator",
       "kind": "question",
@@ -104,6 +105,7 @@
       "ticket_title": null,
       "reply_to": null,
       "repo": null,
+      "question_state": "open",
       "quote": null,
       "question": {
         "context": [
