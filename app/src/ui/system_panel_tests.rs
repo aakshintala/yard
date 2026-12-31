@@ -756,7 +756,8 @@ fn prefetch_waits_for_restore_and_homes_first_lists() {
         system_reads: AtomicUsize::new(0),
         release: (Mutex::new(false), Condvar::new()),
     });
-    let mut rt = runtime(&fake, rune::prefs::Prefs::memory(), WIDE);
+    // Keep Home on top while restore is held: a wide layout may open a channel beside it.
+    let mut rt = runtime(&fake, rune::prefs::Prefs::memory(), PHONE);
     let fetch = gate.clone();
     rt.update(move |st, _| {
         st.prefs.set("origin", KEPT).unwrap();
@@ -786,7 +787,7 @@ fn prefetch_waits_for_restore_and_homes_first_lists() {
     fake.release_reads();
     until(&mut rt, |st| st.last.system(KEPT).is_some());
     assert_eq!(gate.system_reads.load(Ordering::SeqCst), 1);
-    tap(&mut rt, "side-glance");
+    tap(&mut rt, "home-glance");
     assert!(has(&rt, "panel-fuel") && !has(&rt, "panel-loading"));
 }
 
