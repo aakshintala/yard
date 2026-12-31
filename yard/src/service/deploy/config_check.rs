@@ -46,7 +46,9 @@ pub(super) fn config_check(yard: &Path, path: &Path, limit: Duration) -> Result<
 }
 
 /// Read `from` to its end on a thread, so a full pipe never holds the child.
-fn reading(from: Option<impl std::io::Read + Send + 'static>) -> std::thread::JoinHandle<Vec<u8>> {
+pub(super) fn reading(
+    from: Option<impl std::io::Read + Send + 'static>,
+) -> std::thread::JoinHandle<Vec<u8>> {
     std::thread::spawn(move || {
         let mut all = Vec::new();
         if let Some(mut from) = from {

@@ -85,6 +85,13 @@ fn shared(port: &dyn Rental, finish_stop: impl Fn(&str)) {
     assert_eq!(resumed.state, State::Starting);
     let actual: u64 = resumed.deadline.unwrap().parse().unwrap();
     assert!((deadline - 2..=deadline + 1).contains(&actual));
+    assert!(matches!(
+        port.delete(&m.id, "wrong"),
+        Err(Failure::Refused(_))
+    ));
+    assert_eq!(port.read(&m.id).unwrap().id, m.id);
+    assert_eq!(port.delete(&m.id, &m.id), Ok(State::Deleting));
+    assert_eq!(port.read(&m.id), Err(Failure::Gone));
 }
 #[test]
 fn fake_contract() {
@@ -214,6 +221,7 @@ fn boat_contract_and_failures() {
     let server = thread::spawn(move || {
         let mut made = false;
         let mut stopping = false;
+        let mut deleted = false;
         while !flag.load(Ordering::SeqCst) {
             let (mut stream, _) = match listener.accept() {
                 Ok(v) => v,
@@ -290,6 +298,7 @@ fn boat_contract_and_failures() {
                 assert_eq!(b["noEnv"], true);
                 assert_eq!(b["monitoring"], false);
                 assert_eq!(b["requireDiskRetention"], true);
+                assert_eq!(b["labels"]["yard"], "unique");
                 assert!(
                     headers
                         .to_ascii_lowercase()
@@ -380,6 +389,26 @@ fn boat_contract_and_failures() {
                     202,
                     serde_json::json!({"sandbox":{"id":"bx_23456789","state":"archiving"}}),
                 )
+            } else if line.starts_with("GET /sandboxes/refuse-stop") {
+                (
+                    200,
+                    serde_json::json!({"sandbox":{"id":"refuse-stop","state":"ready"}}),
+                )
+            } else if line.starts_with("POST /sandboxes/refuse-stop/stop") {
+                (400, serde_json::json!({"message":"disk cannot be saved"}))
+            } else if line.starts_with("DELETE /sandboxes/bx_23456789 ") {
+                assert!(
+                    headers
+                        .to_ascii_lowercase()
+                        .contains("x-ascii-confirm-delete: bx_23456789")
+                );
+                deleted = true;
+                (
+                    202,
+                    serde_json::json!({"operation":{"id":"bdop_test","status":"pending"}}),
+                )
+            } else if line.starts_with("GET /sandboxes/bx_23456789 ") && deleted {
+                (404, serde_json::json!({"message":"missing"}))
             } else if line.starts_with("GET /sandboxes/bx_23456789") {
                 (200, serde_json::json!({"sandbox":machine}))
             } else if line.starts_with("GET /limits") && headers.contains("boat_refused_secret") {
@@ -387,6 +416,8 @@ fn boat_contract_and_failures() {
                     401,
                     serde_json::json!({"message":"bad boat_refused_secret"}),
                 )
+            } else if line.starts_with("GET /limits") && headers.contains("boat_no_rate") {
+                (200, serde_json::json!({"overagePrices":{}}))
             } else if line.starts_with("GET /limits") {
                 (
                     200,
@@ -411,6 +442,9 @@ fn boat_contract_and_failures() {
         assert!(!format!("{answer:?}").contains(secret));
     }
     assert!(matches!(boat.read("limited"), Err(Failure::Busy(_))));
+    assert!(
+        matches!(boat.stop("refuse-stop"), Err(Failure::Refused(message)) if message.contains("disk cannot be saved"))
+    );
     assert_eq!(boat.read("stopping"), Err(Failure::Busy(None)));
     assert_eq!(boat.read("mystery").unwrap().state, State::Unknown);
     assert_eq!(
@@ -425,6 +459,10 @@ fn boat_contract_and_failures() {
     let err = boat.limits().unwrap_err();
     assert!(matches!(err, Failure::Refused(_)));
     assert!(!format!("{err:?}").contains("boat_refused_secret"));
+    assert!(format!("{err:?}").contains("make a new key"));
+    std::fs::write(&key_path, "boat_no_rate").unwrap();
+    assert_eq!(boat.price("small"), Ok(None));
+    assert_eq!(boat.price("large"), Ok(None));
     done.store(true, Ordering::SeqCst);
     server.join().unwrap();
 }

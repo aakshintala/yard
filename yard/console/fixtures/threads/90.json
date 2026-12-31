@@ -36,6 +36,8 @@
   "posts": [
     {
       "id": 90,
+      "for": ["coordinator"],
+      "fyi": [],
       "at": 1796214000000,
       "revision": 1,
       "edited": false,
@@ -90,6 +92,8 @@
     },
     {
       "id": 91,
+      "for": [],
+      "fyi": [],
       "at": 1796214180000,
       "revision": 1,
       "edited": false,

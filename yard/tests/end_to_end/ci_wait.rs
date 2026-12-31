@@ -464,7 +464,11 @@ fn a_required_check_github_has_not_created_yet_is_pending_until_it_passes() {
     let ticket = world.ticket(TicketKind::Task, &[]);
     world.code_host.open_with(CheckState::Passed);
     let mut conductor = world.conductor("lane-a");
-    conductor.repo_mut().required_checks = vec!["ci".to_string(), "late".to_string()];
+    conductor.repo_mut().required_checks = vec!["ci".to_string()];
+    conductor.repo_mut().added_checks = vec![yard::config::AddedCheck {
+        name: "late".to_string(),
+        decision: "D-1-1".to_string(),
+    }];
 
     // `ci` passed and `late` is not listed yet: CI is not green.
     let pending = Outcome::Wait {
@@ -488,17 +492,19 @@ fn a_required_check_github_has_not_created_yet_is_pending_until_it_passes() {
 }
 
 /// A conductor for a repo whose PRs open as drafts labelled `yard`. The
-/// draft waits for `ci` only; once ready, for `ci` and `late`, which GitHub
-/// also requires to merge.
+/// draft waits for `ci` only; once ready, for `ci` and the added `late`.
 pub(super) fn draft_conductor(world: &World) -> Conductor<'_> {
     let mut conductor = world.conductor("lane-a");
-    conductor.repo_mut().required_checks = vec!["ci".to_string(), "late".to_string()];
+    conductor.repo_mut().required_checks = vec!["ci".to_string()];
+    conductor.repo_mut().added_checks = vec![yard::config::AddedCheck {
+        name: "late".to_string(),
+        decision: "D-1-1".to_string(),
+    }];
     conductor.repo_mut().pull_requests = yard::config::PullRequests {
         draft: true,
         labels: vec!["yard".to_string()],
         draft_checks: vec!["ci".to_string()],
     };
-    world.code_host.require_check("late");
     conductor
 }
 

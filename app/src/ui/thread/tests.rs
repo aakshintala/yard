@@ -56,6 +56,149 @@ fn draft_text(rt: &mut Runtime<State>) -> String {
 }
 
 #[test]
+fn recipients_on_adjacent_posts_keep_their_headers() {
+    let fake = Arc::new(Fake::console());
+    let mut nav: serde_json::Value =
+        serde_json::from_str(crate::fixtures::nav::serve("/api/nav").unwrap()).unwrap();
+    nav["roles"]["flywheel"]["name"] = serde_json::json!("Nyx");
+    fake.serve("/api/nav", nav.to_string());
+    let mut thread: serde_json::Value =
+        serde_json::from_str(crate::fixtures::thread::serve("/api/topics/10").unwrap()).unwrap();
+    let mut first = thread["posts"][0].clone();
+    first["for"] = serde_json::json!(["unknown-role", "owner", "all"]);
+    first["fyi"] = serde_json::json!(["flywheel"]);
+    let mut second = first.clone();
+    second["id"] = serde_json::json!(99001);
+    second["for"] = serde_json::json!(["unknown-role"]);
+    second["fyi"] = serde_json::json!([]);
+    let mut third = first.clone();
+    third["id"] = serde_json::json!(99002);
+    third["for"] = serde_json::json!([]);
+    thread["posts"] = serde_json::json!([first, second, third]);
+    fake.serve("/api/topics/10", thread.to_string());
+    for (size, device) in [(PHONE, "phone"), (WIDE, "mac")] {
+        for (dark, theme) in [(false, "light"), (true, "dark")] {
+            let mut rt = opened(&fake, size, 10);
+            rt.set_system_dark(dark);
+            rt.frame(1.0 / 60.0);
+            let words = texts(&rt);
+            let label = element(&rt, "acts-10")
+                .and_then(|e| e.accessible_name)
+                .unwrap();
+            assert!(
+                label.contains("to unknown-role, you, everyone") && label.contains("fyi Nyx"),
+                "{label}"
+            );
+            assert!(
+                words
+                    .iter()
+                    .any(|w| w.contains("to unknown-role, you, everyone") && w.contains("fyi Nyx")),
+                "{words:?}"
+            );
+            assert!(words.iter().any(|w| w == "to unknown-role"), "{words:?}");
+            compare(&mut rt, &format!("recipients-{device}-{theme}"));
+            if device == "phone" {
+                rt.set_system_text_scale(3.0);
+                rt.frame(1.0 / 60.0);
+                let platform = if !cfg!(target_os = "macos") {
+                    "-linux"
+                } else {
+                    ""
+                };
+                compare(
+                    &mut rt,
+                    &format!("recipients-phone-largest-{theme}{platform}"),
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn direct_thread_hides_only_its_participants() {
+    let fake = Arc::new(Fake::console());
+    let mut thread: serde_json::Value =
+        serde_json::from_str(crate::fixtures::thread::serve("/api/topics/90").unwrap()).unwrap();
+    thread["direct_role"] = serde_json::json!("coordinator");
+    thread["posts"][0]["for"] = serde_json::json!(["owner"]);
+    thread["posts"][0]["fyi"] = serde_json::json!(["coordinator"]);
+    thread["posts"][1]["for"] = serde_json::json!(["owner", "visitor"]);
+    thread["posts"][1]["fyi"] = serde_json::json!(["coordinator"]);
+    fake.serve("/api/topics/90", thread.to_string());
+    let rt = opened(&fake, PHONE, 90);
+    let first = element(&rt, "acts-90")
+        .and_then(|e| e.accessible_name)
+        .unwrap();
+    let second = element(&rt, "acts-91")
+        .and_then(|e| e.accessible_name)
+        .unwrap();
+    assert!(
+        !first.contains("to you") && !first.contains("fyi coordinator"),
+        "{first}"
+    );
+    assert!(
+        second.contains("to you, visitor") && second.contains("fyi coordinator"),
+        "{second}"
+    );
+    let words = texts(&rt);
+    assert!(
+        words
+            .iter()
+            .any(|w| w.contains("to you, visitor") && w.contains("fyi coordinator")),
+        "{words:?}"
+    );
+}
+
+#[test]
+fn long_recipient_names_wrap_at_the_largest_text_size() {
+    let fake = Arc::new(Fake::console());
+    let mut thread: serde_json::Value =
+        serde_json::from_str(crate::fixtures::thread::serve("/api/topics/10").unwrap()).unwrap();
+    thread["posts"][0]["for"] = serde_json::json!(["BartholomewChandlerABCDE"]);
+    fake.serve("/api/topics/10", thread.to_string());
+    let mut rt = opened(&fake, PHONE, 10);
+    rt.set_system_text_scale(3.0);
+    rt.frame(1.0 / 60.0);
+    let elements = rt.elements();
+    let recipient = elements
+        .iter()
+        .find(|e| e.text.as_deref() == Some("to BartholomewChandlerABCDE"))
+        .expect("recipient text");
+    let [width, _] = recipient.text_size.expect("measured recipient text");
+    assert!(
+        width <= recipient.rect[2] + 0.5,
+        "recipient width {width}, box {:?}",
+        recipient.rect
+    );
+    crate::access_tests::check(&mut rt, "long recipient name");
+}
+
+#[test]
+fn direct_recipients_and_owner_question_cards_omit_only_redundant_names() {
+    let names = |words: &[&str]| words.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+    use crate::ui::conversation::recipients;
+    assert_eq!(
+        recipients(&names(&["owner", "flywheel"]), &[], Some("flywheel"), false),
+        None
+    );
+    assert_eq!(
+        recipients(
+            &names(&["owner", "flywheel", "other"]),
+            &[],
+            Some("flywheel"),
+            false
+        )
+        .as_deref(),
+        Some("to you, flywheel, other")
+    );
+    assert_eq!(
+        recipients(&names(&["owner"]), &names(&["other"]), None, true).as_deref(),
+        Some("fyi other")
+    );
+    assert_eq!(recipients(&[], &[], None, false), None);
+}
+
+#[test]
 fn pulling_a_thread_starts_a_read_and_waits_for_it() {
     let fake = Arc::new(Fake::console());
     let mut thread: serde_json::Value =
