@@ -665,6 +665,7 @@ pub fn main() -> Result<(), ServiceError> {
     named_thread("deliverer", move || deliverer.run());
     start_pusher(&current, &clock, &shared)?;
     start_deploys(&current, &args.config, &clock, &shared);
+    start_machines(&current, &clock, &shared, &lanes);
     super::skills::start(&current, &yard, &clock, &shared);
     let dispatcher = Dispatcher::new(&current, clock.clone(), lanes.clone(), shared.clone())?;
     named_thread("dispatcher", move || dispatcher.run());
@@ -704,6 +705,29 @@ pub(super) fn start_pusher(
     let work = shared.work.clone();
     named_thread("pusher", move || pusher.run(&work));
     Ok(())
+}
+
+/// Start the pass over rented machines, on a thread of its own since a
+/// service may take long to answer. Off until renting is turned on.
+fn start_machines(
+    current: &crate::config::Live,
+    clock: &Arc<dyn Clock>,
+    shared: &Arc<Shared>,
+    lanes: &Arc<dyn Lanes>,
+) {
+    use super::machines::{asks::READY, watcher::Watcher};
+    if !READY {
+        return;
+    }
+    let watcher = Arc::new(Watcher::new(
+        current.clone(),
+        clock.clone(),
+        shared.clone(),
+        lanes.clone(),
+        Box::new(|config, name| Some(Arc::new(super::rental_for(config, name)?))),
+        Box::new(|config| Some(Arc::new(super::private_network(config)?))),
+    ));
+    named_thread("machines", move || watcher.run());
 }
 
 /// Start the engine that runs a deploy of yard itself, on a thread of its

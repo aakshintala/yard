@@ -26,7 +26,7 @@ use crate::ports::job_runner::JobKind;
 use crate::ports::job_runner::live::{
     CODE_REVIEW_BRIEF, ENDING_BRIEF, EVERY_JOB_BRIEF, FIX_AGAIN_BRIEF, HOST_CPU_BRIEF,
     JOB_WORKTREE_BRIEF, MERGE_BRIEF, MERGE_GENERATED_BRIEF, MERGE_REVIEW_BRIEF, REPAIR_BRIEF,
-    RESUMED_BRIEF, TASK_QUESTIONS_BRIEF, TESTS_BRIEF,
+    RESUMED_BRIEF, SKILLS_BRIEF, TASK_QUESTIONS_BRIEF, TESTS_BRIEF, USEFUL_SKILLS_BRIEF,
 };
 
 /// One thing checked and what is wrong with it, if anything.
@@ -103,6 +103,9 @@ pub(crate) fn brief_files() -> Vec<String> {
             CODE_REVIEW_BRIEF,
             FIX_AGAIN_BRIEF,
             TESTS_BRIEF,
+            SKILLS_BRIEF,
+            USEFUL_SKILLS_BRIEF,
+            "role-skills.md",
             crate::conductor::EXISTING_WORK_BRIEF,
             crate::conductor::SLOT_KEPT_BRIEF,
             crate::conductor::FIX_CI_BRIEF,
@@ -110,6 +113,7 @@ pub(crate) fn brief_files() -> Vec<String> {
             crate::brief::PREAMBLE_FILE,
             crate::briefs::CARDS_FILE,
             "pages.md",
+            "spend-page.md",
             "guides.md",
             crate::briefs::ROLE_NAMES_FILE,
             crate::briefs::CHEAPER_RUN_FILE,

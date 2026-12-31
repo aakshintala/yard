@@ -466,3 +466,26 @@ fn boat_contract_and_failures() {
     done.store(true, Ordering::SeqCst);
     server.join().unwrap();
 }
+
+#[test]
+fn a_deadline_is_read_in_the_forms_services_state() {
+    for (stated, read) in [
+        ("1720", Some(1_720_000)),
+        ("1970-01-01T00:28:40Z", Some(1_720_000)),
+        ("1970-01-01T00:28:40.500Z", Some(1_720_000)),
+        ("1970-01-01T00:28:40+02:00", None),
+        ("soon", None),
+    ] {
+        let machine = Machine {
+            id: "m-1".into(),
+            state: State::Up,
+            size: None,
+            deadline: Some(stated.into()),
+            started: None,
+            stopped_reason: None,
+            created: None,
+            billing_multiplier: None,
+        };
+        assert_eq!(machine.deadline_ms(), read, "{stated}");
+    }
+}

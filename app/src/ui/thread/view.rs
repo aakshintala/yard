@@ -198,21 +198,22 @@ fn marks(t: &Thread, p: &Post, shown: &str) -> Vec<(Vec<std::ops::Range<usize>>,
 }
 
 /// The post's text, and whether its tick went after its last word.
-fn body(t: &Thread, p: &Post, k: &Kit) -> (El, bool) {
+fn body(t: &Thread, p: &Post, words: &str, k: &Kit) -> (El, bool) {
     let open = t.more.contains(&p.id);
-    let shown = match cut(&p.text) {
+    let shown = match cut(words) {
         Some(head) if !open => head,
-        _ => p.text.as_str(),
+        _ => words,
     };
     let ticket_repo = match &t.read {
         Read::Ready(r) => r.ticket_repo.as_deref(),
         _ => None,
     };
-    let known = links::Known::of(t.nav.as_ref(), ticket_repo, p.repo.as_deref());
+    let known =
+        links::Known::of(t.nav.as_ref(), ticket_repo, p.repo.as_deref()).with_skills(&p.skills);
     let shown = links::link(shown, &known);
     let doc = super::super::code::Doc::new(format!("post-{}", p.id));
-    let doc = match cut(&p.text) {
-        Some(_) if !open => doc.cut_from(&p.text),
+    let doc = match cut(words) {
+        Some(_) if !open => doc.cut_from(words),
         _ => doc,
     };
     let tick = tick::Tick::of(tick::On::Thread(t.id), p);
@@ -231,7 +232,7 @@ fn body(t: &Thread, p: &Post, k: &Kit) -> (El, bool) {
             .on_selection_change(post_actions::selected(at(t, p)))
             .child(crate::ui::theme::select_tree(markdown, k)),
     );
-    if cut(&p.text).is_some() {
+    if cut(words).is_some() {
         out = out.child(
             row().child(
                 Button::new(if open { "Show less" } else { "Show more" })
@@ -305,7 +306,11 @@ fn post(t: &Thread, p: &Post, first: bool, k: &Kit, phone: bool) -> El {
     let extra = super::super::owner_cards::header(t, p, k);
     let (mut said, ticked) = match (&t.read, &p.question) {
         (Read::Ready(thread), Some(q)) => (cards::question(t, thread, p, q, k, phone), false),
-        _ => body(t, p, k),
+        _ => {
+            let (words, page) = pages::split(p);
+            let (said, ticked) = body(t, p, words, k);
+            (said.children(page), ticked)
+        }
     };
     if p.edited {
         said = said.child(history::mark(t.id, p.id, k, phone));

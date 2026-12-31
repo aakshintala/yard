@@ -130,11 +130,12 @@ pub(crate) fn operating(file: &Config, store: &Store) -> Result<Vec<Value>, Stor
         .collect())
 }
 
-/// A value the console sends as JSON (a whole number, a name, or a list of
-/// them), as the TOML text `yard set` takes; `None` for anything else.
+/// A value the console sends as JSON (a whole number, true or false, a
+/// name, or a list of them), as the TOML text `yard set` takes; `None` for anything else.
 pub(crate) fn toml_text(value: &Value) -> Option<String> {
     match value {
         Value::Number(n) => n.as_i64().map(|n| n.to_string()),
+        Value::Bool(on) => Some(on.to_string()),
         Value::String(text) => serde_json::to_string(text).ok(),
         Value::Array(list) => {
             let items: Option<Vec<String>> = list.iter().map(toml_text).collect();
@@ -147,6 +148,23 @@ pub(crate) fn toml_text(value: &Value) -> Option<String> {
 /// A subject template as TOML text.
 fn template(subject: &crate::subjects::Subject) -> String {
     written(&toml::Value::String(subject.to_string())).unwrap_or_default()
+}
+
+/// Format one skill selection as a TOML table.
+fn skill_selection(
+    skills: std::collections::BTreeMap<String, crate::values::pipeline::SkillUse>,
+) -> String {
+    let values = skills
+        .into_iter()
+        .map(|(name, usage)| {
+            let usage = match usage {
+                crate::values::pipeline::SkillUse::Always => "always",
+                crate::values::pipeline::SkillUse::Useful => "useful",
+            };
+            (name, toml::Value::String(usage.into()))
+        })
+        .collect();
+    written(&toml::Value::Table(values)).unwrap_or_default()
 }
 
 /// `key`'s value in `config`, as TOML text: a model list by its names.
@@ -180,6 +198,16 @@ pub(super) fn shown(config: &Config, key: &Key) -> String {
             .model
             .as_ref()
             .map_or_else(|| "none".to_string(), step),
+        ["pipeline", pipeline, node, "skills"] => {
+            let skills = config
+                .pipelines
+                .get(pipeline)
+                .and_then(|pipeline| pipeline.nodes.iter().find(|entry| entry.name == node))
+                .and_then(|entry| entry.skills.clone())
+                .unwrap_or_default();
+            skill_selection(skills)
+        }
+        ["roles", role, "skills"] => skill_selection(config.role(role).skills.unwrap_or_default()),
         ["repos", repo, field] => config
             .repos
             .get(repo)
@@ -248,6 +276,7 @@ pub(super) fn shown(config: &Config, key: &Key) -> String {
         ["parks", "absent_minutes"] => config.parks.absent_minutes.to_string(),
         ["service", "host_alert_secs"] => config.service.host_alert_secs.to_string(),
         ["service", "lane_wait_move_secs"] => config.service.lane_wait_move_secs.to_string(),
+        ["service", "pages"] => config.service.pages.to_string(),
         ["merge_lock_lease_secs"] => config.merge_lock_lease_secs.to_string(),
         ["alerts", "owner_after_minutes"] => config.alerts.owner_after_minutes.to_string(),
         ["alerts", "present_minutes"] => config.alerts.present_minutes.to_string(),

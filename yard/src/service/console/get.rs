@@ -23,6 +23,8 @@ routes! {
     EnrolScript => "/enrol.js",
     OriginScript => "/origin.js",
     ViewerScript => "/viewer.js",
+    LiveFileScript => "/live_file.js",
+    LiveProbe => "/live_probe",
     System => "/api/system",
     Status => "/api/status",
     Settings => "/api/settings",
@@ -45,6 +47,7 @@ routes! {
     Origin => "/auth/origin",
     File => "/api/files/{id}",
     FileText => "/api/files/{id}/text",
+    FileFigures => "/api/files/{id}/figures",
     Push => "/api/push",
     SessionList => "/api/tickets/{id}/sessions",
     SessionEvents => "/api/sessions/{run}/events",
@@ -60,6 +63,7 @@ routes! {
     Page => "/api/pages/{name}",
     Viewer => "/files/{id}",
     PostHistory => "/api/posts/{id}/history",
+    PostPage => "/api/posts/{id}/page",
     Topic => "/api/topics/{id}",
 }
 
@@ -138,7 +142,7 @@ impl Console {
         }
         match route {
             Route::Origin => self.auth("origin", request),
-            Route::File | Route::FileText => self.files(request, None),
+            Route::File | Route::FileText | Route::FileFigures => self.files(request, None),
             Route::Push => self.push(request, None),
             Route::Pages => self.pages(),
             Route::Page => self.page(path.strip_prefix(PAGES).unwrap_or_default()),
@@ -148,6 +152,8 @@ impl Console {
             Route::EnrolScript => Answer::asset("text/javascript; charset=utf-8", ENROL_JS),
             Route::OriginScript => Answer::asset("text/javascript; charset=utf-8", ORIGIN_JS),
             Route::ViewerScript => Answer::asset("text/javascript; charset=utf-8", VIEWER_JS),
+            Route::LiveFileScript => Answer::asset("text/javascript; charset=utf-8", LIVE_FILE_JS),
+            Route::LiveProbe => files::live_probe(request.host),
             Route::Pause | Route::PauseScript => self.pause_page(request),
             Route::System => match self.system() {
                 Ok(value) => {
@@ -310,6 +316,9 @@ impl Console {
                     } else if stalled {
                         nav["system"]["state"] = "stalled".into();
                     }
+                    // Whether the app offers Pages (pages.md): asked here, so
+                    // Home needs no read of its own for one row.
+                    nav["pages"] = config.pages_on().into();
                     Ok(Some(super::picks::nav(&config, nav)))
                 })
             }
@@ -325,6 +334,7 @@ impl Console {
             | Route::Picture
             | Route::Viewer
             | Route::PostHistory
+            | Route::PostPage
             | Route::Topic => {
                 if let Some(route) = sessions::Route::of(path) {
                     self.sessions(request, &route, query_of(target))
@@ -396,14 +406,24 @@ impl Console {
                     self.read("/api/posts/{id}/history", |store| {
                         post_edits::history(store, id)
                     })
+                } else if let Some(id) = post_page::page_id(path) {
+                    let config = self.config.get();
+                    self.read("/api/posts/{id}/page", |store| {
+                        let on = crate::settings::in_force(&config, store)?.service.pages;
+                        post_page::page(store, id, on)
+                    })
                 } else if let Some(id) = path.strip_prefix("/api/topics/") {
                     let config = self.config.get();
                     let roles = config.role_names();
                     match id.parse::<i64>() {
                         Ok(id) => self.read("/api/topics/{id}", |store| {
                             let query = query_of(target);
+                            let pages = crate::settings::in_force(&config, store)?.service.pages;
                             let thread = topics::one(store, &roles, id)?
-                                .map(|value| super::picks::thread(store, &config, value))
+                                .map(|mut value| {
+                                    post_page::offer(&mut value, pages);
+                                    super::picks::thread(store, &config, value)
+                                })
                                 .transpose()?;
                             match thread {
                                 // With `q`, the posts that match it (console-api.md, Search).

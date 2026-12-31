@@ -44,8 +44,10 @@ pub(crate) use wake_model::next_thread_model;
 #[cfg(test)]
 pub(crate) use warm::deny_every_tool;
 
-#[allow(unused_imports)] // Preserve the crate-visible path, currently used only by tests.
-pub(crate) use brief::{brief_of, shared_layout};
+#[cfg(test)]
+pub(crate) use brief::brief_of;
+#[allow(unused_imports)] // Preserve the crate-visible path for existing callers.
+pub(crate) use brief::shared_layout;
 pub(crate) use brief::{compaction_of, restore, restored};
 pub(crate) use edit::{
     EditAsk, edit_output, finish_edit, remove_edit_worktree, run_edit_helper, wait_edit,

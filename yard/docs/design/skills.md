@@ -1,11 +1,11 @@
 # Design: skills pack
 
-Status: built (t-3263; skills on posts, server and command side, t-3264).
+Status: built (t-3263; skills on posts, server and command side, t-3264; skills on pipeline jobs and reviews, t-3315; skills on role runs, t-3316; operating settings for selections, t-3317).
 
 A role can discover a method when it needs one, without loading the pack into its session at startup.
 Yard, not a harness's own skills mechanism, serves the text.
 Harnesses continue to start with their own skills disabled.
-The composer's `/`, skills per job type and an app Skills page are separate work.
+The composer's `/` and an app Skills page are separate work.
 
 ## Pack and refresh
 
@@ -17,7 +17,8 @@ Yardd keeps its own clone in its state directory and reads the default branch at
 Fetch uses a GitHub App token scoped to that repository with `contents: read` alone.
 Other hosts ask yardd; they do not need access to the repository.
 A version is a commit, and a read uses the newest version yardd has read.
-The version is printed so later work can pin a job to it.
+The version is printed, and a job is pinned to it (below).
+The clone keeps every version yardd has read under a ref of its own, so a pinned one still reads after the pack's branch is rewritten and git prunes.
 
 Each root folder is a skill.
 Its `SKILL.md` has front matter with `name` and `description`, and its name must equal the folder name.
@@ -38,7 +39,8 @@ The fetch and the commands' reads each have a git config of their own, so loadin
 
 ## Commands and access
 
-Every role and admin may use these commands; a lane is refused until the slice for job types.
+Every role, the owner and admin may use these commands on the whole pack.
+A lane or review job's token may use them only on its own job's skills (below).
 With no pack configured each command says so and exits nonzero.
 
 - `yard skill list [<words>] [--json]` shows name, description, size in bytes and version.
@@ -56,7 +58,47 @@ The notice is the first line, since a cut takes the end.
 `--out` is written by the client on the caller's host: it asks for the list, then for each file at the version the list gave, so a new version in between is refused and never mixed.
 It names each file it did not write.
 
+## Skills of pipeline jobs
+
+A `job` or `review` node takes `skills`, a table from a skill's name to `"always"` or `"useful"`: `[pipeline.<name>.<node>] skills = { tdd = "always", "codebase-design" = "useful" }`.
+A skill not named is off, and the default is none.
+Under `[pipeline.default.<node>]`, tables that hold only `skills` add them to the built-in pipeline's nodes and change nothing else in it.
+A `skills` key with no `[skills]` repo fails config load, naming the key, as does any other value.
+
+A name the pack does not hold loads, since the pack may not have been read yet.
+The job starts without it, and one alert per key, `pipeline.<name>.<node>.skills.<skill>`, goes to the repo's role, or the triage role where the repo has none.
+
+A job is pinned at its start to the pack's repository, the version last read and its node's skills, kept on the job.
+A job whose node names no skill is pinned to none.
+So a later change of the node's skills or of `[skills] repo` reaches no resume.
+A job that resumes another of the same node keeps that job's pin.
+A review takes the skills of its own node, never the build's.
+A verify takes those of the review node whose finding it verifies, and a merge repair those of the `fix` node.
+
+The brief puts the skills ahead of the ticket's own parts, in name order, so two jobs of one node still share their start.
+`briefs/job-skills.md` heads them and says the repo's documents, the ticket and the brief win over a skill.
+An `always` skill is its `SKILL.md` in full, and one whose text cannot be read is listed as `useful`.
+A `useful` skill is one line, its name, its description cut at 200 characters and `yard skill show <name>`, under `briefs/job-skills-useful.md`.
+The text of skills is not counted in the review's static budget.
+A resumed session that already holds them is not sent them again.
+With no skills named a brief is the same bytes as before.
+
+A lane or review job's token reads the pinned version and only the pinned names with `yard skill list` and `yard skill show`, under every `enforce` value.
+One whose job's node names no skill, or a claim's token, is refused.
+
 ## Role brief
+
+A role may name `skills = { tdd = "always", design = "useful" }` in its own table.
+Unlisted skills remain available for the role to look up, but do not appear in its brief.
+A skills key without a `[skills]` repo fails config load, naming the key.
+A missing name is omitted from the run and produces one alert to that role naming `roles.<name>.skills.<skill>`.
+
+Each activation pins the pack repository, version and selected skills at its start, and a resumed conversation keeps its original pin.
+Its skill commands read the entire pinned pack, including unselected skills, even if the configured repo changes.
+The brief gives selected skills in name order: `always` gives the full text and `useful` gives the name, a description of at most 200 characters and `yard skill show <name>`.
+A skill whose full text cannot be read is offered as useful instead.
+The role's charter, authority file, repo documents, the owner's instructions and the brief win over a skill.
+No configured role skills leaves the existing brief unchanged.
 
 When configured, the activation brief tells a role to run `yard skill list <words>`, then `yard skill show <name>`, when the owner names a skill or way of working, or when starting work for which a method may exist.
 It does not list the skills.
@@ -87,4 +129,4 @@ Each comes under a heading with its name and `yard skill show <name> --file <pat
 The run is told that the owner, or the role, asked for it in this thread, that its charter, the authority file and yard's posting rules win where they differ, and to stop following it when the thread says to.
 The text is read from the stored version.
 When that cannot be read, the run starts without it and is told which skill is missing, so it can say so.
-`yard skill show` reads the newest version yardd has read, so an other file it prints may be newer than the text given.
+`yard skill show` in an activation reads that run's pinned pack version; a thread skill can have been brought from a different version.

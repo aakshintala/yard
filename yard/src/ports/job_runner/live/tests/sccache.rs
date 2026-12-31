@@ -137,6 +137,34 @@ fn a_stopped_check_leaves_the_shared_sccache_server_running() {
     );
 }
 
+/// The server a job left running is stopped before its machine is, by a
+/// runner that did not start it: yard's record of the wrapper outlives one.
+#[test]
+fn a_later_runner_stops_the_server_a_job_left_running() {
+    let setup = Setup::new("sccache-settle");
+    let (pid, port) = (
+        setup.root.join("server.pid"),
+        setup.root.join("server.port"),
+    );
+    let stop = format!(
+        "if [ \"$1\" = --stop-server ]; then kill \"$(cat {})\"; exit; fi\n{}",
+        p(&pid),
+        answering_probe(p(&port))
+    );
+    stub_with(&setup, &stop);
+    let server = Server(pid);
+    let runner = LiveJobRunner::new(setup.config());
+    let job = runner
+        .start("t-3-check-1-1", &setup.spec(JobKind::Check))
+        .unwrap();
+    runner.wait_for(&job, Duration::from_secs(20)).unwrap();
+    assert!(server.answers(), "the job leaves the server running");
+
+    LiveJobRunner::new(setup.config()).stop_sccache();
+
+    assert!(!server.answers(), "the server still runs");
+}
+
 /// A model job's tool run whose cargo would start the shared server is
 /// stopped: yard started the server before the job, outside its group, so
 /// it still answers.

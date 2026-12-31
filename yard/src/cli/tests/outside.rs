@@ -384,6 +384,56 @@ fn outside_reserved_questions_cannot_bypass_identity_or_draft_checks() {
     );
 }
 
+// Prevents a draft asked inside a thread from being approved by anyone but the owner.
+#[test]
+fn outside_draft_asked_in_a_thread_waits_there_and_keeps_its_identity_checks() {
+    let w = outside_world("outside-inside");
+    let root = w
+        .store
+        .new_post(&NewPost {
+            sender: "surveyor".into(),
+            addressee: Some("surveyor".into()),
+            kind: PostKind::Post,
+            ticket: None,
+            reply_to: None,
+            body: "The upstream bug.".into(),
+        })
+        .unwrap()
+        .id;
+    let at = root.to_string();
+    let target = ["--issue", "42", "--reply-to", &at, "--seen", &at];
+    let asked = ask(&w, "other/project", &target, TEXT).unwrap();
+    assert_eq!(w.store.post(asked).unwrap().topic, Some(root));
+    let open = w
+        .yard(&["read", "--open-questions", "--for", "owner"])
+        .unwrap()
+        .text;
+    assert!(open.starts_with(&format!("{asked}\t")), "{open}");
+    assert!(
+        w.yard_as(
+            "surveyor",
+            &[
+                "post",
+                "--from",
+                "owner",
+                "--kind",
+                "answer",
+                "--reply-to",
+                &asked.to_string(),
+                "--text",
+                "A. Post it"
+            ]
+        )
+        .is_err()
+    );
+    answer(&w, asked, OWNER, PostKind::Answer, "A. Post it").unwrap();
+    let open = w
+        .yard(&["read", "--open-questions", "--for", "owner"])
+        .unwrap()
+        .text;
+    assert!(!open.starts_with(&format!("{asked}\t")), "{open}");
+}
+
 // Prevents leaking private material or routing an internal repo through personal posting.
 #[test]
 fn outside_refuses_internal_repos_missing_attribution_and_private_data() {

@@ -134,6 +134,19 @@ fn markdown_is_sealed_as_plain_words_and_a_long_post_is_cut_on_a_word() {
     );
     assert_eq!(text, "Done Fixed the flaky test in push old Vec<String>");
 
+    // A page follows the words as its plain form.
+    let root = phone.thread();
+    let id = phone
+        .bench
+        .post("surveyor", OWNER, PostKind::Post, Some(root), "Look");
+    let page = crate::store::FilledPage {
+        json: json!({}),
+        text: "Report\n\nTotal: 3".into(),
+    };
+    let store = &phone.bench.store;
+    store.put_page(&store.post(id).unwrap(), &page).unwrap();
+    assert_eq!(phone.next().1["text"], "Look Report Total: 3");
+
     let text = text_of(&mut phone, &"word ".repeat(200));
     assert!(text.len() <= 400, "{}", text.len());
     assert!(text.ends_with("word…"), "{text}");

@@ -1,5 +1,6 @@
 //! Times ordinary use of the app for its daily speed figures (app.md, "Daily speed figures"):
-//! the start, each screen's opening and scrolling, noted as frames are drawn. `crate::speed`
+//! the start, each screen's opening and scrolling, noted as frames are drawn, and takes in the
+//! system's own reports on the app. `crate::speed`
 //! keeps and sums the figures; here they are taken, saved and sent. Nothing here asks for a
 //! frame, sets a timer or shows anything.
 
@@ -8,7 +9,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use super::{Screen, State, channel, home, signin, system, thread};
-use crate::speed::{Days, Timing};
+use crate::speed::{Days, Report, Timing};
 
 /// Longer than this is a machine that slept or a read that waited for a connection.
 const LONGEST: Duration = Duration::from_secs(60);
@@ -259,6 +260,21 @@ pub(super) fn drawn(st: &State) {
 pub(super) fn hidden(st: &mut State) {
     if let Some(t) = &mut st.speed {
         t.get_mut().gone();
+    }
+    save(st);
+}
+
+/// The system's daily reports arrived. They count on the day under way, whatever period they
+/// cover, and are saved at once: the system gives each once, often with the app off screen.
+pub(super) fn reported(st: &mut State, reports: &[Report]) {
+    let day = today(st);
+    if let Some(t) = st.speed.as_mut().map(RefCell::get_mut) {
+        for report in reports {
+            if t.days.report(&day, report) {
+                t.days.versions(&day, &t.app, &t.system);
+                t.dirty = true;
+            }
+        }
     }
     save(st);
 }

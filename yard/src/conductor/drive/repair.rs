@@ -356,7 +356,6 @@ impl Conductor<'_> {
         // for a slot) ran nothing: a new job runs in its place. A job someone
         // stopped judged nothing either: a new one carries on with the merge
         // (parks.md section 2).
-        let stopped = self.stopped_jobs(ticket.id)?;
         let repair_jobs: Vec<_> = self
             .store
             .jobs(ticket.id)?
@@ -377,7 +376,7 @@ impl Conductor<'_> {
             if index == 0 {
                 newest_blocked = blocked;
             }
-            if blocked || stopped.iter().any(|(id, _)| *id == job.id) {
+            if blocked || self.stopped_job(ticket.id, job.id)?.is_some() {
                 interrupted = true;
                 break;
             }
@@ -389,19 +388,24 @@ impl Conductor<'_> {
         // also holds after a restart while the replacement job is running.
         let mut original_head = None;
         if !pending.rerooted && interrupted {
-            let events = self.events(ticket.id)?;
-            if let Some(start) = events
-                .iter()
-                .rposition(|event| matches!(event, Event::MergeRepairStarted { .. }))
-                && let Some(before) = Facts::fold(&events[..start]).head
+            let started =
+                self.store
+                    .newest_named(ticket.id, &["merge.repair_started"], i64::MAX)?;
+            if let Some(start) = started.last()
+                && let Some(before) = pending.from.clone()
                 && &before != head
                 && let Some((merge, _, _)) = self.repair_lineage(worktree, &before, main, head)?
             {
                 let mut at = head.clone();
                 loop {
-                    if events[start + 1..].iter().any(|event| {
-                        matches!(event, Event::WorktreeMoved { commit } | Event::MainMerged { commit, .. } if commit == &at)
-                    }) {
+                    let adopted = self.store.newest_keyed(
+                        ticket.id,
+                        &["worktree.moved", "wait_ci.merged_main"],
+                        EventKey::Commit,
+                        &at.0,
+                        i64::MAX,
+                    )?;
+                    if adopted.is_some_and(|row| row.seq > start.seq) {
                         original_head = Some(before);
                         break;
                     }
@@ -421,15 +425,18 @@ impl Conductor<'_> {
             Some(job)
                 if job.state.is_some()
                     && !job.never_started()
-                    && !stopped.iter().any(|(id, _)| *id == job.id)
+                    && self.stopped_job(ticket.id, job.id)?.is_none()
                     && !(newest_blocked && original_head.is_some())
                     && !self.asked_question(job.id) =>
             {
-                let events = self.events(ticket.id)?;
-                let retry_pending = events.iter().any(
-                    |event| matches!(event, Event::JobRetried { job: id, .. } if *id == job.id),
-                );
-                (!retry_pending).then_some(job)
+                let retried = self.store.newest_keyed(
+                    ticket.id,
+                    &["job.retried"],
+                    EventKey::Job,
+                    job.id.0,
+                    i64::MAX,
+                )?;
+                retried.is_none().then_some(job)
             }
             _ => None,
         };
@@ -726,13 +733,12 @@ impl Conductor<'_> {
 
     /// The workflow paths the ticket's last held push changes.
     pub(super) fn held_paths(&self, ticket: TicketId) -> Result<Vec<String>, StoreError> {
-        let rows = self.store.events(ticket)?;
-        let held = rows
-            .iter()
-            .rev()
-            .find(|row| row.name == crate::store::PUSH_HELD);
+        let held = self
+            .store
+            .last_event_named(ticket, crate::store::PUSH_HELD)?;
         Ok(held
-            .and_then(|row| row.payload["paths"].as_array())
+            .as_ref()
+            .and_then(|payload| payload["paths"].as_array())
             .map(|paths| {
                 paths
                     .iter()
@@ -1052,8 +1058,9 @@ impl Conductor<'_> {
         if let Some(job) = facts.placed_after {
             return Ok(job);
         }
-        let events = self.store.events(ticket)?;
-        let Some(placed) = events.iter().rfind(|e| e.name == "ticket.placed") else {
+        let names = ["ticket.placed"];
+        let placed = self.store.newest_named(ticket, &names, i64::MAX)?;
+        let Some(placed) = placed.last() else {
             return Ok(JobId(0));
         };
         let jobs = self.store.jobs(ticket)?;

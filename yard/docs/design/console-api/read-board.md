@@ -5,8 +5,10 @@ Fixture: `fixtures/needs-you.json`.
 
 | Field | Type | Meaning | Source |
 |---|---|---|---|
-| `topics[].id` | integer | The topic's id: its root post's id | posts.id |
-| `topics[].kind` | `question` or `alert` | The root's kind; an alert to the owner is a root | posts.kind |
+| `topics[].id` | integer | The topic's id: its root post's id, for a question inside a thread too. Two entries may share it | posts.id |
+| `topics[].question` | integer or null | The post id of a question inside the thread, which this entry is about; `null` when it is about the root. The app opens the thread at this card and dismisses the entry by this id. Absent on a park | posts.id |
+| `topics[].thread_title` | string or null | With `question` set, the thread's own title; else `null`. Absent on a park | as `topics[].title` for the root |
+| `topics[].kind` | `question`, `alert` or `reply_question` | The root's kind; an alert to the owner is a root. `reply_question` for a question inside a thread: an app from before `question` offers no Dismiss for a kind it does not know (The board, One question's own state). With `question` set, `at`, `from`, `to`, `label`, `keep_list`, `title` and `asked_by` are that question's | posts.kind |
 | `topics[].at` | ms | When the root was written | posts.at |
 | `topics[].last_at` | ms | When the newest post in the topic was written | posts.at |
 | `topics[].from` | string | The root's sender | posts.sender |
@@ -48,9 +50,9 @@ Fixture: `fixtures/needs-you.json`.
 | `alerts[].text` | string | One line | posts.body |
 | `alerts[].ticket` | string or null | Ticket the alert names; the row opens it | posts.ticket |
 
-`topics` holds every question to the owner with no answer and every alert to the owner whose cause is open (The board, Needs you).
+`topics` holds every open question to the owner, a root or inside a thread, one entry each, and every alert to the owner whose cause is open (The board, Needs you).
 A park the owner takes is in Needs you too; it opens no thread, so its entry is `{kind: "park", ticket, title, reason, since}` and opens the ticket's page.
-The other rows are topic summaries, the shape `GET /api/topics` lists, oldest first by `last_at`, so the one that has waited longest on the owner is on top.
+The other rows are topic summaries, the shape `GET /api/topics` lists, oldest first by `last_at`, so the one that has waited longest on the owner is on top; the entries of one thread stand together, in the order they were posted.
 A question stays until the owner answers it, dismisses it or closes it with a note, its asking role withdraws it, or its ticket closes without a merge (Kinds, `question`), an alert until its cause ends or the owner dismisses it (Needs you, Dismiss), and a park until it is released.
 Alerts are alert posts addressed to `owner` or `all` from the last 24 hours that are not a topic's root, plus yardd's own: a ticket whose next round is round 4 or later (the round `position` says is starting, so a ticket stopped before its round shows too).
 An alert to the owner is a topic root: it is listed in `topics` and not again in `alerts`, so `nav.needs_you` counts it once.
@@ -68,7 +70,7 @@ Fixture: `fixtures/inbox.json`.
 `{needs: [...], unread: [...]}`.
 Each entry is a thread as the thread list gives it (`GET /api/topics`), with `place`.
 `needs` is Needs you, in the order `GET /api/needs-you` fills its `topics`; an entry there that is no thread, such as a park the owner takes, is given as that fill gives it.
-`unread` is every other thread that is unread by `topics[].unread`'s rule, the latest post first, so a thread in Needs you is only in `needs`, and a thread leaves `unread` when the owner's read mark reaches its newest post and it holds no unread mark (The board, Unread).
+`unread` is every other thread that is unread by `topics[].unread`'s rule, the latest post first, so a thread in Needs you is only in `needs`, once for each item it holds, and a thread leaves `unread` when the owner's read mark reaches its newest post and it holds no unread mark (The board, Unread).
 The reply also holds `mark`, an integer: the number of the newest unread mark made before the read, 0 before the first, which the read's Mark all read sends back.
 Alerts that are not a thread's root stay in `GET /api/needs-you`'s `alerts` alone.
 `POST /api/seen?in=inbox` marks all of `unread` read (Writes).
@@ -78,6 +80,7 @@ Alerts that are not a thread's root stay in `GET /api/needs-you`'s `alerts` alon
 | `needs[].id`, `unread[].id` | integer | The thread's id, its root post's id; every other field of a thread list row is there too | posts.id |
 | `needs[].place`, `unread[].place` | string | Where the thread is placed, as the thread read's `place`: `#<slug>` for a channel, `Direct` for a role's standing topic, `Direct · <role>` for a thread inside one, the role's name for an unchannelled split or another Direct thread, else `General` | works, standing_topics, direct_splits, subscriptions |
 | `needs[].asked_by` | string | As in needs-you | posts.sender |
+| `needs[].question`, `needs[].thread_title` | integer or null, string or null | As in needs-you. With `question` set, `kind`, `title`, `from`, `to`, `at`, `label` and `keep_list` are that question's, and the row's other fields the thread's | posts |
 | `needs[].ticket_title`, `unread[].ticket_title` | string or null | As in needs-you | tickets.title |
 | `unread[].last.by` | string | The newest post's sender; for a standing topic, its newest unread post's, or with no unread post a marked thread's newest post's (The board, Unread) | posts.sender |
 | `unread[].last.line` | string | The newest post's first line; for a standing topic, as `unread[].last.by` | posts.body |
@@ -124,6 +127,7 @@ Fixture: `fixtures/nav.json`.
 | `pending_answers` | integer | Answers a role recorded in the owner's name that are `pending`: each waits for the owner to confirm it (identities.md section 4a), as its confirm card in Needs you or in Settings | decisions, decision_events |
 | `merged_today` | integer | Tickets merged today | events |
 | `open_tickets` | integer | Tickets not closed, in every repo, blocked and held ones included: the count Home draws beside Tickets, so it need not read `GET /api/tickets` (t-1095) | tickets.state |
+| `pages` | boolean | Whether live pages are on (`service.pages`): the app offers Pages only when it is true ([pages.md](../pages.md)) | the config in force |
 | `works[].slug`, `works[].name` | string | The channels | works |
 | `works[].scope` | string | The one line saying what belongs in it | works.scope |
 | `works[].keeper`, `works[].kind` | null, string | Compatibility fields: always `null` and `"work"` | constants |
@@ -260,6 +264,7 @@ Beside the thread row's fields, `marked` says the thread holds the owner's unrea
 | `posts[].skills` | string[] | The names of the pack skills the post brought (skills.md, Skills on posts); `[]` for none. Direct's posts hold it too | post_skills |
 | `posts[].id`, `posts[].at`, `posts[].sender` | integer, ms, string | Post id, when, who wrote it | posts |
 | `posts[].revision`, `posts[].edited` | integer, bool | Revision starts at 1; `edited` is true after an edit. Text and other existing fields keep their shapes | posts.revision |
+| `posts[].page_text`, `posts[].page` | string or null, bool | The plain form of the post's page as it was added to `text` or the question's `context`, and whether the page itself can be fetched (board.md, A post's page) | post_pages |
 | `posts[].kind` | `question`, `answer`, `decision`, `alert`, `post`, `event` | Kind | posts.kind |
 | `posts[].text` | string | The post. For a question's root, its title; for a standing topic's root, `""` (its note is hidden) | posts.body |
 | `posts[].repo` | string or null | The `<owner>/<name>` a repo decision names; `null` on every other post. The app reads a bare `PR #<n>` in a thread with no ticket against it (app.md, Links in a post) | posts.repo |
@@ -276,7 +281,7 @@ Beside the thread row's fields, `marked` says the thread holds the owner's unrea
 | `posts[].quote.id`, `posts[].quote.sender`, `posts[].quote.line` | integer, string, string | The quoted post's id and sender, and its headline or first line cut at 140 bytes | the quoted post |
 | `posts[].thread` | integer or null | In a standing topic, the message whose thread this post is in; `null` for a message of the conversation itself, and on every post of any other thread. Always `null` since t-1974 (Direct; D-998-1 is replaced by P-13101) | posts.reply_to, read |
 | `posts[].ticket`, `posts[].ticket_title` | string or null | The ticket the post itself names, and its current title; null with no ticket, and the title null for one the console cannot read. A message of a Direct conversation names its ticket with them (app.md, The ticket a thread is about) | posts.ticket, tickets.title |
-| `posts[].question` | object or null | For a question, its structured body, as `question`. `null` for one inside a thread that ended with no answer: its `text` then holds the whole question, and `card` and `card_text` are `null` too (The board, One question's own state) | the post's body |
+| `posts[].question` | object or null | For a question, its structured body, as `question`. `null` for one inside a thread that ended with no answer, and for a root that did while its thread is still open: its `text` then holds the whole question, and `card` and `card_text` are `null` too. Also `null` for one to the owner with no form card that waits while a later one in its thread waits too: its `text` is then the whole question with a line to update, and the post has one more field, `open_question`, with the card's `text` and `question` (The board, One question's own state) | the post's body |
 | `posts[].answered` | integer or null | For a question, its answer's post id | posts |
 | `posts[].question_state` | string or null | For a question, its own state: `open`, `answered`, `dismissed`, `closed_with_note`, `withdrawn` or `resolved` (The board, One question's own state). `null` for every other kind. A client from before the field ignores it, and is kept from offering an ended question by `posts[].question` | the thread's posts, read |
 | `posts[].to` | string or null | For a question, the name it is put to. A question's owner card shows only when this is `owner`. `null` for every other kind | posts.addressee |

@@ -201,3 +201,28 @@ fn a_sweep_call_removes_an_over_cap_directory_on_the_runner() {
     yardd.drop_connection();
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// yardd's `settle` call before it stops a rented machine reaches the runner,
+/// which stops the sccache server through the wrapper it has on record, then
+/// flushes the disk.
+#[test]
+fn a_settle_call_stops_the_build_daemon_and_flushes_the_disk() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = temp_dir("settle-call");
+    let (worker, _theirs, mut yardd) = beating(&dir, |_| {});
+    let (wrapper, asked) = (dir.join("sccache"), dir.join("asked"));
+    let script = format!("#!/bin/sh\necho \"$1\" >> {}\n", asked.display());
+    fs::write(&wrapper, script).unwrap();
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+    let state = &worker.config.state;
+    fs::create_dir_all(state).unwrap();
+    let kept = format!("{}\n", wrapper.display());
+    fs::write(state.join("sccache-wrappers"), kept).unwrap();
+    let call = protocol::CacheCall::Settle;
+    let reply = yardd.call(Message::Cache { id: 1, call }, 1);
+    assert!(matches!(reply, Message::Reply { .. }), "{reply:?}");
+    assert_eq!(fs::read_to_string(&asked).unwrap(), "--stop-server\n");
+    assert!(state.join("flushed").exists(), "the disk was not flushed");
+    yardd.drop_connection();
+    let _ = fs::remove_dir_all(&dir);
+}

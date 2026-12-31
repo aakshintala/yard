@@ -29,6 +29,7 @@ mod job_log;
 mod lines;
 mod live_lanes;
 pub(crate) mod live_reminders;
+pub mod machines;
 mod outside;
 pub mod owner;
 pub(crate) mod pass;
@@ -87,8 +88,6 @@ pub use pass::{
 };
 
 /// Construct the configured private network without enabling renting.
-/// The orchestration that uses it is not yet built.
-#[allow(dead_code)]
 pub(crate) fn private_network(
     config: &Config,
 ) -> Option<crate::ports::network::tailscale::Tailscale> {
@@ -203,6 +202,8 @@ pub struct Shared {
     /// Per repo, held while its issues are polled or imported, so the two
     /// never run together (move.md section 5).
     issue_turns: Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    /// Per-repo observer and publish mark, held only at the start and end of a sync.
+    issue_sync_idle: Mutex<HashMap<String, Arc<Mutex<live_lanes::sync_idle::Idle>>>>,
 }
 
 /// The longest reason a pause may carry, in bytes.
@@ -621,6 +622,7 @@ impl Shared {
             tick: dispatcher::TickProgress::default(),
             backups: dispatcher::BackupRuns::default(),
             issue_turns: Mutex::new(HashMap::new()),
+            issue_sync_idle: Mutex::new(HashMap::new()),
         }
     }
 

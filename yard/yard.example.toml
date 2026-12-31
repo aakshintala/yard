@@ -556,6 +556,10 @@ deploy_drain_minutes = 45
 # yardd moves it to a host with a free one, in seconds. 0 turns the move off;
 # otherwise 300 to 86400. An operating setting (yard set). Default 1800.
 lane_wait_move_secs = 1800
+# Optional: whether the app is offered the pages on posts. false leaves each
+# post its text and the page's plain form. An operating setting (yard set).
+# Default true.
+pages = true
 # Optional: the group the socket is given (mode 0660), so its members reach
 # it. Absent, the socket keeps yardd's own group. The box sets yard-clients
 # (deploy/INSTALL.md).
@@ -784,6 +788,8 @@ ratifier = "flywheel"
 [roles.flywheel]
 activations = false
 ratifier = "surveyor"
+# Optional, when [skills] is configured: selected skills for each role run.
+# skills = { tdd = "always", codebase-design = "useful" }
 [roles.switchyard]
 activations = false
 ratifier = "surveyor"
@@ -857,6 +863,14 @@ every_hours = 4
 # Unset, there is no pack. In force at `yard config reload`.
 # [skills]
 # repo = "example/skills"
+#
+# A pipeline's job and review nodes name the skills their jobs get: "always"
+# puts the skill's text in the brief, "useful" names it there. Under
+# pipeline.default, a table holding only skills adds to the built-in node.
+# [pipeline.default.build]
+# skills = { tdd = "always", codebase-design = "useful" }
+# [pipeline.default.code_review]
+# skills = { code-review = "useful" }
 
 # Who gets the alerts a role acts on (docs/design/console-api.md, Amendment
 # 15): each key names a configured role, or a list of them where the first

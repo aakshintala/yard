@@ -35,8 +35,10 @@ stuck-switchyard "" 30 593 11 11 bg=#e0e0e0 ink=#008060
 home-tickets "" 0 679 300 36 bg=#e0e0e0 ink=#202020 label="Tickets"
 - "Tickets" 16 687 249 20 bg=#e0e0e0 ink=#202020
 - "11" 275 691 9 12 bg=#e0e0e0 ink=#e0e0e0
-home-system "" 0 715 300 36 bg=#e0e0e0 ink=#e0e0e0 label="System"
-- "System" 16 723 268 20 empty
+home-pages "" 0 715 300 36 bg=#e0e0e0 ink=#e0e0e0 label="Pages"
+- "Pages" 16 723 268 20 empty
+home-system "" 0 751 300 36 empty label="System"
+- "System" 16 759 268 20 empty
 side-settings "" 5 676 44 44 bg=#e0e0e0 ink=#202020 label="Settings"
 side-glance "" 49 676 44 44 bg=#e0e0e0 ink=#202020 label="System at a glance"
 main "" 300 28 800 692 bg=#e0e0e0 ink=#202020

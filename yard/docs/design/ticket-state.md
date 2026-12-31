@@ -1,7 +1,7 @@
 # One current state per ticket
 
 Design for t-2648, answering P-17069.
-Steps 1 to 3 of the last section are built; the chief ratified their store migration (D-2657-1).
+Steps 1 to 3 of the last section are built, and step 5 but for the crate split (t-3390, t-3391, t-3392); the chief ratified the store migration of steps 1 to 3 (D-2657-1).
 The rest is a proposal.
 "As built" in section 3 says what the store keeps now.
 
@@ -94,7 +94,7 @@ A family includes its helper files; this is a migration inventory by consumer, n
 |---|---|---|
 | `dispatcher/{admits,builds,fit,fix_first,gone_close,hosts,launch,main_read,moves,passes,reserve,watch}.rs` | Standing, readiness, head/check/repair state, tier and round/stop inputs | State summary plus authoritative admission inputs; no event rows |
 | `conductor/position.rs`, `drive.rs`, `pipeline_load.rs`, `supersede.rs` | Complete event facts and graph continuation | Shared projection/domain selector, not another fold |
-| `conductor/drive/{steps,pick,pr,questions,repair,run_job,strays,verify_resume,checks,conditions,dispatch,dispatch_stop,close,merging,host_checks,overlap,amend,ci_ended,ci_excepted,ci_verdict,fix_cancel,fix_ci,gave_up,mac_only,model_pin,notes,context_full,diagnosis_test}.rs`, `conductor/adopt.rs` | Latest/active job, graph node, evidence, repair and review state; occasionally a specific past result | State or typed lookup by node/job/head/sequence; report text by reference |
+| `conductor/drive/{steps,pick,pr,questions,repair,run_job,strays,verify_resume,checks,conditions,dispatch,dispatch_stop,close,merging,host_checks,overlap,amend,ci_ended,ci_excepted,ci_verdict,fix_cancel,fix_ci,gave_up,mac_only,model_pin,notes,context_full,diagnosis_test}.rs`, `conductor/adopt.rs` | Latest/active job, graph node, evidence, repair and review state; occasionally a specific past result | Built (t-3390, t-3391, t-3392): state or lookup by node/job/head/finding/sequence; report text by reference |
 | `store/round_alerts.rs` | Round alert after every append and shape edit | Incremental state plus common round selector; no store-to-conductor fold |
 | `store/{parks,stale_parks,stop_notice,park_until,park_offers}.rs`, `stale_parks/backup.rs` | Current stop and its lifetime, actor, topic and release | Open-stop projection; paged stop lifetimes for reports |
 | `service/{live_lanes,hosts,pass,hold,tools,workers,authz}.rs`, `service/gate/gated.rs`, `service/server/commands.rs` | Standing and guarded command preconditions | Same state reader inside existing guard snapshot |
@@ -108,7 +108,7 @@ A family includes its helper files; this is a migration inventory by consumer, n
 | `store/quota.rs` | Historical job/model usage evidence | Typed time/name-filtered historical query; no current-state fold |
 | `store/slots.rs`, `sends.rs` | Event calls found in embedded test fixtures, not production history consumers | Keep test/reference access; do not invent a production migration |
 | `worker/runner.rs` | Worker job event stream, not a ticket fold | Existing bounded worker stream, unchanged |
-| `store/events.rs` including `append_held_at_start` | Atomic start preconditions and event persistence | Pass state snapshot, not `&[EventRow]`, to start callback; private replay/append machinery |
+| `store/events.rs` including `append_held_at_start` | Atomic start preconditions and event persistence | Built (t-3391): the start callback gets the current ticket and that job's own start rows, never the history; private replay/append machinery is left |
 | Ticket detail timeline in `service/console/tickets/detail.rs`, CLI event display, `export.rs` | History itself | Explicit sequence-cursor pages; streaming full export is allowed |
 | `import.rs`, repair/rebuild tooling and fold-equivalence tests | History itself for reconstruction | Private validated replay/stream API, never a state-reader escape hatch |
 
@@ -118,9 +118,6 @@ Paths here are under `yard/store/src/store/`.
 These remain full-history reads; moving them without changing their answers requires the state or callback changes stated below, which this ticket does not add.
 The fallback in `lenient` and `kept_stop` is retained for an unreadable or not-yet-rebuilt projection, including direct commands against an older store.
 
-- `events.rs::append_held_at_start`: the public start callback accepts arbitrary history inside the claim transaction; replacing it needs the state-snapshot callback migration in the table.
-- `events.rs::append_held_if_then`: the public guard callback accepts arbitrary history inside the claim transaction; narrowing its input changes the callback contract.
-- `events.rs::append_events_if`: the public write guard accepts arbitrary history in its transaction; narrowing its input changes the callback contract.
 - `workflow_edits.rs::workflow_snapshot`: the snapshot and its later race check compare the record and remote heads, and callers' guards still accept the full record; replacing that contract needs state for those checks.
 - `owner_said.rs::record_owner_answer`: its caller-supplied transactional guard accepts the full record and question selection uses historical context; narrowing the callback changes its contract.
 - `decisions.rs::record_answer`: its transactional callback and workflow snapshot check accept the full record; narrowing either changes the guard contract.
@@ -216,6 +213,7 @@ Normal reads never repair or write state.
 This lets an older build rebuild derived state when going back a build.
 A same-version restart does not replay histories.
 Version 2 rebuilds version 1's kept last records after `notice.sent` became an annotation, so a notice cannot hide an open park (t-3203).
+Version 3 adds the head a merge repair started from and the jobs of first and second reviews (t-3392).
 The migration only adds tables and indexes; the event log is never changed.
 Document and test restore/downgrade before shipping the migration.
 
@@ -227,7 +225,34 @@ Document and test restore/downgrade before shipping the migration.
   `Store::lenient` never fails on a ticket: it falls back to the events it can read.
   Claims, holds, dependencies, settings and `review_epoch` are read live, never kept.
 - The dispatcher, the console's ticket, thread and phase readers, parks, round alerts and the conductor's drive read it.
-  Section 1's other readers still load the history, and move in steps 4 and 5.
+  Section 1's readers of step 4 still load the history.
+- The conductor chooses work from the kept state (t-3390): its position, the pipeline load check, the job picks, retry chains, build baselines, overlap waits and the checks for missing CI.
+  A fact the state does not hold is a read of the few event names it turns on, or of the newest row of each; such rows are never folded.
+  It reads `Store::counted_state`: the kept state without the reviews and verifies that review trust leaves out.
+- A guarded write of the conductor checks what is true now, inside the transaction that writes (t-3391).
+  Its callback is handed no history: it reads the kept state, a live table, or the rows of one key there.
+  - A job start reads the ticket, the dispatch stops and that job's own starts (`Store::job_starts`), under the claim.
+  - A park reads the kept state again, under the claim.
+  - The review post and the merge read the review trust counter again beside their record.
+    `ReviewGate` orders them against a `trust-on` in the same process; this read also stops them for one written by another process.
+    The pass then records `review.pass_fenced` and waits.
+  - The merge also reads the claim, blockers, holds and placement there, as before.
+    The post asks for no claim, as before: a pass that lost its claim ends at its merge lock or its merge.
+  - An adoption is refused when the ticket has any event newer than the state it was checked against.
+  The kept state holds those too, so a ticket with one left out has a second state, in `ticket_counted_state` and `ticket_counted_members`; a ticket without that row has none left out.
+  The append that writes a review that does not count starts the second state as a copy, and each later append brings both forward.
+  The history is folded again, in the write and not in a read, when an earlier review stops or starts to count: at a `review.asked_again`, a receipt that comes after its review, and `yard review trust-on`.
+  Fill, rebuild and `yard state check` cover the second state with the first.
+  So a choice of work reads no review row, however many the ticket has.
+  Only a ticket whose state awaits a rebuild or holds an event that does not parse still folds its counted history.
+- The conductor finds past evidence by its key (t-3392): a verdict or flake by its head, a fix, stop or saved copy by its job, a review by its id, a verify by a finding it kept open.
+  `Store::events_keyed` and `Store::newest_keyed` return the rows of one key; where only "is there one" matters, the store answers it and returns no row.
+  Each key (`EventKey`: job, after-job, head, commit, review) has its own index on that field of the payload, so a lookup is one seek for each event name and steps over none of the ticket's other events; a new key needs its own index, in a migration.
+  Whether a test failed before on a head, or its build did, is asked over that head's verdicts inside the store, so repeated CI attempts on one head add no row to a pass; SQLite steps over that head's attempts only.
+  The earlier CI fix rounds are read as their handoffs (`Store::fix_ci_handoffs`), not as the events that ended them.
+  What turns on the order or the whole set of one kind of event is still read by its name, and those rows grow with that kind: the retries since an unpark, the review sessions a verify resumes, the second review's job before a merge, the host checks lost or failed, the overlap and queue clocks, and the CI runs cancelled for a fix.
+  Which verifies kept a finding open is asked with the review trust rule inside the query (`Store::verifies_keeping`).
+  The whole record is still read only where a state cannot be: the fallbacks in `Conductor::recorded_state` and `drive/ci_ended.rs`, and the parked-ticket reader in `conductor/adopt.rs`.
 - The open stop is kept apart (t-3081), in `ticket_stops`: its event, reason, and the stop that began its run of that reason.
   Insert triggers on the events keep it, so every append and rollback covers it, an unreadable ticket has it too, direct commands read the same rows, and it has no version to raise.
   `Store::kept_stop` reads it.
@@ -315,7 +340,7 @@ Do not conflate making a scan's input smaller with eliminating that scan.
 
 ## Tickets to file, in order
 
-Steps 1 to 3 are built.
+Steps 1 to 3 are built, and step 5 but for the crate split.
 The others are proposed tickets, not filed ids.
 
 1. **Extract existing ticket event interpretation (t-2661).**
@@ -335,6 +360,10 @@ The others are proposed tickets, not filed ids.
    Include atomic job start, review/merge trust rechecks, repair/evidence and graph-member lookups; preserve all safety guards.
    Complete the domain/store dependency cut with t-2632.
    Can start internally before the physical split.
+   Built (t-3390): the readers that choose work, as section 3 says.
+   Built (t-3391): atomic job start (`append_held_at_start`), the guarded writes in `drive/{conditions,close,mac_only,repair,pr,amend,dispatch}.rs`, and `conductor/adopt.rs`.
+   Built (t-3392): the job recovery, check, review, CI fix, diagnosis and note readers in `drive/`, including the head an interrupted merge repair started from (`drive/repair.rs`).
+   Left: the domain/store dependency cut.
 6. **Close the history boundary.**
    Make full-history/fold APIs private, introduce the closed-allowlist check, enumerate the final allowed replay, timeline/export and historical query implementations, and remove pass history caching when no longer used.
    Run scoped dependency and reader-cost checks; leave across-ticket defects to their existing tickets.

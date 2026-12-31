@@ -1,6 +1,14 @@
 # Design: how yard uses a rented machine
 
-Status: rented lane-host settings, their validation and storage are built; renting and orchestration are not yet built.
+Status: rented lane-host settings, validation and storage are built; the four host commands, their owner questions and the record of each yes are built, for the chief of staff and admin only and never over the network.
+Outside tests, `rent`, `sleep` and `delete` answer "Renting machines isn't ready yet", behind one switch in the code (`READY` in `src/service/machines/asks.rs`) that a later ticket removes; `list` works.
+The pass that keeps a machine's state and deadline is built behind the same switch (`src/service/machines/pass.rs`): every row of "Asleep, waking or dead" (section 3), the wake that keeps a disk, the price read before each start and deadline move, and section 4, "A machine nobody remembers", points 1, 2, 4 and 5.
+Making a machine, all nine setup steps, joining and the check at each start are built and tested with the fakes, but nothing calls them yet; leaving and the rest of orchestration remain unbuilt.
+Sleep after the idle minutes and the wake for a ticket already placed there are built behind it too (`src/service/machines/pass/idle.rs`, `src/dispatcher/rented_need.rs`).
+Also not built: placement of a new ticket on an asleep host, the monthly limit and deleting.
+So outside tests no machine is made, started, stopped or deleted yet.
+No setup script has run on a real rented machine yet.
+Boat's adapter states neither a storage price nor a plan yet, and `rent` refuses a storage price it can't read, so the adapter must state them before the switch goes.
 A configured rented host receives no tickets or down alerts, and doctor reports renting is not ready.
 The `Rental` port and fake cover check-machine operations and lane-host deletion; `PrivateNetwork`, its fake and the Tailscale adapter provide join keys, lookup and tag-checked removal, with shared redaction in `src/ports/redact.rs`.
 The boat.dev adapter implements confirmed deletion and the lane-host port operations.
@@ -80,7 +88,7 @@ need_free_gb = 32
 
 Both tables are optional.
 Rented lane hosts and check machines use the same `[rentals]` account settings and `Rental` port and adapter and may select the same account; a host's `monthly_limit_usd` and `[check_machines] monthly_limit_usd` are separate spending limits, not a shared budget.
-The lane-host use is planned, not built.
+The lane-host use is partly built and switched off (Status, above).
 With no settings, checks stay local.
 `enabled` defaults to false, `machines` to 1, `size` to `default`, and `timeout_mins` to 40.
 `env` defaults to an empty list of `NAME=value` entries; it is added to the repo's `check_env` only on a check machine, never to a local check.
@@ -208,12 +216,16 @@ Every call has a time limit, and every failure is one of these:
 | `Gone` | No machine with this id | Section 3, "Asleep, waking or dead" |
 | `NoAnswer` | Timed out or cut off. The service may have done it | Reads first, then repeats, as below |
 
+The pass waits at most 90 seconds for any call, also one its adapter never ends, and then reads it as `NoAnswer`.
+Until that call ends, the machine's other calls read as `NoAnswer` at once, so its alert and its deadline are still kept.
+
 **A lost answer.**
 Before each call that changes something, yard writes a row to `machine_ops`: the operation, the machine, a random key and the time.
 It writes the answer to the same row.
 After a lost answer or a restart of `yardd`, an open row says what may have happened, and yard reads the machine's state before it sends anything again.
+The answer to a `start` is written in one transaction with the fact that the machine ran, so a later stop is never read as a machine that never started.
 One machine has one open row at a time.
-The store enforces this with a partial unique index; the lane-host callers are not built yet.
+The store enforces this with a partial unique index; the pass over lane hosts writes it for `start`, `stop` and `set_deadline`, and the callers for `make` and `delete` are not built yet.
 
 | Operation | Takes | Returns | Fails | Safe to repeat because |
 |---|---|---|---|---|
@@ -237,8 +249,15 @@ How long a machine ran is yard's own clock: no running time is taken from a serv
 **Two machines.**
 The random key guards against a second machine only as long as the service remembers it, 24 hours on boat.dev.
 After that the label is the guard.
-If `find` ever returns two, yard keeps the one whose id it recorded, or else the older, stops the other and asks the person to have it deleted.
+If `find` ever returns two, yard keeps the one whose id it recorded, or else the older, stops the other and asks the person whether to delete it.
+The other gets a row of its own, named `<host>-extra-<its id>`, so its stop is recorded before it is sent and the question names it.
 It never deletes one by itself.
+While a second machine is still running, its hours are not in yard's own count; the service's figure for the month has them where there is one.
+
+**The first deadline.**
+It is the worker lease plus 10 minutes, or earlier where the month's money ends first.
+The storage price and 10 minutes of running, for the wake that keeps the disk, are set aside from that money.
+When less than 10 minutes of running are left, no machine is made.
 
 ### First-time setup
 
@@ -255,18 +274,25 @@ An action that can outlast the service's limit on one command (10 minutes on bot
 | 4 `token` | Puts the worker token in place (section 2) | Step 5 |
 | 5 `services` | Writes `worker.toml`, installs and enables the `yard-runner` and `yard-worker` units | Steps 6, 9 |
 | 6 `clones` | Clones the repos the host serves | Step 8 |
-| 7 `toolchain` | Runs the person's own script for compilers and the like, when the config names one | Step 7 |
+| 7 `toolchain` | Runs the person's own script for compilers and the like, as root, when the config names one, and again only when its text changes | Step 7 |
 | 8 `logins` | Waits for the person to sign in to each model tool as `yard-lane` | Step 7 |
 | 9 `check` | The manual checks of step 10, run by yard: the worker is connected, each login works, a build slot runs | Step 10 |
 
 - Yard makes the units and files the same way for a rented host as INSTALL.md says for any other.
   The step scripts live in the repo and hold no secret.
+- `yardd` carries the step scripts and the update helper's files in its own binary, so they are always those of its own commit, and sends them through `run`.
+  Step 2 runs the helper's installer as the kind `rented`, which does not ask for the services that step 5 makes, and copies the first verified build into place itself, because the helper's own install restarts services that are not there yet.
 - Step 8 is the person's.
   Yard never copies a model login from another machine.
   It gives the command that opens a terminal on the machine through the service, and stops the machine if nobody has signed in after an hour.
-  `yard host rent <name>` starts it again at that step.
+  `yard host rent <name>` starts it again at that step, with a new hour.
+  A model tool with no command that says whether it is signed in is named to the person and not checked.
+  For those the person runs `touch ~/.yard-signed-in` as `yard-lane` once signed in, and the step waits for that file as it waits for a sign-in, within the same hour.
+- Steps 6 and 7 are the ones that run as a unit, so a restart of `yardd` finds the unit still there and reads its end.
 - A step that fails three times stops the machine and tells the person which step and its last error line.
   A half-made machine is never left running.
+  Failures are counted from yard's own record, so a restart does not start the count again, but a stop does.
+  A lost answer or a busy service is not a failure; a refusal by the service is not repeated, so it stops the machine at once.
 - The host takes no ticket until step 9 passes.
 
 ## 2. Joining and leaving
@@ -284,8 +310,8 @@ All of them go the same way:
 - `run` carries the secret as **standard input**, to a program that writes it to a file only its reader can open, prints nothing and takes only the file's path as an argument.
 - A secret is never in a command's text, an environment variable, a label, the machine's name, a setup script or any setting given to `make`.
   Services show and keep all of those.
-- The join key's file is under `/run`, which is memory, so it is never in the service's copy of the disk.
-  It is removed once used.
+- Each secret is first written to a file under `/run`, which is memory, so it is never in the service's copy of the disk.
+  The step that uses it removes that file, whether it passes or fails; only the worker token is then kept, in the worker's own file.
 - The machine is made with the service's recording of commands and output turned off, where it has one, and with none of the account's own secrets put on it.
   An adapter whose service cannot keep standard input out of its records is not shipped.
 - Yard's own log of a `run` holds the step's name and exit status, never the input.
@@ -337,6 +363,7 @@ The person adds them once:
 - `yardd`'s host is named by address and not by a tag, because tagging a laptop changes whose device it is.
 - Setup step 3 checks from the machine that both ports answer and that a port `yardd` does not use is blocked rather than refused.
   A refusal means the packet arrived, so the rules are open, and setup stops there with the text to add.
+  Any other answer proves nothing, so it counts as a failure of the step and never as a pass.
 - The rules cover the private network only.
   The machine still reaches the internet, which jobs need for models and packages.
 
@@ -344,10 +371,13 @@ The person adds them once:
 
 - `yardd` issues the token itself for a rented host, in step 4, for `worker:<host>`, with the usual life of `worker_token_days`.
   The person's yes is what allows it, and the question names it.
-  No role or person gains `yard token issue`; the row and its `audit` line name the yes.
+  No role or person gains `yard token issue`; the row and its `audit` line name the yes, by the question it answered.
+  A new token revokes every one the host held before, so a lost answer leaves one live token.
 - While the machine is up the worker rotates its token as any worker does.
 - A machine can sleep past its token's end, and an expired token cannot rotate.
   So at each start `yardd` looks at the token's row, and if it has under a day left it revokes it and runs step 4 again before it waits for the worker.
+  The same check at a start runs step 3 again if the network identity is lost.
+  The worker reads its token file at each connection, so a new token needs no restart.
   No admin is needed.
 
 ### Leaving
@@ -380,6 +410,8 @@ A rented host is idle while all of these hold:
 - No job, check or build runs there, and none waits for a slot there.
 - No ticket placed there has a step that could start now.
   A ticket waiting for CI, a review elsewhere, an answer or a park does not keep the machine up.
+  Nor does one waiting for GitHub, a red main, a pause or a merge hold: `yardd` sees each of these end.
+  A wait that ends only when the ticket's step runs again, such as `no_model` or `own_limit`, does keep it up.
 - No ready ticket would be placed there.
 - No setup step, tools install or deploy is under way there.
 
@@ -388,6 +420,9 @@ After `idle_minutes` of that (default 20), `yardd` puts it to sleep:
 1. It writes `asleep`.
    From here no job is sent there.
 2. It has the runner stop its build daemons and flush the disk, and gives that two minutes.
+   This comes after its jobs have ended, and before every stop yard sends to put a machine to sleep, whether it was idle or a person, the price or the deadline asked.
+   The build daemon is the shared sccache server, which outlives the jobs that use it.
+   A runner that is away or refuses is asked again until the two minutes are over; then the machine is stopped anyway.
 3. It sends `stop` and reads until the service says `stopped`.
    A ticket that needs the machine meanwhile waits for the stop to end, then wakes it.
 
@@ -404,8 +439,12 @@ After three tries the person is told, since the machine may still cost money, an
 - **The disk would run out.**
   A service that keeps a stopped disk for a limited time gets a wake at five days before the end, day 9 of boat.dev's 14, and the machine sleeps again as soon as it is up.
 
-A waking ticket has the wait reason `host_waking`, with `cause` `starting`, `setup` or `updating`.
+A waking ticket has the wait reason `host_waking`, with `cause` `starting`, `setup` or `updating` (`updating` comes with ticket 9).
 The worker connecting ends it.
+That open row is what wakes the machine.
+A ticket that waits elsewhere keeps its own row while the machine sleeps; when its checks or its read of GitHub end, `yardd` sees that and opens `host_waking` itself.
+No ticket wakes a machine that yard holds after a second unasked stop, that is leaving, that has an open `deletion` question, or whose start the service refused.
+A person clears a refused start with `yard host sleep`, and the next ticket that needs the machine asks again.
 A machine that slept through a deploy is refused for its old version and updated by the update helper, as worker.md section 9a has it for any host left out of a deploy; an asleep host is left out of a deploy without anyone naming it.
 
 ### Asleep, waking or dead
@@ -424,6 +463,7 @@ A machine that slept through a deploy is refused for its old version and updated
 
 - After a restart, `yardd` reads what it wanted before it calls a host with no worker down.
 - `yard host forget` refuses an asleep host and names `yard host delete`.
+  It reads that in the same transaction that parks the host's tickets, so a sleep asked for meanwhile is seen.
 - Jobs on a machine that stopped under them end as lost and uncounted, as after a host's reboot.
 
 ## 4. Money
@@ -493,6 +533,7 @@ It takes only what the service states now: nothing worked out from past cost, wh
 
 On boat.dev the price is `overagePrices.vmHourDollars` of [`GET /limits`](https://docs.boat.dev/api/reference/account/get-boat-limits), the dollars for an hour of a `default` machine, times the size's multiplier: 0.5 `small`, 1 `default`, 2 `large`, 50/9 `xlarge`.
 A machine also reports its multiplier as `billingMultiplier`, and a higher one than the adapter's counts as a higher price.
+The question for a new yes then states the price the machine is billed at.
 The `seconds` of a usage answer already carry the multiplier (a `large` machine that ran ten minutes reads 1200), so dollars over seconds is never a price.
 An account whose answer has no `vmHourDollars` cannot rent.
 
@@ -503,6 +544,7 @@ Five things end it, each without the ones above it:
 1. Idle: it sleeps after `idle_minutes`.
 2. **The deadline.**
    While yard wants a machine up it moves the deadline every 10 minutes to `worker_lease_secs` plus 10 minutes from now.
+   Until yard first moves it, the deadline the machine was made with is the one yard stops its jobs before.
    If `yardd` dies, or the laptop it runs on closes, the service stops the machine.
    By then the lease has already ended its jobs, so nothing running is cut.
    Where the service allows less (2 hours in a boat.dev trial), yard does not start the machine until `worker_lease_secs` is set at least 10 minutes shorter than that.
@@ -566,7 +608,7 @@ Commands, for the chief of staff and admin only, and refused over the network as
 | Command | Does |
 |---|---|
 | `yard host rent <name>` | Files the `spend` question, or goes on with a setup that stopped |
-| `yard host sleep <name>` | Puts it to sleep now, once its jobs end; `--now` ends them |
+| `yard host sleep <name>` | Puts it to sleep now, once its jobs end; `--now` ends them. Refused while the host is being set up or is leaving |
 | `yard host delete <name>` | Files the `deletion` question |
 | `yard host list` | Every rented host: wanted, state, reason, spent, limit, disk kept until |
 
@@ -712,10 +754,10 @@ Each remaining ticket carries its own tests; 2 to 9 use the fakes and need no ac
 | 2 | **Built:** the rental and private-network ports, their fakes and shared redaction exist; boat.dev's lane-host adapter is built in ticket 11 | 1 | `src/ports/mod.rs`, `src/ports/rental/`, `src/ports/network/`, `src/ports/redact.rs`, `docs/contracts.md` |
 | 3 | **Built:** `[rentals]`, `[network]`, `rented` host settings and validation; rented hosts remain unavailable until orchestration is built | 1 | `src/config.rs`, `src/config/hosts.rs`, `src/config/load.rs`, `src/config/rentals.rs`, `yard.example.toml`, `docs/contracts.md` |
 | 4 | **Built:** rented-host machine records, operations, runs and cost storage; orchestration and cost calculation remain in later tickets | 2 | New `src/store/machines.rs` and a new migration in `src/store/migrations/`; `src/store/mod.rs`, `src/store/host_workers.rs` |
-| 5 | **Not built:** add `yard host rent`, `sleep`, `delete`, `list` and the two questions | 3, 4 | `src/cli/args.rs`, `src/cli/roles.rs`, `src/service/authz.rs`; new `src/service/machines.rs` and `src/service/machines/asks.rs`; `docs/design/identities.md` |
-| 6 | **Not built:** add sleep, wake, deadline and asleep-host handling | 5 | New `src/service/machines/pass.rs`; `src/service/mod.rs`, `src/service/hosts.rs`, `src/service/server/status.rs`, `src/dispatcher/hosts.rs`, `src/dispatcher/waits.rs`, `src/dispatcher/wake.rs`, `docs/design/worker.md` |
+| 5 | **Built, switched off:** the four commands, the `spend` and `deletion` questions, what a yes records and the new-yes check; outside tests all but `list` refuse until a later ticket removes the switch | 3, 4 | `src/cli/args.rs`, `src/cli/roles.rs`, `src/service/authz.rs`, `src/service/machines.rs`, `src/service/machines/asks.rs`, `store/src/store/machine_asks.rs`; `docs/design/identities.md` |
+| 6 | **Partly built, switched off:** the pass that reads each machine, handles every row of section 3's table, has the runner stop its build daemons and flush the disk before a stop, keeps its deadline and finds forgotten or unused machines is built, and so are sleep when idle and waking for a ticket already placed there; placement of a new ticket on an asleep host is not | 5 | `src/service/machines/pass.rs`, `src/service/machines/pass/`, `src/service/machines/watcher.rs`, `src/service/machines/bounded.rs`; `src/service/mod.rs`, `src/service/hosts.rs`, `src/service/server/status.rs`, `src/dispatcher/hosts.rs`, `src/dispatcher/waits.rs`, `src/dispatcher/wake.rs`, `src/dispatcher/rented_need.rs`, `docs/design/worker.md` |
 | 7 | **Not built:** add the lane-host cost count and limit, separate from checks | 6 | New `src/service/machines/cost.rs` and `src/service/machines/pass.rs`; `src/dispatcher/admits.rs`, `src/dispatcher/hosts.rs`, `src/dispatcher/waits.rs`, `docs/design/worker.md` |
-| 8 | **Not built:** add lane-host setup, joining and leaving | 5 | New `src/service/machines/setup.rs`, `src/service/machines/leave.rs` and scripts in `deploy/rented/`; `src/service/tokens.rs`, `src/service/hosts.rs`, `deploy/install-update-helper.sh`, `deploy/INSTALL.md` |
+| 8 | **Partly built, switched off:** making a machine, recovering a lost answer, stopping a second machine, the nine setup steps, the stop after three failures, joining, the worker token under the yes and its renewal at a start; leaving and integration remain unbuilt | 5 | `src/service/machines/setup.rs`, `src/service/machines/setup/`, new `src/service/machines/leave.rs`, and scripts in `deploy/rented/`; `src/service/tokens.rs`, `src/service/hosts.rs`, `deploy/install-update-helper.sh`, `deploy/INSTALL.md` |
 | 9 | **Not built:** leave asleep hosts out of deploys and update them on waking | 6 | `src/service/deploy/run.rs`, `src/service/deploy/helpers.rs`, `src/service/workers/register.rs`, `docs/design/worker.md` |
 | 10 | **Built:** Tailscale adapter for keys, lookup and tag-checked removal; orchestration remains off | 2, 3 | `src/ports/network/tailscale.rs`; `src/service/mod.rs` |
 | 11 | **Built:** the boat.dev adapter supports the rental port, including confirmed deletion, and its local-server tests cover pricing and lost answers | 2, 3 | `src/ports/rental/boat.rs`, `src/service/mod.rs` |
@@ -770,7 +812,7 @@ Its guide and the tests every adapter must pass are release.md section 6.
 |---|---|
 | `AGENTS.md`, "Owning docs" | A line for this document |
 | spec.md section 4.9 | A lane host may be rented, marked not built |
-| worker.md section 5 | An asleep host is not a host that is gone, marked not built |
+| worker.md section 5 | An asleep host is not a host that is gone, and `yard host forget` refuses it |
 | worker.md section 6b | The reasons `host_waking` and `host_spend`, in tickets 6 and 7 |
 | worker.md section 9a | Asleep hosts are left out of a deploy, in ticket 9 |
 | identities.md, "Commands by identity" and worker tokens | The new commands, and the token `yardd` issues itself, in tickets 5 and 8 |

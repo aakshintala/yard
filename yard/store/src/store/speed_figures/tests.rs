@@ -306,6 +306,9 @@ fn app_slowdowns_are_compared_per_device() {
             for (name, value) in [
                 ("app.screen_ms.median", if ago < 3 { 50.0 } else { 10.0 }),
                 ("app.start_ms.count", if ago < 3 { 200.0 } else { 10.0 }),
+                ("app.cpu_ms.total", if ago < 3 { 9e5 } else { 10.0 }),
+                ("app.hang_ms.from_250", if ago < 3 { 200.0 } else { 10.0 }),
+                ("app.memory_bytes.peak", if ago < 3 { 400e6 } else { 200e6 }),
             ] {
                 rig.store
                     .conn
@@ -337,6 +340,9 @@ fn app_slowdowns_are_compared_per_device() {
     );
     assert!(!text.contains("app.screen_ms"), "{text}");
     assert!(!text.contains("app.start_ms.count"), "{text}");
+    assert!(!text.contains("app.cpu_ms.total"), "{text}");
+    assert!(!text.contains("app.hang_ms.from_250"), "{text}");
+    assert!(text.contains("app.memory_bytes.peak"), "{text}");
 }
 
 #[test]

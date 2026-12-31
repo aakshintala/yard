@@ -85,6 +85,10 @@ Only configured roles, the owner and admin may fill; lanes are refused.
 Each named query runs once.
 `--out` writes the result on the caller's machine.
 
+`yard post --page <file>` makes the same check and fill with the sending role's rights, before the post's transaction and outside every write lock, then writes the filled JSON and its plain form as one `post_pages` row in the transaction that writes the post.
+A page that fails the check, any failed query or part, a filled page over 512 KiB, a lane or unconfigured sender, and a kind other than a message or question refuse the post with nothing written.
+A row never changes, no list of posts reads it, and `yard query` has no view of it (design/pages.md, "A page on a post").
+
 `yard page check <file>` follows [the page validation rules](../design/pages.md#version-1-format-and-validation); callers other than configured roles, the owner and admin are refused under every authorization mode.
 It stores no page.
 Success exits 0.
@@ -120,9 +124,9 @@ A page whose role has left the config stays until admin removes it.
 
 ## Live pages
 
-`src/service/console/pages.rs` owns the figures of the named pages, in memory; nothing writes them to the store (`design/pages.md`, "Filling an open page").
+`src/service/console/pages.rs` owns the figures of the named pages and of the HTML files that name queries, in memory; nothing writes them to the store (`design/pages.md`, "Filling an open page" and "HTML with live figures").
 
-- Only `GET /api/pages/{name}` starts a fill, and only when `[console] pages` is on, the page's role is configured, and the page's last fill started 60 seconds ago or more by the monotonic clock.
+- Only `GET /api/pages/{name}` and `GET /api/files/{id}/figures` start a fill, and only when `[console] pages` is on, the page's role is configured, and the page's last fill started 60 seconds ago or more by the monotonic clock.
 - The read never waits for a fill.
   It answers with the figures held, `filling` while newer ones are being read, and `refresh_secs` until the next read that may start a fill.
 - Queries run through `store::query_at` as the page's role, so they have the views and refusals of that role's `yard query`, one second and 500 rows each.
@@ -135,4 +139,24 @@ A page whose role has left the config stays until admin removes it.
 - Limits are on the JSON text held: 512 KiB a page, 8 MiB in all, the least recently opened dropped first.
   At most two fills run at once.
 - A failed part keeps the last figures it filled with under the same definition; `failures` gives the reason and those figures' time by the part's place, such as `parts[1]` or `parts[0].items[2].parts[0]`.
+- A file's figures follow every rule here: its role is the one that added the file, its definition is the queries it names, and it is held as `file:<id>`, which no page's name can be.
+  The owner's own upload has no role and runs nothing.
+  A failed query keeps the last `columns`, `rows` and `figures_at` it gave, with its `error` beside them.
+- `pages::html::is_live` alone decides both that a file is given figures and that it is served sealed from every host; the two are never decided apart.
 - A fill holds neither the dispatcher's lock nor a write to the store.
+
+## Query views for figures
+
+`yard query`, and so a page's query, also reads three views made for figures (t-3347).
+They are temporary views on the caller's read-only connection, defined in `store/src/store/search/figures.rs`: they add no table, no migration and no write.
+Every role reads the same rows.
+A `day` is `YYYY-MM-DD` in the owner's local time, and every other time is epoch milliseconds.
+
+| View | One row for | Columns |
+|---|---|---|
+| `spend` | Each run that ended, of a ticket's job or a role | `at`, `day`, `work` (`build`, `fix`, `review`, `prepare`, `roles` or `other`), `kind`, `model`, `cost_usd`, `no_cost` (1 when the run recorded no cost, whose `cost_usd` is then NULL) |
+| `merges` | Each merged ticket, at its first merge | `at`, `day`, `ticket`, `repo` |
+| `quota` | Each quota window last read from a subscription | `service`, `quota`, `percent_left`, `resets_at`, `read_at` |
+
+Costs are at list price.
+A column is added, never renamed or removed, because pages roles keep name them.

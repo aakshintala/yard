@@ -24,7 +24,7 @@ pub(super) const STEPS: [&str; 7] = [
 ];
 
 /// The keys that are numbers or role names, with their bounds.
-const FIXED: [(&str, Bound); 27] = [
+const FIXED: [(&str, Bound); 28] = [
     ("started_limit", Bound::AtLeast(1)),
     ("jobs.job_timeout_secs", Bound::Range(60, 86_400)),
     ("jobs.check_timeout_secs", Bound::Range(60, 86_400)),
@@ -36,6 +36,7 @@ const FIXED: [(&str, Bound); 27] = [
         "service.lane_wait_move_secs",
         Bound::OffOrRange(300, 86_400),
     ),
+    ("service.pages", Bound::Switch),
     ("alerts.host", Bound::Role),
     ("alerts.github_repo", Bound::Role),
     ("alerts.ci_queued", Bound::Role),
@@ -104,10 +105,10 @@ pub(super) const REPO_KEYS: [(&str, Bound); 19] = [
 
 /// The list of keys a refusal names.
 pub(crate) const LIST: &str = "models.<step> and models.<step>.<small|normal|deep> (steps: diagnose, \
-     build, review, behaviour, questions, fix, verify), roles.<name>.model, \
+     build, review, behaviour, questions, fix, verify), roles.<name>.model, roles.<name>.skills, pipeline.<name>.<node>.skills, \
      jobs.job_timeout_secs, jobs.check_timeout_secs, waits.alert_after_minutes, \
      waits.ci_minutes, parks.absent_minutes, service.host_alert_secs, \
-     service.lane_wait_move_secs, repos.<name>.ci_start_minutes, repos.<name>.fix_cancel_after_secs, \
+     service.lane_wait_move_secs, service.pages, repos.<name>.ci_start_minutes, repos.<name>.fix_cancel_after_secs, \
      repos.<name>.open_pr_limit, repos.<name>.share_milestones, repos.<name>.share_percent, repos.<name>.pr_title, \
      repos.<name>.commit_message, repos.<name>.overlap_wait_minutes, \
      repos.<name>.failure_group_hours, repos.<name>.pull_requests.labels, \
@@ -128,6 +129,8 @@ pub(crate) const LIST: &str = "models.<step> and models.<step>.<small|normal|dee
 pub(super) enum Bound {
     /// A list of model names from the pool.
     Models,
+    /// A selection of skills in the last-read pack.
+    Skills,
     /// A whole number from the first to the second.
     Range(i64, i64),
     /// A whole number, at least this.
@@ -145,6 +148,8 @@ pub(super) enum Bound {
     Names,
     /// A PR title or commit subject template with no CI skip marker.
     Template,
+    /// true or false.
+    Switch,
     /// Checked by config load, including nested workflow tables.
     RepoValue,
 }
@@ -153,8 +158,10 @@ impl Bound {
     /// The bound in words, as the console's Settings rows show it.
     fn words(self) -> String {
         match self {
+            Bound::Switch => "true or false".to_string(),
             Bound::RepoValue => "as config load checks it".to_string(),
             Bound::Models => "model names from the file's pool".to_string(),
+            Bound::Skills => "skill names from the pack, each always or useful".to_string(),
             Bound::Range(low, high) => format!("{low} to {high}"),
             Bound::AtLeast(low) => format!("at least {low}"),
             Bound::OffOrRange(low, high) => format!("0 (off), or {low} to {high}"),
@@ -237,6 +244,43 @@ impl Key {
             };
             return Ok(key(vec!["models", step], Bound::Models, tier));
         }
+        if let ["pipeline", pipeline, node, "skills"] =
+            name.split('.').collect::<Vec<_>>().as_slice()
+        {
+            let selected = file
+                .pipelines
+                .get(pipeline)
+                .and_then(|p| p.nodes.iter().find(|n| n.name == *node));
+            if !selected.is_some_and(|n| {
+                matches!(
+                    n.kind,
+                    crate::values::pipeline::NodeType::Job(_)
+                        | crate::values::pipeline::NodeType::Review(_)
+                )
+            }) {
+                return Err(format!("{name}: no such job or review node"));
+            }
+            if file.skills.is_none() {
+                return Err(format!("{name}: no [skills] repo is configured"));
+            }
+            return Ok(key(
+                vec!["pipeline", pipeline, node, "skills"],
+                Bound::Skills,
+                None,
+            ));
+        }
+        if let Some(role) = name
+            .strip_prefix("roles.")
+            .and_then(|rest| rest.strip_suffix(".skills"))
+        {
+            if !file.roles.iter().flatten().any(|(named, _)| named == role) {
+                return Err(format!("{name}: the file has no [roles.{role}] table"));
+            }
+            if file.skills.is_none() {
+                return Err(format!("{name}: no [skills] repo is configured"));
+            }
+            return Ok(key(vec!["roles", role, "skills"], Bound::Skills, None));
+        }
         if let Some(role) = name
             .strip_prefix("roles.")
             .and_then(|rest| rest.strip_suffix(".model"))
@@ -282,11 +326,41 @@ impl Key {
             })
             .flat_map(|(name, _)| Tier::ALL.map(|tier| format!("models.{name}.{tier}")))
             .collect();
-        let roles = file
-            .roles
-            .iter()
-            .flatten()
-            .map(|(role, _)| format!("roles.{role}.model"));
+        let roles = file.roles.iter().flatten().flat_map(|(role, _)| {
+            [
+                format!("roles.{role}.model"),
+                format!("roles.{role}.skills"),
+            ]
+        });
+        let pipelines = std::iter::once("default".to_string())
+            .chain(
+                file.pipelines
+                    .pipelines
+                    .keys()
+                    .filter(|name| *name != "default")
+                    .cloned(),
+            )
+            .flat_map(|name| {
+                file.pipelines
+                    .get(&name)
+                    .into_iter()
+                    .flat_map(move |pipeline| {
+                        pipeline
+                            .nodes
+                            .iter()
+                            .filter(|node| {
+                                matches!(
+                                    node.kind,
+                                    crate::values::pipeline::NodeType::Job(_)
+                                        | crate::values::pipeline::NodeType::Review(_)
+                                )
+                            })
+                            .map({
+                                let name = name.clone();
+                                move |node| format!("pipeline.{name}.{}.skills", node.name)
+                            })
+                    })
+            });
         let repos = file
             .repos
             .keys()
@@ -298,6 +372,7 @@ impl Key {
         steps
             .chain(tiers)
             .chain(roles)
+            .chain(pipelines)
             .chain(fixed)
             .chain(repos)
             .filter_map(|name| Key::of(file, &name).ok())
@@ -310,7 +385,21 @@ impl Key {
         let name = &self.name;
         let value = parse_value(text).map_err(|error| format!("{name}: {error}"))?;
         match self.bound {
+            Bound::Skills => {
+                let table = value.as_table().ok_or_else(|| {
+                    format!("{name}: expected a table of skill names to always or useful")
+                })?;
+                if table
+                    .values()
+                    .any(|v| !matches!(v.as_str(), Some("always" | "useful")))
+                {
+                    return Err(format!("{name}: each skill must be always or useful"));
+                }
+                Ok(value)
+            }
             Bound::RepoValue => Ok(value),
+            Bound::Switch if value.is_bool() => Ok(value),
+            Bound::Switch => Err(format!("{name} is true or false; {text} is not")),
             Bound::Models => {
                 // A role may have no model: `[]` takes its list away
                 // (console-api.md, Settings, `model`'s "None").
@@ -475,8 +564,10 @@ impl Key {
             // No control of the app's edits a list of names, and an app
             // shows a row without one as it is.
             Bound::Names => return Value::Null,
-            // Nor a template.
-            Bound::Template | Bound::RepoValue => return Value::Null,
+            // Nor a template or a switch.
+            Bound::Template | Bound::Switch | Bound::RepoValue | Bound::Skills => {
+                return Value::Null;
+            }
             Bound::Kinds => {
                 let kinds = crate::store::FileKind::ALL.map(|kind| kind.word());
                 return json!({"kind": "kinds", "choices": kinds});

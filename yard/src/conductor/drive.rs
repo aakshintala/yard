@@ -19,9 +19,9 @@ use super::fix_quotes;
 use super::measure::measure;
 use super::pipeline::{Brief, FIX_CI_NODE, Node, NodeType, Pipeline, Session};
 use super::position::{
-    CheckFailed, Facts, LOST_CHECKS, MergeRepair, MergeResolved, PlacedReview, Position,
-    REPAIRED_MERGE_FAILED, Repaired, Shape, environment_seen, failed_checks, next_step, place,
-    spec_gap_seen, stuck_seen,
+    CheckFailed, EventState, Facts, LOST_CHECKS, MergeRepair, MergeResolved, PlacedReview,
+    Position, REPAIRED_MERGE_FAILED, Repaired, Shape, environment_seen, failed_checks, next_step,
+    place, spec_gap_seen, stuck_seen,
 };
 use super::position::{GroupPark, group_parks, one_park};
 use super::review_gate::{self, Act, ReviewGate};
@@ -46,9 +46,9 @@ use crate::store::MergeStop;
 use crate::store::PrWritten;
 use crate::store::reviewer_forms;
 use crate::store::{
-    Causes, DecisionKind, EventRow, FLAKY_TITLE, Finding, Held, Job, Marks, NewFindings, NewPost,
-    NewTicket, OWNER, PostKind, ReceiptKey, ReviewKind, Store, StoreError, Ticket, TicketKind,
-    TicketState, Verdict, WIP_FAILED, WIP_SAVED, command_hash,
+    Causes, DecisionKind, EventKey, EventRow, FLAKY_TITLE, Finding, Held, Job, Marks, NewFindings,
+    NewPost, NewTicket, OWNER, PostKind, ReceiptKey, ReviewKind, Store, StoreError, Ticket,
+    TicketKind, TicketState, Verdict, WIP_FAILED, WIP_SAVED, command_hash,
 };
 use crate::types::{
     CommitSha, FindingId, JobId, LockWatch, PrNumber, RunId, TicketId, Tier, Timestamp,
@@ -57,32 +57,52 @@ use context_full::{CONTEXT_FULL, READING_LIMITS, context_filled, park_logs};
 use red_main_brief::{red_main_review, red_main_verify};
 use serde_json::json;
 
+/// The rows [`ci_missing_report`] decides by.
+const CI_MISSING_ROWS: [&str; 4] = ["push.done", UNPARKED, "open_pr.done", "merge.overlap_done"];
+
 /// The current build's baseline, bounded by a new revision, placement, a
 /// completed build, or a nothing-built park (whose release starts a new build).
-fn build_baseline(events: &[EventRow]) -> Option<CommitSha> {
-    build_start_head(events, "build.baseline")
+fn build_baseline(store: &Store, ticket: TicketId) -> Result<Option<CommitSha>, StoreError> {
+    build_start_head(store, ticket, "build.baseline")
 }
 
-/// Read a head recorded within the current build's scope.
-fn build_start_head(events: &[EventRow], name: &str) -> Option<CommitSha> {
-    for row in events.iter().rev() {
-        let ends_build_scope = name == "build.baseline"
-            && (matches!(row.name.as_str(), "ticket.edited" | "ticket.body_changed")
-                || (row.name == "parked" && row.payload["reason"] == "nothing_built"));
-        if matches!(
-            row.name.as_str(),
-            "build.done" | "ticket.placed" | "ticket.reopened"
-        ) || ends_build_scope
-        {
-            return None;
-        }
-        if row.name == name {
-            return row.payload["head"]
-                .as_str()
-                .map(|head| CommitSha(head.to_string()));
-        }
+/// A running build keeps its baseline even if the ticket is edited while it
+/// starts or runs; the edit ends the scope for a subsequent build instead.
+fn build_job_baseline(store: &Store, ticket: TicketId) -> Result<Option<CommitSha>, StoreError> {
+    build_start_head_in_scope(store, ticket, "build.baseline", false)
+}
+
+/// Read a head recorded under `name` within the current build's scope: the
+/// newest one, unless a record that ends the scope came after it.
+fn build_start_head(
+    store: &Store,
+    ticket: TicketId,
+    name: &str,
+) -> Result<Option<CommitSha>, StoreError> {
+    build_start_head_in_scope(store, ticket, name, true)
+}
+
+fn build_start_head_in_scope(
+    store: &Store,
+    ticket: TicketId,
+    name: &str,
+    edits_end_scope: bool,
+) -> Result<Option<CommitSha>, StoreError> {
+    let mut names = vec![name, "build.done", "ticket.placed", "ticket.reopened"];
+    let baseline = name == "build.baseline";
+    if baseline && edits_end_scope {
+        names.extend(["ticket.edited", "ticket.body_changed"]);
     }
-    None
+    let rows = store.newest_named(ticket, &names, i64::MAX)?;
+    let Some(row) = rows.last().filter(|row| row.name == name) else {
+        return Ok(None);
+    };
+    if baseline && store.parked_for_after(ticket, "nothing_built", row.seq)? {
+        return Ok(None);
+    }
+    Ok(row.payload["head"]
+        .as_str()
+        .map(|head| CommitSha(head.to_string())))
 }
 
 mod merge_readback;
@@ -103,7 +123,7 @@ mod ci_excepted;
 mod ci_fix;
 mod ci_repeat;
 mod ci_verdict;
-pub use ci_ended::{check_ci_ended_add, end_unwaited_ci};
+pub use ci_ended::{check_ci_ended_add, end_unwaited_ci, github_wait_over};
 pub(crate) use ci_verdict::{Decider, Posted};
 pub use main_green::{MainSince, check_main_green_add, main_since};
 pub use released::{PortReleases, Releases, check_release_add, first_containing};
@@ -124,6 +144,7 @@ mod generated;
 mod group_check;
 mod group_run;
 mod host_checks;
+mod job_skills;
 mod lost_hub;
 mod mac_only;
 mod main_green;
@@ -1499,7 +1520,6 @@ fn never_reached_model(state: JobState, text: &str) -> Option<&'static str> {
 /// How many of a build job's last lines a `nothing_built` park shows.
 const NOTHING_BUILT_LINES: usize = 20;
 
-/// The last `count` lines of `text`, in order.
 /// The ticket revision the latest start of `job` in `rows` records, `1` on
 /// a start from before it was recorded; `None` when no start is recorded.
 fn started_at(rows: &[crate::store::EventRow], job: JobId) -> Option<i64> {

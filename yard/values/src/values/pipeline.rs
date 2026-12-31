@@ -271,6 +271,19 @@ pub struct Node {
     /// The context size at which the harness compacts the session of this
     /// node's job.
     pub compact_window_tokens: u64,
+    /// The skills a `job` or `review` node names, by name (skills.md). One
+    /// not named is off. `None` with no `skills` key.
+    pub skills: Option<std::collections::BTreeMap<String, SkillUse>>,
+}
+
+/// How a node's job is given a skill it names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SkillUse {
+    /// Its full text is in the brief.
+    Always,
+    /// The brief names it and says how to open it.
+    Useful,
 }
 
 impl Node {
@@ -291,6 +304,7 @@ impl Node {
             reason: None,
             members: Vec::new(),
             compact_window_tokens: COMPACT_WINDOW_TOKENS,
+            skills: Default::default(),
         }
     }
 

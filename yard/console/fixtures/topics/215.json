@@ -53,6 +53,8 @@
       "id": 215,
       "kind": "alert",
       "model": null,
+      "page": false,
+      "page_text": null,
       "picked_up": [],
       "picked_up_by_all": false,
       "question": null,

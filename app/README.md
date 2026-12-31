@@ -48,6 +48,7 @@ apt-get install libxkbcommon0 libxkbcommon-x11-0 libwayland-client0 mesa-vulkan-
 ```sh
 python3 app/install.py mac       # or: iphone
 python3 app/install.py iphone --check   # the preflight alone
+python3 app/install.py iphone --page-viewer  # signed inspection copy, installed over the app
 ```
 
 It reads `~/.config/yard/app/signing.toml`, or the file `--settings` or `YARD_APP_SIGNING` names. `signing.example.toml` lists its keys; the script refuses a file that still holds any of its values. Its first act is a preflight: the settings file, that the profile is for the file's team and identifier and allows push and associated domains, the pinned Rust toolchain and, for the iPhone, the `aarch64-apple-ios` and `aarch64-apple-ios-sim` targets, and a certificate in the keychain that the profile allows. It lists everything missing at once, with how to add it.

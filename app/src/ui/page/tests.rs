@@ -51,6 +51,7 @@ fn drawn(page: &str, size: (f32, f32), dark: bool) -> Runtime<Shown> {
                 &k,
                 cx.window_size().0,
                 |ms| rune::LocalTime::at_offset(ms, 0),
+                None,
             );
             let scroll = col()
                 .w_full()

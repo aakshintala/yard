@@ -1,15 +1,17 @@
 //! Files on a post, as the console serves them (`docs/design/console-api.md`,
 //! Amendment 2026-12-06 (12), ticket 43): the owner's upload and removal,
 //! the bytes to a session with the headers ruled for their kind, the viewer
-//! that frames a text kind, a text file's contents as JSON, and the
-//! browser's report of a load the frame's policy blocked.
+//! that frames a text kind, a text file's contents as JSON, the figures of
+//! an HTML file that names queries, and the browser's report of a load the
+//! frame's policy blocked.
 
 use crate::StoreConfig;
+use crate::pages::html;
 use serde_json::{Value, json};
 
 use super::{
-    Answer, Console, FILES, FILES_ONE, Request, SEALED_CSP, VIEWER, VIEWER_CSP, VIEWER_SIGN_IN_CSP,
-    passkey, writes,
+    Answer, Console, FILES, FILES_ONE, LIVE_PROBE, Request, SEALED_CSP, VIEWER, VIEWER_CSP,
+    VIEWER_SIGN_IN_CSP, passkey, writes,
 };
 use crate::store::{FileKind, FileRow, OWNER, Store, StoreError};
 
@@ -29,8 +31,8 @@ impl Console {
         }
     }
 
-    /// `/api/files`, `/api/files/{id}` and `/api/files/{id}/text`: the
-    /// upload, the bytes, the removal and the text. `by` is there only for a write past the tiers.
+    /// `/api/files`, `/api/files/{id}` and its `/text` and `/figures`: the
+    /// upload, the bytes, the removal, the text and the live figures. `by` is there only for a write past the tiers.
     pub(super) fn files(&self, request: &Request<'_>, by: Option<&passkey::Admitted>) -> Answer {
         let not_allowed = |allow: &'static str| {
             let mut answer = Answer::error(405, true);
@@ -45,9 +47,10 @@ impl Console {
         }
         let id = request.path.strip_prefix(FILES_ONE).unwrap_or("");
         match (by, request.method) {
-            (_, "GET" | "HEAD") => match id.strip_suffix("/text") {
-                Some(id) => self.file_text(request, id),
-                None => self.file_get(request, id),
+            (_, "GET" | "HEAD") => match id.split_once('/') {
+                Some((id, "text")) => self.file_text(request, id),
+                Some((id, "figures")) => self.file_live(request, id),
+                _ => self.file_get(request, id),
             },
             (Some(by), "DELETE") => self.file_remove(by, id),
             _ => not_allowed("GET, HEAD, DELETE"),
@@ -189,6 +192,28 @@ impl Console {
         }
     }
 
+    /// `GET /api/files/{id}/figures`: the results of the queries an HTML
+    /// file names ([`Console::file_figures`]); 404 for one that names none.
+    fn file_live(&self, request: &Request<'_>, id: &str) -> Answer {
+        let row = match self.served(request, id) {
+            Ok(row) => row,
+            Err(answer) => {
+                if let Ok(id) = id.parse() {
+                    self.forget_file(id);
+                }
+                return *answer;
+            }
+        };
+        if row.kind != FileKind::Html {
+            return writes::Refusal::new(404, "kind").answer();
+        }
+        match self.bytes(&row) {
+            Ok(html) if html::is_live(&html) => self.file_figures(&row, html::queries(&html)),
+            Ok(_) => writes::Refusal::new(404, "the file names no queries").answer(),
+            Err(answer) => *answer,
+        }
+    }
+
     /// `GET /api/files/{id}`: the bytes, with the kind stored, never one
     /// taken from the upload. A text kind only into the viewer's frame;
     /// any other request for it is sent to the viewer.
@@ -207,6 +232,7 @@ impl Console {
             Ok(bytes) => bytes,
             Err(answer) => return *answer,
         };
+        let live = row.kind == FileKind::Html && html::is_live(&bytes);
         let mut answer = Answer::new(200, row.kind.mime(), bytes);
         answer.cache = Some("private, immutable");
         let how = match row.kind {
@@ -215,6 +241,13 @@ impl Console {
         };
         answer.disposition = Some(disposition(how, &row.name));
         match row.kind.is_text() {
+            true if live => {
+                // Never a kept copy, which could carry an older policy.
+                answer.cache = Some("no-store");
+                answer.csp = Some(LIVE_CSP.to_string());
+                answer.no_connections = true;
+                answer.frame = Some("SAMEORIGIN");
+            }
             true => {
                 answer.csp = Some(text_csp(&self.config.get().file_script_hosts()));
                 // Framed by the viewer, on this origin.
@@ -268,6 +301,16 @@ impl Console {
             }
             Err(answer) => return *answer,
         };
+        let live = match row.kind {
+            FileKind::Html => match self.bytes(&row) {
+                Ok(html) => html::is_live(&html),
+                Err(answer) if answer.status == 404 => {
+                    return page(404, "Not found", "<h1>This file is not here.</h1>".into());
+                }
+                Err(answer) => return *answer,
+            },
+            _ => false,
+        };
         let name = escape(&row.name);
         let src = format!("{FILES_ONE}{}", row.id);
         let body = match row.kind.is_text() {
@@ -279,7 +322,20 @@ impl Console {
                  <p style=\"margin:0 14px\"><a href=\"{src}\">Open {name}</a></p>"
             ),
         };
-        page(200, &row.name, body)
+        if !live {
+            return page(200, &row.name, body);
+        }
+        // The figures' state is told here, outside what the file can draw on.
+        // The script is before the frame, so it sees the frame's every load,
+        // and gives the frame its address once the browser's seal is shown.
+        let body = format!(
+            "<p id=\"figures\" role=\"status\" style=\"margin:0 14px 10px\">Reading figures…</p>\
+             <script src=\"/live_file.js\"></script><h1>{name}</h1>\
+             <iframe id=\"file\" sandbox=\"allow-scripts\" data-src=\"{src}\" title=\"{name}\"></iframe>"
+        );
+        let mut answer = page(200, &row.name, body);
+        answer.csp = Some(live_viewer_csp(request.host, row.id));
+        answer
     }
 
     /// `POST /api/files/blocked`: a browser's report that a file's policy
@@ -306,6 +362,48 @@ impl Console {
             }
         }
     }
+}
+
+/// The policy an HTML file with live figures is served with: its own script
+/// and style run sealed, and it loads nothing from anywhere, listed or not,
+/// since an address can carry a figure out. It has no `report-uri`: no host
+/// could be listed for it.
+const LIVE_CSP: &str = "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; \
+     style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'";
+
+/// The policy of the viewer's page around such a file: it runs yardd's own
+/// script, which reads the figures here, and its frame holds that one file
+/// and no other address of this console, whose files may load from listed
+/// hosts. `host` is a name the console answers to; without one the frame
+/// shows nothing.
+fn live_viewer_csp(host: Option<&str>, id: i64) -> String {
+    let frame = host.map_or("'none'".to_string(), |host| {
+        format!(
+            "{host}{} {host}{FILES_ONE}{id}",
+            super::get::Route::LiveProbe.name()
+        )
+    });
+    format!(
+        "default-src 'none'; script-src 'self'; connect-src 'self'; \
+         style-src 'unsafe-inline'; frame-src {frame}"
+    )
+}
+
+/// `GET /live_probe`: yardd's own page for the viewer of a file with live
+/// figures. It is sealed as such a file is, but its policy lets it ask this
+/// console, so a request that leaves it shows a browser that does not
+/// follow `Connection-Allowlist`. It holds nothing.
+pub(super) fn live_probe(host: Option<&str>) -> Answer {
+    let mut answer = Answer::asset("text/html; charset=utf-8", LIVE_PROBE);
+    // As for the file: never a kept copy, which could carry older headers.
+    answer.cache = Some("no-store");
+    answer.csp = Some(format!(
+        "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; connect-src {}",
+        host.unwrap_or("'none'")
+    ));
+    answer.no_connections = true;
+    answer.frame = Some("SAMEORIGIN");
+    answer
 }
 
 /// The policy a text kind is served with: its script runs sealed, and loads

@@ -11,6 +11,7 @@
 //! reads `journal` only through the view `journal_own`. Its query reads
 //! `decisions` through a view of that name, without the words of a
 //! recorder-only record another role wrote (identities.md section 4a).
+//! Figures no listed table holds have views of their own (`figures`).
 //! A query's `'t-N'` compared with a ticket id reads as `N` (`ticket_ids`).
 //!
 //! Edit it for: What can be searched or queried (`docs/design/roles.md`,
@@ -26,8 +27,10 @@ use rusqlite::types::ValueRef;
 use rusqlite::{Connection, OpenFlags, params};
 use serde::Serialize;
 
+mod figures;
 mod ticket_ids;
 
+use self::figures::FIGURE_VIEWS;
 use super::{Store, StoreError};
 use crate::values::ids::{TicketId, Timestamp};
 
@@ -308,9 +311,9 @@ fn hidden_view(view: &str) -> Result<String, StoreError> {
     Ok(format!("{view}_{hex}"))
 }
 
-/// The hidden view of each table of [`GUARDED`], in its order: the only
-/// view a role's read of that table is allowed from.
-type Hidden = [String; 5];
+/// The hidden view of each table of [`GUARDED`], in its order, then those of
+/// `github_calls` and `quota_readings`: the only view a read of that table is allowed from.
+type Hidden = [String; 6];
 
 /// Why the authorizer refused `action`, or None when it allows it.
 /// `journal_reader` is the role a caller's journal and session log reads
@@ -345,6 +348,12 @@ fn refused(
             if (view && db.is_none_or(|db| db == "temp"))
                 || (db == Some("temp") && QUERY_ALIASES.iter().any(|(name, _, _)| *name == table))
             {
+                return None;
+            }
+            if db.is_none_or(|db| db == "temp") && FIGURE_VIEWS.iter().any(|v| table == v.name) {
+                return None;
+            }
+            if table == "quota_readings" && context.accessor == Some(hidden[5].as_str()) {
                 return None;
             }
             if table == "github_calls" {
@@ -573,11 +582,17 @@ impl Store {
     /// counted, as one that returned no rows.
     pub fn query_within(&self, sql: &str, time: Duration) -> Result<QueryRows, StoreError> {
         let reader = self.lookup_reader("query")?;
-        let path = self.query_path()?;
-        let result = run_timed(path, reader.clone(), sql, time);
+        let result = run_timed(self.query_path()?, reader, sql, time);
         let counted = result.as_ref().map_or(0, |rows| rows.rows.len());
         self.record_lookup("query", counted)?;
         result
+    }
+
+    /// `query_within`, read as `role`'s `yard query` would read it, whoever
+    /// the caller is, and counted as no lookup: a posted page is filled with
+    /// its role's rights, and one that is refused writes nothing.
+    pub fn query_as(&self, role: &str, sql: &str, time: Duration) -> Result<QueryRows, StoreError> {
+        run_timed(self.query_path()?, Some(role.to_string()), sql, time)
     }
 }
 
@@ -720,6 +735,10 @@ fn schema_on(conn: &Connection, reader: Option<&str>) -> Result<Vec<QueryTable>,
             columns,
         });
     }
+    tables.extend(FIGURE_VIEWS.iter().map(|view| QueryTable {
+        name: view.name.to_string(),
+        columns: view.columns.iter().map(|c| c.to_string()).collect(),
+    }));
     Ok(tables)
 }
 
@@ -763,8 +782,9 @@ fn run_query_try(
             hidden_view(SESSION_EVENTS_VIEW)?,
             hidden_view(DECISIONS_VIEW)?,
             hidden_view("github_call_log")?,
+            hidden_view(figures::QUOTA)?,
         ];
-        let [journal, runs, events, decisions, github_calls] = &hidden;
+        let [journal, runs, events, decisions, github_calls, quota] = &hidden;
         let (rows, readable) = match &reader {
             Some(role) => (
                 format!("WHERE role = {}", quoted(role)),
@@ -796,6 +816,16 @@ fn run_query_try(
              CREATE TEMP VIEW {SESSION_EVENTS_VIEW} AS SELECT * FROM {events};
              "
         ))?;
+        for view in &FIGURE_VIEWS {
+            let sql = match view.name {
+                figures::QUOTA => {
+                    conn.execute_batch(&format!("CREATE TEMP VIEW {quota} AS {}", view.sql))?;
+                    format!("SELECT * FROM {quota}")
+                }
+                _ => view.sql.to_string(),
+            };
+            conn.execute_batch(&format!("CREATE TEMP VIEW {} AS {sql}", view.name))?;
+        }
         if aliases {
             for table in [
                 "posts",

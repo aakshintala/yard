@@ -1884,3 +1884,332 @@ fn a_flaky_test_is_not_failed_beside_the_reruns_log() {
         assert_eq!(failed, expected, "{log}");
     }
 }
+
+/// What `read` answers from a conductor on fakes over `store`.
+fn on_conductor<T>(store: &Store, ticket: &Ticket, read: impl FnOnce(&Conductor) -> T) -> T {
+    use crate::ports::git::fake::FakeGit;
+    use crate::ports::github::fake::FakeCodeHost;
+    use crate::ports::job_runner::fake::FakeJobRunner;
+    let (jobs, git, code_host) = (FakeJobRunner::new(), FakeGit::new(), FakeCodeHost::new());
+    let lease = Duration::from_secs(600);
+    let config = crate::conductor::settings::testing::config_leased(&ticket.repo, lease);
+    read(&Conductor {
+        store,
+        code_host: &code_host,
+        jobs: &jobs,
+        git: &git,
+        holder: "lane".into(),
+        host: "lane".into(),
+        passes: crate::testing::temp_path("kept-state-pass"),
+        repo: ticket.repo.clone(),
+        config: Arc::new(config),
+        fresh: None,
+        hosts: None,
+        others: None,
+        retake: None,
+        told_main_red: Default::default(),
+    })
+}
+
+/// What a ticket's history holds ever more of.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Longer {
+    Edits,
+    Reviews,
+    ReviewsAskedAgain,
+    /// Parks since the build's baseline, each released.
+    Parks,
+    /// Verdicts on other heads and earlier attempts on this one, fixes and
+    /// verifies of other findings, CI fix rounds and stopped jobs.
+    Evidence,
+}
+
+/// A longer history must not make each choice of work slower, or a busy
+/// ticket stops the lane; and the choice stays the same. With review trust on
+/// neither a review that counts nor one asked for again is read again.
+#[test]
+fn choosing_work_reads_no_more_of_a_longer_history() {
+    use crate::store::testing::{count_operation, store, ticket};
+    use crate::store::{REVIEW_ASKED_AGAIN, REVIEW_WORKER, ReceiptAnswer, ReviewAnswer};
+
+    let read = |trusted: bool, longer: Longer, size: usize| {
+        let case = format!("trusted {trusted}, {size} {longer:?}");
+        let (mut store, _) = store();
+        let ticket = ticket(&store, "long history", &[]);
+        if trusted {
+            store.trust_reviews("admin").unwrap();
+        }
+        let run = store.start_run(ticket.id, "lane").unwrap();
+        let add = |name: &str, payload| store.append_event(ticket.id, name, &payload).unwrap();
+        let ordered = |kind: JobKind, head: &str| {
+            let job = store.new_job(run, ticket.id, kind).unwrap();
+            if trusted {
+                let nonce = store
+                    .order_review(&job.key, &CommitSha(head.into()))
+                    .unwrap();
+                let answer = ReviewAnswer {
+                    key: job.key.clone(),
+                    nonce,
+                    head: head.into(),
+                };
+                store
+                    .record_receipt(&answer, ReceiptAnswer::Started, "conn", 1)
+                    .unwrap()
+                    .unwrap();
+            }
+            job.id
+        };
+        let by = trusted.then_some(REVIEW_WORKER);
+        let review = |head: &str| {
+            let job = ordered(JobKind::Review, head);
+            add(
+                "review.done",
+                json!({"job": job.0, "review": 1, "commit": head, "findings": [],
+                       "kind": "code", "by": by}),
+            );
+            job
+        };
+        let verified = |head: &str, open: usize| {
+            let job = ordered(JobKind::Verify, head);
+            add(
+                "verify.done",
+                json!({"job": job.0, "commit": head, "open": [open], "by": by}),
+            );
+            job
+        };
+        let holds = json!({"workflow": "ci", "job": "test", "binary": "bin", "test": "holds"});
+        for n in 0..size {
+            match longer {
+                Longer::Edits => {
+                    add("ticket.edited", json!({"by": format!("role {n}")}));
+                }
+                Longer::Reviews => {
+                    review(&format!("old{n}"));
+                }
+                Longer::ReviewsAskedAgain => {
+                    let head = format!("old{n}");
+                    review(&head);
+                    add(REVIEW_ASKED_AGAIN, json!({"commit": head, "epoch": 1}));
+                }
+                Longer::Parks => {}
+                Longer::Evidence => {
+                    let (head, finding) = (format!("old{n}"), 100 + n);
+                    add("verdict.posted", json!({"head": head, "state": "failure"}));
+                    add(
+                        "fix.done",
+                        json!({"job": 1, "commit": head, "round": 1, "findings": [finding]}),
+                    );
+                    verified(&head, finding);
+                    add(
+                        "verdict.posted",
+                        json!({"head": "c1", "state": "failure", "failed_in": [[5, n + 1, [holds]]]}),
+                    );
+                    let fixed = store.new_job(run, ticket.id, JobKind::Fix).unwrap().id;
+                    add(
+                        "fix.done",
+                        json!({"job": fixed.0, "commit": head, "round": 1, "node": "fix_ci"}),
+                    );
+                    add(
+                        "fix_ci.flake",
+                        json!({"job": fixed.0, "commit": head, "what": "slow"}),
+                    );
+                    add("fix_ci.blocked", json!({"job": fixed.0, "kind": "other"}));
+                    add("job.stopped", json!({"job": fixed.0, "by": "chief"}));
+                }
+            }
+        }
+        // Finding 7 was sent to a fix and kept open with a quote; finding 8
+        // was only added by that verify.
+        add(
+            "fix.done",
+            json!({"job": 1, "commit": "f1", "round": 1, "findings": [7]}),
+        );
+        let kept = verified("f1", 7);
+        verified("f1", 8);
+        let quote = json!({"quotes": {"7": {"file": "a.rs", "line": "x", "why": "still"}}});
+        store
+            .insert_handoff(kept, ticket.id, "verify", "done", &quote)
+            .unwrap();
+        // One nobody trusted wrote does not count.
+        if trusted {
+            add(
+                "verify.done",
+                json!({"job": 1, "commit": "f1", "open": [9], "by": "admin"}),
+            );
+        }
+        let ci_fix = store.new_job(run, ticket.id, JobKind::Fix).unwrap().id;
+        store
+            .insert_handoff(
+                ci_fix,
+                ticket.id,
+                "fix_ci",
+                "done",
+                &json!({"traps": "a slow disk"}),
+            )
+            .unwrap();
+        add(
+            "fix.done",
+            json!({"job": ci_fix.0, "commit": "f2", "round": 1, "node": "fix_ci"}),
+        );
+        add(
+            "job.stopped",
+            json!({"job": ci_fix.0, "by": "chief", "why": "wrong ticket"}),
+        );
+        add(
+            "verdict.posted",
+            json!({"head": "c1", "state": "failure", "failed_in": [[5, 1, [holds]]]}),
+        );
+        add("verdict.posted", json!({"head": "c1", "state": "success"}));
+        add("build.baseline", json!({"head": "b1"}));
+        if longer == Longer::Parks {
+            for _ in 0..size {
+                add(
+                    "parked",
+                    json!({"reason": "environment", "step": "build", "seen": "", "logs": []}),
+                );
+                add("unparked", json!({"by": "yard"}));
+            }
+        }
+        add("questions.done", json!({"job": 9, "questions": []}));
+        let job = review("c1");
+        for started in [JobId(9), job] {
+            add("job.started", json!({"job": started.0, "revision": 1}));
+        }
+        add(
+            "job.retried",
+            json!({"job": job.0, "kind": "review", "rule": "no_verdict"}),
+        );
+        let operation = count_operation(&mut store);
+        on_conductor(&store, &ticket, |conductor| {
+            let facts = conductor.recorded_facts(ticket.id).unwrap();
+            assert!(facts.questions_asked, "{case}");
+            let counted = match longer {
+                Longer::Reviews => size + 1,
+                _ => 1,
+            };
+            assert_eq!(facts.reviewed.len(), counted, "{case}");
+            assert!(
+                conductor
+                    .retry_chain(ticket.id, run, JobKind::Review, None)
+                    .is_ok()
+            );
+            assert_eq!(conductor.stopped_job(ticket.id, job).unwrap(), None);
+            let stopped = conductor.stopped_job(ticket.id, ci_fix).unwrap();
+            assert_eq!(stopped.as_deref(), Some("chief: wrong ticket"), "{case}");
+            let rounds = conductor.earlier_fix_ci_rounds(ticket.id).unwrap();
+            assert!(rounds.contains("a slow disk"), "{case}: {rounds}");
+            // The test failed on `c1` in attempt 1 of run 5, not of run 6.
+            let failed_before = |run: i64| {
+                let posted: super::ci_verdict::Posted = serde_json::from_value(
+                    json!({"head": "c1", "failed_in": [[run, 50, [holds]]]}),
+                )
+                .unwrap();
+                let test = &posted.failed_in[0].2[0];
+                conductor
+                    .failed_before(ticket.id, &posted, None, test)
+                    .unwrap()
+            };
+            assert!(failed_before(5), "{case}");
+            assert!(!failed_before(6), "{case}");
+            let findings = [FindingId(7), FindingId(8), FindingId(9)];
+            let survived = conductor.survived_fix(ticket.id, &findings).unwrap();
+            assert_eq!(survived, [FindingId(7)], "{case}");
+            let quotes = conductor.verify_quotes(ticket.id, &findings).unwrap();
+            let quoted: Vec<_> = quotes.iter().map(|(id, job, _)| (*id, *job)).collect();
+            assert_eq!(quoted, [(FindingId(7), kept)], "{case}");
+            let verdict = |head: &str| {
+                let head = CommitSha(head.into());
+                conductor.last_verdict(ticket.id, &head).unwrap()
+            };
+            assert_eq!(verdict("c1").unwrap().state, "success", "{case}");
+            assert!(verdict("none").is_none(), "{case}");
+            assert_eq!(conductor.forgiven_note(ticket.id).unwrap(), None);
+        });
+        let baseline = build_baseline(&store, ticket.id).unwrap();
+        assert_eq!(baseline, Some(CommitSha("b1".into())), "{case}");
+        // What the write that starts a job reads of its earlier starts.
+        assert_eq!(store.job_starts(ticket.id, job).unwrap().len(), 1, "{case}");
+        operation.taken().event_rows
+    };
+    for (trusted, longer) in [
+        (false, Longer::Edits),
+        (true, Longer::Edits),
+        (true, Longer::Reviews),
+        (true, Longer::ReviewsAskedAgain),
+        (false, Longer::Parks),
+        (false, Longer::Evidence),
+        (true, Longer::Evidence),
+    ] {
+        assert_eq!(
+            read(trusted, longer, 3),
+            read(trusted, longer, 30),
+            "trusted {trusted}, {longer:?}"
+        );
+    }
+}
+
+/// With review trust on, a review the review worker did not write never
+/// stands in the state work is chosen by: the head would merge unreviewed.
+#[test]
+fn an_uncounted_review_is_not_in_the_state_work_is_chosen_by() {
+    use crate::store::testing::{store, ticket};
+
+    let (store, _) = store();
+    let ticket = ticket(&store, "uncounted review", &[]);
+    store.trust_reviews("admin").unwrap();
+    for (name, payload) in [
+        ("questions.done", json!({"job": 9, "questions": []})),
+        (
+            "review.done",
+            json!({"job": 1, "review": 1, "commit": "c1", "findings": [], "kind": "code",
+                   "by": "admin"}),
+        ),
+    ] {
+        store.append_event(ticket.id, name, &payload).unwrap();
+    }
+    assert_eq!(store.facts(ticket.id).unwrap().reviewed.len(), 1);
+    on_conductor(&store, &ticket, |conductor| {
+        let facts = conductor.recorded_facts(ticket.id).unwrap();
+        assert!(facts.questions_asked);
+        assert_eq!(facts.reviewed.len(), 0);
+    });
+}
+
+/// A build's saved starting head ends with the build it was saved for: a
+/// later one starting from it would lose or repeat work.
+#[test]
+fn a_build_baseline_ends_with_its_build() {
+    use crate::store::testing::{store, ticket};
+
+    for (after, stands) in [
+        (vec![], true),
+        (vec![("parked", json!({"reason": "environment"}))], true),
+        (
+            vec![
+                ("parked", json!({"reason": "nothing_built"})),
+                ("parked", json!({"reason": "environment"})),
+            ],
+            false,
+        ),
+        (vec![("ticket.edited", json!({"by": "owner"}))], false),
+        (
+            vec![("build.done", json!({"job": 1, "commit": "c1"}))],
+            false,
+        ),
+    ] {
+        let (store, _) = store();
+        let ticket = ticket(&store, "baseline", &[]);
+        let add = |name: &str, payload: &serde_json::Value| {
+            store.append_event(ticket.id, name, payload).unwrap()
+        };
+        add("build.baseline", &json!({"head": "b1"}));
+        for (name, payload) in &after {
+            add(name, payload);
+        }
+        assert_eq!(
+            build_baseline(&store, ticket.id).unwrap(),
+            stands.then(|| CommitSha("b1".into())),
+            "{after:?}"
+        );
+    }
+}

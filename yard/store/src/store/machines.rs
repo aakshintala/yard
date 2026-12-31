@@ -58,12 +58,71 @@ pub struct MachineCost {
     pub told: bool,
 }
 
+/// What the rented-machine pass remembers of one machine between two looks at
+/// it (machines.md section 3). Kept, so a restart goes on from it. Times are
+/// UTC milliseconds.
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct MachineWatch {
+    /// The `wanted` the pass last acted on. A change starts a new stretch:
+    /// the fields down to `down_since` are cleared.
+    pub judged: Option<String>,
+    /// The machine has started in this stretch, so `stopped` is a stop.
+    pub started: bool,
+    /// The first read of `up` in this stretch.
+    pub up_since: Option<i64>,
+    /// Since when yard waits for its jobs to stop before it stops it.
+    pub draining_since: Option<i64>,
+    /// Since when yard has asked the runner to make the machine ready for a
+    /// stop, and whether it has answered that it is.
+    pub preparing_since: Option<i64>,
+    pub prepared: bool,
+    pub stop_sent_at: Option<i64>,
+    pub stop_tries: u32,
+    /// The machine has been read as stopped since it was wanted asleep.
+    pub settled: bool,
+    /// How far the one stop and one start of a failed machine have gone.
+    pub recovery: u32,
+    /// Since when nothing has needed the machine.
+    pub idle_since: Option<i64>,
+    /// The look that found only a dispatcher pass on it.
+    pub passing_since: Option<i64>,
+    pub no_answer_since: Option<i64>,
+    /// Since when the host is down, for `yard status`.
+    pub down_since: Option<i64>,
+    /// The service said to wait until then before another changing call.
+    pub retry_at: Option<i64>,
+    /// When the machine stopped: the service keeps its disk from then.
+    pub stopped_at: Option<i64>,
+    /// When it last stopped without yard asking.
+    pub unasked_at: Option<i64>,
+    /// It stopped unasked twice within an hour: yard starts it no more.
+    pub held: bool,
+    /// The deadline yard last set, and when.
+    pub deadline: Option<i64>,
+    pub deadline_moved_at: Option<i64>,
+    /// The higher hourly price a new yes was last asked for.
+    pub asked_price: Option<f64>,
+    /// When the person was asked about a machine no config names.
+    pub asked_left: Option<i64>,
+    /// When the person was asked about a machine no ticket has used.
+    pub asked_unused: Option<i64>,
+}
+
 /// The last capacity reported by a machine's worker.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MachineCapacity {
     pub lanes: Option<u32>,
     pub repos: Vec<String>,
     pub system: Option<String>,
+}
+
+/// The UTC date of `at`, in milliseconds, as `YYYY-MM-DD`: its first seven
+/// letters are the month a cost is kept under.
+pub fn utc_date(at: i64) -> String {
+    let (year, month, day) =
+        super::commitments::civil_from_days(at.div_euclid(24 * 60 * 60 * 1000));
+    format!("{year:04}-{month:02}-{day:02}")
 }
 
 fn machine_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<RentedMachine> {
@@ -104,6 +163,17 @@ impl Store {
         let mut s = self.conn.prepare("SELECT id, host, service, service_id, label, wanted, why, setup_step, leaving_step, question, size, hourly_price, storage_price, plan, monthly_limit, gone FROM rented_machines WHERE host = ?1 ORDER BY id")?;
         Ok(s.query_map([host], machine_row)?
             .collect::<Result<_, _>>()?)
+    }
+
+    /// The machine of `host` that is not gone. A host has at most one.
+    pub fn live_rented_machine(&self, host: &str) -> Result<Option<RentedMachine>, StoreError> {
+        Ok(self.conn.query_row("SELECT id, host, service, service_id, label, wanted, why, setup_step, leaving_step, question, size, hourly_price, storage_price, plan, monthly_limit, gone FROM rented_machines WHERE host = ?1 AND gone = 0", [host], machine_row).optional()?)
+    }
+
+    /// Every machine that is not gone, by host.
+    pub fn live_rented_machines(&self) -> Result<Vec<RentedMachine>, StoreError> {
+        let mut s = self.conn.prepare("SELECT id, host, service, service_id, label, wanted, why, setup_step, leaving_step, question, size, hourly_price, storage_price, plan, monthly_limit, gone FROM rented_machines WHERE gone = 0 ORDER BY host")?;
+        Ok(s.query_map([], machine_row)?.collect::<Result<_, _>>()?)
     }
 
     /// Change operational facts, without changing the yes.
@@ -163,6 +233,63 @@ impl Store {
             })
         })?
         .collect::<Result<_, _>>()?)
+    }
+
+    /// The operation whose answer is not known, if there is one.
+    pub fn open_machine_op(&self, machine: i64) -> Result<Option<MachineOp>, StoreError> {
+        Ok(self
+            .machine_ops(machine)?
+            .into_iter()
+            .find(|op| op.answer.is_none()))
+    }
+
+    /// What the pass remembers of a machine; nothing yet reads as the default.
+    pub fn machine_watch(&self, machine: i64) -> Result<MachineWatch, StoreError> {
+        let state: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT state FROM machine_watch WHERE machine = ?1",
+                [machine],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(match state {
+            Some(state) => serde_json::from_str(&state)?,
+            None => MachineWatch::default(),
+        })
+    }
+
+    pub fn put_machine_watch(&self, machine: i64, watch: &MachineWatch) -> Result<(), StoreError> {
+        let state = serde_json::to_string(watch)?;
+        self.conn.execute("INSERT INTO machine_watch (machine, state) VALUES (?1, ?2) ON CONFLICT(machine) DO UPDATE SET state = excluded.state", params![machine, state])?;
+        Ok(())
+    }
+
+    /// The open running span and its hourly price.
+    pub fn open_machine_run(&self, machine: i64) -> Result<Option<(i64, f64)>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT id, hourly_price FROM machine_runs WHERE machine = ?1 AND ended_at IS NULL",
+                [machine],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?)
+    }
+
+    /// When a machine was last used: its host's last job start since the
+    /// machine first ran, else that first run. `None` if it never ran.
+    pub fn machine_last_used(&self, machine: i64) -> Result<Option<i64>, StoreError> {
+        Ok(self.conn.query_row("SELECT MAX(first, COALESCE((SELECT MAX(jobs.started_at) FROM jobs JOIN runs ON runs.id = jobs.run_id JOIN rented_machines ON rented_machines.host = runs.host WHERE rented_machines.id = ?1), first)) FROM (SELECT MIN(started_at) AS first FROM machine_runs WHERE machine = ?1)", [machine], |r| r.get(0))?)
+    }
+
+    /// Every service, host and label yard has ever rented under.
+    pub fn machine_labels(&self) -> Result<Vec<(String, String, String)>, StoreError> {
+        let mut s = self
+            .conn
+            .prepare("SELECT DISTINCT service, host, label FROM rented_machines ORDER BY host")?;
+        Ok(s.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<Result<_, _>>()?)
     }
 
     /// Begin a span at the send time, with the price then in force.

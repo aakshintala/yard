@@ -50,6 +50,8 @@
       "detail": null,
       "card_rule": false,
       "card": null,
+      "page": false,
+      "page_text": null,
       "card_text": null,
       "card_answer": null,
       "headline": "The page on localhost still talks about passkeys that can't work there.",

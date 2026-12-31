@@ -1112,11 +1112,11 @@ impl Store {
             }
         }
         let tx = self.transaction()?;
-        type Found = (i64, TicketId, String, Option<String>, Option<String>);
+        type Found = (i64, TicketId, String, Option<String>, Option<String>, i64);
         let found: Option<Found> = self
             .conn
             .query_row(
-                "SELECT jobs.id, runs.ticket_id, jobs.kind, jobs.state, jobs.node
+                "SELECT jobs.id, runs.ticket_id, jobs.kind, jobs.state, jobs.node, jobs.started_at
                  FROM jobs JOIN runs ON runs.id = jobs.run_id WHERE jobs.key = ?1",
                 [key],
                 |row| {
@@ -1126,11 +1126,12 @@ impl Store {
                         row.get(2)?,
                         row.get(3)?,
                         row.get(4)?,
+                        row.get(5)?,
                     ))
                 },
             )
             .optional()?;
-        let Some((job, ticket, kind, state, recorded)) = found else {
+        let Some((job, ticket, kind, state, recorded, started_at)) = found else {
             return Err(refuse(format!("no job is named {key}")));
         };
         if ticket != lane {
@@ -1248,6 +1249,30 @@ impl Store {
         if !faults.is_empty() {
             return self.refused_form(tx, lane, job, node, faults.join("\n"));
         }
+        if outcome == "blocked"
+            && matches!(kind, JobKind::Build | JobKind::Fix)
+            && form["blocked"]["kind"] == "unfinished"
+            && self.now().0.saturating_sub(started_at) < 45 * 60 * 1000
+        {
+            let refusals: i64 = self.conn.query_row(
+                "SELECT COUNT(*) FROM events WHERE ticket_id = ?1 AND name = 'job.form_refused'
+                 AND json_extract(payload, '$.job') = ?2
+                 AND json_extract(payload, '$.rule') = 'early_unfinished'",
+                params![ticket.0, job],
+                |row| row.get(0),
+            )?;
+            if refusals < 2 {
+                self.append_event(
+                    lane,
+                    "job.form_refused",
+                    &json!({
+                        "job": job, "node": node, "rule": "early_unfinished"
+                    }),
+                )?;
+                tx.commit()?;
+                return Err(refuse("Nothing is stopping you. There is no pass or turn limit; carry on with what is left, then end done.".to_string()));
+            }
+        }
         let handoff = self.insert_handoff(JobId(job), ticket, node, outcome, &form)?;
         self.append_event(
             ticket,
@@ -1348,6 +1373,29 @@ impl Store {
                 handoff_from,
             )
             .optional()?)
+    }
+
+    /// The handoffs of the ticket's `fix_ci` rounds, in the order the rounds
+    /// ended: of each `fix.done` that names `node`, each suspected flake and
+    /// each blocked job. No event is loaded.
+    pub fn fix_ci_handoffs(
+        &self,
+        ticket: TicketId,
+        node: &str,
+    ) -> Result<Vec<Handoff>, StoreError> {
+        let mut statement = self.conn.prepare_cached(&format!(
+            "SELECT {HANDOFF_COLUMNS} FROM (
+                 SELECT h.*, (SELECT MIN(e.seq) FROM events e INDEXED BY events_key_job
+                     WHERE e.ticket_id = h.ticket
+                     AND json_extract(e.payload, '$.job') = h.job
+                     AND (e.name IN ('fix_ci.flake', 'fix_ci.blocked')
+                          OR (e.name = 'fix.done'
+                              AND json_extract(e.payload, '$.node') = ?2))) AS ended
+                 FROM handoffs h WHERE h.ticket = ?1)
+             WHERE ended IS NOT NULL ORDER BY ended"
+        ))?;
+        let rows = statement.query_map(params![ticket.0, node], handoff_from)?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 
     /// The ticket's newest handoff from a `build`, `fix` or `repair` node
@@ -1824,16 +1872,48 @@ mod tests {
     }
 
     #[test]
+    fn early_unfinished_build_is_refused() {
+        let (store, _) = store();
+        let (ticket, key) = running_of(&store, JobKind::Build);
+        let form = r#"{"blocked":{"kind":"unfinished","details":"Done: one part. Left: tests."},"summary":"Work remains"}"#;
+        let result = store.end_job_with_form(ticket, Some(&key), &key, "blocked", form);
+        assert!(
+            result.is_err(),
+            "early unfinished result was accepted: {result:?}"
+        );
+    }
+
+    #[test]
     fn unfinished_is_only_accepted_from_build_and_fix_jobs() {
         let form = r#"{"blocked":{"kind":"unfinished","details":"Done: one part. Left: tests."},"summary":"Work remains"}"#;
         for kind in [JobKind::Build, JobKind::Fix] {
             let (store, _) = store();
             let (ticket, key) = running_of(&store, kind);
+            let invalid = r#"{"blocked":{"kind":"unfinished"},"summary":"Work remains"}"#;
+            assert!(
+                store
+                    .end_job_with_form(ticket, Some(&key), &key, "blocked", invalid)
+                    .is_err()
+            );
+            for _ in 0..2 {
+                let reason =
+                    refusal(store.end_job_with_form(ticket, Some(&key), &key, "blocked", form));
+                assert!(reason.contains("no pass or turn limit"), "{reason}");
+                assert!(reason.contains("carry on with what is left"), "{reason}");
+                assert!(store.job_running(&key).unwrap());
+            }
             assert!(
                 store
                     .end_job_with_form(ticket, Some(&key), &key, "blocked", form)
                     .is_ok(),
                 "{kind}"
+            );
+            let run = store.start_run(ticket, "test-host").unwrap();
+            let next_key = store.new_job(run, ticket, kind).unwrap().key;
+            assert!(
+                store
+                    .end_job_with_form(ticket, Some(&next_key), &next_key, "blocked", form)
+                    .is_err()
             );
         }
         let (store, _) = store();
@@ -1845,6 +1925,42 @@ mod tests {
             ),
             "{reason}"
         );
+    }
+
+    #[test]
+    fn unfinished_is_accepted_at_the_time_limit_and_other_stops_are_immediate() {
+        let form =
+            r#"{"blocked":{"kind":"unfinished","details":"work left"},"summary":"Work remains"}"#;
+        for kind in [JobKind::Build, JobKind::Fix] {
+            let (store, clock) = store();
+            let (ticket, key) = running_of(&store, kind);
+            clock.advance(std::time::Duration::from_secs(45 * 60 - 1));
+            assert!(
+                store
+                    .end_job_with_form(ticket, Some(&key), &key, "blocked", form)
+                    .is_err()
+            );
+            clock.advance(std::time::Duration::from_secs(1));
+            assert!(
+                store
+                    .end_job_with_form(ticket, Some(&key), &key, "blocked", form)
+                    .is_ok()
+            );
+            for blocked in [
+                r#"{"kind":"environment","details":"disk full"}"#,
+                r#"{"kind":"other","details":"cannot proceed"}"#,
+                r#"{"kind":"denied","details":"refused","command":"test","cwd":".","refused":"no"}"#,
+            ] {
+                let (ticket, key) = running_of(&store, kind);
+                let form = format!(r#"{{"blocked":{blocked},"summary":"Cannot proceed"}}"#);
+                assert!(
+                    store
+                        .end_job_with_form(ticket, Some(&key), &key, "blocked", &form)
+                        .is_ok(),
+                    "{blocked}"
+                );
+            }
+        }
     }
 
     #[test]

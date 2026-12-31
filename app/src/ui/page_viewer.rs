@@ -155,7 +155,7 @@ fn view(s: &Viewer, cx: &mut Cx<Viewer>) -> El {
             Entry::Page(_) => {
                 let get = getter(move |s: &Viewer| page(s, i));
                 let get_mut = getter_mut(move |s: &mut Viewer| page_mut(s, i));
-                body = body.child(PageView::view(s, get, get_mut, &k, width, s.zone));
+                body = body.child(PageView::view(s, get, get_mut, &k, width, s.zone, None));
                 if let Some(full) = PageView::full_screen(s, get, get_mut, &k, (w, h)) {
                     layers.push(full);
                 }
@@ -197,6 +197,23 @@ fn poll(s: &mut Viewer, now: f64, tx: &mut Tx) -> bool {
 /// Runs the inspection window instead of the ordinary app.
 pub fn run(source: PageSource, device: super::Device) {
     let measuring = std::env::var("YARD_PAGE_MEASURE").is_ok_and(|s| s == "1");
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    if measuring {
+        std::thread::spawn(|| {
+            use std::time::Duration;
+            let remaining = crate::platform::process_start::process_start()
+                .and_then(|start| start.elapsed().ok())
+                .and_then(|elapsed| Duration::from_secs(15).checked_sub(elapsed));
+            let bytes = remaining.and_then(|delay| {
+                std::thread::sleep(delay);
+                crate::platform::device::resident_bytes()
+            });
+            eprintln!(
+                "yard-page-measure {}",
+                serde_json::json!({"event": "memory", "bytes": bytes})
+            );
+        });
+    }
     let spec = AppSpec::<Viewer> {
         poll: Some(poll),
         ..AppSpec::new("Page viewer", (1100.0, 720.0), || unreachable!(), view)

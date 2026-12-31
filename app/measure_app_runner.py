@@ -77,6 +77,26 @@ def resource_values(outputs, pid):
     return values
 
 
+def timing_lines(text):
+    """Keep per-run scroll failures alongside the timing figures."""
+    return [line for line in text.splitlines()
+            if line.startswith(("yard-app-measure ", "yard-app-scroll-unmeasured "))]
+
+
+def missing_scroll_lines(text):
+    """Name unavailable scrolls even if the app stopped before its driver reported."""
+    lines = timing_lines(text)
+    parsed = figures(text, TIMINGS)
+    missing = []
+    for label in ("channel", "thread"):
+        if any(line.startswith(f"yard-app-scroll-unmeasured {label}:") for line in lines):
+            continue
+        names = [f"{label}.scroll.{stat}" for stat in ("median_ms", "p95_ms", "slowest_ms", "over_16_7")]
+        if any(parsed[name] is None for name in names):
+            missing.append(f"yard-app-scroll-unmeasured {label}: missing or invalid scroll output; run may not have finished")
+    return missing
+
+
 def measure(binary, seed, state, index):
     with tempfile.TemporaryDirectory(prefix="yard-app-measure-") as folder:
         root = Path(folder)
@@ -129,8 +149,10 @@ def measure(binary, seed, state, index):
                     process.wait()
         text = log.read_text(errors="replace")
         print("\nTiming lines:")
-        for line in text.splitlines():
-            if line.startswith("yard-app-measure "):
+        for line in timing_lines(text):
+            print(line)
+        if state == "open":
+            for line in missing_scroll_lines(text):
                 print(line)
         return figures(text, TIMINGS), resource_values(outputs, process.pid)
 

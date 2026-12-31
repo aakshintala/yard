@@ -23,6 +23,7 @@ use crate::config::Config;
 use crate::dispatcher::{self, LaneUse, host_lanes, parked};
 use crate::ports::clock::Clock;
 use crate::ports::github::live::{GhToken, TokenCache};
+use crate::store::machine_asks::ASLEEP;
 use crate::store::{Store, StoreError, TicketState};
 
 /// `yard gh-token`: a 1-hour token of the agents App for `repo` alone, with
@@ -479,6 +480,11 @@ pub(crate) fn status(
         let down_since = super::super::hosts::down_since(&store, config, shared, name)?;
         let now = crate::ports::job_runner::remote::now_ms();
         let alert = super::super::hosts::alerting(config, down_since, now);
+        // Asleep is not down (machines.md section 3).
+        let asleep = store
+            .live_rented_machine(name)?
+            .filter(|machine| !connected && down_since.is_none() && machine.wanted == ASLEEP)
+            .map(|machine| machine.why);
         // The guarded disks' free space and, for a host whose builds run
         // here, each slot directory's size (repos.md section 3).
         let gauges = host_slots.gauges();
@@ -523,6 +529,7 @@ pub(crate) fn status(
             })).collect::<Vec<_>>(),
             "down_since": down_since,
             "alert": alert,
+            "asleep": asleep,
             "lanes": lanes_json(in_use, caps.lanes, waiting_here, released, here.at_merge.len()),
             "lane_cap_waiting": lane_cap_waiting,
             "reserve": reserve.iter().map(|hold| json!({
@@ -546,7 +553,10 @@ pub(crate) fn status(
                  return, yard host forget {name}"
             ),
             (false, Some(at)) => format!("down since {at} (ms since the epoch)"),
-            (false, None) => "never connected".to_string(),
+            (false, None) => match &asleep {
+                Some(why) => format!("asleep: {why}"),
+                None => "never connected".to_string(),
+            },
         };
         let past: Vec<String> = crate::gauges::Limit::ALL
             .into_iter()

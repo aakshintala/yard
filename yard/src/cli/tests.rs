@@ -36,6 +36,7 @@ mod outside;
 mod parks;
 mod plan;
 mod plan_review;
+mod post_pages;
 mod recipients;
 mod red_main_verify;
 mod report;

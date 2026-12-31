@@ -508,6 +508,18 @@ impl Dispatcher {
                 {
                     forget_waiter(id, host.as_deref().or(pinned.as_deref()));
                 }
+                // A close asks its sleeping machine up too: the worktree it
+                // saves is on that disk.
+                if let Err(why) = &admitted
+                    && closing.contains(&id)
+                    && !matches!(why, Refusal::PassRunning(_))
+                    && let Some(row) =
+                        self.refusal_row(why, id, (&keys, &positions), &lane_given, false)
+                    && let Some(row) = self.refused_row(&state, id, row)?
+                    && row.reason == Reason::HostWaking
+                {
+                    rows.push((id, Some(row)));
+                }
                 if let Err(why) = &admitted
                     && !closing.contains(&id)
                     && !matches!(why, Refusal::PassRunning(_))
@@ -525,7 +537,14 @@ impl Dispatcher {
                             keys.get(&id).is_some_and(|key| !key.unplaced),
                         )
                     });
-                    rows.push((id, row));
+                    match row {
+                        Some(row) => {
+                            if let Some(row) = self.refused_row(&state, id, row)? {
+                                rows.push((id, Some(row)));
+                            }
+                        }
+                        None => rows.push((id, None)),
+                    }
                 }
                 if let Ok(on) = &admitted
                     && !closing.contains(&id)
@@ -719,6 +738,16 @@ impl Dispatcher {
             }
             _ => waiting,
         })
+    }
+
+    /// [`rented_need::refused_row`] over this dispatcher.
+    fn refused_row(
+        &self,
+        state: &State,
+        id: TicketId,
+        row: Waiting,
+    ) -> Result<Option<Waiting>, StoreError> {
+        rented_need::refused_row(&self.store, &self.config, &self.shared, state, id, row)
     }
 
     /// [`lane_keys`] over this dispatcher's store and config.

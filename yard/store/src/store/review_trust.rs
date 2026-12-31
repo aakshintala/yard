@@ -18,7 +18,7 @@ use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
 
 use super::{EventRow, Store, StoreError};
-use crate::values::ids::{CommitSha, JobId, TicketId, Timestamp};
+use crate::values::ids::{CommitSha, FindingId, JobId, TicketId, Timestamp};
 
 pub use crate::values::ticket::{
     REVIEW_ASKED_AGAIN, REVIEW_PASS_FENCED, REVIEW_RECEIPT, REVIEW_RECEIPT_REFUSED, is_review_note,
@@ -502,6 +502,41 @@ impl Store {
         Ok(kept)
     }
 
+    /// The verifies of `ticket` that count, as [`Store::counting`] says, and
+    /// left `finding` open: each one's sequence and job, newest first. The
+    /// rule runs in the query, so no event is loaded.
+    pub fn verifies_keeping(
+        &self,
+        ticket: TicketId,
+        finding: FindingId,
+    ) -> Result<Vec<(i64, JobId)>, StoreError> {
+        let mut statement = self.conn.prepare_cached(
+            "SELECT v.seq, json_extract(v.payload, '$.job')
+             FROM events v INDEXED BY events_ticket_name
+             WHERE v.ticket_id = ?1 AND v.name = 'verify.done'
+             AND EXISTS (SELECT 1 FROM json_each(v.payload, '$.open') WHERE value = ?2)
+             AND (NOT ?3 OR (
+                 json_extract(v.payload, '$.by') = ?4
+                 AND EXISTS (SELECT 1 FROM review_receipts r
+                             WHERE r.job_id = json_extract(v.payload, '$.job')
+                             AND r.head = json_extract(v.payload, '$.commit'))
+                 AND NOT EXISTS (SELECT 1 FROM events a INDEXED BY events_ticket_name
+                                 WHERE a.ticket_id = ?1 AND a.name = ?5 AND a.seq > v.seq
+                                 AND json_extract(a.payload, '$.commit')
+                                     = json_extract(v.payload, '$.commit'))))
+             ORDER BY v.seq DESC",
+        )?;
+        let bound = params![
+            ticket.0,
+            finding.0,
+            self.review_trusted()?,
+            REVIEW_WORKER,
+            REVIEW_ASKED_AGAIN
+        ];
+        let rows = statement.query_map(bound, |row| Ok((row.get(0)?, JobId(row.get(1)?))))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
     /// Whether the review record `row` counts with trust on.
     fn counts(&self, row: &EventRow, asked: &HashMap<String, i64>) -> Result<bool, StoreError> {
         if record_actor(&row.payload) != Some(REVIEW_WORKER) {
@@ -615,6 +650,8 @@ impl Store {
              WHERE id = 1",
             [],
         )?;
+        // Every review so far stops counting.
+        self.fill_every_counted()?;
         self.conn.execute(
             "INSERT INTO audit (actor, action, subject, at) VALUES (?1, ?2, ?3, ?4)",
             params![by, "review.trust_on", REVIEW_WORKER, at.0],

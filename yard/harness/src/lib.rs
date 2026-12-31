@@ -317,7 +317,10 @@ impl Driver {
                 reviewer: false,
                 compaction: Compaction::Reported,
                 resume_by_id: true,
-                clean_start: false,
+                // A role has its own account (it has no reviewer), and each
+                // start checks what that account's home holds
+                // (`fiber/clean.rs`).
+                clean_start: true,
                 // The scratch activation's post and end used its own identity
                 // (Fiber 1.2.0-nightly.20261229; harness.md).
                 environment: true,
@@ -595,7 +598,7 @@ mod role_capability_tests {
         let fiber = Driver::Fiber.role_capabilities();
         assert_eq!(fiber.compaction, Compaction::Reported);
         assert!(fiber.environment);
-        assert!(!fiber.clean_start);
+        assert!(fiber.clean_start);
         assert!(!fiber.reviewer);
         for (driver, reviewer) in [(Driver::Grok, true), (Driver::Antigravity, false)] {
             let capabilities = driver.role_capabilities();

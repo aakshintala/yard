@@ -220,6 +220,7 @@ fn the_runner_says_whether_a_tool_is_there_and_signed_in() {
             id: 1,
             harness: harness.to_string(),
             program: program.to_string(),
+            models: Vec::new(),
         };
         stream.write_all(call.line().as_bytes()).unwrap();
         match crate::worker::read(&mut BufReader::new(stream)).unwrap() {

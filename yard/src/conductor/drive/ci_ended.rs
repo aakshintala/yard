@@ -68,8 +68,15 @@ fn set_read(settings: &Settings<'_>, facts: &Facts, mut snapshot: PrSnapshot) ->
 }
 
 fn record(store: &Store, ticket: &Ticket) -> Result<Facts, StoreError> {
-    let events = crate::conductor::event_read::lenient(&store.events(ticket.id)?);
-    Ok(Facts::fold(&events))
+    // Every push counts here, so the facts read only as far as the head
+    // (`event_read::lenient_facts`) are not enough.
+    match store.facts(ticket.id) {
+        Err(StoreError::BadEvent { .. } | StoreError::StateNotReady { .. }) => {
+            let rows = store.history(ticket.id)?;
+            Ok(Facts::fold(&crate::conductor::event_read::lenient(&rows)))
+        }
+        facts => facts,
+    }
 }
 
 /// Whether yard is in its CI wait for the ticket: not parked or held, and
@@ -164,9 +171,15 @@ pub fn end_unwaited_ci(
     ticket: TicketId,
     read: impl FnOnce(&str, PrNumber) -> Option<PrSnapshot>,
 ) -> Result<(), StoreError> {
-    let last_event = || -> Result<_, StoreError> {
-        let events = store.events(ticket)?;
-        Ok(events.last().map(|row| row.seq))
+    let last_event = || -> Result<i64, StoreError> {
+        match store.kept(ticket) {
+            Ok(kept) => Ok(kept.seq),
+            Err(StoreError::StateNotReady { .. }) => Ok(store
+                .last_events(ticket, 1)?
+                .last()
+                .map_or(0, |row| row.seq)),
+            Err(error) => Err(error),
+        }
     };
     let before = last_event()?;
     let seen = store.ticket(ticket)?;
@@ -187,6 +200,38 @@ pub fn end_unwaited_ci(
         let ticket = store.ticket(ticket)?;
         end_read_ci(store, config, &ticket, &facts, snapshot)
     })
+}
+
+/// Whether what `ticket` waits on at GitHub is over, for one whose host sleeps
+/// and so has no pass to ask: its PR is no longer open, its checks have ended
+/// or one of them failed, or, with `any_read`, GitHub answered at all. A
+/// ticket with no PR waits on nothing `read` could show.
+pub fn github_wait_over(
+    store: &Store,
+    config: &Arc<Config>,
+    ticket: TicketId,
+    any_read: bool,
+    read: impl FnOnce(&str, PrNumber) -> Option<PrSnapshot>,
+) -> Result<bool, StoreError> {
+    let ticket = store.ticket(ticket)?;
+    let facts = record(store, &ticket)?;
+    let Some(pr) = facts.pr else {
+        return Ok(true);
+    };
+    let Some(snapshot) = read(&ticket.repo, pr) else {
+        return Ok(false);
+    };
+    if any_read || snapshot.state != PrState::Open {
+        return Ok(true);
+    }
+    let set = set_read(
+        &Settings::new(config.clone(), &ticket.repo),
+        &facts,
+        snapshot,
+    );
+    // A failure shown while a rerun is under way may be the old one.
+    let rerun = facts.rerun.is_some() || !facts.cancelled_runs.is_empty();
+    Ok(!set.pending || (!set.failed.is_empty() && !rerun))
 }
 
 /// [`end_unwaited_ci`] once the PR is read, in the transaction that found

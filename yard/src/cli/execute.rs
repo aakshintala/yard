@@ -326,15 +326,7 @@ fn page_command(
     }
     let mut text = String::new();
     stdin.read_to_string(&mut text).map_err(CliError::Body)?;
-    let page = crate::pages::parse(text.as_bytes()).map_err(|errors| {
-        CliError::Usage(
-            errors
-                .iter()
-                .map(|e| format!("{}: {}", e.path, e.reason))
-                .collect::<Vec<_>>()
-                .join("\n"),
-        )
-    })?;
+    let page = post_page::parse(text.as_bytes())?;
     if let PageCommand::Put { name, by, .. } = command {
         let page = store.put_live_page(name, &text, named(by)?)?;
         let text = format!("page {} kept, revision {}", page.name, page.revision);
@@ -416,7 +408,7 @@ pub(crate) fn execute_store_on(
         }) => search::query(store, select.as_deref(), *schema, *full),
         Command::Find(args) => find::stored(store, &find::known(config), args),
         Command::Skill { command } => {
-            super::skill::skill_command(command, config, store.now(), None)
+            super::skill::skill_command(command, config, store.now(), None, None)
         }
         Command::Activation {
             command: ActivationCommand::Restore,

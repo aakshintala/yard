@@ -23,10 +23,6 @@ const LEFT_OUT: &[(&str, &str)] = &[
         "the app has no read of GET /api/status: its health dot reads GET /api/system",
     ),
     (
-        "skills.json",
-        "the app does not read GET /api/skills yet: the composer's `/` is the next slice after t-3264",
-    ),
-    (
         "roles/flywheel/activations.json",
         "the app does not draw a role's usage per day",
     ),
@@ -49,18 +45,6 @@ const LEFT_OUT: &[(&str, &str)] = &[
     (
         "files/5",
         "the app draws a file's bytes unread: its tests serve their own",
-    ),
-    (
-        "pages.json",
-        "the app does not read live pages yet: their screen is the next slice of t-3341",
-    ),
-    (
-        "pages/cost.json",
-        "the app does not read live pages yet: their screen is the next slice of t-3341",
-    ),
-    (
-        "pages/old-counts.json",
-        "the app does not read live pages yet: their screen is the next slice of t-3341",
     ),
     (
         "topics/1.json",

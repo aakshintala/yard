@@ -261,6 +261,7 @@ fn reread(st: &mut State) {
                     land_needs(st);
                 }
                 super::super::recent::sync_inbox(st);
+                crate::ui::skills::connected(st, &origin);
                 channel::nav_landed(st);
                 crate::ui::thread::nav_landed(st, &origin, &landed);
                 crate::ui::mac::badge(st, count);

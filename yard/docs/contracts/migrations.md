@@ -1,6 +1,6 @@
 ## Migrations
 
-Rented lane-host storage (machines.md sections 1 and 4) uses `rented_machines` for machine identity, operational state and the yes snapshot; `machine_ops` for durable intents and answers, with at most one open intent per machine; `machine_runs` for priced time spans; `machine_costs` for service figures and notification state by UTC month; and `machine_host_capacity` for the worker's last reported lanes, repos and system.
+Rented lane-host storage (machines.md sections 1 and 4) uses `rented_machines` for machine identity, operational state and the yes snapshot; `machine_ops` for durable intents and answers, with at most one open intent per machine; `machine_watch` for what the pass over a machine has seen and tried, one JSON row for each machine; `machine_runs` for priced time spans; `machine_costs` for service figures and notification state by UTC month; and `machine_host_capacity` for the worker's last reported lanes, repos and system.
 History remains after a machine is gone and its host name can be reused.
 These tables contain no secret columns.
 The store does not call a service or calculate costs.
@@ -20,6 +20,8 @@ The store does not call a service or calculate costs.
   Reads delete nothing.
   Expiry deletes rows older than one hour; removing a device cascades to its queue.
   Existing push delivery is unchanged; routes and sending are not built here.
+- A settled thread reopened by a question (t-3351, migration `202612312202_question_reopens`) is known by `yardd`'s event with detail `thread reopened`: a closing post counts only while no later one follows it.
+  The migration changes no row: it adds the index `posts_reopened` and writes the views `topic_page_facts` and `console_live_candidates` again with that test.
 - Two-hour park reminder receipts (`park_reminders`, migration `202612301959_park_reminders`) associate each park notice and uninterrupted waiting-role interval with its sent notice, so a restart does not send it again.
   Delivery and its receipt are written in one transaction; the interval is identified by the activation that changed its waiting role, or zero for the original taker (parks.md section 4).
 - The ticket edit read's repo label choices are kept in `repo_ticket_labels`, counts of tickets using each `(repo, label)`, seeded from existing tickets and maintained by ticket insert, label or repo change, and deletion triggers (migration `202612292013_ticket_edit_reads`).
@@ -187,6 +189,9 @@ The store does not call a service or calculate costs.
 - Kept ticket state (t-2973, D-2657-1; design/ticket-state.md, section 3).
   `ticket_state` holds one row per ticket, `ticket_state_members` one row per member of each growing collection, and `ticket_state_version` the version of the fold that wrote them (`VERSION` in `src/ticket_state/position/kept.rs`; raise it with any change to what the fold gives or to the kept shape).
   They are derived: the events stay the record.
+  - `ticket_counted_state` and `ticket_counted_members` (t-3390) hold the same for the conductor's reading of a ticket, without the reviews and verifies that review trust leaves out.
+    A ticket has rows there only while one is left out.
+    They are written, filled, checked and marked with `ticket_state`; whatever changes which reviews count must refresh them in the same transaction (`store/src/store/ticket_state.rs`).
   - Every append updates the state once, in a savepoint inside the event's transaction, before anything reads it.
     If the update fails for that ticket, the event is still stored and the ticket is marked unreadable with the reason.
     A database error that fails the whole write (disk full, busy) fails it as before.
