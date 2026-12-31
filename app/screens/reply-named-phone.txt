@@ -94,6 +94,7 @@ pick-18-B "" 70 247 288 56 bg=#e0e0e0 ink=#202020 label="Keep the touch for appr
 - "One touch per approval, which is what you objected to." 98 338 260 45 bg=#e0e0e0 ink=#202020
 - "Add a note" 70 420 67 20 bg=#e0e0e0 ink=#202020
 - "Goes to Night Owl" 16 489 358 12 bg=#e0e0e0 ink=#606060
+reply-panel "" 16 505 358 232 bg=#e0e0e0 ink=#202020
 - "Surveyor" 28 515 334 20 bg=#e0e0e0 ink=#202020
 - "Flywheel" 28 547 334 20 bg=#e0e0e0 ink=#202020
 - "Switchyard" 28 579 334 20 bg=#e0e0e0 ink=#202020

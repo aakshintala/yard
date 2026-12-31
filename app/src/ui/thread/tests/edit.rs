@@ -816,3 +816,25 @@ fn edit_on_a_direct_message_opens_its_thread_with_the_box_in_the_edit() {
         assert_eq!(draft_text(&mut rt), "The message as typed", "{size:?}");
     }
 }
+
+/// An edit changes no skills, so a picked one would be shown and never followed.
+#[test]
+fn a_slash_is_text_while_a_post_is_edited() {
+    for size in SIZES {
+        let fake = fake();
+        let mut rt = opened(&fake, size, 10);
+        until(&mut rt, |_| !crate::ui::skills::loading());
+        choose_edit(&mut rt, size, "acts-12");
+        assert!(editing(&mut rt), "{size:?}");
+        for c in " /diagnose ".chars() {
+            crate::ui_tests::press(&mut rt, rune::Key::Text(c.to_string()));
+            frames(&mut rt);
+            assert!(!has(&rt, "reply-panel"), "{size:?}");
+        }
+        let (text, pills) = read(&mut rt, |st| {
+            let t = shown(st).unwrap();
+            (t.draft.text.clone(), t.draft.pills().count())
+        });
+        assert_eq!((text.as_str(), pills), ("The second wording /diagnose ", 0));
+    }
+}

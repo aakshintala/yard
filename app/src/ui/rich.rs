@@ -73,17 +73,28 @@ pub(crate) fn restore_pills(md: &str, phone: bool, pills: &[(usize, usize, Strin
         let Some(at) = a.checked_add_signed(moved) else {
             continue;
         };
-        let written = format!("@{id}");
+        let skill = id.starts_with('/');
+        let written = pill_text(id);
         if !edit.text.get(at..).is_some_and(|t| t.starts_with(&written)) {
             continue;
         }
-        let label = display_names::shown(id).map_or_else(|| written.clone(), |n| format!("@{n}"));
+        let label = display_names::shown(id)
+            .filter(|_| !skill)
+            .map_or_else(|| written.clone(), |n| format!("@{n}"));
         moved += label.len() as isize - (b - a) as isize;
         edit.replace_with_pill(at..at + written.len(), id.clone(), &label);
     }
     edit.set_caret(edit.text.len());
     edit.clear_history();
     edit
+}
+
+/// What the text sent holds for the pill `id`: a skill's is its `/<name>` already, a role's its id.
+fn pill_text(id: &str) -> String {
+    match id.starts_with('/') {
+        true => id.to_owned(),
+        false => format!("@{id}"),
+    }
 }
 
 fn block_at(edit: &TextEdit, i: usize) -> Block {
@@ -97,14 +108,24 @@ fn listish(b: Block) -> bool {
 /// The roles the box's pills name, once each, in the order they stand: the tags a reply is sent
 /// with (console-api.md: a tag comes from a pick, never from a name in the text).
 pub(crate) fn tags(edit: &TextEdit) -> Vec<String> {
+    let mut out = pill_ids(edit);
+    out.retain(|id| !id.starts_with('/'));
+    out
+}
+
+/// The skills the box's pills name, once each, in the order they stand.
+pub(crate) fn skills(edit: &TextEdit) -> Vec<String> {
+    pill_ids(edit)
+        .iter()
+        .filter_map(|id| id.strip_prefix('/').map(str::to_owned))
+        .collect()
+}
+
+fn pill_ids(edit: &TextEdit) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
-    if edit.is_rich() {
-        for m in edit.marks() {
-            if let Mark::Pill(id) = &m.mark
-                && !out.contains(id)
-            {
-                out.push(id.clone());
-            }
+    for (_, _, id) in pills(edit) {
+        if !out.contains(&id) {
+            out.push(id);
         }
     }
     out
@@ -298,8 +319,7 @@ fn inline(text: &str, s: usize, e: usize, marks: &[MarkRange]) -> String {
             .find(|(x, y, m)| *x <= a && b <= *y && matches!(m, Mark::Pill(_)))
         {
             if *x == a {
-                out.push('@');
-                out.push_str(id);
+                out.push_str(&pill_text(id));
             }
         } else if stack.iter().any(|(m, _, _)| *m == Mark::Code) {
             out.push_str(seg);
@@ -943,6 +963,22 @@ fn pill(
     edit.replace_with_pill(range, m.id.to_owned(), &label);
     edit.set_caret(caret);
     true
+}
+
+/// Makes the pill `/<name>` of the skill written at `at`. The caret stays where it was in the
+/// text.
+pub(super) fn skill_pill(edit: &mut TextEdit, at: usize, name: &str) {
+    let label = format!("/{name}");
+    let range = at..at + label.len();
+    if edit
+        .pills()
+        .any(|(r, _)| r.start < range.end && range.start < r.end)
+    {
+        return;
+    }
+    let caret = edit.range().0;
+    edit.replace_with_pill(range, label.clone(), &label);
+    edit.set_caret(caret);
 }
 
 /// Where Tab goes from the box.

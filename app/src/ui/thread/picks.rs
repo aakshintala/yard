@@ -54,7 +54,14 @@ pub(in crate::ui) fn keep_draft(st: &mut State, id: u64) {
     };
     // The iPhone's plain box opens the `@` list as the rich one does.
     let at = mention::opened_at(t);
+    let open = mention::of_skills(t);
     mention::follow(t, &t.before.clone());
+    if mention::of_skills(t) && !open {
+        crate::ui::skills::opened(st);
+    }
+    let Some(t) = find(st, id) else {
+        return;
+    };
     if t.draft.is_rich() {
         // The `@` of the list this box opened is where a name typed from it begins.
         let names = t

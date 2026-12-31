@@ -172,6 +172,7 @@ pub(crate) mod rich;
 mod rounds;
 mod row_text;
 pub(crate) mod signin;
+mod skills;
 pub(crate) mod split;
 mod system_fuel;
 mod system_glance;
@@ -202,6 +203,8 @@ mod find_lint_tests;
 mod foot_tests;
 #[cfg(test)]
 mod places_tests;
+#[cfg(test)]
+mod skills_tests;
 #[cfg(test)]
 mod system_layout_tests;
 #[cfg(test)]
