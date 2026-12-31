@@ -157,17 +157,17 @@ pub(crate) fn would_park(
         // it is logged and the scan goes on, so one bad ticket does not stop
         // `yardd` starting. The ticket's own pass reads its record strictly,
         // fails, and parks by the error streak (t-1090).
-        let events = match super::event_read::strict(&store.events(ticket.id)?) {
-            Ok(events) => events,
-            Err(error) => {
+        let facts = match super::event_read::strict_facts(store, ticket.id) {
+            Ok(facts) => facts,
+            Err(error @ crate::store::StoreError::BadEvent { .. }) => {
                 eprintln!(
                     "yardd: {} not checked for a pipeline park: {error}",
                     ticket.id
                 );
                 continue;
             }
+            Err(error) => return Err(error),
         };
-        let facts = super::Facts::fold(&events);
         if facts.finished || facts.merged {
             continue;
         }

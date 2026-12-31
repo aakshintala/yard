@@ -544,14 +544,22 @@ impl Conductor<'_> {
         Ok(true)
     }
 
-    /// The park `events` place the ticket at, if any. Its own frame, so the
-    /// folded `Facts` is not on [`Self::step`]'s stack.
+    /// The park the ticket's record places it at once `next` is on it, if
+    /// any. Its own frame, so the `Facts` is not on [`Self::step`]'s stack.
     #[inline(never)]
-    pub(super) fn placed_park(&self, ticket: &Ticket, events: &[Event]) -> Option<ParkReport> {
-        match place(self.shape(ticket), &Facts::fold(events), None).position {
-            Position::Park(report) => Some(report),
-            _ => None,
-        }
+    pub(super) fn placed_park(
+        &self,
+        ticket: &Ticket,
+        next: &Event,
+    ) -> Result<Option<ParkReport>, ConductorError> {
+        let mut state = self.recorded_state(ticket.id)?;
+        state.advance(next);
+        Ok(
+            match place(self.shape(ticket), &state.facts, None).position {
+                Position::Park(report) => Some(report),
+                _ => None,
+            },
+        )
     }
 
     /// Launch a job of `kind` for [`Self::step`] and wait for it: each job

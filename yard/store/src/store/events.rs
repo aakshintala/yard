@@ -720,17 +720,29 @@ impl Store {
         let seq: i64 = row.get(0)?;
         let name: String = row.get(1)?;
         let payload: serde_json::Value = serde_json::from_str(&row.get::<_, String>(2)?)?;
-        let forgotten: bool = self.conn.query_row(
-            "SELECT EXISTS (SELECT 1 FROM events INDEXED BY events_ticket_name
-             WHERE ticket_id = ?1 AND name = 'parked' AND seq > ?2
-             AND json_extract(payload, '$.reason') = ?3)",
-            rusqlite::params![ticket.0, seq, HOST_LOST],
-            |row| row.get(0),
-        )?;
+        let forgotten = self.parked_for_after(ticket, HOST_LOST, seq)?;
         let field = if name == PLACED { "host" } else { "to" };
         Ok(payload[field]
             .as_str()
             .map(|host| (host.to_string(), forgotten)))
+    }
+
+    /// Whether the ticket was parked for `reason` after event `after`. No
+    /// park is loaded, so more of them load no more rows.
+    pub fn parked_for_after(
+        &self,
+        ticket: TicketId,
+        reason: &str,
+        after: i64,
+    ) -> Result<bool, StoreError> {
+        Ok(self
+            .conn
+            .prepare_cached(
+                "SELECT EXISTS (SELECT 1 FROM events INDEXED BY events_ticket_name
+                 WHERE ticket_id = ?1 AND name = 'parked' AND seq > ?2
+                 AND json_extract(payload, '$.reason') = ?3)",
+            )?
+            .query_row(params![ticket.0, after, reason], |row| row.get(0))?)
     }
 
     /// The last `most` of a ticket's events, oldest first.

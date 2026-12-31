@@ -615,6 +615,8 @@ impl Store {
              WHERE id = 1",
             [],
         )?;
+        // Every review so far stops counting.
+        self.fill_every_counted()?;
         self.conn.execute(
             "INSERT INTO audit (actor, action, subject, at) VALUES (?1, ?2, ?3, ?4)",
             params![by, "review.trust_on", REVIEW_WORKER, at.0],
