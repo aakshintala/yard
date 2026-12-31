@@ -34,6 +34,7 @@ pub(crate) mod pass;
 pub mod quick_check;
 pub mod rehearse;
 pub(crate) mod reload;
+pub(crate) mod repo_look;
 mod requests;
 mod role_hosts;
 pub(crate) mod roles_d;

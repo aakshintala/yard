@@ -242,6 +242,10 @@ Three more come from code that stands beside the trait today:
 | `offers()` | What the host has and lacks (section 4). Local, no request | None |
 | `addresses()` | How the host writes its links and clone addresses (section 5). Local, no request | Fixed `github.com` strings |
 
+`yard repo look` (repo-add.md section 4) asks about a repo yard may not serve.
+Its questions are built as a trait of their own, `RepoInspect` in `yard/src/ports/github/inspect.rs`, not counted in the methods below: `app_install`, `repo_facts`, `repo_files`, `check_names` and `file_text`.
+The wrappers that hold merges and redact tokens have no part in them.
+
 ### Every method and its fate
 
 "Yard's rule" means a plain function in `yard/src/ports/code_host/judge.rs`, over the facts the methods above return.

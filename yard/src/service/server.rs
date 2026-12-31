@@ -28,9 +28,9 @@ use super::tokens::token_command;
 use super::{Lanes, Shared};
 use crate::cli::{
     BackupCommand, BuildCommand, CacheCommand, CliError, Command, ConfigCommand, HostCommand,
-    JobCommand, LaneCommand, Output, ParkCommand, RestartCommand, ReviewCommand, SlotCommand,
-    StateCommand, TicketCommand, ToolsCommand, UntilArg, adopted, named, set_by, stop_jobs,
-    variant_args::*,
+    JobCommand, LaneCommand, Output, ParkCommand, RepoCommand, RepoLookArgs, RestartCommand,
+    ReviewCommand, SlotCommand, StateCommand, TicketCommand, ToolsCommand, UntilArg, adopted,
+    named, set_by, stop_jobs, variant_args::*,
 };
 use crate::conductor::ParkReason;
 use crate::config::Enforce;
@@ -843,6 +843,15 @@ impl Server {
                 repo,
                 *workflows,
                 *read_only,
+                &self.shared.tokens,
+            ),
+            Command::Repo {
+                command: RepoCommand::Look(RepoLookArgs { repo, file }),
+            } => super::repo_look::repo_look(
+                &self.config.get(),
+                &caller.actor.name(),
+                repo,
+                file.as_deref(),
                 &self.shared.tokens,
             ),
             Command::Gh(_) => {
