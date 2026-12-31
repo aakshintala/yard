@@ -29,6 +29,7 @@ fn setup() -> (Store, RoleMapping) {
     let mapping = RoleMapping {
         account: None,
         runner: None,
+        remote: None,
         granted: true,
     };
     (store, mapping)

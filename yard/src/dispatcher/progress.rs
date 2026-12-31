@@ -11,10 +11,12 @@
 //!
 //! Edit it for: How a tick's progress is noted, read or logged.
 
+use std::cell::RefCell;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use crate::ports::clock::Clock;
+use crate::service::work_log::{Span, WorkLog};
 use crate::types::Timestamp;
 
 /// Minutes a tick runs before `yard status` says so: ten times the default
@@ -171,6 +173,8 @@ impl TickProgress {
         TickRunning {
             progress: self,
             clock,
+            noting: None,
+            span: Default::default(),
         }
     }
 
@@ -214,14 +218,28 @@ impl TickProgress {
 pub(crate) struct TickRunning<'a> {
     progress: &'a TickProgress,
     clock: Arc<dyn Clock>,
+    /// Where each step's memory is noted, and the clock it is noted by.
+    noting: Option<(&'a WorkLog, &'a dyn Clock)>,
+    span: RefCell<Option<Span<'a>>>,
 }
 
-impl TickRunning<'_> {
+impl<'a> TickRunning<'a> {
+    /// Note each step from here in `work`.
+    pub(crate) fn note_in(&mut self, work: &'a WorkLog, clock: &'a dyn Clock) {
+        self.noting = Some((work, clock));
+    }
+
     /// The tick goes on to `step`, said in plain words. A step that runs
     /// again later in the tick adds to its entry, and counts once more.
     pub(crate) fn step(&self, step: &'static str) {
         let now = self.clock.monotonic();
         let cpu = thread_cpu();
+        if let Some((work, clock)) = self.noting {
+            // The step before ends before this one starts.
+            self.span.take();
+            self.span
+                .replace(Some(work.step(clock, format!("tick: {step}"))));
+        }
         if let Some(running) = self.progress.running().as_mut() {
             running.close(now, cpu);
             running.step = step;
@@ -233,6 +251,7 @@ impl TickRunning<'_> {
 
 impl Drop for TickRunning<'_> {
     fn drop(&mut self) {
+        self.span.take();
         let now = self.clock.monotonic();
         let cpu = thread_cpu();
         // The end is marked under the `running` lock, so no reader sees the

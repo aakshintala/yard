@@ -165,7 +165,7 @@ const HANGUP_EVENT: libc::c_short = 0;
 pub struct Runner {
     pub(crate) config: WorkerConfig,
     peers: Mutex<Vec<Arc<Peer>>>,
-    relays: Mutex<std::collections::HashMap<String, PathBuf>>,
+    relays: Mutex<std::collections::HashMap<String, relay::Open>>,
     /// Calls that reached a ticket lock, and calls that have run under one and
     /// let it go. The gap between them is the calls queued on a lock.
     pub(crate) queued: AtomicU64,
@@ -996,13 +996,15 @@ impl Runner {
                 own_uid_sends: !self.confined && self.config.role.is_none(),
                 ..self.config.live()
             };
-            if let Some(path) = self
-                .relays
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .get(key)
+            // The relay's socket, even while a lost link has it closed: it is
+            // opened again at the same path (role-machines.md section 3).
+            if self
+                .config
+                .role
+                .as_ref()
+                .is_some_and(|role| role.target.is_some())
             {
-                config.url = Some(format!("unix://{}", path.display()));
+                config.url = Some(self.relay_url(key));
             }
             let config = match &order.check {
                 Some(check) => config.with_check(check),

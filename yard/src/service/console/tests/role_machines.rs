@@ -63,6 +63,7 @@ fn api_role_thread_and_history_keep_intended_and_actual_routes_separate() {
             &RoleMapping {
                 account: None,
                 runner: None,
+                remote: None,
                 granted: true,
             },
             "lane-host",

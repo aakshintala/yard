@@ -497,6 +497,36 @@ impl Store {
         }
     }
 
+    /// The activation whose role route the job keyed `key` goes by: the
+    /// activation itself, or the parent of its plain helper. `None` for a
+    /// `--slot` helper and an edit job, which run elsewhere, a helper of no
+    /// activation, and a cache warm-up.
+    pub fn routed_activation(&self, key: &str) -> Result<Option<super::Activation>, StoreError> {
+        let helper: Option<Option<i64>> = self
+            .conn
+            .query_row(
+                "SELECT CASE WHEN edit IS NULL AND slot_repo IS NULL THEN parent END
+                 FROM jobs WHERE key = ?1 AND kind = ?2",
+                params![key, text(&JobKind::Helper)?],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if let Some(parent) = helper {
+            return parent.map(|id| self.activation(id)).transpose();
+        }
+        let Some(id) = key
+            .rsplit_once('-')
+            .and_then(|(_, id)| id.parse::<i64>().ok())
+        else {
+            return Ok(None);
+        };
+        match self.activation(id) {
+            Ok(row) => Ok((row.job_key() == key).then_some(row)),
+            Err(StoreError::NoActivation(_)) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
     /// Whether `key` is an edit job's.
     pub fn is_edit_job(&self, key: &str) -> Result<bool, StoreError> {
         Ok(self.conn.query_row(

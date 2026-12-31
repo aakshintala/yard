@@ -14,6 +14,11 @@ The page in the browser takes no new work and is deleted once the app covers it,
 - [app/threads.md](app/threads.md): How a channel draws its list · Thread and post controls · Editing a post · Links in a post · A stand-up · Dialog surfaces · Glyphs and words on buttons
 - [app/platforms.md](app/platforms.md): On the Mac · Theme · Text size · Tables · Code blocks · Accessibility · Where the code lives · How it is checked · Platforms · Linux desktop · Android and Windows · Budget
 
+## Stopping things
+
+On Restart a role and Stop a lane, Confirm with no selection says "Pick one first" and sends nothing.
+Choosing a role or ticket clears that message, but leaves a sent action's result or refusal in place.
+
 ## Setting up the address
 
 At first launch the app shows one field: the console's address.

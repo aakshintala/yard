@@ -602,6 +602,19 @@ pub fn count_at(path: &Path, role: &str, sql: &str) -> Result<i64, StoreError> {
     })
 }
 
+/// `sql` run on the store at `path` as `role`'s `yard query` would run it,
+/// whoever the caller is, for at most `time`. No lookup is recorded, and no
+/// connection of the caller's is used, so a slow statement holds nothing.
+pub fn query_at(
+    path: &Path,
+    role: &str,
+    sql: &str,
+    time: Duration,
+) -> Result<QueryRows, StoreError> {
+    let path = path.to_string_lossy().into_owned();
+    run_timed(path, Some(role.to_string()), sql, time)
+}
+
 /// [`run_query`] on a thread of its own, waited for at most `time`.
 fn run_timed(
     path: String,
