@@ -269,7 +269,28 @@ The after-presented signal did not fire in the earlier simulator run, so the sub
 The runner reads the structured `yard-page-measure` lines and reports hits or misses against 100 ms, 16.667 ms (a 60 Hz frame budget) and 30 MB (decimal) of process RSS growth.
 A frame-budget hit is not proof of zero physical dropped frames.
 Missing, invalid or duplicate timing lines are unmeasured, never replaced by process launch time.
+In a measurement run on an Apple device the inspection viewer also logs its own resident memory in bytes at 15 seconds after process start, in a `memory` event; a null, invalid, missing or duplicate figure is unmeasured.
 RSS without completed draw/scroll callbacks does not establish the memory target.
+
+### Real iPhone inspection run
+
+On a Mac with Xcode and a paired, trusted and unlocked iPhone, install the inspection copy with `python3 app/install.py iphone --page-viewer`.
+It uses the normal identifier, profile and entitlements and installs over the existing app without uninstalling it; reinstall the ordinary copy with `python3 app/install.py iphone` afterwards.
+Keep the phone awake and do not touch it while measuring; each case replaces the running instance of this bundle.
+Find its devicectl device identifier with `xcrun devicectl list devices` and use the configured iPhone bundle identifier.
+Run `python3 app/measure_viewer_phone.py DEVICE BUNDLE --with-pages-bytes N --without-pages-bytes N --size-method 'describe both builds and exports' > report.txt` from the repo root.
+The runner launches each bundled sample alone, then zero and ten pages; it captures the console for 25 seconds per case, and records the frame logs, the app's own 15-second RSS, and the same targets as the Mac report.
+An exit, launch error, locked device, missing callback, incomplete scroll, invalid or duplicate memory event is named or marked unmeasured, not scored as a figure.
+A disturbed scroll is repeated, not scored; a frame budget hit is not proof of scanout or zero physical dropped frames.
+The runner does not install, uninstall or access the normal app's data, but it does terminate an existing process with the same identifier before each launch.
+
+The size inputs are actual comparable per-device download-size estimates in bytes from the same distribution/export method, not the installed bundle size, the inspection binary size, or a zip made by this runner.
+To make the comparison without adding a shipped setting, build the ordinary release at the measured revision and a temporary source-only variant of that same revision without page drawing, using the same toolchain, signing, version, device thinning and distribution export for both.
+In the temporary variant replace `app/src/ui/thread/pages.rs` with a stub providing an empty default `Pages`, a no-op `landed`, `show` and `layer`, `take` returning `None`, and `split` returning the post's unchanged text and `None`; leave the rest of the app unchanged and do not enable `page-viewer` in either size build.
+This disconnects the page renderer and its page-specific dependencies from the normal app; check the resulting linked binary and export report to confirm they were eliminated, since runtime suppression alone does not remove their code.
+Use Xcode's distribution thinning report or the same App Store Connect per-device download-size estimate for both exports, record which in `--size-method`, and retain the temporary patch and both export reports with the figures.
+This comparison includes the posted-page integration as well as the renderer, and compiler/linker sharing may affect the delta; do not call it an exact accounting of individual dependencies.
+If those two comparable estimates or a verified no-page build are unavailable, leave download size unmeasured instead of substituting installed sizes.
 
 ### Apple runtime figures for the inspection slice
 
