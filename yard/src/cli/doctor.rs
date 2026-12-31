@@ -87,6 +87,7 @@ pub(crate) fn brief_files() -> Vec<String> {
     ];
     let mut files: Vec<String> = kinds.iter().map(|kind| format!("{kind}.md")).collect();
     files.extend(crate::briefs::METHOD_FILES.map(String::from));
+    files.push(crate::briefs::SKILLS_FILE.to_string());
     files.extend(
         [
             MERGE_BRIEF,
@@ -345,6 +346,7 @@ pub(crate) fn worker_checks(worker: &crate::worker::WorkerConfig) -> Vec<Check> 
 /// `PATH`.
 pub(crate) fn all_checks(config: &Config) -> Vec<Check> {
     let mut checks = start_checks(config);
+    checks.extend(rental_checks(config));
     let status = yardd_status(config);
     let loaded = || yardd_keys(&status);
     match &config.github {
@@ -1358,6 +1360,50 @@ fn push_check(key_set: bool, status: &Result<serde_json::Value, String>) -> Chec
         Err(why) => Check {
             note: Some(format!("cannot check: {why}")),
             ..Check::new(name, Ok(()))
+        },
+    }
+}
+
+fn rental_checks(config: &Config) -> Vec<Check> {
+    let mut checks = Vec::new();
+    for (name, rental) in &config.rentals {
+        checks.push(rental_key_check(
+            &format!("[rentals.{name}]"),
+            rental.key_path.as_deref(),
+            rental.key_credential.as_deref(),
+        ));
+    }
+    if let Some(network) = &config.network {
+        checks.push(rental_key_check(
+            "[network]",
+            network.key_path.as_deref(),
+            network.key_credential.as_deref(),
+        ));
+    }
+    for (name, host) in &config.hosts {
+        if host.rented.is_some() {
+            checks.push(Check::new(
+                format!("[hosts.{name}.rented]"),
+                Err("renting is not ready".into()),
+            ));
+        }
+    }
+    checks
+}
+
+fn rental_key_check(table: &str, path: Option<&Path>, credential: Option<&str>) -> Check {
+    let path = path.map(Path::to_path_buf).or_else(|| {
+        credential.and_then(|name| {
+            std::env::var_os("CREDENTIALS_DIRECTORY")
+                .filter(|dir| !dir.is_empty())
+                .map(|dir| PathBuf::from(dir).join(name))
+        })
+    });
+    match path {
+        Some(path) => Check::new(format!("{table} key"), key_file(&path)),
+        None => Check {
+            note: Some("cannot check: credential directory is not available to doctor".into()),
+            ..Check::new(format!("{table} key"), Ok(()))
         },
     }
 }

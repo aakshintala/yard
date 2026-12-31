@@ -23,6 +23,24 @@ fn after<'a>(src: &'a str, marker: &str) -> Vec<&'a str> {
         .collect()
 }
 
+/// Read a list item and its indented continuation lines, but not its siblings.
+fn item_containing<'a>(design: &'a str, marker: &str) -> Option<Vec<&'a str>> {
+    let mut lines = design.lines().skip_while(|line| !line.contains(marker));
+    let first = lines.next()?;
+    let mut item = vec![first];
+    item.extend(lines.take_while(|line| line.starts_with("  ") && !line.trim().is_empty()));
+    Some(item)
+}
+
+#[test]
+fn item_reader_excludes_adjacent_items() {
+    let design = "- The typed address: first.\n  Second.\n- Another item: wrong.\n  Also wrong.\n";
+    assert_eq!(
+        item_containing(design, "The typed address:"),
+        Some(vec!["- The typed address: first.", "  Second."])
+    );
+}
+
 #[test]
 fn every_line_the_address_field_shows_is_in_the_design() {
     let address = ADDRESS.split("#[cfg(test)]").next().unwrap();
@@ -64,10 +82,9 @@ fn every_line_the_address_field_shows_is_in_the_design() {
         "a line was added; name it in app.md: {lines:?}"
     );
     // Only the typed-address item counts, not other text that happens to hold the words.
-    let item = DESIGN
-        .lines()
-        .find(|l| l.contains("The typed address:"))
-        .expect("app.md has no typed-address item");
+    let item = item_containing(DESIGN, "The typed address:")
+        .expect("app.md has no typed-address item")
+        .join(" ");
     for line in lines {
         assert!(
             item.contains(&format!("\"{line}")),

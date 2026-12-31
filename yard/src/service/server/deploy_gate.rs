@@ -18,6 +18,7 @@ pub(super) fn needs_confirmed(command: &Command) -> bool {
         | Command::Query(_)
         | Command::Waits(_)
         | Command::Guide { .. }
+        | Command::Repo { .. }
         | Command::Credential(_) => true,
         Command::Status(args) => args.role.is_none() && args.note.is_none(),
         Command::Page { command } => match command {
@@ -179,7 +180,7 @@ pub(super) fn needs_confirmed(command: &Command) -> bool {
             FlakeCommand::List => true,
         },
         Command::Stats { command } => match command {
-            StatsCommand::Pipeline { .. } => true,
+            StatsCommand::Pipeline { .. } | StatsCommand::Speed => true,
         },
         Command::Claim(_)
         | Command::Run(_)
@@ -203,6 +204,7 @@ pub(super) fn needs_confirmed(command: &Command) -> bool {
         | Command::GhToken(_)
         | Command::Gh(_) => false,
         Command::Find(args) => args.only_reads(),
+        Command::Skill { .. } => true,
         Command::Decision { command } => match command {
             DecisionCommand::Record { .. }
             | DecisionCommand::Use { .. }

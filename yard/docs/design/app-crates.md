@@ -2,19 +2,36 @@
 
 ## One-screen plan
 
-- **The problem is spread jobs more than build time.** Showing a post, refreshing data, moving between screens and acting on a post are each done in many modules. In 14 days 114 of 275 UI changes touched three or more top-level UI modules. Moving the same code into crates would leave 186 of 287 changes (65%) crossing a crate boundary.
-- **So each spread job gets one owner first, and code moves after.** A step is a redesign or a move, never both in one PR.
-- **Six library crates and the app**, in this order from the bottom: `client`, `rules`, `device`, `draw`, `core`, `talk`, then `yard-app`, which keeps the other screens. Section 5 says which may use which.
+- **The problem is spread jobs more than build time.**
+  Showing a post, refreshing data, moving between screens and acting on a post are each done in many modules.
+  In 14 days 114 of 275 UI changes touched three or more top-level UI modules.
+  Moving the same code into crates would leave 186 of 287 changes (65%) crossing a crate boundary.
+- **So each spread job gets one owner first, and code moves after.**
+  A step is a redesign or a move, never both in one PR.
+- **Six library crates and the app**, in this order from the bottom: `client`, `rules`, `device`, `draw`, `core`, `talk`, then `yard-app`, which keeps the other screens.
+  Section 5 says which may use which.
 - **Rules about what to show live in `rules`**, which has no Rune, so they are tested without a window.
-- **Screens reach shared state downwards.** `core` holds `State` and navigation and keeps each screen as a trait object. A screen opens another by a `Route` value. Only the app's list of screens names them all.
-- **Do not expect much faster one-line rebuilds.** They take 3 to 7 seconds now. A split would save about 20% of the lines compiled per change on average (estimate), and nothing for a change to `client`. This is the shakiest assumption, so the first move, `client`, measures it and has a stop rule.
-- **21 steps**: 13 redesigns and 8 moves. None needs a long pause.
+- **Screens reach shared state downwards.**
+  `core` holds `State` and navigation and keeps each screen as a trait object.
+  A screen opens another by a `Route` value.
+  Only the app's list of screens names them all.
+- **Do not expect much faster one-line rebuilds.**
+  They take 3 to 7 seconds now.
+  A split would save about 20% of the lines compiled per change on average (estimate), and nothing for a change to `client`.
+  This is the shakiest assumption, so the first move, `client`, measures it and has a stop rule.
+- **21 steps**: 13 redesigns and 8 moves.
+  None needs a long pause.
 
-Status: design only; no code has moved. Ticket t-3194. Read at 2dd61263c on 2026-12-30. Counts are of that commit. "14 days" is the 14 days before it.
+Status: design only; no code has moved.
+Ticket t-3194.
+Read at 2dd61263c on 2026-12-30.
+Counts are of that commit.
+"14 days" is the 14 days before it.
 
 ## 1. What a build costs today
 
-Measured in a build slot on the box (Linux, 28 cores, 30 GB), shared with other jobs, so wall times are noisy. Peak memory is the largest single process.
+Measured in a build slot on the box (Linux, 28 cores, 30 GB), shared with other jobs, so wall times are noisy.
+Peak memory is the largest single process.
 
 | Build | Wall | CPU (user) | Peak memory |
 |---|---|---|---|
@@ -30,24 +47,38 @@ Measured in a build slot on the box (Linux, 28 cores, 30 GB), shared with other 
 
 What this says:
 
-- About seven eighths of a cold build is Rune and other dependencies. A split does not change that.
-- One-line rebuilds are already short. What a split can lower is the non-incremental build (a job's first build in a slot, and release), its peak memory, and how much code one change must read.
-- Not measured: clippy, release, Mac and iPhone builds. Whether CI builds incrementally is UNVERIFIED.
+- About seven eighths of a cold build is Rune and other dependencies.
+  A split does not change that.
+- One-line rebuilds are already short.
+  What a split can lower is the non-incremental build (a job's first build in a slot, and release), its peak memory, and how much code one change must read.
+- Not measured: clippy, release, Mac and iPhone builds.
+  Whether CI builds incrementally is UNVERIFIED.
 
 Command for a row: edit one line, then `yard slot run -- sh -c 'cd app && CARGO_INCREMENTAL=0 /usr/bin/time -v cargo test --locked --lib --no-run'`.
 
 ## 2. Today's modules and what refers to what
 
-`app/src` is 148,099 lines, of which 65,198 are production code. `python3 app/module_map.py --at 2dd61263c` prints every figure in this section except the reasons and the target of each name; without `--at` it reads the working tree, so a later step can compare. It takes a second and compiles nothing. Its header states the rules, and `LAYERS` in it is the table of layers below. What it searches:
+`app/src` is 148,099 lines, of which 65,198 are production code.
+`python3 app/module_map.py --at 2dd61263c` prints every figure in this section except the reasons and the target of each name; without `--at` it reads the working tree, so a later step can compare.
+It takes a second and compiles nothing.
+Its header states the rules, and `LAYERS` in it is the table of layers below.
+What it searches:
 
 - Modules: every `.rs` file under `app/src`, named by its path and summed by top-level module (`client`, `ui::thread`).
 - Left out: test files, `#[cfg(test)]` items, comments and strings.
-- References: each leaf of a `use` tree (`\buse\s+([^;]+);`) and each path with `::` elsewhere (`(?<![\w:.])((?:\w+::)+\w+)`). A path is followed from `crate`, `super`, `self`, a child module or a module that a `use` brought in, down the longest run of module names; the next name is the item. A path that starts elsewhere is another crate's or a type's, and is not counted.
-- Counting: a `use` of an item counts once, and so does each `module::item` path. A `use` of a module counts nothing itself. A name used bare after its `use`, a method call and a field are not counted, and a glob counts once. So these are references in text, not compiler edges.
+- References: each leaf of a `use` tree (`\buse\s+([^;]+);`) and each path with `::` elsewhere (`(?<![\w:.])((?:\w+::)+\w+)`).
+  A path is followed from `crate`, `super`, `self`, a child module or a module that a `use` brought in, down the longest run of module names; the next name is the item.
+  A path that starts elsewhere is another crate's or a type's, and is not counted.
+- Counting: a `use` of an item counts once, and so does each `module::item` path.
+  A `use` of a module counts nothing itself.
+  A name used bare after its `use`, a method call and a field are not counted, and a glob counts once.
+  So these are references in text, not compiler edges.
 - Cycles: the strongly connected components (Tarjan) of the graph of top-level modules, with references inside one module dropped.
 - Wrong way: references whose target layer is above their own, summed over the table of layers.
 
-**One cycle holds 84 modules and 61,410 production lines**: `client`, `platform`, `pictures`, `ended` and nearly all of `ui`. Nothing in it can become a crate until references are cut. Outside it are small leaves: `address`, `bundle`, `flags`, `prefs`, `profile`, `push_key`, `time`, and in `ui` `emoji`, `lines`, `link_cut`, `page`, `pull`, `row_text`.
+**One cycle holds 84 modules and 61,410 production lines**: `client`, `platform`, `pictures`, `ended` and nearly all of `ui`.
+Nothing in it can become a crate until references are cut.
+Outside it are small leaves: `address`, `bundle`, `flags`, `prefs`, `profile`, `push_key`, `time`, and in `ui` `emoji`, `lines`, `link_cut`, `page`, `pull`, `row_text`.
 
 Most used, by number of modules that refer to them: `ui` 75, `client` 64, `home` 44, `icons` 36, `theme` 32, `thread` 23, `settings` 23, `channel` 22, `signin` 22, `platform` 18, `ticket` 16.
 
@@ -65,7 +96,8 @@ Why so many point at screens: they use something a screen happens to hold.
 
 ### Today's modules laid on the target layers
 
-Production lines, then all lines with tests. `screens` and `app` are two layers of one crate, `yard-app` (section 5).
+Production lines, then all lines with tests.
+`screens` and `app` are two layers of one crate, `yard-app` (section 5).
 
 | Layer | Today's modules | Production | All |
 |---|---|---|---|
@@ -78,7 +110,8 @@ Production lines, then all lines with tests. `screens` and `app` are two layers 
 | `screens` | every other `ui` module: `home`, `recent`, `needs`, `search`, `ticket`, `tickets`, `system*`, `session`, `report*`, `settings`, `setting`, `sheet`, `shelf`, `act`, `enrol`, `about` and the rest | 23,568 | 59,030 |
 | `app` | `layout`, `mac`, `bar`, `notify`, `page_viewer`, `web`, `main.rs`, and the whole-app tests | 2,305 | 12,783 |
 
-References from the row to the column. Anything right of the diagonal points the wrong way, 321 in all:
+References from the row to the column.
+Anything right of the diagonal points the wrong way, 321 in all:
 
 | From \ to | client | rules | device | draw | core | talk | screens | app |
 |---|---|---|---|---|---|---|---|---|
@@ -93,7 +126,9 @@ References from the row to the column. Anything right of the diagonal points the
 
 ## 3. Recent wide changes
 
-**Rule for the list.** Of the 14 days' commits, the 15 that touched the most top-level production modules under `app/src/ui`, leaving out format-only changes, dead-code deletion, Rune bumps, colour and glyph sweeps, and moves of comments. Left out by that rule: 38bb80204, 1c0004a45, 739fa08ab, c5eac5b48, 433287852, a818d0c57, 03b02bf84.
+**Rule for the list.**
+Of the 14 days' commits, the 15 that touched the most top-level production modules under `app/src/ui`, leaving out format-only changes, dead-code deletion, Rune bumps, colour and glyph sweeps, and moves of comments.
+Left out by that rule: 38bb80204, 1c0004a45, 739fa08ab, c5eac5b48, 433287852, a818d0c57, 03b02bf84.
 
 | Change | UI modules | What made it wide |
 |---|---|---|
@@ -117,7 +152,9 @@ The last two show that giving a job one owner works here: `conversation.rs` now 
 
 ## 4. Jobs spread over modules
 
-Paths are under `app/src/ui/` unless they start with another folder. Each owner is named with the crate it ends in; until the moves it is a module of the one crate. The interfaces show the shape; a step may change a name.
+Paths are under `app/src/ui/` unless they start with another folder.
+Each owner is named with the crate it ends in; until the moves it is a module of the one crate.
+The interfaces show the shape; a step may change a name.
 
 ### 4.1 Loading, keeping and refreshing data
 
@@ -151,9 +188,12 @@ impl<T> Loaded<T> {
 pub fn read<T>(st: &mut State, at: Slot<T>, why: Why, get: impl FnOnce(&dyn Fetch, &str) -> Result<T, ReadError>);
 ```
 
-`Slot<T>` finds the `Loaded<T>` again when the answer lands, or finds nothing when its screen has closed. `Why` is Opened, Timer, Pulled, Retry or AfterWrite. Joining a new page to an old one stays with the feature, as a function given to `land`.
+`Slot<T>` finds the `Loaded<T>` again when the answer lands, or finds nothing when its screen has closed.
+`Why` is Opened, Timer, Pulled, Retry or AfterWrite.
+Joining a new page to an old one stays with the feature, as a function given to `land`.
 
-**Deleted:** the 15 types, the hand-written late-answer checks, and the per-screen `tick`, `pulled` and `reread` bodies that only start a read. The two caches' files stay as storage behind `Loaded`.
+**Deleted:** the 15 types, the hand-written late-answer checks, and the per-screen `tick`, `pulled` and `reread` bodies that only start a read.
+The two caches' files stay as storage behind `Loaded`.
 
 ### 4.2 Navigation
 
@@ -182,7 +222,8 @@ pub fn go(st: &mut State, to: Route, via: Via);
 pub fn back(st: &mut State);
 ```
 
-`landing` holds the rules now in `open_place`, `open_thread`, `places` and `layout::narrow_target`, as a table a plain test can read. Leaving a screen calls that screen's own hook, so `nav` stops naming `ticket`.
+`landing` holds the rules now in `open_place`, `open_thread`, `places` and `layout::narrow_target`, as a table a plain test can read.
+Leaving a screen calls that screen's own hook, so `nav` stops naming `ticket`.
 
 **Deleted:** the per-screen `open` functions, except the code that builds a screen from its route; `places::open*`; `home::open_*`; `links::open_place`; `mac::open_thread`.
 
@@ -243,7 +284,8 @@ pub fn menu(on: Subject, k: &Kit) -> El;                  // the phone's sheet o
 
 ### 4.5 Phone and Mac versions of one screen
 
-Search: `grep -rnE 'device\.phone|\.phone\b|is_phone|WIDE' app/src/ui`. The switch is in 29 files: image 20, thread/view 8, thread/tick 6, post_actions 6, search 4, three each in thread, thread/edit, report/week, recent, mac_box, channel and channel/entry, two or one in 17 more.
+Search: `grep -rnE 'device\.phone|\.phone\b|is_phone|WIDE' app/src/ui`.
+The switch is in 29 files: image 20, thread/view 8, thread/tick 6, post_actions 6, search 4, three each in thread, thread/edit, report/week, recent, mac_box, channel and channel/entry, two or one in 17 more.
 
 | Piece | Where |
 |---|---|
@@ -261,13 +303,15 @@ pub struct Composer { /* target, draft, picks, files, model, send state */ }    
 impl Composer { pub fn view(&self, k: &Kit, l: &Layout) -> El; pub fn send(st: &mut State, to: Target, tx: &mut Tx); }
 ```
 
-The two boxes stay different drawings where the devices differ (the Mac's keys and formatting, the phone's focus), over one model. A screen asks `Layout` what it needs, such as `touch`, and not which device it is.
+The two boxes stay different drawings where the devices differ (the Mac's keys and formatting, the phone's focus), over one model.
+A screen asks `Layout` what it needs, such as `touch`, and not which device it is.
 
 **Deleted:** the two `Parts` types, the two draft-saving paths, and the side channels above.
 
 ## 5. Target crates
 
-All live in `app/crates/`, in the app's own workspace. `yard-app` stays the root package.
+All live in `app/crates/`, in the app's own workspace.
+`yard-app` stays the root package.
 
 | Crate | Holds | May use | Why it is a crate |
 |---|---|---|---|
@@ -283,20 +327,32 @@ Cargo refuses a cycle between crates, so the "may use" column is the check.
 
 **Dropped, and why:**
 
-- *A crate for the other screens, with a thin app over it.* `yard-app` compiles whenever a screen changes, and all of the frame is 2,305 lines, so the split would save nothing for a screen and improve none of the five kinds of change in section 7. The layer count (section 8) keeps screens from naming the frame. The binary itself is already thin: `main.rs` calls `ui::start`.
-- *One crate per screen.* 98 pairs of screens refer to each other 301 times, and `Route` removes only the openings.
-- *One crate for the phone and one for the Mac.* Both draw the same screens; the switch is inside a view.
-- *Client and wire types apart.* Each read's types sit beside its function and change together.
-- *A crate for `yard-notify`.* It links no Rune today by including two files by path. A crate improves none of the five kinds either, and unblocks no step.
+- *A crate for the other screens, with a thin app over it.*
+  `yard-app` compiles whenever a screen changes, and all of the frame is 2,305 lines, so the split would save nothing for a screen and improve none of the five kinds of change in section 7.
+  The layer count (section 8) keeps screens from naming the frame.
+  The binary itself is already thin: `main.rs` calls `ui::start`.
+- *One crate per screen.*
+  98 pairs of screens refer to each other 301 times, and `Route` removes only the openings.
+- *One crate for the phone and one for the Mac.*
+  Both draw the same screens; the switch is inside a view.
+- *Client and wire types apart.*
+  Each read's types sit beside its function and change together.
+- *A crate for `yard-notify`.*
+  It links no Rune today by including two files by path.
+  A crate improves none of the five kinds either, and unblocks no step.
 
 ## 6. How screens reach shared state
 
-Rune stores a press handler without its type and turns it back into the app's one state type when it runs; a handler written for another type panics. It has no general way to narrow a handler to part of the state (read in Rune's source at the pinned commit). Two rules follow:
+Rune stores a press handler without its type and turns it back into the app's one state type when it runs; a handler written for another type panics.
+It has no general way to narrow a handler to part of the state (read in Rune's source at the pinned commit).
+Two rules follow:
 
-- `State` must be defined **below** every crate that writes `|st: &mut State|`. So it is in `core`, below `talk`.
+- `State` must be defined **below** every crate that writes `|st: &mut State|`.
+  So it is in `core`, below `talk`.
 - `draw` is below `State`, so it takes handlers ready made.
 
-`State` cannot then name a screen's type. It holds:
+`State` cannot then name a screen's type.
+It holds:
 
 ```rust
 // core
@@ -312,11 +368,22 @@ pub trait Screen: Any {
 pub struct Feature { pub open: fn(&mut State, &Route) -> Option<Box<dyn Screen>>, pub frame: fn(&mut State), pub start: fn(&mut State) }
 ```
 
-- **Registration.** At start `yard-app` passes `core` a list of `Feature`s, those of `talk` and its own. `poll` runs over the open screens and that list, in list order, in place of 25 names. The list's order is today's order in `poll`.
-- **Borrowing.** A hook needs `&mut State`, which owns the screen. `core` takes the screen out of the stack, calls the hook and puts it back, so a hook must not look for its own screen in `State`. Step 9 proves this on the thread screen first.
-- **A screen's own data.** Where code matches `Screen::Thread(t)` now (30 files or more), a caller in the same crate asks `st.screen::<Thread>()`. A caller in another crate must not ask; it uses a `Route` or `core::loading`.
-- **State only one feature reads.** Of about 80 fields, few are shared: `screens` is read by 28 modules, `nav` 25, `width` 14, `prefs` 12, `clock` 12, `device` 11, and most others by three or fewer. The rest move into a slot looked up by type, `st.of::<Acts>()`, owned by the feature.
-- **`Device`** (ui.rs:226 to 297) mixes facts about the device with state of the open menu or box. The facts stay in `core`; the rest goes to its feature's slot.
+- **Registration.**
+  At start `yard-app` passes `core` a list of `Feature`s, those of `talk` and its own.
+  `poll` runs over the open screens and that list, in list order, in place of 25 names.
+  The list's order is today's order in `poll`.
+- **Borrowing.**
+  A hook needs `&mut State`, which owns the screen.
+  `core` takes the screen out of the stack, calls the hook and puts it back, so a hook must not look for its own screen in `State`.
+  Step 9 proves this on the thread screen first.
+- **A screen's own data.**
+  Where code matches `Screen::Thread(t)` now (30 files or more), a caller in the same crate asks `st.screen::<Thread>()`.
+  A caller in another crate must not ask; it uses a `Route` or `core::loading`.
+- **State only one feature reads.**
+  Of about 80 fields, few are shared: `screens` is read by 28 modules, `nav` 25, `width` 14, `prefs` 12, `clock` 12, `device` 11, and most others by three or fewer.
+  The rest move into a slot looked up by type, `st.of::<Acts>()`, owned by the feature.
+- **`Device`** (ui.rs:226 to 297) mixes facts about the device with state of the open menu or box.
+  The facts stay in `core`; the rest goes to its feature's slot.
 
 ### References to cut first
 
@@ -334,7 +401,8 @@ pub struct Feature { pub open: fn(&mut State, &Route) -> Option<Box<dyn Screen>>
 
 ## 7. Five common kinds of change
 
-"Rebuilt" is production lines compiled again, as a share of 65,198, from the sizes in section 2. The target shares are **estimates**: the redesigns will change the sizes.
+"Rebuilt" is production lines compiled again, as a share of 65,198, from the sizes in section 2.
+The target shares are **estimates**: the redesigns will change the sizes.
 
 | Kind | Example | Modules today | Rebuilt today | Crates touched at the end | Rebuilt at the end | Steps that improve it |
 |---|---|---|---|---|---|---|
@@ -346,20 +414,29 @@ pub struct Feature { pub open: fn(&mut State, &Route) -> Option<Box<dyn Screen>>
 
 What this honestly gives:
 
-- The gain is in the "touched" columns, from the redesigns. The rebuild gain is small wherever a low crate is touched.
-- Replaying the 287 commits of the 14 days that changed production files, with today's code in the new crates, 101 touch one crate, 81 two and 105 three or more. By the lowest crate each touches, a change would compile about 80% of what it compiles now. One that touches only `yard-app` compiles 40%; one that starts in `client`, all of it.
+- The gain is in the "touched" columns, from the redesigns.
+  The rebuild gain is small wherever a low crate is touched.
+- Replaying the 287 commits of the 14 days that changed production files, with today's code in the new crates, 101 touch one crate, 81 two and 105 three or more.
+  By the lowest crate each touches, a change would compile about 80% of what it compiles now.
+  One that touches only `yard-app` compiles 40%; one that starts in `client`, all of it.
 - A sixth gain is not in the table: a change to `draw` or `rules` alone can run its own tests without compiling `talk` or the other screens.
 
 ## 8. Steps
 
-**R** is a redesign and **M** a move. Each is one ticket, one build session and one PR, and main is green after each.
+**R** is a redesign and **M** a move.
+Each is one ticket, one build session and one PR, and main is green after each.
 
 Rules for all of them:
 
 - An M step changes no behaviour and no kept drawing: `git diff --stat app/screens/` is empty, and the count from `cargo nextest list --workspace` is the same before and after.
-- An R step names the behaviour it keeps below. Its kept drawings must not change either. A redesign that finds a difference between two copies keeps each as it is, as an option, and reports it. Making them the same is the owner's choice, in another ticket.
+- An R step names the behaviour it keeps below.
+  Its kept drawings must not change either.
+  A redesign that finds a difference between two copies keeps each as it is, as an option, and reports it.
+  Making them the same is the owner's choice, in another ticket.
 - An R step adds the plain tests for its rules before it deletes the old code.
-- `app/tests/layers.rs`, from step 1, assigns each module to its target crate, counts the references pointing the wrong way for each pair, and fails when a count rises. Each step lowers the counts it cuts. This keeps other app work from adding new ones.
+- `app/tests/layers.rs`, from step 1, assigns each module to its target crate, counts the references pointing the wrong way for each pair, and fails when a count rises.
+  Each step lowers the counts it cuts.
+  This keeps other app work from adding new ones.
 
 | # | Kind | Step | Improves | After |
 |---|---|---|---|---|
@@ -401,22 +478,34 @@ Rules for all of them:
 
 ### Step 2, the first crate
 
-It tests the shakiest assumption, that a crate boundary is worth what it costs, on the crate with the fewest cuts. It also proves the machinery every later move needs (section 10).
+It tests the shakiest assumption, that a crate boundary is worth what it costs, on the crate with the fewest cuts.
+It also proves the machinery every later move needs (section 10).
 
-Measure on the same machine, before and after, three runs each, and give the medians: the last four rows of section 1, plus the same rows for one line in `client.rs`. Use CPU time and peak memory to decide, since wall time on a shared machine is noisy.
+Measure on the same machine, before and after, three runs each, and give the medians: the last four rows of section 1, plus the same rows for one line in `client.rs`.
+Use CPU time and peak memory to decide, since wall time on a shared machine is noisy.
 
-- **Go on with the later moves** when a non-incremental test build after a `ui/thread.rs` edit uses at least 5% less CPU or peak memory, and no incremental rebuild is more than 1 s slower. `client` is 7% of all lines, so 5% is near the most it can give.
-- **Otherwise stop the moves.** Keep `client` as a crate if nothing got slower, since it holds Rune out; undo it if something did. Steps 3 to 16 go on either way: they are what narrows changes. Steps 17 to 21 then wait for a new reason, and the count in `app/tests/layers.rs` keeps the layers.
+- **Go on with the later moves** when a non-incremental test build after a `ui/thread.rs` edit uses at least 5% less CPU or peak memory, and no incremental rebuild is more than 1 s slower.
+  `client` is 7% of all lines, so 5% is near the most it can give.
+- **Otherwise stop the moves.**
+  Keep `client` as a crate if nothing got slower, since it holds Rune out; undo it if something did.
+  Steps 3 to 16 go on either way: they are what narrows changes.
+  Steps 17 to 21 then wait for a new reason, and the count in `app/tests/layers.rs` keeps the layers.
 
 ### App work during the moves
 
-- Steps 1 to 16 pause nothing. They work inside the one crate, and git follows a moved file when main is merged into an open branch.
-- Step 21 moves the most files (45,268 lines with tests). **App merges pause from that PR's last merge of main until it lands, about one CI run** (the app job's limit is 45 minutes). Otherwise a file added to the old folder in between would be left where no crate compiles it, and its tests would vanish without a failure. Tickets keep building meanwhile.
-- Steps 2 and 17 to 20 need no pause. They move few files, and the test count above catches a file left behind.
+- Steps 1 to 16 pause nothing.
+  They work inside the one crate, and git follows a moved file when main is merged into an open branch.
+- Step 21 moves the most files (45,268 lines with tests).
+  **App merges pause from that PR's last merge of main until it lands, about one CI run** (the app job's limit is 45 minutes).
+  Otherwise a file added to the old folder in between would be left where no crate compiles it, and its tests would vanish without a failure.
+  Tickets keep building meanwhile.
+- Steps 2 and 17 to 20 need no pause.
+  They move few files, and the test count above catches a file left behind.
 
 ## 9. Large files
 
-Commits are of the 14 days, first parent. Split once: by step 3 or 4, within the crate, so the later move carries whole files.
+Commits are of the 14 days, first parent.
+Split once: by step 3 or 4, within the crate, so the later move carries whole files.
 
 | File | Commits | Lines | Splits into | Step |
 |---|---|---|---|---|
@@ -430,56 +519,129 @@ Commits are of the 14 days, first parent. Split once: by step 3 or 4, within the
 | `ui/recent.rs` | 13 | 2,159 | `recent/reads.rs` (184 to 540), `recent/rows.rs` (542 to 779), `recent/tests.rs` (from 833) | 4 |
 | `ui/mac_box.rs` | 13 | 1,920 | `mac_box/keys.rs` (22 to 180, 366 to 545), `mac_box/tests.rs` (from 626) | 4 |
 
-- **The four not checked before collide little**: 13 to 19 commits each, against 93 for `ui.rs`. Most of their length is tests.
-- **Channel and thread** changed together most, 41 times, then `ui.rs` with `thread` 37 and with `channel` 33. Splitting files does not cure that; steps 8 to 13 do.
-- `ui/needs.rs` (34 commits) and `ui/ticket.rs` (29) are not split here. Steps 8, 11 and 12 take their reads and rows out.
+- **`ui/home.rs` split (t-3252):** role names, opening places, lists, health and capsules live in the five Home modules above.
+  The move preserves behaviour, kept drawings and the workspace test count, and updates filters for moved tests.
+- **`ui/thread.rs` split (t-3251):** reading, seen markers and picks live in the three modules above; thread state and opening remain in `thread.rs`.
+  The move preserves behaviour, kept drawings, test names and the workspace test count.
+- **`ui.rs` split (t-3250):** device, state, polling, controls and reading live in the five modules above; `start` and the screens list remain in `ui.rs`.
+  The move preserves behaviour, kept drawings and the workspace test count, and updates filters for moved tests.
+- **The four not checked before collide little**: 13 to 19 commits each, against 93 for `ui.rs`.
+  Most of their length is tests.
+- **Channel and thread** changed together most, 41 times, then `ui.rs` with `thread` 37 and with `channel` 33.
+  Splitting files does not cure that; steps 8 to 13 do.
+- `ui/needs.rs` (34 commits) and `ui/ticket.rs` (29) are not split here.
+  Steps 8, 11 and 12 take their reads and rows out.
 
 ## 10. What depends on the package's shape
 
-**Workspace and test selection.** With a root package, a plain `cargo test` covers that package only, so tests in a new crate would be skipped without a failure. Step 2 sets `[workspace] members = ["crates/*"]` and `default-members = [".", "crates/*"]`, and adds `--workspace` in `.github/workflows/app.yml` (build, clippy, nextest), `app/bump-rune.py`, `app/AGENTS.md`, and the app's `host_checks` and `generated` in `yard/yard.example.toml`, with its copy in `yard/deploy/INSTALL.md`. The deployed config is a separate owner step. `cargo fmt --check` becomes `cargo fmt --all --check`.
+**Workspace and test selection.**
+With a root package, a plain `cargo test` covers that package only, so tests in a new crate would be skipped without a failure.
+Step 2 sets `[workspace] members = ["crates/*"]` and `default-members = [".", "crates/*"]`, and adds `--workspace` in `.github/workflows/app.yml` (build, clippy, nextest), `app/bump-rune.py`, `app/AGENTS.md`, and the app's `host_checks` and `generated` in `yard/yard.example.toml`, with its copy in `yard/deploy/INSTALL.md`.
+The deployed config is a separate owner step.
+`cargo fmt --check` becomes `cargo fmt --all --check`.
 
-**Test-only code across crates.** `cfg(test)` is off in a crate built for another crate's tests. `ui.rs` has 35 such places, `platform/notify` 14, `image` 11, `platform.rs` 9, and others a few. Each crate gets a `test-support` feature, turned on only from `[dev-dependencies]`. Code that must differ in tests is `cfg(any(test, feature = "test-support"))`, or better a value passed in. `ui.rs:839` `local`, which uses UTC in tests, becomes the injected clock. Step 2 proves this on `client`.
+**Test-only code across crates.**
+`cfg(test)` is off in a crate built for another crate's tests.
+`ui.rs` has 35 such places, `platform/notify` 14, `image` 11, `platform.rs` 9, and others a few.
+Each crate gets a `test-support` feature, turned on only from `[dev-dependencies]`.
+Code that must differ in tests is `cfg(any(test, feature = "test-support"))`, or better a value passed in.
+`ui.rs:839` `local`, which uses UTC in tests, becomes the injected clock.
+Step 2 proves this on `client`.
 
 **Where tests live.**
 
 - About 170 tests go with `client`, 38 with `rules`, 85 with `device` and 99 with `draw` (counted from the sizes in section 2).
-- `talk` and the other screens have about 1,550 tests that run the app with no window. Those of the other screens stay in `yard-app`; about 640 are `talk`'s. A crate below `yard-app` cannot start the whole app: a dev-dependency back up would build its types twice, and they would not match. So `core`'s `test-support` holds the present helpers (`runtime`, `until`, `compare`) and takes the list of `Feature`s. A test that opens only its own crate's screens stays with them; one that crosses goes to `yard-app`. How many cross is UNVERIFIED; step 16 counts them and puts the number in step 21's ticket.
+- `talk` and the other screens have about 1,550 tests that run the app with no window.
+  Those of the other screens stay in `yard-app`; about 640 are `talk`'s.
+  A crate below `yard-app` cannot start the whole app: a dev-dependency back up would build its types twice, and they would not match.
+  So `core`'s `test-support` holds the present helpers (`runtime`, `until`, `compare`) and takes the list of `Feature`s.
+  A test that opens only its own crate's screens stays with them; one that crosses goes to `yard-app`.
+  How many cross is UNVERIFIED; step 16 counts them and puts the number in step 21's ticket.
 - `app/src/prefs.rs`'s sample of old settings reads types of `attach`, `cards` and `compose`, so that test goes up to `yard-app`.
 
-**Fixtures and paths.** `fixture!`, `app/screens/`, `app/tests/fonts/`, `app/src/fixture_audit.rs`, the source scan in `app/src/prefs.rs`, and `app/tests/design_lines.rs` all build paths from `CARGO_MANIFEST_DIR`, which changes in a sub-crate. `include_str!` needs its path when it compiles, so a function that finds `app/` cannot serve `fixture!`. Step 2 adds a variable that Cargo sets for every crate it builds, in a new `app/.cargo/config.toml`:
+**Fixtures and paths.**
+`fixture!`, `app/screens/`, `app/tests/fonts/`, `app/src/fixture_audit.rs`, the source scan in `app/src/prefs.rs`, and `app/tests/design_lines.rs` all build paths from `CARGO_MANIFEST_DIR`, which changes in a sub-crate.
+`include_str!`
+needs its path when it compiles, so a function that finds `app/` cannot serve `fixture!`.
+Step 2 adds a variable that Cargo sets for every crate it builds, in a new `app/.cargo/config.toml`:
 
 ```toml
 [env]
 YARD_APP_DIR = { value = ".", relative = true, force = true }
 ```
 
-- **Included files, at compile time.** `fixture!` becomes `include_str!(concat!(env!("YARD_APP_DIR"), "/../yard/console/fixtures/", $path))`. The same change goes to the other `include_str!`s that use `CARGO_MANIFEST_DIR`: `ui/mark.rs` (production code), `ui/report/tests/served.rs`, `showcase_tests.rs` and `app/tests/`. An include that climbs by `../` (`ui/channel/direct_tests.rs`, `ui/sheet/tests.rs` and others) breaks when its file moves, so the step that moves the file rewrites it as `fixture!`, or with `YARD_APP_DIR` when it is not a console fixture.
-- **Files read while a test runs.** These use `Path::new(env!("YARD_APP_DIR"))` in place of `CARGO_MANIFEST_DIR`. No helper function is needed.
-- **The macro.** `fixtures.rs` and its `reads` move to `client` with step 2, behind `test-support`. Every use of `fixture!` today is in them, `client/inbox.rs` or `client/ticket.rs`. The first later crate that needs it exports it from `client`; `env!` gives the same directory in every crate.
-- **Scans.** `fixture_audit.rs` and the scan in `prefs.rs` must read `src` and `crates/*/src`.
-- **Where Cargo runs.** Cargo reads this file only when run from inside `app/`, which `app/AGENTS.md` already requires. From elsewhere the build stops with `YARD_APP_DIR` not defined. `force` makes the file win over a value already in the environment. Both were tried on a scratch workspace of this shape, with a root crate and `crates/client` reading one fixture through the macro.
+- **Included files, at compile time.**
+  `fixture!`
+  becomes `include_str!(concat!(env!("YARD_APP_DIR"), "/../yard/console/fixtures/", $path))`.
+  The same change goes to the other `include_str!`s that use `CARGO_MANIFEST_DIR`: `ui/mark.rs` (production code), `ui/report/tests/served.rs`, `showcase_tests.rs` and `app/tests/`.
+  An include that climbs by `../` (`ui/channel/direct_tests.rs`, `ui/sheet/tests.rs` and others) breaks when its file moves, so the step that moves the file rewrites it as `fixture!`, or with `YARD_APP_DIR` when it is not a console fixture.
+- **Files read while a test runs.**
+  These use `Path::new(env!("YARD_APP_DIR"))` in place of `CARGO_MANIFEST_DIR`.
+  No helper function is needed.
+- **The macro.**
+  `fixtures.rs` and its `reads` move to `client` with step 2, behind `test-support`.
+  Every use of `fixture!`
+  today is in them, `client/inbox.rs` or `client/ticket.rs`.
+  The first later crate that needs it exports it from `client`; `env!`
+  gives the same directory in every crate.
+- **Scans.**
+  `fixture_audit.rs` and the scan in `prefs.rs` must read `src` and `crates/*/src`.
+- **Where Cargo runs.**
+  Cargo reads this file only when run from inside `app/`, which `app/AGENTS.md` already requires.
+  From elsewhere the build stops with `YARD_APP_DIR` not defined.
+  `force` makes the file win over a value already in the environment.
+  Both were tried on a scratch workspace of this shape, with a root crate and `crates/client` reading one fixture through the macro.
 
 Kept drawings stay in `app/screens/`.
 
-**Test names.** A move changes a test's path. `app/.config/nextest.toml`, `yard/scripts/quarantine/app/` and the build-host checks (`yard/scripts/check-tests.sh`) name tests by path. Each move updates them in the same PR. A stale filter in the first two matches nothing and does not fail, so each move greps them for every module it moves.
+**Test names.**
+A move changes a test's path.
+`app/.config/nextest.toml`, `yard/scripts/quarantine/app/` and the build-host checks (`yard/scripts/check-tests.sh`) name tests by path.
+Each move updates them in the same PR.
+A stale filter in the first two matches nothing and does not fail, so each move greps them for every module it moves.
 
-**CI.** t-3167 is changing how the app's checks are divided. Step 2 waits for it to merge if it is open, and uses its division; no step here divides checks. A division by crate may be worth a look after step 21, by the rule in `crates.md`.
+**CI.**
+t-3167 is changing how the app's checks are divided.
+Step 2 waits for it to merge if it is open, and uses its division; no step here divides checks.
+A division by crate may be worth a look after step 21, by the rule in `crates.md`.
 
-**`page-viewer`.** The feature stays on `yard-app`, and `ui/page_viewer.rs` with it. `measure-viewer-mac.sh` adds `-p yard-app`.
+**`page-viewer`.**
+The feature stays on `yard-app`, and `ui/page_viewer.rs` with it.
+`measure-viewer-mac.sh` adds `-p yard-app`.
 
-**`yard-notify`.** Stays a binary of `yard-app`, including `push_key.rs` and `platform/keychain.rs` by path, so it still names no Rune. Steps 2 and 18 change the two paths. Those files keep using no `crate::` path. Step 1's layer test also fails when a file `src/bin/notify.rs` includes names `rune` or `crate::`, which any lane can run.
+**`yard-notify`.**
+Stays a binary of `yard-app`, including `push_key.rs` and `platform/keychain.rs` by path, so it still names no Rune.
+Steps 2 and 18 change the two paths.
+Those files keep using no `crate::` path.
+Step 1's layer test also fails when a file `src/bin/notify.rs` includes names `rune` or `crate::`, which any lane can run.
 
-**The Rune pin.** `app/bump-rune.py` rewrites the pinned commit only in `app/Cargo.toml`. Step 18, the first crate to need Rune, puts every Rune crate in `[workspace.dependencies]` there, and members write `workspace = true`, so the script still edits one file. Rune has other features on the web build, and a member cannot turn default features off when the workspace leaves them on; so the workspace entry sets `default-features = false` and each member's target table adds its features. `app/tests/bump_rune.rs` gets a case with a member crate.
+**The Rune pin.**
+`app/bump-rune.py` rewrites the pinned commit only in `app/Cargo.toml`.
+Step 18, the first crate to need Rune, puts every Rune crate in `[workspace.dependencies]` there, and members write `workspace = true`, so the script still edits one file.
+Rune has other features on the web build, and a member cannot turn default features off when the workspace leaves them on; so the workspace entry sets `default-features = false` and each member's target table adds its features.
+`app/tests/bump_rune.rs` gets a case with a member crate.
 
-**Optimised dependencies.** `[profile.dev.package."*"]` covers only crates outside the workspace, so the new crates build as `yard-app` does now.
+**Optimised dependencies.**
+`[profile.dev.package."*"]`
+covers only crates outside the workspace, so the new crates build as `yard-app` does now.
 
-**Mac, iPhone and web builds.** `run-mac.sh`, `run-ios.sh` and `install.py` build the binary by name and read the version from `app/Cargo.toml`; both stay in the root package. Apple dependencies move to `device` in step 18, which must pass `cargo check --target aarch64-apple-ios` in the platform job. `build-web.sh` runs `cargo rustc --lib`, which takes one package: it adds `-p yard-app`, and still finds `yard_app.wasm`. `app.yml` runs the web release build on a pull request only when a listed file changed, such as `app/Cargo.toml` (`release=` in its scope step); the list gains `app/crates/*/Cargo.toml`.
+**Mac, iPhone and web builds.**
+`run-mac.sh`, `run-ios.sh` and `install.py` build the binary by name and read the version from `app/Cargo.toml`; both stay in the root package.
+Apple dependencies move to `device` in step 18, which must pass `cargo check --target aarch64-apple-ios` in the platform job.
+`build-web.sh` runs `cargo rustc --lib`, which takes one package: it adds `-p yard-app`, and still finds `yard_app.wasm`.
+`app.yml` runs the web release build on a pull request only when a listed file changed, such as `app/Cargo.toml` (`release=` in its scope step); the list gains `app/crates/*/Cargo.toml`.
 
-**`app/AGENTS.md`.** "Adding a screen or a read" is rewritten in steps 2, 9 and 10, in the same PR as the code it describes.
+**`app/AGENTS.md`.**
+"Adding a screen or a read" is rewritten in steps 2, 9 and 10, in the same PR as the code it describes.
 
 ## 11. Risks
 
-- **Hooks and borrowing** (section 6) may not fit the thread screen. Step 9 tries it first; if it fails, hooks become functions in `Feature` that take only `&mut State`, and the layers stand.
-- **More public items.** `pub(crate)` becomes `pub` at a boundary. An item made public only for a test goes behind `test-support`.
-- **Steps 8, 12 and 21 are the largest.** If one will not fit a session, 8 splits by screen, 12 into post, card and ticket, and 21 stays whole.
-- **Redesigns collide with app work**, since they edit the busiest files. They run one at a time through steps 6 to 10; the table's "After" column says so.
+- **Hooks and borrowing** (section 6) may not fit the thread screen.
+  Step 9 tries it first; if it fails, hooks become functions in `Feature` that take only `&mut State`, and the layers stand.
+- **More public items.**
+  `pub(crate)` becomes `pub` at a boundary.
+  An item made public only for a test goes behind `test-support`.
+- **Steps 8, 12 and 21 are the largest.**
+  If one will not fit a session, 8 splits by screen, 12 into post, card and ticket, and 21 stays whole.
+- **Redesigns collide with app work**, since they edit the busiest files.
+  They run one at a time through steps 6 to 10; the table's "After" column says so.

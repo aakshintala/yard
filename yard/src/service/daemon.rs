@@ -566,6 +566,9 @@ fn start_reserver(config: &Config, yard: &Path, shared: &Arc<Shared>) {
 pub fn main() -> Result<(), ServiceError> {
     let args = Args::parse();
     let (config, file) = Config::load_with_file(&args.config)?;
+    config
+        .check_mac_home_here()
+        .map_err(ServiceError::RoleAccount)?;
     // SAFETY: geteuid has no preconditions.
     config
         .check_daemon_role_uid(unsafe { libc::geteuid() })
@@ -654,6 +657,7 @@ pub fn main() -> Result<(), ServiceError> {
     named_thread("deliverer", move || deliverer.run());
     start_pusher(&current, &clock, &shared)?;
     start_deploys(&current, &args.config, &clock, &shared);
+    super::skills::start(&current, &yard, &clock, &shared);
     let dispatcher = Dispatcher::new(&current, clock.clone(), lanes.clone(), shared.clone())?;
     named_thread("dispatcher", move || dispatcher.run());
     let server = server::Server {

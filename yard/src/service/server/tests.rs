@@ -1390,6 +1390,22 @@ fn status_lists_quarantine_entries_on_main_that_name_a_closed_ticket() {
     assert!(text[repo..].contains(&line), "{text}");
 }
 
+/// `yard-setup` tells a new person whether review trust is on from this: it is
+/// the store's switch, true from `trust-on` with no review worker connected.
+#[test]
+fn status_shows_the_stores_review_trust() {
+    let dir = crate::testing::TempDir::new("server", "review-trust");
+    let text = crate::config::testing::full("yard.db");
+    let config = Config::parse(&text, dir.path()).unwrap();
+    let clock: Arc<dyn Clock> = Arc::new(crate::ports::clock::SystemClock);
+    let shared = Shared::new(1);
+    let store = Store::open_configured(&config, clock.clone()).unwrap();
+    let shown = || status(&config, &clock, &shared).unwrap().0["review_trust"].clone();
+    assert_eq!(shown(), false);
+    store.trust_reviews("admin").unwrap();
+    assert_eq!(shown(), true);
+}
+
 /// A command that changes what a tick acts on raises the dispatcher's wake
 /// once it has run (pipeline.md, "Tick cadence"); a read, or a command
 /// that failed, raises nothing.

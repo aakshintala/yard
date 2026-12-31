@@ -631,7 +631,28 @@ fn closed_by_peer(end: &std::io::Result<Option<Message>>) -> bool {
 }
 
 #[test]
-fn a_failed_removal_of_a_forgotten_worktree_ends_the_registration_and_the_next_one_tries_again() {
+fn failed_worktree_removal_keeps_worker_connected() {
+    let dir = temp_dir("removal-stays-connected");
+    let shared = Arc::new(Shared::new(1));
+    let (config, addr) = listen(&dir, shared.clone());
+    let ticket = forgotten_ticket(&config);
+    let mut worker = register_raw(&dir, &addr);
+    let id = removal_call(&mut worker, ticket);
+    worker.send(&Message::Error {
+        id,
+        error: CallError {
+            kind: "failed".to_string(),
+            message: "Directory not empty".to_string(),
+            wait_secs: None,
+        },
+    });
+    wait_until("worker stays connected after a removal failure", || {
+        shared.workers.get("lane-host").is_some()
+    });
+}
+
+#[test]
+fn a_failed_removal_keeps_the_worker_connected_and_the_next_registration_retries() {
     let dir = temp_dir("removal-retry");
     let shared = Arc::new(Shared::new(1));
     let (config, addr) = listen(&dir, shared.clone());
@@ -645,9 +666,13 @@ fn a_failed_removal_of_a_forgotten_worktree_ends_the_registration_and_the_next_o
         wait_secs: None,
     };
     first.send(&Message::Error { id, error });
-    let end = read(&mut first.reader);
-    assert!(closed_by_peer(&end), "yardd kept the connection: {end:?}");
-    assert!(shared.workers.get("lane-host").is_none());
+    wait_until("the first registration to complete", || {
+        shared.workers.get("lane-host").is_some()
+    });
+    first.drop_connection();
+    wait_until("the first connection to close", || {
+        shared.workers.get("lane-host").is_none()
+    });
 
     // The worker connects again: the removal is asked for again, and this
     // time it is done.
@@ -661,6 +686,89 @@ fn a_failed_removal_of_a_forgotten_worktree_ends_the_registration_and_the_next_o
         shared.workers.get("lane-host").is_some()
     });
     let _ = fs::remove_dir_all(&dir);
+}
+
+/// A moved ticket's running check keeps its checkout until a later registration.
+#[test]
+fn a_moved_tickets_running_check_defers_cleanup_until_it_ends() {
+    let dir = temp_dir("moved-running-check");
+    let shared = Arc::new(Shared::new(1));
+    let (config, addr) = listen(&dir, shared.clone());
+    let store = Store::open(&config.database, Arc::new(SystemClock)).unwrap();
+    let ticket = store
+        .new_ticket(&NewTicket {
+            github_issue: None,
+            repo: "example/widgets".to_string(),
+            title: "Moved".to_string(),
+            body: String::new(),
+            kind: TicketKind::Task,
+            internal: false,
+            blocked_by: Vec::new(),
+            tier: Tier::Normal,
+        })
+        .unwrap()
+        .id;
+    store
+        .append_event(
+            ticket,
+            crate::dispatcher::PLACED,
+            &serde_json::json!({"host": "lane-host"}),
+        )
+        .unwrap();
+    store
+        .append_event(
+            ticket,
+            "placement.moved",
+            &serde_json::json!({"from": "lane-host", "to": "other-host"}),
+        )
+        .unwrap();
+
+    let worker_config = worker_config(&dir, &addr, RIGHT);
+    let stream = TcpStream::connect(&addr).unwrap();
+    stream.set_read_timeout(Some(wait::bound())).unwrap();
+    let mut first = FakeYardd {
+        reader: BufReader::new(stream.try_clone().unwrap()),
+        stream,
+    };
+    first.send(&Message::Register {
+        host: worker_config.host,
+        token: RIGHT.to_string(),
+        version: protocol::VERSION.to_string(),
+        build: protocol::BUILD.to_string(),
+        clones: worker_config.clones,
+        worktrees: worker_config.worktrees,
+        guards: Some(Vec::new()),
+        update: None,
+        jobs: vec![protocol::JobEntry {
+            key: format!("{ticket}-check-1000-1"),
+            state: protocol::JobDirState::Running,
+            tools: None,
+        }],
+        pinned: false,
+        tools: None,
+        scope: Default::default(),
+    });
+    assert!(matches!(
+        first.recv("registered"),
+        Message::Registered { .. }
+    ));
+    wait_until("registration without removing the running check", || {
+        shared.workers.get("lane-host").is_some()
+    });
+    first.drop_connection();
+    wait_until("first connection closes", || {
+        shared.workers.get("lane-host").is_none()
+    });
+
+    let mut second = register_raw(&dir, &addr);
+    let id = removal_call(&mut second, ticket);
+    second.send(&Message::Reply {
+        id,
+        ok: serde_json::Value::Null,
+    });
+    wait_until("cleanup after the check ended", || {
+        shared.workers.get("lane-host").is_some()
+    });
 }
 
 /// A ticket closed after one of its repo's `host_checks` passed on a host

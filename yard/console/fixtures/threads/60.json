@@ -39,6 +39,8 @@
   "posts": [
     {
       "id": 60,
+      "for": ["owner"],
+      "fyi": [],
       "at": 1796216280000,
       "revision": 1,
       "edited": false,
@@ -70,6 +72,8 @@
     },
     {
       "id": 61,
+      "for": [],
+      "fyi": [],
       "at": 1796216340000,
       "revision": 1,
       "edited": false,
@@ -101,6 +105,8 @@
     },
     {
       "id": 62,
+      "for": [],
+      "fyi": [],
       "at": 1796216400000,
       "revision": 1,
       "edited": false,

@@ -70,8 +70,14 @@ pub(crate) const CARDS_FILE: &str = "cards.md";
 /// (`docs/design/roles.md`, section 6). Their sources are in
 /// `briefs/methods/`, linked into `briefs/` so that an install, which copies
 /// `briefs/*.md` only, holds them beside the other files.
-pub(crate) const METHOD_FILES: [&str; 3] =
-    ["grilling.md", "codebase-design.md", "splitting-work.md"];
+pub(crate) const METHOD_FILES: [&str; 4] = [
+    "brainstorming.md",
+    "grilling.md",
+    "codebase-design.md",
+    "splitting-work.md",
+];
+/// The line on the skills pack, in `activation.md` when `[skills]` is set.
+pub(crate) const SKILLS_FILE: &str = "skills.md";
 /// The role names part of `activation.md` (console-api.md, Display names):
 /// the sentence and its list, in the briefs dir.
 pub(crate) const ROLE_NAMES_FILE: &str = "role_names.md";
@@ -118,10 +124,30 @@ pub const PATH_MAX_BYTES: usize = 4096;
 /// whose length is not counted against the limit. The first [`command_forms::ALWAYS`] forms are always
 /// there; the names are cut to the room they leave under
 /// [`PREAMBLE_MAX_BYTES`], then further forms are added while they fit.
-pub(crate) fn activation_preamble(shared: &Path, names: &[(&str, &str)]) -> Result<String, String> {
+///
+/// `pack` names the skills of the pack, `None` with no `[skills]`: with one,
+/// `{{skills}}` is the line of [`SKILLS_FILE`], and a method the pack has too
+/// is read from the pack. The skills are not listed.
+pub(crate) fn activation_preamble(
+    shared: &Path,
+    names: &[(&str, &str)],
+    pack: Option<&[String]>,
+) -> Result<String, String> {
     let template = Briefs::from(shared.to_path_buf()).read(crate::brief::PREAMBLE_FILE)?;
     let lines = command_forms::lines()?;
     let methods = shared.display().to_string();
+    let method = |name: &str| match pack.is_some_and(|pack| pack.iter().any(|held| held == name)) {
+        true => format!("`yard skill show {name}`"),
+        false => format!("`{name}.md`"),
+    };
+    let (grilling, codebase_design) = (method("grilling"), method("codebase-design"));
+    let skills = match pack {
+        Some(_) => format!(
+            "\n{}\n",
+            Briefs::from(shared.to_path_buf()).read(SKILLS_FILE)?.trim()
+        ),
+        None => String::new(),
+    };
     let mut count = command_forms::ALWAYS.min(lines.len());
     let render = |names: &str, count: usize| {
         let forms = lines[..count].join("\n");
@@ -131,6 +157,9 @@ pub(crate) fn activation_preamble(shared: &Path, names: &[(&str, &str)]) -> Resu
                 ("role_names", names),
                 ("command_forms", &forms),
                 ("methods", &methods),
+                ("grilling", &grilling),
+                ("codebase_design", &codebase_design),
+                ("skills", &skills),
             ],
         )
     };
@@ -275,7 +304,7 @@ mod tests {
     #[test]
     fn every_method_the_activation_preamble_names_is_in_the_briefs() {
         let shipped = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs");
-        let preamble = activation_preamble(&shipped, &[]).unwrap();
+        let preamble = activation_preamble(&shipped, &[], None).unwrap();
         let lead = format!(
             "Methods, each read only when you start that work, in `{}`:\n",
             shipped.display()
@@ -286,12 +315,54 @@ mod tests {
             .take_while(|line| line.starts_with("- `"))
             .map(|line| line.split('`').nth(1).unwrap())
             .collect();
+        assert!(named.contains(&"brainstorming.md"));
         assert_eq!(named, METHOD_FILES);
         for name in named {
             let text = std::fs::read_to_string(shipped.join(name)).expect(name);
             assert!(text.starts_with("# "), "{name}");
             assert!(crate::cli::doctor::brief_files().contains(&name.to_string()));
         }
+    }
+
+    /// With no `[skills]` the brief is what it was before the pack; with
+    /// one, a line names the commands and a method the pack has is read there.
+    #[test]
+    fn the_preamble_names_the_pack_only_when_it_is_set() {
+        let shipped = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs");
+        let methods = |pack: Option<&[String]>| {
+            let preamble = activation_preamble(&shipped, &[], pack).unwrap();
+            let (_, after) = preamble.split_once("Methods, each read").unwrap();
+            let (methods, _) = after.split_once("## Posting").unwrap();
+            methods.split_once("`:\n").unwrap().1.to_string()
+        };
+        let brainstorming = "- `brainstorming.md`: the owner asks to brainstorm.\n";
+        let grilling = ": the owner wants a plan or idea questioned, or a design has choices \
+                        only the owner can make.\n";
+        let design = ": you decide where code is split or what an interface looks like.\n";
+        let splitting = "- `splitting-work.md`: you turn a plan into two or more tickets.\n\n";
+        assert_eq!(
+            methods(None),
+            format!(
+                "{brainstorming}- `grilling.md`{grilling}- `codebase-design.md`{design}{splitting}"
+            )
+        );
+        let line = "When the owner names a skill or a way of working, or you start work a \
+                    method may exist for: `yard skill list <words>`, then `yard skill show \
+                    <name>`.\n\n";
+        assert_eq!(
+            methods(Some(&["tables".to_string()])),
+            format!(
+                "{brainstorming}- `grilling.md`{grilling}- `codebase-design.md`{design}{splitting}{line}"
+            )
+        );
+        let pack = ["codebase-design", "grilling", "splitting-work"].map(str::to_string);
+        assert_eq!(
+            methods(Some(&pack)),
+            format!(
+                "{brainstorming}- `yard skill show grilling`{grilling}- `yard skill show codebase-design`\
+                 {design}{splitting}{line}"
+            )
+        );
     }
 
     fn rendered(heading: &'static str, text: &str) -> usize {
@@ -305,7 +376,7 @@ mod tests {
     fn the_fixed_part_of_a_configured_roles_brief_is_under_10_000_bytes() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
         let names = [("coordinator", "Chief"), ("flywheel", "Flywheel")];
-        let preamble = activation_preamble(&root.join("briefs"), &names).unwrap();
+        let preamble = activation_preamble(&root.join("briefs"), &names, Some(&[])).unwrap();
         let preamble = rendered(PREAMBLE_HEADING, &preamble);
         const { assert!(PREAMBLE_MAX_BYTES + 6_470 <= 10_000) };
         let starter =
@@ -324,7 +395,7 @@ mod tests {
         let names = vec![("surveyor", "Signal Box"); 100];
         let lines = command_forms::lines().unwrap();
         for names in [&[][..], &names[..]] {
-            let preamble = activation_preamble(&shipped, names).unwrap();
+            let preamble = activation_preamble(&shipped, names, Some(&[])).unwrap();
             let part = crate::brief::whole(PREAMBLE_HEADING, &preamble, usize::MAX);
             let counted = part.text.len() - shipped.display().to_string().len();
             assert!(counted <= PREAMBLE_MAX_BYTES, "{counted}");
@@ -341,7 +412,7 @@ mod tests {
     #[test]
     fn the_activation_preamble_says_the_final_text_is_unread() {
         let shipped = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs");
-        let preamble = activation_preamble(&shipped, &[]).unwrap();
+        let preamble = activation_preamble(&shipped, &[], None).unwrap();
         assert!(
             preamble.contains("nobody reads your final text."),
             "{preamble}"
@@ -361,7 +432,7 @@ mod tests {
         let long = root.join("d/".repeat(120));
         std::fs::create_dir_all(&long).unwrap();
         std::fs::copy(shipped.join("activation.md"), long.join("activation.md")).unwrap();
-        let preamble = activation_preamble(&long, &[]).unwrap();
+        let preamble = activation_preamble(&long, &[], None).unwrap();
         let (store, _) = crate::store::testing::store();
         let new = crate::store::NewPost {
             sender: "surveyor".to_string(),

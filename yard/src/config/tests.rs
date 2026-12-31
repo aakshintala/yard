@@ -10,6 +10,7 @@ mod rentals;
 mod repos_d;
 mod sections;
 mod shared_charter;
+mod skills;
 mod split_check;
 mod subjects;
 mod unnamed;
@@ -455,6 +456,7 @@ fn a_full_config_parses_and_relative_paths_follow_the_file() {
             jobs: None,
             reserve: BTreeMap::new(),
             worker_token: None,
+            rented: None,
             disks: Vec::new(),
             min_avail_mem_pct: 10,
             max_mem_pressure: None,
@@ -1395,6 +1397,11 @@ fn a_deep_path_prefix_matches_whole_components_only() {
         deep_paths: vec!["yard/src/store/".to_string(), "yard/src/ports".to_string()],
         ci_start_minutes: 15,
         required_checks: Vec::new(),
+        no_ci: false,
+        added_checks: Vec::new(),
+        review: None,
+        merge_approval: None,
+        on: true,
         main_checks: Vec::new(),
         environment_hints: Vec::new(),
         docs: Default::default(),

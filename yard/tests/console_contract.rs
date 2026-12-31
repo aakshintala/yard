@@ -11,7 +11,8 @@ use std::process::Output;
 const CRATE: &str = env!("CARGO_MANIFEST_DIR");
 
 /// A copy of the parts of this crate the contract reads, at `<dir>/yard`:
-/// `console/contract.sh`, `console/fixtures/` and the two design docs. The
+/// `console/contract.sh`, `console/fixtures/`, the two design indexes and
+/// their parts. The
 /// page (app.js, app.css, index.html) and the browser tests are left out.
 fn crate_copy(dir: &Path) -> PathBuf {
     let yard = dir.join("yard");
@@ -24,13 +25,19 @@ fn crate_copy(dir: &Path) -> PathBuf {
     ] {
         std::fs::copy(Path::new(CRATE).join(file), yard.join(file)).unwrap();
     }
-    let cp = hermetic::command("cp")
-        .arg("-R")
-        .arg(Path::new(CRATE).join("console/fixtures"))
-        .arg(yard.join("console/fixtures"))
-        .status()
-        .unwrap();
-    assert!(cp.success());
+    for folder in [
+        "console/fixtures",
+        "docs/design/console-api",
+        "docs/design/app",
+    ] {
+        let cp = hermetic::command("cp")
+            .arg("-R")
+            .arg(Path::new(CRATE).join(folder))
+            .arg(yard.join(folder))
+            .status()
+            .unwrap();
+        assert!(cp.success());
+    }
     yard
 }
 
@@ -152,6 +159,25 @@ fn if_changed_runs_when_app_md_or_a_new_fixture_changed() {
     std::fs::write(yard.join("console/fixtures/new.json"), "{}\n").unwrap();
     let (_, out) = contract(&yard, &["--if-changed", "main"]);
     assert!(!out.contains("skipped"), "{out}");
+}
+
+#[test]
+fn if_changed_runs_for_each_design_part() {
+    let dir = hermetic::TempDir::new("console-contract", "design-parts");
+    let yard = repo(&dir);
+    for part in [
+        "docs/design/console-api/rules.md",
+        "docs/design/app/toolkit.md",
+    ] {
+        let path = yard.join(part);
+        let mut text = std::fs::read_to_string(&path).unwrap();
+        text.push_str("\nA new line.\n");
+        std::fs::write(path, text).unwrap();
+        let (output, out) = contract(&yard, &["--if-changed", "main"]);
+        assert!(output.status.success(), "{part}: {out}");
+        assert!(out.contains("fixtures match the contract"), "{part}: {out}");
+        git(&dir, &["checkout", "-q", "--", "."]);
+    }
 }
 
 #[test]

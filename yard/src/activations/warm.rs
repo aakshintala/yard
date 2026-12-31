@@ -183,7 +183,11 @@ fn send(
         .iter()
         .map(|(id, name)| (id.as_str(), name.as_str()))
         .collect();
-    let preamble = crate::briefs::activation_preamble(&config.jobs.briefs, &names)?;
+    let preamble = crate::briefs::activation_preamble(
+        &config.jobs.briefs,
+        &names,
+        crate::skills::names(config).as_deref(),
+    )?;
     let fixed = if let Some((shared, _)) = config.shared_charter_parts(name, &charter)? {
         crate::brief::framed_shared_fixed(
             store, name, role, &preamble, &authority, &charter, &shared,

@@ -1,0 +1,45 @@
+thread "" 0 0 390 708 bg=#e0e0e0 ink=#202020
+thread-bar "" 0 0 390 63 bg=#e0e0e0 ink=#202020
+back "" 16 10 44 44 bg=#e0e0e0 ink=#202020 label="Back"
+thread-heading "Thread" 68 0 143 63 bg=#e0e0e0 ink=#202020
+thread-place "#identities" 219 2 192 60 bg=#e0e0e0 ink=#202020 label="#identities"
+thread-more "" 330 10 44 44 bg=#e0e0e0 ink=#202020 label="Thread actions"
+thread-posts "" 0 63 390 548 bg=#e0e0e0 ink=#202020
+thread-top "" 16 -1270 358 16 empty
+- "Wed 2 Dec 2026" 64 -1242 263 36 empty
+mark-owner "" 16 -1190 28 28 empty
+- "Y" 19 -1194 23 36 empty
+- "You" 54 -1190 71 60 empty
+- "11:10" 131 -1178 71 36 empty
+- "to unknown-role, you, everyone · fyi Nyx" 54 -1124 320 108 empty
+- "Touch ID needed for every decision I send is ridiculous. What's the threat model?\u{a0}\u{e000}" 54 -1014 320 470 empty
+tick-10 "" 337 -586 23 23 empty label="Picked up by Surveyor, 11:10"
+- "Reply" 10 -264 88 36 empty
+mark-owner "" 16 -526 28 28 empty
+- "Y" 19 -530 23 36 empty
+- "You" 54 -526 71 60 empty
+- "11:10" 131 -514 71 36 empty
+- "to unknown-role" 54 -460 256 36 empty
+- "Touch ID needed for every decision I send is ridiculous. What's the threat model?\u{a0}\u{e000}" 54 -422 320 470 cut by the top
+- "Reply" 10 307 88 36 bg=#e0e0e0 ink=#202020
+mark-owner "" 16 67 28 28 bg=#e0e0e0 ink=#202020
+- "Y" 19 63 23 36 bg=#e0e0e0 ink=#202020
+- "You" 54 67 71 60 bg=#e0e0e0 ink=#202020
+- "11:10" 131 79 71 36 bg=#e0e0e0 ink=#808080
+- "fyi Nyx" 207 79 110 36 bg=#e0e0e0 ink=#606060
+- "Touch ID needed for every decision I send is ridiculous. What's the threat model?\u{a0}\u{e000}" 54 129 320 470 bg=#e0e0e0 ink=#202020
+phone-shell "" 16 624 358 76 bg=#e0e0e0 ink=#202020
+attach-plus "" 20 640 44 44 bg=#e0e0e0 ink=#202020 label="Attach"
+reply "" 68 628 302 69 bg=#e0e0e0 ink=#808080
+home-bar "" 0 728 390 116 bg=#e0e0e0 ink=#806000
+bar-home "" 16 736 90 94 bg=#e0e0e0 ink=#2080e0 label="Home"
+- "Home" 24 758 73 72 bg=#e0e0e0 ink=#2080e0
+bar-recent "" 106 736 90 94 bg=#e0e0e0 ink=#806000 label="Recent, 4 need you"
+bar-recent-icon "" 139 736 22 22 bg=#e0e0e0 ink=#806000
+bar-recent-count "" 148 730 30 16 bg=#e0e0e0 ink=#806000
+- "4" 152 720 22 36 bg=#806000 ink=#e0e0e0
+- "Recent" 111 758 78 72 bg=#e0e0e0 ink=#606060
+bar-tickets "" 195 736 90 94 bg=#e0e0e0 ink=#606060 label="Tickets"
+- "Tickets" 197 758 85 72 bg=#e0e0e0 ink=#606060
+bar-search "" 285 736 90 94 bg=#e0e0e0 ink=#606060 label="Search"
+- "Search" 294 758 71 72 bg=#e0e0e0 ink=#606060
