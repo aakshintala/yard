@@ -106,6 +106,9 @@ whole conversation or channel. Thread-list activity, Needs you summaries,
 search's thread results and Activity post rows also carry `role_machines`; failed-twice alerts name the
 execution machine in their text, retained by these reads.
 
+The app's placement controls (app.md, Role machines) add no field: their
+choices are the `hosts[]` of `/api/system` that carry `role_readiness`.
+
 Activation history, running activity rows and session/log reads include
 `machines: {selected_host, generation, actual_host, actual_generation,
 account_label, state, blocking_reason, delivery_state, deliveries, last_seen}`.
@@ -1720,6 +1723,7 @@ The templates, each fixed by a test to the budget:
 | The `permissions:` question | "<id> edits a workflow that may do more than read code" when no job's access changes and there are no reasons for asking; otherwise "<id>: <first risk>" |
 | A job moved to tools | "<actor> moved job <job> to tools <tools>" |
 | quick_check | "The store failed quick_check at <time>; it passes now", "yardd cannot read the quick_check marker" |
+| The skills pack is not read (skills.md) | "The skills pack could not be read for an hour" |
 | A due | Its commitment's headline; the trigger and what matched go in the detail |
 
 ## Tickets
@@ -1955,7 +1959,7 @@ A row is the unread dot (named "Unread", left of the picture, taking no room fro
 | The place | A thread with work shows its piece of work. A role's standing topic, a thread inside one (`direct_in` set), and an unchannelled split (`direct_split` set), show that conversation's role (`direct_role`) and link to it, whoever its replies were addressed to or subscribed, and never General; inside or split out of a conversation its first post is still the thread's root, with no Reply. Inside a conversation with no `direct_role` the app has no role to name, so it shows General rather than guess one from the subscribers. Any other thread with no work that is a Direct thread (the owner and one role) shows the role's name and links to that role's Direct conversation. Any other thread with no work, one between two roles included, shows General and links to General |
 | The subscribers | Up to three subscribers' pictures, overlapped, the owner's first, and the subscriber count. Hovering or focusing them names every subscriber, and pressing them opens that list. A role's row is a button opening its sheet; You and a subscriber with no Direct row in nav are plain text |
 | Below 900px | Back, "Thread" with its place, and ⋯. The subscribers are the first lines of the ⋯ sheet; a role's row opens its sheet, while You and a subscriber with no Direct row in nav are plain text |
-| ⋯ | The one control for the thread's actions, at every width, with the accessible name "Thread actions": Mark unread, or Mark read for a marked thread the open screen did not clear (app.md, Thread and post controls), Rename, Move and one of Unsubscribe or Subscribe: Unsubscribe while the owner is among the thread's subscribers, Subscribe while not. Either sends `POST /api/topics/{id}/unsubscribe` or `POST /api/topics/{id}/subscribe` and takes effect at once; the label changes only after the console takes the write, and a refused write leaves it and shows the refusal. A thread inside a Direct conversation (`direct_in` set) shows neither. |
+| ⋯ | The one control for the thread's actions, at every width, with the accessible name "Thread actions": Mark unread, or Mark read for a marked thread the open screen did not clear (app.md, Thread and post controls), Rename, Move and one of Unsubscribe or Subscribe: Unsubscribe while the owner is among the thread's subscribers, Subscribe while not. Either sends `POST /api/topics/{id}/unsubscribe` or `POST /api/topics/{id}/subscribe` and takes effect at once; the label changes only after the console takes the write, and a refused write leaves it and shows the refusal. A thread inside a Direct conversation (`direct_in` set) shows neither. Where the app has a choice of machine for the thread's roles, Machine too (app.md, Role machines). |
 | No title | The bar shows no title. The title is in search results, notifications and Forward's picker, and Rename stays in ⋯ because those three show it |
 | The thread's first block | Holds only "About <ticket>: <title>", a link to the ticket, and the "Continues" and "Continued in" lines, when the thread has them (app.md, The ticket a thread is about) |
 

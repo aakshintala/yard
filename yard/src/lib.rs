@@ -39,6 +39,7 @@ pub mod service;
 pub(crate) mod session_age;
 pub(crate) mod session_log;
 pub mod settings;
+pub(crate) mod skills;
 pub(crate) mod standup;
 pub(crate) mod status_note;
 pub use config::store_inputs::StoreForms;

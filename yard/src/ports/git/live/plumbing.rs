@@ -411,10 +411,27 @@ impl LiveGit {
     /// and the adapter's timeout.
     pub(super) fn run_command(
         &self,
-        mut command: Command,
+        command: Command,
         shown: &str,
         env: &[(&str, &OsStr)],
     ) -> Result<Output, PortError> {
+        let (status, stdout, stderr) = self.run_captured(command, shown, env)?;
+        Ok(Output {
+            success: status.success(),
+            code: status.code(),
+            stdout: read_all(stdout),
+            stderr: read_all(stderr),
+        })
+    }
+
+    /// [`LiveGit::run_command`], giving the files its output went to, for a
+    /// caller that needs the bytes as they are.
+    pub(super) fn run_captured(
+        &self,
+        mut command: Command,
+        shown: &str,
+        env: &[(&str, &OsStr)],
+    ) -> Result<(ExitStatus, File, File), PortError> {
         let program = command.get_program().to_string_lossy().into_owned();
         // Output goes to unlinked temp files, not pipes: a hook's background
         // child can inherit them, but nothing here waits for it to let go.
@@ -453,12 +470,7 @@ impl LiveGit {
             }
             Err(error) => return Err(failed(format!("{shown}: {error}"))),
         };
-        Ok(Output {
-            success: status.success(),
-            code: status.code(),
-            stdout: read_all(stdout),
-            stderr: read_all(stderr),
-        })
+        Ok((status, stdout, stderr))
     }
 
     /// Take the clone's lock, waiting for it. Every command that writes the

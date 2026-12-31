@@ -65,7 +65,11 @@ pub(crate) fn brief_of(
             &single_charter,
         ),
         _ => {
-            let preamble = crate::briefs::activation_preamble(&config.jobs.briefs, &names)?;
+            let preamble = crate::briefs::activation_preamble(
+                &config.jobs.briefs,
+                &names,
+                crate::skills::names(config).as_deref(),
+            )?;
             let triage = crate::brief::triage_for(store, config, name, subject)?;
             let mut brief = crate::brief::build_carrying(
                 store,

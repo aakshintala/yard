@@ -1233,6 +1233,33 @@ pub enum FileCommand {
     },
 }
 
+/// `yard skill` (`docs/design/skills.md`).
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SkillCommand {
+    /// List the skills whose name or description holds every word, or all
+    /// of them.
+    List { words: Vec<String> },
+    /// Print a skill's `SKILL.md` and the names of its other files.
+    Show {
+        name: String,
+        /// Print this one of its files instead.
+        #[arg(long, conflicts_with = "out")]
+        file: Option<String>,
+        /// Write the whole folder to this new directory instead.
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+    /// Read one file of version `--at`, as base64: `show --out` sends it.
+    #[command(hide = true)]
+    Read {
+        name: String,
+        path: String,
+        #[arg(long)]
+        at: String,
+    },
+}
+
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RoleCommand {
