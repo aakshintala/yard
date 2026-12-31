@@ -300,7 +300,7 @@ For a question inside a thread:
 - A note is a post in the thread that replies to the question and quotes it.
   It approves nothing, and starts the asker once and no other subscriber.
 - Its thread settling does not settle it: it can still be answered by its id.
-- Dismissed, closed with a note or withdrawn, it is read as text: `posts[].question`, `card` and `card_text` are `null`, and `posts[].text` holds its title, context, options' labels, recommendation and card's text form.
+- Dismissed, closed with a note or withdrawn, it is read as text: `posts[].question`, `card` and `card_text` are `null`, and `posts[].text` holds all of it as Markdown: title, context, each option with its prose or its for and against, recommendation, whole diffs and card's text form.
   An app from before `posts[].question_state` takes any question with no answer in an open thread as waiting, and would offer an answer yard refuses.
   It is not given an `answered`, which such an app would show as "Answered".
 - Every approval names the question's id, never the thread.

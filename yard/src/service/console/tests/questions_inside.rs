@@ -11,13 +11,17 @@ use super::*;
 use crate::store::{NewPost, PostKind};
 
 fn ask_inside(world: &World, root: i64) -> i64 {
+    ask_inside_with(world, root, asks(true, true))
+}
+
+fn ask_inside_with(world: &World, root: i64, body: String) -> i64 {
     let question = NewPost {
         sender: "switchyard".to_string(),
         addressee: Some("owner".to_string()),
         kind: PostKind::Question,
         ticket: None,
         reply_to: Some(root),
-        body: asks(true, true),
+        body,
     };
     world.store.insert_old_post(&question).unwrap().id
 }
@@ -103,7 +107,7 @@ fn settling_one_question_leaves_the_thread_and_every_other_question() {
             assert_eq!(post(id)[field], Value::Null, "{id} {field}");
         }
     }
-    let words = "May I delete them?\n\n- A. Delete\n- B. Keep\n\nA";
+    let words = "May I delete them?\n\n- A. Delete (recommended)\n- B. Keep\n\nA";
     assert_eq!(post(dismissed)["text"], words);
     let card_text = store.post(closed).unwrap().card_text.unwrap();
     assert_eq!(post(closed)["text"], format!("{words}\n\n{card_text}"));
@@ -139,6 +143,39 @@ fn settling_one_question_leaves_the_thread_and_every_other_question() {
     assert!(needs_you(&world).is_empty());
     assert!(answer(open).0.contains("200"));
     assert_eq!(states(&world, root, &[open]), ["answered"]);
+}
+
+/// An ended question's text is all a reader has left of it, so it holds the
+/// options' prose or arguments and the whole of each diff.
+#[test]
+fn a_settled_questions_text_keeps_its_options_details_and_diffs() {
+    let (world, phone) = enrolled_with("inside-text", false);
+    let root = ask(&world, &asks(false, true));
+    let body = json!({
+        "topic": "CI", "keep_list": true, "title": "May this workflow change?",
+        "context": ["It runs nightly."],
+        "options": [
+            {"key": "A", "label": "Allow", "recommended": true,
+             "body": ["It only reads.\nNothing is pushed.", "Undo is a revert."]},
+            {"key": "B", "label": "Refuse", "recommended": false,
+             "for": ["No new access"], "against": ["The report stops"]}
+        ],
+        "recommendation": "A, it only reads.",
+        "diffs": [{"path": "ci.yml", "text": " ```\n-old\n+new\n", "shown": 1}]
+    });
+    let question = ask_inside_with(&world, root, body.to_string());
+    dismiss(&world, &phone, &json!({"topics": [question]}).to_string());
+
+    let read = json_of(&world, &format!("/api/topics/{root}"));
+    let mut posts = read["posts"].as_array().unwrap().iter();
+    let post = posts.find(|post| post["id"] == question).unwrap();
+    assert_eq!(post["question"], Value::Null);
+    let expected = "May this workflow change?\n\nIt runs nightly.\n\n\
+        - A. Allow (recommended)\n\n  It only reads.\n  Nothing is pushed.\n\n  Undo is a revert.\n\
+        - B. Refuse\n\n  For: No new access\n\n  Against: The report stops\n\n\
+        A, it only reads.\n\n\
+        `ci.yml`:\n\n````diff\n ```\n-old\n+new\n````";
+    assert_eq!(post["text"], expected);
 }
 
 /// In a thread another role opened and follows, closing a question and

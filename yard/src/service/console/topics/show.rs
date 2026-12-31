@@ -13,7 +13,8 @@ use super::{
     resolution, standup, summary_with,
 };
 use crate::store::{
-    OWNER, Pickup, Post, PostKind, QuestionBody, QuestionState, Store, StoreError, Topic,
+    OWNER, Pickup, Post, PostKind, QuestionBody, QuestionOption, QuestionState, Store, StoreError,
+    Topic,
 };
 
 pub(super) fn question_json(question: &QuestionBody) -> Value {
@@ -73,21 +74,44 @@ pub(super) fn ended_inside(topic: &Topic, post: &Post) -> bool {
         )
 }
 
-/// A question as text: its title, context, options and recommendation, then
-/// its form card's text form.
+/// A question as Markdown text, with everything its card held: its title,
+/// context, options with their prose or arguments, recommendation and diffs,
+/// then its form card's text form.
 fn question_text(post: &Post, question: &QuestionBody) -> String {
-    let options: Vec<String> = question
-        .options
-        .iter()
-        .map(|option| format!("- {}. {}", option.key, option.label))
-        .collect();
+    let options: Vec<String> = question.options.iter().map(option_text).collect();
     let mut parts = vec![question.title.clone()];
     parts.extend(question.context.iter().cloned());
     parts.push(options.join("\n"));
     parts.push(question.recommendation.clone());
+    for diff in &question.diffs {
+        // Longer than any run of backticks in the diff, so none ends it.
+        let runs = diff.text.split(|c| c != '`').map(str::len);
+        let fence = "`".repeat(runs.max().unwrap_or(0).max(2) + 1);
+        let text = diff.text.trim_end_matches('\n');
+        parts.push(format!("`{}`:\n\n{fence}diff\n{text}\n{fence}", diff.path));
+    }
     parts.extend(post.card_text.clone());
     parts.retain(|part| !part.trim().is_empty());
     parts.join("\n\n")
+}
+
+/// An option as a list item, its paragraphs indented under it.
+fn option_text(option: &QuestionOption) -> String {
+    let mut text = format!("- {}. {}", option.key, option.label);
+    if option.recommended {
+        text.push_str(" (recommended)");
+    }
+    let argued = [
+        ("", Some(&option.body)),
+        ("For: ", option.for_.as_ref()),
+        ("Against: ", option.against.as_ref()),
+    ];
+    for (label, lines) in argued {
+        for line in lines.into_iter().flatten() {
+            text.push_str(&format!("\n\n  {label}{}", line.replace('\n', "\n  ")));
+        }
+    }
+    text
 }
 
 /// Post `post`'s reactions as a read draws them: `{emoji, by}` in the order
