@@ -47,7 +47,7 @@ An edit job works in a fresh worktree of a repo and may edit and build there, bu
 It opens no pull request; the caller decides what becomes of the branch.
 Lane and helper permissions are otherwise unchanged (t-1211, P-9442).
 
-The skills pack (skills.md): a role, the owner and admin may run `yard skill`; a lane, a worker and the review worker are refused.
+The skills pack (skills.md): a role, the owner and admin may run `yard skill`; a lane or review job's token reads only the skills its job's node names, at the job's pinned version; a worker is refused.
 `yardd` alone reads the pack's repo, with an agents App token made for that repo with `contents: read` and nothing else.
 The token stays in `yardd`'s memory and the environment of the one `git fetch`, and `yard gh-token` gives nobody one for that repo unless it is also in `[repos]`.
 

@@ -66,8 +66,8 @@ use super::slots;
 use super::supervise::{self, LOCKED, STOPPED, TIMED_OUT};
 use super::{
     CheckEnd, CheckFailure, JobHandle, JobKind, JobModel, JobOutput, JobResult, JobRunner, JobSpec,
-    JobState, LaneToken, NO_CHECK_LOG, Pick, QuotaView, Regenerate, SessionStop, UNSENT_CHECK_LOG,
-    Usage, check_log_line,
+    JobState, LaneToken, NO_CHECK_LOG, Pick, QuotaView, Regenerate, SessionStop, SkillText,
+    UNSENT_CHECK_LOG, Usage, check_log_line,
 };
 use crate::config::Harness;
 use crate::ports::PortError;
@@ -1387,4 +1387,4 @@ mod sccache;
 mod temp_dir;
 use self::temp_dir::{activation_temp_dir, fiber_temp_dir, old_temp_dir, temp_dir};
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
