@@ -19,8 +19,7 @@ serde_json = "1"
 name = "suite"
 path = "tests/suite.rs"
 
-# The daily harness canary's runner (`eval/canary.py`); its tests run with
-# the crate's.
+# The daily harness canary's runner (`eval/canary.py`); its code and tests are
+# `src/canary.rs`.
 [[example]]
 name = "canary_run"
-test = true
