@@ -191,6 +191,8 @@ fn an_untagged_follow_up_stays_with_the_tagged_role_that_has_not_posted() {
 fn a_role_with_no_activations_ends_the_search_and_nothing_starts() {
     let (store, _) = set_up();
     let root = three(&store);
+    post(&store, OWNER, root, &[CHIEF]);
+    post(&store, A, root, &[]);
     let by_chief = post(&store, CHIEF, root, &[]);
     assert_eq!(says(&store, root, &[], None), expect(&[], &[B, A, C]));
     post(&store, A, root, &[]);
@@ -198,6 +200,42 @@ fn a_role_with_no_activations_ends_the_search_and_nothing_starts() {
         says(&store, root, &[], Some(by_chief)),
         expect(&[], &[B, A, C])
     );
+}
+
+#[test]
+fn a_drop_in_does_not_take_over_but_a_reply_to_the_owner_does() {
+    let (store, _) = set_up();
+    let root = thread(&store, OWNER, "all", &[]);
+    let by_a = post(&store, A, root, &[]);
+    post(&store, B, by_a, &[]);
+    assert_eq!(says(&store, root, &[], None), expect(&[A], &[B]));
+    let owner = post(&store, OWNER, root, &[]);
+    post(&store, B, owner, &[]);
+    assert_eq!(says(&store, root, &[], None), expect(&[B], &[A]));
+
+    let root = thread(&store, B, OWNER, &[]);
+    post(&store, A, root, &[]);
+    assert_eq!(says(&store, root, &[], None), expect(&[B], &[A]));
+}
+
+#[test]
+fn an_owner_tag_or_quote_qualifies_later_role_posts() {
+    let (store, _) = set_up();
+    let root = thread(&store, OWNER, "all", &[]);
+    let by_a = post(&store, A, root, &[]);
+    post(&store, B, by_a, &[]);
+    post(&store, OWNER, root, &[B]);
+    post(&store, A, root, &[]);
+    post(&store, B, by_a, &[]);
+    assert_eq!(says(&store, root, &[], None), expect(&[B], &[A]));
+
+    let root = thread(&store, OWNER, "all", &[]);
+    let by_a = post(&store, A, root, &[]);
+    let by_b = post(&store, B, by_a, &[]);
+    store.with_quote(Some(by_b), || post(&store, OWNER, root, &[]));
+    post(&store, A, root, &[]);
+    post(&store, B, by_a, &[]);
+    assert_eq!(says(&store, root, &[], None), expect(&[B], &[A]));
 }
 
 #[test]

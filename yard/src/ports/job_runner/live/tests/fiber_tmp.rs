@@ -160,7 +160,7 @@ fn a_fiber_activation_and_resume_use_the_current_private_identity() {
     let one: Value =
         serde_json::from_slice(&fs::read(home.join("observed-1.json")).unwrap()).unwrap();
     assert_eq!(one["shell"], "first-role-token\n9\n");
-    assert_eq!(one["target"], json!(first_dir));
+    assert_eq!(one["target"], json!(fs::canonicalize(&first_dir).unwrap()));
     assert_eq!(
         (one["token_mode"].as_u64(), one["env_mode"].as_u64()),
         (Some(0o600), Some(0o600))
@@ -184,7 +184,7 @@ fn a_fiber_activation_and_resume_use_the_current_private_identity() {
     let two: Value =
         serde_json::from_slice(&fs::read(home.join("observed-2.json")).unwrap()).unwrap();
     assert_eq!(two["shell"], "second-role-token\n10\n");
-    assert_eq!(two["target"], json!(second_dir));
+    assert_eq!(two["target"], json!(fs::canonicalize(&second_dir).unwrap()));
     assert_eq!(
         (two["token_mode"].as_u64(), two["env_mode"].as_u64()),
         (Some(0o600), Some(0o600))
