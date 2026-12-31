@@ -258,7 +258,15 @@ pub fn prepare(
     };
     for &step in &STEPS[first..] {
         let name = format!("setup:{}", step.name());
-        if host.check(step, inputs)?.code != 0 {
+        let before = match host.check(step, inputs) {
+            Err(Failure::Refused(words)) => {
+                let line = host.last_line(&words, None);
+                let op = open.take().map(|(op, _)| (op, "refused".into()));
+                return halt(store, rental, row, now, step, &line, op);
+            }
+            before => before?,
+        };
+        if before.code != 0 {
             let op = match open.take().filter(|(_, open)| *open == name) {
                 Some((op, _)) => op,
                 None => store.begin_machine_op(id, &name, &random_key()?, millis(now))?,
@@ -282,10 +290,16 @@ pub fn prepare(
             }
             let failed = match refused {
                 true => Some(acted),
-                false => match host.check(step, inputs)? {
-                    again if again.code == 0 => None,
-                    again if acted.code == 0 => Some(again),
-                    _ => Some(acted),
+                false => match host.check(step, inputs) {
+                    Ok(again) if again.code == 0 => None,
+                    Ok(again) if acted.code == 0 => Some(again),
+                    Ok(_) => Some(acted),
+                    Err(Failure::Refused(words)) => {
+                        let line = host.last_line(&words, None);
+                        let op = Some((op, "refused".into()));
+                        return halt(store, rental, row, now, step, &line, op);
+                    }
+                    Err(failure) => return Err(failure.into()),
                 },
             };
             if let Some(Ended { code, line }) = failed {
@@ -303,20 +317,13 @@ pub fn prepare(
                     .count()
                     + 1;
                 // The service's own no is not repeated.
-                let last = refused || failures >= TRIES;
-                if last {
-                    row.wanted = ASLEEP.into();
-                    row.why = format!("setup stopped at step {}: {line}", step.name());
+                let answer = format!("failed, exit {code}");
+                if refused || failures >= TRIES {
+                    let op = Some((op, answer));
+                    return halt(store, rental, row, now, step, &line, op);
                 }
-                store.atomically(|| {
-                    let answer = format!("failed, exit {code}");
-                    store.answer_machine_op(op, &answer, millis(now))?;
-                    store.update_rented_machine(&row)
-                })?;
-                return match last {
-                    true => stopped(store, rental, &row, now),
-                    false => Ok(Outcome::Failed { step, line }),
-                };
+                store.answer_machine_op(op, &answer, millis(now))?;
+                return Ok(Outcome::Failed { step, line });
             }
         }
         row.setup_step = Some(step.name().into());
@@ -329,6 +336,28 @@ pub fn prepare(
         })?;
     }
     Ok(Outcome::Prepared)
+}
+
+/// Give up on `step`: record that the machine is wanted asleep and why, close
+/// the open operation with its answer, and stop the machine.
+fn halt(
+    store: &Store,
+    rental: &dyn Rental,
+    mut row: RentedMachine,
+    now: u64,
+    step: Step,
+    line: &str,
+    op: Option<(i64, String)>,
+) -> Result<Outcome, SetupError> {
+    row.wanted = ASLEEP.into();
+    row.why = format!("setup stopped at step {}: {line}", step.name());
+    store.atomically(|| {
+        if let Some((op, answer)) = &op {
+            store.answer_machine_op(*op, answer, millis(now))?;
+        }
+        store.update_rented_machine(&row)
+    })?;
+    stopped(store, rental, &row, now)
 }
 
 fn stopped(

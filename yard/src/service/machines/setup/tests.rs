@@ -319,14 +319,64 @@ fn a_third_failure_stops_the_machine_and_says_why_without_the_token() {
 
 #[test]
 fn a_refused_step_stops_the_machine_at_once() {
-    let (store, fake, id, _) = made();
-    exits(&fake, 1, "there is no user");
-    fake.queue_run_answer(Err(Failure::Refused("commands are off".into())));
-    assert_eq!(
-        step(&store, &fake, id).unwrap(),
-        Outcome::Stopped {
-            why: "setup stopped at step users: commands are off".into(),
-            stopped: false,
+    // The service says no to the first check, the action or the second check.
+    for answered in [&[][..], &[1], &[1, 0]] {
+        let (store, fake, id, _) = made();
+        for &code in answered {
+            exits(&fake, code, "there is no user");
         }
-    );
+        fake.queue_run_answer(Err(Failure::Refused("commands are off".into())));
+        assert_eq!(
+            step(&store, &fake, id).unwrap(),
+            Outcome::Stopped {
+                why: "setup stopped at step users: commands are off".into(),
+                stopped: false,
+            }
+        );
+        assert_eq!(store.rented_machine(id).unwrap().unwrap().wanted, "asleep");
+        assert!(ops(&store, id).iter().all(|(name, answer)| {
+            // Only the stop still waits for the service.
+            name == "stop" || answer.is_some()
+        }));
+    }
+}
+
+#[test]
+fn a_stop_that_found_the_machine_stopped_still_gives_three_new_tries() {
+    let (store, fake, id, machine) = made();
+    let fail = || {
+        exits(&fake, 1, "");
+        exits(&fake, 1, "no user");
+        exits(&fake, 1, "");
+        step(&store, &fake, id).unwrap()
+    };
+    let want = |wanted: &str| {
+        let mut row = store.rented_machine(id).unwrap().unwrap();
+        row.wanted = wanted.into();
+        store.update_rented_machine(&row).unwrap();
+    };
+    for _ in 0..2 {
+        assert!(matches!(fail(), Outcome::Failed { .. }));
+    }
+    want("asleep");
+    fake.set_state(&machine, State::Stopped);
+    assert!(matches!(
+        step(&store, &fake, id).unwrap(),
+        Outcome::Stopped { stopped: true, .. }
+    ));
+    want("up");
+    fake.set_state(&machine, State::Up);
+    assert!(matches!(fail(), Outcome::Failed { .. }));
+}
+
+#[test]
+fn recovering_a_stopped_machine_ends_its_cost() {
+    let (store, fake, id) = setup();
+    fake.lose_next_make_answer();
+    assert!(create(&store, &fake, id, 1000, 120, None).is_err());
+    // Its deadline passes before anyone looks for it.
+    fake.set_time(5000);
+    create(&store, &fake, id, 5000, 120, None).unwrap();
+    assert_eq!(store.open_machine_run(id).unwrap(), None);
+    assert_eq!(counted(&store, id), 4_000_000);
 }

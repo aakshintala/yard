@@ -124,7 +124,10 @@ pub fn create(
                 store.answer_machine_op(op.id, "created", millis(now))?;
                 open = None;
             }
-            if machine.state != State::Stopped && store.open_machine_run(id)?.is_none() {
+            if machine.state == State::Stopped {
+                // Its cost ends at the read that says so.
+                close_run(store, id, millis(now))?;
+            } else if store.open_machine_run(id)?.is_none() {
                 store.begin_machine_run(id, millis(now), row.hourly_price)?;
             }
             Ok::<_, StoreError>(())
@@ -358,6 +361,21 @@ fn stop(
     }
     let settle = |op: Option<i64>, answer: &str| {
         store.atomically(|| {
+            // A stop is recorded even when none had to be sent: the setup
+            // steps count their failures from it.
+            let op = match op {
+                Some(op) => Some(op),
+                None => {
+                    let ops = store.machine_ops(row.id)?;
+                    match ops.last() {
+                        Some(last) if last.operation == "stop" => None,
+                        _ => {
+                            let at = millis(now);
+                            Some(store.begin_machine_op(row.id, "stop", "not-sent", at)?)
+                        }
+                    }
+                }
+            };
             if let Some(op) = op {
                 store.answer_machine_op(op, answer, millis(now))?;
             }
