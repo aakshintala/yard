@@ -27,9 +27,6 @@ impl LoadedConfig for Loaded {
     /// list is the `[models]` step its `models` names, else the build list
     /// for a plan and the verify list for a plan verify.
     fn plan_family_refusals(&self, models: &crate::config::Models) -> Vec<String> {
-        if models.review_family == crate::config::ReviewFamily::PreferDifferent {
-            return Vec::new();
-        }
         use crate::ports::job_runner::JobKind;
         use crate::types::Tier;
         let list = |node: &Node, kind: JobKind| {

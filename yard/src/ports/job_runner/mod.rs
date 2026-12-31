@@ -170,7 +170,7 @@ pub struct JobSpec {
     /// The model families recorded on the ticket's build and fix jobs, which
     /// wrote the change. A review or verify job may not run on any of them.
     pub authors: Vec<String>,
-    /// `None` under `[models] review_family = "different"`: `authors` bar an
+    /// `None` where the repo's review asks for `"different"`: `authors` bar an
     /// entry. `Some` under `prefer_different`: they only rank it last
     /// (`docs/design/models.md`, section 3), and the families listed, a
     /// second review's first reviewers', rank just before them.

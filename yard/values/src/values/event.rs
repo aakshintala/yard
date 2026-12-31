@@ -1471,7 +1471,7 @@ pub enum Event {
         /// entry (models.md, section 3); absent for a pick over the list.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         chosen_by: Option<String>,
-        /// Under `[models] review_family = "prefer_different"`, a review,
+        /// Where the repo's review asks for `"prefer_different"`, a review,
         /// behaviour, verify or plan verify job, a second review included,
         /// picked on a family that wrote what it reads (the planner's, for a
         /// plan verify). Left out when false.

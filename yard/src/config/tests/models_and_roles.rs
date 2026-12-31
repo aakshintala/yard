@@ -956,3 +956,75 @@ fn config_accepts_local_defaults_and_refuses_unknown_or_remote_hosts() {
         "{refused}"
     );
 }
+
+/// A repo's `review` (repo-policy.md, section 1) over `[models]
+/// review_family`: which reviewers it takes, and that lists of one family
+/// are refused only where a repo or the shared setting asks for another.
+#[test]
+fn a_repos_review_comes_from_its_own_key_else_the_shared_setting() {
+    use ReviewFamily::{Different, PreferDifferent};
+    let model = "{ model = \"a\", family = \"family-a\" }";
+    let load = |one_family: bool, shared: &str, review: Option<&str>| {
+        let text = if one_family {
+            let steps = [
+                "diagnose",
+                "questions",
+                "build",
+                "fix",
+                "review",
+                "behaviour",
+                "verify",
+            ]
+            .map(|step| format!("{step} = {model}\n"))
+            .concat();
+            with_models(&format!("[models]\nreview_family = \"{shared}\"\n{steps}"))
+        } else {
+            testing::full("yard.db").replacen(
+                "\n[models]\n",
+                &format!("\n[models]\nreview_family = \"{shared}\"\n"),
+                1,
+            )
+        };
+        let repo = "[repos.\"example/widgets\"]\n";
+        assert!(text.contains(repo));
+        let key = review.map_or(String::new(), |value| format!("review = \"{value}\"\n"));
+        Config::parse(
+            &text.replacen(repo, &format!("{repo}{key}"), 1),
+            Path::new(""),
+        )
+        .map(|config| {
+            let rule = config.review_rule("example/widgets");
+            (rule.off, rule.family)
+        })
+        .map_err(|error| error.to_string())
+    };
+    for (shared, review, expected) in [
+        ("different", None, (false, Different)),
+        ("prefer_different", None, (false, PreferDifferent)),
+        ("prefer_different", Some("different"), (false, Different)),
+        (
+            "different",
+            Some("prefer_different"),
+            (false, PreferDifferent),
+        ),
+        ("different", Some("off"), (true, Different)),
+        ("prefer_different", Some("off"), (true, PreferDifferent)),
+    ] {
+        assert_eq!(
+            load(false, shared, review).unwrap(),
+            expected,
+            "{shared} {review:?}"
+        );
+    }
+    for review in [None, Some("prefer_different"), Some("off")] {
+        load(true, "prefer_different", review).unwrap();
+    }
+    let error = load(true, "prefer_different", Some("different")).unwrap_err();
+    for part in [
+        "[repos.\"example/widgets\"] review is \"different\"",
+        "log in to a second model family",
+        "review = \"prefer_different\"",
+    ] {
+        assert!(error.contains(part), "{error}");
+    }
+}

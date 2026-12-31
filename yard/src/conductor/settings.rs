@@ -163,6 +163,11 @@ impl<'a> Settings<'a> {
         self.config.models.clone()
     }
 
+    /// What the repo's review asks for.
+    pub(crate) fn review_rule(&self) -> crate::config::ReviewRule {
+        self.config.review_rule(self.repo)
+    }
+
     /// How many days a passed check's receipt answers a check of the same
     /// tree on this host; 0 uses none (pipeline.md section 5). A repo the
     /// config does not name uses none.

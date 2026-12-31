@@ -47,7 +47,7 @@ impl Conductor<'_> {
         // Under `prefer_different` the authors' families rank an entry and
         // bar none; a second review arrives with its own ranks set.
         if spec.family_preference.is_none()
-            && self.settings().models().review_family == ReviewFamily::PreferDifferent
+            && self.settings().review_rule().family == ReviewFamily::PreferDifferent
         {
             spec.family_preference = Some(Box::default());
         }

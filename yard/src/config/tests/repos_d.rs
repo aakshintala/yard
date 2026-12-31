@@ -75,9 +75,6 @@ fn policy_settings_load_only_when_they_can_be_enforced() {
         ["ci", "extra"]
     );
     for (policy, expected) in [
-        ("review = \"different\"", "cannot carry it out yet"),
-        ("review = \"prefer_different\"", "cannot carry it out yet"),
-        ("review = \"off\"", "cannot carry it out yet"),
         ("merge_approval = \"owner\"", "cannot carry it out yet"),
         ("on = false", "cannot carry it out yet"),
         ("review = \"bad\"", "review must be"),

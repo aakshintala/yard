@@ -301,7 +301,7 @@ impl Conductor<'_> {
                 firsts.push(family);
             }
         }
-        let prefers = self.settings().models().review_family == ReviewFamily::PreferDifferent;
+        let prefers = self.settings().review_rule().family == ReviewFamily::PreferDifferent;
         let mut families = authors.to_vec();
         for family in &firsts {
             if !families.contains(family) {

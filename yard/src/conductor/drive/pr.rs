@@ -305,7 +305,7 @@ impl Conductor<'_> {
                 None => None,
             };
             if let Some(family) = family
-                && self.settings().models().review_family == crate::config::ReviewFamily::Different
+                && self.settings().review_rule().family == crate::config::ReviewFamily::Different
                 && self.store.author_families(ticket)?.contains(&family)
             {
                 return Err(Halt::Wait(

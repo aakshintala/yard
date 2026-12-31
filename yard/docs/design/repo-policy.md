@@ -24,9 +24,9 @@ Yard opens a pull request for its own work whatever the rules say.
 
 What `review = "off"` does:
 
-- Every reviewer node (review, behaviour review, verify) counts as passed, and no reviewer job starts. The pipeline in the config is not swapped or edited, so the check that a pipeline has a review on each path to a merge (pipeline.md) stands as it is.
+- The ordinary review and behaviour review nodes and their verifies count as passed, and no ordinary reviewer job starts. The pipeline in the config is not swapped or edited, so the check that a pipeline has a review on each path to a merge (pipeline.md) stands as it is.
 - `yardd` still posts `yard/review` on the head, as `success` with the text "This repo's rules ask for no review", so a merge block that requires that check keeps working. It is posted from the policy and not from a review record, and never counts as a review.
-- A second review for named paths (move.md) is a rule of its own and still holds. So does the review of a plan, which reads no code.
+- A second review for named paths (move.md) is a rule of its own and still holds, including its fix rounds and scoped verifies; its blocking findings hold the merge. So does the review of a plan, which reads no code.
 
 What `no_ci = true` does is in code-hosts.md section 4, and how a bug there proves its fix in review-rounds.md section 2c.
 
@@ -103,7 +103,7 @@ The new rules hold at once, in both directions, for every ticket that has not me
 | Approval turned on | A ticket that has not merged waits for the owner at its merge step |
 | Approval turned off | Its waiting card is withdrawn with "This repo no longer needs your yes", and the ticket merges when the rest of its conditions hold |
 | Review turned on, or made `"different"` | The merge guard reads the head: one with no review that meets the rule goes back to the first review node. A head reviewed by the same family is reviewed again |
-| Review turned off | A reviewer job that runs is left to end and nobody waits for it. Findings still open stay on the ticket to read, and hold nothing |
+| Review turned off | An ordinary reviewer job that runs is left to end and nobody waits for it. Its findings still open stay on the ticket to read, and hold nothing. A named-path second review's open blocking findings still hold the merge, and its fix rounds and verifies still run |
 | A required check added | The next read of the head's checks wants it. A check that never appears parks `ci_missing`, as today |
 | A required check removed | It no longer has to be there. One that did run and failed is still a failure (repos.md section 4) |
 | `no_ci` turned on | A ticket waiting for checks to appear goes on at its next pass |

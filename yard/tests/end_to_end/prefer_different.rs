@@ -2,7 +2,8 @@
 //! (`docs/design/models.md`, sections 1 and 3).
 //!
 //! Holds: Tickets whose review runs on a family that wrote the change, and
-//! the second review's order under the setting.
+//! the second review's order under the setting; which models a repo's own
+//! `review` lets a review take.
 //!
 //! Edit it for: A case for the review family setting.
 
@@ -143,4 +144,69 @@ fn a_required_check_change_still_waits_for_the_role() {
 
     approve(&world, ticket, "surveyor", &pushed_head(&world, ticket));
     assert_eq!(drive_with(&world, &conductor, ticket), Outcome::Done);
+}
+
+/// Which entry the review takes when the list's first is of the author's
+/// family, for each value of the repo's `review` over the shared setting.
+#[test]
+fn a_repos_review_says_which_models_its_review_may_take() {
+    use ReviewFamily::{Different, PreferDifferent};
+    let both = &[("a-2", "a"), ("b-1", "b")][..];
+    let own = &[("a-2", "a")][..];
+    for (shared, review, list, expected) in [
+        (Different, None, both, Some(("b-1", false))),
+        (Different, None, own, None),
+        (PreferDifferent, None, own, Some(("a-2", true))),
+        (
+            PreferDifferent,
+            Some("different"),
+            both,
+            Some(("b-1", false)),
+        ),
+        (PreferDifferent, Some("different"), own, None),
+        (
+            Different,
+            Some("prefer_different"),
+            both,
+            Some(("b-1", false)),
+        ),
+        (
+            Different,
+            Some("prefer_different"),
+            own,
+            Some(("a-2", true)),
+        ),
+    ] {
+        let world = second_review_world(list);
+        let mut conductor = second_review_conductor(&world);
+        conductor.config_mut().models.review_family = shared;
+        conductor.repo_mut().review = review.map(str::to_string);
+        let ticket = world.ticket(TicketKind::Task, &[]);
+
+        drive_with(&world, &conductor, ticket);
+
+        let jobs = world.store.jobs(ticket).unwrap();
+        let took: Vec<_> = world
+            .store
+            .events(ticket)
+            .unwrap()
+            .into_iter()
+            .filter(|e| e.name == "job.model_picked")
+            .filter(|e| {
+                jobs.iter()
+                    .any(|j| e.payload["job"] == j.id.0 && j.kind == JobKind::Review)
+            })
+            .map(|e| {
+                (
+                    e.payload["model"].clone(),
+                    e.payload["author_family"] == true,
+                )
+            })
+            .collect();
+        let expected: Vec<_> = expected
+            .into_iter()
+            .map(|(model, own)| (serde_json::json!(model), own))
+            .collect();
+        assert_eq!(took, expected, "{shared:?} {review:?} {list:?}");
+    }
 }

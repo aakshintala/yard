@@ -530,8 +530,9 @@ impl Key {
     /// gives `authors`, every author list's families: the edit needs one
     /// outside them. `None` for a step the rule does not name.
     fn family_rule(&self, config: &Config) -> Option<Value> {
-        // Under `prefer_different` config load bars no list for its families.
-        if config.models.review_family == crate::config::ReviewFamily::PreferDifferent {
+        // Where no review must come from another family, config load bars no
+        // list for its families.
+        if !config.needs_other_family() {
             return None;
         }
         if self.path[0] != "models" {

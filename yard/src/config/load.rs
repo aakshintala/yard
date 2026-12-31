@@ -1193,13 +1193,8 @@ impl Config {
         )
         .map_err(serde::de::Error::custom)?;
         config
-            .models
-            .check_families()
+            .check_review_families()
             .map_err(serde::de::Error::custom)?;
-        let planned = config.pipelines.plan_family_refusals(&config.models);
-        if !planned.is_empty() {
-            return Err(serde::de::Error::custom(planned.join("\n")));
-        }
         if let Some(row) = config.models.pool.iter().find(|entry| entry.equal) {
             return Err(serde::de::Error::custom(format!(
                 "[[models.pool]] marks model {:?} equal: a pool row has no entry before it, \

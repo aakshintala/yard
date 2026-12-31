@@ -14,42 +14,6 @@ impl Repo {
             .chain(self.added_checks.iter().map(|check| check.name.clone()))
             .collect()
     }
-
-    pub(crate) fn check_policy(&self) -> Result<(), String> {
-        if let Some(review) = &self.review {
-            if !["different", "prefer_different", "off"].contains(&review.as_str()) {
-                return Err("review must be different, prefer_different or off".into());
-            }
-            return Err("review: this version of yard cannot carry it out yet".into());
-        }
-        if let Some(approval) = &self.merge_approval {
-            if !["none", "owner"].contains(&approval.as_str()) {
-                return Err("merge_approval must be none or owner".into());
-            }
-            if approval == "owner" {
-                return Err("merge_approval: this version of yard cannot carry it out yet".into());
-            }
-        }
-        if !self.on {
-            return Err("on: this version of yard cannot carry it out yet".into());
-        }
-        if !self.added_checks.is_empty() && self.ci_verdict.is_some() {
-            return Err("added_checks cannot be used with ci_verdict".into());
-        }
-        let mut names = std::collections::HashSet::new();
-        for check in &self.added_checks {
-            if check.name.trim().is_empty()
-                || !names.insert(&check.name)
-                || self.required_checks.contains(&check.name)
-            {
-                return Err(format!(
-                    "added_checks has a blank or duplicate name {:?}",
-                    check.name
-                ));
-            }
-        }
-        Ok(())
-    }
 }
 
 /// One `[repos.<name>] generated` entry: the files `paths` matches are
