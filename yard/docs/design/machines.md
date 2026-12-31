@@ -1,6 +1,9 @@
 # Design: how yard uses a rented machine
 
-Status: rented lane-host settings, their validation and storage are built; renting and orchestration are not yet built.
+Status: rented lane-host settings, validation and storage are built; the four host commands, their owner questions and the record of each yes are built, for the chief of staff and admin only and never over the network.
+Outside tests, `rent`, `sleep` and `delete` answer "Renting machines isn't ready yet", behind one switch in the code (`READY` in `src/service/machines/asks.rs`) that a later ticket removes; `list` works.
+No machine is made, started, stopped or deleted yet.
+Boat's adapter states neither a storage price nor a plan yet, and `rent` refuses a storage price it can't read, so the adapter must state them before the switch goes.
 A configured rented host receives no tickets or down alerts, and doctor reports renting is not ready.
 The `Rental` port and fake cover check-machine operations and lane-host deletion; `PrivateNetwork`, its fake and the Tailscale adapter provide join keys, lookup and tag-checked removal, with shared redaction in `src/ports/redact.rs`.
 The boat.dev adapter implements confirmed deletion and the lane-host port operations.
@@ -712,7 +715,7 @@ Each remaining ticket carries its own tests; 2 to 9 use the fakes and need no ac
 | 2 | **Built:** the rental and private-network ports, their fakes and shared redaction exist; boat.dev's lane-host adapter is built in ticket 11 | 1 | `src/ports/mod.rs`, `src/ports/rental/`, `src/ports/network/`, `src/ports/redact.rs`, `docs/contracts.md` |
 | 3 | **Built:** `[rentals]`, `[network]`, `rented` host settings and validation; rented hosts remain unavailable until orchestration is built | 1 | `src/config.rs`, `src/config/hosts.rs`, `src/config/load.rs`, `src/config/rentals.rs`, `yard.example.toml`, `docs/contracts.md` |
 | 4 | **Built:** rented-host machine records, operations, runs and cost storage; orchestration and cost calculation remain in later tickets | 2 | New `src/store/machines.rs` and a new migration in `src/store/migrations/`; `src/store/mod.rs`, `src/store/host_workers.rs` |
-| 5 | **Not built:** add `yard host rent`, `sleep`, `delete`, `list` and the two questions | 3, 4 | `src/cli/args.rs`, `src/cli/roles.rs`, `src/service/authz.rs`; new `src/service/machines.rs` and `src/service/machines/asks.rs`; `docs/design/identities.md` |
+| 5 | **Built, switched off:** the four commands, the `spend` and `deletion` questions, what a yes records and the new-yes check; outside tests all but `list` refuse until a later ticket removes the switch | 3, 4 | `src/cli/args.rs`, `src/cli/roles.rs`, `src/service/authz.rs`, `src/service/machines.rs`, `src/service/machines/asks.rs`, `store/src/store/machine_asks.rs`; `docs/design/identities.md` |
 | 6 | **Not built:** add sleep, wake, deadline and asleep-host handling | 5 | New `src/service/machines/pass.rs`; `src/service/mod.rs`, `src/service/hosts.rs`, `src/service/server/status.rs`, `src/dispatcher/hosts.rs`, `src/dispatcher/waits.rs`, `src/dispatcher/wake.rs`, `docs/design/worker.md` |
 | 7 | **Not built:** add the lane-host cost count and limit, separate from checks | 6 | New `src/service/machines/cost.rs` and `src/service/machines/pass.rs`; `src/dispatcher/admits.rs`, `src/dispatcher/hosts.rs`, `src/dispatcher/waits.rs`, `docs/design/worker.md` |
 | 8 | **Not built:** add lane-host setup, joining and leaving | 5 | New `src/service/machines/setup.rs`, `src/service/machines/leave.rs` and scripts in `deploy/rented/`; `src/service/tokens.rs`, `src/service/hosts.rs`, `deploy/install-update-helper.sh`, `deploy/INSTALL.md` |

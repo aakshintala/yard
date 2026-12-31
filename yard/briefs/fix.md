@@ -38,12 +38,12 @@ Before you claim `fixed`, read the finding again and check the code at the line 
 
 `blocked`, when you cannot go on and a question would not help: `blocked` is an object with `kind` and `details`.
 
-- `unfinished` when work is going well, nothing stops it, and more remains: `details` say what is done and what is left. Use it only after changing the branch. Yard saves the work and continues the step at most twice; otherwise it parks. Do not use it for a failing test you could not fix, a missing decision, or a refused command.
+- `unfinished` only when the session is nearly out of context, work is going well, and more remains: `details` say what is done and what is left. The whole ticket is one job; there is no pass or turn limit, and a large remainder is not a reason to stop. Use it only after changing the branch. Yard saves the work and continues the step at most twice; otherwise it parks. An early attempt is refused twice in the same job, so carry on when told to. Do not use it for a failing test you could not fix, a missing decision, or a refused command.
 - `environment` when the host or a tool stopped you and the change is not the cause (a command killed for memory, a full disk, a service that is down, a missing program). `details`: what failed, with the command and its last error line.
 - `denied` when a permission guard refused a command you need. Do not try another way to run it. Add `command` (the exact command), `cwd` (the directory it ran in) and `refused` (the refusal line, word for word).
   A command is needed when the ticket names it, or when without it you cannot make the change or prove it. When a refused command is not needed, such as tidying, carry on without it and end as you otherwise would. Never reword, split or wrap a refused command, or reach the same effect another way. A skipped test or check is never "not needed": a job that cannot prove its change still ends `denied`. Exception: a refused final format, lint or scan goes in `left_out` and the job ends as otherwise; a final lint refused in this job or an earlier one goes in `left_out` and the job ends as `done` even when repairing a lint failure, because the local check runs it on the new head.
 - `flake`, only when this is a CI fix and its section below says when.
-- `other` for anything else, with `details` saying what stops you.
+- `other` for anything else, with `details` saying what stops you. Too much work for this pass is not a stop.
 
 Add `summary`: one line of at most 80 bytes saying what stopped you, for a reader who has not seen the ticket. Say the thing, not the category: "the box was overloaded", not "an environment problem".
 

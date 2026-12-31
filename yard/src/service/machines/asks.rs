@@ -1,0 +1,482 @@
+//! `yard host rent`, `sleep`, `delete` and `list` (machines.md section 5).
+//!
+//! Edit it for: what each command checks before it asks the owner, and what
+//! it prints. The questions' words and the record of a yes are in the store's
+//! `machine_asks.rs`; whether a yes is needed is `machines::new_yes`. Nothing
+//! here makes, starts, stops or deletes a machine.
+
+use std::sync::Arc;
+
+use crate::cli::{CliError, HostCommand, Output};
+use crate::conductor::ConductorError;
+use crate::config::Config;
+use crate::config::shown_host;
+use crate::ports::git::WorktreeState;
+use crate::ports::rental::{Failure, Rental};
+use crate::store::machine_asks::{ASLEEP, DELETED, DeleteAsk, RentAsk, dollars};
+use crate::store::machines::{RentedMachine, utc_date};
+use crate::store::{KeepItem, NewPost, OWNER, PostKind, Store, StoreError, WIP_FAILED, WIP_SAVED};
+use crate::types::TicketId;
+
+use super::{Change, NewYes, Request, new_yes};
+
+/// The one switch that keeps renting off outside tests. A later ticket of
+/// machines.md section 7 removes it.
+pub(crate) const READY: bool = cfg!(test);
+
+const DAY_MS: i64 = 24 * 60 * 60 * 1000;
+
+/// What the commands read, so tests can pass fakes.
+pub(crate) struct Asks<'a> {
+    pub store: &'a Store,
+    pub config: &'a Config,
+    /// The rental service configured under a name.
+    pub rental: &'a dyn Fn(&str) -> Option<Arc<dyn Rental>>,
+    /// A ticket's worktree as it is now, on whichever host holds it.
+    pub worktree: &'a dyn Fn(TicketId) -> Result<Option<WorktreeState>, ConductorError>,
+    pub now: i64,
+    pub ready: bool,
+}
+
+fn refuse<T>(why: String) -> Result<T, CliError> {
+    Err(CliError::Service(why))
+}
+
+fn output(value: serde_json::Value, text: String) -> Output {
+    Output {
+        value,
+        text,
+        code: 0,
+        raw: false,
+        notes: Vec::new(),
+    }
+}
+
+/// A price the service stated, or why it can't be used. An absent price is
+/// never read as zero.
+fn stated(price: Option<f64>, what: &str) -> Result<f64, CliError> {
+    match price {
+        Some(price) if price.is_finite() && price >= 0.0 => Ok(price),
+        _ => refuse(format!(
+            "can't read {what} from the service, so nothing was asked"
+        )),
+    }
+}
+
+/// The dollars a plan's words state, as in `$20 a month`.
+fn plan_price(plan: &str) -> Option<f64> {
+    let (_, rest) = plan.split_once('$')?;
+    let end = rest
+        .find(|c: char| !(c.is_ascii_digit() || c == '.' || c == ','))
+        .unwrap_or(rest.len());
+    rest[..end]
+        .replace(',', "")
+        .trim_end_matches('.')
+        .parse()
+        .ok()
+}
+
+fn compare(old: Option<f64>, new: Option<f64>) -> Change {
+    match (old, new) {
+        (Some(old), Some(new)) if new < old => Change::Smaller,
+        (Some(_), Some(_)) => Change::Bigger,
+        _ => Change::Unknown,
+    }
+}
+
+impl Asks<'_> {
+    pub(crate) fn run(&self, command: &HostCommand) -> Result<Output, CliError> {
+        if !self.ready && !matches!(command, HostCommand::List) {
+            return refuse("Renting machines isn't ready yet".into());
+        }
+        match command {
+            HostCommand::Rent { host } => self.rent(host),
+            HostCommand::Sleep { host, now } => self.sleep(host, *now),
+            HostCommand::Delete { host } => self.delete(host),
+            HostCommand::List => self.list(),
+            _ => refuse("this is not a rented host command".into()),
+        }
+    }
+
+    fn rent(&self, host: &str) -> Result<Output, CliError> {
+        let shown = shown_host(host);
+        let Some(wanted) = self.config.hosts.get(host).and_then(|h| h.rented.as_ref()) else {
+            return refuse(format!(
+                "{shown} has no `[hosts.{shown}.rented]` in the config"
+            ));
+        };
+        let live = self.store.live_rented_machine(host)?;
+        if let Some(live) = &live {
+            if live.wanted == DELETED {
+                return refuse(format!(
+                    "{shown} is being deleted; rent it again once it is gone"
+                ));
+            }
+            if live.service != wanted.rental {
+                return refuse(format!(
+                    "{shown} is still rented from {}; delete it before you rent it from {}",
+                    live.service, wanted.rental
+                ));
+            }
+        }
+        if let Some(open) = self.store.open_machine_ask(KeepItem::Spend, host)? {
+            return refuse(already_asked(open));
+        }
+        let Some(rental) = (self.rental)(&wanted.rental) else {
+            return refuse(format!("rental service {} is not set up", wanted.rental));
+        };
+        let price = rental.price_details(&wanted.size).map_err(|failure| {
+            CliError::Service(format!(
+                "can't read the price from {}, so nothing was asked: {}",
+                wanted.rental,
+                match failure {
+                    Failure::Refused(why) => why,
+                    Failure::Busy(_) => "it is busy".into(),
+                    Failure::Gone => "it does not know that size".into(),
+                    Failure::NoAnswer => "it gave no answer".into(),
+                }
+            ))
+        })?;
+        let hourly_price = stated(price.hourly, "the hourly price")?;
+        let storage_price = stated(price.stopped_monthly, "the price of a stopped machine")?;
+        let plan = price.plan.unwrap_or_default();
+        let monthly_limit = wanted.monthly_limit_usd.0;
+        if !plan.is_empty() {
+            let costs = stated(plan_price(&plan), "the plan's price")?;
+            if monthly_limit < costs {
+                return refuse(format!(
+                    "the limit of {} a month is below the {} the plan costs, so nothing was asked",
+                    dollars(monthly_limit),
+                    dollars(costs)
+                ));
+            }
+        }
+        let request = match &live {
+            None => Request::AnotherMachine,
+            Some(live) => {
+                let sizes = rental.facts().sizes;
+                let scale = |size: &str| sizes.iter().find(|(name, _)| name == size)?.1;
+                Request::Terms {
+                    size: match live.size == wanted.size {
+                        true => Change::Same,
+                        false => compare(scale(&live.size), scale(&wanted.size)),
+                    },
+                    plan: match live.plan == plan {
+                        true => Change::Same,
+                        false if plan.is_empty() => Change::Smaller,
+                        false if live.plan.is_empty() => Change::Bigger,
+                        false => compare(plan_price(&live.plan), plan_price(&plan)),
+                    },
+                    old_hourly: live.hourly_price,
+                    new_hourly: hourly_price,
+                    old_storage: live.storage_price,
+                    new_storage: storage_price,
+                    old_limit: live.monthly_limit,
+                    new_limit: monthly_limit,
+                }
+            }
+        };
+        if let Some(live) = &live
+            && new_yes(request) != Some(NewYes::Spend)
+        {
+            return Ok(output(
+                serde_json::json!({"host": host, "question": null, "covered_by": live.question}),
+                format!(
+                    "{shown}: the owner's yes to {} already covers this, so nothing was asked",
+                    live.question
+                ),
+            ));
+        }
+        let ask = RentAsk {
+            host: host.into(),
+            service: wanted.rental.clone(),
+            size: wanted.size.clone(),
+            hourly_price,
+            storage_price,
+            plan,
+            monthly_limit,
+        };
+        self.file(KeepItem::Spend, host, ask.question())
+    }
+
+    /// File one question, unless one about this host is open.
+    fn file(&self, item: KeepItem, host: &str, body: String) -> Result<Output, CliError> {
+        let Some(chief) = self.config.chief() else {
+            return refuse("no role has `chief = true`, so no role can ask the owner".into());
+        };
+        let id = self.store.joined(|| -> Result<i64, CliError> {
+            if let Some(open) = self.store.open_machine_ask(item, host)? {
+                return refuse(already_asked(open));
+            }
+            Ok(self
+                .store
+                .new_post(&NewPost {
+                    sender: chief.into(),
+                    addressee: Some(OWNER.into()),
+                    kind: PostKind::Question,
+                    ticket: None,
+                    reply_to: None,
+                    body,
+                })?
+                .id)
+        })?;
+        Ok(output(
+            serde_json::json!({"host": host, "question": id}),
+            format!("{}: asked the owner in P-{id}", shown_host(host)),
+        ))
+    }
+
+    /// The machine a command is about: one that is rented and staying.
+    fn staying(&self, host: &str) -> Result<RentedMachine, CliError> {
+        let shown = shown_host(host);
+        match self.store.live_rented_machine(host)? {
+            Some(machine) if machine.wanted == DELETED => {
+                refuse(format!("{shown} is already being deleted"))
+            }
+            Some(machine) => Ok(machine),
+            None => refuse(format!("{shown} is not rented")),
+        }
+    }
+
+    fn sleep(&self, host: &str, now: bool) -> Result<Output, CliError> {
+        let mut machine = self.staying(host)?;
+        machine.wanted = ASLEEP.into();
+        machine.why = match now {
+            true => "yard host sleep --now",
+            false => "yard host sleep",
+        }
+        .into();
+        self.store.update_rented_machine(&machine)?;
+        Ok(output(
+            serde_json::json!({"host": host, "wanted": ASLEEP, "now": now}),
+            format!(
+                "{}: wanted asleep, {}",
+                shown_host(host),
+                match now {
+                    true => "ending its jobs",
+                    false => "once its jobs end",
+                }
+            ),
+        ))
+    }
+
+    fn delete(&self, host: &str) -> Result<Output, CliError> {
+        let machine = self.staying(host)?;
+        if let Some(open) = self.store.open_machine_ask(KeepItem::Deletion, host)? {
+            return refuse(already_asked(open));
+        }
+        let connected = self.store.host_connected(host)?;
+        let mut lost = Vec::new();
+        for ticket in crate::service::hosts::placed_on(self.store, host)? {
+            lost.push(self.lost_with(ticket, connected)?);
+        }
+        if lost.is_empty() {
+            lost.push("No open ticket is placed there.".into());
+        }
+        let ask = DeleteAsk {
+            host: host.into(),
+            machine: machine.id,
+            service: machine.service,
+            size: machine.size,
+            lost,
+        };
+        self.file(KeepItem::Deletion, host, ask.question())
+    }
+
+    /// One line on `ticket`'s work that deleting its machine would lose: read
+    /// now when the machine answers, else from what yard last knew.
+    fn lost_with(&self, ticket: TicketId, connected: bool) -> Result<String, StoreError> {
+        let events = self.store.events(ticket)?;
+        let last = |name: &str| events.iter().rev().find(|event| event.name == name);
+        let (saved, failed) = (last(WIP_SAVED), last(WIP_FAILED));
+        let save_failed = match (saved, failed) {
+            (Some(saved), Some(failed)) => failed.seq > saved.seq,
+            (saved, failed) => saved.is_none() && failed.is_some(),
+        };
+        let kept = saved.is_some_and(|event| event.payload["kept"] == true);
+        let commit = saved.and_then(|event| event.payload["commit"].as_str());
+        let pushed = crate::store::event_read::lenient_facts(self.store, ticket)?
+            .pushed
+            .map(|sha| sha.to_string());
+        if connected && let Ok(Some(now)) = (self.worktree)(ticket) {
+            let head = now.head.to_string();
+            let safe =
+                pushed.as_deref() == Some(&*head) || (!kept && commit == Some(head.as_str()));
+            let commits = match safe {
+                true => format!("its commit {head} is pushed"),
+                false => format!("commit {head} is not pushed"),
+            };
+            return Ok(match now.uncommitted.len() {
+                0 => format!("{ticket}: {commits}."),
+                files => format!("{ticket}: {commits}, and {files} changed files are uncommitted."),
+            });
+        }
+        let last = match (commit, pushed) {
+            _ if save_failed => {
+                "yard last failed to save its newest work, so commits there may not be pushed"
+                    .to_string()
+            }
+            (Some(commit), _) if kept => {
+                format!("commit {commit} was not pushed, and yard's own host keeps a copy")
+            }
+            (Some(commit), _) => format!("commit {commit} was pushed"),
+            (None, Some(commit)) => format!("commit {commit} was pushed"),
+            (None, None) => "yard knew of no pushed commit".to_string(),
+        };
+        Ok(format!(
+            "{ticket}: the machine can't be read now. From what yard last knew: {last}."
+        ))
+    }
+
+    fn list(&self) -> Result<Output, CliError> {
+        let live = self.store.live_rented_machines()?;
+        let configured = self
+            .config
+            .hosts
+            .iter()
+            .filter(|(_, host)| host.rented.is_some())
+            .map(|(name, _)| name.as_str());
+        let hosts: std::collections::BTreeSet<&str> = configured
+            .chain(live.iter().map(|machine| machine.host.as_str()))
+            .collect();
+        let mut rows = vec![
+            [
+                "HOST",
+                "WANTED",
+                "STATE",
+                "REASON",
+                "SPENT",
+                "LIMIT",
+                "DISK KEPT UNTIL",
+            ]
+            .map(String::from),
+        ];
+        for host in hosts {
+            let configured = self
+                .config
+                .hosts
+                .get(host)
+                .and_then(|host| host.rented.as_ref())
+                .map(|rented| rented.monthly_limit_usd.0);
+            rows.push(match live.iter().find(|machine| machine.host == host) {
+                Some(machine) => self.row(machine, configured)?,
+                None => [
+                    shown_host(host).to_string(),
+                    "-".into(),
+                    "not rented".into(),
+                    "-".into(),
+                    "$0.00".into(),
+                    configured.map_or("-".into(), dollars),
+                    "-".into(),
+                ],
+            });
+        }
+        let value = rows[1..]
+            .iter()
+            .map(|[host, wanted, state, reason, spent, limit, disk]| {
+                serde_json::json!({"host": host, "wanted": wanted, "state": state,
+                    "reason": reason, "spent": spent, "limit": limit, "disk_kept_until": disk})
+            })
+            .collect::<Vec<_>>();
+        let mut text = table(&rows);
+        if !self.ready {
+            text.push_str("\nRenting machines isn't ready yet");
+        }
+        Ok(output(value.into(), text))
+    }
+
+    fn row(
+        &self,
+        machine: &RentedMachine,
+        configured: Option<f64>,
+    ) -> Result<[String; 7], CliError> {
+        // A run that has not ended is clipped to `until`, one past now.
+        let until = self.now + 1;
+        let last = self
+            .store
+            .machine_runs_between(machine.id, 0, until)?
+            .pop()
+            .and_then(|run| run.ended_at);
+        let running = last == Some(until);
+        let state = if machine.wanted == DELETED {
+            "leaving"
+        } else if machine.service_id.is_none() {
+            "not made"
+        } else if !running {
+            "stopped"
+        } else if self.store.host_connected(&machine.host)? {
+            "connected"
+        } else {
+            "up, not connected"
+        };
+        let disk = match last.filter(|_| !running) {
+            Some(ended) => (self.rental)(&machine.service)
+                .and_then(|rental| rental.facts().disk_retention_days)
+                .and_then(|days| i64::try_from(days).ok())
+                .map_or("unknown".into(), |days| {
+                    utc_date(ended.saturating_add(days.saturating_mul(DAY_MS)))
+                }),
+            None => "-".into(),
+        };
+        let limit = configured.map_or(machine.monthly_limit, |now| now.min(machine.monthly_limit));
+        Ok([
+            shown_host(&machine.host).to_string(),
+            machine.wanted.clone(),
+            state.into(),
+            machine.why.clone(),
+            format!("${:.2}", self.spent(machine)?),
+            dollars(limit),
+            disk,
+        ])
+    }
+
+    /// This UTC month's spend: the higher of yard's own count and the
+    /// service's figure.
+    fn spent(&self, machine: &RentedMachine) -> Result<f64, CliError> {
+        let today = utc_date(self.now);
+        let day: i64 = today[8..].parse().unwrap_or(1);
+        let from = (self.now.div_euclid(DAY_MS) - (day - 1)) * DAY_MS;
+        let mut own = match machine.service_id {
+            Some(_) => machine.storage_price,
+            None => 0.0,
+        };
+        for run in self
+            .store
+            .machine_runs_between(machine.id, from, self.now)?
+        {
+            let up = run.ended_at.unwrap_or(self.now) - run.started_at;
+            own += up as f64 / 3_600_000.0 * run.hourly_price;
+        }
+        let service = self
+            .store
+            .machine_cost(machine.id, &today[..7])?
+            .and_then(|cost| cost.service_cost);
+        Ok(service.map_or(own, |service| service.max(own)))
+    }
+}
+
+fn already_asked(open: i64) -> String {
+    format!("the owner already has this question open: P-{open}")
+}
+
+/// `rows` as text, each column as wide as its widest cell.
+fn table<const N: usize>(rows: &[[String; N]]) -> String {
+    let width = |column: usize| rows.iter().map(|row| row[column].chars().count()).max();
+    let widths: Vec<usize> = (0..N).map(|column| width(column).unwrap_or(0)).collect();
+    rows.iter()
+        .map(|row| {
+            row.iter()
+                .zip(&widths)
+                .map(|(cell, width)| format!("{cell:width$}"))
+                .collect::<Vec<_>>()
+                .join("  ")
+                .trim_end()
+                .to_string()
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[cfg(test)]
+#[path = "asks_tests.rs"]
+mod tests;
