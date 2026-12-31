@@ -282,7 +282,7 @@ impl Dispatcher {
         let store = Store::open_configured(&file, clock.clone())?;
         // A new run of yardd: rows the last left open end where it was last
         // seen (worker.md section 6b).
-        store.start_yardd_run()?;
+        crate::service::live_reminders::start(&store, &file, crate::values::constants::VERSION)?;
         store.refresh_round_alerts()?;
         let started_at = clock.now().0;
         shared.tick.mark_ended(clock.as_ref());

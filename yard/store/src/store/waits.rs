@@ -412,6 +412,19 @@ impl Store {
     /// waiting on GitHub's checks or at merge without a lane (worker.md section 6a), and fire the commitments a new
     /// run fires (`deploy:done`, `live:`), in one transaction.
     pub fn start_yardd_run_of(&self, version: &str) -> Result<(), StoreError> {
+        self.start_yardd_run_with_history(version, None)
+    }
+
+    /// Start with the service's already-read git history. A missing history in
+    /// the supplied value means the build could not be placed on main.
+    pub fn start_yardd_run_with_history(
+        &self,
+        version: &str,
+        history: Option<(&str, Option<&[String]>)>,
+    ) -> Result<(), StoreError> {
+        let history = history.map(|(repo, commits)| {
+            serde_json::json!({"repo": repo, "commits": commits}).to_string()
+        });
         self.seen_running.borrow_mut().clear();
         self.joined(|| {
             self.resume_activations()?;
@@ -459,8 +472,8 @@ impl Store {
             self.conn.execute("DELETE FROM merge_attempts", [])?;
             let now = self.now().0;
             self.conn.execute(
-                "INSERT INTO yardd_runs (started_at, last_seen_at, version) VALUES (?1, ?1, ?2)",
-                params![now, version],
+                "INSERT INTO yardd_runs (started_at, last_seen_at, version, live_history) VALUES (?1, ?1, ?2, ?3)",
+                params![now, version, history],
             )?;
             for id in released {
                 self.conn.execute(

@@ -333,6 +333,19 @@ pub trait Git {
         Ok(None)
     }
 
+    /// Read all ancestors of a build that is on the locally held main.
+    /// No fetch: an unavailable or shallow history is an error, not a guess.
+    fn build_history(
+        &self,
+        _worktree: &Worktree,
+        _build: &CommitSha,
+    ) -> Result<Vec<CommitSha>, PortError> {
+        Err(PortError::Failed {
+            port: "git",
+            message: "build history is unavailable".into(),
+        })
+    }
+
     /// The commit the branch's wip ref holds on the remote now, asked of the
     /// remote itself. `None` when it holds none, or where this cannot be
     /// asked. No fetch.
