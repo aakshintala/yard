@@ -762,10 +762,9 @@ impl Store {
         if note {
             return Ok(false);
         }
-        let rows = self.events(ticket)?;
-        let questions: Vec<i64> = rows
+        let questions: Vec<i64> = self
+            .events_named(ticket, &[super::workflow_edits::PUSH_HELD])?
             .iter()
-            .filter(|row| row.name == super::workflow_edits::PUSH_HELD)
             .filter_map(|row| row.payload["question"].as_i64())
             .collect();
         let columns = super::posts::COLUMNS
@@ -1035,16 +1034,20 @@ impl Store {
         )?;
         let mut reparked = None;
         if let Some(ticket) = decision.ticket {
-            let rows = self.events(ticket)?;
-            let unparked = unparked
-                || rows.iter().any(|row| {
-                    row.name == crate::values::constants::UNPARKED
-                        && row.payload["ruling"].as_str() == Some(name)
-                });
-            let merged = rows
+            let has_ruling: bool = self.conn.query_row(
+                "SELECT EXISTS (SELECT 1 FROM events INDEXED BY events_ticket_name
+                 WHERE ticket_id = ?1 AND name = ?2 AND json_extract(payload, '$.ruling') = ?3)",
+                params![ticket.0, crate::values::constants::UNPARKED, name],
+                |row| row.get(0),
+            )?;
+            let unparked = unparked || has_ruling;
+            let merged = self
+                .events_named(ticket, &["merge.done"])?
                 .iter()
                 .any(|row| matches!(Event::from_row(row), Ok(Event::Merged { .. })));
-            let stopped = super::last_record(&rows)
+            let stopped = self
+                .lenient(ticket)?
+                .record
                 .is_some_and(|last| crate::values::constants::STOPS.contains(&last.name.as_str()));
             let open = self.ticket(ticket)?.state == super::TicketState::Open;
             self.append_event(
@@ -1613,14 +1616,19 @@ mod tests {
     /// questions leaves that park the last record, so an answer is taken.
     #[test]
     fn a_retraction_leaves_an_existing_park_the_last_record() {
-        let (store, _clock) = store();
+        let (mut store, _clock) = store();
         let id = ticket(&store, "one", &[]).id;
         let park = json!({"step": "questions", "reason": "questions", "seen": "q", "logs": []});
         store.append_event(id, "parked", &park).unwrap();
         let decision = store
             .record_owner_said(&said(Some(id), None, store.now()))
             .unwrap();
+        for _ in 0..100 {
+            store.append_event(id, "ticket.notes", &json!({})).unwrap();
+        }
+        let operation = crate::store::testing::count_operation(&mut store);
         let retraction = store.retract_decision(&decision.name(), "owner").unwrap();
+        assert!(operation.taken().event_rows < 10);
         assert_eq!(retraction.reparked, None);
         let rows = store.events(id).unwrap();
         assert_eq!(rows.last().unwrap().name, DECISION_RETRACTED);

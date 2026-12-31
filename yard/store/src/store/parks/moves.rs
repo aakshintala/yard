@@ -40,26 +40,44 @@ impl Store {
         let mut counts: Vec<ParkMoves> = Vec::new();
         for ticket in tickets {
             let mut reason = String::new();
-            for event in self.events(TicketId(ticket))? {
-                if let Some(stopped) = stop_reason(&event.name, &event.payload) {
-                    reason = stopped;
-                }
-                if event.name != PARK_MOVED || event.at < since {
-                    continue;
-                }
-                let role = |key: &str| event.payload[key].as_str().unwrap_or_default().to_string();
-                let (from, to) = (role("from"), role("to"));
-                let same = |seen: &&mut ParkMoves| {
-                    (&seen.reason, &seen.from, &seen.to) == (&reason, &from, &to)
+            let mut after = i64::MIN;
+            loop {
+                let page = self.named_page(
+                    TicketId(ticket),
+                    &[
+                        "parked",
+                        crate::values::constants::SPEND_STOPPED,
+                        PARK_MOVED,
+                    ],
+                    after,
+                    128,
+                )?;
+                let Some(last) = page.last() else {
+                    break;
                 };
-                match counts.iter_mut().find(same) {
-                    Some(seen) => seen.moves += 1,
-                    None => counts.push(ParkMoves {
-                        reason: reason.clone(),
-                        from,
-                        to,
-                        moves: 1,
-                    }),
+                after = last.seq;
+                for event in page {
+                    if let Some(stopped) = stop_reason(&event.name, &event.payload) {
+                        reason = stopped;
+                    }
+                    if event.name != PARK_MOVED || event.at < since {
+                        continue;
+                    }
+                    let role =
+                        |key: &str| event.payload[key].as_str().unwrap_or_default().to_string();
+                    let (from, to) = (role("from"), role("to"));
+                    let same = |seen: &&mut ParkMoves| {
+                        (&seen.reason, &seen.from, &seen.to) == (&reason, &from, &to)
+                    };
+                    match counts.iter_mut().find(same) {
+                        Some(seen) => seen.moves += 1,
+                        None => counts.push(ParkMoves {
+                            reason: reason.clone(),
+                            from,
+                            to,
+                            moves: 1,
+                        }),
+                    }
                 }
             }
         }
@@ -372,6 +390,7 @@ impl Store {
                 MoveWhy::LaneWait => "lane_wait",
                 MoveWhy::SlotWait(_) => "slot_wait",
                 MoveWhy::OwnWork => "own_work",
+                MoveWhy::LinuxCi => "linux_ci",
             });
             if let MoveWhy::SlotWait(age) = why {
                 let age = i64::try_from(age.as_millis()).unwrap_or(i64::MAX);
@@ -414,6 +433,8 @@ pub enum MoveWhy {
     SlotWait(std::time::Duration),
     /// Its host's own work waits.
     OwnWork,
+    /// CI failed only on Linux.
+    LinuxCi,
 }
 
 /// Who moves a placed ticket: a role's mark, or `yardd` for one of

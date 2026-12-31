@@ -29,6 +29,7 @@ routes! {
     Activity => "/api/activity",
     Tickets => "/api/tickets",
     Roles => "/api/roles",
+    Skills => "/api/skills",
     Rounds => "/api/rounds",
     Reports => "/api/reports",
     Standing => "/api/reports/standing",
@@ -55,6 +56,8 @@ routes! {
     DirectShelf => "/api/direct/{role}/shelf",
     Direct => "/api/direct/{role}",
     Picture => "/api/pictures/{name}",
+    Pages => "/api/pages",
+    Page => "/api/pages/{name}",
     Viewer => "/files/{id}",
     PostHistory => "/api/posts/{id}/history",
     PostPage => "/api/posts/{id}/page",
@@ -138,6 +141,8 @@ impl Console {
             Route::Origin => self.auth("origin", request),
             Route::File | Route::FileText => self.files(request, None),
             Route::Push => self.push(request, None),
+            Route::Pages => self.pages(),
+            Route::Page => self.page(path.strip_prefix(PAGES).unwrap_or_default()),
             Route::Home => Answer::asset("text/html; charset=utf-8", HOME),
             Route::Association => self.app_site_association(),
             Route::Enrol => Answer::asset("text/html; charset=utf-8", ENROL),
@@ -178,6 +183,25 @@ impl Console {
                 let config = self.config.get();
                 let names = config.role_names();
                 self.read("/api/roles", |store| roles::list(store, &names).map(Some))
+            }
+            Route::Skills => {
+                let config = self.config.get();
+                let value = match crate::skills::Pack::of(&config) {
+                    None => {
+                        json!({"configured": false, "version": null, "read_at": null, "skills": []})
+                    }
+                    Some(pack) => {
+                        let state = pack.state();
+                        let (version, skills) = match state.index {
+                            Some(index) => (Some(index.version), index.skills.into_iter().map(|skill| {
+                                json!({"name": skill.name, "description": skill.description, "bytes": skill.size})
+                            }).collect::<Vec<_>>()),
+                            None => (None, Vec::new()),
+                        };
+                        json!({"configured": true, "version": version, "read_at": state.read_at, "skills": skills})
+                    }
+                };
+                Answer::json(200, &value)
             }
             Route::Rounds => {
                 let query = target.split('#').next().unwrap_or("");

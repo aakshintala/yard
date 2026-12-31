@@ -64,6 +64,7 @@
       "repo": null,
       "revision": 1,
       "sender": "flywheel",
+      "skills": [],
       "tags": [],
       "text": "t-38 parked twice on the same step: merge conflict after updating from main.",
       "thread": null,

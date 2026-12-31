@@ -372,6 +372,107 @@ fn a_diagnosis_that_found_no_cause_parks_cause_not_found() {
     assert!(build.brief.contains("commit it alone"), "{}", build.brief);
 }
 
+/// A diagnosis that found the cause and made nothing fail.
+fn unreproduced_form() -> String {
+    json!({
+        "verdict": "unreproduced",
+        "symptoms": "A full widget drops its fourth item.",
+        "cause": "push ignores the capacity check.",
+        "file": "src/widget.rs",
+        "line": 42,
+        "explains": "The check's result is dropped, so a full widget overwrites.",
+        "tried": ["four pushes in a row: all kept", "two threads: all kept"],
+    })
+    .to_string()
+}
+
+/// Sections 2a and 2e: a cause found and not reproduced goes to the build
+/// with no park. The build is told so and names the test it saw fail, and
+/// the PR says the bug was never reproduced.
+#[test]
+fn a_cause_not_reproduced_goes_to_the_build_and_the_pr_says_so() {
+    let world = World::new("unreproduced");
+    let ticket = world.ticket_of(TicketKind::Bug);
+    world.no_questions(ticket);
+    world.reviews_approve(ticket);
+    world.ends_with(JobKind::Diagnose, ticket, "done", unreproduced_form());
+    let refused = Arc::new(std::sync::Mutex::new(String::new()));
+    let (open, seen) = (world.opener(), refused.clone());
+    world.jobs.on_start(JobKind::Build, move |key| {
+        let end = |form: &str| open().end_job_with_form(ticket, Some(key), key, "done", form);
+        let form = done_form("- The fix.");
+        *seen.lock().unwrap() = end(&form).unwrap_err().to_string();
+        let mut form: serde_json::Value = serde_json::from_str(&form).unwrap();
+        form["failing_test"] = json!("widget::drops_fourth_item");
+        form["failure_line"] = json!("left: 3, right: 4");
+        end(&form.to_string()).unwrap();
+    });
+
+    let report = world.run(ticket);
+
+    assert_eq!(report.outcome, Outcome::Done, "{report:?}");
+    assert!(world.named(ticket, "parked").is_empty());
+    let refused = refused.lock().unwrap().clone();
+    assert!(refused.contains("`failing_test`: required"), "{refused}");
+    let started = world.jobs.started();
+    let build = started.iter().find(|s| s.kind == JobKind::Build).unwrap();
+    for part in [
+        "This bug was never reproduced",
+        "Cause: `src/widget.rs:42`: push ignores the capacity check.",
+        "The check's result is dropped, so a full widget overwrites.",
+        "- four pushes in a row: all kept\n- two threads: all kept",
+        "commit it alone",
+        "make no fix and end `blocked`",
+    ] {
+        assert!(build.brief.contains(part), "{part}: {}", build.brief);
+    }
+    let review = started.iter().find(|s| s.kind == JobKind::Review).unwrap();
+    for part in [
+        "### `verdict`\n\ncause found, not reproduced",
+        "### `failing_test`\n\nwidget::drops_fourth_item",
+    ] {
+        assert!(review.brief.contains(part), "{part}: {}", review.brief);
+    }
+    let body = world.code_host.body(PR).unwrap();
+    assert!(
+        body.contains(
+            "## Never reproduced\n\nThis bug was never reproduced. The cause was found by \
+             reading `src/widget.rs:42`.\n\nThis test failed before the fix: \
+             widget::drops_fourth_item\n\nIt failed with: left: 3, right: 4"
+        ),
+        "{body}"
+    );
+}
+
+/// Section 2e: a build that can make no test fail ends `blocked`, and the
+/// ticket parks for a role with no fix made.
+#[test]
+fn a_build_that_cannot_make_the_bug_fail_parks_with_no_fix() {
+    let world = World::new("unreproduced-blocked");
+    let ticket = world.ticket_of(TicketKind::Bug);
+    world.no_questions(ticket);
+    world.ends_with(JobKind::Diagnose, ticket, "done", unreproduced_form());
+    let form = json!({
+        "blocked": {"kind": "other", "details": "The new test passes before the fix."},
+        "summary": "no test can be made to fail",
+    });
+    world.ends_with(JobKind::Build, ticket, "blocked", form.to_string());
+
+    let report = world.run(ticket);
+
+    let Outcome::Park(park) = report.outcome else {
+        panic!("expected a park: {report:?}");
+    };
+    assert_eq!(park.reason, ParkReason::JobFailed);
+    assert!(park.seen.contains("passes before the fix"), "{}", park.seen);
+    assert!(world.named(ticket, "build.done").is_empty());
+    let started = world.jobs.started();
+    let authors = started
+        .iter()
+        .filter(|spec| matches!(spec.kind, JobKind::Build | JobKind::Fix));
+    assert_eq!(authors.count(), 1);
+}
+
 /// P3: a question pass ends through the tool: its questions park
 /// `questions` as before, and its `description` is read from the form.
 #[test]

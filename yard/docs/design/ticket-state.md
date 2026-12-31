@@ -112,8 +112,47 @@ A family includes its helper files; this is a migration inventory by consumer, n
 | Ticket detail timeline in `service/console/tickets/detail.rs`, CLI event display, `export.rs` | History itself | Explicit sequence-cursor pages; streaming full export is allowed |
 | `import.rs`, repair/rebuild tooling and fold-equivalence tests | History itself for reconstruction | Private validated replay/stream API, never a state-reader escape hatch |
 
+### Readers intentionally retained by t-3083
+
+Paths here are under `yard/store/src/store/`.
+These remain full-history reads; moving them without changing their answers requires the state or callback changes stated below, which this ticket does not add.
+The fallback in `lenient` and `kept_stop` is retained for an unreadable or not-yet-rebuilt projection, including direct commands against an older store.
+
+- `events.rs::append_held_at_start`: the public start callback accepts arbitrary history inside the claim transaction; replacing it needs the state-snapshot callback migration in the table.
+- `events.rs::append_held_if_then`: the public guard callback accepts arbitrary history inside the claim transaction; narrowing its input changes the callback contract.
+- `events.rs::append_events_if`: the public write guard accepts arbitrary history in its transaction; narrowing its input changes the callback contract.
+- `workflow_edits.rs::workflow_snapshot`: the snapshot and its later race check compare the record and remote heads, and callers' guards still accept the full record; replacing that contract needs state for those checks.
+- `owner_said.rs::record_owner_answer`: its caller-supplied transactional guard accepts the full record and question selection uses historical context; narrowing the callback changes its contract.
+- `decisions.rs::record_answer`: its transactional callback and workflow snapshot check accept the full record; narrowing either changes the guard contract.
+- `decisions.rs::place_ticket_ending_checks`: the legacy transactional callback is explicitly passed the full record; the kept-state variant is available to migrated callers.
+- `decisions.rs::unpark_moving`: workflow snapshot, retry, ruling and round guards share the transaction's full record; replacing them needs their missing guard state and must not weaken the race check.
+- `decisions.rs::unpark_with_ruling_rechecking`: the workflow snapshot and ruling, retry and round guards share the transaction's full record; replacing them needs their missing guard state and must not weaken the race check.
+- `parks/moves.rs::move_ticket`: its atomic move combines placement and stop guards with work-save and reviewer ordering; the current projection does not retain the complete save continuation needed to preserve those choices.
+- `stale_parks/backup.rs::last_by`: the taker's last record can have any event name and its caller supplies a predicate; replacing the full decode with a filtered query would change which malformed records cause an error and needs a different reader contract.
+- `status_notes/failures.rs::running_section`: it finds the beginning of the current step by checking prior prefixes and reports failed rounds; current state does not retain that step-transition time or the full historical reasons.
+
+The service lane, host, worker, pass, gate and command readers use the kept open stop and indexed placement or named-event queries; the authorization reader keeps the last meaningful record and checks named merge receipts.
+CLI ticket summaries and guards use kept facts, kept stops and indexed evidence; the guards still run inside their write transactions.
+Brief step and reminder summaries use kept facts or stops, and brief excerpts read only the requested sequence range or newest capped events.
+A malformed or not-yet-rebuilt state retains the prior lenient fallback for summaries and settling.
+`yard ticket show` falls back to its former strict history fold only when kept state is not ready, so a direct command beside another version can still show the ticket; a malformed history remains an error.
+The service's `hold.rs` and `tools.rs` history calls are test assertions, not readers.
+
+The answer command's transaction still passes history to its store-level owner-answer machinery, which has its own guards and is in the named-event store migration; the command's own recheck uses the kept stop.
+Placement's legacy public callback also remains available for other callers, while the CLI uses its transactional kept-state guard.
+The explicit `yard events` history command and brief history excerpts show history rather than interpret current state.
+Worker registration cleanup remains governed by worker.md and t-2092.
+
 During implementation, classify every remaining production call of `Store::events`, `Store::history`, conductor `events`, `Facts::fold`, `Event::from_row`, and direct SQL over ticket events against these destinations.
 A named-event lookup is not a license to replay those events into state; if its answer is current state, add that fact to the projection instead.
+The past-stop interval and park-move reports read sequence-ordered, SQL-filtered pages of stop and move records, including records before the reporting window where needed to preserve repeat and reason attribution.
+Split, whole and question-node checks use named-record lookups, ticket text revisions and hold-pass guards read only their named evidence, and stop triggers seek or page the named events after their recorded baseline.
+Workflow held-push question reuse, withdrawal and approval read only the named push and release records, within their existing guards.
+Plan-review, model-pin, override and manual-split park checks seek the latest park and release by name without replaying stops.
+Decision question text uses the immediate next event and the named park or release at its decision boundary.
+Flake evidence, close evidence and model-move reports use indexed named records, while pipeline figures, ruling-round figures and round-model reports read SQL-filtered pages.
+Finding-cause correction and owner retraction read kept facts, with the existing lenient fallback for unreadable state.
+These reports do not load unrelated ticket events; their output and treatment of repeated stops, closes and spend stops remain unchanged.
 Retain non-ticket event streams unchanged.
 The table sets the destination even where a helper mixes several categories today.
 

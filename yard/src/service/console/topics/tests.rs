@@ -213,6 +213,7 @@ fn needs_you_and_activity_report_machine_delivery_and_stop_state() {
             &crate::store::RoleMapping {
                 account: None,
                 runner: None,
+                remote: None,
                 granted: true,
             },
             "execution-host",
@@ -995,5 +996,14 @@ fn a_thread_says_who_a_reply_goes_to() {
     assert_eq!(
         thread["reply_goes_to"],
         json!({"lead": ["switchyard"], "waiting": []})
+    );
+    // A role dropping in on another role's answer does not take the lead.
+    let root = post(&store, OWNER, "all", None, &[]).id;
+    let answer = post(&store, "flywheel", OWNER, Some(root), &[]).id;
+    post(&store, "switchyard", OWNER, Some(answer), &[]);
+    let thread = one(&store, &ROLES, root).unwrap().unwrap();
+    assert_eq!(
+        thread["reply_goes_to"],
+        json!({"lead": ["flywheel"], "waiting": []})
     );
 }

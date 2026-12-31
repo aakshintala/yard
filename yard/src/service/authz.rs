@@ -8,7 +8,7 @@
 use super::actor::{Actor, OWNER_IDENTITY, role_of};
 use crate::cli::{
     ActivationCommand, BuildCommand, Command, CommitmentCommand, DeployCommand, FileCommand,
-    JobCommand, JournalCommand, LessonCommand, MilestoneCommand, PostArgs, RepoCommand,
+    JobCommand, JournalCommand, LessonCommand, MilestoneCommand, PageCommand, RepoCommand,
     RepoLookArgs, RoleCommand, ShelfCommand, StateCommand, TicketCommand, TokenCommand, UnparkArgs,
     WorkCommand, variant_args::*,
 };
@@ -51,7 +51,7 @@ impl Facts for Store {
 
     fn last_park(&self, ticket: TicketId) -> Result<Option<ParkReason>, StoreError> {
         Ok(
-            match crate::store::last_record(&self.events(ticket)?).map(Event::from_row) {
+            match self.lenient(ticket)?.record.as_ref().map(Event::from_row) {
                 Some(Ok(Event::Parked(report))) => Some(report.reason),
                 _ => None,
             },
@@ -59,8 +59,10 @@ impl Facts for Store {
     }
 
     fn merged(&self, ticket: TicketId) -> Result<bool, StoreError> {
-        let merged = |row| matches!(Event::from_row(row), Ok(Event::Merged { .. }));
-        Ok(self.events(ticket)?.iter().any(merged))
+        Ok(self
+            .events_named(ticket, &["merge.done"])?
+            .iter()
+            .any(|row| matches!(Event::from_row(row), Ok(Event::Merged { .. }))))
     }
 
     fn repo(&self, ticket: TicketId) -> Result<String, StoreError> {
@@ -110,7 +112,8 @@ enum Who<'a> {
     /// A reviewer job's token: `job end` on its own job and `slot run` for
     /// it, and nothing else (`docs/design/pipeline.md`, section 2).
     Reviewer,
-    /// A `--slot` helper job's token: `slot run` for its own job, and
+    /// The token of a `--slot` helper job, or of a helper of a role on
+    /// another machine: `slot run` for its own job, and
     /// nothing else (harness.md, section 1).
     Helper,
     /// The owner-held token, not the console's passkey: helper jobs of its
@@ -805,10 +808,7 @@ pub(crate) fn authorize(
         // A decision post reaches every later brief, a lane's Amendments
         // included, and may replace another: only what may `answer` may
         // post one, as for a note on an unpark.
-        Command::Post(PostArgs {
-            kind: PostKind::Decision,
-            ..
-        }) => match who {
+        Command::Post(post) if post.kind == PostKind::Decision => match who {
             Owner | Admin => Ok(()),
             _ if role => Ok(()),
             _ => refuse("post a decision: only a role, the owner or admin may"),
@@ -931,6 +931,27 @@ pub(crate) fn authorize(
         },
         // Looking things up (roles.md, section 10): a role's or the owner's
         // token, never a lane's. The store holds a role to its own journal.
+        // A named page is kept by its own role; the store holds the name to
+        // the role that owns it (pages.md, "Named pages").
+        Command::Page {
+            command: PageCommand::Put { by, .. },
+        } => match who {
+            Who::Role(own) => check(
+                Ok(by.as_deref().is_none_or(|by| by == own)),
+                "keep a page as another role",
+            ),
+            _ => refuse("keep a page: only a configured role may"),
+        },
+        Command::Page {
+            command: PageCommand::Remove { by, .. },
+        } => match who {
+            Admin => Ok(()),
+            Who::Role(own) => check(
+                Ok(by.as_deref().is_none_or(|by| by == own)),
+                "remove a page as another role",
+            ),
+            _ => refuse("remove a page: only the role that owns it or admin may"),
+        },
         Command::Page { .. }
         | Command::Search(crate::cli::SearchArgs { .. })
         | Command::Query(_)
@@ -1198,7 +1219,6 @@ pub(crate) fn owner_token_may(command: &Command) -> bool {
         | Command::Archive { .. }
         | Command::Search(_)
         | Command::Query(_)
-        | Command::Page { .. }
         | Command::Find(_)
         | Command::Skill { .. }
         | Command::Settings
@@ -1208,6 +1228,7 @@ pub(crate) fn owner_token_may(command: &Command) -> bool {
             ..
         }) => true,
         Command::Milestone { command } => matches!(command, MilestoneCommand::List { .. }),
+        Command::Page { command } => command.only_reads(),
         Command::Work { command } => matches!(command, WorkCommand::List),
         Command::Shelf { command } => matches!(command, ShelfCommand::Ls { .. }),
         Command::Role {
@@ -1295,7 +1316,7 @@ pub(crate) fn sets_host_mark(command: &Command) -> bool {
 /// Whether `command` is a post to the lane: a note to the job doing a
 /// ticket's work (`docs/design/harness.md` section 2).
 pub(crate) fn notes_the_lane(command: &Command) -> bool {
-    matches!(command, Command::Post(PostArgs { to, ask, .. }) if to.iter().chain(ask).any(|to| to == crate::store::LANE))
+    matches!(command, Command::Post(post) if post.to.iter().chain(&post.ask).any(|to| to == crate::store::LANE))
 }
 
 /// Whether the design added `command`: its row holds under every `enforce`

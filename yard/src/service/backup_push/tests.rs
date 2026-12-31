@@ -99,6 +99,7 @@ fn a_pushed_copy_unpacks_to_the_store_and_leaves_no_partial() {
         &local.join("files"),
         Timestamp(THURSDAY),
         LIMITS,
+        &WorkLog::default(),
     );
 
     assert_eq!(
@@ -145,6 +146,7 @@ fn a_partial_left_by_a_stopped_push_is_renamed_over_and_cleared() {
         &local.join("files"),
         Timestamp(THURSDAY),
         LIMITS,
+        &WorkLog::default(),
     );
     assert_eq!(
         names(&to.join("daily")),
@@ -169,6 +171,7 @@ fn a_sunday_push_also_writes_the_weekly_copy() {
         &local.join("files"),
         Timestamp(SUNDAY),
         LIMITS,
+        &WorkLog::default(),
     );
     let name = format!("yard-{SUNDAY}.db.zst");
     assert_eq!(names(&to.join("daily")), std::slice::from_ref(&name));
@@ -209,6 +212,7 @@ fn daily_and_weekly_are_pruned_across_endings_but_files_never() {
         &local.join("files"),
         Timestamp(SUNDAY),
         limits,
+        &WorkLog::default(),
     );
     // Two days kept: the newest old one and the one just pushed.
     assert_eq!(
@@ -245,6 +249,7 @@ fn failed_file_copy_does_not_publish_the_new_database() {
         &local.join("files"),
         Timestamp(SUNDAY),
         LIMITS,
+        &WorkLog::default(),
     );
     let next = SUNDAY + 7 * DAY;
     std::fs::create_dir_all(local.join("files/new-attachment")).unwrap();
@@ -259,6 +264,7 @@ fn failed_file_copy_does_not_publish_the_new_database() {
         &local.join("files"),
         Timestamp(next),
         LIMITS,
+        &WorkLog::default(),
     );
     let pushes = store.backup_pushes(&destinations).unwrap();
     assert!(!pushes.last().unwrap().ok, "file copy should fail");
@@ -292,6 +298,7 @@ fn successful_copy_missing_attachment_does_not_publish_database() {
         &local.join("files"),
         Timestamp(THURSDAY),
         LIMITS,
+        &WorkLog::default(),
     );
     assert!(
         !store
@@ -324,6 +331,7 @@ fn directory_at_attachment_name_fails_without_publishing_database() {
         &local.join("files"),
         Timestamp(THURSDAY),
         LIMITS,
+        &WorkLog::default(),
     );
     assert!(
         !store
@@ -357,6 +365,7 @@ fn only_post_files_the_destination_lacks_are_copied() {
         &local.join("files"),
         Timestamp(THURSDAY),
         LIMITS,
+        &WorkLog::default(),
     );
     assert_eq!(names(&to.join("files")), ["aaa", "bbb"]);
     assert_eq!(
@@ -392,6 +401,7 @@ fn a_failed_destination_is_retried_and_one_that_worked_is_not() {
         &local.join("files"),
         first,
         LIMITS,
+        &WorkLog::default(),
     );
     let mut pushes = store.backup_pushes(&destinations).unwrap();
     // Recorded as each ends, in either order.
@@ -418,6 +428,7 @@ fn a_failed_destination_is_retried_and_one_that_worked_is_not() {
         &local.join("files"),
         next,
         LIMITS,
+        &WorkLog::default(),
     );
     let pushes = store.backup_pushes(&destinations).unwrap();
     assert!(pushes[2].ok);
@@ -602,6 +613,7 @@ fn pruning_hourly_leaves_daily_and_weekly_alone() {
             &local.join("files"),
             Timestamp(at),
             LIMITS,
+            &WorkLog::default(),
         );
         sent.push(format!("yard-{at}.db.zst"));
     }
@@ -646,6 +658,7 @@ fn a_stalled_hourly_push_holds_back_no_other_copy() {
         &local.join("files"),
         Timestamp(THURSDAY),
         limits,
+        &WorkLog::default(),
     );
     let name = format!("yard-{THURSDAY}.db.zst");
     assert_eq!(names(&slow.join("daily")), std::slice::from_ref(&name));

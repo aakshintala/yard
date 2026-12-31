@@ -1,7 +1,8 @@
 # Pages: charts, tables and screens a role describes
 
-Status: step 1 in build; of step 2, a role can post a page and every reader gets its plain form.
+Status: steps 1 and 3 in build; of step 2, a role can post a page and every reader gets its plain form.
 The app does not draw a posted page yet: it shows the plain form.
+Of step 3, roles can keep named pages and `yardd` fills the ones being read; the app has no Pages screen yet.
 
 A **page** is one JSON file of parts and figures.
 It holds no code and no formulas.
@@ -86,7 +87,10 @@ A query is one read-only `yard query`, so a role can add a chart with no change 
 | New figures while reading | Search, filters and scroll position stay as they are |
 | Money | Labelled as list price, with the number of runs that recorded no cost |
 
-Query filling has not been tried yet, so step 1 tries it first.
+In a blind trial on 2026-12-30, Opus 5.6 low, Sonnet 5.6 low and Haiku 5.5 each wrote one page with written figures and one with queries, six pages in all.
+All three written pages passed first try; one of three query pages did, and the other two failed only on `WITH`.
+Every figure compared matched a separate `yard query`.
+The pages were not drawn.
 
 ## Filling a checked page
 
@@ -113,10 +117,53 @@ The short `briefs/pages.md` guide ships with yard but is not added to role brief
 - `yard read` shows the plain form after the post's text, under `Page:`, and as `page_text` in its JSON.
   A notification has it after the post's words, inside the same size limit.
   The thread read puts it in the message's text or the question's context, so an app that draws no pages needs no change (console-api.md, "A post's page").
-- `service.pages` (settings.md; default true) turns all pages off at once.
+- `service.pages` (settings.md; default true) turns the pages on all posts off at once; named pages have their own switch, `[console] pages`.
   Off, the app is not offered the page itself; the post's text and the plain form stay everywhere, and a page posted meanwhile is checked, filled and kept as usual, so it shows once pages are back on.
 
 `yard query` does not read `post_pages`.
+
+## Named pages
+
+Built (t-3345): a role keeps the definition of a live page under a name.
+
+| Command | What it does | Who may |
+|---|---|---|
+| `yard page put <name> <file>` | Checks the page, then adds it, or replaces the role's own page of that name | A configured role |
+| `yard page remove <name>` | Removes the page | The role that owns it, or admin for any page |
+| `yard page list` | Lists each page's name, role, revision and times | Whoever may run `yard page check` |
+
+A name belongs to one role in the whole store, so two roles cannot keep pages with the same name.
+It is lowercase letters, digits and `-`, starts with a letter, and has at most 64 characters.
+Another role's name, a lane and an invalid page are refused, and the page kept before stays as it was.
+Keeping a page runs none of its queries and stores no figures.
+Replacing a page keeps the time it was added and adds one to its revision.
+A page whose role is no longer configured stays until admin removes it.
+
+## Filling an open page
+
+Built (t-3346): `yardd` answers a named page with its figures at `GET /api/pages/{name}` (`console-api/read-pages.md`).
+
+A page is open while something reads it: the app reads it again while it is on a screen, and stops when it is closed.
+`yardd` keeps no list of open pages and no timer, so a page nobody reads costs nothing.
+
+- A read is answered at once with the figures held.
+  When the last fill started a minute ago or more, or there was none, the read also starts a fill behind the answer, and a later read gets the new figures.
+- Every device reads the same figures, so all of them together cause at most one fill a minute.
+- The queries run with the rights of the role that owns the page, whoever reads it.
+- Figures are kept in memory only, at most 512 KiB for a page and 8 MiB in all.
+  Over 8 MiB, the figures of the page opened longest ago are dropped.
+  A dropped page still waits out its minute, so pages that do not fit together cannot make each other fill at every read.
+  After a restart the first read fills again.
+- A part whose query fails keeps its last figures; the failure and the time of those figures are given beside the page.
+  A part that never had figures shows the failure alone.
+- A page that fills to more than 512 KiB keeps the figures it had, with the failure.
+- Replacing a page, or removing it and adding it again, drops its figures, so new parts are never shown with old ones.
+- When the page's role is no longer configured, the answer says so, holds no figures and runs nothing.
+- `[console] pages = false` turns pages off: none is listed or answered, no query runs, a fill under way stops at its next query, and all figures are dropped.
+  It is read again on a reload.
+- The reload that removes the role or turns pages off drops the figures itself, so giving either back finds none, whether or not anyone read the page in between.
+- A fill has its own thread and its own read-only connections and holds no lock over a query, so it delays no post and no job start.
+  At most two pages fill at once; another waits for a later read.
 
 ## HTML with live figures
 
@@ -146,7 +193,7 @@ The app checks again before it draws.
 - A web link shows its full address and asks before it opens.
 - Each page has a plain-text form, made by `yardd`, for notifications, `yard read` and older apps.
 - A part that cannot be drawn shows an error in its own place, and the rest of the page stays.
-- One setting turns all pages off and leaves the text.
+- One setting, `[console] pages`, turns all pages off and leaves the text.
 
 A role gets a short guide, `briefs/pages.md`, with worked examples.
 
@@ -235,7 +282,7 @@ The test viewer's miss blocks nothing; the release targets are measured again on
 3. Live pages, starting with spend: today against the last 7 days, cost per merged pull request, spend by model and by kind of work, and what is left of each subscription.
 4. HTML with live figures.
 
-Storing pages changes the store, so a second role agrees to that step before it is built.
+Storing pages changes the store, so a second role agrees to that step before it is built; for named pages the chief agreed.
 
 ## Rejected
 
@@ -253,7 +300,7 @@ An `empty` part has a required `title` and optional `text`, takes no query, and 
 Charts, tables and timelines keep their own empty text.
 The title and text each share the 16 KiB string limit, and the part counts toward the page's part and nesting limits.
 A page has version `v: 1`, a title, an optional note, optional named queries, and parts.
-Each query is one SELECT.
+Each query is one statement beginning with SELECT or WITH after any leading SQL comments; filling still runs it through the read-only query path.
 SQL line and block comments do not introduce quotes or statement separators; a trailing comment after the SELECT's semicolon is allowed.
 Stats values may be strings, numbers or query-and-column references.
 Each stat may also have `trend`, either an array of finite numbers oldest first or a query-and-column reference taking all rows in order.

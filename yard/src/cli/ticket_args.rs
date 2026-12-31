@@ -277,6 +277,11 @@ pub struct PostArgs {
     #[arg(long = "file-id", hide = true)]
     #[serde(default)]
     pub(crate) file_ids: Vec<i64>,
+    /// A skill of the pack that whoever this post reaches follows for the
+    /// rest of its thread (`yard skill search`). Repeat for each, at most 5.
+    #[arg(long = "skill")]
+    #[serde(default)]
+    pub(crate) skills: Vec<String>,
     /// On a role's question to `owner`: a card file, a JSON object of
     /// fields, buttons and starting values the owner answers by a button
     /// (docs/design/console-cards.md). Check it first with `yard card

@@ -11,7 +11,7 @@ use crate::ports::PortError;
 use crate::ports::job_runner::Usage;
 use crate::store::alerts::{ANY_REMOTE, AlertKind, Raise};
 use crate::store::cards::{host_back, host_card, host_legacy_prefix, host_refused};
-use crate::store::{EventRow, REVIEW_WORKER, Reason, Store, StoreError, TicketState};
+use crate::store::{REVIEW_WORKER, Reason, Store, StoreError, TicketState};
 use crate::types::{TicketId, Timestamp};
 
 use super::{Shared, holder};
@@ -20,23 +20,16 @@ use super::{Shared, holder};
 /// supervisors' 10 s check, so every job there has stopped.
 pub(crate) const FORGET_GRACE_MS: i64 = 60_000;
 
-/// The open tickets whose record matches `which`, in id order.
-fn open_where(
-    store: &Store,
-    which: impl Fn(&[EventRow]) -> bool,
-) -> Result<Vec<TicketId>, StoreError> {
+/// The open tickets placed on `host`, in id order.
+pub(crate) fn placed_on(store: &Store, host: &str) -> Result<Vec<TicketId>, StoreError> {
     let mut found = Vec::new();
     for ticket in store.list_tickets()? {
-        if ticket.state == TicketState::Open && which(&store.events(ticket.id)?) {
+        if ticket.state == TicketState::Open && store.placed_on(ticket.id)?.as_deref() == Some(host)
+        {
             found.push(ticket.id);
         }
     }
     Ok(found)
-}
-
-/// The open tickets placed on `host`.
-pub(crate) fn placed_on(store: &Store, host: &str) -> Result<Vec<TicketId>, StoreError> {
-    open_where(store, |events| dispatcher::placed(events) == Some(host))
 }
 
 /// Every ticket that waits on `host`, placed there or not, as `ticket_waits`
@@ -149,11 +142,10 @@ pub(crate) fn keeps_worktree_on(
     ticket: TicketId,
     host: &str,
 ) -> Result<bool, StoreError> {
-    let events = store.events(ticket)?;
-    let returned = events
-        .iter()
-        .any(|event| event.name == crate::store::TICKET_RETURNED);
-    Ok(returned && dispatcher::placed(&events) == Some(host))
+    let returned = store
+        .last_event_named(ticket, crate::store::TICKET_RETURNED)?
+        .is_some();
+    Ok(returned && store.placed_on(ticket)?.as_deref() == Some(host))
 }
 
 /// The event that records a ticket's worktrees on a host check's host gone.

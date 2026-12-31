@@ -33,9 +33,11 @@ On the iPhone the safe area alone decides.
 
 Rune has no release.
 The app pins one commit of its `dev` branch, with the patch entries Rune's README lists at the same commit.
-The 2026-12-30 move pins `d7dad815d5e35bc05a3c5def6b700a8564f1ce88`; Rune's Rust version remains 1.99.1.
+The 2026-12-31 move pins `19bc4948b29be98157020a7d21d87852b23e5062`; Rune's Rust version remains 1.99.1.
 A bump of the pin is its own pull request.
 It carries the changes the bump forces, such as a call Rune renamed, and no other change to the app.
+The app opts into `App::release_surface_when_hidden` with a five-second delay; Rune handles the surface, and the option has an effect only on the Mac.
+macOS can retain the last frame even after release, especially when the window goes soon after drawing (`app-footprint.md`, Hidden and minimised).
 
 yard pins the Rust version the app pins, in `yard/rust-toolchain.toml` and `app/rust-toolchain.toml`.
 A pin move that changes the version changes both files and carries the fixes yard needs on the new one.
@@ -98,6 +100,10 @@ A copy started this way runs beside the owner's copy without touching it.
 It prints `yard-app: measuring <state>` to stderr only once the state is seen, so a script that starts measuring on that line does not sample early: `hidden` after Rune's visibility callback reports the window gone, `minimised` once `AppHandle::is_minimized` answers true (polled every 0.1 s), `scrolling` after the first glide is queued.
 An unknown state, or either flag with no value, exits 2.
 They exist so a job can measure the app (`app-footprint.md`, How to measure) with no key press and no Accessibility permission.
+
+`--measure-app` enables the ordinary Mac app's submission-side timing run and requires `--data-dir`; without the flag it writes no timing lines.
+It drives its scratch copy through screen opens and scrolling, and leaves a figure unmeasured when the necessary data or drawn callback is missing.
+The runner, isolation, figures and limits are in `app-footprint.md`, Ordinary-app timing and repeatable footprint run.
 
 A copy built with the `page-viewer` Cargo feature accepts `--show-page <file>` for one page, `--show-pages <folder>` for its JSON files in name order, or `--show-page-samples` for the bundled samples.
 Only one source may be chosen; a missing or empty path is an error.

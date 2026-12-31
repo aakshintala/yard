@@ -137,7 +137,16 @@ pub const CLAIMS: &[&str] = &["fixed", "not_a_defect", "cannot"];
 /// The most lines one finding's evidence holds (review-rounds.md, section 3).
 pub const EVIDENCE_LINES: usize = 20;
 /// A diagnosis's verdicts.
-pub const VERDICTS: &[&str] = &["confirmed", "not_found"];
+pub const VERDICTS: &[&str] = &["confirmed", "not_found", UNREPRODUCED];
+/// The verdict of a cause found in the code that no attempt made fail.
+const UNREPRODUCED: &str = "unreproduced";
+/// How a reader sees [`UNREPRODUCED`].
+pub const UNREPRODUCED_SHOWN: &str = "cause found, not reproduced";
+/// The build's fields for the test it saw fail before the fix: its name and
+/// the line it failed with. Required when the bug was never reproduced.
+const FAILING_TEST: [&str; 2] = ["failing_test", "failure_line"];
+/// How a `left_out` line that says why the author wrote no test starts.
+pub const WHY_NO_TEST: &str = "Why no test:";
 /// What a question pass says of the ticket's description
 /// (`docs/design/descriptions.md`, section 3).
 pub const DESCRIPTIONS: &[&str] = &["ok", "problem", "after", "problem,after"];
@@ -224,7 +233,18 @@ pub fn form(node: &str) -> Option<Form> {
         "build" => author(
             "build",
             &[
-                changed, check, left_out, weakened, APPROACH, REJECTED, TRAPS, STATE,
+                changed,
+                check,
+                left_out,
+                weakened,
+                APPROACH,
+                REJECTED,
+                TRAPS,
+                STATE,
+                // Required when the bug was never reproduced (checked by
+                // `unreproduced_faults`).
+                text(FAILING_TEST[0], Need::No, Some(1), &[Pr, Reviewer, Role]),
+                text(FAILING_TEST[1], Need::No, Some(1), &[Pr, Reviewer, Role]),
             ],
         ),
         "fix" => author(
@@ -250,8 +270,9 @@ pub fn form(node: &str) -> Option<Form> {
             &[changed, check, left_out, weakened, TRAPS, STATE],
         ),
         // A confirmed cause also needs `cause`, `file`, `line` and
-        // `reproduce`; a cause not found needs `ruled_out` (checked by
-        // `diagnosis_faults`).
+        // `reproduce`; a cause not found needs `ruled_out`; one not
+        // reproduced needs `cause`, `file`, `line`, `explains` and `tried`
+        // (checked by `diagnosis_faults`).
         "diagnose" => author(
             "diagnose",
             &[
@@ -262,6 +283,8 @@ pub fn form(node: &str) -> Option<Form> {
                 shaped("line", Shape::Count, Need::No, DIAGNOSIS),
                 shaped("reproduce", Shape::Reproduce, Need::No, DIAGNOSIS),
                 shaped("ruled_out", Shape::Strings, Need::No, DIAGNOSIS),
+                text("explains", Need::No, None, DIAGNOSIS),
+                shaped("tried", Shape::Strings, Need::No, DIAGNOSIS),
                 REJECTED,
                 TRAPS,
                 STATE,
@@ -730,29 +753,50 @@ fn reproduce_faults(value: &Value) -> Vec<String> {
 
 /// What a diagnosis that ends `done` lacks for its verdict: a confirmed
 /// cause needs `cause`, `file`, `line` and `reproduce`; a cause not found
-/// needs `ruled_out` with at least one entry.
+/// needs `ruled_out` with at least one entry; a cause found and not reproduced
+/// needs `cause`, `file`, `line`, `explains` and `tried`, and takes neither
+/// `reproduce` nor `ruled_out`. The other two take no `explains` or `tried`.
 fn diagnosis_faults(given: &Map<String, Value>) -> Vec<String> {
-    let mut faults = Vec::new();
-    match given.get("verdict").and_then(Value::as_str) {
-        Some("confirmed") => {
-            for key in ["cause", "file", "line", "reproduce"] {
-                if given.get(key).is_none_or(Value::is_null) {
-                    faults.push(format!("`{key}`: required with verdict confirmed"));
+    let verdict = given.get("verdict").and_then(Value::as_str);
+    let required = |keys: &[&str], verdict: &str| {
+        let mut faults = Vec::new();
+        for key in keys {
+            match given.get(*key) {
+                None | Some(Value::Null) => {
+                    faults.push(format!("`{key}`: required with verdict {verdict}"));
                 }
+                Some(Value::String(text)) if text.trim().is_empty() => {
+                    faults.push(format!("`{key}`: empty"));
+                }
+                Some(_) => {}
             }
+        }
+        faults
+    };
+    let mut faults = Vec::new();
+    match verdict {
+        Some("confirmed") => {
+            faults.extend(required(
+                &["cause", "file", "line", "reproduce"],
+                "confirmed",
+            ));
+        }
+        Some(UNREPRODUCED) => {
+            faults.extend(required(
+                &["cause", "file", "line", "explains", "tried"],
+                UNREPRODUCED,
+            ));
             if given
-                .get("cause")
-                .and_then(Value::as_str)
-                .is_some_and(|text| text.trim().is_empty())
+                .get("tried")
+                .and_then(Value::as_array)
+                .is_some_and(Vec::is_empty)
             {
-                faults.push("`cause`: empty".to_string());
+                faults.push("`tried`: needs at least one attempt to reproduce it".to_string());
             }
-            if given
-                .get("file")
-                .and_then(Value::as_str)
-                .is_some_and(|text| text.trim().is_empty())
-            {
-                faults.push("`file`: empty".to_string());
+            for key in ["reproduce", "ruled_out"] {
+                if given.contains_key(key) {
+                    faults.push(format!("`{key}`: not with verdict {UNREPRODUCED}"));
+                }
             }
         }
         Some("not_found") => {
@@ -769,7 +813,46 @@ fn diagnosis_faults(given: &Map<String, Value>) -> Vec<String> {
         }
         _ => {}
     }
+    if matches!(verdict, Some("confirmed" | "not_found")) {
+        for key in ["explains", "tried"] {
+            if given.contains_key(key) {
+                faults.push(format!("`{key}`: only with verdict {UNREPRODUCED}"));
+            }
+        }
+    }
     faults
+}
+
+/// What an author's `done` lacks on a ticket whose cause was found and never
+/// reproduced (review-rounds.md, section 2e): a build names the test it saw
+/// fail before the fix, and no author gives a reason for having no test.
+fn unreproduced_faults(node: &str, form: &Value) -> Vec<String> {
+    let mut faults = Vec::new();
+    if node == "build" {
+        for key in FAILING_TEST {
+            if form[key].as_str().is_none_or(|text| text.trim().is_empty()) {
+                faults.push(format!(
+                    "`{key}`: required: this bug was never reproduced, so name the test that \
+                     failed before the fix and the line it failed with, or end blocked"
+                ));
+            }
+        }
+    }
+    let left_out = form["left_out"].as_str().unwrap_or_default();
+    if left_out.lines().any(|line| why_no_test(line).is_some()) {
+        faults.push(format!(
+            "`left_out`: `{WHY_NO_TEST}` is not taken: this bug was never reproduced, so with \
+             no test that fails before the fix the job ends blocked"
+        ));
+    }
+    faults
+}
+
+/// The reason a `left_out` line gives for writing no test, when it is one.
+pub fn why_no_test(line: &str) -> Option<&str> {
+    line.trim_start_matches(['-', '*', ' ', '\t'])
+        .strip_prefix(WHY_NO_TEST)
+        .map(str::trim)
 }
 
 /// What is wrong with a `blocked` field.
@@ -838,7 +921,8 @@ pub const DIAGNOSIS_CLAIMS: [&str; 3] = ["symptoms", "cause", "verdict"];
 
 /// The author's claims, as a review's or a verify's brief carries them
 /// (`docs/design/pipeline.md`, section 3): `changed`, `check`, `left_out`
-/// and `weakened` of `author`, the newest author handoff, and for a bug
+/// and `weakened` of `author`, the newest author handoff, with the failing
+/// test it names when it names one, and for a bug
 /// `symptoms`, `cause` and `verdict` of `diagnosis`. Only these fields are
 /// read, and each only where its form gives the reviewer as a reader: what
 /// the author says of its own reasoning (`approach`, `rejected`, `traps`,
@@ -874,7 +958,11 @@ pub fn reviewer_claims(
             if !for_reviewer {
                 continue;
             }
-            let text = handoff.text(name).trim();
+            let text = shown(name, handoff.text(name).trim());
+            // Only a bug never reproduced must name its failing test.
+            if text.is_empty() && FAILING_TEST.contains(name) {
+                continue;
+            }
             let text = match text.is_empty() {
                 true => "(empty)",
                 false => text,
@@ -883,7 +971,10 @@ pub fn reviewer_claims(
         }
     };
     match author {
-        Some(author) => fields(author, &REVIEWER_CLAIMS, &mut section),
+        Some(author) => {
+            let names = [&REVIEWER_CLAIMS[..], &FAILING_TEST[..]].concat();
+            fields(author, &names, &mut section);
+        }
         None => section.push_str("\nThe author recorded no handoff: judge the diff alone.\n"),
     }
     if let Some(diagnosis) = diagnosis {
@@ -891,6 +982,14 @@ pub fn reviewer_claims(
         fields(diagnosis, &DIAGNOSIS_CLAIMS, &mut section);
     }
     section
+}
+
+/// A field's text as a reader sees it: the `unreproduced` verdict in words.
+fn shown<'a>(name: &str, text: &'a str) -> &'a str {
+    match (name, text) {
+        ("verdict", UNREPRODUCED) => UNREPRODUCED_SHOWN,
+        _ => text,
+    }
 }
 
 /// The handoffs a new author session is sent (`docs/design/pipeline.md`,
@@ -916,7 +1015,7 @@ pub fn earlier_handoffs_section(handoffs: &[Handoff], why: &str) -> String {
         };
         for (name, value) in fields {
             let text = match value {
-                Value::String(text) => text.trim().to_string(),
+                Value::String(text) => shown(name, text.trim()).to_string(),
                 other => other.to_string(),
             };
             let text = match text.is_empty() {
@@ -1093,8 +1192,25 @@ impl Store {
                     .to_string(),
             );
         }
+        let unreproduced = outcome == "done"
+            && matches!(kind, JobKind::Build | JobKind::Fix)
+            && self.unreproduced(ticket)?;
         let form = match configured {
-            Some(shape) => validate_against(shape, node, outcome, form_text),
+            // The two fields such a build must give are taken by a
+            // configured form that names neither.
+            Some(mut shape) => {
+                if unreproduced && node == "build" {
+                    let own = form(node).map(|form| form.fields).unwrap_or_default();
+                    for field in own {
+                        if FAILING_TEST.contains(&field.name)
+                            && !shape.fields.iter().any(|has| has.name == field.name)
+                        {
+                            shape.fields.push(field);
+                        }
+                    }
+                }
+                validate_against(shape, node, outcome, form_text)
+            }
             None => validate(node, outcome, form_text),
         }
         .map_err(|faults| faults.join("\n"));
@@ -1118,6 +1234,9 @@ impl Store {
             _ => Vec::new(),
         };
         let mut faults = super::reviewer_forms::faults(node, outcome, &form, &sent);
+        if unreproduced {
+            faults.extend(unreproduced_faults(node, &form));
+        }
         if node == "questions" && outcome == "done" {
             let repo = self.ticket(ticket)?.repo;
             let lines = match self.split_limit(&repo, limit) {
@@ -1137,6 +1256,25 @@ impl Store {
         )?;
         tx.commit()?;
         Ok(JobEnd::Ended(handoff))
+    }
+
+    /// Whether the ticket's standing diagnosis found a cause and reproduced
+    /// nothing: one run again, waiting on a capture or from before the
+    /// ticket was reopened stands no more.
+    fn unreproduced(&self, ticket: TicketId) -> Result<bool, StoreError> {
+        let verdict: Option<Option<String>> = self
+            .conn
+            .query_row(
+                "SELECT CASE name WHEN 'diagnose.done' THEN json_extract(payload, '$.verdict') END
+                 FROM events
+                 WHERE ticket_id = ?1 AND name IN
+                     ('diagnose.done', 'diagnose.again', 'capture.filed', 'ticket.reopened')
+                 ORDER BY seq DESC LIMIT 1",
+                [ticket.0],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(verdict.flatten().as_deref() == Some(UNREPRODUCED))
     }
 
     /// Refuse a form: the refusal is kept as a `job.form_refused` event, which
@@ -2058,7 +2196,7 @@ mod tests {
             ),
             (
                 json!({"verdict": "CAUSE CONFIRMED", "symptoms": "x"}),
-                "`verdict`: must be one of confirmed, not_found",
+                "`verdict`: must be one of confirmed, not_found, unreproduced",
             ),
             (
                 json!({"verdict": "not_found", "ruled_out": ["x"]}),
@@ -2069,6 +2207,134 @@ mod tests {
             let found = faults("diagnose", "done", &form);
             assert!(found.iter().any(|line| line == fault), "{fault}: {found:?}");
         }
+
+        let unreproduced = json!({
+            "verdict": "unreproduced", "symptoms": "drops the fourth item",
+            "cause": "push ignores the check", "file": "src/widget.rs", "line": 42,
+            "explains": "the check's result is dropped", "tried": ["four pushes: all kept"],
+        });
+        assert!(validate("diagnose", "done", &unreproduced.to_string()).is_ok());
+        let with = |form: &Value, key: &str, value: Value| {
+            let mut form = form.clone();
+            form[key] = value;
+            form
+        };
+        let list = "must be a list of strings, none blank";
+        let mut cases = vec![
+            (
+                with(&unreproduced, "explains", json!(" ")),
+                "`explains`: empty".to_string(),
+            ),
+            (
+                with(&unreproduced, "cause", json!(" ")),
+                "`cause`: empty".to_string(),
+            ),
+            (
+                with(&unreproduced, "file", json!(" ")),
+                "`file`: empty".to_string(),
+            ),
+            (
+                with(&unreproduced, "tried", json!([])),
+                "`tried`: needs at least one attempt to reproduce it".to_string(),
+            ),
+            (
+                with(&unreproduced, "tried", json!([" "])),
+                format!("`tried`: {list}"),
+            ),
+            (
+                with(&unreproduced, "reproduce", confirmed["reproduce"].clone()),
+                "`reproduce`: not with verdict unreproduced".to_string(),
+            ),
+            (
+                with(&unreproduced, "ruled_out", json!(["the parser"])),
+                "`ruled_out`: not with verdict unreproduced".to_string(),
+            ),
+        ];
+        for key in ["cause", "file", "line", "explains", "tried"] {
+            let mut form = unreproduced.clone();
+            form.as_object_mut().unwrap().remove(key);
+            cases.push((form, format!("`{key}`: required with verdict unreproduced")));
+        }
+        let mut form = unreproduced.clone();
+        form.as_object_mut().unwrap().remove("symptoms");
+        cases.push((form, "`symptoms`: required with outcome done".to_string()));
+        for other in [&confirmed, &not_found] {
+            for key in ["explains", "tried"] {
+                cases.push((
+                    with(other, key, unreproduced[key].clone()),
+                    format!("`{key}`: only with verdict unreproduced"),
+                ));
+            }
+        }
+        for (form, fault) in cases {
+            let found = faults("diagnose", "done", &form);
+            assert!(found.contains(&fault), "{fault}: {found:?}");
+        }
+    }
+
+    /// review-rounds.md, section 2e: on a bug never reproduced, a build that
+    /// names no failing test is refused, under a configured form too, and so
+    /// is an author's reason for having none. A new diagnosis lifts it.
+    #[test]
+    fn a_bug_never_reproduced_is_not_built_or_fixed_without_a_failing_test() {
+        let (mut store, _) = store();
+        let spec: crate::values::pipeline_load::FormSpec =
+            toml::from_str("[summary]\nrequired = true\n").unwrap();
+        store.forms.insert("short".to_string(), spec);
+        let diagnosed = |ticket| {
+            let payload = json!({
+                "job": 1, "report": "d.md", "verdict": "unreproduced", "cause": "c",
+                "file": "a.rs", "line": 1, "explains": "e", "tried": ["t"],
+            });
+            store
+                .append_event(ticket, "diagnose.done", &payload)
+                .unwrap();
+        };
+        let end = |ticket, key: &str, form: &Value| {
+            store.end_job_with_form(ticket, Some(key), key, "done", &form.to_string())
+        };
+        let good: Value = serde_json::from_str(GOOD).unwrap();
+        let named = |form: &Value| {
+            let mut form = form.clone();
+            form["failing_test"] = json!("widget::drops");
+            form["failure_line"] = json!("left: 3, right: 4");
+            form
+        };
+        let mut no_test = named(&good);
+        no_test["left_out"] = json!("- Why no test: none can reach it.");
+
+        let (ticket, key) = running_of(&store, JobKind::Build);
+        diagnosed(ticket);
+        let reason = refusal(end(ticket, &key, &good));
+        assert!(reason.contains("`failing_test`: required"), "{reason}");
+        assert!(reason.contains("`failure_line`: required"), "{reason}");
+        let reason = refusal(end(ticket, &key, &no_test));
+        assert!(reason.contains("`Why no test:` is not taken"), "{reason}");
+        end(ticket, &key, &named(&good)).unwrap();
+
+        let (ticket, key) = running_of(&store, JobKind::Build);
+        let job = store.jobs(ticket).unwrap()[0].id;
+        store.set_job_node(job, "form:short").unwrap();
+        diagnosed(ticket);
+        let short = json!({"summary": "ok"});
+        let reason = refusal(end(ticket, &key, &short));
+        assert!(reason.contains("`failing_test`: required"), "{reason}");
+        end(ticket, &key, &named(&short)).unwrap();
+
+        let (ticket, key) = running_of(&store, JobKind::Fix);
+        diagnosed(ticket);
+        no_test.as_object_mut().unwrap().remove("failing_test");
+        no_test.as_object_mut().unwrap().remove("failure_line");
+        let reason = refusal(end(ticket, &key, &no_test));
+        assert!(reason.contains("`Why no test:` is not taken"), "{reason}");
+        end(ticket, &key, &good).unwrap();
+
+        let (ticket, key) = running_of(&store, JobKind::Build);
+        diagnosed(ticket);
+        store
+            .append_event(ticket, "diagnose.again", &json!({"by": "surveyor"}))
+            .unwrap();
+        end(ticket, &key, &good).unwrap();
     }
 
     /// A plan ends done with its plan; a plan verify ends done with no

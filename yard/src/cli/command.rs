@@ -12,7 +12,7 @@ pub enum Command {
         #[command(subcommand)]
         command: OutsideCommand,
     },
-    /// Check a page without running its queries.
+    /// Check or fill a page, or keep it under a name.
     Page {
         #[command(subcommand)]
         command: PageCommand,
@@ -110,7 +110,7 @@ pub enum Command {
     /// `--reply-to` to its question or decision or to its post naming the
     /// writer, or answers its declared wait on the writer.
     /// Use `yard post edit` to edit an existing post.
-    Post(PostArgs),
+    Post(Box<PostArgs>),
     /// Edit your post's text at the revision you read. Keeps its history.
     Edit(PostEditArgs),
     /// Print the posts for a name, or for `all`, oldest first: one tab-separated

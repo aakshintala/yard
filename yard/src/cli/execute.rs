@@ -291,11 +291,48 @@ pub(crate) fn execute_store_guarded(
 /// --not-a-gap` asks of the document it names.
 pub(crate) type OnBase<'a> = &'a dyn Fn(&str, &str) -> Result<bool, CliError>;
 
-fn page_check(stdin: &mut dyn Read, store: &Store, fill: bool) -> Result<Output, CliError> {
+fn page_command(
+    command: &PageCommand,
+    store: &Store,
+    stdin: &mut dyn Read,
+) -> Result<Output, CliError> {
+    match command {
+        PageCommand::List => {
+            let pages = store.live_pages()?;
+            let text = match pages.is_empty() {
+                true => "no named pages".to_string(),
+                false => pages
+                    .iter()
+                    .map(|page| {
+                        format!(
+                            "{}  {}  revision {}  changed {} ago",
+                            page.name,
+                            page.role,
+                            page.revision,
+                            crate::store::age_words(store.now().0 - page.updated_at.0)
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            };
+            return Output::new(pages, text);
+        }
+        PageCommand::Remove { name, by } => {
+            let page = store.remove_live_page(name, named(by)?)?;
+            let text = format!("page {} of {} removed", page.name, page.role);
+            return Output::new(page, text);
+        }
+        PageCommand::Check { .. } | PageCommand::Fill { .. } | PageCommand::Put { .. } => {}
+    }
     let mut text = String::new();
     stdin.read_to_string(&mut text).map_err(CliError::Body)?;
     let page = post_page::parse(text.as_bytes())?;
-    if fill {
+    if let PageCommand::Put { name, by, .. } = command {
+        let page = store.put_live_page(name, &text, named(by)?)?;
+        let text = format!("page {} kept, revision {}", page.name, page.revision);
+        return Output::new(page, text);
+    }
+    if let PageCommand::Fill { .. } = command {
         let value = crate::pages::fill(&page, store).map_err(CliError::Service)?;
         let text = serde_json::to_string_pretty(&value)?;
         return Output::new(value, text);
@@ -329,9 +366,7 @@ pub(crate) fn execute_store_on(
         Command::Job {
             command: JobCommand::List { limit },
         } => job_list(store, *limit),
-        Command::Page { command } => {
-            page_check(stdin, store, matches!(command, PageCommand::Fill { .. }))
-        }
+        Command::Page { command } => page_command(command, store, stdin),
         Command::Ticket { command } => ticket_command(command, store, config, stdin, guard),
         Command::Commitment { command } => commitment_command(command, store, config),
         Command::Lesson { command } => lessons::lesson_command(command, store, config),
@@ -510,9 +545,9 @@ pub(crate) fn execute_store_on(
         }
         Command::Edit(args) => post_edits::edit(store, config, args, stdin),
         Command::Outside { command } => outside::execute(command, store, config, stdin),
-        Command::Post(PostArgs { kind, .. }) => {
+        Command::Post(post) => {
             let result = post_command(command, store, config, stdin);
-            guide::post_result_store(*kind, result)
+            guide::post_result_store(post.kind, result)
         }
         Command::Read(ReadArgs { .. }) => read_command(command, store),
         Command::React(ReactArgs {
@@ -837,11 +872,11 @@ pub(crate) fn execute_store_on(
             let by = named(by)?;
             let again = Event::DiagnoseAgain { by: by.to_string() }.to_row()?;
             let unparked = (crate::dispatcher::UNPARKED.to_string(), json!({ "by": by }));
-            let check = |rows: &[EventRow]| {
+            let check = || {
                 guard()?;
-                diagnose_again_refusal(store, config, *ticket, rows)
+                diagnose_again_refusal(store, config, *ticket)
             };
-            let rows = store.append_events_if(*ticket, check, &[again, unparked])?;
+            let rows = store.append_events_checked(*ticket, check, &[again, unparked])?;
             let text = format!(
                 "{ticket} diagnoses again on the deep list; {}",
                 rows.iter().map(event_line).collect::<Vec<_>>().join("; ")
@@ -861,9 +896,20 @@ pub(crate) fn execute_store_on(
             let event = Event::RoundsAcknowledged { by }.to_row()?;
             let current = Some(store.ticket(*ticket)?)
                 .map(|row| config.shape(&row).pipeline.rounds_limit().max_round);
-            let check =
-                |rows: &[EventRow]| crate::store::past_max_round_refusal(*ticket, rows, current);
-            let row = store.append_events_if(*ticket, check, &[event])?.remove(0);
+            let check = || {
+                // This guard considers the last park even if a spend stop follows it.
+                let rows = store
+                    .newest_named(
+                        *ticket,
+                        &["parked", "unparked", "close.requested"],
+                        i64::MAX,
+                    )
+                    .map_err(|error| error.to_string())?;
+                crate::store::past_max_round_refusal(*ticket, &rows, current)
+            };
+            let row = store
+                .append_events_checked(*ticket, check, &[event])?
+                .remove(0);
             let text = event_line(&row);
             Output::new(row, text)
         }
@@ -962,10 +1008,10 @@ fn approve(
         )));
     }
     let head = crate::types::CommitSha(head.trim().to_string());
-    let check = |rows: &[EventRow]| {
-        // A row that does not parse is logged and counted, and left out.
-        let events = conductor::event_read::lenient(rows);
-        let facts = conductor::Facts::fold(&events);
+    let check = || {
+        // Preserve the lenient interpretation of unreadable event records.
+        let facts = crate::store::event_read::lenient_facts(store, ticket)
+            .map_err(|error| error.to_string())?;
         match (facts.head, facts.pushed) {
             (Some(current), _) if current != head => Err(format!(
                 "{head} is not {ticket}'s head: its current head is {current}"
@@ -979,7 +1025,7 @@ fn approve(
         role: by.to_string(),
         head: head.clone(),
     };
-    let rows = store.append_events_if(ticket, check, &[event.to_row()?])?;
+    let rows = store.append_events_checked(ticket, check, &[event.to_row()?])?;
     // The alert that woke the role is settled by the approval (t-1158).
     store.resolve_second_review_of(ticket, &head.0, &format!("{by} approved {head}"))?;
     let text = rows.iter().map(event_line).collect::<Vec<_>>().join("\n");

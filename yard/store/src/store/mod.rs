@@ -35,7 +35,7 @@ pub use board_search::{
 pub use posts::{BetweenFilter, FILLED_PAGE_BYTES, FilledPage, TopicNav, TopicPage};
 pub use pr_written::PrWritten;
 pub use role_moves::{MoveAnswer, MoveAsk, RoleMove};
-pub use role_placements::RoleMapping;
+pub use role_placements::{RemoteMapping, RoleMapping, RoleRoute};
 mod brief_facts;
 mod builds;
 pub mod cards;
@@ -94,10 +94,15 @@ mod handoffs;
 mod headline_writes;
 mod helpers;
 mod host_serving;
+pub mod machines;
+#[cfg(test)]
+#[path = "machines_tests.rs"]
+mod machines_tests;
 pub use host_serving::{SERVES_NONE_AFTER_MS, serves_none_condition, serves_none_host};
 mod host_workers;
 mod import;
 mod improve;
+mod live_pages;
 mod main_fixes;
 pub use main_fixes::{MAIN_FIX_FILED, MAIN_FIX_NOTED, MainFix};
 pub mod reviewer_forms;
@@ -173,7 +178,7 @@ mod round_alerts;
 mod rounds;
 mod runs;
 mod search;
-pub use search::count_at;
+pub use search::{count_at, query_at, starts_a_select};
 pub mod second_review;
 mod sends;
 mod service;
@@ -223,12 +228,14 @@ mod hand_verdicts;
 mod thread_costs;
 mod thread_moves;
 mod thread_picks;
+mod thread_skills;
 #[cfg(any(test, feature = "test-support"))]
 pub use thread_costs::ThreadRow;
 pub use thread_costs::{MOVE_REASONS, ThreadCosts};
 #[cfg(any(test, feature = "test-support"))]
 pub use thread_moves::ThreadMove;
 pub use thread_picks::RunPicks;
+pub use thread_skills::{DueSkills, HeldSkills, PostSkill, SkillPacks};
 pub mod ticket_state;
 mod tickets;
 mod tokens;
@@ -241,7 +248,7 @@ mod typed_answer;
 mod verdicts;
 mod wake_models;
 mod warmups;
-pub use parks::stop_reason;
+pub use parks::{KeptStop, stop_reason};
 pub use verdicts::VERDICT_POSTED;
 pub use warmups::{OpenWarmup, WarmupDay, WarmupEnd};
 mod speed_figures;
@@ -252,6 +259,7 @@ mod workflow_alerts;
 mod workflow_edits;
 mod workflow_question;
 mod yardd_samples;
+mod yardd_work;
 #[cfg(any(test, feature = "test-support"))]
 pub use work_edit::WORK_EDITED;
 pub use work_edit::WorkEdit;
@@ -317,7 +325,8 @@ pub use fuel::reset_words;
 pub use github_calls::GithubCall;
 pub use handoffs::{
     CONFIGURED_FORM, Handoff, JobEnd, MAX_FORM_BYTES, QUESTION_KINDS, REVIEWER_CLAIMS,
-    earlier_handoffs_section, finding_key, form, reviewer_claims,
+    UNREPRODUCED_SHOWN, WHY_NO_TEST, earlier_handoffs_section, finding_key, form, reviewer_claims,
+    why_no_test,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use handoffs::{node_of, validate};
@@ -334,6 +343,7 @@ pub use lessons::{
     ALWAYS_HEADING, Lesson, LessonKind, Matched, NewLesson, SCOPE_FORMS, Scope, Subject,
     SubjectKind, Wake, always_part_len, park_reasons, render_always,
 };
+pub use live_pages::{LivePage, PAGE_NAME_MAX_BYTES};
 pub use local_time::instant_of;
 pub use local_time::{shown_at, shown_trigger};
 pub use major::DecisionStanding;
@@ -351,8 +361,8 @@ pub use park_until::Until;
 pub use park_waits::TicketWait;
 pub use parks::{
     BUILD_CLEARED, FormInputs, LaneMove, MoveWhy, PARK_BUNDLED, PARK_MOVED, PARKED_SAVE_FAILED,
-    Park, ParkMoves, ParkRouting, WIP_FAILED, WIP_SAVED, is_annotation, is_stop_event, is_wip,
-    last_record, open_stop,
+    Park, ParkMoves, ParkRouting, RemoteRoles, WIP_FAILED, WIP_SAVED, is_annotation, is_stop_event,
+    is_wip, last_record, open_stop,
 };
 pub use pause::Pause;
 pub use pickups::Pickup;
@@ -392,7 +402,7 @@ pub use sends::{LANE, author_side, frame, takes_decisions};
 pub use service::{BrakeSpend, RepoSpends, UnfinishedJob};
 pub use severity::{Marks, Severity};
 pub use slots::{Caps, SlotHold, SlotWait};
-pub use speed_figures::RequestTallies;
+pub use speed_figures::{AppSpeedFigure, AppSpeedSummary, RequestTallies};
 pub use stale_quarantine::entry_ticket;
 pub use tickets::{
     Effective, ExternalHold, HOLD_MAIN, HOLD_RELEASE, Hold, Milestones, Moved, NewExternalHold,
@@ -410,6 +420,7 @@ pub use workflow_edits::{BranchHeads, PUSH_HELD};
 pub use workflow_edits::{CLOSE_HELD, ParkCommit};
 pub use works::{NewWork, Work};
 pub use yardd_samples::YarddSample;
+pub use yardd_work::{WorkKind, WorkWindow};
 
 /// Every migration as `(name, sql)`, in name order: each file in
 /// `migrations/`, listed by `build.rs`. The `migrations` table records which
@@ -463,6 +474,8 @@ pub struct Store {
     /// The pick the post being written came with ([`Store::with_pick`]).
     // Boxed: callers hold a `Store` on the stack, up to clippy's frame limit.
     pending_pick: std::cell::RefCell<Option<thread_picks::PendingPick>>,
+    /// The skills the post being written brings ([`Store::with_skills`]).
+    pending_skills: std::cell::RefCell<Option<thread_skills::PendingSkills>>,
     /// Set while an owner's own post queues activations (`caused_by`).
     owner_wake: std::cell::Cell<bool>,
     /// Set while a post queues activations, including nested post wakes.
@@ -783,6 +796,7 @@ impl Store {
             closing_note: Default::default(),
             quoting: Default::default(),
             pending_pick: Default::default(),
+            pending_skills: Default::default(),
             owner_wake: Default::default(),
             post_wake: Default::default(),
             routing: ParkRouting::default(),

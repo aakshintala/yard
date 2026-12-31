@@ -119,7 +119,7 @@ The conductor runs the common path of one ticket with no orchestrator session ab
 
 1. Claim the ticket; create or reuse its worktree and branch.
 2. Diagnose, when the ticket is a bug whose cause is not confirmed: one diagnosis job whose report the build reads.
-   It ends with `CAUSE CONFIRMED` or `CAUSE NOT FOUND`; not found parks.
+   It ends with `CAUSE CONFIRMED`, a cause found and not reproduced, or `CAUSE NOT FOUND`; only not found parks.
    (fiber#4351 took 53 rulings chasing a cause already fixed.)
 3. Build.
 4. Bare local check.

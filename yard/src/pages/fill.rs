@@ -1,4 +1,5 @@
-//! Fill checked pages with the results of their caller's queries.
+//! Fill checked pages with the results of their queries, run by whoever's
+//! rights the caller gives.
 
 use super::Page;
 use crate::store::{QueryRows, Store, StoreError};
@@ -6,45 +7,59 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::time::Duration;
 
+/// The longest one query of a page may run.
+pub(crate) const QUERY_TIME: Duration = Duration::from_secs(1);
+
 type Results = BTreeMap<String, Result<QueryRows, String>>;
 
-/// Evaluate each declared query once and fill its parts, retaining errors locally.
+/// [`fill_with`] the rights of `store`'s caller.
 pub fn fill(page: &Page, store: &Store) -> Result<Value, String> {
-    fill_with(page, store, |sql, time| store.query_within(sql, time))
+    fill_at(page, store, |sql| store.query_within(sql, QUERY_TIME))
 }
 
 /// [`fill`] with the rights of `role`, whoever the caller is.
 pub fn fill_as(page: &Page, store: &Store, role: &str) -> Result<Value, String> {
-    fill_with(page, store, |sql, time| store.query_as(role, sql, time))
+    fill_at(page, store, |sql| store.query_as(role, sql, QUERY_TIME))
 }
 
-fn fill_with(
+/// [`fill_with`] at the time of `store`'s clock.
+fn fill_at(
     page: &Page,
     store: &Store,
-    run: impl Fn(&str, Duration) -> Result<QueryRows, StoreError>,
+    run: impl Fn(&str) -> Result<QueryRows, StoreError>,
+) -> Result<Value, String> {
+    fill_with(page, store.now().0, |sql| {
+        run(sql).map_err(|e| e.to_string())
+    })
+}
+
+/// Evaluate each declared query once through `run` and fill its parts,
+/// retaining errors locally. `now` is the time the figures are given.
+pub(crate) fn fill_with(
+    page: &Page,
+    now: i64,
+    run: impl Fn(&str) -> Result<QueryRows, String>,
 ) -> Result<Value, String> {
     let mut results = Results::new();
     let mut bytes = 0;
     for (name, sql) in &page.queries {
-        let result = run(sql, Duration::from_secs(1))
-            .map_err(|e| e.to_string())
-            .and_then(|rows| {
-                if rows.more {
-                    return Err("query returned more than 500 rows".into());
-                }
-                let size = serde_json::to_vec(&rows).map_err(|e| e.to_string())?.len();
-                if bytes + size > 512 * 1024 {
-                    return Err("page query results exceed 512 KiB".into());
-                }
-                bytes += size;
-                Ok(rows)
-            });
+        let result = run(sql).and_then(|rows| {
+            if rows.more {
+                return Err("query returned more than 500 rows".into());
+            }
+            let size = serde_json::to_vec(&rows).map_err(|e| e.to_string())?.len();
+            if bytes + size > 512 * 1024 {
+                return Err("page query results exceed 512 KiB".into());
+            }
+            bytes += size;
+            Ok(rows)
+        });
         results.insert(name.clone(), result);
     }
     let mut result = serde_json::to_value(page).map_err(|e| e.to_string())?;
     let parts = result["parts"].as_array_mut().ok_or("page parts missing")?;
     fill_parts(parts, &results)?;
-    result["filled_at"] = json!(store.now().0);
+    result["filled_at"] = json!(now);
     result["errors"] = json!(
         results
             .iter()

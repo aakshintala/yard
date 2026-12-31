@@ -116,6 +116,10 @@ pub struct Console {
     /// none the page names no command.
     #[serde(default)]
     pub(crate) start_command: Option<String>,
+    /// Whether pages are shown (`docs/design/pages.md`). Off, no live page
+    /// is listed or answered and none of their queries runs. Default on.
+    #[serde(default = "pages")]
+    pub(crate) pages: bool,
     /// The largest file a post may carry, in bytes (console-api.md,
     /// Amendment 2026-12-06 (12)). Default 10 MB.
     #[serde(default = "file_max_bytes")]
@@ -214,6 +218,10 @@ fn push_contact_of<'de, D: serde::Deserializer<'de>>(
         )));
     }
     Ok(Some(contact))
+}
+
+fn pages() -> bool {
+    true
 }
 
 fn file_max_bytes() -> u64 {

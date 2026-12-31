@@ -25,15 +25,19 @@ pub fn pass(
     id: TicketId,
 ) -> Result<Report, ConductorError> {
     let wait = Duration::from_secs(config.service.wait_secs);
-    // Declared first, so it drops last: after any lock this pass holds.
+    let _cpu = shared.work.cpu_span("dispatcher pass");
+    // Declared before any lock this pass takes, so it drops after them.
     let _unwind = Unwind {
         shared,
         clock,
         id,
         wait,
     };
+    let span = shared.work.span(&**clock, "dispatcher pass");
     let result = std::panic::catch_unwind(AssertUnwindSafe(|| lanes.pass(id, shared)))
         .unwrap_or_else(|panic| Err(ConductorError::Panicked(said(&*panic).to_string())));
+    // Here, not at the return: its clock read comes before the park's append.
+    drop(span);
     // The pass is gone, so no merge call of it is under way, whatever it
     // ended with (a panic inside the call leaves its record). A pass that
     // never held the pass lock (a pass-lock refusal, as an error or a wait)

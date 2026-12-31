@@ -22,7 +22,7 @@ pub(super) fn now(
     clock: Arc<dyn Clock>,
     shared: &Shared,
 ) -> Result<Output, CliError> {
-    let BackupMade { copy, pushes } = backup_now(config, clock, &shared.backups)
+    let BackupMade { copy, pushes } = backup_now(config, clock, &shared.backups, &shared.work)
         .map_err(|error| CliError::Service(error.to_string()))?;
     let name = copy
         .file_name()

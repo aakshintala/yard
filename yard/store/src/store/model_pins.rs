@@ -4,7 +4,6 @@
 
 use rusqlite::{OptionalExtension, params};
 
-use super::decisions::open_park_report;
 use super::{EventRow, Store, StoreError, text};
 use crate::values::ids::TicketId;
 use crate::values::runner::JobKind;
@@ -32,9 +31,13 @@ impl Store {
             return Err(StoreError::BlankWhy);
         }
         guard().map_err(refused)?;
-        let rows = self.events(ticket)?;
-        let report =
-            open_park_report(&rows).ok_or_else(|| refused(format!("{ticket} is not parked")))?;
+        let report = self
+            .open_park_event(ticket)?
+            .and_then(|row| match crate::values::event::Event::from_row(&row) {
+                Ok(crate::values::event::Event::Parked(report)) => Some(report),
+                _ => None,
+            })
+            .ok_or_else(|| refused(format!("{ticket} is not parked")))?;
         let (step, model) = choose(&report).map_err(refused)?;
         let row = self.unpark_moving(
             ticket,
@@ -83,5 +86,51 @@ impl Store {
                 },
             )
             .optional()?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::testing::{store, ticket};
+    use crate::values::event::Event;
+    use crate::values::step::{ParkReason, ParkReport, Step};
+    use serde_json::json;
+
+    #[test]
+    fn model_move_uses_the_open_park_without_an_extra_history_read() {
+        let (mut store, _) = store();
+        let id = ticket(&store, "one", &[]).id;
+        let (name, payload) = Event::Parked(ParkReport {
+            step: Step::Build,
+            reason: ParkReason::JobFailed,
+            seen: "failed".into(),
+            logs: vec![],
+        })
+        .to_row()
+        .unwrap();
+        store.append_event(id, &name, &payload).unwrap();
+        for _ in 0..100 {
+            store.append_event(id, "padding", &json!({})).unwrap();
+        }
+        let operation = crate::store::testing::count_operation(&mut store);
+        store
+            .unpark_to_model(
+                id,
+                "role",
+                Some("choose a model"),
+                |report| {
+                    assert_eq!(report.reason, ParkReason::JobFailed);
+                    Ok((JobKind::Build, "model-a".into()))
+                },
+                || Ok(()),
+            )
+            .unwrap();
+        let rows = operation.taken().event_rows;
+        assert!(rows < 260, "loaded {rows} event rows");
+        assert_eq!(
+            store.model_pin(id, JobKind::Build).unwrap().unwrap().model,
+            "model-a"
+        );
     }
 }

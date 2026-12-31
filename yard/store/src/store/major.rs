@@ -88,6 +88,7 @@ impl DecisionVerdict {
 pub enum DecisionRef {
     Post(i64),
     Name(String),
+    TicketDecision(i64, i64),
 }
 
 impl DecisionRef {
@@ -100,6 +101,7 @@ impl DecisionRef {
             DecisionRef::Name(name) => decision_names(title)
                 .chain(decision_names(&root.body))
                 .any(|carried| carried == name),
+            DecisionRef::TicketDecision(..) => false,
         }
     }
 }
@@ -109,6 +111,7 @@ impl std::fmt::Display for DecisionRef {
         match self {
             DecisionRef::Post(id) => write!(f, "P-{id}"),
             DecisionRef::Name(name) => f.write_str(name),
+            DecisionRef::TicketDecision(ticket, n) => write!(f, "D-{ticket}-{n}"),
         }
     }
 }
@@ -154,7 +157,16 @@ pub fn verdict_line(body: &str) -> Option<Result<(DecisionVerdict, DecisionRef),
         _ if first == "OBJECTION" => (DecisionVerdict::Objection, ""),
         _ => return None,
     };
-    let id = if is_decision_name(rest) {
+    let id = if let Some((ticket, n)) = rest.strip_prefix("D-").and_then(|s| s.split_once('-')) {
+        ticket
+            .parse::<i64>()
+            .ok()
+            .zip(n.parse::<i64>().ok())
+            .filter(|(t, number)| {
+                *t > 0 && *number > 0 && t.to_string() == ticket && number.to_string() == n
+            })
+            .map(|(ticket, n)| DecisionRef::TicketDecision(ticket, n))
+    } else if is_decision_name(rest) {
         Some(DecisionRef::Name(rest.to_string()))
     } else {
         rest.strip_prefix("P-")
@@ -227,6 +239,17 @@ fn refused(reason: impl Into<String>) -> StoreError {
 }
 
 impl Store {
+    /// Whether a verdict reference names this exact decision post.
+    pub(crate) fn verdict_names(&self, id: &DecisionRef, root: &Post) -> Result<bool, StoreError> {
+        if let DecisionRef::TicketDecision(ticket, n) = id {
+            return Ok(self.conn.query_row(
+                "SELECT EXISTS (SELECT 1 FROM decisions WHERE ticket_id = ?1 AND n = ?2 AND post = ?3)",
+                params![ticket, n, root.id], |row| row.get(0),
+            )?);
+        }
+        Ok(id.names(root, &self.stored_title(root.id)?))
+    }
+
     /// The newest decision that replaces post `id` and stands, as
     /// `yard read --decisions` counts it: none while no replacement stands.
     pub fn replaced_by(&self, id: i64) -> Result<Option<i64>, StoreError> {
@@ -414,7 +437,7 @@ impl Store {
         let word = verdict.word();
         let refuse = |why: String| Err(StoreError::Board(format!("{word} {id} refused: {why}")));
         let title = self.stored_title(root.id)?;
-        if root.kind != PostKind::Decision || !id.names(root, &title) {
+        if root.kind != PostKind::Decision || !self.verdict_names(id, root)? {
             // A name the root does not carry: say which it does (D-1010-1).
             let carried = (root.kind == PostKind::Decision)
                 .then(|| {
@@ -744,6 +767,178 @@ mod tests {
     /// Whether a post in the thread waits on `name`'s reply.
     fn waits(store: &Store, root: i64, name: &str) -> bool {
         store.topic(root).unwrap().waiting_on(name).is_some()
+    }
+
+    #[test]
+    fn ratified_ticket_post_authorizes_override_by_post_or_decision_id() {
+        use crate::store::overrides::OverrideRequest;
+        use serde_json::json;
+
+        for by_d in [false, true] {
+            let store = roles_store();
+            let ticket_id = ticket(&store, "parked", &[]).id;
+            let command = "git push origin HEAD:yard/t-1";
+            store
+                .append_event(
+                    ticket_id,
+                    "parked",
+                    &json!({
+                        "step": "build", "reason": "denied",
+                        "seen": format!("command: {command}\nrefused: denied")
+                    }),
+                )
+                .unwrap();
+            let root = headed(
+                &store,
+                &decision(
+                    "surveyor",
+                    Some("flywheel"),
+                    Some(ticket_id),
+                    &format!("The guard is wrong: {command}\nRead at: none."),
+                ),
+                Some(&major()),
+            )
+            .unwrap();
+            let name = store.mint_post_decision(&root).unwrap().name();
+            let roles = ["surveyor", "flywheel", "switchyard"];
+            let request = OverrideRequest {
+                by: "flywheel",
+                decision: &name,
+                ran: false,
+                ran_as: None,
+                read_park: None,
+                roles: &roles,
+            };
+            let attempt = || store.unpark_override(ticket_id, &request, &Ok(vec![]), || Ok(()));
+            assert!(
+                attempt().is_err(),
+                "an unratified decision must not release the park"
+            );
+            assert!(reply(&store, "flywheel", root.id, "RATIFIED D-999-1").is_err());
+            let verdict = if by_d {
+                name.clone()
+            } else {
+                format!("P-{}", root.id)
+            };
+            reply(&store, "flywheel", root.id, &format!("RATIFIED {verdict}")).unwrap();
+            let event = attempt().unwrap();
+            assert_eq!(event.payload["override"]["ratified_by"], "flywheel");
+        }
+    }
+
+    #[test]
+    fn override_rejects_posts_that_are_not_live_major_authorizations() {
+        use crate::store::overrides::OverrideRequest;
+        use serde_json::json;
+
+        for case in [
+            "minor",
+            "promoted",
+            "objected",
+            "objected after",
+            "replaced",
+            "wrong command",
+        ] {
+            let store = roles_store();
+            let id = ticket(&store, "parked", &[]).id;
+            let command = "git push origin HEAD:yard/t-1";
+            store
+                .append_event(
+                    id,
+                    "parked",
+                    &json!({"step":"build", "reason":"denied",
+                "seen": format!("command: {command}")}),
+                )
+                .unwrap();
+            let text = if case == "wrong command" {
+                "another command"
+            } else {
+                command
+            };
+            let is_major = !matches!(case, "minor" | "promoted");
+            let asked = NewReach {
+                major: is_major,
+                ..NewReach::default()
+            };
+            let root = headed(
+                &store,
+                &decision(
+                    "surveyor",
+                    Some("flywheel"),
+                    Some(id),
+                    &format!("Guard ruling: {text}\nRead at: none."),
+                ),
+                Some(&asked),
+            )
+            .unwrap();
+            let name = store.mint_post_decision(&root).unwrap().name();
+            if case == "objected" {
+                reply(
+                    &store,
+                    "switchyard",
+                    root.id,
+                    &format!("OBJECTION P-{}\nNo.", root.id),
+                )
+                .unwrap();
+            } else if case != "minor" {
+                reply(
+                    &store,
+                    "flywheel",
+                    root.id,
+                    &format!("RATIFIED P-{}", root.id),
+                )
+                .unwrap();
+            }
+            if case == "objected after" {
+                reply(
+                    &store,
+                    "switchyard",
+                    root.id,
+                    &format!("OBJECTION P-{}\nNo.", root.id),
+                )
+                .unwrap();
+            }
+            if case == "replaced" {
+                let replacement = NewReach {
+                    major: true,
+                    replaces: Some(root.id),
+                    ..NewReach::default()
+                };
+                let new = headed(
+                    &store,
+                    &decision(
+                        "surveyor",
+                        Some("flywheel"),
+                        Some(id),
+                        "A new ruling.\nRead at: none.",
+                    ),
+                    Some(&replacement),
+                )
+                .unwrap();
+                reply(
+                    &store,
+                    "flywheel",
+                    new.id,
+                    &format!("RATIFIED P-{}", new.id),
+                )
+                .unwrap();
+            }
+            let roles = ["surveyor", "flywheel", "switchyard"];
+            let request = OverrideRequest {
+                by: "flywheel",
+                decision: &name,
+                ran: false,
+                ran_as: None,
+                read_park: None,
+                roles: &roles,
+            };
+            assert!(
+                store
+                    .unpark_override(id, &request, &Ok(vec![]), || Ok(()))
+                    .is_err(),
+                "{case}"
+            );
+        }
     }
 
     #[test]

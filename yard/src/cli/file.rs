@@ -254,15 +254,23 @@ pub(super) fn with_files(
     for post in posts {
         files.entry(*post).or_default();
     }
+    let mut skills = BTreeMap::new();
+    for post in posts {
+        skills.insert(*post, store.post_skills(*post)?);
+    }
     add_files(&mut output.value, &files);
+    add_skills(&mut output.value, &skills);
     let pages = store.page_texts(posts)?;
     if !pages.is_empty() {
         add_pages(&mut output, &pages);
     }
-    if files.values().all(Vec::is_empty) {
+    if files.values().all(Vec::is_empty) && skills.values().all(Vec::is_empty) {
         return Ok(output);
     }
+    let skills_line =
+        |names: &Vec<String>| (!names.is_empty()).then(|| format!("skills: {}", names.join(", ")));
     if output.raw {
+        output.notes.extend(skills.values().filter_map(skills_line));
         output.notes.extend(files.values().flatten().map(file_line));
         return Ok(output);
     }
@@ -275,7 +283,10 @@ pub(super) fn with_files(
                 .next()
                 .and_then(|id| id.parse::<i64>().ok());
             let on = id.and_then(|id| files.get(&id));
-            std::iter::once(line.to_string()).chain(on.into_iter().flatten().map(file_line))
+            let brought = id.and_then(|id| skills.get(&id)).and_then(skills_line);
+            std::iter::once(line.to_string())
+                .chain(brought)
+                .chain(on.into_iter().flatten().map(file_line))
         })
         .collect::<Vec<_>>()
         .join("\n");
@@ -332,6 +343,28 @@ pub(crate) fn posts_json(store: &Store, posts: &[Post]) -> Result<Value, StoreEr
     let mut value = serde_json::to_value(posts)?;
     add_files(&mut value, &files);
     Ok(value)
+}
+
+/// Put the skills each post brought on its object in `value`, as
+/// [`add_files`] does its files.
+fn add_skills(value: &mut Value, skills: &BTreeMap<i64, Vec<String>>) {
+    match value {
+        Value::Array(items) => items.iter_mut().for_each(|item| add_skills(item, skills)),
+        Value::Object(map) => {
+            let id = map.get("id").and_then(Value::as_i64);
+            if map.contains_key("sender")
+                && let Some(names) = id.and_then(|id| skills.get(&id))
+            {
+                map.insert("skills".into(), serde_json::json!(names));
+            }
+            for (key, inner) in map.iter_mut() {
+                if key != "files" && key != "skills" {
+                    add_skills(inner, skills);
+                }
+            }
+        }
+        _ => {}
+    }
 }
 
 /// Put `files` on each post object in `value`: one with an `id` and a

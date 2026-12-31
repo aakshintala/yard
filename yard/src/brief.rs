@@ -147,6 +147,8 @@ pub(crate) struct Part {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Brief {
+    /// The skills the brief's text includes (`with_thread_skills`).
+    pub skills_given: crate::store::HeldSkills,
     pub(crate) parts: Vec<Part>,
     /// The bytes of parts 1 to 3.
     pub(crate) stable_bytes: usize,
@@ -493,7 +495,59 @@ pub(crate) fn build_carrying(
         posts,
         shown_event,
         owners,
+        skills_given: Default::default(),
     })
+}
+
+/// The roots of the threads whose skills a run on `subject` is given: its
+/// subject's thread, or each of its batch's alerts', shown or left out.
+pub(crate) fn skill_threads(store: &Store, subject: Subject) -> Result<Vec<i64>, BriefError> {
+    if subject.kind != SubjectKind::Alerts {
+        return Ok(prompts::thread_of(store, subject)?.into_iter().collect());
+    }
+    store
+        .current_alert_batch_members(subject.id.unwrap_or_default())?
+        .into_iter()
+        .map(|id| {
+            let post = store.post(id)?;
+            Ok(post.topic.unwrap_or(post.id))
+        })
+        .collect()
+}
+
+/// `brief` with every skill of its threads as a part of its own after the
+/// fixed part, for a conversation that starts from it.
+pub(crate) fn with_thread_skills(
+    store: &Store,
+    subject: Subject,
+    mut brief: Brief,
+) -> Result<Brief, BriefError> {
+    let roots = skill_threads(store, subject)?;
+    let due = store.skills_due(&roots, &Default::default())?;
+    let skills = due.text;
+    brief.skills_given = due.given;
+    if skills.is_empty() {
+        return Ok(brief);
+    }
+    let mut bytes = 0;
+    let at = brief
+        .parts
+        .iter()
+        .position(|part| {
+            let after = bytes >= brief.stable_bytes;
+            bytes += part.text.len();
+            after
+        })
+        .unwrap_or(brief.parts.len());
+    brief.parts.insert(
+        at,
+        Part {
+            name: "Skills",
+            budget: skills.len(),
+            text: skills,
+        },
+    );
+    Ok(brief)
 }
 
 /// What `yard activation restore` prints after a compaction (section 10,
@@ -606,14 +660,9 @@ fn about(store: &Store, subject: Subject) -> Result<About, BriefError> {
 }
 
 pub(crate) fn park_event(store: &Store, seq: i64) -> Result<crate::store::EventRow, BriefError> {
-    let ticket: Option<i64> = store.event_ticket(seq)?;
-    let Some(ticket) = ticket else {
-        return Err(StoreError::NoParkEvent(seq).into());
-    };
     store
-        .events(TicketId(ticket))?
-        .into_iter()
-        .find(|event| event.seq == seq && crate::store::is_stop_event(&event.name))
+        .event_at(seq)?
+        .filter(|event| crate::store::is_stop_event(&event.name))
         .ok_or_else(|| StoreError::NoParkEvent(seq).into())
 }
 

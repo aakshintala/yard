@@ -169,8 +169,7 @@ impl Store {
         let refuse = |reason: String| StoreError::Refused { ticket, reason };
         self.atomically(|| {
             check().map_err(refuse)?;
-            let rows = self.events(ticket)?;
-            let Some(park) = open_park(&rows) else {
+            let Some(park) = self.open_park_event(ticket)? else {
                 return Err(refuse(format!("{ticket} is not parked")));
             };
             let reason = park.payload["reason"].as_str().unwrap_or_default();
@@ -250,11 +249,8 @@ impl Store {
         let mut branches = vec![format!("yard/{ticket}")];
         branches.extend(found.branch.clone());
         let pr = self
-            .events(ticket)?
-            .iter()
-            .rev()
-            .find(|row| row.name == "open_pr.done")
-            .and_then(|row| row.payload["pr"].as_i64());
+            .last_event_named(ticket, "open_pr.done")?
+            .and_then(|payload| payload["pr"].as_i64());
         Ok(RanScope {
             repo: found.repo,
             branches,
@@ -282,10 +278,43 @@ impl Store {
                 ticket.0
             )));
         };
-        let Some(decision) = self.decisions(ticket)?.into_iter().find(|d| d.n == n) else {
+        let Some(mut decision) = self.decisions(ticket)?.into_iter().find(|d| d.n == n) else {
             return Err(refuse(format!("{ticket} has no decision {name}")));
         };
-        if decision.kind != super::DecisionKind::Team {
+        let post_id: Option<i64> = self.conn.query_row(
+            "SELECT post FROM decisions WHERE ticket_id = ?1 AND n = ?2",
+            rusqlite::params![ticket.0, n],
+            |row| row.get(0),
+        )?;
+        if let Some(post_id) = post_id {
+            let post = self.post(post_id)?;
+            let posted_major: bool = self.conn.query_row(
+                "SELECT COALESCE(major, 0) AND NOT promoted FROM posts WHERE id = ?1",
+                [post_id],
+                |row| row.get(0),
+            )?;
+            if !posted_major {
+                return Err(refuse(format!("{name} was not posted as a major decision")));
+            }
+            if self.decision_standing(&post)? != super::DecisionStanding::Stands {
+                return Err(refuse(format!(
+                    "{name} is not a standing ratified decision"
+                )));
+            }
+            let objected: bool = self.conn.query_row(
+                "SELECT EXISTS (SELECT 1 FROM posts WHERE topic = ?1 AND verdict = 'objection')",
+                [post_id],
+                |row| row.get(0),
+            )?;
+            if objected {
+                return Err(refuse(format!("{name} was objected to")));
+            }
+            let ratifier = self.ratifier_of(post_id)?;
+            if ratifier.as_deref() != Some(post.addressee.as_str()) {
+                return Err(refuse(format!("{name} was not ratified by its addressee")));
+            }
+            decision.ratified_by = ratifier;
+        } else if decision.kind != super::DecisionKind::Team {
             return Err(refuse(format!(
                 "{name} is not a team decision: an override needs one a second role ratified"
             )));
@@ -732,6 +761,25 @@ mod tests {
 
     fn ruled(text: &str) -> String {
         format!("The guard is wrong to refuse a push of the ticket's own branch: {text}")
+    }
+
+    #[test]
+    fn ran_scope_reads_only_the_latest_pr_without_loading_history() {
+        let (mut store, _) = store();
+        let id = ticket(&store, "one", &[]).id;
+        store
+            .append_event(id, "open_pr.done", &json!({"pr": 12}))
+            .unwrap();
+        for _ in 0..100 {
+            store.append_event(id, "padding", &json!({})).unwrap();
+        }
+        store
+            .append_event(id, "open_pr.done", &json!({"pr": 34}))
+            .unwrap();
+        let pushed = clean();
+        let operation = crate::store::testing::count_operation(&mut store);
+        assert_eq!(store.ran_scope(id, &pushed).unwrap().pr, Some(34));
+        assert!(operation.taken().event_rows <= 2);
     }
 
     #[test]

@@ -79,6 +79,8 @@ const PICTURE: &str = "/api/picture";
 const PICTURE_READ_MAX: usize = 2 * crate::store::PICTURE_MAX_BYTES;
 /// A name's picture, read by a signed-in session.
 const PICTURES: &str = "/api/pictures/";
+/// `GET /api/pages/{name}`: one live page with its figures.
+const PAGES: &str = "/api/pages/";
 /// `POST /api/files`: an upload, its bytes the body, taken to
 /// `[console] file_max_bytes`.
 const FILES: &str = "/api/files";
@@ -175,6 +177,7 @@ impl Console {
                     continue;
                 }
             };
+            let _cpu = console.shared.work.cpu_span("console accept");
             let peer = tcp_peer(&stream);
             let Some(place) = console.shared.places.connections.place() else {
                 let reason = format!("{MAX_CONNECTIONS} connections are open");
@@ -282,7 +285,7 @@ impl Console {
         };
         let path = target.split(['?', '#']).next().unwrap_or("");
         if path == COMMAND {
-            measured.kind("command refused".into());
+            measured.kind_for_now("command refused".into());
         }
         // Read the whole body, also when no endpoint takes it, so closing
         // does not reset the connection before the client reads the answer.
@@ -934,7 +937,7 @@ impl Console {
 
 /// The fixed paths [`Console::route`] reads at, beside its pattern routes;
 /// every read under `/api/` wants a reader first (t-1187).
-const READS: [&str; 15] = [
+const READS: [&str; 16] = [
     "/api/system",
     "/api/settings",
     "/api/status",
@@ -950,6 +953,7 @@ const READS: [&str; 15] = [
     "/api/topics",
     "/api/nav",
     "/api/search",
+    "/api/pages",
 ];
 
 /// Whether [`Console::route`] answers anything at `/api/` path `path`, by
@@ -980,6 +984,7 @@ fn routed(path: &str) -> bool {
         })
         || path.strip_prefix("/api/direct/").is_some_and(one_segment)
         || path.strip_prefix(PICTURES).is_some_and(one_segment)
+        || path.strip_prefix(PAGES).is_some_and(one_segment)
 }
 
 /// Whether `name` is one non-empty path segment.
@@ -997,6 +1002,7 @@ mod fuel;
 mod get;
 pub(super) mod heavy;
 mod http;
+pub(super) mod pages;
 mod passkey;
 mod phases;
 mod picks;
